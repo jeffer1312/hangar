@@ -7,8 +7,7 @@ import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { Pill } from '../config/PageHeader';
 import { Notice } from '../machines/parts';
-import { withAlpha } from '../config/colors';
-import { OpenCardRows, OpenCardsToolbar, useOpenCards, type BatchDismissResult } from './OpenCardsList';
+import { InboxTitle, OpenCardRows, OpenCardsToolbar, useOpenCards, type BatchDismissResult } from './OpenCardsList';
 import { PendingInbox, type InboxHandlers } from './PendingInbox';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -50,15 +49,7 @@ function OpenCardsBody({
   return (
     <View style={[styles.wrap, { paddingBottom: insets.bottom + theme.base.space[4] }]}>
       <View style={styles.header}>
-        <View style={styles.titleRow}>
-          <Icon name="Lightbulb" size={18} color={theme.tokens.accent.base} />
-          <Text style={styles.title}>{m.assistant_cards_inbox_title()}</Text>
-          {items && items.length > 0 ? (
-            <View style={[styles.countPill, { backgroundColor: withAlpha(theme.tokens.accent.base, 0.14) }]}>
-              <Text style={[styles.countText, { color: theme.tokens.accent.base }]}>{items.length}</Text>
-            </View>
-          ) : null}
-        </View>
+        <InboxTitle title={m.assistant_cards_inbox_title()} count={items?.length ?? 0} />
         <OpenCardsToolbar state={cards} items={items ?? []} />
         {error ? <Notice text={error} error /> : null}
       </View>
@@ -91,10 +82,6 @@ function OpenCardsBody({
 const styles = StyleSheet.create((theme) => ({
   wrap: { flex: 1, paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[3] },
   header: { gap: theme.base.space[2], paddingBottom: theme.base.space[3] },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
-  title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
-  countPill: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.full },
-  countText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[6] },
   muted: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary, textAlign: 'center' },
   list: { gap: theme.base.space[2], paddingBottom: theme.base.space[4] },

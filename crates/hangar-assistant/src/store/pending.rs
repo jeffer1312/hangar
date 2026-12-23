@@ -320,22 +320,21 @@ impl Store {
         read_bodies(&*self.lock()?, "SELECT body FROM pendings WHERE json_extract(body, '$.state') = 'open' ORDER BY seq DESC", [])
     }
 
-    /// O que espera o dono (`ListEvent::inbox`): as pendências abertas e os cartões abertos que nenhuma delas cita.
+    /// Os cartões abertos que nenhuma pendência aberta cita: com elas, o que espera o dono (`ListEvent::inbox`).
     ///
     /// # Errors
     ///
     /// `assistant_unavailable` quando o banco falha.
-    pub fn inbox_count(&self, now: DateTime<Utc>) -> Result<usize, Error> {
-        self.expire_due(now)?;
-        let connection = self.lock()?;
-        let loose: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM messages m WHERE m.card_id IS NOT NULL AND json_extract(m.body, '$.card.state') = 'open' \
-             AND NOT EXISTS (SELECT 1 FROM pendings p WHERE json_extract(p.body, '$.state') = 'open' \
-             AND m.card_id IN (json_extract(p.body, '$.reply_card'), json_extract(p.body, '$.task_card')))",
+    pub fn loose_card_count(&self) -> Result<usize, Error> {
+        let loose: i64 = self.lock()?.query_row(
+            "WITH cited AS (SELECT json_extract(body, '$.reply_card') AS reply, json_extract(body, '$.task_card') AS task FROM pendings \
+             WHERE json_extract(body, '$.state') = 'open') \
+             SELECT COUNT(*) FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open' \
+             AND card_id NOT IN (SELECT reply FROM cited WHERE reply IS NOT NULL UNION SELECT task FROM cited WHERE task IS NOT NULL)",
             [],
             |row| row.get(0),
         )?;
-        Ok(open_count(&connection)? + usize::try_from(loose).unwrap_or_default())
+        Ok(usize::try_from(loose).unwrap_or_default())
     }
 
     /// As que a rodada acompanha: abertas, em andamento e adiadas, da mais velha para a mais nova.

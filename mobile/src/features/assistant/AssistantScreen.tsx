@@ -32,7 +32,7 @@ import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, pendingBusyKey, type CardHandlers, type PendingAction, type RoundView } from './AssistantMessage';
 import {
-  assistantDraft, catalogApps, errorCode, errorStatus, hhmm, mergeAssistantPendings, patchAssistantDraft, readingNames, setAssistantCounts, useAssistantBeta,
+  assistantDraft, catalogApps, counted, errorCode, errorStatus, hhmm, mergeAssistantPendings, patchAssistantDraft, readingNames, setAssistantCounts, useAssistantBeta,
   useAssistantDraft, useAssistantLive, useAssistantPendings, useAssistantSnapshot,
   forgetAssistantServers,
 } from './model';
@@ -189,6 +189,7 @@ export function AssistantScreen() {
   const ownerId = on?.server.id ?? null;
   // Vincula a capacidade e a abertura da caixa à máquina dona atual: trocar de dona fecha e revalida antes de consultar.
   const [inboxServer, setInboxServer] = useState<string | null>(null);
+  const closeCardsInbox = useCallback(() => setInboxServer(null), []);
   const [inboxApi, setInboxApi] = useState<{ server: string; api: number } | null>(null);
   useEffect(() => {
     setInboxApi(null);
@@ -219,7 +220,7 @@ export function AssistantScreen() {
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
           : <Chat key={phase.server.id} server={phase.server} status={phase.status}
-            focused={focused} cardsInboxOpen={cardsInboxOpen} pendingInbox={pendingInbox} onCloseCardsInbox={() => setInboxServer(null)}
+            focused={focused} cardsInboxOpen={cardsInboxOpen} pendingInbox={pendingInbox} onCloseCardsInbox={closeCardsInbox}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
       {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
@@ -292,8 +293,8 @@ const suggestionCountText = (n: number) => {
   const kind = openCountKind(n);
   return kind === 'none' ? m.assistant_suggest_count_none() : kind === 'one' ? m.assistant_suggest_count_one() : m.assistant_suggest_count_many({ n });
 };
-const inboxCountText = (n: number) => (n === 1 ? m.assistant_inbox_chip_one() : m.assistant_inbox_chip_many({ count: n }));
-const cardsCountText = (n: number) => (n === 1 ? m.assistant_open_cards_one() : m.assistant_open_cards({ count: n }));
+const inboxCountText = (n: number) => counted(n, m.assistant_inbox_chip_one, m.assistant_inbox_chip_many);
+const cardsCountText = (n: number) => counted(n, m.assistant_open_cards_one, m.assistant_open_cards);
 
 function Off({ server, status, onDone }: { server: Server; status: AssistantStatus; onDone: () => void }) {
   const { theme } = useUnistyles();
@@ -699,11 +700,18 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
   }, [server.id]);
   // O que espera a folha sair da tela para rodar.
   const afterInbox = useRef<(() => void) | null>(null);
-  const inboxHandlers: InboxHandlers = {
+  const inboxHandlers = useMemo<InboxHandlers>(() => ({
     suggestion,
     onOpenSession: (ref) => { onCloseCardsInbox(); openRef(ref); },
     onLeave: (then) => { afterInbox.current = then; onCloseCardsInbox(); },
-  };
+  }), [suggestion, openRef, onCloseCardsInbox]);
+  const onBatchDismissed = useCallback((result: BatchDismissResult) => {
+    for (const c of result.cards) applyCard(c);
+    setBatchUndo({ id: Date.now(), at: Date.now(), dismissal: result.dismissal, ids: result.ids });
+    if (result.partialError) setNotice(result.partialError);
+    // Fecha a folha para deixar o UndoToast acessível imediatamente na conversa.
+    onCloseCardsInbox();
+  }, [applyCard, onCloseCardsInbox]);
   const handlers = useMemo<CardHandlers>(() => ({
     busy: busyCards,
     onHide: (c) => void cardAction(c, hideAssistantCard),
@@ -896,13 +904,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
             afterInbox.current = null;
             then?.();
           }}
-          onBatchDismissed={(result: BatchDismissResult) => {
-            for (const c of result.cards) applyCard(c);
-            setBatchUndo({ id: Date.now(), at: Date.now(), dismissal: result.dismissal, ids: result.ids });
-            if (result.partialError) setNotice(result.partialError);
-            // Fecha a folha para deixar o UndoToast acessível imediatamente na conversa.
-            onCloseCardsInbox();
-          }}
+          onBatchDismissed={onBatchDismissed}
         />
       </ComposerViewport>
     </SuggestionIdentitiesLoading.Provider></SuggestionIdentities.Provider>

@@ -436,6 +436,21 @@ function RowPill({ pill, pending, handlers, onOpen }: { pill: AssistantPendingPi
   return actions ? <Button label={m.assistant_open_session()} onPress={() => actions.onOpenSession(session)} /> : null;
 }
 
+/** De onde a pendência veio e o que foi dito. */
+export function PendingOrigin({ pending: p, sourceName }: { pending: AssistantPending; sourceName: (source: string) => string }) {
+  const c = useSettingsColors();
+  const when = pendingWhen(p.at);
+  const source = sourceName(p.source);
+  return <>
+    <Text style={styles.tag}>{p.who ? m.assistant_pending_tag_who({ source, who: p.who, when }) : m.assistant_pending_tag({ source, when })}</Text>
+    {p.quote ? <View style={[styles.quote, { borderLeftColor: c.borderStrong }]}>
+      <Text selectable style={styles.quoteText}>{p.quote}</Text>
+      {/* Só quem espera resposta tem a última mensagem de outra pessoa; a promessa é do próprio dono. */}
+      {p.kind === 'waiting' ? <Text style={styles.quoteNote}>{m.assistant_pending_last_not_yours()}</Text> : null}
+    </View> : null}
+  </>;
+}
+
 /** O que a pendência traz: de onde veio, a citação, o rascunho de resposta, a tarefa e o dispensar. */
 function PendingCard({ pending: p, reply, task, handlers }: {
   pending: AssistantPending; reply?: AssistantCard; task?: AssistantCard; handlers: CardHandlers;
@@ -447,9 +462,6 @@ function PendingCard({ pending: p, reply, task, handlers }: {
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const busy = handlers.busy.has(pendingBusyKey(p.id));
-  const when = pendingWhen(p.at);
-  const source = actions ? actions.sourceName(p.source) : p.source;
-  const tag = p.who ? m.assistant_pending_tag_who({ source, who: p.who, when }) : m.assistant_pending_tag({ source, when });
   const act = (action: 'resolve' | 'week' | 'tomorrow' | 'mute') => {
     setMenu(false);
     actions?.onAction(p, action);
@@ -475,12 +487,7 @@ function PendingCard({ pending: p, reply, task, handlers }: {
     { action: 'mute' as const, title: m.assistant_pending_mute(), hint: m.assistant_pending_mute_hint() },
   ];
   return <Animated.View entering={reduced ? undefined : FadeIn.duration(160)} style={[styles.card, { borderColor: c.border }]}>
-    <Text style={styles.tag}>{tag}</Text>
-    {p.quote ? <View style={[styles.quote, { borderLeftColor: c.borderStrong }]}>
-      <Text selectable style={styles.quoteText}>{p.quote}</Text>
-      {/* Só quem espera resposta tem a última mensagem de outra pessoa; a promessa é do próprio dono. */}
-      {p.kind === 'waiting' ? <Text style={styles.quoteNote}>{m.assistant_pending_last_not_yours()}</Text> : null}
-    </View> : null}
+    <PendingOrigin pending={p} sourceName={actions?.sourceName ?? ((source) => source)} />
     {reply?.type === 'action' ? <View style={[styles.opt, { borderColor: c.border, backgroundColor: theme.tokens.bg.base }]}>
       <Text style={styles.optTitle}>{m.assistant_pending_reply_title()}</Text>
       {editing !== null

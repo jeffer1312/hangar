@@ -123,7 +123,7 @@ fn option_block(title: String, body: impl IntoElement) -> Div {
 
 fn actions_row() -> Div { div().flex().flex_wrap().justify_end().items_center().gap(px(6.)) }
 
-fn error_line(id: String, text: String) -> Stateful<Div> {
+pub(super) fn error_line(id: String, text: String) -> Stateful<Div> {
     div().id(SharedString::from(id)).role(Role::Alert).text_xs().text_color(theme::danger_text()).whitespace_normal().child(text)
 }
 

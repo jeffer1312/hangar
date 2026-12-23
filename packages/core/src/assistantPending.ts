@@ -81,18 +81,9 @@ export function assistantInbox(pendings: readonly AssistantPending[], cards: rea
   return inbox;
 }
 
-const INBOX_ERRORS: Record<string, () => string> = {
-  assistant_ask_moved: m.assistant_inbox_err_moved, assistant_ask_gone: m.assistant_inbox_err_gone, assistant_ask_refused: m.assistant_inbox_err_refused,
-  assistant_ask_unreadable: m.assistant_inbox_err_unreadable, assistant_ask_uncertain: m.assistant_inbox_err_uncertain,
-  assistant_pending_closed: m.assistant_inbox_err_closed,
-  assistant_card_expired: m.assistant_error_card_expired, assistant_card_superseded: m.assistant_error_card_superseded,
-};
 /** O erro de uma ação da lista. `uncertain`: a frase para o pedido sem resposta, que pode ter chegado. */
-export function assistantInboxErrorText(e: unknown, uncertain?: string): string {
-  const { status, code } = (e ?? {}) as { status?: unknown; code?: unknown };
-  if (uncertain && typeof status !== 'number') return uncertain;
-  return (typeof code === 'string' ? INBOX_ERRORS[code]?.() : undefined) ?? errorText(e);
-}
+export const assistantInboxErrorText = (e: unknown, uncertain?: string): string =>
+  (uncertain && typeof (e as { status?: unknown } | null)?.status !== 'number' ? uncertain : errorText(e));
 
 const FILTERED: Record<AssistantFilteredReason, (p: { n: number }) => string> = {
   bot: m.assistant_pending_filtered_bot, fyi: m.assistant_pending_filtered_fyi, dismissed: m.assistant_pending_filtered_dismissed,

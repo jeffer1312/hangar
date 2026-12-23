@@ -116,7 +116,7 @@ beforeEach(() => {
   useAssistantLive.setState({ byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
   useSuggestionState.setState({ edits: {}, targets: {}, newSession: {}, launch: {}, created: {}, sheet: null });
-  useInbox.setState({ rows: {}, batches: [], settled: {}, shown: null });
+  useInbox.setState({ rows: {}, batches: [], settled: {}, sending: {}, shown: null });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -1297,13 +1297,15 @@ it('duas levas ao mesmo tempo: desfazer uma não segura a outra', async () => {
   expect(posts()).toEqual(['/api/assistant/cards/k3/approve']);
 });
 
+const review = (number: number, over: Record<string, unknown>) => ({ provider: 'github', host: 'github.com', repo: 'dono/repo', number, url: '', title: '', author: 'eu',
+  mine: true, review_requested: false, draft: false, state: 'open', source: 'x', source_repo: '', target: 'main', pipeline: 'success', open_threads: 0, conflicts: false,
+  sessions: [], behind: 0, approvals: { state: 'none', need: null, by: [], requested: [], can_approve: false },
+  merge: { can_merge: true, can_auto: false, auto_enabled: false, blockers: [] }, jobs: [], threads: [], files: [], activity: [], ...over });
+const runningCi = { pipeline: 'running', merge: { can_merge: false, can_auto: true, auto_enabled: false, blockers: ['pipeline_running'] } };
+
 it('o PR só mescla depois de confirmar na linha; o que não pode diz o motivo', async () => {
-  const review = (number: number, over: Record<string, unknown>) => ({ provider: 'github', host: 'github.com', repo: 'dono/repo', number, url: '', title: '', author: 'eu',
-    mine: true, review_requested: false, draft: false, state: 'open', source: 'x', source_repo: '', target: 'main', pipeline: 'success', open_threads: 0, conflicts: false,
-    sessions: [], behind: 0, approvals: { state: 'none', need: null, by: [], requested: [], can_approve: false },
-    merge: { can_merge: true, can_auto: false, auto_enabled: false, blockers: [] }, jobs: [], threads: [], files: [], activity: [], ...over });
   routes['GET /api/reviews/detail'] = (_init, url) => json(url!.searchParams.get('number') === '1' ? review(1, {})
-    : review(2, { pipeline: 'running', merge: { can_merge: false, can_auto: true, auto_enabled: false, blockers: ['pipeline_running'] } }));
+    : review(2, runningCi));
   routes['POST /api/reviews/action'] = () => json({ ok: true });
   routes['POST /api/assistant/pendings/pr1/resolve'] = closes('pr1');
   await openInbox([plain('pr1', { link: 'https://github.com/dono/repo/pull/1' }), plain('pr2', { link: 'https://github.com/dono/repo/pull/2' })]);
@@ -1321,6 +1323,47 @@ it('o PR só mescla depois de confirmar na linha; o que não pode diz o motivo',
   await until(() => expect(host.textContent).not.toContain('Título pr1'));
   expect(posts()).toEqual(['/api/reviews/action', '/api/assistant/pendings/pr1/resolve']);
   expect(JSON.parse(String(calls('/api/reviews/action', 'POST')[0][1]?.body))).toMatchObject({ host: 'github.com', repo: 'dono/repo', number: 1, action: 'merge' });
+});
+
+it('o PR com o CI rodando é lido de novo a cada minuto, e o Mesclar aparece sozinho quando fica verde', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let ci: Record<string, unknown> = runningCi;
+  routes['GET /api/reviews/detail'] = async () => { await held; return json(review(1, ci)); };
+  await openInbox([plain('pr1', { link: 'https://github.com/dono/repo/pull/1' })]);
+  // A primeira leitura só responde com o relógio falso ligado: é dela que nasce a contagem do minuto.
+  vi.useFakeTimers();
+  await act(async () => release());
+  await until(() => expect(host.textContent).toContain(m.assistant_inbox_prs_none()));
+  await tap(toggle(m.assistant_inbox_prs_one()));
+  await pass(50_000);
+  expect(calls('/api/reviews/detail')).toHaveLength(1);
+  expect(inSheet(`${m.assistant_inbox_merge()} Título pr1`)).toBeUndefined();
+  ci = {};
+  await pass(15_000);
+  await until(() => expect(inSheet(`${m.assistant_inbox_merge()} Título pr1`)).toBeTruthy());
+  // Pronto para mesclar não é mais lido de novo.
+  await pass(180_000);
+  expect(calls('/api/reviews/detail')).toHaveLength(2);
+});
+
+it('enquanto a leva sai, o evento não relê a lista; o fim dela relê', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  routes['POST /api/assistant/pendings/a/answer'] = async () => { await held; return closes('a')(); };
+  await openInbox([asking('a'), asking('b')]);
+  vi.useFakeTimers();
+  await tap(inSheet('Pode seguir a sessao-a'));
+  await pass(5000);
+  expect(posts()).toEqual(['/api/assistant/pendings/a/answer']);
+  const before = calls('/api/assistant/pendings').length;
+  await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: true, open_cards: 0, inbox: 23, pendings_rev: 1 })));
+  await pass(1000);
+  expect(calls('/api/assistant/pendings')).toHaveLength(before);
+  await act(async () => release());
+  await until(() => expect(calls('/api/assistant/pendings').length).toBeGreaterThan(before));
+  await until(() => expect(host.textContent).not.toContain('Pergunta a?'));
+  expect(host.textContent).toContain('Pergunta b?');
 });
 
 it('os cartões que nenhuma pendência cita ficam no fim, e o ignorar todos só leva esses', async () => {

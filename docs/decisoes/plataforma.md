@@ -1278,6 +1278,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     `POST /pendings/{id}/answer` só entrega, como mensagem do dono, se ela ainda está parada nessa mesma resposta. Andou: 409
     `assistant_ask_moved`, porque a resposta pronta autorizaria outra coisa. O assunto que anda sem pergunta nova perde o `ask`.
   - `stale` é suspeita da rodada, sem prova para fechar: quem tira é o dono, e sai na rodada que não a repete.
+  - A resposta entra pelo `send_as_owner`: o pedido que esperava o dono se encerra como se ele escrevesse na sessão. Duas
+    telas não respondem à mesma pendência, e sessão da bancada não aceita `ask`.
   - Responder, enviar e tirar esperam 5 s no cliente, com Desfazer, e saem um por um; a que falha volta com o erro e
     fica fora do botão do grupo, porque pode ter chegado. Fechar a tela não cancela.
   - PR não tem botão de grupo nem Desfazer: confirma na linha e só mescla com o CI verde, mesmo quando o provedor aceita

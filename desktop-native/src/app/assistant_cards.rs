@@ -43,15 +43,6 @@ impl CardsInbox {
         self.error = None;
         self.undo = None;
     }
-
-    pub fn prune_selected(&mut self) {
-        let Some(Ok(list)) = &self.items.value else {
-            self.selected.clear();
-            return;
-        };
-        let live: HashSet<&str> = list.iter().map(|item| item.card.id.as_str()).collect();
-        self.selected.retain(|id| live.contains(id.as_str()));
-    }
 }
 
 /// Título e subtítulo curtos de um cartão aberto na lista.
@@ -156,7 +147,6 @@ impl Hangar {
                                             this.assistant.unseen_cards.insert(owner.clone(), Some(unseen as usize));
                                         }
                                     }
-                                    this.assistant.cards_inbox.prune_selected();
                                 }
                             }
                             None => {
@@ -203,7 +193,7 @@ impl Hangar {
         if all.is_empty() {
             return;
         }
-        if self.assistant.cards_inbox.selected.len() >= all.len() {
+        if all.iter().all(|id| self.assistant.cards_inbox.selected.contains(id)) {
             self.assistant.cards_inbox.selected.clear();
         } else {
             self.assistant.cards_inbox.selected = all.into_iter().collect();
@@ -304,7 +294,6 @@ impl Hangar {
                     let drop: HashSet<&str> = undo_ids.iter().map(String::as_str).collect();
                     list.retain(|item| !drop.contains(item.card.id.as_str()));
                 }
-                this.assistant.cards_inbox.prune_selected();
                 if !undo_ids.is_empty() {
                     this.assistant.cards_inbox.undo = Some(CardsUndo {
                         dismissal,
@@ -466,13 +455,13 @@ impl Hangar {
         )
     }
 
-    /// Selecionar todos e Ignorar selecionados, para os `total` cartões à vista.
-    pub(super) fn render_cards_toolbar(&self, total: usize, cx: &mut Context<Self>) -> Div {
+    /// Selecionar todos e Ignorar selecionados. A seleção vale só para os cartões à vista: o que saiu da lista não vai junto.
+    pub(super) fn render_cards_toolbar(&self, shown: &[&OpenCardItem], cx: &mut Context<Self>) -> Div {
         let inbox = &self.assistant.cards_inbox;
-        let selected_count = inbox.selected.len();
-        let all_selected = selected_count >= total;
+        let selected_ids: Vec<String> = shown.iter().map(|item| item.card.id.clone()).filter(|id| inbox.selected.contains(id)).collect();
+        let selected_count = selected_ids.len();
+        let all_selected = selected_count >= shown.len();
         let busy = inbox.busy;
-        let selected_ids: Vec<String> = inbox.selected.iter().cloned().collect();
         div()
             .px(px(12.))
             .py(px(8.))
@@ -618,139 +607,12 @@ impl Hangar {
             )
     }
 
-    /// Painel lateral direito de cartões abertos (4 estados: carregando, erro, vazio e lista com seleção + lote).
+    /// Painel lateral direito do Assistente: "Esperando você", ou só os cartões abertos em servidor sem a lista de pendências.
     pub(super) fn render_assistant_cards_drawer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.assistant.cards_inbox.open {
             return None;
         }
-        if self.assistant_supports_inbox() {
-            return Some(self.render_inbox_drawer(window, cx));
-        }
-        let inbox = &self.assistant.cards_inbox;
-        let open_count = inbox.items.ok().map(|l| l.len()).unwrap_or_else(|| self.assistant_open_cards());
-        let all_ids: Vec<String> = inbox.items.ok().map(|l| l.iter().map(|i| i.card.id.clone()).collect()).unwrap_or_default();
-        let busy = inbox.busy;
-        let now = Utc::now();
-
-        let ignore_all_header = all_ids.clone();
-        let header = div()
-            .px(px(14.))
-            .py(px(12.))
-            .border_b_1()
-            .border_color(theme::border())
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(chrome::small_icon(IconName::Lightbulb, 15., theme::accent_text()))
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr_shared("assistant_cards_inbox_title", &[])))
-            .when(open_count > 0, |el| {
-                el.child(
-                    div()
-                        .px(px(6.))
-                        .py(px(1.))
-                        .rounded_full()
-                        .bg(theme::accent_dim())
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::accent_text())
-                        .child(open_count.to_string()),
-                )
-            })
-            .child(div().flex_1())
-            .when(!ignore_all_header.is_empty(), |el| {
-                el.child(
-                    Button::new("assistant-cards-ignore-all")
-                        .small()
-                        .ghost()
-                        .label(tr_shared("assistant_cards_inbox_ignore_all", &[]))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.dismiss_open_cards_batch(ignore_all_header.clone(), cx))),
-                )
-            })
-            .child(
-                chrome::icon_button("assistant-cards-close", IconName::Close, tr("close"), cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_assistant_cards_inbox(cx))),
-            );
-
-        let toolbar = (!all_ids.is_empty()).then(|| self.render_cards_toolbar(all_ids.len(), cx));
-
-        let err_banner = self.render_cards_error();
-
-        let body: AnyElement = match &inbox.items.value {
-            None => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(20.))
-                .text_sm()
-                .text_color(theme::muted())
-                .child(tr("loading"))
-                .into_any_element(),
-            Some(Err(err)) => div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(10.))
-                .p(px(20.))
-                .child(div().text_xs().text_color(theme::warning()).text_center().whitespace_normal().child(err.clone()))
-                .child(
-                    Button::new("assistant-cards-retry")
-                        .small()
-                        .ghost()
-                        .label(tr("retry"))
-                        .on_click(cx.listener(|this, _, _, cx| this.load_assistant_open_cards(false, cx))),
-                )
-                .into_any_element(),
-            Some(Ok(list)) if list.is_empty() => div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .p(px(24.))
-                .child(chrome::small_icon(IconName::Check, 20., theme::faint()))
-                .child(div().text_sm().text_color(theme::muted()).text_center().child(tr_shared("assistant_cards_inbox_empty", &[])))
-                .into_any_element(),
-            Some(Ok(list)) => {
-                let rows = list.iter().map(|item| self.render_open_card(item, now, cx)).collect::<Vec<_>>();
-
-                div()
-                    .id("assistant-cards-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&inbox.scroll)
-                    .p(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .children(rows)
-                    .into_any_element()
-            }
-        };
-
-        Some(
-            div()
-                .id("assistant-cards-drawer")
-                .w(px(380.))
-                .flex_shrink_0()
-                .h_full()
-                .border_l_1()
-                .border_color(theme::border())
-                .bg(theme::chrome())
-                .flex()
-                .flex_col()
-                .child(header)
-                .children(toolbar)
-                .children(err_banner)
-                .child(body)
-                .children(self.render_cards_inbox_undo(cx))
-                .into_any_element(),
-        )
+        Some(self.render_inbox_drawer(window, cx))
     }
 }
 

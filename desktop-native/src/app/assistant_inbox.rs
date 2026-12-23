@@ -1,7 +1,8 @@
 //! "Esperando você": tudo o que está aberto no Assistente numa lista só, agrupado pelo que o dono precisa fazer. Responder,
-//! enviar e tirar esperam `HOLD` antes de sair, com Desfazer; o merge pede confirmação na linha e não volta.
+//! enviar e tirar esperam `UNDO_FOR` antes de sair, com Desfazer; o merge pede confirmação na linha e não volta.
 use super::*;
-use super::pending::parse_pendings;
+use super::pending::{error_line, parse_pendings};
+use super::suggestion::{UNDO_FOR, session_place, undo_toast};
 use super::super::agent_group::{chevron, fold_turn, folding};
 use super::super::links::{change_request, change_request_parts};
 use super::super::reviews::{self, MergeState};
@@ -9,8 +10,6 @@ use crate::i18n::tr_shared;
 use gpui_kit::base::Button as Press;
 use hangar_api::assistant::{OpenCardItem, PENDING_INBOX_API, PendingKind, PendingState};
 
-/// Quanto a resposta, a mensagem e o "tirar" esperam antes de sair.
-const HOLD: Duration = Duration::from_secs(5);
 /// A resposta passa pela sessão, às vezes noutra máquina.
 const SEND_TIMEOUT: u64 = 60;
 const REVIEW_TIMEOUT: u64 = 60;
@@ -48,8 +47,8 @@ enum BatchKind { Answers, Messages, Clear }
 #[derive(Clone, Debug)]
 enum Outgoing { Answer(String), Approve(String), Resolve }
 
-/// O que saiu num clique: espera `HOLD` e vai uma por uma.
-struct Batch { id: u64, kind: BatchKind, rows: Vec<(String, Outgoing)>, owner: String, api: Api, since: Instant, sending: bool }
+/// O que saiu num clique: espera `UNDO_FOR` e vai uma por uma.
+struct Batch { id: u64, kind: BatchKind, rows: Vec<(String, Outgoing)>, owner: String, api: Api, sending: bool }
 
 #[derive(Default)]
 pub(in crate::app) struct Inbox {
@@ -109,9 +108,6 @@ fn answer_label(answer: &str) -> String { crate::conversation::one_line(answer, 
 /// Alguma resposta não cabe no botão: a linha mostra o texto inteiro.
 fn answer_cut(answer: &str) -> bool { answer_label(answer) != answer.trim() }
 
-/// O nome da sessão sem a máquina.
-fn session_name(session: &str) -> &str { session.split_once("::").map_or(session, |(_, name)| name) }
-
 fn waiting(id: String, text: String) -> Div {
     div().flex_shrink_0().flex().items_center().gap(px(7.)).text_size(px(12.5)).text_color(theme::accent_text())
         .child(chrome::Spinner::new(SharedString::from(id), IconName::LoaderCircle, px(13.), theme::accent())).child(text)
@@ -124,21 +120,24 @@ impl Hangar {
     }
 
     /// O que espera o dono: a lista à vista, quando aberta e lida; senão, a contagem do evento.
-    pub(super) fn assistant_waiting(&self) -> Option<usize> {
+    fn assistant_waiting(&self) -> Option<usize> {
         let a = &self.assistant;
-        if a.cards_inbox.open && self.assistant_supports_inbox() && a.inbox.items.ok().is_some() && a.cards_inbox.items.ok().is_some() {
+        if a.cards_inbox.open && a.cards_inbox.items.ok().is_some() && (a.inbox.items.ok().is_some() || !self.assistant_supports_inbox()) {
             return Some(self.inbox_rows().len() + self.loose_cards().len());
         }
         a.inbox_counts.get(a.owner.as_ref()?).copied().flatten()
     }
 
+    /// Lotes saindo mudam a lista a cada item: a releitura do fim basta.
+    pub(super) fn inbox_sending(&self) -> bool { self.assistant.inbox.batches.iter().any(|b| b.sending) }
+
     /// "3 esperando você"; em servidor sem a contagem, os cartões abertos. `None` quando não há nada.
     pub(super) fn assistant_waiting_text(&self) -> Option<String> {
-        match (self.assistant_waiting(), self.assistant_open_cards()) {
-            (Some(0), _) | (None, 0) => None,
-            (Some(n), _) => Some(counted("chip", n)),
-            (None, 1) => Some(tr("assistant_open_cards_1")),
-            (None, n) => Some(tr("assistant_open_cards").replace("{n}", &n.to_string())),
+        match self.assistant_waiting().unwrap_or_else(|| self.assistant_open_cards()) {
+            0 => None,
+            n if self.assistant_supports_inbox() => Some(counted("chip", n)),
+            1 => Some(tr("assistant_open_cards_1")),
+            n => Some(tr("assistant_open_cards").replace("{n}", &n.to_string())),
         }
     }
 
@@ -167,8 +166,6 @@ impl Hangar {
     fn settle_inbox(&mut self, cx: &mut Context<Self>) {
         let Some(list) = self.assistant.inbox.items.ok() else { return };
         let live: HashSet<String> = list.iter().map(|p| p.id.clone()).collect();
-        let loose: HashSet<String> = self.loose_cards().iter().map(|item| item.card.id.clone()).collect();
-        self.assistant.cards_inbox.selected.retain(|id| loose.contains(id));
         let inbox = &mut self.assistant.inbox;
         inbox.expanded.retain(|id| live.contains(id));
         inbox.prs.retain(|id, _| live.contains(id));
@@ -213,9 +210,9 @@ impl Hangar {
         let inbox = &mut self.assistant.inbox;
         inbox.last_batch += 1;
         let id = inbox.last_batch;
-        inbox.batches.push(Batch { id, kind, rows, owner, api, since: Instant::now(), sending: false });
+        inbox.batches.push(Batch { id, kind, rows, owner, api, sending: false });
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HOLD).await;
+            cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |this, cx| this.send_inbox(id, cx));
         }).detach();
         cx.notify();
@@ -235,19 +232,12 @@ impl Hangar {
             let mut done = Vec::with_capacity(rows.len());
             // Uma por uma: a que falha não segura as outras.
             for (pending, what) in rows {
-                let post = |path: Vec<String>, body: Option<Value>| {
-                    let api = &api;
-                    async move {
-                        let path: Vec<&str> = path.iter().map(String::as_str).collect();
-                        api.server_send(reqwest::Method::POST, &path, body, SEND_TIMEOUT).await
-                    }
+                let (path, body) = match &what {
+                    Outgoing::Answer(text) => (["assistant", "pendings", pending.as_str(), "answer"], Some(json!({ "text": text }))),
+                    Outgoing::Approve(card) => (["assistant", "cards", card.as_str(), "approve"], None),
+                    Outgoing::Resolve => (["assistant", "pendings", pending.as_str(), "resolve"], None),
                 };
-                let route = |parts: [&str; 4]| parts.map(str::to_owned).to_vec();
-                let result = match &what {
-                    Outgoing::Answer(text) => post(route(["assistant", "pendings", &pending, "answer"]), Some(json!({ "text": text }))).await,
-                    Outgoing::Approve(card) => post(route(["assistant", "cards", card, "approve"]), None).await,
-                    Outgoing::Resolve => post(route(["assistant", "pendings", &pending, "resolve"]), None).await,
-                };
+                let result = api.server_send(reqwest::Method::POST, &path, body, SEND_TIMEOUT).await;
                 done.push((pending, what, result));
             }
             Ok::<_, Failure>(done)
@@ -332,13 +322,23 @@ impl Hangar {
         cx.notify();
         let id = pending.clone();
         run_no_window(&self.runtime, async move {
+            // O botão pode ter sido desenhado há minutos: o CI verde se confere na hora.
+            let query = [("host", host.as_str()), ("repo", repo.as_str()), ("number", &number.to_string())];
+            let now = MergeState::read(api.server_read(&["reviews", "detail"], &query, REVIEW_TIMEOUT).await?).ok_or_else(|| Failure::local("invalid_response"))?;
+            if !now.open || !now.ready { return Ok(Err(now)); }
             let body = json!({ "host": host, "repo": repo, "number": number, "action": "merge" });
             api.server_send(reqwest::Method::POST, &["reviews", "action"], Some(body), MERGE_TIMEOUT).await?;
-            Ok(api.server_send(reqwest::Method::POST, &["assistant", "pendings", &id, "resolve"], None, TIMEOUT).await)
+            Ok(Ok(api.server_send(reqwest::Method::POST, &["assistant", "pendings", &id, "resolve"], None, TIMEOUT).await))
         }, cx, move |this: &mut Self, result, cx| {
             this.assistant.busy.remove(&format!("merge:{pending}"));
             match result {
-                Ok(closed) => {
+                // Mudou desde a leitura: a linha passa a dizer por que não dá.
+                Ok(Err(now)) => {
+                    let settling = now.settling;
+                    this.assistant.inbox.prs.insert(pending, (Instant::now(), Ok(now)));
+                    if settling { this.recheck_inbox_prs(cx); }
+                }
+                Ok(Ok(closed)) => {
                     if let Err(error) = closed { crate::log_line(&format!("assistant: merged, pending {pending} not closed: {}", error.detail)); }
                     this.assistant.inbox.merged.insert(pending.clone());
                     cx.spawn(async move |this, cx| {
@@ -365,30 +365,23 @@ impl Hangar {
     // ------------------------------------------------------------------------------------------------- desenho
 
     /// O aviso de cada leva que ainda dá para desfazer; também na conversa, com a gaveta fechada.
-    pub(super) fn render_inbox_toasts(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let still = cx.reduce_motion();
-        let batches: Vec<_> = self.assistant.inbox.batches.iter().filter(|b| !b.sending).collect();
-        if !batches.is_empty() && !still { motion::request_frame(window, cx); }
-        batches.into_iter().map(|batch| {
+    pub(super) fn render_inbox_toasts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.assistant.inbox.batches.iter().filter(|b| !b.sending).map(|batch| {
             let id = batch.id;
             let text = counted(match batch.kind { BatchKind::Answers => "sending_answers", BatchKind::Messages => "sending_messages", BatchKind::Clear => "clearing" }, batch.rows.len());
-            let left = 1. - (batch.since.elapsed().as_secs_f32() / HOLD.as_secs_f32()).min(1.);
-            div().id(SharedString::from(format!("assistant-inbox-toast-{id}"))).role(Role::Status).relative().overflow_hidden().mx(px(12.)).mb(px(8.)).h(px(44.)).pl(px(14.)).pr(px(8.))
-                .rounded(px(11.)).bg(theme::elevated()).border_1().border_color(theme::border_strong()).shadow_md().flex().items_center().gap(px(8.))
-                .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(theme::text()).child(text))
-                .child(Button::new(SharedString::from(format!("assistant-inbox-undo-{id}"))).small().ghost().label(tr_shared("assistant_cards_inbox_undo", &[]))
-                    .on_click(cx.listener(move |this, _, _, cx| this.undo_inbox(id, cx))))
-                .when(!still, |el| el.child(div().absolute().left_0().bottom_0().h(px(2.)).w(relative(left)).bg(theme::accent())))
-                .into_any_element()
+            let button = Button::new(SharedString::from(format!("assistant-inbox-undo-{id}"))).on_click(cx.listener(move |this, _, _, cx| this.undo_inbox(id, cx)));
+            div().pb(px(8.)).flex().justify_center().child(undo_toast(&format!("assistant-inbox-toast-{id}"), text, button, cx)).into_any_element()
         }).collect()
     }
 
     pub(super) fn render_inbox_drawer(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let cards = &self.assistant.cards_inbox;
+        let pendings = self.assistant_supports_inbox();
+        let (title, empty) = if pendings { ("assistant_inbox_title", "assistant_inbox_empty") } else { ("assistant_cards_inbox_title", "assistant_cards_inbox_empty") };
         let count = self.assistant_waiting().unwrap_or(0);
         let header = div().h(px(SESSION_HEADER_HEIGHT)).flex_shrink_0().pl(px(16.)).pr(px(10.)).border_b_1().border_color(theme::border()).flex().items_center().gap(px(8.))
             .child(chrome::small_icon(IconName::Lightbulb, 15., theme::accent_text()))
-            .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr_shared("assistant_inbox_title", &[])))
+            .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr_shared(title, &[])))
             .when(count > 0, |el| el.child(div().px(px(6.)).py(px(1.)).rounded_full().bg(theme::accent_dim()).text_size(px(11.)).font_weight(FontWeight::MEDIUM)
                 .text_color(theme::accent_text()).child(count.to_string())))
             .child(div().flex_1())
@@ -401,11 +394,11 @@ impl Hangar {
             middle().child(div().text_xs().text_color(theme::warning_text()).text_center().whitespace_normal().child(error.clone()))
                 .child(Button::new("assistant-cards-retry").small().ghost().label(tr("retry")).on_click(cx.listener(|this, _, _, cx| this.reload_inbox(false, cx))))
                 .into_any_element()
-        } else if self.assistant.inbox.items.value.is_none() || cards.items.value.is_none() {
+        } else if pendings && self.assistant.inbox.items.value.is_none() || cards.items.value.is_none() {
             middle().text_sm().text_color(theme::muted()).child(tr("loading")).into_any_element()
         } else if count == 0 {
             middle().child(chrome::small_icon(IconName::Check, 20., theme::faint()))
-                .child(div().text_sm().text_color(theme::muted()).text_center().child(tr_shared("assistant_inbox_empty", &[]))).into_any_element()
+                .child(div().text_sm().text_color(theme::muted()).text_center().child(tr_shared(empty, &[]))).into_any_element()
         } else {
             self.render_inbox_list(window, cx).into_any_element()
         };
@@ -413,7 +406,7 @@ impl Hangar {
             .child(header)
             .children(self.render_cards_error())
             .child(body)
-            .children(self.render_inbox_toasts(window, cx))
+            .children(self.render_inbox_toasts(cx))
             .children(self.render_cards_inbox_undo(cx))
             .into_any_element()
     }
@@ -442,7 +435,7 @@ impl Hangar {
             list = list.child(label(tr_shared("assistant_cards_inbox_title", &[])).flex().items_center().child(div().flex_1())
                     .child(Button::new("assistant-cards-ignore-all").small().ghost().label(tr_shared("assistant_cards_inbox_ignore_all", &[])).disabled(busy)
                         .on_click(cx.listener(move |this, _, _, cx| this.dismiss_open_cards_batch(all.clone(), cx)))))
-                .child(self.render_cards_toolbar(loose.len(), cx));
+                .child(self.render_cards_toolbar(&loose, cx));
             for item in loose { list = list.child(self.render_open_card(item, now, cx)); }
         }
         list
@@ -517,7 +510,7 @@ impl Hangar {
         let question = pending.ask.as_ref().map(|ask| ask.question.clone());
         let who = pending.who.as_deref().and_then(some);
         let title = match (slot, &pending.ask) {
-            (Slot::Asks, Some(ask)) => session_name(&ask.session).to_owned(),
+            (Slot::Asks, Some(ask)) => session_place(&ask.session, None).1.to_owned(),
             (Slot::Replies, _) => who.clone().unwrap_or_else(|| pending.title.clone()),
             _ => pending.title.clone(),
         };
@@ -561,8 +554,7 @@ impl Hangar {
                 .child(Button::new(id("merge-yes")).small().primary().label(tr_shared("assistant_inbox_merge", &[])).on_click(cx.listener(move |this, _, _, cx| this.merge_inbox_pr(merge.clone(), cx))))
                 .child(Button::new(id("merge-no")).small().ghost().label(tr("cancel")).on_click(cx.listener(|this, _, _, cx| { this.assistant.inbox.confirm = None; cx.notify(); })))
         });
-        let error = self.assistant.card_errors.get(&error_key(&pending.id)).cloned()
-            .map(|text| div().id(id("error")).role(Role::Alert).mt(px(6.)).text_xs().text_color(theme::danger_text()).whitespace_normal().child(text));
+        let error = self.assistant.card_errors.get(&error_key(&pending.id)).cloned().map(|text| error_line(format!("assistant-inbox-error-{}", pending.id), text).mt(px(6.)));
         let turn = fold_turn(format!("assistant-inbox-{}-turn", pending.id), expanded, window, cx);
         let detail = (turn > 0.).then(|| folding(self.render_inbox_detail(slot, pending, cx), turn, DETAIL_MAX_HEIGHT));
         div().px(px(12.)).pt(px(9.)).pb(px(10.)).flex().flex_col().child(row).children(sure).children(error).children(detail)

@@ -15,7 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use hangar_api::assistant::{DismissReason, IntegrationLogo, Opened, source_name};
 
 /// Quanto o aviso do descarte segura o Desfazer.
-const UNDO_FOR: Duration = Duration::from_secs(5);
+pub(super) const UNDO_FOR: Duration = Duration::from_secs(5);
 /// O ✓ do botão antes de o cartão virar "Aberta no …".
 const DONE_FLASH: Duration = Duration::from_millis(700);
 /// A troca de valor de uma parte da frase e a saída do cartão descartado.
@@ -202,6 +202,23 @@ pub(super) fn footer_count_text(tasks: Option<usize>, event: Option<usize>) -> O
         (None, Some(n)) => Some(tr("assistant_open_cards").replace("{n}", &n.to_string())),
         (None, None) => None,
     }
+}
+
+/// O aviso com Desfazer e a barra do tempo (`UNDO_FOR`).
+pub(super) fn undo_toast(id: &str, text: String, button: Button, cx: &App) -> AnyElement {
+    let bar = div().absolute().left_0().bottom_0().h(px(2.)).w_full().bg(theme::accent());
+    let bar = if cx.reduce_motion() { bar.into_any_element() } else {
+        bar.with_animation(SharedString::from(format!("{id}-bar")), Animation::new(UNDO_FOR), |el, t| el.w(relative(1. - t))).into_any_element()
+    };
+    let toast = div().id(SharedString::from(id.to_owned())).relative().overflow_hidden().h(px(42.)).pl(px(16.)).pr(px(8.)).flex().items_center().gap(px(14.))
+        .rounded(px(12.)).bg(theme::popup_fill(theme::raised())).border_1().border_color(theme::glass_border()).shadow(theme::popover_shadow())
+        .role(Role::Status).text_size(px(13.)).text_color(theme::text())
+        .child(text)
+        .child(button.xsmall().ghost().label(tr_shared("assistant_suggest_undo", &[])))
+        .child(bar);
+    if cx.reduce_motion() { return toast.into_any_element(); }
+    div().relative().child(toast).with_animation(SharedString::from(format!("{id}-in")), Animation::new(motion::PAGE_TOAST.duration())
+        .with_easing(motion::ease_out), |el, t| el.opacity(t).top(px(16. * (1. - t)))).into_any_element()
 }
 
 fn undo_text(cards: &[Dismissed]) -> String {
@@ -1019,22 +1036,8 @@ impl Hangar {
     /// O aviso do descarte no pé da conversa, com o Desfazer e a barra do tempo.
     pub(super) fn render_suggestion_undo(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let undo = self.assistant.suggest.undo.as_ref()?;
-        let seq = undo.seq;
-        let bar = div().absolute().left_0().bottom_0().h(px(2.)).w_full().bg(theme::accent());
-        let bar = if cx.reduce_motion() { bar.into_any_element() } else {
-            bar.with_animation(SharedString::from(format!("assistant-undo-bar-{seq}")), Animation::new(UNDO_FOR), |el, t| el.w(relative(1. - t))).into_any_element()
-        };
-        let toast = div().id("assistant-undo").relative().overflow_hidden().h(px(42.)).pl(px(16.)).pr(px(8.)).flex().items_center().gap(px(14.))
-            .rounded(px(12.)).bg(theme::popup_fill(theme::raised())).border_1().border_color(theme::glass_border()).shadow(theme::popover_shadow())
-            .role(Role::Status).text_size(px(13.)).text_color(theme::text())
-            .child(undo_text(&undo.cards))
-            .child(Button::new("assistant-undo-button").xsmall().ghost().label(tr_shared("assistant_suggest_undo", &[]))
-                .on_click(cx.listener(|this, _, _, cx| this.restore_suggestion(cx))))
-            .child(bar);
-        let toast = if cx.reduce_motion() { toast.into_any_element() } else {
-            div().relative().child(toast).with_animation(SharedString::from(format!("assistant-undo-in-{seq}")), Animation::new(motion::PAGE_TOAST.duration())
-                .with_easing(motion::ease_out), |el, t| el.opacity(t).top(px(16. * (1. - t)))).into_any_element()
-        };
+        let button = Button::new("assistant-undo-button").on_click(cx.listener(|this, _, _, cx| this.restore_suggestion(cx)));
+        let toast = undo_toast(&format!("assistant-undo-{}", undo.seq), undo_text(&undo.cards), button, cx);
         Some(div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(toast).into_any_element())
     }
 

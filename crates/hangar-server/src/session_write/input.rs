@@ -1268,6 +1268,16 @@ pub(crate) async fn send_text(st: &AppState, name: &str, text: &str) -> Result<b
     Err(reply["detail"]["code"].as_str().unwrap_or("automatic_send_refused").to_owned())
 }
 
+/// O texto do dono escrito noutra tela do servidor (a resposta a uma pendência do Assistente): entra como o `/input` dele, e
+/// quem esperava por ele fica sabendo.
+pub(crate) async fn send_as_owner(st: &Arc<AppState>, name: &str, text: &str) -> Result<(), String> {
+    let sent_at = crate::state::monitor::wall_now();
+    let (status, reply) = write_input(st, name, text, false).await;
+    if !status.is_success() { return Err(reply["detail"]["code"].as_str().unwrap_or("owner_send_refused").to_owned()); }
+    owner_wrote(st, name, text, sent_at).await;
+    Ok(())
+}
+
 enum Delivery { Queue, Steer, Conversation }
 
 async fn write_input_entry(st: &AppState, name: &str, text: &str, delivery: Delivery) -> ((StatusCode, Value), Option<String>) {

@@ -614,18 +614,17 @@ fn pending_answered_closes_once_with_what_the_owner_said() {
     assert_eq!(store.answered_pending(&pending.id, "Aprovo", now).unwrap_err().code, "assistant_pending_closed");
 }
 
-/// O cartão que a pendência cita é ela mesma na lista: conta uma vez só, e volta a contar quando ela fecha.
 #[test]
-fn pending_inbox_counts_a_linked_card_once() {
+fn pending_linked_card_is_not_loose_while_it_is_open() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");
     let linked = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
     store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap();
     let (first, _) = store.track_pending(Track { reply_card: Some(linked), ..track("slack:C1:1", "2026-12-16T09:00:00Z") }, now).unwrap();
     let (second, _) = store.track_pending(track("slack:C1:2", "2026-12-16T10:00:00Z"), now).unwrap();
-    assert_eq!(store.inbox_count(now).unwrap(), 3, "duas pendências e o cartão solto");
+    assert_eq!(store.loose_card_count().unwrap(), 1, "o cartão citado é a própria pendência");
     let ids: Vec<String> = store.open_pendings(now).unwrap().into_iter().map(|p| p.id).collect();
     assert_eq!(ids, [second.id.clone(), first.id], "da mais nova para a mais velha");
-    store.resolve_pending(&second.id, now).unwrap();
-    assert_eq!(store.inbox_count(now).unwrap(), 2);
+    store.resolve_pending(&ids[1], now).unwrap();
+    assert_eq!(store.loose_card_count().unwrap(), 2, "fechada a pendência, o cartão volta a contar sozinho");
 }

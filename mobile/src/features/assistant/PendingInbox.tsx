@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, AppState, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   assistantInbox, assistantPendingPr, canMergeReview, errorText, getOpenAssistantPendings, getReviewForServer, listOpenAssistantCards, providerName,
-  ASSISTANT_ANSWER_MAX,
+  reviewBlockedText, reviewWaitsOnChecks, ASSISTANT_ANSWER_MAX,
   type AssistantCard, type AssistantInboxGroup, type AssistantPending, type AssistantTaskSuggestion, type Provider, type ReviewDetail, type Server,
 } from '@hangar/core';
 import { mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
@@ -17,14 +17,14 @@ import { haptic } from '../../ui/haptics';
 import { Pill } from '../config/PageHeader';
 import { Notice } from '../machines/parts';
 import { withAlpha } from '../config/colors';
-import { Button, Collapse, Spinner, Tap, usePalette } from './AssistantPageParts';
+import { PendingOrigin } from './AssistantMessage';
+import { Button, Collapse, Spinner, usePalette } from './AssistantPageParts';
 import {
   answerItem, clearItem, flushInbox, forgetRows, goneRows, mergeInboxPr, queueInbox, refreshInbox, replyItem, undoInbox, useInbox,
   type InboxKind, type InboxRow,
 } from './inbox';
-import { useAssistantLive } from './model';
-import { OpenCardRows, OpenCardsToolbar, useOpenCards, type BatchDismissResult } from './OpenCardsList';
-import { pendingWhen } from './page';
+import { counted, useAssistantLive } from './model';
+import { InboxTitle, OpenCardRows, OpenCardsToolbar, useOpenCards, type BatchDismissResult } from './OpenCardsList';
 import { splitSessionRef } from './suggestion';
 import { launchCard, type SuggestionHandlers } from './SuggestionCard';
 import { cardSends, currentLaunch, useSuggestionState } from './suggestionState';
@@ -44,18 +44,20 @@ const NO_ROWS: Readonly<Record<string, InboxRow>> = {};
 const TOAST_STEP = 56;
 // Resposta mais longa que isto vai embaixo do texto, inteira: o rótulo é o que será enviado.
 const SHORT_ANSWER = 18;
+/** De quanto em quanto tempo o PR com o CI rodando é lido de novo. */
+const PR_RECHECK_MS = 60_000;
 
 const SENDING: Record<InboxKind, (count: number) => string> = {
-  answers: (count) => (count === 1 ? m.assistant_inbox_sending_answers_one() : m.assistant_inbox_sending_answers_many({ count })),
-  messages: (count) => (count === 1 ? m.assistant_inbox_sending_messages_one() : m.assistant_inbox_sending_messages_many({ count })),
-  clear: (count) => (count === 1 ? m.assistant_inbox_clearing_one() : m.assistant_inbox_clearing_many({ count })),
+  answers: (count) => counted(count, m.assistant_inbox_sending_answers_one, m.assistant_inbox_sending_answers_many),
+  messages: (count) => counted(count, m.assistant_inbox_sending_messages_one, m.assistant_inbox_sending_messages_many),
+  clear: (count) => counted(count, m.assistant_inbox_clearing_one, m.assistant_inbox_clearing_many),
 };
 
 /** A tirada some na hora; a resposta fica na linha até sair. */
 const hidden = (row: InboxRow | undefined) => row?.phase === 'gone' || (!!row && 'kind' in row && row.kind === 'clear');
 
 /** "Esperando você": todas as pendências abertas, pela ação que o dono precisa fazer, e os cartões que nenhuma cita. */
-export function PendingInbox({ server, handlers, onBatchDismissed }: {
+export const PendingInbox = memo(function PendingInbox({ server, handlers, onBatchDismissed }: {
   server: Server; handlers: InboxHandlers; onBatchDismissed: (result: BatchDismissResult) => void;
 }) {
   const { theme } = useUnistyles();
@@ -71,9 +73,15 @@ export function PendingInbox({ server, handlers, onBatchDismissed }: {
   const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
   const pendingsRev = useAssistantLive((s) => s.byServer[server.id]?.pendingsRev ?? 0);
   const settled = useInbox((s) => s.settled[server.id] ?? 0);
-  useEffect(() => { void load(); }, [load, changes, pendingsRev, settled]);
-
   const serverId = server.id;
+  const asked = useRef(false);
+  useEffect(() => {
+    // Cada resposta que sai muda a lista: a releitura é uma só, no fim da leva.
+    if (asked.current && useInbox.getState().sending[serverId]) return;
+    asked.current = true;
+    void load();
+  }, [load, serverId, changes, pendingsRev, settled]);
+
   useEffect(() => {
     useInbox.setState({ shown: serverId });
     // Em segundo plano o relógio do app para: o que esperava o prazo sai antes.
@@ -91,16 +99,14 @@ export function PendingInbox({ server, handlers, onBatchDismissed }: {
   const inbox = useMemo(() => (pendings && items ? assistantInbox(pendings, items) : null), [pendings, items]);
   const byId = useMemo(() => new Map((items ?? []).map((x) => [x.card.id, x.card])), [items]);
 
-  const rowOf = (p: AssistantPending) => {
+  const rowOf = useCallback((p: AssistantPending) => {
     const row = rows[p.id];
     return row?.phase === 'error' && row.updatedAt !== p.updated_at ? undefined : row;
-  };
-  const listed = (group: AssistantInboxGroup) => inbox?.[group].filter((p) => !hidden(rowOf(p))) ?? [];
-  const asks = listed('asks');
-  const replies = listed('replies');
-  const prs = listed('prs');
-  const stale = listed('stale');
-  const singles = listed('singles');
+  }, [rows]);
+  const { asks, replies, prs, stale, singles } = useMemo(() => {
+    const listed = (group: AssistantInboxGroup) => inbox?.[group].filter((p) => !hidden(rowOf(p))) ?? [];
+    return { asks: listed('asks'), replies: listed('replies'), prs: listed('prs'), stale: listed('stale'), singles: listed('singles') };
+  }, [inbox, rowOf]);
   const loose = inbox?.loose ?? [];
   const total = asks.length + replies.length + prs.length + stale.length + singles.length + loose.length;
   // A que falhou não volta no lote: pode ter chegado, ou a sessão já andou.
@@ -116,13 +122,7 @@ export function PendingInbox({ server, handlers, onBatchDismissed }: {
 
   return <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.wrap}>
     <View style={styles.header}>
-      <View style={styles.titleRow}>
-        <Icon name="Lightbulb" size={18} color={theme.tokens.accent.base} />
-        <Text style={styles.title} accessibilityRole="header">{m.assistant_inbox_title()}</Text>
-        {total ? <View style={[styles.countPill, { backgroundColor: withAlpha(theme.tokens.accent.base, 0.14) }]}>
-          <Text style={[styles.countText, { color: theme.tokens.accent.base }]}>{total}</Text>
-        </View> : null}
-      </View>
+      <InboxTitle title={m.assistant_inbox_title()} count={total} />
       {error ? <Notice text={error} error /> : null}
       {error && inbox ? <View style={styles.actions}><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></View> : null}
     </View>
@@ -135,32 +135,32 @@ export function PendingInbox({ server, handlers, onBatchDismissed }: {
     </View> : <ScrollView keyboardShouldPersistTaps="handled"
       contentContainerStyle={[styles.list, { paddingBottom: theme.base.space[4] + batches.length * TOAST_STEP }]}>
       {asks.length ? <Group {...group('asks')} icon="MessageCircle" tint={theme.tokens.status.warning} hint={m.assistant_inbox_asks_hint()}
-        title={asks.length === 1 ? m.assistant_inbox_asks_one() : m.assistant_inbox_asks_many({ count: asks.length })}
+        title={counted(asks.length, m.assistant_inbox_asks_one, m.assistant_inbox_asks_many)}
         action={asksIdle.length ? <Button kind="primary"
-          label={asksIdle.length === 1 ? m.assistant_inbox_answer_one() : m.assistant_inbox_answer_many({ count: asksIdle.length })}
+          label={counted(asksIdle.length, m.assistant_inbox_answer_one, m.assistant_inbox_answer_many)}
           onPress={() => queueInbox(serverId, 'answers', asksIdle.map((p) => answerItem(server, p, p.ask!.answers[0])))} /> : null}>
         {asks.map((p) => <AskRow key={p.id} server={server} pending={p} row={rowOf(p)} handlers={handlers} />)}
       </Group> : null}
       {replies.length ? <Group {...group('replies')} icon="Send" tint={theme.tokens.accent.base} hint={m.assistant_inbox_replies_hint()}
-        title={replies.length === 1 ? m.assistant_inbox_replies_one() : m.assistant_inbox_replies_many({ count: replies.length })}
+        title={counted(replies.length, m.assistant_inbox_replies_one, m.assistant_inbox_replies_many)}
         action={repliesIdle.length ? <Button kind="primary"
-          label={repliesIdle.length === 1 ? m.assistant_inbox_send_one() : m.assistant_inbox_send_many({ count: repliesIdle.length })}
+          label={counted(repliesIdle.length, m.assistant_inbox_send_one, m.assistant_inbox_send_many)}
           onPress={() => queueInbox(serverId, 'messages', repliesIdle.map(reply))} /> : null}>
         {replies.map((p) => {
           const title = p.who ?? p.title;
           return <InboxLine key={p.id} title={title} body={p.who ? p.title : undefined} row={rowOf(p)}
-            action={<RowButton label={m.assistant_inbox_send_one()} title={title} onPress={() => queueInbox(serverId, 'messages', [reply(p)])} />}
+            action={<Button {...inLine(m.assistant_inbox_send_one(), title)} onPress={() => queueInbox(serverId, 'messages', [reply(p)])} />}
             detail={<PendingDetail pending={p} title={title} handlers={handlers} draft={draftOf(byId.get(p.reply_card!))} />} />;
         })}
       </Group> : null}
       {prs.length ? <PrGroup {...group('prs')} server={server} prs={prs} rowOf={rowOf} handlers={handlers} onClear={(p) => clear([p])} /> : null}
       {stale.length ? <Group {...group('stale')} icon="Eraser" tint={theme.tokens.status.success} hint={m.assistant_inbox_stale_hint()}
-        title={stale.length === 1 ? m.assistant_inbox_stale_one() : m.assistant_inbox_stale_many({ count: stale.length })}
+        title={counted(stale.length, m.assistant_inbox_stale_one, m.assistant_inbox_stale_many)}
         action={staleIdle.length ? <Button kind="primary"
-          label={staleIdle.length === 1 ? m.assistant_inbox_clear_one() : m.assistant_inbox_clear_many({ count: staleIdle.length })}
+          label={counted(staleIdle.length, m.assistant_inbox_clear_one, m.assistant_inbox_clear_many)}
           onPress={() => clear(staleIdle)} /> : null}>
         {stale.map((p) => <InboxLine key={p.id} title={p.title} body={p.stale} row={rowOf(p)}
-          action={<RowButton label={m.assistant_inbox_clear_one()} title={p.title} onPress={() => clear([p])} />}
+          action={<Button {...inLine(m.assistant_inbox_clear_one(), p.title)} onPress={() => clear([p])} />}
           detail={<PendingDetail pending={p} title={p.title} handlers={handlers} />} />)}
       </Group> : null}
       {singles.length ? <Text style={styles.section} accessibilityRole="header">{m.assistant_inbox_singles()}</Text> : null}
@@ -177,7 +177,7 @@ export function PendingInbox({ server, handlers, onBatchDismissed }: {
     </View>)}
     <View style={{ height: insets.bottom }} />
   </KeyboardAvoidingView>;
-}
+});
 
 /** O texto que sai no envio, montado pelo servidor. */
 const draftOf = (card: AssistantCard | undefined) => (card?.type === 'action' ? card.preview : undefined);
@@ -206,20 +206,13 @@ function Group({ icon, tint, title, hint, action, open, onToggle, children }: {
   </View>;
 }
 
-/** Botão da linha: o rótulo inteiro, porque na resposta ele é o texto enviado, e o nome falado diz de qual linha é. */
-function RowButton({ label, title, onPress, primary, busy }: { label: string; title: string; onPress: () => void; primary?: boolean; busy?: boolean }) {
-  const p = usePalette();
-  return <Tap onPress={onPress} disabled={busy} label={`${label} ${title}`} hitSlop={4}
-    style={[styles.rowBtn, primary ? { backgroundColor: p.acc, borderColor: p.acc } : { backgroundColor: p.s2, borderColor: p.line2 }]}>
-    {busy ? <Spinner size={12} /> : null}
-    <Text style={[styles.rowBtnText, { color: primary ? p.onAcc : p.ink }]}>{label}</Text>
-  </Tap>;
-}
+/** O botão da linha mostra o rótulo inteiro, porque na resposta ele é o texto enviado, e o nome falado diz de qual linha é. */
+const inLine = (label: string, title: string) => ({ label, a11yLabel: `${label} ${title}`, wrap: true });
 
 /** O andamento no lugar do botão; `null` quando a linha está livre. */
 function progressOf(row: InboxRow | undefined): { text: string; done: boolean } | null {
   switch (row?.phase) {
-    case 'waiting': case 'sending': return { text: m.assistant_inbox_waiting_send(), done: false };
+    case 'waiting': return { text: m.assistant_inbox_waiting_send(), done: false };
     case 'merging': return { text: m.assistant_inbox_merging(), done: false };
     case 'merged': return { text: m.assistant_inbox_merged(), done: true };
     default: return null;
@@ -260,19 +253,16 @@ function PendingDetail({ pending: p, title, handlers, draft, children }: {
   pending: AssistantPending; title: string; handlers: InboxHandlers; draft?: string; children?: ReactNode;
 }) {
   const c = usePalette();
-  const source = handlers.suggestion.sourceName(p.source);
-  const when = pendingWhen(p.at);
   const link = p.link;
   const pr = assistantPendingPr(p);
   const session = p.ask?.session ?? p.session;
   return <View style={styles.detail}>
-    <Text style={styles.tag}>{p.who ? m.assistant_pending_tag_who({ source, who: p.who, when }) : m.assistant_pending_tag({ source, when })}</Text>
-    {p.quote ? <View style={[styles.quote, { borderLeftColor: c.line2 }]}><Text selectable style={styles.quoteText}>{p.quote}</Text></View> : null}
+    <PendingOrigin pending={p} sourceName={handlers.suggestion.sourceName} />
     {draft ? <Text selectable style={[styles.draft, { backgroundColor: c.canvas }]}>{draft}</Text> : null}
     <View style={styles.actions}>
-      {pr && link ? <RowButton label={m.assistant_inbox_open_pr()} title={title} onPress={() => openTextLink(link)} /> : null}
-      {session ? <RowButton label={m.assistant_inbox_open_session()} title={title} onPress={() => handlers.onOpenSession(session)} />
-        : link && !pr ? <RowButton label={m.assistant_inbox_open_session()} title={title} onPress={() => openTextLink(link)} /> : null}
+      {pr && link ? <Button {...inLine(m.assistant_inbox_open_pr(), title)} onPress={() => openTextLink(link)} /> : null}
+      {session ? <Button {...inLine(m.assistant_inbox_open_session(), title)} onPress={() => handlers.onOpenSession(session)} />
+        : link && !pr ? <Button {...inLine(m.assistant_inbox_open_session(), title)} onPress={() => openTextLink(link)} /> : null}
       {children}
     </View>
   </View>;
@@ -286,13 +276,13 @@ function AskRow({ server, pending, row, handlers }: { server: Server; pending: A
   const answer = ask.answers[0];
   const title = splitSessionRef(ask.session).name;
   const send = (text: string) => queueInbox(server.id, 'answers', [answerItem(server, pending, text)]);
-  const button = <RowButton label={answer} title={title} onPress={() => send(answer)} />;
+  const button = <Button {...inLine(answer, title)} onPress={() => send(answer)} />;
   const short = answer.length <= SHORT_ANSWER;
   return <InboxLine title={title} body={ask.question} row={row} action={short ? button : null}
     below={short ? null : <View style={styles.actions}>{button}</View>}
     detail={<>
       <PendingDetail pending={pending} title={title} handlers={handlers}>
-        {other === null && !progressOf(row) ? <RowButton label={m.assistant_inbox_other_answer()} title={title} onPress={() => setOther('')} /> : null}
+        {other === null && !progressOf(row) ? <Button {...inLine(m.assistant_inbox_other_answer(), title)} onPress={() => setOther('')} /> : null}
       </PendingDetail>
       {other !== null && !progressOf(row) ? <View style={styles.other}>
         <TextInput multiline autoFocus value={other} onChangeText={setOther} maxLength={ASSISTANT_ANSWER_MAX}
@@ -329,12 +319,12 @@ function SingleCard({ server, pending: p, row, reply, task: card, handlers, onCl
     <InboxLine first title={p.title} body={p.ask?.question} note={p.ask ? undefined : p.why} row={row}
       error={launch?.phase === 'error' ? launch.error : undefined}
       below={<View style={styles.actions}>
-        {answers.map((answer) => <RowButton key={answer} label={answer} title={p.title}
+        {answers.map((answer) => <Button key={answer} {...inLine(answer, p.title)}
           onPress={() => queueInbox(server.id, 'answers', [answerItem(server, p, answer)])} />)}
-        {task ? <RowButton label={sends ? m.assistant_suggest_send() : m.assistant_start()} title={p.title} onPress={() => start(task)}
+        {task ? <Button {...inLine(sends ? m.assistant_suggest_send() : m.assistant_start(), p.title)} onPress={() => start(task)}
           busy={launch?.phase === 'busy' || launch?.phase === 'done'} />
-          : session && !answers.length ? <RowButton label={m.assistant_inbox_open_session()} title={p.title} onPress={() => handlers.onOpenSession(session)} /> : null}
-        <RowButton label={m.assistant_pending_done()} title={p.title} onPress={onClear} />
+          : session && !answers.length ? <Button {...inLine(m.assistant_inbox_open_session(), p.title)} onPress={() => handlers.onOpenSession(session)} /> : null}
+        <Button {...inLine(m.assistant_pending_done(), p.title)} onPress={onClear} />
       </View>}
       detail={<>
         {task ? <View style={styles.detail}>
@@ -344,7 +334,7 @@ function SingleCard({ server, pending: p, row, reply, task: card, handlers, onCl
           </Text> : null}
         </View> : null}
         <PendingDetail pending={p} title={p.title} handlers={handlers} draft={draft}>
-          {draft && p.reply_card && !progressOf(row) ? <RowButton label={m.assistant_inbox_send_one()} title={p.title}
+          {draft && p.reply_card && !progressOf(row) ? <Button {...inLine(m.assistant_inbox_send_one(), p.title)}
             onPress={() => queueInbox(server.id, 'messages', [replyItem(server, p, p.reply_card!)])} /> : null}
         </PendingDetail>
       </>} />
@@ -352,21 +342,7 @@ function SingleCard({ server, pending: p, row, reply, task: card, handlers, onCl
 }
 
 type PrRead = 'loading' | { detail: ReviewDetail } | { error: string };
-const BLOCKERS: Record<string, () => string> = {
-  not_open: m.native_review_block_not_open, draft: m.native_review_block_draft, conflict: m.native_review_block_conflict,
-  pipeline_failed: m.native_review_block_pipeline_failed, pipeline_running: m.native_review_block_pipeline_running,
-  changes_requested: m.native_review_block_changes_requested, approval_required: m.native_review_block_approval_required,
-  threads_open: m.native_review_block_threads_open, behind: m.native_review_block_behind, checking: m.native_review_block_checking,
-  not_allowed: m.native_review_block_not_allowed, blocked: m.native_review_block_blocked,
-};
-function blockedText(detail: ReviewDetail): string {
-  const codes = new Set(detail.merge.blockers);
-  // O provedor pode aceitar o merge com o CI rodando ou falho; o app não, e diz por quê.
-  if (detail.pipeline === 'running' || detail.pipeline === 'pending') codes.add('pipeline_running');
-  if (detail.pipeline === 'failed') codes.add('pipeline_failed');
-  if (!codes.size) codes.add('checking');
-  return m.native_review_blocked({ motivos: [...codes].map((code) => (BLOCKERS[code] ?? m.native_review_block_blocked)()).join(', ') });
-}
+const detailOf = (read: PrRead | undefined) => (read && read !== 'loading' && 'detail' in read ? read.detail : null);
 
 /** Os PRs: cada um é lido agora no provedor, e o merge é sempre um por um. */
 function PrGroup({ server, prs, rowOf, handlers, onClear, open, onToggle }: {
@@ -375,31 +351,37 @@ function PrGroup({ server, prs, rowOf, handlers, onClear, open, onToggle }: {
 }) {
   const { theme } = useUnistyles();
   const [reads, setReads] = useState<Record<string, PrRead>>({});
-  const read = useCallback(async (p: AssistantPending) => {
+  // `quiet`: a linha fica como está até a resposta chegar.
+  const read = useCallback(async (p: AssistantPending, quiet = false) => {
     const target = assistantPendingPr(p);
     if (!target) return;
     const put = (next: PrRead) => setReads((r) => ({ ...r, [p.id]: next }));
-    put('loading');
+    if (!quiet) put('loading');
     try { put({ detail: await getReviewForServer(server, target) }); } catch (e) { put({ error: errorText(e) }); }
   }, [server]);
-  // Lido uma vez por PR e de novo depois de cada falha nossa: o merge sem confirmação pode ter acontecido.
-  const asked = useRef(new Map<string, InboxRow | null>());
-  useEffect(() => {
-    for (const p of prs) {
-      const row = rowOf(p);
-      const failed = row?.phase === 'error' ? row : null;
-      const before = asked.current.get(p.id);
-      if (before !== undefined && (!failed || before === failed)) continue;
-      asked.current.set(p.id, failed);
-      void read(p);
-    }
+  useEffect(() => { for (const p of prs) if (!reads[p.id]) void read(p); }, [prs, reads, read]);
+  // O botão de mesclar aparece sozinho quando o CI fica verde. A leitura que falhou também entra, senão uma queda de rede a pararia.
+  const pending = prs.filter((p) => {
+    const state = reads[p.id];
+    const detail = detailOf(state);
+    return detail ? reviewWaitsOnChecks(detail) : !!state && state !== 'loading';
   });
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const waits = pending.length > 0;
+  useEffect(() => {
+    if (!waits) return;
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') for (const p of pendingRef.current) void read(p, true);
+    }, PR_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [waits, read]);
   const states = prs.map((p) => reads[p.id] ?? 'loading');
-  const ready = states.filter((s) => s !== 'loading' && 'detail' in s && canMergeReview(s.detail)).length;
+  const ready = states.map(detailOf).filter((detail) => detail && canMergeReview(detail)).length;
   const hint = states.includes('loading') ? m.assistant_inbox_prs_checking()
-    : ready === 0 ? m.assistant_inbox_prs_none() : ready === 1 ? m.assistant_inbox_prs_ready_one() : m.assistant_inbox_prs_ready_many({ count: ready });
+    : ready === 0 ? m.assistant_inbox_prs_none() : counted(ready, m.assistant_inbox_prs_ready_one, m.assistant_inbox_prs_ready_many);
   return <Group open={open} onToggle={onToggle} icon="GitMerge" tint={theme.tokens.accent.base} hint={hint}
-    title={prs.length === 1 ? m.assistant_inbox_prs_one() : m.assistant_inbox_prs_many({ count: prs.length })}>
+    title={counted(prs.length, m.assistant_inbox_prs_one, m.assistant_inbox_prs_many)}>
     {prs.map((p, i) => <PrRow key={p.id} server={server} pending={p} read={states[i]} row={rowOf(p)} handlers={handlers}
       onRetry={() => void read(p)} onClear={() => onClear(p)} />)}
   </Group>;
@@ -409,25 +391,26 @@ function PrRow({ server, pending: p, read, row, handlers, onRetry, onClear }: {
   server: Server; pending: AssistantPending; read: PrRead; row?: InboxRow; handlers: InboxHandlers; onRetry: () => void; onClear: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
-  const detail = read !== 'loading' && 'detail' in read ? read.detail : null;
+  const detail = detailOf(read);
   const ready = !!detail && canMergeReview(detail);
   const closed = !!detail && detail.state !== 'open';
   const merge = () => {
     const target = assistantPendingPr(p);
     setConfirming(false);
-    if (target) void mergeInboxPr(server, p, target);
+    // Sem confirmação o merge pode ter acontecido: o PR relido diz.
+    if (target) void mergeInboxPr(server, p, target).finally(onRetry);
   };
   return <InboxLine title={p.title} row={row} error={read !== 'loading' && 'error' in read ? read.error : undefined}
     body={!detail ? read === 'loading' ? m.assistant_inbox_prs_checking() : undefined
-      : closed ? m.assistant_inbox_pr_done() : ready ? m.native_review_ready() : blockedText(detail)}
-    action={closed ? <RowButton label={m.assistant_inbox_clear_one()} title={p.title} onPress={onClear} />
-      : ready ? confirming ? null : <RowButton label={m.assistant_inbox_merge()} title={p.title} onPress={() => setConfirming(true)} />
-      : read !== 'loading' && 'error' in read ? <RowButton label={m.assistant_retry()} title={p.title} onPress={onRetry} /> : null}
+      : closed ? m.assistant_inbox_pr_done() : ready ? m.native_review_ready() : reviewBlockedText(detail)}
+    action={closed ? <Button {...inLine(m.assistant_inbox_clear_one(), p.title)} onPress={onClear} />
+      : ready ? confirming ? null : <Button {...inLine(m.assistant_inbox_merge(), p.title)} onPress={() => setConfirming(true)} />
+      : read !== 'loading' && 'error' in read ? <Button {...inLine(m.assistant_retry(), p.title)} onPress={onRetry} /> : null}
     below={confirming && ready && detail ? <View style={styles.confirm} accessibilityLiveRegion="polite">
       <Text style={styles.confirmText}>{m.assistant_inbox_merge_confirm({ branch: detail.target })}</Text>
       <View style={[styles.actions, styles.end]}>
         <Button kind="ghost" label={m.comum_cancelar()} onPress={() => setConfirming(false)} />
-        <RowButton primary label={m.assistant_inbox_merge()} title={p.title} onPress={merge} />
+        <Button kind="primary" {...inLine(m.assistant_inbox_merge(), p.title)} onPress={merge} />
       </View>
     </View> : null}
     detail={<PendingDetail pending={p} title={p.title} handlers={handlers} />} />;
@@ -436,10 +419,6 @@ function PrRow({ server, pending: p, read, row, handlers, onRetry, onClear }: {
 const styles = StyleSheet.create((theme) => ({
   wrap: { flex: 1, paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[3] },
   header: { gap: theme.base.space[2], paddingBottom: theme.base.space[3] },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
-  title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
-  countPill: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.full },
-  countText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[6] },
   muted: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary, textAlign: 'center' },
   list: { gap: theme.base.space[2] },
@@ -459,12 +438,8 @@ const styles = StyleSheet.create((theme) => ({
   error: { fontSize: theme.base.text.xs },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   end: { justifyContent: 'flex-end' },
-  rowBtn: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minHeight: 36, paddingHorizontal: theme.base.space[3],
-    paddingVertical: theme.base.space[1.5], borderRadius: theme.base.radius.sm, borderWidth: 1 },
-  rowBtnText: { flexShrink: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   detail: { gap: theme.base.space[2], paddingTop: theme.base.space[1] },
   tag: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
-  quote: { borderLeftWidth: 2, paddingLeft: theme.base.space[2] },
   quoteText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   draft: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary, borderRadius: theme.base.radius.sm, padding: theme.base.space[2] },
   input: { borderWidth: 1, minHeight: 88, textAlignVertical: 'top' },

@@ -151,6 +151,22 @@ export function useOpenCards(server: Server, onBatchDismissed: (result: BatchDis
 }
 type OpenCards = ReturnType<typeof useOpenCards>;
 
+/** O título da folha com quantos itens ela tem. */
+export function InboxTitle({ title, count }: { title: string; count: number }) {
+  const { theme } = useUnistyles();
+  return (
+    <View style={styles.titleRow}>
+      <Icon name="Lightbulb" size={18} color={theme.tokens.accent.base} />
+      <Text style={styles.title} accessibilityRole="header">{title}</Text>
+      {count > 0 ? (
+        <View style={[styles.countPill, { backgroundColor: withAlpha(theme.tokens.accent.base, 0.14) }]}>
+          <Text style={[styles.countText, { color: theme.tokens.accent.base }]}>{count}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /** Selecionar todos, ignorar os escolhidos e ignorar todos, entre os cartões que a tela mostra. */
 export function OpenCardsToolbar({ state, items }: { state: OpenCards; items: readonly OpenAssistantCard[] }) {
   const allIds = items.map((x) => x.card.id);
@@ -257,6 +273,10 @@ export function OpenCardRows({ state, items }: { state: OpenCards; items: readon
 }
 
 const styles = StyleSheet.create((theme) => ({
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
+  title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  countPill: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.full },
+  countText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] },
   toolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[2], padding: theme.base.space[3], borderRadius: theme.base.radius.lg, borderWidth: 1 },
   checkHit: { minWidth: theme.base.space[8], minHeight: theme.base.space[8], alignItems: 'center', justifyContent: 'center' },

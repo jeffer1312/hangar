@@ -16443,7 +16443,7 @@
   "assistant_inbox_clearing_many": "{count} pendências tiradas da lista.",
   "assistant_inbox_waiting_send": "enviando",
   "assistant_inbox_err_moved": "A sessão já andou depois dessa pergunta. Abra a conversa antes de responder.",
-  "assistant_inbox_err_gone": "A sessão foi fechada.",
+  "assistant_inbox_err_gone": "A sessão foi fechada ou mudou de nome.",
   "assistant_inbox_err_refused": "A sessão não aceitou a mensagem agora.",
   "assistant_inbox_err_unreadable": "Não deu para conferir a sessão agora. Tente de novo.",
   "assistant_inbox_err_uncertain": "A outra máquina não confirmou. Confira na sessão antes de repetir.",

@@ -46,6 +46,31 @@ export function canMergeReview(review: ReviewDetail): boolean {
   return review.state === 'open' && !review.draft && review.conflicts !== true && review.merge.can_merge
     && (review.pipeline == null || review.pipeline === 'success' || review.pipeline === 'skipped');
 }
+const REVIEW_BLOCKERS: Record<string, () => string> = {
+  not_open: m.native_review_block_not_open, draft: m.native_review_block_draft, conflict: m.native_review_block_conflict,
+  pipeline_failed: m.native_review_block_pipeline_failed, pipeline_running: m.native_review_block_pipeline_running,
+  changes_requested: m.native_review_block_changes_requested, approval_required: m.native_review_block_approval_required,
+  threads_open: m.native_review_block_threads_open, behind: m.native_review_block_behind, checking: m.native_review_block_checking,
+  not_allowed: m.native_review_block_not_allowed, blocked: m.native_review_block_blocked,
+};
+/** O provedor pode aceitar o merge com o CI rodando ou falho; o `canMergeReview` não, e o motivo entra aqui. */
+function reviewBlockerCodes(review: ReviewDetail): string[] {
+  const codes = new Set(review.merge.blockers.map((code) => (code in REVIEW_BLOCKERS ? code : 'blocked')));
+  if (review.pipeline === 'running' || review.pipeline === 'pending') codes.add('pipeline_running');
+  if (review.pipeline === 'failed' || review.pipeline === 'canceled') codes.add('pipeline_failed');
+  return codes.size ? [...codes] : ['checking'];
+}
+/** Por que a revisão ainda não pode ser mesclada. */
+export const reviewBlockedText = (review: ReviewDetail): string =>
+  m.native_review_blocked({ motivos: reviewBlockerCodes(review).map((code) => REVIEW_BLOCKERS[code]()).join(', ') });
+/** O CI roda ou o provedor confere: o motivo sai sozinho, e vale ler de novo. */
+export const reviewWaitsOnChecks = (review: ReviewDetail): boolean => review.state === 'open' && !canMergeReview(review)
+  && reviewBlockerCodes(review).some((code) => code === 'pipeline_running' || code === 'checking');
+/** Só a recusa clara (4xx) diz que a ação não aconteceu. */
+export function reviewActionErrorText(e: unknown): string {
+  const status = Number((e as { status?: unknown } | null)?.status);
+  return status >= 400 && status < 500 && e instanceof Error ? e.message : m.mobile_review_action_uncertain();
+}
 export function reviewNeedsAttention(review: ReviewSummary): boolean {
   return review.state === 'open' && (review.review_requested || review.mine
     && (review.pipeline === 'failed' || review.conflicts === true || (review.open_threads ?? 0) > 0));
@@ -105,10 +130,7 @@ export async function reviewActionForServer(server: Server, target: ReviewTarget
   if (action === 'merge' || action === 'auto_merge') {
     const detail = await getReviewForServer(server, target);
     const allowed = action === 'merge' ? canMergeReview(detail) : detail.state === 'open' && !detail.draft && detail.merge.can_auto && !detail.merge.auto_enabled;
-    if (!allowed) {
-      const reason = detail.pipeline === 'running' || detail.pipeline === 'pending' ? m.native_review_block_pipeline_running() : m.native_review_block_checking();
-      throw Object.assign(new Error(m.native_review_blocked({ motivos: reason })), { status: 409, code: 'review_not_ready' });
-    }
+    if (!allowed) throw Object.assign(new Error(reviewBlockedText(detail)), { status: 409, code: 'review_not_ready' });
   }
   if (!current()) throw changed();
   const result = await apiFetchForServer<{ ok: boolean }>(server, '/api/reviews/action', {

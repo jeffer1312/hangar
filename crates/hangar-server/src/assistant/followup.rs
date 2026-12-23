@@ -322,6 +322,8 @@ pub(super) enum NotAsking {
     /// A lista desta ou da outra máquina não respondeu.
     Unreadable,
     Gone,
+    /// Sessão da bancada: um recado muda o que ela mede.
+    Bench,
     /// Trabalha, tem fila, ou espera num formulário, menu ou permissão: um recado não responde.
     Busy,
 }
@@ -337,6 +339,7 @@ pub(super) async fn asking(st: &Arc<AppState>, target: &str) -> Result<String, N
 }
 
 fn asked(row: &SessionRow) -> Result<String, NotAsking> {
+    if row.bench_env.is_some() { return Err(NotAsking::Bench); }
     look(None, row).and_then(|(_, key)| key.strip_prefix("reply:").map(str::to_owned)).ok_or(NotAsking::Busy)
 }
 

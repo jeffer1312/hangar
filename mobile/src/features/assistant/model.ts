@@ -150,6 +150,8 @@ export const assistantDraft = (serverId: string) => useAssistantSnapshot.getStat
 export function patchAssistantDraft(serverId: string, patch: Partial<AssistantDraft>): void {
   useAssistantSnapshot.setState((s) => ({ drafts: { ...s.drafts, [serverId]: { ...(s.drafts[serverId] ?? EMPTY_DRAFT), ...patch } } }));
 }
+/** A frase no singular ou no plural, pela contagem. */
+export const counted = (count: number, one: () => string, many: (p: { count: number }) => string) => (count === 1 ? one() : many({ count }));
 export const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 export const errorCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
 export const errorStatus = (e: unknown) => (e as { status?: unknown } | null)?.status;

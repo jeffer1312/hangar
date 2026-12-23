@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  answerAssistantPending, approveAssistantCard, assistantInboxErrorText, resolveAssistantPending, reviewActionForServer,
+  answerAssistantPending, approveAssistantCard, assistantInboxErrorText, resolveAssistantPending, reviewActionErrorText, reviewActionForServer,
   type AssistantPending, type ReviewTarget, type Server,
 } from '@hangar/core';
 import { haptic } from '../../ui/haptics';
@@ -12,7 +12,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 export type InboxKind = 'answers' | 'messages' | 'clear';
 /** O que esta tela fez com a pendência. O erro vale para a versão dela que o recebeu: a pendência que mudou volta limpa. */
 export type InboxRow =
-  | { phase: 'waiting' | 'sending'; kind: InboxKind }
+  | { phase: 'waiting'; kind: InboxKind }
   | { phase: 'merging' | 'merged' | 'gone' }
   | { phase: 'error'; text: string; updatedAt: string };
 /** `run` devolve o motivo quando o servidor respondeu que não saiu, e lança quando o pedido falhou. `uncertain`: a frase
@@ -28,9 +28,11 @@ export const useInbox = create<{
   batches: InboxBatch[];
   /** Sobe a cada leva terminada: a lista aberta relê. */
   settled: Record<string, number>;
+  /** Quantas levas de cada servidor estão saindo: a lista só relê no fim delas. */
+  sending: Record<string, number>;
   /** O servidor da lista na tela; sem ela, a falha vira aviso do app. */
   shown: string | null;
-}>(() => ({ rows: {}, batches: [], settled: {}, shown: null }));
+}>(() => ({ rows: {}, batches: [], settled: {}, sending: {}, shown: null }));
 
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 let lastBatch = 0;
@@ -43,8 +45,9 @@ function setRows(serverId: string, ids: readonly string[], row: InboxRow | null)
   });
 }
 
+const bumped = (counts: Record<string, number>, serverId: string, by = 1) => ({ ...counts, [serverId]: (counts[serverId] ?? 0) + by });
 export const refreshInbox = (serverId: string) =>
-  useInbox.setState((s) => ({ settled: { ...s.settled, [serverId]: (s.settled[serverId] ?? 0) + 1 } }));
+  useInbox.setState((s) => ({ settled: bumped(s.settled, serverId) }));
 
 /** As que saíram e a lista ainda pode trazer: lidas antes de reler e esquecidas depois, para a reaberta voltar a aparecer. */
 export const goneRows = (serverId: string) =>
@@ -108,8 +111,8 @@ function fail(serverId: string, pending: AssistantPending, text: string): void {
 async function sendBatch(id: number): Promise<void> {
   const batch = takeBatch(id);
   if (!batch) return;
-  const { serverId, kind, items } = batch;
-  setRows(serverId, items.map((x) => x.pending.id), { phase: 'sending', kind });
+  const { serverId, items } = batch;
+  useInbox.setState((s) => ({ sending: bumped(s.sending, serverId) }));
   let sent = 0;
   // Uma por uma: a que falha volta com o motivo dela e as outras seguem.
   for (const { pending, run, uncertain } of items) {
@@ -118,7 +121,7 @@ async function sendBatch(id: number): Promise<void> {
     else fail(serverId, pending, problem);
   }
   if (sent === items.length) haptic.success();
-  refreshInbox(serverId);
+  useInbox.setState((s) => ({ sending: bumped(s.sending, serverId, -1), settled: bumped(s.settled, serverId) }));
 }
 
 /** Mescla o PR, já confirmado na linha, e fecha a pendência dele. */
@@ -130,10 +133,7 @@ export async function mergeInboxPr(server: Server, pending: AssistantPending, ta
     setRows(server.id, [pending.id], { phase: 'merged' });
     haptic.success();
   } catch (e) {
-    const status = Number((e as { status?: unknown } | null)?.status);
-    // Só a recusa clara diz que não mesclou.
-    const refused = status >= 400 && status < 500 && e instanceof Error;
-    fail(server.id, pending, refused ? e.message : m.mobile_review_action_uncertain());
+    fail(server.id, pending, reviewActionErrorText(e));
     return;
   }
   const problem = await clearItem(server, pending).run().catch((e: unknown) => assistantInboxErrorText(e));

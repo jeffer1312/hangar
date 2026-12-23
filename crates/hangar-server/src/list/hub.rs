@@ -1000,7 +1000,7 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
 }
 
 /// Os cartões abertos, os cartões e pendências ainda não vistos pelo dono, a rodada em curso, as pendências abertas, o que espera o
-/// dono (`Store::inbox_count`), o contador das gravações delas e quantos cartões venceram nesta leitura. Fora de `Settings::active` as telas escondem o Assistente.
+/// dono (as pendências e os cartões que nenhuma cita), o contador das gravações delas e quantos cartões venceram nesta leitura. Fora de `Settings::active` as telas escondem o Assistente.
 fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bool, usize, usize, u64, usize), hangar_assistant::Error> {
     let now = chrono::Utc::now();
     let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
@@ -1011,7 +1011,8 @@ fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bo
     if !store.settings()?.active() {
         return Ok((0, 0, running, 0, 0, rev, expired_cards));
     }
-    Ok((store.open_card_count()?, store.unseen_count()?, running, store.open_pending_count(now)?, store.inbox_count(now)?, rev, expired_cards))
+    let open_pendings = store.open_pending_count(now)?;
+    Ok((store.open_card_count()?, store.unseen_count()?, running, open_pendings, open_pendings + store.loose_card_count()?, rev, expired_cards))
 }
 
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o

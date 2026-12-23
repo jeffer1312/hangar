@@ -479,31 +479,48 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
     }
 }
 
-/// Uma resposta por vez: a segunda tela que responde à mesma pergunta encontra a pendência fechada.
-static ANSWERING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// As pendências com resposta a caminho: duas telas não respondem à mesma pergunta, e uma máquina lenta não segura as outras.
+static ANSWERING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+struct Answering(String);
+
+impl Answering {
+    fn start(id: &str) -> Option<Self> {
+        let mut open = ANSWERING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        open.insert(id.to_owned()).then(|| Self(id.to_owned()))
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        ANSWERING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
+    }
+}
 
 /// A resposta do dono à sessão de `Pending::ask`, como mensagem dele. Só sai se ela ainda está parada na mesma pergunta: a
 /// resposta pronta de uma pergunta antiga autorizaria outra coisa.
 async fn answer_pending(st: &Arc<AppState>, id: String, text: &str) -> Result<Value, Error> {
     use super::followup::NotAsking;
     let moved = || Error::new(409, "assistant_ask_moved", "A sessão já andou depois dessa pergunta. Abra a conversa antes de responder.");
-    let _one = ANSWERING.lock().await;
+    let closed = || Error::new(409, "assistant_pending_closed", "Esta pendência já foi fechada.");
+    let _one = Answering::start(&id).ok_or_else(closed)?;
     let wanted = id.clone();
     let pending = with_store(st, move |store| store.pendings(&[wanted], Utc::now())).await?.pop().ok_or_else(|| Error::missing("A pendência"))?;
     if pending.state != PendingState::Open {
-        return Err(Error::new(409, "assistant_pending_closed", "Esta pendência já foi fechada."));
+        return Err(closed());
     }
     let ask = pending.ask.ok_or_else(moved)?;
     match super::followup::asking(st, &ask.session).await {
         Ok(reply) if reply == ask.reply => {}
         Ok(_) | Err(NotAsking::Busy) => return Err(moved()),
-        Err(NotAsking::Gone) => return Err(Error::new(409, "assistant_ask_gone", "A sessão foi fechada.")),
+        Err(NotAsking::Gone) => return Err(Error::new(409, "assistant_ask_gone", "A sessão foi fechada ou mudou de nome.")),
+        Err(NotAsking::Bench) => return Err(Error::new(409, "assistant_ask_refused", "Um recado mudaria o que a bancada mede nesta sessão.")),
         Err(NotAsking::Unreadable) => return Err(Error::new(503, "assistant_ask_unreadable", "Não deu para conferir a sessão agora. Tente de novo.")),
     }
     let refused = |code: &str| Error::new(409, "assistant_ask_refused", format!("A sessão não aceitou a mensagem agora ({code})."));
     match ask.session.split_once("::") {
         None => {
-            crate::session_write::input::send_text(st, &ask.session, text).await.map_err(|code| refused(&code))?;
+            crate::session_write::input::send_as_owner(st, &ask.session, text).await.map_err(|code| refused(&code))?;
         }
         Some((server, name)) => {
             let path = format!("/api/sessions/{}/input", crate::groups::exit::segment(name));

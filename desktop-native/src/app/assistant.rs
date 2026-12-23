@@ -677,7 +677,7 @@ impl Hangar {
         if is_owner && self.assistant.open && event.unseen_cards.is_some_and(|n| n > 0) {
             self.mark_assistant_seen(cx);
         }
-        if self.assistant.open && self.assistant.cards_inbox.open && is_owner && (list_moved || event.messages_changed) { self.reload_inbox(true, cx); }
+        if self.assistant.open && self.assistant.cards_inbox.open && is_owner && (list_moved || event.messages_changed) && !self.inbox_sending() { self.reload_inbox(true, cx); }
         if event.messages_changed && watching && is_owner {
             if self.assistant.open { self.load_assistant_news(cx); }
             // O evento não diz se a rodada começou ou acabou (o "lendo…"): o estado é relido a cada um.
@@ -1560,7 +1560,7 @@ impl Hangar {
         let undo = self.render_suggestion_undo(cx);
         let drawer_closed = !self.assistant.cards_inbox.open;
         let batch_undo = drawer_closed.then(|| self.render_cards_inbox_undo(cx)).flatten();
-        let toasts = if drawer_closed { self.render_inbox_toasts(window, cx) } else { Vec::new() };
+        let toasts = if drawer_closed { self.render_inbox_toasts(cx) } else { Vec::new() };
         div().relative().flex_1().min_h_0().flex().flex_col()
             .child(div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
                 .child(div().w_full().pt(px(8.)).pb(px(16.)).flex().flex_col().children(rows)))

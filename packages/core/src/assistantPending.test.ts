@@ -60,7 +60,7 @@ it('o link vira o PR do GitHub ou o MR do GitLab; o resto não é PR', () => {
 
 it('cada pendência cai em um grupo só, e o cartão que nenhuma cita fica solto', () => {
   const open = (card: AssistantCard): OpenAssistantCard => ({ message_id: `m-${card.id}`, at: '2026-12-14T15:00:00Z', card });
-  const ask = (...answers: string[]) => ({ session: 'PM-1', question: 'Posso?', answers, reply: 'r1' });
+  const ask = (...answers: string[]) => ({ session: 'api', question: 'Posso?', answers, reply: 'r1' });
   const pr = 'https://github.com/dono/repo/pull/1';
   const loose = { ...reply, id: 'c9' } as AssistantCard;
   const list = [
