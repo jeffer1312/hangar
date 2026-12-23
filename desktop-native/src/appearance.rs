@@ -84,7 +84,8 @@ pub enum SidebarHeight { Full, Content }
 pub enum TabWidth { Auto, Custom, #[serde(other)] Classic }
 
 /// Limites da largura digitada: abaixo o nome some, acima uma aba toma a faixa.
-const TAB_WIDTH_MIN: u16 = 80;
+/// Abaixo disso o ícone, o contador das filhas e o estado, que não encolhem, passam por cima da aba vizinha.
+const TAB_WIDTH_MIN: u16 = 140;
 const TAB_WIDTH_MAX: u16 = 600;
 
 /// Onde ficam as sessões e como as linhas da barra lateral são apresentadas.

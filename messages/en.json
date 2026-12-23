@@ -8679,7 +8679,7 @@
   "native_settings_tabs_only": "Applies to tabs on top and at the bottom.",
   "native_settings_tabs_full": "Full",
   "native_settings_tab_width": "Tab width",
-  "native_settings_tab_width_hint": "Classic uses the usual fixed size. Automatic follows what each tab shows. Custom uses the width you type, from 80 to 600 px.",
+  "native_settings_tab_width_hint": "Classic uses the usual fixed size. Automatic follows what each tab shows. Custom uses the width you type, from 140 to 600 px.",
   "native_settings_tab_width_classic": "Classic",
   "native_settings_tab_width_auto": "Automatic",
   "native_settings_tab_width_custom": "Custom",

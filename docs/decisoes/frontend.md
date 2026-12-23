@@ -935,7 +935,7 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
   parado até abrir a janela das filhas.
 - **A largura da aba do nativo é escolha** (23/12/2026, pedido do dono; no dia 22 o automático valia para todos e não
   agradou): `Appearance.tab_width`, com `classic` de fábrica (240 px; 300 na solta da conversa nova), `auto` (mede o
-  conteúdo, com a clássica de máximo) e `custom` (`tab_custom_width`, de 80 a 600 px). No automático, a placa e as
+  conteúdo, com a clássica de máximo) e `custom` (`tab_custom_width`, de 140 a 600 px). No automático, a placa e as
   etiquetas da borda contam na largura (`fit_tab`), senão cobririam a aba vizinha; na janela das filhas, em coluna, a largura continua fixa.
 - **O que não é opção.** A máquina na linha usa sempre nome, ícone e cor da etiqueta de `/api/tags` (era
   conserto); a etiqueta do grupo gravada aparece sempre no cabeçalho, e o clique direito (toque longo no

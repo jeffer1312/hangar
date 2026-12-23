@@ -10543,7 +10543,7 @@ impl Hangar {
         }
         let state_mark = (layout.state == StateShow::IconAtEnd && working)
             .then(|| self.working_mark_slot(panes::Area::Nav, format!("row-state-{row_key}"), 14., theme::accent()));
-        let state_end = row_pieces::state_end(layout.state, &session, state_mark);
+        let state_end = row_pieces::state_end(layout.state, &session, false, state_mark);
         let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
         // Lista compacta: a linha do nome só; os detalhes ficam na selecionada.
         if options.row_compact && !selected { lines.truncate(1); }

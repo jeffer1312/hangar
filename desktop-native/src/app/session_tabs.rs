@@ -109,6 +109,8 @@ const TAB_WIDTH: f32 = 240.;
 /// Na conversa nova a aba solta leva o estado dentro dela: cresce para caber o nome inteiro ao lado.
 const BETA_TAB_WIDTH: f32 = 300.;
 const REAR_WIDTH: f32 = 88.;
+/// O máximo da etiqueta gravada do grupo na borda da aba.
+const GROUP_TAG_MAX: f32 = 76.;
 const OVERLAP: f32 = 12.;
 
 // Partes da aba por dado simples, sem foco nem clique: a barra põe os dois, a miniatura das novidades (`crate::news`)
@@ -132,10 +134,16 @@ impl TabSize {
 }
 
 impl TabSize {
-    /// Quantas filhas cabem na borda de baixo: na aba estreita sobram menos, e as outras vão para o "+N" e o contador.
-    fn kid_chips(self) -> usize {
-        let (Self::Fixed(width) | Self::UpTo(width)) = self;
-        (((width - 16.) / 48.) as usize).clamp(1, KID_CHIPS)
+    fn width(self) -> f32 { let (Self::Fixed(width) | Self::UpTo(width)) = self; width }
+
+    /// Sem espaço para tudo o que não encolhe: o contador vira um número só, e o estado perde o texto.
+    fn narrow(self) -> bool { self.width() < 180. }
+
+    /// Quantas filhas cabem na borda de baixo, ao lado da etiqueta do grupo (`tagged`): na aba estreita sobram menos, e as
+    /// outras vão para o "+N" e o contador.
+    fn kid_chips(self, tagged: bool) -> usize {
+        let room = self.width() - 16. - if tagged { GROUP_TAG_MAX + 4. } else { 0. };
+        ((room / 48.) as usize).clamp(1, KID_CHIPS)
     }
 }
 
@@ -199,15 +207,16 @@ pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -
             else { el.bg(theme::tab_inactive_bg(transparent_black())).border_color(theme::tab_inactive_border(theme::border_strong())).text_color(theme::tab_text(theme::muted())) })
 }
 
-/// Conversa nova: o fim da aba, com o ícone do estado; a que espera resposta diz isso em ciano ao lado dele.
-pub(crate) fn beta_tab_end(state: &str, waiting: bool, mark: Option<AnyElement>) -> Div {
+/// Conversa nova: o fim da aba, com o ícone do estado; a que espera resposta diz isso em ciano ao lado dele, e na
+/// aba estreita (`narrow`) fica só o ícone.
+pub(crate) fn beta_tab_end(state: &str, waiting: bool, narrow: bool, mark: Option<AnyElement>) -> Div {
     let icon = if waiting { Some(chrome::small_icon(IconName::MessageCircle, 14., theme::waiting()).into_any_element()) }
         else if state == "working" { mark }
         else if state == "idle" { Some(chrome::small_icon(IconName::CircleCheck, 14., theme::faint()).into_any_element()) }
         else { None };
     div().flex_shrink_0().flex().items_center().gap(px(8.)).text_size(px(12.5)).font_weight(FontWeight::NORMAL)
         .children(icon.map(|icon| div().size(px(16.)).flex().items_center().justify_center().child(icon)))
-        .when(waiting, |el| el.child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::waiting()).child(tr("beta_chip_awaiting_input"))))
+        .when(waiting && !narrow, |el| el.child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::waiting()).child(tr("beta_chip_awaiting_input"))))
 }
 
 /// O nome da aba, com o rótulo do grupo em cima, a marca sem terminal ao lado e a linha de baixo.
@@ -773,9 +782,10 @@ impl Hangar {
         let chip = || div().h(px(KID_CHIP)).px(px(4.)).flex().items_center().gap(px(3.)).rounded(px(KID_CHIP / 2.))
             .bg(theme::background().alpha(1.)).border_1().text_size(px(9.)).line_height(px(12.));
         let (hide_tags, hide_count) = (machines.frame.options.hide_child_tags, machines.frame.options.hide_child_count);
-        // A filha com etiqueta na borda já anima nela; a que não aparece ali anima no contador, senão o grupo parece parado.
         let size = TabSize::of(&appearance::get(), TAB_WIDTH);
-        let shown_kids = if hide_tags { 0 } else { size.kid_chips() };
+        let look = machines.frame.look(mother, session);
+        let group_tag = look.label().map(str::to_owned);
+        let shown_kids = if hide_tags { 0 } else { size.kid_chips(group_tag.is_some()) };
         let mut chips = kids.iter().take(shown_kids).map(|(target, kid, text)| {
             let pick = target.clone();
             let kid_on = selected.as_ref() == Some(target);
@@ -805,18 +815,21 @@ impl Hangar {
         }).collect::<Vec<_>>();
         // A etiqueta gravada do grupo abre a legenda, na cor dela, como no cabeçalho da barra lateral. Com "Cor por grupo" nas
         // abas, o nome do grupo na janela das filhas leva a mesma cor.
-        let look = machines.frame.look(mother, session);
-        let group_tag = look.label().map(str::to_owned);
         let group_color = look.hsla();
         if let Some(tag) = group_tag.clone() {
-            chips.insert(0, chip().id(SharedString::from(format!("tab-group-tag-{}", mother.id()))).min_w_0().max_w(px(76.))
+            chips.insert(0, chip().id(SharedString::from(format!("tab-group-tag-{}", mother.id()))).max_w(px(GROUP_TAG_MAX))
+                .map(|el| if size.narrow() { el.min_w_0() } else { el.flex_shrink_0() })
                 .border_color(group_color).text_color(group_color).font_weight(FontWeight::SEMIBOLD)
                 .child(div().min_w_0().truncate().child(tag)).into_any_element());
         }
         let runs = |target: &Target, kid: &SessionInfo| sidebar::working(kid) || self.subagents_of(target, kid).0 > 0;
         let busy: Vec<bool> = kids.iter().map(|(t, s, _)| runs(t, s)).collect();
         let running = busy.iter().filter(|b| **b).count();
-        let hidden_running = busy.iter().skip(shown_kids).any(|b| *b);
+        // A filha com etiqueta na borda já anima nela; a que não aparece ali, ou é de outra pessoa (na etiqueta, um ícone de
+        // ligação parado), anima no contador, senão o grupo parece parado.
+        let unseen: Vec<bool> = kids.iter().zip(&busy).enumerate()
+            .map(|(ix, ((t, ..), busy))| *busy && (ix >= shown_kids || self.outside_owner(&t.server, &t.name).is_some())).collect();
+        let hidden_running = unseen.contains(&true);
         let mut count = tr_shared("tab_group_children", &[("n", &kids.len().to_string())]);
         if running > 0 { count.push_str(&format!(" · {}", tr_shared("machines_tray_working", &[("n", &running.to_string())]))); }
         if kids.len() > shown_kids && !hide_tags {
@@ -838,8 +851,8 @@ impl Hangar {
         let mut agents: Vec<(chrome::AvatarLook, usize, bool)> = Vec::new();
         for (ix, (_, kid, _)) in kids.iter().enumerate().filter(|_| !hide_count) {
             let look = sidebar::session_look(kid);
-            let busy = ix >= shown_kids && busy[ix];
-            match agents.iter_mut().find(|(seen, ..)| seen.glyph() == look.glyph()) {
+            let busy = unseen[ix];
+            match agents.iter_mut().find(|(seen, ..)| size.narrow() || seen.glyph() == look.glyph()) {
                 Some((_, n, any_busy)) => { *n += 1; *any_busy |= busy; }
                 None => agents.push((chrome::AvatarLook::new(look.glyph(), None, "", false), 1, busy)),
             }
@@ -863,7 +876,7 @@ impl Hangar {
             let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", mother.id()), look, side);
             if layout.ring { with_context_ring(mark, ctx, side) } else { mark }
         });
-        let state_end = row_pieces::state_end(layout.state, session,
+        let state_end = row_pieces::state_end(layout.state, session, size.narrow(),
             (layout.state == crate::row_layout::StateShow::IconAtEnd && session.state == "working")
                 .then(|| self.working_mark_slot(panes::Area::Nav, format!("tab-state-{}", mother.id()), 14., theme::accent())));
         let name = trim.map_or_else(|| session.name.clone(), |t| t.name(&session.name).to_owned());
@@ -1036,9 +1049,13 @@ impl Hangar {
             if in_window { chrome::WorkingMark::new(SharedString::from(key), 14., theme::accent()).into_any_element() }
             else { self.working_mark_slot(panes::Area::Nav, key, 14., theme::accent()) }
         });
+        // A escolha da largura é da faixa: na janela das filhas as abas seguem a clássica.
+        let classic = tab_width(false);
+        let size = if in_window { TabSize::Fixed(classic) } else { TabSize::of(&appearance::get(), classic) };
+        let narrow = !grouped && size.narrow();
         let tab_end = match state_show {
-            StateShow::Auto => beta_end.then(|| beta_tab_end(&session.state, waits(session), working_mark()).into_any_element()),
-            other => row_pieces::state_end(other, session, (other == StateShow::IconAtEnd).then(working_mark).flatten()),
+            StateShow::Auto => beta_end.then(|| beta_tab_end(&session.state, waits(session), narrow, working_mark()).into_any_element()),
+            other => row_pieces::state_end(other, session, narrow, (other == StateShow::IconAtEnd).then(working_mark).flatten()),
         };
         let side = if compact { Some(16.) } else { layout.mark.side(20., 16.) };
         let mark = side.map(|side| {
@@ -1101,9 +1118,6 @@ impl Hangar {
         let tab = popup::anchor(tab, crate::tour::anchors::session_row(&target.server, &target.name))
             .context_menu(sidebar::session_menu(weak, target.server.clone(), session.clone()));
         if grouped { return Some(tab.into_any_element()); }
-        let classic = tab_width(false);
-        // A escolha da largura é da faixa: na janela das filhas as abas seguem a clássica.
-        let size = if in_window { TabSize::Fixed(classic) } else { TabSize::of(&appearance::get(), classic) };
         Some(fit_tab(size, tab, plate, None).into_any_element())
     }
 }
@@ -1164,8 +1178,9 @@ mod tests {
 
     #[test]
     fn a_narrow_tab_shows_fewer_children_on_its_edge() {
-        assert_eq!([80., 130., TAB_WIDTH].map(|w| TabSize::Fixed(w).kid_chips()), [1, 2, 3]);
-        assert_eq!(TabSize::UpTo(TAB_WIDTH).kid_chips(), 3);
+        assert_eq!([100., 130., TAB_WIDTH].map(|w| TabSize::Fixed(w).kid_chips(false)), [1, 2, 3]);
+        assert_eq!([130., 200., TAB_WIDTH].map(|w| TabSize::Fixed(w).kid_chips(true)), [1, 2, 3]);
+        assert_eq!(TabSize::UpTo(TAB_WIDTH).kid_chips(true), 3);
     }
 
     #[test]
