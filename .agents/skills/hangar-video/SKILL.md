@@ -1,6 +1,6 @@
 ---
 name: hangar-video
-description: Produza ou revise vídeos do Hangar, de apresentações e novidades a tutoriais de instalação e uso. Use para planejar roteiro, gravar o app, animar, narrar, legendar e exportar. Não se aplica ao player, a anexos de vídeo nem a relatórios de bugs.
+description: Produza ou revise vídeos do Hangar, de apresentações e novidades a tutoriais de instalação e uso, e dicas de IA para o Instagram no estilo caderno, com o robozinho. Use para planejar roteiro, gravar o app, animar, narrar, legendar e exportar. Não se aplica ao player, a anexos de vídeo nem a relatórios de bugs.
 ---
 
 # Vídeos do Hangar
@@ -10,6 +10,7 @@ Trabalhe no checkout do Hangar. Use os caminhos a partir da raiz. Respeite o ped
 1. **Escolha a direção pelo objetivo de quem assiste.** A escolha explícita da pessoa prevalece.
    - **Comercial, apresentação e divulgação** — quem assiste precisa entender o que ganha com o recurso. Siga a [direção da série](references/direction.md). Use o exemplo de desktop como ponto de partida e adapte a composição à história.
    - **Tutorial** — quem assiste precisa conseguir repetir a tarefa e reconhecer o resultado. Siga a [direção de tutorial](references/tutorial.md) e veja a amostra de movimento. Use o exemplo do passo 3 apenas como referência para os dados dos clipes.
+   - **Dica de IA para o Instagram** — quem assiste precisa aprender uma coisa útil, mesmo sem usar o Hangar. Siga a [direção do caderno](references/caderno.md), que tem roteiro, modelo e comando próprios e substitui os passos 2 a 4. Mostre os quadros antes de exportar.
    - Se a mesma função tiver um comercial para o Instagram e um tutorial dentro do Hangar, aproveite a mesma situação em dois roteiros. No comercial, mostre o benefício. No tutorial, ensine como chegar a ele.
    - **Referência opcional** — quando ajudar a resolver uma cena, consulte a [Lowkey](https://lowkey.so/). Escolha uma técnica concreta de abertura, movimento ou transição e recrie o efeito com material próprio do Hangar. Preserve a identidade da série.
 2. **Selecione as cenas.** Abra o [catálogo](../../../site/tools/video/catalog.json). Confira na gravação a interação e a versão da interface. Se não houver uma tomada adequada, [grave uma nova](references/capture.md). Um desenho pode explicar o fluxo. Identifique o que foi ilustrado ao entregar.
