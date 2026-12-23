@@ -26,13 +26,13 @@ pub(super) fn avatar(look: &AvatarLook, calm: Calm, side: f32, motion: Option<(f
     div().relative().size(px(side)).flex_shrink_0().flex().items_center().justify_center()
         .child(canvas(|_, _, _| {}, move |bounds, _, window, _| {
             let d = side + 4.;
-            if let Some(color) = ring { paint_ring_on(bounds, d, 1.5, color, &[], window); }
-            else if spins {
+            match (spins, motion, ring) {
+                // Trabalhando com aviso (fila, falha), o arco gira por cima da cor do aviso.
+                (true, Some((_, turn)), _) => paint_ring_on(bounds, d, 1.5, ring.unwrap_or(theme::text().opacity(0.08)), &[(turn / 360., 0.25, theme::accent())], window),
+                (_, _, Some(color)) => paint_ring_on(bounds, d, 1.5, color, &[], window),
                 // Movimento reduzido: o anel inteiro na cor do trabalho.
-                match motion {
-                    Some((_, turn)) => paint_ring_on(bounds, d, 1.5, theme::text().opacity(0.08), &[(turn / 360., 0.25, theme::accent())], window),
-                    None => paint_ring_on(bounds, d, 1.5, theme::accent(), &[], window),
-                }
+                (true, None, None) => paint_ring_on(bounds, d, 1.5, theme::accent(), &[], window),
+                (false, _, None) => {}
             }
             // O robô toma o canto do ponto: quem espera ganha o anel.
             if waiting && subagents && ring.is_none() { paint_ring_on(bounds, d, 1.5, theme::waiting(), &[], window); }

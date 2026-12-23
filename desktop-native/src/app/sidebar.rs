@@ -788,15 +788,12 @@ pub(super) fn sections<'b>(machines: &'b [MachineList<'_>], by_machine: bool, mu
         // Sem agrupar, as máquinas viram uma lista só, na ordem que uma máquina sozinha teria; o empate de nome fica na
         // ordem das máquinas.
         let row = |(i, session): (usize, &'b SessionInfo)| super::grouping::Row { server: &machines[i].key, session, invite: machines[i].entry.is_some_and(|e| e.invite) };
-        let mut waiting: Vec<(usize, &'b SessionInfo)> = machines.iter().enumerate().flat_map(|(i, m)| m.layout.waiting.iter().map(move |s| (i, *s))).collect();
         let mut seats: Vec<(usize, &'b SessionInfo)> = machines.iter().enumerate()
             .flat_map(|(i, m)| m.layout.groups.iter().flat_map(|g| &g.seats).map(move |s| (i, *s))).collect();
         seats.sort_by_cached_key(|(i, s)| (ranks.map_or(0, |r| r.get(&Target::new(&machines[*i].key, &s.name)).copied().unwrap_or(usize::MAX)), text_key(&s.name)));
-        let up = |s: &SessionInfo| waiting.iter().any(|(_, w)| std::ptr::eq(*w, s));
-        let rows = seats.iter().copied().filter(|(_, s)| !up(s)).map(row).collect();
-        waiting.sort_by_cached_key(|(_, s)| text_key(&s.name));
+        let (waiting, rows): (Vec<_>, Vec<_>) = seats.iter().copied().partition(|(i, s)| machines[*i].layout.waiting.iter().any(|w| std::ptr::eq(*w, *s)));
         out.push(Section::new(Head::Waiting, waiting.into_iter().map(row).collect()));
-        out.push(Section { head: Head::Sessions, rows, seats: seats.into_iter().map(row).collect() });
+        out.push(Section { head: Head::Sessions, rows: rows.into_iter().map(row).collect(), seats: seats.into_iter().map(row).collect() });
         return out;
     }
     // Acima das máquinas: quem espera aparece mesmo com o bloco da máquina recolhido.
@@ -3396,6 +3393,12 @@ mod tests {
             ("waiting".to_owned(), Vec::new()),
             ("sessions".to_owned(), strings(&["dp:delta", "nb:zeta", "nb:api", "dp:api", "nb:beta", "dp:gama"])),
         ], "a ordem guardada entre as máquinas; quem não tem lugar vai para o fim, por nome");
+        // Quem sobe também segue a ordem guardada, e não o nome.
+        let asked = HashMap::from([(Target::new("dp", "gama"), 0), (Target::new("nb", "beta"), 1)]);
+        let (on_nb, on_dp) = (HashMap::from([("beta".to_owned(), 1)]), HashMap::from([("gama".to_owned(), 0)]));
+        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb), true) },
+            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp), true) }];
+        assert_eq!(shown(&sections(&machines, false, true, Some(&asked)))[0], ("waiting".to_owned(), strings(&["dp:gama", "nb:beta"])));
     }
 
     #[test]
