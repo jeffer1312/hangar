@@ -575,7 +575,7 @@ fn only_letters(reply: &str) -> bool {
 }
 
 /// A última, que é a recomendada: a tela mostra uma só. `None` quando ela passa do limite, porque cortada diria outra coisa.
-fn clean_replies(raw: &[String]) -> Option<Vec<String>> {
+pub(crate) fn clean_replies(raw: &[String]) -> Option<Vec<String>> {
     let last = raw.iter().map(|reply| reply.split_whitespace().collect::<Vec<_>>().join(" ")).rfind(|reply| !reply.is_empty());
     match last {
         Some(reply) if reply.chars().count() > REPLY_MAX_CHARS => None,

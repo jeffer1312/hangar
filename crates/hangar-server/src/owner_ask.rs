@@ -267,8 +267,9 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
         let Some(sid) = sid_of(row) else { continue };
         if dismissed.get(&sid).zip(row.last_reply_at).is_some_and(|(seen, at)| same_time(*seen, at)) { row.awaiting_reply = false; }
         let Some(ask) = asks.get(&sid) else { continue };
-        // A sugestão só entra com a resposta final escrita, e sem opções em letras nela, que já têm botões na conversa.
-        let replies = if row.state == "idle" && !row.lettered_options { ask.replies.clone() } else { Vec::new() };
+        // A sugestão só entra com a resposta final escrita, e sem opções em letras nela, que já têm botões na conversa. A gravada por
+        // versão anterior ainda não passou pelo filtro.
+        let replies = if row.state == "idle" && !row.lettered_options { crate::scheduled_tasks::watch::clean_replies(&ask.replies).unwrap_or_default() } else { Vec::new() };
         row.owner_ask = Some(OwnerAsk { reason: ask.reason.clone(), at: ask.at, replies, behind: (row.last_reply.clone(), row.awaiting_reply) });
         if row.state == "idle" {
             row.awaiting_reply = true;
@@ -636,6 +637,8 @@ mod tests {
         assert_eq!(suggested("idle", false), ["Pode mesclar"]);
         assert!(suggested("idle", true).is_empty(), "as letras já têm botões na conversa");
         assert!(suggested("working", false).is_empty(), "a resposta final ainda pode trazer opções");
+        open(home.path(), &crate::locate::session_key("/t/abc.jsonl"), "coord", "Mesclo?", vec!["Não".into(), "A".into()], 20.0).unwrap();
+        assert!(suggested("idle", false).is_empty(), "a letra gravada por versão anterior não chega à tela");
     }
 
     #[test]
