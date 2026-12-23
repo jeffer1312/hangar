@@ -458,10 +458,10 @@ impl Hangar {
         };
         if matches!(verb.as_str(), "open" | "goto") {
             let deadline = verb_deadline(&request, arrived).unwrap_or(arrived + DEFAULT_DEADLINE);
-            return self.host_navigate(server, id, key, session, verb, args.first().cloned().unwrap_or_default(), deadline, window, cx);
+            return self.host_navigate(server, id, key, session, verb, args.first().cloned().unwrap_or_default(), deadline, request["changes"] == true, window, cx);
         }
         let (tx, rx) = futures::channel::oneshot::channel();
-        self.host_run_verb(key, verb, args, request["aba"].as_i64(), verb_deadline(&request, arrived), secret, tx, cx);
+        self.host_run_verb(key, verb, args, request["aba"].as_i64(), verb_deadline(&request, arrived), secret, request["changes"] == true, tx, cx);
         let pairs = self.host_pairs(&server);
         cx.spawn(async move |_, _| {
             let reply = rx.await.unwrap_or_else(|_| Reply::Text("erro: o navegador fechou no meio do comando".into()));
@@ -470,10 +470,11 @@ impl Hangar {
     }
 
     /// `open`/`goto` do agente remoto: só endereço público, ou `localhost:N` da máquina dele pelo túnel. No Linux o
-    /// endereço fica o original, e o SOCKS do contexto do agente confere cada pedido.
+    /// endereço fica o original, e o SOCKS do contexto do agente confere cada pedido. `notes`: o servidor de lá entende a
+    /// nota depois do endereço.
     #[allow(clippy::too_many_arguments)]
     fn host_navigate(&mut self, server: String, id: u64, key: String, session: String, verb: String, raw: String, deadline: Instant,
-        window: &mut Window, cx: &mut Context<Self>) {
+        notes: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(out) = self.browser_hosts.out(&server) else { return };
         #[cfg(target_os = "linux")]
         let url = match web_url(&raw) {
@@ -534,7 +535,7 @@ impl Hangar {
                 let (tx, rx) = futures::channel::oneshot::channel();
                 let (key, verb) = (key.clone(), verb.to_owned());
                 // O prazo do `open`/`goto`: o verbo não segura a vez depois de o servidor desistir.
-                let sent = this.update(cx, |this, cx| this.host_run_verb(key, verb, args, None, Some(deadline), None, tx, cx)).is_ok();
+                let sent = this.update(cx, |this, cx| this.host_run_verb(key, verb, args, None, Some(deadline), None, false, tx, cx)).is_ok();
                 async move { if sent { rx.await.ok() } else { None } }
             };
             let first = if ready { run(&this, cx, "goto", vec![url.clone()]).await } else {
@@ -544,14 +545,21 @@ impl Hangar {
                     cx.background_executor().timer(READY_POLL).await;
                     let ready = this.update(cx, |this, cx| this.side.browsers.get(&key).is_some_and(|b| agent_ready(b.read(cx))));
                     match ready {
-                        Ok(true) => break run(&this, cx, "wait", vec!["--idle".into()]).await,
+                        Ok(true) => break run(&this, cx, "wait", vec!["--ready".into()]).await,
                         Ok(false) => {}
                         Err(_) => return,
                     }
                 }
             };
             let failed = matches!(&first, Some(Reply::Text(t)) if t.starts_with("erro:")) || matches!(&first, Some(Reply::Error(..)) | None);
-            let reply = if verb == "open" && !failed { run(&this, cx, "url", Vec::new()).await } else { first };
+            // O `open` responde o endereço; a nota de quem não assentou vai junto, só a quem sabe lê-la.
+            let note = match &first {
+                Some(Reply::Text(t)) if notes => t.strip_prefix("ok: goto ").or_else(|| t.strip_prefix("ok: wait --ready "))
+                    .filter(|t| !t.starts_with("parou:")).and_then(|t| t.find(" (").map(|i| t[i..].to_owned())),
+                _ => None,
+            };
+            let mut reply = if verb == "open" && !failed { run(&this, cx, "url", Vec::new()).await } else { first };
+            if verb == "open" && let (Some(Reply::Text(t)), Some(note)) = (&mut reply, &note) && t.starts_with("ok:") { t.push_str(note); }
             let reply = reply.unwrap_or_else(|| Reply::Text("erro: o navegador fechou no meio do comando".into()));
             let ok = matches!(&reply, Reply::Text(t) if !t.starts_with("erro:"));
             let pairs = this.update(cx, |this, _| this.host_pairs(&server)).unwrap_or_default();
@@ -587,7 +595,7 @@ impl Hangar {
     /// lê nem dirige.
     #[allow(clippy::too_many_arguments)]
     fn host_run_verb(&mut self, key: String, verb: String, args: Vec<String>, tab: Option<i64>, deadline: Option<Instant>,
-        secret: Option<Secret>, reply: futures::channel::oneshot::Sender<Reply>, cx: &mut Context<Self>) {
+        secret: Option<Secret>, changes: bool, reply: futures::channel::oneshot::Sender<Reply>, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
         if let Some(browser) = self.side.browsers.get(&key).cloned() {
             self.arm_agent(&browser, &key, cx);
@@ -596,7 +604,7 @@ impl Hangar {
                 return;
             }
         }
-        self.run_verb(key, verb, args, tab, secret, deadline, reply, cx);
+        self.run_verb(key, verb, args, tab, secret, deadline, changes, reply, cx);
     }
 
     /// O contexto do agente remoto no painel da sessão `key`: o SOCKS em modo agente do servidor dela, relido a cada

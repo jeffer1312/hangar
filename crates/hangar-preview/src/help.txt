@@ -2,19 +2,25 @@ uso: hangar-preview <verbo> [args] [--sessao <nome>]
 
 Identidade: sidecar da sessão no modo sem terminal; tmux no modo com terminal.
 
-  open <url>              abre o navegador desta sessão com a url ou com um arquivo .html
+  open <url>              abre o navegador desta sessão com a url ou com um arquivo .html; volta com a página montada
   list                    navegadores vivos (chave, url, vivo/morto)
   snapshot [--refs] [--max n]  árvore de acessibilidade com refs @eN e estados ([checked], [disabled]...);
                           --refs só os acionáveis; corta em 24 mil caracteres com aviso (--max muda)
+  form [seletor]          os campos da página, um por linha: ref, rótulo, tipo, obrigatório, erro, valor e opções
+                          (senha só diz se está preenchida)
+  query <seletor>         lista ou tabela, uma linha JSON por item; tabela usa os nomes das colunas
+    --fields <campos>     nome=seletor@atributo separados por vírgula (ex.: nome=h2,url=a@href; sem atributo, o texto)
+    --limit <n>           quantas linhas (padrão 50, até 500)
   click <alvo>            clica no elemento; alvo = @eN, texto visível ou css=<seletor>; volta com a página assentada
+                          (click, fill, type e press dizem o que mudou: + apareceu, ~ mudou, - saiu, = redesenhado)
   fill <alvo> <texto>     limpa o campo e digita o texto
   type <texto>            digita no elemento com foco
   press <tecla>           uma tecla (Enter, Tab, Escape, ...); volta com a página assentada
   hover <alvo>            passa o mouse sobre o elemento
-  wait <alvo>             @eN | --url <trecho> | --text <trecho> | --idle | <ms>
+  wait <alvo>             @eN | --url <trecho> | --text <trecho> | --idle | --ready | <ms>
                           (--text ignora maiúsculas e lê iframes do mesmo site; --timeout <ms> troca o teto de
                           15 s, até 40 s; depois de click, press, goto e reload não precisa)
-  goto <url>              navega e só volta com a página carregada
+  goto <url>              navega e só volta com a página montada
   back                    volta uma página no histórico
   reload                  recarrega a página
   dialog accept [texto] | dialog dismiss   responde o alert/confirm/prompt que a página abriu

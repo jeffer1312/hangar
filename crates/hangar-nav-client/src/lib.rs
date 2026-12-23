@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 /// Os verbos que o `/cmd` do app atende pelo MCP e pelo CLI; `fill-secret` fica de fora, só com o valor no corpo.
-pub const VERBS: [&str; 28] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
+pub const VERBS: [&str; 30] = ["snapshot", "form", "query", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
     "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list", "tab-new",
     "tab-switch", "tab-close", "downloads"];
 /// O cabeçalho em que o app nativo diz por que o verbo respondeu `erro:`; a rota `browser-cmd` repassa o do app de lá.
@@ -182,9 +182,10 @@ pub fn local_focus(home: &Path, name: &str) -> Option<u64> {
     serde_json::from_slice::<Value>(&raw).ok()?[name].as_u64()
 }
 
-/// O corpo do `/cmd` para a rota `browser-cmd`, com o prazo que ela espera o app.
+/// O corpo do `/cmd` para a rota `browser-cmd`, com o prazo que ela espera o app. `changes`: a resposta pode trazer mais que
+/// o `ok:` (o que a ação mudou, a nota do `open`); quem decide em qual verbo é o app, e o antigo ignora o campo.
 pub fn host_body(verb: &str, args: &[String], tab: Option<i64>, deadline: Duration) -> Value {
-    let mut body = json!({"verbo": verb, "args": args, "deadline_ms": deadline.as_millis() as u64});
+    let mut body = json!({"verbo": verb, "args": args, "deadline_ms": deadline.as_millis() as u64, "changes": true});
     if let Some(tab) = tab { body["aba"] = json!(tab); }
     body
 }
@@ -217,7 +218,7 @@ async fn verb_on(http: &reqwest::Client, home: &Path, sc: Option<&Value>, verb: 
         return Err(Unavailable::new("browser_not_open", "esta sessão não tem navegador aberto: abra com browser_open <url> (hangar-preview open <url>) antes"));
     };
     // O prazo vai junto: o app desiste do verbo que ficou na fila além dele, em vez de rodá-lo sem ninguém esperar.
-    let mut body = json!({"chave": key, "verbo": verb, "args": args, "deadline_ms": timeout.as_millis() as u64});
+    let mut body = json!({"chave": key, "verbo": verb, "args": args, "deadline_ms": timeout.as_millis() as u64, "changes": true});
     if let Some(tab) = tab { body["aba"] = json!(tab); }
     let mut body = Zeroizing::new(body.to_string());
     if let Some(secret) = secret {
@@ -260,10 +261,52 @@ fn navigated(current: &str, before: Option<&str>, asked: &str) -> bool {
     !asked.is_empty() && before.contains(asked)
 }
 
-/// Espera o navegador que o `open` pediu: sidecar regravado depois do pedido, já na página pedida, e
-/// `url` respondendo. Devolve a URL.
+/// Onde o `open` parou, com a nota de quem não viu a página assentar.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Opened { pub url: String, pub note: Option<String> }
+
+impl Opened {
+    /// `"url" (nota)` ou `url (nota)`, o que vem depois do `ok:` do app.
+    fn read(value: &str) -> Self {
+        let value = value.trim();
+        let mut json = serde_json::Deserializer::from_str(value).into_iter::<String>();
+        let (url, rest) = match json.next() {
+            Some(Ok(url)) => (url, &value[json.byte_offset()..]),
+            _ => value.split_once(' ').map_or((value.to_owned(), ""), |(url, rest)| (url.to_owned(), rest)),
+        };
+        let note = rest.trim().trim_start_matches('(').trim_end_matches(')');
+        Opened { url, note: (!note.is_empty()).then(|| note.to_owned()) }
+    }
+
+    /// A resposta `ok:` do `open` que o app de outra máquina atendeu.
+    pub fn of(text: &str) -> Option<Self> { text.strip_prefix("ok:").map(Self::read) }
+}
+
+impl std::fmt::Display for Opened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.url)?;
+        self.note.as_ref().map_or(Ok(()), |note| write!(f, " ({note})"))
+    }
+}
+
+/// O navegador já responde em `url`: espera a página terminar de se montar. Não assentar não é falha do `open`, e
+/// app antigo, sem `wait --ready`, fica com a resposta de antes.
+async fn settled(http: &reqwest::Client, home: &Path, sc: &Value, url: String) -> Opened {
+    const PAGE_MS: u64 = 12_000;
+    let args = ["--ready".to_owned(), "--timeout".to_owned(), PAGE_MS.to_string()];
+    let (text, code) = match verb_on(http, home, Some(sc), "wait", &args, None, Duration::from_millis(PAGE_MS + 3_000), None).await {
+        Ok(answer) => (answer.text, answer.refusal),
+        Err(e) => (e.0, e.1),
+    };
+    if let Some(value) = text.strip_prefix("ok: wait --ready ") { return Opened::read(value); }
+    if code == Some("invalid_verb_args") || text.starts_with("erro: wait: alvo invalido") { return Opened { url, note: None }; }
+    Opened { url, note: Some(format!("a espera da página não terminou: {}", text.trim_start_matches("erro: "))) }
+}
+
+/// Espera o navegador que o `open` pediu: sidecar regravado depois do pedido, já na página pedida, `url` respondendo
+/// e a página montada.
 pub async fn wait_ready(http: &reqwest::Client, home: &Path, name: &str, since_ms: u64, before: Option<&str>, asked: &str)
-    -> Result<String, Unavailable> {
+    -> Result<Opened, Unavailable> {
     const LIMIT: Duration = Duration::from_secs(20);
     // Registro já regravado para o pedido é progresso: espera mais, sem passar do corte de ~60 s das tools MCP.
     const LIMIT_WITH_PROGRESS: Duration = Duration::from_secs(30);
@@ -296,14 +339,7 @@ pub async fn wait_ready(http: &reqwest::Client, home: &Path, name: &str, since_m
         if let Some(sc) = &sc && progress && navigated(sc["url"].as_str().unwrap_or_default(), before, asked) {
             stage = "browser_not_ready_url_failed";
             let text = verb_on(http, home, Some(sc), "url", &[], None, left(progress), None).await.map_or_else(|e| e.0, |a| a.text);
-            if let Some(value) = text.strip_prefix("ok:") {
-                let value = value.trim();
-                return Ok(match serde_json::from_str::<Value>(value) {
-                    Ok(Value::String(url)) => url,
-                    Ok(other) => other.to_string(),
-                    Err(_) => value.to_owned(),
-                });
-            }
+            if let Some(url) = ok_value(&text) { return Ok(settled(http, home, sc, url).await); }
             last = text;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -316,7 +352,7 @@ pub async fn wait_ready(http: &reqwest::Client, home: &Path, name: &str, since_m
 
 #[cfg(test)]
 mod tests {
-    use super::{Unavailable, host_answer, local_app, local_app_dead, navigated};
+    use super::{Opened, Unavailable, host_answer, local_app, local_app_dead, navigated};
     use serde_json::json;
 
     #[test]
@@ -437,6 +473,16 @@ mod tests {
         assert_eq!(failed.1, Some("browser_not_ready_url_failed"));
         assert!(failed.0.contains("em 30s"), "registro novo estende a espera: {}", failed.0);
         closer.abort();
+    }
+
+    #[test]
+    fn opened_reads_the_address_and_the_note() {
+        let opened = |url: &str, note: Option<&str>| Opened { url: url.into(), note: note.map(str::to_owned) };
+        assert_eq!(Opened::of("ok: \"http://x/\""), Some(opened("http://x/", None)));
+        assert_eq!(Opened::of("ok: \"http://x/a (1)\" (ainda carregava)"), Some(opened("http://x/a (1)", Some("ainda carregava"))));
+        assert_eq!(Opened::of("ok: http://x/ (ainda carregava)"), Some(opened("http://x/", Some("ainda carregava"))));
+        assert_eq!(Opened::of("erro: caiu"), None);
+        assert_eq!(opened("http://x/", Some("ainda carregava")).to_string(), "http://x/ (ainda carregava)");
     }
 
     #[test]

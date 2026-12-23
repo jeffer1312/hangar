@@ -5,7 +5,7 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}, futu
 use futures::{future::{Either, select}, lock::Mutex};
 use serde_json::{Value, json};
 
-use super::preview_fmt::{Layout, SNAPSHOT_MAX, capped, compact_ax, key_event, mask, mask_forms, parse_layout};
+use super::preview_fmt::{Item, Layout, MASK, SNAPSHOT_MAX, capped, capped_with, change_lines, compact_ax, field_line, field_nodes, item_line, items, key_event, mask, mask_forms, parse_layout, query_fields};
 
 pub trait Page {
     fn call(&self, method: &str, params: Value) -> impl Future<Output = Result<Value, String>>;
@@ -108,6 +108,20 @@ const QUIET_DROP: &str = "(()=>{const s=window.__hangarQuiet;if(s)s.drop();retur
 const TEXT_ALL: &str = "/*__hangarText*/(()=>{const out=[];let cross=0;const shown=e=>!e.checkVisibility||e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});const walk=d=>{if(!d.body||!shown(d.body))return;out.push(d.body.innerText);for(const f of d.querySelectorAll('iframe,frame')){if(!shown(f))continue;let c=null;try{c=f.contentDocument}catch(e){}if(c&&c.body)walk(c);else if(!c)cross++}};walk(document);return {t:out.join('\\n'),cross}})()";
 /// Lista nativa do `<select>` aberta: ela consome a tecla e o documento não vê o keydown.
 const OPEN_LIST: &str = "(()=>{const a=document.activeElement;try{return !!a&&a.tagName==='SELECT'&&a.matches(':open')}catch(e){return false}})()";
+/// Há quanto tempo, em ms, o DOM do documento carregado está parado; -1 = ainda carregando. Arma o observador no
+/// documento novo sozinho: a página pode navegar de novo no meio da espera.
+const STILL: &str = "/*__hangarStill*/if(!window.__hangarQuiet)ARM(false);document.readyState==='complete'?Math.round(performance.now()-window.__hangarQuiet.t):-1";
+/// Do lado da página, para o `form`: campos de arquivo (costumam ficar escondidos atrás de um botão), iframes e se o
+/// recorte pedido existe.
+const FORM_PAGE: &str = "/*__hangarForm*/((q)=>{let found=true;if(q){try{found=!!document.querySelector(q)}catch(e){return {error:'seletor css invalido: '+q}}}return {found,files:document.querySelectorAll('input[type=file]').length,frames:document.querySelectorAll('iframe,frame').length}})";
+/// O campo guarda senha, cartão ou código de uso único. Vale para todo leitor que devolve valor de campo.
+const SECRET_FIELD: &str = r"e=>e.type==='password'||/(^|\s)(cc-|one-time-code|current-password|new-password)/.test(String(e.getAttribute('autocomplete')||'').toLowerCase())";
+/// O que o elemento de um campo diz de si; `null` = não é campo, ou está fora do recorte. O valor de senha, cartão e
+/// código de uso único nunca sai da página: só se há algo nele.
+const FIELD: &str = r#"function(role,scope){const host=n=>{const r=n.getRootNode&&n.getRootNode();return r&&r.host};const near=(e,s)=>{for(let n=e;n;n=host(n)){const c=n.closest(s);if(c)return c}return null};const text=(t,n)=>{t=String(t??'').replace(/\s+/g,' ').trim();return t.length>n?t.slice(0,n)+'…':t};const tag=this.tagName;const h=host(this);if(h&&/^(INPUT|TEXTAREA|SELECT)$/.test(h.tagName))return null;if(scope&&!near(this,scope))return null;const input=tag==='INPUT',select=tag==='SELECT',native=input||select||tag==='TEXTAREA';const type=input?this.type:select?(this.multiple?'select-multiple':'select'):tag==='TEXTAREA'?'textarea':this.isContentEditable?'editor':'';if(role==='button'&&type!=='file')return null;if(role==='listbox'&&!select&&!this.hasAttribute('tabindex'))return null;const o={type,secret:(SECRET_FIELD)(this),required:!!this.required||this.getAttribute('aria-required')==='true',disabled:!!this.disabled||this.getAttribute('aria-disabled')==='true',readonly:!!this.readOnly||this.getAttribute('aria-readonly')==='true'};const aria=this.getAttribute('aria-invalid');if(native&&this.willValidate&&!this.validity.valid)o.invalid=text(this.validationMessage,120)||'true';else if(aria&&aria!=='false'){const by=this.getAttribute('aria-errormessage')||this.getAttribute('aria-describedby')||'';o.invalid=text(by.split(/\s+/).filter(Boolean).map(i=>{const e=this.getRootNode().getElementById&&this.getRootNode().getElementById(i);return e?e.innerText:''}).join(' '),120)||'true'}const tick=/^(checkbox|radio|switch)$/.test(role);if(tick){const c=this.getAttribute('aria-checked');o.checked=input?this.checked:c==='true'}else{const v=select?[...this.selectedOptions].map(e=>text(e.text,80)).join(', '):type==='file'?[...this.files].map(f=>f.name).join(', '):native?this.value:this.isContentEditable||role==='combobox'?this.innerText:this.getAttribute('aria-valuetext')||this.getAttribute('aria-valuenow')||'';o.filled=!!v;if(!o.secret)o.value=text(v,200)}const g=near(this,'fieldset,[role=radiogroup],[role=group]');if(g){const l=g.tagName==='FIELDSET'?g.querySelector('legend'):null;const by=g.getAttribute('aria-labelledby');const e=by&&g.getRootNode().getElementById&&g.getRootNode().getElementById(by.split(/\s+/)[0]);o.group=text(l?l.innerText:g.getAttribute('aria-label')||(e?e.innerText:''),80)}if(select&&!o.secret){const all=[...this.options];o.options=all.slice(0,15).map(e=>text(e.text,60));o.more=Math.max(0,all.length-15)}return o}"#;
+/// `query`: cada linha volta como JSON já montado, para as colunas saírem na ordem da página. A grade segue `rowspan` e
+/// `colspan`: contar células daria o valor de uma coluna com o nome de outra.
+const QUERY: &str = r#"/*__hangarQuery*/((q,fields,limit,held=[])=>{const text=t=>{t=String(t??'').replace(/\s+/g,' ').trim();return t.length>300?t.slice(0,300)+'…':t};const vis=e=>{if(e.closest('[inert],[aria-hidden=true]'))return false;return e.checkVisibility?e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}):e.getClientRects().length>0};const secret=e=>{e=e.tagName==='OPTION'&&e.closest('select')||e;return held.includes(e)||(SECRET_FIELD)(e)};const control=e=>/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName);const own=e=>{if(!control(e))return '';if(e.type==='checkbox'||e.type==='radio')return e.checked?'[x]':'[ ]';if(secret(e))return e.value?'••••':'';return e.tagName==='SELECT'?[...e.selectedOptions].map(o=>o.text).join(', '):e.value};const read=e=>{if(control(e))return text(own(e));if(secret(e))return '••••';const t=text(e.innerText);if(t)return t;const c=e.querySelector('input:not([type=hidden]),textarea,select');if(c)return text(own(c));const i=e.querySelector('[aria-label],img[alt],[title]');return text(e.getAttribute('aria-label')||(i&&(i.getAttribute('aria-label')||i.getAttribute('alt')||i.getAttribute('title'))))};const attr=(e,a)=>{const k=a.toLowerCase();if(k==='value')return control(e)?text(own(e)):secret(e)?'••••':text(e.getAttribute(a));if(secret(e)&&!/^(id|name|type|class|role|title|placeholder|autocomplete|required|disabled|readonly|aria-(label|labelledby|describedby|invalid|required|disabled))$/.test(k))return e.hasAttribute(a)?'••••':null;if((k==='href'||k==='src')&&typeof e[k]==='string')return e[k]||null;const v=e.getAttribute(a);return v===null?null:text(v)};let found;try{found=[...document.querySelectorAll(q)];for(const f of fields)if(f.selector)document.createDocumentFragment().querySelector(f.selector)}catch(e){return {error:'seletor css invalido: '+text(e.message)}}const matched=found.length;const TABLE='table,[role=table],[role=grid],[role=treegrid]',LIST='ul,ol,[role=list],[role=listbox]',ROW='tr,[role=row]',CELL='td,th,[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]';const mine=(box,sel,kind)=>[...box.querySelectorAll(sel)].filter(e=>e.parentElement.closest(kind)===box);let rows=found.flatMap(e=>e.matches(TABLE)?mine(e,ROW,TABLE):e.matches(LIST)?mine(e,'li,[role=listitem],[role=option]',LIST):[e]);const cells=r=>[...r.querySelectorAll(CELL)].filter(c=>c.parentElement.closest(ROW)===r);const isHead=r=>{const c=cells(r);return !!r.closest('thead')||(c.length>0&&c.every(x=>x.tagName==='TH'?x.scope!=='row':x.getAttribute('role')==='columnheader'))};const grids=new Map();const grid=t=>{if(grids.has(t))return grids.get(t);const g={names:[],rows:new Map()};grids.set(t,g);let over=[],body=false,group=null;for(const r of mine(t,ROW,TABLE)){if(r.parentElement!==group){over=[];group=r.parentElement}const line=[],next=[];let c=0;const held=()=>{const o=over[c];if(!o)return false;line.push([c,o.cell]);if(o.n>1)next[c]={n:o.n-1,cell:o.cell};return true};for(const cell of cells(r)){while(held())c++;const w=Math.min(30,Math.max(1,cell.colSpan||1)),h=cell.rowSpan===0?1e4:cell.rowSpan||1;for(let i=0;i<w;i++,c++){line.push([c,cell]);if(h>1)next[c]={n:h-1,cell}}}for(;c<over.length;c++)held();over=next;if(!isHead(r))body=true;else if(!body)for(const [i,cell] of line)g.names[i]=text(cell.innerText||cell.getAttribute('aria-label'))||g.names[i]||'';g.rows.set(r,line)}return g};rows=rows.filter(r=>!(r.matches(ROW)&&isHead(r)));const shown=rows.filter(vis);let cut=0;const out=shown.slice(0,limit).map(r=>{const o={};if(fields.length){for(const f of fields){const e=f.selector?r.querySelector(f.selector):r;o[f.name]=e?(f.attribute?attr(e,f.attribute):read(e)):null}return JSON.stringify(o)}const link=r.matches('a[href]')?r:r.querySelector('a[href]');if(r.matches(ROW)){const t=r.closest(TABLE),g=t&&grid(t),names=g?g.names:[],seen=new Set(),line=g?g.rows.get(r):cells(r).map((c,i)=>[i,c]);line.slice(0,30).forEach(([i,c])=>{if(seen.has(c))return;seen.add(c);let k=names[i]||'col'+(i+1);for(let n=2;k in o;n++)k=(names[i]||'col'+(i+1))+' '+n;o[k]=read(c)});cut=Math.max(cut,new Set(line.slice(30).map(p=>p[1]).filter(c=>!seen.has(c))).size)}else o.text=read(r);if(link&&!('href' in o))o.href=link.href;return JSON.stringify(o)});return {rows:out,cut,shown:shown.length,hidden:rows.length-shown.length,matched,frames:document.querySelectorAll('iframe,frame').length}})"#;
 /// Verbos que mudam a página: pausado, só estes são recusados; ler continua livre.
 const ACTING: [&str; 14] = ["click", "fill", "fill-secret", "type", "press", "hover", "eval", "layout", "tema", "goto", "back", "reload", "dialog", "upload"];
 /// Com diálogo aberto a página não roda script: só estes respondem sem ele.
@@ -123,8 +137,28 @@ const SETTLE_MS: u64 = 150;
 const QUIET_MAX_MS: u64 = 3_000;
 /// DOM mudando sem rede (relógio, animação): até aqui, não até o teto.
 const QUIET_DOM_MS: u64 = 1_500;
-/// Navegação causada por uma ação. Somada ao armar (1 s), à espera (3 s) e à saída (`LEAVE_MS`), cabe no `VERB_MS`.
+/// Navegação causada por uma ação, nunca além do que resta do teto do verbo (`left`).
 const NAV_IN_ACTION_MS: u64 = 11_000;
+/// Teto da espera da página se montar depois da carga: página de JS termina a carga ainda no "Carregando…".
+const READY_MS: u64 = 10_000;
+/// Rede e DOM parados por este tempo = pronta.
+const STILL_MS: u64 = 500;
+/// Rede parada por este tempo com o DOM ainda mudando (relógio, carrossel) = pronta.
+const STILL_NET_MS: u64 = 1_500;
+/// Requisição em voo há mais que isto não segura a espera: é consulta longa, que só responde quando algo acontece.
+const LONG_POLL_MS: u64 = 5_000;
+/// O mesmo no `wait --idle`, para a requisição que sai durante a espera: a consulta lenta de verdade ainda segura.
+const IDLE_LONG_MS: u64 = 14_000;
+/// Teto de cada leitura da árvore para a diferença: página enorme responde sem ela.
+const ITEMS_MS: u64 = 1_500;
+/// O que se guarda do teto do verbo para a resposta sair antes dele.
+const REPLY_MS: u64 = 500;
+/// `fill` e `type`: a página costuma segurar a lista de sugestões até a pessoa parar de digitar.
+const SUGGEST_MS: u64 = 450;
+const READ_GROUP: &str = "hangar-read";
+const FIELDS_MAX: usize = 200;
+const QUERY_ROWS: u64 = 50;
+const QUERY_ROWS_MAX: u64 = 500;
 const LEAVE_MS: u64 = 3_000;
 /// Teto de um verbo cuja página não responde: sem ele uma chamada CDP presa segurava a vez para sempre, e todo verbo
 /// seguinte esgotava o prazo com a página viva.
@@ -168,10 +202,13 @@ fn file_name(path: &str) -> &str { path.rsplit(['/', '\\']).next().unwrap_or(pat
 
 struct State {
     refs: HashMap<String, i64>,
+    /// Maior número já dado a uma ref. A diferença e o `form` numeram daqui para a frente: ref que o agente já conhece
+    /// nunca passa a apontar para outro item, nem depois de navegar.
+    last_ref: u64,
     console: VecDeque<String>,
     network: VecDeque<String>,
-    /// Requisições sem resposta, por id: redirecionamento repete o id e não conta duas vezes.
-    inflight: HashSet<String>,
+    /// Requisições sem resposta, por id, e quando saíram: redirecionamento repete o id e não conta duas vezes.
+    inflight: HashMap<String, Instant>,
     /// Método e endereço por id, até a requisição terminar: a falha (`loadingFailed`) não traz o endereço.
     requests: HashMap<String, (String, String)>,
     /// Diálogo aberto agora (tipo e texto), lido quando ele fecha.
@@ -190,6 +227,8 @@ struct State {
     enabled: HashSet<&'static str>,
     /// Campos (`backendNodeId`) com senha do cofre: o snapshot não mostra o valor deles. Somem na navegação.
     marked: HashSet<i64>,
+    /// Campos que a árvore já mostrou como senha: seguem escondidos quando a página troca `password` por `text`.
+    guarded: HashSet<i64>,
     /// Senhas já preenchidas, trocadas por `••••` em toda resposta enquanto o navegador viver (a página seguinte
     /// pode ecoá-las numa URL ou no console).
     secrets: Vec<Secret>,
@@ -289,6 +328,10 @@ pub struct Controller<P: Page> {
     /// A interceptação ligada pelo `upload` ficou de pé (verbo cortado no meio): o próximo verbo a desliga, senão o
     /// WebView2 nunca mais mostra o seletor para a pessoa.
     intercept_left_on: Cell<bool>,
+    /// Fim do teto do verbo em andamento: as esperas de depois da ação cabem no que resta (`left`).
+    until: Cell<Option<Instant>>,
+    /// Quem pediu quer saber o que a ação mudou na página.
+    follow: Cell<bool>,
     /// `Accessibility` ligado pelo `snapshot` ficou de pé (verbo cortado por teto ou diálogo): o próximo verbo o
     /// desliga para o Blink não manter o `AXObjectCache` em toda mutação de DOM.
     accessibility_left_on: Cell<bool>,
@@ -306,6 +349,18 @@ impl State {
         let base = without_query(url);
         self.noise.contains(base) || base.contains("/__nextjs_") || ["/v1/traces", "/v1/metrics", "/v1/logs"].iter().any(|e| base.ends_with(e) && base.contains("otlp"))
     }
+
+    /// A ref do nó: a que ele já tem, ou uma nova.
+    fn ref_of(&mut self, id: i64) -> String {
+        if let Some(r) = self.known_ref(id) { return r; }
+        self.last_ref += 1;
+        let r = format!("@e{}", self.last_ref);
+        self.refs.insert(r.clone(), id);
+        r
+    }
+
+    /// Só `@eN`: o mapa também guarda alvo por texto, que não vale como ref.
+    fn known_ref(&self, id: i64) -> Option<String> { self.refs.iter().find(|(r, known)| **known == id && is_ref(r)).map(|(r, _)| r.clone()) }
 }
 
 /// Teto de endereços em laço lembrados: além disso, voltam a contar para o `--idle`.
@@ -314,12 +369,30 @@ const NOISE_MAX: usize = 64;
 /// O endereço sem query nem fragmento: o que vai ao agente quando a query pode levar assinatura ou token.
 pub(crate) fn without_query(url: &str) -> &str { url.split(['?', '#']).next().unwrap_or(url) }
 
+/// O endereço sem o valor dos parâmetros que carregam credencial: a rede é ouvida desde o nascimento, login incluído.
+fn without_credentials(url: &str) -> String {
+    let credential = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        ["token", "secret", "password", "senha", "signature", "passwd", "ticket", "apikey", "api_key", "api-key", "credential"].iter().any(|k| name.contains(k))
+            || ["code", "key", "sig", "auth", "jwt", "pwd", "otp", "sid", "session", "sessionid", "session_id", "samlresponse", "samlrequest"].contains(&name.as_str())
+    };
+    // Decodificado como o servidor lê: `%74oken` é `token`, e o endereço de volta do login vai dentro de outro parâmetro.
+    let carries = |body: &str| url::form_urlencoded::parse(body.as_bytes()).next()
+        .is_some_and(|(name, value)| credential(&name) || (value.contains(['?', '#']) && without_credentials(&value) != *value));
+    let base = without_query(url);
+    let hide = |part: &str| {
+        let (body, end) = part.split_at(part.trim_end_matches(['?', '#', '&']).len());
+        match body.split_once('=') { Some((name, value)) if !value.is_empty() && carries(body) => format!("{name}={MASK}{end}"), _ => part.to_owned() }
+    };
+    base.to_owned() + &url[base.len()..].split_inclusive(['?', '#', '&']).map(hide).collect::<String>()
+}
+
 impl<P: Page> Controller<P> {
     pub fn new(page: P, hidden: bool) -> Self {
         Self { page, turn: Mutex::new(()), watching: Cell::new(false), wanted_hidden: Cell::new(hidden), paused: Cell::new(false), picking: Cell::new(false), on_activity: RefCell::new(None), on_layout: RefCell::new(None), on_page_error: RefCell::new(None), dialog_open: RefCell::new(None), strip_shown: Cell::new(false), settle: Cell::new(false), dialog_answered: Cell::new(false), dialog_signal: RefCell::new(None), on_dialog_answer: RefCell::new(None), in_flight: RefCell::new(None), pressed: RefCell::new(None), secret_sent: Cell::new(false), input_sent: Cell::new(None), failure: Cell::new(None), awaiting_chooser: Cell::new(false),
-            intercept_always: Cell::new(cfg!(target_os = "linux")), intercept_left_on: Cell::new(false), accessibility_left_on: Cell::new(false), state: RefCell::new(State { refs: HashMap::new(), console: VecDeque::new(),
-            network: VecDeque::new(), inflight: HashSet::new(), requests: HashMap::new(), dialog: None, last_network: Instant::now(), noise: HashSet::new(), theme: "sistema", layout: Layout::Desktop,
-            hidden: false, scale: None, navigated: false, navs: 0, enabled: HashSet::new(), marked: HashSet::new(), secrets: Vec::new(),
+            intercept_always: Cell::new(cfg!(target_os = "linux")), intercept_left_on: Cell::new(false), accessibility_left_on: Cell::new(false), until: Cell::new(None), follow: Cell::new(false), state: RefCell::new(State { refs: HashMap::new(), last_ref: 0, console: VecDeque::new(),
+            network: VecDeque::new(), inflight: HashMap::new(), requests: HashMap::new(), dialog: None, last_network: Instant::now(), noise: HashSet::new(), theme: "sistema", layout: Layout::Desktop,
+            hidden: false, scale: None, navigated: false, navs: 0, enabled: HashSet::new(), marked: HashSet::new(), guarded: HashSet::new(), secrets: Vec::new(),
             chooser: None, extension_requests: HashSet::new() }) }
     }
 
@@ -335,7 +408,8 @@ impl<P: Page> Controller<P> {
 
     /// Sem Runtime/Log/Page o console e as refs morrem calados; `run` tenta de novo a cada verbo (já ligado não chama o CDP).
     async fn enable_base(&self) {
-        for domain in ["Runtime", "Log", "Page"] {
+        // A rede primeiro: a página do `open` já está carregando, e a espera dela só conta as requisições que viu sair.
+        for domain in ["Network", "Runtime", "Log", "Page"] {
             if let Err(e) = self.enable(domain).await { eprintln!("[nav] {e}"); }
         }
     }
@@ -500,7 +574,7 @@ impl<P: Page> Controller<P> {
                 // Teto contra requisição que nunca termina (stream, socket): o mapa só serve à linha de falha.
                 if s.requests.len() > 500 { s.requests.clear(); }
                 let url = p["request"]["url"].as_str().unwrap_or("").to_owned();
-                if !s.ignored(&url) { s.inflight.insert(id.clone()); }
+                if !s.ignored(&url) { s.inflight.insert(id.clone(), Instant::now()); }
                 s.requests.insert(id, (p["request"]["method"].as_str().unwrap_or("GET").to_owned(), url));
             }
             "Network.responseReceived" if p["response"]["url"].as_str().is_some_and(|u| u.starts_with("chrome-extension:")) => {}
@@ -516,7 +590,7 @@ impl<P: Page> Controller<P> {
                 let revived = s.noise.remove(without_query(url));
                 if !revived && !s.ignored(url) { s.last_network = Instant::now(); }
                 let method = p["requestId"].as_str().and_then(|id| s.requests.get(id)).map_or("GET".to_owned(), |(m, _)| m.clone());
-                push(&mut s.network, format!("{method} {} {}", p["response"]["status"], p["response"]["url"].as_str().unwrap_or("")));
+                push(&mut s.network, format!("{method} {} {}", p["response"]["status"], without_credentials(p["response"]["url"].as_str().unwrap_or(""))));
             }
             "Network.loadingFinished" | "Network.loadingFailed" if p["requestId"].as_str().is_some_and(|id| s.extension_requests.remove(id)) => {}
             "Network.loadingFinished" => {
@@ -539,7 +613,7 @@ impl<P: Page> Controller<P> {
                 let reason = p["blockedReason"].as_str().map(|r| format!("bloqueada: {r}"))
                     .unwrap_or_else(|| p["errorText"].as_str().unwrap_or("").to_owned());
                 let canceled = if p["canceled"] == true { " (cancelada)" } else { "" };
-                push(&mut s.network, format!("{method} FALHOU {url}: {reason}{canceled}"));
+                push(&mut s.network, format!("{method} FALHOU {}: {reason}{canceled}", without_credentials(&url)));
             }
             "Page.javascriptDialogOpening" => {
                 let message: String = p["message"].as_str().unwrap_or("").chars().take(200).collect();
@@ -566,15 +640,22 @@ impl<P: Page> Controller<P> {
         }
     }
 
+    #[cfg(test)]
     pub async fn run(&self, verb: &str, args: &[String]) -> Reply { self.run_with(verb, args, None).await }
 
+    #[cfg(test)]
     pub async fn run_with(&self, verb: &str, args: &[String], secret: Option<Secret>) -> Reply { self.run_until(verb, args, secret, None::<Instant>).await }
+
+    #[cfg(test)]
+    pub async fn run_until(&self, verb: &str, args: &[String], secret: Option<Secret>, deadline: Option<impl Deadline>) -> Reply {
+        self.run_showing(verb, args, secret, deadline, false).await
+    }
 
     /// `secret`: o valor do `fill-secret`, que nunca vem nos `args`. Toda resposta de texto sai com as senhas já
     /// preenchidas trocadas por `••••`. `deadline`: até quando quem pediu espera, contado da chegada do pedido; o
-    /// verbo para antes, com folga.
-    pub async fn run_until(&self, verb: &str, args: &[String], secret: Option<Secret>, deadline: Option<impl Deadline>) -> Reply {
-        match self.run_inner(verb, args, secret, deadline).await {
+    /// verbo para antes, com folga. `changes`: a resposta da ação diz o que mudou na página.
+    pub async fn run_showing(&self, verb: &str, args: &[String], secret: Option<Secret>, deadline: Option<impl Deadline>, changes: bool) -> Reply {
+        match self.run_inner(verb, args, secret, deadline, changes).await {
             Reply::Text(text) => Reply::Text(self.masked(text)),
             Reply::Error(code, text) => Reply::Error(code, self.masked(text)),
             png => png,
@@ -593,7 +674,7 @@ impl<P: Page> Controller<P> {
         self.state.borrow().secrets.iter().fold(text, |out, secret| mask(&out, &secret.forms))
     }
 
-    async fn run_inner(&self, verb: &str, args: &[String], mut secret: Option<Secret>, deadline: Option<impl Deadline>) -> Reply {
+    async fn run_inner(&self, verb: &str, args: &[String], mut secret: Option<Secret>, deadline: Option<impl Deadline>, changes: bool) -> Reply {
         if let Some((code, why)) = self.blocked().filter(|_| ACTING.contains(&verb)) { return Reply::Error(code, why.into()); }
         // Antes da vez: o verbo que segura a vez pode estar parado justamente no diálogo.
         if verb == "dialog" { return self.answer_dialog(args).await; }
@@ -603,6 +684,8 @@ impl<P: Page> Controller<P> {
         self.secret_sent.set(false);
         self.input_sent.set(None);
         self.failure.set(None);
+        self.until.set(None);
+        self.follow.set(false);
         if let Some((code, why)) = self.blocked().filter(|_| ACTING.contains(&verb)) { return Reply::Error(code, why.into()); }
         for _ in 0..20 {
             if !(self.dialog_answered.get() && self.dialog_open.borrow().is_some()) { break; }
@@ -634,12 +717,14 @@ impl<P: Page> Controller<P> {
         }
         match verb {
             "snapshot" => self.snapshot_verb(args).await.map(Reply::Text),
+            "form" => self.form(args).await.map(Reply::Text),
+            "query" => self.query(args).await.map(Reply::Text),
             // Alvo de texto com espaço sem aspas chega em vários args: é um alvo só.
-            "click" => self.click(&args.join(" ")).await.map(Reply::Text),
-            "fill" => self.fill(arg(0), arg(1)).await.map(Reply::Text),
+            "click" => self.followed(changes, verb, self.click(&args.join(" "))).await.map(Reply::Text),
+            "fill" => self.followed(changes, verb, self.fill(arg(0), arg(1))).await.map(Reply::Text),
             "fill-secret" => self.fill_secret(arg(0), arg(1), secret.take()).await.map(Reply::Text),
-            "type" => self.type_text(arg(0)).await.map(Reply::Text),
-            "press" => self.press(arg(0)).await.map(Reply::Text),
+            "type" => self.followed(changes, verb, self.type_text(arg(0))).await.map(Reply::Text),
+            "press" => self.followed(changes, verb, self.press(arg(0))).await.map(Reply::Text),
             "hover" => self.hover(&args.join(" ")).await.map(Reply::Text),
             "wait" => self.wait(args).await.map(Reply::Text),
             "eval" => self.eval(arg(0)).await.map(Reply::Text),
@@ -676,6 +761,7 @@ impl<P: Page> Controller<P> {
             }
         };
         let ceiling = verb_ceiling(verb, args, left);
+        self.until.set(ceiling.map(|ms| Instant::now() + std::time::Duration::from_millis(ms)));
         let finished = match ceiling { Some(ms) => within(&self.page, ms, raced).await, None => Some(raced.await) };
         let result = match finished {
             Some(result) => result,
@@ -712,6 +798,7 @@ impl<P: Page> Controller<P> {
             let mut s = self.state.borrow_mut();
             s.refs.clear();
             s.marked.clear();
+            s.guarded.clear();
         }
         // O tema emulado se perde ao navegar; o tamanho não.
         if self.state.borrow().theme != "sistema" && let Err(e) = self.apply_theme().await { eprintln!("[nav] tema nao reaplicado: {e}"); }
@@ -719,7 +806,9 @@ impl<P: Page> Controller<P> {
 
     async fn enable(&self, domain: &'static str) -> Result<(), String> {
         if self.state.borrow().enabled.contains(domain) { return Ok(()); }
-        self.call(&format!("{domain}.enable"), json!({})).await.map_err(|e| format!("{domain}.enable falhou: {e}"))?;
+        // Ninguém lê o corpo das respostas: sem isto o Chromium guardaria dezenas de MB deles por página.
+        let params = if domain == "Network" { json!({"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}) } else { json!({}) };
+        self.call(&format!("{domain}.enable"), params).await.map_err(|e| format!("{domain}.enable falhou: {e}"))?;
         let mut s = self.state.borrow_mut();
         s.enabled.insert(domain);
         if domain == "Network" { s.last_network = Instant::now(); }
@@ -735,7 +824,6 @@ impl<P: Page> Controller<P> {
         Ok(r["result"]["value"].clone())
     }
 
-    /// Árvore inteira (`wait @eN` usa só as refs).
     async fn current_url(&self) -> Result<String, String> {
         let h = self.call("Page.getNavigationHistory", json!({})).await?;
         let index = h["currentIndex"].as_u64().unwrap_or(0) as usize;
@@ -763,23 +851,188 @@ impl<P: Page> Controller<P> {
         }
     }
 
-    async fn snapshot(&self) -> Result<Vec<String>, String> { self.tree(false).await }
+    /// Quanto uma espera de até `ms` pode levar sem o teto do verbo cortar a resposta.
+    fn left(&self, ms: u64) -> u64 { self.until.get().map_or(ms, |until| ms.min(until.left_ms().saturating_sub(REPLY_MS))) }
 
-    async fn tree(&self, refs_only: bool) -> Result<Vec<String>, String> {
+    async fn ax_nodes(&self) -> Result<Vec<Value>, String> {
         self.enable_accessibility().await?;
         let reply = self.call("Accessibility.getFullAXTree", json!({})).await;
         self.disable_accessibility().await;
         let mut tree = reply?;
         let mut nodes = tree["nodes"].take();
-        {
-            let marked = &self.state.borrow().marked;
-            for node in nodes.as_array_mut().into_iter().flatten() {
-                if node["backendDOMNodeId"].as_i64().is_some_and(|id| marked.contains(&id)) { node["value"] = Value::Null; }
+        let mut revealed: Vec<String> = Vec::new();
+        for node in nodes.as_array_mut().into_iter().flatten() {
+            let Some(id) = node["backendDOMNodeId"].as_i64() else { continue };
+            let mut s = self.state.borrow_mut();
+            if s.marked.contains(&id) { node["value"] = Value::Null; continue; }
+            let Some(value) = node["value"]["value"].as_str().filter(|v| !v.is_empty()) else { continue };
+            if value.chars().all(|c| c == '•') { s.guarded.insert(id); }
+            else if s.guarded.contains(&id) {
+                // O mesmo tamanho: mostrar a senha não vira "mudou" na diferença.
+                node["value"]["value"] = "•".repeat(value.chars().count()).into();
+                revealed.extend(node["childIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
             }
         }
-        let out = compact_ax(nodes.as_array().map_or(&[][..], Vec::as_slice), refs_only);
-        self.state.borrow_mut().refs = out.refs;
+        // O texto do campo também vem nos filhos dele.
+        while let Some(id) = revealed.pop() {
+            for node in nodes.as_array_mut().into_iter().flatten().filter(|n| n["nodeId"] == id.as_str()) {
+                node["name"] = Value::Null;
+                revealed.extend(node["childIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+        Ok(match nodes { Value::Array(nodes) => nodes, _ => Vec::new() })
+    }
+
+    async fn tree(&self, refs_only: bool) -> Result<Vec<String>, String> {
+        let out = compact_ax(&self.ax_nodes().await?, refs_only);
+        let mut s = self.state.borrow_mut();
+        s.last_ref = s.last_ref.max(out.refs.len() as u64);
+        s.refs = out.refs;
         Ok(out.lines)
+    }
+
+    /// Os itens da página para a diferença, ou por que a árvore não veio.
+    async fn items(&self) -> Result<Vec<Item>, String> {
+        match within(&self.page, self.left(ITEMS_MS), self.ax_nodes()).await {
+            Some(Ok(nodes)) => Ok(items(&nodes)),
+            Some(Err(e)) => Err(format!("a árvore da página não pôde ser lida: {e}")),
+            None => {
+                let _ = within(&self.page, REPLY_MS, self.disable_accessibility()).await;
+                Err("a árvore da página não respondeu a tempo".into())
+            }
+        }
+    }
+
+    /// Roda `act` e, com `changes`, acrescenta à resposta o que mudou nos itens da página.
+    async fn followed(&self, changes: bool, verb: &str, act: impl Future<Output = Result<String, String>>) -> Result<String, String> {
+        if !changes { return act.await; }
+        self.follow.set(true);
+        let before = self.items().await;
+        let said = act.await?;
+        if !said.starts_with("ok:") { return Ok(said); }
+        let new_page = self.state.borrow().navigated;
+        self.after_navigation().await;
+        // Página nova: tudo nela apareceu agora.
+        let before = if new_page { Ok(Vec::new()) } else { before };
+        let (before, after) = match (before, self.items().await) {
+            (Ok(before), Ok(after)) => (before, after),
+            (Err(why), _) | (_, Err(why)) => return Ok(format!("{said}\n(sem comparação, veja com snapshot: {why})")),
+        };
+        let known: HashMap<i64, String> = self.state.borrow().refs.iter().filter(|(r, _)| is_ref(r)).map(|(r, id)| (*id, r.clone())).collect();
+        let fresh = |item: &Item| item.actionable().then(|| self.state.borrow_mut().ref_of(item.id));
+        let mut lines = change_lines(&super::preview_fmt::changes(&before, &after), fresh, |id| known.get(&id).cloned());
+        // Tecla anda pelo foco (Tab, setas); clique e texto já dizem onde foram.
+        if verb == "press" && !new_page {
+            let focus = |list: &[Item]| list.iter().find(|i| i.focused).cloned();
+            if let Some(now) = focus(&after) && focus(&before).is_none_or(|was| was.id != now.id) {
+                lines.push(format!("foco: {}", item_line(&now, fresh(&now).as_deref())));
+            }
+        }
+        let (title, none) = if new_page { ("página nova", "página nova sem campos, botões nem títulos: veja com text") }
+            else { ("mudou", "nada mudou nos campos, botões, títulos e avisos") };
+        Ok(if lines.is_empty() { format!("{said}\n({none})") } else { format!("{said}\n{title}:\n{}", lines.join("\n")) })
+    }
+
+    /// `form [seletor]`: os campos da página, ou só os de dentro do seletor.
+    async fn form(&self, args: &[String]) -> Result<String, String> {
+        let joined = args.join(" ");
+        let scope = joined.trim();
+        let scope = scope.strip_prefix("css=").unwrap_or(scope);
+        let page = self.call("Runtime.evaluate", json!({"expression": format!("{FORM_PAGE}({})", Value::from(scope)), "returnByValue": true})).await?;
+        let page = returned(&page)?.clone();
+        if let Some(e) = page["error"].as_str() { return Ok(self.failed("invalid_verb_args", format!("erro: form: {e}"))); }
+        if page["found"] == false { return Ok(self.failed("target_missing", format!("erro: form: nenhum elemento com {scope}"))); }
+        let files = page["files"].as_u64().unwrap_or(0);
+        self.enable("DOM").await?;
+        let nodes = field_nodes(&self.ax_nodes().await?, files > 0);
+        let resolved = futures::future::join_all(nodes.iter()
+            .map(|(id, ..)| self.call("DOM.resolveNode", json!({"backendNodeId": id, "objectGroup": READ_GROUP})))).await;
+        let read = self.read_fields(nodes, resolved, scope).await;
+        // Sem soltar, a página guardaria os elementos até navegar.
+        drop(self.page.call("Runtime.releaseObjectGroup", json!({"objectGroup": READ_GROUP})));
+        let fields = read?;
+        let more = fields.len() > FIELDS_MAX;
+        let (mut lines, mut shown_files) = (Vec::new(), 0);
+        for (id, role, name, info) in fields.iter().take(FIELDS_MAX) {
+            if info["type"] == "file" { shown_files += 1; }
+            let (r, secret) = { let mut s = self.state.borrow_mut(); (s.ref_of(*id), s.marked.contains(id) || s.guarded.contains(id)) };
+            lines.push(field_line(role, name, &r, info, secret));
+        }
+        if lines.is_empty() { lines.push(if scope.is_empty() { "(nenhum campo na página)".into() } else { format!("(nenhum campo dentro de {scope})") }); }
+        if more { lines.push(format!("[mostrei os primeiros {FIELDS_MAX} campos: recorte com form <seletor>]")); }
+        if files > shown_files && !more && scope.is_empty() { lines.push(format!("[{} campo de arquivo escondido: entregue com upload <botão que abre o seletor> <caminho>]", files - shown_files)); }
+        if let Some(n) = page["frames"].as_u64().filter(|n| *n > 0) { lines.push(frames_note(n, "form")); }
+        Ok(capped_with(&lines, SNAPSHOT_MAX, "Recorte com `form <seletor>`."))
+    }
+
+    /// O que cada elemento diz de si, numa ida só: id, papel, nome e a resposta. Fora o que não é campo do recorte.
+    async fn read_fields(&self, nodes: Vec<(i64, String, String)>, resolved: Vec<Result<Value, String>>, scope: &str) -> Result<Vec<(i64, String, String, Value)>, String> {
+        let mut found = Vec::new();
+        for (node, resolved) in nodes.into_iter().zip(resolved) {
+            match resolved {
+                Ok(r) => if let Some(object) = r["object"]["objectId"].as_str() { found.push((node, object.to_owned())); },
+                // O nó pode sumir entre a leitura da árvore e aqui: campo que já não existe não é falha do formulário.
+                Err(e) if e.contains("No node") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let Some((_, first)) = found.first() else { return Ok(Vec::new()) };
+        let roles: Vec<&str> = found.iter().map(|((_, role, _), _)| role.as_str()).collect();
+        let mut arguments = vec![json!({"value": scope}), json!({"value": roles})];
+        arguments.extend(found.iter().map(|(_, object)| json!({"objectId": object})));
+        let function = format!("function(scope,roles,...els){{const read={};return els.map((e,i)=>read.call(e,roles[i],scope))}}", FIELD.replace("SECRET_FIELD", SECRET_FIELD));
+        let said = self.call("Runtime.callFunctionOn", json!({"objectId": first, "functionDeclaration": function, "returnByValue": true, "arguments": arguments})).await?;
+        let infos = returned(&said)?.as_array().cloned().unwrap_or_default();
+        Ok(found.into_iter().zip(infos).filter(|(_, info)| !info.is_null()).map(|(((id, role, name), _), info)| (id, role, name, info)).collect())
+    }
+
+    /// Os campos que o cofre preencheu e os que já foram senha, como objetos da página. A página pode ter trocado o `password` por `text`, e o
+    /// corte do valor longo deixaria um pedaço que a máscara final não reconhece.
+    async fn held_fields(&self) -> Result<Vec<String>, String> {
+        let ids: Vec<i64> = { let s = self.state.borrow(); s.marked.union(&s.guarded).copied().collect() };
+        if ids.is_empty() { return Ok(Vec::new()); }
+        self.enable("DOM").await?;
+        let mut held = Vec::new();
+        for id in ids {
+            match self.call("DOM.resolveNode", json!({"backendNodeId": id, "objectGroup": READ_GROUP})).await {
+                Ok(r) => held.extend(r["object"]["objectId"].as_str().map(str::to_owned)),
+                Err(e) if e.contains("No node") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(held)
+    }
+
+    /// `query <seletor> [--fields nome=sel@attr,…] [--limit n]`: uma linha JSON por item.
+    async fn query(&self, args: &[String]) -> Result<String, String> {
+        let ask = match query_args(args) { Ok(ask) => ask, Err(e) => return Ok(self.failed("invalid_verb_args", e)) };
+        let script = QUERY.replace("SECRET_FIELD", SECRET_FIELD);
+        let held = self.held_fields().await?;
+        let r = if let Some(first) = held.first() {
+            let mut arguments = vec![json!({"value": ask.selector}), json!({"value": ask.fields}), json!({"value": ask.limit})];
+            arguments.extend(held.iter().map(|object| json!({"objectId": object})));
+            let function = format!("function(q,fields,limit,...held){{return ({script})(q,fields,limit,held)}}");
+            let r = self.call("Runtime.callFunctionOn", json!({"objectId": first, "functionDeclaration": function, "returnByValue": true, "arguments": arguments})).await;
+            drop(self.page.call("Runtime.releaseObjectGroup", json!({"objectGroup": READ_GROUP})));
+            r?
+        } else {
+            let expression = format!("{script}({},{},{})", Value::from(ask.selector.as_str()), ask.fields, ask.limit);
+            self.call("Runtime.evaluate", json!({"expression": expression, "returnByValue": true})).await?
+        };
+        let said = returned(&r)?;
+        if let Some(e) = said["error"].as_str() { return Ok(self.failed("invalid_verb_args", format!("erro: query: {e}"))); }
+        let count = |k: &str| said[k].as_u64().unwrap_or(0);
+        let (shown, hidden) = (count("shown"), count("hidden"));
+        let frames = (count("frames") > 0).then(|| frames_note(count("frames"), "query"));
+        if count("matched") == 0 {
+            return Ok(self.failed("target_missing", format!("erro: query: nenhum elemento com {}{}", ask.selector, frames.map(|f| format!(" {f}")).unwrap_or_default())));
+        }
+        let mut lines: Vec<String> = said["rows"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        if shown == 0 { lines.push(format!("(nenhuma linha à vista; {hidden} escondidas)")); }
+        else if shown > ask.limit { lines.push(format!("[{} de {shown} linhas: peça mais com --limit, até {QUERY_ROWS_MAX}]", ask.limit)); }
+        lines.extend(frames);
+        if count("cut") > 0 { lines.push(format!("[{} colunas ficaram fora: peça as que quer com --fields]", count("cut"))); }
+        Ok(capped_with(&lines, SNAPSHOT_MAX, "Peça menos com `--fields` ou `--limit`."))
     }
 
     /// `snapshot [--refs] [--max <caracteres>]`.
@@ -902,7 +1155,7 @@ impl<P: Page> Controller<P> {
         if matches!(within(&self.page, 1_000, self.value(QUIET_DROP)).await, Some(Ok(_))) { self.watching.set(false); }
     }
 
-    /// Depois da ação: espera o DOM e a rede da página pararem (`min_ms` sem nada = volta), ou o documento novo quando
+    /// Depois da ação: espera o DOM e a rede da página pararem, nunca menos que `min_ms`, ou o documento novo quando
     /// ela navegou. O texto é o que se acrescenta à resposta: só diz algo quando a espera não confirmou.
     async fn calm(&self, verb: &str, (before, armed): (u64, bool), min_ms: u64) -> String {
         let mut said = String::new();
@@ -911,7 +1164,7 @@ impl<P: Page> Controller<P> {
             self.drop_quiet().await;
             said = " (não deu para acompanhar a página depois da ação: confira com wait --text ou snapshot)".into();
         } else if !self.state.borrow().navigated {
-            let js = format!("new Promise(r=>{{const s=window.__hangarQuiet;if(!s)return r('sem');const t0=performance.now();const end=w=>{{s.drop();r(w)}};const tick=()=>{{const now=performance.now(),t=now-t0;if(s.leaving)return end('leaving');if(s.n===0&&t>={min_ms})return end('ok');if(s.p<=0&&s.n>0&&now-s.t>=300)return end('ok');if(s.p<=0&&t>={QUIET_DOM_MS})return end('mudando');if(t>={QUIET_MAX_MS})return end(s.p>0?'rede':'mudando');setTimeout(tick,50)}};tick()}})");
+            let js = format!("new Promise(r=>{{const s=window.__hangarQuiet;if(!s)return r('sem');const t0=performance.now();const end=w=>{{s.drop();r(w)}};const tick=()=>{{const now=performance.now(),t=now-t0;if(s.leaving)return end('leaving');if(s.n===0&&t>={min_ms})return end('ok');if(s.p<=0&&s.n>0&&t>={min_ms}&&now-s.t>=300)return end('ok');if(s.p<=0&&t>={QUIET_DOM_MS})return end('mudando');if(t>={QUIET_MAX_MS})return end(s.p>0?'rede':'mudando');setTimeout(tick,50)}};tick()}})");
             let answer = within(&self.page, QUIET_MAX_MS + 1_000, self.call("Runtime.evaluate", json!({"expression": js, "awaitPromise": true, "returnByValue": true}))).await;
             said = match answer {
                 Some(Ok(r)) => match { self.watching.set(false); r["result"]["value"].as_str() } {
@@ -941,14 +1194,17 @@ impl<P: Page> Controller<P> {
                 None => format!(" — a página mudou de rota{said}"),
             };
         }
-        let settled = within(&self.page, NAV_IN_ACTION_MS, self.settle(verb, before)).await;
+        // A diferença lê a página depois daqui: a leitura dela sai do tempo da espera.
+        let reserved = if self.follow.get() { ITEMS_MS } else { 0 };
+        let limit = self.left(NAV_IN_ACTION_MS + reserved).saturating_sub(reserved);
+        let settled = within(&self.page, limit, self.settle(verb, before, limit.saturating_sub(REPLY_MS))).await;
         // A carga que não terminou vira nota da ação que já deu certo, não a recusa dela.
         self.failure.set(None);
         match settled {
-            Some(Ok(t)) if t.starts_with("ok:") => format!(" — a página navegou para {}", super::server::without_token(t.trim_start_matches(&format!("ok: {verb} ")))),
-            Some(Ok(t)) => format!(" — a página navegou, mas {}", t.trim_start_matches("erro: ")),
+            Some(Ok(Ok((url, note)))) => format!(" — a página navegou para {}{note}", super::server::without_token(&url)),
+            Some(Ok(Err(e))) => format!(" — a página navegou, mas {}", e.trim_start_matches("erro: ")),
             Some(Err(e)) => format!(" — a página navegou, mas a carga não foi conferida ({e})"),
-            None => format!(" — a página está navegando e não terminou de carregar em {} s: confira com wait --url", NAV_IN_ACTION_MS / 1000),
+            None => format!(" — a página está navegando e não terminou de carregar em {} s: confira com wait --url", limit.div_ceil(1000)),
         }
     }
 
@@ -982,6 +1238,11 @@ impl<P: Page> Controller<P> {
         let base = |t: &str| json!({"type": t, "x": x, "y": y, "button": "left", "clickCount": 1});
         // O `fill` digita logo depois: esperar a página só no clique de verdade.
         let quiet = if verb == "click" { Some(self.arm_quiet(true).await) } else { None };
+        if quiet.is_some() && let Some((code, why)) = self.blocked() {
+            self.drop_quiet().await;
+            self.unmark().await;
+            return Ok(self.failed(code, why.into()));
+        }
         if verb == "click" { self.state.borrow_mut().chooser = None; }
         let ok = self.arrived(&["pointerdown", "mousedown"], async || {
             // Antes de apertar: o pedido pode chegar à página mesmo sem a resposta voltar.
@@ -1018,11 +1279,7 @@ impl<P: Page> Controller<P> {
         }
         // `commands` seleciona o campo inteiro; insertText substitui a seleção, vazio incluído.
         self.call("Input.dispatchKeyEvent", json!({"type": "keyDown", "commands": ["selectAll"]})).await?;
-        // Antes de mandar: o texto pode chegar à página mesmo sem a resposta voltar.
-        self.input_sent.set(Some(TEXT_SENT));
-        self.call("Input.insertText", json!({"text": text})).await?;
-        self.frame().await;
-        Ok(format!("ok: fill {r}"))
+        self.insert("fill", format!("ok: fill {r}"), text).await
     }
 
     /// `fill-secret @eN username|password`, com o valor do cofre fora dos args. O valor só entra no próprio alvo com
@@ -1100,10 +1357,18 @@ impl<P: Page> Controller<P> {
         if let Some(focus) = self.not_editable().await? {
             return Ok(self.failed("focus_not_editable", format!("erro: type: nenhum campo de texto com foco (foco em {focus}) — use fill @eN, ou click no campo antes")));
         }
+        self.insert("type", "ok: type".into(), text).await
+    }
+
+    /// Digita no campo com foco e responde `said`. Quem vai comparar a página espera antes as sugestões que o texto abre.
+    async fn insert(&self, verb: &str, said: String, text: &str) -> Result<String, String> {
+        let quiet = if self.follow.get() { Some(self.arm_quiet(true).await) } else { None };
+        // Pausar durante as leituras: a pessoa pode já estar digitando em outro campo.
+        if let Some((code, why)) = self.blocked() { self.drop_quiet().await; return Ok(self.failed(code, why.into())); }
+        // Antes de mandar: o texto pode chegar à página mesmo sem a resposta voltar.
         self.input_sent.set(Some(TEXT_SENT));
         self.call("Input.insertText", json!({"text": text})).await?;
-        self.frame().await;
-        Ok("ok: type".into())
+        Ok(match quiet { Some(quiet) => format!("{said}{}", self.calm(verb, quiet, SUGGEST_MS).await), None => { self.frame().await; said } })
     }
 
     async fn press(&self, key: &str) -> Result<String, String> {
@@ -1114,6 +1379,7 @@ impl<P: Page> Controller<P> {
         let hidden = self.state.borrow().hidden;
         let open_list = !hidden && self.value(OPEN_LIST).await.is_ok_and(|v| v == true);
         let quiet = self.arm_quiet(true).await;
+        if let Some((code, why)) = self.blocked() { self.drop_quiet().await; return Ok(self.failed(code, why.into())); }
         let ok = self.arrived(&["keydown"], async || {
             let mut d = down.clone();
             d["type"] = "keyDown".into();
@@ -1280,23 +1546,32 @@ impl<P: Page> Controller<P> {
         // Alvo torto esperaria o prazo inteiro para dar um erro que já se sabe agora.
         let valid = match target {
             "--url" | "--text" => !needle.is_empty(),
-            "--idle" => true,
+            "--idle" | "--ready" => true,
             t => t.len() > 2 && t.starts_with("@e") && t[2..].bytes().all(|b| b.is_ascii_digit()),
         };
-        if !valid { return Ok(self.failed("invalid_verb_args", format!("erro: wait: alvo invalido: {joined} (use @eN, --url texto, --text texto, --idle ou ms; teto com --timeout ms)"))); }
-        if target == "--idle" { self.enable("Network").await?; }
+        if !valid { return Ok(self.failed("invalid_verb_args", format!("erro: wait: alvo invalido: {joined} (use @eN, --url texto, --text texto, --ready, --idle ou ms; teto com --timeout ms)"))); }
+        if matches!(target, "--ready" | "--idle") { self.enable("Network").await?; }
+        if target == "--ready" {
+            let note = self.ready(self.left(limit), true).await;
+            let url = self.value("location.href").await?;
+            return Ok(format!("ok: wait --ready {}{note}", url.as_str().unwrap_or("")));
+        }
         // O que a pessoa lê como texto inclui o rótulo de botão `<input>`, que o innerText não traz.
         // Iframes do mesmo site entram; os de outro site só são contados, para a recusa dizer.
         let text_js = format!("(()=>{{const n={};const out=[];let cross=0;const shown=e=>!e.checkVisibility||e.checkVisibility({{checkOpacity:true,checkVisibilityCSS:true}});const walk=d=>{{if(!d.body||!shown(d.body))return;out.push(d.body.innerText);out.push([...d.querySelectorAll('input[type=submit],input[type=button],input[type=reset]')].filter(shown).map(e=>e.value).join('\\n'));for(const f of d.querySelectorAll('iframe,frame')){{if(!shown(f))continue;let c=null;try{{c=f.contentDocument}}catch(e){{}}if(c&&c.body)walk(c);else if(!c)cross++}}}};walk(document);return {{hit:out.join('\\n').toLowerCase().includes(n.toLowerCase()),cross}}}})()",
             serde_json::to_string(&needle).unwrap_or_default());
         let cross = Cell::new(0u64);
+        // Espera o próprio nó: um snapshot aqui daria o número pedido a outro elemento.
+        let awaited = self.state.borrow().refs.get(target).copied();
+        if target.starts_with('@') && awaited.is_none() { return Ok(self.no_ref(target)); }
         // Conta o tempo das checagens além das pausas: página presa num laço de JS não responde ao
         // evaluate, e sem teto o verbo seguraria a vez de todos os outros.
+        let older: HashSet<String> = self.state.borrow().inflight.keys().cloned().collect();
         let mut waited = 0;
         while waited < limit {
             let check = async {
                 Ok::<_, String>(match target {
-                    t if t.starts_with('@') => { self.snapshot().await?; self.state.borrow().refs.contains_key(t) }
+                    t if t.starts_with('@') => self.ax_nodes().await?.iter().any(|n| n["backendDOMNodeId"].as_i64() == awaited && n["ignored"] != true),
                     "--url" => self.value("location.href").await?.as_str().is_some_and(|u| u.contains(needle.as_str())),
                     "--text" => {
                         let v = self.value(&text_js).await?;
@@ -1305,7 +1580,11 @@ impl<P: Page> Controller<P> {
                     }
                     // Rede parada (contador zero e 500 ms sem resposta) e documento completo.
                     "--idle" => {
-                        let quiet = { let s = self.state.borrow(); s.inflight.is_empty() && s.last_network.elapsed().as_millis() > 500 };
+                        // A rede é ouvida desde o nascimento: a consulta longa que a página abriu não pode segurar para sempre.
+                        let quiet = {
+                            let s = self.state.borrow();
+                            !s.inflight.iter().any(|(id, at)| holds_idle(at.elapsed().as_millis() as u64, older.contains(id))) && s.last_network.elapsed().as_millis() > 500
+                        };
                         quiet && self.value("document.readyState").await?.as_str() == Some("complete")
                     }
                     _ => false,
@@ -1324,25 +1603,72 @@ impl<P: Page> Controller<P> {
         }))
     }
 
-    /// Navegação pedida por verbo: as refs antigas morrem já, e a resposta só sai com o documento novo carregado.
-    async fn settle(&self, verb: &str, before: u64) -> Result<String, String> {
+    /// Navegação pedida por verbo: as refs antigas morrem já, e a resposta só sai com o documento novo carregado e
+    /// montado. `Ok(Ok)` = o endereço onde parou e a nota de quem não assentou; `Ok(Err)` = a frase da recusa.
+    async fn settle(&self, verb: &str, before: u64, limit: u64) -> Result<Result<(String, String), String>, String> {
         self.state.borrow_mut().refs.clear();
-        let mut waited = 0;
-        while waited < WAIT_MS {
+        let (load, mut waited) = (limit.min(WAIT_MS), 0);
+        while waited < load {
             let t0 = Instant::now();
             // A navegação conta antes de perguntar: lido depois, o "complete" ainda podia ser do documento antigo.
             let moved = self.state.borrow().navs != before;
             // Contexto destruído no meio = o documento ainda está trocando; tenta de novo.
-            let ready = within(&self.page, WAIT_MS - waited, self.value("document.readyState")).await;
+            let ready = within(&self.page, load - waited, self.value("document.readyState")).await;
             if moved && let Some(Ok(v)) = &ready && v.as_str() == Some("complete") {
+                let note = self.ready(self.left(READY_MS).min(limit.saturating_sub(waited)), false).await;
                 let url = self.value("location.href").await?;
-                return Ok(format!("ok: {verb} {}", url.as_str().unwrap_or("")));
+                return Ok(Ok((url.as_str().unwrap_or("").to_owned(), note)));
             }
             if ready.is_none() { break; }
+            let spent = t0.elapsed().as_millis() as u64;
             self.page.sleep(POLL_MS).await;
-            waited += POLL_MS + t0.elapsed().as_millis() as u64;
+            waited += POLL_MS + spent;
         }
-        Ok(self.failed("wait_timeout", format!("erro: {verb}: a pagina nao terminou de carregar em {WAIT_MS}ms")))
+        Ok(Err(self.failed("wait_timeout", format!("erro: {verb}: a pagina nao terminou de carregar em {load}ms"))))
+    }
+
+    /// Depois da carga: espera a rede e o DOM pararem, porque página montada por JS ainda mostra "Carregando…" ali.
+    /// Vencer `limit` não é erro, a página está aberta: a nota diz o que faltou. Com `opening`, o `about:blank` é o
+    /// navegador recém-aberto esperando o servidor, e não a página.
+    async fn ready(&self, limit: u64, opening: bool) -> String {
+        let mut still_js = STILL.replace("ARM", QUIET_ARM);
+        if opening { still_js = format!("/*__hangarStill*/if(location.href==='about:blank')-1;else{{{still_js}}}"); }
+        self.watching.set(true);
+        let mut waited = 0;
+        let mut loaded = false;
+        let note = loop {
+            if waited >= limit {
+                break if loaded { " (a página ainda se montava quando o prazo da espera acabou: confira com wait --text)".into() }
+                    else { " (a página ainda carregava quando o prazo da espera acabou: confira com wait --text)".into() };
+            }
+            let t0 = Instant::now();
+            let still = match within(&self.page, limit - waited, self.value(&still_js)).await {
+                Some(Ok(v)) => v.as_i64().unwrap_or(-1),
+                // Documento trocando de novo (redirecionamento por JS): a próxima volta arma no novo.
+                Some(Err(_)) => -1,
+                None => { waited = limit; continue; }
+            };
+            loaded = still >= 0;
+            let (silent, ages) = {
+                let s = self.state.borrow();
+                let ms = |at: &Instant| at.elapsed().as_millis() as u64;
+                // Rede calada antes da espera não diz nada do que a página ainda vai pedir.
+                (ms(&s.last_network).min(waited), s.inflight.values().map(ms).collect::<Vec<_>>())
+            };
+            if page_still(still, silent, &ages) {
+                break if ages.is_empty() { String::new() } else { format!(" (uma requisição da página segue sem resposta há mais de {} s)", LONG_POLL_MS / 1000) };
+            }
+            let spent = t0.elapsed().as_millis() as u64;
+            self.page.sleep(POLL_MS).await;
+            waited += POLL_MS + spent;
+        };
+        self.drop_quiet().await;
+        note
+    }
+
+    /// A resposta de `goto`, `back` e `reload`.
+    async fn navigated(&self, verb: &str, before: u64) -> Result<String, String> {
+        Ok(match self.settle(verb, before, WAIT_MS + READY_MS).await? { Ok((url, note)) => format!("ok: {verb} {url}{note}"), Err(e) => e })
     }
 
     async fn goto(&self, url: &str) -> Result<String, String> {
@@ -1352,7 +1678,7 @@ impl<P: Page> Controller<P> {
         let before = self.state.borrow().navs;
         let r = self.call("Page.navigate", json!({"url": url})).await?;
         if let Some(e) = r["errorText"].as_str().filter(|e| !e.is_empty()) { return Ok(self.failed("navigation_failed", format!("erro: goto {url}: {e}"))); }
-        self.settle("goto", before).await
+        self.navigated("goto", before).await
     }
 
     async fn back(&self) -> Result<String, String> {
@@ -1363,13 +1689,13 @@ impl<P: Page> Controller<P> {
         };
         let before = self.state.borrow().navs;
         self.call("Page.navigateToHistoryEntry", json!({"entryId": entry["id"]})).await?;
-        self.settle("back", before).await
+        self.navigated("back", before).await
     }
 
     async fn reload(&self) -> Result<String, String> {
         let before = self.state.borrow().navs;
         self.call("Page.reload", json!({})).await?;
-        self.settle("reload", before).await
+        self.navigated("reload", before).await
     }
 
     async fn apply_theme(&self) -> Result<(), String> {
@@ -1473,6 +1799,44 @@ impl<P: Page> Controller<P> {
     }
 }
 
+/// A página terminou de se montar: `still`, há quantos ms o DOM está parado (-1 = carregando); `silent`, há quantos a
+/// rede está calada, contados de quando a espera começou; `ages`, a idade de cada requisição ainda sem resposta.
+fn page_still(still: i64, silent: u64, ages: &[u64]) -> bool {
+    let Ok(still) = u64::try_from(still) else { return false };
+    ages.iter().all(|age| *age > LONG_POLL_MS) && silent >= STILL_MS && (still >= STILL_MS || silent >= STILL_NET_MS)
+}
+
+/// A requisição de `age` ms ainda segura o `wait --idle`. A que já corria antes dele (`older`) costuma ser a consulta
+/// longa que a página mantém aberta, e quem espera pouco tempo não a veria passar de `IDLE_LONG_MS`.
+fn holds_idle(age: u64, older: bool) -> bool { age <= if older { LONG_POLL_MS } else { IDLE_LONG_MS } }
+
+struct QueryAsk { selector: String, fields: Value, limit: u64 }
+
+/// O `batch` não passa por shell: as aspas em volta do valor chegam inteiras.
+fn unquoted(value: &str) -> &str {
+    ['"', '\''].iter().find_map(|q| value.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(value)
+}
+
+fn query_args(args: &[String]) -> Result<QueryAsk, String> {
+    let (mut selector, mut fields, mut limit, mut flagged) = (Vec::new(), json!([]), QUERY_ROWS, false);
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--fields" => fields = json!(query_fields(unquoted(rest.next().map_or("", String::as_str)))?),
+            "--limit" => limit = rest.next().and_then(|n| n.parse::<u64>().ok()).filter(|n| (1..=QUERY_ROWS_MAX).contains(n))
+                .ok_or_else(|| format!("erro: query --limit precisa de um numero entre 1 e {QUERY_ROWS_MAX}"))?,
+            part if flagged => return Err(format!("erro: query: sobrou {part} depois das opções: o seletor vem antes delas, e valor com espaço vai entre aspas")),
+            part => selector.push(part),
+        }
+        flagged |= arg.starts_with("--");
+    }
+    let selector = selector.join(" ");
+    let selector = unquoted(selector.trim());
+    let selector = selector.strip_prefix("css=").unwrap_or(selector).trim().to_owned();
+    if selector.is_empty() { return Err("erro: query precisa de um seletor css: query <seletor> [--fields nome=h2,url=a@href] [--limit n]".into()); }
+    Ok(QueryAsk { selector, fields, limit })
+}
+
 /// Tira `--max <px>` dos argumentos do `shot` (o caminho é o primeiro, lido pelo servidor).
 fn shot_max(args: &[String]) -> Result<Option<u32>, String> {
     let Some(i) = args.iter().position(|a| a == "--max") else { return Ok(None) };
@@ -1542,6 +1906,10 @@ fn verb_ceiling(verb: &str, args: &[String], left_ms: Option<u64>) -> Option<u64
 }
 
 fn is_ref(r: &str) -> bool { r.len() > 2 && r.starts_with("@e") && r[2..].bytes().all(|b| b.is_ascii_digit()) }
+
+fn frames_note(n: u64, verb: &str) -> String {
+    if n == 1 { format!("[1 iframe fica fora do {verb}: veja com text ou shot]") } else { format!("[{n} iframes ficam fora do {verb}: veja com text ou shot]") }
+}
 
 fn cross_note(n: u64, verb: &str) -> String {
     if n == 1 { format!("[1 iframe de outro site fica fora do {verb}: veja com shot]") }
@@ -1620,7 +1988,7 @@ mod tests {
             let quiet = p["expression"].as_str().filter(|e| e.contains("__hangarQuiet"));
             Ok(match quiet {
                 Some(e) if said == json!({}) || said == json!({"result": {}}) =>
-                    json!({"result": {"value": if e.starts_with("new Promise") { json!("ok") } else { json!(1) }}}),
+                    json!({"result": {"value": if e.starts_with("new Promise") { json!("ok") } else if e.starts_with("/*__hangarStill*/") { json!(1_000) } else { json!(1) }}}),
                 _ => said,
             })
         };
@@ -1931,21 +2299,21 @@ mod tests {
         // O servidor subiu: a resposta tira o endereço do ruído, e a próxima chamada a ele conta.
         c.on_event("Network.responseReceived", &json!({"requestId": "2", "response": {"status": 200, "url": hub}}));
         start("7", hub);
-        assert!(c.state.borrow().inflight.contains("7"));
+        assert!(c.state.borrow().inflight.contains_key("7"));
         // Requisição comum permanece em `inflight` até `loadingFinished`, enquanto SSE sai nos cabeçalhos.
         c.on_event("Network.responseReceived", &json!({"requestId": "4", "response": {"status": 200, "mimeType": "application/json", "url": "http://localhost:3000/api/x"}}));
-        assert!(c.state.borrow().inflight.contains("4"), "corpo JSON ainda em transferência segue em inflight");
+        assert!(c.state.borrow().inflight.contains_key("4"), "corpo JSON ainda em transferência segue em inflight");
         c.on_event("Network.loadingFinished", &json!({"requestId": "4"}));
-        assert!(!c.state.borrow().inflight.contains("4"));
+        assert!(!c.state.borrow().inflight.contains_key("4"));
         start("8", "http://localhost:3000/api/events");
         c.on_event("Network.responseReceived", &json!({"requestId": "8", "response": {"status": 200, "mimeType": "text/event-stream", "url": "http://localhost:3000/api/events"}}));
-        assert!(!c.state.borrow().inflight.contains("8"), "stream SSE não prende wait --idle");
+        assert!(!c.state.borrow().inflight.contains_key("8"), "stream SSE não prende wait --idle");
         // Commit da navegação limpa `inflight` do documento antigo, mas `after_navigation` preserva fetches do novo documento.
         c.on_event("Page.frameNavigated", &json!({"frame": {"id": "main", "url": "http://localhost:3000/nova"}}));
         assert!(c.state.borrow().inflight.is_empty(), "requisições do documento anterior saem no commit da navegação");
         start("9", "http://localhost:3000/api/dados");
         block_on(c.after_navigation());
-        assert!(c.state.borrow().inflight.contains("9"), "after_navigation não pode apagar fetches já iniciados na página nova");
+        assert!(c.state.borrow().inflight.contains_key("9"), "after_navigation não pode apagar fetches já iniciados na página nova");
     }
 
     #[test]
@@ -2247,7 +2615,7 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         let c = ctl(|_, _| Ok(json!({})));
         for args in [&["--url"][..], &["--texto", "x"], &["@x1"], &[]] {
             assert_eq!(text(block_on(c.run("wait", &s(args)))),
-                format!("erro: wait: alvo invalido: {} (use @eN, --url texto, --text texto, --idle ou ms; teto com --timeout ms)", args.join(" ")));
+                format!("erro: wait: alvo invalido: {} (use @eN, --url texto, --text texto, --ready, --idle ou ms; teto com --timeout ms)", args.join(" ")));
         }
         assert!(!methods(&c).contains(&"Runtime.evaluate".to_string()));
     }
@@ -2297,6 +2665,198 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     fn wait_gives_up_when_the_page_never_answers() {
         let c = Controller::new(fake(|_, _| Ok(json!({})), "Runtime.evaluate"), false);
         assert_eq!(text(block_on(c.run("wait", &s(&["--text", "x"])))), "erro: wait --text x nao aconteceu em 15000ms");
+    }
+
+    /// Página que muda quando o clique chega: some o "Salvar", aparecem um campo e um aviso.
+    fn changing_page(changes: bool) -> Controller<Fake> {
+        let clicked = Cell::new(false);
+        ctl(move |m, p| Ok(match m {
+            "Input.dispatchMouseEvent" => { clicked.set(true); json!({}) }
+            "Accessibility.getFullAXTree" => {
+                let node = |id: &str, role: &str, name: &str, backend: i64| json!({"nodeId": id, "role": {"value": role}, "name": {"value": name}, "backendDOMNodeId": backend, "childIds": []});
+                let shown = if clicked.get() && changes { vec![node("2", "button", "Abrir", 7), node("4", "textbox", "Nome", 9), node("5", "alert", "Nome obrigatório", 10)] }
+                    else { vec![node("2", "button", "Abrir", 7), node("3", "button", "Salvar", 8)] };
+                let ids: Vec<Value> = shown.iter().map(|n| n["nodeId"].clone()).collect();
+                let mut nodes = vec![json!({"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "x"}, "childIds": ids})];
+                nodes.extend(shown);
+                json!({"nodes": nodes})
+            }
+            "DOM.getBoxModel" => json!({"model": {"content": [0, 0, 20, 0, 20, 10, 0, 10]}}),
+            "Runtime.evaluate" if p["expression"].as_str().is_some_and(|e| e.starts_with("(typeof window.__hangarSonda")) => json!({"result": {"value": 1}}),
+            _ => json!({}),
+        }))
+    }
+
+    fn click_showing(c: &Controller<Fake>, changes: bool) -> String {
+        block_on(c.run("snapshot", &[]));
+        text(block_on(c.run_showing("click", &s(&["@e1"]), None, Some(Left(20_000)), changes)))
+    }
+
+    /// A diferença não renumera: as refs do último `snapshot` seguem valendo, e o item novo ganha a seguinte.
+    #[test]
+    fn a_click_shows_what_it_changed_and_keeps_the_refs() {
+        let c = changing_page(true);
+        assert_eq!(click_showing(&c, true),
+            "ok: click @e1\nmudou:\n+ alert \"Nome obrigatório\"\n+ textbox \"Nome\" [ref=@e3]\n- button \"Salvar\" (era @e2)");
+        assert_eq!(c.state.borrow().known_ref(7).as_deref(), Some("@e1"));
+        assert_eq!(c.state.borrow().known_ref(9).as_deref(), Some("@e3"));
+        let same = click_showing(&changing_page(false), true);
+        assert!(same.starts_with("ok: click @e1\n(nada mudou"), "{same}");
+    }
+
+    /// Quem não pede a diferença (Jev, print de antes e depois, cliente antigo) recebe a resposta de sempre, sem a
+    /// leitura a mais.
+    #[test]
+    fn without_asking_the_click_answers_as_before() {
+        let c = changing_page(true);
+        assert_eq!(click_showing(&c, false), "ok: click @e1");
+        assert_eq!(methods(&c).iter().filter(|m| *m == "Accessibility.getFullAXTree").count(), 1, "só a do snapshot");
+    }
+
+    #[test]
+    fn a_page_is_still_when_network_and_dom_stop() {
+        assert!(page_still(STILL_MS as i64, STILL_MS, &[]));
+        assert!(!page_still(-1, STILL_NET_MS, &[]), "ainda carregando");
+        assert!(!page_still(STILL_MS as i64, STILL_MS - 1, &[]), "a rede acabou de responder");
+        assert!(!page_still(0, STILL_MS, &[]), "o DOM ainda muda");
+        assert!(page_still(0, STILL_NET_MS, &[]), "relógio ou carrossel não segura");
+        assert!(!page_still(STILL_MS as i64, STILL_NET_MS, &[LONG_POLL_MS + 1, 100]), "uma requisição nova ainda corre");
+        assert!(page_still(STILL_MS as i64, STILL_NET_MS, &[LONG_POLL_MS + 1]), "consulta longa não segura");
+    }
+
+    /// Não assentar não é erro: a página está aberta, e a nota diz o que faltou.
+    #[test]
+    fn wait_ready_answers_the_address_even_when_the_page_never_settles() {
+        let c = ctl(|_, p| Ok(match p["expression"].as_str().unwrap_or("") {
+            e if e.starts_with("/*__hangarStill*/") => json!({"result": {"value": -1}}),
+            "location.href" => json!({"result": {"value": "http://a/"}}),
+            _ => json!({}),
+        }));
+        let said = text(block_on(c.run("wait", &s(&["--ready"]))));
+        assert!(said.starts_with("ok: wait --ready http://a/ (a página ainda carregava"), "{said}");
+        assert!(c.page.calls.borrow().iter().any(|(_, p)| p["expression"].as_str() == Some(QUIET_DROP)), "o observador sai da página");
+    }
+
+    /// Página com um e-mail (backend 7), uma senha (8) e um botão (9); `scope` é o que o recorte pedido acha.
+    fn form_page(scope: Value) -> Controller<Fake> {
+        ctl(move |m, p| Ok(match m {
+            "Accessibility.getFullAXTree" => json!({"nodes": [
+                {"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "x"}, "childIds": ["2", "3", "4"]},
+                {"nodeId": "2", "role": {"value": "textbox"}, "name": {"value": "E-mail"}, "backendDOMNodeId": 7, "childIds": []},
+                {"nodeId": "3", "role": {"value": "textbox"}, "name": {"value": "Senha"}, "backendDOMNodeId": 8, "childIds": []},
+                {"nodeId": "4", "role": {"value": "button"}, "name": {"value": "Entrar"}, "backendDOMNodeId": 9, "childIds": []}]}),
+            "DOM.resolveNode" => json!({"object": {"objectId": format!("o{}", p["backendNodeId"])}}),
+            "Runtime.callFunctionOn" => json!({"result": {"value": p["arguments"].as_array().unwrap().iter().filter_map(|a| a["objectId"].as_str())
+                .map(|o| if o == "o7" { json!({"type": "email", "required": true, "value": ""}) } else { json!({"type": "password", "secret": true, "filled": true}) })
+                .collect::<Vec<_>>()}}),
+            "Runtime.evaluate" if p["expression"].as_str().is_some_and(|e| e.starts_with("/*__hangarForm*/")) => json!({"result": {"value": scope}}),
+            _ => json!({}),
+        }))
+    }
+
+    #[test]
+    fn form_lists_the_fields_and_never_the_password() {
+        let c = form_page(json!({"found": true, "files": 0, "frames": 1}));
+        let said = text(block_on(c.run("form", &[])));
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines[..2], ["- textbox \"E-mail\" [ref=@e1] type=email [required] value=\"\"", "- textbox \"Senha\" [ref=@e2] type=password [preenchido]"]);
+        assert!(lines.len() == 3 && lines[2].contains("iframe"), "o botão não é campo e o iframe é avisado: {said}");
+        assert_eq!(c.state.borrow().refs.get("@e2"), Some(&8), "a ref do form serve ao fill");
+        assert!(methods(&c).contains(&"Runtime.releaseObjectGroup".to_string()), "a página não guarda os elementos lidos");
+        let missing = block_on(form_page(json!({"found": false, "files": 0, "frames": 0})).run("form", &s(&["#nada"])));
+        assert_eq!(code(&missing), Some("target_missing"));
+    }
+
+    fn query_page(said: Value) -> Controller<Fake> {
+        ctl(move |_, p| Ok(if p["expression"].as_str().is_some_and(|e| e.starts_with("/*__hangarQuery*/")) { json!({"result": {"value": said}}) } else { json!({}) }))
+    }
+
+    #[test]
+    fn query_answers_one_json_per_row_and_says_what_was_left_out() {
+        let c = query_page(json!({"rows": [r#"{"Nome":"Ana"}"#], "shown": 4, "hidden": 0, "matched": 1, "frames": 0}));
+        let said = text(block_on(c.run("query", &s(&["css=#t", "--fields", "Nome=td", "--limit", "1"]))));
+        assert!(said.starts_with("{\"Nome\":\"Ana\"}\n[1 de 4 linhas"), "{said}");
+        let asked = c.page.calls.borrow().iter().find_map(|(_, p)| p["expression"].as_str().filter(|e| e.starts_with("/*__hangarQuery*/")).map(str::to_owned)).unwrap();
+        let args: Value = serde_json::from_str(&format!("[{}]", asked.rsplit_once("})(").unwrap().1.trim_end_matches(')'))).unwrap();
+        assert_eq!(args, json!(["#t", [{"name": "Nome", "selector": "td", "attribute": ""}], 1]));
+    }
+
+    #[test]
+    fn query_takes_quoted_fields_and_says_how_many_columns_were_cut() {
+        let ask = query_args(&s(&[".item", "--fields", "\"titulo=h2 a,url=a@href\""])).ok().unwrap();
+        assert_eq!(ask.fields, json!([{"name": "titulo", "selector": "h2 a", "attribute": ""}, {"name": "url", "selector": "a", "attribute": "href"}]));
+        assert_eq!(query_args(&s(&["\"table.lista", "tr\""])).ok().unwrap().selector, "table.lista tr");
+        let c = query_page(json!({"rows": ["{}"], "cut": 4, "shown": 1, "hidden": 0, "matched": 1, "frames": 0}));
+        assert!(text(block_on(c.run("query", &s(&["table"])))).contains("[4 colunas ficaram fora"));
+    }
+
+    /// O olho de "mostrar senha" troca o tipo do campo: nem a árvore nem a diferença passam a mostrar o valor.
+    #[test]
+    fn a_password_shown_by_the_page_stays_hidden() {
+        let shown = Cell::new(false);
+        let c = ctl(move |m, _| Ok(match m {
+            "Accessibility.getFullAXTree" => {
+                let value = if shown.replace(true) { "hunter2" } else { "•••••••" };
+                json!({"nodes": [
+                    {"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "x"}, "childIds": ["2"]},
+                    {"nodeId": "2", "role": {"value": "textbox"}, "name": {"value": "Senha"}, "value": {"type": "string", "value": value}, "backendDOMNodeId": 8, "childIds": ["3"]},
+                    {"nodeId": "3", "role": {"value": "StaticText"}, "name": {"value": value}, "childIds": []}]})
+            }
+            _ => json!({}),
+        }));
+        let before = text(block_on(c.run("snapshot", &[])));
+        assert!(before.contains("textbox \"Senha\""), "{before}");
+        assert_eq!(text(block_on(c.run("snapshot", &[]))), before);
+    }
+
+    #[test]
+    fn an_old_long_poll_does_not_hold_the_idle_wait() {
+        assert!(!holds_idle(LONG_POLL_MS + 1, true), "já corria antes da espera");
+        assert!(holds_idle(LONG_POLL_MS + 1, false), "consulta lenta que saiu durante a espera");
+        assert!(!holds_idle(IDLE_LONG_MS + 1, false));
+    }
+
+    /// O campo do cofre vai como objeto: a página o reconhece mesmo depois de trocar `password` por `text`.
+    #[test]
+    fn query_tells_the_page_which_fields_the_vault_filled() {
+        let c = ctl(|m, _| Ok(match m {
+            "DOM.resolveNode" => json!({"object": {"objectId": "o8"}}),
+            "Runtime.callFunctionOn" => json!({"result": {"value": {"rows": [r#"{"text":"••••"}"#], "shown": 1, "hidden": 0, "matched": 1, "frames": 1}}}),
+            _ => json!({}),
+        }));
+        c.state.borrow_mut().marked.insert(8);
+        let said = text(block_on(c.run("query", &s(&["input"]))));
+        assert!(said.starts_with("{\"text\":\"••••\"}") && said.contains("iframe"), "{said}");
+        let calls = c.page.calls.borrow();
+        let asked = &calls.iter().find(|(m, _)| m == "Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(asked["arguments"][3], json!({"objectId": "o8"}));
+    }
+
+    #[test]
+    fn network_addresses_hide_credentials_and_keep_the_rest() {
+        assert_eq!(without_credentials("https://a/cb?code=abc&page=2#access_token=xyz&x=1"), format!("https://a/cb?code={MASK}&page=2#access_token={MASK}&x=1"));
+        assert_eq!(without_credentials("https://a/b?%74oken=abc"), format!("https://a/b?%74oken={MASK}"));
+        assert_eq!(without_credentials("https://a/l?back=https%3A%2F%2Fa%2Fcb%3Ftoken%3Dabc&next=%2Fx%3Fpage%3D2"), format!("https://a/l?back={MASK}&next=%2Fx%3Fpage%3D2"));
+        assert_eq!(without_credentials("https://a/b?postcode=1&q="), "https://a/b?postcode=1&q=");
+    }
+
+    #[test]
+    fn waiting_for_an_unknown_ref_is_refused_and_keeps_the_others() {
+        let c = changing_page(false);
+        block_on(c.run("snapshot", &[]));
+        assert_eq!(code(&block_on(c.run("wait", &s(&["@e9"])))), Some("ref_invalid"));
+        assert_eq!(c.state.borrow().known_ref(7).as_deref(), Some("@e1"));
+        assert_eq!(text(block_on(c.run("wait", &s(&["@e1"])))), "ok: wait @e1");
+    }
+
+    #[test]
+    fn query_refusals_carry_their_code() {
+        let none = json!({"rows": [], "shown": 0, "hidden": 0, "matched": 0, "frames": 0});
+        assert_eq!(code(&block_on(query_page(none.clone()).run("query", &s(&["#nada"])))), Some("target_missing"));
+        assert_eq!(code(&block_on(query_page(json!({"error": "seletor css invalido: x"})).run("query", &s(&["###"])))), Some("invalid_verb_args"));
+        for args in [&[][..], &["tr", "--limit", "0"], &["tr", "--limit", "9999"], &["tr", "--fields", ""], &["tr", "--fields", "t=h2", "a"]] {
+            assert_eq!(code(&block_on(query_page(none.clone()).run("query", &s(args)))), Some("invalid_verb_args"), "{args:?}");
+        }
     }
 
     #[test]
