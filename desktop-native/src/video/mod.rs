@@ -7,7 +7,7 @@ mod surface;
 pub use proxy::Upstream;
 
 use std::{cell::{Cell, RefCell}, rc::Rc, time::{Duration, Instant}};
-use gpui_kit::{component::{button::*, *}, *};
+use gpui_kit::{component::{button::*, menu::{DropdownMenu, PopupMenuItem}, *}, *};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::assets::IconName;
 use hangar_video::{Options, PixelFormat, Player, Snapshot, VideoError};
@@ -19,6 +19,15 @@ const FORMAT: PixelFormat = if cfg!(any(target_os = "linux", target_os = "window
 /// Passo das setas e do volume pelo teclado.
 const SEEK_STEP: f64 = 5.;
 const VOLUME_STEP: f64 = 5.;
+
+/// As mesmas velocidades do celular (`mobile/src/features/attachments/videoControls.ts`).
+const SPEEDS: [f64; 7] = [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.];
+
+/// "1,5x" em português, "1.5x" em inglês.
+fn speed_label(speed: f64) -> String {
+    let text = format!("{speed}x");
+    if crate::i18n::english() { text } else { text.replace('.', ",") }
+}
 
 /// Quadros chegando sem a tela desenhar (janela escondida ou minimizada) por este tempo: o vídeo pausa em vez de
 /// gastar a máquina tocando para ninguém.
@@ -58,6 +67,8 @@ pub struct VideoPlayer {
     fullscreen_by_us: bool,
     /// Fechado pelo `release`: um `Player::open` que termine depois sai sem ser guardado.
     released: bool,
+    /// Velocidade escolhida; a libmpv a recebe ao abrir se a escolha veio antes.
+    speed: f64,
     /// A ponte do vídeo remoto; sai junto com o player.
     proxy: Option<proxy::Proxy>,
     /// Prévia: sem som, em laço, só o quadro, sem controles nem teclado. Quem a mostra decide quando toca.
@@ -118,6 +129,7 @@ impl VideoPlayer {
                                     player.set_paused(!this.asked.is_some_and(|(run, _)| run));
                                     this.asked = this.asked.map(|(run, _)| (run, Instant::now()));
                                 }
+                                if this.speed != 1. { player.set_speed(this.speed); }
                                 this.core.borrow_mut().player = Some(player);
                                 this.phase = Phase::Ready;
                                 this.changed(cx);
@@ -146,7 +158,7 @@ impl VideoPlayer {
         VideoPlayer {
             core: Rc::new(RefCell::new(Core { player: None, surface: surface::Surface::new(), target: (0, 0), unpainted_since: None })),
             phase, state: Snapshot::default(), focus: cx.focus_handle(), bar: Rc::new(Cell::new(None)),
-            scrubbing: false, fullscreen_by_us: false, released: false, proxy, preview, asked: None, _open, _watch,
+            scrubbing: false, fullscreen_by_us: false, released: false, speed: 1., proxy, preview, asked: None, _open, _watch,
         }
     }
 
@@ -220,6 +232,14 @@ impl VideoPlayer {
     fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         let muted = !self.state.muted;
         self.with_player(|player| player.set_muted(muted));
+        cx.notify();
+    }
+
+    pub fn speed(&self) -> f64 { self.speed }
+
+    pub fn set_speed(&mut self, speed: f64, cx: &mut Context<Self>) {
+        self.speed = speed;
+        self.with_player(|player| player.set_speed(speed));
         cx.notify();
     }
 
@@ -301,6 +321,21 @@ impl VideoPlayer {
         }).absolute().size_full().into_any_element()
     }
 
+    fn render_speed(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.speed;
+        let label = speed_label(current);
+        let hint = tr("video_speed").replace("{rate}", &label);
+        let this = cx.entity().downgrade();
+        Button::new("video-speed").ghost().small().label(label).selected(current != 1.)
+            .tooltip(hint.clone()).accessibility_label(hint)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| SPEEDS.iter().fold(menu, |menu, speed| {
+                let (this, speed) = (this.clone(), *speed);
+                menu.item(PopupMenuItem::new(speed_label(speed)).checked(speed == current)
+                    .on_click(move |_, _, cx| { let _ = this.update(cx, |this, cx| this.set_speed(speed, cx)); }))
+            }))
+            .into_any_element()
+    }
+
     fn render_controls(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.state;
         let ready = self.ready();
@@ -340,6 +375,7 @@ impl VideoPlayer {
             .child(time(Some(position)))
             .child(bar)
             .child(time(state.duration))
+            .child(self.render_speed(cx))
             .child(Button::new("video-mute").ghost().small().icon(if state.muted { IconName::VolumeX } else { IconName::Volume2 })
                 .tooltip(mute_label.clone()).accessibility_label(mute_label).disabled(!ready)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))))

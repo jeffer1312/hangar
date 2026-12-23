@@ -2402,3 +2402,17 @@ Decisão:
   `/api/costs/week`, regra em `hangar_quota_history::resets`, a mesma queda acima). Barra, anel e curva do limite mostram a % de agora;
   previsão e ritmo contam a partir do reset; valor de cada 1%, comparação de semanas e limite das contas usam a soma de antes e
   depois, que passa de 100%, porque o gasto delas também é o da semana inteira.
+
+## Player de vídeo do Expo com controles próprios (23/12/2026)
+
+- O visor do celular (`mobile/src/features/attachments/VideoPage.tsx`) desenha os controles dele sobre o `expo-video`, com
+  `nativeControls` desligado: os do sistema escondem a velocidade e não deitam a tela.
+- **Tela cheia deita o vídeo largo mesmo com a rotação travada.** Enquanto `lockLandscape` vale, `applyOrientationLock`
+  não age, porque virar a tela muda as dimensões e o layout reaplicaria o retrato. Vídeo em pé continua em pé; a proporção
+  vem do quadro, já que o tamanho da faixa ignora a rotação gravada.
+- **Velocidade só se aplica tocando.** No iOS, mudar `playbackRate` de um vídeo parado o põe para tocar. No Android,
+  `preservesPitch` vem falso e precisa ser ligado, ou a voz muda de tom.
+- **Área tocável sobre o vídeo tem fundo, ainda que quase transparente.** Sem fundo, o RNGH no Android entrega o toque
+  também aos gestos do vídeo atrás dela.
+- **Os botões centrais ficam durante o carregamento.** Cada pulo carrega por um instante; sem eles, o toque seguinte cai
+  no vídeo e esconde os controles.
