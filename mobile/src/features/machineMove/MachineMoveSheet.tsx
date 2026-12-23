@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  fmtBytes, getMachineMovePreview, machineIdOf, machineLabel, machineMoveCandidate, machineMoveConversationText, machineMoveErrorText, machineMoveWarnings,
+  fmtBytes, getMachineMovePreview, machineIdOf, machineLabel, machineMoveCandidate, machineMoveConversationText, machineMoveErrorText, machineMoveLeftText, machineMoveWarnings,
   serverColor, startMachineMove, tagHex, type MachineMoveCandidateState, type MachineMovePreview,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -113,6 +113,7 @@ export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string;
     </View>
   );
   const conversation = preview ? machineMoveConversationText(preview.conversation) : null;
+  const left = preview ? machineMoveLeftText(preview.ignored_left) : null;
 
   return (
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + theme.base.space[4] }]}>
@@ -144,9 +145,7 @@ export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string;
         {preview.cwd_there ? line(m.machine_move_folder_there(), preview.cwd_there) : null}
         {preview.route ? line(m.machine_move_route(), ROUTE_TEXT[preview.route]()) : null}
         {preview.ignored_deleted.length ? <Text style={styles.danger}>{m.machine_move_deleted({ files: preview.ignored_deleted.join(', ') })}</Text> : null}
-        {preview.ignored_left.length ? <Text style={styles.help}>
-          {m.machine_move_left({ files: preview.ignored_left.map((f) => `${f.path} (${fmtBytes(f.bytes)})`).join(', ') })}
-        </Text> : null}
+        {left ? <Text style={styles.help}>{left}</Text> : null}
         {machineMoveWarnings(preview).map((w) => <Text key={w} style={styles.help}>{w}</Text>)}
       </> : null}
       {sendError ? <Text style={styles.danger} accessibilityRole="alert">{sendError}</Text> : null}

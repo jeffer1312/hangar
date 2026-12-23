@@ -29,6 +29,11 @@ pub(crate) fn write_test_executable(path: &Path, content: impl AsRef<[u8]>) {
     assert!(status.success(), "install não gravou {}", path.display());
     std::fs::remove_file(&source).unwrap();
 }
+/// Arquivo ignorado que não se refaz sozinho em outra máquina: segredo e banco local.
+pub fn irreplaceable(path: &str) -> bool {
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    name.starts_with(".env") || [".db", ".sqlite", ".sqlite3", ".pem", ".key"].iter().any(|ext| name.ends_with(ext))
+}
 pub fn error(status: u16, detail: impl Into<String>) -> WorkspaceError {
     WorkspaceError {
         status,
