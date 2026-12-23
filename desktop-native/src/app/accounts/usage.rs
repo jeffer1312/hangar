@@ -167,7 +167,7 @@ impl Hangar {
     /// sessão numa grade rotulada de duas colunas.
     pub(in crate::app) fn render_context_card(&self) -> AnyElement {
         let status = self.status();
-        let pct = status.as_ref().and_then(|s| s.ctx_pct);
+        let level = status.as_ref().and_then(chrome::ContextLevel::of);
         let window = match (status.as_ref().and_then(|s| s.ctx_used), status.as_ref().and_then(|s| s.ctx_total)) {
             (Some(used), Some(total)) => Some(tr("side_ctx_of").replace("{used}", &side::tokens(used)).replace("{total}", &side::tokens(total))),
             (None, Some(total)) => Some(side::tokens(total)),
@@ -175,12 +175,13 @@ impl Hangar {
         };
         let number = div().px(px(8.)).flex().items_baseline().gap(px(8.))
             .child(div().flex_shrink_0().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD)
-                .text_color(match pct { Some(p) if p >= 70. => chrome::ring_text(pct), Some(_) => theme::text(), None => theme::faint() })
-                .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into())))
+                .text_color(chrome::level_text(level, theme::text()))
+                .child(level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| "—".into())))
             .child(div().min_w_0().truncate().text_xs().text_color(theme::faint())
                 .child(window.map_or_else(|| tr("side_ctx_label"), |w| format!("{} · {w}", tr("side_ctx_label")))));
-        let gauge = match pct {
-            Some(p) => div().px(px(8.)).pt(px(8.)).pb(px(6.)).child(chrome::meter(p)),
+        let gauge = match level {
+            Some(level) => div().px(px(8.)).pt(px(8.)).pb(px(6.)).child(chrome::context_meter(level))
+                .children(side::compact_line(status.as_ref()).map(|text| div().pt(px(6.)).text_xs().text_color(theme::muted()).whitespace_normal().child(text))),
             None => div().px(px(8.)).pt(px(4.)).pb(px(6.)).text_xs().text_color(theme::muted()).whitespace_normal().child(tr("side_ctx_unknown")),
         };
         let cells = self.stats.as_ref().map(side::stats_cells).unwrap_or_default();

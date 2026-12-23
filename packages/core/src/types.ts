@@ -47,10 +47,12 @@ export type ToolFamily = 'read' | 'edit' | 'create' | 'search' | 'run' | 'agent'
 /** O que a sessão faz agora (`current_tool` da linha): família, nome da ferramenta e um alvo curto, nunca o argumento. */
 export interface CurrentTool { family: ToolFamily; name: string; target: string | null }
 
-/** Melhorias opcionais da lista de sessões; todas nascem desligadas. Os nomes valem no nativo, no Expo e na telemetria. */
+/** Melhorias opcionais da lista de sessões. Os nomes valem no nativo, no Expo e na telemetria. */
 export const ROW_OPTIONS = ['group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
-  'filter_chips', 'row_compact', 'collapse_all', 'current_tool'] as const;
+  'filter_chips', 'row_compact', 'collapse_all', 'current_tool', 'waiting_on_top'] as const;
 export type RowOption = typeof ROW_OPTIONS[number];
+/** Só estas nascem ligadas; opção fora daqui nasce desligada. */
+export const ROW_OPTIONS_ON_BY_DEFAULT: readonly RowOption[] = ['waiting_on_top'];
 /** As que as abas oferecem; a máquina nas abas já aparece só quando é de fora. */
 export const TABS_ROW_OPTIONS = ['group_colors', 'group_rows_trim', 'row_ask_fill', 'current_tool'] as const satisfies readonly RowOption[];
 
@@ -170,7 +172,7 @@ export interface SessionInfo {
   // parseStatusLine (modelo/contexto no composer; ⚡5h/📅7d na RateStrip). Chat usa a versão ao vivo.
   status_line?: string | null;
   // Contexto lido do transcript pela lista do Rust (Claude e Antigravity); vence a statusline no anel.
-  context?: { used: number; 'window': number } | null;
+  context?: { used: number; 'window': number; compact_at?: number } | null;
   // Id do modelo em uso na sessão Claude (`claude-opus-5-5[1m]`) ou Antigravity (`gemini-4-neon-low`): dá nome à
   // pílula quando a statusline não é a do Hangar ou ainda não chegou.
   model?: string | null;

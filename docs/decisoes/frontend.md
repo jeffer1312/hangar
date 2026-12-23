@@ -14,11 +14,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `SessionList` do PWA entra só para conserto, pela regra acima. Cada uma recebe a mudança ou
   fica fora com o motivo dito no plano.
   [Motivo](#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
-- **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas.** As nove opções
-  (`group_colors` … `current_tool`) moram em `row_layout::ViewLayout.options` no nativo (barra lateral
-  todas, abas quatro mais `hide_child_tags` e `hide_child_count`, só delas; o modo Conversas segue a barra lateral) e em `stores/rowOptions.ts` no Expo; opção
-  nova entra desligada, com chave própria e na telemetria.
-  [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026).
+- **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; "Quem espera sobe para o topo" e as linhas
+  do grupo em árvore nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
+  Conversas todas, cada uma com as dela; abas quatro mais `hide_child_tags` e `hide_child_count`, só delas) e em
+  `stores/rowOptions.ts` no Expo; opção nova entra desligada, salvo mock aprovado que a traga ligada, com chave própria e
+  na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
+  [Árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
@@ -93,8 +94,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mora em `crates/hangar-api/src/current_tool.rs` e `packages/core/src/currentTool.ts`, presas pelos mesmos casos
   (`currentTool.fixtures.json`). [Motivo](#uma-linha-só-no-fim-da-conversa-23122026).
 
+- **Com limite de autocompact configurado, o anel e a barra de contexto mostram o ponto em que o Claude compacta sozinho.**
+  O servidor manda `context.compact_at` (limite da conta menos a reserva do Claude); os clientes desenham um risco nele,
+  avisam em âmbar a partir de 90% dele e nunca chegam ao vermelho. Sem limite, com motor ou com o autocompact desligado o
+  campo não vem, e valem as faixas de 70% e 90% da janela.
+  [Medição](#ponto-do-autocompact-no-anel-de-contexto-23122026).
+
 ### Desktop nativo
 
+- **Na barra de abas, "Esperando você" fica na placa de cima, antes da conta, e o agendamento na linha de baixo: nada disso
+  divide a linha com o nome.** Vale para o estado "Automático" na conversa nova e "Ícone no fim"; aba com menos de 200 px
+  mostra só o ícone. No Automático, só o avatar mostra que a sessão trabalha; sem avatar, o ícone fica no fim da linha.
+  [Motivo](#o-nome-da-aba-não-divide-a-linha-com-o-estado-23122026).
 - **Configurações do nativo: o conteúdo é um painel irmão da navegação, em três faixas.** A página
   devolve `SettingsPage` (cabeçalho fixo `PageHeader`, corpo que rola, rodapé fixo do Salvar) e o
   `render_settings` (`desktop-native/src/app/settings.rs`) monta o painel; página não põe título no
@@ -942,33 +953,36 @@ Configurações › Assistente deixa o teto centralizado de 1040 px e ocupa o pa
 
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 
+> "Quem espera sobe para o topo" e as linhas do grupo em árvore nascem ligadas, e o modo Conversas ganhou vista própria:
+> [barra em árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
+
 Decisão do dono na conversa de 30/11 (sessão `melhorar-barra-grupos-etiquetas`), sobre os mocks aprovados
 da barra com grupos: toda melhoria da lista é opcional e nasce desligada, para a lista não mudar demais de
 uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo".
 
 | Chave | O que faz | Barra lateral | Abas | Conversas | Expo |
 |---|---|---|---|---|---|
-| `group_colors` | cor do grupo (automática pelo `gid` ou a da etiqueta) no ícone, no código e numa faixa contínua do cabeçalho ao último membro | sim | sim | segue a barra lateral | sim |
-| `machine_remote_only` | etiqueta da máquina na linha só quando a sessão roda em outra máquina | sim | — (já é assim) | segue a barra lateral | sim |
-| `group_rows_trim` | dentro do bloco: nome sem o código do grupo, branch igual ao código, conta padrão e o selo do próprio grupo saem | sim | sim | — | sim |
-| `row_ask_fill` | fundo de quem aguarda resposta, na cor de `theme::ask_highlight()` | sim | sim | — | sim |
-| `collapsed_summary` | grupo recolhido mostra uma bolinha por membro, com o estado | sim | — | — | sim |
-| `filter_chips` | chips de etiqueta de grupo e de máquina embaixo da busca | sim | — | — | sim |
-| `row_compact` | uma linha por sessão; detalhes só na selecionada | sim | — | — | sim |
-| `collapse_all` | botão que recolhe ou abre todos os grupos | sim | — | — | sim |
-| `current_tool` | "Editando app.rs" (o `current_tool` da linha) no lugar do texto de trabalho | sim | sim | — | sim |
+| `group_colors` | cor do grupo (automática pelo `gid` ou a da etiqueta) no ícone, no código e nas linhas do grupo | sim | sim | sim | sim |
+| `machine_remote_only` | etiqueta da máquina na linha só quando a sessão roda em outra máquina | sim | — (já é assim) | sim | sim |
+| `group_rows_trim` | dentro do bloco: nome sem o código do grupo, branch igual ao código, conta padrão e o selo do próprio grupo saem | sim | sim | sim | sim |
+| `row_ask_fill` | fundo de quem aguarda resposta, na cor de `theme::ask_highlight()` | sim | sim | sim | sim |
+| `collapsed_summary` | grupo recolhido mostra uma bolinha por membro, com o estado | sim | — | sim | sim |
+| `filter_chips` | chips de etiqueta de grupo e de máquina embaixo da busca | sim | — | sim | sim |
+| `row_compact` | uma linha por sessão, e a pergunta de quem espera; detalhes só na selecionada | sim | — | sim | sim |
+| `collapse_all` | botão que recolhe ou abre todos os grupos | sim | — | sim | sim |
+| `current_tool` | "Editando app.rs" (o `current_tool` da linha) no lugar do texto de trabalho | sim | sim | sim | sim |
+| `waiting_on_top` | quem espera resposta vai para "Esperando você" no topo; nasce ligada | sim | — | sim | sim |
 | `hide_child_tags` | aba do grupo sem os nomes das filhas na borda de baixo | — | sim | — | — |
 | `hide_child_count` | aba do grupo sem o contador de filhas; o "+N" da borda também abre a janela delas | — | sim | — | — |
 
-- **Onde mora.** Nativo: `row_layout::ViewLayout.options`, por vista (`View::Sidebar`, `View::Tabs`; abas em
-  cima e embaixo dividem a mesma), no `row-layout.json` local, com leitura tolerante: chave ausente vale
-  desligada. A vista oferece só o que `RowOption::offered` lista; o modo Conversas não tem vista própria e
-  segue `group_colors` e `machine_remote_only` da barra lateral. Expo: `stores/rowOptions.ts`, uma chave
+- **Onde mora.** Nativo: `row_layout::ViewLayout.options`, por vista (`View::Sidebar`, `View::Conversations`, `View::Tabs`;
+  abas em cima e embaixo dividem a mesma), no `row-layout.json` local, com leitura tolerante: chave ausente vale
+  o padrão da opção. A vista oferece só o que `RowOption::offered` lista. Expo: `stores/rowOptions.ts`, uma chave
   `lista.rowOption.<chave>` por opção, em Configurações > Aparência > Melhorias da lista; vale na lista, na
   barra do tablet e no seletor de sessões.
 - **Nomes próprios.** As chaves não reaproveitam `sidebar_compact` nem `ask_highlight`, que já existem e a
-  telemetria conta. `row_compact` vale na barra lateral e `sidebar_compact` no modo Conversas, cada um no
-  seu modo. Todas entram no retrato de preferências da telemetria (`list_<chave>` no Expo).
+  telemetria conta. O `row_compact` da vista Conversas e o `sidebar_compact` da Aparência são a mesma
+  escolha: mudar um muda o outro (`RowLayout::align`), e na leitura vale a Aparência. Todas entram no retrato de preferências da telemetria (`list_<chave>` no Expo).
 - **Esconder não entra no "Ligar tudo"** (22/12/2026, pedido do dono): `hide_child_tags` e `hide_child_count` tiram algo
   da tela e só ligam uma a uma (`RowOption::enabled_together`). Com as duas, as filhas seguem na bandeja "Máquinas e
   convidados" e o "? N" da aba continua contando a que espera resposta.
@@ -988,7 +1002,28 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
   nem trilho.
 - **Novidade.** Os modais de novidade não aceitam ação: a novidade aponta o editor de linhas
   (`ancora: row-layout`), e o "Ligar tudo" mora no editor do nativo e na Aparência do Expo.
-- Opção nova da lista entra do mesmo jeito: desligada, com chave própria nas duas pontas e na telemetria.
+- Opção nova da lista entra do mesmo jeito: desligada, salvo mock aprovado que a traga ligada, com chave própria nas duas
+  pontas e na telemetria.
+
+## Barra lateral em árvore e Conversas com vista própria (23/12/2026)
+
+Pedido do dono sobre o mock `barra-abas/lateral-arvore.html`, aprovado em 23/12. A árvore e "Quem espera sobe para o topo"
+nascem ligadas, contra a regra de 30/11, porque o mock aprovado as traz assim; as opções antigas ficam no padrão delas.
+
+- **Três vistas no editor.** `View::Conversations` guarda faixas, aparência e opções próprias. `row-layout.json` de antes
+  dela: as Conversas começam copiando a barra lateral. Sem arquivo, começam no modelo Equilibrado.
+- **As duas vistas da barra desenham a mesma linha** (`render_session_row`). O que só as Conversas têm fica por condição:
+  estado do envio no anel, chip que abre a worktree, hora da última atividade, renomear no diálogo e a lupa do filtro.
+- **Linhas do grupo** (`ViewLayout.group_lines`): árvore, faixa ou nada. Cada linha desenha só o seu trecho
+  (`grouping::group_edge`); a cor é translúcida, então os trechos se encontram sem se sobrepor.
+- **Quem sobe deixa o lugar marcado** (`Group::seats`): sem isso o bloco do grupo ia para onde o segundo membro estaria,
+  e o resto da lista mudava de ordem. A ordem manual não é reescrita, e mover pelo teclado usa o lugar de verdade. Com
+  todos do grupo esperando, o cabeçalho some, menos quando há sessão de outra pessoa para mostrar.
+- **O nome tem largura mínima** (`row_pieces::name_box`): ele encolhe primeiro até o mínimo, e daí em diante são as outras
+  peças da faixa que encolhem e cortam (`Parts::yield_to_name`).
+- **Animação da lista abaixo de 300 ms**: deslize em qualquer agrupamento, linha nova, "certo" ao terminar e troca do texto,
+  esta no máximo uma vez por segundo. Movimento reduzido, janela sem foco, filtro digitado e tecla que age na lista não
+  animam (`Sidebar::list_hushed`).
 
 ## Navegador do nativo com abas e downloads (01/12/2026)
 
@@ -2505,3 +2540,33 @@ Decisão:
   também aos gestos do vídeo atrás dela.
 - **Os botões centrais ficam durante o carregamento.** Cada pulo carrega por um instante; sem eles, o toque seguinte cai
   no vídeo e esconde os controles.
+
+## Ponto do autocompact no anel de contexto (23/12/2026)
+
+- **O Claude compacta 33 mil tokens antes do limite configurado.** Medido com o limite em 400 mil: a compactação saiu com
+  367 mil. Com 550 mil o ponto esperado é 517 mil, ainda não observado.
+- **De onde sai o limite**, nesta ordem, no `settings.json` da conta com o `.claude/settings.json` e o
+  `.claude/settings.local.json` da pasta da sessão por cima: `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+  `modelSettings.<modelo>.autoCompactWindow`, `autoCompactWindow`. Desligam: `autoCompactEnabled: false`,
+  `DISABLE_AUTO_COMPACT` e `DISABLE_COMPACT`.
+- **Sem limite configurado não há risco.** A documentação do Claude Code só diz que os modelos de 1 milhão compactam perto de
+  400 mil ou depois; um risco nesse ponto seria chute.
+- **O que o servidor não lê:** a opção `--autocompact` e a variável definida só no shell que abriu a sessão. Limite
+  `auto` e `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` também ficam sem risco. Um `autoCompactWindow` do projeto não vence o
+  `modelSettings` da conta, embora no Claude a precedência entre os dois valha só dentro do mesmo arquivo.
+- **Janela só presumida não ganha risco:** sem janela declarada, medida ou aprendida o servidor supõe 200 mil, e numa sessão
+  de 1 milhão o ponto cairia cedo demais.
+- **Por que nunca vermelho:** chegar ao ponto só faz o Claude resumir a conversa. Vermelho dizia que a janela ia acabar.
+- A web não mostra o risco: ela só recebe conserto.
+
+## O nome da aba não divide a linha com o estado (23/12/2026)
+
+- "Esperando você" e a data do agendamento ficavam na linha do nome e não encolhiam. Juntos, deixavam o nome em poucas
+  letras ou sem nenhuma, no Linux e no Windows.
+- A placa de cima já existia para máquina e conta. A espera vai antes delas e não encolhe; quem corta é o nome da conta. A
+  placa aparece mesmo na aba sem máquina nem conta.
+- O agendamento só desce quando o layout tem linha de baixo e os selos estão na linha do nome. Sem linha de baixo ele fica
+  onde estava.
+- **Pendente:** as duas posições são fixas no desenho da aba. O editor de layout não mostra nem move o agendamento sozinho,
+  porque ele ainda faz parte dos selos.
+- No Automático a aba mostrava dois sinais de trabalho, um no avatar e outro no fim da linha. Ficou o do avatar.

@@ -80,8 +80,10 @@ impl Hangar {
             return vec![self.tab_groups().iter().map(|g| g.members.clone()).collect()];
         }
         let SidebarLists { machines, .. } = self.sidebar_lists(cx);
-        let parts = sections(&machines, Self::by_machine(), self.multi_server(), self.order_ranks().as_ref());
-        section_blocks(&super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &self.identities()))
+        let mut parts = sections(&machines, Self::by_machine(), self.multi_server(), self.order_ranks().as_ref());
+        // Mover uma sessão mexe no lugar dela na lista, não na seção do topo.
+        parts.retain(|part| !matches!(part.head, super::sidebar::Head::Waiting | super::sidebar::Head::Top("waiting")));
+        section_blocks(&super::sidebar::clustered(&parts, &self.identities(), false))
     }
 
     /// Todas as sessões da barra na ordem automática, sem filtro nem chip.
@@ -93,7 +95,7 @@ impl Hangar {
         } else { vec![active.clone()] };
         let lists: Vec<MachineList> = keys.into_iter().filter_map(|key| {
             let sessions = if key == active { &self.sessions[..] } else { &self.remote.get(&key)?.sessions[..] };
-            let layout = super::sidebar::layout(sessions, "", Self::by_project(), &self.sidebar.hidden_on(&key), None);
+            let layout = super::sidebar::layout(sessions, "", Self::by_project(), &self.sidebar.hidden_on(&key), None, false);
             Some(MachineList { entry: None, remote: None, key, layout })
         }).collect();
         // Sem agrupar, as máquinas são uma lista só, como na barra.
@@ -122,6 +124,7 @@ impl Hangar {
     pub(super) fn move_session(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_keys_blocked(window, cx) { return; }
         let Some(selected) = self.selected_target() else { return };
+        self.sidebar.hush_list();
         let was_manual = appearance::get().manual_order;
         self.set_manual_order(true, cx);
         let Some(order) = moved(&self.sidebar.order, &self.order_sections(cx), &selected, step) else {
@@ -208,8 +211,8 @@ mod tests {
         // As posições de cada máquina são as da ordem inteira, como `machine_ranks`.
         let of = |key: &str| -> HashMap<String, usize> { order.iter().enumerate().filter(|(_, t)| t.server == key).map(|(at, t)| (t.name.clone(), at)).collect() };
         let (on_nb, on_dp, none) = (of("nb"), of("dp"), HashSet::new());
-        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb)) },
-            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp)) }];
+        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb), false) },
+            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp), false) }];
         let parts = sections(&machines, false, true, Some(&ranks(&order)));
         let blocks = section_blocks(&super::super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &HashMap::new()));
         assert_eq!(blocks.iter().flatten().flatten().cloned().collect::<Vec<_>>(), order, "uma lista só, na ordem guardada");

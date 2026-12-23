@@ -1,4 +1,4 @@
-import { abbrevNum, basename, cotaDoModeloAgy, rateLabel, resetsIn, type JanelaCotaResumo, type SessionInfo, type StatsEvent, type StatusFields } from '@hangar/core';
+import { abbrevNum, basename, compactPct, cotaDoModeloAgy, ctxWindow, rateLabel, resetsIn, type JanelaCotaResumo, type SessionInfo, type StatsEvent, type StatusFields } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const fmtDur = (ms: number) =>
@@ -61,6 +61,14 @@ export function spacedModel(model: string): string {
   return model.replace(/([A-Za-z]{2})(\d)/g, '$1 $2').replace(/\s*·\s*/g, ' · ').trim();
 }
 
+// Sem ponto de compactação não há linha.
+export function compactLine(f: StatusFields | null): string | null {
+  if (!known(f?.ctxCompactAt) || !known(f.ctxUsed)) return null;
+  const at = ctxWindow(f.ctxCompactAt);
+  const left = f.ctxCompactAt - f.ctxUsed;
+  return left > 0 ? m.ctx_compacts_at({ at, left: ctxWindow(left) }) : m.ctx_compacts_soon({ at });
+}
+
 export type ComposerStatus = {
   folder?: string;
   branch?: string;
@@ -68,6 +76,7 @@ export type ComposerStatus = {
   removed?: number;
   time?: string;
   ctxPct?: number;
+  compactPct?: number;
   quotas?: UsageWindow[];
   cost?: string;
 };
@@ -110,6 +119,8 @@ export function composerStatus(f: StatusFields | null, session: GitSession | nul
   if (f?.sessionTime) out.time = f.sessionTime;
   const ctx = f?.ctxPct;
   if (known(ctx)) out.ctxPct = ctx;
+  const compact = compactPct(f?.ctxCompactAt, f?.ctxTotal);
+  if (compact !== null) out.compactPct = compact;
   const quotas = usageWindows(f);
   if (quotas.length) out.quotas = quotas;
   const cost = f?.costUsd;
