@@ -73,7 +73,8 @@ pub fn info_of(row: &SessionRow, claude: &Path) -> InternalInfo {
         jsonl: row.jsonl.as_ref().map(PathBuf::from),
         session_key: row.jsonl.as_deref().map(session_key).unwrap_or_default(),
         history: serde_json::json!({"queue": queue_path(claude, &row.name)}),
-        headless: matches!(row.provider.as_str(), "codex" | "antigravity") && row.headless,
+        // No OpenCode o ator é o mesmo com o terminal aberto: abrir o pane não religa o chat.
+        headless: row.provider == "opencode" || matches!(row.provider.as_str(), "codex" | "antigravity") && row.headless,
         lifecycle_id: row.lifecycle_id.clone(),
         cwd: row.cwd.as_deref().filter(|c| !c.is_empty()).map(PathBuf::from),
     }

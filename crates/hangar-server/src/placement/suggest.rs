@@ -493,7 +493,7 @@ fn from_creator(request: &SessionOpenRequest, creator: &CreatorFacts) -> forward
         None if request.subagent_model.is_some() => Some(AgentProvider::Claude),
         None => Some(creator.provider),
     };
-    let surfaces = matches!(provider, Some(AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity));
+    let surfaces = matches!(provider, Some(AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode));
     let headless = (request.headless.is_none() && surfaces && !request.read_only).then_some(creator.headless);
     // Com `inherit: true` o modo da criadora vem antes do padrão salvo; sem ele vale o padrão de lá.
     let asked = request.inherit == Some(true) && matches!(creator.provider, AgentProvider::Claude | AgentProvider::Codex);

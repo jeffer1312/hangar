@@ -1,4 +1,4 @@
-use super::{cano::{CanoConnection,IoEvent,WireFrame},websocket::WebSocketConnection,claude::ClaudeEngine,codex::Engine as CodexEngine,antigravity::Engine as AntigravityEngine,local_policy,
+use super::{cano::{CanoConnection,IoEvent,WireFrame},websocket::WebSocketConnection,claude::ClaudeEngine,codex::Engine as CodexEngine,antigravity::Engine as AntigravityEngine,opencode::Engine as OpenCodeEngine,opencode_link::OpenCodeConnection,local_policy,
     protocol::*,queue::{Action,QueueActor,Status},receipt::ReceiptIndex};
 use crate::mods::model::{ModsCall,ModsError,SurfaceEffect};
 use serde_json::{Value,json};
@@ -8,7 +8,7 @@ use std::time::{Duration,Instant,SystemTime,UNIX_EPOCH};
 use tokio::sync::{broadcast,mpsc,oneshot,Mutex,Notify};
 use tokio::task::{JoinHandle,JoinSet};
 
-enum Core { Claude(ClaudeEngine),Codex(CodexEngine),Antigravity(AntigravityEngine) }
+enum Core { Claude(ClaudeEngine),Codex(CodexEngine),Antigravity(AntigravityEngine),OpenCode(OpenCodeEngine) }
 
 const CONFIRM_POLL:Duration=Duration::from_millis(50);
 const CONFIRM_WINDOW:Duration=Duration::from_secs(30);
@@ -122,11 +122,14 @@ pub enum RuntimeConnection {
     Cano(CanoConnection),
     PooledCodex(super::codex_pool::PooledCodexConnection),
     WebSocket(WebSocketConnection),
+    /// Serviço local do OpenCode, de todas as sessões dele: não há processo a religar nem a matar por aqui.
+    OpenCode(OpenCodeConnection),
 }
 
 impl From<CanoConnection> for RuntimeConnection { fn from(connection:CanoConnection) -> Self { Self::Cano(connection) } }
 impl From<super::codex_pool::PooledCodexConnection> for RuntimeConnection { fn from(connection:super::codex_pool::PooledCodexConnection) -> Self { Self::PooledCodex(connection) } }
 impl From<WebSocketConnection> for RuntimeConnection { fn from(connection:WebSocketConnection) -> Self { Self::WebSocket(connection) } }
+impl From<OpenCodeConnection> for RuntimeConnection { fn from(connection:OpenCodeConnection) -> Self { Self::OpenCode(connection) } }
 
 type WriteSources = BTreeMap<String,(crate::interactions::ExpectedInteraction,Option<crate::interactions::ExpectedInteraction>,Arc<futures_util::task::AtomicWaker>)>;
 /// Resposta reservada em escrita: operação → (pergunta, ainda aberta, quem acordar).
@@ -158,11 +161,12 @@ impl RuntimeEngine {
     pub fn new(provider:&str,metadata:Value,generation:u64,clock:ClockSample) -> Result<Self,RuntimeError> {
         let core = match provider { "claude"=>Core::Claude(ClaudeEngine::new(metadata,generation,clock).with_crash_reporter(report_crash)),
             "codex"=>Core::Codex(CodexEngine::new_checked(metadata,generation,clock)?),
-            "antigravity"=>Core::Antigravity(AntigravityEngine::new_checked(metadata,generation,clock)?),_=>return Err(failure("provider")) };
+            "antigravity"=>Core::Antigravity(AntigravityEngine::new_checked(metadata,generation,clock)?),
+            "opencode"=>Core::OpenCode(OpenCodeEngine::new_checked(metadata,generation,clock)?),_=>return Err(failure("provider")) };
         Ok(Self { interactions:None,write_sources:Default::default(),async_guards:Default::default(),core,launch:None,policy:None,publisher:None,revision:Arc::new(AtomicU64::new(0)),mods:None,mods_life:0,live:None,lifecycle:None,codex_pool:None,reconnect_waits:Default::default(),cano_birth:None })
     }
     /// O ator sobe o processo de novo quando ele cai, e reinicia/troca o sandbox (só Codex).
-    pub fn with_launch(mut self,launch:LaunchConfig) -> Self { if matches!(self.core,Core::Codex(_) | Core::Antigravity(_)) { self.launch = Some(launch); } self }
+    pub fn with_launch(mut self,launch:LaunchConfig) -> Self { if matches!(self.core,Core::Codex(_) | Core::Antigravity(_) | Core::OpenCode(_)) { self.launch = Some(launch); } self }
     /// Motor da vida nova do processo, com as ligações desta.
     fn renewed(&self,metadata:Value,generation:u64,clock:ClockSample) -> Result<Self,RuntimeError> {
         let provider = self.provider();
@@ -175,32 +179,32 @@ impl RuntimeEngine {
         (next.reconnect_waits,next.cano_birth) = (self.reconnect_waits.clone(),self.cano_birth);
         Ok(next)
     }
-    fn provider(&self) -> &'static str { match self.core { Core::Claude(_)=>"claude",Core::Codex(_)=>"codex",Core::Antigravity(_)=>"antigravity" } }
-    fn problem(&self) -> Option<String> { match &self.core { Core::Codex(core)=>core.problem().map(str::to_owned),Core::Antigravity(core)=>core.problem().map(str::to_owned),Core::Claude(_)=>None } }
+    fn provider(&self) -> &'static str { match self.core { Core::Claude(_)=>"claude",Core::Codex(_)=>"codex",Core::Antigravity(_)=>"antigravity",Core::OpenCode(_)=>"opencode" } }
+    fn problem(&self) -> Option<String> { match &self.core { Core::Codex(core)=>core.problem().map(str::to_owned),Core::Antigravity(core)=>core.problem().map(str::to_owned),Core::OpenCode(core)=>core.problem().map(str::to_owned),Core::Claude(_)=>None } }
     fn queue_problem(&mut self,detail:Option<String>) -> Vec<Effect> {
-        match &mut self.core { Core::Codex(core)=>core.queue_problem(detail),Core::Claude(core)=>core.queue_problem(detail),Core::Antigravity(core)=>core.queue_problem(detail) }
+        match &mut self.core { Core::Codex(core)=>core.queue_problem(detail),Core::Claude(core)=>core.queue_problem(detail),Core::Antigravity(core)=>core.queue_problem(detail),Core::OpenCode(core)=>core.queue_problem(detail) }
     }
     fn batch_validator(&self) -> super::queue::BatchValidator {
         let template=match &self.core {Core::Claude(_)=>ClaudeEngine::input_frame("batch",&json!({"text":""})),Core::Codex(core)=>core.input_frame_template(),
-            Core::Antigravity(core)=>core.input_frame_template()};
+            Core::Antigravity(core)=>core.input_frame_template(),Core::OpenCode(core)=>core.input_frame_template()};
         let provider=self.provider();
         local_policy::batch_validator(provider.into(),template)
     }
     fn set_problem(&mut self,code:&str,detail:Option<String>) -> Vec<Effect> {
-        match &mut self.core { Core::Codex(core)=>core.set_problem(code,detail),Core::Antigravity(core)=>core.set_problem(code,detail),Core::Claude(_)=>Vec::new() }
+        match &mut self.core { Core::Codex(core)=>core.set_problem(code,detail),Core::Antigravity(core)=>core.set_problem(code,detail),Core::OpenCode(core)=>core.set_problem(code,detail),Core::Claude(_)=>Vec::new() }
     }
     fn plugins_changed(&mut self) -> Vec<Effect> {
-        match &mut self.core { Core::Codex(core)=>core.plugins_changed(),Core::Claude(_) | Core::Antigravity(_)=>Vec::new() }
+        match &mut self.core { Core::Codex(core)=>core.plugins_changed(),Core::Claude(_) | Core::Antigravity(_) | Core::OpenCode(_)=>Vec::new() }
     }
     /// O problema que vem de fora do ator (`Message::Problem`), nos dois provedores.
     fn show_problem(&mut self,code:&str,detail:Option<String>) -> Vec<Effect> {
-        match &mut self.core { Core::Codex(core)=>core.set_problem(code,detail),Core::Claude(core)=>core.set_problem(code,detail),Core::Antigravity(core)=>core.set_problem(code,detail) }
+        match &mut self.core { Core::Codex(core)=>core.set_problem(code,detail),Core::Claude(core)=>core.set_problem(code,detail),Core::Antigravity(core)=>core.set_problem(code,detail),Core::OpenCode(core)=>core.set_problem(code,detail) }
     }
     pub fn with_interactions(mut self,key:String,store:Arc<crate::interactions::InteractionStore>) -> Result<Self,RuntimeError> {
         match &mut self.core {
             Core::Claude(core)=>core.set_interactions(key.clone(),store.clone()),
             Core::Codex(core)=>core.set_interactions(key.clone(),store.clone()),
-            Core::Antigravity(core)=>core.set_interactions(key.clone(),store.clone()),
+            Core::Antigravity(core)=>core.set_interactions(key.clone(),store.clone()),Core::OpenCode(core)=>core.set_interactions(key.clone(),store.clone()),
         }?;
         self.interactions = Some((key,store));
         Ok(self)
@@ -222,13 +226,13 @@ impl RuntimeEngine {
     /// Claude sem terminal com turno aberto: o transcript é conferido contra o fim dele.
     fn turn_watch(&self) -> bool { matches!(&self.core,Core::Claude(core) if core.turn_watch()) }
     fn output_lost(&self) -> bool { matches!(&self.core,Core::Claude(core) if core.deaf()) }
-    fn active_input(&self) -> Option<String> { match &self.core { Core::Claude(core)=>core.active_input().map(str::to_owned),Core::Codex(_) | Core::Antigravity(_)=>None } }
-    fn heard(&mut self) -> Vec<Effect> { match &mut self.core { Core::Claude(core)=>core.heard(),Core::Codex(_) | Core::Antigravity(_)=>Vec::new() } }
-    fn transcript_turn_end(&mut self) -> Vec<Effect> { match &mut self.core { Core::Claude(core)=>core.transcript_turn_end(),Core::Codex(_) | Core::Antigravity(_)=>Vec::new() } }
+    fn active_input(&self) -> Option<String> { match &self.core { Core::Claude(core)=>core.active_input().map(str::to_owned),Core::Codex(_) | Core::Antigravity(_) | Core::OpenCode(_)=>None } }
+    fn heard(&mut self) -> Vec<Effect> { match &mut self.core { Core::Claude(core)=>core.heard(),Core::Codex(_) | Core::Antigravity(_) | Core::OpenCode(_)=>Vec::new() } }
+    fn transcript_turn_end(&mut self) -> Vec<Effect> { match &mut self.core { Core::Claude(core)=>core.transcript_turn_end(),Core::Codex(_) | Core::Antigravity(_) | Core::OpenCode(_)=>Vec::new() } }
     pub(super) fn with_lifecycle(mut self,lifecycle:Option<std::sync::Weak<super::gateway::RuntimeRegistry>>)->Self {self.lifecycle=lifecycle;self}
     pub(super) fn with_codex_pool(mut self,pool:Arc<super::codex_pool::CodexSharedPool>)->Self {self.codex_pool=Some(pool);self}
     fn advance_claude_generation(&mut self,generation:u64)->Result<(),RuntimeError> {
-        match &mut self.core {Core::Claude(core)=>core.advance_generation(generation),Core::Codex(_) | Core::Antigravity(_)=>Err(failure("lifecycle_provider"))}
+        match &mut self.core {Core::Claude(core)=>core.advance_generation(generation),Core::Codex(_) | Core::Antigravity(_) | Core::OpenCode(_)=>Err(failure("lifecycle_provider"))}
     }
     /// Processo subido agora pelo Rust: a abertura do Codex repete a política (ver `codex::Engine`).
     pub fn set_fresh_process(&mut self,fresh:bool) { if let Core::Codex(core) = &mut self.core { core.set_fresh_process(fresh); } }
@@ -245,16 +249,21 @@ impl RuntimeEngine {
     }
     pub fn mods_life(&self) -> u64 { self.mods_life }
     fn mods_call(&mut self,token:u64,call:ModsCall,left_s:f64,clock:ClockSample) -> Result<Vec<Effect>,ModsError> {
-        match &mut self.core { Core::Claude(core)=>core.mods_call(token,call,left_s,clock),Core::Codex(_) | Core::Antigravity(_)=>Err(crate::mods::model::missing()) }
+        match &mut self.core { Core::Claude(core)=>core.mods_call(token,call,left_s,clock),Core::Codex(_) | Core::Antigravity(_) | Core::OpenCode(_)=>Err(crate::mods::model::missing()) }
     }
     fn park_idle(&self,now:f64) -> Option<f64> {
-        match &self.core { Core::Claude(core)=>core.park_idle(now),Core::Codex(core)=>core.park_idle(now),Core::Antigravity(core)=>core.park_idle(now) }
+        match &self.core { Core::Claude(core)=>core.park_idle(now),Core::Codex(core)=>core.park_idle(now),Core::Antigravity(core)=>core.park_idle(now),
+            // O serviço é de todas as sessões e o terminal da pessoa o usa: não há processo desta para estacionar.
+            Core::OpenCode(_)=>None }
     }
     fn idle_compact_age(&self,now:f64) -> Option<f64> {
-        match &self.core { Core::Claude(core)=>core.idle_compact_age(now),Core::Codex(_) | Core::Antigravity(_)=>None }
+        match &self.core { Core::Claude(core)=>core.idle_compact_age(now),Core::Codex(_) | Core::Antigravity(_) | Core::OpenCode(_)=>None }
     }
     fn view(&self) -> Value {
         match &self.core { Core::Claude(core)=>core.view(),Core::Antigravity(core)=>{
+            let mut view = core.control_view(); view["public_state"] = core.view(); view["conversation"] = view["conversation_id"].clone();
+            view["current_tool"] = json!(core.current_tool()); view
+        },Core::OpenCode(core)=>{
             let mut view = core.control_view(); view["public_state"] = core.view(); view["conversation"] = view["conversation_id"].clone();
             view["current_tool"] = json!(core.current_tool()); view
         },Core::Codex(core)=> {
@@ -264,15 +273,15 @@ impl RuntimeEngine {
     }
     /// `conversation` e `deliverable` da vista, lidos a cada volta do laço: montar a vista inteira para
     /// isso copiava o catálogo de comandos todas as vezes.
-    fn conversation(&self) -> &str { match &self.core { Core::Claude(core)=>core.conversation(),Core::Codex(core)=>core.conversation(),Core::Antigravity(core)=>core.conversation() } }
+    fn conversation(&self) -> &str { match &self.core { Core::Claude(core)=>core.conversation(),Core::Codex(core)=>core.conversation(),Core::Antigravity(core)=>core.conversation(),Core::OpenCode(core)=>core.conversation() } }
     fn codex_known_threads(&self) -> std::collections::HashSet<String> {
         match &self.core { Core::Codex(core)=>core.known_threads(), _=>std::collections::HashSet::new() }
     }
-    fn deliverable(&self) -> bool { match &self.core { Core::Claude(core)=>core.deliverable(),Core::Codex(core)=>core.deliverable(),Core::Antigravity(core)=>core.deliverable() } }
+    fn deliverable(&self) -> bool { match &self.core { Core::Claude(core)=>core.deliverable(),Core::Codex(core)=>core.deliverable(),Core::Antigravity(core)=>core.deliverable(),Core::OpenCode(core)=>core.deliverable() } }
     /// Caminho do transcript sem clonar `engine.view()` (e o catálogo de comandos) no caminho quente do Claude.
     fn transcript_of(&self, target: &RuntimeTarget) -> std::path::PathBuf {
         match &self.core {
-            Core::Claude(_) => target.transcript.clone(),
+            Core::Claude(_) | Core::OpenCode(_) => target.transcript.clone(),
             Core::Codex(core) => core.control_view()["rollout_path"]
                 .as_str()
                 .filter(|path| !path.is_empty())
@@ -294,7 +303,7 @@ impl RuntimeEngine {
     }
     fn refresh_write_sources(core:&Core,sources:&mut WriteSources,guards:&AsyncGuards) {
         for (expected,current,waker) in sources.values_mut() {
-            let next = match core { Core::Claude(core)=>core.interaction_source(expected),Core::Codex(core)=>core.interaction_source(expected),Core::Antigravity(core)=>core.interaction_source(expected) };
+            let next = match core { Core::Claude(core)=>core.interaction_source(expected),Core::Codex(core)=>core.interaction_source(expected),Core::Antigravity(core)=>core.interaction_source(expected),Core::OpenCode(core)=>core.interaction_source(expected) };
             if *current != next { *current = next; waker.wake(); }
         }
         if let Core::Codex(core) = core {
@@ -307,21 +316,23 @@ impl RuntimeEngine {
     fn apply(&mut self,input:EngineInput,clock:ClockSample) -> Result<Vec<Effect>,RuntimeError> {
         let mut sources = self.write_sources.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
         let guards = self.async_guards.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
-        let result = match &mut self.core { Core::Claude(core)=>core.apply(input,clock),Core::Codex(core)=>core.apply(input,clock),Core::Antigravity(core)=>core.apply(input,clock) };
+        let result = match &mut self.core { Core::Claude(core)=>core.apply(input,clock),Core::Codex(core)=>core.apply(input,clock),Core::Antigravity(core)=>core.apply(input,clock),Core::OpenCode(core)=>core.apply(input,clock) };
         Self::refresh_write_sources(&self.core,&mut sources,&guards);
         result
     }
     fn command(&mut self,command:RuntimeCommand,clock:ClockSample) -> Result<Vec<Effect>,RuntimeError> {
         let mut sources = self.write_sources.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
         let guards = self.async_guards.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
-        let result = match &mut self.core { Core::Claude(core)=>core.command(command,clock),Core::Codex(core)=>core.command(command,clock),Core::Antigravity(core)=>core.command(command,clock) };
+        let result = match &mut self.core { Core::Claude(core)=>core.command(command,clock),Core::Codex(core)=>core.command(command,clock),Core::Antigravity(core)=>core.command(command,clock),Core::OpenCode(core)=>core.command(command,clock) };
         Self::refresh_write_sources(&self.core,&mut sources,&guards);
         result
     }
     fn hydrate(&mut self,snapshot:CanoSnapshot) -> Result<Vec<Effect>,RuntimeError> {
         let mut sources = self.write_sources.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
         let guards = self.async_guards.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
-        let result = match &mut self.core { Core::Claude(core)=>core.hydrate(snapshot),Core::Codex(core)=>core.hydrate(snapshot),Core::Antigravity(core)=>core.hydrate(snapshot) };
+        let result = match &mut self.core { Core::Claude(core)=>core.hydrate(snapshot),Core::Codex(core)=>core.hydrate(snapshot),Core::Antigravity(core)=>core.hydrate(snapshot),
+            // Não há processo com retrato: a situação da conversa vem do `opencode_link`.
+            Core::OpenCode(_)=>Ok(Vec::new()) };
         Self::refresh_write_sources(&self.core,&mut sources,&guards);
         result
     }
@@ -329,7 +340,7 @@ impl RuntimeEngine {
     fn transport_lost(&mut self,detail:&str,handed:&BTreeSet<String>) -> Result<Vec<Effect>,RuntimeError> {
         let mut sources = self.write_sources.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
         let guards = self.async_guards.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
-        let effects = match &mut self.core { Core::Codex(core)=>core.transport_lost(detail,handed),Core::Claude(core)=>core.transport_lost(handed),Core::Antigravity(core)=>core.transport_lost(handed) };
+        let effects = match &mut self.core { Core::Codex(core)=>core.transport_lost(detail,handed),Core::Claude(core)=>core.transport_lost(handed),Core::Antigravity(core)=>core.transport_lost(handed),Core::OpenCode(core)=>core.transport_lost(handed) };
         Self::refresh_write_sources(&self.core,&mut sources,&guards);
         Ok(effects)
     }
@@ -337,12 +348,12 @@ impl RuntimeEngine {
     fn reattach(&mut self,snapshot:CanoSnapshot) -> Result<Vec<Effect>,RuntimeError> {
         let mut sources = self.write_sources.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
         let guards = self.async_guards.lock().map_err(|_|crate::interactions::runtime_error(crate::interactions::InteractionError::Unavailable))?;
-        let result = match &mut self.core { Core::Claude(core)=>core.reattach(snapshot),Core::Codex(core)=>core.reattach(snapshot),Core::Antigravity(core)=>core.reattach(snapshot) };
+        let result = match &mut self.core { Core::Claude(core)=>core.reattach(snapshot),Core::Codex(core)=>core.reattach(snapshot),Core::Antigravity(core)=>core.reattach(snapshot),Core::OpenCode(_)=>Ok(Vec::new()) };
         Self::refresh_write_sources(&self.core,&mut sources,&guards);
         result
     }
     fn clear_problem(&mut self,code:&str) -> Vec<Effect> {
-        match &mut self.core { Core::Claude(core)=>core.clear_problem(code),Core::Codex(core)=>core.clear_problem(code),Core::Antigravity(core)=>core.clear_problem(code) }
+        match &mut self.core { Core::Claude(core)=>core.clear_problem(code),Core::Codex(core)=>core.clear_problem(code),Core::Antigravity(core)=>core.clear_problem(code),Core::OpenCode(core)=>core.clear_problem(code) }
     }
     fn interaction_guard(&self,id:&str) -> Result<Option<hangar_codex::client::RawWriteGuard>,RuntimeError> {
         use crate::interactions::{InteractionError,runtime_error};
@@ -357,10 +368,10 @@ impl RuntimeEngine {
                 if open.load(Ordering::Acquire) { Ok(()) } else { Err(InteractionError::Changed.code().to_owned()) }
             })));
         }
-        let expected = match &self.core { Core::Claude(core)=>core.write_interaction(id),Core::Codex(core)=>core.write_interaction(id),Core::Antigravity(core)=>core.write_interaction(id) };
+        let expected = match &self.core { Core::Claude(core)=>core.write_interaction(id),Core::Codex(core)=>core.write_interaction(id),Core::Antigravity(core)=>core.write_interaction(id),Core::OpenCode(core)=>core.write_interaction(id) };
         let Some(expected) = expected.cloned() else { return Ok(None); };
         let (_,store) = self.interactions.as_ref().ok_or_else(||runtime_error(InteractionError::Unavailable))?;
-        let current = match &self.core { Core::Claude(core)=>core.interaction_source(&expected),Core::Codex(core)=>core.interaction_source(&expected),Core::Antigravity(core)=>core.interaction_source(&expected) };
+        let current = match &self.core { Core::Claude(core)=>core.interaction_source(&expected),Core::Codex(core)=>core.interaction_source(&expected),Core::Antigravity(core)=>core.interaction_source(&expected),Core::OpenCode(core)=>core.interaction_source(&expected) };
         let waker = Arc::new(futures_util::task::AtomicWaker::new());
         self.write_sources.lock().map_err(|_|runtime_error(InteractionError::Unavailable))?.insert(id.into(),(expected.clone(),current,waker.clone()));
         let (sources,store,id) = (self.write_sources.clone(),store.clone(),id.to_owned());
@@ -375,26 +386,26 @@ impl RuntimeEngine {
             check().map_err(|error:InteractionError|error.code().to_owned())
         })))
     }
-    fn deadline(&self) -> Option<f64> { match &self.core { Core::Claude(core)=>core.next_deadline(),Core::Codex(core)=>core.next_deadline(),Core::Antigravity(core)=>core.next_deadline() } }
+    fn deadline(&self) -> Option<f64> { match &self.core { Core::Claude(core)=>core.next_deadline(),Core::Codex(core)=>core.next_deadline(),Core::Antigravity(core)=>core.next_deadline(),Core::OpenCode(core)=>core.next_deadline() } }
     fn initialize(&mut self,id:String) -> Result<Vec<Effect>,RuntimeError> {
-        match &mut self.core { Core::Claude(core)=>core.start_initialize(id),Core::Codex(core)=>core.bootstrap(true,id),Core::Antigravity(core)=>core.bootstrap(id) }
+        match &mut self.core { Core::Claude(core)=>core.start_initialize(id),Core::Codex(core)=>core.bootstrap(true,id),Core::Antigravity(core)=>core.bootstrap(id),Core::OpenCode(core)=>core.bootstrap(id) }
     }
     fn interaction_write_error(&self,id:&str) -> Option<RuntimeError> {
-        match &self.core { Core::Claude(core)=>core.interaction_write_error(id),Core::Codex(core)=>core.interaction_write_error(id),Core::Antigravity(core)=>core.interaction_write_error(id) }
+        match &self.core { Core::Claude(core)=>core.interaction_write_error(id),Core::Codex(core)=>core.interaction_write_error(id),Core::Antigravity(core)=>core.interaction_write_error(id),Core::OpenCode(core)=>core.interaction_write_error(id) }
     }
-    fn write_is_current(&self,id:&str) -> bool { match &self.core { Core::Claude(core)=>core.write_is_current(id),Core::Codex(core)=>core.write_is_current(id),Core::Antigravity(core)=>core.write_is_current(id) } }
-    fn volatile_write(&self,id:&str) -> bool { match &self.core { Core::Claude(_) | Core::Antigravity(_)=>false,Core::Codex(core)=>core.volatile_write(id) } }
-    fn forget_policy(&mut self,id:&RequestId) { match &mut self.core { Core::Claude(core)=>core.forget_policy(id),Core::Codex(core)=>core.forget_policy(id),Core::Antigravity(core)=>core.forget_policy(id) } }
+    fn write_is_current(&self,id:&str) -> bool { match &self.core { Core::Claude(core)=>core.write_is_current(id),Core::Codex(core)=>core.write_is_current(id),Core::Antigravity(core)=>core.write_is_current(id),Core::OpenCode(core)=>core.write_is_current(id) } }
+    fn volatile_write(&self,id:&str) -> bool { match &self.core { Core::Claude(_) | Core::Antigravity(_) | Core::OpenCode(_)=>false,Core::Codex(core)=>core.volatile_write(id) } }
+    fn forget_policy(&mut self,id:&RequestId) { match &mut self.core { Core::Claude(core)=>core.forget_policy(id),Core::Codex(core)=>core.forget_policy(id),Core::Antigravity(core)=>core.forget_policy(id),Core::OpenCode(_)=>{} } }
     fn confirm_input(&mut self,id:&str) -> Vec<Effect> {
-        match &mut self.core { Core::Claude(_)=>vec![Effect::Reply { operation_id:id.into(),disposition:Disposition::Accepted,payload:json!({"confirmed":true}) }],
+        match &mut self.core { Core::Claude(_) | Core::OpenCode(_)=>vec![Effect::Reply { operation_id:id.into(),disposition:Disposition::Accepted,payload:json!({"confirmed":true}) }],
             Core::Codex(core)=>core.confirm_input(id),Core::Antigravity(core)=>core.confirm_input(id) }
     }
     /// Entrada reservada que o drain pode reivindicar sozinha (só Codex com terminal).
     fn ready_async_answer_entry(&self) -> Option<String> {
-        match &self.core { Core::Codex(core)=>core.ready_async_answer_entry(),Core::Claude(_) | Core::Antigravity(_)=>None }
+        match &self.core { Core::Codex(core)=>core.ready_async_answer_entry(),Core::Claude(_) | Core::Antigravity(_) | Core::OpenCode(_)=>None }
     }
     fn settle_async_answer(&mut self,entry_id:&str,reserved:bool) -> Vec<Effect> {
-        match &mut self.core { Core::Codex(core)=>core.settle_async_answer(entry_id,reserved),Core::Claude(_) | Core::Antigravity(_)=>Vec::new() }
+        match &mut self.core { Core::Codex(core)=>core.settle_async_answer(entry_id,reserved),Core::Claude(_) | Core::Antigravity(_) | Core::OpenCode(_)=>Vec::new() }
     }
     fn uncertain_async_answer(&mut self,entry_id:&str) {
         if let Core::Codex(core) = &mut self.core { core.uncertain_async_answer(entry_id); }
@@ -429,6 +440,7 @@ impl RuntimeEngine {
                         core.restore_control(id.into(),&frame);
                     },
                     Core::Antigravity(core)=>core.restore_rpc(id.into(),&phase.payload["frame"]),
+                    Core::OpenCode(_)=>{},
                 }
             }
         }
@@ -921,7 +933,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     let start = Instant::now();
     engine.restore(queue.initial_state());
     // Socket novo nunca herda `connected`/`subscribed` da vista salva: inicializa e assina de novo.
-    let adopted = matches!(connection,Some(RuntimeConnection::WebSocket(_)));
+    let adopted = matches!(connection,Some(RuntimeConnection::WebSocket(_) | RuntimeConnection::OpenCode(_)));
     let _terminal_inputs = adoption.as_ref().map(|_| crate::telemetry_hooks::terminal::Watch::attach(
         queue.initial_state(), target.metadata["thread_id"].as_str().unwrap_or_default(), hangar_transcript::Provider::Codex, &target.transcript));
     let unconnected = connection.is_none();
@@ -933,6 +945,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
             engine.launch = None;
             (None,connection.start(target.generation,128))
         }
+        Some(RuntimeConnection::OpenCode(connection)) => (None,connection.start(128)),
         None => (None,super::codex_terminal::closed_io()),
     };
     let mut io = io.hold_lease(queue.lease());
@@ -2154,7 +2167,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         let (snapshot,next_io) = match connection {
                             RuntimeConnection::Cano(connection) => (connection.snapshot.clone(),connection.start(next.generation,128)),
                             RuntimeConnection::PooledCodex(connection) => (connection.snapshot().clone(),connection.start(next.generation,128)),
-                            RuntimeConnection::WebSocket(_) => unreachable!("relaunch só usa cano ou pool"),
+                            RuntimeConnection::WebSocket(_) | RuntimeConnection::OpenCode(_) => unreachable!("relaunch só usa cano ou pool"),
                         };
                         io = next_io.hold_lease(queue.lease());
                         io_open = true;
@@ -2287,7 +2300,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         let (snapshot,next_io) = match connection {
                             RuntimeConnection::Cano(connection) => (connection.snapshot.clone(),connection.start(target.generation,128)),
                             RuntimeConnection::PooledCodex(connection) => (connection.snapshot().clone(),connection.start(target.generation,128)),
-                            RuntimeConnection::WebSocket(_) => unreachable!(),
+                            RuntimeConnection::WebSocket(_) | RuntimeConnection::OpenCode(_) => unreachable!(),
                         };
                         // Saiu entre a queda e a volta: é queda, com o código que o cano guardou.
                         if let Some(rc) = snapshot.saiu { next_io.stop().await; cano_gone = Some(Some(rc)); continue; }
@@ -2318,7 +2331,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         }
                         drain_requested = true;
                     }
-                    Reconnection::Connected(RuntimeConnection::WebSocket(_)) => {},
+                    Reconnection::Connected(RuntimeConnection::WebSocket(_) | RuntimeConnection::OpenCode(_)) => {},
                     Reconnection::Retry(failure) => {
                         if crate::warn_limit::allow(Some(&target.key),"cano_reconnect") {
                             tracing::info!(key=%target.key,session=%target.name,provider=%target.provider,code=%failure.code,"religação ao cano falhou; tentando de novo");
@@ -2588,7 +2601,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                     if write { write_state_marker(&target,&view,marker); }
                                     last_marker = marker.to_owned();
                                 }
-                                if matches!(target.provider.as_str(),"codex" | "antigravity") && state == "idle" && last_state != "idle" && confirming { confirm_again = true; }
+                                if matches!(target.provider.as_str(),"codex" | "antigravity" | "opencode") && state == "idle" && last_state != "idle" && confirming { confirm_again = true; }
                                 if state == "idle" && last_state != "idle" && !confirming {
                                     confirming = true;
                                     let epoch = confirm_epoch;
@@ -2977,7 +2990,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 if cano_lost && !stall_shown && stall_due.is_some_and(|due|sample.monotonic_s >= due) {
                     stall_shown = true;
                     tracing::warn!(key=%target.key,session=%target.name,"mensagem sem entrega com o cano vivo e o socket fora");
-                    let agent = match target.provider.as_str() { "codex" => "Codex", "antigravity" => "Antigravity", _ => "Claude" };
+                    let agent = match target.provider.as_str() { "codex" => "Codex", "antigravity" => "Antigravity", "opencode" => "OpenCode", _ => "Claude" };
                     effects.extend(engine.show_problem(DELIVERY_STALLED,Some(format!("mensagem esperando: o {agent} segue rodando, mas a conexão com ele ainda não voltou"))));
                 }
                 if respawn.task.is_none() && respawn.next_at.is_some_and(|at|sample.monotonic_s >= at) {
@@ -3130,6 +3143,11 @@ async fn relaunch(
 }
 
 async fn kill_process(engine:&RuntimeEngine,target:&RuntimeTarget,stopped:Result<(),RuntimeError>) -> Result<(),RuntimeError> {
+    if target.provider == "opencode" {
+        // O serviço é de todas as sessões: fechar esta para a conversa e os subagentes dela, nunca o processo.
+        let registry = engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade).ok_or_else(||failure("runtime_closed"))?;
+        return super::opencode_link::interrupt_all(&registry.opencode_hub(),engine.conversation()).await;
+    }
     let Some(launch) = &engine.launch else { return Err(RuntimeError::new("close_kill","esta sessão não sobe o próprio processo")) };
     if target.binding.pid == 0 { return Ok(()); }
     if target.provider == "codex" && super::codex_pool::is_shared_cano(&target.metadata["cano"]) {

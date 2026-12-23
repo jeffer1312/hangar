@@ -241,7 +241,7 @@ pub fn each_event(provider: Provider, jsonl: &Path, mut visit: impl FnMut(ChatEv
         let Some(value) = pyjson::loads_lossless(line.trim_end_matches('\r')) else { continue };
         let Value::Object(obj) = &value else { continue };
         let events = match provider {
-            Provider::Claude | Provider::ClaudeHeadless => {
+            Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => {
                 let mut events = claude::parse_obj(obj, peer::name_of_pid);
                 repl.apply(&mut events, None, 0);
                 events
@@ -267,7 +267,7 @@ const LINE_HEAD: usize = 16 * 1024;
 
 /// Provedores cuja linha de pedido a varredura de trás para frente reconhece.
 pub fn scans(provider: Provider) -> bool {
-    matches!(provider, Provider::Claude | Provider::ClaudeHeadless | Provider::Codex | Provider::Antigravity)
+    provider.claude_lines() || matches!(provider, Provider::Codex | Provider::Antigravity)
 }
 
 /// O último evento que `want` aceita nas linhas inteiras de `[floor, before)`, da última para a primeira. Só a
@@ -339,7 +339,7 @@ fn read_at(f: &mut File, at: u64, len: u64, buf: &mut Vec<u8>) -> io::Result<()>
 fn sniff_head(provider: Provider, head: &[u8]) -> bool {
     let has = |p: &str| memchr::memmem::find(head, p.as_bytes()).is_some();
     match provider {
-        Provider::Claude | Provider::ClaudeHeadless => {
+        Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => {
             if has(r#""type":"user""#) {
                 return !has(r#""content":[{"tool_use_id""#) && !has(r#""content":[{"type":"tool_result""#);
             }
@@ -364,7 +364,7 @@ fn event_of_line(provider: Provider, raw: &[u8], agy: &mut super::AgyStream, wan
     if !maybe_user_line(provider, text) { return None; }
     let value = pyjson::loads_lossless(text)?;
     let events = match provider {
-        Provider::Claude | Provider::ClaudeHeadless => claude::parse_obj(value.as_object()?, peer::name_of_pid),
+        Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => claude::parse_obj(value.as_object()?, peer::name_of_pid),
         Provider::Codex => codex::parse_rollout_obj(&value),
         // Só pedido e recado passam por aqui: os dois não usam o pareamento de ferramentas, que a ordem invertida quebraria.
         Provider::Antigravity => agy.feed(&value),
@@ -411,7 +411,7 @@ fn maybe_user_line(provider: Provider, text: &str) -> bool {
     let Ok(head) = serde_json::from_str::<LineHead>(text) else { return true };
     let kind = head.kind.as_deref();
     match provider {
-        Provider::Claude | Provider::ClaudeHeadless => match kind {
+        Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => match kind {
             Some("queue-operation" | "system") => true,
             Some("attachment") => head.attachment.and_then(|a| a.kind).as_deref() == Some("queued_command"),
             // Linha só de tool_result é saída de ferramenta: é ela que traz as imagens.
@@ -853,7 +853,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
     let mut rd = BufReader::with_capacity(cap, file);
     rd.seek(SeekFrom::Start(offset))?;
     // Reescrita do `--resume`: só o Claude regrava o jsonl.
-    let mut rewrite = matches!(req.provider, Provider::Claude | Provider::ClaudeHeadless).then(claude::RewriteFilter::default);
+    let mut rewrite = req.provider.claude_lines().then(claude::RewriteFilter::default);
     let mut notices_fold = (notices && rewrite.is_some()).then(|| claude::NoticeFold::new(offset == 0));
     if let Some(fold) = notices_fold.as_mut().filter(|_| offset > 0) {
         let seed_from = turn_seed_start(&req.jsonl, offset);
@@ -936,7 +936,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                     }
                 }
                 let mut evs = match req.provider {
-                    Provider::Claude | Provider::ClaudeHeadless => {
+                    Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => {
                         let mut evs = claude::parse_obj(obj, peer::name_of_pid);
                         repl.apply(&mut evs, Some(&req.jsonl), line_at);
                         evs

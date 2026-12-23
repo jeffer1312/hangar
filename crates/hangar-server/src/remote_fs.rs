@@ -118,6 +118,7 @@ const SENSITIVE_CONFIG_SUBDIRS: &[&str] = &[
     "kimi",
     "pi",
     "omp",
+    "opencode",
     "sops",
     "age",
     "google-chrome",

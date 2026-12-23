@@ -957,6 +957,23 @@ fn antigravity_without_a_choice_follows_the_claude_default_mode() {
     assert!(resolved.warnings.iter().any(|w| w.contains("modo padrão do Claude")));
 }
 
+/// Sem escolha, valem as regras do próprio OpenCode; ao convidado, o modo que pergunta, e o marcado fica só no chat.
+#[test]
+fn opencode_opens_with_its_own_rules_and_the_guest_with_the_mode_that_asks() {
+    let open = |caller: &resolve::OpenCaller, extra: Value| resolve_as("create_claude_terminal_default", caller, |body| {
+        body["provider"] = json!("opencode");
+        for (key, value) in extra.as_object().unwrap() { body[key] = value.clone(); }
+    }, |f| f);
+    let spec = open(&OWNER, json!({"model": "openai/gpt-x", "effort": "high", "headless": false})).unwrap().spec;
+    assert_eq!((spec.provider, spec.surface, spec.account.clone()), (AgentProvider::OpenCode, Surface::Terminal, Account::Default));
+    assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), None));
+    assert_eq!(open(&OWNER, json!({"permission_mode": "plan"})).unwrap().spec.permission_mode, Some(PermissionMode::Plan));
+    assert!(open(&OWNER, json!({"permission_mode": "dontAsk"})).is_err(), "modo que o OpenCode não tem");
+    let guest = |asks_approval| resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval };
+    assert_eq!(open(&guest(false), json!({})).unwrap().spec.permission_mode, Some(PermissionMode::Manual));
+    assert_eq!(open(&guest(true), json!({"headless": false})).unwrap().spec.surface, Surface::Headless);
+}
+
 /// O `agy` com terminal só lê `~/.gemini`: a conta adicional abre só sem terminal, e escolhê-la sem dizer a
 /// superfície já abre sem terminal. A padrão (sem pasta) abre nas duas.
 #[test]

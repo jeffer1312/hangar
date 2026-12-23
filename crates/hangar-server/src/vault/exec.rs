@@ -215,7 +215,7 @@ fn claude_config(env: &[(OsString, OsString)], home: &Path) -> PathBuf {
 fn session_env(st: &AppState, name: &str, provider: &str, headless: bool, pid: Option<u32>, key: Option<&str>) -> Option<Env> {
     if !headless { return pid.and_then(environ); }
     let base = &st.accounts.env;
-    let dir = base.home.join(".hangar").join(match provider { "codex" => "codex-sessions", "antigravity" => "antigravity-sessions", _ => "claude-headless" });
+    let dir = base.home.join(".hangar").join(match provider { "codex" => "codex-sessions", "antigravity" => "antigravity-sessions", "opencode" => "opencode-sessions", _ => "claude-headless" });
     let meta = crate::runtime::codex_sidecar::load(&crate::runtime::codex_sidecar::path(&dir, name))?;
     let cano = meta.get("cano").and_then(|c| c.get("pid")).and_then(serde_json::Value::as_u64).and_then(|p| u32::try_from(p).ok());
     let mine = |env: &Env| key.is_some_and(|key| env.iter().any(|(k, v)| k == "CP_SESSION_KEY" && v == key));

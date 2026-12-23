@@ -1293,9 +1293,9 @@ fn claude_problems(rows: &[SessionRow], headless: &BTreeMap<String, String>, ter
     problems
 }
 
-/// Linha cuja vista vem do retrato do runtime: a sem terminal e todo Codex (o app-server também é do ator com terminal).
+/// Linha cuja vista vem do retrato do runtime: a sem terminal e todo Codex e OpenCode (com terminal o ator é o mesmo).
 pub(super) fn from_runtime(row: &SessionRow) -> bool {
-    row.provider == "codex" || (row.headless && matches!(row.provider.as_str(), "claude" | "antigravity"))
+    matches!(row.provider.as_str(), "codex" | "opencode") || (row.headless && matches!(row.provider.as_str(), "claude" | "antigravity"))
 }
 
 fn headless_by_name(rows: &[SessionRow], by_key: BTreeMap<String, Value>) -> BTreeMap<String, Value> {

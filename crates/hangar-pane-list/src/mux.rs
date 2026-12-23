@@ -13,7 +13,7 @@ pub struct ReadProblem {
 
 /// Uma chamada reúne os dados da sessão, o endereço do pane e o indicador de pane morto.
 pub const LIST_PANES_FORMAT: &str = "#{session_name}\t#{pane_active}\t#{pane_pid}\t#{pane_current_path}\t#{pane_id}\t#{@cp_hidden}\t#{CP_PROVIDER}\t#{session_created}\t#{window_index}\t#{pane_index}\t#{pane_dead}";
-const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "omp", "kimi", "antigravity"];
+const PROVIDERS: [&str; 7] = ["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pane {

@@ -17,7 +17,7 @@ pub struct Scope {
 
 impl Scope {
     fn key(&self) -> Option<String> {
-        if !["claude", "codex", "pi", "omp", "kimi", "antigravity"].contains(&self.provider.as_str())
+        if !["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"].contains(&self.provider.as_str())
             || (self.provider != "claude" && (!self.engine.is_empty() || !self.engine_account.is_empty()))
             || (self.engine.is_empty() && !self.engine_account.is_empty()) { return None; }
         Some(serde_json::to_string(&(&self.provider, &self.engine, &self.engine_account)).expect("strings"))
@@ -31,6 +31,7 @@ impl Scope {
                 "codex" => PermissionMode::codex(&value.permission).is_some(),
                 "antigravity" => PermissionMode::antigravity(&value.permission).is_some(),
                 "kimi" => PermissionMode::kimi(&value.permission).is_some(),
+                "opencode" => PermissionMode::opencode(&value.permission).is_some(),
                 _ => false,
             })
     }

@@ -16,8 +16,8 @@ use std::path::PathBuf;
 const HEADER: &str = "[hangar] Nomes REAIS das sessões vivas — são estes que o usuário vê e cita. O ListAgents mostra apelidos inventados a partir do diretório (a sessão `hangar-2` aparece lá como `hangar-2f`, `/tmp` vira `tmp-03`). Para falar com uma destas sessões use `hangar-send <nome> \"...\"` com o nome desta lista: o SendMessage só aceita os apelidos e recusa o nome real.";
 /// Sessões de terminal do próprio Hangar, que a pessoa não abriu.
 const INTERNAL: &str = "term-cp-";
-/// Sessões sem terminal: Claude, Codex e Antigravity.
-const SIDECARS: [&str; 3] = ["claude-headless", "codex-sessions", "antigravity-sessions"];
+/// Sessões sem terminal: Claude, Codex, Antigravity e OpenCode.
+const SIDECARS: [&str; 4] = ["claude-headless", "codex-sessions", "antigravity-sessions", "opencode-sessions"];
 
 /// O texto da lista; `None` fora do `UserPromptSubmit`, em aviso do sistema ou sem sessão nenhuma.
 pub(crate) fn text(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Option<String> {

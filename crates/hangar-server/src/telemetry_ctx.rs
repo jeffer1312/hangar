@@ -14,9 +14,9 @@ static HOST: LazyLock<Mutex<hangar_status::host::HostReader>> = LazyLock::new(De
 /// A versão da CLI de cada provedor, do último retrato do ambiente.
 static CLI: LazyLock<Mutex<BTreeMap<Provider, String>>> = LazyLock::new(Default::default);
 /// A CLI de cada provedor e a chave dela em `events::MACHINE`.
-const CLIS: [(Provider, &str, &str); 6] = [(Provider::Claude, "claude", "cli.claude"), (Provider::Codex, "codex", "cli.codex"),
+const CLIS: [(Provider, &str, &str); 7] = [(Provider::Claude, "claude", "cli.claude"), (Provider::Codex, "codex", "cli.codex"),
     (Provider::Pi, "pi", "cli.pi"), (Provider::Omp, "omp", "cli.omp"), (Provider::Kimi, "kimi", "cli.kimi"),
-    (Provider::Antigravity, "agy", "cli.antigravity")];
+    (Provider::Antigravity, "agy", "cli.antigravity"), (Provider::OpenCode, "opencode", "cli.opencode")];
 /// `sessions.<provedor>.<superfície>`; a chave do retrato é texto fixo.
 static SESSION_KEYS: LazyLock<Vec<((Provider, Surface), &'static str)>> = LazyLock::new(|| {
     Provider::ALL.iter().flat_map(|p| Surface::ALL.iter().map(move |s| {
