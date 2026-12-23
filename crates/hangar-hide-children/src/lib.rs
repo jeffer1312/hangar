@@ -71,8 +71,7 @@ pub fn receive(home: &Path, choice: Choice) -> io::Result<Choice> {
 /// Lê, decide e grava sob a mesma trava; `None` em `next` deixa o arquivo como está.
 fn update(home: &Path, next: impl FnOnce(Option<&Choice>) -> Option<Choice>) -> io::Result<Choice> {
     let file = path(home);
-    std::fs::create_dir_all(file.parent().ok_or_else(|| io::Error::other("sem pasta"))?)?;
-    let _lock = hangar_core::fs::lock_file(&file.with_extension("lock"))?;
+    let _lock = hangar_core::fs::lock_file_with_parent(&file.with_extension("lock"))?;
     let current = load(home)?;
     let Some(choice) = next(current.as_ref()) else {
         return current.ok_or_else(|| io::Error::other("sem escolha gravada"));

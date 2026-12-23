@@ -1,7 +1,6 @@
 //! A escolha de esconder as sessões filhas: a rota do dono, a fonte do evento `hide_children` da lista e a entrega às
 //! outras máquinas dele. O arquivo e a regra de qual escolha vence são do crate `hangar-hide-children`.
 use axum::{body::to_bytes, extract::{ConnectInfo, Request, State}, http::{Method, StatusCode}, response::Response};
-use futures_util::{StreamExt, stream::FuturesUnordered};
 use hangar_hide_children::{Choice, Source};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,7 +9,7 @@ use tokio::sync::Notify;
 use crate::{groups::peers::PeerError, routes::{AppState, gate}, session_write::{detail_body, json_response}};
 
 const PATH: &str = "/api/hide-children";
-/// Máquina desligada recebe a escolha numa das voltas seguintes; com todas em dia, a volta só lê o arquivo.
+/// A cada volta todas recebem de novo: a que estava desligada e a reinstalada ficam em dia, e a igual não grava nada.
 const RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
@@ -31,8 +30,9 @@ struct Save {
 #[serde(deny_unknown_fields)]
 struct Version { stamp: i64, origin: String }
 
+/// `stamp` 0: ninguém escolheu ainda.
 fn body(choice: Option<&Choice>) -> Value {
-    json!({"configured": choice.is_some(), "enabled": choice.is_some_and(|c| c.enabled), "stamp": choice.map_or(0, |c| c.stamp)})
+    json!({"enabled": choice.is_some_and(|c| c.enabled), "stamp": choice.map_or(0, |c| c.stamp), "origin": choice.map_or("", |c| &c.origin)})
 }
 
 fn failure(status: StatusCode, code: &str, message: &str) -> Response {
@@ -74,6 +74,13 @@ impl Feed {
         }
     }
 
+    fn save(&self, write: impl FnOnce() -> std::io::Result<Choice>) -> std::io::Result<Choice> {
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let choice = write()?;
+        self.publish(&choice);
+        Ok(choice)
+    }
+
     fn publish(&self, choice: &Choice) {
         let next: Arc<str> = body(Some(choice)).to_string().into();
         let mut json = self.json.lock().unwrap_or_else(|e| e.into_inner());
@@ -100,19 +107,13 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
     let writer = state.clone();
     // Gravar e publicar na mesma tarefa, sob a trava: se o cliente cair no meio, ela ainda termina.
     let done = tokio::task::spawn_blocking(move || match save {
-        Some(Save { enabled, if_absent, known, version }) => {
-            let feed = &writer.list.hide_children;
-            let _writing = feed.writing.lock().unwrap_or_else(|e| e.into_inner());
-            let choice = match version {
-                Some(Version { stamp, origin }) => hangar_hide_children::receive(&home, Choice { enabled, stamp, origin })?,
-                None => {
-                    let source = if if_absent { Source::Kept } else { Source::Made { known } };
-                    hangar_hide_children::choose(&home, &writer.current_server_id(), enabled, source, chrono::Utc::now().timestamp_millis())?
-                }
-            };
-            feed.publish(&choice);
-            Ok(Some(choice))
-        }
+        Some(Save { enabled, if_absent, known, version }) => writer.list.hide_children.save(|| match version {
+            Some(Version { stamp, origin }) => hangar_hide_children::receive(&home, Choice { enabled, stamp, origin }),
+            None => {
+                let source = if if_absent { Source::Kept } else { Source::Made { known } };
+                hangar_hide_children::choose(&home, &writer.current_server_id(), enabled, source, chrono::Utc::now().timestamp_millis())
+            }
+        }).map(Some),
         None => hangar_hide_children::load(&home),
     }).await;
     match done {
@@ -124,13 +125,9 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
     }
 }
 
-/// O que já chegou às outras máquinas. Só na memória: ao subir, o servidor entrega de novo, e a máquina reinstalada recebe.
+/// As recusas já avisadas de cada máquina, para não repetir o aviso a cada volta.
 #[derive(Default)]
-struct Delivery {
-    choice: Option<Choice>,
-    done: HashSet<String>,
-    reported: HashSet<(String, &'static str)>,
-}
+struct Delivery { reported: HashSet<(String, &'static str)> }
 
 impl Delivery {
     /// Máquina desligada ou ainda sem a rota é comum e só espera a próxima volta; outra recusa aparece uma vez.
@@ -162,27 +159,30 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Entrega a escolha em vigor a cada máquina do dono que ainda não a recebeu daqui. A que recebe também repassa.
-async fn push(st: &AppState, delivery: &mut Delivery) -> std::io::Result<()> {
+/// Entrega a escolha em vigor a cada máquina do dono, e a que recebe também repassa. A resposta traz a que vale lá: mais
+/// nova, entra aqui, porque aquela máquina pode não alcançar esta.
+async fn push(st: &Arc<AppState>, delivery: &mut Delivery) -> std::io::Result<()> {
     let home = st.accounts.env.home.to_path_buf();
     let Some(choice) = tokio::task::spawn_blocking(move || hangar_hide_children::load(&home))
         .await.map_err(std::io::Error::other)?? else { return Ok(()) };
     let save = json!({"enabled": choice.enabled, "version": {"stamp": choice.stamp, "origin": choice.origin}});
-    if delivery.choice.as_ref() != Some(&choice) {
-        delivery.done.clear();
-        delivery.choice = Some(choice);
-    }
     let machine = st.current_server_id();
     let mut peers = st.peers.enabled_ids();
-    peers.retain(|id| *id != machine && !delivery.done.contains(id));
+    peers.retain(|id| *id != machine);
     let save = &save;
-    let mut sent: FuturesUnordered<_> = peers.into_iter()
-        .map(|id| async move { let reply = st.peers.call(&id, reqwest::Method::PUT, PATH, Some(save)).await; (id, reply) }).collect();
-    while let Some((id, reply)) = sent.next().await {
+    let sent = peers.into_iter()
+        .map(|id| async move { let reply = st.peers.call(&id, reqwest::Method::PUT, PATH, Some(save)).await; (id, reply) });
+    for (id, reply) in futures_util::future::join_all(sent).await {
         match reply {
-            Ok(_) => {
+            Ok(reply) => {
                 delivery.reported.retain(|(peer, _)| *peer != id);
-                delivery.done.insert(id);
+                if let Ok(theirs) = serde_json::from_value::<Choice>(reply) && theirs != choice {
+                    let st = st.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let home = st.accounts.env.home.to_path_buf();
+                        st.list.hide_children.save(|| hangar_hide_children::receive(&home, theirs))
+                    }).await.map_err(std::io::Error::other)??;
+                }
             }
             Err(error) => delivery.failed(&id, &error),
         }
@@ -246,22 +246,34 @@ mod tests {
             assert_eq!(saved.status(), 200);
             reaches(&vps, enabled).await;
             let event: Value = serde_json::from_str(&vps.st.list.hide_children.read().await.unwrap()).unwrap();
-            assert_eq!((&event["configured"], &event["enabled"]), (&json!(true), &json!(enabled)), "os aparelhos ligados a ela recebem");
+            assert_eq!(event["enabled"], json!(enabled), "os aparelhos ligados a ela recebem");
         }
     }
 
     #[tokio::test]
-    async fn a_machine_that_was_off_gets_the_choice_on_a_later_round() {
+    async fn a_machine_that_was_off_or_was_reinstalled_gets_the_choice_on_a_later_round() {
         let (notebook, vps) = (Machine::new("notebook").await, Machine::new("vps").await);
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
         notebook.knows("vps", closed);
         hangar_hide_children::choose(notebook.home.path(), "notebook", true, Source::Made { known: 0 }, 500).unwrap();
         let mut delivery = Delivery::default();
         push(&notebook.st, &mut delivery).await.unwrap();
-        assert!(delivery.done.is_empty());
+        assert_eq!(vps.enabled(), None);
         notebook.knows("vps", vps.address);
         push(&notebook.st, &mut delivery).await.unwrap();
         assert_eq!(vps.enabled(), Some(true));
-        assert!(delivery.done.contains("vps"));
+        std::fs::remove_file(hangar_hide_children::path(vps.home.path())).unwrap();
+        push(&notebook.st, &mut delivery).await.unwrap();
+        assert_eq!(vps.enabled(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_newer_choice_comes_back_from_a_machine_that_cannot_reach_this_one() {
+        let (notebook, vps) = (Machine::new("notebook").await, Machine::new("vps").await);
+        notebook.knows("vps", vps.address);
+        hangar_hide_children::choose(notebook.home.path(), "notebook", true, Source::Made { known: 0 }, 500).unwrap();
+        hangar_hide_children::choose(vps.home.path(), "vps", false, Source::Made { known: 0 }, 900).unwrap();
+        push(&notebook.st, &mut Delivery::default()).await.unwrap();
+        assert_eq!((notebook.enabled(), vps.enabled()), (Some(false), Some(false)));
     }
 }

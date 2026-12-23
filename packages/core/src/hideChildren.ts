@@ -4,10 +4,8 @@ import { apiFetchForServer } from './api';
 import type { Server } from './servers';
 
 export interface HideChildrenChoice {
-  /** Alguém já escolheu; antes disso cada aparelho segue com a que tinha. */
-  configured: boolean;
   enabled: boolean;
-  /** Cresce a cada escolha: entre as que vêm de máquinas diferentes vale a maior. */
+  /** Cresce a cada escolha: entre as que vêm de máquinas diferentes vale a maior. 0: ninguém escolheu ainda. */
   stamp: number;
 }
 
@@ -17,9 +15,9 @@ export function parseHideChildren(data: unknown): HideChildrenChoice | null {
     try { value = JSON.parse(value); } catch { return null; }
   }
   if (!value || typeof value !== 'object') return null;
-  const { configured, enabled, stamp } = value as Record<string, unknown>;
-  if (typeof configured !== 'boolean' || typeof enabled !== 'boolean' || typeof stamp !== 'number') return null;
-  return { configured, enabled, stamp };
+  const { enabled, stamp } = value as Record<string, unknown>;
+  if (typeof enabled !== 'boolean' || typeof stamp !== 'number') return null;
+  return { enabled, stamp };
 }
 
 /** `ifAbsent`: a escolha que o aparelho já tinha, que não pisa em outra. `known`: o maior carimbo que ele já viu, para a

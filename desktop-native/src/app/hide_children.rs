@@ -5,7 +5,11 @@ use crate::row_layout::{self, RowOption, View};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-struct Choice { configured: bool, enabled: bool, stamp: i64 }
+struct Choice {
+    enabled: bool,
+    /// 0: ninguém escolheu ainda.
+    stamp: i64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
@@ -16,7 +20,15 @@ enum Step {
 }
 
 #[derive(Clone, Copy)]
-enum Answer { Kept(Choice), NoRoute, Refused }
+enum Answer {
+    Kept(Choice),
+    NoRoute,
+    /// `another`: há outra máquina para tentar.
+    Refused { another: bool },
+}
+
+#[derive(Clone, Copy)]
+struct Change { enabled: bool, at: i64 }
 
 /// Um envio por vez: enquanto ele não volta, o que chega dos servidores fica anotado, sem desfazer a troca na tela.
 #[derive(Default)]
@@ -25,16 +37,18 @@ pub(super) struct HideChildren {
     confirmed: Option<bool>,
     stamp: i64,
     /// Troca feita aqui que nenhum servidor guardou ainda.
-    wanted: Option<bool>,
+    wanted: Option<Change>,
     sending: bool,
     /// Máquinas que mandaram o evento: a que não manda é antiga e não tem a rota.
     routes: HashSet<String>,
+    /// As que falharam nesta troca.
+    failed: HashSet<String>,
 }
 
 impl HideChildren {
     fn next(&self) -> Step {
         if self.sending { return Step::Rest; }
-        if let Some(enabled) = self.wanted { return Step::Send { enabled, offer: false }; }
+        if let Some(change) = self.wanted { return Step::Send { enabled: change.enabled, offer: false }; }
         self.confirmed.map_or(Step::Rest, Step::Show)
     }
 
@@ -45,28 +59,35 @@ impl HideChildren {
 
     fn received(&mut self, machine: &str, choice: Choice, shown: bool) -> Step {
         self.routes.insert(machine.to_owned());
-        if choice.configured { self.accept(choice); }
-        else if self.stamp == 0 && self.wanted.is_none() && !self.sending && shown { return Step::Send { enabled: true, offer: true }; }
+        self.failed.remove(machine);
+        // A troca que esperava uma máquina perde para a escolha feita depois dela em outro aparelho.
+        if !self.sending && self.wanted.is_some_and(|change| choice.stamp > self.stamp.max(change.at)) { self.wanted = None; }
+        self.accept(choice);
+        if self.stamp == 0 && self.wanted.is_none() && !self.sending && shown { return Step::Send { enabled: true, offer: true }; }
         self.next()
     }
 
-    fn chosen(&mut self, enabled: bool) -> Step {
+    fn chosen(&mut self, enabled: bool, at: i64) -> Step {
         self.confirmed.get_or_insert(!enabled);
-        self.wanted = Some(enabled);
+        self.wanted = Some(Change { enabled, at });
+        self.failed.clear();
         self.next()
     }
 
     /// Diz também se a troca feita aqui foi recusada e volta ao que era.
     fn answered(&mut self, machine: &str, enabled: bool, offer: bool, answer: Answer) -> (Step, bool) {
         self.sending = false;
-        let current = !offer && self.wanted == Some(enabled);
-        match answer {
-            Answer::Kept(choice) => self.accept(choice),
-            Answer::NoRoute => { self.routes.remove(machine); }
-            Answer::Refused => {}
-        }
-        if current && !matches!(answer, Answer::NoRoute) { self.wanted = None; }
-        (self.next(), current && matches!(answer, Answer::Refused))
+        let current = !offer && self.wanted.is_some_and(|change| change.enabled == enabled);
+        let waits = match answer {
+            Answer::Kept(choice) => { self.accept(choice); self.failed.clear(); false }
+            Answer::NoRoute => { self.routes.remove(machine); true }
+            Answer::Refused { another } => {
+                if current && another { self.failed.insert(machine.to_owned()); } else { self.failed.clear(); }
+                another
+            }
+        };
+        if current && !waits { self.wanted = None; }
+        (self.next(), current && matches!(answer, Answer::Refused { another: false }))
     }
 }
 
@@ -84,7 +105,7 @@ impl Hangar {
 
     /// Troca feita no editor, já na tela.
     pub(super) fn choose_hide_children(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let step = self.hide_children.chosen(enabled);
+        let step = self.hide_children.chosen(enabled, chrono::Utc::now().timestamp_millis());
         self.hide_children_step(step, cx);
     }
 
@@ -100,12 +121,18 @@ impl Hangar {
         }
     }
 
+    /// A ativa antes; fora as que já falharam nesta troca e `except`.
+    fn hide_children_machine(&self, except: Option<&str>, cx: &App) -> Option<(String, Api)> {
+        let state = &self.hide_children;
+        self.auto_hide_machines(cx).into_iter()
+            .filter(|(key, ..)| state.routes.contains(key) && !state.failed.contains(key) && except != Some(key.as_str()))
+            .find_map(|(key, _, api)| Some((key, api.ok()?)))
+    }
+
     /// Grava numa máquina do dono que tenha a rota, e ela repassa às outras. Sem nenhuma, a troca vale só neste
     /// computador e espera a primeira que aparecer.
     fn send_hide_children(&mut self, enabled: bool, offer: bool, cx: &mut Context<Self>) {
-        let Some((machine, api)) = self.auto_hide_machines(cx).into_iter()
-            .filter(|(key, ..)| self.hide_children.routes.contains(key))
-            .find_map(|(key, _, api)| Some((key, api.ok()?))) else { return };
+        let Some((machine, api)) = self.hide_children_machine(None, cx) else { return };
         self.hide_children.sending = true;
         let body = json!({"enabled": enabled, "if_absent": offer, "known": self.hide_children.stamp});
         let (done, result) = tokio::sync::oneshot::channel();
@@ -114,16 +141,16 @@ impl Hangar {
             let Ok(result) = result.await else { return };
             let _ = this.update(cx, |this, cx| {
                 let mut reason = String::new();
+                let another = this.hide_children_machine(Some(&machine), cx).is_some();
                 let answer = match result {
-                    Ok(reply) => Choice::deserialize(&reply).map_or_else(|_| { reason = tr("invalid_response"); Answer::Refused }, Answer::Kept),
+                    Ok(reply) => Choice::deserialize(&reply).map_or_else(|_| { reason = tr("invalid_response"); Answer::Refused { another } }, Answer::Kept),
                     Err(error) if api::route_missing(&error) => Answer::NoRoute,
-                    Err(error) => { reason = Self::fetch_failure(&error); Answer::Refused }
+                    Err(error) => { reason = Self::fetch_failure(&error); Answer::Refused { another } }
                 };
                 if !reason.is_empty() { crate::log_line(&format!("hide_children: {reason}")); }
                 let (step, refused) = this.hide_children.answered(&machine, enabled, offer, answer);
                 this.hide_children_step(step, cx);
                 if refused { this.row_layout_not_saved(reason); }
-                this.redraw(panes::Area::Nav, cx);
                 cx.notify();
             });
         }).detach();
@@ -140,9 +167,11 @@ impl Hangar {
 mod tests {
     use super::*;
 
-    const EMPTY: Choice = Choice { configured: false, enabled: false, stamp: 0 };
+    const EMPTY: Choice = Choice { enabled: false, stamp: 0 };
+    const NOW: i64 = 250;
+    const REFUSED: Answer = Answer::Refused { another: false };
 
-    fn sent(enabled: bool, stamp: i64) -> Choice { Choice { configured: true, enabled, stamp } }
+    fn sent(enabled: bool, stamp: i64) -> Choice { Choice { enabled, stamp } }
 
     /// O que o app faz ao mandar.
     fn sending(state: &mut HideChildren, step: Step, enabled: bool) {
@@ -170,21 +199,21 @@ mod tests {
     #[test]
     fn a_refused_change_goes_back_to_what_the_servers_have() {
         let mut state = HideChildren::default();
-        let step = state.chosen(true);
+        let step = state.chosen(true, NOW);
         sending(&mut state, step, true);
-        assert_eq!(state.chosen(false), Step::Rest, "um envio por vez");
-        let (step, refused) = state.answered("pc", true, false, Answer::Refused);
+        assert_eq!(state.chosen(false, NOW), Step::Rest, "um envio por vez");
+        let (step, refused) = state.answered("pc", true, false, REFUSED);
         assert!(!refused, "já há outra troca na fila");
         sending(&mut state, step, false);
-        assert_eq!(state.answered("pc", false, false, Answer::Refused), (Step::Show(false), true));
+        assert_eq!(state.answered("pc", false, false, REFUSED), (Step::Show(false), true));
     }
 
     #[test]
     fn an_answer_or_event_never_undoes_a_newer_change_on_screen() {
         let mut state = HideChildren::default();
-        let step = state.chosen(true);
+        let step = state.chosen(true, NOW);
         sending(&mut state, step, true);
-        state.chosen(false);
+        state.chosen(false, NOW);
         assert_eq!(state.received("vps", sent(true, 150), false), Step::Rest);
         let (step, _) = state.answered("pc", true, false, Answer::Kept(sent(true, 200)));
         sending(&mut state, step, false);
@@ -194,9 +223,22 @@ mod tests {
     #[test]
     fn a_change_no_machine_could_keep_waits_for_one_that_can() {
         let mut state = HideChildren::default();
-        let step = state.chosen(true);
+        let step = state.chosen(true, NOW);
         sending(&mut state, step, true);
         assert_eq!(state.answered("antiga", true, false, Answer::NoRoute), (Step::Send { enabled: true, offer: false }, false));
         assert_eq!(state.received("vps", sent(false, 200), true), Step::Send { enabled: true, offer: false });
+        assert_eq!(state.received("vps", sent(false, 300), true), Step::Show(false), "escolhida depois, em outro aparelho");
+    }
+
+    #[test]
+    fn a_change_goes_to_the_next_machine_before_giving_up() {
+        let mut state = HideChildren::default();
+        let step = state.chosen(true, NOW);
+        sending(&mut state, step, true);
+        let (step, refused) = state.answered("pc", true, false, Answer::Refused { another: true });
+        assert!(!refused && state.failed.contains("pc"));
+        sending(&mut state, step, true);
+        assert_eq!(state.answered("vps", true, false, REFUSED), (Step::Show(false), true));
+        assert!(state.failed.is_empty(), "a próxima troca tenta todas de novo");
     }
 }

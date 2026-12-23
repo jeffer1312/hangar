@@ -8588,7 +8588,7 @@
   "native_row_layout_height_fit_hint": "Empty lanes take no space",
   "native_row_layout_height_same": "All the same height",
   "native_row_layout_height_same_hint": "The list does not jump when something changes",
-  "native_row_layout_device": "Only on this computer. The phone has its own.",
+  "native_row_layout_device": "Only on this computer, except hiding child sessions, which applies to all your devices.",
   "native_row_layout_reset": "Restore default",
   "native_row_layout_done": "Done",
   "native_row_layout_refused_name": "The name always shows.",

@@ -1555,7 +1555,7 @@ mod tests {
             omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
         let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let hub = Arc::new(ListHub::default());
-        publish_hide_children(&hub.tx, &mut Last::default(), Some(r#"{"configured":true,"enabled":true,"stamp":5}"#.into()));
+        publish_hide_children(&hub.tx, &mut Last::default(), Some(r#"{"enabled":true,"stamp":5}"#.into()));
         let (owner_tx, owner_rx) = mpsc::channel(16);
         tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
         let (guest_tx, guest_rx) = mpsc::channel(16);

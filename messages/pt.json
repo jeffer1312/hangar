@@ -8588,7 +8588,7 @@
   "native_row_layout_height_fit_hint": "Faixa vazia não ocupa espaço",
   "native_row_layout_height_same": "Todas da mesma altura",
   "native_row_layout_height_same_hint": "A lista não pula quando algo muda",
-  "native_row_layout_device": "Só neste computador. O celular tem o dele.",
+  "native_row_layout_device": "Só neste computador, menos esconder as filhas, que vale em todos os seus aparelhos.",
   "native_row_layout_reset": "Voltar ao padrão",
   "native_row_layout_done": "Pronto",
   "native_row_layout_refused_name": "O nome sempre aparece.",

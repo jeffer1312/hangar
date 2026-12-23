@@ -10468,13 +10468,14 @@ máquina onde a sessão roda: com as filhas escondidas, a coordenadora leva a de
 - **Vence a mais recente.** Cada escolha leva `stamp` (milissegundos) e `origin` (a máquina que gravou, para
   desempate). A feita aqui recebe um carimbo maior que o da atual e que o maior já visto pelo aparelho (`known`), mesmo
   com o relógio atrasado; a que chega de outra máquina só entra se for mais nova.
-- **Entrega.** Quem grava ou recebe repassa às máquinas do próprio `peers.json`, na hora e a cada 60 s para as que ainda
-  não confirmaram. O que já foi entregue fica só na memória: o servidor que sobe entrega de novo. Uma máquina que
-  nenhuma das outras alcança fica com a que tinha.
+- **Entrega.** Quem grava ou recebe repassa às máquinas do próprio `peers.json`, na hora e a cada 60 s, também às que já
+  a têm: a reinstalada perdeu o arquivo. A resposta traz a que vale lá, e a mais nova entra aqui, porque a outra máquina
+  pode não alcançar esta. Sem ligação em nenhum dos dois sentidos, cada uma fica com a que tinha.
 - **Um envio por vez no aparelho.** Ele manda a uma máquina que já mostrou ter a rota (a que manda o evento), a ativa
   antes, e só a última troca. Enquanto a resposta não volta, evento de servidor não mexe na tela.
 - **O que cada aparelho já tinha.** Enquanto ninguém escolheu, o aparelho com a opção ligada a envia com `if_absent`,
   de carimbo 1: ela perde para qualquer escolha feita depois.
-- **Nenhuma máquina com a rota:** a troca fica só no aparelho, como antes, e sobe para a primeira que aparecer. Outra
-  falha devolve a chave ao que os servidores têm e mostra o erro.
+- **Nenhuma máquina com a rota:** a troca fica só no aparelho e sobe para a primeira que aparecer enquanto o app estiver
+  aberto, se ninguém tiver escolhido depois dela. App fechado antes disso segue o que os servidores têm. Outra falha
+  tenta a próxima máquina; falhando todas, a chave volta ao que os servidores têm e mostra o erro.
 - **Arquivo ilegível é erro**, não "ninguém escolheu": gravar por cima apagaria a escolha.

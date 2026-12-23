@@ -47,17 +47,17 @@ impl Drop for Fixture { fn drop(&mut self) { self.task.abort(); } }
 #[tokio::test]
 async fn a_choice_relayed_by_another_machine_counts_only_when_newer() {
     let fixture = Fixture::start().await;
-    assert_eq!(fixture.get().await, (200, json!({"configured": false, "enabled": false, "stamp": 0})));
+    assert_eq!(fixture.get().await, (200, json!({"enabled": false, "stamp": 0, "origin": ""})));
     let relayed = |enabled: bool, stamp: i64| json!({"enabled": enabled, "version": {"stamp": stamp, "origin": "desktop"}});
-    assert_eq!(fixture.put(relayed(true, 200)).await, (200, json!({"configured": true, "enabled": true, "stamp": 200})));
-    assert_eq!(fixture.put(relayed(false, 100)).await.1, json!({"configured": true, "enabled": true, "stamp": 200}));
+    assert_eq!(fixture.put(relayed(true, 200)).await, (200, json!({"enabled": true, "stamp": 200, "origin": "desktop"})));
+    assert_eq!(fixture.put(relayed(false, 100)).await.1, json!({"enabled": true, "stamp": 200, "origin": "desktop"}));
     let (status, chosen) = fixture.put(json!({"enabled": false})).await;
     assert_eq!((status, &chosen["enabled"]), (200, &json!(false)));
     assert!(chosen["stamp"].as_i64().unwrap() > 200);
     assert_eq!(fixture.get().await.1, chosen);
     let seen_elsewhere = chosen["stamp"].as_i64().unwrap() + 3_600_000;
     let ahead = fixture.put(json!({"enabled": true, "known": seen_elsewhere})).await.1;
-    assert_eq!(ahead, json!({"configured": true, "enabled": true, "stamp": seen_elsewhere + 1}), "o aparelho já viu uma escolha mais nova");
+    assert_eq!((&ahead["enabled"], &ahead["stamp"]), (&json!(true), &json!(seen_elsewhere + 1)), "o aparelho já viu uma escolha mais nova");
 }
 
 /// O plugin pmedico lê este arquivo, nesta pasta, para dar nome à sessão coordenadora.
@@ -77,5 +77,5 @@ async fn invalid_body_or_stranger_changes_nothing() {
     }
     let (status, reply) = fixture.send(reqwest::Method::PUT, None, Some(json!({"enabled": true}))).await;
     assert_eq!((status, &reply["detail"]["code"]), (403, &json!("hide_children_owner_only")));
-    assert_eq!(fixture.get().await.1["configured"], json!(false));
+    assert_eq!(fixture.get().await.1["stamp"], json!(0));
 }
