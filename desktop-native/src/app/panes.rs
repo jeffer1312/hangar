@@ -321,11 +321,6 @@ impl Hangar {
         self.styled_shimmer_slot(area, key, text, super::chrome::ShimmerStyle::default())
     }
 
-    /// Status vivo em texto cinza com onda de cor de destaque percorrendo as letras (estilo terminal do Antigravity).
-    pub(super) fn accent_shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String, size: f32, weight: FontWeight) -> AnyElement {
-        self.styled_shimmer_slot(area, key, text, super::chrome::ShimmerStyle::accent(size, weight))
-    }
-
     /// A bolinha da atividade e a palavra ao lado, pintadas juntas fora da view guardada; na área ficam a caixa vazia e o
     /// mesmo texto invisível, que dão a medida e o corte. O que anima é pintado por baixo da prévia da aba: nela ficam um
     /// ponto e a palavra parados.

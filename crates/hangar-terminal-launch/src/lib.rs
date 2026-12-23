@@ -314,7 +314,10 @@ async fn is_this_one(mux: &dyn Mux, env: &TerminalEnv, pane: &PaneSpec) -> Prese
 
 pub fn quote(arg:&str,windows:bool)->String {
     if !arg.is_empty() && arg.chars().all(|c|c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c)) {return arg.into();}
-    format!("'{}'",arg.replace('\'',if windows {"''"} else {"'\"'\"'"}))
+    if !windows {return format!("'{}'",arg.replace('\'',"'\"'\"'"));}
+    // O PowerShell também fecha a string nas aspas simples curvas.
+    let doubled:String = arg.chars().flat_map(|c|std::iter::repeat_n(c,if "'‘’‚‛".contains(c) {2} else {1})).collect();
+    format!("'{doubled}'")
 }
 
 /// O cliente do multiplexador: no psmux o pane herda o ambiente dele, e no tmux ele vira o do

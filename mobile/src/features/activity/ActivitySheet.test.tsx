@@ -205,6 +205,16 @@ describe('ActivitySheet real', () => {
     expect(el.textContent).not.toContain('opus');
   });
 
+  it('pedido com um subagente nasce na conversa dele, e voltar leva à lista', async () => {
+    route.params = { server: 'a', name: 'sess', agent: 'sub-1', title: 'Conferir atividade' } as typeof route.params;
+    platform.OS = 'android';
+    const { el } = await mount();
+    expectHeader(el, 'Conferir atividade');
+    expect(api.getSubagent).toHaveBeenLastCalledWith('sess', 'sub-1', expect.any(Number), stores.servers[0]);
+    expect(await hardwareBackPress()).toBe(true);
+    expectHeader(el, m.ctx_atividade());
+  });
+
   it('a identidade escolhe uma única linha e abre o subagente certo com prompt repetido', async () => {
     stores.chat.events = [...events, { id: 'launch-result', kind: 'tool_result', tool_use_id: 'launch', bg_agent_id: 'right' }];
     api.getSubagents.mockResolvedValue([

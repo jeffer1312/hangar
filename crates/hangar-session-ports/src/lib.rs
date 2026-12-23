@@ -1,7 +1,7 @@
 //! Portas TCP em LISTEN dos processos candidatos: quem escuta e em qual porta. De qual sessão é
 //! cada porta (`owners`) sai das raízes, árvores e chaves que quem chama já leu.
 #![deny(unsafe_code)]
-#![cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), allow(dead_code))]
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -9,6 +9,11 @@ use std::net::{IpAddr, Ipv4Addr};
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "macos", test))]
+mod mac_layout;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos;
 pub mod owners;
 #[cfg(any(windows, test))]
 mod win_table;
@@ -44,15 +49,16 @@ pub struct Scan {
 }
 
 /// Uma leitura da tabela: o que os candidatos seguram e o que fica de fora. Só os fds dos
-/// candidatos são examinados: isto roda a cada tique da lista.
+/// candidatos são examinados: isto roda a cada tique da lista. No macOS `listeners` traz quem escuta entre
+/// todos os processos deste usuário, e `outside` fica vazio.
 pub fn scan(candidates: &[u32]) -> io::Result<Scan> {
     #[cfg(target_os = "linux")]
     return linux::scan(candidates);
     #[cfg(windows)]
     return windows::scan(candidates);
-    // shortcut: no macOS volta vazio; o teto é não mostrar portas lá. Ler por libproc
-    // (proc_pidinfo/PROC_PIDFDSOCKETINFO) quando houver um Mac para provar o layout das structs.
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    { let _ = candidates; macos::scan() }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     { let _ = candidates; Ok(Scan::default()) }
 }
 
@@ -77,9 +83,11 @@ pub struct ProcessInfo {
 pub fn process_info(pid: u32) -> ProcessInfo {
     #[cfg(target_os = "linux")]
     return linux::process_info(pid);
+    #[cfg(target_os = "macos")]
+    return macos::process_info(pid);
     // ponytail: no Windows ambiente e cmdline exigem ler o PEB de outro processo; sem isso o
     // processo fica sem chave e sem marca de DevTools.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     { let _ = pid; ProcessInfo::default() }
 }
 
@@ -91,7 +99,7 @@ pub fn alive(pid: u32) -> bool {
     { let _ = pid; true }
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn is_devtools(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     const FLAG: &str = "--remote-debugging-port";
     args.into_iter().any(|arg| arg.as_ref().strip_prefix(FLAG).is_some_and(|rest| rest.is_empty() || rest.starts_with('=')))

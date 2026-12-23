@@ -414,8 +414,12 @@ pub struct Elapsed { key: ElementId, since: Instant, suffix: Option<SharedString
 #[derive(Clone, Copy, PartialEq)]
 pub enum ElapsedLook {
     Plain,
-    /// "há 12 s" no tamanho e na cor dados; com `dot`, começa por " · ".
-    Ago { size: f32, color: Hsla, dot: bool },
+    /// "há 12 s" no tamanho e na cor dados.
+    Ago { size: f32, color: Hsla },
+    /// "· há 12 s" da linha ao vivo; os primeiros `done` bytes do que vem depois são o que já foi feito, o resto os tokens.
+    Work { size: f32, done: usize },
+    /// Os segundos curtos encostados à direita do lugar.
+    End { size: f32, color: Hsla },
 }
 
 impl Elapsed {
@@ -425,20 +429,37 @@ impl Elapsed {
     pub fn look(mut self, look: ElapsedLook) -> Self { self.look = look; self }
 }
 
+/// O que já foi feito e, mais apagados, os tokens: faltando lugar, corta sem passar do fim da linha.
+pub fn work_details(done: &str, tokens: &str) -> Div {
+    div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(10.)).whitespace_nowrap().text_size(px(12.5))
+        .when(!done.is_empty(), |el| el.child(div().flex_none().text_color(theme::muted()).child(done.to_owned())))
+        .when(!tokens.is_empty(), |el| el.child(div().min_w_0().truncate().text_color(theme::faint()).child(tokens.to_owned())))
+}
+
 struct ElapsedView { since: Instant, suffix: Option<SharedString>, look: ElapsedLook }
 
 impl Render for ElapsedView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if let ElapsedLook::Ago { size, color, dot } = self.look {
+        if let ElapsedLook::Ago { size, color } = self.look {
             // O tempo inteiro e, depois dele, o resto da linha (os tokens), que é o que corta quando falta lugar: o texto
             // cresce de "12 s" a "1 h 5 min" sem invadir o vizinho.
             let text = crate::i18n::tr("beta_ago").replace("{time}", &format_ago(self.since.elapsed()));
             return div().size_full().min_w_0().flex().items_center().gap(px(10.)).whitespace_nowrap()
                 .child(div().flex_none().text_size(px(size)).text_color(color).font_weight(FontWeight::MEDIUM)
-                    .child(if dot { format!("· {text}") } else { text }))
+                    .child(text))
                 .when_some(self.suffix.clone(), |el, suffix| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::faint()).child(suffix)));
         }
+        if let ElapsedLook::Work { size, done } = self.look {
+            let text = crate::i18n::tr("beta_ago").replace("{time}", &format_ago(self.since.elapsed()));
+            let (done, tokens) = self.suffix.as_deref().unwrap_or_default().split_at(done);
+            return div().size_full().min_w_0().flex().items_center().gap(px(10.)).whitespace_nowrap()
+                .child(div().flex_none().text_size(px(size)).text_color(theme::muted()).font_weight(FontWeight::MEDIUM).child(format!("· {text}")))
+                .child(work_details(done, tokens));
+        }
         let elapsed = format_elapsed(self.since.elapsed());
+        if let ElapsedLook::End { size, color } = self.look {
+            return div().size_full().flex().items_center().justify_end().whitespace_nowrap().text_size(px(size)).text_color(color).child(elapsed);
+        }
         div().size_full().min_w_0().flex().items_center().pt(px(1.)).text_size(px(11.)).text_color(theme::faint())
             .child(div().min_w_0().truncate().child(match &self.suffix { Some(suffix) => format!("{elapsed} · {suffix}"), None => elapsed }))
     }
@@ -476,24 +497,15 @@ impl RenderOnce for Elapsed {
 /// Aparência do brilho que percorre um rótulo ao vivo (`Shimmer`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShimmerStyle {
-    /// Quando verdadeiro, a onda usa a cor de destaque do tema (`accent_text`) sobre texto cinza (`muted`),
-    /// como o status vivo do Antigravity CLI; quando falso, usa `text` sobre `muted`.
-    pub accent: bool,
     pub size: f32,
     pub weight: FontWeight,
 }
 
 impl Default for ShimmerStyle {
-    fn default() -> Self { Self { accent: false, size: 14., weight: FontWeight::NORMAL } }
+    fn default() -> Self { Self { size: 14., weight: FontWeight::NORMAL } }
 }
 
-impl ShimmerStyle {
-    pub fn plain(size: f32, weight: FontWeight) -> Self { Self { accent: false, size, weight } }
-    pub fn accent(size: f32, weight: FontWeight) -> Self { Self { accent: true, size, weight } }
-}
-
-/// Texto apagado com uma faixa clara passando (o brilho do título do grupo que roda, como no Zeron, ou a onda de
-/// destaque sobre texto cinza do status vivo), numa view própria no relógio comum; fora da área visível para de pedir
+/// Texto apagado com uma faixa clara passando (o brilho do título do grupo que roda, como no Zeron), numa view própria no relógio comum; fora da área visível para de pedir
 /// quadro, e com movimento reduzido fica parado.
 #[derive(IntoElement)]
 pub struct Shimmer { key: ElementId, text: SharedString, style: ShimmerStyle }
@@ -535,7 +547,7 @@ pub(super) fn lit_letters(text: &str, base: Hsla, lit: Hsla, amount: impl Fn(f32
 impl Render for LiveLabel<Shimmer> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let base = theme::muted();
-        let lit = if self.style.accent { theme::accent_text() } else { theme::text() };
+        let lit = theme::text();
         let highlights = if cx.reduce_motion() { Vec::new() } else {
             let phase = (self.born.elapsed().as_secs_f32() / crate::motion::TOOL_SHIMMER.as_secs_f32()).fract();
             lit_letters(&self.text, base, lit, |x| crate::motion::shimmer_amount(x, phase))

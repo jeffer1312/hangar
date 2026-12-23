@@ -48,6 +48,47 @@ it('tira a resposta interna lendo só a cauda e relê tudo quando o meio muda', 
   expect(filter([message('older'), ...second], 1).map((ev) => ev.id)).toEqual(['older', 'a']);
 });
 
+describe('subagentes lançados juntos', () => {
+  const agents = [tool('a1', 'Agent'), tool('a2', 'Agent'), result('a1')];
+  const shape = (state: ConversationProjection) => state.data.map((row) => (row.type === 'agents' ? row.parts.map((ev) => ev.id) : row.id));
+
+  it.each([true, false])('esperam inteiros fora da conversa e entram numa linha só quando o último termina, árvore=%s', (merge) => {
+    const events = [tool('t'), ...agents];
+    const live = projectConversation(null, input(events, { merge, running: new Set(['a2']) }));
+    expect(shape(live)).toEqual(['f-t']);
+    expect(live.held.map((call) => call.id)).toEqual(['a1', 'a2']);
+
+    const done = projectConversation(live, input([...events, result('a2')], { merge }));
+    expect(shape(done)).toEqual(['f-t', ['a1', 'a2']]);
+    expect(done.held).toEqual([]);
+    const next = projectConversation(done, input([...events, result('a2'), message('fim')], { merge }));
+    expect(next.data[1]).toBe(done.data[1]);
+    expect(shape(next)).toEqual(['f-t', ['a1', 'a2'], 'fim']);
+  });
+
+  it('um que chega depois entra no lote, e o que aparece entre dois os separa', () => {
+    const before = projectConversation(null, input(agents));
+    expect(shape(projectConversation(before, input([...agents, tool('a3', 'Agent')])))).toEqual([['a1', 'a2', 'a3']]);
+    expect(shape(projectConversation(before, input([...agents, message('m'), tool('a3', 'Agent')])))).toEqual([['a1', 'a2'], 'm', 'f-a3']);
+  });
+
+  it('o lote fica junto depois de um pensamento que absorve tudo e numa conversa com chave repetida', () => {
+    const thought: ChatEvent = { id: 'p', kind: 'thinking', text: 'reason' };
+    expect(shape(projectConversation(null, input([thought, ...agents], { pref: 'tudo' })))).toEqual(['f-p-p', ['a1', 'a2']]);
+    const repeated = [message('same'), ...agents, message('same')];
+    const state = projectConversation(null, input(repeated));
+    expect(shape(state)).toEqual(['same', ['a1', 'a2'], 'same#2']);
+    const live = projectConversation(null, input(repeated, { running: new Set(['a2']) }));
+    expect(shape(live)).toEqual(['same', 'same#2']);
+    expect(live.held.map((call) => call.id)).toEqual(['a1', 'a2']);
+    expect(shape(projectConversation(state, input([...repeated, message('same')])))).toEqual(['same', ['a1', 'a2'], 'same#2', 'same#3']);
+  });
+
+  it('sozinho, o subagente continua com a linha dele', () => {
+    expect(shape(projectConversation(null, input([tool('a1', 'Agent'), result('a1')])))).toEqual(['f-a1']);
+  });
+});
+
 it('a frase de andamento do Claude fica aberta, fora do trecho recolhido', () => {
   const events: ChatEvent[] = [
     { id: 'thought', kind: 'thinking', text: 'reason' }, { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('one'),

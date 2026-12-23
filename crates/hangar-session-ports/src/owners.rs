@@ -198,9 +198,13 @@ fn session_pids(owned: &BTreeMap<String, BTreeSet<u32>>, keys: &HashMap<String, 
     pids
 }
 
-/// Os loopbacks que o túnel tenta, na ordem. O `127.0.0.2` alcança um `0.0.0.0` quando outro processo segura o
-/// `127.0.0.1` da porta (o `portproxy` do Windows, por exemplo).
-const DIAL: [IpAddr; 3] = [IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))];
+/// O `127.0.0.2` alcança um `0.0.0.0` quando outro processo segura o `127.0.0.1` da porta (o `portproxy` do
+/// Windows, por exemplo).
+const LOOPBACKS: [IpAddr; 3] = [IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))];
+
+/// Os loopbacks que o túnel tenta neste sistema, na ordem. No macOS só o `127.0.0.1` do 127/8 responde: discar
+/// outro deixaria o túnel esperando.
+pub const DIAL: &[IpAddr] = if cfg!(target_os = "macos") { &[LOOPBACKS[0], LOOPBACKS[1]] } else { &LOOPBACKS };
 
 /// Quanto um socket em `addr` vence para uma conexão a `to` (menor vence); `None`: não a recebe. O endereço exato
 /// vence o "qualquer" da mesma família (no Windows o `127.0.0.1` de outro processo tapa o `0.0.0.0`), e o `::` de
@@ -216,10 +220,10 @@ fn rank(addr: IpAddr, to: IpAddr) -> Option<u8> {
     }
 }
 
-/// O primeiro loopback de `DIAL` em que só sockets `ours` disputam a conexão, entre os sockets de uma porta.
+/// O primeiro de `loopbacks` em que só sockets `ours` disputam a conexão, entre os sockets de uma porta.
 /// `None`: nenhum chega só a eles, e o túnel segue a ordem de sempre.
-pub fn reach(sockets: &[&Socket], ours: impl Fn(&Socket) -> bool) -> Option<IpAddr> {
-    DIAL.into_iter().find(|to| {
+pub fn reach(loopbacks: &[IpAddr], sockets: &[&Socket], ours: impl Fn(&Socket) -> bool) -> Option<IpAddr> {
+    loopbacks.iter().copied().find(|to| {
         let ranked: Vec<(u8, &Socket)> = sockets.iter().filter_map(|s| Some((rank(s.addr, *to)?, *s))).collect();
         let Some(best) = ranked.iter().map(|(r, _)| *r).min() else { return false };
         ranked.iter().filter(|(r, _)| *r == best).all(|&(_, s)| ours(s))
@@ -232,8 +236,8 @@ pub struct Dial { pub first: HashMap<u16, IpAddr>, pub unreached: BTreeSet<u16> 
 
 /// Porta de duas sessões fica com a primeira, em ordem de nome, que a alcança sozinha. O `127.0.0.1` também conta como
 /// dono: sem ele, a sessão seguinte desviaria a porta para o processo dela.
-pub fn dial_first(owned: &BTreeMap<String, BTreeSet<u32>>, keys: &HashMap<String, String>, excluded: &HashSet<u32>,
-                  sockets: &[Socket], procs: &HashMap<u32, ProcessInfo>) -> Dial {
+pub fn dial_first(loopbacks: &[IpAddr], owned: &BTreeMap<String, BTreeSet<u32>>, keys: &HashMap<String, String>,
+                  excluded: &HashSet<u32>, sockets: &[Socket], procs: &HashMap<u32, ProcessInfo>) -> Dial {
     let (mut out, mut reached) = (Dial::default(), HashMap::new());
     for mine in session_pids(owned, keys, excluded, sockets, procs).values() {
         let ours = |s: &Socket| s.pid.is_some_and(|pid| mine.contains(&pid));
@@ -241,12 +245,12 @@ pub fn dial_first(owned: &BTreeMap<String, BTreeSet<u32>>, keys: &HashMap<String
         for port in ports {
             if reached.contains_key(&port) { continue; }
             let here: Vec<&Socket> = sockets.iter().filter(|s| s.port == port).collect();
-            let Some(ip) = reach(&here, &ours) else { out.unreached.insert(port); continue };
+            let Some(ip) = reach(loopbacks, &here, &ours) else { out.unreached.insert(port); continue };
             reached.insert(port, ip);
         }
     }
     out.unreached.retain(|port| !reached.contains_key(port));
-    out.first = reached.into_iter().filter(|(_, ip)| *ip != DIAL[0]).collect();
+    out.first = reached.into_iter().filter(|(_, ip)| *ip != LOOPBACKS[0]).collect();
     out
 }
 

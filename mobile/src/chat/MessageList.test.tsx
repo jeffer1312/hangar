@@ -35,8 +35,8 @@ vi.mock('../stores/servers', () => ({
     { getState: () => servers },
   ),
 }));
-const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined }));
-vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas }) }));
+const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined, tarefas: undefined as boolean | undefined }));
+vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas, tarefas: appearance.tarefas }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 // Só a casca visual é substituída; lista, notas, ação, store e API da fila são os reais.
 vi.mock('./UserBubble', () => ({ UserBubble: ({ text }: { text: string }) => createElement('span', { 'data-user': true }, text) }));
@@ -49,12 +49,23 @@ vi.mock('../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) =
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('./PreviewBubble', () => ({ PreviewBubble: () => null }));
+const agentGroup = vi.hoisted(() => ({ render: vi.fn() }));
 const pill = vi.hoisted(() => ({ onHeight: (_height: number) => {} }));
 vi.mock('./CoordinationFloat', () => ({ CoordinationFloat: ({ onHeight }: { onHeight: (height: number) => void }) => { pill.onHeight = onHeight; return null; } }));
 vi.mock('./LiveWork', async () => {
   const { WorkingMarkPaused } = await import('../ui/WorkingMark');
-  return { AgentesRodando: () => null, PensamentoVivo: () => null,
-    WorkingLine: () => createElement('u', { 'data-work-paused': String(useContext(WorkingMarkPaused)) }) };
+  return { WorkingLine: ({ doing, done, thinking, open, onPress }: { doing?: string | null; done?: string[]; thinking?: string; open?: boolean; onPress?: () => void }) =>
+    createElement('u', { 'data-work-paused': String(useContext(WorkingMarkPaused)), 'data-done': done?.join(' · '), 'data-open': String(!!open), onClick: onPress },
+      [doing, thinking].filter(Boolean).join(' | ')) };
+});
+vi.mock('./AgentGroup', async () => {
+  const AgentRunsContext = (await import('react')).createContext<{ resultOf: (id: string) => ChatEvent | undefined } | null>(null);
+  const AgentGroup = memo(function AgentGroup({ parts }: { parts: ChatEvent[] }) {
+    const runs = useContext(AgentRunsContext);
+    agentGroup.render();
+    return createElement('b', { 'data-agents': parts.map((part) => runs?.resultOf(part.tool_use_id ?? '')?.result ?? '?').join(' · ') });
+  });
+  return { AgentRunsContext, AgentGroup, RunningAgents: () => null };
 });
 vi.mock('./TaskList', () => ({ TaskList: () => null }));
 vi.mock('./tools/ToolCard', () => ({ ToolCard: () => null }));
@@ -128,6 +139,7 @@ Object.assign(HTMLElement.prototype, {
 beforeEach(() => {
   onWindow.y = 700;
   appearance.ferramentas = undefined;
+  appearance.tarefas = undefined;
   list.memoRows = false;
   list.render.mockClear();
   list.data.mockClear();
@@ -824,4 +836,59 @@ it('aviso da fila acompanha o problema da sessão com a linha já desenhada', ()
   expect(container.textContent).not.toContain('native_no_safe_delivery');
   act(() => root.render(createElement(MessageList, working('terminal_input_no_safe_delivery'))));
   expect(container.textContent).toContain('native_no_safe_delivery');
+});
+
+it('o grupo de subagentes redesenha com o resultado de um deles, não com o de outra chamada', () => {
+  list.memoRows = true;
+  const use = (id: string, tool_name: string): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name, tool_input: { description: id } });
+  const result = (id: string): ChatEvent => ({ id: `r-${id}`, kind: 'tool_result', tool_use_id: id, result: `fim ${id}` });
+  const agentRuns = ['a', 'b'].map((id) => ({ id, kind: 'agent' as const, description: id, running: false }));
+  const events = [use('a', 'Agent'), use('b', 'Agent'), result('a'), use('c', 'Bash')];
+  const { container, root } = mount(createElement(MessageList, props(events, { agentRuns })));
+  const draw = (rows: ChatEvent[]) => act(() => root.render(createElement(MessageList, props(rows, { agentRuns }))));
+  const shown = () => container.querySelector('[data-agents]')?.getAttribute('data-agents');
+  expect(shown()).toBe('fim a · ?');
+  agentGroup.render.mockClear();
+  draw([...events, result('c')]);
+  expect(agentGroup.render).not.toHaveBeenCalled();
+  draw([...events, result('c'), result('b')]);
+  expect(shown()).toBe('fim a · fim b');
+});
+
+it('uma linha só diz o que acontece: no trecho do fim enquanto trabalha, o resumo depois', () => {
+  list.memoRows = true;
+  appearance.ferramentas = 'tree';
+  const read: ChatEvent = { id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'Read', tool_input: { file_path: '/src/app.ts' } };
+  const run: ChatEvent = { id: 'c2', kind: 'tool_use', tool_use_id: 'c2', tool_name: 'Bash', tool_input: { command: 'cargo check -p x' } };
+  const events: ChatEvent[] = [{ id: 'u1', kind: 'user_msg', text: 'vai' }, read, { id: 'r1', kind: 'tool_result', tool_use_id: 'c1', result: 'ok' }, run];
+  const { container, root } = mount(createElement(MessageList, props(events)));
+  const draw = (rows: ChatEvent[], extra: Partial<Props> = {}) => act(() => root.render(createElement(MessageList, props(rows, extra))));
+  const lines = () => [...container.querySelectorAll<HTMLElement>('u[data-done], u')];
+  const inRow = () => lines().map((line) => line.closest('[data-row]')?.getAttribute('data-row') ?? null);
+  const action = m.current_tool_run({ target: 'cargo check' });
+
+  expect(lines().map((line) => line.textContent)).toEqual([action]);
+  expect(inRow()).toEqual(['f-c1']);
+  // O comando em curso já é a ação da linha: não conta como feito.
+  expect(lines()[0].dataset.done).toBe(m.native_capsule_files_1());
+  act(() => lines()[0].click());
+  expect(lines()[0].dataset.open).toBe('true');
+
+  // O pensamento chega na mesma linha, sem abrir outra.
+  draw(events, { pensamento: 'vendo o erro' });
+  expect(lines().map((line) => line.textContent)).toEqual([`${action} | vendo o erro`]);
+
+  // A lista de tarefas aberta fica no fim e não tira a linha do trecho.
+  appearance.tarefas = true;
+  draw([...events, { id: 't1', kind: 'tool_use', tool_use_id: 't1', tool_name: 'TodoWrite', tool_input: { todos: [{ content: 'Passo', status: 'in_progress' }] } }]);
+  expect([...container.querySelectorAll('[data-row]')].at(-1)?.getAttribute('data-row')).not.toBe('f-c1');
+  expect(inRow()).toEqual(['f-c1']);
+
+  // A resposta chegando encerra o trecho: o resumo volta e a linha vai para depois dela.
+  draw(events, { preview: 'Pronto' });
+  expect(inRow()).toEqual([null]);
+
+  draw(events, { stateEvent: { session: 'sess', state: 'idle' } });
+  expect(lines()).toHaveLength(0);
+  expect(container.querySelector('[data-row="f-c1"]')?.textContent).toContain(m.tool_titulo_leu_1().slice(1));
 });

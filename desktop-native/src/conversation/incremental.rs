@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use serde_json::Value;
-use super::{Activity, ActivityTask, AgentRun, Item, ShellRun, Task, TaskStatus, Tool, View,
+use super::{Activity, ActivityTask, AgentBatches, AgentRun, Item, ShellRun, Task, TaskStatus, Tool, View,
     active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_page_call, is_task_call, joins_thinking, loose_id,
     task_status, tool_key, whole_list, word_after, shown_agent_id, agent_run, codex_agent_identity,
     is_codex_agent_spawn, is_codex_agent_followup, GROUP_MIN};
@@ -23,6 +23,9 @@ pub struct Incremental {
     pub orphans: HashSet<usize>,
     pub activity: Activity,
     pub pinned: HashSet<usize>,
+    batches: AgentBatches,
+    /// Lotes (pela primeira chamada) com alguém rodando.
+    held: HashSet<usize>,
     running_count: usize,
     activity_badge: usize,
     cursor: usize,
@@ -84,6 +87,14 @@ impl Incremental {
     /// Nenhuma mensagem veio depois da chamada, nem uma escondida, que também abre ou fecha o turno.
     pub fn nothing_said_after(&self, call: usize) -> bool { self.last_spoken.is_none_or(|last| call > last) }
 
+    /// Os lotes inteiros das chamadas `calls`, na ordem em que foram lançados: cada chamada com a primeira do lote dela.
+    pub fn agents_beside(&self, calls: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
+        let lots: HashSet<usize> = calls.filter_map(|call| self.batches.first.get(&call).copied()).collect();
+        let mut out: Vec<(usize, usize)> = self.batches.first.iter().filter(|(_, first)| lots.contains(first)).map(|(call, first)| (*call, *first)).collect();
+        out.sort_unstable();
+        out
+    }
+
     pub fn is_hidden(&self, event: usize) -> bool { self.hidden.get(event) == Some(&true) }
 
     pub fn update(&mut self, events: &[ChatEvent], stable: usize, view: View) -> Delta {
@@ -131,6 +142,7 @@ impl Incremental {
                     tasks_changed |= is_task_call(events[call].tool_name.as_deref());
                 } else { self.orphans.insert(i); }
             }
+            self.batches.push(i, event, hidden || super::dropped_thinking(event, view), self.orphans.contains(&i));
             activity_changed |= self.activity_fold.push(i, event);
         }
         if activity_changed {
@@ -154,6 +166,7 @@ impl Incremental {
             for call in pinned.symmetric_difference(&self.pinned) {
                 boundary = boundary.min(self.segments[*call]);
             }
+            self.held = self.batches.held(&pinned);
             self.pinned = pinned;
         }
         // O resultado de um create pode validar updates antigos e mover o bloco único de tarefas.
@@ -210,7 +223,7 @@ impl Incremental {
             }
         };
         for (i, event) in events.iter().enumerate().skip(start) {
-            if self.pinned.contains(&i) { continue; }
+            if self.pinned.contains(&i) || self.batches.is_held(i, &self.held) { continue; }
             match event.kind.as_str() {
                 "tool_result" if !self.orphans.contains(&i) => continue,
                 "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
@@ -238,7 +251,7 @@ impl Incremental {
                 // A página publicada fica fora do grupo como o subagente: ela existe para ser vista.
                 if is_agent_call(event.tool_name.as_deref()) || is_page_call(event.tool_name.as_deref()) {
                     flush_run(&mut run, &mut items);
-                    items.push((i, Item::Tool(tool)));
+                    if !self.batches.join(items.last_mut().map(|(_, item)| item), tool, events) { items.push((i, Item::Tool(tool))); }
                 } else { run.push(tool); }
                 continue;
             }

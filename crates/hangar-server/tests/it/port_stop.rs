@@ -43,7 +43,7 @@ async fn a_port_that_is_not_of_the_session_is_404() {
 
 /// O pane da sessão é este processo, que também é o servidor: a porta é dela, e o próprio processo que
 /// escuta é protegido, então nem o grupo nem a árvore dele recebem sinal.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_server_group_is_refused_with_409() {
     let dir = tempfile::tempdir().unwrap();

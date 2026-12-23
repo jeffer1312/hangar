@@ -25,7 +25,8 @@ vi.mock('../stores/aparencia', () => ({
 }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('./PreviewBubble', () => ({ PreviewBubble: () => null }));
-vi.mock('./LiveWork', () => ({ AgentesRodando: () => null, PensamentoVivo: () => null, WorkingLine: () => null }));
+vi.mock('./LiveWork', () => ({ WorkingLine: () => null }));
+vi.mock('./AgentGroup', async () => ({ AgentRunsContext: (await import('react')).createContext(null), AgentGroup: () => null, RunningAgents: () => null }));
 vi.mock('./tools/ToolCard', () => ({ ToolCard: () => null }));
 vi.mock('./tools/ToolDetailSheet', () => ({ ToolDetailSheet: () => null }));
 vi.mock('./tools/HtmlPageCard', () => ({ HtmlPageCard: () => null }));

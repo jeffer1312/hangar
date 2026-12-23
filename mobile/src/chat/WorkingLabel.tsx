@@ -14,9 +14,10 @@ const LEAVE = 50;
 
 /** A bolinha da atividade e a palavra ao lado, com uma luz só atravessando as duas. Em `memo`: o relógio da linha
  *  redesenha a cada segundo, isto não. */
-export const WorkingLabel = memo(function WorkingLabel({ text, activity }: { text: string; activity: OrbActivity }) {
+export const WorkingLabel = memo(function WorkingLabel({ text, activity, strong = false }: { text: string; activity: OrbActivity; strong?: boolean }) {
   const { theme } = useUnistyles();
   const [width, setWidth] = useState(0);
+  const textStyle = strong ? styles.strong : styles.text;
   const textAt = ORB + theme.base.space[2];
   const end = textAt + width;
   // A volta não depende da largura: rótulo que muda no meio da passada não a recomeça.
@@ -27,8 +28,8 @@ export const WorkingLabel = memo(function WorkingLabel({ text, activity }: { tex
     <View style={styles.row}>
       <WorkingOrb activity={activity} light={light} running={running} reduced={reduced} color={theme.tokens.accent.base} litColor={theme.tokens.text.primary} />
       {reduced
-        ? <Text style={[styles.text, { color: theme.tokens.text.secondary }]} numberOfLines={1}>{text}</Text>
-        : <LitText text={text} style={styles.text} color={theme.tokens.text.muted} litColor={theme.tokens.text.primary}
+        ? <Text style={[textStyle, { color: theme.tokens.text.secondary }]} numberOfLines={1}>{text}</Text>
+        : <LitText text={text} style={textStyle} color={theme.tokens.text.muted} litColor={theme.tokens.text.primary}
             x={band} running={running && width > 0} width={width} onWidth={setWidth} />}
     </View>
   );
@@ -37,4 +38,5 @@ export const WorkingLabel = memo(function WorkingLabel({ text, activity }: { tex
 const styles = StyleSheet.create((theme) => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], flexShrink: 1, minWidth: 0 },
   text: { flexShrink: 1, fontSize: theme.base.text.xs },
+  strong: { flexShrink: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
 }));

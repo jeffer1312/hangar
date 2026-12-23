@@ -85,8 +85,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 - **A bolinha da linha "trabalhando" é um desenho só nos dois apps.** `desktop-native/src/app/working_orb.rs` e
   `mobile/src/ui/orbFrame.ts` repetem os mesmos números, presos pelos quadros de `packages/core/src/workingOrb.fixtures.json`:
-  mudou um, mude o outro e os quadros. A atividade sai do `current_tool` da sessão, nunca do texto do rótulo.
+  mudou um, mude o outro e os quadros. A atividade sai da ferramenta em uso, nunca do texto do rótulo.
   [Motivo](#bolinha-da-linha-trabalhando-22122026).
+- **No fim da conversa, uma linha só diz o que acontece agora.** Com um trecho de trabalho no fim, ela é o cabeçalho dele
+  (ação, tempo, o que já foi feito, pensamento embaixo) e vira o resumo quando termina; sem esse trecho, fica sozinha no
+  rodapé. A ação sai da chamada ainda sem resultado na conversa, não do `current_tool` da lista. A regra que lê a chamada
+  mora em `crates/hangar-api/src/current_tool.rs` e `packages/core/src/currentTool.ts`, presas pelos mesmos casos
+  (`currentTool.fixtures.json`). [Motivo](#uma-linha-só-no-fim-da-conversa-23122026).
 
 ### Desktop nativo
 
@@ -347,6 +352,18 @@ editar, rodar, escrever). A mesma luz de 2,6 s atravessa o ícone e a palavra; n
   círculos animados. Sem pacote nativo novo, sai por OTA.
 - **Fora daqui:** listas, abas, agentes e a barra do rodapé do desktop seguem com a marca de arcos; em 12 a 14 px os
   pontos se juntam. O consumo de CPU não foi medido.
+
+## Uma linha só no fim da conversa (23/12/2026)
+
+O resumo do trabalho em curso dizia "Pensando…" e, logo abaixo, a linha de trabalho dizia o mesmo. O dono recusou o conserto
+que só trocava o texto de uma delas ("ainda vai ficar 2 vezes?") e aprovou a linha única.
+
+- **A ação vem da conversa.** O `current_tool` da lista só muda depois de duas leituras iguais seguidas e, no Codex, só
+  trazia comando: a linha ficava quase sempre em "Pensando". O Antigravity é a exceção: a conversa dele não traz a chamada
+  em curso, e vale a da lista.
+- **Fala do agente no meio encerra o trecho.** O resumo do que veio antes fica acima dela e a linha conta só o que veio depois.
+- **Fora daqui:** os estilos que têm linha própria por chamada (no nativo, grupo sem pensamento; no celular, tudo que não é
+  Árvore) seguem com a linha de trabalho separada embaixo, com a mesma ação.
 
 ## Recurso de uso específico aparece só para quem usa (20/12/2026)
 

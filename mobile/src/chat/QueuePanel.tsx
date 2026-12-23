@@ -4,18 +4,21 @@
 // texto mostra a mensagem inteira. Fila vazia não ocupa espaço nenhum.
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, ActionSheetIOS, ActivityIndicator, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { Image } from 'expo-image';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import * as Haptics from 'expo-haptics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { QueuePanel as Panel } from '@hangar/core';
-import { contextRefsPlainText, formataErro, recarregarSessao } from '@hangar/core';
+import { contextRefsPlainText, fileAuthHeader, formataErro, parseImageMessage, recarregarSessao, uploadUrlNative } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { useRouteBase } from '../net/routeBase';
 import { useServers } from '../stores/servers';
 import { Icon } from '../ui/Icon';
 import { haptic } from '../ui/haptics';
 import { toast } from '../ui/Toast';
 import { QUEUE_APPEAR_MS, type PendingMsg } from './pending';
 import { FlightDestination } from './SendFlight';
+import { thumbWidthFor } from './thumbs';
 
 type MenuId = 'up' | 'down' | 'steer' | 'edit' | 'remove';
 interface MenuAction { id: MenuId; title: string; disabled: boolean; destructive?: boolean }
@@ -52,9 +55,33 @@ interface Props {
   locals?: readonly PendingMsg[];
   /** A conversa, para a cópia que sai do campo pousar na linha local. */
   route?: string | null;
+  /** A sessão das mensagens, para a miniatura das fotos anexadas. */
+  origin?: { serverId: string; name: string };
 }
 
 const NO_LOCALS: readonly PendingMsg[] = [];
+
+// Vídeo leva os quadros dele junto e encheria a linha.
+const ROW_IMAGES = 3;
+
+/** O texto da linha e as fotos da mensagem: a legenda e o nome dos arquivos, nunca o marcador com o caminho. */
+function rowLabel(text: string): { label: string; images: string[] } {
+  const marked = parseImageMessage(text);
+  if (!marked) return { label: contextRefsPlainText(text), images: [] };
+  const parts = [contextRefsPlainText(marked.caption), ...marked.files].filter(Boolean);
+  return { label: parts.join(' · ') || m.board_imagem(), images: marked.filenames };
+}
+
+function RowImages({ images, origin }: { images: string[]; origin?: { serverId: string; name: string } }) {
+  const server = useServers.getState().servers.find((s) => s.id === origin?.serverId);
+  // Recalcula as URLs quando a rota do servidor muda.
+  useRouteBase(server);
+  if (!origin || !server) return null;
+  return images.slice(0, ROW_IMAGES).map((name) => (
+    <Image key={name} source={{ uri: uploadUrlNative(origin.name, name, server, thumbWidthFor(name, 24)), headers: fileAuthHeader(server) }}
+      style={styles.thumb} contentFit="cover" accessible={false} />
+  ));
+}
 
 // O servidor nunca reabre sozinho a sessão surda: este botão é a única saída, e só existe com o aviso ativo.
 function ReopenStalled({ serverId, name }: { serverId: string; name: string }) {
@@ -92,7 +119,7 @@ function ReopenStalled({ serverId, name }: { serverId: string; name: string }) {
 // por um instante; o painel só surge se ela continuar esperando, para a mensagem que já está indo não piscar.
 export const QUEUE_PANEL_APPEAR_MS = QUEUE_APPEAR_MS;
 
-export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSteer, onRemove, onMove, reopen, locals = NO_LOCALS, route = null }: Props) {
+export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSteer, onRemove, onMove, reopen, locals = NO_LOCALS, route = null, origin }: Props) {
   // Orientar pede o agente de pé; tirar, editar e mover não.
   const canSteer = panel.actions && panel.steer !== false;
   // A folha do iOS guarda a lista de quando abriu: o toque confere se ainda dá para orientar.
@@ -143,6 +170,7 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
         <ScrollView style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
           {panel.entries.map((entry, index) => {
             const editing = editingId === entry.id;
+            const { label, images } = rowLabel(entry.text);
             const actions = menuActions({ index, count: panel.entries.length, busy, editing }).filter((a) => a.id !== 'steer' || canSteer);
             const enabled = actions.filter((a) => !a.disabled);
             const openIOS = () => {
@@ -150,7 +178,7 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
               const destructive = enabled.findIndex((a) => a.destructive);
               ActionSheetIOS.showActionSheetWithOptions(
                 {
-                  title: contextRefsPlainText(entry.text).slice(0, 80),
+                  title: label.slice(0, 80),
                   options: [...enabled.map((a) => a.title), m.comum_cancelar()],
                   cancelButtonIndex: enabled.length,
                   destructiveButtonIndex: destructive >= 0 ? destructive : undefined,
@@ -164,7 +192,7 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
                 // No Android o toque longo é do MenuView; o no-op impede que soltar o dedo vire toque.
                 onLongPress={!panel.actions ? undefined : Platform.OS === 'ios' ? openIOS : () => {}}
                 delayLongPress={350}
-                accessibilityLabel={contextRefsPlainText(entry.text)}
+                accessibilityLabel={label}
                 accessibilityHint={panel.actions ? m.queue_panel_actions() : undefined}
                 // O menu mora no toque longo, que o leitor de tela não alcança: as ações viram ações da linha.
                 accessibilityActions={panel.actions ? enabled.map((a) => ({ name: a.id, label: a.title })) : undefined}
@@ -173,7 +201,8 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
                 }}
                 style={[styles.row, editing && { backgroundColor: theme.tokens.accent.dim }]}
               >
-                <Text style={styles.text} numberOfLines={full === entry.id ? undefined : 1}>{contextRefsPlainText(entry.text)}</Text>
+                <RowImages images={images} origin={origin} />
+                <Text style={styles.text} numberOfLines={full === entry.id ? undefined : 1}>{label}</Text>
                 {editing ? (
                   <Pressable accessibilityRole="button" onPress={onCancelEdit} disabled={busy} hitSlop={8} style={styles.cancelBtn}>
                     <Text style={[styles.cancel, busy && styles.disabled]}>{m.comum_cancelar()}</Text>
@@ -184,7 +213,7 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
                     {canSteer ? (
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={m.queue_panel_steer_message({ text: entry.text.replace(/\s+/g, ' ').trim().slice(0, 80) })}
+                        accessibilityLabel={m.queue_panel_steer_message({ text: label.replace(/\s+/g, ' ').trim().slice(0, 80) })}
                         accessibilityHint={m.codex_orientar_ajuda()}
                         accessibilityState={{ disabled: busy }}
                         disabled={busy}
@@ -227,11 +256,15 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
               </MenuView>
             );
           })}
-          {locals.map((local) => (
-            <FlightDestination key={local.id} route={route} text={local.text} target="queue" style={styles.row}>
-              <Text style={styles.text} numberOfLines={1} accessibilityLabel={contextRefsPlainText(local.text)}>{contextRefsPlainText(local.text)}</Text>
-            </FlightDestination>
-          ))}
+          {locals.map((local) => {
+            const { label, images } = rowLabel(local.text);
+            return (
+              <FlightDestination key={local.id} route={route} text={local.text} target="queue" style={styles.row}>
+                <RowImages images={images} origin={origin} />
+                <Text style={styles.text} numberOfLines={1} accessibilityLabel={label}>{label}</Text>
+              </FlightDestination>
+            );
+          })}
         </ScrollView>
       ) : null}
     </View>
@@ -258,6 +291,7 @@ const styles = StyleSheet.create((theme) => ({
   list: { maxHeight: 4 * ROW_HEIGHT + 6, paddingHorizontal: theme.base.space[1], marginBottom: theme.base.space[1] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minHeight: ROW_HEIGHT, paddingLeft: theme.base.space[2], borderRadius: theme.base.radius.sm },
   text: { flex: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.primary, paddingVertical: theme.base.space[1.5] },
+  thumb: { width: 24, height: 24, borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.fillSubtle },
   iconBtn: { width: 32, height: 32, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
   cancelBtn: { minHeight: 32, justifyContent: 'center', paddingHorizontal: theme.base.space[2] },
   cancel: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, color: theme.tokens.accent.base },

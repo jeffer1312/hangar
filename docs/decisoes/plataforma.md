@@ -2522,10 +2522,14 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
   (abaixo) é esvaziado, e a linha diz quantas portas ele desviava. Esse código
   está em `DIAGNOSTIC` e nunca chega à tela. A linha do convidado (convite e login) sai sem `ports`:
   o túnel não atende convidado.
-- **B2, macOS vazio.** No macOS a lista de portas volta vazia. Ler por `libproc` exige conferir o
-  layout das structs num Mac, e não havia um para a prova. `lsof`, `netstat` e
-  `Get-NetTCPConnection` ficaram de fora: abririam um processo a cada tique de 1,5 s. Nenhuma
-  dependência nova entrou para isso.
+- **B2, macOS por `libproc`.** `proc_pidfdinfo` lê os sockets de todo processo deste usuário (não há tabela
+  separada dos donos), e quem não é candidato acha a sessão pela `CP_SESSION_KEY`, lida pelo `sysinfo`.
+  O `libc` não traz a `socket_fdinfo`: os campos são lidos por posição (`mac_layout.rs`), e a prova do layout
+  são os testes de `macos.rs`, com sockets de verdade no Server macOS. O kernel esconde o ambiente dos
+  executáveis do próprio sistema: um `/usr/bin/python3` solto da árvore fica sem sessão. Socket de outro
+  usuário não se lê sem root: uma porta que ele também segura sai sem o aviso de dividida, e o túnel pode cair nele.
+  O túnel não usa o `127.0.0.2` lá, que não responde (`owners::DIAL`). `lsof`, `netstat` e `Get-NetTCPConnection` ficaram de fora: abririam um
+  processo a cada tique de 1,5 s. Até 23/12/2026 a lista voltava vazia no macOS, por falta de um Mac para a prova.
 - **B3, sessão sem terminal também tem escopo.** O cano nasce em `systemd-run --user --scope`
   (`runtime/process.rs`), numa unidade `run-*.scope` só dele. O servidor que perdeu o pai aparece
   também em sessão sem terminal. Sem `systemd-run` ou fora do Linux, sobra a descendência do
@@ -2617,8 +2621,8 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
 - **Parar servidor.** `POST /api/sessions/{name}/ports/{port}/stop` (`hangar-port-stop`), só em
   `public_routes`, com confirmação nos dois apps. A ideia é do T3, a regra de proteção é nossa.
   - Quem segura a porta é relido na hora pela regra da lista e conferido pelo início do processo
-    (`starttime` do `/proc/<pid>/stat`): pid reusado não recebe sinal. A tabela vem de `/proc/*/stat`,
-    sem `ps`.
+    (`starttime` do `/proc/<pid>/stat`, `pbi_start_tvsec` e `pbi_start_tvusec` no macOS): pid reusado não recebe sinal. A tabela vem de
+    `/proc/*/stat` ou do `proc_pidinfo`, sem `ps`.
   - O alvo é o grupo de processos do servidor. Quando o grupo tem processo protegido (o
     `npm run dev &` de um shell sem controle de job), o alvo é só a árvore que nasce no processo que
     escuta.
@@ -2628,8 +2632,8 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
     `port_stop_shared_group`.
   - SIGTERM, consulta a cada 250 ms por 3 s, SIGKILL só a quem ainda é o processo original. Zumbi
     conta como saído.
-  - Pid já de outro processo ou porta que não é mais da sessão: 404 `port_stop_not_found`. Fora do
-    Linux: 501 `port_stop_unsupported`. Depois da parada a leitura guardada dos sockets é descartada
+  - Pid já de outro processo ou porta que não é mais da sessão: 404 `port_stop_not_found`. No
+    Windows: 501 `port_stop_unsupported`. Depois da parada a leitura guardada dos sockets é descartada
     e a lista sai de novo.
 - **Celular: a página abre dentro do app.** Módulo nativo `mobile/modules/port-tunnel`: uma WebView
   cujo `localhost` é o da máquina da sessão, com um SOCKS no aparelho que abre `/api/port-tunnel` por
@@ -6493,6 +6497,13 @@ O Rust lê a largura e junta só a linha que ocupa a largura inteira (fixture re
 (o link e o botão estão na tela do Hangar) e com `@cp_login_owner` = `~/.claude` do servidor: a
 varredura de janelas esquecidas, que agora roda também na subida, só derruba as marcadas
 `@cp_hidden` deste servidor.
+
+**Fim do login no macOS (23/12/2026).** O login termina quando o token do `.credentials.json` muda, e no macOS a CLI
+guarda o token no Chaveiro: a tentativa nunca concluía. Lá vale o "Login successful" que o `claude auth login` escreve na
+janela da própria tentativa (texto conferido no binário da 2.1.357), somado ao `loggedIn` do `claude auth status`. O
+`loggedIn` sozinho não serve, porque já é verdadeiro ao entrar de novo na mesma conta. Se a CLI mudar esse texto, a
+tentativa volta a fechar pelo prazo. Ler a data do item no Chaveiro ficou de fora: o nome dele muda com a pasta da conta
+e não é documentado.
 
 ## A conversa da sessão é escolhida pelo Rust, e a troca espera duas leituras
 

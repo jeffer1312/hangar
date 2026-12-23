@@ -96,7 +96,7 @@ fn prepare(events: &[ChatEvent], finished: bool, started: Option<f64>) -> Vec<Ro
             let tone = if event.is_error == Some(true) { Tone::Warning } else { Tone::Muted };
             Row::Tool(ToolRow { key: event.id.clone(), call: *i, result: Some(*i), orphan: true, name: tr("tool_orphan"), summary: first, status: String::new(), tone })
         }
-        Item::Group { id, tools } => {
+        Item::Group { id, tools } | Item::Agents { id, tools } => {
             let rows: Vec<ToolRow> = tools.iter().map(tool).collect();
             // A Árvore põe o raciocínio no grupo: título, resumo e estado guardados contam só as chamadas.
             let calls: Vec<Tool> = tools.iter().copied().filter(|t| events[t.call].kind != "thinking").collect();
@@ -485,7 +485,7 @@ impl SubConversation {
                     let cap_summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false,
                         |t| super::memory_card::saved_revision(&self.events[t.call], t.result.map(|r| &self.events[r])).is_some());
                     let open = super::capsule_look::capsule_is_open(self.expanded.contains(&id));
-                    let headline = super::capsule_look::capsule_headline(&cap_summary, false);
+                    let headline = super::capsule_look::capsule_headline(&cap_summary);
                     let meta = super::capsule_look::capsule_meta_items(&cap_summary);
                     let skip_first = cap_summary.thoughts == 0 && !meta.is_empty();
                     let shown_meta: Vec<String> = meta.into_iter().skip(usize::from(skip_first)).collect();
