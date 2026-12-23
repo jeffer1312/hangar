@@ -105,6 +105,15 @@ it('na lista e ainda sem o pedido: diz que abre, sem tempo, e o toque já abre a
   expect(push).toHaveBeenCalledWith('/s/s1/rever');
 });
 
+it('quem mudou de nome continua na linha da chamada, com o nome de agora, que é o que abre', () => {
+  list([row('conferir-rotas', { opened_as: 'rever' })]);
+  render(call('rever'));
+  expect(buttons()).toHaveLength(1);
+  expect(buttons()[0].textContent).toContain('Conferir rotas');
+  act(() => buttons()[0].click());
+  expect(push).toHaveBeenCalledWith('/s/s1/conferir-rotas');
+});
+
 it('sessão com o mesmo nome aberta por outra não é o subagente desta conversa', () => {
   list([row('rever', { linked_by: 'outra' })]);
   render(call('rever'));

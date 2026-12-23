@@ -206,10 +206,11 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     return (s.rows.find((x) => x.serverId === serverId && x.name === name)?.provider ?? null) as string | null;
   });
   const provider = sessionProvider ?? detectedProvider;
-  // O subagente está no grupo de quem o abriu, mas não é destino de "mandar também".
+  // O subagente está no grupo de quem o abriu, mas não é destino de "mandar também" nem manda ao grupo: `listedRows` o tira.
   const pairPeers = useSessions((s) => {
     const byServer = listedRows(s.byServerRecord?.[serverId]);
-    return byServer?.find((x) => x.name === name)?.pair_peers ?? listedRows(s.rows).find((x) => x.name === name)?.pair_peers ?? null;
+    return byServer?.find((x) => x.name === name)?.pair_peers
+      ?? listedRows(s.rows).find((x) => x.serverId === serverId && x.name === name)?.pair_peers ?? null;
   });
   const subagent = useSessions((s) => {
     const row = s.byServerRecord?.[serverId]?.find((x) => x.name === name) ?? s.rows.find((x) => x.serverId === serverId && x.name === name);

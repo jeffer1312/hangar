@@ -6,7 +6,7 @@ import type { SubagentCall } from '@hangar/core';
 import { superficie } from '../theme/superficie';
 import { Icon } from '../ui/Icon';
 import { useTourAnchor } from '../features/tour/TourAnchor';
-import { groupFacts, SubagentRow, useSubagents, type Subagent } from './SubagentRow';
+import { groupFacts, subagentName, SubagentRow, useSubagents, type Subagent } from './SubagentRow';
 
 /** A caixa com as linhas prontas, sem ler a lista de sessões: a novidade usa a mesma. */
 export function SubagentGroup({ items, onOpen, anchor, elapsed }: {
@@ -36,7 +36,7 @@ export const SubagentCard = memo(function SubagentCard({ serverId, parent, calls
   const items = useSubagents(serverId, parent, calls);
   const anchor = useTourAnchor(tour ? 'subagent-group' : null);
   return <SubagentGroup items={items} anchor={anchor}
-    onOpen={(item) => router.push(`/s/${serverId}/${encodeURIComponent(item.call.name)}` as never)} />;
+    onOpen={(item) => router.push(`/s/${serverId}/${encodeURIComponent(subagentName(item))}` as never)} />;
 });
 
 const styles = StyleSheet.create((theme) => ({

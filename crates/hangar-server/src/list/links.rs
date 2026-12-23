@@ -203,12 +203,15 @@ pub fn fill_links(row: &mut SessionRow, dirs: &Dirs, problems: &mut Problems) {
     }
     // Religada, o pai novo vale: a marca antiga só não tinha saído ainda.
     row.orphaned_from = if row.linked_by.is_some() { None } else { orphan_parent(&row.name, dirs, problems) };
-    row.subagent = row.linked_by.is_some() && is_subagent(&row.name, dirs, problems);
+    let opened_as = if row.linked_by.is_some() { subagent_opened_as(&row.name, dirs, problems) } else { None };
+    row.subagent = opened_as.is_some();
+    row.opened_as = opened_as.filter(|first| *first != row.name);
 }
 
 static SUBAGENTS: TailCache<hangar_delegation::subagents::Subagents> = LazyLock::new(Default::default);
 
-fn is_subagent(name: &str, dirs: &Dirs, problems: &mut Problems) -> bool {
+/// O nome com que a sessão abriu como subagente; `None` em sessão comum.
+fn subagent_opened_as(name: &str, dirs: &Dirs, problems: &mut Problems) -> Option<String> {
     let hangar = dirs.home.join(".hangar");
     cached(&SUBAGENTS, &hangar_delegation::subagents::path(&hangar), || match hangar_delegation::subagents::read(&hangar) {
         Ok(all) => Some(all),
@@ -216,7 +219,7 @@ fn is_subagent(name: &str, dirs: &Dirs, problems: &mut Problems) -> bool {
             problems.note("list_link_subagents_unreadable", name, "marcas de subagente ilegíveis; a filha aparece na lista");
             None
         }
-    }).is_some_and(|all| all.contains(name))
+    }).and_then(|all| all.get(name).cloned())
 }
 
 static ORPHANS: TailCache<hangar_delegation::orphans::Orphans> = LazyLock::new(Default::default);
@@ -921,12 +924,16 @@ mod tests {
         let pair = dirs.claude.join(".hangar-pair");
         std::fs::create_dir_all(&pair).unwrap();
         std::fs::write(pair.join("filha.json"), r#"{"peers": ["pai"], "linked_by": "pai"}"#).unwrap();
-        let fill = || { let mut row = blank_row("filha"); fill_links(&mut row, &dirs, &mut Problems::default()); row.subagent };
-        assert!(!fill(), "filha comum");
-        hangar_delegation::subagents::record(&tmp.path().join(".hangar"), "filha").unwrap();
-        assert!(fill());
-        std::fs::remove_file(pair.join("filha.json")).unwrap();
-        assert!(!fill(), "sem pai, volta à lista");
+        let hangar = tmp.path().join(".hangar");
+        let fill = |name: &str| { let mut row = blank_row(name); fill_links(&mut row, &dirs, &mut Problems::default()); (row.subagent, row.opened_as) };
+        assert_eq!(fill("filha"), (false, None), "filha comum");
+        hangar_delegation::subagents::record(&hangar, "filha").unwrap();
+        assert_eq!(fill("filha"), (true, None));
+        std::fs::rename(pair.join("filha.json"), pair.join("nova.json")).unwrap();
+        hangar_delegation::subagents::rename(&hangar, "filha", "nova").unwrap();
+        assert_eq!(fill("nova"), (true, Some("filha".to_owned())), "a conversa do pai a conhece pelo nome da abertura");
+        std::fs::remove_file(pair.join("nova.json")).unwrap();
+        assert_eq!(fill("nova"), (false, None), "sem pai, volta à lista");
     }
 
     #[test]

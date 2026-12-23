@@ -26,33 +26,55 @@ const text = (value: unknown): string | null => (typeof value === 'string' && va
 /** O nome com que a sessão de fato abriu: o servidor troca o pedido quando ele já existe. */
 function openedName(result: string | null | undefined): string | null {
   const found = /"name"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(result ?? '');
-  if (!found) return null;
+  // Sem JSON, a linha que o `hangar-send` escreve: "sessão criada: <nome> (<pasta>)".
+  if (!found) return text(/sessão criada: (.+?)(?: \(|$)/m.exec(result ?? '')?.[1]);
   try { return text(JSON.parse(`"${found[1]}"`)); } catch { return null; }
+}
+
+/** O pedido de subagente, pela ferramenta ou pelo `hangar-send --como-subagente`; null em qualquer outra chamada. O nativo
+ *  segue a mesma regra (`linked_request`): mudou aqui, muda lá. */
+function subagentAsk(ev: ChatEvent): Pick<SubagentCall, 'name' | 'provider' | 'model' | 'account'> | null {
+  const input = ev.tool_input;
+  if (ev.kind !== 'tool_use' || !input) return null;
+  if (hangarToolName(ev.tool_name ?? '') === 'new_session') {
+    const name = input.subagent === true ? text(input.nome) : null;
+    return name === null ? null : { name, provider: text(input.provider), model: text(input.model), account: text(input.conta) ?? text(input.codex_account) };
+  }
+  const command = text(input.command ?? input.cmd);
+  if (!command?.includes('--como-subagente') || !command.includes('hangar-send')) return null;
+  const words = command.split(/\s+/).map((word) => word.replace(/^['"]+|['"]+$/g, ''));
+  const after = (flag: string) => {
+    const at = words.indexOf(flag);
+    const value = at < 0 ? null : text(words[at + 1]);
+    return value?.startsWith('--') ? null : value;
+  };
+  const name = after('--new');
+  return name === null ? null : { name, provider: after('--provider'), model: after('--model'), account: after('--conta') };
 }
 
 /** A chamada que pede um subagente, com ou sem resposta. */
 export function isSubagentAsk(ev: ChatEvent): boolean {
-  return ev.kind === 'tool_use' && ev.tool_input?.subagent === true && !!text(ev.tool_input.nome) && hangarToolName(ev.tool_name ?? '') === 'new_session';
+  return subagentAsk(ev) !== null;
 }
 
 /** Os subagentes abertos na conversa, na ordem; a chamada recusada não conta. */
 export function subagentCalls(events: readonly ChatEvent[]): SubagentCall[] {
-  const asks = events.filter(isSubagentAsk);
+  const asks = events.flatMap((ev) => { const ask = subagentAsk(ev); return ask ? [{ ev, ask }] : []; });
   if (!asks.length) return [];
-  const ids = new Set(asks.map((ev) => ev.tool_use_id));
+  const ids = new Set(asks.map(({ ev }) => ev.tool_use_id));
   const results = new Map<string, ChatEvent>();
   for (const ev of events) if (ev.kind === 'tool_result' && ev.tool_use_id && ids.has(ev.tool_use_id)) results.set(ev.tool_use_id, ev);
-  return asks.flatMap((ev) => {
-    const input: Record<string, unknown> = ev.tool_input ?? {};
+  return asks.flatMap(({ ev, ask }) => {
     const result = ev.tool_use_id ? results.get(ev.tool_use_id) : undefined;
     if (result?.is_error) return [];
-    return [{
-      eventId: ev.id,
-      name: openedName(typeof result?.result === 'string' ? result.result : result?.text) ?? text(input.nome) ?? '',
-      provider: text(input.provider), model: text(input.model), account: text(input.conta) ?? text(input.codex_account), ts: ev.ts ?? null,
-      opened: !!result,
-    }];
+    const name = openedName(typeof result?.result === 'string' ? result.result : result?.text) ?? ask.name;
+    return [{ ...ask, eventId: ev.id, name, ts: ev.ts ?? null, opened: !!result }];
   });
+}
+
+/** A linha do subagente que abriu como `name`: a que ainda tem esse nome, senão a que mudou de nome depois. */
+export function subagentRowOf<T extends Pick<SessionInfo, 'name' | 'opened_as'>>(rows: readonly T[], name: string): T | undefined {
+  return rows.find((row) => row.name === name && !row.opened_as) ?? rows.find((row) => row.opened_as === name);
 }
 
 export type SubagentPhase = 'opening' | 'waiting' | 'working' | 'done' | 'failed' | 'closed' | 'unknown';

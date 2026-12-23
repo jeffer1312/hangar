@@ -300,6 +300,18 @@ describe('ContextTab', () => {
     expect(onPick).toHaveBeenCalledWith(state.rows[1]);
   });
 
+  it('o subagente que mudou de nome aparece uma vez, e outro que abra com o nome antigo tem a linha dele', () => {
+    const sub = { subagent: true, linked_by: 'sess', state: 'working' as const };
+    state.events = [{ id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'mcp__hangar__new_session', tool_input: { nome: 'rever', subagent: true }, ts: 1 }];
+    const shown = () => ['Conferir', 'Rever'].map((name) => container.querySelectorAll(`button[aria-label^="${m.subagent_open({ name })}"]`).length);
+    state.rows = [session('sess'), session('conferir', { ...sub, opened_as: 'rever' })];
+    render();
+    expect(shown()).toEqual([1, 0]);
+    state.rows = [...state.rows, session('rever', sub)];
+    render();
+    expect(shown()).toEqual([1, 1]);
+  });
+
   it('só assina servidores e identidades enquanto o cartão de grupo está montado', () => {
     state.rows = [session('sess')];
     render();

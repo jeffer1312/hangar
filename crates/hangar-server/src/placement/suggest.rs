@@ -495,7 +495,7 @@ fn kept_by_request(request: &SessionOpenRequest, caller: &OpenCaller) -> Option<
     if !matches!(caller, OpenCaller::Owner) { return Some("guest") }
     if request.prewarm.is_some() { return Some("prewarm") }
     // A marca de subagente mora ao lado da criadora.
-    if request.subagent { return Some("local_field") }
+    if request.subagent { return Some("subagent") }
     let named = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
     // Com a máquina escolhida a conta é a de lá (`account_there`); no `auto`, e o motor e o perfil sempre, são desta máquina.
     let elsewhere = request.machine.as_deref().is_some_and(|machine| machine != AUTO);
@@ -604,7 +604,8 @@ mod tests {
         assert_eq!(kept_by_request(&plain, &owner), None);
         let guest = OpenCaller::Guest { root: "/g".into(), asks_approval: false };
         assert_eq!(kept_by_request(&plain, &guest), Some("guest"));
-        let cases: [(&str, fn(&mut SessionOpenRequest)); 6] = [
+        let cases: [(&str, fn(&mut SessionOpenRequest)); 7] = [
+            ("subagent", |r| r.subagent = true),
             ("prewarm", |r| r.prewarm = Some("p".into())),
             ("local_field", |r| r.config_dir = Some("/h/.claude-x".into())),
             ("local_field", |r| r.engine = Some("kimi".into())),

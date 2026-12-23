@@ -158,7 +158,9 @@ fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Sou
                 row.credential = Some(id);
                 Source { row, read: None }
             })),
-            None => failed.push(AgentPending { provider: "kimi".into(), label: "kimi".into(), code: Some("kimi_config_invalid".into()) }),
+            None if crate::provider_models::kimi_unreadable(&service.env.home) =>
+                failed.push(AgentPending { provider: "kimi".into(), label: "kimi".into(), code: Some("kimi_config_invalid".into()) }),
+            None => {}
         }
     }
     for provider in ["pi", "omp"].into_iter().filter(|cli| installed(cli)) {
@@ -294,6 +296,19 @@ mod tests {
     fn kimi_opens_by_the_alias() {
         let rows = by_provider("kimi", &[json!({"alias": "casa/k", "provider": "casa", "id": "k-longo", "name": "K", "efforts": ["high"]})]);
         assert_eq!((rows[0].models[0].id.as_str(), rows[0].models[0].name.as_str(), rows[0].models[0].efforts.len()), ("casa/k", "K", 1));
+    }
+
+    #[test]
+    fn kimi_without_models_is_not_a_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let unreadable = || crate::provider_models::kimi_unreadable(home.path());
+        assert!(!unreadable(), "instalado e nunca configurado");
+        std::fs::create_dir(home.path().join(".kimi-code")).unwrap();
+        let config = home.path().join(".kimi-code/config.toml");
+        std::fs::write(&config, "[models]\n").unwrap();
+        assert!(!unreadable(), "sem modelo");
+        std::fs::write(&config, "[models").unwrap();
+        assert!(unreadable());
     }
 
     #[test]

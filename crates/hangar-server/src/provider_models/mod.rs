@@ -7,6 +7,7 @@ pub(crate) use routes::{antigravity_catalog, kimi_working};
 pub use routes::{allowed_method, catalog_request, inbox_http_request, matches, serve};
 pub mod catalog;
 pub use catalog::{catalog, warm};
+pub(crate) use pure::kimi_unreadable;
 pub use pure::{kimi_catalog, pi_catalog, pi_provider};
 use serde_json::{Value, json};
 

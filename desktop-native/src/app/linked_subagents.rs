@@ -20,6 +20,8 @@ pub(super) struct LinkedSubagents {
     rows: HashMap<String, Vec<SessionInfo>>,
     /// Começo do trabalho de agora; o primeiro conta do pedido que abriu.
     turns: HashMap<Target, f64>,
+    /// O nome novo de quem trocou, para a aba aberta segui-lo.
+    renamed: HashMap<Target, String>,
 }
 
 /// A lista nova de uma máquina, já sem os subagentes.
@@ -46,12 +48,28 @@ impl LinkedSubagents {
         for row in rows.iter().filter(|row| sidebar::working(row)) {
             if before.iter().any(|old| old.name == row.name && !sidebar::working(old)) { self.turns.insert(Target::new(server, &row.name), side::now_seconds()); }
         }
+        // Nome antigo em uso de novo é de outra sessão.
+        self.renamed.retain(|target, _| target.server != server || !rows.iter().chain(&sessions).any(|row| row.name == target.name));
+        for row in rows.iter().filter(|row| !before.iter().any(|old| old.name == row.name)) {
+            let Some(old) = before.iter().find(|old| old.linked_by == row.linked_by && old.opening_name() == row.opening_name()
+                && !rows.iter().chain(&sessions).any(|row| row.name == old.name)) else { continue };
+            let from = Target::new(server, &old.name);
+            if let Some(since) = self.turns.remove(&from) { self.turns.insert(Target::new(server, &row.name), since); }
+            self.renamed.insert(from, row.name.clone());
+        }
         self.turns.retain(|target, _| target.server != server || rows.iter().any(|row| row.name == target.name));
         if !rows.is_empty() {
             for row in &mut sessions { ungroup(row, &rows); }
             self.rows.insert(server.to_owned(), rows);
         }
         ListSplit { sessions, gone, parents }
+    }
+
+    /// O nome de agora de quem se chamava `target`; nada se ele não mudou.
+    pub(super) fn renamed_to(&self, target: &Target) -> Option<Target> {
+        let mut now = target.clone();
+        while let Some(name) = self.renamed.get(&now) { now.name = name.clone(); }
+        (now != *target).then_some(now)
     }
 
     /// A lista guardada, de volta com os subagentes: quem a recebe separa de novo.
@@ -63,6 +81,7 @@ impl LinkedSubagents {
     /// Máquina que não volta: os nomes dos subagentes dela, já esquecidos.
     pub(super) fn forget(&mut self, server: &str) -> Vec<String> {
         self.turns.retain(|target, _| target.server != server);
+        self.renamed.retain(|target, _| target.server != server);
         self.rows.remove(server).into_iter().flatten().map(|row| row.name).collect()
     }
 }
@@ -75,6 +94,17 @@ fn ungroup(row: &mut SessionInfo, subagents: &[SessionInfo]) {
     if peers.len() == before || !peers.is_empty() || row.pair_external.is_some() || row.pair_externals.as_ref().is_some_and(|pairs| !pairs.is_empty()) { return; }
     (row.pair_peers, row.pair_gid, row.pair_task) = (None, None, None);
     (row.pair_tag, row.pair_owner, row.pair_lead) = (None, None, None);
+}
+
+/// `parent` abriu esta sessão como subagente. Sem o pai ela volta à lista, e a linha segue mostrando a mesma.
+fn opened_by(row: &SessionInfo, parent: &str) -> bool {
+    row.is_subagent() && row.linked_by.as_deref() == Some(parent) || row.orphaned_from.as_deref() == Some(parent)
+}
+
+/// A sessão que a chamada abriu como `name`: a que ainda tem esse nome, senão a que mudou de nome depois
+/// (`subagentRowOf` do core).
+fn opened_row<'a>(mut rows: impl Iterator<Item = &'a SessionInfo> + Clone, name: &str) -> Option<&'a SessionInfo> {
+    rows.clone().find(|row| row.name == name && row.opened_as.is_none()).or_else(|| rows.find(|row| row.opened_as.as_deref() == Some(name)))
 }
 
 /// O que a linha diz do trabalho (`subagentTitle` do core): a descrição da sessão, senão o nome sem os hífens.
@@ -120,7 +150,11 @@ fn phase(row: Option<&SessionInfo>, opened: bool, listed: bool, age: Option<f64>
 
 /// Um subagente como a linha, a aba e o Contexto o mostram.
 struct Line {
+    /// O nome da chamada, que não muda com o da sessão.
+    key: String,
     target: Target,
+    /// Sem a sessão na lista não há conversa para abrir: o servidor só lê a de quem está nela.
+    opens: bool,
     provider: String,
     title: String,
     model: Option<String>,
@@ -194,13 +228,16 @@ pub(super) fn request_bubble(parent: &str, content: impl IntoElement) -> Div {
 }
 
 impl Hangar {
-    fn linked_line(&self, call: &LinkedCall) -> Line {
+    /// A sessão que a chamada `name` da conversa abriu.
+    fn linked_row(&self, name: &str) -> Option<&SessionInfo> {
+        let (parent, server) = (self.selected.as_ref()?.name.as_str(), self.open_server());
+        opened_row(self.sessions_of(&server).iter().chain(self.linked.of(&server)).filter(|row| opened_by(row, parent)), name)
+    }
+
+    fn linked_line(&self, call: &LinkedCall, row: Option<&SessionInfo>) -> Line {
         let server = self.open_server();
-        let target = Target::new(&server, &call.name);
-        // Sem o pai ele volta à lista: a linha segue mostrando a mesma sessão.
-        let parent = self.selected.as_ref().map(|open| open.name.as_str());
-        let row = self.session_named(&server, &call.name).filter(|row| row.is_subagent() || row.orphaned_from.is_some() && row.orphaned_from.as_deref() == parent);
-        let phase = phase(row, call.opened, self.list_arrived(&server), call.ts.map(|ts| side::now_seconds() - ts));
+        let target = Target::new(&server, row.map_or(call.name.as_str(), |row| row.name.as_str()));
+        let phase = phase(row, call.opened, self.list_fresh(&server), call.ts.map(|ts| side::now_seconds() - ts));
         let since = self.linked.turns.get(&target).copied().or(call.ts);
         let ended = row.and_then(|row| row.last_reply_at);
         let named = |text: Option<String>| text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
@@ -216,7 +253,7 @@ impl Hangar {
             _ => None,
         });
         Line {
-            title: subagent_title(&call.name, row), provider, model: model.map(|id| crate::status::model_label(&id)), account: named(account).or_else(|| call.account.clone()),
+            key: call.name.clone(), opens: row.is_some() && phase != Phase::Closed, title: subagent_title(&target.name, row), provider, model: model.map(|id| crate::status::model_label(&id)), account: named(account).or_else(|| call.account.clone()),
             phase, since, took: since.zip(ended).and_then(|(start, end)| Duration::try_from_secs_f64(end - start).ok()), ended, note, target,
         }
     }
@@ -247,7 +284,7 @@ impl Hangar {
 
     /// Os subagentes que as chamadas `tools` abriram, no ponto delas; nada se nenhuma abriu um.
     pub(super) fn render_linked_group(&self, id: &str, tools: &[Tool], cx: &mut Context<Self>) -> Option<AnyElement> {
-        let lines: Vec<Line> = tools.iter().filter_map(|tool| conversation::linked_call(&self.chat.events, *tool)).map(|call| self.linked_line(&call)).collect();
+        let lines: Vec<Line> = tools.iter().filter_map(|tool| conversation::linked_call(&self.chat.events, *tool)).map(|call| self.linked_line(&call, self.linked_row(&call.name))).collect();
         if lines.is_empty() { return None; }
         let working = lines.iter().filter(|line| line.running()).count();
         let waiting = lines.iter().filter(|line| line.phase == Phase::Waiting).count();
@@ -261,15 +298,14 @@ impl Hangar {
     }
 
     fn render_linked_row(&self, group: &str, line: &Line, cx: &mut Context<Self>) -> AnyElement {
-        let key = format!("{group}-linked-{}", line.target.name);
+        let key = format!("{group}-linked-{}", line.key);
         let open = self.linked_tab_shown() == Some(&line.target);
         let (summary, color) = line.summary();
         let target = line.target.clone();
         let (mark, time) = (self.linked_mark(Area::Conversation, &key, line), self.linked_time(Area::Conversation, &key, line, 12.));
         let head = linked_row_face(&line.provider, line.title.clone(), line.who(false), mark, summary, color, time);
         div().w_full().rounded(px(8.)).when(open, |el| el.bg(theme::hover())).when(line.phase == Phase::Waiting, |el| el.bg(theme::ask_highlight().opacity(0.14)))
-            // Encerrado, não há conversa viva para abrir: o servidor só lê a das sessões da lista.
-            .child(line_button(key, ROW, cx).toggled(open).disabled(line.phase == Phase::Closed).accessibility_label(line.spoken()).child(head)
+            .child(line_button(key, ROW, cx).toggled(open).disabled(!line.opens).accessibility_label(line.spoken()).child(head)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_subagent(&target, window, cx))))
             .into_any_element()
     }
@@ -282,9 +318,13 @@ impl Hangar {
         let mut calls = self.conversation.linked_calls(&self.chat.events);
         calls.reverse();
         calls.retain(|call| seen.insert(call.name.clone()));
-        calls.extend(self.linked.of(&self.open_server()).iter().filter(|row| row.linked_by.as_deref() == Some(parent) && !seen.contains(&row.name)).map(|row| unseen_call(&row.name)));
-        if calls.is_empty() { return None; }
-        let (past, now): (Vec<Line>, Vec<Line>) = calls.iter().map(|call| self.linked_line(call)).partition(|line| matches!(line.phase, Phase::Done | Phase::Failed | Phase::Closed));
+        let called: Vec<_> = calls.iter().map(|call| (call, self.linked_row(&call.name))).collect();
+        let shown: HashSet<&str> = called.iter().filter_map(|(_, row)| row.map(|row| row.name.as_str())).collect();
+        let older = self.linked.of(&self.open_server()).iter().filter(|row| row.linked_by.as_deref() == Some(parent) && !shown.contains(row.name.as_str()))
+            .map(|row| Line { key: format!("older-{}", row.name), ..self.linked_line(&unseen_call(&row.name), Some(row)) });
+        let lines: Vec<Line> = called.iter().map(|(call, row)| self.linked_line(call, *row)).chain(older).collect();
+        if lines.is_empty() { return None; }
+        let (past, now): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|line| matches!(line.phase, Phase::Done | Phase::Failed | Phase::Closed));
         let mut body = div().flex().flex_col();
         for (key, lines) in [("subagent_section", now), ("subagent_section_previous", past)] {
             if lines.is_empty() { continue; }
@@ -299,7 +339,7 @@ impl Hangar {
     }
 
     fn render_linked_entry(&self, line: &Line, cx: &mut Context<Self>) -> AnyElement {
-        let key = format!("side-linked-{}", line.target.name);
+        let key = format!("side-linked-{}", line.key);
         let target = line.target.clone();
         let faint = |text: String| div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(text).into_any_element();
         let status = match line.phase {
@@ -311,7 +351,7 @@ impl Hangar {
         // Sem tempo a mostrar, o estado em palavras: a falha e a espera nunca ficam só na cor.
         let status = status.unwrap_or_else(|| div().flex_shrink_0().max_w(px(130.)).truncate().text_size(px(12.)).text_color(color).child(summary).into_any_element());
         let who = line.who(false);
-        line_button(key, 46., cx).disabled(line.phase == Phase::Closed).accessibility_label(line.spoken())
+        line_button(key, 46., cx).disabled(!line.opens).accessibility_label(line.spoken())
             .child(div().size_full().min_w_0().flex().items_center().gap(px(10.))
                 .child(chrome::provider_glyph(&line.provider, 20.))
                 .child(div().flex_1().min_w_0().flex().flex_col().items_start()
@@ -322,8 +362,9 @@ impl Hangar {
     }
 
     fn linked_line_of(&self, target: &Target) -> Line {
-        let call = self.conversation.linked_call_named(&self.chat.events, &target.name);
-        self.linked_line(&call.unwrap_or_else(|| unseen_call(&target.name)))
+        let row = self.target_session(target).filter(|row| self.selected.as_ref().is_some_and(|open| opened_by(row, &open.name)));
+        let call = self.conversation.linked_call_named(&self.chat.events, row.map_or(target.name.as_str(), SessionInfo::opening_name));
+        self.linked_line(&call.unwrap_or_else(|| unseen_call(&target.name)), row)
     }
 
     /// Agente e título da aba do subagente.
@@ -380,9 +421,10 @@ impl Hangar {
         if let Some(session) = self.select_target(target, window, cx) { self.focus_composer_for(&session, window, cx); }
     }
 
-    /// A conversa aberta é a de um dos `parents` da máquina `server`: só então os subagentes deles estão na tela.
-    pub(super) fn subagents_shown(&self, server: &str, parents: &[String]) -> bool {
-        self.selected_target().is_some_and(|open| open.server == server && parents.contains(&open.name))
+    /// Os subagentes da conversa aberta mudaram: ela é a de um dos `parents` da máquina `server`, ou a lista parou ou
+    /// voltou (`fresh` é como ela estava).
+    pub(super) fn subagents_shown(&self, server: &str, parents: &[String], fresh: bool) -> bool {
+        self.selected_target().is_some_and(|open| open.server == server && (parents.contains(&open.name) || self.list_fresh(server) != fresh))
     }
 
     /// Quem abriu o subagente que está na tela principal.
@@ -447,6 +489,34 @@ mod tests {
         assert_eq!(list.parents, ["pai"]);
         assert_eq!(linked.forget("pc"), ["comum"]);
         assert!(linked.of("pc").is_empty());
+    }
+
+    #[test]
+    fn a_call_finds_the_session_that_still_has_its_name_and_then_the_renamed_one() {
+        let renamed = SessionInfo { opened_as: Some("rever".into()), ..child("conferir", "idle") };
+        let found = |rows: &[SessionInfo], name: &str| opened_row(rows.iter(), name).map(|row| row.name.clone());
+        assert_eq!(found(&[renamed.clone(), child("buscar", "idle")], "rever").as_deref(), Some("conferir"));
+        assert_eq!(found(&[renamed.clone(), child("rever", "idle")], "rever").as_deref(), Some("rever"), "outro que abriu com o nome antigo");
+        assert_eq!(found(&[renamed], "conferir"), None, "o nome de agora não é o de uma chamada");
+        assert!(opened_by(&child("s", "idle"), "pai") && !opened_by(&child("s", "idle"), "outra"));
+        assert!(opened_by(&SessionInfo { orphaned_from: Some("pai".into()), ..session("s", "idle") }, "pai"));
+    }
+
+    #[test]
+    fn a_rename_is_followed_until_the_old_name_is_used_again() {
+        let mut linked = LinkedSubagents::default();
+        let named = |name: &str| SessionInfo { opened_as: (name != "a").then(|| "a".into()), ..child(name, "working") };
+        let now = |linked: &LinkedSubagents| linked.renamed_to(&Target::new("pc", "a")).map(|target| target.name);
+        linked.split("pc", &[], vec![child("a", "idle"), child("irma", "idle")]);
+        linked.split("pc", &[], vec![child("a", "working"), child("irma", "idle")]);
+        linked.split("pc", &[], vec![named("b"), child("irma", "idle")]);
+        assert_eq!(now(&linked).as_deref(), Some("b"));
+        assert!(linked.turns.contains_key(&Target::new("pc", "b")), "o relógio segue o nome");
+        linked.split("pc", &[], vec![named("c")]);
+        assert_eq!(now(&linked).as_deref(), Some("c"));
+        assert_eq!(linked.renamed_to(&Target::new("pc", "irma")), None, "quem fechou não vira outro");
+        linked.split("pc", &[], vec![named("c"), child("a", "idle")]);
+        assert_eq!(now(&linked), None);
     }
 
     #[test]

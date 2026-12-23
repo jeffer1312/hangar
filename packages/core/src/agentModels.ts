@@ -96,11 +96,21 @@ function accountRows(rows: ModelMention[]): ModelMention[] {
   return rows.length > 1 ? [{ ...unnamed, usedPct: null, auto: true }, ...rows] : [unnamed];
 }
 
-/** O nome que entra no texto: o do modelo, ou com a conta (ou o agente) quando ele já nomeia outra escolha. */
+/** O nome que entra no texto: o que a mesma escolha já tem na bandeja, senão o mais curto que nenhuma outra usa. O nativo
+ *  segue a mesma ordem: mudou aqui, muda lá. */
 export function modelTokenFor(choice: ModelMention, held: readonly ContextRef[]): string {
-  const taken = held.find((ref): ref is ModelRef => ref.kind === 'model' && ref.token === choice.name);
-  const same = taken && taken.provider === choice.provider && taken.model === choice.model && taken.account === (choice.account ?? '');
-  return !taken || same ? choice.name : `${choice.name} (${choice.accountLabel || providerName(choice.provider as SessionInfo['provider'])})`;
+  const models = held.filter((ref): ref is ModelRef => ref.kind === 'model' && ref.token !== '');
+  const same = models.find((ref) => ref.provider === choice.provider && ref.model === choice.model && ref.account === (choice.account ?? ''));
+  if (same) return same.token;
+  const taken = new Set(models.map((ref) => ref.token));
+  const agent = providerName(choice.provider as SessionInfo['provider']);
+  const place = choice.accountLabel || agent;
+  const full = `${choice.name} (${agent}, ${place})`;
+  const free = [choice.name, `${choice.name} (${place})`, full].find((token) => !taken.has(token));
+  if (free) return free;
+  let n = 2;
+  while (taken.has(`${full} ${n}`)) n += 1;
+  return `${full} ${n}`;
 }
 
 export function modelRefFrom(choice: ModelMention, held: readonly ContextRef[]): ModelRef {

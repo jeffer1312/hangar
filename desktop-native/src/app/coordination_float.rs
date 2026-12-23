@@ -489,8 +489,9 @@ impl ChildNames<'_> {
         ChildSummary {
             name: self.shown(server, &s.name),
             target: Some(Target::new(server, &s.name)),
-            has_question: state == "awaiting_input" || s.pending_questions > 0,
-            has_error: state == "dead" || s.problema.as_deref().is_some_and(|p| !p.trim().is_empty()),
+            // Encerrada não pede nada: só a que caiu, ou parou com problema, conta como erro.
+            has_question: s.state != "dead" && s.waits_for_user(),
+            has_error: super::sidebar::fallen(s) || s.state != "dead" && s.problema.as_deref().is_some_and(|p| !p.trim().is_empty()),
             last: s.last_activity.unwrap_or(0.),
             state,
             ..self.child(server, &s.name)
@@ -502,6 +503,7 @@ impl ChildNames<'_> {
 fn child_rank(child: &ChildSummary) -> u8 {
     if child.target.is_none() { 3 }
     else if child.has_question || child.has_error { 0 }
+    else if child.state == "dead" { 3 }
     else if child.state != "idle" { 1 }
     else { 2 }
 }
@@ -620,6 +622,18 @@ fn build_snapshot(
 
     for child in children.iter_mut().filter(|c| c.target.is_none() && listed(&c.server)) {
         (child.has_question, child.has_error) = (false, false);
+    }
+    // No feed, o alerta fica na última palavra trocada com a filha, e só enquanto ela espera ou segue com erro.
+    let mut spoken = HashSet::new();
+    for item in items.iter_mut().rev() {
+        let Some(at) = children.iter().position(|c| Some(&c.id) == item.child.as_ref()) else { continue };
+        let child = &children[at];
+        let stands = match item.alert {
+            Some(AlertKind::Question) => child.has_question,
+            Some(AlertKind::Error) => child.has_error || child.target.is_some() && child.state != "dead",
+            None => false,
+        };
+        if !spoken.insert(at) || !stands { item.alert = None; }
     }
     // Boletins mais recentes primeiro na aba Atualizações.
     updates.reverse();
@@ -860,6 +874,7 @@ impl Hangar {
         }
         let active = self.sessions_of(server)
             .iter()
+            .chain(self.linked.of(server))
             .filter(|s| {
                 s.linked_by.as_deref() == Some(session_name)
                     && matches!(s.shown_state(), "working" | "awaiting_input")
@@ -2108,6 +2123,36 @@ mod tests {
         let live = names(&[]).live(HERE, &listed_child("filha", "t:1"));
         let snap = snapshot(&[question], vec![live], &[], true);
         assert!(snap.children.len() == 1 && !snap.children[0].has_question);
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_feed_alerts_only_on_the_last_word_of_a_child_still_waiting() {
+        let asks = heard("[de: filha] [filha] pergunta (interaction_id 7): qual cor?");
+        let broke = heard("[de: filha] [filha] a sessão não voltou sozinha");
+        let answer = ChatEvent { kind: "tool_use".into(), tool_name: Some("mcp__hangar__child_answer".into()),
+            tool_input: serde_json::json!({"alvo": "filha", "answers": ["azul"]}).as_object().cloned(), ..Default::default() };
+        let alerts = |events: &[&ChatEvent], state: &str| {
+            let events: Vec<ChatEvent> = events.iter().map(|e| (*e).clone()).collect();
+            let live = names(&[]).live(HERE, &SessionInfo { state: state.into(), ..listed_child("filha", "t:1") });
+            snapshot(&events, vec![live], &[], true).items.iter().map(|item| item.alert.is_some()).collect::<Vec<_>>()
+        };
+        assert_eq!(alerts(&[&asks, &asks], "awaiting_input"), [false, true]);
+        assert_eq!(alerts(&[&asks, &answer], "awaiting_input"), [false, false], "respondida");
+        assert_eq!(alerts(&[&asks], "working"), [false], "voltou ao trabalho");
+        assert_eq!(alerts(&[&broke], "idle"), [true]);
+        assert_eq!(alerts(&[&broke], "dead"), [false], "encerrada");
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_closed_child_in_the_list_is_an_error_only_if_it_fell() {
+        let flags = |state: &str, problem: Option<&str>| {
+            let child = names(&[]).live(HERE, &SessionInfo { state: state.into(), problema: problem.map(str::to_owned), pending_questions: 1, ..listed_child("filha", "t:1") });
+            (child.has_question, child.has_error)
+        };
+        assert_eq!(flags("dead", None), (false, false));
+        assert_eq!(flags("dead", Some("aviso_da_lista")), (false, false));
+        assert_eq!(flags("dead", Some("terminal_died")), (false, true));
+        assert_eq!(flags("idle", Some("headless_turno_erro")), (true, true));
     }
 
     #[::core::prelude::v1::test]

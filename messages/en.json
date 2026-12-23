@@ -15625,6 +15625,7 @@
   "native_placement_not_balanced_prewarm": "prewarmed session",
   "native_placement_not_balanced_local_field": "account, engine or profile of a single machine",
   "native_placement_not_balanced_link": "linked child",
+  "native_placement_not_balanced_subagent": "a subagent opens on the machine that called it",
   "native_placement_not_balanced_orq": "orchestration",
   "native_placement_not_balanced_mode_off": "balancing off",
   "native_placement_warning_rule_server_out": "the rule's machine, {maquina}, is out ({motivo})",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import requests from './childRequest.fixtures.json';
-import { childRequest, isSubagent, subagentCalls, subagentPhase, subagentTitle } from './subagents';
+import { childRequest, isSubagent, isSubagentAsk, subagentCalls, subagentPhase, subagentRowOf, subagentTitle } from './subagents';
 import type { ChatEvent } from './types';
 
 const call = (id: string, input: Record<string, unknown>): ChatEvent =>
@@ -18,6 +18,29 @@ describe('subagentCalls', () => {
     ];
     expect(subagentCalls(events).map((c) => [c.name, c.opened])).toEqual([['revisar-plano-2', true], ['abrindo', false]]);
     expect(subagentCalls(events)[0]).toMatchObject({ eventId: 'a', provider: 'claude', model: 'opus', account: 'casa', ts: 10 });
+  });
+
+  it('sem a ferramenta, o comando do hangar-send vale igual', () => {
+    const shell = (id: string, command: string, key = 'command'): ChatEvent =>
+      ({ id, kind: 'tool_use', tool_name: 'Bash', tool_use_id: id, tool_input: { [key]: command }, ts: 10 }) as unknown as ChatEvent;
+    const asked = shell('a', "~/.local/bin/hangar-send --new procurar-furos /tmp --provider codex --model gpt-6 --conta 'casa' --como-subagente --prompt 'x'");
+    expect(subagentCalls([asked])).toEqual([
+      { eventId: 'a', name: 'procurar-furos', provider: 'codex', model: 'gpt-6', account: 'casa', ts: 10, opened: false },
+    ]);
+    expect(subagentCalls([asked, result('a', 'sessão criada: procurar-furos-2 (/tmp) [codex]')])[0]).toMatchObject({ name: 'procurar-furos-2', opened: true });
+    expect(subagentCalls([asked, result('a', 'erro', true)])).toEqual([]);
+    expect(isSubagentAsk(shell('b', 'hangar-send --new "furos" --como-subagente', 'cmd'))).toBe(true);
+    for (const other of ['hangar-send --new filha /tmp', 'hangar-send --help | grep -- --como-subagente', 'ls']) expect(isSubagentAsk(shell('c', other)), other).toBe(false);
+  });
+});
+
+describe('subagentRowOf', () => {
+  const rows = [{ name: 'conferir', opened_as: 'rever' }, { name: 'buscar' }];
+  it('acha pelo nome atual e, no que mudou de nome, pelo nome com que abriu', () => {
+    expect(['rever', 'buscar', 'outro'].map((name) => subagentRowOf(rows, name)?.name)).toEqual(['conferir', 'buscar', undefined]);
+    // O nome atual de quem mudou não é o da chamada, e o nome que ficou livre é de quem o usa agora.
+    expect(subagentRowOf(rows, 'conferir')).toBeUndefined();
+    expect(subagentRowOf([...rows, { name: 'rever' }], 'rever')?.name).toBe('rever');
   });
 });
 

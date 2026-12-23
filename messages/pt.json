@@ -15625,6 +15625,7 @@
   "native_placement_not_balanced_prewarm": "reserva pré-aquecida",
   "native_placement_not_balanced_local_field": "conta, motor ou perfil de uma máquina só",
   "native_placement_not_balanced_link": "filha ligada",
+  "native_placement_not_balanced_subagent": "subagente abre na máquina de quem o chamou",
   "native_placement_not_balanced_orq": "orquestração",
   "native_placement_not_balanced_mode_off": "balanceamento desligado",
   "native_placement_warning_rule_server_out": "a máquina da regra, {maquina}, ficou fora ({motivo})",

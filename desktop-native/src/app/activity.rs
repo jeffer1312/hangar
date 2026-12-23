@@ -1523,6 +1523,24 @@ impl Hangar {
         cx.notify();
     }
 
+    /// A aba segue o subagente que mudou de nome, e o texto e os anexos do campo vão com ele.
+    pub(super) fn follow_linked_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.linked_tab().cloned() else { return };
+        let Some(to) = self.linked.renamed_to(&from) else { return };
+        let Some(row) = self.target_session(&to).cloned() else { return };
+        let beside = self.beside_target() == Some(&from);
+        let typing = beside && self.with_tab_preview_slot(cx, |this, cx| this.composer.read(cx).focus_handle(cx).is_focused(window)).unwrap_or(false);
+        // Fechar grava o texto no nome de antes.
+        if beside { self.close_tab_preview(cx); }
+        if let Some(server) = self.machine_api(&to.server).map(|api| api.identity()) {
+            let old = SessionInfo { name: from.name, ..row.clone() };
+            if let (Some(before), Some(now)) = (SessionKey::for_open_chat(&server, &old), SessionKey::for_open_chat(&server, &row)) { self.move_field_state(&before, &now); }
+        }
+        if let Some(tab) = self.act.linked.as_mut() { tab.target = to.clone(); }
+        if beside { self.ensure_beside(&to, window, cx); }
+        if typing { self.with_tab_preview_slot(cx, |this, cx| this.composer.update(cx, |input, cx| input.focus(window, cx))); }
+    }
+
     fn close_linked_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_subagent_field(window, cx);
         let Some(tab) = self.act.linked.take() else { return };

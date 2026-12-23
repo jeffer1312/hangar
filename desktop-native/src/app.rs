@@ -2298,6 +2298,12 @@ impl Hangar {
         if self.is_active_key(server) { !self.sessions.is_empty() } else { self.remote.get(server).is_some_and(|list| list.loaded) }
     }
 
+    /// A lista de `server` (chave) está em dia. Parada ou com erro, ela não prova que fechou quem falta nela.
+    pub(super) fn list_fresh(&self, server: &str) -> bool {
+        self.list_arrived(server) && if self.is_active_key(server) { self.list_error.is_none() && self.list_down_since.is_none() }
+            else { self.remote.get(server).is_some_and(|list| list.error.is_none()) }
+    }
+
     fn open_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.connection_dialog { self.connection_origin = window.focused(cx).map(|focus| focus.downgrade()); }
         self.connection_dialog = true;
@@ -3317,6 +3323,7 @@ impl Hangar {
                         _ => None,
                     };
                     // Menu, renomear, fechar e grupo das linhas desta máquina acompanham a lista dela como os da ativa.
+                    let fresh = self.list_fresh(&key);
                     let (changed, gone, parents) = self.receive_remote(generation, key.clone(), update, cx);
                     if changed { self.notify_replies(&key, window); }
                     if self.window_tray.hidden {
@@ -3349,7 +3356,7 @@ impl Hangar {
                         } else {
                             panes::AreaSet::NAV
                         };
-                        if self.subagents_shown(&key, &parents) { areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
+                        if self.subagents_shown(&key, &parents, fresh) { areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
                         if self.should_filter_child_chatter()
                             && self.coord_known_children() != *self.conversation.known_children()
                         {
@@ -3434,6 +3441,7 @@ impl Hangar {
                     panes::AreaSet::NAV | panes::AreaSet::TOP
                 });
                 let selected_before = self.selected.clone();
+                let fresh = self.list_fresh(&self.active_key());
                 self.list_error = None;
                 self.list_down_since = None;
                 self.first_list_arrived(true, window);
@@ -3452,7 +3460,7 @@ impl Hangar {
                 let sessions = self.settings_ui.bench.split_sessions(&self.active_key(), sessions).0;
                 let list = self.linked.split(&self.active_key(), &self.sessions, sessions);
                 self.replace_sessions(list.sessions, list.gone, window, cx);
-                if self.subagents_shown(&self.active_key(), &list.parents) && let Some(areas) = &mut notify_areas { *areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
+                if self.subagents_shown(&self.active_key(), &list.parents, fresh) && let Some(areas) = &mut notify_areas { *areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
                 if self.should_filter_child_chatter()
                     && self.coord_known_children() != *self.conversation.known_children()
                 {
@@ -3630,6 +3638,7 @@ impl Hangar {
                         Some(sessions) => {
                             let (sessions, bench_moved) = self.settings_ui.bench.split_sessions(&self.active_key(), sessions);
                             if bench_moved && self.bench_page_open() { cx.notify(); }
+                            let fresh = self.list_fresh(&self.active_key());
                             let linked_subagents::ListSplit { sessions, gone, parents } = self.linked.split(&self.active_key(), &self.sessions, sessions);
                             let changed = !parents.is_empty() || self.sessions != sessions;
                             if self.window_tray.hidden {
@@ -3678,7 +3687,7 @@ impl Hangar {
                                 } else if changed && self.new_chat_screen() && self.central_enabled() {
                                     notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::BOTTOM);
                                 }
-                                if self.subagents_shown(&self.active_key(), &parents) && let Some(areas) = &mut notify_areas { *areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
+                                if self.subagents_shown(&self.active_key(), &parents, fresh) && let Some(areas) = &mut notify_areas { *areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
                                 true
                             }
                         }
@@ -4389,28 +4398,32 @@ impl Hangar {
     /// Rascunho e anexos adicionados antes do histórico existir vão à chave do transcript também fora da seleção.
     fn migrate_opening_sessions(&mut self) {
         let Some(server) = self.server.clone() else { return };
-        for session in &self.sessions {
-            // Destino com texto ou anexos (mesma vida religada) fica como está, e o de antes não se perde.
-            if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session) {
-                let mut moved_uploads = false;
-                if !self.drafts.contains_key(&to)
-                    && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to.clone(), draft); }
-                if !self.attachments.contains_key(&to) {
-                    if let Some(list) = self.attachments.remove(&from) {
-                        self.attachments.insert(to.clone(), list);
-                        moved_uploads = true;
-                    }
-                    if !self.uploading.contains_key(&to)
-                        && let Some(batch) = self.uploading.remove(&from) {
-                        self.uploading.insert(to.clone(), batch);
-                        moved_uploads = true;
-                    }
-                }
-                // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
-                if moved_uploads || self.delivery.pending(&from) || self.delivery.has_awaiting_echo(&from) {
-                    self.delivery.rekey(&from, &to);
-                }
+        let moved: Vec<_> = self.sessions.iter().chain(self.linked.of(&server)).filter_map(|session| SessionKey::opening_to_transcript(&server, session)).collect();
+        for (from, to) in moved { self.move_field_state(&from, &to); }
+    }
+
+    /// O que o campo de uma sessão fora da tela guarda passa da chave `from` à `to`. Destino com texto ou anexos (mesma vida
+    /// religada) fica como está, e o de antes não se perde.
+    pub(super) fn move_field_state(&mut self, from: &SessionKey, to: &SessionKey) {
+        let mut moved_uploads = false;
+        if !self.drafts.contains_key(to) {
+            if let Some(draft) = self.drafts.remove(from) { self.drafts.insert(to.clone(), draft); }
+            self.rekey_context_refs(from, to);
+        }
+        if !self.attachments.contains_key(to) {
+            if let Some(list) = self.attachments.remove(from) {
+                self.attachments.insert(to.clone(), list);
+                moved_uploads = true;
             }
+            if !self.uploading.contains_key(to)
+                && let Some(batch) = self.uploading.remove(from) {
+                self.uploading.insert(to.clone(), batch);
+                moved_uploads = true;
+            }
+        }
+        // Redireciona respostas de upload ou envio em voo chegadas com a chave de antes.
+        if moved_uploads || self.delivery.pending(from) || self.delivery.has_awaiting_echo(from) {
+            self.delivery.rekey(from, to);
         }
     }
 
@@ -4616,6 +4629,7 @@ impl Hangar {
 
     /// A sessão aberta acompanha a lista da máquina dela: dados novos, transcript trocado ou sumiço.
     pub(super) fn follow_open(&mut self, list: &[SessionInfo], window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_linked_tab(window, cx);
         // Antes de soltar a conexão aberta: o renomear em voo é da máquina dela.
         let target = self.selected_target();
         if self.new_session.as_ref().is_some_and(|d| d.read(cx).transfer_busy_for(target.as_ref())) { return; }

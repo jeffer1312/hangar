@@ -59,6 +59,7 @@ pub(crate) fn reason_text(placement: &Value) -> String {
                 "guest" => tr("placement_not_balanced_guest"),
                 "prewarm" => tr("placement_not_balanced_prewarm"),
                 "local_field" => tr("placement_not_balanced_local_field"),
+                "subagent" => tr("placement_not_balanced_subagent"),
                 "link" => tr("placement_not_balanced_link"),
                 "orq" => tr("placement_not_balanced_orq"),
                 "mode_off" => tr("placement_not_balanced_mode_off"),

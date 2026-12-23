@@ -96,8 +96,10 @@ pub async fn reused(st: &AppState, name: &str) {
     clear_subagent(st, name).await;
 }
 
-/// Religadas a um pai novo: a marca antiga sai. Falha só vai ao diário: a ligação já valeu.
-pub(crate) async fn relinked(st: &AppState, children: &[String]) {
+/// Religadas a um pai novo: a marca antiga sai. Falha só vai ao diário: a ligação já valeu. `adopting`: sessão que já
+/// estava aberta vira filha comum, sem a marca de subagente da vida com o pai de antes.
+pub(crate) async fn relinked(st: &AppState, children: &[String], adopting: bool) {
+    if adopting { for child in children { clear_subagent(st, child).await; } }
     if clear(st, children.to_vec()).await.is_err() {
         st.diag.report(FAILED_EVENT, children.first().map_or("", String::as_str), "link_orphans_clear_failed", "a marca de filha sem pai não saiu na religação");
     }

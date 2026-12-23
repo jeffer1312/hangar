@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { modelMentionGroups, modelRefFrom, type AgentAccount } from './agentModels';
+import type { ModelRef } from './contextRefs';
 
 const account = (provider: string, id: string | null, label: string, models: [string, string][], used: number | null = null): AgentAccount =>
   ({ provider, account: id, label, used_pct: used, models: models.map(([m, name]) => ({ id: m, name })) });
@@ -37,5 +38,14 @@ describe('modelRefFrom', () => {
     expect(second.token).toBe('Opus 5.6 (Trabalho)');
     expect(modelRefFrom(opus.rows[1], [first]).token).toBe('Opus 5.6');
     expect(modelRefFrom(opus.rows[0], []).account).toBe('');
+  });
+
+  it('nomes iguais em agentes e contas iguais nunca repetem no texto, e a mesma escolha reusa o dela', () => {
+    const same = (provider: string, id: string, label = 'openrouter') => account(provider, null, label, [[id, 'opus-5']]);
+    const [{ rows }] = modelMentionGroups([same('claude', 'opus-5', ''), same('pi', 'or/opus-5'), same('omp', 'or/opus-5'), same('omp', 'or/opus-5:free')], 'opus-5');
+    const held: ModelRef[] = [];
+    for (const row of rows) held.push(modelRefFrom(row, held));
+    expect(held.map((ref) => ref.token)).toEqual(['opus-5', 'opus-5 (openrouter)', 'opus-5 (OMP, openrouter)', 'opus-5 (OMP, openrouter) 2']);
+    expect(rows.map((row) => modelRefFrom(row, held).token)).toEqual(held.map((ref) => ref.token));
   });
 });

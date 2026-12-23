@@ -106,6 +106,15 @@ describe('subagentes com sessão própria', () => {
     expect(next.data[1]).toBe(state.data[1]);
   });
 
+  it('o aberto pelo comando do hangar-send tem o mesmo cartão, também quando chega na cauda', () => {
+    const shell = tool('sh', 'Bash', { command: 'hangar-send --new furos /tmp --como-subagente' });
+    const before = projectConversation(null, input([opens('s1')]));
+    const asked = projectConversation(before, input([opens('s1'), shell]));
+    expect(shape(asked)).toEqual([{ calls: [['s1', false], ['furos', false]] }]);
+    const answered = projectConversation(asked, input([opens('s1'), shell, result('sh', 'sessão criada: furos-2 (/tmp)')]));
+    expect(shape(answered)).toEqual([{ calls: [['s1', false], ['furos-2', true]] }]);
+  });
+
   it('não se mistura com os do próprio agente; filha comum e chamada recusada seguem no grupo comum', () => {
     const events = [opens('s1'), opened('s1'), tool('a1', 'Agent'), tool('a2', 'Agent'), result('a1'), result('a2'),
       message('m'), tool('child', 'mcp__hangar__new_session', { nome: 'filha' }), message('n'), opens('s2')];

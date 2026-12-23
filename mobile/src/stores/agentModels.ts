@@ -46,6 +46,14 @@ export async function ensureAgentModels(server: Server): Promise<void> {
 /** A lista do servidor da conversa, lida quando o `@` abre. Convidado não tem as contas do dono. */
 export function useAgentModels(server: Server | null, open: boolean): ServerModels | undefined {
   const own = server && !server.invite ? server : null;
+  const held = useAgentModelsStore((s) => (own ? s.byServer[own.id] : undefined));
   useEffect(() => { if (open && own) void ensureAgentModels(own); }, [open, own]);
-  return useAgentModelsStore((s) => (own ? s.byServer[own.id] : undefined));
+  // Conta que passou do prazo da leitura: relê até a lista ficar completa.
+  const pending = !held?.busy && !!held?.data?.loading.length;
+  useEffect(() => {
+    if (!open || !own || !pending) return;
+    const timer = setInterval(() => void ensureAgentModels(own), RETRY_MS);
+    return () => clearInterval(timer);
+  }, [open, own, pending]);
+  return held;
 }

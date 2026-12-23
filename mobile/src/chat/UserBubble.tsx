@@ -80,8 +80,8 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   // já está lá.
   // `largo`: o card de arquivo tem width 100%; numa bolha que encolhe ao conteúdo, ele a esticava
   // além da coluna e ela vazava pela esquerda. Com card, a bolha ocupa a coluna inteira.
-  const bolha = (conteudo: ReactNode, textoAcoes: string, voz = false, largo = false, pedido = false) => (
-    <View style={[styles.col, (voz || pedido) && styles.colVoz, largo && styles.colLarga]}>
+  const bolha = (conteudo: ReactNode, textoAcoes: string, voz = false, largo = false, isRequest = false) => (
+    <View style={[styles.col, (voz || isRequest) && styles.colVoz, largo && styles.colLarga]}>
       <Pressable
         ref={bubbleRef}
         onLongPress={alternar}
@@ -95,7 +95,7 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
         </View> : null}
         {conteudo}
       </Pressable>
-      {acoes ? <BubbleActions text={emptyPeer ? text : textoAcoes} ts={ts} ouvir={false} defaultOpen align={voz || pedido ? 'start' : 'end'} /> : null}
+      {acoes ? <BubbleActions text={emptyPeer ? text : textoAcoes} ts={ts} ouvir={false} defaultOpen align={voz || isRequest ? 'start' : 'end'} /> : null}
     </View>
   );
 

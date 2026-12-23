@@ -337,6 +337,9 @@ pub struct SessionRow {
     /// Filha ligada aberta como subagente: fora da lista de sessões, só dentro da conversa de quem a abriu. Só com `linked_by`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subagent: bool,
+    /// O nome com que o subagente abriu, que é o da chamada na conversa do pai; ausente se ele não mudou de nome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_as: Option<String>,
     /// Sessão que formou o grupo (`lead` do sidecar), a principal da aba no app; só vale se é esta
     /// ou se ainda está em `pair_peers`. Só existe no Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]

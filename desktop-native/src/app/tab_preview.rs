@@ -429,10 +429,10 @@ impl Hangar {
     /// A aba sob o mouse na faixa mudou (`None`: saiu das abas). Pela posição, não por entrar e sair de cada aba: o que é
     /// pintado por cima da aba (o avatar animado) não a faz perder o mouse, e voltar à mesma aba depois de fechar reabre.
     pub(super) fn tab_pointer(&mut self, target: Option<Target>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.embedded_conversation() {return;}
         if let Some(t) = target.as_ref().filter(|t| self.selected_target().as_ref() != Some(*t)) {
             self.maybe_prefetch_hover(t);
         }
+        if self.embedded_conversation() {return;}
         if !appearance::get().tab_preview { return; }
         self.tab_hover_moved = Instant::now();
         if self.tab_hover == target { return; }

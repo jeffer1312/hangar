@@ -3,8 +3,8 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/shallow';
 import {
-  formatCountdown, formatElapsed, isSubagent, modelDisplay, parseStatusLine, relativeTime, rotuloEstado, subagentCalls, subagentPhase, subagentsCountLabel,
-  subagentTitle, type AggSession, type ChatEvent, type SubagentCall, type SubagentPhase,
+  formatCountdown, formatElapsed, isSubagent, modelDisplay, parseStatusLine, relativeTime, rotuloEstado, subagentCalls, subagentPhase, subagentRowOf,
+  subagentsCountLabel, subagentTitle, type AggSession, type ChatEvent, type SubagentCall, type SubagentPhase,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { accountChip } from '../features/sessions/accountChip';
@@ -20,28 +20,40 @@ export interface Subagent { call: Call; row: AggSession | undefined; phase: Suba
 
 const isSubagentOf = (row: AggSession, serverId: string, parent: string) => row.serverId === serverId && row.linked_by === parent && isSubagent(row);
 
-export function useSubagents(serverId: string, parent: string, calls: readonly Call[]): Subagent[] {
-  const rows = useSessions(useShallow((s) => calls.map((call) => s.rows.find((r) => r.name === call.name && isSubagentOf(r, serverId, parent)))));
+function usePhases(serverId: string, items: readonly Omit<Subagent, 'phase'>[]): Subagent[] {
   // Sem a lista do servidor, a falta da linha não diz que ele fechou.
   const listed = useSessions((s) => !!s.byServer?.some((b) => b.server.id === serverId && b.loaded && !b.error));
   const now = Date.now() / 1000;
-  const all = calls.map((call, i): Subagent => ({ call, row: rows[i], phase: subagentPhase(call, rows[i], listed, now) }));
+  const all = items.map((item): Subagent => ({ ...item, phase: subagentPhase(item.call, item.row, listed, now) }));
   // Quem abre e fecha depressa nunca aparece na lista: só o relógio tira a linha do "Abrindo".
   useNow(all.some((item) => item.phase === 'opening'), 5000);
   return all;
 }
 
+export function useSubagents(serverId: string, parent: string, calls: readonly Call[]): Subagent[] {
+  const rows = useSessions(useShallow((s) => {
+    const own = s.rows.filter((r) => isSubagentOf(r, serverId, parent));
+    return calls.map((call) => subagentRowOf(own, call.name));
+  }));
+  return usePhases(serverId, calls.map((call, i) => ({ call, row: rows[i] })));
+}
+
 /** Os subagentes da conversa: os que ela abriu no trecho carregado e os vivos de antes dele. */
 export function useSubagentList(serverId: string, parent: string, events: readonly ChatEvent[]): Subagent[] {
   const live = useSessions(useShallow((s) => s.rows.filter((r) => isSubagentOf(r, serverId, parent))));
-  const calls = useMemo(() => {
-    const called = new Map<string, Call>(subagentCalls(events).map((call) => [call.name, call]));
-    const older = live.filter((r) => !called.has(r.name))
-      .map((r): Call => ({ name: r.name, provider: r.provider ?? null, model: r.model ?? null, account: null, ts: null, opened: true }));
-    return [...older, ...called.values()];
+  const items = useMemo(() => {
+    const byName = new Map<string, Call>(subagentCalls(events).map((call) => [call.name, call]));
+    const called = [...byName.values()].map((call) => ({ call, row: subagentRowOf(live, call.name) }));
+    const shown = new Set(called.map((item) => item.row));
+    const older = live.filter((row) => !shown.has(row))
+      .map((row) => ({ call: { name: row.name, provider: row.provider ?? null, model: row.model ?? null, account: null, ts: null, opened: true }, row }));
+    return [...older, ...called];
   }, [events, live]);
-  return useSubagents(serverId, parent, calls);
+  return usePhases(serverId, items);
 }
+
+/** O nome que abre a conversa: o de agora, que pode não ser mais o da chamada. */
+export const subagentName = ({ call, row }: Subagent) => row?.name ?? call.name;
 
 export const isCurrent = ({ phase }: Subagent) => phase === 'opening' || phase === 'waiting' || phase === 'working';
 
@@ -74,7 +86,7 @@ const SPOKEN: Partial<Record<SubagentPhase, () => string>> = { ...WORD, done: ()
 export function SubagentRow({ item, onOpen, ago = false, elapsed }: { item: Subagent; onOpen?: () => void; ago?: boolean; elapsed?: number }) {
   const { theme } = useUnistyles();
   const { call, row, phase } = item;
-  const title = subagentTitle(call.name, row);
+  const title = subagentTitle(subagentName(item), row);
   const detail = subagentDetail(row, call);
   const word = WORD[phase]?.();
   const waiting = phase === 'waiting';

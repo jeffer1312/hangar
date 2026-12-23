@@ -82,9 +82,9 @@ describe('bootSnapshot', () => {
 
   test('o subagente continua subagente na abertura do app, para não piscar na lista', () => {
     const storage = memoryStorage();
-    const sessions: SessionInfo[] = [{ name: 'sub', state: 'working', linked_by: 'pai', subagent: true }];
+    const sessions: SessionInfo[] = [{ name: 'sub', state: 'working', linked_by: 'pai', subagent: true, opened_as: 'rever' }];
     saveBootSnapshot(storage, [ownServer('s1')], new Map<string, Slot>([['s1', { sessions, error: null }]]), NOW);
-    expect(loadBootSnapshot(storage, NOW)!.byServer.s1[0]).toMatchObject({ linked_by: 'pai', subagent: true });
+    expect(loadBootSnapshot(storage, NOW)!.byServer.s1[0]).toMatchObject({ linked_by: 'pai', subagent: true, opened_as: 'rever' });
   });
 
   test('limita quantidade por servidor mantendo as mais recentes por last_activity', () => {

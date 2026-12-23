@@ -108,14 +108,21 @@ fn account_rows(mut rows: Vec<Choice>) -> Vec<Choice> {
     rows
 }
 
-/// O nome que entra no texto: o do modelo, ou com a conta (ou o agente) quando ele já nomeia outra escolha.
+/// O mais curto que nenhum modelo da bandeja usa. A ordem é a do `modelTokenFor` do core.
+fn free_token(choice: &Choice, held: &[&Model]) -> String {
+    let (name, agent) = (&choice.name, provider_name(&choice.provider));
+    let place = if choice.account_label.is_empty() { agent } else { choice.account_label.as_str() };
+    let full = format!("{name} ({agent}, {place})");
+    [name.clone(), format!("{name} ({place})"), full.clone()].into_iter().chain((2..).map(|n| format!("{full} {n}")))
+        .find(|token| !held.iter().any(|m| m.token == *token)).unwrap_or_default()
+}
+
+/// A escolha com o nome que entra no texto: o que ela já tem na bandeja, senão um livre.
 fn model_from(choice: &Choice, held: &[&Model]) -> Model {
     let account = choice.account.clone().unwrap_or_default();
-    let taken = held.iter().find(|m| m.token == choice.name)
-        .is_some_and(|m| m.provider != choice.provider || m.model != choice.model || m.account != account);
-    let place = if choice.account_label.is_empty() { provider_name(&choice.provider) } else { choice.account_label.as_str() };
+    let same = held.iter().find(|m| !m.token.is_empty() && m.provider == choice.provider && m.model == choice.model && m.account == account);
     Model {
-        token: if taken { format!("{} ({place})", choice.name) } else { choice.name.clone() },
+        token: same.map_or_else(|| free_token(choice, held), |m| m.token.clone()),
         provider: choice.provider.clone(), model: choice.model.clone(), label: choice.name.clone(),
         account, account_label: choice.account_label.clone(), comment: String::new(),
     }
@@ -429,6 +436,19 @@ mod tests {
         assert_eq!(model_from(&choice(Some("a"), "Conta A"), &[&first]).token, "Opus 5.6");
         assert_eq!(model_from(&choice(Some("b"), "Conta B"), &[&first]).token, "Opus 5.6 (Conta B)");
         assert_eq!(model_from(&choice(None, ""), &[&first]).token, "Opus 5.6 (Claude)");
+    }
+
+    #[test]
+    fn the_same_model_and_account_name_in_other_agents_never_repeats_a_name() {
+        let pick = |provider: &str, account: Option<&str>| Choice { provider: provider.into(), ..choice(account, account.unwrap_or_default()) };
+        let first = model_from(&pick("claude", None), &[]);
+        let second = model_from(&pick("pi", Some("openrouter")), &[&first]);
+        let third = model_from(&pick("omp", Some("openrouter")), &[&first, &second]);
+        assert_eq!([&first, &second, &third].map(|m| m.token.as_str()), ["Opus 5.6", "Opus 5.6 (openrouter)", "Opus 5.6 (OMP, openrouter)"]);
+        let held = [&first, &second, &third];
+        assert_eq!(model_from(&pick("omp", Some("openrouter")), &held).token, third.token, "a mesma escolha reusa o nome dela");
+        let other = Choice { model: "opus-outro".into(), ..pick("omp", Some("openrouter")) };
+        assert_eq!(model_from(&other, &held).token, "Opus 5.6 (OMP, openrouter) 2");
     }
 
     #[test]

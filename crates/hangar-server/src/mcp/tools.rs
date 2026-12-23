@@ -525,12 +525,13 @@ struct NewSession {
 impl NewSession {
     /// O corpo da retomada; o que ela não aceita é recusado pelo nome.
     fn clone_for_resume(&self) -> Result<Value, String> {
-        let unsupported = [("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
+        // O subagente pede a ligação sozinho: a recusa nomeia o que foi pedido.
+        let unsupported = [("subagent", self.subagent), ("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
             ("jev", self.jev.is_some()), ("code_mode", self.code_mode.is_some()), ("service_tier", self.service_tier.is_some()), ("branch", self.branch.as_deref().is_some_and(|b| !b.is_empty())),
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
             ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link.is_some()), ("forcar_conta", self.forcar_conta),
-            ("machine", self.machine.is_some()), ("bench_env", self.bench_env.is_some()), ("subagent", self.subagent)];
+            ("machine", self.machine.is_some()), ("bench_env", self.bench_env.is_some())];
         if let Some((key, _)) = unsupported.iter().find(|(_, set)| *set) { return Err(format!("{key} não combina com resume")); }
         let mut body = json!({"name": self.nome});
         for (key, value) in [("provider", &self.provider), ("engine", &self.engine), ("model", &self.model), ("config_dir", &self.conta),
@@ -1403,11 +1404,11 @@ impl Tools {
     async fn accounts(&self, headers: &HeaderMap, a: AccountsArgs) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
         let model = a.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
-        let provider = match a.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        let provider = match a.provider.as_deref().map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()) {
             None => None,
             // Sem conta para listar, estes só respondem pelos modelos.
-            Some(raw) if model.is_some() && matches!(raw, "kimi" | "pi" | "omp") => Some(raw.to_owned()),
-            Some(raw) => Some(account_provider(raw)?),
+            Some(raw) if model.is_some() && matches!(raw.as_str(), "kimi" | "pi" | "omp") => Some(raw),
+            Some(raw) => Some(account_provider(&raw)?),
         };
         let peer = match a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
             None => None,

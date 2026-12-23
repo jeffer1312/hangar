@@ -436,7 +436,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Subagente em outra sessão é uma filha ligada com a marca `subagent`, e não entra em lista de sessões do nativo nem do
   Expo.** `subagent` no `POST /api/sessions` (`new_session`, `--como-subagente`) exige a ligação (`link: true`; com `false`,
   400 `erro_subagente_sem_link`) e fica na máquina da criadora. A marca mora em `~/.hangar/link-subagents.json`, vai na
-  linha da sessão só enquanto ela tem pai (órfã volta à lista) e segue renomeação e fechamento. Quem a abre é a linha dela na
+  linha da sessão só enquanto ela tem pai (órfã volta à lista) e segue renomeação e fechamento. Renomeado, a linha leva
+  `opened_as`, o nome da abertura, que é o da chamada na conversa do pai. Quem a abre é a linha dela na
   conversa do pai; fora da lista, é sessão completa. A web, sem essa linha, continua a listá-la.
   [Motivo](#modelo-chamado-na-frase-vira-subagente-23122026).
 
