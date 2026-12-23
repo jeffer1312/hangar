@@ -12,7 +12,8 @@ use hangar_core::project::ProjectId;
 use hangar_placement::{AgentMode, KnownRepo, MachineFacts, OpenContext, Placement, PlacementConfig, ReasonCode, UiMode, choose, text, why_text};
 
 use super::{clone, context, facts, forward};
-use crate::groups::peers::PeerError;
+use crate::groups::peers::{PeerClient, PeerError};
+use crate::mcp::tools::{remote_account, resolve_remote_antigravity_account};
 use crate::routes::{AppState, owner_gate};
 use crate::session_open::resolve::{CreatorFacts, creator_codex_mode, creator_mode};
 use crate::session_open::{AgentProvider, OpenCaller, OpenError, SessionOpenRequest};
@@ -156,6 +157,17 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
         Ok(inherited) => inherited,
         Err(error) => return Step::Refused(error),
     };
+    // Antes do clone: conta que não existe lá não deixa um repositório clonado para trás.
+    let config_dir = match request.config_dir.as_deref().filter(|account| !account.is_empty()) {
+        Some(account) => {
+            let provider = request.provider.as_deref().or(inherited.provider.as_deref());
+            match account_there(&st.peers, &server, provider, account).await {
+                Ok(dir) => dir,
+                Err(error) => return Step::Refused(error),
+            }
+        }
+        None => None,
+    };
     let missing = ctx.cwd_project.as_ref().filter(|p| !dest.repos.iter().any(|r| &r.project == *p));
     let cloned = missing.is_some();
     if let Some(project) = missing {
@@ -166,6 +178,7 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
         dest.repos.push(KnownRepo { project: project.clone(), root });
     }
     let mut forwarded_request = request.clone();
+    forwarded_request.config_dir = config_dir;
     if remote_short_repo {
         match crate::fleet::find_repo_root(&dest.repos, &request.cwd) {
             Some(root) => forwarded_request.cwd = root,
@@ -188,6 +201,30 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
         }
         None => Step::Refused(clone_unavailable(&server, placement.as_ref())),
     }
+}
+
+/// A pasta, em `server`, da conta pedida (Claude ou Antigravity); `None` é a padrão do Antigravity. A do Codex vai como
+/// veio: quem abre lá a confere.
+async fn account_there(peers: &PeerClient, server: &str, provider: Option<&str>, account: &str) -> Result<Option<String>, OpenError> {
+    let antigravity = provider == Some("antigravity");
+    let path = if antigravity { "/api/antigravity-contas" } else { "/api/claude-configs" };
+    let answer = peers.call(server, Method::GET, path, None).await.map_err(|error| {
+        let cause = error.text(server);
+        OpenError::new(503, "placement_accounts_unavailable", format!("não consegui ler as contas de {server}: {cause}"))
+            .with_params(json!({"server": server, "cause": cause}))
+    })?.unwrap_or(Value::Null);
+    account_in(&answer, server, antigravity, account)
+}
+
+fn account_in(answer: &Value, server: &str, antigravity: bool, account: &str) -> Result<Option<String>, OpenError> {
+    let rows = if antigravity { &answer["contas"] } else { answer }.as_array().map(Vec::as_slice).unwrap_or_default();
+    let found = if antigravity { resolve_remote_antigravity_account(rows, account, server) } else {
+        remote_account(rows, account).map(Some).ok_or_else(|| {
+            let labels: Vec<&str> = rows.iter().filter_map(|row| row["label"].as_str()).collect();
+            format!("conta '{account}' não existe em {server} — lá há: {}", labels.join(", "))
+        })
+    };
+    found.map_err(|msg| OpenError::new(400, "placement_account_unknown", msg).with_params(json!({"server": server})))
 }
 
 /// Clona em `dest` o repositório da pasta do pedido e devolve a raiz lá. A pasta é a da escolha; com a
@@ -459,9 +496,10 @@ fn kept_by_request(request: &SessionOpenRequest, caller: &OpenCaller) -> Option<
     if !matches!(caller, OpenCaller::Owner) { return Some("guest") }
     if request.prewarm.is_some() { return Some("prewarm") }
     let named = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
-    // Conta, motor e perfil são pastas e cadastros desta máquina.
-    if request.config_dir.is_some() || named(&request.engine) || request.engine_account.is_some() || request.engine_binding.is_some()
-        || request.codex_account.is_some() || named(&request.omp_profile) {
+    // Com a máquina escolhida a conta é a de lá (`account_there`); no `auto`, e o motor e o perfil sempre, são desta máquina.
+    let elsewhere = request.machine.as_deref().is_some_and(|machine| machine != AUTO);
+    let account = !elsewhere && (request.config_dir.is_some() || request.codex_account.is_some());
+    if account || named(&request.engine) || request.engine_account.is_some() || request.engine_binding.is_some() || named(&request.omp_profile) {
         return Some("local_field");
     }
     None
@@ -487,7 +525,7 @@ async fn inherited(st: &Arc<AppState>, request: &SessionOpenRequest) -> Result<f
 }
 
 fn from_creator(request: &SessionOpenRequest, creator: &CreatorFacts) -> forward::Inherited {
-    // Conta, motor e perfil ficaram aqui (`kept_by_request`); o modelo de subagente é do Claude, como na abertura.
+    // Motor e perfil ficaram aqui (`kept_by_request`); o modelo de subagente é do Claude, como na abertura.
     let provider = match request.provider.as_deref() {
         Some(name) => AgentProvider::parse(name),
         None if request.subagent_model.is_some() => Some(AgentProvider::Claude),
@@ -578,6 +616,29 @@ mod tests {
         assert_eq!(kept_by_request(&SessionOpenRequest { engine: Some(String::new()), ..plain.clone() }, &owner), None);
         // A filha ligada vai a outra máquina: a ligação é feita pela federação dos grupos.
         assert_eq!(kept_by_request(&SessionOpenRequest { link: Some(true), creator: Some("pai".into()), ..plain }, &owner), None);
+    }
+
+    #[test]
+    fn a_chosen_machine_takes_the_account_of_there_but_never_the_engine_or_profile() {
+        let there = SessionOpenRequest { cwd: "/x".into(), machine: Some("casa".into()), ..Default::default() };
+        let kept = |request: SessionOpenRequest| kept_by_request(&request, &OpenCaller::Owner);
+        assert_eq!(kept(SessionOpenRequest { config_dir: Some("/h/.claude-x".into()), ..there.clone() }), None);
+        assert_eq!(kept(SessionOpenRequest { codex_account: Some("a1".into()), ..there.clone() }), None);
+        assert_eq!(kept(SessionOpenRequest { engine: Some("kimi".into()), ..there.clone() }), Some("local_field"));
+        assert_eq!(kept(SessionOpenRequest { omp_profile: Some("p1".into()), ..there }), Some("local_field"));
+    }
+
+    #[test]
+    fn the_account_is_looked_up_on_the_chosen_machine() {
+        let claude = json!([{"path": "/r/.claude", "label": "default"}, {"path": "/r/.claude-work", "label": "trabalho"}]);
+        for account in ["/r/.claude-work", "trabalho", "work"] {
+            assert_eq!(account_in(&claude, "casa", false, account).unwrap().as_deref(), Some("/r/.claude-work"), "{account}");
+        }
+        let error = account_in(&claude, "casa", false, "/outra/.claude-x").unwrap_err();
+        assert_eq!((error.status, error.code), (400, Some("placement_account_unknown")));
+        let google = json!({"contas": [{"id": "default", "pasta": "/r/.gemini", "padrao": true}, {"id": "work", "pasta": "/r/.antigravity-work"}]});
+        assert_eq!(account_in(&google, "casa", true, "/r/.antigravity-work").unwrap().as_deref(), Some("/r/.antigravity-work"));
+        assert_eq!(account_in(&google, "casa", true, "default").unwrap(), None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
-import { cancelMachineMove, getMachineMovePreview, machineIdOf, machineMoveBack, machineMoveBackCanForce, machineMoveCandidate, machineMoveConversationText, machineMoveWarnings, readMachineMovePreview,
+import { cancelMachineMove, getMachineMovePreview, machineIdOf, machineMoveBack, machineMoveBackCanForce, machineMoveCandidate, machineMoveConversationText, machineMoveLeftText, machineMoveWarnings, readMachineMovePreview,
   startMachineMove } from './machineMove';
 
 beforeEach(() => {
@@ -102,6 +102,16 @@ it('os avisos conhecidos saem no idioma do app; o de ignorados fica com as linha
   const p = readMachineMovePreview({ warnings: [{ code: 'machine_move_share_closes', detail: 'pt' }, { code: 'machine_move_ignored_lost', detail: 'pt' },
     { code: 'aviso_novo', detail: 'como veio' }] }, 'nb');
   expect(machineMoveWarnings(p)).toEqual([m.machine_move_warning_share_closes(), 'como veio']);
+});
+
+it('os ignorados que não vão são contados depois dos primeiros', () => {
+  const left = (n: number) => Array.from({ length: n }, (_, i) => ({ path: `f${i}`, bytes: 512 }));
+  expect(machineMoveLeftText([])).toBeNull();
+  expect(machineMoveLeftText(left(1))).toBe(m.machine_move_left({ files: 'f0 (512 B)' }));
+  const text = machineMoveLeftText(left(300))!;
+  expect(text).toContain('f3 (512 B)');
+  expect(text).not.toContain('f4 ');
+  expect(text).toContain('296');
 });
 
 it('o motivo do resumo sai no idioma do app; motivo novo aparece como veio', () => {

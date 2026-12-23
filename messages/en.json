@@ -12044,6 +12044,7 @@
   "machine_move_folder_there": "Folder there",
   "machine_move_deleted": "Removed from this machine along with the folder: {files}",
   "machine_move_left": "Not going: {files}",
+  "machine_move_left_more": "{files} and {n} more ({size})",
   "machine_move_go": "Continue there",
   "machine_move_empty": "No other machine of yours is in the app. Add one in Settings › Machines.",
   "machine_move_old_here": "{machine} needs an update to move sessions between machines.",

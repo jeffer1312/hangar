@@ -126,6 +126,9 @@ pub(super) struct Preview {
     pub(super) warnings: Vec<Notice>,
 }
 
+/// Igual ao `LEFT_SHOWN` do core (`machineMove.ts`).
+const LEFT_SHOWN: usize = 4;
+
 impl Preview {
     pub(super) fn usable(&self) -> bool { self.ok && self.refusal.is_none() }
 
@@ -164,14 +167,19 @@ impl Preview {
         (!self.ignored_deleted.is_empty()).then(|| tr_shared("machine_move_deleted", &[("files", &self.ignored_deleted.join(", "))]))
     }
 
-    /// Os ignorados que não vão e se refazem lá (`node_modules`), com o tamanho.
+    /// Os ignorados que não vão e se refazem lá (`node_modules`), com o tamanho; além de `LEFT_SHOWN`, só a conta do resto.
     pub(super) fn left_line(&self) -> Option<String> {
         if self.ignored_left.is_empty() { return None; }
-        let files: Vec<String> = self.ignored_left.iter().map(|l| match l.bytes {
+        let (shown, rest) = self.ignored_left.split_at(self.ignored_left.len().min(LEFT_SHOWN));
+        let mut files = shown.iter().map(|l| match l.bytes {
             Some(bytes) => format!("{} ({})", l.path, super::device::size_text(bytes)),
             None => l.path.clone(),
-        }).collect();
-        Some(tr_shared("machine_move_left", &[("files", &files.join(", "))]))
+        }).collect::<Vec<_>>().join(", ");
+        if !rest.is_empty() {
+            let size = super::device::size_text(rest.iter().filter_map(|l| l.bytes).sum());
+            files = tr_shared("machine_move_left_more", &[("files", &files), ("n", &rest.len().to_string()), ("size", &size)]);
+        }
+        Some(tr_shared("machine_move_left", &[("files", &files)]))
     }
 }
 
@@ -513,6 +521,8 @@ mod tests {
         assert_eq!(p.conversation_line(), "Conversa inteira: o agente continua de onde parou");
         assert_eq!(p.deleted_line().as_deref(), Some("Somem desta máquina junto com a pasta: .env, dados.sqlite"));
         assert_eq!(p.left_line().as_deref(), Some("Não vão: node_modules (420,0 MB)"));
+        let many = Preview { ignored_left: (0..300).map(|i| Left { path: format!("f{i}"), bytes: Some(1024) }).collect(), ..Preview::default() };
+        assert_eq!(many.left_line().as_deref(), Some("Não vão: f0 (1,0 KB), f1 (1,0 KB), f2 (1,0 KB), f3 (1,0 KB) e mais 296 (296,0 KB)"));
         let summary = Preview { conversation: Some(Conversation { mode: "summary".into(), reason: None }), clone: true, ..p };
         assert_eq!(summary.conversation_line(), "Só um resumo da conversa vai junto (clone novo: instale as dependências lá)");
         let reason = |r: &str| Preview { conversation: Some(Conversation { mode: "summary".into(), reason: Some(r.into()) }), ..Preview::default() }.conversation_line();

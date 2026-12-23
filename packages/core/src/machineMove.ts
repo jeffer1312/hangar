@@ -1,6 +1,7 @@
 // Continuar a sessão em outra máquina: as rotas do dono na máquina da sessão e a leitura tolerante da prévia.
 import { apiFetchForServer, getIdentificadorEm } from './api';
 import { mensagemDeErro } from './errosApi';
+import { fmtBytes } from './format';
 import type { Server } from './servers';
 import * as m from './paraglide/messages';
 
@@ -188,6 +189,18 @@ export function machineMoveConversationText(c: MachineMovePreview['conversation'
   if (c.mode !== 'summary') return null;
   const reason = c.reason ? (own(SUMMARY_REASON, c.reason) ? SUMMARY_REASON[c.reason]() : c.reason) : null;
   return reason ? `${m.machine_move_conversation_summary()} · ${reason}` : m.machine_move_conversation_summary();
+}
+
+const LEFT_SHOWN = 4;
+
+/** Os ignorados que não vão, com o tamanho; além de `LEFT_SHOWN`, só a conta do resto. `null` sem nenhum. */
+export function machineMoveLeftText(left: MachineMovePreview['ignored_left']): string | null {
+  if (!left.length) return null;
+  const files = left.slice(0, LEFT_SHOWN).map((f) => `${f.path} (${fmtBytes(f.bytes)})`).join(', ');
+  const rest = left.slice(LEFT_SHOWN);
+  if (!rest.length) return m.machine_move_left({ files });
+  const size = fmtBytes(rest.reduce((sum, f) => sum + f.bytes, 0));
+  return m.machine_move_left({ files: m.machine_move_left_more({ files, n: rest.length, size }) });
 }
 
 export type MachineMoveCandidateState =

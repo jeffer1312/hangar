@@ -532,7 +532,7 @@ pub(super) fn remote_target(nome: &str) -> Result<Option<(String, String)>, Stri
 }
 
 /// A conta de lá pelo caminho, rótulo ou nome da pasta (`work` acha `.claude-work`), como o `hangar-send`.
-fn remote_account(rows: &[Value], conta: &str) -> Option<String> {
+pub(crate) fn remote_account(rows: &[Value], conta: &str) -> Option<String> {
     rows.iter().filter_map(|c| Some((c["path"].as_str()?, c["label"].as_str().unwrap_or_default()))).find(|(path, label)| {
         let folder = path.replace('\\', "/").rsplit('/').next().unwrap_or_default().to_owned();
         [*path, *label, folder.as_str()].contains(&conta) || folder == format!(".claude-{conta}")
@@ -541,7 +541,7 @@ fn remote_account(rows: &[Value], conta: &str) -> Option<String> {
 
 /// Conta do Antigravity noutra máquina pelo nome (`id`), `"default"`, `.antigravity-<nome>` ou pasta.
 /// `Ok(None)` = conta padrão (`~/.gemini`); `Ok(Some(pasta))` = adicional; `Err` lista as opções existentes lá.
-fn resolve_remote_antigravity_account(rows: &[Value], conta: &str, server: &str) -> Result<Option<String>, String> {
+pub(crate) fn resolve_remote_antigravity_account(rows: &[Value], conta: &str, server: &str) -> Result<Option<String>, String> {
     let trimmed = conta.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case(crate::accounts::antigravity::DEFAULT_ID)
@@ -1879,8 +1879,8 @@ impl Tools {
             guest_stays_here()?;
             match self.st.fleet.resolve_machine(&self.st, raw_machine).await {
                 crate::fleet::ResolveResult::Peer(id) => {
-                    // Com conta explícita e sem `link: true`, vai direto para a API do peer: o `placement` local
-                    // recusa `config_dir`/`codex_account` como campo local.
+                    // Com conta explícita e sem `link: true`, vai direto para a API do peer, sem a tradução de pasta e branch
+                    // do `placement` local.
                     let has_remote_account = a.conta.as_deref().is_some_and(|c| !c.is_empty())
                         || a.codex_account.as_deref().is_some_and(|c| !c.is_empty());
                     if a.link != Some(true) && has_remote_account {

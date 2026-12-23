@@ -289,6 +289,14 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if options.headless == "true" && !matches!(options.provider.as_str(), "" | "claude" | "codex" | "antigravity") {
         return fail(err, &format!("erro: --headless só vale com provider claude, codex ou antigravity (veio: {})", options.provider), 2);
     }
+    // Com --machine quem procura a conta é o servidor daqui, na lista da máquina pedida: vai o nome, nunca a pasta desta máquina.
+    let elsewhere = !matches!(options.machine.as_str(), "" | "auto" | "local") && options.machine != cx.settings.server_id;
+    if elsewhere && !options.account.is_empty() {
+        if options.account == "auto" {
+            return fail(err, &format!("erro: --conta auto lê a cota desta máquina; para {m}, use --conta <nome> ou {m}::<nome> sem --link", m = options.machine), 2);
+        }
+        options.config_dir.clone_from(&options.account);
+    }
     // Sem conta com leitura de cota, para aqui em vez de cair calado na padrão (talvez a esgotada).
     if options.account == "auto" {
         let Ok(suggestion) = cx.api(&endpoint, "GET", "/api/cotas/sugestao", None, err) else {
