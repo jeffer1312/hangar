@@ -22,7 +22,7 @@ const FRAME_HEIGHT = 470;
 const stays = ({ url }: { url: string }) => /^about:(blank(#|$)|srcdoc)/.test(url);
 
 /** Uma página do duelo, viva e isolada: chega como texto, sem token, sem canal com o app e sem rede. No computador ela é
- *  desenhada em 1280 e encolhida para caber. */
+ *  desenhada na largura de uma janela e encolhida para caber. */
 export function DuelPage({ load, letter, device, mark, onCrash }: {
   load: DuelPageLoad; letter: string; device: DuelDevice; mark?: 'win' | 'lose'; onCrash?: (crashed: boolean) => void;
 }) {
@@ -89,7 +89,8 @@ export function DuelThumb({ server, runId, page, label, onUnsupported }: {
   const [attempt, setAttempt] = useState(0);
   // Só uma repetição sozinha: imagem que o servidor entrega e o aparelho não abre giraria para sempre.
   const retried = useRef(false);
-  const again = () => { setState('image'); setAttempt((n) => n + 1); };
+  const [loaded, setLoaded] = useState(false);
+  const again = () => { setState('image'); setLoaded(false); setAttempt((n) => n + 1); };
   const failed = async () => {
     const now = await benchDuelShotState(server, runId, page);
     if (now === 'ready' && !retried.current) { retried.current = true; again(); return; }
@@ -105,7 +106,10 @@ export function DuelThumb({ server, runId, page, label, onUnsupported }: {
   </Pressable>;
   return <View style={[styles.thumb, { borderColor: c.borderStrong }]} accessible accessibilityRole="image" accessibilityLabel={label}>
     <Image key={attempt} source={benchDuelShot(server, runId, page)} style={styles.image} contentFit="cover"
-      transition={150} onError={() => void failed()} />
+      transition={150} onLoad={() => setLoaded(true)} onError={() => void failed()} />
+    {loaded ? null : <View style={[StyleSheet.absoluteFill, styles.center]} accessibilityRole="progressbar" accessibilityLabel={m.comum_carregando()}>
+      <ActivityIndicator color={c.accent} />
+    </View>}
   </View>;
 }
 
