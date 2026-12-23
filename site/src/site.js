@@ -20,92 +20,7 @@ export const installFor = (p) => (p === 'windows' ? 'win' : 'unix');
 export const nextIndex = (i, n) => (i + 1) % n;
 export const prevIndex = (i, n) => (i - 1 + n) % n;
 
-// o hangar termina na velocidade da página: sem isso, a soltura do pino dá um tranco
-export const heroRise = (p, travel, rise) => rise * (0.5 * p + 0.5 * p ** Math.max(1, (2 * travel) / rise - 1));
-
 const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-
-function initHero(hero) {
-  if (reducedMotion()) return;
-  const track = hero.querySelector('.hero-track');
-  const pin = hero.querySelector('.hero-pin');
-  const scene = hero.querySelector('.scene');
-  const copy = hero.querySelector('.hero-copy');
-  const stage = hero.querySelector('.stage');
-  const ending = hero.querySelector('.scene-end');
-  let queued = false;
-  const paint = () => {
-    queued = false;
-    const travel = track.offsetHeight - pin.offsetHeight;
-    const p = Math.min(1, Math.max(0, scrollY / travel));
-    const end = ending.offsetWidth;
-    // ao soltar, a porta do hangar precisa estar em volta da janela do app
-    const rise = hero.offsetTop + scene.offsetTop - (hero.offsetTop + stage.offsetTop - travel - end * 0.13);
-    const grow = 1 + (end / scene.offsetWidth - 1) * p * p * (3 - 2 * p);
-    scene.style.transform = `translateY(${-heroRise(p, travel, rise)}px) scale(${grow})`;
-    copy.style.transform = `translateY(${-Math.min(scrollY, travel)}px)`;
-  };
-  const ask = () => { if (!queued) { queued = true; requestAnimationFrame(paint); } };
-  addEventListener('scroll', ask, { passive: true });
-  addEventListener('resize', ask);
-  paint();
-}
-
-function initShowcase(root) {
-  const tabs = [...root.querySelectorAll('[role=tab]')];
-  const video = root.querySelector('video');
-  const caption = root.querySelector('.sc-caption');
-  let i = 0;
-  let visible = true;
-  const play = () => {
-    if (reducedMotion()) { video.controls = true; return; }
-    if (!visible) return;
-    // autoplay negado: sem controles o vídeo ficaria preso na capa e as abas não andariam.
-    // AbortError é só troca de src ou pause no meio do play, não negação.
-    video.play().catch((e) => { if (e.name !== 'AbortError') video.controls = true; });
-  };
-  const show = (k, focus = false) => {
-    i = k;
-    tabs.forEach((t, j) => {
-      t.setAttribute('aria-selected', String(j === k));
-      t.tabIndex = j === k ? 0 : -1;
-      t.querySelector('.sc-bar').style.width = '0%';
-    });
-    const t = tabs[k];
-    video.poster = t.dataset.poster;
-    video.src = t.dataset.src;
-    video.setAttribute('aria-label', t.dataset.alt);
-    caption.textContent = t.dataset.caption;
-    if (focus) t.focus();
-    play();
-  };
-  tabs.forEach((t, k) => t.addEventListener('click', () => show(k)));
-  root.querySelector('[role=tablist]').addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-    e.preventDefault();
-    // a aba em foco pode não ser a que toca: o avanço automático muda i sem mover o foco
-    const f = tabs.indexOf(e.target.closest('[role=tab]'));
-    const k = f < 0 ? i : f;
-    show(e.key === 'ArrowRight' ? nextIndex(k, tabs.length) : prevIndex(k, tabs.length), true);
-  });
-  video.addEventListener('timeupdate', () => {
-    if (video.duration) tabs[i].querySelector('.sc-bar').style.width = `${(video.currentTime / video.duration) * 100}%`;
-  });
-  video.addEventListener('ended', () => show(nextIndex(i, tabs.length)));
-  // sem 'ended' as abas param; com controles o visitante ainda vê o que der
-  video.addEventListener('error', () => {
-    video.controls = true;
-    console.error('showcase: vídeo não carregou', video.currentSrc || video.src, video.error);
-  });
-  // fora da tela pausa, então 'ended' não dispara e as abas não andam escondidas
-  if (!reducedMotion() && typeof IntersectionObserver !== 'undefined') {
-    new IntersectionObserver(([e]) => {
-      visible = e.isIntersecting;
-      if (visible) play(); else video.pause();
-    }, { threshold: 0.25 }).observe(video);
-  }
-  show(0);
-}
 
 function initTerminal(el) {
   const lines = [...el.querySelectorAll('[data-at]')];
@@ -181,16 +96,55 @@ function initPlatform(platform, device) {
   mine[0]?.parentElement.prepend(...mine);
 }
 
+// índice do vídeo que toca no grupo: o mais perto do meio da tela, ou o que está sob o mouse; cartão coberto perde a vez
+export function mostCentral(boxes, viewport) {
+  let winner = -1;
+  let least = viewport * 0.8;
+  boxes.forEach(({ top, height, covered = 0, hovered = false }, i) => {
+    const far = hovered ? -1 : Math.abs(top + height / 2 - viewport / 2) + 2 * viewport * covered;
+    if (far < least) { least = far; winner = i; }
+  });
+  return winner;
+}
+
 function initLoopVideos() {
   const vids = [...document.querySelectorAll('video.loop')];
   if (reducedMotion() || typeof IntersectionObserver === 'undefined') { vids.forEach((v) => { v.controls = true; }); return; }
-  const io = new IntersectionObserver((entries) => entries.forEach((e) => {
-    if (e.isIntersecting) e.target.play().catch((err) => { if (err.name !== 'AbortError') e.target.controls = true; });
-    else e.target.pause();
-  }), { threshold: 0.25 });
+  // vídeo inclinado em 3D derruba quadros: num grupo toca um só, e nenhum enquanto a página rola
+  const groups = [...document.querySelectorAll('[data-solo]')];
+  const solo = groups.map((g) => [...g.querySelectorAll('video.loop')]);
+  const inGroup = new Set(solo.flat());
+  const visible = new Set();
+  const play = (v) => { if (v.paused) v.play().catch((err) => { if (err.name !== 'AbortError') v.controls = true; }); };
+  const measure = (v) => {
+    const { top, height } = v.getBoundingClientRect();
+    const card = v.closest('.card,.clip');
+    return { top, height, covered: Number(card.style.getPropertyValue('--s')), hovered: card.matches(':hover') };
+  };
+  const pick = () => {
+    for (const v of visible) if (!inGroup.has(v)) play(v);
+    for (const group of solo) {
+      const shown = group.filter((v) => visible.has(v));
+      const winner = shown[mostCentral(shown.map(measure), innerHeight)];
+      for (const v of shown) if (v === winner) play(v); else v.pause();
+    }
+  };
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting) visible.add(e.target);
+      else { visible.delete(e.target); e.target.pause(); }
+    }
+    pick();
+  }, { threshold: 0.25 });
   vids.forEach((v) => io.observe(v));
+  let rest;
+  addEventListener('scroll', () => {
+    for (const v of visible) if (inGroup.has(v)) v.pause();
+    clearTimeout(rest);
+    rest = setTimeout(pick, 140);
+  }, { passive: true });
+  groups.forEach((g) => g.addEventListener('pointerover', pick));
 }
-
 
 function initTutorials() {
   const section = document.getElementById('tutorials');
@@ -271,38 +225,58 @@ function initTutorials() {
   fromApp();
 }
 
-// entra uma vez quando aparece; sem JS ou com movimento reduzido tudo já nasce no lugar
-function initReveal() {
-  const groups = [...document.querySelectorAll('[data-reveal]')];
-  if (reducedMotion() || typeof IntersectionObserver === 'undefined') return;
-  document.documentElement.classList.add('can-reveal');
-  document.querySelectorAll('[data-reveal] [data-count] b').forEach((b) => { b.textContent = b.textContent.replace(/\d/g, '0'); });
-  const io = new IntersectionObserver((entries) => entries.forEach((e) => {
-    if (!e.isIntersecting) return;
-    io.unobserve(e.target);
-    e.target.classList.add('is-in');
-    e.target.querySelectorAll('[data-count]').forEach(countUp);
-    // bloco mais alto que a tela nunca chega a uma fração dele: basta o topo entrar
-  }), { threshold: 0, rootMargin: '0px 0px -12% 0px' });
-  groups.forEach((g) => io.observe(g));
+const whenSeen = (el, fn, threshold) => {
+  if (typeof IntersectionObserver === 'undefined') { fn(true); return; }
+  new IntersectionObserver((es) => fn(es.at(-1).isIntersecting), { threshold }).observe(el);
+};
+
+function initHead(head) {
+  const paint = () => head.classList.toggle('solid', scrollY > 40);
+  addEventListener('scroll', paint, { passive: true });
+  paint();
 }
 
-function countUp(el) {
-  const out = el.querySelector('b');
-  const end = Number(el.dataset.count);
-  if (!out || !Number.isFinite(end)) return;
-  const final = String(end).replace('.', out.textContent.includes(',') ? ',' : '.');
-  const shown = out.textContent;
-  const digits = (shown.split(/[.,]/)[1] || '').length;
-  const sep = shown.includes(',') ? ',' : '.';
-  const t0 = performance.now();
-  const step = (now) => {
-    const p = Math.min(1, Math.max(0, (now - t0) / 700));
-    const v = end * (1 - (1 - p) ** 3);
-    out.textContent = p < 1 ? v.toFixed(digits).replace('.', sep) : final;
-    if (p < 1) requestAnimationFrame(step);
+function initBrowser(el) {
+  whenSeen(el, (on) => el.classList.toggle('in-view', on), 0.3);
+}
+
+function initBaton(el) {
+  whenSeen(el, (on) => { if (on) el.classList.add('in-view'); }, 0.3);
+  const button = el.querySelector('[data-pass]');
+  button.addEventListener('click', () => button.setAttribute('aria-pressed', String(el.classList.toggle('passed'))));
+}
+
+function initRace(root) {
+  const timed = [...root.querySelectorAll('[data-s]')];
+  const comma = document.documentElement.lang.startsWith('pt') ? ',' : '.';
+  let raf;
+  timed.forEach((l) => {
+    l.querySelector('.leds').style.setProperty('--t', `${l.dataset.s}s`);
+    l.dataset.final = l.querySelector('.lane-val').textContent;
+  });
+  const run = () => {
+    cancelAnimationFrame(raf);
+    root.classList.remove('ran');
+    void root.offsetWidth;
+    root.classList.add('ran');
+    const t0 = performance.now();
+    const tick = (now) => {
+      const s = (now - t0) / 1000;
+      let left = false;
+      timed.forEach((l) => {
+        const open = s >= Number(l.dataset.s);
+        l.classList.toggle('open', open);
+        l.querySelector('.lane-val').textContent = open ? l.dataset.final : `${s.toFixed(2).replace('.', comma)} s`;
+        left ||= !open;
+      });
+      if (left) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
   };
-  requestAnimationFrame(step);
+  root.querySelector('[data-replay]').addEventListener('click', run);
+  if (reducedMotion()) { root.classList.add('ran'); return; }
+  let done = false;
+  whenSeen(root.querySelector('[data-time]'), (on) => { if (on && !done) { done = true; run(); } }, 0.7);
 }
 
 if (typeof document !== 'undefined') {
@@ -310,14 +284,15 @@ if (typeof document !== 'undefined') {
     const platform = detectPlatform(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
     // uma parte quebrada não pode levar as outras junto
     const safe = (name, fn) => { try { fn(); } catch (e) { console.error(`${name} falhou`, e); } };
-    safe('hero', () => initHero(document.querySelector('.hero')));
-    safe('showcase', () => document.querySelectorAll('[data-showcase]').forEach(initShowcase));
+    safe('head', () => initHead(document.querySelector('[data-head]')));
+    safe('browser', () => document.querySelectorAll('[data-browser]').forEach(initBrowser));
+    safe('baton', () => document.querySelectorAll('[data-baton]').forEach(initBaton));
+    safe('race', () => document.querySelectorAll('[data-race]').forEach(initRace));
     safe('terminal', () => document.querySelectorAll('[data-terminal]').forEach(initTerminal));
     safe('install', () => document.querySelectorAll('[data-install]').forEach((el) => initInstall(el, platform)));
     safe('platform', () => initPlatform(platform, deviceFor(platform, navigator.userAgent)));
     safe('loopVideos', initLoopVideos);
     safe('tutorials', initTutorials);
-    safe('reveal', initReveal);
     // link de âncora dentro de popover não o fecha sozinho
     safe('menu', () => {
       const menu = document.getElementById('site-menu');

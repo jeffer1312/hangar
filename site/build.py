@@ -40,12 +40,8 @@ def render_agents_lead(i):
     return ", ".join(names[:-1]) + S.T["agents_and"][i] + names[-1]
 
 
-def render_flags():
-    return "".join(f'<li class="ag-{key}" style="--i:{n}">{agent_icon(key)}<span>{name}</span></li>' for n, (key, name) in enumerate(S.AGENTS))
-
-
 def lucide(name):
-    return f'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{LUCIDE[name]}</svg>'
+    return f'<svg class="ic ic-{name}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{LUCIDE[name]}</svg>'
 
 
 def beta_chip(title):
@@ -56,35 +52,29 @@ def beta_chip(title):
 def render_news_month(i):
     month = ("dez", "Dec")[i]
     when = lambda day: f"{day} {month}" if i == 0 else f"{month} {day}"
-    (day, _, *first), *rest = S.DECEMBER
-    apple = f'<svg class="ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="{OS_ICONS[OS_ICON["iphone"]]}"></path></svg>'
     href = next(d[4] for d in S.DOWNLOADS if d[0] == "iphone")
-    feat = (
-        f'<li class="dec-feat"><span class="dec-tile">{apple}</span>'
-        f'<span class="dec-date mono">{when(day)}</span><strong>{esc(first[i])}</strong>'
-        f'<span class="dec-p">{esc(S.T["dec_feat_p"][i])}</span>'
-        f'<a class="btn btn-sm dec-btn" href="{href}">{apple}{esc(S.T["cta_appstore"][i])}</a></li>'
-    )
-    return feat + "".join(
-        f'<li class="dec-item" style="--i:{n + 1}"><span class="dec-tile">{lucide(icon)}</span><span class="dec-txt">'
-        f'<span class="dec-date mono">{when(day)}</span><strong>{beta_chip(item[i])}</strong></span></li>'
-        for n, (day, icon, *item) in enumerate(rest)
-    )
+    apple = f'<svg class="ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="{OS_ICONS[OS_ICON["iphone"]]}"></path></svg>'
+    out = []
+    for n, (day, icon, *item) in enumerate(S.DECEMBER):
+        more = f'<span>{esc(S.T["dec_feat_p"][i])} <a class="link" href="{href}">{esc(S.T["cta_appstore"][i])}</a></span>' if n == 0 else ""
+        out.append(f'<li><time>{when(day)}</time>{apple if n == 0 else lucide(icon)}<div><strong>{beta_chip(item[i])}</strong>{more}</div></li>')
+    return "".join(out)
 
 
 def render_bench(i):
     rows = []
     for pt, en, unit, values in S.BENCH:
         top = max((v for v in values.values() if v is not None), default=0)
-        bars = []
+        timed = unit == "s"
+        lanes = []
         for key, name in S.BENCH_APPS:
             v = values.get(key)
-            width = f"{v / top * 100:.1f}%" if v is not None and top else "0%"
-            label = f"{v:g} {unit}".replace(".", ",") if i == 0 and v is not None else (f"{v:g} {unit}" if v is not None else S.T["bn_todo"][i])
-            bars.append(f'<li class="bar bar-{key}"><span class="bar-name">{name}</span><span class="bar-track"><span class="bar-fill" style="width:{width}"></span></span><span class="bar-val mono">{label}</span></li>')
-        mine = values.get("hangar")
-        reading = (f"{mine:g}".replace(".", ",") if i == 0 else f"{mine:g}") if mine is not None else ""
-        rows.append(f'<div class="bench-row"><h4>{(pt, en)[i]}</h4><p class="reading"{f' data-count="{mine}"' if mine is not None else ""}><b>{reading}</b><span>{unit}</span></p><ol>{"".join(bars)}</ol></div>')
+            label = S.T["bn_todo"][i] if v is None else f"{v:g} {unit}".replace(".", "," if i == 0 else ".")
+            lanes.append(
+                f'<li class="lane lane-{key}"{f' data-s="{v}"' if timed and v is not None else ""}><span class="lane-name">{name}</span>'
+                f'<span class="leds" style="--v:{v / top * 100 if v is not None else 0:.2f}"></span><span class="lane-val">{label}</span></li>'
+            )
+        rows.append(f'<div class="race-row"{" data-time" if timed else ""}><h4>{(pt, en)[i]}</h4><ol>{"".join(lanes)}</ol></div>')
     return "\n".join(rows)
 
 
@@ -92,14 +82,79 @@ def lang_media(i, name):
     return media(("pt/" if S.LANGS[i] == "pt" else "") + name)
 
 
+def lines(*cuts):
+    return " ".join(f'<span class="ln">{esc(c)}</span>' for c in cuts)
+
+
+def two_lines(text):
+    """Corta onde as duas linhas ficam mais parecidas, com preferência por depois de uma vírgula."""
+    words = text.split()
+
+    def unevenness(k):
+        first, second = " ".join(words[:k]), " ".join(words[k:])
+        return abs(len(first) - len(second)) - (9 if first.endswith(",") else 0)
+
+    cut = min(range(1, len(words)), key=unevenness)
+    return lines(" ".join(words[:cut]), " ".join(words[cut:]))
+
+
+def slot(key):
+    """Lugar onde a peça do agente pousa na cena; quem a leva até lá é o motion.js."""
+    return f'<i class="slot" data-slot="{key}" data-r="0"></i>'
+
+
+def render_tiles():
+    return "".join(f'<div class="tile ag-{key}" data-tile="{key}"><div class="tile-face">{agent_icon(key)}</div></div>' for key, _ in S.AGENTS)
+
+
+def render_floor():
+    return "".join(f'<li class="ag-{key}" data-hop="{key}">{slot(key)}<strong>{name}</strong><code>$ {S.COMMANDS[key]}</code></li>' for key, name in S.AGENTS)
+
+
+def render_pain_words(i):
+    before, hot, after = S.PAIN[i]
+    out = []
+    for text, cls in ((before, "w"), (hot, "w hot"), (after, "w")):
+        for word in text.split():
+            count = ' data-count="40"' if word == "40" else ""
+            out.append(f'<span class="{cls}"{count}>{esc(word)}</span>')
+    # as peças entram na frase logo depois de "dez agentes"
+    out.insert(2, f'<span class="inl w">{"".join(slot(key) for key, _ in S.AGENTS)}</span>')
+    return " ".join(out)
+
+
+def render_ten(i):
+    names = dict(S.AGENTS)
+    states = {"work": S.T["state_working"][i], "need": S.T["state_needs"][i], "done": S.T["state_ready"][i]}
+    return "".join(
+        f'<li class="row" data-state="{state}"><span class="row-av ag-{agent}">{agent_icon(agent)}</span><b>{session}</b><span class="row-at">{names[agent]} · {machine[i]}</span>'
+        f'<span class="row-st"><i class="dot d-{state}"></i><span>{states[state]}</span></span></li>'
+        for session, agent, state, machine in S.SESSIONS)
+
+
+def render_chips(i):
+    return "".join(f"<li>{lucide(icon)}{esc(text[i])}</li>" for icon, *text in S.PHONE_CHIPS)
+
+
+# duas colunas de alturas parecidas; a altura (de 520 px de largura) reserva o lugar do vídeo
+CLIP_COLUMNS = (
+    (("news-connect", 348), ("news-continuar", 144)),
+    (("news-portas", 248), ("news-filhas", 234)),
+)
+
+
 def render_news_cards(i):
-    return "\n".join(
-        '<article class="card">'
-        f'<div class="card-text"><h3>{esc(title[i])}</h3><p>{esc(text[i])}</p></div>'
-        f'<div class="card-media news-media"><video class="shot loop" src="{lang_media(i, key + ".mp4")}" poster="{lang_media(i, key + ".jpg")}" muted loop playsinline preload="metadata" aria-label="{esc(title[i])}"></video></div>'
-        '</article>'
-        for key, title, text in S.NEWS_CARDS
-    )
+    texts = {key: (title[i], text[i]) for key, title, text in S.NEWS_CARDS}
+
+    def clip(key, height):
+        title, text = map(esc, texts[key])
+        return (
+            '<article class="clip">'
+            f'<video class="loop" src="{lang_media(i, key + ".mp4")}" poster="{lang_media(i, key + ".jpg")}" width="520" height="{height}" muted loop playsinline preload="metadata" aria-label="{title}"></video>'
+            f'<h3>{title}</h3><p>{text}</p></article>'
+        )
+
+    return "\n".join(f'<div class="clips-col">{"".join(clip(*item) for item in column)}</div>' for column in CLIP_COLUMNS)
 
 
 def lang_switch(lang):
@@ -114,8 +169,7 @@ def render_small(i):
         tag = "Beta" if "beta" in f["k"] else ("Pi · omp" if f["k"] == "pi · omp" else "")
         chip = f'<span class="chip-beta">{tag}</span>' if tag else ""
         out.append(
-            f'<div class="feat{" feat-wide" if f.get("w") else ""}" style="--i:{n}"><span class="dec-tile">{lucide(f["i"])}</span>'
-            f'<div><h3>{esc(f["t"])}{chip}</h3><p>{esc(f["d"])}</p></div></div>'
+            f'<li>{lucide(f["i"])}<div><h3>{esc(f["t"])}{chip}</h3><p>{esc(f["d"])}</p></div></li>'
         )
     return "\n".join(out)
 
@@ -152,7 +206,7 @@ def media(name):
 
 def two_tone(text):
     m = re.match(r"(.+?[.?])\s+(.+)", text)
-    return f'<span class="lead-in">{m[1]}</span> {m[2]}' if m else text
+    return f'<span class="ln lead-in">{m[1]}</span> <span class="ln">{m[2]}</span>' if m else two_lines(text)
 
 
 def render_faq(i):
@@ -162,73 +216,41 @@ def render_faq(i):
     )
 
 
-def render_approve(i):
-    t = {k: esc(v[i]) for k, v in S.T.items() if k.startswith("ap_")}
-    option = lambda n, cls: (
-        f'<div class="ap-opt{cls}"><i class="ap-radio"></i><span><strong>{t[f"ap_o{n}"]}</strong><span>{t[f"ap_o{n}d"]}</span></span></div>'
-    )
-    return (
-        '<div class="approve" aria-hidden="true">'
-        f'<div class="ap-head"><span class="ap-avatar ag-claude">{agent_icon("claude")}</span>'
-        f'<span class="ap-who"><strong>billing-totals</strong><span><em>{t["ap_state"]}</em> · acme-api</span></span></div>'
-        f'<div class="ap-needs"><span class="ap-q-ic">?</span>{t["ap_needs"]}<span class="ap-badge">{t["ap_badge"]}</span></div>'
-        f'<span class="ap-chip">{t["ap_chip"]}</span>'
-        f'<p class="ap-q">{t["ap_q"]}</p>'
-        f'{option(1, " ap-pick")}{option(2, "")}'
-        '</div>'
-    )
-
-
-def render_showcase(i):
-    tabs = []
-    for k, c in enumerate(S.CLIPS):
-        tabs.append(
-            f'<button type="button" role="tab" class="sc-tab" aria-selected="{"true" if k == 0 else "false"}" tabindex="{0 if k == 0 else -1}" aria-controls="sc-video" '
-            f'data-src="{media(c["video"][i])}" data-poster="{media(c["poster"][i])}" data-caption="{esc(c["caption"][i])}" data-alt="{esc(c["alt"][i])}">'
-            f'{esc(c["tab"][i])}'
-            '<span class="sc-track" aria-hidden="true"><span class="sc-bar"></span></span></button>'
-        )
-    first = S.CLIPS[0]
-    return (
-        '<div class="showcase" data-showcase>'
-        '<div class="sc-stage">'
-        f'<div class="sc-window"><div class="sc-frame"><video id="sc-video" class="sc-video" muted playsinline preload="auto" poster="{media(first["poster"][i])}" src="{media(first["video"][i])}" aria-label="{esc(first["alt"][i])}"></video></div></div>'
-        f'{render_approve(i)}</div>'
-        f'<div class="sc-tabs" role="tablist" aria-label="{S.T["sc_tabs"][i]}">{"".join(tabs)}</div>'
-        f'<p class="sc-caption" aria-live="polite">{esc(first["caption"][i])}</p></div>'
-    )
-
-
 def render_page(i):
     lang = S.LANGS[i]
     page = (SITE / "src" / "page.html").read_text(encoding="utf-8")
-    clip = {c["key"]: c for c in S.CLIPS}
     extra = {
         "canonical": S.BASE_URL + ("/" if lang == "pt" else "/en/"),
         "og_image": S.BASE_URL + media(f"og-card-{lang}-v3.png"),
-        "h1_plain": S.T["h1"][i],
         "APPSTORE_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "iphone"),
         **{f"LUCIDE:{name}": lucide(name) for name in LUCIDE},
         "APK_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "android"),
         "APPLE_PATH": OS_ICONS[OS_ICON["iphone"]],
-        **{k: two_tone(S.T[k][i]) for k in ("f_h2", "p_h2", "b_h", "m_h2", "t_h2", "n_h2")},
+        **{k: two_tone(S.T[k][i]) for k in ("f_h2", "p_h2", "b_h", "m_h2", "t_h2", "n_h2", "h_h2", "close_h2", "pv_h3", "cli_h")},
         "lang_switch": lang_switch(lang),
         "SMALL": render_small(i),
         "DOWNLOADS": render_downloads(i),
         "HANGAR_ARCS": HANGAR_ARCS,
         "CSS_URL": f"/assets/{asset_name('site.css')}",
         "JS_URL": f"/assets/{asset_name('site.js')}",
-        "SHOWCASE": render_showcase(i),
+        "MOTION_URL": f"/assets/{asset_name('motion.js')}",
+        "PAIN_WORDS": render_pain_words(i),
+        "TILES": render_tiles(),
+        "FLOOR": render_floor(),
+        "TEN": render_ten(i),
+        "CHIPS": render_chips(i),
+        **{f"AGENT_{key}": agent_icon(key) for key, _ in S.AGENTS},
+        "H1": lines(*S.H1[i]),
+        "PHONE_ASK": lang_media(i, "phone-ask.webp"), "PHONE_DONE": lang_media(i, "phone-done.webp"),
+        **{f"VIDEO_{c['key']}": media(c["video"][i]) for c in S.CLIPS},
+        **{f"POSTER_{c['key']}": media(c["poster"][i]) for c in S.CLIPS},
+        **{f"ALT_{c['key']}": esc(c["alt"][i]) for c in S.CLIPS},
         "FAQ": render_faq(i),
         "AGENTS_LEAD": render_agents_lead(i),
-        "FLAGS": render_flags(),
         "NEWS_MONTH": render_news_month(i),
         "BENCH": render_bench(i),
         "NEWS_CARDS": render_news_cards(i),
         "VIDEO_wa": lang_media(i, "news-whatsapp.mp4"), "POSTER_wa": lang_media(i, "news-whatsapp.jpg"),
-        "COMPAT": "".join(f'<li class="ag-{key}" style="--i:{n}">{agent_icon(key)}<span>{name}</span><small>{S.T["compat_sub"][i]}</small></li>' for n, (key, name) in enumerate(S.AGENTS)),
-        "VIDEO_orq": media(clip["orq"]["video"][i]), "POSTER_orq": media(clip["orq"]["poster"][i]),
-        "VIDEO_pair": media(clip["pair"]["video"][i]), "POSTER_pair": media(clip["pair"]["poster"][i]),
     }
     for k, paths in ICONS.items():
         extra[f"ICON_{k}"] = "".join(p.replace("/>", "></path>") for p in paths)
@@ -381,7 +403,7 @@ def build(out: pathlib.Path) -> list[pathlib.Path]:
         shutil.rmtree(out)
     (out / "en").mkdir(parents=True)
     shutil.copytree(SITE / "media", out / "assets" / "media")
-    for name in ("site.css", "site.js"):
+    for name in ("site.css", "site.js", "motion.js"):
         shutil.copy(SITE / "src" / name, out / "assets" / asset_name(name))
     for f in (SITE / "static").iterdir():
         shutil.copy(f, out / f.name)

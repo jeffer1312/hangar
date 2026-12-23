@@ -7,10 +7,6 @@ MOBILE = "https://github.com/jeffer1312/hangar/releases/download/mobile-latest"
 RELEASE_PAGE = "https://github.com/jeffer1312/hangar/releases/tag/native-latest"
 
 
-def chips(items):
-    return ' · '.join(items)
-
-
 T = {
  'lang': ('pt-BR', 'en'),
  'new_badge': ('Novo', 'New'),
@@ -19,23 +15,19 @@ T = {
  'cta_appstore': ('Baixar na App Store', 'Download on the App Store'),
  'cta_apk': ('Baixar o app (.apk)', 'Get the app (.apk)'),
  'cta_iphone': ('Baixar para iPhone', 'Get it for iPhone'),
- 'compat_sub': ('CLI original', 'Original CLI'),
  'ap_state': ('aguardando', 'Awaiting input'),
- 'ap_needs': ('Precisa de você', 'Needs input'),
- 'ap_badge': ('AGUARDANDO', 'AWAITING INPUT'),
- 'ap_chip': ('Arredondamento', 'Rounding'),
  'ap_q': ('Arredondo por item ou uma vez só no total?', 'Round per line item or once on the total?'),
  'ap_o1': ('Uma vez no total (recomendado)', 'Once on the total (recommended)'),
  'ap_o1d': ('Os itens ficam com a precisão inteira e só o total é arredondado.', 'Line items keep full precision; only the total is rounded.'),
  'ap_o2': ('Por item, como hoje', 'Per line item, like today'),
  'ap_o2d': ('Cada item é arredondado antes da soma.', 'Each line item is rounded before the sum.'),
  'faq_h2': ('O que perguntam antes de instalar', 'What people ask before installing'),
- 'pain': ('Dez agentes abertos em três máquinas, e um deles parado há 40 minutos esperando você aprovar um comando.', 'Ten agents open across three machines, and one of them has been waiting 40 minutes for you to approve a command.'),
  'nov_k': ('Chegou em dezembro', 'New in December'),
  'nov_link': ('Todas as versões', 'All releases'),
  'nav_privacy': ('Privacidade', 'Privacy'),
- 'compat_k': ('Funciona com', 'Works with'),
- 'compat_p': ('O CLI original de cada um, com as suas contas, skills e hooks. Outros modelos também rodam dentro do Claude Code, pelos motores.', 'Each one is the original CLI, with your accounts, skills and hooks. Other models also run inside Claude Code, through engines.'),
+ 'cli_h': ('O CLI original de cada um', 'Each one is the original CLI'),
+ 'cli_p': ('Com as suas contas, skills e hooks. Outros modelos também rodam dentro do Claude Code, pelos motores.', 'With your accounts, skills and hooks. Other models also run inside Claude Code, through engines.'),
+ 'cap_agents': ('O Claude escreve o webhook enquanto o Pi traduz, o Kimi roda testes e o Codex chama você na lateral.', 'Claude writes the webhook while Pi translates, Kimi runs tests and Codex calls you from the sidebar.'),
  'pv_t1h': ('Roda nas suas máquinas', 'Runs on your machines'),
  'pv_t1': ('Conversas, código, logins e o WhatsApp ficam nelas. Não tem conta obrigatória.', 'Conversations, code, logins and WhatsApp stay on them. No account required.'),
  'pv_t2h': ('Direto entre os seus aparelhos', 'Straight between your devices'),
@@ -70,13 +62,11 @@ T = {
  'lang_label': ('Idioma', 'Language'),
  'cta_short': ('Baixar', 'Download'),
  'badge': ('Open source, licença AGPLv3 · Linux, Windows e macOS', 'Open source, AGPLv3 licensed · Linux, Windows and macOS'),
- 'h1': ('Todos os seus agentes de código num hangar só', 'All your coding agents in one hangar'),
  'agents_and': (' e ', ' and '),
  'hero_sub': ('numa janela nativa e no seu celular. Os agentes continuam rodando nas suas máquinas, e o Hangar é a torre de controle.',
               'in one native window and on your phone. The agents keep running on your machines, and Hangar is the control tower.'),
  'cta_main': ('Baixar o Hangar', 'Download Hangar'),
  'cta_star': ('Dar uma estrela no GitHub', 'Star on GitHub'),
- 'alt_hero': ('App nativo do Hangar: orquestração com tarefas, executores e revisores, e as sessões dos agentes na lateral', 'Hangar native app: orchestration with tasks, executors and reviewers, and the agent sessions in the sidebar'),
  't_h2': ('O terminal continua sendo o terminal', 'Your terminal stays your terminal'),
  't_p': ('O Hangar não reimplementa nenhum agente. Cada sessão é o CLI original, com as suas skills, hooks e contas. O app só lê a conversa e manda o que você digita.',
          "Hangar doesn't reimplement any agent. Each session is the original CLI, with your skills, hooks and accounts. The app reads the conversation and sends what you type."),
@@ -159,8 +149,6 @@ T = {
  'p_app': ('O Android está em teste fechado na Play Store; enquanto isso, o .apk baixa aqui. No iPhone, o app está na App Store e, por enquanto, não recebe notificações. Se preferir não instalar nada, o PWA abre no navegador. No app, entre com a conta do Hangar Connect ou leia o QR do Hangar.',
            'Android is in closed testing on the Play Store; meanwhile, the .apk downloads here. On iPhone, the app is on the App Store and, for now, gets no notifications. Prefer not to install anything? The PWA opens in the browser. In the app, sign in with your Hangar Connect account or scan the Hangar QR code.'),
  'cta_app': ('Baixar o app do celular', 'Get the phone app'),
- 'p_chips': (chips(['Perguntas com botões', 'Fila de prompts', 'Ditado', 'Notificações', 'Diffs']), chips(['Tap-to-answer questions', 'Prompt queue', 'Dictation', 'Notifications', 'Diffs'])),
- 'alt_phone': ('Hangar no celular respondendo uma pergunta do agente', 'Hangar on the phone answering an agent question'),
  'h_h2': ('Três passos até a primeira sessão', 'Three steps to your first session'),
  'h_s1h': ('Instale na máquina dos agentes', 'Install it where your agents run'),
  'h_s1': ('Baixe e abra o app no computador dos agentes. No Linux e no Windows, ele instala o servidor em poucas telas, sem terminal. No macOS, um comando faz isso.',
@@ -201,17 +189,19 @@ T = {
  'cta_for': ('Baixar para', 'Download for'),
  'cta_phone': ('Usar no celular', 'Use it on your phone'),
  'selected': ('Selecionado', 'Selected'),
- 'sc_tabs': ('Cenas do Hangar', 'Hangar scenes'),
+ 'replay': ('Repetir a medição', 'Replay the measurement'),
  'menu_label': ('Abrir menu', 'Open menu'),
- 'alt_scene': ('Hangar de teto em arco à noite, com as portas abertas e seis estandartes pendurados: Claude Code, Codex, Antigravity, Pi, omp e Kimi Code', 'Arched hangar at night with its doors open and six hanging banners: Claude Code, Codex, Antigravity, Pi, omp and Kimi Code'),
+ 'alt_app_new': ('Pergunta do agente no celular, com três respostas para tocar', 'Agent question on the phone, with three answers to tap'),
+ 'alt_app_chat': ('Sessão pronta no celular: valores antes e depois e 12 testes passando', 'Finished session on the phone: values before and after and 12 tests passing'),
+ 'alt_barn': ('Hangar de teto em arco à noite, com as portas abertas', 'Arched hangar at night with its doors open'),
  'state_needs': ('precisa de você', 'needs you'),
  'state_working': ('trabalhando', 'working'),
  'state_ready': ('pronta', 'ready'),
 }
 
-SMALL = {  # 'i': ícone Lucide; 'w': cartão largo (texto longo)
+SMALL = {  # 'i': ícone Lucide
  'pt': [
-  {'i': 'mouse-pointer-click', 'w': True, 'k': 'jev', 't': 'Diga o objetivo, o Jev clica', 'd': 'No navegador da sessão e no Computer Use, o Jev faz a sequência de cliques. Quando fica em dúvida, devolve a decisão à própria conversa em vez de chamar outro modelo.'},
+  {'i': 'mouse-pointer-click', 'k': 'jev', 't': 'Diga o objetivo, o Jev clica', 'd': 'No navegador da sessão e no Computer Use, o Jev faz a sequência de cliques. Quando fica em dúvida, devolve a decisão à própria conversa em vez de chamar outro modelo.'},
   {'i': 'git-branch', 'k': 'git', 't': 'Git sem sair da conversa', 'd': 'Escolha o que entra no commit, descarte por arquivo, faça commit e push, fetch, pull, troque de branch e veja o histórico.'},
   {'i': 'search', 'k': 'busca', 't': 'Busca em todas as conversas', 'd': 'Vivas e encerradas. Achou? Retome a conversa antiga na conta certa.'},
   {'i': 'bell-ring', 'k': 'alerta', 't': 'Sessão travada avisa', 'd': 'Ficou em “trabalhando” sem avançar? Chega uma notificação.'},
@@ -221,12 +211,12 @@ SMALL = {  # 'i': ícone Lucide; 'w': cartão largo (texto longo)
   {'i': 'share-2', 'k': 'convidado', 't': 'Compartilhe uma sessão', 'd': 'Mande um link pra alguém acompanhar uma sessão, sem abrir o resto da máquina.'},
   {'i': 'bot', 'k': 'mcp', 't': 'Os agentes também dirigem', 'd': 'Pelo MCP do Hangar, um agente cria sessões, lista o grupo e conversa com os outros.'},
   {'i': 'rotate-ccw', 'k': 'pi · omp', 't': 'Checkpoints', 'd': 'Cada pedido vira um ponto de volta: desfaça o código, a conversa ou os dois.'},
-  {'i': 'audio-lines', 'w': True, 'k': 'voz ao vivo · beta', 't': 'Converse com as sessões', 'd': 'Fale com um assistente que acompanha as sessões, troca de sessão e manda pedidos a elas. Usa uma conta Codex do servidor.'},
+  {'i': 'audio-lines', 'k': 'voz ao vivo · beta', 't': 'Converse com as sessões', 'd': 'Fale com um assistente que acompanha as sessões, troca de sessão e manda pedidos a elas. Usa uma conta Codex do servidor.'},
   {'i': 'lock-keyhole', 'k': 'cofre', 't': 'Cofre de senhas', 'd': 'O agente usa a senha ou o token sem o valor passar pela conversa. Se você marcar, ele pede sua aprovação antes.'},
   {'i': 'users', 'k': 'par externo', 't': 'Pareie com outra pessoa', 'd': 'Com um convite, sua sessão conversa com a de outra pessoa, e cada lado escolhe o acesso que dá.'},
  ],
  'en': [
-  {'i': 'mouse-pointer-click', 'w': True, 'k': 'jev', 't': 'Say the goal, Jev clicks', 'd': 'In the session browser and in Computer Use, Jev runs the sequence of clicks. When unsure, it hands the decision back to the conversation instead of calling another model.'},
+  {'i': 'mouse-pointer-click', 'k': 'jev', 't': 'Say the goal, Jev clicks', 'd': 'In the session browser and in Computer Use, Jev runs the sequence of clicks. When unsure, it hands the decision back to the conversation instead of calling another model.'},
   {'i': 'git-branch', 'k': 'git', 't': 'Git without leaving the chat', 'd': 'Pick what goes into the commit, discard per file, commit and push, fetch, pull, switch branches and browse history.'},
   {'i': 'search', 'k': 'search', 't': 'Search every conversation', 'd': 'Live and closed. Found it? Resume the old conversation on the right account.'},
   {'i': 'bell-ring', 'k': 'alerts', 't': 'Stuck sessions ping you', 'd': 'Stuck on “working” without progress? You get a notification.'},
@@ -236,7 +226,7 @@ SMALL = {  # 'i': ícone Lucide; 'w': cartão largo (texto longo)
   {'i': 'share-2', 'k': 'guest', 't': 'Share a session', 'd': 'Send someone a link to follow one session without exposing the rest of the machine.'},
   {'i': 'bot', 'k': 'mcp', 't': 'Agents drive it too', 'd': 'Through the Hangar MCP, an agent creates sessions, lists its group and talks to the others.'},
   {'i': 'rotate-ccw', 'k': 'pi · omp', 't': 'Checkpoints', 'd': 'Every prompt is a restore point: roll back the code, the conversation, or both.'},
-  {'i': 'audio-lines', 'w': True, 'k': 'live voice · beta', 't': 'Talk to your sessions', 'd': 'Speak with an assistant that follows your sessions, switches between them and sends them requests. Uses a Codex account on the server.'},
+  {'i': 'audio-lines', 'k': 'live voice · beta', 't': 'Talk to your sessions', 'd': 'Speak with an assistant that follows your sessions, switches between them and sends them requests. Uses a Codex account on the server.'},
   {'i': 'lock-keyhole', 'k': 'vault', 't': 'Password vault', 'd': 'The agent uses a password or token without the value going through the chat. Mark it, and it asks for your approval first.'},
   {'i': 'users', 'k': 'external pair', 't': 'Pair with another person', 'd': 'With an invite, your session talks to someone else’s, and each side picks the access it gives.'},
  ],
@@ -253,33 +243,48 @@ DOWNLOADS = [  # (plataforma, nome pt/en, arquitetura pt/en, arquivo pt/en, dest
      ("Baixar na App Store", "Download on the App Store"), "https://apps.apple.com/app/id6843352272"),
 ]
 
+H1 = (("Todos os seus", "agentes de código", "num hangar só"), ("All your", "coding agents", "in one hangar"))
+
+PAIN = (  # (começo, trecho em destaque, fim)
+    ("Dez agentes abertos em três máquinas, e um deles", "parado há 40 minutos", "esperando você aprovar um comando."),
+    ("Ten agents open across three machines, and one of them has been", "waiting 40 minutes", "for you to approve a command."),
+)
+
+PHONE_CHIPS = (  # (ícone Lucide, pt, en)
+    ("mouse-pointer-click", "Perguntas com botões", "Tap-to-answer questions"),
+    ("layout-dashboard", "Fila de prompts", "Prompt queue"),
+    ("mic", "Ditado", "Dictation"),
+    ("bell-ring", "Notificações", "Notifications"),
+    ("columns-2", "Diffs", "Diffs"),
+)
+
 AGENTS = (("claude", "Claude Code"), ("codex", "Codex"), ("antigravity", "Antigravity"), ("pi", "Pi"), ("omp", "omp"), ("kimi", "Kimi Code"))
+COMMANDS = {"claude": "claude", "codex": "codex", "antigravity": "agy", "pi": "pi", "omp": "omp", "kimi": "kimi"}
+
+DESKTOP, NOTEBOOK, SERVER = ("desktop", "desktop"), ("notebook", "notebook"), ("servidor", "server")
+SESSIONS = (  # (sessão, agente, estado, máquina); os estados são work, need e done
+    ("api-webhooks", "claude", "work", DESKTOP),
+    ("checkout-review", "codex", "work", DESKTOP),
+    ("docs-i18n", "pi", "work", NOTEBOOK),
+    ("mobile", "kimi", "work", NOTEBOOK),
+    ("billing-totals", "claude", "need", SERVER),
+    ("front", "claude", "done", DESKTOP),
+    ("flaky-tests", "kimi", "work", SERVER),
+    ("api", "codex", "work", DESKTOP),
+    ("mobile-release", "claude", "done", NOTEBOOK),
+    ("docs", "pi", "done", SERVER),
+)
 
 CLIPS = [
     {"key": "orq", "video": ("pt/orq.mp4", "orq.mp4"), "poster": ("pt/orq.jpg", "orq.jpg"),
-     "tab": ("Orquestração", "Orchestration"),
-     "caption": ("Tarefas entregues, revisadas e integradas; executores e revisores nascem na lateral.",
-                 "Tasks delivered, reviewed and merged; executors and reviewers appear in the sidebar."),
      "alt": ("Linha do tempo da orquestração avançando", "Orchestration timeline advancing")},
     {"key": "agents", "video": ("pt/agents.mp4", "agents.mp4"), "poster": ("pt/agents.jpg", "agents.jpg"),
-     "tab": ("Vários agentes", "Many agents"),
-     "caption": ("O Claude escreve o webhook enquanto o Pi traduz, o Kimi roda testes e o Codex chama você na lateral.",
-                 "Claude writes the webhook while Pi translates, Kimi runs tests and Codex calls you from the sidebar."),
      "alt": ("App nativo do Hangar com várias sessões trabalhando ao mesmo tempo", "Hangar native app with several sessions working at once")},
     {"key": "ask", "video": ("pt/ask.mp4", "ask.mp4"), "poster": ("pt/ask.jpg", "ask.jpg"),
-     "tab": ("Pergunta e resposta", "Questions"),
-     "caption": ("O agente para numa pergunta, a sessão vai para “precisa de você”, você escolhe e ele continua.",
-                 "The agent stops on a question, the session moves to “needs you”, you pick and it carries on."),
      "alt": ("Sessão com um cartão de pergunta sendo respondido", "Session with a question card being answered")},
     {"key": "pair", "video": ("pt/pair.mp4", "pair.mp4"), "poster": ("pt/pair.jpg", "pair.jpg"),
-     "tab": ("Sessões conversam", "Sessions talk"),
-     "caption": ("O revisor manda o achado, a sessão corrige, roda os testes e responde pelo hangar-send.",
-                 "The reviewer sends a finding, the session fixes it, runs the tests and replies via hangar-send."),
      "alt": ("Grupo de sessões trocando recados", "Session group exchanging messages")},
     {"key": "phone", "video": ("pt/phone-approve-v2.mp4", "phone-approve-v2.mp4"), "poster": ("pt/phone-approve-v2.jpg", "phone-approve-v2.jpg"),
-     "tab": ("Aprovar pelo celular", "Approve from your phone"),
-     "caption": ("No celular, a sessão sobe para “esperando você”; a pergunta abre em cartões, você escolhe, envia e o agente segue.",
-                 "On the phone, the session moves to “waiting for you”; the question opens as cards, you pick, send, and the agent carries on."),
      "alt": ("App do Hangar no Android respondendo a pergunta de um agente", "Hangar Android app answering an agent question")},
 ]
 
@@ -298,8 +303,8 @@ DECEMBER = [  # (dia, ícone Lucide, pt, en), mais recente primeiro; o primeiro 
 
 BENCH_APPS = (("hangar", "Hangar"), ("t3", "T3 Code"), ("orca", "Orca"))
 BENCH = [  # (métrica pt, en, unidade, {app: valor}); None = ainda não medido
-    ("Memória com o app parado", "Memory while idle", "MB", {"hangar": 159, "t3": 528, "orca": 601}),
     ("Tempo para abrir", "Time to open", "s", {"hangar": 0.42, "t3": 1.55, "orca": 3.72}),
+    ("Memória com o app parado", "Memory while idle", "MB", {"hangar": 159, "t3": 528, "orca": 601}),
     ("Download para Linux (.deb)", "Linux download (.deb)", "MB", {"hangar": 39, "t3": 209, "orca": 225}),
 ]
 

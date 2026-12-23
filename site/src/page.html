@@ -18,111 +18,176 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <!-- fontes fora do caminho crítico: com display=swap o texto já pinta na fonte do sistema -->
-<link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500;600&family=Atkinson+Hyperlegible+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-<noscript><link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500;600&family=Atkinson+Hyperlegible+Mono:wght@400;500&display=swap" rel="stylesheet"></noscript>
+<link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400..700&family=Atkinson+Hyperlegible+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400..700&family=Atkinson+Hyperlegible+Mono:wght@400;500&display=swap" rel="stylesheet"></noscript>
 <link rel="stylesheet" href="«CSS_URL»">
+<!-- esconde o que vai entrar animado antes da primeira pintura; se o motion.js não chegar, mostra tudo -->
+<script>document.documentElement.classList.add('js');setTimeout(()=>{if(!window.motionReady)document.documentElement.classList.remove('js')},4000)</script>
+<noscript><style>.rig-win{opacity:1;left:50%;top:22%}.rig-phone{opacity:1;left:82%;top:17%}</style></noscript>
 <script type="module" src="«JS_URL»"></script>
+<script type="module" src="«MOTION_URL»"></script>
 </head>
 <body>
-<div class="hg">
-
-<header class="site-head">
-<nav class="wrap nav" aria-label="«nav_label»">
+<header class="site-head" data-head>
+<nav class="nav" aria-label="«nav_label»">
 <a class="brand" href="#top">
-<svg width="24" height="24" viewBox="0 0 200 200" aria-hidden="true"><g transform="translate(0,16)" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round">«HANGAR_ARCS»</g></svg>
+<svg width="26" height="26" viewBox="0 0 200 200" aria-hidden="true"><g transform="translate(0,16)" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round">«HANGAR_ARCS»</g></svg>
 <span>Hangar</span>
 </a>
-<div class="nav-links hide-sm">
-<a class="navlink" href="#recursos">«nav_features»</a>
-<a class="navlink" href="#maquinas">«nav_machines»</a>
-<a class="navlink" href="#celular">«nav_phone»</a>
-<a class="navlink" href="#privacidade">«nav_privacy»</a>
-<a class="navlink" href="#download">Download</a>
-<a class="navlink tutorial-nav" href="#tutorials">«tutorials»</a>
+<div class="nav-links" data-pill>
+<a href="#celular">«nav_phone»</a>
+<a href="#recursos">«nav_features»</a>
+<a href="#maquinas">«nav_machines»</a>
+<a href="#privacidade">«nav_privacy»</a>
+<a href="#download">Download</a>
+<a href="#tutorials">«tutorials»</a>
 </div>
 <div class="nav-end">
 <div class="lang" role="group" aria-label="«lang_label»">
 «lang_switch»
 </div>
-<a class="navlink hide-sm" href="https://github.com/jeffer1312/hangar">
-<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.370-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.770 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.170-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.4-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"></path></svg>
-GitHub
-</a>
-<a class="btn btn-primary btn-sm" href="#download">«cta_short»</a>
+<a class="nav-gh" href="https://github.com/jeffer1312/hangar"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.370-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.770 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.170-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.4-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"></path></svg><span>GitHub</span></a>
+<a class="btn btn-sm" href="#download">«cta_short»</a>
 <button type="button" class="menu-btn" popovertarget="site-menu" aria-label="«menu_label»">
-<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16"></path><path d="M4 12h16"></path><path d="M4 17h16"></path></svg>
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16"></path><path d="M4 16h16"></path></svg>
 </button>
 </div>
 </nav>
 <div id="site-menu" class="menu" popover>
-<a class="navlink" href="#recursos">«nav_features»</a>
-<a class="navlink" href="#maquinas">«nav_machines»</a>
-<a class="navlink" href="#celular">«nav_phone»</a>
-<a class="navlink" href="#privacidade">«nav_privacy»</a>
-<a class="navlink" href="#download">Download</a>
-<a class="navlink" href="#tutorials">«tutorials»</a>
-<a class="navlink" href="https://github.com/jeffer1312/hangar">GitHub</a>
+<a href="#celular">«nav_phone»</a>
+<a href="#recursos">«nav_features»</a>
+<a href="#maquinas">«nav_machines»</a>
+<a href="#privacidade">«nav_privacy»</a>
+<a href="#download">Download</a>
+<a href="#tutorials">«tutorials»</a>
+<a href="https://github.com/jeffer1312/hangar">GitHub</a>
 </div>
 </header>
 
 <main>
-<section id="top" class="hero">
-<div class="hero-track"><div class="hero-pin">
-<div class="wrap hero-copy">
-<a class="hero-new" href="«APPSTORE_URL»"><span class="chip-new">«new_badge»</span>«new_iphone»<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"></path><path d="M8 7h9v9"></path></svg></a>
-<p class="pain"><span class="state needs"></span>«pain»</p>
-<h1>«h1_plain»</h1>
+<div class="tiles" data-tiles aria-hidden="true">«TILES»</div>
+<section id="top" class="hero" data-scene="hero">
+<div class="hero-pin">
+<div class="hero-copy">
+<a class="hero-new" href="«APPSTORE_URL»"><i class="lamp-dot"></i><span>«new_badge»</span>«new_iphone»<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"></path><path d="M8 7h9v9"></path></svg></a>
+<h1>«H1»</h1>
 <p class="lead">«AGENTS_LEAD» «hero_sub»</p>
 <div class="actions">
-<a class="btn btn-primary" href="#download" data-cta-os data-label-linux="«cta_for» Linux" data-label-macos="«cta_for» macOS" data-label-windows="«cta_for» Windows" data-label-phone="«cta_phone»" data-label-iphone="«cta_appstore»" data-label-android="«cta_apk»" data-href-iphone="«APPSTORE_URL»" data-href-android="«APK_URL»">
-<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg>
-<span class="cta-text">«cta_main»</span>
-</a>
-<a class="btn btn-ghost" href="«APPSTORE_URL»" data-hide-on-phone><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="«APPLE_PATH»"></path></svg>«cta_iphone»</a>
-</div></div>
-<div class="scene">
-<img class="hero-scene" src="/assets/media/hero-hangar-v2.webp" width="1774" height="887" fetchpriority="high" alt="«alt_scene»">
-<ol class="flags" aria-hidden="true">«FLAGS»</ol>
-<i class="scene-end"></i>
+<a class="btn" href="#download" data-cta-os data-label-linux="«cta_for» Linux" data-label-macos="«cta_for» macOS" data-label-windows="«cta_for» Windows" data-label-phone="«cta_phone»" data-label-iphone="«cta_appstore»" data-label-android="«cta_apk»" data-href-iphone="«APPSTORE_URL»" data-href-android="«APK_URL»"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg><span class="cta-text">«cta_main»</span></a>
+<a class="btn btn-quiet" href="«APPSTORE_URL»" data-hide-on-phone><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="«APPLE_PATH»"></path></svg>«cta_iphone»</a>
 </div>
-</div></div>
+</div>
+<div class="rig-win win"><video muted playsinline preload="auto" poster="«POSTER_agents»" src="«VIDEO_agents»" aria-label="«ALT_agents»"></video></div>
+<div class="rig-phone phone"><div class="phone-screen"><video muted playsinline preload="auto" poster="«POSTER_phone»" src="«VIDEO_phone»" aria-label="«ALT_phone»"></video></div></div>
+<p class="toast" aria-hidden="true"><i class="dot d-need"></i>«notif»</p>
+<i class="slot" data-slot="claude" data-r="-14" style="--x0:49.5%;--y0:19%;--x1:min(9%,calc(50% - var(--ww)/2 - 26px));--y1:26%;width:clamp(74px,7.2vw,132px)"></i><i class="slot" data-slot="codex" data-r="11" style="--x0:58%;--y0:86%;--x1:min(8%,calc(50% - var(--ww)/2 - 26px));--y1:78%;width:clamp(60px,5.6vw,104px)"></i><i class="slot" data-slot="antigravity" data-r="13" style="--x0:95.5%;--y0:19%;--x1:max(92%,calc(50% + var(--ww)/2 + 26px));--y1:22%;width:clamp(56px,5vw,92px)"></i><i class="slot" data-slot="pi" data-r="9" style="--x0:70%;--y0:13%;--x1:95%;--y1:50%;width:clamp(46px,4vw,74px)"></i><i class="slot" data-slot="omp" data-r="-9" style="--x0:47.5%;--y0:86%;--x1:5%;--y1:52%;width:clamp(42px,3.7vw,68px)"></i><i class="slot" data-slot="kimi" data-r="-11" style="--x0:90%;--y0:91%;--x1:max(91%,calc(50% + var(--ww)/2 + 26px));--y1:82%;width:clamp(62px,5.9vw,110px)"></i>
+</div>
+</section>
+<div class="wrap arrive"><p>«cap_agents»</p><a href="https://github.com/jeffer1312/hangar">«badge»</a></div>
 
-<div class="wrap stage">
-«SHOWCASE»
-<p class="sr-only">«alt_hero»</p>
-<a class="hero-meta" href="https://github.com/jeffer1312/hangar">«badge»</a>
+<section class="agents" data-scene="agents" data-mode="drop">
+<div class="wrap">
+<h2 class="mega" data-words>«cli_h»</h2>
+<ul class="floor">«FLOOR»</ul>
+<p class="body">«cli_p»</p>
 </div>
 </section>
 
-<section class="section">
-<div class="wrap compat">
-<p class="kicker">«compat_k»</p>
-<ul class="compat-list" data-reveal>«COMPAT»</ul>
-<p class="dim">«compat_p»</p>
+<section class="pain-sec" data-scene="pain" data-mode="dock" data-pain>
+<div class="wrap">
+<p class="pain">«PAIN_WORDS»</p>
+<div class="ask" data-ask-card>
+<p class="ask-head"><span class="ask-av ag-claude">«AGENT_claude»</span><b>billing-totals</b><span class="roll"><span>«ap_state»</span><span>«state_working»</span></span><i class="dot d-need" data-dot></i></p>
+<p class="ask-q">«ap_q»</p>
+<button type="button" class="opt" data-opt><i class="radio"><svg class="tick" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="1" d="m5 12.5 4.5 4.5L19 7.5"></path></svg></i><span><strong>«ap_o1»</strong><small>«ap_o1d»</small></span></button>
+<button type="button" class="opt" data-opt><i class="radio"><svg class="tick" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="1" d="m5 12.5 4.5 4.5L19 7.5"></path></svg></i><span><strong>«ap_o2»</strong><small>«ap_o2d»</small></span></button>
 </div>
-<div class="wrap news">
-<div class="news-head"><p class="kicker">«nov_k»</p><a class="navlink" href="https://github.com/jeffer1312/hangar/releases">«nov_link» →</a></div>
-<ol class="dec-grid" data-reveal>«NEWS_MONTH»</ol>
 </div>
 </section>
 
-<section class="section">
-<div class="wrap split">
-<div class="stack">
-<h2>«t_h2»</h2>
-<p class="body-lg">«t_p»</p>
-<ul class="points">
-<li><strong>«t_b1h»</strong> <span class="dim">«t_b1»</span></li>
-<li><strong>«t_b2h»</strong> <span class="dim">«t_b2»</span></li>
-<li><strong>«t_b3h»</strong> <span class="dim">«t_b3»</span></li>
-<li><strong>«t_b4h»</strong> <span class="dim">«t_b4»</span></li>
-</ul>
+<section id="celular" class="phones" data-fan>
+<div class="wrap">
+<h2 class="mega" data-words>«p_h2»</h2>
+<div class="fan">
+<div class="fan-win win"><video data-desk muted playsinline preload="metadata" poster="«POSTER_ask»" src="«VIDEO_ask»" aria-label="«ALT_ask»"></video></div>
+<div class="ph ph-l phone"><div class="phone-screen"><img src="«PHONE_ASK»" width="540" height="1110" loading="lazy" alt="«alt_app_new»"></div></div>
+<div class="ph ph-r phone"><div class="phone-screen"><img src="«PHONE_DONE»" width="540" height="1110" loading="lazy" alt="«alt_app_chat»"></div></div>
+<div class="ph ph-c phone"><div class="phone-screen"><video data-phone muted playsinline preload="metadata" poster="«POSTER_phone»" src="«VIDEO_phone»" aria-label="«ALT_phone»"></video><button type="button" class="ask-hit" data-answer aria-label="«ap_o1»"></button></div></div>
 </div>
+<div class="phones-copy">
+<p class="body">«p_p»</p>
+<div><ul class="chips">«CHIPS»</ul><a class="btn btn-quiet" href="#download">«cta_app»</a><p class="note">«p_app»</p></div>
+</div>
+</div>
+</section>
 
-<div class="term">
-<div class="term-bar"><i></i><i></i><i></i><span class="mono">~/code/shop · fish</span></div>
-<div class="term-body term-body-live" data-terminal aria-hidden="true">
-<div data-at="1"><span class="t-dim">~/code/shop $ </span><span class="type" style="--w: 6ch; --n: 6">claude</span></div>
+<section id="recursos" class="ten" data-ten>
+<div class="ten-pin"><div class="wrap ten-grid">
+<h2 class="mega">«f_h2»</h2>
+<ol class="rows">«TEN»</ol>
+</div></div>
+</section>
+
+<section class="stack" data-stack data-solo><div class="wrap">
+<article class="card" style="--n:0"><div class="card-text"><h3>«f1h»</h3><p>«f1»</p></div><div class="card-media" data-tilt><div class="win"><video class="loop" src="«VIDEO_orq»" poster="«POSTER_orq»" muted loop playsinline preload="metadata" aria-label="«alt_orq»"></video></div></div></article>
+<article class="card" style="--n:1"><div class="card-text"><h3>«f2h»</h3><p>«f2»</p></div><div class="card-media" data-tilt><div class="win"><video class="loop" src="«VIDEO_pair»" poster="«POSTER_pair»" muted loop playsinline preload="metadata" aria-label="«ALT_pair»"></video></div></div></article>
+<article class="card" style="--n:2"><div class="card-text"><h3>«f4h»</h3><p>«f4»</p></div><div class="card-media" data-tilt><div class="win browser" data-browser>
+<div class="browser-bar"><span class="browser-url">localhost:5173/checkout</span><span class="browser-badge">«f4_badge»</span></div>
+<div class="browser-page">
+<div class="b-form"><i class="b-title"></i><i class="b-field"></i><i class="b-field b-half"></i><i class="b-field b-half"></i>
+<div class="b-field b-live"><span class="b-type" style="--n:«f4_len»">«f4_fill»</span></div><i class="b-btn"></i></div>
+<div class="b-sum"><i></i><i></i><i></i><b></b></div>
+<svg class="b-cursor" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 7-6.5 2L10 19z" fill="#f7f2ea" stroke="#060410" stroke-width="1.5" stroke-linejoin="round"></path></svg>
+<span class="b-log">fill @e7 "«f4_fill»"</span>
+</div>
+</div></div></article>
+<article class="card" style="--n:3"><div class="card-text"><h3>«f3h»</h3><p>«f3»</p></div><div class="card-media" data-tilt><div class="win"><img src="/assets/media/native-terminal.png" width="1600" height="960" loading="lazy" alt="«alt_term»"></div></div></article>
+</div></section>
+
+<section id="maquinas" class="fleet" data-scene="fleet" data-mode="dock" data-fleet>
+<div class="fleet-run"><div class="fleet-pin"><div class="wrap">
+<h2 class="mega">«m_h2»</h2>
+<div class="tl" data-tl>
+<p class="lane"><b>desktop</b> «m_office»</p><p class="lane"><b>notebook</b> «m_home»</p>
+<span class="tl-link">«m_link»</span>
+<svg class="tl-svg" aria-hidden="true"><path pathLength="1" data-p1></path><path pathLength="1" data-p2></path></svg><i class="packet" data-k1></i><i class="packet" data-k2></i>
+<div class="tl-card tl-send"><p class="tl-who"><i class="slot" data-slot="codex" data-r="0"></i><b>api</b><span>Codex</span></p><p class="tl-text"><span data-type>«m_cmd»</span><i class="tl-caret"></i></p><p class="tl-bar"><span class="tl-to ag-kimi">«AGENT_kimi»notebook::mobile</span><span class="tl-go"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"></path><path d="m6 11 6-6 6 6"></path></svg></span></p></div>
+<div class="tl-card tl-front"><p class="tl-who"><i class="slot" data-slot="claude" data-r="0"></i><b>front</b><span>Claude</span></p><p class="tl-st"><i class="dot d-done"></i>«state_ready»</p></div>
+<div class="tl-card tl-got"><p class="tl-who"><i class="slot" data-slot="kimi" data-r="0"></i><b>mobile</b><span>Kimi</span></p><p class="tl-ok"><svg class="tick" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="1" d="m5 12.5 4.5 4.5L19 7.5"></path></svg>«m_ok»</p><p class="tl-st"><i class="dot d-work"></i>«state_working»</p></div>
+<div class="tl-card tl-docs"><p class="tl-who"><i class="slot" data-slot="pi" data-r="0"></i><b>docs</b><span>Pi</span></p><p class="tl-st"><i class="dot d-need"></i>«state_needs»</p></div>
+<div class="tl-card tl-back"><p class="tl-from">[de: notebook::mobile]</p><p class="tl-ok"><svg class="tick" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="1" d="m5 12.5 4.5 4.5L19 7.5"></path></svg>«m_reply»</p></div>
+</div>
+</div></div></div>
+<div class="wrap fleet-more"><p class="body">«m_p»</p>
+<ul class="notes" data-rise>
+<li><strong>«m_c1h»</strong><span>«m_c1»</span></li>
+<li><strong>«m_c2h»</strong><span>«m_c2»</span></li>
+<li><strong>«m_c3h»</strong><span>«m_c3»</span></li>
+<li><strong>«m_c4h»</strong><span>«m_c4»</span></li>
+<li><strong>«m_c6h»</strong><span>«m_c6»</span></li>
+</ul></div>
+</section>
+
+<section class="baton" data-baton>
+<div class="wrap baton-grid">
+<div class="baton-copy"><h2 class="big" data-words>«b_h»</h2><p class="body">«b_p»</p></div>
+<div class="tracks">
+<div class="track track-full"><span class="track-name">«b_acc1»</span><span class="leds" style="--v:97"></span><span class="track-val">97% · 5h</span></div>
+<button type="button" class="pass" data-pass aria-pressed="false"><span class="pass-arrow" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"></path><path d="m6 13 6 6 6-6"></path></svg></span><span><strong>«b_card_h»</strong><span>«b_card_p»</span></span></button>
+<div class="track track-free"><span class="track-name">«b_acc2»</span><span class="leds" style="--v:18"></span><span class="track-val">18% · 5h</span></div>
+<p class="track-note">«b_reset»</p>
+</div>
+</div>
+</section>
+
+<section class="cli">
+<div class="wrap cli-grid">
+<div class="cli-copy"><h2 class="big" data-words>«t_h2»</h2><p class="body">«t_p»</p>
+<ul class="points" data-rise><li><strong>«t_b1h»</strong> <span>«t_b1»</span></li><li><strong>«t_b2h»</strong> <span>«t_b2»</span></li><li><strong>«t_b3h»</strong> <span>«t_b3»</span></li><li><strong>«t_b4h»</strong> <span>«t_b4»</span></li></ul></div>
+<div data-tilt><div class="term win">
+<p class="term-bar">~/code/shop · fish</p>
+<div class="term-body" data-terminal aria-hidden="true">
+<div data-at="1"><span class="t-dim">~/code/shop $ </span><span class="type" style="--n:6">claude</span></div>
 <div data-at="3" class="pop"><span class="t-ok">✓</span> «term1»</div>
 <div class="term-gap"></div>
 <div data-at="6" class="pop t-dim">«term_away»</div>
@@ -130,278 +195,70 @@ GitHub
 <div data-at="10" class="pop"><span class="t-go">▸ </span>«term3»</div>
 <div class="term-gap"></div>
 <div data-at="13" class="pop t-dim">«term_back»</div>
-<div data-at="15"><span class="t-dim">~ $ </span><span class="type" style="--w: 19ch; --n: 19">tmux attach -t shop</span></div>
+<div data-at="15"><span class="t-dim">~ $ </span><span class="type" style="--n:19">tmux attach -t shop</span></div>
 <div data-at="19" class="pop"><span class="t-ok">✓</span> «term4»</div>
 <div data-at="21"><span class="t-dim">&gt; </span><span class="caret"></span></div>
 </div>
-</div>
-</div>
-</section>
-
-<section id="privacidade" class="section">
-<div class="wrap pv2">
-<div class="pv2-head"><span class="pv2-shield">«LUCIDE:shield-check»</span><h3>«pv_h3»</h3></div>
-<div class="pv2-items" data-reveal>
-<div class="pv2-item" style="--i:0"><span class="dec-tile">«LUCIDE:hard-drive»</span><div><strong>«pv_t1h»</strong><p>«pv_t1»</p></div></div>
-<div class="pv2-item" style="--i:1"><span class="dec-tile">«LUCIDE:arrow-left-right»</span><div><strong>«pv_t2h»</strong><p>«pv_t2»</p></div></div>
-<div class="pv2-item" style="--i:2"><span class="dec-tile">«LUCIDE:toggle-right»</span><div><strong>«pv_t3h»</strong><p>«pv_t3» <a href="«tm_href»">«pv_g2_link»</a></p></div></div>
-<div class="pv2-item" style="--i:3"><span class="dec-tile">«LUCIDE:code-xml»</span><div><strong>«pv_t4h»</strong><p>«pv_t4»</p></div></div>
-</div>
+</div></div>
 </div>
 </section>
 
-<section id="recursos" class="section">
+<section class="gpu">
 <div class="wrap">
-<div class="head">
-<h2>«f_h2»</h2>
-</div>
-
-<div class="grid-2">
-
-<article class="card">
-<div class="card-text">
-<h3>«f1h»</h3>
-<p>«f1»</p>
-</div>
-<div class="card-media">
-<video class="shot loop" src="«VIDEO_orq»" poster="«POSTER_orq»" muted loop playsinline preload="metadata" aria-label="«alt_orq»"></video>
-</div>
-</article>
-
-<article class="card">
-<div class="card-text">
-<h3>«f2h»</h3>
-<p>«f2»</p>
-</div>
-<div class="card-media">
-<video class="shot loop" src="«VIDEO_pair»" poster="«POSTER_pair»" muted loop playsinline preload="metadata" aria-label="«alt_group»"></video>
-</div>
-</article>
-
-<article class="card">
-<div class="card-text">
-<h3>«f3h»</h3>
-<p>«f3»</p>
-</div>
-<div class="card-media">
-<img class="shot" src="/assets/media/native-terminal.png" width="1600" height="960" loading="lazy" alt="«alt_term»">
-</div>
-</article>
-
-<article class="card">
-<div class="card-text">
-<h3>«f4h»</h3>
-<p>«f4»</p>
-</div>
-<div class="card-media">
-<div class="browser-bar">
-<span class="browser-url">localhost:5173/checkout</span>
-<span class="state working mono">«f4_badge»</span>
-</div>
-<div class="browser-page">
-<div class="browser-title"></div>
-<div class="browser-field"></div>
-<div class="browser-field"></div>
-<div class="browser-field field">
-<span class="typing" style="--w: «f4_len»ch; --n: «f4_len»">«f4_fill»</span>
-<svg class="agent-cursor" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 7-6.5 2L10 19z" fill="#e6e0e2" stroke="#0c0a11" stroke-width="1.5" stroke-linejoin="round"></path></svg>
-</div>
-<span class="browser-log mono">fill @e7 "«f4_fill»"</span>
-<div class="browser-btn"></div>
-</div>
-</div>
-</article>
-
-</div>
-
-<article class="card baton">
-<div class="baton-copy">
-<h3>«b_h»</h3>
-<p class="dim">«b_p»</p>
-</div>
-<div class="baton-side">
-<div class="quota">
-<div class="quota-row quota-full"><span class="quota-name">«b_acc1»</span><span class="quota-track"><span class="quota-fill grow" style="width: 97%"></span></span><span class="quota-val">97% · 5h</span></div>
-<div class="quota-row quota-free"><span class="quota-name">«b_acc2»</span><span class="quota-track"><span class="quota-fill grow" style="width: 18%"></span></span><span class="quota-val">18% · 5h</span></div>
-<div class="mono">«b_reset»</div>
-</div>
-<div class="baton-card">
-<strong><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg>«b_card_h»</strong>
-<div class="dim">«b_card_p»</div>
-</div>
-</div>
-</article>
-
-<article class="card integ">
-<div class="baton-copy">
-<h3>«in_h»</h3>
-<p class="dim">«in_p»</p>
-<ul class="logos"><li><svg fill="#EA4335" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M24 5.457v13.909c0 .904-.732 1.636-1.636 1.636h-3.819V11.73L12 16.64l-6.545-4.91v9.273H1.636A1.636 1.636 0 0 1 0 19.366V5.457c0-2.023 2.309-3.178 3.927-1.964L5.455 4.64 12 9.548l6.545-4.91 1.528-1.145C21.69 2.28 24 3.434 24 5.457z"/></svg><span>Gmail</span></li><li><svg fill="#4285F4" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12.01 1.485c-2.082 0-3.754.02-3.743.047.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z"/></svg><span>Drive</span></li><li><svg fill="#4285F4" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M18.316 5.684H24v12.632h-5.684V5.684zM5.684 24h12.632v-5.684H5.684V24zM18.316 5.684V0H1.895A1.894 1.894 0 0 0 0 1.895v16.421h5.684V5.684h12.632zm-7.207 6.25v-.065c.272-.144.5-.349.687-.617s.279-.595.279-.982c0-.379-.099-.72-.3-1.025a2.05 2.05 0 0 0-.832-.714 2.703 2.703 0 0 0-1.197-.257c-.6 0-1.094.156-1.481.467-.386.311-.65.671-.793 1.078l1.085.452c.086-.249.224-.461.413-.633.189-.172.445-.257.767-.257.33 0 .602.088.816.264a.86.86 0 0 1 .322.703c0 .33-.12.589-.36.778-.24.19-.535.284-.886.284h-.567v1.085h.633c.407 0 .748.109 1.02.327.272.218.407.499.407.843 0 .336-.129.614-.387.832s-.565.327-.924.327c-.351 0-.651-.103-.897-.311-.248-.208-.422-.502-.521-.881l-1.096.452c.178.616.505 1.082.977 1.401.472.319.984.478 1.538.477a2.84 2.84 0 0 0 1.293-.291c.382-.193.684-.458.902-.794.218-.336.327-.72.327-1.149 0-.429-.115-.797-.344-1.105a2.067 2.067 0 0 0-.881-.689zm2.093-1.931l.602.913L15 10.045v5.744h1.187V8.446h-.827l-2.158 1.557zM22.105 0h-3.289v5.184H24V1.895A1.894 1.894 0 0 0 22.105 0zm-3.289 23.5l4.684-4.684h-4.684V23.5zM0 22.105C0 23.152.848 24 1.895 24h3.289v-5.184H0v3.289z"/></svg><span>Agenda</span></li><li><svg fill="#E01E5A" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zM6.313 15.165a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313zM8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zM8.834 6.313a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312zM18.956 8.834a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zM17.688 8.834a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312zM15.165 18.956a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zM15.165 17.688a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z"/></svg><span>Slack</span></li><li><svg fill="#e6e0e2" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><span>GitHub</span></li><li><svg fill="#F38020" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268zm2.7568-5.5634c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727"/></svg><span>Cloudflare</span></li><li><svg fill="#25D366" aria-hidden="true" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z"/></svg><span>WhatsApp</span></li></ul>
-</div>
-<div class="baton-side">
-<video class="shot loop wa-video" src="«VIDEO_wa»" poster="«POSTER_wa»" muted loop playsinline preload="metadata" aria-label="«alt_wa»"></video>
-</div>
-</article>
-
-<div class="grid-2 news-cards">
-«NEWS_CARDS»
-</div>
-
-<div class="feat-grid" data-reveal>
-«SMALL»
-</div>
-</div>
-</section>
-
-<section id="maquinas" class="section">
-<div class="wrap">
-<div class="head-split">
-<div class="head">
-<h2>«m_h2»</h2>
-</div>
-<p class="body-lg">«m_p»</p>
-</div>
-
-<div class="machines">
-<div class="machine">
-<div class="machine-head">
-<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>
-<span>desktop</span>
-<span class="mono">«m_office»</span>
-</div>
-<div class="rows">
-<div class="row arrive late"><span class="state working">api</span><span class="row-meta">«state_working» · Codex</span></div>
-<div class="row"><span class="state ready">front</span><span class="row-meta">«state_ready» · Claude</span></div>
-</div>
-</div>
-
-<!-- hide-md: abaixo de ~910px a linha não cabe entre os dois cards e fica órfã ao lado do primeiro -->
-<div class="link hide-md" aria-hidden="true">
-<div class="link-line"><span class="packet"></span><span class="packet back"></span></div>
-<span class="mono">«m_link»</span>
-</div>
-
-<div class="machine">
-<div class="machine-head">
-<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="11" rx="2"></rect><path d="M2 19h20"></path></svg>
-<span>notebook</span>
-<span class="mono">«m_home»</span>
-</div>
-<div class="rows">
-<div class="row arrive"><span class="state working">mobile</span><span class="row-meta">«state_working» · Kimi</span></div>
-<div class="row"><span class="state needs">docs</span><span class="row-meta">«state_needs» · Pi</span></div>
-</div>
-</div>
-</div>
-
-<div class="term">
-<div class="term-body">
-<div><span class="t-dim">desktop $</span> hangar-send notebook::mobile "«m_cmd»"</div>
-<div><span class="t-ok">✓</span> «m_ok»</div>
-<div><span class="t-dim">[de: notebook::mobile]</span> «m_reply»</div>
-</div>
-</div>
-
-<div class="cols-4">
-<div class="col"><strong>«m_c1h»</strong><span>«m_c1»</span></div>
-<div class="col"><strong>«m_c2h»</strong><span>«m_c2»</span></div>
-<div class="col"><strong>«m_c3h»</strong><span>«m_c3»</span></div>
-<div class="col"><strong>«m_c4h»</strong><span>«m_c4»</span></div>
-<div class="col"><strong>«m_c6h»</strong><span>«m_c6»</span></div>
-</div>
-</div>
-</section>
-
-<section class="section">
-<div class="wrap">
-<div class="head-split">
-<div class="head">
-<h2>«n_h2»</h2>
-</div>
-<p class="body-lg">«n_p»</p>
-</div>
+<h2 class="mega" data-words>«n_h2»</h2>
+<div class="gpu-grid"><p class="body">«n_p»</p>
+<div class="race" data-race>
+<div class="race-head"><h3>«bn_h»</h3><button type="button" class="replay" data-replay aria-label="«replay»"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"></path><path d="M3 4v5h5"></path></svg></button></div>
+«BENCH»
+<p class="note">«bn_how»</p>
+</div></div>
 <div class="figs">
-<figure class="fig">
-<div class="fig-shot"><img class="shot" src="/assets/media/group.jpg" width="1592" height="952" loading="lazy" alt="«alt_group»"></div>
-<figcaption><strong>«n_c1h»</strong> «n_c1»</figcaption>
-</figure>
-<figure class="fig">
-<div class="fig-shot"><img class="shot" src="/assets/media/costs-chart.jpg" width="1592" height="952" loading="lazy" alt="«alt_costs»"></div>
-<figcaption><strong>«n_c2h»</strong> «n_c2»</figcaption>
-</figure>
-</div>
-<div class="bench">
-<h3>«bn_h»</h3>
-<div class="bench-rows" data-reveal>«BENCH»</div>
-<p class="bench-how">«bn_how»</p>
+<figure><div class="win" data-zoom><img src="/assets/media/group.jpg" width="1592" height="952" loading="lazy" alt="«alt_group»"></div><figcaption><strong>«n_c1h»</strong> «n_c1»</figcaption></figure>
+<figure><div class="win" data-zoom><img src="/assets/media/costs-chart.jpg" width="1592" height="952" loading="lazy" alt="«alt_costs»"></div><figcaption><strong>«n_c2h»</strong> «n_c2»</figcaption></figure>
 </div>
 </div>
 </section>
 
-<section id="celular" class="section">
-<div class="wrap phone-panel">
-<div class="stack">
-<h2>«p_h2»</h2>
-<p class="body-lg">«p_p»</p>
-<p class="dim">«p_app»</p>
-<p class="phone-list">«p_chips»</p>
-<a class="btn btn-ghost" href="#download" style="align-self: flex-start">«cta_app»</a>
-</div>
-<div class="phone-wrap">
-<div class="phone">
-<div class="phone-screen">
-<img class="shot" src="/assets/media/mobile-ask-question.png" width="390" height="844" loading="lazy" alt="«alt_phone»">
-</div>
-<div class="notif" aria-hidden="true">
-<span class="notif-ic"><svg width="16" height="16" viewBox="0 0 200 200"><g transform="translate(0,16)" fill="none" stroke="currentColor" stroke-width="17" stroke-linecap="round"><path d="M 33.49 132.44 A 74 74 0 1 1 166.51 132.44"></path><path d="M 56.96 109.15 A 44 44 0 1 1 143.04 109.15"></path></g></svg></span>
-<span class="notif-text"><strong class="state needs">checkout-review</strong><span>«notif»</span></span>
-</div>
-</div>
-</div>
+<section class="integ">
+<div class="wrap integ-grid">
+<div class="integ-copy"><h2 class="big" data-words>«in_h»</h2><p class="body">«in_p»</p><ul class="dock" data-dock><li><svg fill="#EA4335" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M24 5.457v13.909c0 .904-.732 1.636-1.636 1.636h-3.819V11.73L12 16.64l-6.545-4.91v9.273H1.636A1.636 1.636 0 0 1 0 19.366V5.457c0-2.023 2.309-3.178 3.927-1.964L5.455 4.64 12 9.548l6.545-4.91 1.528-1.145C21.69 2.28 24 3.434 24 5.457z"/></svg><span>Gmail</span></li><li><svg fill="#4285F4" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12.01 1.485c-2.082 0-3.754.02-3.743.047.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z"/></svg><span>Drive</span></li><li><svg fill="#4285F4" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M18.316 5.684H24v12.632h-5.684V5.684zM5.684 24h12.632v-5.684H5.684V24zM18.316 5.684V0H1.895A1.894 1.894 0 0 0 0 1.895v16.421h5.684V5.684h12.632zm-7.207 6.25v-.065c.272-.144.5-.349.687-.617s.279-.595.279-.982c0-.379-.099-.72-.3-1.025a2.05 2.05 0 0 0-.832-.714 2.703 2.703 0 0 0-1.197-.257c-.6 0-1.094.156-1.481.467-.386.311-.65.671-.793 1.078l1.085.452c.086-.249.224-.461.413-.633.189-.172.445-.257.767-.257.33 0 .602.088.816.264a.86.86 0 0 1 .322.703c0 .33-.12.589-.36.778-.24.19-.535.284-.886.284h-.567v1.085h.633c.407 0 .748.109 1.02.327.272.218.407.499.407.843 0 .336-.129.614-.387.832s-.565.327-.924.327c-.351 0-.651-.103-.897-.311-.248-.208-.422-.502-.521-.881l-1.096.452c.178.616.505 1.082.977 1.401.472.319.984.478 1.538.477a2.84 2.84 0 0 0 1.293-.291c.382-.193.684-.458.902-.794.218-.336.327-.72.327-1.149 0-.429-.115-.797-.344-1.105a2.067 2.067 0 0 0-.881-.689zm2.093-1.931l.602.913L15 10.045v5.744h1.187V8.446h-.827l-2.158 1.557zM22.105 0h-3.289v5.184H24V1.895A1.894 1.894 0 0 0 22.105 0zm-3.289 23.5l4.684-4.684h-4.684V23.5zM0 22.105C0 23.152.848 24 1.895 24h3.289v-5.184H0v3.289z"/></svg><span>Agenda</span></li><li><svg fill="#E01E5A" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zM6.313 15.165a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313zM8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zM8.834 6.313a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312zM18.956 8.834a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zM17.688 8.834a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312zM15.165 18.956a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zM15.165 17.688a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z"/></svg><span>Slack</span></li><li><svg fill="#e6e0e2" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><span>GitHub</span></li><li><svg fill="#F38020" aria-hidden="true" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268zm2.7568-5.5634c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727"/></svg><span>Cloudflare</span></li><li><svg fill="#25D366" aria-hidden="true" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z"/></svg><span>WhatsApp</span></li></ul></div>
+<div class="integ-media win" data-tilt><video class="loop" data-wa src="«VIDEO_wa»" poster="«POSTER_wa»" muted loop playsinline preload="metadata" aria-label="«alt_wa»"></video></div>
 </div>
 </section>
 
-<section id="como" class="section">
+<section class="more">
 <div class="wrap">
-<div class="head">
-<h2>«h_h2»</h2>
-</div>
-<ol class="steps">
-<li class="step"><span class="mono">01</span><h3>«h_s1h»</h3><p>«h_s1»</p></li>
-<li class="step"><span class="mono">02</span><h3>«h_s2h»</h3><p>«h_s2»</p></li>
-<li class="step"><span class="mono">03</span><h3>«h_s3h»</h3><p>«h_s3»</p></li>
-</ol>
-</div>
-</section>
-
-<section id="faq" class="section">
-<div class="wrap faq-wrap">
-<div class="head"><h2>«faq_h2»</h2></div>
-<div class="faq">
-«FAQ»
+<ul class="index" data-spot data-rise>«SMALL»</ul>
+<div class="clips" data-spot data-solo>«NEWS_CARDS»</div>
+<div class="board">
+<div class="board-head"><h3>«nov_k»</h3><a class="link" href="https://github.com/jeffer1312/hangar/releases">«nov_link» →</a></div>
+<ol data-rise>«NEWS_MONTH»</ol>
 </div>
 </div>
 </section>
 
-<section id="download" class="section">
+<section id="privacidade" class="priv">
 <div class="wrap">
-<div class="center">
-<h2>«d_h2»</h2>
-<p class="body-lg">«d_p»</p>
-<a class="tutorial-link" href="#tutorials">«tutorials_link» <span aria-hidden="true">↓</span></a>
+<h2 class="mega" data-words>«pv_h3»</h2>
+<ul data-rise><li>«LUCIDE:hard-drive»<strong>«pv_t1h»</strong><p>«pv_t1»</p></li><li>«LUCIDE:arrow-left-right»<strong>«pv_t2h»</strong><p>«pv_t2»</p></li><li>«LUCIDE:toggle-right»<strong>«pv_t3h»</strong><p>«pv_t3» <a class="link" href="«tm_href»">«pv_g2_link»</a></p></li><li>«LUCIDE:code-xml»<strong>«pv_t4h»</strong><p>«pv_t4»</p></li></ul>
 </div>
+</section>
 
-<div class="dl-grid">
+<section id="como" class="steps-sec" data-steps>
+<div class="wrap">
+<h2 class="mega" data-words>«h_h2»</h2>
+<ol class="steps"><li><i class="step-dot">1</i><h3>«h_s1h»</h3><p>«h_s1»</p></li><li><i class="step-dot">2</i><h3>«h_s2h»</h3><p>«h_s2»</p></li><li><i class="step-dot">3</i><h3>«h_s3h»</h3><p>«h_s3»</p></li></ol>
+</div>
+</section>
+
+<section id="download" class="dl-sec">
+<div class="wrap">
+<div class="head-split"><h2 class="mega" data-words>«d_h2»</h2><div><p class="body">«d_p»</p><a class="link" href="#tutorials">«tutorials_link» <span aria-hidden="true">↓</span></a></div></div>
+<div class="dl-grid" data-spot>
 «DOWNLOADS»
 </div>
-<div class="fine">
-<p>«d_alt»</p>
-<p>«d_req»</p>
-</div>
-<div class="center cli-head">
-<h3>«d_cli»</h3>
-<p>«d_cli_p»</p>
-</div>
+<div class="fine"><p>«d_alt»</p><p>«d_req»</p></div>
+<div class="cli-block"><div><h3>«d_cli»</h3><p class="body">«d_cli_p»</p></div>
 <div class="install" data-install>
 <div class="install-tabs" role="tablist" aria-label="«d_h2»">
 <button type="button" role="tab" class="inst-tab" data-os="unix" aria-selected="true" tabindex="0" aria-controls="install-cmd">Linux · macOS</button>
@@ -418,14 +275,12 @@ GitHub
 </div>
 </div>
 </div>
+</div>
 </section>
 
-<section class="section" id="tutorials" aria-labelledby="tutorials-title">
+<section id="tutorials" class="tuts" aria-labelledby="tutorials-title">
 <div class="wrap">
-<div class="head">
-<h2 id="tutorials-title">«tutorials_heading»</h2>
-<p class="body-lg">«tutorials_intro»</p>
-</div>
+<div class="head-split"><h2 id="tutorials-title" class="big" data-words>«tutorials_heading»</h2><p class="body">«tutorials_intro»</p></div>
 <ol class="tutorial-list">
 <li>
 <a class="tutorial" id="tutorial-install" href="/assets/media/tutorials/install-v1-horizontal.mp4" data-vertical="/assets/media/tutorials/install-v1-vertical.mp4" data-cover="/assets/media/tutorials/install-v1-vertical.webp" aria-haspopup="dialog">
@@ -471,36 +326,35 @@ GitHub
 </div>
 </section>
 
-<section class="closing">
-<svg width="64" height="64" viewBox="0 0 200 200" aria-hidden="true"><g transform="translate(0,16)" fill="none" stroke="currentColor" stroke-width="13" stroke-linecap="round">«HANGAR_ARCS»</g></svg>
-<h2>«close_h2»</h2>
-<div class="actions">
-<a class="btn btn-primary" href="#download">«cta_main»</a>
-<a class="btn btn-ghost" href="https://github.com/jeffer1312/hangar">«cta_star»</a>
-</div>
+<section id="faq" class="faq-sec">
+<div class="wrap faq-grid"><h2 class="big" data-words>«faq_h2»</h2><div class="faq">
+«FAQ»
+</div></div>
+</section>
+
+<section class="closing" data-scene="closing" data-mode="drop" data-closing>
+<div class="wrap"><h2 class="mega" data-words>«close_h2»</h2>
+<div class="actions"><a class="btn" href="#download">«cta_main»</a><a class="btn btn-quiet" href="https://github.com/jeffer1312/hangar">«cta_star»</a></div></div>
+<div class="barn"><img class="barn-off" src="/assets/media/hangar-night.webp" loading="lazy" alt="«alt_barn»"><img class="barn-on" src="/assets/media/hangar-night.webp" loading="lazy" alt="">
+<ul class="bays"><li><i class="slot" data-slot="pi" data-r="0"></i></li><li><i class="slot" data-slot="claude" data-r="0"></i></li><li><i class="slot" data-slot="antigravity" data-r="0"></i></li><li><i class="slot" data-slot="codex" data-r="0"></i></li><li><i class="slot" data-slot="kimi" data-r="0"></i></li><li><i class="slot" data-slot="omp" data-r="0"></i></li></ul></div>
 </section>
 </main>
 
 <footer class="site-foot">
 <div class="wrap foot-row">
 <div class="foot-info">
-<span class="brand">
-<svg width="20" height="20" viewBox="0 0 200 200" aria-hidden="true"><g transform="translate(0,16)" fill="none" stroke="currentColor" stroke-width="17" stroke-linecap="round"><path d="M 33.49 132.44 A 74 74 0 1 1 166.51 132.44"></path><path d="M 56.96 109.15 A 44 44 0 1 1 143.04 109.15"></path></g></svg>
-Hangar
-</span>
+<span class="brand"><svg width="22" height="22" viewBox="0 0 200 200" aria-hidden="true"><g transform="translate(0,16)" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round">«HANGAR_ARCS»</g></svg>Hangar</span>
 <p>«disclaimer»</p>
 <p class="foot-sponsor">«sponsored_by» <a class="sponsor-logo" href="https://pmedico.com" aria-label="Promedico"><span class="sponsor-mark"></span></a></p>
 </div>
 <div class="foot-links">
-<a class="navlink" href="#tutorials">«tutorials»</a>
-<a class="navlink" href="https://github.com/jeffer1312/hangar">GitHub</a>
-<a class="navlink" href="https://github.com/jeffer1312/hangar/releases">Releases</a>
-<a class="navlink" href="https://github.com/jeffer1312/hangar/blob/main/docs/USAGE.md">«docs»</a>
-<a class="navlink" href="https://github.com/jeffer1312/hangar/blob/main/LICENSE">«license»</a>
+<a href="#tutorials">«tutorials»</a>
+<a href="https://github.com/jeffer1312/hangar">GitHub</a>
+<a href="https://github.com/jeffer1312/hangar/releases">Releases</a>
+<a href="https://github.com/jeffer1312/hangar/blob/main/docs/USAGE.md">«docs»</a>
+<a href="https://github.com/jeffer1312/hangar/blob/main/LICENSE">«license»</a>
 </div>
 </div>
 </footer>
-
-</div>
 </body>
 </html>
