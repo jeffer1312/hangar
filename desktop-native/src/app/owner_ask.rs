@@ -30,6 +30,7 @@ impl Hangar {
             .child(div().flex_1())
             .when(acts, |el| el.child(chrome::icon_button("owner-ask-dismiss", IconName::Close, tr_shared("owner_ask_dismiss", &[]), cx)
                 .on_click(cx.listener(move |this, _, _, cx| if let Some(key) = this.selected_key() {
+                    this.owner_ask_armed = None;
                     this.write(Target::new(&key.server, &key.name), Write::DismissAsk(at), cx);
                 }))));
         let body = div().flex().flex_wrap().items_center().gap(px(8.))
@@ -42,6 +43,36 @@ impl Hangar {
     /// A resposta que não saiu libera os botões.
     fn owner_ask_answered(&self, key: &SessionKey, at: f64) -> bool {
         self.owner_ask_answered.get(key) == Some(&at) && !matches!(self.delivery.outcome(key), Some(SendOutcome::Rejected(_) | SendOutcome::Uncertain))
+    }
+
+    /// O pedido que o Enter responde agora, com a recomendada: só com envio possível, a caixa vazia e nada em curso nela.
+    fn ask_for_enter(&self, cx: &App) -> Option<(SessionKey, f64, String)> {
+        let key = self.selected_key().filter(|_| !self.in_tab_preview && self.can_send())?;
+        let ask = self.owner_ask_here(true)?;
+        let reply = ask.replies.last()?;
+        let dictating = self.dictation.recording() || self.dictation.processing() || self.dictation.send_pending();
+        let busy = dictating || self.confirm.is_some() || self.queue_edit_active() || self.uploading.contains_key(&key) || self.has_context_refs(&key)
+            || self.attachments.get(&key).is_some_and(|list| !list.is_empty()) || self.delivery.pending(&key)
+            || self.stopping.contains(&key) || self.send_over_field();
+        let free = !busy && !self.owner_ask_answered(&key, ask.at) && self.owner_ask_typed.get(&key) != Some(&ask.at) && self.composer.read(cx).value().is_empty();
+        free.then(|| (key, ask.at, reply.clone()))
+    }
+
+    /// O primeiro Enter mostra no campo a recomendada, e o segundo a envia. Direto, ele aprovaria um pedido que chegou no instante
+    /// da tecla. `false` deixa o Enter seguir o caminho de sempre.
+    pub(super) fn enter_on_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let armed = self.owner_ask_armed.take();
+        let Some(next) = self.ask_for_enter(cx) else { return false };
+        if self.enter_repeat { self.owner_ask_armed = armed; }
+        else if armed.as_ref() == Some(&next) { self.answer_owner_ask(next.2, next.1, window, cx); }
+        else { self.owner_ask_armed = Some(next); }
+        self.redraw(panes::Area::Bottom, cx);
+        true
+    }
+
+    /// Confere tudo de novo: entre os dois Enter o pedido pode mudar ou o envio deixar de ser possível.
+    pub(super) fn owner_ask_armed_reply(&self, cx: &App) -> Option<String> {
+        self.ask_for_enter(cx).filter(|next| self.owner_ask_armed.as_ref() == Some(next)).map(|(_, _, reply)| reply)
     }
 
     /// Só a resposta pronta sai: o rascunho e os anexos do campo ficam onde estão.

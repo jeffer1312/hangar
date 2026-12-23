@@ -9885,6 +9885,10 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
   merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.
+- **Mescla quem tem escrita (23/12/2026).** A `main` não exige aprovação (`required_approving_review_count: 0`), então
+  a `pr-review-auto` mescla com permissão `WRITE`, `MAINTAIN` ou `ADMIN`, sem `--admin`. Antes ela só mesclava com
+  `ADMIN` e, nas outras contas, dizia que o PR pronto esperava um administrador.
+  PR com regra em `## Regras alteradas` espera o OK da pessoa antes do merge, em qualquer permissão.
 - **CodeRabbit sem cota (06/12/2026).** Check NEUTRAL por falta de cota não segura o merge: a revisão local do head
   vale no lugar dele, sem esperar a cota voltar. A espera anterior está em
   [superado.md](superado.md#espera-pela-cota-do-coderabbit-05-a-06122026).
@@ -10386,6 +10390,15 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
 - **A pergunta aparece ao entrar na sessão.** Nativo e Expo desenham o pedido dentro da caixa de mensagem: o texto, até três respostas
   prontas (`replies`, 60 caracteres cada) e o X. Antes, o `reason` só saía na lista e no aviso: o dono abria a sessão marcada e achava
   mensagens internas, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
+- **Pedido sem `replies` é aceito, e o retorno traz `hint` lembrando as respostas prontas para o próximo** (23/12/2026). No primeiro dia nenhum pedido
+  conferido nas conversas desta máquina trouxe `replies`: o `hangar-send --avisar` nem tinha como mandar, e a caixa saía sem os botões
+  do desenho aprovado. Agora há `--reply`. Não é recusa porque há pergunta aberta, sem resposta curta, e o pedido recusado se perderia.
+  A dica não manda repetir: o dono pode ter acabado de responder ou dispensar, e a repetição reabriria o pedido.
+- **No desktop, dois Enter com a caixa vazia enviam a recomendada** (a última): o primeiro só a mostra no lugar do texto de exemplo.
+  Um Enter só aprovaria sem querer: pedido que chegou no instante da tecla, cartão de permissão aberto, resposta contrária que ainda não
+  saiu da lista. Ela não vira rascunho, que sobraria no campo depois de o pedido mudar e iria ao grupo com esse envio ligado. Digitar,
+  apertar Esc, trocar de conversa ou chegar outro pedido recomeça a conta. Quem já mandou mensagem com o pedido aberto só o responde pelo botão.
+  A tecla presa não conta; no X11, que não marca a repetição, vale o soltar da tecla.
 - **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. O `at` evita
   dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora. As opções em letras da mesma resposta também deixam de marcar
   a sessão, senão a marca voltaria por baixo do pedido dispensado; a resposta seguinte volta a contar.

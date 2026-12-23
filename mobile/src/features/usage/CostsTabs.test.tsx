@@ -64,7 +64,7 @@ import { CostsWeekTab } from './CostsWeekTab';
 import { CostsSpendTab } from './CostsSpendTab';
 import { CostsWhoTab } from './CostsWhoTab';
 import { CostsCompareTab } from './CostsCompareTab';
-import { dayMonth } from './WeekLimit';
+import { dayAndHour, dayMonth } from './WeekLimit';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -640,6 +640,20 @@ it('semana com a % guardada abre nas duas linhas e diz quanto rendeu cada 1%', a
   expect(card.querySelector(`[role="image"][aria-label="${m.custos_semana_esta()}: 70%. ${m.custos_semana_passada()}: 40%"]`)).toBeTruthy();
   expect(card.querySelectorAll('polyline')).toHaveLength(2);
   expect(card.textContent).toContain(m.custos_semana_rendeu_titulo());
+});
+
+it('reset dado no meio da semana fica marcado na curva, na % somada e na linha da conta', async () => {
+  fakeWeekClock();
+  useServers.setState({ servers: [a] });
+  const ts = felizardo.inicio_ts + 86400;
+  net.week.mockResolvedValue({ usd_brl: null, maquinas: [{ id: 'a', estado: 'ok' }], contas: [{ ...compared([[40, 100e6, 60]]), pct: 3, history: [[ts - 3600, 99], [ts, 0]], resets: [[ts, 99, 0]] }] });
+  await render(CostsWeekTab);
+  const card = panel(m.custos_semana_titulo())!.parentElement!;
+  expect(card.querySelector(`[role="image"][aria-label$="${m.custos_reset_em({ quando: dayAndHour(ts) })}"]`)).toBeTruthy();
+  expect(card.querySelector(`[aria-label^="${m.custos_semana_unid_pct()}, "]`)?.getAttribute('aria-label')).toContain(m.custos_reset_soma({ antes: '99%', depois: '3%' }));
+  const row = [...node.querySelectorAll<HTMLButtonElement>('button[aria-label]')].find((item) => item.getAttribute('aria-label')!.endsWith(m.custos_reset_em({ quando: dayMonth(ts) })))!;
+  await act(async () => row.click());
+  expect(node.querySelector(`[role="image"][aria-label*="${m.custos_reset_ate_ali({ pct: '99%' })}"]`)).toBeTruthy();
 });
 
 it('para onde vai o dólar e o cache conservam custos, percentuais e economia; áreas saem ordenadas', async () => {

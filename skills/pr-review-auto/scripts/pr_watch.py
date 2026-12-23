@@ -17,7 +17,7 @@ from pathlib import Path
 QUERY = """
 query($o:String!,$r:String!,$n:Int!){viewer{login}
  repository(owner:$o,name:$r){viewerPermission pullRequest(number:$n){
-  state isDraft mergeable headRefOid url
+  state isDraft mergeable mergeStateStatus headRefOid url
   reviewThreads(first:100){totalCount nodes{id isResolved isOutdated path line
    root:comments(first:1){nodes{databaseId}}
    comments(last:1){nodes{databaseId author{login} url body}}}}
@@ -116,7 +116,7 @@ def snapshot(me, pr):
             checks.append((name, st))
     return {
         "head": head, "state": pr["state"], "draft": pr["isDraft"], "mergeable": pr["mergeable"],
-        "coderabbit": coderabbit, "threads": threads, "me": me,
+        "blocked": pr["mergeStateStatus"] == "BLOCKED", "coderabbit": coderabbit, "threads": threads, "me": me,
         "taken_over_by": taken_over_by,
         "viewer_permission": pr.get("viewerPermission"),
         "reviews_on_head": reviews, "bot_comments": bot_comments[-3:],
@@ -136,6 +136,16 @@ def wake_signature(s):
         "bot_comments": [c["id"] for c in s["bot_comments"]],
     }
     return hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+
+def ready_signature(s):
+    """The state one `ready` stands for: any change here announces it again."""
+    return wake_signature(s) + json.dumps(
+        [s["pending"], s["mergeable"], len(s["threads"]), s["viewer_permission"], s["blocked"]])
+
+
+def held_ready_file(owner, repo, pr):
+    return Path.home() / ".cache" / "hangar-pr-watch" / f"{owner}_{repo}_{pr}.held-ready"
 
 
 def local_review_file(owner, repo, pr):
@@ -163,7 +173,7 @@ def ready(s, reviewed_head):
     # local review replaces it. Any other skip (a draft, say) still waits for CodeRabbit.
     sem_revisao = s["coderabbit"] == "NEUTRAL" or (s["coderabbit"] == "SKIPPED" and filtered_out(s))
     reviewed = s["coderabbit"] == "SUCCESS" or (sem_revisao and reviewed_head == s["head"])
-    return (s["state"] == "OPEN" and not s["draft"] and s["mergeable"] == "MERGEABLE"
+    return (s["state"] == "OPEN" and not s["draft"] and not s["taken_over_by"] and s["mergeable"] == "MERGEABLE"
             and reviewed and not s["threads"] and not s["failed"] and not s["pending"])
 
 
@@ -192,7 +202,9 @@ def watch(a, owner, repo):
     save_state(state_file, st)
 
     window_end = time.time() + a.window
-    failures, stable_since, stable_sig, ready_sent = 0, 0.0, None, st.get("ready_sent")
+    failures, stable_since, stable_sig, ready_sent = 0, 0.0, None, None
+    if not a.reset:
+        ready_sent = load_state(held_ready_file(owner, repo, a.pr)).get("signature")
     while True:
         now = time.time()
         if now - st["started"] > a.duration:
@@ -242,17 +254,14 @@ def watch(a, owner, repo):
             st["bot_tails"] = tails
             save_state(state_file, st)
 
-        full = sig + json.dumps([s["pending"], s["mergeable"], len(s["threads"]), s["viewer_permission"]])
+        full = ready_signature(s)
         is_ready = ready(s, locally_reviewed_head(owner, repo, a.pr))
         if is_ready:
             if full != stable_sig:
                 stable_sig, stable_since = full, now
             elif now - stable_since >= a.stable and ready_sent != full:
-                # Kept on disk only for non-admins, whose watch keeps running after telling the user.
+                # Not kept on disk: a re-armed watch announces it again unless the agent held it (--hold-ready).
                 ready_sent = full
-                if s["viewer_permission"] != "ADMIN":
-                    st["ready_sent"] = full
-                    save_state(state_file, st)
                 emit({"event": "ready", "pr": a.pr, "head": s["head"], "url": s["url"]})
         else:
             stable_sig = None
@@ -270,6 +279,8 @@ def main():
     ap.add_argument("--reset", action="store_true", help="forget the saved state and emit the current snapshot")
     ap.add_argument("--once", action="store_true", help="print the current snapshot and exit")
     ap.add_argument("--mark-local-review", metavar="HEAD", help="record that a local review covered this head and exit")
+    ap.add_argument("--hold-ready", action="store_true",
+                    help="the PR stays unmerged for now: do not announce this same ready state again, and exit")
     a = ap.parse_args()
     if not a.repo:
         out = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
@@ -285,6 +296,11 @@ def main():
         marker = local_review_file(owner, repo, a.pr)
         marker.parent.mkdir(parents=True, exist_ok=True)
         save_state(marker, {"head": a.mark_local_review})
+        return
+    if a.hold_ready:
+        marker = held_ready_file(owner, repo, a.pr)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        save_state(marker, {"signature": ready_signature(snapshot(*fetch(owner, repo, a.pr)))})
         return
     if a.once:
         s = snapshot(*fetch(owner, repo, a.pr))

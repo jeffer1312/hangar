@@ -680,6 +680,23 @@ impl Hangar {
                 segmented("tabs-detail", &[tr("settings_sidebar_compact"), tr("settings_tabs_full")], a.tabs_full as usize, tabs_nav,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_full = index == 1; this.apply_appearance(next, true, cx); }, cx),
                 true))
+            .child(self.line("settings_tab_width", Some(tr("settings_tab_width_hint")), tabs_nav, {
+                const WIDTHS: [appearance::TabWidth; 3] = [appearance::TabWidth::Classic, appearance::TabWidth::Auto, appearance::TabWidth::Custom];
+                // Na caixa ao vivo o campo desce para a linha de baixo, e as três opções avançam sobre o recuo: não cabem sem ele.
+                div().min_w_0().flex().when(live, |el| el.flex_wrap().ml(px(-24.))).items_center().gap_2()
+                    .child(segmented("tab-width", &[tr("settings_tab_width_classic"), tr("settings_tab_width_auto"), tr("settings_tab_width_custom")],
+                        WIDTHS.iter().position(|w| *w == a.tab_width).unwrap_or(0), tabs_nav,
+                        |this: &mut Hangar, index, window: &mut Window, cx| {
+                            let mut next = appearance::get();
+                            next.tab_width = WIDTHS[index];
+                            this.apply_appearance(next, true, cx);
+                            if next.tab_width == appearance::TabWidth::Custom { this.settings_ui.tab_width_input.update(cx, |input, cx| input.focus(window, cx)); }
+                        }, cx))
+                    .when(a.tab_width == appearance::TabWidth::Custom, |el| el.child(div().flex().items_center().gap_2()
+                        .child(Input::new(&self.settings_ui.tab_width_input).small().w(px(64.)).disabled(!tabs_nav).aria_label(tr("settings_tab_width")))
+                        .child(div().text_size(px(12.5)).text_color(theme::muted()).child("px"))))
+                    .into_any_element()
+            }, true))
             .child(self.line("settings_tab_preview", Some(tr("settings_tab_preview_hint")), tabs_nav,
                 segmented("tab-preview", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tab_preview as usize, tabs_nav,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tab_preview = index == 1; this.apply_appearance(next, true, cx); }, cx),

@@ -78,6 +78,8 @@ struct Week {
     pct: f64,
     /// A % somada com a de antes de cada reset dado: a do mesmo trecho que o uso.
     spent: f64,
+    /// O último reset dado no meio da semana.
+    given: Option<f64>,
     start: f64,
     reset: f64,
     read: f64,
@@ -97,8 +99,9 @@ impl Week {
         let color = if pct >= 80. { theme::danger() } else if pct >= 50. { theme::warning() } else { theme::success() };
         let spent = pct + week_compare::before_resets(a, f64::INFINITY);
         // Com reset dado, o ritmo conta da primeira leitura depois dele, que pode já trazer uso.
-        let since = a["resets"].as_array().and_then(|l| l.last()).map_or((start, 0.), |r| (f(&r[0]), f(&r[2])));
-        Week { key, pct, spent, start, reset, read, now, history, pace: pace(pct, since, read, now, reset), color }
+        let last = a["resets"].as_array().and_then(|l| l.last());
+        let since = last.map_or((start, 0.), |r| (f(&r[0]), f(&r[2])));
+        Week { key, pct, spent, given: last.map(|r| f(&r[0])), start, reset, read, now, history, pace: pace(pct, since, read, now, reset), color }
     }
 }
 
@@ -165,17 +168,17 @@ pub(super) fn weekday_short(ts: f64) -> String { weekday(&local(ts)) }
 /// Dia da semana, dd/mm e hora.
 pub(super) fn day_time(ts: f64) -> String { web_with("custos_limite_dia_hora", &[("dia", day(ts)), ("hora", local(ts).format("%H:%M").to_string())]) }
 
+fn whole_hour(at: &chrono::DateTime<chrono::Local>) -> String { at.format(if crate::i18n::english() { "%-I %p" } else { "%-Hh" }).to_string() }
+
+/// "ter 18h": o rótulo curto de um instante no gráfico, com a hora sem os minutos.
+pub(super) fn day_hour(ts: f64) -> String { let at = local(ts); format!("{} {}", weekday(&at), whole_hour(&at)) }
+
 /// Hoje e amanhã pelo nome. A hora já vem decidida por quem chama: cheia sai sem minutos, fora dela com os minutos.
 fn when(ts: f64, now: f64) -> String {
     let (at, today) = (local(ts), local(now).date_naive());
     let day_label = match (at.date_naive() - today).num_days() { 0 => web("custos_limite_hoje"), 1 => web("custos_limite_amanha"), _ => day(ts) };
     let whole = ts % 3600. == 0.;
-    let hour = match (crate::i18n::english(), whole) {
-        (true, true) => at.format("%-I %p"),
-        (true, false) => at.format("%-I:%M %p"),
-        (false, true) => at.format("%-Hh"),
-        (false, false) => at.format("%H:%M"),
-    }.to_string();
+    let hour = if whole { whole_hour(&at) } else { at.format(if crate::i18n::english() { "%-I:%M %p" } else { "%H:%M" }).to_string() };
     web_with("custos_limite_quando", &[("dia", day_label), ("hora", hour)])
 }
 
@@ -228,6 +231,15 @@ fn account_row(a: &Value, now: f64, machines: usize, motion: Option<u64>, action
             .child(ahead).child(web_with("custos_limite_renova_em", &[("quando", day_time(w.reset))])))
 }
 
+/// O texto com o primeiro `first` e o último `last` depois dele em destaque.
+pub(super) fn emphasized(text: String, first: &str, last: Option<&str>, style: HighlightStyle) -> StyledText {
+    let first = text.find(first).map(|at| at..at + first.len());
+    let until = first.as_ref().map_or(0, |r| r.end);
+    let last = last.and_then(|e| text[until..].rfind(e).map(|at| until + at..until + at + e.len()));
+    let marks: Vec<_> = first.into_iter().chain(last).map(|r| (r, style)).collect();
+    StyledText::new(text).with_highlights(marks)
+}
+
 /// O medidor do resumo no período da renovação: a % usada, o trecho listrado que o ritmo atual ainda vai gastar e o fim previsto.
 pub(super) fn meter(a: &Value, now: f64, motion: Option<u64>) -> Div {
     let w = Week::of(a, now);
@@ -253,14 +265,14 @@ pub(super) fn meter(a: &Value, now: f64, motion: Option<u64>) -> Div {
         None => (web_with("custos_resumo_medidor", &[("pct", pct.clone())]), None),
     };
     let strong = HighlightStyle { color: Some(theme::text()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
-    let first = text.find(&pct).map(|at| at..at + pct.len());
-    let until = first.as_ref().map_or(0, |r| r.end);
-    let last = ends.and_then(|e| text[until..].rfind(&e).map(|at| until + at..until + at + e.len()));
-    let marks: Vec<_> = first.into_iter().chain(last).map(|r| (r, strong)).collect();
     div().flex().flex_col().gap(px(8.)).child(bar)
         .child(div().flex().flex_wrap().justify_between().gap_x(px(16.)).gap_y(px(2.)).text_size(px(12.5)).text_color(theme::muted())
-            .child(div().max_w_full().whitespace_normal().child(StyledText::new(text).with_highlights(marks)))
+            .child(div().max_w_full().whitespace_normal().child(emphasized(text, &pct, ends.as_deref(), strong)))
             .child(web_with("custos_limite_renova_em", &[("quando", day_time(w.reset))])))
+        .children(w.given.map(|at| div().flex().flex_wrap().items_center().gap_x(px(6.)).text_size(px(12.5)).text_color(theme::muted())
+            .child(chrome::small_icon(IconName::RotateCcw, 13., theme::text()))
+            .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(web_with("custos_reset_em", &[("quando", day_time(at))])))
+            .child(format!("· {}", web_with("custos_reset_antes", &[("pct", percent(w.spent - w.pct))])))))
 }
 
 /// Quanto vale 1% da cota e o que sobra dela, pelo uso já feito; abaixo de 5% a divisão ainda não diz nada.
@@ -485,7 +497,7 @@ mod tests {
             "uso": {"output": 10., "cost_output": 238.}});
         assert_eq!(pace(20., (3. * day, 15.), 4. * day, 4. * day, 7. * day).map(|p| p.per_day), Some(5.), "o uso que a primeira leitura já trazia não entra no ritmo");
         let w = Week::of(&a, 4. * day);
-        assert_eq!((w.pct, w.spent), (20., 119.));
+        assert_eq!((w.pct, w.spent, w.given), (20., 119., Some(3. * day)));
         assert_eq!(w.pace, Some(Pace { per_day: 20., full: None, at_reset: 80. }));
         assert_eq!(worth_of(&a, 4. * day), Some((2., 160.)), "o gasto da semana sobre 119%, e o que sobra sobre a % de agora");
     }

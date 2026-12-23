@@ -575,6 +575,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("sidebar_group", &["none", "project", "machine"]),
     ("session_order", &["auto", "manual"]),
     ("tabs_full", ON_OFF),
+    ("tab_width", &["classic", "auto", "custom"]),
     ("list_group", &["none", "server", "project"]),
     ("list_organize", &["sessions", "conversations"]),
     ("home_screen", &["sessions", "new_conversation"]),

@@ -78,6 +78,16 @@ impl<'de> Deserialize<'de> for ThemeId {
 #[serde(rename_all = "snake_case")]
 pub enum SidebarHeight { Full, Content }
 
+/// Largura das abas: a fixa de sempre, a do conteúdo (com a fixa como máximo) ou a digitada em `tab_custom_width`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabWidth { Auto, Custom, #[serde(other)] Classic }
+
+/// Limites da largura digitada: abaixo o nome some, acima uma aba toma a faixa.
+/// Abaixo disso o ícone, o contador das filhas e o estado, que não encolhem, passam por cima da aba vizinha.
+const TAB_WIDTH_MIN: u16 = 140;
+const TAB_WIDTH_MAX: u16 = 600;
+
 /// Onde ficam as sessões e como as linhas da barra lateral são apresentadas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -324,6 +334,9 @@ pub struct Appearance {
     pub sidebar_compact: bool,
     /// Abas com pasta, branch e a marca do terminal sob o nome, numa faixa mais alta.
     pub tabs_full: bool,
+    pub tab_width: TabWidth,
+    /// Largura da aba em px com `TabWidth::Custom`; guardada também nas outras escolhas.
+    pub tab_custom_width: u16,
     /// Com o mouse parado numa aba, a conversa dela e o compositor abrem por cima.
     pub tab_preview: bool,
     /// Depois dos grupos, as abas que estão trabalhando vêm antes das outras.
@@ -419,7 +432,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeM
     desktop_text: DesktopText::Desktop, dark: MODE_COLORS, light: MODE_COLORS, transparency: 40, surface_material: SurfaceMaterial::Glass, solidity: 70,
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
     font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
-    navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
+    navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_width: TabWidth::Classic, tab_custom_width: 180, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
     tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
@@ -514,6 +527,7 @@ impl Appearance {
         self.text_contrast = self.text_contrast.min(100);
         for colors in [&mut self.dark, &mut self.light] { colors.tint_strength = colors.tint_strength.clamp(5, 100); }
         for v in [&mut self.text_size, &mut self.line_height, &mut self.column] { *v = (*v).clamp(50, 150); }
+        self.tab_custom_width = self.tab_custom_width.clamp(TAB_WIDTH_MIN, TAB_WIDTH_MAX);
         self.code_size = self.code_size.clamp(16, 48);
         self.ui_text_offset = self.ui_text_offset.min(4);
         self.terminal_size = self.terminal_size.clamp(8, 24);

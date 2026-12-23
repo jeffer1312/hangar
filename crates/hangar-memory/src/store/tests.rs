@@ -129,6 +129,36 @@ fn private_store_rejects_redirected_file() {
     assert_eq!(std::fs::metadata(target).unwrap().len(), 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_above_the_store_works_and_a_link_inside_it_is_still_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let linked = dir.path().join("linked");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let store = Store::new(&linked.join("project"));
+    store.save(draft("rota", 0, "Texto do ajuste")).unwrap();
+    assert_eq!(store.search("ajuste", 10).unwrap().len(), 1);
+
+    let database = real.join("project/.hangar/index.sqlite3");
+    super::open_database(&database, false).unwrap();
+    let file = real.join("project/.hangar/file.sqlite3");
+    std::os::unix::fs::symlink(&database, &file).unwrap();
+    std::os::unix::fs::symlink(real.join("project/.hangar"), real.join("project/runtime")).unwrap();
+    std::os::unix::fs::symlink(real.join("project"), real.join("other")).unwrap();
+    for linked in [
+        file,
+        real.join("project/runtime/index.sqlite3"),
+        real.join("other/.hangar/index.sqlite3"),
+    ] {
+        assert!(matches!(
+            super::open_database(&linked, false),
+            Err(Error::Unavailable)
+        ));
+    }
+}
+
 #[test]
 fn memory_scope_and_recovery_preserves_deletion_even_without_the_index() {
     let dir = tempfile::tempdir().unwrap();

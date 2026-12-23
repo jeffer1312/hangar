@@ -930,9 +930,13 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 - **Esconder não entra no "Ligar tudo"** (22/12/2026, pedido do dono): `hide_child_tags` e `hide_child_count` tiram algo
   da tela e só ligam uma a uma (`RowOption::enabled_together`). Com as duas, as filhas seguem na bandeja "Máquinas e
   convidados" e o "? N" da aba continua contando a que espera resposta.
-- **A aba do nativo mede o conteúdo** (22/12/2026, pedido do dono), até 240 px (300 na solta da conversa nova): largura fixa
-  deixava sobra ao lado de nome curto. A placa e as etiquetas da borda contam na largura (`fit_tab`), senão cobririam a
-  aba vizinha; na janela das filhas, em coluna, a largura continua fixa.
+- **Filha trabalhando fora da borda aparece na aba do grupo** (23/12/2026, pedido do dono): o contador troca o ícone do
+  agente pela marca animada; com o contador também escondido, a marca vai para o fim da aba. Sem isso o grupo parecia
+  parado até abrir a janela das filhas.
+- **A largura da aba do nativo é escolha** (23/12/2026, pedido do dono; no dia 22 o automático valia para todos e não
+  agradou): `Appearance.tab_width`, com `classic` de fábrica (240 px; 300 na solta da conversa nova), `auto` (mede o
+  conteúdo, com a clássica de máximo) e `custom` (`tab_custom_width`, de 140 a 600 px). No automático, a placa e as
+  etiquetas da borda contam na largura (`fit_tab`), senão cobririam a aba vizinha; na janela das filhas, em coluna, a largura continua fixa.
 - **O que não é opção.** A máquina na linha usa sempre nome, ícone e cor da etiqueta de `/api/tags` (era
   conserto); a etiqueta do grupo gravada aparece sempre no cabeçalho, e o clique direito (toque longo no
   Expo) a edita. "Recolher todos" mexe só em bloco de grupo e grupo de projeto, nunca em "Ocultas", máquina
@@ -2397,4 +2401,6 @@ Decisão:
 - **Reset dado no meio da semana.** A semana continua desde a renovação. Quem reconhece o reset é o servidor (`resets` em
   `/api/costs/week`, regra em `hangar_quota_history::resets`, a mesma queda acima). Barra, anel e curva do limite mostram a % de agora;
   previsão e ritmo contam a partir do reset; valor de cada 1%, comparação de semanas e limite das contas usam a soma de antes e
-  depois, que passa de 100%, porque o gasto delas também é o da semana inteira.
+  depois, que passa de 100%, porque o gasto delas também é o da semana inteira. O reset fica marcado nos dois apps: linha neutra com dia
+  e hora na curva da comparação (e na do limite, no celular), "antes + depois" junto da % somada e a data no resumo ou na linha da
+  conta. Com mais de um, cada um tem a linha e só o último tem rótulo.
