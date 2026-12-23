@@ -8,7 +8,7 @@ use super::antigravity::DEFAULT_ID;
 use crate::groups::peers::{PeerClient, PeerError};
 use crate::session_open::AgentProvider;
 
-/// A lista de lá confere o login de cada conta antes de responder (o `agy` tem 20 s), além do prazo comum entre máquinas.
+/// A lista de lá confere o login de cada conta antes de responder, o que passa do prazo comum entre máquinas.
 pub(crate) const ACCOUNTS_WAIT: Duration = Duration::from_secs(30);
 
 pub(crate) enum NotFound {
@@ -77,17 +77,16 @@ pub(crate) fn is_antigravity_default(account: &str) -> bool {
 /// Antigravity pelo nome (`id`), `default`, `.antigravity-<nome>` ou pasta.
 fn antigravity(rows: &[Value], account: &str, server: &str) -> Result<String, String> {
     let trimmed = account.trim();
-    if is_antigravity_default(trimmed) { return Ok(DEFAULT_ID.to_owned()); }
+    let default = is_antigravity_default(trimmed);
     let stripped = trimmed.strip_prefix(hangar_antigravity::paths::ACCOUNT_PREFIX).unwrap_or(trimmed);
     for row in rows {
         let (id, folder) = (row["id"].as_str().unwrap_or_default(), row["pasta"].as_str().unwrap_or_default());
-        if id.eq_ignore_ascii_case(trimmed) || id.eq_ignore_ascii_case(stripped) || (!folder.is_empty() && folder == trimmed) {
+        if (default && row["padrao"] == true) || id.eq_ignore_ascii_case(trimmed) || id.eq_ignore_ascii_case(stripped) || (!folder.is_empty() && folder == trimmed) {
             return Ok(if row["padrao"] == true { DEFAULT_ID } else { folder }.to_owned());
         }
     }
     let ids: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
-    let there = if ids.is_empty() { DEFAULT_ID.to_owned() } else { ids.join(", ") };
-    Err(format!("conta '{trimmed}' não existe no Antigravity em '{server}' — lá há: {there}"))
+    Err(format!("conta '{trimmed}' não existe no Antigravity em '{server}' — lá há: {}", ids.join(", ")))
 }
 
 #[cfg(test)]
@@ -131,6 +130,7 @@ mod tests {
         for account in ["trabalho", ".antigravity-trabalho", "/r/.antigravity-trabalho"] {
             assert_eq!(find(account).as_deref(), Ok("/r/.antigravity-trabalho"), "{account}");
         }
+        assert!(pick(&json!({"contas": []}), AgentProvider::Antigravity, "default", "casa").is_err(), "sem a padrão lá, recusa antes do clone");
         let error = find("inexistente").unwrap_err();
         assert!(error.contains("default") && error.contains("trabalho"), "{error}");
     }

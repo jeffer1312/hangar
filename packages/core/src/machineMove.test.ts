@@ -116,6 +116,9 @@ it('os ignorados que não vão são contados depois dos primeiros', () => {
   const withSecrets = machineMoveLeftText([...secrets, ...left(3)])!;
   for (const s of secrets) expect(withSecrets).toContain(s.path);
   expect(withSecrets).not.toContain('f0');
+  // Servidor de antes da marca `keep`: vale o nome.
+  const old = readMachineMovePreview({ ignored_left: Array.from({ length: 5 }, (_, i) => ({ path: `.env.${i}`, bytes: 512 })) }, 'nb');
+  expect(machineMoveLeftText(old.ignored_left)).toContain('.env.4');
 });
 
 it('o motivo do resumo sai no idioma do app; motivo novo aparece como veio', () => {

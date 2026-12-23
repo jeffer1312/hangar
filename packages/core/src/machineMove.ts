@@ -41,6 +41,8 @@ const refusalOf = (v: unknown): MachineMoveRefusal | null => {
   return code ? { code, detail: str(o?.detail) } : null;
 };
 
+const IRREPLACEABLE = /(^|\/)(\.env[^/]*|[^/]*\.(db|sqlite3?|pem|key))\/?$/i;
+
 /** Campo que falta ou chega com outro tipo vira o vazio dele: servidor mais novo ou mais velho não derruba a janela. */
 export function readMachineMovePreview(raw: unknown, machine: string): MachineMovePreview {
   const o = obj(raw) ?? {};
@@ -64,7 +66,9 @@ export function readMachineMovePreview(raw: unknown, machine: string): MachineMo
     ignored_deleted: list(o.ignored_deleted).filter((p): p is string => typeof p === 'string'),
     ignored_left: list(o.ignored_left).flatMap((e) => {
       const path = str(obj(e)?.path);
-      return path ? [{ path, bytes: num(obj(e)?.bytes), ...(obj(e)?.keep === true ? { keep: true } : {}) }] : [];
+      const keep = obj(e)?.keep;
+      // Servidor de antes da marca: vale o nome.
+      return path ? [{ path, bytes: num(obj(e)?.bytes), ...((typeof keep === 'boolean' ? keep : IRREPLACEABLE.test(path)) ? { keep: true } : {}) }] : [];
     }),
     warnings: list(o.warnings).flatMap((w) => refusalOf(w) ?? []),
   };
