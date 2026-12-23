@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const timing = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock('react-native-reanimated', async (importOriginal) => {
@@ -18,10 +18,21 @@ import { UNDO_MS, UndoToast } from './UndoToast';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it('a barra do Desfazer corre o prazo inteiro também com movimento reduzido', async () => {
+beforeEach(() => { vi.useFakeTimers(); timing.calls.length = 0; });
+afterEach(() => { vi.useRealTimers(); });
+
+const barFor = async (restartAt: number, duration: number) => {
   const root = createRoot(document.createElement('div'));
-  await act(async () => { root.render(createElement(UndoToast, { text: 'x', restartAt: 1, onUndo: () => {}, onDone: () => {} })); });
-  const bar = timing.calls.find(([, config]) => (config as { duration?: number } | undefined)?.duration === UNDO_MS);
-  expect(bar?.[1]).toMatchObject({ reduceMotion: ReduceMotion.Never });
+  await act(async () => { root.render(createElement(UndoToast, { text: 'x', restartAt, onUndo: () => {}, onDone: () => {} })); });
+  const bar = timing.calls.find(([, config]) => (config as { duration?: number } | undefined)?.duration === duration);
   await act(async () => root.unmount());
+  return bar?.[1];
+};
+
+it('a barra do Desfazer corre o prazo inteiro também com movimento reduzido', async () => {
+  expect(await barFor(Date.now(), UNDO_MS)).toMatchObject({ reduceMotion: ReduceMotion.Never });
+});
+
+it('o aviso que reaparece noutro lugar corre só o que falta do prazo', async () => {
+  expect(await barFor(Date.now() - 3000, UNDO_MS - 3000)).toMatchObject({ reduceMotion: ReduceMotion.Never });
 });

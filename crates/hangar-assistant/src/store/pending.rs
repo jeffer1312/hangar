@@ -2,7 +2,8 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use hangar_api::assistant::{Card, CardBody, CardState, DismissReason, Filtered, Pending, PendingBefore, PendingKind, PendingState, Settings};
+use hangar_api::assistant::{Card, CardBody, CardState, DismissReason, Filtered, PENDING_ANSWER_MAX, PENDING_ANSWERS_MAX, Pending, PendingAsk, PendingBefore, PendingKind,
+    PendingState, Settings};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +41,12 @@ pub struct Track {
     pub reply_card: Option<String>,
     #[serde(default)]
     pub task_card: Option<String>,
+    /// A pergunta da sessão parada; o `reply` é de quem chama, conferido na lista.
+    #[serde(default)]
+    pub ask: Option<PendingAsk>,
+    /// Vale o que a rodada diz agora, também para tirar.
+    #[serde(default)]
+    pub stale: Option<String>,
     /// Não pode esperar o dono abrir o app: com `Settings::call_owner_urgent`, o `zap_call_owner` liga para ele. O que a
     /// rodada diz agora vale, também para tirar a marca.
     #[serde(default)]
@@ -127,6 +134,8 @@ impl Store {
                         task_card: track.task_card,
                         snooze_until: None,
                         resolved_reason: None,
+                        ask: track.ask,
+                        stale: track.stale,
                         resolved_by_card: None,
                         resolved_from: None,
                         created_at: stamp(now),
@@ -150,7 +159,10 @@ impl Store {
                 next.title = track.title;
                 next.why = track.why;
                 next.quote = track.quote.or(next.quote);
-                next.link = track.link.or(next.link);
+                // Assunto que andou ou pergunta nova: o PR e a resposta pronta eram do momento anterior.
+                next.link = track.link.or(if newer || track.ask.is_some() { None } else { next.link.take() });
+                next.ask = track.ask.or(if newer { None } else { next.ask.take() });
+                next.stale = track.stale;
                 if newer {
                     next.at = stamp(at);
                 }
@@ -228,6 +240,23 @@ impl Store {
         })
     }
 
+    /// A resposta do dono à pergunta `asked` da sessão foi entregue: fecha, com o que ele respondeu.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found`; `assistant_pending_closed` (409) para pendência fechada, ou que já está em outra pergunta.
+    pub fn answered_pending(&self, id: &str, asked: &PendingAsk, answer: &str, now: DateTime<Utc>) -> Result<Pending, Error> {
+        let answer: String = answer.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+        self.change_pending(id, |pending| {
+            let same = pending.ask.as_ref().is_some_and(|ask| ask.session == asked.session && ask.reply == asked.reply);
+            if !same || matches!(pending.state, PendingState::Resolved | PendingState::Dismissed) {
+                return Err(closed());
+            }
+            close(pending, PendingState::Resolved, Some(format!("Você respondeu: {answer}")), now);
+            Ok(())
+        })
+    }
+
     /// "Lembrar amanhã": guardada até `until`, depois volta a contar como aberta.
     ///
     /// # Errors
@@ -280,6 +309,41 @@ impl Store {
         )?;
         let mut by_id: HashMap<String, Pending> = found.into_iter().map(|p| (p.id.clone(), p)).collect();
         Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
+    }
+
+    /// Todas as abertas, da mais nova para a mais velha.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn open_pendings(&self, now: DateTime<Utc>) -> Result<Vec<Pending>, Error> {
+        self.expire_due(now)?;
+        read_bodies(&*self.lock()?, "SELECT body FROM pendings WHERE json_extract(body, '$.state') = 'open' ORDER BY seq DESC", [])
+    }
+
+    /// Os cartões abertos que nenhuma pendência cita: com as pendências abertas, o que espera o dono (`ListEvent::inbox`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn loose_card_count(&self) -> Result<usize, Error> {
+        let loose: i64 = self.lock()?.query_row(&format!("SELECT COUNT(*) {OPEN_CARDS} AND card_id NOT IN ({})", cited("1")), [], |row| row.get(0))?;
+        Ok(usize::try_from(loose).unwrap_or_default())
+    }
+
+    /// Os cartões ainda abertos de pendência adiada, em andamento ou fechada: a tela não os mostra como soltos, porque o
+    /// assunto deles já teve resposta do dono.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn held_cards(&self) -> Result<Vec<String>, Error> {
+        let connection = self.lock()?;
+        let state = "json_extract(body, '$.state')";
+        let (all, open) = (cited("1"), cited(&format!("{state} = 'open'")));
+        let mut found = connection.prepare(&format!("SELECT card_id {OPEN_CARDS} AND card_id IN ({all}) AND card_id NOT IN ({open})"))?;
+        let cards = found.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok(cards)
     }
 
     /// As que a rodada acompanha: abertas, em andamento e adiadas, da mais velha para a mais nova.
@@ -548,6 +612,13 @@ fn by_card(tx: &Transaction<'_>, card: &str) -> Result<Vec<Pending>, Error> {
     )
 }
 
+const OPEN_CARDS: &str = "FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open'";
+
+/// Os cartões que as pendências de `filter` citam. Sem nulos: um só zeraria o `NOT IN`.
+fn cited(filter: &str) -> String {
+    ["reply_card", "task_card"].map(|field| format!("SELECT json_extract(body, '$.{field}') FROM pendings WHERE {filter} AND json_extract(body, '$.{field}') IS NOT NULL")).join(" UNION ")
+}
+
 /// O adiamento vencido; o `stamp` grava em UTC até o segundo, e a comparação de texto vale como a de datas.
 const DUE: &str = "FROM pendings WHERE json_extract(body, '$.state') = 'snoozed' AND json_extract(body, '$.snooze_until') <= ?1";
 
@@ -576,6 +647,9 @@ fn watched(settings: &Settings, kind: PendingKind) -> bool {
 fn check_track(track: &Track) -> Result<(), Error> {
     let optional = |value: &Option<String>, max: usize| value.as_deref().is_none_or(|value| short(value, max));
     let quote_ok = track.quote.as_deref().is_none_or(|quote| !quote.trim().is_empty() && quote.len() <= TEXT_MAX && !quote.contains('\0'));
+    if track.ask.as_ref().is_some_and(|ask| ask.answers.iter().any(|answer| answer.trim_start().starts_with('/'))) {
+        return Err(Error::invalid("Resposta pronta não pode ser comando de barra: escreva o texto que o dono mandaria."));
+    }
     let ok = short(&track.key, 512)
         && short(&track.source, 128)
         && short(&track.title, 200)
@@ -586,8 +660,18 @@ fn check_track(track: &Track) -> Result<(), Error> {
         && optional(&track.session, 256)
         && optional(&track.reply_card, 64)
         && optional(&track.task_card, 64)
+        && optional(&track.stale, 200)
+        && track.ask.as_ref().is_none_or(ask_ok)
         && quote_ok;
     if ok { Ok(()) } else { Err(Error::invalid("A pendência tem campos vazios ou grandes demais.")) }
+}
+
+fn ask_ok(ask: &PendingAsk) -> bool {
+    short(&ask.session, 256)
+        && short(&ask.question, 200)
+        && short(&ask.reply, 64)
+        && ask.answers.len() <= PENDING_ANSWERS_MAX
+        && ask.answers.iter().all(|answer| !answer.trim().is_empty() && answer.chars().count() <= PENDING_ANSWER_MAX && !answer.contains('\0'))
 }
 
 /// O cartão citado existe e é do tipo certo: resposta é cartão de ação, tarefa é cartão de tarefa.

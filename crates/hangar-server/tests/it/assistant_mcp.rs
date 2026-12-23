@@ -524,6 +524,9 @@ async fn assistant_mcp_tracks_pendings_and_posts_them() {
     let mut wrong = pending.clone();
     wrong["kind"] = json!("someday");
     assert!(failure(&round.call("assistant_pending_track", wrong).await).starts_with("assistant_invalid_arguments:"));
+    let mut asked = pending.clone();
+    asked["ask"] = json!({"session": "nao-existe", "question": "Aprova o mock?", "answers": ["Aprovo"]});
+    assert!(failure(&round.call("assistant_pending_track", asked).await).starts_with("assistant_invalid_ask:"), "resposta pronta só para sessão conferida");
 
     let unknown = round.call("assistant_post", json!({"text": "Oi", "pendings": ["nao-existe"]})).await;
     assert!(failure(&unknown).starts_with("assistant_pending_not_found:"), "{unknown}");

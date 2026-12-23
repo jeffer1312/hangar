@@ -610,7 +610,7 @@ async fn assistant_round_quiet_line_counts_the_open_pendings() {
     let track = hangar_assistant::Track {
         key: "slack:C1:1".into(), kind: hangar_api::assistant::PendingKind::Waiting, source: "slack".into(), who: None,
         title: "Revisar o PR".into(), why: "DM há 5 h".into(), quote: None, link: None, at: "2026-12-15T06:00:00Z".into(),
-        session: None, reply_card: None, task_card: None, urgent: false,
+        session: None, reply_card: None, task_card: None, ask: None, stale: None, urgent: false,
     };
     store.track_pending(track, now()).unwrap();
     let fake = Fake::new(Vec::new(), vec![(vec![LIST_CALL, SUCCESS], 0, "")]);
