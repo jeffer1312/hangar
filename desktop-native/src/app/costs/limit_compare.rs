@@ -61,6 +61,7 @@ fn account_card(r: &Row, color: Hsla, week: usize, fmt: impl Fn(f64) -> String, 
         _ => None,
     };
     let reach = match (r.hit, r.pct) {
+        (Some(_), Some(p)) if p > 100. => web_with("custos_contas_ate_100_soma", &[("pct", format!("{}%", dec(p, 0)))]),
         (Some(_), _) => web("custos_contas_ate_100"),
         (None, None) => web("custos_contas_sem_pct"),
         (None, Some(p)) if week == 0 => web_with("custos_contas_ate_agora", &[("pct", format!("{}%", dec(p, 0)))]),

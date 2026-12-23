@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Rect, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
-import { DAY, friendlyCount, intlLocale, shareText, spendRows, tokensText, weekPace, weekSeries, type CostsWeekAccount, type SpendKind } from '@hangar/core';
+import { DAY, friendlyCount, intlLocale, shareText, spendRows, summedWeek, tokensText, weekPace, weekSeries, type CostsWeekAccount, type SpendKind } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -286,11 +286,11 @@ export function WeekSpend({ account, cash }: { account: CostsWeekAccount; cash: 
 export function WeekWorth({ account, cash, now }: { account: CostsWeekAccount; cash: Cash; now: number }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const { pct } = account;
+  const { pct } = summedWeek(account);
   const { total, rows } = spendRows(account.uso);
   const pace = weekPace(account, now);
   const one = total / pct;
-  const free = Math.max(0, 100 - pct);
+  const free = Math.max(0, 100 - account.pct);
   const perPoint = pace.rate === null ? null : DAY / pace.rate;
   const tile = (title: string, value: string, caption: string | null) => <View accessible style={{ flexGrow: 1, flexBasis: '45%', minWidth: 140, padding: SPACE[3], gap: SPACE[0.5], borderRadius: RADIUS.lg, backgroundColor: c.inset }}>
     <Small>{title}</Small><Big>{`≈ ${value}`}</Big>{caption && <Small>{caption}</Small>}
@@ -313,7 +313,8 @@ export function WeekWorth({ account, cash, now }: { account: CostsWeekAccount; c
         </View>)}
       </Expand>
     </>}
-    <Expand title={m.custos_limite_como_titulo()}><Small>{m.custos_limite_como({ pct: number(pct) })}</Small></Expand>
+    <Expand title={m.custos_limite_como_titulo()}><Small>{m.custos_limite_como({ pct: number(account.pct) })}</Small>
+      {pct !== account.pct && <Small>{m.custos_limite_como_reset({ pct: number(pct) })}</Small>}</Expand>
   </Panel>;
 }
 

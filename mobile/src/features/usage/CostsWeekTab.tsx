@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { currentWeek, pastWeeks, relativeChange, signedNumber, tokensText, weekAt, weekPace, weekPickCount, weekPickLabel, weekPickPhrase, weekVerdict, type CostsWeekAccount, type WeekPoint } from '@hangar/core';
+import { currentWeek, pastWeeks, relativeChange, signedNumber, summedWeek, tokensText, weekAt, weekPace, weekPickCount, weekPickLabel, weekPickPhrase, weekVerdict, type CostsWeekAccount, type WeekPoint } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -89,7 +89,7 @@ function WeekCompare() {
     <Segmented label={m.custos_metrica_diaria()} value={shown} onChange={(key) => setUnit(key as typeof shown)}
       options={[{ key: 'pct', label: m.custos_semana_unid_pct() }, { key: 'tokens', label: m.ctx_tokens() }, { key: 'cost', label: usdBrl === null ? 'US$' : 'R$' }]} />
     {shown === 'pct' ? <>
-      <WeekLines key={account.id} account={account} now={now} other={other} history={account.comparar?.semanas[at.pick]?.history ?? []} label={label} />
+      <WeekLines key={account.id} account={summedWeek(account)} now={now} other={other} history={account.comparar?.semanas[at.pick]?.history ?? []} label={label} />
       {other.pct === null && <Copy muted>{m.custos_semana_sem_pct_nota({ quando: dayMonth(account.reset_ts) })}</Copy>}
     </> : <WeekBars key={`${account.id}:${shown}`} bars={bars} mean={mean === null ? null : { value: mean, text: shown === 'cost' ? moneyShort(mean) : compactNumber(mean) }} />}
     <View>

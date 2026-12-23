@@ -81,16 +81,40 @@ pub fn pct_at(series: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
     Some(if t1 > t0 { p0 + (p1 - p0) * (ts - t0) / (t1 - t0) } else { p1 })
 }
 
-/// Semana renovada fica com a primeira leitura de cada hora e com a primeira de 100%, que marca quando a conta travou.
+/// Queda até esta entre duas leituras é oscilação.
+const RESET_DROP: f64 = 3.0;
+
+/// A cota zerada no meio da semana (um reset dado): a % cai para menos da metade. A primeira leitura pode já trazer uso
+/// novo, se a máquina estava desligada; queda menor é o provedor corrigindo o número.
+fn zeroed(before: f64, now: f64) -> bool { before - now > RESET_DROP && now < before / 2.0 }
+
+/// Os resets dados no meio da semana: `(instante da primeira leitura já zerada, % de antes dela, % nela)`.
+pub fn resets(series: &[(f64, f64)]) -> Vec<(f64, f64, f64)> {
+    series.windows(2).filter(|p| zeroed(p[0].1, p[1].1)).map(|p| (p[1].0, p[0].1, p[1].1)).collect()
+}
+
+/// A curva do que a semana gastou, somando o de antes de cada reset dado: com reset, passa de 100%.
+pub fn spent(series: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let given = resets(series);
+    series.iter().map(|&(ts, pct)| (ts, pct + given.iter().filter(|r| r.0 <= ts).map(|r| r.1).sum::<f64>())).collect()
+}
+
+/// Semana renovada fica com a primeira leitura de cada hora, com a primeira de 100% de cada trecho entre resets dados, que
+/// marca quando a conta travou, e com a última antes de um reset e a que o mostra, senão a soma perderia o fim do trecho.
 fn thin(points: &mut Vec<[f64; 3]>, now: f64) {
     let mut last: Option<(f64, f64)> = None;
     let mut hit: Option<f64> = None;
+    let given: Vec<(f64, f64)> = points.windows(2)
+        .filter(|p| (p[0][2] - p[1][2]).abs() < SAME_WINDOW_SECS && zeroed(p[0][1], p[1][1]))
+        .map(|p| (p[0][0], p[1][0])).collect();
     points.retain(|p| {
         if p[2] > now { return true; }
+        if given.iter().any(|g| g.1 == p[0]) { hit = None; }
+        let edge = given.iter().any(|g| g.0 == p[0] || g.1 == p[0]);
         let first_hit = p[1] >= 100.0 && !hit.is_some_and(|w| (w - p[2]).abs() < SAME_WINDOW_SECS);
         if first_hit { hit = Some(p[2]); }
         let slot = (p[2], (p[0] / 3600.0).floor());
-        if !first_hit && last.is_some_and(|l| (l.0 - slot.0).abs() < SAME_WINDOW_SECS && l.1 == slot.1) { return false; }
+        if !first_hit && !edge && last.is_some_and(|l| (l.0 - slot.0).abs() < SAME_WINDOW_SECS && l.1 == slot.1) { return false; }
         last = Some(slot);
         true
     });
@@ -184,6 +208,30 @@ mod tests {
         record(&file, &readings, 9001.0).unwrap();
         assert_eq!(History::load(&file).unwrap().series(&["claude:/a".into()], 9000.0), vec![(0.0, 0.0), (2400.0, 100.0)],
             "a leitura de 100% marca quando a conta travou, mesmo sem ser a primeira da hora");
+    }
+
+    #[test]
+    fn a_given_reset_adds_what_was_spent_before_it() {
+        let series = [(0.0, 60.0), (10.0, 99.0), (20.0, 0.0), (30.0, 20.0)];
+        assert_eq!(resets(&series), vec![(20.0, 99.0, 0.0)]);
+        assert_eq!(resets(&[(0.0, 99.0), (10.0, 15.0)]), vec![(10.0, 99.0, 15.0)], "a primeira leitura depois do reset já traz uso novo");
+        assert_eq!(spent(&series), vec![(0.0, 60.0), (10.0, 99.0), (20.0, 99.0), (30.0, 119.0)]);
+        let fixed = [(0.0, 60.0), (10.0, 50.0), (20.0, 48.0), (30.0, 44.0)];
+        assert_eq!(spent(&fixed), fixed.to_vec(), "correção do provedor e oscilação não são reset");
+    }
+
+    #[test]
+    fn a_renewed_week_keeps_both_sides_of_a_given_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("quota-history.json");
+        let readings: Vec<_> = [(0.0, 80.0), (1200.0, 90.0), (2400.0, 100.0), (3000.0, 0.0), (3300.0, 1.0), (7200.0, 98.0), (7800.0, 100.0), (8400.0, 100.0)].iter()
+            .map(|&(ts, pct)| ("claude:/a".to_owned(), ts, pct, 9000.0)).collect();
+        record(&file, &readings, 9001.0).unwrap();
+        let kept = vec![(0.0, 80.0), (2400.0, 100.0), (3000.0, 0.0), (7200.0, 98.0), (7800.0, 100.0)];
+        let series = || History::load(&file).unwrap().series(&["claude:/a".into()], 9000.0);
+        assert_eq!(series(), kept);
+        record(&file, &[], 9002.0).unwrap();
+        assert_eq!(series(), kept, "afinar de novo não tira mais nada");
     }
 
     #[test]

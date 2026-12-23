@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { configureLocale, localeAtual } from './i18n';
 import type { CostsWeekAccount } from './types';
 import { getLocale, overwriteGetLocale } from './paraglide/runtime';
-import { DAY, cashFormatter, friendlyCount, shareText, spendRows, tokensText, weekDayPct, weekPace, weekSeries } from './weekLimit';
+import { currentWeek } from './weekCompare';
+import { DAY, cashFormatter, friendlyCount, shareText, spendRows, summedWeek, tokensText, weekDayPct, weekPace, weekSeries } from './weekLimit';
 
 const previous = [localeAtual(), getLocale()] as const;
 beforeEach(() => { configureLocale({ getLocale: () => 'pt' }); overwriteGetLocale(() => 'pt'); });
@@ -47,6 +48,17 @@ describe('limite semanal', () => {
     // Leitura velha com a previsão já vencida: nunca antes de agora.
     expect(weekPace(account({ pct: 90, lido_ts: now - 2 * DAY, inicio_ts: now - 5 * DAY }), now).full).toBe(now);
   });
+  it('com reset dado, o ritmo recomeça e a semana soma o antes e o depois', () => {
+    const start = now - 4 * DAY;
+    const week = account({ inicio_ts: start, reset_ts: start + 7 * DAY, lido_ts: now, pct: 20, history: [[start + DAY, 60], [start + 3 * DAY, 0]], resets: [[start + 3 * DAY, 99, 0]] });
+    expect(weekPace(week, now)).toEqual({ rate: 20, full: null, final: 80 });
+    // A primeira leitura depois do reset já tinha uso: ele não entra no ritmo.
+    expect(weekPace({ ...week, resets: [[start + 3 * DAY, 99, 15]] }, now)).toEqual({ rate: 5, full: null, final: 35 });
+    const summed = summedWeek(week);
+    expect(summed.pct).toBe(119);
+    expect(summed.history).toEqual([[start + DAY, 60], [start + 3 * DAY, 99]]);
+    expect(summedWeek(summed).pct).toBe(119);
+    expect(currentWeek(week, now).pct).toBe(119);  });
   it('separa a % por dia, atravessa o reset dado e cala o dia sem leitura', () => {
     // Dia e hora em UTC-3, o fuso em que o relatório separa os dias.
     const at = (day: number, hour: number) => Date.UTC(2026, 11, day, hour + 3) / 1000;
@@ -55,6 +67,9 @@ describe('limite semanal', () => {
     expect([...days]).toEqual([['2026-12-20', 30], ['2026-12-21', 20], ['2026-12-22', 8]]);
     const reset = weekDayPct(week({ lido_ts: at(21, 9), pct: 5, history: [[at(20, 14), 60], [at(21, 0), 90], [at(21, 6), 100], [at(21, 7), 0]] }), at(21, 9));
     expect(reset.get('2026-12-21')).toBe(15);
+    // O servidor já avisou do reset: a soma dele não entra duas vezes.
+    const told = weekDayPct(week({ lido_ts: at(21, 9), pct: 5, history: [[at(20, 14), 60], [at(21, 0), 90], [at(21, 6), 100], [at(21, 7), 0]], resets: [[at(21, 7), 100, 0]] }), at(21, 9));
+    expect(told.get('2026-12-21')).toBe(15);
     const off = weekDayPct(week({ lido_ts: at(22, 6), pct: 50, history: [[at(20, 14), 20], [at(21, 0), 30]] }), at(22, 6));
     expect([...off.keys()]).toEqual(['2026-12-20']);
     // O provedor baixou o número sem zerar a cota: só os 2 pontos de depois são gasto.

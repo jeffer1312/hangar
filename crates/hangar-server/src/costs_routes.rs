@@ -362,22 +362,32 @@ fn compare_ranges(identity: &str, starts: &[f64], now: f64) -> Vec<Range> {
     starts.iter().map(|from| Range::new(identity, *from, from + elapsed)).collect()
 }
 
+/// As leituras da semana atual com a de agora no fim: ela pode ser a primeira depois de um reset dado.
+fn with_reading(curve: &[(f64, f64)], read: f64, pct: f64) -> Vec<(f64, f64)> {
+    curve.iter().copied().filter(|p| p.0 < read).chain([(read, pct)]).collect()
+}
+
 /// Um trecho do modo "limite das contas": a semana `k` da conta, da renovação até bater 100% (ou até o fim dela, ou agora).
 #[derive(Clone, Debug, PartialEq)]
 struct Limit { range: Range, hit: Option<f64>, pct: Option<f64> }
 
 /// Cada semana da conta (a atual e as anteriores) até a primeira leitura em 100%. A hora vem do histórico, que nas
 /// semanas renovadas guarda uma leitura por hora; sem leitura nenhuma a semana vai inteira e a % fica desconhecida.
-fn limit_ranges(identity: &str, starts: &[f64], now: f64, current_pct: f64, curves: &[Vec<(f64, f64)>]) -> Vec<Limit> {
-    starts.iter().enumerate().map(|(k, &from)| {
+/// Com reset dado no meio, a % soma o que foi gasto antes dele, como o uso do trecho, e o 100% que ele zerou não encerra a
+/// semana. `current` são as leituras da atual e `past`, as das anteriores.
+fn limit_ranges(identity: &str, starts: &[f64], now: f64, current: &[(f64, f64)], past: &[Vec<(f64, f64)>]) -> Vec<Limit> {
+    let curves = std::iter::once(current).chain(past.iter().map(Vec::as_slice));
+    starts.iter().zip(curves).enumerate().map(|(k, (&from, curve))| {
         let until = if k == 0 { now } else { from + week::WEEK_SECS };
-        let curve = curves.get(k).map(Vec::as_slice).unwrap_or_default();
-        let hit = curve.iter().find(|p| p.1 >= 100.0 && p.0 >= from && p.0 <= until).map(|p| p.0);
-        let end = hit.unwrap_or(until);
-        let pct = if hit.is_some() { Some(100.0) }
-            else if k == 0 { Some(current_pct) }
+        let spent = hangar_quota_history::spent(curve);
+        let since = hangar_quota_history::resets(curve).last().map_or(from, |r| r.0);
+        let hit = curve.iter().position(|p| p.1 >= 100.0 && p.0 >= since && p.0 <= until);
+        let end = hit.map_or(until, |i| curve[i].0);
+        let pct = if let Some(i) = hit { Some(spent[i].1) }
+            else if k == 0 { spent.last().map(|p| p.1) }
             // A última leitura só vale perto do fim: máquina desligada nos últimos dias deixaria a % baixa demais.
-            else { hangar_quota_history::pct_at(curve, from, end) };
+            else { hangar_quota_history::pct_at(&spent, from, end) };
+        let hit = hit.map(|_| end);
         Limit { range: Range::new(identity, from, end), hit, pct }
     }).collect()
 }
@@ -531,15 +541,17 @@ pub async fn week(
         let series: Vec<Vec<Vec<(f64, f64)>>> = starts.iter().zip(&windows)
             .map(|(s, w)| s.iter().map(|from| history.as_ref().map(|h| h.series(&w.rows, from + week::WEEK_SECS)).unwrap_or_default()).collect())
             .collect();
-        let limits: Vec<Limit> = windows.iter().zip(&starts).zip(&series)
-            .flat_map(|((w, s), curves)| limit_ranges(&w.identity, s, now, w.pct, curves)).collect();
+        let current: Vec<Vec<(f64, f64)>> = windows.iter().zip(&series).map(|(w, curves)| with_reading(&curves[0], w.read_ts.unwrap_or(now), w.pct)).collect();
+        let resets: Vec<_> = current.iter().map(|curve| hangar_quota_history::resets(curve)).collect();
+        let limits: Vec<Limit> = windows.iter().zip(&starts).zip(series.iter().zip(&current))
+            .flat_map(|((w, s), (curves, current))| limit_ranges(&w.identity, s, now, current, &curves[1..])).collect();
         let all: Vec<Range> = ranges.iter().cloned().chain(limits.iter().map(|l| l.range.clone())).collect();
         let local = week_local(&worker, &logins, &asks, &all)?;
-        Ok((windows, series, all, limits, local, left))
+        Ok((windows, series, resets, all, limits, local, left))
     }).await.map_err(|_| FailureReason::WorkerJoin).and_then(|r| r);
-    let (windows, series, ranges, limits, mut spent, mut ranged, mut left) = match local {
-        Ok((_, _, _, _, WeekLocal::Warming(read, total), _)) => return finish(&state, request, "costs_week", Ok(Prepared::Warming(read, total))).await,
-        Ok((windows, series, ranges, limits, WeekLocal::Ready(spent, ranged), left)) => (windows, series, ranges, limits, spent, ranged, left),
+    let (windows, series, resets, ranges, limits, mut spent, mut ranged, mut left) = match local {
+        Ok((_, _, _, _, _, WeekLocal::Warming(read, total), _)) => return finish(&state, request, "costs_week", Ok(Prepared::Warming(read, total))).await,
+        Ok((windows, series, resets, ranges, limits, WeekLocal::Ready(spent, ranged), left)) => (windows, series, resets, ranges, limits, spent, ranged, left),
         Err(reason) => return finish(&state, request, "costs_week", Err(reason)).await,
     };
     let path = {
@@ -596,15 +608,16 @@ pub async fn week(
             serde_json::json!({"inicio_ts": l.range.start, "ate_ts": l.range.end, "bateu_ts": l.hit, "pct": l.pct, "uso": used})
         }).collect();
         let compare: Vec<_> = weeks.iter().zip(&ranges[i * per_window..]).zip(&curves).skip(1).map(|(((_, used), range), curve)| {
+            let curve = hangar_quota_history::spent(curve);
             serde_json::json!({
                 "inicio_ts": range.start, "ate_ts": range.end, "uso": used, "history": curve,
-                "pct": hangar_quota_history::pct_at(curve, range.start, range.end),
+                "pct": hangar_quota_history::pct_at(&curve, range.start, range.end),
             })
         }).collect();
         serde_json::json!({
             "id": w.identity, "label": w.label, "provedor": w.provider, "pct": w.pct, "reset_ts": w.reset_ts,
             "inicio_ts": w.start(), "lido_ts": w.read_ts, "uso": s, "history": history,
-            "comparar": {"atual": weeks[0].1, "semanas": compare}, "limite": limit,
+            "resets": resets[i], "comparar": {"atual": weeks[0].1, "semanas": compare}, "limite": limit,
         })
     }).collect();
     let body = serde_json::json!({"contas": contas, "contas_fora": left, "maquinas": machines, "comparar_fora": compare_out, "usd_brl": state.fx.usd_brl()});
@@ -843,13 +856,26 @@ mod tests {
             vec![],
             vec![(start - 4.0 * w + 3600.0, 50.0)],
         ];
-        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), now, 35.0, &curves);
+        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), now, &with_reading(&curves[0], now, 35.0), &curves[1..]);
         assert_eq!(limits.len(), hangar_quota_history::PAST_WEEKS + 1);
         assert_eq!((limits[0].range.end, limits[0].hit, limits[0].pct), (now, None, Some(35.0)), "semana atual vai até agora, com a % lida agora");
         assert_eq!((limits[1].range.start, limits[1].range.end, limits[1].hit, limits[1].pct), (past, past + 7200.0, Some(past + 7200.0), Some(100.0)));
         assert_eq!((limits[2].range.end, limits[2].pct), (start - w, Some(64.0)), "não bateu: a semana inteira, com a última %");
         assert_eq!((limits[3].range.end, limits[3].pct), (start - 2.0 * w, None), "sem histórico: semana inteira e % desconhecida");
         assert_eq!(limits[4].pct, None, "a última leitura, dias antes do fim, não diz onde a semana terminou");
+    }
+
+    #[test]
+    fn a_given_reset_adds_both_stretches_of_the_week() {
+        let (start, w) = (10.0 * week::WEEK_SECS, week::WEEK_SECS);
+        let past = start - w;
+        let current = with_reading(&[(start + 60.0, 100.0), (start + 7200.0, 1.0)], start + 7200.0, 20.0);
+        assert_eq!(current, vec![(start + 60.0, 100.0), (start + 7200.0, 20.0)], "a leitura de agora vale mais que a guardada no mesmo instante");
+        let curves = [vec![(past + 60.0, 99.0), (past + 120.0, 0.0), (start - 60.0, 40.0)], vec![(past - w + 60.0, 98.0), (past - w + 120.0, 0.0), (past - w + 180.0, 100.0)]];
+        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), start + 86400.0, &current, &curves);
+        assert_eq!((limits[0].hit, limits[0].range.end, limits[0].pct), (None, start + 86400.0, Some(120.0)), "o 100% zerado pelo reset não encerra a semana");
+        assert_eq!((limits[1].hit, limits[1].pct), (None, Some(139.0)));
+        assert_eq!((limits[2].hit, limits[2].pct), (Some(past - w + 180.0), Some(198.0)), "travou só depois do reset");
     }
 
     #[tokio::test(start_paused = true)]

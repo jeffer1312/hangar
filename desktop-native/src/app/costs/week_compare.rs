@@ -25,12 +25,17 @@ impl Point {
     fn yield_per_pct(&self) -> Option<f64> { self.pct.filter(|p| *p >= 1.).map(|p| self.fresh / p) }
 }
 
-fn curve(v: &Value) -> Vec<(f64, f64)> {
+pub(super) fn curve(v: &Value) -> Vec<(f64, f64)> {
     v.as_array().into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect()
 }
 
 fn weeks(a: &Value) -> Vec<Point> {
     a["comparar"]["semanas"].as_array().into_iter().flatten().map(|w| Point::of(w, w["pct"].as_f64(), curve(&w["history"]))).collect()
+}
+
+/// A soma da % de antes de cada reset dado até `ts`: com ela a % mede o mesmo trecho que o uso da semana.
+pub(super) fn before_resets(a: &Value, ts: f64) -> f64 {
+    curve(&a["resets"]).iter().filter(|r| r.0 <= ts).map(|r| r.1).sum()
 }
 
 fn current(a: &Value, now: f64) -> Point {
@@ -39,7 +44,8 @@ fn current(a: &Value, now: f64) -> Point {
     let read = a["lido_ts"].as_f64().filter(|t| *t > 0.).unwrap_or(now);
     let mut points: Vec<(f64, f64)> = curve(&a["history"]).into_iter().filter(|p| p.0 >= start && p.0 < read).collect();
     points.push((read, pct));
-    let mut out = Point::of(&json!({"uso": a["comparar"]["atual"], "inicio_ts": start, "ate_ts": now}), Some(pct), points);
+    for p in &mut points { p.1 += before_resets(a, p.0); }
+    let mut out = Point::of(&json!({"uso": a["comparar"]["atual"], "inicio_ts": start, "ate_ts": now}), points.last().map(|p| p.1), points);
     out.end = now;
     out
 }
@@ -68,10 +74,8 @@ fn pct_at(points: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
     Some(if t1 > t0 { p0 + (p1 - p0) * (ts - t0) / (t1 - t0) } else { p1 })
 }
 
-/// Queda maior que esta entre duas leituras é a cota zerada no meio da semana (um reset dado), não oscilação da leitura.
+/// Queda até esta entre duas leituras é oscilação.
 const RESET_DROP: f64 = 3.;
-/// Só volta para perto de zero quem foi zerado; queda que para acima disto é o provedor corrigindo o número, sem gasto novo.
-const AFTER_RESET: f64 = 10.;
 
 /// O relatório de custos agrupa os dias em UTC-3, em qualquer aparelho (`LOCAL_OFFSET_S` em `hangar-costs`).
 const REPORT_OFFSET: f64 = -3. * 3600.;
@@ -87,7 +91,8 @@ pub(super) fn day_shares(a: &Value, now: f64) -> HashMap<String, f64> {
     let read = points[points.len() - 1].0;
     let (mut base, mut last) = (0., 0.);
     for p in &mut points {
-        if last - p.1 > RESET_DROP { base += if p.1 <= AFTER_RESET { last } else { last - p.1 }; }
+        // Menos da metade é a cota zerada (reset dado); queda menor é o provedor corrigindo o número, sem gasto novo.
+        if last - p.1 > RESET_DROP { base += if p.1 < last / 2. { last } else { last - p.1 }; }
         last = p.1;
         p.1 += base;
     }
@@ -272,12 +277,15 @@ impl Hangar {
         let mine: Vec<(f64, f64)> = std::iter::once((0., 0.)).chain(cur.curve.iter().map(|(t, p)| (fx(*t, start), *p))).collect();
         let theirs: Vec<(f64, f64)> = if other.curve.is_empty() { Vec::new() }
             else { std::iter::once((0., 0.)).chain(other.curve.iter().map(|(t, p)| (fx(*t, other.start), *p))).collect() };
+        let other_at = pct_at(&other.curve, other.start, other.end).or(other.pct);
+        // Com reset dado a semana passa de 100%, e a escala sobe junto; a média não tem curva, só o ponto.
+        let top = mine.iter().chain(&theirs).fold(other_at.unwrap_or(0.).max(100.), |top: f64, p| top.max(p.1));
         let bounds = self.costs.wk_chart.clone();
         let plot = move |t: f32| {
             let (mine, theirs, bounds) = (mine.clone(), theirs.clone(), bounds.clone());
             canvas(move |b, _, _| bounds.set(Some(b)), move |b, _, window, _| {
                 let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-                let at = |x: f64, p: f64| b.origin + point(px(x as f32 * w), px(h - (p.clamp(0., 100.) / 100.) as f32 * h));
+                let at = |x: f64, p: f64| b.origin + point(px(x as f32 * w), px(h - (p.clamp(0., top) / top) as f32 * h));
                 if theirs.len() > 1 {
                     let mut area = PathBuilder::fill();
                     area.move_to(at(0., 0.));
@@ -312,13 +320,12 @@ impl Hangar {
             Some(seq) => div().absolute().inset_0().with_animation(SharedString::from(format!("costs-wk-line-{key}-{seq}")),
                 Animation::new(Duration::from_millis(700)).with_easing(crate::motion::ease_out), move |el, t| el.child(plot(t))).into_any_element(),
         };
-        let y = |p: f64| H - (p.clamp(0., 100.) / 100.) as f32 * H;
+        let y = |p: f64| H - (p.clamp(0., top) / top) as f32 * H;
         let dot = |x: f64, p: f64, color: Hsla, ink: Hsla, text: String, below: bool| div().absolute().left(relative(x as f32)).top(px(y(p) - 4.))
             .child(div().size(px(8.)).ml(px(-4.)).rounded_full().bg(color).border_1().border_color(theme::boxed()))
             .child(div().absolute().left(px(8.)).top(px(if below { 6. } else { -18. })).text_size(px(12.)).font_weight(FontWeight::MEDIUM)
                 .text_color(ink).whitespace_nowrap().child(text));
         let cur_pct = cur.pct.unwrap_or(0.);
-        let other_at = pct_at(&other.curve, other.start, other.end).or(other.pct);
         let grid = [0., 25., 50., 75., 100.];
         let hover = self.costs.wk_hover.map(|hx| {
             let ts_mine = start + hx as f64 * span;
@@ -492,6 +499,16 @@ mod tests {
         assert_eq!(pct_at(&points, 0., 150.), Some(20.));
         assert_eq!(pct_at(&points, 0., 250.), Some(30.), "logo depois da última leitura vale ela");
         assert_eq!(pct_at(&points, 0., 200. + 3. * 3600.), None);
+    }
+
+    #[test]
+    fn a_given_reset_adds_up_in_the_week_and_not_twice_in_the_day() {
+        const H: f64 = 3600.;
+        let a = json!({"inicio_ts": 3. * H, "lido_ts": 9. * H, "pct": 20., "history": [[4. * H, 60.], [6. * H, 99.], [7. * H, 0.]], "resets": [[7. * H, 99., 0.]]});
+        let cur = current(&a, 9. * H);
+        assert_eq!(cur.pct, Some(119.));
+        assert_eq!(cur.curve, vec![(4. * H, 60.), (6. * H, 99.), (7. * H, 99.), (9. * H, 119.)]);
+        assert_eq!(day_shares(&a, 9. * H)["1970-01-01"], 119.);
     }
 
     #[test]

@@ -55,9 +55,10 @@ struct Pace {
 
 /// Sem ritmo com a % zerada ou com menos de 1 h de semana: a divisão daria qualquer coisa. A previsão parte da leitura,
 /// não de agora: a % é a daquele instante, e uma leitura velha deslocaria a data.
-fn pace(pct: f64, start: f64, read: f64, now: f64, reset: f64) -> Option<Pace> {
-    if pct <= 0. || read - start < 3600. { return None; }
-    let per_day = pct / ((read - start) / 86400.);
+/// `base` é a % que já havia em `start`.
+fn pace(pct: f64, (start, base): (f64, f64), read: f64, now: f64, reset: f64) -> Option<Pace> {
+    if pct <= base || read - start < 3600. { return None; }
+    let per_day = (pct - base) / ((read - start) / 86400.);
     // Leitura velha com ritmo alto daria uma data já passada: o mais cedo é agora.
     let full = (read + (100. - pct).max(0.) / per_day * 86400.).max(now);
     Some(Pace { per_day, full: (full < reset).then_some(full), at_reset: (pct + per_day * (reset - read).max(0.) / 86400.).round() })
@@ -75,6 +76,8 @@ pub(super) fn renewal_of(a: &Value) -> Renewal {
 struct Week {
     key: String,
     pct: f64,
+    /// A % somada com a de antes de cada reset dado: a do mesmo trecho que o uso.
+    spent: f64,
     start: f64,
     reset: f64,
     read: f64,
@@ -90,10 +93,12 @@ impl Week {
         let (pct, start, reset) = (f(&a["pct"]), f(&a["inicio_ts"]), f(&a["reset_ts"]));
         let read = Some(f(&a["lido_ts"])).filter(|t| *t > 0.).unwrap_or(now);
         let key = a["id"].as_str().unwrap_or_default().to_owned();
-        let history = a["history"].as_array().into_iter().flatten()
-            .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect();
+        let history = week_compare::curve(&a["history"]);
         let color = if pct >= 80. { theme::danger() } else if pct >= 50. { theme::warning() } else { theme::success() };
-        Week { key, pct, start, reset, read, now, history, pace: pace(pct, start, read, now, reset), color }
+        let spent = pct + week_compare::before_resets(a, f64::INFINITY);
+        // Com reset dado, o ritmo conta da primeira leitura depois dele, que pode já trazer uso.
+        let since = a["resets"].as_array().and_then(|l| l.last()).map_or((start, 0.), |r| (f(&r[0]), f(&r[2])));
+        Week { key, pct, spent, start, reset, read, now, history, pace: pace(pct, since, read, now, reset), color }
     }
 }
 
@@ -262,7 +267,7 @@ pub(super) fn meter(a: &Value, now: f64, motion: Option<u64>) -> Div {
 pub(super) fn worth_of(a: &Value, now: f64) -> Option<(f64, f64)> {
     let w = Week::of(a, now);
     let total: f64 = parts(&a["uso"]).iter().sum();
-    (w.pct >= 5. && total > 0.).then(|| (total / w.pct, total / w.pct * (100. - w.pct).max(0.)))
+    (w.spent >= 5. && total > 0.).then(|| (total / w.spent, total / w.spent * (100. - w.pct).max(0.)))
 }
 
 /// A miniatura da novidade do gasto desde a renovação: só o resumo da conta.
@@ -436,12 +441,12 @@ fn worth(w: &Week, u: &Value, rate: Option<f64>) -> Option<Div> {
     let list = parts(u);
     if list.is_empty() { return None; }
     let card = icon_card(IconName::Coins, web("custos_limite_vale_titulo"), Some(web("custos_limite_vale_pe")));
-    if w.pct < 5. { return Some(card.child(hint_text(web("custos_limite_pouco")))); }
-    let (pct, free) = (w.pct, (100. - w.pct).max(0.));
+    if w.spent < 5. { return Some(card.child(hint_text(web("custos_limite_pouco")))); }
+    let free = (100. - w.pct).max(0.);
     let total = list.iter().sum::<f64>();
     // Tudo de modelo sem preço: "≈ R$ 0" por 1% seria falso.
     if total <= 0. { return Some(card.child(hint_text(web("custos_limite_sem_preco")))); }
-    let one = total / pct;
+    let one = total / w.spent;
     let value = |label: &str, money: f64, foot: Option<String>| div().flex_1().min_w(px(180.)).p(px(14.)).rounded(px(12.)).bg(theme::inset())
         .child(tile_text(web(label), format!("≈ {}", cash(money, rate)), foot, None));
     let tiles = div().flex().flex_wrap().gap(px(12.))
@@ -461,16 +466,28 @@ mod tests {
     fn the_pace_says_when_it_runs_out_or_where_it_ends() {
         let day = 86400.;
         // Ritmo alto: acaba antes da renovação.
-        let p = pace(70., 0., 2.6 * day, 2.6 * day, 7. * day).unwrap();
+        let p = pace(70., (0., 0.), 2.6 * day, 2.6 * day, 7. * day).unwrap();
         assert!((p.per_day - 26.9).abs() < 0.1);
         assert!(p.full.is_some_and(|t| (t / day - 3.71).abs() < 0.01));
         // Ritmo baixo: não acaba, termina abaixo de 100%.
-        let p = pace(20., 0., 3. * day, 3. * day, 7. * day).unwrap();
+        let p = pace(20., (0., 0.), 3. * day, 3. * day, 7. * day).unwrap();
         assert_eq!((p.full, p.at_reset), (None, 47.));
-        assert_eq!(pace(0., 0., 3. * day, 3. * day, 7. * day), None);
-        assert_eq!(pace(10., 0., 1800., 1800., 7. * day), None);
+        assert_eq!(pace(0., (0., 0.), 3. * day, 3. * day, 7. * day), None);
+        assert_eq!(pace(10., (0., 0.), 1800., 1800., 7. * day), None);
         // Leitura velha com a previsão já vencida: nunca antes de agora.
-        assert_eq!(pace(90., 0., 3. * day, 5. * day, 7. * day).and_then(|p| p.full), Some(5. * day));
+        assert_eq!(pace(90., (0., 0.), 3. * day, 5. * day, 7. * day).and_then(|p| p.full), Some(5. * day));
+    }
+
+    #[test]
+    fn after_a_given_reset_the_pace_starts_over_and_one_percent_counts_the_whole_week() {
+        let day = 86400.;
+        let a = json!({"id": "a", "pct": 20., "inicio_ts": 0., "reset_ts": 7. * day, "lido_ts": 4. * day, "resets": [[3. * day, 99., 0.]],
+            "uso": {"output": 10., "cost_output": 238.}});
+        assert_eq!(pace(20., (3. * day, 15.), 4. * day, 4. * day, 7. * day).map(|p| p.per_day), Some(5.), "o uso que a primeira leitura já trazia não entra no ritmo");
+        let w = Week::of(&a, 4. * day);
+        assert_eq!((w.pct, w.spent), (20., 119.));
+        assert_eq!(w.pace, Some(Pace { per_day: 20., full: None, at_reset: 80. }));
+        assert_eq!(worth_of(&a, 4. * day), Some((2., 160.)), "o gasto da semana sobre 119%, e o que sobra sobre a % de agora");
     }
 
     #[test]

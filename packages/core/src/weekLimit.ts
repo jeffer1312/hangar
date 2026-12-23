@@ -49,8 +49,16 @@ export function spendRows(use: CostsWeekSpent): { total: number; rows: SpendRow[
     .sort((a, b) => b.cost - a.cost) };
 }
 
+/** A semana com o gasto de antes de cada reset dado somado: passa de 100%, na mesma medida do uso em tokens e dinheiro. */
+export function summedWeek(account: CostsWeekAccount): CostsWeekAccount {
+  const resets = account.resets ?? [];
+  if (!resets.length) return account;
+  const before = (until: number) => resets.reduce((sum, [ts, pct]) => ts <= until ? sum + pct : sum, 0);
+  return { ...account, resets: [], pct: account.pct + before(Infinity), history: account.history?.map(([ts, pct]) => [ts, pct + before(ts)]) };
+}
+
 export interface WeekPace {
-  /** % por dia; null com menos de 1 h de semana ou nada usado. */
+  /** % por dia; null com menos de 1 h de semana (ou de reset dado) ou nada usado. */
   rate: number | null;
   /** Quando chega a 100%, se for antes de renovar. */
   full: number | null;
@@ -58,22 +66,22 @@ export interface WeekPace {
   final: number | null;
 }
 
-/** A previsão parte da leitura, não de agora: a % é a daquele instante, e uma leitura velha deslocaria a data. */
+/** A previsão parte da leitura, não de agora: a % é a daquele instante, e uma leitura velha deslocaria a data. Com reset
+ *  dado, o ritmo conta da primeira leitura depois dele, que pode já trazer uso. */
 export function weekPace(account: CostsWeekAccount, now: number): WeekPace {
   const read = account.lido_ts ?? now;
-  const elapsed = read - account.inicio_ts;
-  if (elapsed < 3600 || account.pct <= 0) return { rate: null, full: null, final: null };
-  const rate = account.pct / (elapsed / DAY);
+  const [since, , base] = account.resets?.at(-1) ?? [account.inicio_ts, 0, 0];
+  const elapsed = read - since;
+  if (elapsed < 3600 || account.pct <= base) return { rate: null, full: null, final: null };
+  const rate = (account.pct - base) / (elapsed / DAY);
   // Leitura velha com ritmo alto daria uma data já passada: o mais cedo é agora.
   const full = Math.max(now, read + Math.max(0, 100 - account.pct) / rate * DAY);
   if (full < account.reset_ts) return { rate, full, final: null };
   return { rate, full: null, final: Math.round(account.pct + rate * Math.max(0, account.reset_ts - read) / DAY) };
 }
 
-/** Queda maior que esta entre duas leituras é a cota zerada no meio da semana (um reset dado), não oscilação da leitura. */
+/** Queda até esta entre duas leituras é oscilação. */
 const RESET_DROP = 3;
-/** Só volta para perto de zero quem foi zerado; queda que para acima disto é o provedor corrigindo o número, sem gasto novo. */
-const AFTER_RESET = 10;
 /** Entre leituras mais longe que isto (máquina desligada) não dá para dizer a % de um instante. */
 const GAP = 12 * 3600;
 /** Leitura mais velha que isto não vale pelo resto do dia. */
@@ -83,14 +91,16 @@ const REPORT_OFFSET = -3 * 3600;
 
 /** Quantos pontos da cota foram em cada dia do relatório (`AAAA-MM-DD`); dia sem leitura perto de uma das pontas fica de
  *  fora. Mesma conta de `day_shares` no desktop nativo. */
-export function weekDayPct(account: CostsWeekAccount, now: number): Map<string, number> {
+export function weekDayPct(raw: CostsWeekAccount, now: number): Map<string, number> {
+  const account = summedWeek(raw);
   const start = account.inicio_ts;
   const read = account.lido_ts ?? now;
   const points: [number, number][] = [[start, 0], ...(account.history ?? []).filter(([ts]) => ts > start && ts < read), [read, account.pct]];
   let base = 0;
   const spent = points.map(([ts, pct], index): [number, number] => {
     const before = points[index - 1]?.[1] ?? 0;
-    if (before - pct > RESET_DROP) base += pct <= AFTER_RESET ? before : before - pct;
+    // Menos da metade é a cota zerada (reset dado); queda menor é o provedor corrigindo o número, sem gasto novo.
+    if (before - pct > RESET_DROP) base += pct < before / 2 ? before : before - pct;
     return [ts, base + pct];
   });
   const at = (ts: number): number | null => {
