@@ -68,6 +68,8 @@ describe('buildQuickCreateBody', () => {
     expect(agyExtra.headless).toBeUndefined();
     const agyDefault = buildQuickCreateBody(c, { ...launchFromCard(c), provider: 'antigravity', account: 'default', machine: null }, { name: 'x' });
     expect(agyDefault.config_dir).toBeUndefined();
+    const agyThere = buildQuickCreateBody(c, { ...launchFromCard(c), provider: 'antigravity', account: 'default', machine: 'casa' }, { name: 'x', ownMachine: 'notebook' });
+    expect(agyThere).toMatchObject({ machine: 'casa', config_dir: 'default' });
   });
   it('esforço não vai ao agente sem nível, e agente desconhecido fica de fora', () => {
     const c = card();

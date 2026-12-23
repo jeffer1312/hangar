@@ -12040,6 +12040,7 @@
   "machine_move_folder_there": "Pasta lá",
   "machine_move_deleted": "Somem desta máquina junto com a pasta: {files}",
   "machine_move_left": "Não vão: {files}",
+  "machine_move_left_more": "{files} e mais {n} ({size})",
   "machine_move_go": "Continuar lá",
   "machine_move_empty": "Nenhuma outra máquina sua está no app. Adicione outra em Configurações › Máquinas.",
   "machine_move_old_here": "{machine} precisa ser atualizada para mudar sessões de máquina.",
