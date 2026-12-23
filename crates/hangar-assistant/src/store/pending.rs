@@ -159,8 +159,8 @@ impl Store {
                 next.title = track.title;
                 next.why = track.why;
                 next.quote = track.quote.or(next.quote);
-                next.link = track.link.or(next.link);
-                // Assunto que andou sem pergunta nova: a resposta pronta era da pergunta anterior.
+                // Assunto que andou ou pergunta nova: o PR e a resposta pronta eram do momento anterior.
+                next.link = track.link.or(if newer || track.ask.is_some() { None } else { next.link.take() });
                 next.ask = track.ask.or(if newer { None } else { next.ask.take() });
                 next.stale = track.stale;
                 if newer {
@@ -320,21 +320,29 @@ impl Store {
         read_bodies(&*self.lock()?, "SELECT body FROM pendings WHERE json_extract(body, '$.state') = 'open' ORDER BY seq DESC", [])
     }
 
-    /// Os cartões abertos que nenhuma pendência aberta cita: com elas, o que espera o dono (`ListEvent::inbox`).
+    /// Os cartões abertos que nenhuma pendência cita: com as pendências abertas, o que espera o dono (`ListEvent::inbox`).
     ///
     /// # Errors
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn loose_card_count(&self) -> Result<usize, Error> {
-        let loose: i64 = self.lock()?.query_row(
-            "WITH cited AS (SELECT json_extract(body, '$.reply_card') AS reply, json_extract(body, '$.task_card') AS task FROM pendings \
-             WHERE json_extract(body, '$.state') = 'open') \
-             SELECT COUNT(*) FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open' \
-             AND card_id NOT IN (SELECT reply FROM cited WHERE reply IS NOT NULL UNION SELECT task FROM cited WHERE task IS NOT NULL)",
-            [],
-            |row| row.get(0),
-        )?;
+        let loose: i64 = self.lock()?.query_row(&format!("SELECT COUNT(*) {OPEN_CARDS} AND card_id NOT IN ({})", cited("1")), [], |row| row.get(0))?;
         Ok(usize::try_from(loose).unwrap_or_default())
+    }
+
+    /// Os cartões ainda abertos de pendência adiada, em andamento ou fechada: a tela não os mostra como soltos, porque o
+    /// assunto deles já teve resposta do dono.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn held_cards(&self) -> Result<Vec<String>, Error> {
+        let connection = self.lock()?;
+        let state = "json_extract(body, '$.state')";
+        let (all, open) = (cited("1"), cited(&format!("{state} = 'open'")));
+        let mut found = connection.prepare(&format!("SELECT card_id {OPEN_CARDS} AND card_id IN ({all}) AND card_id NOT IN ({open})"))?;
+        let cards = found.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok(cards)
     }
 
     /// As que a rodada acompanha: abertas, em andamento e adiadas, da mais velha para a mais nova.
@@ -601,6 +609,13 @@ fn by_card(tx: &Transaction<'_>, card: &str) -> Result<Vec<Pending>, Error> {
         SELECT body FROM pendings WHERE json_extract(body, '$.reply_card') = ?1 AND json_extract(body, '$.task_card') IS NOT ?1",
         [card],
     )
+}
+
+const OPEN_CARDS: &str = "FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open'";
+
+/// Os cartões que as pendências de `filter` citam. Sem nulos: um só zeraria o `NOT IN`.
+fn cited(filter: &str) -> String {
+    ["reply_card", "task_card"].map(|field| format!("SELECT json_extract(body, '$.{field}') FROM pendings WHERE {filter} AND json_extract(body, '$.{field}') IS NOT NULL")).join(" UNION ")
 }
 
 /// O adiamento vencido; o `stamp` grava em UTC até o segundo, e a comparação de texto vale como a de datas.

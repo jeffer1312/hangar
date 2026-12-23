@@ -594,6 +594,19 @@ fn pending_ask_leaves_when_the_subject_moves_on_without_a_new_question() {
     assert_eq!(moved.ask, None);
 }
 
+/// O link de PR decide o grupo da tela: o do assunto anterior esconderia a pergunta nova.
+#[test]
+fn pending_link_leaves_with_the_subject_it_came_from() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let pr = Some("https://github.com/a/b/pull/1".to_owned());
+    let (first, _) = store.track_pending(Track { link: pr.clone(), ..track("hangar:api", "2026-12-16T09:00:00Z") }, now).unwrap();
+    assert_eq!(store.track_pending(track("hangar:api", "2026-12-16T09:00:00Z"), now).unwrap().0.link, pr);
+    store.resolve_pending(&first.id, now).unwrap();
+    let (asked, _) = store.track_pending(Track { ask: Some(ask("20")), ..track("hangar:api", "2026-12-16T11:00:00Z") }, now).unwrap();
+    assert_eq!((asked.state, asked.link), (PendingState::Open, None));
+}
+
 #[test]
 fn pending_stale_mark_is_what_the_last_round_said() {
     let (_dir, store) = open();
@@ -615,16 +628,18 @@ fn pending_answered_closes_once_with_what_the_owner_said() {
 }
 
 #[test]
-fn pending_linked_card_is_not_loose_while_it_is_open() {
+fn pending_linked_card_is_never_loose() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");
     let linked = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
     store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap();
-    let (first, _) = store.track_pending(Track { reply_card: Some(linked), ..track("slack:C1:1", "2026-12-16T09:00:00Z") }, now).unwrap();
+    let (first, _) = store.track_pending(Track { reply_card: Some(linked.clone()), ..track("slack:C1:1", "2026-12-16T09:00:00Z") }, now).unwrap();
     let (second, _) = store.track_pending(track("slack:C1:2", "2026-12-16T10:00:00Z"), now).unwrap();
     assert_eq!(store.loose_card_count().unwrap(), 1, "o cartão citado é a própria pendência");
     let ids: Vec<String> = store.open_pendings(now).unwrap().into_iter().map(|p| p.id).collect();
     assert_eq!(ids, [second.id.clone(), first.id], "da mais nova para a mais velha");
+    assert!(store.held_cards().unwrap().is_empty(), "o da aberta aparece nela");
     store.resolve_pending(&ids[1], now).unwrap();
-    assert_eq!(store.loose_card_count().unwrap(), 2, "fechada a pendência, o cartão volta a contar sozinho");
+    assert_eq!(store.loose_card_count().unwrap(), 1, "o rascunho da pendência fechada não volta como cartão solto");
+    assert_eq!(store.held_cards().unwrap(), [linked]);
 }

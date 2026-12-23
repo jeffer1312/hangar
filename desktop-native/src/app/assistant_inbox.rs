@@ -8,7 +8,7 @@ use super::super::links::{change_request, change_request_parts};
 use super::super::reviews::{self, MergeState};
 use crate::i18n::tr_shared;
 use gpui_kit::base::Button as Press;
-use hangar_api::assistant::{OpenCardItem, PENDING_INBOX_API, PendingKind, PendingState};
+use hangar_api::assistant::{OpenCardItem, PENDING_ANSWER_MAX, PENDING_INBOX_API, PendingKind, PendingState};
 
 /// A resposta passa pela sessão, às vezes noutra máquina.
 const SEND_TIMEOUT: u64 = 60;
@@ -66,14 +66,19 @@ pub(in crate::app) struct Inbox {
     merged: HashSet<String>,
     /// "Escrever outra resposta" aberto: a pendência e o campo.
     writing: Option<(String, Entity<TextareaState>)>,
+    /// O campo da resposta escrita que ainda não foi confirmada: o Desfazer e a falha o devolvem.
+    sent_drafts: HashMap<String, Entity<TextareaState>>,
+    /// Cartões abertos de pendência adiada ou fechada: não contam como soltos.
+    held_cards: HashSet<String>,
+    /// Sair do app no meio do prazo envia o que esperava.
+    quit: Option<Subscription>,
 }
 
 impl Inbox {
     /// Outra dona: some o que era da anterior. Os envios já pedidos ficam, porque levam a conexão de quem os recebeu.
     pub(super) fn reset(&mut self) {
-        let batches = std::mem::take(&mut self.batches);
         self.items.reset();
-        *self = Self { items: std::mem::take(&mut self.items), batches, last_batch: self.last_batch, ..Self::default() };
+        *self = Self { items: std::mem::take(&mut self.items), batches: std::mem::take(&mut self.batches), last_batch: self.last_batch, quit: self.quit.take(), ..Self::default() };
     }
 
     /// A pendência que mudou por fora da lista (mensagem, detalhe): atualiza ou sai.
@@ -89,9 +94,17 @@ impl Inbox {
         self.batches.iter().find(|b| b.rows.iter().any(|(id, _)| id == pending)).map(|b| b.kind)
     }
 
+    /// A resposta escrita que não saiu volta ao campo.
+    fn restore_draft(&mut self, pending: &str) {
+        let Some(draft) = self.sent_drafts.remove(pending) else { return };
+        self.expanded.insert(pending.to_owned());
+        if self.writing.is_none() { self.writing = Some((pending.to_owned(), draft)); }
+    }
+
     fn open(&self, slot: Slot) -> bool { (slot == Slot::Asks) != self.toggled.contains(&slot) }
 
     fn drop_row(&mut self, pending: &str) {
+        self.sent_drafts.remove(pending);
         if let Some(Ok(list)) = self.items.value.as_mut() { list.retain(|p| p.id != pending); }
     }
 }
@@ -111,6 +124,15 @@ fn answer_cut(answer: &str) -> bool { answer_label(answer) != answer.trim() }
 fn waiting(id: String, text: String) -> Div {
     div().flex_shrink_0().flex().items_center().gap(px(7.)).text_size(px(12.5)).text_color(theme::accent_text())
         .child(chrome::Spinner::new(SharedString::from(id), IconName::LoaderCircle, px(13.), theme::accent())).child(text)
+}
+
+async fn deliver(api: &Api, pending: &str, what: &Outgoing) -> Result<Value, Failure> {
+    let (path, body) = match what {
+        Outgoing::Answer(text) => (["assistant", "pendings", pending, "answer"], Some(json!({ "text": text }))),
+        Outgoing::Approve(card) => (["assistant", "cards", card.as_str(), "approve"], None),
+        Outgoing::Resolve => (["assistant", "pendings", pending, "resolve"], None),
+    };
+    api.server_send(reqwest::Method::POST, &path, body, SEND_TIMEOUT).await
 }
 
 impl Hangar {
@@ -150,14 +172,23 @@ impl Hangar {
         run_no_window(&self.runtime, async move { api.server_read(&["assistant", "pendings"], &[("state", "open")], TIMEOUT).await }, cx,
             move |this: &mut Self, result, cx| {
                 if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
+                let held: Option<HashSet<String>> = result.as_ref().ok().and_then(|value| serde_json::from_value(value["held_cards"].clone()).ok());
                 let list = result.map_err(|error| Self::assistant_failure(&error)).and_then(|value| parse_pendings(&value));
+                // O erro é da pendência como ela estava: a que mudou volta limpa.
+                if let Ok(list) = &list {
+                    let before: HashMap<String, String> = this.assistant.inbox.items.ok().into_iter().flatten().map(|p| (p.id.clone(), p.updated_at.clone())).collect();
+                    for p in list.iter().filter(|p| before.get(&p.id).is_some_and(|at| *at != p.updated_at)) { this.assistant.card_errors.remove(&error_key(&p.id)); }
+                }
                 match list {
                     // A lista já lida continua valendo: a releitura sozinha não troca a tela por um erro.
                     Err(error) if auto_refresh && this.assistant.inbox.items.ok().is_some() => {
                         if this.assistant.inbox.items.seq == seq { this.assistant.inbox.items.loading = false; }
                         crate::log_line(&format!("assistant: open pendings not refreshed: {error}"));
                     }
-                    list => if this.assistant.inbox.items.finish(seq, list) { this.settle_inbox(cx); },
+                    list => if this.assistant.inbox.items.finish(seq, list) {
+                        this.assistant.inbox.held_cards = held.unwrap_or_default();
+                        this.settle_inbox(cx);
+                    },
                 }
             });
     }
@@ -193,7 +224,8 @@ impl Hangar {
     pub(super) fn loose_cards(&self) -> Vec<&OpenCardItem> {
         let cited: HashSet<&str> = self.assistant.inbox.items.ok().into_iter().flatten()
             .flat_map(|p| [p.reply_card.as_deref(), p.task_card.as_deref()]).flatten().collect();
-        self.assistant.cards_inbox.items.ok().into_iter().flatten().filter(|item| !cited.contains(item.card.id.as_str())).collect()
+        let held = &self.assistant.inbox.held_cards;
+        self.assistant.cards_inbox.items.ok().into_iter().flatten().filter(|item| !cited.contains(item.card.id.as_str()) && !held.contains(&item.card.id)).collect()
     }
 
     // ------------------------------------------------------------------------------------------------- envio
@@ -205,8 +237,9 @@ impl Hangar {
         for (id, _) in &rows {
             self.assistant.card_errors.remove(&error_key(id));
             self.assistant.inbox.expanded.remove(id);
-            if self.assistant.inbox.writing.as_ref().is_some_and(|(writing, _)| writing == id) { self.assistant.inbox.writing = None; }
+            if let Some((_, draft)) = self.assistant.inbox.writing.take_if(|(writing, _)| writing == id) { self.assistant.inbox.sent_drafts.insert(id.clone(), draft); }
         }
+        if self.assistant.inbox.quit.is_none() { self.assistant.inbox.quit = Some(cx.on_app_quit(|this, _| this.flush_inbox())); }
         let inbox = &mut self.assistant.inbox;
         inbox.last_batch += 1;
         let id = inbox.last_batch;
@@ -219,8 +252,20 @@ impl Hangar {
     }
 
     fn undo_inbox(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.assistant.inbox.batches.retain(|b| b.id != id || b.sending);
+        let inbox = &mut self.assistant.inbox;
+        let Some(at) = inbox.batches.iter().position(|b| b.id == id && !b.sending) else { return };
+        for (pending, _) in inbox.batches.remove(at).rows { inbox.restore_draft(&pending); }
         cx.notify();
+    }
+
+    /// Todas de uma vez: a saída do app espera pouco, e o servidor termina o que recebeu mesmo sem quem espere.
+    fn flush_inbox(&mut self) -> impl Future<Output = ()> + use<> {
+        let waiting: Vec<Batch> = self.assistant.inbox.batches.extract_if(.., |b| !b.sending).collect();
+        let sends: Vec<_> = waiting.into_iter().flat_map(|batch| {
+            let api = batch.api;
+            batch.rows.into_iter().map(move |(pending, what)| (api.clone(), pending, what))
+        }).map(|(api, pending, what)| self.runtime.spawn(async move { deliver(&api, &pending, &what).await })).collect();
+        async move { let _ = futures::future::join_all(sends).await; }
     }
 
     fn send_inbox(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -232,12 +277,7 @@ impl Hangar {
             let mut done = Vec::with_capacity(rows.len());
             // Uma por uma: a que falha não segura as outras.
             for (pending, what) in rows {
-                let (path, body) = match &what {
-                    Outgoing::Answer(text) => (["assistant", "pendings", pending.as_str(), "answer"], Some(json!({ "text": text }))),
-                    Outgoing::Approve(card) => (["assistant", "cards", card.as_str(), "approve"], None),
-                    Outgoing::Resolve => (["assistant", "pendings", pending.as_str(), "resolve"], None),
-                };
-                let result = api.server_send(reqwest::Method::POST, &path, body, SEND_TIMEOUT).await;
+                let result = deliver(&api, &pending, &what).await;
                 done.push((pending, what, result));
             }
             Ok::<_, Failure>(done)
@@ -260,7 +300,10 @@ impl Hangar {
                         if let Ok(closed) = serde_json::from_value::<Pending>(value) { this.absorb_pendings(vec![closed]); }
                         this.assistant.inbox.drop_row(&pending);
                     }
-                    (_, Err(error)) => { this.assistant.card_errors.insert(error_key(&pending), Self::assistant_failure(&error)); }
+                    (_, Err(error)) => {
+                        this.assistant.card_errors.insert(error_key(&pending), Self::assistant_failure(&error));
+                        this.assistant.inbox.restore_draft(&pending);
+                    }
                 }
             }
             this.reload_inbox(true, cx);
@@ -278,6 +321,10 @@ impl Hangar {
         let Some((pending, input)) = self.assistant.inbox.writing.clone() else { return };
         let text = input.read(cx).value().trim().to_owned();
         if text.is_empty() { return; }
+        if text.chars().count() > PENDING_ANSWER_MAX {
+            self.assistant.card_errors.insert(error_key(&pending), tr_shared("assistant_inbox_err_long", &[("max", &PENDING_ANSWER_MAX.to_string())]));
+            return cx.notify();
+        }
         self.queue_inbox(BatchKind::Answers, vec![(pending, Outgoing::Answer(text))], cx);
     }
 
@@ -298,7 +345,8 @@ impl Hangar {
             }, cx, move |this: &mut Self, result, cx| {
                 this.assistant.inbox.checking.remove(&pending);
                 let state = result.map_err(|error| reviews::failure_text(&error)).and_then(|value| MergeState::read(value).ok_or_else(|| tr("invalid_response")));
-                let settling = state.as_ref().is_ok_and(|s| s.settling);
+                // A leitura que falhou também volta: uma queda de rede não pode esconder o CI que ficou verde.
+                let settling = state.as_ref().map_or(true, |s| s.settling);
                 this.assistant.inbox.prs.insert(pending, (Instant::now(), state));
                 if settling { this.recheck_inbox_prs(cx); }
             });

@@ -1,5 +1,5 @@
 // Contrato do Assistente: espelha `crates/hangar-api/src/assistant.rs` (nomes e valores do serde).
-import { apiFetchForServer, postUpload, uploadUrlNativeAt } from './api';
+import { apiFetchForServer, personMessageHeaders, postUpload, uploadUrlNativeAt } from './api';
 import { validDreamHour } from './dream';
 import type { Server } from './servers';
 import { ownUpdatableServers } from './updateAll';
@@ -293,13 +293,15 @@ export async function getAssistantPendings(server: Server, ids?: readonly string
   return { pendings: (await Promise.all(parts.map(read))).flatMap((r) => r.pendings) };
 }
 export const PENDINGS_PER_READ = 200;
-/** Todas as abertas, da mais nova para a mais velha (`ASSISTANT_PENDING_INBOX_API`). */
+/** Todas as abertas, da mais nova para a mais velha (`ASSISTANT_PENDING_INBOX_API`). `held_cards`: os cartões abertos citados
+ * por pendência que não está mais aberta; ausente = nenhum. */
+export interface OpenAssistantPendings { pendings: AssistantPending[]; held_cards?: string[] }
 export const getOpenAssistantPendings = (server: Server) =>
-  apiFetchForServer<{ pendings: AssistantPending[] }>(server, `${root}/pendings?state=open`);
+  apiFetchForServer<OpenAssistantPendings>(server, `${root}/pendings?state=open`);
 const pendingPath = (id: string, action: string) => `${root}/pendings/${encodeURIComponent(id)}/${action}`;
 /** Responde à sessão de `ask` como o dono e fecha a pendência. O prazo é maior que o padrão: a sessão pode estar noutra máquina. */
 export const answerAssistantPending = (server: Server, id: string, text: string) =>
-  apiFetchForServer<AssistantPending>(server, pendingPath(id, 'answer'), json('POST', { text }), 30_000);
+  apiFetchForServer<AssistantPending>(server, pendingPath(id, 'answer'), { ...json('POST', { text }), headers: personMessageHeaders(server) }, 30_000);
 /** "Já resolvi". */
 export const resolveAssistantPending = (server: Server, id: string) =>
   apiFetchForServer<AssistantPending>(server, pendingPath(id, 'resolve'), { method: 'POST' });

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  answerAssistantPending, approveAssistantCard, assistantInboxErrorText, resolveAssistantPending, reviewActionErrorText, reviewActionForServer,
+  answerAssistantPending, approveAssistantCard, assistantInboxErrorText, resolveAssistantPending, reviewActionErrorText, reviewActionForServer, snoozeAssistantPending,
   type AssistantPending, type ReviewTarget, type Server,
 } from '@hangar/core';
 import { haptic } from '../../ui/haptics';
@@ -10,11 +10,12 @@ import { UNDO_MS } from './UndoToast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type InboxKind = 'answers' | 'messages' | 'clear';
-/** O que esta tela fez com a pendência. O erro vale para a versão dela que o recebeu: a pendência que mudou volta limpa. */
+/** O que esta tela fez com a pendência. O erro vale para a versão dela que o recebeu: a pendência que mudou volta limpa.
+ * `merge`: o erro é do merge, e o PR relido pode desmenti-lo. */
 export type InboxRow =
   | { phase: 'waiting'; kind: InboxKind }
   | { phase: 'merging' | 'merged' | 'gone' }
-  | { phase: 'error'; text: string; updatedAt: string };
+  | { phase: 'error'; text: string; updatedAt: string; merge?: boolean };
 /** `run` devolve o motivo quando o servidor respondeu que não saiu, e lança quando o pedido falhou. `uncertain`: a frase
  * para o pedido sem resposta. */
 interface InboxItem { pending: AssistantPending; run: () => Promise<string | null>; uncertain?: string }
@@ -30,9 +31,11 @@ export const useInbox = create<{
   settled: Record<string, number>;
   /** Quantas levas de cada servidor estão saindo: a lista só relê no fim delas. */
   sending: Record<string, number>;
+  /** A outra resposta que o dono escreveu, por `writtenKey`: fica até sair, com a linha fora da tela ou a folha fechada. */
+  written: Record<string, string>;
   /** O servidor da lista na tela; sem ela, a falha vira aviso do app. */
   shown: string | null;
-}>(() => ({ rows: {}, batches: [], settled: {}, sending: {}, shown: null }));
+}>(() => ({ rows: {}, batches: [], settled: {}, sending: {}, written: {}, shown: null }));
 
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 let lastBatch = 0;
@@ -54,9 +57,19 @@ export const goneRows = (serverId: string) =>
   Object.entries(useInbox.getState().rows[serverId] ?? {}).filter(([, row]) => row.phase === 'gone').map(([id]) => id);
 export const forgetRows = (serverId: string, ids: readonly string[]) => { if (ids.length) setRows(serverId, ids, null); };
 
+export const writtenKey = (serverId: string, id: string) => `${serverId}:${id}`;
+export const writeAnswer = (serverId: string, id: string, text: string | null) => useInbox.setState((s) => {
+  const { [writtenKey(serverId, id)]: _, ...rest } = s.written;
+  return { written: text === null ? rest : { ...rest, [writtenKey(serverId, id)]: text } };
+});
+
 export const answerItem = (server: Server, pending: AssistantPending, text: string): InboxItem => ({
   pending, uncertain: m.assistant_inbox_err_uncertain(),
-  run: async () => { mergeAssistantPendings(server.id, [await answerAssistantPending(server, pending.id, text)]); return null; },
+  run: async () => {
+    mergeAssistantPendings(server.id, [await answerAssistantPending(server, pending.id, text)]);
+    writeAnswer(server.id, pending.id, null);
+    return null;
+  },
 });
 export const replyItem = (server: Server, pending: AssistantPending, cardId: string): InboxItem => ({
   pending, uncertain: m.assistant_send_uncertain(),
@@ -68,6 +81,11 @@ export const replyItem = (server: Server, pending: AssistantPending, cardId: str
 });
 export const clearItem = (server: Server, pending: AssistantPending): InboxItem => ({
   pending, run: async () => { mergeAssistantPendings(server.id, [await resolveAssistantPending(server, pending.id)]); return null; },
+});
+
+/** "Lembrar amanhã". */
+export const snoozeItem = (server: Server, pending: AssistantPending): InboxItem => ({
+  pending, run: async () => { mergeAssistantPendings(server.id, [await snoozeAssistantPending(server, pending.id, 'tomorrow')]); return null; },
 });
 
 const free = (serverId: string, id: string) => (useInbox.getState().rows[serverId]?.[id]?.phase ?? 'error') === 'error';
@@ -102,8 +120,8 @@ export function flushInbox(serverId: string): void {
   for (const batch of useInbox.getState().batches) if (batch.serverId === serverId) void sendBatch(batch.id);
 }
 
-function fail(serverId: string, pending: AssistantPending, text: string): void {
-  setRows(serverId, [pending.id], { phase: 'error', text, updatedAt: pending.updated_at });
+function fail(serverId: string, pending: AssistantPending, text: string, merge = false): void {
+  setRows(serverId, [pending.id], { phase: 'error', text, updatedAt: pending.updated_at, merge });
   if (useInbox.getState().shown === serverId) haptic.error();
   else toast.erro(`${pending.title}: ${text}`);
 }
@@ -124,6 +142,11 @@ async function sendBatch(id: number): Promise<void> {
   useInbox.setState((s) => ({ sending: bumped(s.sending, serverId, -1), settled: bumped(s.settled, serverId) }));
 }
 
+export const mergeFailed = (row: InboxRow | undefined) => row?.phase === 'error' && !!row.merge;
+export function forgetMergeError(serverId: string, id: string): void {
+  if (mergeFailed(useInbox.getState().rows[serverId]?.[id])) setRows(serverId, [id], null);
+}
+
 /** Mescla o PR, já confirmado na linha, e fecha a pendência dele. */
 export async function mergeInboxPr(server: Server, pending: AssistantPending, target: ReviewTarget): Promise<void> {
   if (!free(server.id, pending.id)) return;
@@ -133,7 +156,7 @@ export async function mergeInboxPr(server: Server, pending: AssistantPending, ta
     setRows(server.id, [pending.id], { phase: 'merged' });
     haptic.success();
   } catch (e) {
-    fail(server.id, pending, reviewActionErrorText(e));
+    fail(server.id, pending, reviewActionErrorText(e), true);
     return;
   }
   const problem = await clearItem(server, pending).run().catch((e: unknown) => assistantInboxErrorText(e));

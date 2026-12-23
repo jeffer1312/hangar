@@ -116,7 +116,7 @@ beforeEach(() => {
   useAssistantLive.setState({ byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
   useSuggestionState.setState({ edits: {}, targets: {}, newSession: {}, launch: {}, created: {}, sheet: null });
-  useInbox.setState({ rows: {}, batches: [], settled: {}, sending: {}, shown: null });
+  useInbox.setState({ rows: {}, batches: [], settled: {}, sending: {}, written: {}, shown: null });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -1222,11 +1222,11 @@ const sheetButtons = (label: string) => [...host.querySelectorAll<HTMLButtonElem
   .filter((b) => b.getAttribute('aria-label') === label || b.textContent === label);
 const inSheet = (label: string) => sheetButtons(label)[0];
 const tap = (b: HTMLButtonElement | undefined) => act(async () => b!.click());
-async function openInbox(list: typeof waiting, cards: unknown[] = []) {
+async function openInbox(list: typeof waiting, cards: unknown[] = [], held?: string[]) {
   waiting = list;
   messages = [];
   routes['GET /api/client-api'] = () => json({ api: 68 });
-  routes['GET /api/assistant/pendings'] = () => json({ pendings: waiting });
+  routes['GET /api/assistant/pendings'] = () => json({ pendings: waiting, held_cards: held });
   routes['GET /api/assistant/cards'] = () => json({ cards: cards.map((card, i) => ({ message_id: `x${i}`, at, card })), open_cards: cards.length, unseen_cards: 0 });
   useAssistantLive.setState({ byServer: { casa: { openCards: 0, inbox: 24, changes: 0, running: false, pendingsRev: 0 } } });
   await mount();
@@ -1345,6 +1345,127 @@ it('o PR com o CI rodando é lido de novo a cada minuto, e o Mesclar aparece soz
   // Pronto para mesclar não é mais lido de novo.
   await pass(180_000);
   expect(calls('/api/reviews/detail')).toHaveLength(2);
+});
+
+// Abre um PR pronto e confirma o merge, com o relógio falso já ligado.
+async function refuseMerge(after: Record<string, unknown>) {
+  let state: Record<string, unknown> = {};
+  routes['GET /api/reviews/detail'] = () => json(review(1, state));
+  routes['POST /api/reviews/action'] = () => { state = after; return json({ detail: 'sem permissão' }, 403); };
+  await openInbox([plain('pr1', { link: 'https://github.com/dono/repo/pull/1' })]);
+  await until(() => expect(host.textContent).toContain(m.assistant_inbox_prs_ready_one()));
+  await tap(toggle(m.assistant_inbox_prs_one()));
+  vi.useFakeTimers();
+  await tap(inSheet(`${m.assistant_inbox_merge()} Título pr1`));
+  await tap(inSheet(`${m.assistant_inbox_merge()} Título pr1`));
+  await until(() => expect(calls('/api/reviews/action', 'POST')).toHaveLength(1));
+}
+
+it('a recusa do merge aparece sem o "pronto" ao lado e some quando o PR é relido', async () => {
+  await refuseMerge({});
+  await until(() => expect(host.textContent).toContain('sem permissão'));
+  await until(() => expect(inSheet(`${m.assistant_inbox_merge()} Título pr1`)).toBeTruthy());
+  expect(host.textContent).toContain('sem permissão');
+  expect(host.textContent).not.toContain(m.native_review_ready());
+  await pass(65_000);
+  await until(() => expect(host.textContent).not.toContain('sem permissão'));
+  expect(host.textContent).toContain(m.native_review_ready());
+});
+
+it('a recusa do merge dá lugar ao motivo quando o PR deixou de estar pronto', async () => {
+  await refuseMerge(runningCi);
+  await until(() => expect(host.textContent).toContain(m.native_review_blocked({ motivos: m.native_review_block_pipeline_running() })));
+  await until(() => expect(host.textContent).not.toContain('sem permissão'));
+});
+
+it('a sessão que fechou sai da lista pelo "Já resolvi" do detalhe, com Desfazer', async () => {
+  routes['POST /api/assistant/pendings/a/answer'] = () => json({ detail: { code: 'assistant_ask_gone', msg: 'x' } }, 409);
+  routes['POST /api/assistant/pendings/a/resolve'] = closes('a');
+  await openInbox([asking('a')]);
+  vi.useFakeTimers();
+  await tap(inSheet('Pode seguir a sessao-a'));
+  await pass(5000);
+  await until(() => expect(host.textContent).toContain(m.assistant_inbox_err_gone()));
+  await tap(toggle('sessao-a'));
+  await tap(inSheet(`${m.assistant_pending_done()} sessao-a`));
+  expect(host.textContent).not.toContain('Pergunta a?');
+  await tap(inSheet(m.assistant_suggest_undo()));
+  expect(host.textContent).toContain('Pergunta a?');
+  expect(posts()).toEqual(['/api/assistant/pendings/a/answer']);
+  await tap(toggle('sessao-a'));
+  await tap(inSheet(`${m.assistant_pending_done()} sessao-a`));
+  await pass(5000);
+  await until(() => expect(posts()).toEqual(['/api/assistant/pendings/a/answer', '/api/assistant/pendings/a/resolve']));
+  await until(() => expect(host.textContent).toContain(m.assistant_inbox_empty()));
+});
+
+it('toda linha oferece "Já resolvi" e "Lembrar amanhã"; adiar tira da lista', async () => {
+  routes['GET /api/reviews/detail'] = () => json(review(1, runningCi));
+  routes['POST /api/assistant/pendings/velha/snooze'] = closes('velha');
+  await openInbox([asking('a'), pend({ id: 'msg', task_card: null }), plain('pr1', { link: 'https://github.com/dono/repo/pull/1' }),
+    plain('velha', { stale: 'A data passou.' }), plain('solta')], [reply]);
+  for (const group of [m.assistant_inbox_replies_one(), m.assistant_inbox_prs_one(), m.assistant_inbox_stale_one()]) await tap(toggle(group));
+  for (const title of ['sessao-a', 'Ana', 'Título pr1', 'Título velha', 'Título solta']) {
+    await tap(toggle(title));
+    expect(sheetButtons(`${m.assistant_pending_done()} ${title}`)).toHaveLength(1);
+    expect(sheetButtons(`${m.assistant_pending_remind()} ${title}`)).toHaveLength(1);
+  }
+  vi.useFakeTimers();
+  await tap(inSheet(`${m.assistant_pending_remind()} Título velha`));
+  expect(host.textContent).not.toContain('Título velha');
+  await pass(5000);
+  await until(() => expect(calls('/api/assistant/pendings/velha/snooze', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/assistant/pendings/velha/snooze', 'POST')[0][1]?.body))).toEqual({ until: 'tomorrow' });
+});
+
+it.each([
+  ['PR', { link: 'https://github.com/dono/repo/pull/1' }, () => m.assistant_inbox_prs_one()],
+  ['vencida', { stale: 'A data passou.' }, () => m.assistant_inbox_stale_one()],
+])('a pendência de %s mostra o rascunho e a tarefa dela, e envia dali', async (_name, over, group) => {
+  routes['GET /api/reviews/detail'] = () => json(review(1, runningCi));
+  routes['POST /api/assistant/cards/k3/approve'] = () => { waiting = []; return json({ ...reply, state: 'sent' }); };
+  await openInbox([plain('x', { ...over, reply_card: 'k3', task_card: 'k4' })], [reply, job]);
+  await tap(toggle(group()));
+  await tap(toggle('Título x'));
+  expect(host.textContent).toContain(reply.preview);
+  expect(host.textContent).toContain(job.context);
+  expect(inSheet(`${m.assistant_start()} Título x`)).toBeTruthy();
+  expect(host.textContent).not.toContain(m.assistant_cards_inbox_title());
+  vi.useFakeTimers();
+  await tap(inSheet(`${m.assistant_inbox_send_one()} Título x`));
+  await pass(5000);
+  await until(() => expect(posts()).toEqual(['/api/assistant/cards/k3/approve']));
+});
+
+it('o cartão de pendência que não está mais aberta não aparece solto', async () => {
+  await openInbox([asking('a')], [reply, action], ['k2', 'k3']);
+  expect(host.textContent).toContain('Pergunta a?');
+  expect(host.textContent).not.toContain(m.assistant_cards_inbox_title());
+});
+
+it('a outra resposta escrita volta ao campo no Desfazer e na falha, também depois de fechar a folha', async () => {
+  routes['POST /api/assistant/pendings/a/answer'] = () => json({ detail: { code: 'assistant_ask_refused', msg: 'x' } }, 409);
+  await openInbox([asking('a')]);
+  const field = () => host.querySelector<HTMLTextAreaElement>(`section textarea[aria-label="${m.assistant_inbox_other_answer()}"]`);
+  await tap(toggle('sessao-a'));
+  await tap(inSheet(`${m.assistant_inbox_other_answer()} sessao-a`));
+  await act(async () => { field()!.value = 'Só depois do almoço'; field()!.dispatchEvent(new Event('input', { bubbles: true })); });
+  vi.useFakeTimers();
+  await tap(inSheet(m.assistant_inbox_other_send()));
+  expect(field()).toBeNull();
+  await tap(inSheet(m.assistant_suggest_undo()));
+  expect(field()!.value).toBe('Só depois do almoço');
+  await tap(inSheet(m.assistant_inbox_other_send()));
+  await pass(5000);
+  await until(() => expect(host.textContent).toContain(m.assistant_inbox_err_refused()));
+  expect(JSON.parse(String(calls('/api/assistant/pendings/a/answer', 'POST')[0][1]?.body))).toEqual({ text: 'Só depois do almoço' });
+  expect(field()!.value).toBe('Só depois do almoço');
+  await tap(inSheet(`${m.assistant_inbox_open_session()} sessao-a`));
+  expect(field()).toBeNull();
+  await tap(button(m.assistant_inbox_chip_many({ count: 24 })));
+  await until(() => expect(toggle('sessao-a')).toBeTruthy());
+  await tap(toggle('sessao-a'));
+  expect(field()!.value).toBe('Só depois do almoço');
 });
 
 it('enquanto a leva sai, o evento não relê a lista; o fim dela relê', async () => {

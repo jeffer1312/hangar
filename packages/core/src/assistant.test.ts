@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import {
-  assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, parseAssistantTimes, pickOwner,
+  answerAssistantPending, assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, parseAssistantTimes, pickOwner,
   dismissAssistantCard, getClientApiForServer, hangarPreviewParts, assistantTakesOpened, postAssistantMessage, putAssistantBeta, readsApp, restoreAssistantCard, sendAssistantCard, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
   type AssistantStatus,
 } from './assistant';
@@ -20,6 +20,19 @@ beforeEach(() => {
   configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
 });
 afterEach(() => { vi.restoreAllMocks(); _resetApiEnvForTests(); });
+
+it('responder à sessão vai como mensagem da pessoa, com o aparelho de onde saiu', async () => {
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn(),
+    deviceIdentity: () => ({ id: 'd1', kind: 'ios' }) });
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+  await answerAssistantPending(server('casa'), 'p1', 'Pode seguir');
+  const init = fetchMock.mock.calls[0][1];
+  const headers = new Headers(init?.headers);
+  expect(headers.get('X-Hangar-Message-Source')).toBe('person');
+  expect(headers.get('X-Hangar-Client')).toBe('ios');
+  expect(headers.get('Authorization')).toBe('Bearer token-casa');
+  expect(JSON.parse(String(init?.body))).toEqual({ text: 'Pode seguir' });
+});
 
 it('acha a máquina ligada; a que falhou fica desconhecida, a antiga e a desligada não', async () => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {

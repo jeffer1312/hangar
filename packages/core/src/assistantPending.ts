@@ -57,7 +57,7 @@ export function assistantPendingPr(p: Pick<AssistantPending, 'link'>): ReviewTar
 /** Os grupos de "Esperando você", pela ação que o dono precisa fazer; `singles` é "Decidir um por um". */
 export type AssistantInboxGroup = 'asks' | 'replies' | 'prs' | 'stale' | 'singles';
 export type AssistantInbox = Record<AssistantInboxGroup, AssistantPending[]> & {
-  /** Os cartões abertos que nenhuma pendência cita. */
+  /** Os cartões abertos que nenhuma pendência cita, aberta ou não. */
   loose: OpenAssistantCard[];
 };
 
@@ -70,13 +70,13 @@ function inboxGroup(p: AssistantPending, reply: AssistantCard | undefined, task:
   return 'singles';
 }
 
-/** Cada pendência aberta em um grupo só, na ordem recebida. A mesma regra do desktop. */
-export function assistantInbox(pendings: readonly AssistantPending[], cards: readonly OpenAssistantCard[]): AssistantInbox {
+/** Cada pendência aberta em um grupo só, na ordem recebida. A mesma regra do desktop. `held`: o `held_cards` da lista. */
+export function assistantInbox(pendings: readonly AssistantPending[], cards: readonly OpenAssistantCard[], held: readonly string[] = []): AssistantInbox {
   const byId = new Map(cards.map((x) => [x.card.id, x.card]));
   const card = (id: string | null) => (id ? byId.get(id) : undefined);
   const inbox: AssistantInbox = { asks: [], replies: [], prs: [], stale: [], singles: [], loose: [] };
   for (const p of pendings) inbox[inboxGroup(p, card(p.reply_card), card(p.task_card))].push(p);
-  const cited = new Set(pendings.flatMap((p) => [p.reply_card, p.task_card]));
+  const cited = new Set([...held, ...pendings.flatMap((p) => [p.reply_card, p.task_card])]);
   inbox.loose = cards.filter((x) => !cited.has(x.card.id));
   return inbox;
 }

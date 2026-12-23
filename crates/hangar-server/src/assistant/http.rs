@@ -337,6 +337,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             struct Answer {
                 text: String,
             }
+            let from = (req.headers().clone(), req.extensions().get::<ConnectInfo<SocketAddr>>().map(|info| info.0));
             let Answer { text } = body(req).await?;
             let text = text.trim().to_owned();
             if text.is_empty() || text.chars().count() > PENDING_ANSWER_MAX {
@@ -344,7 +345,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             }
             let (st, id) = (st.clone(), (*id).to_owned());
             // Tarefa própria: a tela que desiste no meio não deixa a resposta entregue com a pendência aberta.
-            match tokio::spawn(async move { answer_pending(&st, id, &text).await }).await {
+            match tokio::spawn(async move { answer_pending(&st, id, &text, from).await }).await {
                 Ok(answer) => answer,
                 Err(error) => {
                     tracing::error!(code = "assistant_answer_failed", reason = %join_failure(error), "a resposta à sessão caiu no meio");
@@ -499,7 +500,7 @@ impl Drop for Answering {
 
 /// A resposta do dono à sessão de `Pending::ask`, como mensagem dele. Só sai se ela ainda está parada na mesma pergunta: a
 /// resposta pronta de uma pergunta antiga autorizaria outra coisa.
-async fn answer_pending(st: &Arc<AppState>, id: String, text: &str) -> Result<Value, Error> {
+async fn answer_pending(st: &Arc<AppState>, id: String, text: &str, from: (axum::http::HeaderMap, Option<SocketAddr>)) -> Result<Value, Error> {
     use super::followup::NotAsking;
     let moved = || Error::new(409, "assistant_ask_moved", "A sessão já andou depois dessa pergunta. Abra a conversa antes de responder.");
     let closed = || Error::new(409, "assistant_pending_closed", "Esta pendência já foi fechada.");
@@ -520,7 +521,7 @@ async fn answer_pending(st: &Arc<AppState>, id: String, text: &str) -> Result<Va
     let refused = |code: &str| Error::new(409, "assistant_ask_refused", format!("A sessão não aceitou a mensagem agora ({code})."));
     match ask.session.split_once("::") {
         None => {
-            crate::session_write::input::send_as_owner(st, &ask.session, text).await.map_err(|code| refused(&code))?;
+            crate::session_write::input::send_as_owner(st, &ask.session, text, &from.0, from.1).await.map_err(|code| refused(&code))?;
         }
         Some((server, name)) => {
             let path = format!("/api/sessions/{}/input", crate::groups::exit::segment(name));
@@ -810,13 +811,13 @@ fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::
 }
 
 /// `GET /pendings?ids=a,b`: as destes ids, no estado de agora (o id que não existe fica de fora). `?state=open`: todas as
-/// abertas.
+/// abertas, com os cartões que não contam como soltos (`Store::held_cards`).
 fn pendings(store: &Store, query: &str) -> Result<Value, Error> {
     if let Some((_, state)) = form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "state") {
         if state != "open" {
             return Err(Error::invalid(format!("filtro state='{state}' inválido; use state=open")));
         }
-        return Ok(json!({"pendings": store.open_pendings(Utc::now())?}));
+        return Ok(json!({"pendings": store.open_pendings(Utc::now())?, "held_cards": store.held_cards()?}));
     }
     let ids: Vec<String> = form_urlencoded::parse(query.as_bytes())
         .find(|(key, _)| key == "ids")

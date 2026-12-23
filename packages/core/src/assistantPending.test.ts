@@ -84,6 +84,13 @@ it('cada pendência cai em um grupo só, e o cartão que nenhuma cita fica solto
   expect(inbox.loose.map((x) => x.card.id)).toEqual(['c9']);
 });
 
+it('o cartão citado por pendência que não está mais aberta não fica solto', () => {
+  const cards = ['c1', 'c9'].map((id): OpenAssistantCard => ({ message_id: `m-${id}`, at: '2026-12-14T15:00:00Z', card: { ...reply, id } as AssistantCard }));
+  expect(assistantInbox([], cards, ['c1']).loose.map((x) => x.card.id)).toEqual(['c9']);
+  // Servidor sem o campo: os dois ficam.
+  expect(assistantInbox([], cards).loose).toHaveLength(2);
+});
+
 it('o erro da lista vem do código; sem resposta, a frase de incerto', () => {
   expect(assistantInboxErrorText({ status: 409, code: 'assistant_ask_gone' }, 'incerto')).toBe(m.assistant_inbox_err_gone());
   expect(assistantInboxErrorText({ status: 409, code: 'assistant_pending_closed' })).toBe(m.assistant_inbox_err_closed());

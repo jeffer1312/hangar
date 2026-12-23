@@ -656,7 +656,7 @@ impl Handler {
                 }
                 self.check_source(&track.source).await?;
                 if let Some(ask) = track.ask.as_mut() {
-                    self.check_ask(ask).await?;
+                    self.check_ask(round, ask).await?;
                 }
                 let (pending, change) = self
                     .in_round(round, move |store, _, writes| {
@@ -1077,6 +1077,14 @@ impl Handler {
         // Sem o `ppc` a ferramenta nem foi listada: um cartão dela não teria como sair.
         if super::help::is_help(name) && super::help::ppc(&self.st.accounts.env.home).is_none() {
             return Err("help_unavailable: o ppc não está instalado nesta máquina; o Help não está ao alcance".into());
+        }
+        // Antes da leitura: se a sessão andar no meio, a chave fica velha e o ask é recusado.
+        if name == "session_read"
+            && let Some(target) = raw.get("alvo").and_then(Value::as_str)
+            && let Ok(target) = super::suggest::session_target(&self.st, target).await
+            && let Ok(reply) = super::followup::asking(&self.st, &target).await
+        {
+            round.note_reply(target, reply);
         }
         match kind {
             Kind::Read => {}
@@ -1654,7 +1662,7 @@ impl Handler {
     }
 
     /// A sessão da pergunta existe, está parada numa resposta que um recado responde, e fica gravada qual resposta é essa.
-    async fn check_ask(&self, ask: &mut PendingAsk) -> Result<(), String> {
+    async fn check_ask(&self, round: &ActiveRound, ask: &mut PendingAsk) -> Result<(), String> {
         use super::followup::NotAsking;
         ask.session = super::suggest::session_target(&self.st, &ask.session).await?;
         ask.reply = super::followup::asking(&self.st, &ask.session).await.map_err(|why| {
@@ -1666,6 +1674,10 @@ impl Handler {
             };
             format!("assistant_invalid_ask: {why}; registre a pendência sem ask")
         })?;
+        // A sessão pode ter perguntado outra coisa desde a leitura: a resposta pronta autorizaria o que ninguém leu.
+        if round.reply_read(&ask.session).as_deref() != Some(ask.reply.as_str()) {
+            return Err("assistant_invalid_ask: leia o fim dessa sessão agora (session_read) e refaça o ask pela pergunta de lá; sem isso, registre a pendência sem ask".to_owned());
+        }
         Ok(())
     }
 

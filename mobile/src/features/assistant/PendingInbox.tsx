@@ -7,7 +7,7 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   assistantInbox, assistantPendingPr, canMergeReview, errorText, getOpenAssistantPendings, getReviewForServer, listOpenAssistantCards, providerName,
   reviewBlockedText, reviewWaitsOnChecks, ASSISTANT_ANSWER_MAX,
-  type AssistantCard, type AssistantInboxGroup, type AssistantPending, type AssistantTaskSuggestion, type Provider, type ReviewDetail, type Server,
+  type AssistantCard, type AssistantInboxGroup, type AssistantPending, type AssistantTaskSuggestion, type OpenAssistantPendings, type Provider, type ReviewDetail, type Server,
 } from '@hangar/core';
 import { mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
 import { openTextLink } from '../../chat/openTextLink';
@@ -20,7 +20,8 @@ import { withAlpha } from '../config/colors';
 import { PendingOrigin } from './AssistantMessage';
 import { Button, Collapse, Spinner, usePalette } from './AssistantPageParts';
 import {
-  answerItem, clearItem, flushInbox, forgetRows, goneRows, mergeInboxPr, queueInbox, refreshInbox, replyItem, undoInbox, useInbox,
+  answerItem, clearItem, flushInbox, forgetMergeError, forgetRows, goneRows, mergeFailed, mergeInboxPr, queueInbox, refreshInbox, replyItem, snoozeItem,
+  undoInbox, useInbox, writeAnswer, writtenKey,
   type InboxKind, type InboxRow,
 } from './inbox';
 import { counted, useAssistantLive } from './model';
@@ -62,11 +63,11 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
 }) {
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
-  const [pendings, setPendings] = useState<AssistantPending[] | null>(null);
+  const [pendings, setPendings] = useState<OpenAssistantPendings | null>(null);
   const read = useCallback(async (from: Server) => {
     const gone = goneRows(from.id);
     const [open, cards] = await Promise.all([getOpenAssistantPendings(from), listOpenAssistantCards(from)]);
-    return { ...cards, apply: () => { setPendings(open.pendings); forgetRows(from.id, gone); } };
+    return { ...cards, apply: () => { setPendings(open); forgetRows(from.id, gone); } };
   }, []);
   const cards = useOpenCards(server, onBatchDismissed, read);
   const { items, error, load } = cards;
@@ -96,8 +97,11 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
   const rows = useInbox((s) => s.rows[serverId]) ?? NO_ROWS;
   const batches = useInbox((s) => s.batches).filter((b) => b.serverId === serverId);
   const [open, setOpen] = useState<Partial<Record<AssistantInboxGroup, boolean>>>({ asks: true });
-  const inbox = useMemo(() => (pendings && items ? assistantInbox(pendings, items) : null), [pendings, items]);
+  const inbox = useMemo(() => (pendings && items ? assistantInbox(pendings.pendings, items, pendings.held_cards) : null), [pendings, items]);
   const byId = useMemo(() => new Map((items ?? []).map((x) => [x.card.id, x.card])), [items]);
+  const linked = (p: AssistantPending): LinkedCards => ({
+    reply: p.reply_card ? byId.get(p.reply_card) : undefined, task: p.task_card ? byId.get(p.task_card) : undefined,
+  });
 
   const rowOf = useCallback((p: AssistantPending) => {
     const row = rows[p.id];
@@ -139,7 +143,7 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
         action={asksIdle.length ? <Button kind="primary"
           label={counted(asksIdle.length, m.assistant_inbox_answer_one, m.assistant_inbox_answer_many)}
           onPress={() => queueInbox(serverId, 'answers', asksIdle.map((p) => answerItem(server, p, p.ask!.answers[0])))} /> : null}>
-        {asks.map((p) => <AskRow key={p.id} server={server} pending={p} row={rowOf(p)} handlers={handlers} />)}
+        {asks.map((p) => <AskRow key={p.id} server={server} pending={p} row={rowOf(p)} handlers={handlers} {...linked(p)} />)}
       </Group> : null}
       {replies.length ? <Group {...group('replies')} icon="Send" tint={theme.tokens.accent.base} hint={m.assistant_inbox_replies_hint()}
         title={counted(replies.length, m.assistant_inbox_replies_one, m.assistant_inbox_replies_many)}
@@ -150,10 +154,10 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
           const title = p.who ?? p.title;
           return <InboxLine key={p.id} title={title} body={p.who ? p.title : undefined} row={rowOf(p)}
             action={<Button {...inLine(m.assistant_inbox_send_one(), title)} onPress={() => queueInbox(serverId, 'messages', [reply(p)])} />}
-            detail={<PendingDetail pending={p} title={title} handlers={handlers} draft={draftOf(byId.get(p.reply_card!))} />} />;
+            detail={<PendingDetail server={server} pending={p} title={title} row={rowOf(p)} handlers={handlers} {...linked(p)} inRow={['send']} />} />;
         })}
       </Group> : null}
-      {prs.length ? <PrGroup {...group('prs')} server={server} prs={prs} rowOf={rowOf} handlers={handlers} onClear={(p) => clear([p])} /> : null}
+      {prs.length ? <PrGroup {...group('prs')} server={server} prs={prs} rowOf={rowOf} linked={linked} handlers={handlers} onClear={(p) => clear([p])} /> : null}
       {stale.length ? <Group {...group('stale')} icon="Eraser" tint={theme.tokens.status.success} hint={m.assistant_inbox_stale_hint()}
         title={counted(stale.length, m.assistant_inbox_stale_one, m.assistant_inbox_stale_many)}
         action={staleIdle.length ? <Button kind="primary"
@@ -161,11 +165,11 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
           onPress={() => clear(staleIdle)} /> : null}>
         {stale.map((p) => <InboxLine key={p.id} title={p.title} body={p.stale} row={rowOf(p)}
           action={<Button {...inLine(m.assistant_inbox_clear_one(), p.title)} onPress={() => clear([p])} />}
-          detail={<PendingDetail pending={p} title={p.title} handlers={handlers} />} />)}
+          detail={<PendingDetail server={server} pending={p} title={p.title} row={rowOf(p)} handlers={handlers} {...linked(p)} />} />)}
       </Group> : null}
       {singles.length ? <Text style={styles.section} accessibilityRole="header">{m.assistant_inbox_singles()}</Text> : null}
       {singles.map((p) => <SingleCard key={p.id} server={server} pending={p} row={rowOf(p)} handlers={handlers}
-        reply={p.reply_card ? byId.get(p.reply_card) : undefined} task={p.task_card ? byId.get(p.task_card) : undefined} onClear={() => clear([p])} />)}
+        {...linked(p)} onClear={() => clear([p])} />)}
       {loose.length ? <>
         <Text style={styles.section} accessibilityRole="header">{m.assistant_cards_inbox_title()}</Text>
         <OpenCardsToolbar state={cards} items={loose} />
@@ -179,8 +183,13 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
   </KeyboardAvoidingView>;
 });
 
-/** O texto que sai no envio, montado pelo servidor. */
-const draftOf = (card: AssistantCard | undefined) => (card?.type === 'action' ? card.preview : undefined);
+/** Os cartões abertos que a pendência cita. */
+interface LinkedCards { reply?: AssistantCard; task?: AssistantCard }
+const taskOf = (card: AssistantCard | undefined): AssistantTaskSuggestion | null => (card?.type === 'task' ? card : null);
+const useLaunchError = (task: AssistantTaskSuggestion | null) => useSuggestionState((s) => {
+  const launch = task ? s.launch[task.id] : undefined;
+  return launch?.phase === 'error' ? launch.error : undefined;
+});
 
 /** Um grupo que abre e fecha: o título contado, a linha de apoio e o botão que age em todas. */
 function Group({ icon, tint, title, hint, action, open, onToggle, children }: {
@@ -248,30 +257,64 @@ function InboxLine({ title, body, note, row, error, action, below, detail, first
   </View>;
 }
 
-/** De onde veio, a citação, o rascunho e o caminho até a conversa ou o PR. */
-function PendingDetail({ pending: p, title, handlers, draft, children }: {
-  pending: AssistantPending; title: string; handlers: InboxHandlers; draft?: string; children?: ReactNode;
+/** Iniciar a tarefa do cartão ou mandá-la à sessão dela. */
+function StartButton({ server, task, title, handlers }: { server: Server; task: AssistantTaskSuggestion; title: string; handlers: InboxHandlers }) {
+  const sends = useSuggestionState((s) => cardSends(task, s.newSession));
+  const phase = useSuggestionState((s) => s.launch[task.id]?.phase);
+  const start = () => {
+    const { created, edits } = useSuggestionState.getState();
+    const run = () => void launchCard(task, {
+      ...handlers.suggestion, commit: (next) => { handlers.suggestion.commit(next); refreshInbox(server.id); },
+    });
+    // Sem pasta o Iniciar abre a folha de escolha, que não pode vir por cima desta.
+    if (!sends && !created[task.id] && !currentLaunch(task, edits).cwd) handlers.onLeave(run);
+    else run();
+  };
+  return <Button {...inLine(sends ? m.assistant_suggest_send() : m.assistant_start(), title)} onPress={start} busy={phase === 'busy' || phase === 'done'} />;
+}
+
+/** A tarefa, de onde veio, a citação, o rascunho e o que dá para fazer com a pendência em qualquer grupo. `inRow`: o que a
+ * linha já oferece fora do detalhe. */
+function PendingDetail({ server, pending: p, title, row, handlers, reply, task: card, inRow = [], children }: LinkedCards & {
+  server: Server; pending: AssistantPending; title: string; row?: InboxRow; handlers: InboxHandlers; inRow?: readonly ('send' | 'start' | 'done')[]; children?: ReactNode;
 }) {
   const c = usePalette();
+  const task = taskOf(card);
+  const launchError = useLaunchError(task);
   const link = p.link;
   const pr = assistantPendingPr(p);
   const session = p.ask?.session ?? p.session;
+  const free = !progressOf(row);
+  const offers = (action: 'send' | 'start' | 'done') => free && !inRow.includes(action);
   return <View style={styles.detail}>
+    {task ? <>
+      <Text selectable style={styles.quoteText}>{task.context}</Text>
+      {task.cwd || task.provider ? <Text selectable style={styles.tag}>
+        {[task.cwd, task.provider ? providerName(task.provider as Provider) : null].filter(Boolean).join(' · ')}
+      </Text> : null}
+      {launchError && !inRow.includes('start') ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: c.danger }]}>{launchError}</Text> : null}
+    </> : null}
     <PendingOrigin pending={p} sourceName={handlers.suggestion.sourceName} />
-    {draft ? <Text selectable style={[styles.draft, { backgroundColor: c.canvas }]}>{draft}</Text> : null}
+    {reply?.type === 'action' ? <Text selectable style={[styles.draft, { backgroundColor: c.canvas }]}>{reply.preview}</Text> : null}
     <View style={styles.actions}>
+      {reply?.type === 'action' && offers('send') ? <Button {...inLine(m.assistant_inbox_send_one(), title)}
+        onPress={() => queueInbox(server.id, 'messages', [replyItem(server, p, reply.id)])} /> : null}
+      {task && offers('start') ? <StartButton server={server} task={task} title={title} handlers={handlers} /> : null}
       {pr && link ? <Button {...inLine(m.assistant_inbox_open_pr(), title)} onPress={() => openTextLink(link)} /> : null}
       {session ? <Button {...inLine(m.assistant_inbox_open_session(), title)} onPress={() => handlers.onOpenSession(session)} />
         : link && !pr ? <Button {...inLine(m.assistant_inbox_open_session(), title)} onPress={() => openTextLink(link)} /> : null}
       {children}
+      {offers('done') ? <Button {...inLine(m.assistant_pending_done(), title)} onPress={() => queueInbox(server.id, 'clear', [clearItem(server, p)])} /> : null}
+      {free ? <Button {...inLine(m.assistant_pending_remind(), title)} onPress={() => queueInbox(server.id, 'clear', [snoozeItem(server, p)])} /> : null}
     </View>
   </View>;
 }
 
 /** A sessão que espera um sim: o botão é a própria resposta, e o detalhe deixa escrever outra. */
-function AskRow({ server, pending, row, handlers }: { server: Server; pending: AssistantPending; row?: InboxRow; handlers: InboxHandlers }) {
+function AskRow({ server, pending, row, handlers, reply, task }: LinkedCards & { server: Server; pending: AssistantPending; row?: InboxRow; handlers: InboxHandlers }) {
   const c = usePalette();
-  const [other, setOther] = useState<string | null>(null);
+  const other = useInbox((s) => s.written[writtenKey(server.id, pending.id)] ?? null);
+  const setOther = (text: string | null) => writeAnswer(server.id, pending.id, text);
   const ask = pending.ask!;
   const answer = ask.answers[0];
   const title = splitSessionRef(ask.session).name;
@@ -281,7 +324,7 @@ function AskRow({ server, pending, row, handlers }: { server: Server; pending: A
   return <InboxLine title={title} body={ask.question} row={row} action={short ? button : null}
     below={short ? null : <View style={styles.actions}>{button}</View>}
     detail={<>
-      <PendingDetail pending={pending} title={title} handlers={handlers}>
+      <PendingDetail server={server} pending={pending} title={title} row={row} handlers={handlers} reply={reply} task={task}>
         {other === null && !progressOf(row) ? <Button {...inLine(m.assistant_inbox_other_answer(), title)} onPress={() => setOther('')} /> : null}
       </PendingDetail>
       {other !== null && !progressOf(row) ? <View style={styles.other}>
@@ -296,48 +339,25 @@ function AskRow({ server, pending, row, handlers }: { server: Server; pending: A
 }
 
 /** "Decidir um por um": as respostas possíveis, a tarefa ou a conversa, e sempre o "Já resolvi". */
-function SingleCard({ server, pending: p, row, reply, task: card, handlers, onClear }: {
-  server: Server; pending: AssistantPending; row?: InboxRow; reply?: AssistantCard; task?: AssistantCard; handlers: InboxHandlers; onClear: () => void;
+function SingleCard({ server, pending: p, row, reply, task: card, handlers, onClear }: LinkedCards & {
+  server: Server; pending: AssistantPending; row?: InboxRow; handlers: InboxHandlers; onClear: () => void;
 }) {
   const c = usePalette();
-  const task: AssistantTaskSuggestion | null = card?.type === 'task' ? card : null;
-  const sends = useSuggestionState((s) => !!task && cardSends(task, s.newSession));
-  const launch = useSuggestionState((s) => (task ? s.launch[task.id] : undefined));
+  const task = taskOf(card);
+  const launchError = useLaunchError(task);
   const answers = p.ask?.answers ?? [];
   const session = p.ask?.session ?? p.session;
-  const draft = draftOf(reply);
-  const start = (from: AssistantTaskSuggestion) => {
-    const { created, edits } = useSuggestionState.getState();
-    const run = () => void launchCard(from, {
-      ...handlers.suggestion, commit: (next) => { handlers.suggestion.commit(next); refreshInbox(server.id); },
-    });
-    // Sem pasta o Iniciar abre a folha de escolha, que não pode vir por cima desta.
-    if (!sends && !created[from.id] && !currentLaunch(from, edits).cwd) handlers.onLeave(run);
-    else run();
-  };
   return <View style={[styles.card, { backgroundColor: c.s1, borderColor: c.line }]}>
     <InboxLine first title={p.title} body={p.ask?.question} note={p.ask ? undefined : p.why} row={row}
-      error={launch?.phase === 'error' ? launch.error : undefined}
+      error={launchError}
       below={<View style={styles.actions}>
         {answers.map((answer) => <Button key={answer} {...inLine(answer, p.title)}
           onPress={() => queueInbox(server.id, 'answers', [answerItem(server, p, answer)])} />)}
-        {task ? <Button {...inLine(sends ? m.assistant_suggest_send() : m.assistant_start(), p.title)} onPress={() => start(task)}
-          busy={launch?.phase === 'busy' || launch?.phase === 'done'} />
+        {task ? <StartButton server={server} task={task} title={p.title} handlers={handlers} />
           : session && !answers.length ? <Button {...inLine(m.assistant_inbox_open_session(), p.title)} onPress={() => handlers.onOpenSession(session)} /> : null}
         <Button {...inLine(m.assistant_pending_done(), p.title)} onPress={onClear} />
       </View>}
-      detail={<>
-        {task ? <View style={styles.detail}>
-          <Text selectable style={styles.quoteText}>{task.context}</Text>
-          {task.cwd || task.provider ? <Text selectable style={styles.tag}>
-            {[task.cwd, task.provider ? providerName(task.provider as Provider) : null].filter(Boolean).join(' · ')}
-          </Text> : null}
-        </View> : null}
-        <PendingDetail pending={p} title={p.title} handlers={handlers} draft={draft}>
-          {draft && p.reply_card && !progressOf(row) ? <Button {...inLine(m.assistant_inbox_send_one(), p.title)}
-            onPress={() => queueInbox(server.id, 'messages', [replyItem(server, p, p.reply_card!)])} /> : null}
-        </PendingDetail>
-      </>} />
+      detail={<PendingDetail server={server} pending={p} title={p.title} row={row} handlers={handlers} reply={reply} task={card} inRow={['start', 'done']} />} />
   </View>;
 }
 
@@ -345,23 +365,29 @@ type PrRead = 'loading' | { detail: ReviewDetail } | { error: string };
 const detailOf = (read: PrRead | undefined) => (read && read !== 'loading' && 'detail' in read ? read.detail : null);
 
 /** Os PRs: cada um é lido agora no provedor, e o merge é sempre um por um. */
-function PrGroup({ server, prs, rowOf, handlers, onClear, open, onToggle }: {
-  server: Server; prs: readonly AssistantPending[]; rowOf: (p: AssistantPending) => InboxRow | undefined; handlers: InboxHandlers;
+function PrGroup({ server, prs, rowOf, linked, handlers, onClear, open, onToggle }: {
+  server: Server; prs: readonly AssistantPending[]; rowOf: (p: AssistantPending) => InboxRow | undefined; linked: (p: AssistantPending) => LinkedCards; handlers: InboxHandlers;
   onClear: (p: AssistantPending) => void; open: boolean; onToggle: () => void;
 }) {
   const { theme } = useUnistyles();
   const [reads, setReads] = useState<Record<string, PrRead>>({});
-  // `quiet`: a linha fica como está até a resposta chegar.
-  const read = useCallback(async (p: AssistantPending, quiet = false) => {
+  // `quiet`: a linha fica como está até a resposta chegar. `merged`: a leitura logo depois de tentar o merge.
+  const read = useCallback(async (p: AssistantPending, how?: 'quiet' | 'merged') => {
     const target = assistantPendingPr(p);
     if (!target) return;
     const put = (next: PrRead) => setReads((r) => ({ ...r, [p.id]: next }));
-    if (!quiet) put('loading');
-    try { put({ detail: await getReviewForServer(server, target) }); } catch (e) { put({ error: errorText(e) }); }
+    if (how !== 'quiet') put('loading');
+    try {
+      const detail = await getReviewForServer(server, target);
+      put({ detail });
+      // Se o PR segue pronto, a recusa que acabou de chegar é a única a dizer por que não mesclou: ela sai na leitura seguinte.
+      if (how !== 'merged' || !canMergeReview(detail)) forgetMergeError(server.id, p.id);
+    } catch (e) { put({ error: errorText(e) }); }
   }, [server]);
   useEffect(() => { for (const p of prs) if (!reads[p.id]) void read(p); }, [prs, reads, read]);
   // O botão de mesclar aparece sozinho quando o CI fica verde. A leitura que falhou também entra, senão uma queda de rede a pararia.
   const pending = prs.filter((p) => {
+    if (mergeFailed(rowOf(p))) return true;
     const state = reads[p.id];
     const detail = detailOf(state);
     return detail ? reviewWaitsOnChecks(detail) : !!state && state !== 'loading';
@@ -372,7 +398,7 @@ function PrGroup({ server, prs, rowOf, handlers, onClear, open, onToggle }: {
   useEffect(() => {
     if (!waits) return;
     const timer = setInterval(() => {
-      if (AppState.currentState === 'active') for (const p of pendingRef.current) void read(p, true);
+      if (AppState.currentState === 'active') for (const p of pendingRef.current) void read(p, 'quiet');
     }, PR_RECHECK_MS);
     return () => clearInterval(timer);
   }, [waits, read]);
@@ -382,13 +408,13 @@ function PrGroup({ server, prs, rowOf, handlers, onClear, open, onToggle }: {
     : ready === 0 ? m.assistant_inbox_prs_none() : counted(ready, m.assistant_inbox_prs_ready_one, m.assistant_inbox_prs_ready_many);
   return <Group open={open} onToggle={onToggle} icon="GitMerge" tint={theme.tokens.accent.base} hint={hint}
     title={counted(prs.length, m.assistant_inbox_prs_one, m.assistant_inbox_prs_many)}>
-    {prs.map((p, i) => <PrRow key={p.id} server={server} pending={p} read={states[i]} row={rowOf(p)} handlers={handlers}
-      onRetry={() => void read(p)} onClear={() => onClear(p)} />)}
+    {prs.map((p, i) => <PrRow key={p.id} server={server} pending={p} read={states[i]} row={rowOf(p)} handlers={handlers} {...linked(p)}
+      onRetry={() => void read(p)} onMerged={() => void read(p, 'merged')} onClear={() => onClear(p)} />)}
   </Group>;
 }
 
-function PrRow({ server, pending: p, read, row, handlers, onRetry, onClear }: {
-  server: Server; pending: AssistantPending; read: PrRead; row?: InboxRow; handlers: InboxHandlers; onRetry: () => void; onClear: () => void;
+function PrRow({ server, pending: p, read, row, handlers, reply, task, onRetry, onMerged, onClear }: LinkedCards & {
+  server: Server; pending: AssistantPending; read: PrRead; row?: InboxRow; handlers: InboxHandlers; onRetry: () => void; onMerged: () => void; onClear: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   const detail = detailOf(read);
@@ -398,11 +424,11 @@ function PrRow({ server, pending: p, read, row, handlers, onRetry, onClear }: {
     const target = assistantPendingPr(p);
     setConfirming(false);
     // Sem confirmação o merge pode ter acontecido: o PR relido diz.
-    if (target) void mergeInboxPr(server, p, target).finally(onRetry);
+    if (target) void mergeInboxPr(server, p, target).finally(onMerged);
   };
   return <InboxLine title={p.title} row={row} error={read !== 'loading' && 'error' in read ? read.error : undefined}
     body={!detail ? read === 'loading' ? m.assistant_inbox_prs_checking() : undefined
-      : closed ? m.assistant_inbox_pr_done() : ready ? m.native_review_ready() : reviewBlockedText(detail)}
+      : closed ? m.assistant_inbox_pr_done() : ready ? mergeFailed(row) ? undefined : m.native_review_ready() : reviewBlockedText(detail)}
     action={closed ? <Button {...inLine(m.assistant_inbox_clear_one(), p.title)} onPress={onClear} />
       : ready ? confirming ? null : <Button {...inLine(m.assistant_inbox_merge(), p.title)} onPress={() => setConfirming(true)} />
       : read !== 'loading' && 'error' in read ? <Button {...inLine(m.assistant_retry(), p.title)} onPress={onRetry} /> : null}
@@ -413,7 +439,7 @@ function PrRow({ server, pending: p, read, row, handlers, onRetry, onClear }: {
         <Button kind="primary" {...inLine(m.assistant_inbox_merge(), p.title)} onPress={merge} />
       </View>
     </View> : null}
-    detail={<PendingDetail pending={p} title={p.title} handlers={handlers} />} />;
+    detail={<PendingDetail server={server} pending={p} title={p.title} row={row} handlers={handlers} reply={reply} task={task} />} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

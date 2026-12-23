@@ -1270,9 +1270,11 @@ pub(crate) async fn send_text(st: &AppState, name: &str, text: &str) -> Result<b
 
 /// O texto do dono escrito noutra tela do servidor (a resposta a uma pendência do Assistente): entra como o `/input` dele, e
 /// quem esperava por ele fica sabendo.
-pub(crate) async fn send_as_owner(st: &Arc<AppState>, name: &str, text: &str) -> Result<(), String> {
+pub(crate) async fn send_as_owner(st: &Arc<AppState>, name: &str, text: &str, headers: &HeaderMap, peer: Option<SocketAddr>) -> Result<(), String> {
+    let noted = match peer { Some(peer) => note_origin(st, name, headers, peer, text).await, None => None };
     let sent_at = crate::state::monitor::wall_now();
     let (status, reply) = write_input(st, name, text, false).await;
+    if let Some(at) = noted.filter(|_| !status.is_success()) { forget_origin(st, name, at).await; }
     if !status.is_success() { return Err(reply["detail"]["code"].as_str().unwrap_or("owner_send_refused").to_owned()); }
     owner_wrote(st, name, text, sent_at).await;
     Ok(())
