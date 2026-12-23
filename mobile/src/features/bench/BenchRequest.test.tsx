@@ -362,6 +362,15 @@ it('a parada que o resumo não traz diz o motivo pelo detalhe da rodada', async 
   expect(button(m.native_bench_continue())).toBeUndefined();
 });
 
+it('sem o resumo da Bancada, o motivo da parada ainda vem do detalhe da rodada', async () => {
+  request = asked({ phase: 'interrupted', stage: 'creating' });
+  override[`GET ${OVERVIEW}`] = refusal('internal', 500, {}, 'resumo fora');
+  override['GET /api/bench/runs/r9'] = json({ summary: run({ state: 'interrupted', error: 'passou do teto', capped: true }), execs: [] });
+  await openRequest();
+  await until(() => expect(text()).toContain('passou do teto'));
+  expect(button(m.native_bench_continue())).toBeUndefined();
+});
+
 it('parado pelo teto de gasto, manda para o computador', async () => {
   overview.interrupted = run({ state: 'interrupted', error: 'passou do teto', capped: true });
   request = asked({ phase: 'interrupted', stage: 'creating' });

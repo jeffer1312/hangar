@@ -52,11 +52,11 @@ export function BenchRequestView({ server, runId }: { server: Server; runId: str
     const timer = setInterval(reload, REREAD_MS);
     return () => clearInterval(timer);
   }, [working, reload]));
-  // O resumo só traz a última interrompida: o motivo de outra parada vem do detalhe dela.
-  const [detail, rereadDetail] = useLoad<BenchRunDetail>(halted && data && !listed ? () => getBenchRun(server, runId) : null, `${server.id}|${server.baseUrl}|${runId}`,
-    { refresh: `${halted}|${!!data}|${!!listed}`, failure: (e) => failure(e).text });
+  // O resumo só traz a última interrompida, e pode falhar: sem ela, o motivo da parada vem do detalhe da rodada.
+  const [detail, rereadDetail] = useLoad<BenchRunDetail>(halted && !listed ? () => getBenchRun(server, runId) : null, `${server.id}|${server.baseUrl}|${runId}`,
+    { refresh: `${halted}|${!!listed}`, failure: (e) => failure(e).text });
   const run = listed ?? (halted && detail.kind === 'ok' ? detail.data.summary : null);
-  const reason = halted && data && !listed ? detail : null;
+  const reason = halted && !listed ? detail : null;
   const pages = usePages(server, runId);
   const [device, setDevice] = useState<DuelDevice>('phone');
   if (!request) return <Status load={load} retry={reload}>{() => null}</Status>;
