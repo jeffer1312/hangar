@@ -240,6 +240,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // Sem escolha nem leitura, não há modo a mostrar nem pedido a montar.
   const modeUnknown = headlessPick === null && (modeRead.state === 'loading' || modeRead.state === 'error');
   const headless = headlessPick ?? serverHeadless ?? true;
+  const agyHeadless = useRef(headless);
+  agyHeadless.current = headless;
   const [providerProbe, setProviderProbe] = useState<ProviderProbe | null>(null);
   const [providersError, setProvidersError] = useState('');
   const providerTouched = useRef(false);
@@ -442,7 +444,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         setAgyInstalled(r.instalado);
         setAgyAccounts(r.contas);
         // Reler a lista (login feito fora, volta ao app) não desfaz a conta escolhida.
-        setAgyAccount((current) => r.contas.some((account) => account.id === current) ? current : 'default');
+        // Sem escolha e sem terminal, a da ordem do dono; com terminal o agy só abre a padrão.
+        const first = agyHeadless.current ? r.contas.find((account) => account.suggested)?.id : undefined;
+        setAgyAccount((current) => r.contas.some((account) => account.id === current) ? current : first ?? 'default');
       })
       .catch((cause: unknown) => {
         if (!alive) return;
@@ -826,8 +830,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     // Permissão do Codex só vale sem terminal; o corpo só existe com o modo já conhecido.
     ? { provider: 'codex', model: modelo || null, effort: esforco || null, permission_mode: headless ? permissao || null : null, codex_account: codexAccount, ...headlessField }
     : provider === 'antigravity'
-    // A conta padrão (~/.gemini) vai sem pasta; o esforço vem no id do modelo.
-    ? { provider, config_dir: agyExtra && contaAgy ? contaAgy.pasta : null, model: modelo || null,
+    // A conta padrão (~/.gemini) vai sem pasta, ou como `default` quando a ordem do dono abriria outra; o esforço vem no id do modelo.
+    ? { provider, config_dir: agyExtra && contaAgy ? contaAgy.pasta : agyAccounts.some((account) => account.suggested && !account.padrao) ? 'default' : null, model: modelo || null,
       permission_mode: agyPermission || null, ...headlessField }
     : {
       provider,

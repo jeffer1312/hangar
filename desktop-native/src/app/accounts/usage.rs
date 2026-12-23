@@ -28,6 +28,8 @@ pub(crate) struct UsageRowView {
     pub plan: Option<String>,
     pub in_use: bool,
     pub exhausted: bool,
+    /// Lugar na ordem do dono; `None` segue a escolha automática.
+    pub position: Option<usize>,
     pub quota: UsageQuotaView,
 }
 
@@ -103,6 +105,10 @@ fn group_credentials<'a>(list: Vec<&'a Credential>, current: Option<&str>, proxy
             ordered.push((key, items));
         }
     }
+    // A ordem do dono vem antes da conta em uso; a das contas ChatGPT do proxy não é essa.
+    for (_, items) in ordered.iter_mut().filter(|(key, _)| *key != "chatgpt") {
+        items.sort_by_key(|c| c.pin.unwrap_or(u32::MAX));
+    }
     ordered
 }
 
@@ -142,7 +148,7 @@ impl Hangar {
         self.close_popups();
         (self.accounts.card, self.accounts.card_top) = (open, false);
         if open {
-            self.accounts.card_filter = None;
+            (self.accounts.card_filter, self.accounts.order_error) = (None, None);
             self.accounts.card_since = Some(Instant::now());
             self.load_session_accounts(cx);
         }
@@ -197,7 +203,7 @@ impl Hangar {
         self.close_popups();
         (self.accounts.card, self.accounts.card_top) = (open, open);
         if open {
-            self.accounts.card_filter = None;
+            (self.accounts.card_filter, self.accounts.order_error) = (None, None);
             self.accounts.card_since = Some(Instant::now());
             self.load_session_accounts(cx);
         }
@@ -302,6 +308,7 @@ impl Hangar {
             return Button::new(SharedString::from(format!("usage-proxy-{}", c.id))).ghost().w_full().h_auto().p_0().rounded(px(9.))
                 .disabled(!available).accessibility_label(aria).child(row)
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    if cx.has_active_drag() { return; }
                     if let (Some(owner), Some(account)) = (this.selected_target(), account.as_ref()) {
                         this.close_popups();
                         this.confirm_engine_account(owner, account.clone(), label.clone(), warn, window, cx);
@@ -320,6 +327,7 @@ impl Hangar {
                 .when(!connected, |b| b.tooltip(tr("create_codex_disconnected")))
                 .when(!available && connected, |b| b.tooltip(tr("session_transfer_unavailable")))
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    if cx.has_active_drag() { return; }
                     let (Some((target, life, jsonl)), Some(account)) = (&source, &account) else { return };
                     this.close_popups();
                     this.open_transfer(target.clone(), life.clone(), jsonl.clone(), account.clone(), window, cx);
@@ -333,6 +341,8 @@ impl Hangar {
                 Button::new(SharedString::from(format!("usage-move-{path}"))).ghost().w_full().h_auto().p_0().rounded(px(9.))
                     .accessibility_label(aria).child(row)
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        // Soltar a conta de volta no lugar dela não é clique.
+                        if cx.has_active_drag() { return; }
                         this.close_popups();
                         if let Some(owner) = this.selected_target() {
                             this.confirm_account(owner, path.clone(), label.clone(), warn, window, cx);
@@ -389,6 +399,7 @@ impl Hangar {
 
                     let mut total_free = 0usize;
                     let mut group_elements = Vec::new();
+                    let mut pointed = false;
                     for (group_key, items) in groups {
                         let group_total = items.len();
                         let pcts: Vec<Option<f64>> = items.iter()
@@ -404,24 +415,43 @@ impl Hangar {
                         }
 
                         let icon = usage_group_icon(group_key);
-                        let rows = items.into_iter().zip(pcts).map(|(c, pct)| {
+                        let order = matches!(group_key, "claude" | "codex" | "antigravity").then(|| super::order::AccountOrder {
+                            provider: group_key, shown: items.iter().map(|c| c.id.clone()).collect(),
+                            pinned: items.iter().filter(|c| c.pin.is_some()).count(),
+                        });
+                        let rows = items.into_iter().zip(pcts).enumerate().map(|(at, (c, pct))| {
                             let proxy_credential;
                             let effective = if proxy && c.kind == "codex" {
                                 proxy_credential = Credential { quota: c.cliproxy_quota.clone(), ..c.clone() };
                                 &proxy_credential
                             } else { c };
                             let quota = build_row(effective, &engines, false, current_ts).quota;
-                            let view = build_usage_row_view(c, icon, in_use(c), pct, quota, current_ts);
-                            self.render_usage_action_row(c, &view, pct, &action_ctx, cx)
-                        });
+                            let mut view = build_usage_row_view(c, icon, in_use(c), pct, quota, current_ts);
+                            view.position = order.as_ref().filter(|order| at < order.pinned).map(|_| at + 1);
+                            let row = self.render_usage_action_row(c, &view, pct, &action_ctx, cx);
+                            match &order {
+                                Some(order) if group_total > 1 => self.orderable_account(row, &c.id, &view.title, at, order, cx),
+                                _ => row,
+                            }
+                        }).collect::<Vec<_>>();
 
-                        let header = usage_group_header(icon, usage_group_label(group_key), group_free, group_total);
-                        group_elements.push(div().flex().flex_col().gap(px(3.)).child(header).children(rows).into_any_element());
+                        let header = usage_group_header(icon, usage_group_label(group_key), group_free, group_total,
+                            order.as_ref().filter(|order| order.pinned > 0).map(|order| {
+                                let provider = order.provider;
+                                super::order::auto_button(provider).disabled(self.accounts.order_saving)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.save_account_order(provider, Vec::new(), cx)))
+                                    .into_any_element()
+                            }));
+                        let orderable = order.is_some() && group_total > 1;
+                        let rows = div().relative().flex().flex_col().when(!orderable, |el| el.gap(px(3.))).children(rows);
+                        let rows = if orderable && !std::mem::replace(&mut pointed, true) { popup::anchor(rows, crate::tour::anchors::ACCOUNT_ORDER) } else { rows };
+                        group_elements.push(div().flex().flex_col().gap(px(3.)).child(header).child(rows).into_any_element());
                     }
 
                     footer_summary = Some(usage_footer_summary(total_free, total_count));
 
                     div().flex().flex_col().gap(px(8.))
+                        .when_some(self.accounts.order_error.clone(), |el, error| el.child(note(error, theme::warning())))
                         .when(proxy, |el| el.child(note(tr("usage_card_proxy_hint"), theme::faint())))
                         .when_some(self.session_engine().and_then(|e| e.cliproxy_error.as_ref()), |el, error|
                             el.child(note(tr("create_proxy_error").replace("{reason}", error), theme::warning())))
@@ -494,6 +524,7 @@ fn build_usage_row_view(c: &Credential, icon_provider: &str, in_use: bool, max_p
         plan,
         in_use,
         exhausted: !in_use && max_pct.is_some_and(|p| p >= 99.),
+        position: None,
         quota: quota_view,
     }
 }
@@ -517,7 +548,7 @@ pub(crate) fn usage_filter_chip(provider: Option<&str>, label: String, count: us
 }
 
 /// Cabeçalho de seção de um harness: ícone da marca + nome em caixa alta e quantas contas ainda têm folga.
-pub(crate) fn usage_group_header(provider: &str, label: String, free: usize, total: usize) -> Div {
+pub(crate) fn usage_group_header(provider: &str, label: String, free: usize, total: usize, action: Option<AnyElement>) -> Div {
     let icon = chrome::provider_logo(provider, 13., theme::provider(provider).0);
     let availability = tr("usage_card_group_available")
         .replace("{free}", &free.to_string())
@@ -527,7 +558,8 @@ pub(crate) fn usage_group_header(provider: &str, label: String, free: usize, tot
             .text_color(theme::muted())
             .children(icon)
             .child(label.to_uppercase()))
-        .child(div().text_size(px(11.)).text_color(theme::faint()).child(availability))
+        .child(div().flex().items_center().gap(px(8.)).children(action)
+            .child(div().text_size(px(11.)).text_color(theme::faint()).child(availability)))
 }
 
 fn pill_badge(label: String, bg: Hsla, fg: Hsla, bold: bool) -> Div {
@@ -584,7 +616,10 @@ pub(crate) fn usage_account_row_view(row: &UsageRowView, fill: f32, stacked: boo
 
     let identity = div().flex().items_center().gap(px(10.)).min_w_0()
         .when(!stacked, |el| el.flex_1())
-        .child(chrome::provider_glyph(&row.provider, 26.))
+        .child(div().relative().flex_shrink_0().child(chrome::provider_glyph(&row.provider, 26.))
+            .children(row.position.map(|position| div().absolute().right(px(-5.)).bottom(px(-5.)).min_w(px(15.)).h(px(15.)).px(px(4.))
+                .rounded_full().bg(theme::accent()).text_color(theme::on_accent()).text_size(px(10.)).line_height(px(15.))
+                .font_weight(FontWeight::BOLD).flex().justify_center().child(position.to_string()))))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(title_line)
             .children(meta_line));

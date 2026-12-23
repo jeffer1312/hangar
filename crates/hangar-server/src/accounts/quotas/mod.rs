@@ -715,6 +715,40 @@ impl AccountService {
         }
     }
 
+    /// Marca com `suggested` a linha (id em `id_field`) da conta que a abertura escolheria pela ordem do dono, para a
+    /// tela de criar já mostrá-la. Só o cache de cota; sem conta posicionada nada muda.
+    pub(crate) async fn mark_suggested(&self, provider: &str, id_field: &str, rows: &mut [Value]) {
+        use crate::session_write::limit_switch::spent_key;
+        let prefix = format!("{provider}:");
+        if !self.account_pins().keys().any(|id| id.starts_with(&prefix)) { return; }
+        let off: Vec<String> = match hangar_limit_switch::Store::for_home(&self.env.home).load() {
+            Ok(config) => config.disabled_accounts.iter().map(|id| spent_key(id)).collect(),
+            Err(error) => {
+                tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "configuração da troca automática ilegível; sem sugestão de conta");
+                return;
+            }
+        };
+        let quotas = match self.quotas(None, false, true).await {
+            Ok(quotas) => quotas,
+            Err(error) => {
+                tracing::warn!(code = "suggestion_quota_read_failed", cause = error.code, "cota não lida; sem sugestão de conta");
+                return;
+            }
+        };
+        let now = now();
+        let first = quotas.as_array().into_iter().flatten()
+            .filter(|row| row["provedor"] == provider && row["estado"] == "lida")
+            .filter(|row| row["janelas"].as_array().and_then(|windows| hangar_quota_priority::general_usage(windows, now))
+                .is_some_and(|usage| usage < hangar_quota_priority::QUOTA_LIMIT))
+            .filter_map(|row| Some((hangar_quota_priority::row_pin(row)?, spent_key(row["id"].as_str()?))))
+            .filter(|(_, id)| !off.contains(id)).min();
+        let Some((_, first)) = first else { return };
+        for row in rows.iter_mut().filter(|row| row[id_field].as_str().is_some_and(|id| spent_key(id) == first)) {
+            row["suggested"] = json!(true);
+        }
+    }
+
     /// Janelas da conta Claude de `config_dir` (vazio = a padrão) para a linha de status, sem as por
     /// modelo. Só o cache em disco e a API da Anthropic: nenhuma chamada ao Python. Token vencido sai
     /// sem janelas até o ciclo de renovação de fundo trocá-lo.
@@ -1081,6 +1115,9 @@ mod tests {
         store.set(hangar_limit_switch::Harness::Antigravity, vec!["antigravity:/outra".into(), id.clone()]).unwrap();
         let rows = service.quotas(None, false, true).await.unwrap();
         assert_eq!(row(&rows, &id).unwrap()["pin"], 2);
+        let mut accounts = [json!({"credencial": id}), json!({"credencial": "antigravity:/outra"})];
+        service.mark_suggested("antigravity", "credencial", &mut accounts).await;
+        assert_eq!((&accounts[0]["suggested"], &accounts[1]["suggested"]), (&json!(true), &Value::Null));
         // Ordem ilegível não derruba a lista.
         std::fs::write(store.path(), "{ quebrado").unwrap();
         let rows = service.quotas(None, false, true).await.unwrap();

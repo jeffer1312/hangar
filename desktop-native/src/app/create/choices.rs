@@ -260,6 +260,8 @@ pub(in crate::app) struct QuotaLine {
     #[serde(default)] limit_switch_off: bool,
     /// O plano da credencial Claude (`pro`, `max`).
     #[serde(rename = "plano", default)] plan: Option<String>,
+    /// Lugar na ordem das contas escolhida pelo dono (1 = primeira).
+    #[serde(default)] pin: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -306,7 +308,7 @@ const QUOTA_LIMIT: f64 = hangar_quota_priority::QUOTA_LIMIT;
 /// O uso pelas janelas gerais e a ordem do servidor (`hangar_quota_priority`) sobre as janelas desta tela.
 fn quota_rank(quota: &QuotaLine, now: f64) -> Option<(f64, hangar_quota_priority::Priority)> {
     let windows = quota.priority_windows();
-    let priority = hangar_quota_priority::priority(&windows, now)?.for_plan(quota.plan.as_deref());
+    let priority = hangar_quota_priority::priority(&windows, now)?.for_plan(quota.plan.as_deref()).pinned_at(quota.pin);
     Some((hangar_quota_priority::usage(&windows, now)?, priority))
 }
 

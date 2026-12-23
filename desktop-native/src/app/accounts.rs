@@ -12,6 +12,7 @@ mod cliproxy;
 mod codex;
 mod keys;
 mod proxy_update;
+mod order;
 mod usage;
 
 use super::*;
@@ -24,6 +25,7 @@ use cliproxy::{CliproxyReply, CliproxyWizard};
 use codex::{CodexFlow, CodexReply, ResetOffer, ResetTry};
 use keys::{CookieForm, EngineForm, KeysReply};
 pub(super) use keys::ModelChoice;
+pub(crate) use order::auto_button as usage_order_auto_button;
 pub(crate) use actions::{login_heading, target_row};
 pub(crate) use cliproxy::{Brand as CliproxyBrand, INSTALL_ITEMS as CLIPROXY_INSTALL_ITEMS, ItemState as CliproxyItem,
     account_row as cliproxy_account_row, default_name as cliproxy_default_name, fast_field as cliproxy_fast_field,
@@ -69,6 +71,8 @@ pub(super) struct Credential {
     #[serde(rename = "aceita_cookie", default)] accepts_cookie: bool,
     #[serde(rename = "cookie_definido", default)] cookie_set: bool,
     #[serde(rename = "gerenciada")] managed: Option<bool>,
+    /// Lugar na ordem das contas escolhida pelo dono (1 = primeira).
+    #[serde(default)] pin: Option<u32>,
     /// Pasta da conta (Claude, Codex, Antigravity).
     #[serde(default)] path: Option<String>,
     /// Login e Termos da conta Antigravity, da lista dele (`/api/antigravity-contas`).
@@ -287,6 +291,9 @@ pub(super) struct Accounts {
     pub(super) card_since: Option<Instant>,
     /// Filtro de harness ativo no cartão de contas (`None` = todos os harnesses).
     pub(super) card_filter: Option<String>,
+    /// Ordem das contas a caminho do servidor, e por que a última não foi gravada.
+    order_saving: bool,
+    order_error: Option<String>,
     filter: Filter,
     /// Coluna e sentido escolhidos (`name`, `reset` ou o rótulo da janela); `None` = em uso primeiro. Lida do disco uma vez.
     sort: Option<(String, i8)>,
@@ -303,6 +310,8 @@ pub(super) enum AccountsReply {
     /// Lista da máquina da sessão aberta (outro servidor): número do pedido e o servidor dela.
     SessionList(u64, String, Result<Value, Failure>),
     SessionEngines(u64, String, Result<Value, Failure>),
+    /// Ordem gravada: o agente, o servidor quando a sessão aberta é de outra máquina, e a ordem inteira.
+    Order(&'static str, Option<String>, Result<Value, Failure>),
     Renamed(u64, Result<Value, Failure>),
     Action(ActionReply),
     Keys(KeysReply),
@@ -1214,6 +1223,19 @@ impl Hangar {
                             if accounts.session_list.finish(seq, parsed) { accounts.session_notice = error; }
                         }
                     }
+                }
+            }
+            AccountsReply::Order(provider, server, result) => {
+                accounts.order_saving = false;
+                let saved = result.map_err(|e| Self::failure(&e))
+                    .and_then(|v| Vec::<String>::deserialize(&v[provider]).map_err(|_| tr("invalid_response")));
+                let list = match &server {
+                    None => Some(&mut accounts.list),
+                    Some(server) => (accounts.session_server.as_ref() == Some(server)).then_some(&mut accounts.session_list),
+                };
+                match saved {
+                    Ok(order) => if let Some(Ok(rows)) = list.and_then(|list| list.value.as_mut()) { order::apply(rows, provider, &order); },
+                    Err(reason) => accounts.order_error = Some(tr("usage_card_order_failed").replace("{reason}", &reason)),
                 }
             }
             AccountsReply::SessionEngines(seq, server, result) => {

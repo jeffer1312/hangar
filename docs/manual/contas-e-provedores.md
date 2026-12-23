@@ -44,6 +44,18 @@ junto da conta; **Desfazer** volta para a de mais folga.
 Quando uma conversa do Claude bate o limite de uso, ela passa sozinha para outra conta Claude com
 folga. Sem nenhuma com folga, fica parada até a cota voltar.
 
+## Escolher a ordem das contas
+
+Ponha na frente a conta que você quer gastar primeiro. A ordem é separada para Claude, Codex e Antigravity, e vale
+para toda conversa sem conta escolhida, inclusive as que os agentes abrem.
+
+- No computador, abra o cartão **Contas dos agentes** (o anel da conta, junto da caixa de mensagem) e arraste a conta. O clique direito
+  traz **Abrir primeiro nesta conta**, mover e **Tirar da ordem**; **Automático** desfaz a ordem do agente.
+- No celular, em **Configurações › Contas**, toque e segure a conta para ver as mesmas opções.
+- Você também pode pedir a um agente: "agora abre só nesta conta" ou "volta ao automático".
+
+O número mostra o lugar da conta; sem número, ela segue a escolha automática. Uma conta com 95% ou mais de uso cede a vez à próxima.
+
 ## Levar a conversa para outra conta
 
 No computador, clique no anel da conta, junto da caixa de mensagem, e escolha outra conta. Dá para

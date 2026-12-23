@@ -14,6 +14,7 @@ const calls = vi.hoisted(() => ({
   terms: null as null | { onDone: () => void; onSignIn: () => void; onOpenTerminal: () => void; onClose: () => void },
   createSession: vi.fn(),
   abandonAgy: vi.fn(),
+  saveOrder: vi.fn(),
 }));
 
 const server = { id: 'server-b', label: 'Servidor B', baseUrl: 'https://b.local', token: 'token-b' };
@@ -29,6 +30,7 @@ vi.mock('@hangar/core', async (original) => ({
   getEnginesForServer: calls.engines,
   getAntigravityAccountsForServer: calls.agy,
   createSessionForServer: calls.createSession,
+  saveAccountOrderForServer: calls.saveOrder,
 }));
 const stored = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../stores/prefs', () => ({ prefs: {
@@ -36,6 +38,11 @@ vi.mock('../../stores/prefs', () => ({ prefs: {
 } }));
 vi.mock('expo-linking', () => ({ openURL: vi.fn() }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+// O menu nativo não carrega no teste: as opções viram botões.
+vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ actions, onPressAction, children }: {
+  actions: { id: string; title: string; attributes?: { disabled?: boolean } }[]; onPressAction: (event: { nativeEvent: { event: string } }) => void; children: ReactNode }) =>
+  createElement('div', null, children, ...actions.map((a) => createElement('button', { key: a.id, 'aria-label': a.title, disabled: a.attributes?.disabled,
+    onClick: () => onPressAction({ nativeEvent: { event: a.id } }) }))) }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 // A folha da etiqueta puxa o teclado e a área segura nativos, que não carregam no teste.
 vi.mock('../machines/parts', () => ({ MachineSheet: () => null, Notice: () => null }));
@@ -129,6 +136,7 @@ describe('contas Codex', () => {
     calls.terms = null;
     calls.createSession.mockReset();
     calls.abandonAgy.mockReset();
+    calls.saveOrder.mockReset();
     calls.list.mockResolvedValue([
       { id: 'default', credential_id: 'codex:/default', name: 'Padrão', home: '/default', is_default: true, auth: { method: 'oauth', status: 'connected', email: 'a@example.com', plan: 'Plus' }, sync: { status: 'ready', trust_pending: false, issues: [] } },
       { id: 'work', credential_id: 'codex:/work', name: 'Trabalho', home: '/work', is_default: false, auth: { method: 'oauth', status: 'disconnected', email: null, plan: null }, sync: { status: 'ready', trust_pending: false, issues: [] } },
@@ -260,6 +268,26 @@ describe('contas Codex', () => {
     root.unmount();
   });
 
+  it('o menu da conta grava a ordem do agente dela e o número aparece; a falha fica na tela', async () => {
+    const claude = (id: string, nome: string) => ({ id, tipo: 'claude', auth_method: 'oauth', nome, nome_natural: nome, ativa: false, usos: [],
+      login: { estado: 'ok', loggedIn: true, email: null, plano: 'max' } });
+    calls.credentials.mockResolvedValue([claude('claude:/a', 'Bravo'), claude('claude:/b', 'Alfa')]);
+    calls.list.mockResolvedValue([]);
+    calls.saveOrder.mockResolvedValueOnce(['claude:/b']).mockRejectedValueOnce(new Error('sem resposta'));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(Contas)));
+    await act(async () => Promise.resolve());
+    const first = () => [...container.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === m.native_usage_card_order_first());
+    expect(first()).toHaveLength(2);
+    await act(async () => first()[1].click());
+    expect(calls.saveOrder).toHaveBeenLastCalledWith(server, 'claude', ['claude:/b']);
+    expect(container.querySelector(`[aria-label="${m.mobile_account_order_place({ n: 1 })}"]`)?.textContent).toBe('1');
+    await act(async () => first()[0].click());
+    expect(calls.saveOrder).toHaveBeenLastCalledWith(server, 'claude', ['claude:/a', 'claude:/b']);
+    expect(container.textContent).toContain(m.native_usage_card_order_failed({ reason: 'sem resposta' }));
+    root.unmount();
+  });
   it('filtra por agente, busca por email e guarda a ordem escolhida', async () => {
     stored.clear();
     calls.credentials.mockResolvedValue([

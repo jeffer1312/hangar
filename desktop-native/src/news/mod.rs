@@ -3,6 +3,7 @@
 mod video;
 pub(crate) use video::{ICON_PLAY, NewsVideo, hosted_media, slot as video_slot};
 
+mod account_order;
 mod account_tags;
 mod agent_call;
 mod agent_number;
@@ -263,6 +264,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "assistente" => Some(assistant::render),
         "numero-de-agente" => Some(agent_number::render),
         "ligacao-do-assistente" => Some(agent_call::render),
+        "ordem-das-contas" => Some(account_order::render),
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
         "bancada-de-agentes" => Some(bench::render),
         "nova-coordenacao" => Some(new_coordination::render),

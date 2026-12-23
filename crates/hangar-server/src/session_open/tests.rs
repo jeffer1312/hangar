@@ -3951,7 +3951,7 @@ fn an_unchosen_antigravity_account_follows_the_owner_order_without_a_terminal() 
     };
     let moved = open(true, 50.0, Some(1));
     assert_eq!((moved.account, moved.account_source, moved.surface),
-        (Account::Claude { config_dir: extra.clone() }, AccountSource::Quota, Surface::Headless));
+        (Account::Antigravity { gemini_home: Some(extra.clone()) }, AccountSource::Quota, Surface::Headless));
     for (headless, pct, pin) in [(false, 50.0, Some(1)), (true, 96.0, Some(1)), (true, 50.0, None)] {
         assert_ne!(open(headless, pct, pin).account_source, AccountSource::Quota, "headless={headless} pct={pct} pin={pin:?}");
     }

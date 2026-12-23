@@ -355,13 +355,14 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     }
 
     // A padrão herdada é a mesma escolha de ninguém ter pedido conta: desconectada, troca igual.
+    let mut default_disconnected = false;
     let unchosen = codex_account.is_none() || (source == AccountSource::Inherited && codex_account.as_deref() == Some("default"));
     // As outras contas Codex são do dono: o convidado fica na padrão.
     if provider == AgentProvider::Codex && unchosen && !guest {
         let connected = facts.codex_logins()?;
         if let Some(first) = connected.first().filter(|_| !connected.iter().any(|login| login.is_default)) {
             codex_account = Some(first.id.clone());
-            warnings.push(format!("A conta Codex padrão não está conectada; a sessão usa a conta {}.", first.id));
+            default_disconnected = true;
         }
     }
 
@@ -422,6 +423,11 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
             }
             source = AccountSource::Quota;
         }
+    }
+
+    // Depois da ordem do dono e da cota, para citar a conta em que a sessão de fato nasce.
+    if default_disconnected && let Some(account) = &codex_account {
+        warnings.push(format!("A conta Codex padrão não está conectada; a sessão usa a conta {account}."));
     }
 
     // A conta adicional do Antigravity só existe sem terminal: escolher a conta já decide a superfície.

@@ -1426,9 +1426,15 @@ impl Tools {
                 usage_by_id.insert(id.to_owned(), summary);
             }
         }
-        let order = get("/api/accounts/order").await;
-        // Máquina com versão anterior não tem a rota: lá nenhuma conta está posicionada.
-        let order_error = order.as_ref().err().filter(|_| peer.is_none()).cloned();
+        let order = match &peer {
+            // Máquina com versão anterior não tem a rota: lá nenhuma conta está posicionada.
+            Some(srv) => match self.st.peers.call(srv, Method::GET, "/api/accounts/order", None).await {
+                Err(crate::groups::peers::PeerError::Refused { status: 404, .. }) => Ok(Value::Null),
+                answer => answer.map(|v| v.unwrap_or(Value::Null)).map_err(|e| peer_failed(&e, srv)),
+            },
+            None => self.ok(Method::GET, "/api/accounts/order", None).await,
+        };
+        let order_error = order.as_ref().err().cloned();
         let order = order.unwrap_or(Value::Null);
         let place = |row: &mut Value, provider: &str, id: &str| {
             let position = order[provider].as_array().and_then(|ids| ids.iter().position(|placed| placed == id));
@@ -1543,6 +1549,9 @@ impl Tools {
             "order": chosen.iter().map(|row| &row["nome"]).collect::<Vec<_>>(),
             "automatic": chosen.is_empty(),
         });
+        // Sem cota lida a abertura não sabe se há folga e passa para a próxima.
+        let unread: Vec<&Value> = chosen.iter().filter(|row| row["cota"]["estado"] != "lida").map(|row| &row["nome"]).collect();
+        if !unread.is_empty() { out["quota_unread"] = json!(unread); }
         // A desligada da troca automática nunca recebe sessão sozinha: posicioná-la não a liga de volta.
         match call(Method::GET, "/api/limit-switch/config", None).await {
             Ok(config) => {

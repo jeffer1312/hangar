@@ -204,7 +204,7 @@ struct Auth { #[serde(default)] status: String, email: Option<String>, #[serde(d
 struct Inherit { #[serde(default)] status: String, #[serde(default)] issues: Vec<Issue> }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct CodexAccount { pub(super) id: String, pub(super) name: String, pub(super) credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
+pub(super) struct CodexAccount { pub(super) id: String, pub(super) name: String, pub(super) credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] suggested: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
 
 impl CodexAccount {
     fn auth_text(&self) -> String {
@@ -235,6 +235,8 @@ struct AgyAccount {
     #[serde(rename = "credencial", default)] credential: String,
     #[serde(rename = "logado")] signed_in: Option<bool>,
     #[serde(rename = "termos_aceitos", default)] terms: bool,
+    /// A primeira da ordem do dono com folga.
+    #[serde(default)] suggested: bool,
 }
 
 impl AgyAccount {
@@ -256,7 +258,9 @@ fn default_agy_account(accounts: &[AgyAccount]) -> Option<&AgyAccount> { account
 fn choose_codex_account(accounts: &[CodexAccount], requested: Option<&str>) -> Option<usize> {
     match requested {
         Some(id) => accounts.iter().position(|a| a.id == id),
-        None => accounts.iter().position(|a| a.is_default && a.auth.status == "connected")
+        // `suggested`: a primeira da ordem do dono com folga.
+        None => accounts.iter().position(|a| a.suggested && a.auth.status == "connected")
+            .or_else(|| accounts.iter().position(|a| a.is_default && a.auth.status == "connected"))
             .or_else(|| accounts.iter().position(|a| a.auth.status == "connected"))
             .or_else(|| accounts.iter().position(|a| a.is_default)).or((!accounts.is_empty()).then_some(0)),
     }
@@ -1373,6 +1377,12 @@ impl NewSession {
         self.chosen_agy().filter(|a| self.agy_extra() && !a.default).map(|a| a.folder.clone())
     }
 
+    /// O `config_dir` da abertura: a padrão escolhida à mão vai como `default`, para a ordem do dono não a trocar.
+    fn agy_requested_dir(&self) -> Option<String> {
+        self.agy_extra_dir().or_else(|| (self.agy_account == "default" && self.agy.ok().is_some_and(|list| list.iter().any(|a| a.suggested && !a.default)))
+            .then(|| "default".to_owned()))
+    }
+
     fn choose_agy_account(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating || id == self.agy_route() { return; }
         self.scheduled_touch(&["config_dir", "headless", "model", "effort", "permission_mode"]);
@@ -1556,7 +1566,7 @@ impl NewSession {
             "antigravity" | "kimi" => {
                 if !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); }
                 // A adicional vai pela pasta dela (e sem terminal, abaixo); sem `config_dir` é a padrão.
-                if let Some(dir) = self.agy_extra_dir() { body["config_dir"] = json!(dir); }
+                if let Some(dir) = self.agy_requested_dir() { body["config_dir"] = json!(dir); }
             }
             "omp" => { let profile = self.omp.read(cx).value().trim().to_owned(); if !profile.is_empty() { body["omp_profile"] = json!(profile); } }
             _ => {}
@@ -1663,7 +1673,7 @@ impl NewSession {
             let claude = provider == "claude";
             let omp = self.omp.read(cx).value().trim().to_owned();
             body = json!({"name": name, "cwd": cwd, "provider": provider, "model": text(&self.model), "effort": text(&self.effort),
-                "config_dir": if claude { self.requested_config() } else { self.agy_extra_dir().map_or(Value::Null, |dir| json!(dir)) },
+                "config_dir": if claude { self.requested_config() } else { json!(self.agy_requested_dir()) },
                 "engine": if claude { text(&self.engine) } else { Value::Null },
                 "permission_mode": if claude || provider == "kimi" { text(&self.permission) } else { Value::Null },
                 "omp_profile": if provider == "omp" { text(&omp) } else { Value::Null },
@@ -1962,7 +1972,9 @@ impl NewSession {
                 // A escolhida fica enquanto existir; a tarefa agendada volta na pasta que guardou; senão, a padrão.
                 let saved = self.config.as_deref().filter(|_| self.scheduled && self.agy_account.is_empty())
                     .and_then(|dir| accounts.iter().find(|a| a.folder == dir));
-                let at = saved.or_else(|| accounts.iter().find(|a| a.id == self.agy_route()))
+                // Sem escolha ainda e sem terminal, a da ordem do dono; com terminal o agy só abre a padrão.
+                let first = accounts.iter().find(|a| a.suggested).filter(|_| self.agy_account.is_empty() && !self.scheduled && self.headless_on());
+                let at = saved.or(first).or_else(|| accounts.iter().find(|a| a.id == self.agy_route()))
                     .or_else(|| default_agy_account(&accounts)).or_else(|| accounts.first())
                     .and_then(|chosen| accounts.iter().position(|a| a.id == chosen.id));
                 let id = at.map(|n| accounts[n].id.clone()).unwrap_or_default();
@@ -4330,6 +4342,16 @@ mod tests {
         ])).unwrap();
         assert_eq!(super::choose_codex_account(&accounts, None), Some(1));
         assert_eq!(super::choose_codex_account(&accounts, Some("old")), Some(0));
+    }
+
+    #[test]
+    fn new_codex_session_starts_on_the_first_account_of_the_owner_order() {
+        let accounts: Vec<super::CodexAccount> = serde_json::from_value(json!([
+            {"id":"default", "name":"Default", "is_default":true, "auth":{"status":"connected"}},
+            {"id":"first", "name":"First", "suggested":true, "auth":{"status":"connected"}}
+        ])).unwrap();
+        assert_eq!(super::choose_codex_account(&accounts, None), Some(1));
+        assert_eq!(super::choose_codex_account(&accounts, Some("default")), Some(0));
     }
 
     fn transfer_request() -> super::TransferRequest {

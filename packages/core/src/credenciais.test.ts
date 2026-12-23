@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { credentialAuth, credentialGroup, codexAccountMessage, contaCodexParaEntrar, codexCliAusente, defaultCodexAccount,
+  accountOrderMoves, orderedAccounts, withAccountOrder,
   motivoLoginIndisponivel,
   type Credencial, type CodexAccount } from './credenciais';
 import { configureApi } from './apiEnv';
@@ -299,6 +300,28 @@ describe('contaCodexParaEntrar', () => {
     expect(defaultCodexAccount(accounts, 'gpt')?.id).toBe('gpt');
     expect(defaultCodexAccount([conta('default', true, 'disconnected')])?.id).toBe('default');
     expect(defaultCodexAccount([])).toBeUndefined();
+  });
+  it('a primeira da ordem abre sem escolha, menos quando a pessoa lembrou outra ou ela está sem login', () => {
+    const accounts = [conta('default', true, 'connected'), { ...conta('gpt', false, 'connected'), suggested: true }];
+    expect(defaultCodexAccount(accounts)?.id).toBe('gpt');
+    expect(defaultCodexAccount(accounts, 'default')?.id).toBe('default');
+    expect(defaultCodexAccount([accounts[0], { ...conta('gpt', false, 'disconnected'), suggested: true }])?.id).toBe('default');
+  });
+});
+
+describe('ordem das contas', () => {
+  it('cada opção do menu dá a ordem nova, e a que nada muda fica sem', () => {
+    expect(accountOrderMoves(['a', 'b', 'c'], 'b')).toEqual({ first: ['b', 'a', 'c'], up: ['b', 'a', 'c'], down: ['a', 'c', 'b'], remove: ['a', 'c'] });
+    expect(accountOrderMoves(['a', 'b'], 'a')).toMatchObject({ first: null, up: null });
+    expect(accountOrderMoves(['a', 'b'], 'x')).toEqual({ first: ['x', 'a', 'b'], up: null, down: null, remove: null });
+  });
+  it('a ordem gravada vale só para as contas do agente', () => {
+    const row = (id: string, tipo: Credencial['tipo'], pin?: number) => ({ id, tipo, pin }) as Credencial;
+    const rows = [row('claude:a', 'claude', 2), row('claude:b', 'claude', 1), row('codex:a', 'codex', 1), row('claude:c', 'claude')];
+    expect(orderedAccounts(rows, 'claude')).toEqual(['claude:b', 'claude:a']);
+    const next = withAccountOrder(rows, 'claude', ['claude:c']);
+    expect(orderedAccounts(next, 'claude')).toEqual(['claude:c']);
+    expect(orderedAccounts(next, 'codex')).toEqual(['codex:a']);
   });
 });
 
