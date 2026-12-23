@@ -19,6 +19,7 @@ pub mod storage;
 pub mod transcripts;
 pub mod native;
 pub mod http;
+pub mod order_routes;
 pub mod preparation;
 pub mod quotas;
 pub mod claude_refresh;

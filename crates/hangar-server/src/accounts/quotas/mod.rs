@@ -645,6 +645,7 @@ impl AccountService {
                 "cache de cotas não gravado"
             );
         }
+        let pins = self.account_pins();
         let mut output = vec![];
         let management_paused = !cache.needs_refresh("cliproxy-management", now(), true);
         for (source, origin) in sources {
@@ -683,9 +684,35 @@ impl AccountService {
             if let Some(plan) = plan {
                 value["plano"] = json!(plan);
             }
+            if let Some(pin) = pins.get(&crate::session_write::limit_switch::spent_key(id)) {
+                value["pin"] = json!(pin);
+            }
             output.push(value);
         }
         Ok(json!(output))
+    }
+
+    /// A posição de cada conta na ordem do dono (1 = primeira), pela chave de `spent_key`. Ordem ilegível não
+    /// derruba a lista de contas: vale a escolha automática.
+    pub(crate) fn account_pins(&self) -> std::collections::HashMap<String, u32> {
+        static LAST: ProblemLog = std::sync::LazyLock::new(Default::default);
+        let store = hangar_limit_switch::AccountOrderStore::for_home(&self.env.home);
+        let loaded = store.load();
+        // A lista é relida a cada poucos segundos: só a mudança do problema vai ao diário.
+        let changed = problem_changed(&LAST, store.path(), loaded.is_err().then_some("account_order_unreadable"));
+        match loaded {
+            Ok(order) => order.positions().map(|(id, position)| (crate::session_write::limit_switch::spent_key(id), position)).collect(),
+            Err(error) => {
+                if changed {
+                    tracing::warn!(code = "account_order_unreadable", error = &error as &dyn std::error::Error,
+                        "ordem das contas ilegível; vale a escolha automática");
+                    if let Some(diag) = self.quotas.diag.get() {
+                        diag.report("rust.account_order", "contas", "account_order_unreadable", "ordem das contas ilegível; vale a escolha automática");
+                    }
+                }
+                Default::default()
+            }
+        }
     }
 
     /// Janelas da conta Claude de `config_dir` (vazio = a padrão) para a linha de status, sem as por
@@ -1040,6 +1067,24 @@ mod tests {
         let rows = service.quotas(None, false, true).await.unwrap();
         let agy = row(&rows, &id).unwrap();
         assert_eq!((agy["estado"].as_str(), agy["motivo"].as_str()), (Some("indisponivel"), Some("formato-desconhecido")));
+    }
+
+    #[tokio::test]
+    async fn a_quota_row_carries_the_place_in_the_owner_order() {
+        let (temp, service) = service_with_engine("http://127.0.0.1:9/v1");
+        let data = temp.path().join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join(hangar_antigravity::quota::FILE), json!({"seen": now(), "buckets": {
+            "gemini-5h": {"remaining_fraction": 0.25, "reset_time": "2999-01-01T00:00:00Z"}}}).to_string()).unwrap();
+        let id = format!("antigravity:{}", crate::accounts::catalog::resolved(&temp.path().join(".gemini")).to_string_lossy());
+        let store = hangar_limit_switch::AccountOrderStore::for_home(temp.path());
+        store.set(hangar_limit_switch::Harness::Antigravity, vec!["antigravity:/outra".into(), id.clone()]).unwrap();
+        let rows = service.quotas(None, false, true).await.unwrap();
+        assert_eq!(row(&rows, &id).unwrap()["pin"], 2);
+        // Ordem ilegível não derruba a lista.
+        std::fs::write(store.path(), "{ quebrado").unwrap();
+        let rows = service.quotas(None, false, true).await.unwrap();
+        assert_eq!(row(&rows, &id).unwrap()["pin"], Value::Null);
     }
 
     /// Catálogo de contas ilegível derruba só aquela origem: as chaves de API seguem com cota.

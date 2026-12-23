@@ -185,6 +185,32 @@ fn detail(status: u16, body: &Value) -> String {
         .unwrap_or_else(|| if d.is_null() { format!("HTTP {status}") } else { d.to_string() })
 }
 
+/// O agente cujas contas o dono cadastra e ordena.
+fn account_provider(raw: &str) -> Result<String, String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "claude" | "codex" | "antigravity") { return Ok(lower); }
+    Err(format!("provider inválido '{raw}': use claude, codex ou antigravity"))
+}
+
+/// A linha de `/api/credenciais` que `wanted` nomeia: pelo nome da tela ou da tool `accounts`; sem nenhuma, pela
+/// pasta, id ou e-mail. Nome que serve a mais de uma conta é recusado.
+fn find_account<'a>(rows: &[&'a Value], wanted: &str) -> Result<&'a Value, String> {
+    let wanted = wanted.trim().to_lowercase();
+    let is = |value: &Value| value.as_str().is_some_and(|text| text.to_lowercase() == wanted);
+    let default = |row: &Value| wanted == "default" && (row["ativa"] == true || row["id"].as_str().is_some_and(|id| id.ends_with(".gemini")));
+    let by_name: Vec<&Value> = rows.iter().copied()
+        .filter(|row| ["nome", "apelido", "nome_natural", "codex_account"].iter().any(|field| is(&row[*field])) || default(row)).collect();
+    let found = if by_name.is_empty() {
+        rows.iter().copied().filter(|row| is(&row["id"]) || is(&row["path"]) || is(&row["login"]["email"])).collect()
+    } else { by_name };
+    let names = |rows: &[&Value]| rows.iter().filter_map(|row| row["nome"].as_str()).collect::<Vec<_>>().join(", ");
+    match found.as_slice() {
+        [row] => Ok(*row),
+        [] => Err(format!("conta '{wanted}' não encontrada; as deste agente são: {}", names(rows))),
+        many => Err(format!("'{wanted}' serve a mais de uma conta ({}); informe a pasta (`path` da tool `accounts`)", names(many))),
+    }
+}
+
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -214,6 +240,15 @@ struct MachinesArgs {
 struct AccountsArgs {
     #[serde(default)]
     provider: Option<String>,
+    #[serde(default)]
+    machine: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountOrderArgs {
+    provider: String,
+    accounts: Vec<String>,
     #[serde(default)]
     machine: Option<String>,
 }
@@ -984,6 +1019,7 @@ impl Tools {
             "sessions" => match args(name, raw) { Ok(a) => self.sessions(headers, a).await, Err(e) => Err(e) },
             "machines" => match args(name, raw) { Ok(a) => self.machines(headers, a).await, Err(e) => Err(e) },
             "accounts" => match args(name, raw) { Ok(a) => self.accounts(headers, a).await, Err(e) => Err(e) },
+            "account_order" => match args(name, raw) { Ok(a) => self.account_order(headers, a).await, Err(e) => Err(e) },
             "memory_search" | "memory_read" | "memory_save" | "memory_forget" =>
                 crate::memory::tool(self.st.clone(), headers, name, raw).await.map(dict),
             "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
@@ -1356,13 +1392,7 @@ impl Tools {
         let (me, voice) = self.caller(headers).await?;
         let provider = match a.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
             None => None,
-            Some(raw) => {
-                let lower = raw.to_ascii_lowercase();
-                if !matches!(lower.as_str(), "claude" | "codex" | "antigravity") {
-                    return Err(format!("provider inválido '{raw}': use claude, codex ou antigravity"));
-                }
-                Some(lower)
-            }
+            Some(raw) => Some(account_provider(raw)?),
         };
         let peer = match a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
             None => None,
@@ -1373,13 +1403,7 @@ impl Tools {
                 self.resolve_peer_or_local(raw).await?
             }
         };
-        let machine_id = match &peer {
-            Some(id) => id.clone(),
-            None => {
-                let own = self.st.current_server_id();
-                if own.is_empty() { "local".into() } else { own }
-            }
-        };
+        let machine_id = self.account_machine(peer.as_deref());
         let get = |path: &'static str| {
             let peer = peer.clone();
             async move {
@@ -1402,8 +1426,17 @@ impl Tools {
                 usage_by_id.insert(id.to_owned(), summary);
             }
         }
+        let order = get("/api/accounts/order").await;
+        // Máquina com versão anterior não tem a rota: lá nenhuma conta está posicionada.
+        let order_error = order.as_ref().err().filter(|_| peer.is_none()).cloned();
+        let order = order.unwrap_or(Value::Null);
+        let place = |row: &mut Value, provider: &str, id: &str| {
+            let position = order[provider].as_array().and_then(|ids| ids.iter().position(|placed| placed == id));
+            if let Some(position) = position { row["order"] = json!(position + 1); }
+        };
         let want = |name: &str| provider.as_deref().is_none_or(|p| p == name);
         let mut out = json!({"machine": machine_id});
+        if let Some(error) = order_error { out["order_error"] = json!(error); }
         if want("claude") {
             let configs = get("/api/claude-configs").await?;
             let list: Vec<Value> = configs.as_array().into_iter().flatten().map(|c| {
@@ -1413,7 +1446,9 @@ impl Tools {
                     "path": path,
                     "default": c["active"] == true,
                 });
-                if let Some(usage) = usage_by_id.get(&format!("claude:{path}")) { row["usage"] = usage.clone(); }
+                let cred = format!("claude:{path}");
+                if let Some(usage) = usage_by_id.get(&cred) { row["usage"] = usage.clone(); }
+                place(&mut row, "claude", &cred);
                 row
             }).collect();
             out["claude"] = Value::Array(list);
@@ -1434,6 +1469,7 @@ impl Tools {
                 });
                 if let Some(email) = c["auth"]["email"].as_str().filter(|s| !s.is_empty()) { row["email"] = json!(email); }
                 if let Some(usage) = usage_by_id.get(cred) { row["usage"] = usage.clone(); }
+                place(&mut row, "codex", cred);
                 row
             }).collect();
             out["codex"] = Value::Array(list);
@@ -1452,12 +1488,69 @@ impl Tools {
                 });
                 if let Some(email) = c["email"].as_str().filter(|s| !s.is_empty()) { row["email"] = json!(email); }
                 if let Some(usage) = usage_by_id.get(cred) { row["usage"] = usage.clone(); }
+                place(&mut row, "antigravity", cred);
                 row
             }).collect();
             out["antigravity"] = Value::Array(list);
         }
         if peer.is_some() && !voice {
             super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::FLEET).await?;
+        }
+        Ok(dict(out))
+    }
+
+    /// O id da máquina de quem são as contas, na resposta.
+    fn account_machine(&self, peer: Option<&str>) -> String {
+        match peer {
+            Some(id) => id.to_owned(),
+            None => Some(self.st.current_server_id()).filter(|own| !own.is_empty()).unwrap_or_else(|| "local".into()),
+        }
+    }
+
+    /// Troca a ordem das contas de um agente; lista vazia volta à escolha automática.
+    async fn account_order(&self, headers: &HeaderMap, a: AccountOrderArgs) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::ACCOUNTS).await?;
+        }
+        let provider = account_provider(&a.provider)?;
+        let peer = match a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            None => None,
+            Some(raw) => self.resolve_peer_or_local(raw).await?,
+        };
+        let call = |method: Method, path: &'static str, body: Option<Value>| {
+            let peer = peer.clone();
+            async move {
+                match peer {
+                    Some(srv) => self.st.peers.call(&srv, method, path, body.as_ref()).await
+                        .map(|v| v.unwrap_or(Value::Null))
+                        .map_err(|e| peer_failed(&e, &srv)),
+                    None => self.ok(method, path, body).await,
+                }
+            }
+        };
+        let credentials = call(Method::GET, "/api/credenciais", None).await?;
+        let prefix = format!("{provider}:");
+        let rows: Vec<&Value> = credentials.as_array().into_iter().flatten()
+            .filter(|row| row["id"].as_str().is_some_and(|id| id.starts_with(&prefix))).collect();
+        let chosen = a.accounts.iter().map(|wanted| find_account(&rows, wanted)).collect::<Result<Vec<_>, _>>()?;
+        let ids: Vec<&Value> = chosen.iter().map(|row| &row["id"]).collect();
+        call(Method::PUT, "/api/accounts/order", Some(json!({"provider": provider, "accounts": ids}))).await?;
+
+        let mut out = json!({
+            "machine": self.account_machine(peer.as_deref()),
+            "provider": provider,
+            "order": chosen.iter().map(|row| &row["nome"]).collect::<Vec<_>>(),
+            "automatic": chosen.is_empty(),
+        });
+        // A desligada da troca automática nunca recebe sessão sozinha: posicioná-la não a liga de volta.
+        match call(Method::GET, "/api/limit-switch/config", None).await {
+            Ok(config) => {
+                let off: Vec<&Value> = chosen.iter().filter(|row| config["disabled_accounts"].as_array().is_some_and(|off| off.contains(&row["id"])))
+                    .map(|row| &row["nome"]).collect();
+                if !off.is_empty() { out["switched_off"] = json!(off); }
+            }
+            Err(error) => out["warning"] = json!(format!("ordem gravada; não consegui conferir se alguma conta está desligada da troca automática: {error}")),
         }
         Ok(dict(out))
     }
@@ -3067,13 +3160,28 @@ mod tests {
         assert!(!seen.iter().any(|r| r.to_string().contains("segredo")), "{seen:?}");
     }
 
+    #[test]
+    fn an_account_is_found_by_any_of_its_names_and_an_ambiguous_one_is_refused() {
+        let first = json!({"id": "claude:/h/.claude", "nome": "Pessoal", "nome_natural": "padrão", "apelido": "Pessoal", "ativa": true,
+            "path": "/h/.claude", "login": {"email": "a@example.com"}});
+        let second = json!({"id": "claude:/h/.claude-b", "nome": "b", "nome_natural": "b", "apelido": null, "ativa": false,
+            "path": "/h/.claude-b", "login": {"email": "a@example.com"}});
+        let rows = [&first, &second];
+        for name in ["pessoal", "padrão", "default", "/h/.claude", "claude:/h/.claude"] {
+            assert_eq!(find_account(&rows, name).unwrap()["id"], first["id"], "{name}");
+        }
+        assert_eq!(find_account(&rows, " B ").unwrap()["id"], second["id"]);
+        assert!(find_account(&rows, "a@example.com").is_err(), "o e-mail serve às duas");
+        assert!(find_account(&rows, "outra").is_err());
+    }
+
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 40] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 41] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "notify_owner", "session_description", "session_rename", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
-            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "accounts", "fleet_search", "session_read",
+            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "accounts", "account_order", "fleet_search", "session_read",
             "remote_read", "remote_list", "remote_status"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");

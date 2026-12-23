@@ -7,7 +7,7 @@ use hangar_core::{
     account_env::{resolve_account_path, valid_omp_profile},
     fs::without_verbatim,
 };
-use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_row_priority};
+use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_row_priority, row_pin};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -70,12 +70,12 @@ pub trait OpenFacts {
     fn session_options(&self) -> Result<Option<SessionOptions>, String>;
     /// Contas Codex com login conectado.
     fn codex_logins(&self) -> Result<Vec<CodexLogin>, OpenError>;
-    /// Linhas de cota das contas Claude e Codex: do cache, ou depois de uma leitura curta da rede
+    /// Linhas de cota das contas Claude, Codex e Antigravity: do cache, ou depois de uma leitura curta da rede
     /// (`network`, prazo de 5 s; estourado, o que o cache tiver).
     fn quotas(&self, network: bool) -> Vec<Value>;
     /// `limit-spent.json`: pasta de conta Claude → prazo e momento do limite que ela bateu.
     fn spent_accounts(&self) -> SpentAccounts;
-    /// Contas desligadas da troca automática (`disabled_accounts` de `limit-switch.json`, `claude:<pasta>`):
+    /// Contas desligadas da troca automática (`disabled_accounts` de `limit-switch.json`, `<agente>:<pasta>`):
     /// a abertura também nunca as escolhe no lugar de outra. `None` = configuração ilegível.
     fn limit_switch_off(&self) -> Option<Vec<String>>;
     /// A abertura seguiu sem saber a cota da conta: vai ao log e ao diário, nunca à tela.
@@ -380,13 +380,14 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     if quota_rule {
         let name = request.name.as_deref().unwrap_or_default();
         let current = if provider == AgentProvider::Codex { codex_account.as_deref().or(Some("default")) } else { config_dir.as_deref() };
-        // Conta Claude que ninguém escolheu (omitida ou herdada) vai para a de mais folga por hora até o reset; retomar fica na dona da conversa.
-        let rotate = provider == AgentProvider::Claude && !explicit && !request.resume_existing;
+        // Conta que ninguém escolheu (omitida ou herdada) segue a ordem do dono e, no Claude, a folga por hora até o reset;
+        // retomar fica na dona da conversa.
+        let rotate = !explicit && !request.resume_existing;
         let switch = match quota_check(provider, current, facts, reads, rotate) {
             QuotaCheck::Room => None,
             // Rotação é o comportamento normal, não falha: vai ao log, não aos avisos da tela.
             QuotaCheck::Sooner { current, best } => {
-                tracing::info!(session = name, from = %current.id, to = %best.id, "conta com mais folga por hora até o reset semanal escolhida");
+                tracing::info!(session = name, from = %current.id, to = %best.id, "outra conta tem a vez, pela ordem do dono ou pela folga por hora até o reset semanal");
                 Some((None, best))
             }
             QuotaCheck::Exhausted { current, .. } if request.force_account => {
@@ -428,6 +429,13 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         !request.read_only && ((provider == AgentProvider::Antigravity && config_dir.is_some())
             || (matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && facts.defaults().headless))
     });
+    // Com terminal o `agy` só abre a conta padrão: a ordem do dono vale na sessão que já nasce sem ele.
+    if provider == AgentProvider::Antigravity && headless && !guest && !explicit_account && !request.resume_existing
+        && let Some(first) = pinned_antigravity(facts) && first != config_dir
+    {
+        config_dir = first;
+        source = AccountSource::Quota;
+    }
     // Pedido explícito de `manual` no Antigravity com terminal: ele abriria em `auto`, que roda comando sem perguntar.
     if asked_manual && !headless {
         return Err(OpenError::new(409, "erro_permissao_manual_sem_terminal",
@@ -617,7 +625,8 @@ struct QuotaAccount {
 
 #[derive(Debug)]
 enum QuotaCheck { Room, Unknown { current: QuotaAccount, best: Option<QuotaAccount> }, Exhausted { current: QuotaAccount, best: Option<QuotaAccount> },
-    /// Abaixo do limite, mas outra tem mais folga por hora até o reset: só para a conta que ninguém escolheu.
+    /// Abaixo do limite, mas outra vem antes na ordem do dono ou tem mais folga por hora até o reset: só para a conta
+    /// que ninguém escolheu.
     Sooner { current: QuotaAccount, best: QuotaAccount } }
 
 /// Uso conhecido: a janela mais cheia da leitura (a guardada de antes do token vencer também vale) e
@@ -648,7 +657,7 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
             let usage = quota_usage(row, None, now);
             Some(QuotaAccount { id: row.and_then(|r| r["id"].as_str()).map_or_else(|| format!("codex:{home}"), str::to_owned),
                 label: label(row, id), usage, read: read(row), active: false,
-                choice: id.to_owned(), priority: usage.map(Priority::from_usage) })
+                choice: id.to_owned(), priority: usage.map(|usage| Priority::from_usage(usage).pinned_at(row.and_then(row_pin))) })
         };
         let others = facts.codex_logins().unwrap_or_default().iter().filter(|login| login.id != current)
             .filter_map(|login| account(&login.id)).collect();
@@ -683,7 +692,7 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
 /// `cotas.conta_com_cota`: a conta a 95% ou mais (ou de cota desconhecida) e a de maior `Priority` que a
 /// substitui (a ativa no empate), desde que tenha mais folga que ela, mesmo acima dos 95%; no lugar
 /// da desconhecida, só uma abaixo dos 95%. Com `rotate`, a conta abaixo dos 95% também cede a vez à
-/// de prioridade maior, também abaixo deles.
+/// de prioridade maior, também abaixo deles; a do Codex, só a uma da ordem do dono.
 fn quota_verdict(provider: AgentProvider, current: Option<&str>, rows: &[Value],
                  spent: &SpentAccounts, off: &[String], facts: &dyn OpenFacts, rotate: bool) -> QuotaCheck {
     let Some((current, others)) = quota_accounts(provider, current, rows, spent, facts) else { return QuotaCheck::Room };
@@ -693,13 +702,13 @@ fn quota_verdict(provider: AgentProvider, current: Option<&str>, rows: &[Value],
     }
     // Conta no limite (100% ou `limit-spent`) nunca é destino; com a atual desconhecida, só abaixo dos 95%.
     let ceiling = if below { QUOTA_LIMIT } else { current.usage.map_or(QUOTA_LIMIT, |usage| usage.min(100.0)) };
-    let switched_off = |a: &QuotaAccount| off.iter().filter_map(|id| id.strip_prefix("claude:")).any(|dir| same_dir(dir, &a.choice));
-    let best = others.into_iter().filter(|a| a.read && a.id != current.id && !switched_off(a))
+    let best = others.into_iter().filter(|a| a.read && a.id != current.id && !switched_off(off, &a.id))
         .filter_map(|a| Some((a.usage?, a.priority?, a)))
         .filter(|(other, _, _)| *other < ceiling)
         .reduce(|best, next| if (next.1, next.2.active) > (best.1, best.2.active) { next } else { best });
     if below {
-        return match best.filter(|(_, priority, _)| Some(*priority) > current.priority) {
+        return match best.filter(|(_, priority, _)| Some(*priority) > current.priority
+            && (provider == AgentProvider::Claude || priority.is_pinned())) {
             Some((_, _, best)) => QuotaCheck::Sooner { current, best },
             None => QuotaCheck::Room,
         };
@@ -708,9 +717,30 @@ fn quota_verdict(provider: AgentProvider, current: Option<&str>, rows: &[Value],
     if current.usage.is_none() { QuotaCheck::Unknown { current, best } } else { QuotaCheck::Exhausted { current, best } }
 }
 
+/// A conta `id` (`<agente>:<pasta>`) está entre as desligadas da troca automática.
+fn switched_off(off: &[String], id: &str) -> bool {
+    id.split_once(':').is_some_and(|(kind, dir)| off.iter().filter_map(|id| id.split_once(':'))
+        .any(|(off_kind, off_dir)| off_kind == kind && same_dir(off_dir, dir)))
+}
+
+/// A primeira conta Antigravity da ordem do dono com cota lida e abaixo do limite, no valor do `config_dir`
+/// (`Some(None)` = a padrão); `None` = nenhuma posicionada pode receber a sessão.
+fn pinned_antigravity(facts: &dyn OpenFacts) -> Option<Option<String>> {
+    let (rows, now) = (facts.quotas(false), facts.now());
+    let pinned: Vec<(u32, &str)> = rows.iter().filter(|row| row["provedor"] == "antigravity" && row["estado"] == "lida")
+        .filter(|row| quota_usage(Some(row), None, now).is_some_and(|usage| usage < QUOTA_LIMIT))
+        .filter_map(|row| Some((row_pin(row)?, row["id"].as_str()?))).collect();
+    if pinned.is_empty() { return None; }
+    let off = facts.limit_switch_off()?;
+    let (_, id) = pinned.into_iter().filter(|(_, id)| !switched_off(&off, id)).min()?;
+    let dir = id.strip_prefix("antigravity:")?;
+    Some(hangar_antigravity::paths::is_account_dir(std::path::Path::new(dir)).then(|| dir.to_owned()))
+}
+
 /// A regra pelo cache; sem cota conhecida da conta, uma leitura curta da rede antes de desistir.
 fn quota_check(provider: AgentProvider, current: Option<&str>, facts: &dyn OpenFacts, reads: &QuotaReads, rotate: bool) -> QuotaCheck {
-    let (spent, off) = if provider == AgentProvider::Claude { (facts.spent_accounts(), facts.limit_switch_off()) } else { (Default::default(), Some(Vec::new())) };
+    let spent = if provider == AgentProvider::Claude { facts.spent_accounts() } else { Default::default() };
+    let off = facts.limit_switch_off();
     // Sem saber quais contas o dono desligou, a conta que ninguém escolheu não gira.
     let rotate = rotate && off.is_some();
     let off = off.unwrap_or_default();

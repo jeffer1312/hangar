@@ -369,6 +369,14 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         item["gerenciada"] = json!(managed_block(kimi, suffix));
         out.push(item);
     }
+    // Da ordem, não da cota: a conta sem leitura também mostra a posição dela.
+    let pins = service.account_pins();
+    if !pins.is_empty() {
+        for item in &mut out {
+            let pin = item["id"].as_str().and_then(|id| pins.get(&crate::session_write::limit_switch::spent_key(id)));
+            if let Some(pin) = pin { item["pin"] = json!(pin); }
+        }
+    }
     Json(json!(out)).into_response()
 }
 

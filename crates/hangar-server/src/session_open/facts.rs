@@ -442,7 +442,7 @@ impl OpenFacts for LocalFacts {
             Value::Null
         });
         rows.as_array().into_iter().flatten()
-            .filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex"))).cloned().collect()
+            .filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex" | "antigravity"))).cloned().collect()
     }
 
     fn limit_switch_off(&self) -> Option<Vec<String>> {

@@ -8,9 +8,10 @@ const WEEK_H: f64 = 168.0;
 
 /// Ordem de preferência de uma conta para sessão nova; a maior vence. Abaixo de `QUOTA_LIMIT` vale a
 /// folga da semana por hora até ela virar: a folga que vira logo se perde se ninguém a usar. Acima, só a folga.
-/// Abaixo do limite, a conta Pro fica atrás de qualquer outra: a janela de 5 h dela acaba com uma tarefa pesada.
+/// Abaixo do limite, a conta que o dono pôs em ordem vem antes das outras, e a Pro fica atrás de qualquer outra:
+/// a janela de 5 h dela acaba com uma tarefa pesada.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-pub struct Priority { below_limit: bool, large_plan: bool, value: f64 }
+pub struct Priority { below_limit: bool, pinned: u32, large_plan: bool, value: f64 }
 
 impl Priority {
     /// Sem reset semanal conhecido: a folga, como se a semana virasse daqui a sete dias.
@@ -18,14 +19,26 @@ impl Priority {
 
     fn new(usage: f64, room: f64, hours: f64) -> Self {
         let below_limit = usage < QUOTA_LIMIT;
-        Self { below_limit, large_plan: true, value: if below_limit { room / hours } else { 100.0 - usage } }
+        Self { below_limit, pinned: 0, large_plan: true, value: if below_limit { room / hours } else { 100.0 - usage } }
     }
 
     /// A prioridade com o plano da conta: a Pro perde a vez só abaixo do limite.
     pub fn for_plan(self, plan: Option<&str>) -> Self {
         if is_small_plan(plan) { Self { large_plan: !self.below_limit, ..self } } else { self }
     }
+
+    /// A prioridade com a posição da conta na ordem do dono (1 = primeira); no limite, a posição não conta.
+    pub fn pinned_at(self, position: Option<u32>) -> Self {
+        let pinned = position.filter(|_| self.below_limit).map_or(0, |position| u32::MAX - position);
+        Self { pinned, ..self }
+    }
+
+    /// A conta está na ordem do dono e abaixo do limite.
+    pub fn is_pinned(&self) -> bool { self.pinned > 0 }
 }
+
+/// A posição de uma linha de `/api/cotas` na ordem do dono (`pin`, 1 = primeira).
+pub fn row_pin(row: &Value) -> Option<u32> { row["pin"].as_u64().and_then(|position| u32::try_from(position).ok()) }
 
 /// O `plano` de uma linha de `/api/cotas` (o `subscriptionType` da credencial) é o Pro.
 pub fn is_small_plan(plan: Option<&str>) -> bool { plan == Some("pro") }
@@ -77,9 +90,9 @@ pub fn general_usage(values: &[Value], now: f64) -> Option<f64> { usage(&windows
 /// `priority` sobre as `janelas` de `/api/cotas`, sem olhar o plano.
 pub fn claude_priority(values: &[Value], now: f64) -> Option<Priority> { priority(&windows(values), now) }
 
-/// A prioridade de uma linha Claude de `/api/cotas`: as janelas e o plano.
+/// A prioridade de uma linha Claude de `/api/cotas`: as janelas, o plano e a ordem do dono.
 pub fn claude_row_priority(row: &Value, now: f64) -> Option<Priority> {
-    Some(claude_priority(row["janelas"].as_array()?, now)?.for_plan(row["plano"].as_str()))
+    Some(claude_priority(row["janelas"].as_array()?, now)?.for_plan(row["plano"].as_str()).pinned_at(row_pin(row)))
 }
 
 #[cfg(test)]
@@ -134,6 +147,20 @@ mod tests {
         assert!(pro(96.0, 10.0, 2.0) > max(97.0, 10.0, 2.0), "acima do limite vale só a folga");
         let unknown = claude_row_priority(&json!({"janelas": reading(10.0, 40.0, Some(24.0))}), NOW);
         assert_eq!(unknown, claude_priority(&reading(10.0, 40.0, Some(24.0)), NOW), "sem plano lido, a conta conta como maior");
+    }
+
+    #[test]
+    fn the_owner_order_wins_below_the_limit() {
+        let row = |week: f64, reset_h: f64, plan: &str, pin: Value| {
+            claude_row_priority(&json!({"janelas": reading(10.0, week, Some(reset_h)), "plano": plan, "pin": pin}), NOW).unwrap()
+        };
+        let automatic = row(10.0, 2.0, "max", Value::Null);
+        let first = row(90.0, 160.0, "pro", json!(1));
+        let second = row(10.0, 2.0, "max", json!(2));
+        assert!(first > second && second > automatic, "a posição vence a folga e o plano");
+        let full = row(96.0, 2.0, "max", json!(1));
+        assert!(!full.is_pinned() && automatic > full, "a 95% ou mais a conta cede a vez");
+        assert_eq!(Priority::from_usage(10.0).pinned_at(None), Priority::from_usage(10.0));
     }
 
     #[test]
