@@ -131,7 +131,7 @@ fn private_store_rejects_redirected_file() {
 
 #[cfg(unix)]
 #[test]
-fn a_linked_folder_above_the_store_works_and_a_linked_database_is_still_refused() {
+fn a_linked_folder_above_the_store_works_and_a_link_inside_it_is_still_refused() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real");
     let linked = dir.path().join("linked");
@@ -142,13 +142,21 @@ fn a_linked_folder_above_the_store_works_and_a_linked_database_is_still_refused(
     assert_eq!(store.search("ajuste", 10).unwrap().len(), 1);
 
     let database = real.join("project/.hangar/index.sqlite3");
-    let alias = real.join("alias.sqlite3");
-    std::os::unix::fs::symlink(&database, &alias).unwrap();
     super::open_database(&database, false).unwrap();
-    assert!(matches!(
-        super::open_database(&alias, false),
-        Err(Error::Unavailable)
-    ));
+    let file = real.join("project/.hangar/file.sqlite3");
+    std::os::unix::fs::symlink(&database, &file).unwrap();
+    std::os::unix::fs::symlink(real.join("project/.hangar"), real.join("project/runtime")).unwrap();
+    std::os::unix::fs::symlink(real.join("project"), real.join("other")).unwrap();
+    for linked in [
+        file,
+        real.join("project/runtime/index.sqlite3"),
+        real.join("other/.hangar/index.sqlite3"),
+    ] {
+        assert!(matches!(
+            super::open_database(&linked, false),
+            Err(Error::Unavailable)
+        ));
+    }
 }
 
 #[test]

@@ -665,7 +665,9 @@ mod tests {
     #[test]
     fn interrupted_schema_installation_allows_retry_and_never_replaces_a_registry() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("decisions.sqlite3");
+        let project = dir.path().join("projects/project");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join("decisions.sqlite3");
         let failed = install(&file, |db| {
             let tx = db.transaction()?;
             tx.execute_batch(
