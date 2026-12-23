@@ -6,6 +6,7 @@ import type { ChatEvent } from './types';
 import { isAgentSpeech, isProgressUpdate } from './agentSpeech';
 import { parseCanal, parsePeerMessage } from './format';
 import { hangarToolName } from './toolSheet';
+import * as m from './paraglide/messages';
 
 export const CHILD_CHANNEL = 'filha';
 export const CHILD_DIRECT_CHANNEL = 'filha-recado';
@@ -173,10 +174,12 @@ function parseCodexSubagent(text: string): { name: string; body: string } | null
   try {
     const { agent_path: path, status } = JSON.parse(inner) as { agent_path?: unknown; status?: unknown };
     if (!status || typeof status !== 'object') return null;
-    const report: unknown = Object.values(status)[0];
+    const [outcome, report] = (Object.entries(status)[0] ?? []) as [string?, unknown?];
     if (report === undefined) return null;
     const name = typeof path === 'string' ? [...(path.split('/').pop() ?? '')].slice(0, 24).join('') : '';
-    return { name: name || 'Codex', body: typeof report === 'string' ? report : `\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\`` };
+    // O aviso não tem a cor do cartão: a falha vai escrita.
+    const failed = outcome === 'errored' || outcome === 'failed' ? `${m.subagente_card_falhou()}\n\n` : '';
+    return { name: name || 'Codex', body: failed + (typeof report === 'string' ? report : `\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\``) };
   } catch {
     return null;
   }

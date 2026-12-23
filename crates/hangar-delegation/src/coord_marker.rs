@@ -61,7 +61,7 @@ static PLUGIN_NOTICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*The \S
 pub fn is_plugin_notice(text: &str) -> bool { PLUGIN_NOTICE.is_match(text) && !text.trim_start().starts_with("The hangar plugin ") }
 
 /// Relato de subagente: o nome aceita espaço e acento, e o Codex usa envelope próprio.
-static SUBAGENT_REPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:\[de: [^\]]+\] \[subagente\]|<subagent_notification>)").unwrap());
+static SUBAGENT_REPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)^\s*(?:\[de: [^\]]+\] \[subagente\]|<subagent_notification>.*</subagent_notification>\s*$)").unwrap());
 
 /// Mensagem que abre o turno sem ser do dono.
 pub fn is_automatic_message(text: &str) -> bool { RELAY.is_match(text) || PLUGIN_NOTICE.is_match(text) || SUBAGENT_REPORT.is_match(text) }

@@ -466,6 +466,8 @@ fn a_subagent_report_becomes_a_panel_notice_and_a_peer_message_does_not() {
     assert_eq!(parts("[de: Juiz de Testes] [subagente] aprovado"), Some((PeerScope::Panel, "subagente Juiz de Testes".into(), "aprovado".into())));
     let codex = r#"<subagent_notification>{"agent_path":"/root/revisor","status":{"completed":"Sem achados"}}</subagent_notification>"#;
     assert_eq!(parts(codex), Some((PeerScope::Panel, "subagente revisor".into(), "Sem achados".into())));
+    let failed = parts(&codex.replace("completed", "errored")).unwrap().2;
+    assert_eq!(failed, format!("{}\n\nSem achados", crate::i18n::tr_shared("subagente_card_falhou", &[])));
     assert_eq!(parts("[de: outra] oi"), Some((PeerScope::Peer, "outra".into(), "oi".into())));
 }
 

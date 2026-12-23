@@ -51,6 +51,8 @@ pub(super) struct CoordinationFloatUi {
     pub selected_update_id: Option<String>,
     /// Sessões em que a pessoa ligou "Mostrar tudo na conversa" (desligado por padrão = filtro ativo).
     pub show_all: HashSet<Target>,
+    /// Mensagens longas que a pessoa abriu inteiras, pelo id do evento.
+    opened: HashSet<String>,
     pub scroll: ScrollHandle,
     /// A conversa já guarda no fim o espaço da pílula.
     pub reserved: bool,
@@ -78,6 +80,7 @@ impl CoordinationFloatUi {
         self.tab = CoordTab::All;
         self.tab_touched = false;
         self.selected_update_id = None;
+        self.opened.clear();
         self.resize = None;
         self.reset_scroll();
     }
@@ -109,6 +112,8 @@ enum AlertKind {
 }
 
 struct FeedItem {
+    /// Id do evento; vazio quando a mensagem não tem.
+    id: String,
     kind: FeedKind,
     child: Option<String>,
     /// Quem mandou o aviso automático.
@@ -674,6 +679,7 @@ impl Hangar {
                         notices_count += 1;
                         if need_items {
                             items.push(FeedItem {
+                                id: ev.id.clone(),
                                 kind: FeedKind::Notice,
                                 child: None,
                                 source: Some(notice_source(&peer.from)),
@@ -705,6 +711,7 @@ impl Hangar {
                     });
                     if need_items {
                         items.push(FeedItem {
+                            id: ev.id.clone(),
                             kind,
                             child: Some(sender),
                             source: None,
@@ -743,6 +750,7 @@ impl Hangar {
                     hidden_count += 1;
                     if need_items {
                         items.push(FeedItem {
+                            id: ev.id.clone(),
                             kind: FeedKind::Internal,
                             child: None,
                             source: None,
@@ -766,6 +774,7 @@ impl Hangar {
                     has_error: false,
                 });
                 items.push(FeedItem {
+                    id: ev.id.clone(),
                     kind: FeedKind::ToChild(kind),
                     child: Some(child),
                     source: None,
@@ -1466,6 +1475,8 @@ impl Hangar {
                 })
                 .children(visible_items.into_iter().enumerate().map(|(idx, item)| {
                     let is_last = idx + 1 == total_rows;
+                    let long = !item.id.is_empty() && item.text.trim().chars().nth(FEED_BODY_MAX_CHARS).is_some();
+                    let opened = long && self.coord_float.opened.contains(&item.id);
                     let (sym_icon, sym_fg, sym_bg, sym_border) = match item.kind {
                         FeedKind::ToChild(OutboundKind::NewSession) => {
                             (IconName::Plus, theme::accent_text(), Some(theme::accent_dim()), None)
@@ -1640,8 +1651,15 @@ impl Hangar {
                                         .text_size(px(13.))
                                         .line_height(px(19.5))
                                         .text_color(if is_note { theme::muted() } else { theme::text() })
-                                        .child(truncate_body(&item.text, FEED_BODY_MAX_CHARS)),
-                                ),
+                                        .child(if opened { item.text.trim().to_owned() } else { truncate_body(&item.text, FEED_BODY_MAX_CHARS) }),
+                                )
+                                .when(long, |el| {
+                                    let id = item.id.clone();
+                                    el.child(div().flex().child(super::more_button(("coord-feed-more", idx), opened).on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.coord_float.opened.remove(&id) { this.coord_float.opened.insert(id.clone()); }
+                                        cx.notify();
+                                    }))))
+                                }),
                         )
                 }))
                 .children(streaming_body.map(|body| {

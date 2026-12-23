@@ -184,7 +184,9 @@ pub fn coord_message(text: &str) -> Option<crate::cards::PeerMessage> {
     let notice = |name: &str, body| PeerMessage { from: format!("{COORD_SUBAGENT_CHANNEL} {name}"), scope: PeerScope::Panel, canal: None, body };
     if let Some(card) = crate::cards::codex_subagent(text) {
         let name: String = card.agent_path.rsplit('/').next().unwrap_or("").chars().take(24).collect();
-        return Some(notice(if name.is_empty() { "Codex" } else { &name }, card.report));
+        // O aviso não tem a cor do cartão: a falha vai escrita.
+        let report = if card.failed() { format!("{}\n\n{}", crate::i18n::tr_shared("subagente_card_falhou", &[]), card.report) } else { card.report };
+        return Some(notice(if name.is_empty() { "Codex" } else { &name }, report));
     }
     let peer = crate::cards::peer_message(text)?;
     if peer.scope == PeerScope::Peer && peer.canal.as_deref() == Some(COORD_SUBAGENT_CHANNEL) { return Some(notice(&peer.from, peer.body)); }
