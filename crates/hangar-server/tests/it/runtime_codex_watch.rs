@@ -1780,8 +1780,13 @@ async fn sleep_until(watcher:&Watcher,registry:&RuntimeRegistry,name:&str) -> bo
     }
 }
 
-/// Processo que saiu (ou só espera ser colhido): sem `cmdline`.
-fn exited_pid(pid:u64) -> bool { std::fs::read(format!("/proc/{pid}/cmdline")).map_or(true,|argv|argv.is_empty()) }
+/// Processo que saiu (ou só espera ser colhido): sem `cmdline` no Linux; fora dele não há `/proc`, e quem diz é o `ps`.
+fn exited_pid(pid:u64) -> bool {
+    if cfg!(target_os = "linux") { return std::fs::read(format!("/proc/{pid}/cmdline")).map_or(true,|argv|argv.is_empty()); }
+    let shown = std::process::Command::new("ps").args(["-o","stat=","-p",&pid.to_string()]).output().expect("ps");
+    let state = String::from_utf8_lossy(&shown.stdout);
+    state.trim().is_empty() || state.trim().starts_with('Z')
+}
 
 #[tokio::test]
 async fn codex_headless_sleeps_and_open_parked_wakes() {
