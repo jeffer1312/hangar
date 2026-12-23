@@ -13,10 +13,14 @@ pub fn command(program: &Path, mode: &str, windows: bool, guard: bool) -> String
     let base = format!("\"{}\" {mode}", program.display());
     match (windows, guard) {
         (true, true) => format!("& {base} ; exit $LASTEXITCODE"),
-        (true, false) => format!("& {base} ; exit 0"),
         (false, true) => base,
-        (false, false) => format!("{base} || exit 0"),
+        (_, false) => never_blocks(&base, windows),
     }
+}
+
+/// `base` já vem com o programa entre aspas; o Windows PowerShell 5.1 não tem `||`.
+pub fn never_blocks(base: &str, windows: bool) -> String {
+    if windows { format!("& {base} ; exit 0") } else { format!("{base} || exit 0") }
 }
 
 /// `home` = pasta da conta Codex; `user_home` = casa do usuário, onde mora o lançador estável.

@@ -50,6 +50,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   que age fora da pasta da sessão entra no `GUARD_MATCHER` de `hangar-harness-hooks`; sem isso a guarda não a vê. Ver
   [modo noite](plataforma.md#modo-noite-22122026).
 
+- **Comando de hook do Codex no Windows é PowerShell 5.1: `&` antes do programa entre aspas, nunca `||`.** O que não
+  barra termina em `; exit 0` (`codex_hooks::never_blocks`, usado pelo `hooks.json` e pelos hooks da conversa em
+  `runtime/codex_launch/recall.rs`); o guarda, em `; exit $LASTEXITCODE`, porque o código 2 é o que bloqueia. Ver
+  [hooks da memória no PowerShell](#hooks-da-memória-do-codex-no-powershell-23122026).
+
 - **O Kimi fica só com os provedores dele: motor nenhum vai ao `config.toml` do Kimi.** O espelho de
   credenciais (`engines/mirrors.rs`) leva motores só ao Pi e ao Codex (`SYNC_TARGETS`); "Sincronizar"
   e o reparo de credenciais da saúde não oferecem o Kimi, e a subida tira os blocos
@@ -1632,6 +1637,23 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `HANGAR_MEMORY_BETA` no Claude, sem os hooks de lembrança no `thread/start` do Codex. A memória do próprio harness
   só sai no `clean` e no `user_no_memory`. Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
+
+## Hooks da memória do Codex no PowerShell (23/12/2026)
+
+No Windows o Codex roda o hook por `powershell.exe -Command`. Os cinco hooks da memória saíam como
+`"hangar-server.exe" codex-recall-hook <id> || exit 0`, que o PowerShell 5.1 recusa antes de executar: cada
+chamada de ferramenta mostrava `hook exited with code 1`, e a memória não chegava ao Codex.
+
+Medido na DELPHI-02 (PowerShell 5.1.26100, console ibm850, processo sem janela e com os três fluxos em pipe, como o
+Codex 0.177.4 abre): a forma antiga sai 1 com erro de sintaxe; `& "exe" … ; exit 0` sai 0; 8.409 caracteres
+acentuados atravessam a entrada e a saída sem mudar; o aviso do `UserPromptSubmit` aparece com o programa
+ausente ou saindo com erro. Sessão aberta antes da correção guarda o comando antigo até ser reaberta.
+
+**O `legacy_notify … os error 3` do mesmo relato não vem do Hangar.** O Codex Desktop grava em `notify` o caminho
+do `codex-computer-use.exe` dentro da pasta da versão dele (`WindowsApps\OpenAI.Codex_<versão>…`). Na DELPHI-02 o
+`notify` apontava para a 26.1212 com a 26.1218 instalada, e abrir esse programa devolve o erro 3. O Codex registra a
+falha e segue o turno. O Hangar não escreve o `notify` da conta principal; só o copia para as outras contas e na
+configuração compartilhada.
 
 ## Ligação do número de agente: áudio pelo servidor e dois fornecedores (20/12/2026)
 
