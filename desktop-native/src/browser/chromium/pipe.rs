@@ -1070,6 +1070,8 @@ fn route(mut message: Value, wire: &Wire, events: &async_channel::Sender<Value>)
         return;
     }
     if tapped(&message, wire) { return; }
+    // A rede fica ligada em toda aba: pedaço de vídeo e quadro de WebSocket, que ninguém ouve, não vão à interface.
+    if message["method"].as_str().is_some_and(|m| m.starts_with("Network.") && !crate::browser::control::EVENTS.contains(&m)) { return; }
     if message["method"] == "Page.screencastFrame"
         && let Some(session) = message["sessionId"].as_str().map(str::to_owned)
         && lock(&wire.sinks).contains_key(&session)

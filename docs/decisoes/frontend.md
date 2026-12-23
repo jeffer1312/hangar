@@ -241,6 +241,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`main.cjs:688` assume visível quando não há aba anterior). Saída: `layout 1280 800`;
   `layout desktop` não serve, porque limpa a emulação. Confira com `eval 'innerWidth'`.
 
+- **O verbo do navegador já responde o que o próximo passo precisa.** `open`, `goto`, `back`, `reload` e `wait --ready`
+  voltam com a página montada, e não assentar é nota, nunca erro. `click`, `fill`, `type` e `press` dizem o que mudou só a
+  quem manda `changes: true` no `/cmd` (o MCP e o `hangar-preview`, em todo verbo: quem escolhe onde vale é o app); sem o campo a resposta é a de sempre. Diferença e `form`
+  nunca renumeram as refs, e nenhum leitor mostra valor nem tamanho de senha.
+  [Decisão](#navegador-embutido-ação-diz-o-que-mudou-e-abertura-espera-a-página-23122026).
+
 ### Web
 
 - **A web (`frontend/`, PWA incluído) não recebe recurso novo: fica com o que já tem.** Desktop
@@ -930,6 +936,9 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 - **Esconder não entra no "Ligar tudo"** (22/12/2026, pedido do dono): `hide_child_tags` e `hide_child_count` tiram algo
   da tela e só ligam uma a uma (`RowOption::enabled_together`). Com as duas, as filhas seguem na bandeja "Máquinas e
   convidados" e o "? N" da aba continua contando a que espera resposta.
+- **`hide_child_tags` é a única compartilhada** (23/12/2026, pedido do dono): vale em todas as máquinas e aparelhos e é a
+  mesma escolha de "Esconder sessões filhas" do Expo. O `row-layout.json` guarda a última conhecida.
+  [Decisão](plataforma.md#esconder-filhas-vale-em-todas-as-máquinas-23122026).
 - **Filha trabalhando fora da borda aparece na aba do grupo** (23/12/2026, pedido do dono): o contador troca o ícone do
   agente pela marca animada; com o contador também escondido, a marca vai para o fim da aba. Sem isso o grupo parecia
   parado até abrir a janela das filhas.
@@ -2404,6 +2413,30 @@ Decisão:
   depois, que passa de 100%, porque o gasto delas também é o da semana inteira. O reset fica marcado nos dois apps: linha neutra com dia
   e hora na curva da comparação (e na do limite, no celular), "antes + depois" junto da % somada e a data no resumo ou na linha da
   conta. Com mais de um, cada um tem a linha e só o último tem rótulo.
+
+## Navegador embutido: ação diz o que mudou e abertura espera a página (23/12/2026)
+
+- **Caso.** Página montada por JavaScript termina a carga ainda no "Carregando…": o `open` respondia ali, e o agente lia a
+  tela vazia. Depois de cada clique ele pedia outro `snapshot` inteiro para achar a diferença. Para ler formulário ou
+  tabela, escrevia `eval`. O `ardia browse` já resolvia os três; aqui a mesma ideia mora no controlador do app, igual com o
+  Ardia, o Chromium ou o WebView2, sem chamar comando do Ardia.
+- **Pronta.** Carregada, sem requisição em voo, rede calada há 500 ms e DOM parado há 500 ms, ou só a rede parada há
+  1,5 s (relógio e carrossel mudam o DOM para sempre). Requisição em voo há mais de 5 s é consulta longa: não segura e vira nota
+  (no `wait --idle`, isso vale para a que já corria antes dele; a que sai durante a espera segura até 14 s, porque a comparação
+  visual espera até 8 s por requisição lenta de verdade). A rede só conta como calada desde o começo da espera, e o
+  `about:blank` do navegador recém-aberto não é página pronta.
+  Teto de 10 s depois da carga no `goto` e de 12 s no `open`. O `Network` liga no nascimento do navegador, porque a espera só conta a
+  requisição que viu sair, e com os tamanhos de buffer em 0, para o Chromium não guardar corpos que ninguém lê.
+- **Diferença.** Compara o que se aciona mais títulos e avisos (`alert`, `status`, `dialog`), pelo id do nó na árvore de
+  acessibilidade. Avisos vêm primeiro, com teto de 8 por papel e 30 no total. Nó trocado por um igual só é casado
+  com a ref antiga quando o par é único: com dois "Excluir" iguais, dizer qual virou qual poderia apagar a linha errada.
+- **Por pedido.** São duas leituras da árvore por ação. O Jev, o print de antes e depois e clientes antigos não pagam por elas,
+  porque a diferença só sai com `changes: true`. App antigo ignora o campo, e recusa o `wait --ready` sem estragar o `open`.
+- **Senha.** `form` e `query` não tiram da página o valor de campo `password`, de campo com `autocomplete` de senha, cartão ou
+  código de uso único, nem do que o cofre preencheu. Campo que a árvore já mostrou como senha segue escondido
+  nela, no `form` e no `query` quando a página o revela. Cartão em campo de texto sem `autocomplete` é texto comum para a
+  página, e sai. O `network` esconde na URL o valor de token, código e senha, porque agora escuta desde o login.
+- **Sem prova ainda.** Os prazos são escolha, não medição em páginas reais.
 
 ## Player de vídeo do Expo com controles próprios (23/12/2026)
 

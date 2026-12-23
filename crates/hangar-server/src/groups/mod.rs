@@ -8,6 +8,7 @@ pub mod exit;
 pub mod fed_exit;
 pub mod fed_notice;
 pub mod federation;
+pub mod idle_parent;
 pub mod legacy;
 pub mod link_orphans;
 pub mod link_return;

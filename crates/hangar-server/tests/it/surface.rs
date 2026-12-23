@@ -63,6 +63,7 @@ mod mcp_integrations;
 mod mermaid_routes;
 #[cfg(windows)]
 mod mux_breakaway;
+mod hide_children;
 mod notice_ignores;
 mod orq_bigint;
 mod orq_cli;

@@ -17,6 +17,11 @@ pub const CHILD_VERIFIED: &str = "sua resposta final volta sozinha ao pai; não 
 Toda afirmação técnica deve citar arquivo:linha ou saída real de comando/teste; se não conferiu, diga explicitamente o que não verificou. \
 Dúvida que trava vira pergunta (AskUserQuestion), que chega ao pai.";
 
+/// Vai depois de `CHILD_VERIFIED`: o turno que só espera não volta como se fosse a entrega. Constante à parte para a linha
+/// das filhas abertas antes dela continuar reconhecida.
+const CHILD_WAITING: &str = " Turno que só registra espera (build, revisão, processo) começa com `[coord-interno]` e não volta ao pai; \
+a entrega vai sem o marcador.";
+
 const OPENING: &str = "Você é filha ligada de '";
 
 /// Linha única para o começo do `initial_prompt` da filha ligada a `parent`. Vai no prompt, não no
@@ -27,8 +32,14 @@ pub fn child_prefix(parent: &str) -> String {
 
 /// Linha de abertura da filha ligada, escolhendo a variante com evidência quando o Beta está ligado.
 pub fn child_prefix_for(parent: &str, verified: bool) -> String {
-    let body = if verified { CHILD_VERIFIED } else { CHILD };
-    format!("{OPENING}{parent}': {body}")
+    let (body, waiting) = if verified { (CHILD_VERIFIED, CHILD_WAITING) } else { (CHILD, "") };
+    format!("{OPENING}{parent}': {body}{waiting}")
+}
+
+/// `text` começa com a linha da filha de `parent`, em qualquer das variantes.
+pub fn opens_child_of(text: &str, parent: &str) -> bool {
+    text.strip_prefix(OPENING).and_then(|rest| rest.strip_prefix(parent)).and_then(|rest| rest.strip_prefix("': "))
+        .is_some_and(|rest| rest.starts_with(CHILD_VERIFIED) || rest.starts_with(CHILD))
 }
 
 /// O recado à filha que leu `child_prefix` e ficou sem a ligação; `uncertain`: não se sabe se ela vale.
@@ -53,7 +64,7 @@ pub fn with_child_prefix_for(parent: &str, prompt: &str, verified: bool) -> Stri
 /// teria o mesmo começo, e o pedido real ficaria cortado.
 pub fn without_child_prefix(text: &str) -> &str {
     let Some((_, tail)) = text.strip_prefix(OPENING).and_then(|rest| rest.split_once("': ")) else { return text };
-    tail.strip_prefix(CHILD_VERIFIED)
+    tail.strip_prefix(CHILD_VERIFIED).map(|rest| rest.strip_prefix(CHILD_WAITING).unwrap_or(rest))
         .or_else(|| tail.strip_prefix(CHILD))
         .map_or(text, str::trim_start)
 }

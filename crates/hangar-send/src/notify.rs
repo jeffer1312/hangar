@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::{Ctx, identity, parse, path_segment, unreadable};
 
-const USAGE: &str = "uso: hangar-send --avisar [--kind needs_you|done|resolved] [--reply \"<resposta pronta>\"]... [\"<motivo>\"]  (--reply, até 3 e só com needs_you, vira botão; com --kind, marca a sessão e mostra o pedido ao dono; sem ele, revela esta sessão oculta e avisa o celular)";
+const USAGE: &str = "uso: hangar-send --avisar [--kind needs_you|done|resolved] [--reply \"<resposta sugerida>\"] [\"<motivo>\"]  (--reply, só com needs_you, fica pronta para o dono enviar; com --kind, marca a sessão; sem ele, revela esta sessão oculta e avisa o celular)";
 
 pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let (mut kind, mut reason, mut replies) = (None, None, Vec::new());

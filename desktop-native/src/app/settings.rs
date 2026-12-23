@@ -991,14 +991,17 @@ impl Hangar {
     pub(super) fn apply_row_layout(&mut self, next: crate::row_layout::RowLayout, piece: Option<crate::row_layout::ItemKind>, cx: &mut Context<Self>)
         -> crate::row_layout::Change {
         let below = next.tabs.below_visible();
+        let hide_children = next.tabs.options.hide_child_tags;
+        let hide_changed = hide_children != crate::row_layout::shared().tabs.options.hide_child_tags;
         let change = crate::row_layout::set(next, piece);
         self.save_row_layout(change.generation);
+        if hide_changed { self.choose_hide_children(hide_children, cx); }
         let appearance = appearance::get();
         if appearance.tabs_full != below { self.apply_appearance(Appearance { tabs_full: below, ..appearance }, true, cx); } else { cx.notify(); }
         change
     }
 
-    fn save_row_layout(&self, generation: u64) {
+    pub(super) fn save_row_layout(&self, generation: u64) {
         let (connection, tx) = (self.connection, self.tx.clone());
         self.runtime.spawn(async move {
             let result = tokio::task::spawn_blocking(move || crate::row_layout::save(generation)).await

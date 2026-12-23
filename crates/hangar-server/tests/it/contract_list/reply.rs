@@ -261,11 +261,14 @@ fn a_lettered_final_reply_marks_the_row_until_the_owner_answers() {
     assert!(row.last_reply.is_some());
 
     read(&mut row, assistant(options) + &user, 11.0);
-    assert!(!row.awaiting_reply, "o dono já respondeu");
+    assert!(!row.awaiting_reply && !row.lettered_options, "o dono já respondeu");
     assert!(row.last_reply.is_some(), "a resposta continua na linha");
 
     read(&mut row, assistant("Pronto, corrigi o parser."), 12.0);
-    assert!(!row.awaiting_reply);
+    assert!(!row.awaiting_reply && !row.lettered_options);
+
+    read(&mut row, assistant(&format!("{options}\nUm.\nDois.\nTrês.")), 12.5);
+    assert!(!row.awaiting_reply && row.lettered_options, "os botões continuam na conversa");
 
     row.state = "working".into();
     read(&mut row, assistant(options), 13.0);
