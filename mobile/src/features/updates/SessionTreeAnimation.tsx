@@ -33,8 +33,8 @@ export function SessionTreeAnimation({ width }: { width: number }) {
   const [parent, tests, docs] = rows;
   const members = asking ? [parent, docs] : rows;
   const head: GroupHead = {
-    id: 'pair:news', label: `${CODE} ${m.news_linked_sample_parent()}`, machines: 1, size: members.length, awaiting: 0, collapsed: false,
-    gid: 'news-group', tag: null, code: CODE, members,
+    id: 'pair:news', label: `${CODE} ${m.news_linked_sample_parent()}`, machines: 1, size: rows.length, awaiting: asking ? 1 : 0, collapsed: false,
+    gid: 'news-group', tag: null, code: CODE, members: rows,
   };
   const waiting: SessionSection = { id: WAITING_SECTION_ID, label: m.home_sessions_awaiting(), color: null, total: 1, collapsed: false, data: [tests],
     heads: NONE, rowGroups: NONE, liftedCodes: NONE };

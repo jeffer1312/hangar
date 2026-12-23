@@ -306,7 +306,7 @@ impl Preset {
         match (view.is_list(), self) {
             (true, Preset::Lean) => vec![(Line1, vec![Name, Badges, Spacer, Time]), (Line2, vec![Summary])],
             (true, Preset::Balanced) => vec![(Line1, vec![Name, Badges, Review, Questions, Spacer, Time]), (Line2, vec![Summary]),
-                (Line3, vec![Machine, Branch, Sync, Diff])],
+                (Line3, vec![Machine, Branch, Sync, Diff, Group, Orphan])],
             (true, Preset::Full) => vec![(Line1, vec![Number, Name, NoTerminal, Badges, Review, Questions, Spacer, Account, Time]), (Line2, vec![Summary]),
                 (Line3, vec![Machine, Folder, Branch, Sync, Diff, Dirty]), (Line4, vec![Model, ContextPercent, Cost, Plan, WorkingTime, Waiting, Queue]),
                 (Line5, vec![Group, Engine, Orphan, Children, Loop, Ports, Limit])],

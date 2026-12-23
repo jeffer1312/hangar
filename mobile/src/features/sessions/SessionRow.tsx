@@ -269,6 +269,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const sub = problemSub ?? kept?.text ?? null;
   const subKind = problemSub ? 'problem' : kept?.kind ?? null;
   const shownName = liftedCode ? trimGroupPrefix(s.name, liftedCode) : trim ? trimGroupPrefix(s.name, groupCode) : s.name;
+  // Sessão com o nome igual ao código: ele não aparece duas vezes.
+  const codePrefix = liftedCode && shownName.toLowerCase() !== liftedCode.toLowerCase() ? liftedCode : null;
   // O nome forte é o da sessão aberta e o de quem espera você; o da parada recua para um tom mais baixo.
   const strongName = selected || waitsForUser(s);
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
@@ -309,7 +311,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     ...moreParts(s, view, theme, childrenCount, styles.meta),
     name: {
       node: <Text style={[styles.nome, { color: strongName || s.state === 'working' ? theme.tokens.text.primary : theme.tokens.text.secondary }, strongName && styles.nomeForte]} numberOfLines={1}>
-        {liftedCode ? <Text style={[styles.nomeCodigo, { color: muted }]}>{`${liftedCode} · `}</Text> : null}{shownName}
+        {codePrefix ? <Text style={[styles.nomeCodigo, { color: muted }]}>{`${codePrefix} · `}</Text> : null}{shownName}
       </Text>,
       join: 'gap',
     },

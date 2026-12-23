@@ -422,7 +422,7 @@ const PRESET_LINES: Record<RowPreset, readonly (readonly RowPiece[])[]> = {
   balanced: [
     ['name', 'badges', 'review', 'questions', 'spacer', 'time'],
     ['summary'],
-    ['machine', 'branch', 'sync', 'diff'],
+    ['machine', 'branch', 'sync', 'diff', 'group', 'orphan'],
   ],
   full: [
     ['name', 'no_terminal', 'badges', 'review', 'questions', 'spacer', 'account', 'time'],

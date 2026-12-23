@@ -175,6 +175,11 @@ describe('quem espera sobe na barra lateral', () => {
     expect(shape(false, rows, manual)).toEqual(['a-solta', ['ABC-7-back', 'ABC-7-front'], 'z-solta']);
   });
 
+  it('no topo, a ordem é por nome, como na lista', () => {
+    const asked = [session('z-pergunta', 'nb', { state: 'awaiting_input' }), session('b-opcoes', 'nb', { awaiting_reply: true })];
+    expect(shape(true, asked)).toEqual(['b-opcoes', 'z-pergunta']);
+  });
+
   it('nas abas nada muda: o grupo segue inteiro', () => {
     expect(shape(undefined, rows, manual)).toEqual(['a-solta', ['ABC-7-back', 'ABC-7-front'], 'z-solta']);
   });

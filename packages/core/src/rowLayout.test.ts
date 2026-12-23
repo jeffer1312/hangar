@@ -325,7 +325,7 @@ describe('modelos da lista', () => {
     const lines = (preset: typeof ROW_PRESETS[number]) => applyRowPreset(custom(), preset).slots
       .filter(([slot]) => slot !== 'hidden').map(([slot, items]) => [slot, pieces(items).join(' ')]);
     expect(lines('lean')).toEqual([['line1', 'name badges spacer time'], ['line2', 'summary'], ['line3', '']]);
-    expect(lines('balanced')).toEqual([['line1', 'name badges review questions spacer time'], ['line2', 'summary'], ['line3', 'machine branch sync diff']]);
+    expect(lines('balanced')).toEqual([['line1', 'name badges review questions spacer time'], ['line2', 'summary'], ['line3', 'machine branch sync diff group orphan']]);
     expect(lines('full')).toEqual([['line1', 'name no_terminal badges review questions spacer account time'], ['line2', 'summary'],
       ['line3', 'machine folder branch sync diff dirty'], ['line4', 'model context cost plan working_time waiting queue'],
       ['line5', 'group engine orphan children loop ports limit']]);

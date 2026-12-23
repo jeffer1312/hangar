@@ -9998,7 +9998,8 @@ impl Hangar {
         let clock = self.sidebar.motion_clock(now);
         {
             let mut rows = self.sidebar.row_motion.borrow_mut();
-            rows.pass(flip_order.iter().map(String::as_str), clock, still);
+            // Antes de as sessões chegarem não há lista: elas não contam como novas quando vierem.
+            if empty { rows.clear(); } else { rows.pass(flip_order.iter().map(String::as_str), clock, still); }
             let live: HashSet<String> = items.iter().filter_map(|(_, _, item)| match item {
                 SidebarItem::Session { session, remote, .. } => Some(sidebar::Target::new(remote.as_deref().unwrap_or(&active), &session.name).id()),
                 _ => None,
@@ -10481,6 +10482,8 @@ impl Hangar {
                 .child(Input::new(&input).xsmall().aria_label(tr("sidebar_new_name"))).into_any_element(),
             None => {
                 let shown = match &code { Some(code) => theme::trim_group_prefix(&name, Some(code)).to_owned(), None => trim.map_or_else(|| name.clone(), |t| t.name(&name).to_owned()) };
+                // Sessão com o nome igual ao código: ele não aparece duas vezes.
+                let code = code.filter(|code| !shown.eq_ignore_ascii_case(code));
                 let strong = selected || asking;
                 let color = if strong { theme::text() } else if working { theme::muted().blend(theme::text().opacity(0.6)) } else { theme::muted() };
                 row_pieces::name_box(&shown).when(untracked, |el| el.opacity(0.45))

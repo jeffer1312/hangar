@@ -1,5 +1,5 @@
 import { groupGlobal, isOrq, shownState, type AggSession } from '@hangar/core';
-import { buildSessionSections, groupLookOf, shownRow, type GroupHead } from '../sessions/sessionSections';
+import { buildSessionSections, groupLookOf, shownRow, WAITING_SECTION_ID, type GroupHead } from '../sessions/sessionSections';
 
 export type GroupLook = Pick<GroupHead, 'gid' | 'tag' | 'code'>;
 /** `liftedCode`: código do ticket do grupo de quem subiu para o topo. */
@@ -15,8 +15,8 @@ export function barRows(rows: AggSession[], identities: ReadonlyMap<string, stri
   // Como as abas do nativo: a oculta sai da barra, menos a aberta, que fica até a pessoa trocar de sessão.
   const isCurrent = (s: AggSession) => s.serverId === current?.serverId && s.name === current?.name;
   const visible = current ? rows.map(s => isCurrent(s) ? shownRow(s) : s) : rows;
-  const ordered = buildSessionSections(visible, 'exclude', 'none', '', new Set(), undefined, [], undefined, undefined, undefined, manual,
-    waitingOnTop === undefined && !manual).flatMap(s => s.data);
+  const sections = (lift: boolean) => buildSessionSections(visible, 'exclude', 'none', '', new Set(), undefined, [], undefined, undefined, undefined, manual, lift);
+  const ordered = sections(waitingOnTop === undefined && !manual).flatMap(s => s.data);
   const byKey = new Map(ordered.map(s => [keyOf(s), s]));
   type Group = { key: string | null; members: Set<AggSession> };
   const groupOf = new Map<AggSession, Group>();
@@ -81,7 +81,9 @@ export function barRows(rows: AggSession[], identities: ReadonlyMap<string, stri
     if (inBlock.length === 1 && inBlock.length < sorted.length && !label && !look.tag?.label) return [{ kind: 'single', session: inBlock[0] }];
     return [{ kind: 'group', key, label, members: inBlock, look }];
   });
-  const top = ordered.filter(lifted).map((session): BarItem => {
+  // Na ordem da seção "Esperando você" da lista.
+  const waiting = waitingOnTop ? sections(true).find(s => s.id === WAITING_SECTION_ID)?.data ?? [] : [];
+  const top = waiting.map((session): BarItem => {
     const liftedCode = liftedCodes.get(session);
     return { kind: 'single', session, ...(liftedCode ? { liftedCode } : {}) };
   });
