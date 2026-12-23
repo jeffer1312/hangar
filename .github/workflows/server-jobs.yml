@@ -40,8 +40,7 @@ jobs:
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 180 || 90 }}
     concurrency:
       group: server-testes-${{ inputs.branch }}-${{ matrix.platform }}
-      # A rodada do Mac dura mais que o intervalo entre merges: cancelada a cada um, ela nunca publicaria.
-      cancel-in-progress: ${{ !startsWith(matrix.os, 'macos') }}
+      cancel-in-progress: true
     # O incremental não serve entre runs; debug=0 alinha as flags com o Portão para o sccache dar cache hit nos PRs.
     env:
       CARGO_INCREMENTAL: "0"
@@ -241,7 +240,7 @@ jobs:
     continue-on-error: ${{ matrix.experimental }}
     concurrency:
       group: server-build-${{ inputs.branch }}-${{ matrix.platform }}
-      cancel-in-progress: ${{ !startsWith(matrix.os, 'macos') }}
+      cancel-in-progress: true
     env:
       CARGO_INCREMENTAL: "0"
       SCCACHE_RW: *sccache-rw

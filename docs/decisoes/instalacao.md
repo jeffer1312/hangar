@@ -180,9 +180,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   branches não testam macOS. Antes, o run inteiro esperava o Mac (cerca de 1 h a 1,5 h contra 20 min do
   Linux) e o Package e as publicações de Linux e Windows ficavam presas nele.
 - **A rodada do servidor no Mac tem prazo próprio e não é cancelada por merge novo.** Os testes têm 180 min no job e 120
-  no passo, e o build e os testes esperam a rodada em curso (só a mais nova da fila fica). Entre 30/10 e 23/12/2026
-  nenhum binário de Mac saiu: a compilação levava 45 min, os testes outros 41, o Intel era cortado aos 90 em toda rodada e
-  cada merge cancelava a anterior. Os testes rodam com o `TMPDIR` do runner, porque o do macOS passa por um atalho
+  no passo, e a rodada nova espera a que está em curso (`concurrency` do `server-macos.yml`; só a mais nova da fila fica).
+  A fila é da rodada inteira: com uma para o build e outra para os testes, um commit podia testar sem ter binário.
+  Entre 30/10 e 23/12/2026 nenhum binário de Mac saiu: a compilação levava 45 min, os testes outros 41, o Intel era
+  cortado aos 90 em toda rodada e cada merge cancelava a anterior. Os testes rodam com o `TMPDIR` do runner, porque o do macOS passa por um atalho
   (`/var` → `/private/var`) e o caminho do teste sairia diferente do que o servidor resolve.
 - **O app nativo segue o canal do servidor desta máquina.** `pre_voo.alvo` fora da main → release
   `native-<branch>`, que o `native.yml` publica a cada push no canal `beta` (mesma limpeza de nome no

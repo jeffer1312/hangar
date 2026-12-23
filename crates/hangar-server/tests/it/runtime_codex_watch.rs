@@ -597,17 +597,17 @@ async fn waiting_for_the_rollout_does_not_rewrite_the_queue_on_each_attempt() {
     };
     let seq = || fx.queue_json(&key)["next_seq"].as_u64().unwrap();
     wait_resumes(1).await;
-    // A adoção ainda grava a fila depois da 1ª tentativa quando o disco é lento (macOS): espera a primeira tentativa sem
-    // gravação. Se cada `thread/resume` recusado por `no rollout found` gravasse, ela nunca viria.
-    let mut before = seq();
-    let mut attempts = 1;
-    loop {
+    // Cada `thread/resume` recusado por `no rollout found` é só "ainda não": nada durável mudou em duas tentativas
+    // seguidas. No macOS o disco é lento e a própria adoção ainda grava depois da 1ª.
+    let mut late_writes = if cfg!(target_os = "macos") { 2 } else { 0 };
+    let (mut before,mut attempts,mut still) = (seq(),1,0);
+    while still < 2 {
         attempts += 1;
         wait_resumes(attempts).await;
         let now = seq();
-        if now == before { break; }
-        assert!(attempts < 5,"tentativa recusada gravou a fila");
-        before = now;
+        if now == before { still += 1; continue; }
+        assert!(late_writes > 0,"tentativa recusada gravou a fila");
+        (late_writes,before,still) = (late_writes - 1,now,0);
     }
     assert!(registry.owns_codex_terminal("cx-proof"));
     finish(&mut [&mut app,&mut tui]);
