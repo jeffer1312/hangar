@@ -10598,12 +10598,9 @@ impl Hangar {
         if session.headless { spoken.push(tr("create_mode_headless")); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { spoken.push(text); }
         if subagents > 0 { spoken.push(chrome::subagents_label(subagents)); }
+        if conversations && let Some(folder) = folder_name(&session) { spoken.insert(1, folder); }
         // As mesmas notas do leitor de tela: a compacta e as peças ocultas não as mostram na linha.
-        let folder_tip = conversations.then(|| {
-            let mut notes = spoken.clone();
-            if let Some(folder) = folder_name(&session) { notes.insert(1, folder); }
-            notes.join(" · ")
-        });
+        let folder_tip = conversations.then(|| spoken.join(" · "));
         let spoken = self.session_number_label(&target, spoken.join(" · "));
         session_row_frame(SharedString::from(row_id), selected).items_start()
             .when(selected, |el| el.bg(selection))

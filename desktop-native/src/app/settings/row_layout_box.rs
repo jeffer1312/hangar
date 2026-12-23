@@ -266,7 +266,7 @@ impl Hangar {
                 _ => part(theme::muted()),
             };
             parts.put(kind, Some(div().id(id).min_w_0().cursor_pointer().rounded(px(4.)).hover(|el| el.bg(theme::hover()))
-                .role(Role::Button).aria_label(item_name(kind)).child(piece)
+                .focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover())).role(Role::Button).aria_label(item_name(kind)).child(piece)
                 .on_click(cx.listener(move |this, _, _, cx| this.jump_to_piece(kind, cx)))));
         }
         parts.yield_to_name(current);
