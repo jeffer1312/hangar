@@ -8,7 +8,7 @@ import type {
 } from '@hangar/core';
 import { prefs } from './prefs';
 import { useServers } from './servers';
-import { clearDraft, pendingMediaUpload, readDraft, withoutUpload, writeDraft, type DraftAttachment } from './drafts';
+import { clearDraft, keepRecoverable, pendingMediaUpload, readDraft, withoutUpload, writeDraft, type DraftAttachment } from './drafts';
 import { resetCreatedChat, submitConversationDraft } from './chat';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { uploadAttachment } from './attachmentUpload';
@@ -134,6 +134,17 @@ function persist(attempt: FirstConversationAttempt): void {
     });
   }
   useNewConversation.setState((s) => ({ attempts: { ...s.attempts, [attempt.serverId]: attempt } }));
+}
+
+// Nome reaproveitado: o rascunho de outra sessão que teve o nome escondia os anexos desta primeira mensagem.
+// O texto dele fica no "rascunho anterior" da conversa, que oferece recuperar.
+function retireStaleDraft(serverId: string, name: string): void {
+  const stale = readDraft(serverId, name);
+  if (!stale) return;
+  // O envio incerto já tirou o texto do campo: ele volta como texto do rascunho anterior.
+  const kept = stale.submission && !stale.text.trim() ? { ...stale, text: stale.submission.text, submission: null } : stale;
+  if (kept.text.trim() || kept.attachments.length || kept.recordings?.length) keepRecoverable(serverId, name, kept);
+  clearDraft(serverId, name);
 }
 
 // Só aplica o evento se a tentativa gravada ainda é a mesma: resultado antigo nunca pisa na nova.
@@ -264,7 +275,10 @@ async function runCreate(serverId: string, input: NewConversationInput, retried 
         : { kind: 'unknown', message: m.nova_conversa_criacao_incerta() });
     return;
   }
-  try { apply(creating, { type: 'create_ok', sessionName: session.name }); } catch {
+  try {
+    retireStaleDraft(serverId, session.name);
+    apply(creating, { type: 'create_ok', sessionName: session.name });
+  } catch {
     // Mantém uma recuperação por leitura disponível, sem publicar destino sem rascunho durável.
     useNewConversation.setState((s) => ({ attempts: { ...s.attempts, [serverId]: {
       ...creating, phase: 'create_unknown',
@@ -495,7 +509,10 @@ export function adoptCandidate(serverId: string, attemptId: string): boolean {
   const attempt = useNewConversation.getState().attempts[serverId];
   if (issue?.kind !== 'candidate' || attempt?.id !== attemptId) return false;
   let next: FirstConversationAttempt | null;
-  try { next = apply(attempt, { type: 'create_ok', sessionName: issue.session.name }); } catch {
+  try {
+    retireStaleDraft(serverId, issue.session.name);
+    next = apply(attempt, { type: 'create_ok', sessionName: issue.session.name });
+  } catch {
     setIssue(serverId, { kind: 'local', message: m.nova_conversa_salvar_erro() });
     return false;
   }

@@ -63,7 +63,7 @@ pub(super) fn execute(store: &Store, which: Layer, action: Action, agent: bool) 
     };
     let mut result = match action {
         Action::Read { id } => json!({"note": store.read_hit(&local(&id)?)?}),
-        Action::History { id } => json!({"notes": store.history(&local(&id)?)?}),
+        Action::History { id } => json!(store.history_view(&local(&id)?)?),
         Action::Forget { id, expected_revision, confirm: true } => {
             store.delete(&local(&id)?, expected_revision)?;
             json!({"deleted": true, "id": id})
@@ -153,18 +153,20 @@ fn qualify_hit(hit: &mut Value, which: Layer) {
 }
 
 /// Acrescenta à busca do agente os acertos das camadas, depois dos do projeto e só no espaço que
-/// eles deixaram: a resposta inteira respeita o `limit`, como a busca do primeiro pedido.
+/// eles deixaram: a resposta inteira respeita o `limit`, como a busca do primeiro pedido. A camada
+/// que falha fica de fora, com aviso no log.
 pub(crate) fn append_search(root: &Path, query: &str, limit: usize, result: &mut Value) -> Result<(), Error> {
     let notes = result["notes"].as_array_mut().ok_or(Error::Unavailable)?;
     for note in notes.iter_mut() {
         note["layer"] = json!(Layer::Project.name());
     }
-    for (which, store) in layer::existing(root)? {
+    for (which, store) in layer::available(root) {
         let room = limit.saturating_sub(notes.len());
         if room == 0 {
             break;
         }
-        for hit in store.search_hits(query, room)? {
+        let hits = layer::or_left_out(which, store.path(), store.search_hits(query, room));
+        for hit in hits.unwrap_or_default() {
             let mut value = serde_json::to_value(hit).map_err(|_| Error::Unavailable)?;
             qualify_hit(&mut value, which);
             notes.push(value);
@@ -174,7 +176,7 @@ pub(crate) fn append_search(root: &Path, query: &str, limit: usize, result: &mut
 }
 
 /// Notas parecidas nas três camadas para o agente ligar à que acabou de gravar. A nota já está
-/// gravada: falha ao ler uma camada deixa a lista vazia, sem transformar a gravação em erro.
+/// gravada: falha ao ler o projeto deixa a lista vazia, e a de uma camada tira só ela.
 pub(super) fn attach_related(root: &Path, project: &Store, saved: Layer, result: &mut Value) {
     if related(root, project, saved, result).is_err() {
         result["related"] = json!([]);
@@ -201,8 +203,8 @@ fn related(root: &Path, project: &Store, saved: Layer, result: &mut Value) -> Re
         Ok(())
     };
     add(project, Layer::Project)?;
-    for (which, store) in layer::existing(root)? {
-        add(&store, which)?;
+    for (which, store) in layer::available(root) {
+        layer::or_left_out(which, store.path(), add(&store, which));
     }
     related.truncate(RELATED);
     result["related"] = Value::Array(related);
@@ -267,6 +269,11 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Resp
     }
 }
 
+/// A resposta do desfazer; `not_restored` só vai quando alguma cópia não voltou ao projeto.
+pub(super) fn undone_reply(left: &[String]) -> Value {
+    if left.is_empty() { json!({"undone": true}) } else { json!({"undone": true, "not_restored": left}) }
+}
+
 fn layer_action(st: &AppState, root: &Path, home: &Path, request: LayerRequest) -> Result<Value, Error> {
     let target = |name: &str| match Layer::parse(name) {
         Some(Layer::Project) | None => Err(Error::Invalid),
@@ -281,14 +288,13 @@ fn layer_action(st: &AppState, root: &Path, home: &Path, request: LayerRequest) 
             let which = target(&layer)?;
             let data = super::preview(markdown, okf_base64, None, home)?;
             let data = portable::for_layer(data, which, topic.as_deref())?;
-            let (batch, imported) = portable::import_layer(root, which, data, &digest, selected)?;
-            json!({"batch":batch,"imported":imported})
+            json!(portable::import_layer(root, which, data, &digest, selected)?)
         }
         LayerRequest::Undo { layer, batch } => {
             let which = target(&layer)?;
-            let undone = portable::undo_layer(root, which, &batch)?;
+            let (undone, left) = portable::undo_layer(root, which, &batch)?;
             super::usage::forget(st, &which.id().unwrap_or_default(), &undone);
-            json!({"undone":true})
+            undone_reply(&left)
         }
     })
 }

@@ -56,6 +56,11 @@ impl StripSpec {
             || !self.actions.is_empty()
     }
 
+    /// Só botões, sem nada à esquerda: na ponta direita, a barra larga parecia uma caixa vazia.
+    pub(super) fn only_actions(&self) -> bool {
+        !self.actions.is_empty() && self.lead.is_none() && self.groups.is_empty() && self.badges.is_empty() && self.note.is_none()
+    }
+
     fn is_empty(&self) -> bool {
         !self.has_row_content() && self.alert.is_none()
     }
@@ -197,14 +202,14 @@ fn render_row(spec: &StripSpec, buttons: &ButtonIndex<'_>, view: &View<'_>, id_p
     }
 
     let actions = (!spec.actions.is_empty()).then(|| {
-        div().flex_shrink_0().max_w_full().ml_auto().flex().flex_row().flex_wrap().items_center().gap(px(5.))
+        div().flex_shrink_0().max_w_full().when(!spec.only_actions(), |el| el.ml_auto()).flex().flex_row().flex_wrap().items_center().gap(px(5.))
             .children(spec.actions.iter().enumerate().map(|(ai, act)| {
                 render_action_button(format!("{id_prefix}-a{ai}"), act, true, action_click(BAND_SITE, act, buttons, view))
             }))
     });
 
     div().w_full().min_w_0().flex().flex_row().flex_wrap().items_center().justify_between().gap(px(6.))
-        .child(main)
+        .children((!spec.only_actions()).then_some(main))
         .children(actions)
         .into_any_element()
 }

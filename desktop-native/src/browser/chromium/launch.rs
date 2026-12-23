@@ -17,7 +17,53 @@ const SYSTEM: [&str; 4] = ["google-chrome-stable", "google-chrome", "chromium", 
 /// Achado uma vez por processo e por escolha: roda a cada desenho do menu do painel. A troca vale para o próximo
 /// Chromium que subir.
 pub fn find() -> Result<&'static Path, String> {
-    find_for(crate::appearance::get().full_chrome)
+    let look = crate::appearance::get();
+    if look.ardia_browser && env::var_os("HANGAR_CHROMIUM").is_none() {
+        static ARDIA: OnceLock<PathBuf> = OnceLock::new();
+        if let Some(cached) = ARDIA.get() {
+            return Ok(cached.as_path());
+        }
+        if let Some(found) = find_ardia_bin() {
+            return Ok(ARDIA.get_or_init(|| found).as_path());
+        }
+    }
+    find_for(look.full_chrome)
+}
+
+/// Motor do painel: quando o Ardia (Beta) está ligado e instalado, usa o binário Chromium dele (PDF inline e
+/// Chromium atual); sem `HANGAR_CHROMIUM` explícito, cai no motor escolhido nas Configurações › Geral.
+pub fn find_panel() -> Result<PathBuf, String> {
+    let look = crate::appearance::get();
+    if look.ardia_browser && env::var_os("HANGAR_CHROMIUM").is_none() {
+        if let Some(bin) = find_ardia_bin() {
+            return Ok(bin);
+        }
+    }
+    find_for(look.full_chrome).map(Path::to_path_buf)
+}
+
+/// Procura o binário Chromium do Ardia instalado pelo Hangar ou pelo sistema/usuário (sem cache negativo:
+/// instalar o Ardia no Beta já funciona na próxima abertura do painel sem reiniciar o app).
+pub fn find_ardia_bin() -> Option<PathBuf> {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    find_ardia_in(home.as_deref(), &[Path::new("/usr/lib/ardia/ardia"), Path::new("/opt/ardia/ardia")])
+}
+
+fn find_ardia_in(home: Option<&Path>, system: &[&Path]) -> Option<PathBuf> {
+    if let Some(home) = home {
+        let managed = home.join(".hangar/ardia/current/ardia");
+        if usable(&managed) { return Some(managed); }
+    }
+    for bin in system {
+        if usable(bin) { return Some(bin.to_path_buf()); }
+    }
+    if let Some(home) = home {
+        for rel in [".local/lib/ardia/ardia", ".local/share/ardia/ardia"] {
+            let bin = home.join(rel);
+            if usable(&bin) { return Some(bin); }
+        }
+    }
+    None
 }
 
 /// Com `full = false` (padrão ou `Kind::Pages`), prefere o `chrome-headless-shell` baixado mesmo quando a configuração
@@ -78,6 +124,9 @@ fn usable(bin: &Path) -> bool {
 pub(super) fn is_shell(bin: &Path) -> bool {
     bin.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("headless-shell") || n.contains("headless_shell"))
 }
+
+/// O executável do Ardia se chama `ardia` em toda instalação (`find_ardia_in`), também quando vem do `HANGAR_CHROMIUM`.
+pub(super) fn is_ardia(bin: &Path) -> bool { bin.file_name().is_some_and(|n| n == "ardia") }
 
 /// Escala válida para `--force-device-scale-factor`, quantizada em centésimos para evitar ruído de ponto flutuante.
 pub fn valid_scale(scale: f32) -> f32 {
@@ -203,6 +252,24 @@ mod tests {
         std::fs::write(&system, "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n").unwrap();
         assert!(search(None, None, Some(dir.clone().into_os_string()), true).is_err());
         assert_eq!(search(None, Some(shell.clone()), Some(dir.clone().into_os_string()), true), Ok(shell.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ardia_bin_prefers_managed_then_system_then_user_and_gets_headless_flag() {
+        let dir = std::env::temp_dir().join(format!("hangar-ardia-{}", std::process::id()));
+        let home = dir.join("home");
+        let sys = dir.join("usr/lib/ardia");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&sys).unwrap();
+        assert_eq!(find_ardia_in(Some(&home), &[&sys.join("ardia")]), None);
+        let sys_bin = exe(&sys, "ardia");
+        assert_eq!(find_ardia_in(Some(&home), &[&sys_bin]), Some(sys_bin.clone()));
+        assert_eq!(args(&sys_bin, Path::new("/p"), 1.0, true)[0], "--headless");
+        let managed_dir = home.join(".hangar/ardia/current");
+        std::fs::create_dir_all(&managed_dir).unwrap();
+        let managed_bin = exe(&managed_dir, "ardia");
+        assert_eq!(find_ardia_in(Some(&home), &[&sys_bin]), Some(managed_bin));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

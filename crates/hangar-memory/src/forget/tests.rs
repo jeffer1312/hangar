@@ -217,6 +217,19 @@ fn a_folder_the_registry_also_gives_to_another_project_stays() {
 }
 
 #[test]
+fn an_unreadable_folder_with_a_known_owner_does_not_fail_the_removal() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let private = root.join("private");
+    note(&private.join("meu-app"));
+    meta(&private.join("meu-app"), A);
+    fs::create_dir_all(private.join("quebrado/.hangar/project.json")).unwrap();
+    registry(&private, &[(A, "meu-app"), (B, "quebrado")]);
+    forget_local(root, A).unwrap();
+    assert!(!private.join("meu-app").exists() && private.join("quebrado").is_dir());
+}
+
+#[test]
 fn an_unreadable_legacy_folder_does_not_block_opening_the_project() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

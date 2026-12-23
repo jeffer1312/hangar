@@ -66,6 +66,10 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
             opened: None,
             dismissed: None,
             dismissal: None,
+            topic_key: None,
+            expires_at: None,
+            expired_at: None,
+            superseded_by: None,
         };
         app::assistant_card_view(&card, false, None, |hide, go| [hide.tab_stop(false), go.tab_stop(false).selected(f.pressed)])
     });

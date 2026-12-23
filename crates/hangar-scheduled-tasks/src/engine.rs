@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
 use crate::model::unbind_clear;
-use crate::{Attempt, Error, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch, Visibility};
+use crate::{Attempt, Error, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch, Unreadable, Visibility};
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -73,13 +73,17 @@ impl Engine {
         }
     }
     pub async fn list(&self) -> Result<Vec<Task>, Error> {
+        Ok(self.list_all().await?.0)
+    }
+    /// As tarefas e, à parte, as linhas que esta versão não consegue ler.
+    pub async fn list_all(&self) -> Result<(Vec<Task>, Vec<Unreadable>), Error> {
         let ticket = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        let tasks = self.blocking(Store::list).await?;
+        let (tasks, unreadable) = self.blocking(Store::list_all).await?;
         let mut published = self.published.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         if ticket > published.0 {
             *published = (ticket, Arc::new(tasks.clone()));
         }
-        Ok(tasks)
+        Ok((tasks, unreadable))
     }
     /// A última lista lida, sem tocar o SQLite.
     pub fn published(&self) -> Arc<Vec<Task>> {
@@ -97,6 +101,11 @@ impl Engine {
     pub async fn get(&self, id: &str) -> Result<Task, Error> {
         let key = id.to_owned();
         self.blocking(move |store| store.get(&key)).await
+    }
+    /// `Store::owner`: de quem é a tarefa, mesmo ilegível.
+    pub async fn owner(&self, id: &str) -> Result<Option<String>, Error> {
+        let key = id.to_owned();
+        self.blocking(move |store| store.owner(&key)).await
     }
     pub async fn create(&self, input: TaskInput) -> Result<Task, Error> {
         self.create_with_request(input, None).await
@@ -166,6 +175,11 @@ impl Engine {
     pub async fn delete(&self, id: &str, revision: u64) -> Result<(), Error> {
         let key = id.to_owned();
         let deleted = self.blocking(move |store| store.delete(&key, revision)).await;
+        self.mutated(deleted).await
+    }
+    pub async fn delete_unreadable(&self, id: &str) -> Result<(), Error> {
+        let key = id.to_owned();
+        let deleted = self.blocking(move |store| store.delete_unreadable(&key)).await;
         self.mutated(deleted).await
     }
     pub async fn recover(&self) -> Result<(), Error> {

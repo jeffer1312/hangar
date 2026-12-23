@@ -103,8 +103,12 @@ pub async fn unseen(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
         Some(Err(_)) => return bad_device(),
     };
     let Some(device) = device else { return bad_device() };
-    match blocking(&state.accounts.env.home, move |home| hangar_update_news::unseen(home, &device, app)).await {
-        Ok(found) => json_response(StatusCode::OK, json!({"news": by_kind(found.news), "through": found.through})),
+    let bench = state.bench.clone();
+    match blocking(&state.accounts.env.home, move |home| Ok((hangar_update_news::unseen(home, &device, app)?, bench.available()))).await {
+        Ok((mut found, bench)) => {
+            crate::update_notes::drop_unused(&mut found.news, bench);
+            json_response(StatusCode::OK, json!({"news": by_kind(found.news), "through": found.through}))
+        }
         Err(error) => unavailable(&error),
     }
 }

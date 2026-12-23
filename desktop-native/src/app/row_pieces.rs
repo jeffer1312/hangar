@@ -59,14 +59,15 @@ pub(crate) fn flash_look(el: Div, fade: f32) -> Div {
 }
 
 /// O estado no fim da linha ou em texto, quando a pessoa o tirou do selo da marca; `None` nos outros jeitos.
-pub(super) fn state_end(state: StateShow, session: &SessionInfo, mark: Option<AnyElement>) -> Option<AnyElement> {
+/// `narrow`: a aba estreita, onde o texto some ou corta para sobrar o nome.
+pub(super) fn state_end(state: StateShow, session: &SessionInfo, narrow: bool, mark: Option<AnyElement>) -> Option<AnyElement> {
     let waiting = session.waits_for_user();
     match state {
-        StateShow::IconAtEnd => Some(session_tabs::beta_tab_end(&session.state, waiting, mark).into_any_element()),
+        StateShow::IconAtEnd => Some(session_tabs::beta_tab_end(&session.state, waiting, narrow, mark).into_any_element()),
         StateShow::Text => {
             let limited = session.limited == Some(true);
             let color = if waiting { theme::waiting() } else if session.state == "working" { theme::accent() } else { theme::faint() };
-            Some(div().flex_shrink_0().text_size(px(10.5)).text_color(color)
+            Some(div().flex_shrink_0().when(narrow, |el| el.max_w(px(48.)).truncate()).text_size(px(10.5)).text_color(color)
                 .child(tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() }))).into_any_element())
         }
         StateShow::Auto | StateShow::BadgeOnMark => None,

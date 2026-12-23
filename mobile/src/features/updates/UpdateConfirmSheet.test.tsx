@@ -21,6 +21,8 @@ vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
 vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => null }));
 vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));
 vi.mock('./WeekLimitAnimation', () => ({ WeekLimitAnimation: () => null }));
+vi.mock('./CostsRenewalAnimation', () => ({ CostsRenewalAnimation: () => null }));
+vi.mock('./CostsLimitAnimation', () => ({ CostsLimitAnimation: () => null }));
 vi.mock('./SlackAppAnimation', () => ({ SlackAppAnimation: () => null }));
 vi.mock('./GoogleAppAnimation', () => ({ GoogleAppAnimation: () => null }));
 vi.mock('./VisualScreensAnimation', () => ({ VisualScreensAnimation: () => null }));
@@ -41,9 +43,11 @@ vi.mock('./PendingQuestionPillAnimation', () => ({ PendingQuestionPillAnimation:
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
 vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
 vi.mock('./AssistantAnimation', () => ({ AssistantAnimation: () => null }));
+vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, AgentCallAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));
+vi.mock('./WorkingOrbAnimation', () => ({ WorkingOrbAnimation: () => null }));
 vi.mock('./AutoReportAnimation', () => ({ AutoReportAnimation: () => null }));
 vi.mock('./HideFromListAnimation', () => ({ HideFromListAnimation: () => null }));
 vi.mock('./SleepHiddenAnimation', () => ({ SleepHiddenAnimation: () => null }));
@@ -78,14 +82,13 @@ vi.mock('./resource-catalog-animation', () => ({ ResourceCatalogAnimation: () =>
 vi.mock('./TourAnimation', () => ({ TourAnimation: () => null }));
 vi.mock('./CompanyConnectAnimation', () => ({ CompanyConnectAnimation: () => null }));
 vi.mock('./NewFolderRootAnimation', () => ({ NewFolderRootAnimation: () => null }));
+vi.mock('./NightModeAnimation', () => ({ NightModeAnimation: () => null }));
 // O `Notice` vem de machines/parts, que importa a folha e o teclado nativos.
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
 // A prévia toca no expo-video, módulo nativo; aqui só importa onde ela aparece.
 vi.mock('./NewsVideo', () => ({
   NewsVideo: ({ title }: { title: string }) => React.createElement('figure', { 'data-news-video': title }),
-  ScrollWatch: React.createContext(null),
-  useScrollWatch: () => ({ value: null, onScroll: () => {} }),
 }));
 import { UpdateConfirmSheet } from './UpdateConfirmSheet';
 import { createMachineChecks, type ConfirmRequest } from './pending';

@@ -31,6 +31,8 @@
     /** Sessão com motor GPT: as contas ChatGPT do proxy, e a troca entre elas. */
     engineAccounts?: CliProxyAccount[] | null;
     activeEngineAccount?: string | null;
+    /** Contas do proxy que ficaram de fora, com o motivo. */
+    engineWarning?: string | null;
     onSwitchEngineAccount?: (account: CliProxyAccount) => void;
     /** Só escolher uma conta Claude (retomar noutra conta): sem troca da sessão nem Interromper. */
     pickOnly?: boolean;
@@ -39,7 +41,7 @@
   }
   let {
     open, onClose, sessionName, serverKey, activeAccount, onSwitch, blocked, onInterrupt,
-    engineAccounts = null, activeEngineAccount = null, onSwitchEngineAccount, pickOnly = false, onPick, onOpenSettings,
+    engineAccounts = null, activeEngineAccount = null, engineWarning = null, onSwitchEngineAccount, pickOnly = false, onPick, onOpenSettings,
   }: Props = $props();
   const sessionServer = useSessionServer();
 
@@ -179,9 +181,10 @@
     {:else if accounts.length === 0}
       <p class="note">{m.accounts_none()}</p>
     {:else}
-      {#if engineAccounts?.length && !pickOnly}
+      {#if (engineAccounts?.length || engineWarning) && !pickOnly}
         <div class="prov"><ProviderGlyph provider="codex" size={15} /><span>{m.native_create_chatgpt_account()}</span></div>
-        {#each engineAccounts as a (a.account)}
+        {#if engineWarning}<p class="note" role="alert">{engineWarning}</p>{/if}
+        {#each engineAccounts ?? [] as a (a.account)}
           {@const q = quotaOfCredential(a.credential_id)}
           {@const inUse = a.account === activeEngineAccount}
           {#if !inUse && !blocked && onSwitchEngineAccount && !(q && exhausted(q))}

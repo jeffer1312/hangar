@@ -51,6 +51,10 @@ pub struct UsoLinha {
     pub fonte: String,
     pub subagente: bool,
     pub session_id: String,
+    /// Só nas linhas de área, o início do minuto delas (segundos): o corte "desde a renovação" é por instante.
+    /// As outras somam o dia inteiro e ficam com 0.
+    #[serde(default)]
+    pub minuto: i64,
 }
 
 pub struct FoldOutput {

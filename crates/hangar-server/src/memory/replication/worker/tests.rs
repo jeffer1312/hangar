@@ -123,7 +123,8 @@ impl Machine {
     }
 
     async fn tick(&self) -> Result<bool, &'static str> {
-        run(&self.st, self.generation(), self.key(), &self.link()).await
+        let (more, problem) = run(&self.st, self.generation(), self.key(), &self.link()).await?;
+        problem.map_or(Ok(more), Err)
     }
 
     async fn command(&self, command: Value) -> Value {
@@ -216,7 +217,7 @@ async fn only_fleet_machines_link_and_exchange() {
     let mut peers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     peers.as_object_mut().unwrap().remove("desktop");
     fs::write(&path, peers.to_string()).unwrap();
-    assert!(protocol::receive(&b.st, old, None).await.is_err());
+    assert!(protocol::receive(&b.st, old, None, false).await.is_err());
     let card = a.key().card("desktop", "notebook", &a.scope).unwrap();
     let offer = protocol::Offer {
         card: card.encode().unwrap(),
@@ -323,7 +324,7 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
         .prepare(&a.st, a.generation(), a.key(), false)
         .await
         .unwrap();
-    let ack = protocol::receive(&b.st, data.clone(), None).await.unwrap();
+    let ack = protocol::receive(&b.st, data.clone(), None, false).await.unwrap();
     let (next, _, _) = pair_before
         .prepare(&a.st, a.generation(), a.key(), false)
         .await
@@ -345,7 +346,7 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
             .receipt(a.key(), &ticket(&data).unwrap(), ack)
             .is_err()
     );
-    assert!(protocol::receive(&b.st, data, None).await.is_err());
+    assert!(protocol::receive(&b.st, data, None, false).await.is_err());
     assert_eq!(a.link().confirmed.seq, 0);
 }
 
@@ -395,7 +396,7 @@ async fn a_revoked_approval_stops_the_exchange_on_both_machines() {
         .unwrap();
     fs::remove_dir_all(b.st.hangar_dir.join("memory-approvals")).unwrap();
     assert!(matches!(
-        protocol::receive(&b.st, data, None).await,
+        protocol::receive(&b.st, data, None, false).await,
         Err(Error::UnknownProject)
     ));
     fs::remove_dir_all(a.st.hangar_dir.join("memory-approvals")).unwrap();
@@ -631,6 +632,265 @@ async fn an_unreadable_approval_of_another_link_does_not_undo_a_delivered_batch(
     let live = book.links.iter().find(|link| link.local == project.local).unwrap();
     assert!(live.confirmed.seq > project.confirmed.seq);
     assert!(book.links.iter().any(|link| link.local == other.local));
+}
+
+#[tokio::test]
+async fn an_unreadable_approval_stops_only_its_link_and_is_neither_dropped_nor_rewritten() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let stopped = a.link();
+    let approval = crate::memory::replication::authorization(&a.root(), &stopped).unwrap();
+    fs::remove_file(&approval).unwrap();
+    fs::create_dir(&approval).unwrap();
+    let later = agent_project(&a, "outro");
+    link_fleet(&a.st, a.generation()).await.unwrap();
+
+    let links = Book::read(&a.root(), a.generation()).unwrap().links;
+    let of = |scope: &str| links.iter().find(|link| link.local.scope() == scope).unwrap();
+    assert!(of(&a.scope).local == stopped.local && approval.is_dir());
+    run(&a.st, a.generation(), a.key(), of(&later)).await.unwrap();
+    // Sem a aprovação lida, nada sai nem entra por ele.
+    assert!(run(&a.st, a.generation(), a.key(), &stopped).await.is_err());
+    let back = b.link();
+    let (data, _, _) = back.prepare(&b.st, b.generation(), b.key(), false).await.unwrap();
+    assert_eq!(back.local.scope(), a.scope);
+    assert!(protocol::receive(&a.st, data, None, false).await.is_err());
+    let status = a.command(json!({"op":"status"})).await;
+    assert_eq!(status["links"][0]["approved"], false);
+    assert_eq!(status["links"][0]["problem"], "approval");
+}
+
+#[tokio::test]
+async fn a_scope_that_cannot_be_linked_does_not_hold_back_the_others() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    agent_project(&a, "um");
+    agent_project(&a, "outro");
+    let projects = project::list_projects(&a.root()).unwrap();
+    // A aprovação ilegível é do primeiro da lista: o outro vem depois dele.
+    let card = a.key().card("desktop", "notebook", &projects[0].id).unwrap();
+    let approval = crate::memory::replication::authorization(&a.root(), &Link::new(card, None)).unwrap();
+    fs::create_dir_all(&approval).unwrap();
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    let linked: Vec<_> = book.links.iter().filter(|link| link.remote.is_some()).map(|link| link.local.scope()).collect();
+    assert_eq!(linked, [projects[1].id.as_str()]);
+    assert!(approval.is_dir());
+}
+
+#[tokio::test]
+async fn a_machine_that_answers_and_refuses_is_not_reported_as_offline() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.save();
+    assert_eq!(a.tick().await, Err("unreachable"));
+    a.connect(&b);
+    settings::pause(&b.root(), &b.scope, true).unwrap();
+    assert_eq!(a.tick().await, Err("refused"));
+    // Só o proxy na frente do Hangar respondeu: a máquina segue fora do ar.
+    let proxy = axum::Router::new().fallback(|| async { (StatusCode::SERVICE_UNAVAILABLE, "fora do ar") });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    a.set_route(&b, format!("http://{}", listener.local_addr().unwrap()));
+    let _proxy = crate::AbortOnDrop(tokio::spawn(async move {
+        axum::serve(listener, proxy).await.unwrap();
+    }));
+    assert_eq!(a.tick().await, Err("unreachable"));
+}
+
+#[tokio::test]
+async fn a_note_refused_by_the_other_machine_arrives_once_it_can_and_both_converge() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.connect(&b);
+    b.connect(&a);
+    let blocked = a.save();
+    let free = a
+        .store()
+        .save(Draft {
+            title: "Rota".into(),
+            body: "Conferir a rota do caminhão.".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    let obstacle = b.store().path().join(format!("{blocked}.md"));
+    fs::create_dir_all(&obstacle).unwrap();
+    a.tick().await.unwrap();
+    assert!(b.store().get(&free).is_ok());
+    assert_eq!(a.link().confirmed.seq, 2);
+    let status = a.command(json!({"op":"status"})).await;
+    assert_eq!((&status["links"][0]["pending"], &status["links"][0]["refused"]), (&json!(0), &json!(1)));
+    // Quem não diz que entende a contagem recebe o recibo de sempre.
+    let (data, _, _) = a.link().prepare(&a.st, a.generation(), a.key(), false).await.unwrap();
+    let id = ticket(&data).unwrap();
+    for (route, count) in [(crate::memory::replication::EXCHANGE, 0), (COUNTED_EXCHANGE, 1)] {
+        let ack = protocol::call::<Envelope>(&a.st, "notebook", route, &data).await.unwrap();
+        assert_eq!(a.link().receipt(a.key(), &id, ack).unwrap().1, count, "{route}");
+    }
+
+    fs::remove_dir(&obstacle).unwrap();
+    assert!(a.tick().await.unwrap(), "o recibo menor pede outra volta logo");
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    for machine in [&a, &b] {
+        assert_eq!(machine.store().current_notes().unwrap().len(), 2);
+        assert_eq!(machine.store().history(&blocked).unwrap().len(), 1);
+    }
+    assert_eq!(a.link().refused, 0);
+}
+
+#[tokio::test]
+async fn only_through_the_depot_a_refused_note_is_asked_again_when_the_probe_is_due() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    relay.command(json!({"op":"host","enabled":true})).await;
+    a.connect(&relay);
+    b.connect(&relay);
+    let id = a.save();
+    let obstacle = b.store().path().join(format!("{id}.md"));
+    fs::create_dir_all(&obstacle).unwrap();
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    a.tick().await.unwrap();
+    let link = a.link();
+    // O recibo do depósito não leva a contagem: a versão anterior, se voltar aqui, ainda o lê.
+    assert_eq!((link.confirmed.seq, link.refused), (1, 0));
+
+    fs::remove_dir(&obstacle).unwrap();
+    a.tick().await.unwrap();
+    assert!(a.link().pending.is_empty(), "sem nada novo e sem a hora, nada é depositado");
+    let file = a.root().join("sync.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for link in book["links"].as_array_mut().unwrap() {
+        link["probed"] = json!(0);
+        link["refused"] = json!(1);
+    }
+    fs::write(&file, book.to_string()).unwrap();
+    a.tick().await.unwrap();
+    assert_eq!(a.link().pending.len(), 1);
+    b.tick().await.unwrap();
+    assert!(a.tick().await.unwrap(), "o recibo menor pede outra volta logo");
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    assert_eq!(b.store().search("lacre", 1).unwrap()[0].id, id);
+    a.tick().await.unwrap();
+    a.tick().await.unwrap();
+    let link = a.link();
+    assert!(link.pending.is_empty(), "atendido o pedido, o lote vazio não se repete");
+    assert_eq!(link.refused, 1, "sem a contagem, vale a do último contato direto");
+}
+
+#[tokio::test]
+async fn pages_keep_flowing_through_the_depot_while_the_other_machine_refuses_directly() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    relay.command(json!({"op":"host","enabled":true})).await;
+    a.connect(&relay);
+    a.connect(&b);
+    settings::pause(&b.root(), &b.scope, true).unwrap();
+    for index in 0..3 {
+        a.store()
+            .save(Draft {
+                title: format!("Página {index}"),
+                body: "a".repeat(64 * 1024),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let turn = run(&a.st, a.generation(), a.key(), &a.link()).await;
+    assert_eq!(turn, Ok((true, Some("refused"))));
+}
+
+#[tokio::test]
+async fn a_passing_failure_in_the_depot_holds_back_nothing_that_came_after_it() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    let import = |machine: &Machine| {
+        let preview = hangar_memory::portable::preview("# Origem\nTexto").unwrap();
+        let (digest, id) = (preview.digest.clone(), preview.entries[0].id.clone());
+        let batch = hangar_memory::portable::import(&machine.store(), preview, &digest, vec![id.clone()]).unwrap().0;
+        (batch, id)
+    };
+    let (first, _) = import(&a);
+    let (other, id) = import(&b);
+    // O Git não devolve a versão de B, a que sobra quando A desfizer a dela.
+    let version = b.store().path().join(format!(".git/refs/hangar/notes/{id}/rev/1"));
+    let good = fs::read(&version).unwrap();
+    fs::write(&version, "1".repeat(40)).unwrap();
+    a.connect(&b);
+    assert_eq!(a.tick().await, Err("relay"), "a entrega é direta; só o depósito está fora");
+    assert_eq!(a.link().confirmed.seq, 1);
+
+    a.set_route(&b, "http://127.0.0.1:0".into());
+    a.connect(&relay);
+    b.connect(&relay);
+    relay.command(json!({"op":"host","enabled":true})).await;
+    hangar_memory::portable::undo(&a.store(), &first).unwrap();
+    a.tick().await.unwrap();
+    let later = a.save();
+    a.tick().await.unwrap();
+    assert_eq!(a.link().pending.len(), 2);
+    // A não volta a falar enquanto B recebe os dois lotes: o segundo não depende dela.
+    b.tick().await.unwrap();
+    b.tick().await.unwrap();
+    assert!(b.store().get(&later).is_ok());
+    assert_eq!(hangar_memory::replica::refused(&b.store(), None).unwrap()[0].reason, "io");
+
+    fs::write(&version, good).unwrap();
+    assert!(a.tick().await.unwrap(), "o recibo menor pede outra volta logo");
+    let link = a.link();
+    assert_eq!((link.pending.len(), link.confirmed.seq), (0, 1));
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    a.tick().await.unwrap();
+    assert!(a.link().confirmed.seq >= 3);
+    assert!(hangar_memory::replica::refused(&b.store(), None).unwrap().is_empty());
+    assert_eq!(b.store().get(&id).unwrap().evidence, Some(format!("Importação {other}")));
+}
+
+/// As recusas que `places` mostra para o projeto do teste.
+async fn listed_refusals(machine: &Machine) -> Value {
+    let request = Request::get("/api/memory/places").body(Body::empty()).unwrap();
+    let response = memory::router(machine.st.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    let project = body["projects"].as_array().unwrap().iter().find(|project| project["id"] == machine.scope).unwrap();
+    assert!(project.get("unreadable").is_none(), "{project}");
+    project["refused"].clone()
+}
+
+#[tokio::test]
+async fn places_names_the_note_refused_only_while_its_link_exists() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    let id = a.save();
+    let mut batch = json!(hangar_memory::replica::batch(&a.store(), &Cursor::default(), 180 * 1024).unwrap());
+    batch["frames"][0]["content"]["title"] = json!("Outro");
+    let channel = b.link().channel().unwrap();
+    hangar_memory::replica::apply(&b.store(), &channel, serde_json::from_value(batch).unwrap()).unwrap();
+    assert_eq!(listed_refusals(&b).await, json!([{"id": id, "reason": "bad_content"}]));
+
+    // A máquina saiu da frota: ninguém mais vai mandar a versão de novo.
+    let path = b.home.path().join("peers.json");
+    let mut peers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    peers.as_object_mut().unwrap().remove("desktop");
+    fs::write(&path, peers.to_string()).unwrap();
+    assert_eq!(listed_refusals(&b).await, Value::Null);
 }
 
 #[tokio::test]
@@ -914,6 +1174,90 @@ async fn memory_choices_made_on_one_machine_reach_the_other() {
     crate::memory::shared::push(&b.st).await.unwrap();
     assert!(!settings::read(&b.st.hangar_dir).unwrap().enabled);
     assert!(!settings::read(&a.st.hangar_dir).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn the_effort_travels_and_a_machine_that_does_not_know_it_does_not_erase_it() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    let effort = |m: &Machine| settings::read(&m.st.hangar_dir).unwrap().summary_effort;
+    configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert_eq!(effort(&b).as_deref(), Some("high"));
+    // A versão anterior do Hangar lê este arquivo e recusa campo que não conhece.
+    let stamp: serde_json::Value = serde_json::from_slice(
+        &fs::read(b.st.hangar_dir.join("memory/settings-sync.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(stamp["choices"].get("summary_effort").is_none());
+
+    let newer = stamp["stamp"].as_i64().unwrap() + 1;
+    let sent = |effort: Option<&str>| {
+        let mut body = json!({"stamp":newer,"origin":"antiga","choices":{"enabled":true,"summary":"manual",
+            "summary_model":null,"summary_fallback":null,"semantic":false,"first_prompt":false}});
+        if let Some(effort) = effort {
+            body["summary_effort"] = json!(effort);
+        }
+        serde_json::from_value(body).unwrap()
+    };
+    assert!(crate::memory::shared::receive(&b.st, sent(None)).await.unwrap());
+    assert_eq!(effort(&b).as_deref(), Some("high"));
+    // A mesma escolha, agora por quem conhece o esforço, completa a que veio sem ele.
+    assert!(crate::memory::shared::receive(&b.st, sent(Some("low"))).await.unwrap());
+    assert_eq!(effort(&b).as_deref(), Some("low"));
+    assert!(!crate::memory::shared::receive(&b.st, sent(Some("low"))).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_machine_updated_later_still_receives_the_effort() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    // A versão anterior recusa o campo que não conhece.
+    let st = b.st.clone();
+    let older = axum::Router::new().fallback(move |body: axum::body::Bytes| {
+        let st = st.clone();
+        async move {
+            let sent: Value = serde_json::from_slice(&body).unwrap();
+            if sent.get("summary_effort").is_some() {
+                return hangar_core::http::json_response(StatusCode::BAD_REQUEST, json!({"code":"memory_invalid"}));
+            }
+            let sent = serde_json::from_value(sent).unwrap();
+            let applied = crate::memory::shared::receive(&st, sent).await.unwrap();
+            hangar_core::http::json_response(StatusCode::OK, json!({"applied":applied}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    a.set_route(&b, format!("http://{}", listener.local_addr().unwrap()));
+    let _older = crate::AbortOnDrop(tokio::spawn(async move {
+        axum::serve(listener, older).await.unwrap();
+    }));
+    let there = || settings::read(&b.st.hangar_dir).unwrap();
+    configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert!(there().enabled);
+    assert!(there().summary_effort.is_none());
+
+    a.connect(&b);
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert_eq!(there().summary_effort.as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn a_change_cut_before_its_stamp_leaves_the_effort_of_the_current_one() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    let stamp = a.st.hangar_dir.join("memory/settings-sync.json");
+    configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
+    let before = fs::read(&stamp).unwrap();
+    configure(&a, json!({"enabled":true,"summary_effort":"low"})).await;
+    fs::write(&stamp, before).unwrap();
+    crate::memory::shared::push(&a.st).await.unwrap();
+    let there = settings::read(&b.st.hangar_dir).unwrap();
+    assert_eq!(there.summary_effort.as_deref(), Some("high"));
 }
 
 #[tokio::test]

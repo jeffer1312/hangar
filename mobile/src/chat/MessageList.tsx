@@ -16,13 +16,15 @@ import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
 import { AgentesRodando, PensamentoVivo, SubagentsBar, WorkingLine } from './LiveWork';
+import { workActivity } from './liveWork';
+import { PauseOffScreen, ScrollWatch, useScrollWatch } from '../ui/onScreen';
 import type { AgentSubagents } from '../features/activity/useAgentSubagents';
-import { placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
+import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
 import { SentFiles } from './CitedFiles';
-import { isSendUserFile, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
+import { isAgentSpeech, isSendUserFile, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -30,7 +32,12 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { collectKnownCoordinationChildren, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, linkedChildrenForParent, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { useShallow } from 'zustand/shallow';
+import { useServers } from '../stores/servers';
+import { useSessions } from '../stores/sessions';
+import { useCoordinationBeta } from '../stores/coordinationBeta';
+import { CoordinationFloat } from './CoordinationFloat';
 import { VisualTurnCard } from '../features/visual/VisualCard';
 import { dismissVisualPairs } from '../features/visual/store';
 import { LazyVisualCompareSheet } from '../features/visual/LazyCompareSheet';
@@ -117,6 +124,8 @@ interface Props {
   // A tela tem campo de mensagem: só então o menu da seleção oferece "Citar" (sem campo, a citação
   // iria para uma bandeja que ninguém envia).
   canQuote?: boolean;
+  /** Ativa o filtro e a pílula flutuante da Nova coordenação (somente no chat principal, nunca em arquivo/subagente). */
+  coordinationEnabled?: boolean;
 }
 
 const SEM_AGENTES: AgentRun[] = [];
@@ -157,9 +166,87 @@ export function MessageList({
   livePages = SEM_PAGINAS,
   visualPairs = SEM_PARES,
   canQuote = false,
+  coordinationEnabled = false,
 }: Props) {
   const codex = session?.provider === 'codex';
-  const visiblePreview = codex ? planDisplayText(preview) : preview;
+  const rawPreview = codex ? planDisplayText(preview) : preview;
+  const ensureCoordBeta = useCoordinationBeta((s) => s.ensureLoaded);
+  useEffect(() => {
+    if (!coordinationEnabled || !serverId) return;
+    const srv = useServers.getState().servers.find((x) => x.id === serverId);
+    ensureCoordBeta(srv);
+  }, [coordinationEnabled, serverId, ensureCoordBeta]);
+  const coordBeta = useCoordinationBeta((s) => (coordinationEnabled && serverId ? Boolean(s.enabledByServer[serverId]) : false));
+  const coordShowAll = useCoordinationBeta((s) => (coordinationEnabled && serverId && sessionName ? Boolean(s.showAllBySession[`${serverId}::${sessionName}`]) : false));
+  const filterChildChatter = coordinationEnabled && coordBeta && !coordShowAll;
+  const showInternal = coordBeta && coordShowAll;
+  const serverIdentEntries = useServers(
+    useShallow((s) =>
+      filterChildChatter
+        ? s.servers.map(
+            (srv) => `${srv.id}\0${srv.lan?.id || srv.remote?.id || srv.connect?.id || srv.label || srv.id}`,
+          )
+        : [],
+    ),
+  );
+  const identByServer = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of serverIdentEntries) {
+      const [id, ident] = entry.split('\0');
+      if (id) map.set(id, ident || id);
+    }
+    return map;
+  }, [serverIdentEntries]);
+  const liveChildNames = useSessions(
+    useShallow((s) => {
+      if (!filterChildChatter || !serverId || !sessionName) return [];
+      return linkedChildrenForParent(
+        s.rows,
+        { serverId, serverIdent: identByServer.get(serverId) ?? null, name: sessionName },
+        identByServer,
+      ).map((c) => c.displayName);
+    }),
+  );
+  const liveChildKey = liveChildNames.join('\0');
+  const knownChildren = useMemo(
+    () => (filterChildChatter ? collectKnownCoordinationChildren(events, new Set(liveChildNames)) : new Set<string>()),
+    [filterChildChatter, events, eventsRevision, liveChildKey],
+  );
+  const knownChildrenKey = useMemo(
+    () => (filterChildChatter ? [...knownChildren].sort().join('\0') : ''),
+    [filterChildChatter, knownChildren],
+  );
+  const coordProjectionRef = useRef<{ filter: boolean; internal: boolean; childrenKey: string; baseRev: number | undefined; rev: number }>({
+    filter: filterChildChatter,
+    internal: showInternal,
+    childrenKey: knownChildrenKey,
+    baseRev: eventsRevision,
+    rev: 1,
+  });
+  let projectionRevision: number | undefined;
+  if (eventsRevision !== undefined) {
+    const cur = coordProjectionRef.current;
+    if (cur.filter !== filterChildChatter || cur.internal !== showInternal || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision) {
+      cur.filter = filterChildChatter;
+      cur.internal = showInternal;
+      cur.childrenKey = knownChildrenKey;
+      cur.baseRev = eventsRevision;
+      cur.rev += 1;
+    }
+    projectionRevision = cur.rev;
+  }
+  const visiblePreview = !showInternal && rawPreview
+    && ((filterChildChatter ? isCoordOnlyReply : isInternalCoordReply)(rawPreview) || needsCoordPrefixBuffer(rawPreview))
+    ? ''
+    : rawPreview;
+  const dropInternal = useRef(internalReplyFilter());
+  const filteredEvents = useMemo(
+    () => {
+      if (filterChildChatter) return events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren));
+      return showInternal ? events : dropInternal.current(events, eventsRevision);
+    },
+    [events, eventsRevision, filterChildChatter, showInternal, knownChildrenKey],
+  );
   const detail = useRef<ToolDetailHandle>(null);
   const pref = useAparencia((s) => s.pensamentoTools);
   const look = useAparencia((s) => s.ferramentas);
@@ -187,7 +274,9 @@ export function MessageList({
   const fixTrack = useRef(fixTracker());
   const fixes = useMemo(() => fixTrack.current(events, eventsRevision), [events, eventsRevision]);
   const projection = projectConversation(previous.current, {
-    events, eventsRevision, pref, merge: look === 'tree', everyRun, tasksEnabled: tarefasLigadas,
+    events: filteredEvents,
+    eventsRevision: projectionRevision,
+    pref, merge: look === 'tree', everyRun, tasksEnabled: tarefasLigadas,
     pagesEnabled: !!sessionName, running: new Set(agentesRodando.map((a) => a.id)), queuePanel: hiddenQueue,
   });
   // Quando o tool_result da página entra no transcript, o cartão real toma o lugar do que esperava aqui.
@@ -270,6 +359,9 @@ export function MessageList({
   useEffect(() => { dataRef.current = data; }, [data]);
   // Medidas lidas na hora do toque, por referência: como dependência, cada mudança de altura do
   // campo de mensagem recriava o `goToQuote` e, com ele, o `renderItem` de todas as linhas.
+  // A pílula da coordenação flutua sobre o fim da lista: a altura dela entra no espaço reservado embaixo.
+  const [coordPillH, setCoordPillH] = useState(0);
+  const endInset = bottomInset + (coordPillH > 0 ? coordPillH + theme.base.space[3] * 2 : 0);
   const layoutRef = useRef({ quoteGap: theme.base.space[3], bottomInset, animated: look !== 'terminal' });
   useEffect(() => { layoutRef.current = { quoteGap: theme.base.space[3], bottomInset, animated: look !== 'terminal' }; }, [theme.base.space, bottomInset, look]);
   const goToQuote = useCallback((ref: QuoteRef) => {
@@ -327,14 +419,14 @@ export function MessageList({
   // Letras clicáveis só na última resposta, com o turno encerrado e campo para receber a escolha: é ela que espera.
   const letteredId = useMemo(() => {
     if (!canQuote || working) return null;
-    for (let i = events.length - 1; i >= 0; i--) {
-      const ev = events[i];
+    for (let i = filteredEvents.length - 1; i >= 0; i--) {
+      const ev = filteredEvents[i];
       if (ev.kind === 'assistant_msg') return isNoticeLine(ev) ? null : ev.id;
       if (ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:')) return null;
     }
     return null;
     // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
-  }, [events, eventsRevision, canQuote, working]);
+  }, [filteredEvents, eventsRevision, canQuote, working]);
   const problem = stateEvent?.problema;
   const headless = stateEvent?.headless ?? session?.headless;
   const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes }), [letteredId, working, canQuote, problem, headless, fixes]);
@@ -373,7 +465,7 @@ export function MessageList({
           return <LiveNotice event={ev} serverId={serverId} sessionName={sessionName} />;
         }
         if (ev.kind === 'handoff') return <HandoffLine event={ev} />;
-        if (ev.kind === 'assistant_msg') {
+        if (isAgentSpeech(ev)) {
           return <LiveAssistant text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} />;
         }
         if (ev.kind === 'notice') {
@@ -408,11 +500,12 @@ export function MessageList({
   // "Ir pro fim" (como o web): aparece com mais de uma tela entre o que se vê e o fim. Mensagem que
   // chega nesse meio-tempo muda o botão pra aviso, senão a conversa anda sem a pessoa saber.
   const [longeDoFim, setLongeDoFim] = useState(false);
-  const vistoAte = useRef(events.length);
+  const scrollWatch = useScrollWatch();
+  const vistoAte = useRef(filteredEvents.length);
   useEffect(() => {
-    if (!longeDoFim) vistoAte.current = events.length;
-  }, [longeDoFim, events.length]);
-  const temNovas = longeDoFim && events.length > vistoAte.current;
+    if (!longeDoFim) vistoAte.current = filteredEvents.length;
+  }, [longeDoFim, filteredEvents.length]);
+  const temNovas = longeDoFim && filteredEvents.length > vistoAte.current;
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     let y = contentOffset.y;
@@ -453,7 +546,8 @@ export function MessageList({
   const onListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (coasting.current) armCoastingStall();
     onScroll(e);
-  }, [onScroll, armCoastingStall]);
+    scrollWatch.onScroll();
+  }, [onScroll, armCoastingStall, scrollWatch.onScroll]);
   const onScrollBeginDrag = useCallback(() => {
     clearTimeout(releaseTimer.current);
     coasting.current = false;
@@ -504,7 +598,7 @@ export function MessageList({
     const frame = requestAnimationFrame(keepAtEnd);
     const later = setTimeout(keepAtEnd, 250);
     return () => { cancelAnimationFrame(frame); clearTimeout(later); };
-  }, [bottomInset, pendingCount, rowCount, hasPreview, waitingPageCount]);
+  }, [endInset, pendingCount, rowCount, hasPreview, waitingPageCount]);
   // Modal "Responder ao trecho" desta conversa: guarda o ponto ao abrir (o teclado e a bandeja mudam
   // a altura da lista enquanto ele está aberto) e volta a ele ao fechar; "Finalizar" vai ao fim.
   useEffect(() => {
@@ -540,6 +634,7 @@ export function MessageList({
   return (
     <GalleryContext.Provider value={jumpRoute ? openGallery : null}>
     <RowLiveContext.Provider value={rowLive}>
+    <ScrollWatch.Provider value={scrollWatch.value}>
     <View style={styles.area} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)}>
     {/* Leitura Folha: a folha atrás da conversa; a Solidez da folha diz quanto ela tapa o fundo. */}
     {folha !== null && elevado ? (
@@ -603,10 +698,11 @@ export function MessageList({
             <HtmlPageCard key={`live-${p.page.id}`} page={p.page} sessionName={sessionName ?? ''} serverId={serverId} />
           ))}
           {/* Mesma ordem do fim da conversa na PWA: o trabalho em voo, depois o que a pessoa mandou. */}
-          {pensamento ? <PensamentoVivo texto={pensamento} /> : null}
+          {pensamento ? <PauseOffScreen><PensamentoVivo texto={pensamento} /></PauseOffScreen> : null}
           {ferramentaEv ? <ToolCard use={ferramentaEv} result={null} onPress={abrirDetalhe} look={look} onExpand={preserveExpansion ? pauseForToolGroup : undefined} escrevendo /> : null}
           {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} full={previewFull} streaming={working} /> : null}
-          {working && !pensamento && !ferramenta ? <WorkingLine label={stateEvent?.label} since={desde} /> : null}
+          {working && !pensamento && !ferramenta ? <PauseOffScreen><SessionWorkingLine serverId={serverId} sessionName={sessionName}
+            writing={!!visiblePreview} label={stateEvent?.label} since={desde} /></PauseOffScreen> : null}
           {subagents ? <SubagentsBar count={subagents.count} since={subagents.since} working={working} onPress={onAbrirAgentes} /> : null}
           {/* Rótulo passageiro do servidor (some sozinho em segundos): não é mensagem da conversa. */}
           {!working && stateEvent?.turn_note ? <Text style={styles.turnNote}>{stateEvent.turn_note}</Text> : null}
@@ -617,11 +713,22 @@ export function MessageList({
             <PendingEcho key={p.id} echo={p} route={route} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />
           ))}
           {optionsSlot ?? null}
-          {bottomInset > 0 ? <View style={{ height: bottomInset }} /> : null}
+          {endInset > 0 ? <View testID="list-end-inset" style={{ height: endInset }} /> : null}
         </View>
       }
       accessibilityLabel={m.msg_aria_mensagens()}
     />
+    {coordinationEnabled && coordBeta && serverId && sessionName ? (
+      <CoordinationFloat
+        serverId={serverId}
+        sessionName={sessionName}
+        events={events}
+        preview={rawPreview}
+        bottomInset={bottomInset}
+        onHeight={setCoordPillH}
+        hasRightFloating={longeDoFim || Boolean(floating)}
+      />
+    ) : null}
     {longeDoFim || floating ? (
       <View style={[styles.corner, { bottom: bottomInset + theme.base.space[3] }]} pointerEvents="box-none">
       {floating}
@@ -647,9 +754,19 @@ export function MessageList({
       <ConversationGallery ref={gallery} events={events} serverId={serverId} sessionName={sessionName} onShowInChat={goToEvent} />
     ) : null}
     </View>
+    </ScrollWatch.Provider>
     </RowLiveContext.Provider>
     </GalleryContext.Provider>
   );
+}
+
+/** A linha de trabalho com a ferramenta em uso, que vem da lista de sessões: assinada aqui, a troca de ferramenta
+ *  redesenha só a linha. */
+function SessionWorkingLine({ serverId, sessionName, writing, label, since }: {
+  serverId?: string; sessionName?: string; writing: boolean; label?: string | null; since: number | null;
+}) {
+  const tool = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === sessionName)?.current_tool?.family ?? null);
+  return <WorkingLine label={label} since={since} activity={workActivity(tool, writing)} />;
 }
 
 /** O eco de um envio no fim da conversa: é nele que a cópia que saiu do campo pousa. */

@@ -510,6 +510,81 @@ describe('servidor de convite', () => {
   });
 });
 
+describe('o que não se lê no armazenamento', () => {
+  const saved = () => JSON.parse(store.get('cp_servers')!) as unknown[];
+  const semToken = { id: 'vps', label: 'VPS', baseUrl: 'http://vps:8765/', deviceId: 'd1' };
+  const semId = { label: 'Notebook', baseUrl: 'http://note:8765', token: 'tn' };
+  beforeEach(() => {
+    store.clear(); convite.setEphemeralServers([]);
+    store.set('cp_servers', JSON.stringify([S('a', 'http://casa:8765'), semToken, semId]));
+    store.set('cp_active', 'a');
+  });
+
+  it.each([
+    ['renomear', () => renameServer('a', 'Casa')],
+    ['adicionar outra', () => { addServer('http://nova:8765', 'novo'); }],
+    ['remover a única legível', () => removeServer('a')],
+    ['receber a lista do cofre', () => convite.setServers([S('b', 'http://outra:8765')])],
+  ])('%s mantém inteira a máquina sem token e a sem id, fora da lista', (_nome, gravar) => {
+    gravar();
+    expect(saved()).toEqual(expect.arrayContaining([semToken, semId]));
+    expect(convite.listAllServers().map((s) => s.label)).not.toContain('VPS');
+    expect(convite.listAllServers().map((s) => s.label)).not.toContain('Notebook');
+  });
+
+  it('adicionar de novo pelo mesmo endereço troca só a ilegível daquela máquina', () => {
+    addServer('http://vps:8765', 'novo');
+    expect(saved()).toHaveLength(3);
+    expect(saved()).toContainEqual(semId);
+    expect(saved()).not.toContainEqual(semToken);
+  });
+
+  it('adição que falha deixa tudo como estava; a que responde tira a ilegível', async () => {
+    const before = saved();
+    await expect(addServerWithRollback('http://vps:8765', 'novo', async () => { throw new Error('sem resposta'); }))
+      .rejects.toThrow('sem resposta');
+    expect(saved()).toEqual(before);
+
+    await addServerWithRollback('http://vps:8765', 'novo', async () => []);
+    expect(saved()).not.toContainEqual(semToken);
+    expect(saved()).toContainEqual(semId);
+  });
+
+  it('diz qual máquina e o campo, e o diário recebe uma vez só, sem nome nem token', () => {
+    const registrar = vi.fn();
+    configureDiag({ registrar, novoReq: () => '' });
+    try {
+      expect(convite.unreadServers()).toEqual([{ label: 'VPS', field: 'token' }, { label: 'Notebook', field: 'id' }]);
+      const semNome = { token: 'segredo', baseUrl: 7 };
+      store.set('cp_servers', JSON.stringify([S('a', 'http://casa:8765'), semNome, semToken]));
+      convite.listAllServers();
+      renameServer('a', 'Casa');
+      renameServer('a', 'Casa 2');
+      expect(registrar).toHaveBeenCalledTimes(1);
+      expect(registrar.mock.calls[0][0]).toMatchObject({ evento: 'servidores.cofre_falhou', detalhe: 'id, token' });
+      expect(JSON.stringify(registrar.mock.calls)).not.toMatch(/segredo|VPS/);
+    } finally {
+      configureDiag({ registrar: () => {}, novoReq: () => '' });
+    }
+  });
+
+  it('convite no mesmo endereço não apaga a máquina ilegível', () => {
+    convite.addInviteServer({ token: 'tg', session: 's1', owner: 'Ana', address: 'http://vps:8765' });
+    expect(saved()).toContainEqual(semToken);
+  });
+
+  it('JSON quebrado fica guardado inteiro, até na segunda vez, e sair apaga tudo', () => {
+    store.set('cp_servers', '[{"id":"a","token":"ta"');
+    addServer('http://nova:8765', 'novo');
+    expect(convite.listAllServers().map((s) => s.baseUrl)).toEqual(['http://nova:8765']);
+    store.set('cp_servers', '{"id":"b"}');
+    addServer('http://outra:8765', 'novo');
+    expect(JSON.parse(store.get('cp_servers_unread')!)).toEqual(['[{"id":"a","token":"ta"', '{"id":"b"}']);
+    convite.clearCredentials();
+    expect(store.size).toBe(0);
+  });
+});
+
 describe('entrada temporária de par externo', () => {
   const P = { id: 'pair-a', label: 'Par · Ana', baseUrl: 'https://ana.ts.net:8443', token: 'tp', invite: true, ephemeral: true };
   beforeEach(() => { store.clear(); convite.setEphemeralServers([]); });

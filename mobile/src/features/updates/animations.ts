@@ -25,6 +25,7 @@ import { AntigravityExtraAccountAnimation } from './AntigravityExtraAccountAnima
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
+import { WorkingOrbAnimation } from './WorkingOrbAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
 import { DrawerRedoAnimation } from './DrawerRedoAnimation';
@@ -70,6 +71,8 @@ import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
+import { CostsRenewalAnimation } from './CostsRenewalAnimation';
+import { CostsLimitAnimation } from './CostsLimitAnimation';
 import { CompanyConnectAnimation } from './CompanyConnectAnimation';
 import { VisualCardDismissAnimation } from './VisualCardDismissAnimation';
 import { VisualScreensAnimation } from './VisualScreensAnimation';
@@ -82,14 +85,22 @@ import { NewFolderRootAnimation } from './NewFolderRootAnimation';
 import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
 import { ApiKeysAnimation } from './ApiKeysAnimation';
 import { LoginExpiringAnimation } from './LoginExpiringAnimation';
+import { NewCoordinationAnimation } from './NewCoordinationAnimation';
+import { NightModeAnimation } from './NightModeAnimation';
 import { AssistantAnimation } from './AssistantAnimation';
+import { AgentCallAnimation, AgentNumberAnimation } from './AgentNumberAnimation';
+import { BenchAnimation } from './BenchAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
   'api-keys': ApiKeysAnimation,
   assistente: AssistantAnimation,
+  'numero-de-agente': AgentNumberAnimation,
+  'ligacao-do-assistente': AgentCallAnimation,
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
+  'custos-desde-renovacao': CostsRenewalAnimation,
+  'custos-limite-contas': CostsLimitAnimation,
   'assistente-motores': AssistantEnginesAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,
@@ -114,6 +125,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'cofre-de-senhas': VaultAnimation,
   'codex-atividade': CodexActivityAnimation,
   'compactar-parada': CompactIdleAnimation,
+  'bolinha-do-trabalho': WorkingOrbAnimation,
   'estilo-claude-desktop': DesktopToolLookAnimation,
   'etiquetas-maquina-conta': TagsPlateAnimation,
   'galeria-da-conversa': ConversationGalleryAnimation,
@@ -174,6 +186,9 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'nova-pasta-raiz': NewFolderRootAnimation,
   'pergunta-na-pilula': PendingQuestionPillAnimation,
   'aviso-login-vencendo': LoginExpiringAnimation,
+  'bancada-de-agentes': BenchAnimation,
+  'nova-coordenacao': NewCoordinationAnimation,
+  'modo-noite': NightModeAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

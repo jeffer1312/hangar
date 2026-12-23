@@ -89,7 +89,7 @@ pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBod
                 None if !identity::exists(&Local { home: &home(st), mux: &st.list.env().mux }, &target).await => {
                     return Err(format!("assistant_invalid_send_to: a sessão '{target}' não está viva nesta máquina (sessions)"));
                 }
-                None => {}
+                None => refuse_bench(st, &target).await?,
             }
             Some(target)
         }
@@ -125,14 +125,37 @@ fn agent_of(provider: Option<String>) -> Result<AgentProvider, String> {
 async fn peer_session_alive(st: &Arc<AppState>, peer: &str, name: &str) -> Result<(), String> {
     const WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
     match tokio::time::timeout(WAIT, st.peers.call(peer, reqwest::Method::GET, "/api/sessions", None)).await {
-        Ok(Ok(Some(Value::Array(rows)))) if rows.iter().any(|row| row["name"].as_str() == Some(name)) => Ok(()),
-        Ok(Ok(Some(Value::Array(_)))) => {
-            Err(format!("assistant_invalid_send_to: a sessão '{peer}::{name}' não está viva em {peer} (sessions)"))
-        }
+        Ok(Ok(Some(Value::Array(rows)))) => match rows.iter().find(|row| row["name"].as_str() == Some(name)) {
+            Some(row) if row["bench_env"].is_string() => Err(bench_refusal(&format!("{peer}::{name}"))),
+            Some(_) => Ok(()),
+            None => Err(format!("assistant_invalid_send_to: a sessão '{peer}::{name}' não está viva em {peer} (sessions)")),
+        },
         Ok(Ok(_)) => Err(format!("assistant_unavailable: {peer} respondeu sem a lista de sessões; abra uma sessão nova")),
         Ok(Err(error)) => Err(format!("assistant_unavailable: {peer} não respondeu ({}); abra uma sessão nova", error.text(peer))),
         Err(_) => Err(format!("assistant_unavailable: {peer} não respondeu em {} ms; abra uma sessão nova", WAIT.as_millis())),
     }
+}
+
+fn bench_refusal(target: &str) -> String {
+    format!("assistant_invalid_send_to: a sessão '{target}' é da bancada e só se acompanha; escolha outra")
+}
+
+/// Um recado no meio mudaria o que a bancada mede. Sem ler a marca não dá para saber, e o Mandar espera.
+///
+/// # Errors
+///
+/// `assistant_invalid_send_to` na sessão da bancada, `assistant_unavailable` com a marca que não se leu.
+pub(crate) async fn refuse_bench(st: &Arc<AppState>, target: &str) -> Result<(), String> {
+    let unread = |reason: String| format!("assistant_unavailable: não deu para conferir a sessão '{target}' ({reason}); tente de novo");
+    let bench = match target.split_once("::") {
+        Some((peer, name)) => super::followup::remote_rows(st, peer).await.map_err(|code| unread(code.to_owned()))?.iter().any(|row| row.name == name && row.bench_env.is_some()),
+        None => {
+            let (home, name) = (home(st), target.to_owned());
+            tokio::task::spawn_blocking(move || crate::session_write::relaunch::bench_env_checked(&home, &name)).await
+                .map_err(|error| unread(error.to_string()))?.map_err(|error| unread(error.to_string()))?.is_some()
+        }
+    };
+    if bench { Err(bench_refusal(target)) } else { Ok(()) }
 }
 
 /// A sessão que recebe o Mandar, `nome` desta máquina ou `servidor::nome` com o id do peer. Não confere se ela está
@@ -163,8 +186,15 @@ pub(crate) async fn session_target(st: &Arc<AppState>, raw: &str) -> Result<Stri
 }
 
 /// A conta desta máquina pelo nome que a lista mostra ou pelo identificador: Claude pelo rótulo ou pelo config dir,
-/// Codex pelo id (que é também o nome). Outro agente não escolhe conta.
+/// Codex pelo id (que é também o nome), Antigravity pelo id (`default` ou nome da conta adicional) ou pela pasta.
 async fn local_account(st: &Arc<AppState>, agent: AgentProvider, asked: &str) -> Result<String, String> {
+    if agent == AgentProvider::Antigravity {
+        return match crate::accounts::antigravity::resolve_account_arg(&st.accounts.env.home, asked) {
+            Ok(Some(dir)) => Ok(dir.to_string_lossy().into_owned()),
+            Ok(None) => Ok(crate::accounts::antigravity::DEFAULT_ID.to_owned()),
+            Err(error) => Err(format!("assistant_invalid_account: {error}")),
+        };
+    }
     let list = match agent {
         AgentProvider::Claude => {
             let accounts = st.accounts.clone();
@@ -186,14 +216,46 @@ async fn peer_account(st: &Arc<AppState>, peer: &str, agent: AgentProvider, aske
     let (path, fields) = match agent {
         AgentProvider::Claude => ("/api/claude-configs", ("path", "label")),
         AgentProvider::Codex => ("/api/codex-contas", ("id", "name")),
+        AgentProvider::Antigravity => ("/api/antigravity-contas", ("pasta", "id")),
         other => return Err(format!("assistant_invalid_account: o {} não escolhe conta; omita account", other.name())),
     };
     let list = match tokio::time::timeout(WAIT, st.peers.call(peer, reqwest::Method::GET, path, None)).await {
         Ok(Ok(Some(list @ Value::Array(_)))) => list,
+        Ok(Ok(Some(Value::Object(mut obj)))) if agent == AgentProvider::Antigravity => {
+            match obj.remove("contas") {
+                Some(list @ Value::Array(_)) => list,
+                _ => return Err(format!("assistant_unavailable: {peer} respondeu sem a lista de contas; omita account")),
+            }
+        }
         Ok(Ok(_)) => return Err(format!("assistant_unavailable: {peer} respondeu sem a lista de contas; omita account")),
         Ok(Err(error)) => return Err(format!("assistant_unavailable: {peer} não respondeu ({}); omita account", error.text(peer))),
         Err(_) => return Err(format!("assistant_unavailable: {peer} não respondeu em {} ms; omita account", WAIT.as_millis())),
     };
+    if agent == AgentProvider::Antigravity {
+        let rows = list.as_array().map(Vec::as_slice).unwrap_or_default();
+        let trimmed = asked.trim();
+        let stripped = trimmed.strip_prefix(hangar_antigravity::paths::ACCOUNT_PREFIX).unwrap_or(trimmed);
+        let wants_default = trimmed.eq_ignore_ascii_case(crate::accounts::antigravity::DEFAULT_ID)
+            || trimmed.eq_ignore_ascii_case("padrao")
+            || trimmed.eq_ignore_ascii_case("padrão");
+        if wants_default {
+            return Ok(crate::accounts::antigravity::DEFAULT_ID.to_owned());
+        }
+        for row in rows {
+            let id = row["id"].as_str().unwrap_or_default();
+            let pasta = row["pasta"].as_str().unwrap_or_default();
+            let is_default = row["padrao"] == true;
+            if id.eq_ignore_ascii_case(trimmed)
+                || id.eq_ignore_ascii_case(stripped)
+                || (!pasta.is_empty() && pasta == trimmed)
+            {
+                return Ok(if is_default { crate::accounts::antigravity::DEFAULT_ID.to_owned() } else { pasta.to_owned() });
+            }
+        }
+        let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+        let avail = if ids.is_empty() { crate::accounts::antigravity::DEFAULT_ID.to_owned() } else { ids.join(", ") };
+        return Err(format!("assistant_invalid_account: conta '{trimmed}' não existe no Antigravity de {peer} — disponíveis: {avail}"));
+    }
     account_in(&list, fields, agent, asked, &format!("de {peer}"))
 }
 

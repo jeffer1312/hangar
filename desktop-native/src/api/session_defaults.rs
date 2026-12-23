@@ -57,6 +57,27 @@ impl Api {
         Ok(selection.options)
     }
 
+    /// Lê a flag Beta "Nova coordenação" do servidor (`/api/coordination/beta`); 404 em servidor antigo = desligado.
+    pub async fn read_coordination_beta(&self) -> Result<bool, Failure> {
+        match self.server_read(&["coordination", "beta"], &[], 10).await {
+            Ok(value) => value["enabled"].as_bool().ok_or_else(|| Failure::local("invalid_response")),
+            Err(failure) if failure.status == Some(404) => Ok(false),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// Grava a flag Beta "Nova coordenação" no servidor (`PUT /api/coordination/beta`).
+    pub async fn save_coordination_beta(&self, enabled: bool) -> Result<bool, Failure> {
+        let value = self.server_send_query(
+            reqwest::Method::PUT,
+            &["coordination", "beta"],
+            &[],
+            Some(json!({"enabled": enabled})),
+            10,
+        ).await?;
+        value["enabled"].as_bool().ok_or_else(|| Failure::local("invalid_response"))
+    }
+
     async fn import_session_default_entries(&self, entries: Vec<(String, Choice)>) -> Result<(), Failure> {
         let mut first_error = None;
         for (scope, choice) in entries {

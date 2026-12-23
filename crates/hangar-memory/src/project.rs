@@ -3,13 +3,14 @@
 
 mod origin;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use hangar_core::fs::{atomic_write, read_replaced};
+use hangar_core::path_markers::HEAVY_DIRS;
 use serde::{Deserialize, Serialize};
 
 use crate::store::{Store, private_directory, reject_symlink, slugify};
@@ -18,6 +19,9 @@ use crate::{Error, fingerprint};
 type Bindings = BTreeMap<String, String>;
 
 const PROJECTS_REGISTRY: &str = ".hangar-projects.json";
+/// Até onde a varredura das pastas escolhidas desce, e quantos repositórios ela consulta no Git.
+const SCAN_DEPTH: usize = 3;
+const SCAN_REPOS: usize = 512;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct ProjectRecord {
@@ -43,14 +47,19 @@ pub struct ProjectInfo {
 ///
 /// Recusa diretório inválido, Git ilegível, vínculo corrompido ou incompatível.
 pub fn resolve(memory_root: &Path, cwd: &Path) -> Result<String, Error> {
+    locate(memory_root, cwd).map(|(id, _)| id)
+}
+
+/// O id e a raiz do projeto, com uma só consulta da raiz ao Git.
+fn locate(memory_root: &Path, cwd: &Path) -> Result<(String, PathBuf), Error> {
     let cwd = directory(cwd)?;
     let local = local_key(&cwd)?;
     let bindings = read_bindings(memory_root)?;
     match (git_root(&cwd)?, bindings.get(&local)) {
-        (None, Some(target)) => Ok(target.clone()),
-        (None, None) => Ok(local),
+        (None, Some(target)) => Ok((target.clone(), cwd)),
+        (None, None) => Ok((local, cwd)),
         (Some(_), Some(_)) => Err(Error::Conflict),
-        (Some(root), None) => git_key(&root, &bindings),
+        (Some(root), None) => Ok((git_key(&root, &bindings)?, root)),
     }
 }
 
@@ -246,10 +255,12 @@ fn label_of(base: &Path) -> String {
 /// Rótulo e pasta do projeto que o cwd indica; a pasta só quando existe e é texto válido.
 fn hint_from_cwd(cwd: &Path) -> (String, Option<String>) {
     let base = project_root(cwd);
-    // Sem o prefixo \\?\ que o canonicalize põe no Windows.
-    let path = (base.is_dir() && base.to_str().is_some())
-        .then(|| hangar_core::account_env::display_account_path(&base));
-    (label_of(&base), path)
+    (label_of(&base), recorded_path(&base))
+}
+
+/// A raiz como o registro a grava, sem o prefixo \\?\ que o canonicalize põe no Windows.
+fn recorded_path(base: &Path) -> Option<String> {
+    (base.is_dir() && base.to_str().is_some()).then(|| hangar_core::account_env::display_account_path(base))
 }
 
 /// Abre o `Store` de um projeto resolvendo sua pasta legível em `<private_root>/<projeto>/`.
@@ -438,10 +449,46 @@ fn read_registry(private: &Path) -> Result<BTreeMap<String, ProjectRecord>, Erro
     let path = private.join(PROJECTS_REGISTRY);
     reject_symlink(&path)?;
     match fs::read(&path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Ok(bytes) => {
+            let (registry, whole) = parse_registry(&bytes);
+            if !whole && hangar_core::warn_limit::allow(None, "memory_projects_unreadable") {
+                tracing::warn!(code = "memory_projects_unreadable", entries = registry.len(), "registro de projetos ilegível; só as entradas boas valem até a próxima gravação");
+            }
+            Ok(registry)
+        }
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// As entradas que ainda se entendem e se o arquivo inteiro se entende. A que falta volta pelo
+/// `project.json` da pasta: o registro ruim não para os projetos que não dependem dele.
+fn parse_registry(bytes: &[u8]) -> (BTreeMap<String, ProjectRecord>, bool) {
+    if let Ok(registry) = serde_json::from_slice(bytes) {
+        return (registry, true);
+    }
+    let entries: BTreeMap<String, serde_json::Value> = serde_json::from_slice(bytes).unwrap_or_default();
+    let readable = entries
+        .into_iter()
+        .filter_map(|(id, value)| Some((id, serde_json::from_value(value).ok()?)))
+        .collect();
+    (readable, false)
+}
+
+/// Copia para o lado o registro que não se entende por inteiro, antes de outro ser gravado no lugar
+/// dele. O original não sai do caminho: uma queda no meio deixaria a memória sem registro nenhum.
+fn copy_registry_aside(path: &Path) -> Result<(), Error> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) if parse_registry(&bytes).1 => return Ok(()),
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    // O nome vem do conteúdo: repetir a gravação que falhou não junta cópias iguais.
+    let copy = path.with_file_name(format!("{PROJECTS_REGISTRY}.unreadable-{}", &fingerprint(&bytes)[..8]));
+    atomic_write(&copy, &bytes)?;
+    tracing::warn!(code = "memory_projects_set_aside", "registro de projetos ilegível guardado ao lado antes de gravar outro");
+    Ok(())
 }
 
 fn write_registry(
@@ -452,7 +499,167 @@ fn write_registry(
     let path = private.join(PROJECTS_REGISTRY);
     reject_symlink(&path)?;
     let data = serde_json::to_vec_pretty(registry).map_err(|_| Error::Unavailable)?;
+    copy_registry_aside(&path)?;
     atomic_write(&path, &data)?;
+    Ok(())
+}
+
+/// Projetos do registro ainda sem pasta (as camadas nunca têm uma) e as pastas que ele já conhece.
+#[derive(Debug, Default)]
+pub struct Unlocated {
+    pub ids: BTreeSet<String>,
+    known: HashMap<PathBuf, String>,
+}
+
+/// O que a varredura das pastas precisa saber do registro, lido sob a trava da memória.
+///
+/// # Errors
+/// Retorna erro se a raiz de memória for inválida ou inacessível.
+pub fn unlocated(memory_root: &Path) -> Result<Unlocated, Error> {
+    let private = crate::settings::private_root(memory_root)?;
+    let mut out = Unlocated::default();
+    for (id, rec) in read_registry(&private)? {
+        if let Some(path) = rec.path {
+            out.known.insert(path.into(), id);
+        } else if crate::layer::Layer::from_id(&id).is_none() {
+            out.ids.insert(id);
+        }
+    }
+    Ok(out)
+}
+
+/// A pasta de cada projeto procurado e o que a varredura não conseguiu ler.
+#[derive(Debug, Default)]
+pub struct FolderScan {
+    pub paths: BTreeMap<String, String>,
+    /// A pasta ou o repositório pulado e a causa.
+    pub failed: Vec<(PathBuf, String)>,
+    pub truncated: bool,
+}
+
+/// Procura em `folders` as pastas dos projetos `wanted`, com o mesmo id e a mesma pasta que uma
+/// sessão aberta neles gravaria. Só lê: roda fora da trava da memória, porque chama o Git por repositório.
+pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &Unlocated) -> FolderScan {
+    let mut scan = FolderScan::default();
+    let bindings = match read_bindings(memory_root) {
+        Ok(bindings) => bindings,
+        Err(error) => {
+            scan.failed.push((memory_root.join("bindings.json"), error.to_string()));
+            return scan;
+        }
+    };
+    // Pasta vinculada só serve ao alvo que a varredura não achar.
+    let mut bound = BTreeMap::new();
+    let mut seen = HashSet::new();
+    let mut repos = 0;
+    let mut queue: VecDeque<(PathBuf, usize)> = folders.iter().map(|folder| (folder.into(), 0)).collect();
+    while let Some((dir, depth)) = queue.pop_front() {
+        if scan.paths.len() == wanted.ids.len() {
+            break;
+        }
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let real = match dir.canonicalize() {
+            Ok(real) => real,
+            Err(error) => {
+                scan.failed.push((dir, error.to_string()));
+                continue;
+            }
+        };
+        // Caminho que não é texto fica com chave vazia: nenhum projeto tem esse id.
+        let local = local_key(&real).unwrap_or_default();
+        if fs::symlink_metadata(dir.join(".git")).is_err() {
+            if let Some(path) = recorded_path(&real) {
+                if wanted.ids.contains(&local) {
+                    scan.paths.insert(local, path);
+                } else if let Some(target) = bindings.get(&local).filter(|target| wanted.ids.contains(*target)) {
+                    bound.entry(target.clone()).or_insert(path);
+                }
+            }
+        // Gravada pela chave da pasta, ela pode ter ganhado um `origin` depois, que muda o id.
+        } else if wanted.known.get(&dir).is_none_or(|id| *id == local) {
+            if repos == SCAN_REPOS {
+                scan.truncated = true;
+                break;
+            }
+            repos += 1;
+            match locate(memory_root, &dir) {
+                Ok((id, _)) if !wanted.ids.contains(&id) => {}
+                Ok((id, root)) => match recorded_path(&root) {
+                    Some(path) => {
+                        scan.paths.entry(id).or_insert(path);
+                    }
+                    None => scan.failed.push((dir.clone(), Error::UnknownProject.to_string())),
+                },
+                Err(error) => scan.failed.push((dir.clone(), error.to_string())),
+            }
+        }
+        if depth == SCAN_DEPTH {
+            continue;
+        }
+        queue.extend(subfolders(&dir, &mut scan.failed).into_iter().map(|child| (child, depth + 1)));
+    }
+    for (id, path) in bound {
+        scan.paths.entry(id).or_insert(path);
+    }
+    scan
+}
+
+/// O que não abre vai para `failed`; as outras subpastas seguem.
+fn subfolders(dir: &Path, failed: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            failed.push((dir.to_path_buf(), error.to_string()));
+            return out;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                // A listagem parou aqui: insistir nela pode devolver o mesmo erro sem fim.
+                failed.push((dir.to_path_buf(), error.to_string()));
+                break;
+            }
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "target" || HEAVY_DIRS.contains(&&*name) {
+            continue;
+        }
+        // O tipo da entrada não segue atalho: pasta apontada por um fica de fora.
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => out.push(entry.path()),
+            Ok(_) => {}
+            Err(error) => failed.push((entry.path(), error.to_string())),
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Grava as pastas achadas só nos registros que existem e continuam sem uma.
+///
+/// # Errors
+/// Retorna erro se o registro não puder ser lido ou gravado.
+pub fn fill_paths(memory_root: &Path, paths: &BTreeMap<String, String>) -> Result<(), Error> {
+    let private = crate::settings::private_root(memory_root)?;
+    let mut registry = read_registry(&private)?;
+    let mut changed = false;
+    for (id, rec) in &mut registry {
+        if rec.path.is_none()
+            && let Some(path) = paths.get(id)
+        {
+            rec.path = Some(path.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        write_registry(&private, &registry)?;
+    }
     Ok(())
 }
 
@@ -512,7 +719,13 @@ fn root_index_lists(private: &Path, dir: &str) -> bool {
 /// primeiro erro de leitura: uma pasta ilegível não esconde as que foram identificadas.
 type Found = (Vec<(String, Option<String>)>, Option<Error>);
 
-fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
+fn dirs_of(
+    private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
+    project_id: &str,
+) -> Result<Found, Error> {
+    // A ilegível que o registro já dá a outro projeto ou camada não pode ser deste.
+    let owned = |name: &str| registry.iter().any(|(id, rec)| id != project_id && rec.dir == name);
     let entries = match fs::read_dir(private) {
         Ok(entries) => entries,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
@@ -536,6 +749,7 @@ fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
         match read_dir_project_meta(&entry.path()) {
             Ok(Some((id, label))) if id == project_id => found.push((name, label)),
             Ok(_) => {}
+            Err(_) if owned(&name) => {}
             Err(err) => {
                 unreadable.get_or_insert(err);
             }
@@ -547,9 +761,10 @@ fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
 // Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
 fn bundle_by_meta(
     private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
     project_id: &str,
 ) -> Result<Option<(String, Option<String>)>, Error> {
-    let (found, unreadable) = dirs_of(private, project_id)?;
+    let (found, unreadable) = dirs_of(private, registry, project_id)?;
     if let Some(err) = unreadable {
         return Err(err);
     }
@@ -600,7 +815,7 @@ fn resolve_project_location(
         return Ok((dir, Some(existing.label)));
     }
 
-    if let Some((dir_name, meta_label)) = bundle_by_meta(private, project_id)? {
+    if let Some((dir_name, meta_label)) = bundle_by_meta(private, &registry, project_id)? {
         let label = meta_label
             .or_else(|| hint_label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
             .unwrap_or_else(|| dir_name.clone());
@@ -709,7 +924,7 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
             }
         }
     }
-    let (found, scan_error) = dirs_of(private, project_id)?;
+    let (found, scan_error) = dirs_of(private, &registry, project_id)?;
     let unreadable = unreadable.or(scan_error);
     dirs.extend(found.into_iter().map(|(name, _)| name));
     dirs.sort();
@@ -727,7 +942,7 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
     if let Some(err) = unreadable {
         return Err(err);
     }
-    // Só regrava o índice quando o registro muda: um registro ilegível é lido vazio e apagaria o índice inteiro.
+    // Só regrava o índice quando o registro muda: um registro ilegível é lido sem as entradas ruins e tiraria do índice os projetos delas.
     // O índice vai antes: se ele falha, a entrada que fica no registro faz a próxima volta tentar de novo.
     if registry.remove(project_id).is_some() {
         write_root_index(private, &registry)?;

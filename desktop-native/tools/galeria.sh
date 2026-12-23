@@ -17,7 +17,10 @@ usage() {
 Uso: desktop-native/tools/galeria.sh <tela> [opções]
 
 Telas disponíveis:
-  instalador    Assistente de instalação (todos os estados + comparação com o mock)
+  instalador       Assistente de instalação (todos os estados + comparação com o mock)
+  assistant-cards  Painel de cartões abertos do Assistente (lista, seleção, Desfazer e vazio)
+  costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
+  new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -33,6 +36,7 @@ Variáveis de ambiente:
   GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
   GALERIA_WIDTH       Largura da janela (padrão: 1280)
   GALERIA_HEIGHT      Altura da janela (padrão: 760)
+  GALERIA_LOOK        Pasta de configuração do app de onde copiar tema e fundo (só new-chat)
 EOF
 }
 
@@ -167,6 +171,7 @@ STAGE_MON=""
 STAGE_WS=""
 ACTIVE_PID=""
 REC_PID=""
+FIXTURE_PID=""
 TMP_ROOT=$(mktemp -d /tmp/galeria-work-XXXXXX)
 HYPR_LUA=0
 
@@ -199,6 +204,7 @@ cleanup() {
         done
         kill -9 "$ACTIVE_PID" 2>/dev/null || true
     fi
+    if [[ -n $FIXTURE_PID ]]; then kill "$FIXTURE_PID" 2>/dev/null || true; fi
     rm -rf "$TMP_ROOT"
 }
 trap cleanup EXIT INT TERM
@@ -354,6 +360,11 @@ run_instalador() {
     # Passo A: invalida mocks anteriores na saída (mudança de --mock, pasta ou dimensões) e gera/copia os atuais.
     local t0 t1
     t0=$(date +%s%3N)
+    mkdir -p "$OUT_DIR"
+    if [[ -n $mock_dir && $(cd -- "$mock_dir" && pwd -P) == $(cd -- "$OUT_DIR" && pwd -P) ]]; then
+        echo "galeria: --mock e --out são a mesma pasta; a limpeza apagaria os prints de referência" >&2
+        exit 2
+    fi
     rm -f "$OUT_DIR"/mock-*.png
     local chrome=""
     if [[ -n $mock_html ]]; then
@@ -458,9 +469,238 @@ run_instalador() {
 
     # Passo D: quando gravou vídeos curtos, junta apenas os estados selecionados nesta rodada num vídeo compilado.
     local compiled_video=""
-    if ((DO_VIDEO && ${#selected_states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
-        compiled_video="$OUT_DIR/${SCREEN}-galeria.mp4"
-        python3 - "$OUT_DIR" "$compiled_video" "${selected_states[@]}" <<'PY'
+    compiled_video=$(compile_gallery_video "${selected_states[@]}")
+
+    local total_ms=$(($(date +%s%3N) - T_START))
+    echo ""
+    echo "=== Galeria '$SCREEN' concluída ==="
+    echo "Pasta: $OUT_DIR"
+    LC_ALL=C printf "Tempos: build=%.1fs | mock=%.1fs | captura=%.1fs | folhas=%.1fs | TOTAL=%.1fs\n" \
+        "$(LC_ALL=C awk "BEGIN{print $T_BUILD_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_MOCK_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_CAP_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_SHEET_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $total_ms/1000}")"
+    if [[ -n $compiled_video && -s $compiled_video ]]; then
+        echo "Vídeo compilado:"
+        echo "  $compiled_video"
+    fi
+    echo "Folhas:"
+    for s in "${sheets[@]}"; do echo "  $s"; done
+}
+
+run_assistant_cards() {
+    # Formato: "estado_app:preview_name:settle_ms"
+    local specs=(
+        "open:assistant-cards:3600"
+        "selected:assistant-cards-selected:3600"
+        "undo:assistant-cards-undo:3600"
+        "empty:assistant-cards-empty:3600"
+    )
+
+    local mock_dir=""
+    if [[ -n $MOCK_SRC ]]; then
+        if [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
+        else echo "galeria: --mock precisa ser pasta para assistant-cards: $MOCK_SRC" >&2; exit 2; fi
+    elif [[ -d "$REPO_ROOT/desktop-native/mocks/assistant-cards" ]]; then
+        mock_dir="$REPO_ROOT/desktop-native/mocks/assistant-cards"
+    fi
+
+    local t0 t1
+    t0=$(date +%s%3N)
+    mkdir -p "$OUT_DIR"
+    if [[ -n $mock_dir && $(cd -- "$mock_dir" && pwd -P) == $(cd -- "$OUT_DIR" && pwd -P) ]]; then
+        echo "galeria: --mock e --out são a mesma pasta" >&2
+        exit 2
+    fi
+    rm -f "$OUT_DIR"/mock-*.png
+    if [[ -n $mock_dir ]]; then
+        for spec in "${specs[@]}"; do
+            IFS=: read -r st _ _ <<<"$spec"
+            state_selected "$st" || continue
+            if [[ -f "$mock_dir/${st}.png" ]]; then
+                cp "$mock_dir/${st}.png" "$OUT_DIR/mock-${st}.png"
+            elif [[ -f "$mock_dir/mock-${st}.png" ]]; then
+                cp "$mock_dir/mock-${st}.png" "$OUT_DIR/mock-${st}.png"
+            fi
+        done
+    fi
+    t1=$(date +%s%3N)
+    T_MOCK_MS=$((t1 - t0))
+
+    t0=$(date +%s%3N)
+    setup_hypr_stage
+    local paired=() extras=() all_app=() selected_states=()
+    for spec in "${specs[@]}"; do
+        IFS=: read -r st preview settle <<<"$spec"
+        state_selected "$st" || continue
+        selected_states+=("$st")
+        echo "galeria: capturando estado '$st'..."
+        capture_app_state "$st" "HANGAR_NATIVE_PREVIEW='$preview'" "$settle"
+        all_app+=("$OUT_DIR/$st.png")
+        if [[ -s "$OUT_DIR/mock-${st}.png" ]]; then
+            paired+=("$OUT_DIR/mock-${st}.png" "$OUT_DIR/$st.png")
+        else
+            extras+=("$OUT_DIR/$st.png")
+        fi
+    done
+    t1=$(date +%s%3N)
+    T_CAP_MS=$((t1 - t0))
+
+    t0=$(date +%s%3N)
+    local sheets=()
+    local i=0 idx=1
+    while ((i < ${#paired[@]})); do
+        local batch=("${paired[@]:i:4}")
+        local generated
+        generated=$(folha "${batch[@]}" -o "$OUT_DIR")
+        local dest="$OUT_DIR/folha-comparacao-$(printf '%02d' "$idx").png"
+        mv "$generated" "$dest"
+        sheets+=("$dest")
+        i=$((i + 4))
+        idx=$((idx + 1))
+    done
+    if ((${#all_app[@]} > 0)); then
+        local gen_app
+        gen_app=$(folha "${all_app[@]}" -o "$OUT_DIR")
+        local k=1
+        while IFS= read -r f; do
+            [[ -n $f ]] || continue
+            local dest="$OUT_DIR/folha-app-$(printf '%02d' "$k").png"
+            mv "$f" "$dest"
+            sheets+=("$dest")
+            k=$((k + 1))
+        done <<<"$gen_app"
+    fi
+    t1=$(date +%s%3N)
+    T_SHEET_MS=$((t1 - t0))
+
+    local compiled_video=""
+    compiled_video=$(compile_gallery_video "${selected_states[@]}")
+
+    local total_ms=$(($(date +%s%3N) - T_START))
+    echo ""
+    echo "=== Galeria '$SCREEN' concluída ==="
+    echo "Pasta: $OUT_DIR"
+    LC_ALL=C printf "Tempos: build=%.1fs | mock=%.1fs | captura=%.1fs | folhas=%.1fs | TOTAL=%.1fs\n" \
+        "$(LC_ALL=C awk "BEGIN{print $T_BUILD_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_MOCK_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_CAP_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_SHEET_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $total_ms/1000}")"
+    if [[ -n $compiled_video && -s $compiled_video ]]; then
+        echo "Vídeo compilado:"
+        echo "  $compiled_video"
+    fi
+    echo "Folhas:"
+    for s in "${sheets[@]}"; do echo "  $s"; done
+}
+
+run_costs() {
+    # Formato: "estado_app|variáveis do app|settle_ms"
+    local specs=(
+        "renovacao|HANGAR_NATIVE_OPEN=costs-renewal|3500"
+        "semana|HANGAR_NATIVE_OPEN=costs-renewal HANGAR_NATIVE_COSTS_SCROLL=520|3500"
+        "semana-tokens|HANGAR_NATIVE_OPEN=costs-renewal HANGAR_NATIVE_COSTS_SCROLL=520 HANGAR_NATIVE_COSTS_WEEK=tokens|3500"
+        "semana-media|HANGAR_NATIVE_OPEN=costs-renewal HANGAR_NATIVE_COSTS_SCROLL=520 HANGAR_NATIVE_COSTS_WEEK=media|3500"
+        "periodo|HANGAR_NATIVE_OPEN=costs|3000"
+        "quem|HANGAR_NATIVE_OPEN=costs HANGAR_NATIVE_COSTS_SCROLL=1500|3000"
+        "limite-contas|HANGAR_NATIVE_OPEN=costs HANGAR_NATIVE_COSTS_SCROLL=fim HANGAR_NATIVE_COSTS_WEEK=limite|3500"
+        "novidade|HANGAR_NATIVE_PREVIEW=custos-desde-renovacao HANGAR_NATIVE_REDUCE_MOTION=1|6000"
+    )
+    local fixture_args=()
+    run_fixture_screen costs_fixture.py "${specs[@]}"
+}
+
+run_new_chat() {
+    local fixture_args=() specs=() st
+    [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
+    for st in ready copy taken folder branch account; do specs+=("$st|HANGAR_NATIVE_OPEN=new-chat:$st|4000"); done
+    run_fixture_screen new_chat_fixture.py "${specs[@]}"
+}
+
+# Captura uma tela servida por dados falsos: o script da fixture (com os `fixture_args` de quem chama) e os estados.
+run_fixture_screen() {
+    local fixture=$1
+    shift
+    local specs=("$@")
+    local fixture_dir="$TMP_ROOT/$SCREEN-fixture"
+    mkdir -p "$fixture_dir"
+    python3 -I "$SCRIPT_DIR/$fixture" --dir "$fixture_dir" "${fixture_args[@]}" >"$fixture_dir/out.json" &
+    FIXTURE_PID=$!
+    local deadline=$((SECONDS + 10))
+    until [[ -s "$fixture_dir/out.json" ]]; do
+        ((SECONDS < deadline)) || { echo "galeria: $fixture não subiu" >&2; return 1; }
+        sleep 0.1
+    done
+
+    local mock_dir=""
+    if [[ -n $MOCK_SRC ]]; then
+        if [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
+        else echo "galeria: --mock precisa ser pasta para $SCREEN: $MOCK_SRC" >&2; return 2; fi
+    elif [[ -d "$REPO_ROOT/desktop-native/mocks/$SCREEN" ]]; then
+        mock_dir="$REPO_ROOT/desktop-native/mocks/$SCREEN"
+    fi
+
+    local t0 t1
+    t0=$(date +%s%3N)
+    setup_hypr_stage
+    local all_app=() selected_states=() paired=()
+    for spec in "${specs[@]}"; do
+        IFS='|' read -r st app_env settle <<<"$spec"
+        state_selected "$st" || continue
+        selected_states+=("$st")
+        echo "galeria: capturando estado '$st'..."
+        capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' $app_env" "$settle"
+        all_app+=("$OUT_DIR/$st.png")
+        if [[ -n $mock_dir && -f "$mock_dir/$st.png" ]]; then
+            cp "$mock_dir/$st.png" "$OUT_DIR/mock-$st.png"
+            paired+=("$OUT_DIR/mock-$st.png" "$OUT_DIR/$st.png")
+        elif [[ -n $mock_dir ]]; then
+            echo "galeria: sem mock para '$st' em $mock_dir; fica só na folha do app" >&2
+        fi
+    done
+    t1=$(date +%s%3N)
+    T_CAP_MS=$((t1 - t0))
+
+    t0=$(date +%s%3N)
+    local sheets=()
+    local i=0
+    while ((i < ${#paired[@]})); do
+        local generated
+        generated=$(folha "${paired[@]:i:4}" -o "$OUT_DIR")
+        local dest="$OUT_DIR/folha-comparacao-$(printf '%02d' $((i / 4 + 1))).png"
+        mv "$generated" "$dest"
+        sheets+=("$dest")
+        i=$((i + 4))
+    done
+    if ((${#all_app[@]} > 0)); then
+        local generated k=1
+        generated=$(folha "${all_app[@]}" -o "$OUT_DIR")
+        while IFS= read -r f; do
+            [[ -n $f ]] || continue
+            local dest="$OUT_DIR/folha-app-$(printf '%02d' "$k").png"
+            mv "$f" "$dest"
+            sheets+=("$dest")
+            k=$((k + 1))
+        done <<<"$generated"
+    fi
+    t1=$(date +%s%3N)
+    T_SHEET_MS=$((t1 - t0))
+    compile_gallery_video "${selected_states[@]}" >/dev/null || true
+
+    echo ""
+    echo "=== Galeria '$SCREEN' concluída ==="
+    echo "Pasta: $OUT_DIR"
+    echo "Folhas:"
+    for s in "${sheets[@]}"; do echo "  $s"; done
+}
+
+compile_gallery_video() {
+    local states=("$@")
+    if ((DO_VIDEO && ${#states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
+        local dest="$OUT_DIR/${SCREEN}-galeria.mp4"
+        python3 - "$OUT_DIR" "$dest" "${states[@]}" <<'PY' || return $?
 import sys, pathlib, subprocess
 out_dir = pathlib.Path(sys.argv[1])
 dest = pathlib.Path(sys.argv[2])
@@ -490,29 +730,16 @@ if segs:
     for s in segs:
         s.unlink(missing_ok=True)
 PY
+        echo "$dest"
     fi
-
-    local total_ms=$(($(date +%s%3N) - T_START))
-    echo ""
-    echo "=== Galeria '$SCREEN' concluída ==="
-    echo "Pasta: $OUT_DIR"
-    LC_ALL=C printf "Tempos: build=%.1fs | mock=%.1fs | captura=%.1fs | folhas=%.1fs | TOTAL=%.1fs\n" \
-        "$(LC_ALL=C awk "BEGIN{print $T_BUILD_MS/1000}")" \
-        "$(LC_ALL=C awk "BEGIN{print $T_MOCK_MS/1000}")" \
-        "$(LC_ALL=C awk "BEGIN{print $T_CAP_MS/1000}")" \
-        "$(LC_ALL=C awk "BEGIN{print $T_SHEET_MS/1000}")" \
-        "$(LC_ALL=C awk "BEGIN{print $total_ms/1000}")"
-    if [[ -n $compiled_video && -s $compiled_video ]]; then
-        echo "Vídeo compilado:"
-        echo "  $compiled_video"
-    fi
-    echo "Folhas:"
-    for s in "${sheets[@]}"; do echo "  $s"; done
 }
 
 case "$SCREEN" in
     instalador) run_instalador ;;
+    assistant-cards) run_assistant_cards ;;
+    costs) run_costs ;;
+    new-chat) run_new_chat ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, new-chat)" >&2
         exit 2 ;;
 esac

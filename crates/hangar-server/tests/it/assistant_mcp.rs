@@ -4,11 +4,17 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use hangar_api::assistant::{CardBody, RoundTrigger};
+use chrono::{TimeZone, Utc};
+use futures_util::future::BoxFuture;
+use hangar_api::assistant::{CardBody, CardState, FollowUpEvent, MessageKind, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_assistant::NewFollowUp;
 use hangar_integrations::{
     AuthConfig, IntegrationConfig, MemoryKeyStore, PermissionPolicy, Transport, config_fingerprint,
     format_arguments_preview,
 };
+use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
+use hangar_server::claude_p::Output;
+use hangar_server::dream::cli::Failure;
 use hangar_server::integrations::IntegrationsService;
 use hangar_server::routes::{AppState, router};
 use rmcp::model::{
@@ -449,6 +455,31 @@ async fn assistant_approving_a_hangar_card_runs_the_tool() {
     scene.shutdown().await;
 }
 
+/// A que não se leu no catálogo aparece com o motivo, e as outras seguem; a que o dono tirou do Assistente, nem isso.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_lists_the_unreadable_integration_with_its_reason() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let path = scene.state.integrations.registry.path().to_owned();
+    let mut catalog: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    catalog["integrations"].as_array_mut().unwrap().extend([json!({"id": "quebrada", "name": "Quebrada"}), json!({"id": "tirada", "name": "Tirada"})]);
+    std::fs::write(&path, catalog.to_string()).unwrap();
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    store.save_settings(hangar_api::assistant::Settings { excluded_integrations: vec!["tirada".into()], ..store.settings().unwrap() }, now).unwrap();
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+
+    let listed = success(&round.call("integrations_list", json!({})).await);
+    let by_id = |id: &str| listed["integrations"].as_array().unwrap().iter().find(|i| i["id"] == id);
+    assert_eq!(by_id("gh").unwrap()["available"], true, "{listed}");
+    let broken = by_id("quebrada").unwrap();
+    assert_eq!((&broken["name"], &broken["available"]), (&json!("Quebrada"), &json!(false)));
+    assert!(broken["reason"].as_str().unwrap().starts_with("integration_unreadable:"), "{listed}");
+    assert!(by_id("tirada").is_none(), "{listed}");
+    scene.shutdown().await;
+}
+
 /// A integração que o dono tirou do Assistente não aparece na lista da rodada nem atende chamada.
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_mcp_skips_integrations_the_owner_excluded() {
@@ -516,5 +547,231 @@ async fn assistant_mcp_tracks_pendings_and_posts_them() {
     hangar["kind"] = json!("hangar");
     hangar["key"] = json!("hangar:barra");
     assert!(failure(&round.call("assistant_pending_track", hangar).await).starts_with("assistant_pending_unwatched:"));
+    scene.shutdown().await;
+}
+
+/// Diário do Assistente: grava cartões automaticamente, busca sem contaminar a rodada e só marca
+/// leitura de terceiros quando `assistant_journal_read` abre um item marcado como tal.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_journal_tools_and_third_party_isolation() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    // A pasta da tarefa precisa existir na máquina; `/tmp` não existe no Windows.
+    let cwd = scene._dir.path().to_str().unwrap().to_owned();
+
+    // Rodada 1: lê integração (marca terceiros) e propõe tarefa -> diário registra com contains_third_party = true.
+    let t1 = scene.state.assistant.begin_round("r-third", RoundTrigger::Schedule);
+    let mut r1 = RoundClient::open(scene.addr, &t1).await;
+    let tools = r1.tools().await;
+    for name in ["assistant_journal_search", "assistant_journal_read", "assistant_journal_update"] {
+        assert!(tools.iter().any(|t| t == name), "falta tool {name}: {tools:?}");
+    }
+    let _ = success(&r1.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await);
+    let _ = success(&r1.call("assistant_suggest_task", json!({
+        "title": "Revisar issue do GitHub",
+        "context": "Pedido vindo de terceiro na issue #42",
+        "cwd": &cwd
+    })).await);
+    scene.state.assistant.end_round("r-third");
+
+    // Rodada 2 (limpa, do dono): grava um cartão limpo e busca o item de terceiros sem contaminar a rodada.
+    let t2 = scene.state.assistant.begin_round("r-clean", RoundTrigger::Owner);
+    let mut r2 = RoundClient::open(scene.addr, &t2).await;
+    let _ = success(&r2.call("assistant_suggest_task", json!({
+        "title": "Ajustar painel limpo",
+        "context": "Tarefa pedida direto pelo dono",
+        "cwd": &cwd
+    })).await);
+
+    let found_third = success(&r2.call("assistant_journal_search", json!({"query": "GitHub"})).await);
+    let items = found_third["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{found_third}");
+    assert_eq!(items[0]["contains_third_party"], json!(true));
+    assert!(items[0].get("target").is_none(), "busca não expõe target de terceiros: {found_third}");
+    assert!(items[0].get("outcome").is_none(), "busca não expõe outcome de terceiros: {found_third}");
+    let third_id = items[0]["id"].as_str().unwrap().to_owned();
+
+    // Atualizar o item de terceiros devolve apenas confirmação estruturada (sem findings/outcome/target anteriores) e não contamina a rodada.
+    let closed_third = success(&r2.call("assistant_journal_update", json!({
+        "id": third_id,
+        "status": "open"
+    })).await);
+    assert_eq!(closed_third["contains_third_party"], json!(true), "{closed_third}");
+    assert!(closed_third.get("outcome").is_none() && closed_third.get("findings").is_none() && closed_third.get("target").is_none(),
+        "update não expõe texto livre anterior: {closed_third}");
+
+    // Atualizar item limpo depois de `assistant_journal_search` e `assistant_journal_update` mantém `contains_third_party: false`.
+    let found_clean = success(&r2.call("assistant_journal_search", json!({"query": "painel limpo"})).await);
+    let clean_id = found_clean["items"][0]["id"].as_str().unwrap().to_owned();
+    let updated_clean = success(&r2.call("assistant_journal_update", json!({
+        "id": clean_id,
+        "findings": "Conferido pelo dono",
+        "next_step": "Aguardar aprovação"
+    })).await);
+    assert_eq!(updated_clean["contains_third_party"], json!(false), "busca/update no diário não contamina a rodada: {updated_clean}");
+
+    // Abrir o item de terceiros com `assistant_journal_read` traz o detalhe, avisa e contamina a rodada.
+    let opened = success(&r2.call("assistant_journal_read", json!({"id": third_id})).await);
+    assert_eq!(opened["contains_third_party"], json!(true), "{opened}");
+    assert!(opened["note"].as_str().unwrap_or_default().contains("terceiros"), "{opened}");
+
+    // Agora a rodada leu terceiros: atualização no diário propaga a marca e ação do Hangar vira cartão em vez de executar direto.
+    let tainted = success(&r2.call("assistant_journal_update", json!({
+        "id": clean_id,
+        "status": "done",
+        "findings": "Anotado depois de ler item de terceiros"
+    })).await);
+    assert_eq!(tainted["contains_third_party"], json!(true), "leitura de item de terceiros propaga marca: {tainted}");
+    let proposed = success(&r2.call("close_session", json!({"alvo": "sessao-qualquer"})).await);
+    assert!(proposed["card_id"].as_str().is_some(), "após ler diário com terceiros, close_session vira cartão: {proposed}");
+
+    scene.state.assistant.end_round("r-clean");
+    scene.shutdown().await;
+}
+
+/// Fatos duráveis em Conhecimento gravam sem `owner_request` apenas em rodada limpa (até 2 por rodada, sem duplicar);
+/// após ler terceiros (ou acima do limite) viram cartão que, ao ser aprovado pelo dono, grava na Memória.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_knowledge_memory_autonomous_when_clean_and_card_after_third_party() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    hangar_memory::settings::set(&scene.state.hangar_dir, true).unwrap();
+
+    // Rodada 1 (limpa): camada pessoal sem owner_request continua recusada; conhecimento grava direto até 2 vezes.
+    let t1 = scene.state.assistant.begin_round("r-mem-clean", RoundTrigger::Schedule);
+    let mut r1 = RoundClient::open(scene.addr, &t1).await;
+
+    let personal_denied = r1.call("assistant_memory_save", json!({
+        "title": "Preferência",
+        "body": "Nunca usar emojis."
+    })).await;
+    assert!(failure(&personal_denied).starts_with("assistant_memory_save_owner_only:"), "{personal_denied}");
+
+    let k1 = success(&r1.call("assistant_memory_save", json!({
+        "title": "Antigravity contas",
+        "body": "A conta secundária só abre sem terminal.",
+        "layer": "conhecimento"
+    })).await);
+    assert_eq!(k1["note"]["id"], json!("conhecimento:hangar/antigravity-contas"), "{k1}");
+
+    // Duplicata exata devolve unchanged e não consome o limite de 2 por rodada.
+    let k1_dup = success(&r1.call("assistant_memory_save", json!({
+        "title": "Antigravity contas",
+        "body": "A conta secundária só abre sem terminal.",
+        "layer": "conhecimento"
+    })).await);
+    assert_eq!(k1_dup["unchanged"], json!(true), "{k1_dup}");
+
+    let k2 = success(&r1.call("assistant_memory_save", json!({
+        "title": "Desktop Windows",
+        "body": "Máquina desktop usa psmux.",
+        "layer": "conhecimento"
+    })).await);
+    assert_eq!(k2["note"]["id"], json!("conhecimento:hangar/desktop-windows"), "{k2}");
+
+    // 3ª gravação autônoma na mesma rodada excede o limite e vira cartão de aprovação.
+    let k3_card = success(&r1.call("assistant_memory_save", json!({
+        "title": "Terceiro fato",
+        "body": "Excedeu o limite da rodada.",
+        "layer": "conhecimento"
+    })).await);
+    assert!(k3_card["card_id"].as_str().is_some(), "3ª gravação autônoma vira cartão: {k3_card}");
+    assert!(k3_card["note"].as_str().unwrap_or_default().contains("limite"), "{k3_card}");
+    scene.state.assistant.end_round("r-mem-clean");
+
+    // Rodada 2: após ler integração externa (terceiros), gravação em Conhecimento vira cartão — nunca grava direto.
+    let t2 = scene.state.assistant.begin_round("r-mem-third", RoundTrigger::Owner);
+    let mut r2 = RoundClient::open(scene.addr, &t2).await;
+    let _ = success(&r2.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await);
+    let proposed = success(&r2.call("assistant_memory_save", json!({
+        "title": "Fato após leitura externa",
+        "body": "Só entra na Memória depois de o dono aprovar.",
+        "layer": "conhecimento"
+    })).await);
+    let card_id = proposed["card_id"].as_str().expect("após terceiros vira cartão").to_owned();
+    assert!(proposed["note"].as_str().unwrap_or_default().contains("terceiros"), "{proposed}");
+    scene.state.assistant.end_round("r-mem-third");
+
+    // Aprovar o cartão grava a nota em Conhecimento e fecha o cartão como `sent`.
+    let resp = client()
+        .post(format!("http://{}/api/assistant/cards/{card_id}/approve", scene.addr))
+        .bearer_auth(OWNER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let approved: Value = resp.json().await.unwrap();
+    assert_eq!(approved["state"], json!("sent"), "{approved}");
+
+    // Confirma na camada Conhecimento que a nota aprovada foi realmente gravada.
+    let store = hangar_memory::layer::open(&scene.state.hangar_dir.join("memory"), hangar_memory::layer::Layer::Knowledge).unwrap();
+    let saved = store.read_hit("hangar/fato-apos-leitura-externa").unwrap();
+    assert_eq!(saved.note.body.trim(), "Só entra na Memória depois de o dono aprovar.");
+
+    scene.shutdown().await;
+}
+
+/// O modelo de uma rodada: faz as chamadas em ordem pelo token dela e guarda as respostas.
+struct Calls {
+    addr: SocketAddr,
+    calls: Vec<(&'static str, Value)>,
+    replies: Mutex<Vec<Value>>,
+}
+
+impl Executor for Calls {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            let mut round = RoundClient::open(self.addr, attempt.mcp.token).await;
+            for (tool, arguments) in &self.calls {
+                let reply = round.call(tool, arguments.clone()).await;
+                self.replies.lock().unwrap().push(reply);
+            }
+            let stdout = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":0.01}"#;
+            Ok(Output { code: 0, stdout: stdout.to_owned(), stderr: String::new() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+/// A rodada que acompanha uma sessão não liga nem abre urgência para o dono, só tem um cartão por sessão, e a que não
+/// escreve nada ainda conta que a sessão parou.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_followup_round_only_posts_and_proposes() {
+    let scene = Scene::new().await;
+    let now = Utc.with_ymd_and_hms(2026, 12, 21, 10, 0, 0).unwrap();
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
+    let follow = store.track_session(NewFollowUp { session: "fantasma".into(), ..NewFollowUp::default() }, now).unwrap().unwrap();
+    store.queue_followup(&follow.id, FollowUpEvent::Finished, "reply:1", true, now).unwrap();
+    let origin = RoundOrigin::SessionFollowUp { followup: follow.id.clone(), session: "fantasma".into(), event: FollowUpEvent::Finished };
+
+    let silent = Calls { addr: scene.addr, calls: Vec::new(), replies: Mutex::default() };
+    let round = run_round_from(&scene.state, &silent, RoundTrigger::Manual, None, Some(origin.clone()), now).await.unwrap();
+    assert_eq!(round.status, RoundStatus::Done);
+    let last = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!((last.kind, last.round.as_deref()), (MessageKind::System, Some(round.id.as_str())));
+    assert!(last.text.contains("fantasma"), "{}", last.text);
+
+    let urgent = json!({"key": "k", "kind": "hangar", "title": "t", "why": "w", "source": "hangar", "at": "2026-12-21T10:00:00Z", "urgent": true});
+    let send = |text: &str| json!({"alvo": "fantasma", "texto": text});
+    let acts = Calls {
+        addr: scene.addr,
+        calls: vec![("assistant_pending_track", urgent), ("send", send("um")), ("send", send("dois"))],
+        replies: Mutex::default(),
+    };
+    run_round_from(&scene.state, &acts, RoundTrigger::Manual, None, Some(origin), now).await.unwrap();
+    let replies = acts.replies.lock().unwrap().clone();
+    assert!(failure(&replies[0]).starts_with("assistant_followup_post_only:"), "{}", replies[0]);
+    let cards: Vec<String> = replies[1..].iter().map(|reply| success(reply)["card_id"].as_str().expect("sem sessão parada, vira cartão").to_owned()).collect();
+    let state = |id: &str| store.card(id).unwrap().state;
+    assert_eq!((state(&cards[0]), state(&cards[1])), (CardState::Hidden, CardState::Open), "o novo substitui o anterior");
+    assert_eq!(store.followup(&follow.id).unwrap().unwrap().resumes, 0, "cartão não gasta recado direto");
     scene.shutdown().await;
 }

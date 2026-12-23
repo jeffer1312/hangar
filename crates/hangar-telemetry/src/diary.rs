@@ -30,7 +30,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "integrations.oauth_pending_failed", "integrations.tools_refresh_failed", "js.erro", "js.fatal", "js.promessa", "leitura", "lista.abrir",
     "lista.falhou", "lista.identificador_falhou", "lista.par_ligar_falhou", "lista.pares_falhou", "lista.reconectar",
     "lista.retentativa", "lista.voltou", "login.camera_request_failed", "login.concluido", "login.falhou", "login.iniciado", "login.restaurado",
-    "login.validacao", "machines.request_failed", "machines.warning_unreadable", "rede.offline", "rede.voltou",
+    "login.validacao", "machines.request_failed", "machines.warning_unreadable", "night.opened", "night.seen_failed", "rede.offline", "rede.voltou",
     "rota.descoberta_falhou", "rota.escolhida", "rota.falhou", "rota.ouvinte_falhou", "servidor.checagem_falhou",
     "servidor.parado", "servidor.voltou", "servidores.cofre_falhou", "sse.abrir", "sse.caiu", "sse.conectou",
     "sse.mudo", "sse.quadro_falhou", "sse.reconectando", "sse.retentativa", "sse.voltou", "status.evento_invalido",
@@ -587,6 +587,22 @@ mod tests {
         let routes = API_ROUTES.iter().map(|(_, code)| *code).chain(CLIENT_READS.iter().map(|(_, _, code)| *code));
         for name in routes.chain(SERVER_CODES.iter().copied()).chain(ERROR_CLASSES.iter().copied()).chain(FAMILIES.iter().copied()) {
             assert!(crate::wire::is_name(name), "{name}");
+        }
+    }
+
+    /// A recusa da bancada chega ao diário pela causa: código que `http.rs` devolve e a lista não tem viraria `other`.
+    #[test]
+    fn bench_refusal_codes_keep_their_cause() {
+        let http = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-bench/src/http.rs");
+        let text = std::fs::read_to_string(&http).unwrap();
+        let codes: Vec<&str> = text.match_indices("\"bench_").filter_map(|(at, _)| {
+            let rest = &text[at + 1..];
+            let end = rest.find(|c: char| !(c.is_ascii_lowercase() || c == '_'))?;
+            rest[end..].starts_with('"').then(|| &rest[..end])
+        }).collect();
+        assert!(codes.len() > 10, "a varredura não achou os códigos: {codes:?}");
+        for code in codes {
+            assert_eq!(server_failure(code).0, code, "{code} fora de SERVER_CODES");
         }
     }
 

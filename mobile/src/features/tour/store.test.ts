@@ -20,7 +20,8 @@ vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.f
 vi.mock('@hangar/core', async (original) => ({ ...(await original<typeof import('@hangar/core')>()), tourProgressFor, registrarDiag: vi.fn() }));
 
 import { MOBILE_OVERVIEW_VERSION, MOBILE_TIPS, MOBILE_TOUR_DONE, MOBILE_TOUR_SKIPPED, mobileTourVersionMark } from '@hangar/core';
-import { dropStalledStep, planTour, replayTour, startAreaTour, syncTour, tipSeen, tourAction, tourChoice, useTour } from './store';
+import { addTips, dropStalledStep, dropTip, leaveTips, nextInTips, planTour, replayTour, skipTips, startAreaTour, startTips, syncTour, tipSeen, tipShown, tourAction, tourChoice, useTour } from './store';
+import { tipsOfPage } from './tipRun';
 import { useAnchors } from './anchors';
 
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 't' };
@@ -30,7 +31,7 @@ beforeEach(() => {
   tourProgressFor.mockReset();
   servers.list = [casa];
   servers.vaultRead = false;
-  useTour.setState({ progress: {}, synced: false, planned: false, replay: false, run: null, tips: [], tipsHeld: false });
+  useTour.setState({ progress: {}, synced: false, planned: false, replay: false, run: null, tips: [], tipsHeld: false, tipRun: null });
   useAnchors.setState({ onScreen: [] });
 });
 
@@ -108,6 +109,63 @@ describe('sincronização do visto', () => {
 });
 
 const TIPS = MOBILE_TIPS.map((t) => t.id);
+
+describe('dicas de uma página em sequência', () => {
+  const tip = (id: string) => MOBILE_TIPS.find((t) => t.id === id)!;
+  const three = [tip('memory-team'), tip('memory-semantic'), tip('memory-sync')];
+  const current = () => { const run = useTour.getState().tipRun; return run ? run.tips[run.index].id : null; };
+  const seen = () => useTour.getState().progress.tips ?? [];
+  beforeEach(() => { tourProgressFor.mockResolvedValue({}); });
+
+  it('Próxima marca uma por uma; o Entendi da última encerra e começa a espera entre páginas', () => {
+    startTips(three, null);
+    expect(current()).toBe('memory-team');
+    nextInTips();
+    expect(current()).toBe('memory-semantic');
+    expect(seen()).toEqual(['mobile-tip:memory-team']);
+    expect(useTour.getState().tipsHeld).toBe(false);
+    nextInTips();
+    nextInTips();
+    expect(useTour.getState().tipRun).toBeNull();
+    expect(seen()).toHaveLength(3);
+    expect(useTour.getState().tipsHeld).toBe(true);
+  });
+
+  it('Pular dicas deixa todas vistas de uma vez, no aparelho e num pedido só ao servidor', () => {
+    startTips(three, null);
+    skipTips();
+    expect(useTour.getState().tipRun).toBeNull();
+    const keys = three.map((t) => `mobile-tip:${t.id}`);
+    expect([...seen()].sort()).toEqual([...keys].sort());
+    expect(tourProgressFor.mock.calls.filter((call) => call[1])).toEqual([[casa, { tips: keys }]]);
+    expect(tipsOfPage(MOBILE_TIPS, three.map((t) => t.id), new Set(), useTour.getState().progress)).toEqual([]);
+  });
+
+  it('sair da página conta só a que apareceu; a peça que não veio sai da fila sem ser dada como vista', () => {
+    startTips(three, null);
+    dropTip(true);
+    expect(current()).toBe('memory-semantic');
+    expect(seen()).toEqual([]);
+    tipShown();
+    leaveTips();
+    expect(useTour.getState().tipRun).toBeNull();
+    expect(seen()).toEqual(['mobile-tip:memory-semantic']);
+  });
+
+  it('peça que carrega depois entra no fim, sem repetir as que já estão', () => {
+    startTips(three.slice(0, 1), null);
+    addTips(three.slice(0, 2));
+    expect(useTour.getState().tipRun?.tips.map((t) => t.id)).toEqual(['memory-team', 'memory-semantic']);
+  });
+
+  it('a página que publica a ordem manda nela; sem ordem, valem as peças na tela', () => {
+    const order = ['memory-sync', 'memory-team'];
+    expect(tipsOfPage(MOBILE_TIPS, order, new Set(), {}).map((t) => t.id)).toEqual(order);
+    expect(tipsOfPage(MOBILE_TIPS, null, new Set(['settings-memory-sync']), {}).map((t) => t.id)).toEqual(['memory-sync']);
+    expect(tipsOfPage(MOBILE_TIPS, order, new Set(), { tips: ['mobile-tip:memory-sync'] }).map((t) => t.id)).toEqual(['memory-team']);
+    expect(tipsOfPage(MOBILE_TIPS, order, new Set(), { tips_off: { on: true, at: '2026-12-01T00:00:00Z' } })).toEqual([]);
+  });
+});
 
 describe('volta do tour', () => {
   beforeEach(() => { useTour.setState({ synced: true }); });

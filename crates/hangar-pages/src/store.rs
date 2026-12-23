@@ -24,11 +24,19 @@ pub struct PageMeta {
     // gravada antes do campo já traz os dois no arquivo.
     #[serde(default)]
     pub original: bool,
+    // Arquivo que o agente abriu no navegador (`save_file`): abrir de novo troca a página dele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
 }
 
 pub struct NewPage { pub html: String, pub title: String, pub height: Option<u32>, pub heights: BTreeMap<u32, u32>, pub draft: bool, pub own_theme: bool, pub url: Option<String> }
 
-pub struct Store { root: PathBuf, absent_since: Mutex<HashMap<String, SystemTime>> }
+pub struct Store {
+    root: PathBuf,
+    absent_since: Mutex<HashMap<String, SystemTime>>,
+    /// Uma abertura de arquivo por vez: a troca lê a pasta e apaga dela.
+    files: Mutex<()>,
+}
 
 fn valid(part: &str) -> bool { !part.is_empty() && part.len() <= 128 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
 
@@ -40,7 +48,7 @@ fn new_id() -> String {
 }
 
 impl Store {
-    pub fn new(root: PathBuf) -> Store { Store { root, absent_since: Mutex::new(HashMap::new()) } }
+    pub fn new(root: PathBuf) -> Store { Store { root, absent_since: Mutex::new(HashMap::new()), files: Mutex::default() } }
 
     pub fn default_root() -> PathBuf {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
@@ -49,7 +57,9 @@ impl Store {
 
     fn dir(&self, key: &str) -> Option<PathBuf> { valid(key).then(|| self.root.join(key)) }
 
-    pub fn save(&self, key: &str, jsonl: &str, page: &NewPage) -> io::Result<String> {
+    pub fn save(&self, key: &str, jsonl: &str, page: &NewPage) -> io::Result<String> { self.write(key, jsonl, page, None) }
+
+    fn write(&self, key: &str, jsonl: &str, page: &NewPage, file: Option<PathBuf>) -> io::Result<String> {
         let dir = self.dir(key).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "chave inválida"))?;
         std::fs::create_dir_all(&dir)?;
         #[cfg(unix)]
@@ -57,9 +67,31 @@ impl Store {
         std::fs::write(dir.join("jsonl"), jsonl)?;
         let id = new_id();
         let created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let meta = PageMeta { title: page.title.clone(), height: page.height, heights: page.heights.clone(), created, draft: page.draft, own_theme: page.own_theme, url: page.url.clone(), original: true };
+        let meta = PageMeta { title: page.title.clone(), height: page.height, heights: page.heights.clone(), created, draft: page.draft, own_theme: page.own_theme, url: page.url.clone(), original: true, file };
         if page.url.is_none() { write_atomic(&dir.join(format!("{id}.html")), page.html.as_bytes())?; }
         write_atomic(&dir.join(format!("{id}.json")), &serde_json::to_vec(&meta)?)?;
+        Ok(id)
+    }
+
+    /// Página de um arquivo. Das que o mesmo caminho tinha nesta sessão fica só a última: o navegador ainda a mostra
+    /// se não chegar a abrir a nova.
+    pub fn save_file(&self, key: &str, jsonl: &str, path: &std::path::Path, page: &NewPage) -> io::Result<String> {
+        let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.dir(key).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "chave inválida"))?;
+        let mut old: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|entry| {
+            let meta = entry.path();
+            if meta.extension()? != "json" { return None; }
+            let read: PageMeta = serde_json::from_slice(&std::fs::read(&meta).ok()?).ok()?;
+            (read.file.as_deref() == Some(path)).then_some((entry.metadata().ok()?.modified().ok()?, meta))
+        }).collect();
+        let id = self.write(key, jsonl, page, Some(path.to_owned()))?;
+        old.sort();
+        old.pop();
+        for (_, meta) in old {
+            for gone in [meta.with_extension("html"), meta] {
+                if let Err(e) = std::fs::remove_file(&gone) { tracing::warn!(file = %gone.display(), "página antiga do arquivo não apagada: {e}"); }
+            }
+        }
         Ok(id)
     }
 
@@ -159,6 +191,24 @@ pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopening_a_file_replaces_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        // Cada abertura num armazenamento novo, como depois de reiniciar o servidor.
+        let mut age = 0;
+        let mut open = |path: &str| {
+            let id = Store::new(dir.path().into()).save_file("k", "/t.jsonl", std::path::Path::new(path), &page()).unwrap();
+            age += 1;
+            let meta = std::fs::File::options().append(true).open(dir.path().join(format!("k/{id}.json"))).unwrap();
+            meta.set_modified(UNIX_EPOCH + Duration::from_secs(age)).unwrap();
+            id
+        };
+        let (first, other, second, third) = (open("/a.html"), open("/b.html"), open("/a.html"), open("/a.html"));
+        assert!(store.html("k", &first).unwrap().is_none() && store.meta("k", &first).unwrap().is_none());
+        for kept in [other, second, third] { assert!(store.html("k", &kept).unwrap().is_some(), "{kept}"); }
+    }
 
     fn page() -> NewPage { NewPage { html: "<p>x</p>".into(), title: "t".into(), height: None, heights: BTreeMap::new(), draft: false, own_theme: false, url: None } }
 

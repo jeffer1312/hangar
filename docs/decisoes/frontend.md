@@ -16,12 +16,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
 - **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas.** As nove opções
   (`group_colors` … `current_tool`) moram em `row_layout::ViewLayout.options` no nativo (barra lateral
-  todas, abas quatro; o modo Conversas segue a barra lateral) e em `stores/rowOptions.ts` no Expo; opção
+  todas, abas quatro mais `hide_child_tags` e `hide_child_count`, só delas; o modo Conversas segue a barra lateral) e em `stores/rowOptions.ts` no Expo; opção
   nova entra desligada, com chave própria e na telemetria.
   [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026).
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **Recurso de uso específico aparece só para quem usa: a página, a busca, a dica e a novidade seguem um campo de
+  disponibilidade do servidor.** Hoje a Bancada de agentes: o `available` do evento `bench` e do overview (alguma
+  rodada, o arquivo de competidores ou o rascunho com uma suíte) esconde a página na navegação e na busca dos dois apps,
+  e com ela a peça da dica; a novidade com `requer: bancada` sai das listas do servidor. Aberta por link, a página
+  abre, no estado vazio. [Motivo](#recurso-de-uso-específico-aparece-só-para-quem-usa-20122026).
+- **Sessão que a bancada abriu não entra em lista de sessões: ela aparece na página da bancada, ao lado da comparação, só
+  para leitura.** O servidor marca a linha com `bench_env`, e o nativo e o celular a separam ao receber a lista; a web, que
+  não tem a página da bancada, continua a mostrá-la, senão a sessão ficaria sem lugar onde ser vista. Na tela, a
+  bancada fala em agente, tarefa, conjunto de tarefas e comparação, nunca em harness, caso, suíte ou rodada.
+  [Motivo](#sessão-da-bancada-fica-na-página-da-bancada-21122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
   resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
   numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
@@ -67,6 +77,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Canvas o alvo é só a faixa de cabeçalho do card (tiles se sobrepõem livremente); no celular a
   alça mora na trilha do swipe; em tablet na largura desktop o arrasto HTML5 não responde ao
   toque, e ali o caminho é o `PairSheet` (também a alternativa exigida pela WCAG 2.2 SC 2.5.7).
+
+- **A bolinha da linha "trabalhando" é um desenho só nos dois apps.** `desktop-native/src/app/working_orb.rs` e
+  `mobile/src/ui/orbFrame.ts` repetem os mesmos números, presos pelos quadros de `packages/core/src/workingOrb.fixtures.json`:
+  mudou um, mude o outro e os quadros. A atividade sai do `current_tool` da sessão, nunca do texto do rótulo.
+  [Motivo](#bolinha-da-linha-trabalhando-22122026).
 
 ### Desktop nativo
 
@@ -132,6 +147,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   BT.709, num monitor sem foco) e folhas lado a lado. PR que muda uma tela com mock aprovado traz
   a folha mock × app na descrição e atualiza os prints aprovados quando a mudança for intencional.
   [Decisão](#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Como usar e adicionar tela](../../desktop-native/tools/galeria.md).
+- **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
+  `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
+  [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
 
 ### App Expo
 
@@ -142,6 +160,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `mobile-tour-version:N`, `mobile-tip:<id>`), sem campo novo no servidor; passo novo na visão geral sobe
   `MOBILE_OVERVIEW_VERSION` e leva `since`. `tips_off` vale para PC e celular. Recurso novo com peça própria
   no Expo também ganha dica.
+  - Página que rola (`usePageScroll`, já dentro da `Pagina`) mostra as dicas dela numa sequência só, com "Pular dicas"; a espera
+    de 2 min vale entre páginas. Dicas em mais de uma aba ou tela: a página publica a ordem e a rota de cada uma (`publishTips`).
+  - O balão só aparece com a peça à vista; antes disso a tela não escurece. O lugar dele sai de `tour/placement.ts`
+    ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
+- **Folha de escolha no Expo é `auto` sem `scrollable`, com `SheetScroll` para lista longa, e nunca abre outra folha por cima.**
+  [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
+- **Folha do Expo fecha com `open={false}` e só desmonta no `onDismiss`.** `{open && <Sheet open>}` deixa no iPhone uma foto parada
+  dela por cima da tela. [Motivo](#folha-do-app-só-desmonta-depois-de-sair-22122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
@@ -150,6 +176,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+  - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
+    (`SettingsHeaderAction`); o corpo não repete o título. Raiz e grupos levam o servidor embaixo do título (`SettingsHeaderTitle`).
+  - Conteúdo que abre e fecha usa altura natural e anima só a opacidade: altura medida pode ficar em zero.
   - Conteúdo sob cabeçalho transparente: ScrollView com `contentInsetAdjustmentBehavior="automatic"` no iOS; o resto recua por `useHeaderHeight`.
   - Tamanho de texto vem de `theme.base.text.*`, mínimo 11 pt; `fontScaleGuard.test.ts` barra número solto.
   - Ícone Lucide novo ganha SF Symbol em `src/ui/sfSymbols.ts` quando houver um de mesmo sentido.
@@ -195,6 +224,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
+- **No Ardia, print sem resposta é pedido de novo, no `Wire::request` do pipe.** Só no Ardia e só no
+  `Page.captureScreenshot`: 250 ms, dobrando, até 5 reenvios, e vale a primeira resposta. Print novo passa por
+  `Session::call` ou `Port::call`, que já reenviam; não repita a espera em quem chama.
+  [Medição](#print-do-ardia-é-reenviado-21122026).
 - **Endereço de app da máquina vai ao sistema, sem perguntar e sem exigir clique, e a página não sai do lugar.** Só os
   esquemas de `model::SYSTEM_SCHEMES` (`mailto:`, `tel:`, `slack:`, `zoommtg:`, `msteams:`…) abrem, no máximo uma vez
   a cada 2 s por aba; qualquer outro fora do navegador (`ms-msdt:`, `smb:`, `c:/…`) só é cancelado. Deixado ao
@@ -287,6 +320,44 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Bolinha da linha "trabalhando" (22/12/2026)
+
+O dono pediu a ideia do Thinking Orbs (github.com/Jakubantalik/thinking-orbs, MIT) com a marca do Hangar. A primeira fusão,
+desenhada de memória, foi recusada por não parecer com ele. A aprovada ("A2, giro solto") parte do motor original: os
+arcos da marca viram 40 pontos em volume, girando na horizontal e na vertical, com cinco movimentos (pensar, buscar,
+editar, rodar, escrever). A mesma luz de 2,6 s atravessa o ícone e a palavra; no celular a palavra ficava parada.
+
+- **Atividade pelo `current_tool`.** O rótulo do terminal é texto livre e muda por agente e idioma. Ferramenta de outra
+  família, ou nenhuma, usa o movimento de pensar.
+- **Desktop: ponto é `paint_path`, não `paint_quad`.** O quad encaixa no pixel da tela (`snap_bounds` na GPUI
+  vendorizada), e um ponto de 1 a 2 px andaria aos saltos. Segue o relógio comum de 15 quadros por segundo.
+- **Celular: sem Skia, um `Path` por tom.** São 7 caminhos na thread de UI, a 20 quadros por segundo, no lugar de 40
+  círculos animados. Sem pacote nativo novo, sai por OTA.
+- **Fora daqui:** listas, abas, agentes e a barra do rodapé do desktop seguem com a marca de arcos; em 12 a 14 px os
+  pontos se juntam. O consumo de CPU não foi medido.
+
+## Recurso de uso específico aparece só para quem usa (20/12/2026)
+
+O dono não quer a Bancada de agentes para todo mundo: ela compara agentes gastando dinheiro e horas em tarefas
+montadas à mão, e quem nunca montou uma suíte só veria mais uma página, uma dica e uma novidade sobre algo que não vai
+usar. Ela aparece para quem já usa, e "já usa" é o que fica no disco do servidor: uma rodada, o arquivo de competidores
+ou o rascunho apontando uma suíte. A leitura só olha arquivos, sem montar o placar, para caber no evento que a lista
+manda na conexão. O campo é do servidor, não do aparelho: a bancada mora no servidor, e o mesmo dono vê o mesmo nos dois
+apps. Servidor sem o campo (versão anterior) conta como sem bancada. A novidade sai no servidor, e não no app, para o
+app antigo também não mostrar. A página aberta por link ou por `HANGAR_NATIVE_OPEN` continua abrindo, porque quem
+chega por lá foi buscá-la; no nativo ela fica na barra enquanto aberta. O servidor relê o uso a cada 30 s, porque a
+rodada pelo terminal e o `competitors.toml` escrito à mão não passam por ele. A novidade que chegou quando o servidor
+ainda não usava a bancada não volta como chegada depois: quem passa a usar já achou a página, e ela fica no histórico.
+
+## Sessão da bancada fica na página da bancada (21/12/2026)
+
+Uma comparação abre uma sessão por agente e tarefa, e elas enchiam a barra lateral misturadas com as conversas da pessoa;
+no meio da lista, ninguém entendia que eram da bancada nem achava a do agente que queria ver. O dono pediu um lugar à
+parte. A conversa abre num painel ao lado da comparação, sem caixa de mensagem, porque escrever ali mudaria o resultado.
+Terminada a tarefa, a conversa fica no Arquivo, como qualquer outra. O filtro é do cliente, na entrada da lista, e não do servidor: a página da bancada precisa das mesmas linhas para mostrar
+o que cada agente está fazendo. Na mesma leitura da tela, os termos do formato (harness, caso, suíte, rodada,
+competidor) foram o que mais confundiu: eles ficam no comando e em `docs/bench/formato.md`.
 
 ## Mock de tela nativa é a folha da galeria (19/12/2026)
 
@@ -781,6 +852,13 @@ funciona" para 2 × 2; até 900 px, 1 coluna (`page_kit::grid_columns`). O topo,
 interruptor, o "Salvo", segurar para apagar e o aviso no pé são as mesmas peças do Assistente, num módulo comum
 (`settings/page_kit.rs`), para as duas páginas não se afastarem.
 
+Superado em 22/12/2026 na parte dos Ajustes em três colunas: a página virou cinco abas, no mock aprovado pelo dono, com
+Notas em primeiro lugar por ser o que mais se abre: Notas (explorador, trazer e levar, pasta dos arquivos), Sonho
+(noites, sugestões, atividade e quando sonha), Projetos (quem sonha e quem paga), Gasto e Ajustes (quem anota, a busca e as
+máquinas). Link, novidade e resultado da busca abrem a aba do cartão que pedem (`memory_page/tabs.rs`).
+
+Em Projetos, com pastas escolhidas, a lista principal, a contagem e "Todos os projetos" usam `!outside || enabled`; o resto vai para "Fora destas pastas", e servidor sem `project_folders` não mostra nada disso ([regra](plataforma.md#pastas-de-projetos-no-sonho-22122026)).
+
 ## Configurações do nativo: painel de vidro unificado (29/11/2026)
 
 Decisão do dono, sobre o mock comparativo das propostas A, B e C (aprovada a A). Antes, o lado
@@ -837,6 +915,8 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 | `row_compact` | uma linha por sessão; detalhes só na selecionada | sim | — | — | sim |
 | `collapse_all` | botão que recolhe ou abre todos os grupos | sim | — | — | sim |
 | `current_tool` | "Editando app.rs" (o `current_tool` da linha) no lugar do texto de trabalho | sim | sim | — | sim |
+| `hide_child_tags` | aba do grupo sem os nomes das filhas na borda de baixo | — | sim | — | — |
+| `hide_child_count` | aba do grupo sem o contador de filhas; o "+N" da borda também abre a janela delas | — | sim | — | — |
 
 - **Onde mora.** Nativo: `row_layout::ViewLayout.options`, por vista (`View::Sidebar`, `View::Tabs`; abas em
   cima e embaixo dividem a mesma), no `row-layout.json` local, com leitura tolerante: chave ausente vale
@@ -846,7 +926,17 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
   barra do tablet e no seletor de sessões.
 - **Nomes próprios.** As chaves não reaproveitam `sidebar_compact` nem `ask_highlight`, que já existem e a
   telemetria conta. `row_compact` vale na barra lateral e `sidebar_compact` no modo Conversas, cada um no
-  seu modo. As nove entram no retrato de preferências da telemetria (`list_<chave>` no Expo).
+  seu modo. Todas entram no retrato de preferências da telemetria (`list_<chave>` no Expo).
+- **Esconder não entra no "Ligar tudo"** (22/12/2026, pedido do dono): `hide_child_tags` e `hide_child_count` tiram algo
+  da tela e só ligam uma a uma (`RowOption::enabled_together`). Com as duas, as filhas seguem na bandeja "Máquinas e
+  convidados" e o "? N" da aba continua contando a que espera resposta.
+- **Filha trabalhando fora da borda aparece na aba do grupo** (23/12/2026, pedido do dono): o contador troca o ícone do
+  agente pela marca animada; com o contador também escondido, a marca vai para o fim da aba. Sem isso o grupo parecia
+  parado até abrir a janela das filhas.
+- **A largura da aba do nativo é escolha** (23/12/2026, pedido do dono; no dia 22 o automático valia para todos e não
+  agradou): `Appearance.tab_width`, com `classic` de fábrica (240 px; 300 na solta da conversa nova), `auto` (mede o
+  conteúdo, com a clássica de máximo) e `custom` (`tab_custom_width`, de 140 a 600 px). No automático, a placa e as
+  etiquetas da borda contam na largura (`fit_tab`), senão cobririam a aba vizinha; na janela das filhas, em coluna, a largura continua fixa.
 - **O que não é opção.** A máquina na linha usa sempre nome, ícone e cor da etiqueta de `/api/tags` (era
   conserto); a etiqueta do grupo gravada aparece sempre no cabeçalho, e o clique direito (toque longo no
   Expo) a edita. "Recolher todos" mexe só em bloco de grupo e grupo de projeto, nunca em "Ocultas", máquina
@@ -1364,6 +1454,28 @@ layout, `snapshot` e `shot` de uma tela sem dimensão.
 `setDeviceMetricsOverride` direto). `layout desktop` NÃO serve — ele cai no ramo que limpa a
 emulação e devolve o tamanho real, que é zero. Confira com `eval 'innerWidth'` antes de concluir
 que a página está vazia.
+
+## Print do Ardia é reenviado (21/12/2026)
+
+Com o Ardia Beta ligado (0.2.52, Chromium 159), o `shot` do navegador da sessão falhava com "não produziu quadro"
+depois de 15 s, em cerca de metade dos prints de uma página parada. O `Page.captureScreenshot` fica sem resposta uma
+vez sim, outra não, até com uma página vazia; `chrome-headless-shell` 157 e Google Chrome 159, com as mesmas opções de
+abertura e a mesma sequência de comandos, não falharam. A página criada no perfil padrão nasce `hidden` no Ardia e
+`visible` nos outros dois, e `Page.bringToFront` não muda isso. Está relatado em ardia-browser/ardia#8219, ainda
+aberto, e a 0.2.53-nightly.3 falha igual.
+
+Um segundo pedido solta o primeiro. Reenviando, 120 prints em quatro rodadas não falharam nem trouxeram imagem velha,
+com mediana de 0,28 s e pior caso de 2 s. O intervalo que dobra dá o mesmo tempo que o fixo de 250 ms com menos pedidos
+no pior caso (3 contra 7).
+
+O que não resolveu: nenhuma das opções de abertura testadas (GPU, oclusão, vsync, `--headless=new`, tirar a
+`--disable-background-networking`), criar o alvo sem `newWindow`, com `focus` ou com `background: false`, ativar o
+alvo, minimizar e restaurar. Página em contexto próprio
+(`Target.createBrowserContext`) nasce visível e não falha, mas fica sem os logins do perfil. Quando o Ardia corrigir, o
+reenvio deixa de disparar sozinho, porque a resposta chega antes dos 250 ms.
+
+O `native.log` diz o motor do painel e a versão a cada Chromium que sobe, e cada print que passa do prazo entra nele como
+`verb_stuck verb=shot`.
 
 ## Navegador embutido com janela estreita
 
@@ -1884,7 +1996,8 @@ com `chrome-headless-shell` e página real de 2000 px de altura (`column: 100`, 
   - Quando há superfície sólida atrás do cartão (`busy_background()` → `page_backdrop()`, `Backdrop::Plain` sem
     Folha → `background()`, e no palco da tela cheia → `page_backdrop()`), o Chromium recebe essa cor opaca em
     `Emulation.setDefaultBackgroundColorOverride`, evitando o artefato de straight alpha e melhorando a fonte.
-  - A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
+  - (Só para o site da conversa desde 21/12/2026: ver "Página da conversa faz parte da resposta".)
+    A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
     em 800 px de coluna, 752 px em 1000 px), ativando `scrolls_inside` automaticamente — com 1450×800 em
     `1,25×`, o intervalo cai de ~339 ms (3 fps) para ~52 ms (~19 fps) com ~105 MB de RAM.
   - Tema e fontes entram antes do 1º quadro; mudanças discretas de tamanho (`HostMsg::Height`) aplicam na hora
@@ -2001,6 +2114,7 @@ linhas e refazia a conversa na frente da pessoa, sem ganho de memória medido.
 
 ## Página da conversa sobre imagem ou desktop: fundo liso e a fonte da conversa (12/11/2026)
 
+(Desde 21/12/2026 `--background` é a cor real da conversa: ver "Página da conversa faz parte da resposta".)
 A página do `html_render` é transparente por contrato (`--background: transparent`). Com imagem ou
 desktop atrás, o texto dela ficava ilegível no cartão e nítido na tela cheia. Recortes ampliados
 4× da mesma frase nos dois lugares, no app nativo em escala 1,25, deram letras praticamente
@@ -2025,6 +2139,59 @@ textura de trás.
   que os TTFs.
 - Trocar a Geist pela Inter não mudaria a legibilidade: a 14 px as duas quase não se distinguem.
   A Inter é opção de Aparência, não a fonte padrão.
+
+## Página da conversa faz parte da resposta (21/12/2026)
+
+O dono achava a página do `html_render` um corpo estranho no meio da conversa: faixa cinza em volta, título e barra
+em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
+
+- **O fundo da página é o da conversa.** Medido em 21/12: conversa em `rgb(0,0,0)` e página em `rgb(18,18,18)`. Com
+  `color-scheme: dark` e a página transparente, o Chromium pinta o cinza dele por cima da cor pedida em
+  `setDefaultBackgroundColorOverride`. Com fundo liso, o `PAGE_CONTRAST` pinta o `html` transparente com a cor da conversa.
+- **`--background` é sempre a cor real, nunca `transparent`.** A página também a usa em texto: na Textura, os números
+  escritos com `color:var(--background)` dentro das barras de um gráfico sumiam. Vale no servidor (padrões e print do
+  rascunho), no nativo, no Expo e na PWA; quem deixa a conversa aparecer atrás é o CSS base, que não pinta o `html`. O
+  `html`/`body` que se pinta com essa cor é marcado pela ponte (`data-hangar-bare`) e também fica transparente.
+- **A folga de 8 px do `html` é só nos lados.** Em cima e embaixo, somava a um `body` de `100vh`: a página pedia mais
+  altura a cada resize e a moldura crescia até o teto.
+- **Sem título nem barra.** "Abrir no painel" e tela cheia ficam numa linha no fim da página (desde 22/12/2026; antes,
+  acima dela) e aparecem com o ponteiro na página ou o foco do teclado neles; sobre a página, tapavam o botão que ela
+  tivesse no canto. O site (modo `url`) mostra o endereço nessa linha. Recolher fica no clique direito. A moldura de foco
+  só aparece pelo teclado. "Abrir no painel" de página do agente só existe com o servidor nesta máquina.
+- **Mesma margem e mesma letra da resposta (22/12/2026).** O cartão passa 9 px da coluna de cada lado, a folga do `html`
+  mais a borda, e o texto da página começa na mesma coluna do texto do agente. O nativo manda `--font-size` e
+  `--line-height` da resposta no tema; sem eles o CSS base fica em 14 px e 1,5. Página de tema próprio, site e fundo com
+  imagem não passam da coluna.
+- **A página cresce com o conteúdo, até 20.000 px (22/12/2026; antes, 4000); só o site segue os 75% da coluna.** O motor
+  desenha um trecho de até 4000 px em volta do que aparece, e não a página toda: ao rolar, o app muda o `scrollTo` da
+  página antes de o visível chegar à borda (`slice_top`), e cada quadro traz a rolagem em que foi tirado, que diz onde
+  pintá-lo. A folga é de até 600 px e encolhe com o trecho em escala alta, senão cada passo da roda pediria outro.
+  Um salto de milhares de pixels de uma vez mostra a área vazia até chegar o quadro novo.
+- **A página não tem rolagem própria: `height` só vale para site.** O servidor ignora o que o agente mandar para uma
+  página. Só rola por dentro, sem barra e num cartão de um trecho, a que passa de 20.000 px e a publicada antes disto
+  com altura fixa; num cartão mais alto que o trecho, o fim dela ficava fora de alcance.
+- **Link para seção, foco e `scrollIntoView` levam a conversa junto.** A página não tem rolagem própria para isso: a
+  ponte manda `ui/reveal` com a posição e o quanto a página já rolou por dentro, que o cartão desconta. Só vale até 2 s
+  depois de um gesto na página, para `autofocus` não puxar a conversa ao carregar.
+- **Diálogo (`confirm`) e "carregando" ficam na parte à vista do cartão**, não no meio de uma página de 20.000 px.
+- **No Expo ficam pendentes** a margem e a letra da resposta e o `ui/reveal`: lá a página é um WebView com teto de 4000 px,
+  que rola por dentro, então link e foco já funcionam sem a conversa se mexer.
+- **Na PWA, a página que cresce a cada altura recebida (`100vh` mais uma sobra) para de crescer** (`frameGrowthGuard`): a
+  ponte diz se foi a moldura que mexeu na altura (`viewport`), e conteúdo novo sempre passa.
+- **O custo é o do trecho.** Medido no Linux, escala 1, com
+  animação contínua ocupando a página: 60 quadros/s até 1200 px de altura, 47 em 2000 e 23 em 4000. Página parada custa
+  um quadro. O lado do quadro fica em até 6000 px (`FRAME_MAX`), o que encurta o teto em escala alta; no Windows, em fator
+  inteiro, a taxa não foi medida. Na PWA o teto também é 20.000 (`PAGE_MAX_WEB`); no Expo é 4000, e o que passar
+  dele rola por dentro. O servidor mede até 20.000 e tira o print até 4000; quando corta, o rascunho diz ao agente a
+  altura real e que só o print foi cortado.
+- **`--surface` é a caixa da conversa (`theme::boxed`)**, não a cor da barra lateral, que no tema de contraste é preta e
+  apagava os cartões da página.
+- **Falha seguida da página de mesmo título no mesmo turno não vira aviso**: o agente já corrigiu, e a chamada recusada fica
+  como linha comum.
+- Com imagem ou área de trabalho no fundo continua o fundo liso com margem da decisão de 12/11/2026.
+
+Conferido no app nativo com propostas, diagrama, gráfico e simulação interativa, nos temas escuro de contraste,
+claro e Tokyo Night (Folha sobre Textura), e com imagem no fundo.
 
 ## Envio que não saiu e envio incerto (27/11/2026)
 
@@ -2183,3 +2350,57 @@ Decisão:
   app sem parar.
 - **Fica de fora.** O iframe de outro site que navega sozinho (outro alvo, sem o script) e o iframe com `src` externo
   escrito no HTML. Não testado no Windows. Cada documento de site paga mais uma pausa do `Fetch` (fase de resposta).
+
+## Nova coordenação (Beta): filtro O(1) e pílula flutuante no Desktop e Expo (20/12/2026)
+
+- **Filtro puramente local O(1) por evento:** com o Beta ligado e "Mostrar tudo na conversa" desligado na sessão, oculta `user_msg` de filha ligada (`[de: <filha>] [filha]`, `[de: <filha>] [filha-recado]` e recados diretos sem etiqueta `[de: <filha>]` cujo remetente está no conjunto de filhas conhecidas da sessão) e `assistant_msg` iniciado por `[coord-interno]` ou `[coord-update]` (`conversation.rs`, `packages/core/src/coordination.ts`). Não faz classificação retroativa de turno (que esconderia respostas ao dono quando `[de:]` entra no meio via `gentle()`/`turn/steer`) e mantém `incremental == build`. Prévia ao vivo segura a exibição apenas enquanto o início coincide com prefixo incompleto de `[coord-interno]` ou `[coord-update]`.
+- **`[coord-interno]` some mesmo com o Beta desligado (22/12/2026).** A conferência automática do servidor, que [já saiu](superado.md#conferência-automática-da-sessão-parada-22122026), pedia `[coord-interno] conferido` às sessões, e as conversas gravadas ainda a trazem: com o Beta desligado a linha aparecia para o dono sem painel que a explicasse. Fora do Beta, desktop e Expo ocultam só esse prefixo, na conversa, na prévia ao vivo e no resumo da sessão, que segue com a resposta anterior. "Mostrar tudo na conversa" continua mostrando.
+- **Pílula flutuante e painel largo com abas (atualizado em 21/12/2026):** no desktop (`desktop-native/src/app/coordination_float.rs`), pílula no canto inferior esquerdo (`left: 16 px`, `54 px` com `MessageRail`, `bottom: 10 px`) abrindo painel para cima até `860×580 px` (Proposta B aprovada pelo dono, com abas **Atualizações**, **Recados**, **Todas** e cada filha sem truncamento prematuro; boletins `[coord-update]` renderizados em Markdown selecionável e selos `Recado`/`Retorno` na linha do tempo), com reserva para `jump-latest` (`+46 px`) e desvio/minimização do plugin flutuante externo (`ext_float`); no Expo (`mobile/src/chat/CoordinationFloat.tsx`), pílula a `24 pt` da esquerda abrindo folha inferior até `86%` com as mesmas abas e Markdown nativo. Absorve a faixa `linked_children` / `LinkedChildren` para relações pai-filha mantendo pares horizontais e grupos mistos.
+- **Avisos automáticos na aba Avisos (22/12/2026, escolha do dono):** com o filtro ligado, todo `[painel: …]` e todo `The X plugin sent a message:` sai da conversa para a aba **Avisos**, também em sessão sem filhas (a pílula conta só os avisos). `[grupo: <filha conhecida>]` vai para **Recados**; de outra sessão, e `[de fora: …]`, ficam na conversa. Aba própria porque os avisos são centenas e esconderiam os boletins. O agente recebe tudo igual.
+- **Mensagem escondida não parte o grupo de ferramentas:** ela não chega ao `flush_run` nem move a `frontier` do incremental. Antes, chamadas vizinhas na tela viravam uma linha "Rodou 1 comando" cada.
+- **Tamanho do painel no desktop:** arrastado pelas bordas de cima e da direita ou pelo canto, gravado em `appearance.coord_panel_size`. A janela menor encolhe o painel sem apagar a escolha, e só a medida puxada é gravada. O arrasto ouve o mouse na janela toda, porque o painel cobre a raiz.
+- **Faixa de mod que não desenha nada** (nulo, texto em branco, caixa sem borda nem fundo) não segura a barra do rodapé: `shown_band` devolve `None`.
+
+## Balão do tour no Expo só com a peça à vista (22/12/2026)
+
+- **Caso.** Em Custos, o balão aparecia longe da peça ou fora da tela. As abas nativas ficam todas montadas e a tela
+  de baixo da pilha também, então peças escondidas se registravam; a peça abaixo da dobra recebia balão assim mesmo; peça
+  mais alta que a tela jogava o balão para fora; e só a lista de sessões avisava a rolagem.
+- **Regra.** `Pagina` esconde as peças sem foco (`TourHidden`) e leva a página até a peça (`usePageScroll`). `tour/placement.ts` recorta a peça à
+  área visível e escolhe embaixo, em cima ou sobre ela, sempre dentro da tela. A medida desconta a origem da camada, que no
+  Android não começa no mesmo ponto da janela.
+
+## Folhas de Custos no tamanho do conteúdo (22/12/2026)
+
+- **Caso.** O período tinha seis linhas e abria uma folha quase do tamanho da tela: `scrollable` faz a true-sheet ignorar a
+  altura do conteúdo no detent `auto`. O filtro abria um cartão no meio da página e cada linha dele, outra folha grande.
+- **Regra.** Folha `auto` com `View` comum e `SheetScroll` (até 60% da altura) na lista; o filtro troca de conteúdo na
+  mesma folha. `NativeTabs.Trigger.Badge` com texto aparece mesmo com `hidden`: sem valor, o selo não é montado.
+
+## Folha do app só desmonta depois de sair (22/12/2026)
+
+- **Caso.** Em Custos, tocar em "1 dia" mudava o relatório, mas a folha continuava aberta marcando "30 dias" até ser arrastada.
+  A folha era escrita `{open && <Sheet open>}`: ao fechar, saía da árvore ainda apresentada, e a true-sheet 3.11 no iOS põe no
+  lugar uma foto do conteúdo e não a dispensa. O botão Fechar tinha o mesmo defeito.
+- **Regra.** Fechar é `open={false}`; desmontar, só no `onDismiss`. Em Custos e Estatísticas isso é o `ReportSheet`; na Memória,
+  o `useSheet`. Folha que abre outra ao escolher espera a primeira sair, porque o iOS não apresenta durante a saída.
+
+## Peças próprias da tela de Custos no nativo (22/12/2026)
+
+- **Caso.** O redesenho aprovado em mock saiu diferente no app: usava os cartões, botões e cores que já existiam em
+  `costs.rs`, e o mock pedia pílulas com marcador que desliza, título sem ícone, barras finas e outra paleta. Mudar as peças
+  comuns mudaria também Estatísticas, Status, Worktrees, Missão e Reviews.
+- **Regra.** O visual de Custos fica em `costs/ui.rs`; as peças de `costs.rs` continuam as das outras telas.
+- **Comparação de semanas.** Sem a % guardada da semana comparada, abre em tokens nos dois apps: a linha da % teria um lado só.
+- **% do limite por dia.** Sai das leituras da cota, partidas na meia-noite de UTC-3 como os dias do relatório, com a mesma conta nos dois
+  apps (`day_shares` em `costs/week_compare.rs` e `weekDayPct` em `packages/core/src/weekLimit.ts`): quem muda uma muda a outra.
+  Queda de mais de 3 pontos para menos da metade é reset dado, e o dia soma o antes e o depois; a menor que isso é
+  correção do provedor e não conta como gasto; lacuna de mais de 12 h ou leitura parada há mais de 2 h
+  deixa o dia sem número. Com filtro ou sem todas as máquinas ela não aparece: é da conta inteira, e o valor ao lado seria de um
+  recorte. No desktop o mesmo vale para camada desligada na legenda, menos o cache lido, que nasce desligado em tokens.
+- **Reset dado no meio da semana.** A semana continua desde a renovação. Quem reconhece o reset é o servidor (`resets` em
+  `/api/costs/week`, regra em `hangar_quota_history::resets`, a mesma queda acima). Barra, anel e curva do limite mostram a % de agora;
+  previsão e ritmo contam a partir do reset; valor de cada 1%, comparação de semanas e limite das contas usam a soma de antes e
+  depois, que passa de 100%, porque o gasto delas também é o da semana inteira. O reset fica marcado nos dois apps: linha neutra com dia
+  e hora na curva da comparação (e na do limite, no celular), "antes + depois" junto da % somada e a data no resumo ou na linha da
+  conta. Com mais de um, cada um tem a linha e só o último tem rótulo.

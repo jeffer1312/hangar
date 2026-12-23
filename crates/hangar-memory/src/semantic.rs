@@ -67,7 +67,7 @@ pub fn plan(store: &Store) -> Result<Plan, Error> {
     let tx = db.transaction()?;
     let mut manifest = None;
     if !storage::prepared(&tx, &source.stamp)? {
-        let current = source.manifest(store)?;
+        let current = source.manifest(store, &storage::skipped(&tx)?)?;
         storage::prepare(&tx, &source.stamp, &current)?;
         manifest = Some(current);
     }
@@ -77,7 +77,7 @@ pub fn plan(store: &Store) -> Result<Plan, Error> {
         // conteúdo integral até das notas cujo vetor foi reaproveitado.
         let current = match manifest {
             Some(current) => current,
-            None => source.manifest(store)?,
+            None => source.manifest(store, &storage::skipped(&tx)?)?,
         };
         if current.fingerprint != plan.fingerprint {
             return Err(Error::Conflict);
@@ -106,7 +106,8 @@ pub fn apply(store: &Store, plan: &Plan, vectors: Vec<Vec<f32>>) -> Result<(), E
     }
     let source = Source::read(store)?;
     if !storage::prepared(&tx, &source.stamp)? {
-        storage::prepare(&tx, &source.stamp, &source.manifest(store)?)?;
+        let current = source.manifest(store, &storage::skipped(&tx)?)?;
+        storage::prepare(&tx, &source.stamp, &current)?;
     }
     // Alterar outra nota durante o envio não justifica recomprar os textos intactos.
     let mut retained = 0;
@@ -137,6 +138,36 @@ pub fn apply(store: &Store, plan: &Plan, vectors: Vec<Vec<f32>>) -> Result<(), E
         return Err(Error::Conflict);
     }
     Ok(())
+}
+
+/// Deixa fora do índice o texto que o provedor recusou sozinho, para o resto do projeto seguir.
+/// Vale para a revisão atual: a nota editada volta a ser enviada. Devolve as notas e revisões.
+///
+/// # Errors
+/// Retorna [Error::Conflict] se nenhuma nota vigente tiver mais esse texto.
+pub fn skip(store: &Store, unit: &Unit, status: u16) -> Result<Vec<(String, u64)>, Error> {
+    let _lock = store.lock()?;
+    let source = Source::read(store)?;
+    let mut db = storage::open(store, false)?;
+    let tx = db.transaction()?;
+    let mut skipped = storage::skipped(&tx)?;
+    let mut notes: Vec<(String, u64)> = Vec::new();
+    for part in source.manifest(store, &skipped)?.parts {
+        if part.hash != unit.hash || notes.iter().any(|(id, _)| *id == part.id) {
+            continue;
+        }
+        let revision = store.latest(&part.id)?.revision;
+        let key = (part.id.clone(), revision, part.hash);
+        storage::skip(&tx, &key, status)?;
+        skipped.insert(key);
+        notes.push((part.id, revision));
+    }
+    if notes.is_empty() {
+        return Err(Error::Conflict);
+    }
+    storage::prepare(&tx, &source.stamp, &source.manifest(store, &skipped)?)?;
+    tx.commit()?;
+    Ok(notes)
 }
 
 /// Ordena cada nota pelo maior cosseno entre seus trechos e a consulta.
@@ -192,6 +223,61 @@ pub(crate) fn scores(
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
     ranked.truncate(limit);
     Ok(ranked)
+}
+
+/// As notas mais parecidas com cada uma de `ids`, pelos vetores já gravados: não chama o provedor.
+/// Cada par vale o maior cosseno entre os trechos das duas notas; abaixo de `min_score` não entra.
+///
+/// # Errors
+/// Recusa um índice incompatível, obsoleto ou incompleto, como [rank].
+pub fn neighbors(
+    store: &Store,
+    ids: &[String],
+    limit: usize,
+    min_score: f64,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, Error> {
+    let _lock = store.lock()?;
+    let db = storage::open(store, false)?;
+    storage::active(&db, &Source::read(store)?.stamp)?.ok_or(Error::Conflict)?;
+    let mut statement = db.prepare(
+        "SELECT p.id,v.value FROM parts p JOIN vectors v
+         ON v.hash=p.hash AND v.profile=? WHERE p.active=1",
+    )?;
+    let mut rows = statement.query([PROFILE])?;
+    let mut parts: Vec<(String, Vec<f32>)> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let blob = row.get_ref(1)?.as_blob().map_err(|_| Error::Unavailable)?;
+        parts.push((id, decode(blob)?));
+    }
+    let mut found = std::collections::BTreeMap::new();
+    for id in ids {
+        let mut best = std::collections::BTreeMap::<&str, f64>::new();
+        for (_, own) in parts.iter().filter(|(part, _)| part == id) {
+            for (other, vector) in parts.iter().filter(|(part, _)| part != id) {
+                // Os vetores gravados já são unitários: o produto escalar é o cosseno.
+                let score: f64 = own.iter().zip(vector).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum();
+                best.entry(other.as_str())
+                    .and_modify(|value| *value = value.max(score))
+                    .or_insert(score);
+            }
+        }
+        let mut ranked: Vec<_> = best.into_iter().filter(|(_, score)| *score >= min_score).collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        found.insert(
+            id.clone(),
+            ranked.into_iter().take(limit).map(|(other, _)| other.to_owned()).collect(),
+        );
+    }
+    Ok(found)
+}
+
+fn decode(blob: &[u8]) -> Result<Vec<f32>, Error> {
+    let (values, tail) = blob.as_chunks::<4>();
+    if values.len() != DIMENSIONS || !tail.is_empty() {
+        return Err(Error::Unavailable);
+    }
+    Ok(values.iter().map(|&bytes| f32::from_le_bytes(bytes)).collect())
 }
 
 /// Cancela a construção preservando apenas os vetores da última publicação.

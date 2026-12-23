@@ -1,9 +1,7 @@
 //! De onde o dono mandou cada mensagem: o servidor grava no `/input` (`record`) e o `nav-hook` põe uma linha
 //! no contexto do prompt (`text`). A linha vai só ao agente, como a lista de sessões; a conversa não a mostra.
-use regex::Regex;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 /// Mensagens lembradas: a fila entrega bem antes de 40 mensagens novas do dono chegarem.
 const KEEP: usize = 40;
@@ -17,14 +15,13 @@ const LAST_SEEN_SECS: f64 = 6.0 * 3600.0;
 /// e dizer "celular" a quem está no PC custa mais que não dizer nada.
 const DEVICE_SECS: f64 = 3600.0;
 const FAR: &str = "Lá endereço local desta máquina (127.0.0.1, localhost) só abre pelo túnel de portas do app, e só porta que a \
-    sessão listou: página vai pelo `html_render` com `html`; imagem vai pelo caminho absoluto numa linha de texto da resposta.";
+    sessão listou: página, e também mockup, vai pelo `html_render`; imagem vai pelo caminho absoluto numa linha de texto da resposta.";
 const OTHER_DESKTOP: &str = "Lá, endereço local desta máquina (127.0.0.1, localhost) abre pelo túnel de portas do app, \
-    menos a porta do servidor do Hangar, e IP de rede não abre: no navegador da sessão, o rascunho do `html_render` vai a \
-    `browser_open` pela `url` relativa dele, e outro conteúdo, servido em 127.0.0.1 por um processo da sessão; na conversa, \
-    pela `url` do `html_render`. Link solto na resposta não abre.";
+    menos a porta do servidor do Hangar, e IP de rede não abre: mockup abre \
+    no navegador da sessão pelo caminho do `.html`, e site de projeto, servido em 127.0.0.1 por um processo da sessão. Link solto na resposta não abre.";
 
 /// Recado de outra sessão ou aviso do app (`[de: …]`, `[grupo: …]`, `[de fora: …]`, `[painel: …]`); o servidor usa a mesma.
-pub static RELAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\[(de|grupo|de fora|painel):\s*([A-Za-z0-9._:-]{1,64})").unwrap());
+pub use hangar_delegation::coord_marker::RELAY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Client { Phone, Desktop }

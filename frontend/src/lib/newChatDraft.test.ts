@@ -197,6 +197,18 @@ describe('NewChatDraft — respostas atrasadas', () => {
     await expect(draft.send('oi')).rejects.toThrow();
     expect(core.createSessionForServer).not.toHaveBeenCalled();
   });
+
+  it('conta do proxy que não se leu vira aviso sem impedir o motor', async () => {
+    core.getEnginesForServer.mockResolvedValue({ arquivo_corrompido: false, motores: { gpt: { cliproxy_warning: 'credential-unread',
+      cliproxy_accounts: [{ account: 'a1', credential_id: 'codex:a1', email: '', label: 'a1' }] } } });
+    core.modelOptions.mockResolvedValue({ models: [{ id: 'gpt-5.5' }], reduced: false });
+    core.modelOptionsForServer.mockResolvedValue({ models: [{ id: 'gpt-5.5' }], reduced: false });
+    const draft = await ready();
+    draft.setEngine('gpt');
+    await flush();
+    expect(draft.note).toEqual({ text: 'credential-unread', warning: true });
+    expect(draft.proxyBlocked).toBe('');
+  });
 });
 
 describe('isNotRepo', () => {

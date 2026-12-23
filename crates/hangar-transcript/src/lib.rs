@@ -5,9 +5,11 @@
 mod claude;
 mod code_mode;
 mod codex;
+mod coord_turn;
 mod agents;
 mod antigravity;
 pub use agents::{parse_pi_object, parse_kimi_object, PiStream};
+pub use antigravity::voice as agy_voice;
 pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, is_force_cancellation as agy_is_force_cancellation, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
 pub mod history;
 pub mod current_tool;
@@ -118,15 +120,20 @@ pub struct LineParser {
     pi: PiStream,
     agy: AgyStream,
     repl: code_mode::ReplLinks,
+    coord: coord_turn::CoordTurn,
 }
 
 impl LineParser {
     /// Libera a mensagem Pi sem irmã no fim do lote; o offset continua o da mensagem retida.
-    pub fn flush(&mut self) -> Vec<ChatEvent> { self.pi.flush() }
+    pub fn flush(&mut self) -> Vec<ChatEvent> {
+        let mut evs = self.pi.flush();
+        for ev in &mut evs { self.coord.apply(ev, || None); }
+        evs
+    }
     pub fn has_pending(&self) -> bool { self.pi.has_pending() }
     pub fn pending_offset(&self) -> Option<u64> { self.pi.pending_offset() }
     pub fn new(provider: Provider) -> Self {
-        Self { provider, rewrite: claude::RewriteFilter::default(), peer_resolver: peer::name_of_pid, run_dir: None, path: None, notices: None, pi: PiStream::default(), agy: AgyStream::for_transcript(None), repl: code_mode::ReplLinks::default() }
+        Self { provider, rewrite: claude::RewriteFilter::default(), peer_resolver: peer::name_of_pid, run_dir: None, path: None, notices: None, pi: PiStream::default(), agy: AgyStream::for_transcript(None), repl: code_mode::ReplLinks::default(), coord: coord_turn::CoordTurn::default() }
     }
 
     /// Com as notas dos avisos da CLI (hook que falha, nova tentativa, recusa). Só o chat as pede: quem procura
@@ -214,6 +221,7 @@ impl LineParser {
         };
         for ev in &mut evs {
             if ev.offset.is_none() { ev.offset = Some(offset); }
+            self.coord.apply(ev, || history::opened_by_owner_before(self.provider, self.path.as_deref()?, offset));
         }
         evs
     }

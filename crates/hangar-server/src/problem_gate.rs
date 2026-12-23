@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 pub const HOLD: Duration = Duration::from_secs(3);
 
 /// Falha de acompanhamento, dado velho ou condição que some sozinha: vai ao diário, nunca à tela.
-const DIAGNOSTIC: [&str; 33] = [
+const DIAGNOSTIC: [&str; 35] = [
     crate::state::facts::UNAVAILABLE, crate::state::monitor::OBSERVATION_FAILED, crate::state::monitor::PERMISSION_FAILED,
     crate::list::facts::UNAVAILABLE, "list_capture_failed", "list_runtime_unavailable", crate::list::classify::RUNTIME_ABSENT,
     "loop_life_changed", "loop_life_unavailable", "loop_list_unavailable", "loop_provider_unsupported", "codex_sem_conexao", crate::runtime::codex_terminal::CONTROL_LOST,
@@ -15,7 +15,7 @@ const DIAGNOSTIC: [&str; 33] = [
     crate::runtime::other_terminal::AGY_LIVE_SUBAGENTS_UNREADABLE, "company_inbox_poll_failed", "visual_before_failed",
     "visual_after_failed", "memory_embedding_unavailable", "memory_sync_unavailable", "memory_depot_unavailable", "memory_team_unavailable",
     "pending_corrupt", "save_failed", "state_missing", "assistant_integration_still_failing", "assistant_attachments_failed",
-    "assistant_media_refused", "assistant_media_transcription_failed",
+    "assistant_media_refused", "assistant_media_transcription_failed", "ardia_update_check_failed", "ardia_update_pacman_busy",
 ];
 
 /// Códigos de tela que a telemetria conhece (`problem_shown`); outro sai `other`.
@@ -26,7 +26,7 @@ pub const SCREEN: &[&str] = &[
     "codex_turno_cortado", "codex_esforco_nao_aplicado", "limit_switch_no_room", "limit_switch_failed", "limit_switch_no_target",
     "limit_switch_login_lost", "terminal_clear_not_applied", "terminal_input_stalled", "terminal_input_composer_busy",
     "terminal_input_delivery_unproved", "terminal_input_delivery_composer_busy", "terminal_out_of_memory", "terminal_died",
-    "runtime_falhou", crate::list::bridge::INTERACTION_UNAVAILABLE,
+    "runtime_falhou", crate::list::bridge::INTERACTION_UNAVAILABLE, crate::list::facts::TRANSFER_UNREADABLE,
 ];
 
 /// O código vai só ao diário, qualquer que seja o estado da sessão.
@@ -211,7 +211,7 @@ mod tests {
             "headless_turno_erro", "codex_sem_login", "codex_hooks_nao_aprovados", "codex_limite_uso", "codex_headless_nao_subiu",
             "limit_switch_no_room", "limit_switch_failed", "limit_switch_no_target", "codex_conversa_nao_abriu", "codex_abertura_falhou",
             "codex_prompt_bloqueado", "codex_turno_cortado", "terminal_clear_not_applied", "terminal_input_stalled", "runtime_falhou",
-            "codex_esforco_nao_aplicado", "headless_delivery_stalled"] {
+            "codex_esforco_nao_aplicado", "headless_delivery_stalled", crate::list::facts::TRANSFER_UNREADABLE] {
             assert!(!diagnostic(code, "idle"), "{code} é de tela");
         }
         assert!(diagnostic("interacao_indisponivel", "working"), "P1: fora da espera, diário");

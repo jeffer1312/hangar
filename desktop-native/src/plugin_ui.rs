@@ -230,8 +230,28 @@ pub fn shown_band<'a>(tree: &'a Value, promote_tasks: bool, replaced: &[String])
         Some(next)
     }
     let band = visible_band(tree, promote_tasks)?;
-    if replaced.is_empty() || !touches(&band, replaced) { return Some(band); }
-    prune(&band, replaced).filter(|tree| !is_empty(tree)).map(Cow::Owned)
+    let band = if replaced.is_empty() || !touches(&band, replaced) { band } else { Cow::Owned(prune(&band, replaced)?) };
+    (!draws_nothing(&band, promote_tasks)).then_some(band)
+}
+
+/// Nó que não deixa marca na tela: a faixa só com eles ficava como uma caixa vazia entre a conversa e o campo.
+fn draws_nothing(node: &Value, cards: bool) -> bool {
+    match node {
+        Value::Null | Value::Bool(_) => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Object(_) => {
+            if static_hidden(node) { return true; }
+            // O marcador é oculto, mas o app desenha o cartão no lugar da caixa que o leva.
+            if cards && task_card::in_host(node).is_some() { return false; }
+            if own_hover(node).is_some() || strip::parse_direct(node).is_some() { return false; }
+            let props = &node["props"];
+            matches!(node["type"].as_str(), Some("Box" | "Text"))
+                && props["borderStyle"].is_null() && props["backgroundColor"].is_null()
+                && ["inverse", "underline", "strikethrough"].iter().all(|mark| props[*mark] != true)
+                && children(node).iter().all(|kid| draws_nothing(kid, cards))
+        }
+        _ => false,
+    }
 }
 
 /// Faixa sem nada para mostrar: ninguém desenhou, ou só o marcador do próprio engine.
@@ -2221,6 +2241,7 @@ mod tests {
         let kept = super::strip::yield_to_cards(spec.clone(), &replaced).expect("alerta e ações com rótulo ficam");
         assert!(kept.lead.is_none() && kept.groups.is_empty() && kept.badges.is_empty() && kept.note.is_none());
         assert_eq!(kept.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Comp. 2", "Novidade"]);
+        assert!(kept.only_actions() && !spec.only_actions(), "os botões que sobram vão para a esquerda");
         assert!(kept.alert.is_some());
         assert_eq!(kept.alert, spec.alert);
 
@@ -2253,6 +2274,30 @@ mod tests {
         let hidden = json!({ "type": "Box", "props": { "display": "none" }, "children": ["nada"] });
         let without_hover = json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": [only_lead, hidden] });
         assert!(super::shown_band(&without_hover, false, &replaced).is_none());
+    }
+
+    #[test]
+    fn a_band_with_only_a_card_marker_stays_when_cards_are_on() {
+        let marker = json!({ "type": "Box", "props": { "key": "hangar:card:v1:{\"steps\":[{\"title\":\"CI\"}]}", "display": "none" } });
+        let host = json!({ "type": "Box", "props": {}, "children": [marker] });
+        assert!(super::shown_band(&host, true, &[]).is_some());
+        assert!(super::shown_band(&host, false, &[]).is_none());
+    }
+
+    #[test]
+    fn a_band_that_draws_nothing_does_not_hold_the_bar() {
+        let col = |kids: Value| json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": kids });
+        for empty in [col(json!([])), col(json!([null, false, "  "])),
+            col(json!([{ "type": "Text", "props": {}, "children": [" "] }, { "type": "engine", "ref": 3 }])), col(json!([col(json!([]))]))] {
+            assert!(super::shown_band(&empty, false, &[]).is_none(), "{empty}");
+        }
+        for drawn in [col(json!([{ "type": "Text", "props": {}, "children": ["oi"] }])), col(json!([{ "type": "Text", "props": {}, "children": [0] }])),
+            col(json!([{ "type": "Raster", "props": { "columns": 2 } }])),
+            col(json!([{ "type": "Text", "props": { "inverse": true }, "children": ["   "] }])),
+            col(json!([{ "type": "Text", "props": { "underline": true }, "children": ["   "] }])),
+            json!({ "type": "Box", "props": { "borderStyle": "round" }, "children": [] })] {
+            assert!(super::shown_band(&drawn, false, &[]).is_some(), "{drawn}");
+        }
     }
 
     #[test]

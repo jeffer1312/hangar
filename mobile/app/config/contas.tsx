@@ -151,18 +151,20 @@ function ServerAccounts({ server }: { server: Server | null }) {
     }
     setLoading(true);
     try {
-      const [next, nextCredentials] = await Promise.all([
+      const [codex, credential] = await Promise.allSettled([
         getCodexAccountsForServer(target, nextController.signal),
         getCredentialsForServer(target, force, nextController.signal),
       ]);
       if (generationNow !== generation.current || nextController.signal.aborted) return;
-      setAccounts(next);
-      setCredentials(nextCredentials);
-    } catch (cause: unknown) {
-      if (generationNow !== generation.current || nextController.signal.aborted) return;
-      const message = cause instanceof Error ? cause.message : m.codex_ui_login_error();
-      setError(message);
-      if (propagate) throw new Error(message);
+      const reason = (cause: unknown) => cause instanceof Error ? cause.message : m.codex_ui_login_error();
+      // Uma leitura que falha não esconde a outra: fica o que já estava na tela, com o motivo.
+      if (codex.status === 'fulfilled') setAccounts(codex.value);
+      if (credential.status === 'fulfilled') setCredentials(credential.value);
+      setError([
+        credential.status === 'rejected' ? `${m.mobile_accounts_credentials_error()} ${reason(credential.reason)}` : '',
+        codex.status === 'rejected' ? `${m.mobile_accounts_codex_error()} ${reason(codex.reason)}` : '',
+      ].filter(Boolean).join('\n'));
+      if (propagate && credential.status === 'rejected') throw new Error(reason(credential.reason));
     } finally {
       if (generationNow === generation.current && !nextController.signal.aborted) setLoading(false);
     }
@@ -351,7 +353,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
       return {
         key: `credential:${credential.id}`, group, title, ...status,
         description: group === 'claude_engine'
-          ? [m.accounts_list_runs_in_claude_code(), proxyNote(engineName), binding || status.description].filter(Boolean).join(' · ')
+          ? [m.accounts_list_runs_in_claude_code(), proxyNote(engineName), binding || status.description, motor?.cliproxy_warning].filter(Boolean).join(' · ')
           : status.description,
         provider: providerOf(credential, account),
         active: credential.ativa,
@@ -446,7 +448,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
 
   return (
     <Pagina>
-      <PageHeader title={m.contas_modelos_titulo()} subtitle={m.contas_descricao()} actions={actions} />
+      <PageHeader subtitle={m.contas_descricao()} actions={actions} />
       {server ? (
         <SectionCard icon="Server" title={server.label} subtitle={`${m.maquinas_titulo()} · ${server.baseUrl}`} />
       ) : (

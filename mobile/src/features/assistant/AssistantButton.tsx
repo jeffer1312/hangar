@@ -7,17 +7,17 @@ import { haptic } from '../../ui/haptics';
 import { useTourAnchor } from '../tour/TourAnchor';
 import { AssistantMark, usePopStyle } from './AssistantMark';
 import { useServers } from '../../stores/servers';
-import { ownerOpenCards, refreshAssistantBeta, useAssistantBeta, useAssistantLive } from './model';
+import { ownerUnseenCards, refreshAssistantBeta, useAssistantBeta, useAssistantLive } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** Marca viva da barra da inicial, ao lado do ícone do Status: abre o Assistente com a contagem de cartões abertos. Só
+/** Marca viva da barra da inicial, ao lado do ícone do Status: abre o Assistente com a contagem do que ainda não foi visto. Só
  * aparece com o Assistente (Beta) ligado na máquina dele. */
 export function AssistantButton() {
   const router = useRouter();
   // Coberta por outra tela, a inicial não anima.
   const focused = useIsFocused();
   const owner = useAssistantBeta((s) => s.owner);
-  const open = useAssistantLive((s) => ownerOpenCards(s.byServer, owner));
+  const open = useAssistantLive((s) => ownerUnseenCards(s.byServer, owner));
   // Só o que muda a descoberta: trocar o array por outro igual não pergunta às máquinas de novo.
   const machines = useServers((s) => s.servers.map((x) => [x.id, x.disabled, x.invite, x.ephemeral, x.removed].join(':')).join('|'));
   const activeId = useServers((s) => s.activeId);
@@ -29,14 +29,14 @@ export function AssistantButton() {
     <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
       <Pressable onPress={() => { haptic.selection(); router.push('/assistant' as never); }} hitSlop={4}
         accessibilityRole="button" accessibilityLabel={m.assistant_title()}
-        accessibilityValue={open ? { text: m.assistant_open_cards({ count: open }) } : undefined}>
+        accessibilityValue={open ? { text: open === 1 ? m.assistant_unseen_one() : m.assistant_unseen({ count: open }) } : undefined}>
         <AssistantButtonFace open={open} active={focused} />
       </Pressable>
     </View>
   );
 }
 
-/** O desenho do botão: a marca viva e o número de cartões abertos, que pulsa quando sobe. A novidade usa o mesmo. */
+/** O desenho do botão: a marca viva e o número do que ainda não foi visto, que pulsa quando sobe. A novidade usa o mesmo. */
 export function AssistantButtonFace({ open, active, running = false }: { open: number; active: boolean; running?: boolean }) {
   const { theme } = useUnistyles();
   const pop = usePopStyle(open, active);

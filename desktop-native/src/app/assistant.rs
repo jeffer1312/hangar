@@ -5,6 +5,8 @@
 //! `assistant` da lista de cada máquina.
 use super::*;
 use super::costs::page_frame;
+#[path = "assistant_cards.rs"]
+mod cards;
 #[path = "assistant_done.rs"]
 mod done;
 #[path = "assistant_feed.rs"]
@@ -32,12 +34,18 @@ use std::time::Instant;
 use super::device::Remote;
 use chrono::{Local, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
-use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, Message, MessageKind, Pending, Round, Settings, Status, owner_key};
+use hangar_api::assistant::{CARDS_INBOX_API, Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, MENTIONS_API, Message, MessageKind, Pending, Round, SessionMention, Settings, Status, owner_key};
 use serde::Deserialize;
 use std::rc::Rc;
 
 const TIMEOUT: u64 = 15;
 const PAGE: &str = "200";
+/// As esperas (em segundos) até perguntar de novo à máquina que não respondeu; depois delas, `RETRY_STEADY`.
+const RETRY_WAITS: [u64; 3] = [3, 10, 30];
+const RETRY_STEADY: u64 = 60;
+/// Falhas seguidas até o último estado bom deixar de valer (uns 5 minutos com as esperas acima): com a máquina desligada
+/// de vez, o Assistente precisa poder ligar em outra.
+const SILENT_LIMIT: usize = 8;
 /// Os modelos que a rodada aceita, com o nome mostrado.
 const MODELS: [(&str, &str); 3] = [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")];
 
@@ -55,13 +63,156 @@ impl Probe {
     fn ready(&self) -> Option<&Status> { match self { Self::Ready(status) => Some(status), _ => None } }
 }
 
+/// O que uma pergunta a uma máquina deu.
+enum Answer {
+    Ready(Status, SettingsCapabilities),
+    /// Servidor sem o recurso (404).
+    Absent,
+    /// Acesso recusado: só outro login resolve, e repetir a pergunta não muda a resposta.
+    Refused(String),
+    /// Caiu, demorou ou veio ilegível: pode passar sozinho. `reason` vai à tela; `detail`, ao diário.
+    Silent { reason: String, detail: String },
+}
+
+impl Answer {
+    fn read(result: Result<Value, Failure>) -> Self {
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => return match error.status {
+                Some(404) => Self::Absent,
+                Some(401 | 403 | 410) => Self::Refused(Hangar::assistant_failure(&error)),
+                status => Self::Silent { reason: Hangar::assistant_failure(&error), detail: format!("status={status:?} {}", error.detail) },
+            },
+        };
+        let capabilities = SettingsCapabilities::from_status_json(&value);
+        match serde_json::from_value::<Status>(value) {
+            Ok(status) => Self::Ready(status, capabilities),
+            Err(error) => Self::Silent { reason: tr("assistant_err_version"), detail: format!("unreadable: {error}") },
+        }
+    }
+}
+
+/// A espera antes da próxima pergunta, depois de `attempt` repetições sem resposta.
+fn retry_wait(attempt: usize) -> Duration { Duration::from_secs(RETRY_WAITS.get(attempt).copied().unwrap_or(RETRY_STEADY)) }
+
+/// Recursos que `GET /api/assistant` já anunciou no JSON de `settings`, usados quando `GET /api/client-api`
+/// ainda não respondeu ou falhou (como o app mobile faz).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SettingsCapabilities {
+    engines: bool,
+    effort: bool,
+    quota_ceiling: bool,
+    watched_channels: bool,
+}
+
+impl SettingsCapabilities {
+    fn from_status_json(value: &Value) -> Self {
+        let Some(settings) = value.get("settings").and_then(Value::as_object) else {
+            return Self::default();
+        };
+        Self {
+            engines: settings.contains_key("engines"),
+            effort: settings.contains_key("effort"),
+            quota_ceiling: settings.contains_key("quota_ceiling_pct"),
+            watched_channels: settings.contains_key("watched_channels"),
+        }
+    }
+}
+
 struct Machine {
     key: String,
     label: String,
     api: Api,
     status: Probe,
+    /// Por que a última pergunta ficou sem resposta, com `status` ainda no último estado bom.
+    failure: Option<String>,
+    /// Perguntas seguidas sem resposta.
+    misses: usize,
+    /// A próxima pergunta marcada para ela; largar a tarefa cancela a espera.
+    retry: Option<Task<()>>,
     /// A API do servidor dela (`GET /api/client-api`); `None` enquanto não se sabe.
     api_level: Option<u32>,
+    /// Campos presentes no último `GET /api/assistant`, para não esconder cartões se `client-api` falhar.
+    capabilities: SettingsCapabilities,
+}
+
+impl Machine {
+    /// Guarda a resposta e diz se vale perguntar de novo. Falha passageira não apaga o último estado bom; quem o troca é
+    /// uma resposta explícita (desligado, sem o recurso, acesso recusado) ou `SILENT_LIMIT` falhas seguidas.
+    fn take_answer(&mut self, answer: Answer) -> bool {
+        (self.failure, self.retry) = (None, None);
+        self.misses = if matches!(answer, Answer::Silent { .. }) { self.misses + 1 } else { 0 };
+        match answer {
+            Answer::Ready(status, capabilities) => (self.status, self.capabilities) = (Probe::Ready(status), capabilities),
+            Answer::Absent => self.status = Probe::Absent,
+            Answer::Refused(reason) => self.status = Probe::Failed(reason),
+            Answer::Silent { reason, .. } => {
+                if self.status.ready().is_some() && self.misses < SILENT_LIMIT { self.failure = Some(reason) } else { self.status = Probe::Failed(reason) }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// O aviso de que o que aparece dela é o último estado, com o motivo; `None` se a última pergunta teve resposta.
+    fn silence(&self) -> Option<String> {
+        self.failure.as_ref().map(|reason| tr("assistant_err_status_stale").replace("{maquina}", &with_reason(&self.label, reason)))
+    }
+
+    fn supports_engines(&self) -> Option<bool> {
+        if let Some(level) = self.api_level {
+            return Some(level >= hangar_api::assistant::ENGINES_API);
+        }
+        self.capabilities.engines.then_some(true)
+    }
+
+    fn supports_effort(&self) -> bool {
+        self.api_level.map_or(self.capabilities.effort, |level| level >= hangar_api::assistant::EFFORT_API)
+    }
+
+    fn supports_quota(&self) -> bool {
+        self.api_level.map_or(self.capabilities.quota_ceiling, |level| level >= hangar_api::assistant::QUOTA_API)
+    }
+
+    fn supports_watched_channels(&self) -> bool {
+        self.api_level.map_or(self.capabilities.watched_channels, |level| level >= hangar_api::assistant::WATCHED_API)
+    }
+
+    /// Piso mínimo de API comprovado pelos campos presentes no JSON de `GET /api/assistant` quando
+    /// `GET /api/client-api` ainda não respondeu. Todos os campos checados nasceram após `PATCH_API` (48),
+    /// evitando reenvio do corpo inteiro em cache que poderia sobrescrever edições de outro aparelho.
+    fn effective_api_level(&self) -> Option<u32> {
+        if let Some(level) = self.api_level {
+            return Some(level);
+        }
+        let c = self.capabilities;
+        [
+            c.effort.then_some(hangar_api::assistant::EFFORT_API),
+            c.engines.then_some(hangar_api::assistant::ENGINES_API),
+            c.watched_channels.then_some(hangar_api::assistant::WATCHED_API),
+            c.quota_ceiling.then_some(hangar_api::assistant::QUOTA_API),
+        ].into_iter().flatten().max()
+    }
+}
+
+/// Escolhe a dona entre as máquinas prontas. Enquanto outras máquinas ainda respondem:
+/// - se a dona atual ainda está pendente ou segue ativa, mantém a escolha para não trocar e apagar a conversa;
+/// - se ainda não há dona (ou a antiga acabou de desligar), adota já uma máquina pronta com Assistente ativo,
+///   evitando esperar peers offline darem timeout com a tela travada em "Desligado".
+/// A calada segue dona pelo último estado, mas perde para outra ligada que respondeu: ele pode ter mudado de máquina.
+fn resolve_owner(machines: &[Machine], current: Option<&str>, pending: &HashSet<String>) -> Option<String> {
+    let has_pending = !pending.is_empty();
+    let keep_current = has_pending && current.is_some_and(|key| {
+        pending.contains(key)
+            || machines.iter().find(|m| m.key == key).and_then(|m| m.status.ready()).is_some_and(|s| s.settings.active())
+    });
+    if keep_current {
+        return current.map(str::to_owned);
+    }
+    machines.iter()
+        .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (m.failure.is_some(), owner_key(&s.settings, &s.machine), &m.key)))
+        .min()
+        .map(|(_, _, key)| key.clone())
 }
 
 #[derive(Default)]
@@ -74,7 +225,7 @@ pub(super) struct Assistant {
     /// Máquinas sem a resposta da última pergunta: até ela chegar, vale a anterior (reabrir não volta ao "Carregando").
     pending: HashSet<String>,
     /// A máquina dona (`key`).
-    owner: Option<String>,
+    pub(super) owner: Option<String>,
     messages: Remote<Rc<Vec<Message>>>,
     /// A última mensagem lida do servidor: o evento pede só o que veio depois dela. A enviada daqui não conta.
     cursor: Option<String>,
@@ -91,12 +242,22 @@ pub(super) struct Assistant {
     busy: HashSet<String>,
     card_errors: HashMap<String, String>,
     /// A falha da última ação da página (mandar, rodar, ligar).
-    notice: Option<Notice>,
-    input: Option<Entity<TextareaState>>,
+    pub(super) notice: Option<Notice>,
+    pub(super) input: Option<Entity<TextareaState>>,
     _input_events: Option<Subscription>,
+    _input_observe: Option<Subscription>,
+    pub(super) mention: super::mention::AssistantMention,
     scroll: ScrollHandle,
     /// Cartões abertos por máquina, do evento `assistant`.
     open_cards: HashMap<String, usize>,
+    /// Cartões e pendências ainda não vistos por máquina (`None` em servidor antigo → cai em `open_cards`).
+    unseen_cards: HashMap<String, Option<usize>>,
+    /// Revisão monotônica dos eventos `assistant`: resposta atrasada de `/seen` não sobrescreve evento mais novo.
+    cards_event_gen: u64,
+    /// Evita empilhar várias tentativas silenciosas paralelas de `/seen` após erro recuperável.
+    seen_retry_armed: bool,
+    /// Painel lateral de cartões abertos (lista, seleção, ignorar em lote e Desfazer).
+    pub(super) cards_inbox: cards::CardsInbox,
     /// O estado da página Configurações › Assistente.
     page: page::PageUi,
     /// Cartão novo chegou: o número dele (a animação do botão recomeça a cada um) e quando.
@@ -115,8 +276,6 @@ pub(super) struct Assistant {
     pub(super) beta: bool,
     /// A conexão e o número de máquinas da última descoberta: mudou, pergunta de novo.
     checked: Option<(u64, usize)>,
-    /// A última releitura do estado da dona falhou: o cabeçalho pode mostrar uma rodada que já acabou.
-    status_stale: bool,
     /// A dona mudou com um lote de anexos em voo: o que ele subiu está no cofre da anterior.
     uploads_elsewhere: bool,
     /// As pendências que as mensagens lidas mostram, pelo id, no estado da última leitura.
@@ -143,7 +302,7 @@ pub(super) struct Assistant {
 /// O aviso da página. `restore`: o cartão cujo Desfazer falhou e o mostrou; o aviso de outra origem com o mesmo texto não
 /// é dele, e a restauração que termina não o apaga.
 #[derive(Clone, Debug, PartialEq)]
-struct Notice { text: String, restore: Option<String> }
+pub(super) struct Notice { text: String, restore: Option<String> }
 
 impl From<String> for Notice {
     fn from(text: String) -> Self { Self { text, restore: None } }
@@ -217,16 +376,35 @@ fn append_after(list: &mut Vec<Message>, after: &str, fresh: Vec<Message>) -> bo
 /// A mensagem de um envio sem resposta: `ids` são os anexos do compositor que ela levou; `known`, as mensagens já
 /// lidas antes do envio, para uma igual mais antiga não passar por esta.
 /// `owner`: a máquina dona quando o envio saiu; trocada no meio, a confirmação não mexe na conversa da nova.
-struct Sent { text: String, files: Vec<String>, ids: Vec<u64>, known: HashSet<String>, owner: Option<String> }
+struct Sent {
+    wire_text: String,
+    draft_text: String,
+    files: Vec<String>,
+    mentions: Vec<(SessionMention, Option<String>)>,
+    wire_mentions: Vec<(String, String)>,
+    ids: Vec<u64>,
+    known: HashSet<String>,
+    owner: Option<String>,
+}
 
 impl Sent {
     fn matches(&self, message: &Message) -> bool {
-        message.kind == MessageKind::Owner && message.text == self.text && message.attachments == self.files && !self.known.contains(&message.id)
+        let same_mentions = message.mentions.len() == self.wire_mentions.len()
+            && message.mentions.iter().zip(&self.wire_mentions).all(|(m, (tok, tgt))| m.token == *tok && m.target == *tgt);
+        message.kind == MessageKind::Owner && message.text == self.wire_text && message.attachments == self.files
+            && same_mentions && !self.known.contains(&message.id)
     }
 }
 
+/// Mensagem a mensagem: a que esta versão não lê fica no lugar dela, com o texto que der e o aviso, e as outras seguem.
 fn parse_messages(value: &Value) -> Result<Vec<Message>, String> {
-    Vec::<Message>::deserialize(&value["messages"]).map_err(|_| tr("invalid_response"))
+    let list = value["messages"].as_array().ok_or_else(|| tr("invalid_response"))?;
+    list.iter().enumerate().map(|(n, raw)| Message::deserialize(raw).or_else(|_| {
+        let id = raw["id"].as_str().map_or_else(|| format!("unreadable-{n}"), str::to_owned);
+        let text: Vec<String> = raw["text"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_owned).into_iter().chain([tr("assistant_message_unreadable")]).collect();
+        serde_json::from_value(json!({"id": id, "at": raw["at"].as_str().unwrap_or_default(), "kind": "system", "text": text.join("\n\n")}))
+            .map_err(|_| tr("invalid_response"))
+    })).collect()
 }
 
 /// A hora da mensagem como a das sessões (`stamp`): "14:03" hoje, com o dia antes em outro dia.
@@ -284,6 +462,19 @@ fn owner_open_cards(open_cards: &HashMap<String, usize>, owner: Option<&str>) ->
     owner.and_then(|key| open_cards.get(key)).copied().unwrap_or(0)
 }
 
+/// Os cartões e as pendências ainda não vistos da dona para o badge do topo; servidor antigo sem `unseen_cards` cai em `open_cards`.
+fn owner_unseen_cards(
+    unseen_cards: &HashMap<String, Option<usize>>,
+    open_cards: &HashMap<String, usize>,
+    owner: Option<&str>,
+) -> usize {
+    let Some(key) = owner else { return 0 };
+    match unseen_cards.get(key).copied().flatten() {
+        Some(unseen) => unseen,
+        None => open_cards.get(key).copied().unwrap_or(0),
+    }
+}
+
 /// A máquina que a página mostra sem dona nem escolha: só entre as que já responderam, sem esperar as outras; a ligada,
 /// pela ordem da dona, depois a ativa, depois a primeira.
 fn page_fallback<'a>(machines: &'a [Machine], active: &str) -> Option<&'a Machine> {
@@ -319,9 +510,17 @@ pub(crate) fn and_list(items: &[impl AsRef<str>]) -> String {
 /// "Notebook (sem resposta)": a máquina com o motivo, nas listas de falha.
 fn with_reason(label: &str, reason: &str) -> String { format!("{label} ({reason})") }
 
-/// As máquinas cuja pergunta falhou, cada uma com o motivo.
+/// As máquinas cuja pergunta falhou, cada uma com o motivo. A calada com o Assistente ligado no último estado fica fora:
+/// quem desliga tenta nela e diz o erro da própria gravação.
 fn unreachable_machines(machines: &[Machine]) -> Vec<String> {
-    machines.iter().filter_map(|m| match &m.status { Probe::Failed(reason) => Some(with_reason(&m.label, reason)), _ => None }).collect()
+    machines.iter().filter_map(|m| {
+        let reason = match &m.status {
+            Probe::Failed(reason) => reason,
+            Probe::Ready(status) if !status.settings.enabled => m.failure.as_ref()?,
+            _ => return None,
+        };
+        Some(with_reason(&m.label, reason))
+    }).collect()
 }
 
 /// O corpo de `PUT /api/assistant/beta`: só o Beta, nunca o resto da configuração.
@@ -331,6 +530,17 @@ fn beta_body(on: bool) -> Value { json!({ "beta": on }) }
 fn card_open(card: &Card) -> bool { card.state == CardState::Open }
 
 fn state_text(card: &Card) -> Option<String> {
+    if card.is_expired() {
+        return Some(tr("assistant_card_expired"));
+    }
+    if card.is_superseded() {
+        let key = if card.superseded_by.as_deref() == Some("direct") {
+            "assistant_card_superseded_direct"
+        } else {
+            "assistant_card_superseded"
+        };
+        return Some(tr(key));
+    }
     let key = match card.state {
         CardState::Open | CardState::Hidden => return None,
         CardState::Started => "assistant_card_started",
@@ -351,13 +561,90 @@ pub(super) fn known_provider(provider: &str) -> Option<&'static str> {
 impl Hangar {
     pub(super) fn assistant_open_cards(&self) -> usize { owner_open_cards(&self.assistant.open_cards, self.assistant.owner.as_deref()) }
 
+    pub(super) fn assistant_unseen_cards(&self) -> usize {
+        owner_unseen_cards(&self.assistant.unseen_cards, &self.assistant.open_cards, self.assistant.owner.as_deref())
+    }
+
+    pub(super) fn assistant_supports_cards_inbox(&self) -> bool {
+        if std::env::var_os("HANGAR_NATIVE_PREVIEW").is_some() {
+            return true;
+        }
+        self.assistant_owner()
+            .and_then(|m| m.api_level)
+            .is_some_and(|level| level >= CARDS_INBOX_API)
+    }
+
+    /// Marca os cartões e as pendências do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular).
+    fn mark_assistant_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(owner) = self.assistant.owner.clone() else { return };
+        let Some(machine) = self.assistant_owner() else { return };
+        if std::env::var_os("HANGAR_NATIVE_PREVIEW").is_some() { return; }
+        if !self.assistant_supports_cards_inbox() { return; }
+        let api = machine.api.clone();
+        let event_gen = self.assistant.cards_event_gen;
+        let prev_unseen = self.assistant.unseen_cards.get(&owner).copied().flatten();
+        self.assistant.unseen_cards.insert(owner.clone(), Some(0));
+        run_no_window(
+            &self.runtime,
+            async move { api.server_send(reqwest::Method::POST, &["assistant", "seen"], None, TIMEOUT).await },
+            cx,
+            move |this: &mut Self, result, cx| {
+                if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
+                match result {
+                    Ok(value) => {
+                        this.assistant.seen_retry_armed = false;
+                        // Resposta atrasada não sobrescreve evento SSE mais novo.
+                        if this.assistant.cards_event_gen != event_gen { return; }
+                        if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
+                            this.assistant.open_cards.insert(owner.clone(), open as usize);
+                        }
+                        if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
+                            this.assistant.unseen_cards.insert(owner.clone(), Some(unseen as usize));
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        if this.assistant.cards_event_gen == event_gen {
+                            this.assistant.unseen_cards.insert(owner.clone(), prev_unseen);
+                            cx.notify();
+                        }
+                        let recoverable = error.status.is_none_or(|status| status >= 500 || status == 408 || status == 429);
+                        if recoverable && this.assistant.open && !this.assistant.seen_retry_armed {
+                            this.assistant.seen_retry_armed = true;
+                            run_no_window(
+                                &this.runtime,
+                                async move {
+                                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                                    Ok(())
+                                },
+                                cx,
+                                move |this: &mut Self, _result, cx| {
+                                    this.assistant.seen_retry_armed = false;
+                                    if this.assistant.open && this.assistant.owner.as_deref() == Some(owner.as_str())
+                                        && this.assistant_unseen_cards() > 0
+                                    {
+                                        this.mark_assistant_seen(cx);
+                                    }
+                                },
+                            );
+                        }
+                    }
+                }
+            },
+        );
+    }
+
     /// Evento `assistant` da lista da máquina `server`; `None` é corpo inválido.
     pub(super) fn assistant_event(&mut self, server: &str, data: &Value, cx: &mut Context<Self>) -> Option<bool> {
         let event = ListEvent::deserialize(data).ok()?;
-        let total = self.assistant_open_cards();
-        let before = self.assistant.open_cards.insert(server.to_owned(), event.open_cards);
-        let changed = before != Some(event.open_cards);
-        if self.assistant_open_cards() > total {
+        let unseen_before = self.assistant_unseen_cards();
+        let before_open = self.assistant.open_cards.insert(server.to_owned(), event.open_cards);
+        let before_unseen = self.assistant.unseen_cards.insert(server.to_owned(), event.unseen_cards);
+        let changed = before_open != Some(event.open_cards) || before_unseen != Some(event.unseen_cards);
+        if self.assistant.owner.as_deref() == Some(server) {
+            self.assistant.cards_event_gen = self.assistant.cards_event_gen.wrapping_add(1);
+        }
+        if self.assistant_unseen_cards() > unseen_before && !self.assistant.open {
             let seq = self.assistant.ping.map_or(1, |(n, _)| n + 1);
             self.assistant.ping = Some((seq, Instant::now()));
         }
@@ -379,8 +666,14 @@ impl Hangar {
             running_changed = true;
         }
         self.sync_assistant_pendings(cx);
+        if is_owner && self.assistant.open && event.unseen_cards.is_some_and(|n| n > 0) {
+            self.mark_assistant_seen(cx);
+        }
         if event.messages_changed && watching && is_owner {
-            if self.assistant.open { self.load_assistant_news(cx); }
+            if self.assistant.open {
+                self.load_assistant_news(cx);
+                if self.assistant.cards_inbox.open { self.load_assistant_open_cards(true, cx); }
+            }
             // O evento não diz se a rodada começou ou acabou (o "lendo…"): o estado é relido a cada um.
             self.reload_assistant_owner(cx);
         }
@@ -395,11 +688,7 @@ impl Hangar {
 
     pub(super) fn open_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connection_dialog { return; }
-        self.close_settings(window, cx);
-        self.close_costs(window, cx);
-        self.close_worktrees(window, cx);
-        self.close_reviews(window, cx);
-        self.close_mission(window, cx);
+        self.close_pages(window, cx);
         self.close_popups();
         self.command_panel = false;
         (self.assistant.open, self.assistant.selected, self.assistant.notice) = (true, self.assistant_selected(), None);
@@ -407,15 +696,28 @@ impl Hangar {
             // O mesmo campo do compositor das sessões: cresce até 10 linhas, Enter envia e Shift+Enter quebra a linha.
             let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true).placeholder(tr("assistant_placeholder")));
             self.assistant._input_events = Some(cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { secondary: false, shift: false } => this.send_assistant_message(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { secondary: false, shift: false } => {
+                    if this.accept_assistant_mention(window, cx) { return; }
+                    this.send_assistant_message(window, cx);
+                }
+                InputEvent::Change => {
+                    this.refresh_assistant_mention(cx);
+                    cx.notify();
+                }
                 _ => {}
             }));
+            self.assistant._input_observe = Some(cx.observe(&input, |this, _, cx| this.refresh_assistant_mention(cx)));
             self.assistant.input = Some(input);
         }
         self.discover_assistant(cx);
         // A conversa já lida aparece na hora; o que chegou com a página fechada vem por trás.
-        if self.assistant.owner.is_some() { self.load_assistant_news(cx); }
+        if self.assistant.owner.is_some() {
+            self.load_assistant_news(cx);
+            self.mark_assistant_seen(cx);
+            if self.assistant.cards_inbox.open {
+                self.load_assistant_open_cards(true, cx);
+            }
+        }
         self.sync_assistant_pendings(cx);
         cx.notify();
     }
@@ -431,79 +733,121 @@ impl Hangar {
 
     /// Outra página ou outra conversa tomou o lugar: a página sai sem voltar quando a outra fechar.
     pub(super) fn assistant_yield(&mut self) {
-        let other = self.settings.is_some() && !self.settings_live() || self.costs.view.is_some() || self.worktrees.view.is_some()
-            || self.reviews.view.is_some() || self.mission.open;
+        let other = self.settings.is_some() && !self.settings_live() || self.work_page_open() || self.mission.open;
         if self.assistant.open && (other || self.assistant_selected() != self.assistant.selected) { self.assistant.open = false; }
     }
 
     /// Pergunta a cada máquina própria; a dona é a ligada primeiro. A resposta anterior de cada uma segue valendo até a nova.
     fn discover_assistant(&mut self, cx: &mut Context<Self>) {
         self.assistant.seq += 1;
-        self.assistant.status_stale = false;
-        let seq = self.assistant.seq;
-        let mut before: HashMap<String, (Probe, Option<u32>)> = self.assistant.machines.drain(..).map(|m| (m.key, (m.status, m.api_level))).collect();
+        let mut before: HashMap<String, Machine> = self.assistant.machines.drain(..).map(|m| (m.key.clone(), m)).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
-            .map(|(key, label, api)| {
-                let (status, api_level) = before.remove(&key).unwrap_or((Probe::Loading, None));
-                Machine { key, label, api, status, api_level }
+            .map(|(key, label, api)| match before.remove(&key) {
+                Some(old) => Machine { key, label, api, retry: None, ..old },
+                None => Machine { key, label, api, status: Probe::Loading, failure: None, misses: 0, retry: None, api_level: None, capabilities: SettingsCapabilities::default() },
             }).collect();
-        self.assistant.pending = self.assistant.machines.iter().map(|m| m.key.clone()).collect();
-        for machine in &self.assistant.machines {
-            let (key, api) = (machine.key.clone(), machine.api.clone());
-            // A versão diz como gravar a configuração nela (a página manda o corpo inteiro ao servidor antigo).
-            let read = async move { Ok::<_, Failure>(futures::join!(api.server_read(&["assistant"], &[], 8), api.server_read(&["client-api"], &[], 8))) };
-            run_no_window(&self.runtime, read, cx, move |this: &mut Self, both, cx| {
-                if this.assistant.seq != seq { return; }
-                let (result, level) = both.unwrap_or_else(|error| (Err(error), Ok(Value::Null)));
-                let level = crate::update::client_api(level);
-                let status = match result {
-                    Ok(value) => serde_json::from_value::<Status>(value).map_or_else(|_| Probe::Failed(tr("assistant_err_version")), Probe::Ready),
-                    Err(error) if error.status == Some(404) => Probe::Absent,
-                    Err(error) => Probe::Failed(Self::assistant_failure(&error)),
-                };
-                this.assistant.pending.remove(&key);
-                if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
-                    machine.status = status;
-                    machine.api_level = level.or(machine.api_level);
+        let keys: Vec<String> = self.assistant.machines.iter().map(|m| m.key.clone()).collect();
+        self.assistant.pending = keys.iter().cloned().collect();
+        for key in keys { self.ask_assistant_machine(key, 0, cx); }
+    }
+
+    /// Pergunta a uma máquina só; sem resposta, marca a próxima pergunta. `attempt`: quantas repetições já foram.
+    fn ask_assistant_machine(&mut self, key: String, attempt: usize, cx: &mut Context<Self>) {
+        let seq = self.assistant.seq;
+        let Some(api) = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.api.clone()) else { return };
+        // A versão diz como gravar a configuração nela (a página manda o corpo inteiro ao servidor antigo).
+        let read = async move { Ok::<_, Failure>(futures::join!(api.server_read(&["assistant"], &[], 8), api.server_read(&["client-api"], &[], 8))) };
+        run_no_window(&self.runtime, read, cx, move |this: &mut Self, both, cx| {
+            if this.assistant.seq != seq { return; }
+            let (result, level) = both.unwrap_or_else(|error| (Err(error), Ok(Value::Null)));
+            let level = crate::update::client_api(level);
+            this.assistant.pending.remove(&key);
+            let (mut again, mut back, mut dropped) = (false, false, false);
+            if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
+                let answer = Answer::read(result);
+                // Fora do ar por horas, só as primeiras vão ao diário.
+                if let Answer::Silent { detail, .. } = &answer && attempt <= RETRY_WAITS.len() {
+                    crate::log_line(&format!("assistant: {} did not answer: {detail} retry_in={}s", machine.label, retry_wait(attempt).as_secs()));
                 }
-                this.reapply_pending_writes(&key);
-                this.assistant_settle_owner(cx);
+                let (silent, ready) = (machine.misses > 0, machine.status.ready().is_some());
+                machine.api_level = level.or(machine.api_level);
+                again = machine.take_answer(answer);
+                back = silent && !again;
+                dropped = again && ready && machine.status.ready().is_none();
+                if dropped { crate::log_line(&format!("assistant: {} silent for {} questions, last state dropped", machine.label, machine.misses)); }
+            }
+            if again {
+                this.retry_assistant_machine(key.clone(), attempt, cx);
+                // Numa repetição, a escolha da dona só muda se o último estado deixou de valer.
+                if attempt > 0 && !dropped { return; }
+            }
+            if back { this.reread_failed_page_lists(); }
+            this.reapply_pending_writes(&key);
+            this.assistant_settle_owner(cx);
+        });
+    }
+
+    /// Marca a próxima pergunta à máquina que não respondeu: uma espera por máquina, guardada nela. Uma descoberta nova a
+    /// cancela.
+    fn retry_assistant_machine(&mut self, key: String, attempt: usize, cx: &mut Context<Self>) {
+        let Some(machine) = self.assistant.machines.iter_mut().find(|m| m.key == key) else { return };
+        machine.retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(retry_wait(attempt)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.worktree_sources().iter().any(|(source, _, _)| *source == key) { this.ask_assistant_machine(key, attempt + 1, cx) }
+                // Saiu da lista de máquinas: a descoberta refaz a lista sem ela.
+                else { this.discover_assistant(cx) }
             });
-        }
+        }));
     }
 
     /// Alguma máquina ainda não tem resposta nenhuma.
     fn assistant_probing(&self) -> bool { self.assistant.machines.iter().any(|m| matches!(m.status, Probe::Loading)) }
 
-    /// Com todas as respostas da última pergunta, escolhe a dona e lê a conversa dela. Antes disso, a escolha anterior
-    /// fica: uma resposta só poderia trocar a dona e apagar a conversa à toa.
+    /// Escolhe a dona entre as máquinas prontas e lê a conversa dela. Enquanto peers offline ainda respondem,
+    /// mantém a dona atual (para não apagar a conversa à toa), mas já adota uma máquina ativa se não havia dona
+    /// (ou se a anterior desligou) sem travar a tela em "Desligado" pelo timeout dos demais.
     fn assistant_settle_owner(&mut self, cx: &mut Context<Self>) {
-        if !self.assistant.pending.is_empty() { return cx.notify(); }
-        let a = &mut self.assistant;
-        let owner = a.machines.iter()
-            .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (owner_key(&s.settings, &s.machine), &m.key)))
-            .min().map(|(_, key)| key.clone());
-        let changed = owner != a.owner;
-        a.owner = owner;
+        let has_pending = !self.assistant.pending.is_empty();
+        let old_owner = self.assistant.owner.clone();
+        let owner = resolve_owner(&self.assistant.machines, old_owner.as_deref(), &self.assistant.pending);
+        if has_pending && owner == old_owner {
+            return cx.notify();
+        }
+        let changed = owner != old_owner;
+        self.assistant.owner = owner;
         if changed {
+            let ids = self.identities();
+            let new_owner = self.assistant.owner.clone();
+            let a = &mut self.assistant;
             a.messages.reset();
             a.cursor = None;
             a.rounds.clear();
+            a.cards_inbox.reset();
+            a.mention.retarget_for_owner(old_owner.as_deref(), new_owner.as_deref(), &ids);
             (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
         }
         // A mesma dona com a conversa lida não relê: o abrir da página já pediu o que chegou depois.
-        let read = changed || a.messages.ok().is_none();
+        let read = changed || self.assistant.messages.ok().is_none();
         // O anexo já subiu ao cofre da dona anterior, que a nova não tem: sobe de novo no próximo envio. Com um envio em
         // curso, ele termina na dona para quem saiu, e o fim do lote faz o mesmo com o que ficar no compositor.
         if changed {
             if self.uploading.contains_key(&assistant_key()) { self.assistant.uploads_elsewhere = true; }
             else { self.forget_assistant_uploads(&self.assistant_attachment_ids()); }
         }
-        let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
-        self.assistant.beta = beta;
-        // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
-        if !beta { self.assistant.open = false; }
-        if read && self.assistant.owner.is_some() && self.assistant.open { self.load_assistant_messages(cx); }
+        if !has_pending {
+            let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
+            self.assistant.beta = beta;
+            // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
+            if !beta { self.assistant.open = false; }
+        } else if self.assistant.owner.is_some() {
+            // A dona adotada já tem `settings.active()` (`enabled && beta`): mostra o Assistente sem esperar peers offline.
+            self.assistant.beta = true;
+        }
+        if self.assistant.owner.is_some() && self.assistant.open {
+            if read { self.load_assistant_messages(cx); }
+            self.mark_assistant_seen(cx);
+        }
         cx.notify();
     }
 
@@ -528,6 +872,11 @@ impl Hangar {
         self.assistant.machines.iter().find(|m| &m.key == key)
     }
 
+    /// A máquina dona (chave, nome e API), para a tela do WhatsApp, que grava a configuração do Assistente fora desta página.
+    pub(super) fn assistant_owner_api(&self) -> Option<(String, String, Api)> {
+        self.assistant_owner().map(|m| (m.key.clone(), m.label.clone(), m.api.clone()))
+    }
+
     fn assistant_view(&self) -> View<'_> {
         let a = &self.assistant;
         if a.machines.is_empty() { return View::NoMachine; }
@@ -546,11 +895,19 @@ impl Hangar {
         let Some(owner) = self.assistant_owner() else { return };
         let (key, api) = (owner.key.clone(), owner.api.clone());
         run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
-            let Ok(Ok(status)) = result.map(serde_json::from_value::<Status>) else { this.assistant.status_stale = true; return };
-            this.assistant.status_stale = false;
+            let is_current_owner = this.assistant.owner.as_deref() == Some(key.as_str());
+            let answer = Answer::read(result);
+            // Falhou: a pergunta de sempre decide, avisa na página e repete até ela voltar.
+            let Answer::Ready(status, _) = &answer else { return this.ask_assistant_machine(key, 0, cx) };
             let off = !status.settings.active();
-            if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) { m.status = Probe::Ready(status); }
+            let mut back = false;
+            if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
+                back = m.misses > 0;
+                m.take_answer(answer);
+            }
+            if back { this.reread_failed_page_lists(); }
             this.reapply_pending_writes(&key);
+            if !is_current_owner { return; }
             // Desligada por fora (outra tela, outra máquina): a escolha da dona recomeça.
             if off { this.assistant.owner = None; this.assistant_settle_owner(cx); }
         });
@@ -653,38 +1010,66 @@ impl Hangar {
             self.assistant.notice = Some(tr("assistant_attach_limit").replace("{n}", &MAX_ATTACHMENTS.to_string()).into());
             return cx.notify();
         }
+        if !self.assistant.mention.unresolved.is_empty() {
+            let ids = self.identities();
+            let owner = self.assistant.owner.clone();
+            self.assistant.mention.retarget_for_owner(None, owner.as_deref(), &ids);
+            let still_unresolved = super::mention::reconcile_mentions(&text, self.assistant.mention.chosen.clone())
+                .iter().any(|m| self.assistant.mention.unresolved.contains(&m.token));
+            if still_unresolved {
+                self.assistant.notice = Some(tr_shared("mention_machine_unresolved", &[]).into());
+                return cx.notify();
+            }
+        }
         self.assistant.busy.insert("send".into());
         self.assistant.notice = None;
         self.action_feedback.remove(&key);
+        let chosen = super::mention::reconcile_mentions(&text, std::mem::take(&mut self.assistant.mention.chosen));
+        let mentions: Vec<(SessionMention, Option<String>)> = chosen.into_iter().map(|m| {
+            let source_key = self.assistant.mention.source_keys.get(&m.token).cloned();
+            (m, source_key)
+        }).collect();
+        let origin_owner = self.assistant.owner.clone();
+        let supports_mentions = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= MENTIONS_API);
+        self.assistant.mention.close();
         input.update(cx, |input, cx| input.set_value("", window, cx));
         // Com anexo, a mensagem sai quando o lote fecha, pelo mesmo caminho dos anexos da sessão.
-        if attached > 0 { self.upload_batch(key, api.clone(), Payload::AssistantUploadsDone(api, text), cx); }
-        else { self.post_assistant_message(api, text, Vec::new(), window, cx); }
+        if attached > 0 { self.upload_batch(key, api.clone(), Payload::AssistantUploadsDone(api, text, mentions, supports_mentions, origin_owner), cx); }
+        else { self.post_assistant_message(api, text, Vec::new(), mentions, supports_mentions, origin_owner, window, cx); }
     }
 
     /// O lote do compositor fechou: com todos os anexos no cofre, a mensagem sai com os nomes deles; com algum de fora,
     /// nada sai pela metade e o texto volta ao campo.
-    pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, mentions: Vec<(SessionMention, Option<String>)>, supports_mentions: bool, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let key = assistant_key();
         let Some(batch) = self.uploading.get(&key) else { self.assistant.busy.remove("send"); return };
         let files: Option<Vec<String>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
             .map(|a| match &a.state { AttachState::Uploaded(up) => Some(up.path.clone()), _ => None }).collect());
         match files {
-            Some(files) => self.post_assistant_message(api, text, files, window, cx),
+            Some(files) => self.post_assistant_message(api, text, files, mentions, supports_mentions, origin_owner, window, cx),
             None => {
                 self.end_assistant_batch();
                 self.assistant.busy.remove("send");
                 self.assistant.notice = Some(tr("attach_not_sent").into());
-                self.restore_assistant_text(text, window, cx);
+                self.restore_assistant_text(text, mentions, origin_owner, window, cx);
             }
         }
     }
 
-    /// Manda a mensagem com os anexos já no cofre; os que ela levou saem do compositor.
-    fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let body = if files.is_empty() { json!({"text": text}) } else { json!({"text": text, "attachments": files}) };
+    /// Manda a mensagem com os anexos já no cofre e as menções de sessão; contra servidor antigo (`api_level < MENTIONS_API`),
+    /// omite `mentions` (evitando `deny_unknown_fields`) e expande `@nome` remoto para `@target` no texto.
+    fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, mentions: Vec<(SessionMention, Option<String>)>, supports_mentions: bool, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let bare_mentions: Vec<SessionMention> = mentions.iter().map(|(m, _)| m.clone()).collect();
+        let wire_text = if supports_mentions || bare_mentions.is_empty() {
+            text.clone()
+        } else {
+            super::mention::expand_mentions_for_legacy(&text, &bare_mentions)
+        };
+        let mut body = json!({"text": wire_text});
+        if !files.is_empty() { body["attachments"] = json!(files); }
+        if supports_mentions && !bare_mentions.is_empty() { body["mentions"] = json!(bare_mentions); }
         let known = self.assistant_ids().unwrap_or_default();
-        let owner = self.assistant.owner.clone();
+        let owner = origin_owner;
         let confirm = api.clone();
         run(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
@@ -693,8 +1078,11 @@ impl Hangar {
                 match result {
                     Ok(value) => {
                         this.drop_assistant_attachments(&ids, window, cx);
-                        if let Ok(message) = serde_json::from_value::<Message>(value)
-                            && let Some(Ok(list)) = this.assistant.messages.value.as_mut() && !list.iter().any(|m| m.id == message.id) {
+                        if this.assistant.owner == owner
+                            && let Ok(message) = serde_json::from_value::<Message>(value)
+                            && let Some(Ok(list)) = this.assistant.messages.value.as_mut()
+                            && !list.iter().any(|m| m.id == message.id)
+                        {
                             Rc::make_mut(list).push(message);
                             this.assistant.scroll.scroll_to_bottom();
                         }
@@ -705,8 +1093,13 @@ impl Hangar {
                         if !error.uncertain && error.status.is_some_and(|s| (400..500).contains(&s)) {
                             this.forget_assistant_uploads(&ids);
                         }
-                        if error.uncertain { this.confirm_assistant_message(confirm, Sent { text, files, ids, known, owner }, window, cx); }
-                        else { this.restore_assistant_text(text, window, cx); }
+                        if error.uncertain {
+                            let wire_mentions = if supports_mentions {
+                                mentions.iter().map(|(m, _)| (m.token.clone(), m.target.clone())).collect()
+                            } else { Vec::new() };
+                            this.confirm_assistant_message(confirm, Sent { wire_text, draft_text: text, files, mentions, wire_mentions, ids, known, owner }, window, cx);
+                        }
+                        else { this.restore_assistant_text(text, mentions, owner, window, cx); }
                         this.assistant.notice = Some(Self::assistant_failure(&error).into());
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
@@ -729,7 +1122,7 @@ impl Hangar {
                 if arrived {
                     this.assistant.notice = None;
                     this.drop_assistant_attachments(&sent.ids, window, cx);
-                } else { this.restore_assistant_text(sent.text, window, cx); }
+                } else { this.restore_assistant_text(sent.draft_text, sent.mentions, sent.owner, window, cx); }
             });
     }
 
@@ -755,10 +1148,26 @@ impl Hangar {
         }
     }
 
-    /// O texto que não saiu volta ao campo, se nada foi escrito nele desde o Enter.
-    fn restore_assistant_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// O texto (e as menções) que não saíram voltam ao campo, se nada foi escrito nele desde o Enter.
+    /// Se a máquina dona mudou enquanto o envio estava em curso, recalcula os alvos (ou marca `unresolved`).
+    fn restore_assistant_text(&mut self, text: String, mentions: Vec<(SessionMention, Option<String>)>, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.assistant.input.clone() else { return };
-        if input.read(cx).value().is_empty() { input.update(cx, |input, cx| input.set_value(text, window, cx)); }
+        if input.read(cx).value().is_empty() {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+            let mut restored = Vec::with_capacity(mentions.len());
+            for (m, source_key) in mentions {
+                if let Some(key) = source_key {
+                    self.assistant.mention.source_keys.insert(m.token.clone(), key);
+                }
+                restored.push(m);
+            }
+            self.assistant.mention.chosen = restored;
+            if origin_owner != self.assistant.owner {
+                let ids = self.identities();
+                let new_owner = self.assistant.owner.clone();
+                self.assistant.mention.retarget_for_owner(origin_owner.as_deref(), new_owner.as_deref(), &ids);
+            }
+        }
     }
 
     /// Os anexos que a mensagem levou saem do compositor, com as imagens soltas da memória da janela.
@@ -787,10 +1196,12 @@ impl Hangar {
         self.assistant.input.clone().map(AnyInputState::Textarea)
     }
 
-    fn assistant_failure(error: &Failure) -> String {
+    pub(super) fn assistant_failure(error: &Failure) -> String {
         match error.code.as_deref() {
             Some("assistant_disabled") => tr("assistant_err_disabled"),
             Some("assistant_card_stale") => tr("assistant_err_stale"),
+            Some("assistant_card_expired") => crate::i18n::tr_shared("assistant_error_card_expired", &[]),
+            Some("assistant_card_superseded") => crate::i18n::tr_shared("assistant_error_card_superseded", &[]),
             Some("assistant_unavailable") => tr("assistant_err_unavailable"),
             _ if error.uncertain => tr("assistant_err_uncertain"),
             _ => Self::failure(error),
@@ -834,7 +1245,10 @@ impl Hangar {
                         Ok(updated) => this.assistant_replace_card(updated),
                         Err(_) => this.load_assistant_messages(cx),
                     },
-                    Err(error) if error.code.as_deref() == Some("assistant_card_not_open") => this.load_assistant_messages(cx),
+                    Err(error) if matches!(
+                        error.code.as_deref(),
+                        Some("assistant_card_not_open" | "assistant_card_expired" | "assistant_card_superseded")
+                    ) => this.load_assistant_messages(cx),
                     Err(error) => {
                         this.assistant.card_errors.insert(card, Self::assistant_failure(&error));
                         // O Aprovar sem resposta pode ter saído, e o recusado por configuração mudou o cartão: o servidor diz.
@@ -929,24 +1343,27 @@ fn assistant_error(error: String, retry: impl Fn(&ClickEvent, &mut Window, &mut 
 fn faint_line(text: String) -> Div { div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(text) }
 
 impl Hangar {
-    /// O botão da barra de cima: ✦ Assistente e os cartões abertos.
+    /// O botão da barra de cima: ✦ Assistente e o que o dono ainda não viu (cartões e pendências).
     pub(super) fn render_assistant_button(&self, online: bool, cx: &mut Context<Self>) -> AnyElement {
         let running = self.assistant_owner().and_then(|m| m.status.ready()).is_some_and(|s| s.running) || self.assistant.busy.contains("run");
-        topbar_button(self.assistant.open, self.assistant_open_cards(), running, self.assistant.ping, online, cx)
+        topbar_button(self.assistant.open, self.assistant_unseen_cards(), running, self.assistant.ping, online, cx)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)))
             .into_any_element()
     }
 }
 
-/// O botão ✦ Assistente da barra de cima com os cartões abertos, sem o clique; a novidade desenha o mesmo. `ping` é o
-/// cartão novo (sequência, quando): a marca solta o pulso e o número pulsa.
+/// O botão ✦ Assistente da barra de cima com o que ainda não foi visto, sem o clique; a novidade desenha o mesmo. `ping` é o
+/// item novo (sequência, quando): a marca solta o pulso e o número pulsa.
 pub(crate) fn topbar_button(on: bool, count: usize, running: bool, ping: Option<(u64, Instant)>, online: bool, cx: &App) -> Button {
-    let label = if count > 0 { format!("{}, {}", tr("assistant_title"), tr("assistant_open_cards").replace("{n}", &count.to_string())) }
-        else { tr("assistant_title") };
+    let label = match count {
+        0 => tr("assistant_title"),
+        1 => format!("{}, {}", tr("assistant_title"), tr_shared("assistant_unseen_one", &[])),
+        n => format!("{}, {}", tr("assistant_title"), tr_shared("assistant_unseen", &[("count", &n.to_string())])),
+    };
     let ink = if on { theme::accent_text() } else { theme::muted() };
     let badge = div().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(theme::accent())
         .text_color(theme::on_accent()).text_size(px(10.5)).flex().items_center().justify_center().child(count.to_string());
-    // Cartão novo: o número pulsa duas vezes. A GPUI não escala `div`: cresce a pílula e a letra.
+    // Item novo: o número pulsa duas vezes. A GPUI não escala `div`: cresce a pílula e a letra.
     let badge = match ping.filter(|_| !cx.reduce_motion()) {
         Some((seq, _)) => badge.with_animation(SharedString::from(format!("assistant-badge-{seq}")), Animation::new(motion::ASSISTANT_BADGE.duration()),
             |el, t| { let bump = (t * std::f32::consts::TAU).sin().abs(); el.min_w(px(16. + 4. * bump)).h(px(16. + 4. * bump)).text_size(px(10.5 + 2. * bump)) })
@@ -990,14 +1407,17 @@ impl Hangar {
                 (None, Some((self.render_assistant_apps(status, cx), typing, self.render_assistant_composer(status, window, cx))))
             }
         };
+        let view_ready = matches!(view, View::Ready(..));
         let (body, bottom) = match (body, ready) {
             (Some(body), _) => (body, None),
             (None, Some((apps, typing, composer))) => (self.render_assistant_feed(apps, typing, window, cx), Some(composer)),
             (None, None) => (div().into_any_element(), None),
         };
-        page_frame(div().size_full().flex().flex_col().child(header)
+        let drawer = view_ready.then(|| self.render_assistant_cards_drawer(cx)).flatten();
+        let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(header)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .children(bottom))
+            .children(bottom);
+        page_frame(div().size_full().flex().flex_row().child(main).children(drawer))
     }
 
     /// O cabeçalho da sessão: avatar ✦, nome, máquina, a descrição embaixo e, à direita, o selo de estado, Rodar agora
@@ -1007,8 +1427,8 @@ impl Hangar {
         let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
         let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
         let state = match ready { Some(_) if running => "working", Some(_) => "idle", None => "" };
-        // Parada sem respirar; o radar quando ele trabalha ou há cartão esperando o dono.
-        let busy = running || self.assistant_open_cards() > 0;
+        // Parada sem respirar; o radar quando ele trabalha ou há item não visto esperando o dono.
+        let busy = running || self.assistant_unseen_cards() > 0;
         let avatar = AssistantMark::new("assistant-avatar", 40., if busy { MarkMode::Running } else { MarkMode::Still }).plate()
             .ping(self.assistant.ping.map(|(_, at)| at));
         let machine = ready.map(|(m, s)| if s.machine.is_empty() { m.label.clone() } else { s.machine.clone() });
@@ -1019,12 +1439,24 @@ impl Hangar {
             div().min_w_0().flex().items_center().gap(px(4.)).text_color(theme::faint())
                 .child(chrome::small_icon(IconName::Monitor, 12., theme::faint())).child(div().min_w_0().truncate().child(machine))
         });
-        let stale = ready.is_some() && self.assistant.status_stale;
-        let description = if stale { tr("assistant_err_status_stale") } else { tr("assistant_description") };
+        let silence = ready.and_then(|(machine, _)| machine.silence());
+        let stale = silence.is_some();
+        let description = silence.unwrap_or_else(|| tr("assistant_description"));
         let description = div().id("assistant-description").h(px(super::session_description::LINE_HEIGHT)).min_w_0().flex().items_center()
             .text_xs().text_color(if stale { theme::warning() } else { theme::muted() }).child(div().min_w_0().truncate().child(description));
         let chip = ready.map(|_| if beta { chrome::beta_state_chip(state, tr(&format!("beta_chip_{state}")), None) }
             else { chrome::state_chip(state, tr(&format!("chip_{state}")), true) });
+        let open_count = self.assistant_open_cards();
+        let inbox_open = self.assistant.cards_inbox.open;
+        let inbox_btn = (ready.is_some() && self.assistant_supports_cards_inbox() && (open_count > 0 || inbox_open)).then(|| {
+            let label = if open_count == 1 { tr("assistant_open_cards_1") }
+                else if open_count > 1 { tr("assistant_open_cards").replace("{n}", &open_count.to_string()) }
+                else { crate::i18n::tr_shared("assistant_cards_inbox_title", &[]) };
+            Button::new("assistant-open-cards-btn").ghost().small().selected(inbox_open)
+                .icon(IconName::Lightbulb).label(label)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_assistant_cards_inbox(cx)))
+                .into_any_element()
+        });
         let actions = ready.map(|_| [
             Button::new("assistant-run").ghost().small().icon(IconName::RefreshCw).label(tr("assistant_run_now")).loading(running).disabled(running)
                 .on_click(cx.listener(|this, _, _, cx| this.run_assistant(cx))).into_any_element(),
@@ -1040,6 +1472,7 @@ impl Hangar {
                     .children(place))
                 .child(description))
             .children(chip)
+            .children(inbox_btn)
             .children(actions.into_iter().flatten())
     }
 
@@ -1110,16 +1543,18 @@ impl Hangar {
         rows.extend(typing);
         let news = self.render_assistant_news(cx);
         let undo = self.render_suggestion_undo(cx);
+        let batch_undo = (!self.assistant.cards_inbox.open).then(|| self.render_cards_inbox_undo(cx)).flatten();
         div().relative().flex_1().min_h_0().flex().flex_col()
             .child(div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
                 .child(div().w_full().pt(px(8.)).pb(px(16.)).flex().flex_col().children(rows)))
             .children(news)
             .children(undo)
+            .children(batch_undo)
             .into_any_element()
     }
 
     /// O markdown da mensagem, guardado entre quadros como o da conversa.
-    fn assistant_text_view(&mut self, id: &str, source: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
+    pub(super) fn assistant_text_view(&mut self, id: &str, source: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
         match self.assistant.texts.get_mut(id) {
             Some((text, view)) => {
                 if text != source { view.update(cx, |view, cx| view.set_text(source, cx)); *text = source.to_owned(); }
@@ -1152,7 +1587,14 @@ impl Hangar {
             let content = if user || plain {
                 // Os anexos do dono como na bolha da sessão: miniaturas acima do texto e os outros arquivos embaixo.
                 let (thumbs, files) = if attached { self.render_assistant_attachments(m, cx) } else { (None, Vec::new()) };
-                let text = (!m.text.trim().is_empty()).then(|| { let view = self.assistant_text_view(&m.id, &m.text, cx); chat_text(&view, cx) });
+                let text = (!m.text.trim().is_empty()).then(|| {
+                    if user && !m.mentions.is_empty() {
+                        self.render_owner_mention_text(&m.id, &m.text, &m.mentions, cx)
+                    } else {
+                        let view = self.assistant_text_view(&m.id, &m.text, cx);
+                        chat_text(&view, cx).into_any_element()
+                    }
+                });
                 conversation_text(div().flex().flex_col().gap_2(), user).children(thumbs).children(text).children(files)
             } else {
                 // No resumo só o texto abre espaço para o desenho do canto; as linhas das pendências vão de lado a lado.
@@ -1173,7 +1615,7 @@ impl Hangar {
                 .child(actions);
             out.push(row_frame(row.into_any_element(), true, None).into_any_element());
         }
-        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) {
+        if let Some(card) = m.card.as_ref().filter(|c| (c.state != CardState::Hidden || c.is_expired() || c.is_superseded()) && !feed.cited.contains(&c.id)) {
             let view = self.render_assistant_card(card, feed, window, cx);
             // O cartão de ação já vem na coluna da conversa; o de sugestão solto (o da rodada que ainda escreve, antes do
             // resumo citá-lo) entra nela também, com a largura que terá depois.
@@ -1325,7 +1767,12 @@ impl Hangar {
         let paste_target = cx.entity().downgrade();
         let textarea = Textarea::new(&input).appearance(false).disabled(sending)
             .on_paste(move |item, _, cx| paste_target.update(cx, |this, cx| this.paste(item, cx)).unwrap_or(false));
-        let field = div().id("assistant-composer-field").text_base().child(textarea);
+        let field = div().id("assistant-composer-field").text_base()
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| { if this.move_assistant_mention(-1, cx) { cx.stop_propagation(); } }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| { if this.move_assistant_mention(1, cx) { cx.stop_propagation(); } }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| { if this.accept_assistant_mention(window, cx) { cx.stop_propagation(); } }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| { if this.close_assistant_mention(cx) { cx.stop_propagation(); } }))
+            .child(textarea);
         let dictated = AnyInputState::Textarea(input.clone());
         let mic = self.field_mic(&dictated, cx);
         let mic_label = tr(if mic.recording { "dictation_stop" } else if mic.transcribing { "dictation_working" } else { "dictation_start" });
@@ -1344,9 +1791,11 @@ impl Hangar {
         let label = tr(if sending { "sending" } else { "send" });
         let action = if use_pill_button { beta_send_button(ready, label, cx) } else { send_button("assistant-send", ready, label, cx) }
             .on_click(cx.listener(|this, _, window, cx| this.send_assistant_message(window, cx)));
+        let mention_popup = self.render_assistant_mention_popup(window, cx);
         let card = composer_card(focused)
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
             .children(self.render_attachments(&key, cx))
+            .children(self.render_assistant_mention_tray(sending, window, cx))
             .child(field)
             .child(composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action));
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
@@ -1358,15 +1807,18 @@ impl Hangar {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx)))
             // A pílula da gravação se põe acima desta âncora, como sobre o compositor da sessão.
             .child(popup::anchor(column_box().relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
+                .when_some(mention_popup, |el, popup| {
+                    el.child(div().absolute().left_0().bottom(relative(1.)).pb_2().occlude().child(popup))
+                })
                 .children(self.render_assistant_notice())
                 .children(problems)
                 .child(panel)
-                .child(self.render_assistant_footer(status)))
+                .child(self.render_assistant_footer(status, cx)))
             .into_any_element()
     }
 
     /// O rodapé do compositor com a agenda: próxima rodada, dias, teto por rodada e cartões abertos.
-    fn render_assistant_footer(&self, status: &Status) -> Div {
+    fn render_assistant_footer(&self, status: &Status, cx: &mut Context<Self>) -> Div {
         let beta = appearance::conversation_beta();
         let ink = if beta { theme::muted() } else { theme::faint() };
         let item = |icon: IconName, text: String| div().min_w_0().flex().items_center().gap(px(6.))
@@ -1381,16 +1833,30 @@ impl Hangar {
             tr("assistant_next_round").replace("{hora}", &at)
         }).unwrap_or_else(|| tr("assistant_no_round"));
         // A máquina antiga não tem o teto de uso: o rodapé não promete uma pausa que ela não faz.
-        let quota = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::QUOTA_API)
+        let quota = self.assistant_owner().is_some_and(Machine::supports_quota)
             .then(|| tr("assistant_quota_round").replace("{n}", &settings.quota_ceiling_pct.to_string()));
         let event = self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied());
-        let cards = suggestion::footer_count_text(self.suggestion_open_count(), event);
+        let cards = match event {
+            Some(1) => Some(tr("assistant_open_cards_1")),
+            Some(n) if n > 1 => Some(tr("assistant_open_cards").replace("{n}", &n.to_string())),
+            _ => suggestion::footer_count_text(self.suggestion_open_count(), event),
+        };
         composer_footer()
             .child(item(IconName::Clock, next))
             .child(item(IconName::RotateCw, days_label(&settings.weekdays)))
             .children(quota.map(|quota| item(IconName::Gauge, quota)))
             .child(div().flex_1())
-            .children(cards.map(|cards| item(IconName::Lightbulb, cards)))
+            .children(cards.map(|cards| {
+                if self.assistant_supports_cards_inbox() {
+                    div().id("assistant-footer-cards").cursor_pointer().rounded(px(6.)).px(px(6.)).py(px(2.))
+                        .hover(|el| el.bg(theme::hover()))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_assistant_cards_inbox(cx)))
+                        .child(item(IconName::Lightbulb, cards))
+                        .into_any_element()
+                } else {
+                    item(IconName::Lightbulb, cards).into_any_element()
+                }
+            }))
     }
 }
 
@@ -1403,7 +1869,8 @@ impl Hangar {
         let status = Status { machine: "Notebook".into(), settings: Settings { enabled: true, beta: true, ..Settings::default() }, ..Status::default() };
         let api = Api::new("http://127.0.0.1:1", "preview").expect("endereço válido");
         let a = &mut self.assistant;
-        a.machines = vec![Machine { key: "Notebook".into(), label: "Notebook".into(), api, status: Probe::Ready(status), api_level: None }];
+        a.machines = vec![Machine { key: "Notebook".into(), label: "Notebook".into(), api, status: Probe::Ready(status), failure: None, misses: 0, retry: None, api_level: None,
+            capabilities: SettingsCapabilities::default() }];
         (a.owner, a.beta, a.pending) = (Some("Notebook".into()), true, HashSet::new());
         a.checked = Some((self.connection, self.servers.len()));
         let at = chrono::Utc::now().to_rfc3339();
@@ -1479,18 +1946,269 @@ impl Hangar {
         self.assistant.messages.set(parse_messages(&value).map(Rc::new));
         cx.notify();
     }
+
+    /// `HANGAR_NATIVE_PREVIEW=assistant-mention-popup` e `=assistant-mention-chips` (build de debug):
+    /// a tela real do Assistente mostrando o popup `@` com nomes repetidos em máquinas diferentes ou os chips
+    /// selecionados no compositor e clicáveis na bolha enviada.
+    pub(super) fn assistant_mention_preview(&mut self, with_chips: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use super::mention::SessionCandidate;
+        self.assistant.onboarding_shown = true;
+        self.dictation.clear_config_error();
+        self.assistant_suggestion_preview(window, cx);
+        let at = chrono::Utc::now().to_rfc3339();
+        let m1 = SessionMention {
+            token: "@hangar (Notebook)".into(), target: "hangar".into(), name: "hangar".into(),
+            machine: Some("notebook-jefferson".into()), machine_label: Some("Notebook".into()),
+        };
+        let m2 = SessionMention {
+            token: "@hangar (PC Casa)".into(), target: "jefferson-felizardo::hangar".into(), name: "hangar".into(),
+            machine: Some("jefferson-felizardo".into()), machine_label: Some("PC Casa".into()),
+        };
+        let value = serde_json::json!({
+            "messages": [
+                { "id": "am1", "at": at, "round": "r1", "kind": "assistant", "text": "Pronto para despachar recados ou consultar qualquer sessão das suas máquinas." },
+                { "id": "am2", "at": at, "round": null, "kind": "owner",
+                  "text": "pega o resumo de @hangar (Notebook) e manda pra @hangar (PC Casa) rodar os testes",
+                  "mentions": [m1.clone(), m2.clone()] },
+                { "id": "am3", "at": at, "round": "r2", "kind": "system", "text": "Recado enviado",
+                  "done": { "kind": "send", "target": "jefferson-felizardo::hangar", "session": "jefferson-felizardo::hangar",
+                    "text": "Rodar os testes com o resumo que veio do Notebook." } },
+                { "id": "am4", "at": at, "round": "r2", "kind": "assistant",
+                  "text": "Passei o recado para **hangar** (PC Casa) usando exatamente o alvo da sua menção." },
+            ],
+            "pendings": [],
+        });
+        self.take_message_pendings(Some(Ok(Vec::new())));
+        self.assistant.messages.set(parse_messages(&value).map(Rc::new));
+        let mut candidates = vec![
+            SessionCandidate { target: "hangar".into(), name: "hangar".into(), machine: Some("notebook-jefferson".into()),
+                source_key: None, machine_label: "Notebook".into(), state: "working".into(), awaiting_reply: false,
+                description: "Menção @ unificada no Assistente e sessões".into(), last_activity: 300.0, ambiguous: true },
+            SessionCandidate { target: "jefferson-felizardo::hangar".into(), name: "hangar".into(), machine: Some("jefferson-felizardo".into()),
+                source_key: None, machine_label: "PC Casa".into(), state: "idle".into(), awaiting_reply: false,
+                description: "Revisão do PR #1082 — fila do Codex".into(), last_activity: 240.0, ambiguous: true },
+            SessionCandidate { target: "tardis::hangar-site".into(), name: "hangar-site".into(), machine: Some("tardis".into()),
+                source_key: None, machine_label: "Tardis".into(), state: "awaiting_input".into(), awaiting_reply: false,
+                description: "Build da landing page PT/EN".into(), last_activity: 180.0, ambiguous: false },
+            SessionCandidate { target: "jefferson-felizardo::pos-react".into(), name: "pos-react".into(), machine: Some("jefferson-felizardo".into()),
+                source_key: None, machine_label: "PC Casa".into(), state: "asleep".into(), awaiting_reply: false,
+                description: "Ajuste tela de caixa".into(), last_activity: 90.0, ambiguous: false },
+        ];
+        super::mention::mark_ambiguous(&mut candidates);
+        self.assistant.mention.preview_candidates = Some(candidates);
+        if let Some(input) = self.assistant.input.clone() {
+            if with_chips {
+                let text = "manda pra @hangar (PC Casa) revisar o diff de @hangar (Notebook) ";
+                let len = text.len();
+                self.assistant.mention.chosen = vec![m2, m1];
+                input.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                    state.set_selected_range(len..len, cx);
+                });
+                self.assistant.mention.close();
+            } else {
+                let text = "manda pra @han";
+                let len = text.len();
+                input.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                    state.set_selected_range(len..len, cx);
+                    state.focus(window, cx);
+                });
+                self.refresh_assistant_mention(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `HANGAR_NATIVE_PREVIEW=assistant-mention-peek` (build de debug): mostra o mini-cartão Peek aberto sobre
+    /// uma pílula de menção na conversa do Assistente.
+    pub(super) fn assistant_mention_peek_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant_mention_preview(true, window, cx);
+        let peek_mention = SessionMention {
+            token: "@hangar (Notebook)".into(), target: "hangar".into(), name: "hangar".into(),
+            machine: Some("notebook-jefferson".into()), machine_label: Some("Notebook".into()),
+        };
+        // A âncora da pílula só grava os limites depois do primeiro desenho; abre o Peek no quadro seguinte.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.toggle_mention_peek("owner-mention-am2-1".into(), peek_mention, Some("Notebook".into()), cx);
+            });
+        }).detach();
+    }
+
+    /// `HANGAR_NATIVE_PREVIEW=assistant-mention-demo` (build de debug): roteiro curto e real de microinterações
+    /// (abre popup `@`, desliza o realce entre linhas com `↑`/`↓`, seleciona chip com entrada óptica, abre de novo e
+    /// pega o segundo chip) para gravação em vídeo na galeria.
+    pub(super) fn assistant_mention_demo_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant_mention_preview(false, window, cx);
+        // Começa com o campo limpo para gravar a entrada animada do popup ao digitar `@han`.
+        if let Some(input) = self.assistant.input.clone() {
+            let text = "manda pra ";
+            let len = text.len();
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.set_selected_range(len..len, cx);
+                state.focus(window, cx);
+            });
+            self.assistant.mention.close();
+            self.refresh_assistant_mention(cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let steps: &[(u64, &str)] = &[
+                (550, "type:@han"),
+                (700, "down"),
+                (650, "down"),
+                (650, "up"),
+                (600, "pick"),
+                (700, "append: comparar com @han"),
+                (650, "pick"),
+            ];
+            for &(wait_ms, action) in steps {
+                cx.background_executor().timer(Duration::from_millis(wait_ms)).await;
+                let ok = this.update_in(cx, |this, window, cx| {
+                    match action {
+                        "down" => { this.move_assistant_mention(1, cx); }
+                        "up" => { this.move_assistant_mention(-1, cx); }
+                        "pick" => { this.accept_assistant_mention(window, cx); }
+                        cmd if let Some(add) = cmd.strip_prefix("type:") => {
+                            if let Some(input) = this.assistant.input.clone() {
+                                let next = format!("{}{add}", input.read(cx).value());
+                                let len = next.len();
+                                input.update(cx, |state, cx| {
+                                    state.set_value(next, window, cx);
+                                    state.set_selected_range(len..len, cx);
+                                });
+                                this.refresh_assistant_mention(cx);
+                            }
+                        }
+                        cmd if let Some(add) = cmd.strip_prefix("append:") => {
+                            if let Some(input) = this.assistant.input.clone() {
+                                let next = format!("{}{add}", input.read(cx).value().trim_end());
+                                let len = next.len();
+                                input.update(cx, |state, cx| {
+                                    state.set_value(next, window, cx);
+                                    state.set_selected_range(len..len, cx);
+                                });
+                                this.refresh_assistant_mention(cx);
+                            }
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                }).is_ok();
+                if !ok { break; }
+            }
+        }).detach();
+    }
+
+    /// `HANGAR_NATIVE_PREVIEW=session-mention-popup` (build de debug): sessão normal com o popup `@` unificado
+    /// mostrando Sessões vivas e Arquivos do projeto juntos.
+    pub(super) fn session_mention_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use super::mention::SessionCandidate;
+        self.assistant.open = false;
+        let sample: SessionInfo = serde_json::from_value(serde_json::json!({
+            "name": "hangar", "cwd": "/home/jefferson/Projetos/hangar", "provider": "claude",
+            "state": "idle", "description": "Menção @ unificada"
+        })).expect("sessão de amostra");
+        self.sessions = vec![sample.clone()];
+        self.selected = Some(sample);
+        self.api = Api::new("http://127.0.0.1:1", "preview").ok();
+        let mut candidates = vec![
+            SessionCandidate { target: "jefferson-felizardo::hangar".into(), name: "hangar".into(), machine: Some("jefferson-felizardo".into()),
+                source_key: None, machine_label: "PC Casa".into(), state: "working".into(), awaiting_reply: false,
+                description: "Revisão do PR #1082 — fila do Codex".into(), last_activity: 240.0, ambiguous: false },
+            SessionCandidate { target: "tardis::hangar-site".into(), name: "hangar-site".into(), machine: Some("tardis".into()),
+                source_key: None, machine_label: "Tardis".into(), state: "awaiting_input".into(), awaiting_reply: false,
+                description: "Build da landing page PT/EN".into(), last_activity: 180.0, ambiguous: false },
+        ];
+        super::mention::mark_ambiguous(&mut candidates);
+        self.mention.preview_candidates = Some(candidates);
+        let text = "compara com @han";
+        let len = text.len();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_selected_range(len..len, cx);
+            state.focus(window, cx);
+        });
+        self.refresh_mention(cx);
+        if let Some(task) = self.mention.task.take() { task.abort(); }
+        let seq = self.mention.serial;
+        self.receive_mentions(seq, Ok(vec![
+            "desktop-native/src/app/mention.rs".into(),
+            "crates/hangar-assistant/src/prompt.rs".into(),
+            "packages/core/src/sessionMentions.ts".into(),
+        ]), cx);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after, hangar_preview_parts,
-        beta_body, beta_machine, card_open, entries, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times, state_text, tr, unreachable_machines};
+    use super::{Answer, Api, Card, CardBody, CardState, Entry, Failure, HashMap, HashSet, Machine, Message, MessageKind, Probe, SILENT_LIMIT, Settings, SettingsCapabilities, Status, Value, and_list,
+        append_after, beta_body, beta_machine, card_open, entries, hangar_preview_parts, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times,
+        resolve_owner, retry_wait, state_text, tr, unreachable_machines};
     use serde_json::json;
 
     fn machine(key: &str, enabled: bool, beta: bool) -> Machine {
         let status = Status { machine: key.into(), settings: Settings { enabled, beta, ..Settings::default() }, ..Status::default() };
         Machine { key: key.into(), label: key.into(), api: Api::new("http://127.0.0.1:1", "t").expect("endereço válido"), status: Probe::Ready(status),
-            api_level: None }
+            failure: None, misses: 0, retry: None, api_level: None, capabilities: SettingsCapabilities::default() }
+    }
+
+    #[test]
+    fn capabilities_fallback_when_client_api_is_unknown() {
+        let mut m = machine("notebook", true, true);
+        m.capabilities = SettingsCapabilities::from_status_json(&json!({
+            "settings": { "engines": [], "effort": null, "quota_ceiling_pct": 90, "watched_channels": [] }
+        }));
+        assert_eq!(m.supports_engines(), Some(true));
+        assert!(m.supports_effort());
+        assert!(m.supports_quota());
+        assert!(m.supports_watched_channels());
+        assert_eq!(m.effective_api_level(), Some(hangar_api::assistant::EFFORT_API));
+
+        // Sem `effort`, mas com `engines`: piso inferido continua >= PATCH_API (48).
+        m.capabilities = SettingsCapabilities::from_status_json(&json!({ "settings": { "engines": [] } }));
+        assert_eq!(m.effective_api_level(), Some(hangar_api::assistant::ENGINES_API));
+
+        // Com `api_level` conhecido abaixo do limite, a versão explícita prevalece.
+        m.api_level = Some(56);
+        assert_eq!(m.supports_engines(), Some(false));
+        assert!(!m.supports_effort());
+        assert_eq!(m.effective_api_level(), Some(56));
+
+        // Servidor antigo sem os campos no JSON e sem `client-api`: não libera recursos inexistentes.
+        let mut old = machine("velho", true, true);
+        old.capabilities = SettingsCapabilities::from_status_json(&json!({ "settings": { "model": "sonnet" } }));
+        assert_eq!(old.supports_engines(), None);
+        assert!(!old.supports_effort());
+        assert!(!old.supports_quota());
+        assert!(!old.supports_watched_channels());
+        assert_eq!(old.effective_api_level(), None);
+    }
+
+    #[test]
+    fn resolve_owner_adopts_ready_active_machine_without_waiting_for_offline_peers() {
+        let mut offline = machine("delphi-02", false, false);
+        offline.status = Probe::Loading;
+        let machines = [machine("notebook", true, true), offline];
+        let pending = HashSet::from(["delphi-02".to_owned()]);
+
+        // Sem dona ainda: adota imediatamente a máquina pronta ativa sem esperar o peer pendente.
+        assert_eq!(resolve_owner(&machines, None, &pending).as_deref(), Some("notebook"));
+
+        // Já tendo dona ainda pendente, não troca prematuramente no meio da sondagem.
+        let pending_owner = HashSet::from(["notebook".to_owned()]);
+        let both_ready_other_active = [machine("notebook", true, true), machine("pc-casa", true, true)];
+        assert_eq!(resolve_owner(&both_ready_other_active, Some("notebook"), &pending_owner).as_deref(), Some("notebook"));
+
+        // Dona antiga acabou de responder desligada: limpa logo mesmo com outro peer pendente.
+        let mut off_notebook = machine("notebook", false, true);
+        off_notebook.status = Probe::Ready(Status { machine: "notebook".into(), settings: Settings { enabled: false, beta: true, ..Settings::default() }, ..Status::default() });
+        let mut still_offline = machine("delphi-02", false, false);
+        still_offline.status = Probe::Loading;
+        assert_eq!(resolve_owner(&[off_notebook, still_offline], Some("notebook"), &pending), None);
     }
 
     #[test]
@@ -1536,6 +2254,105 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_machine_is_unchecked_only_when_the_last_state_was_off() {
+        let (mut on, mut off) = (machine("Desktop", true, true), machine("Notebook", false, true));
+        assert!(on.take_answer(silent()) && off.take_answer(silent()));
+        assert_eq!(unreachable_machines(&[on, off]), vec!["Notebook (sem resposta)".to_owned()], "a ligada é tentada e diz o próprio erro");
+    }
+
+    fn silent() -> Answer { Answer::Silent { reason: "sem resposta".into(), detail: String::new() } }
+
+    fn answered(enabled: bool, beta: bool) -> Answer {
+        Answer::read(Ok(json!({ "machine": "notebook", "settings": { "enabled": enabled, "beta": beta, "effort": null } })))
+    }
+
+    fn refused(status: Option<u16>) -> Answer { Answer::read(Err(Failure { status, ..Failure::local("network_error") })) }
+
+    #[test]
+    fn answers_tell_a_refusal_from_a_passing_failure() {
+        assert!(matches!(answered(true, true), Answer::Ready(status, caps) if status.settings.active() && caps.effort));
+        assert!(matches!(refused(Some(404)), Answer::Absent));
+        for code in [401, 403, 410] { assert!(matches!(refused(Some(code)), Answer::Refused(_)), "{code}"); }
+        for code in [None, Some(408), Some(429), Some(500), Some(502), Some(503)] {
+            assert!(matches!(refused(code), Answer::Silent { .. }), "{code:?}");
+        }
+        let unreadable = Answer::read(Ok(json!({ "running": "talvez" })));
+        assert!(matches!(unreadable, Answer::Silent { reason, .. } if reason == tr("assistant_err_version")));
+    }
+
+    #[test]
+    fn a_passing_failure_keeps_the_last_state_and_the_owner_until_an_answer() {
+        let none = HashSet::new();
+        let mut m = machine("notebook", true, true);
+        assert!(m.take_answer(silent()), "pergunta de novo");
+        assert!(m.silence().is_some_and(|text| text.contains("notebook (sem resposta)")));
+        assert!(m.status.ready().is_some_and(|s| s.settings.active()));
+        assert_eq!(resolve_owner(std::slice::from_ref(&m), Some("notebook"), &none).as_deref(), Some("notebook"));
+
+        assert!(!m.take_answer(answered(true, true)));
+        assert!(m.silence().is_none(), "voltou: o aviso sai");
+
+        // Desligada numa resposta de verdade, mesmo depois de calada: sai na hora.
+        m.take_answer(silent());
+        assert!(!m.take_answer(answered(false, false)));
+        assert_eq!(resolve_owner(std::slice::from_ref(&m), Some("notebook"), &none), None);
+    }
+
+    #[test]
+    fn a_refusal_or_a_missing_feature_drops_the_last_state_and_stops_asking() {
+        let mut m = machine("notebook", true, true);
+        assert!(!m.take_answer(refused(Some(401))));
+        assert!(matches!(m.status, Probe::Failed(_)) && m.failure.is_none());
+        let mut m = machine("notebook", true, true);
+        assert!(!m.take_answer(refused(Some(404))));
+        assert!(matches!(m.status, Probe::Absent));
+    }
+
+    #[test]
+    fn without_a_previous_answer_the_assistant_shows_up_when_a_retry_succeeds() {
+        let none = HashSet::new();
+        let mut m = machine("notebook", true, true);
+        m.status = Probe::Loading;
+        assert!(m.take_answer(silent()));
+        assert!(matches!(m.status, Probe::Failed(_)));
+        assert_eq!(resolve_owner(std::slice::from_ref(&m), None, &none), None);
+        assert!(m.take_answer(silent()), "segue perguntando");
+        assert!(!m.take_answer(answered(true, true)));
+        assert_eq!(resolve_owner(std::slice::from_ref(&m), None, &none).as_deref(), Some("notebook"));
+    }
+
+    #[test]
+    fn a_silent_owner_gives_way_to_another_active_machine_that_answered() {
+        // As duas ligadas: "a" venceria pelo nome.
+        let mut a = machine("a", true, true);
+        a.take_answer(silent());
+        assert_eq!(resolve_owner(&[a, machine("b", true, true)], Some("a"), &HashSet::new()).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_machine_silent_for_long_stops_being_the_owner_until_it_answers() {
+        let none = HashSet::new();
+        let owner = |m: &Machine| resolve_owner(std::slice::from_ref(m), Some("notebook"), &none);
+        let mut m = machine("notebook", true, true);
+        for _ in 1..SILENT_LIMIT { assert!(m.take_answer(silent())); }
+        assert_eq!(owner(&m).as_deref(), Some("notebook"), "uma antes do limite ainda vale o último estado");
+
+        assert!(m.take_answer(silent()), "segue perguntando depois do limite");
+        assert!(matches!(&m.status, Probe::Failed(reason) if reason == "sem resposta") && m.silence().is_none());
+        assert_eq!(owner(&m), None);
+
+        assert!(!m.take_answer(answered(true, true)));
+        assert_eq!(owner(&m).as_deref(), Some("notebook"), "respondeu: volta");
+        assert!(m.take_answer(silent()));
+        assert_eq!(owner(&m).as_deref(), Some("notebook"), "a conta recomeça depois de uma resposta");
+    }
+
+    #[test]
+    fn retries_slow_down_to_one_a_minute() {
+        assert_eq!([0, 1, 2, 3, 40].map(|attempt| retry_wait(attempt).as_secs()), [3, 10, 30, 60, 60]);
+    }
+
+    #[test]
     fn beta_switch_sends_only_the_beta() {
         assert_eq!(beta_body(true), json!({ "beta": true }));
     }
@@ -1550,7 +2367,7 @@ mod tests {
 
     fn msg(id: &str, kind: MessageKind) -> Message {
         Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false, attachments: Vec::new(),
-            pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None }
+            mentions: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None }
     }
 
     fn ids(list: &[Message]) -> Vec<&str> { list.iter().map(|m| m.id.as_str()).collect() }
@@ -1563,6 +2380,21 @@ mod tests {
         assert_eq!(ids(&list), ["a", "b", "y", "x"]);
         assert!(!append_after(&mut list, "gone", vec![msg("z", MessageKind::Quiet)]), "cursor fora da lista: relê inteira");
         assert_eq!(ids(&list), ["a", "b", "y", "x"]);
+    }
+
+    #[test]
+    fn a_message_of_another_version_stays_in_its_place_with_a_notice() {
+        let list = super::parse_messages(&json!({"messages": [
+            {"id": "a", "at": "2026-12-15T14:00:00Z", "kind": "owner", "text": "oi"},
+            {"id": "b", "at": "2026-12-15T14:01:00Z", "kind": "poll", "text": "Qual dia?"},
+            {"id": "c", "at": "2026-12-15T14:02:00Z", "kind": "assistant", "text": "x", "card": {"id": "k", "kind": "futuro", "state": "open"}},
+            {"id": "d", "at": "2026-12-15T14:03:00Z", "kind": "assistant", "text": "pronto"},
+        ]})).unwrap();
+        assert_eq!(ids(&list), ["a", "b", "c", "d"], "o cursor e a ordem não mudam");
+        assert!(list[1].kind == MessageKind::System && list[1].text.starts_with("Qual dia?") && list[1].text.contains(&tr("assistant_message_unreadable")));
+        assert!(list[2].card.is_none() && list[2].kind == MessageKind::System);
+        assert_eq!(list[3].text, "pronto");
+        assert!(super::parse_messages(&json!({"detail": "x"})).is_err());
     }
 
     #[test]
@@ -1584,14 +2416,21 @@ mod tests {
 
     #[test]
     fn only_open_cards_have_buttons_and_uncertain_says_so() {
-        let card = |state| Card { id: "c".into(), state, error: Some("timeout".into()),
+        let card = |state, expired: bool, superseded: bool| Card { id: "c".into(), state, error: Some("timeout".into()),
             body: CardBody::Action { integration: "slack".into(), tool: "send_message".into(), arguments: Value::Null, preview: String::new(),
-                config_fingerprint: String::new() }, session: None, opened: None, dismissed: None, dismissal: None };
-        assert!(card_open(&card(CardState::Open)));
-        assert!(!card_open(&card(CardState::Uncertain)));
-        assert!(state_text(&card(CardState::Open)).is_none());
-        assert_eq!(state_text(&card(CardState::Uncertain)), Some(tr("assistant_card_uncertain")));
-        assert!(state_text(&card(CardState::Failed)).unwrap().ends_with("timeout"));
+                config_fingerprint: String::new() }, session: None, opened: None, dismissed: None, dismissal: None,
+            topic_key: None, expires_at: None,
+            expired_at: expired.then(|| "2026-12-19T10:00:00Z".into()),
+            superseded_by: superseded.then(|| "c2".into()) };
+        assert!(card_open(&card(CardState::Open, false, false)));
+        assert!(!card_open(&card(CardState::Uncertain, false, false)));
+        assert!(!card_open(&card(CardState::Hidden, true, false)));
+        assert!(!card_open(&card(CardState::Hidden, false, true)));
+        assert!(state_text(&card(CardState::Open, false, false)).is_none());
+        assert_eq!(state_text(&card(CardState::Uncertain, false, false)), Some(tr("assistant_card_uncertain")));
+        assert_eq!(state_text(&card(CardState::Hidden, true, false)), Some(tr("assistant_card_expired")));
+        assert_eq!(state_text(&card(CardState::Hidden, false, true)), Some(tr("assistant_card_superseded")));
+        assert!(state_text(&card(CardState::Failed, false, false)).unwrap().ends_with("timeout"));
     }
 
     #[test]

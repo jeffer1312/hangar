@@ -231,6 +231,13 @@ describe('assistente do CLIProxyAPI no celular', () => {
     expect(calls.open).toHaveBeenCalledTimes(1);
   });
 
+  it('conta que o proxy não deixou nomear aparece com o motivo, e as boas seguem utilizáveis', async () => {
+    calls.detect.mockResolvedValue(proxy({ naming_error: 'ruim.json: JSON inválido' }));
+    const view = await show();
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toContain('ruim.json: JSON inválido');
+    expect(button(view.container, 'Usar esta conta')).toBeTruthy();
+  });
+
   it('sem saber a senha, troca por uma nova e abre o login', async () => {
     calls.login.mockRejectedValueOnce(Object.assign(new Error('409: '), { status: 409, code: 'erro_cliproxy_sem_senha' }));
     calls.reset.mockResolvedValue({ status: 'reset' });

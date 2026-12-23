@@ -26,6 +26,8 @@ pub struct Unit {
     pub model: String,
     pub fast: bool,
     pub values: [i64; 5],
+    #[serde(default)]
+    pub minuto: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,19 +185,19 @@ impl AreaMap {
     }
 
     pub fn area_lines(&self, entries: &AreaEntries) -> Vec<UsoLinha> {
-        let mut rows: IndexMap<(String, String, String, String), UsoLinha> = IndexMap::new();
+        let mut rows: IndexMap<(String, i64, String, String, String), UsoLinha> = IndexMap::new();
         for (regs, units) in &entries.turns {
             let counts = self.count_areas(regs);
             let weights = if counts.is_empty() { IndexMap::from([("conversa".into(), 1)]) } else { counts.clone() };
             for (index, unit) in units.iter().enumerate() {
                 let split = unit.values.map(|v| repartir(v, &weights));
                 for area in weights.keys() {
-                    let key = (unit.dia.clone(), unit.cwd.clone(), unit.model.clone(), area.clone());
+                    let key = (unit.dia.clone(), unit.minuto, unit.cwd.clone(), unit.model.clone(), area.clone());
                     let row = rows.entry(key).or_insert_with(|| UsoLinha {
                         dia: unit.dia.clone(), cwd: unit.cwd.clone(), model: unit.model.clone(), tipo: "area".into(), nome: area.clone(),
                         fonte: entries.header.fonte.clone().unwrap_or_else(|| "claude".into()),
                         session_id: entries.header.session_id.clone().unwrap_or_default(),
-                        subagente: entries.header.subagente.unwrap_or(false), ..UsoLinha::default()
+                        subagente: entries.header.subagente.unwrap_or(false), minuto: unit.minuto, ..UsoLinha::default()
                     });
                     if index == 0 { row.chamadas += counts.get(area).copied().unwrap_or(0); }
                     row.input += split[0][area];

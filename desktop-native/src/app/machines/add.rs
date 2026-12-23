@@ -600,6 +600,7 @@ impl Hangar {
     fn save_machine(&mut self, entry: ServerEntry, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = servers::norm(&entry.address);
         if !place_machine(&mut self.servers, entry) { return false; }
+        self.readded.insert(key.clone());
         self.servers_changed(cx);
         self.reopen_edited(&[key.clone()], &key, window, cx);
         true
@@ -615,6 +616,7 @@ impl Hangar {
         let old = servers::norm(&entry.address);
         (entry.address, entry.token, entry.label, entry.disabled) = (found.base.clone(), found.token.clone(), label, false);
         servers::clear_connect_refusal(entry);
+        self.readded.insert(key.clone());
         self.servers_changed(cx);
         self.reopen_edited(&[old, key.clone()], &key, window, cx);
         true

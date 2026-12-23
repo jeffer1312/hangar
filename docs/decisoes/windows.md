@@ -54,6 +54,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Troca atômica no Windows esbarra no WinError 5 enquanto outro processo segura o arquivo**; toda
   troca passa por `hangar_core::fs::replace`, que tenta de novo e devolve o erro da última
   (`crates/hangar-core/tests/replace_windows.rs`).
+- **O `notify` do servidor fica na série 9 ou acima.** Até a 8, parar um vigia no Windows podia rearmar a
+  leitura num handle já fechado e reaproveitado por outra thread, e as duas travavam para sempre. Ver
+  [Vigia de arquivos parado travava outra thread](#vigia-de-arquivos-parado-travava-outra-thread-22122026).
 - **Falha de decode em `subprocess` morre numa thread**: `run()` não levanta e `stdout` volta
   `None`. Use `errors="replace"` e não carimbe como bom o que tem U+FFFD.
 - **`monkeypatch.setattr(os, "name", …)` leva o `pathlib` junto** e estoura longe de onde você
@@ -144,7 +147,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O front não passa por ele, e erro dele em `Restart-HangarTasks` vira aviso: front parado
   não desfaz uma versão boa. Na
   máquina migrada, porta do front com o `hangar-server` é tela servida, nunca conflito:
-  `hangar-frontend` sai sem subir. A migração e o `atualizar.py` seguem com o início direto. Medição em
+  `hangar-frontend` sai sem subir. A migração segue com o início direto. Medição em
   [Reinício sem início e porta do front](#reinício-sem-início-e-porta-do-front-05112026).
 - **O lançador abre o log do backend (`launch backend --log <arquivo>`), nunca pelo `>` do cmd.**
   O `>` abre sem escrita compartilhada, e qualquer neto que sobreviva ao backend com a cópia
@@ -1460,3 +1463,24 @@ versões apaga. Sem `~\.hangar`, ou com a troca recusada (tarefa com dono Admini
 início falha dizendo qual pasta falta; recusada com a pasta de pé, só avisa e inicia. O `install.ps1` em modo pacote também registra a tarefa em `~\.hangar`. O
 `scripts/test-windows-tasks-reais.ps1` reproduz o `0x8007010B` no Agendador real e prova a tarefa
 rodando na pasta trocada.
+
+## Vigia de arquivos parado travava outra thread (22/12/2026)
+
+No commit `6dad9d18f` da `main`, o `cargo test` do `Server Windows` estourou os 60 minutos duas vezes
+seguidas em `worktree_routes::missing_native_context_is_a_503_with_code_never_python`, que nos commits
+anteriores passava, e o pacote de Windows não saiu. As pilhas gravadas pela vigia
+(`scripts/ci-hang-stacks.ps1`) foram iguais nas duas: a thread do teste parada em `NtQueryDirectoryFile`,
+na remoção da pasta temporária do diário, e a do `notify` parada em `ReadDirectoryChangesW`, chamado de
+dentro do `stop_watch`.
+
+O `stop_watch` do `notify` 7.0.0 fecha o handle da pasta e só depois espera a leitura pendente acabar. Um
+aviso que já estava na fila roda nessa espera e pede outra leitura no número de handle fechado. Pela
+leitura do código e das pilhas, o Windows já tinha dado esse número à thread que removia a pasta, e as duas
+passaram a esperar o mesmo arquivo. A 8.2.0 tem o mesmo código. A 9 marca o vigia como parado antes de
+cancelar e só fecha o handle depois da espera ([notify #1051](https://github.com/notify-rs/notify/pull/1051)).
+O defeito não é só de teste: o servidor também solta vigias (lista, etiquetas, conversa, busca).
+
+A 9 também muda como as falhas chegam. No Linux, a subpasta que não dá para vigiar vem como erro no callback, com
+`Ok` no `watch`: a busca ignora só o link em laço (a pasta real já é vigiada) e trata as outras como queda do
+observador, para voltar a disparar passada. No Windows, a pasta que sumiu vem como `Io(NotFound)`, e as etiquetas
+a pulam; a que existe e não abre continua levando à assinatura por tique.

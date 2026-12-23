@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AggSession } from '@hangar/core';
 import { barRows } from './barRows';
+import { hideLinkedChildren } from '../sessions/sessionSections';
 
 const session = (name: string, serverId = 'nb', extra: Partial<AggSession> = {}): AggSession => ({
   name, serverId, serverLabel: serverId, serverColor: '#999', state: 'idle', last_activity: 1, ...extra,
@@ -172,4 +173,12 @@ describe('aparência do grupo na barra', () => {
     const group = barRows(rows, identities).find((item) => item.kind === 'group');
     expect(group).toMatchObject({ look: { gid: 'g7', tag: { label: 'tela', color: 'lime' }, code: 'ABC-7' } });
   });
+});
+
+it('a filha escondida sai da barra, menos quando é a sessão aberta', () => {
+  const rows = hideLinkedChildren([session('mae'), session('filha', 'nb', { linked_by: 'mae' })], true);
+  const names = (current?: { serverId: string; name: string }) => barRows(rows, identities, true, {}, current)
+    .flatMap(item => item.kind === 'group' ? item.members.map(s => s.name) : [item.session.name]).sort();
+  expect(names()).toEqual(['mae']);
+  expect(names({ serverId: 'nb', name: 'filha' })).toEqual(['filha', 'mae']);
 });

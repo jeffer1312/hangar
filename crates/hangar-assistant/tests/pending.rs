@@ -3,7 +3,7 @@ use chrono::{DateTime, Duration, Utc};
 use hangar_api::assistant::{
     CardBody, CardState, DismissReason, Filtered, FilteredReason, MessageKind, Opened, PendingKind, PendingState, Settings,
 };
-use hangar_assistant::{Change, Store, Track};
+use hangar_assistant::{Change, OwnerCallGate, Store, Track};
 
 fn at(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
@@ -29,6 +29,7 @@ fn track(key: &str, when: &str) -> Track {
         session: None,
         reply_card: None,
         task_card: None,
+        urgent: false,
     }
 }
 
@@ -110,6 +111,107 @@ fn snoozed_pending_counts_as_open_again_when_it_expires() {
     assert_eq!((shown.len(), shown[0].state, shown[0].snooze_until.as_deref()), (1, PendingState::Open, Some("2026-12-17T09:00:00Z")),
         "o adiamento vencido fica gravado: a rodada avisa de novo a que voltou: {snoozed:?}");
     assert_eq!(store.snooze_pending(&pending.id, now, later).unwrap_err().status, 400, "adiar para o passado");
+}
+
+fn tell(store: &Store, id: &str, now: DateTime<Utc>) {
+    store.add_post("Mudou isto", None, false, vec![id.into()], Vec::new(), now).unwrap();
+}
+
+#[test]
+fn unseen_count_includes_new_reopened_and_woken_pendings_until_the_owner_opens() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let (pending, _) = store.track_pending(track("slack:C1:1", "2026-12-16T08:00:00Z"), now).unwrap();
+    tell(&store, &pending.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 1, "pendência sem cartão conta");
+    store.mark_seen(None).unwrap();
+    assert_eq!((store.unseen_count().unwrap(), store.open_pending_count(now).unwrap()), (0, 1), "vista segue aberta");
+
+    let mut reworded = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    reworded.why = "DM há 6 h".into();
+    assert_eq!(store.track_pending(reworded, now).unwrap().1, Change::Updated);
+    tell(&store, &pending.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 0, "a já vista citada de novo não é novidade");
+
+    store.resolve_pending(&pending.id, now).unwrap();
+    assert_eq!(store.track_pending(track("slack:C1:1", "2026-12-16T09:00:00Z"), now).unwrap().1, Change::Reopened);
+    tell(&store, &pending.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 1, "a reaberta conta de novo");
+    store.resolve_pending(&pending.id, now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0, "a resolvida sai da conta");
+
+    store.track_pending(track("slack:C1:1", "2026-12-16T10:00:00Z"), now).unwrap();
+    tell(&store, &pending.id, now);
+    store.mark_seen(None).unwrap();
+    store.snooze_pending(&pending.id, now + Duration::hours(21), now).unwrap();
+    let later = now + Duration::days(1);
+    store.expire_due(later).unwrap();
+    tell(&store, &pending.id, later);
+    assert_eq!(store.unseen_count().unwrap(), 1, "a adiada que voltou conta de novo");
+}
+
+#[test]
+fn opening_before_the_round_posts_keeps_the_pending_unseen() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let (pending, _) = store.track_pending(track("slack:C1:1", "2026-12-16T08:00:00Z"), now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0, "a conversa ainda não mostrou");
+    let seen = store.mark_seen(None).unwrap();
+    tell(&store, &pending.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 1);
+    store.mark_seen(Some(seen)).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 1, "visto só até antes da mensagem");
+    store.mark_seen(None).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0);
+}
+
+#[test]
+fn reopened_before_the_owner_opens_waits_for_its_new_message() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let (pending, _) = store.track_pending(track("slack:C1:1", "2026-12-16T08:00:00Z"), now).unwrap();
+    tell(&store, &pending.id, now);
+    store.resolve_pending(&pending.id, now).unwrap();
+    store.track_pending(track("slack:C1:1", "2026-12-16T09:00:00Z"), now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0, "a citação antiga não vale para a reaberta");
+    store.mark_seen(None).unwrap();
+    tell(&store, &pending.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 1);
+}
+
+#[test]
+fn call_message_counts_without_a_message_citing_it() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    store.track_call_message(track("zap-call:1", "2026-12-16T08:00:00Z"), now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 1);
+    store.mark_seen(None).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0);
+}
+
+#[test]
+fn unseen_count_takes_a_pending_and_its_new_card_as_one() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let propose = || {
+        let mut body = reply();
+        if let CardBody::Action { arguments, .. } = &mut body {
+            arguments["thread_ts"] = "1".into();
+        }
+        store.add_message(MessageKind::Assistant, "", None, Some(body), now).unwrap().card.unwrap().id
+    };
+    let mut with_card = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    with_card.reply_card = Some(propose());
+    let (pending, _) = store.track_pending(with_card, now).unwrap();
+    tell(&store, &pending.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 1);
+    propose();
+    assert_eq!(store.unseen_count().unwrap(), 1, "o cartão que substituiu o primeiro é o mesmo assunto");
+    let (other, _) = store.track_pending(track("slack:C1:2", "2026-12-16T08:00:00Z"), now).unwrap();
+    tell(&store, &other.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 2);
+    store.mark_seen(None).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0);
 }
 
 #[test]
@@ -456,4 +558,19 @@ fn the_task_prompt_is_title_context_and_links() {
         machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
     assert_eq!(body(Vec::new()).task_prompt().as_deref(), Some("Revisar\n\nPR 12"));
     assert_eq!(body(vec!["https://a".into(), "https://b".into()]).task_prompt().as_deref(), Some("Revisar\n\nPR 12\n\nhttps://a\nhttps://b"));
+}
+
+/// A marca de urgente vale o que o último track disse, e só a pendência aberta liga para o dono.
+#[test]
+fn pending_urgent_mark_follows_the_last_track_and_only_an_open_one_can_call() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T09:00:00Z");
+    store.save_settings(Settings { call_owner_urgent: true, ..Settings::default() }, now).unwrap();
+    let urgent = || Track { urgent: true, ..track("slack:C1:1", "2026-12-15T08:00:00Z") };
+    let (pending, _) = store.track_pending(urgent(), now).unwrap();
+    store.track_pending(track("slack:C1:1", "2026-12-15T08:00:00Z"), now).unwrap();
+    assert_eq!(store.reserve_owner_call(&pending.id, now).unwrap(), OwnerCallGate::NotUrgent, "o track sem urgent tira a marca");
+    store.track_pending(urgent(), now).unwrap();
+    store.resolve_pending(&pending.id, now).unwrap();
+    assert_eq!(store.reserve_owner_call(&pending.id, now).unwrap(), OwnerCallGate::NotOpen, "a resolvida não liga");
 }

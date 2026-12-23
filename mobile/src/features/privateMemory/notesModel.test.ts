@@ -4,7 +4,10 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import {
   draftSource, kindTag, moreText, placeParam, relativeFile, taughtTitle, usesShort, validFor,
 } from './notesModel';
-import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoTargets } from './transferModel';
+import {
+  claudeEntered, claudeLeftOut, claudeNewNotes, claudeSummary, importTargets, keepLeftOut, leftOutText, undoLeft, undoTargets, undoText,
+  type LeftOut,
+} from './transferModel';
 
 describe('lista de notas', () => {
   it('lugar da rota: camadas e projeto; o resto não abre', () => {
@@ -76,13 +79,63 @@ describe('trazer e levar', () => {
       projects: [
         { project_id: 'a', project_label: 'hangar', imported: 4, skipped: 0, batch: 'b1' },
         { project_id: '', project_label: 'perdido', imported: 0, skipped: 0, batch: '', error: 'sem pasta' },
-        { project_id: 'c', project_label: 'web', imported: 0, skipped: 2, batch: 'b3' },
+        { project_id: 'c', project_label: 'web', imported: 0, skipped: 2, batch: 'b3',
+          skipped_notes: [{ source: '.claude/web', file: 'b.md', reason: 'too_large' }] },
+        { project_id: 'd', project_label: 'Pessoal', layer: 'pessoal', imported: 1, skipped: 0, batch: 'b4' },
       ],
       missing_sources: ['x'],
     };
-    expect(undoTargets(result)).toEqual([{ project: 'a', batch: 'b1' }]);
-    expect(claudeImportFailures(result)).toBe(`${m.mobile_memory_claude_failed({ projects: 'perdido' })} ${m.mobile_memory_claude_missing({ n: 1 })}`);
-    expect(claudeImportFailures({ imported_notes: 1, projects: [] })).toBe('');
+    expect(undoTargets(result)).toEqual([{ place: 'projeto:a', batch: 'b1' }, { place: 'pessoal', batch: 'b4' }]);
+    expect(leftOutText(claudeLeftOut(result, []))).toBe([m.mobile_memory_claude_failed({ projects: 'perdido' }),
+      m.memory_claude_skipped({ files: `.claude/web/b.md (${m.memory_claude_skipped_too_large()})` }), m.mobile_memory_claude_missing({ n: 1 })].join(' '));
+    expect(leftOutText(claudeLeftOut({ imported_notes: 1, projects: [] }, []))).toBe('');
+  });
+
+  it('o que ficou de fora espera por importação e só sai quando a mesma nota entra', () => {
+    const [web, app] = [group('web', ['.claude'], 2, 0), group('app', ['.claude'], 1, 0)];
+    const project = (id: string, files: string[]) => ({ project_id: id, project_label: id, imported: 1, skipped: 0, batch: `b-${id}`,
+      skipped_notes: files.map((file) => ({ source: `.claude/${id}`, file, reason: 'io' })) });
+    const run = (was: LeftOut[][], groups: MemoryClaudeGroup[], result: MemoryClaudeImport) => {
+      const left = claudeLeftOut(result, groups);
+      return keepLeftOut(was, left, claudeEntered(groups, left));
+    };
+    const texts = (all: LeftOut[][]) => all.map(leftOutText);
+    const said = (...files: string[]) => m.memory_claude_skipped({ files: files.map((file) => `.claude/${file} (${m.memory_claude_skipped_io()})`).join(', ') });
+
+    const first = run([], [web], { imported_notes: 1, projects: [project('web', ['a.md', 'b.md'])] });
+    const second = run(first, [app], { imported_notes: 1, projects: [project('app', ['c.md'])] });
+    expect(texts(second)).toEqual([said('web/a.md', 'web/b.md'), said('app/c.md')]);
+    // O projeto que falhou inteiro não prova que a nota entrou.
+    const failed = run(second, [web], { imported_notes: 0, projects: [{ ...project('web', []), error: 'disco' }] });
+    expect(texts(failed).slice(0, 2)).toEqual(texts(second));
+    // `a.md` entrou; `b.md` continua, uma vez só.
+    const third = run(second, [web], { imported_notes: 1, projects: [project('web', ['b.md'])] });
+    expect(texts(third)).toEqual([said('app/c.md'), said('web/b.md')]);
+
+    // O projeto que não abre vem sem id e só segura as origens dele.
+    const lost = group('perdido', ['.claude'], 1, 0);
+    const mixed = run(first, [web, lost], { imported_notes: 1, projects: [project('web', []),
+      { project_id: '', project_label: 'perdido', imported: 0, skipped: 0, batch: '', error: 'vínculo' }] });
+    expect(texts(mixed)).toEqual([m.mobile_memory_claude_failed({ projects: 'perdido' })]);
+
+    // Cada origem que sumiu tem o seu aviso; a mesma, de novo, não repete.
+    const gone = (was: LeftOut[][], g: MemoryClaudeGroup) => run(was, [g], { imported_notes: 0, projects: [], missing_sources: [g.sources[0].source_id] });
+    expect(gone(gone([], web), app).flat().map((x) => x.sources)).toEqual([['.claude/web'], ['.claude/app']]);
+    expect(gone(gone([], web), web)).toHaveLength(1);
+  });
+
+  it('desfazer de novo só o lote que falhou ou deixou cópia para trás', () => {
+    const targets = ['a', 'b', 'c'].map((batch) => ({ place: 'pessoal' as const, batch }));
+    const done = { status: 'fulfilled' as const, value: { undone: true as const } };
+    expect(undoLeft(targets, [done, done, done])).toEqual([]);
+    const partial = undoLeft(targets, [done, { status: 'rejected', reason: new Error('rede') },
+      { status: 'fulfilled', value: { undone: true, not_restored: ['notes/x'] } }]);
+    expect(partial.map((t) => t.batch)).toEqual(['b', 'c']);
+    const missing = m.memory_undo_not_restored({ notes: 'notes/x' });
+    expect(undoText(partial)).toContain(missing);
+    // Cada lote leva o motivo dele: resolvido um, sobra só o texto do outro.
+    expect(undoText(partial.slice(1))).toBe(missing);
+    expect(undoText(partial.slice(0, 1))).not.toContain(missing);
   });
 
   it('lugares para colar ou exportar: camadas e depois os projetos', () => {

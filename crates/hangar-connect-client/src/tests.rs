@@ -36,7 +36,7 @@ fn client(handler: impl Fn(&Request) -> Result<Response, Error> + Send + Sync + 
 
 fn session() -> AccountSession {
     AccountSession {
-        service_url: SERVICE.into(), token: "account-token".into(),
+        service_url: SERVICE.into(), token: "account-token".into(), name: None,
         device: Some(DeviceKey { id: "dev1".into(), secret: "devsecret".into() }),
     }
 }
@@ -156,10 +156,24 @@ async fn http_service_outside_loopback_is_refused_before_any_request() {
 async fn account_signs_in_through_the_account_login() {
     let client = client(|request| if path(request) == "/v1/lookup" { json(200, json!({"kind": "account"})) } else { json(201, json!({"token": "account-token"})) });
     let result = client.sign_in_anywhere(SERVICE, "ACME", "senha").await.unwrap();
-    assert_eq!(result, SignInResult::Account(AccountSession { service_url: SERVICE.into(), token: "account-token".into(), device: None }));
+    assert_eq!(result, SignInResult::Account(AccountSession { service_url: SERVICE.into(), token: "account-token".into(), name: Some("acme".into()), device: None }));
     let calls = client.transport.calls();
     assert_eq!(calls.iter().map(path).collect::<Vec<_>>(), ["/v1/lookup", "/v1/sessions"]);
     assert_eq!(body(&calls[1]), json!({"name": "acme", "password": "senha"}));
+}
+
+#[tokio::test]
+async fn account_email_login_reads_canonical_name_from_service() {
+    let client = client(|request| if path(request) == "/v1/lookup" {
+        json(200, json!({"kind": "account"}))
+    } else {
+        json(200, json!({"token": "account-token", "name": "acme"}))
+    });
+    let result = client.sign_in_anywhere(SERVICE, " Ana@Exemplo.com ", "senha").await.unwrap();
+    assert_eq!(result, SignInResult::Account(AccountSession { service_url: SERVICE.into(), token: "account-token".into(), name: Some("acme".into()), device: None }));
+    let calls = client.transport.calls();
+    assert_eq!(body(&calls[0]), json!({"name": "ana@exemplo.com"}));
+    assert_eq!(body(&calls[1]), json!({"name": "ana@exemplo.com", "password": "senha"}));
 }
 
 #[tokio::test]
@@ -545,6 +559,8 @@ async fn email_and_reset_failures_have_their_own_codes() {
     check(answer(401, json!({})).change_email(SERVICE, "acme", "errada", "a@b.c").await.unwrap_err(), Code::CredentialsMismatch, 401);
     check(answer(401, json!({})).confirm_email(SERVICE, "acme", "000000").await.unwrap_err(), Code::ConnectCodeMismatch, 401);
     check(answer(409, coded("email_taken")).confirm_email(SERVICE, "acme", "123456").await.unwrap_err(), Code::ConnectEmailTaken, 409);
+    check(answer(409, coded("email_taken")).sign_up(SERVICE, "acme", "senha", Some("ana@exemplo.com")).await.unwrap_err(), Code::ConnectEmailTaken, 409);
+    check(answer(409, coded("email_taken")).change_email(SERVICE, "acme", "senha", "ana@exemplo.com").await.unwrap_err(), Code::ConnectEmailTaken, 409);
     check(answer(422, coded("email_invalid")).change_email(SERVICE, "acme", "senha", "torto").await.unwrap_err(), Code::ConnectEmailInvalid, 422);
     check(answer(422, coded("email_invalid")).sign_up(SERVICE, "acme", "senha", Some("torto")).await.unwrap_err(), Code::ConnectEmailInvalid, 422);
     check(answer(503, coded("email_unavailable")).request_password_reset(SERVICE, "acme").await.unwrap_err(), Code::ConnectEmailUnavailable, 503);
@@ -564,7 +580,7 @@ async fn password_reset_by_code_signs_in() {
     });
     client.request_password_reset(SERVICE, "ana@exemplo.com").await.unwrap();
     let (session, name) = client.confirm_password_reset(SERVICE, "ana@exemplo.com", "123456", "senha-nova").await.unwrap();
-    assert_eq!((session, name.as_str()), (AccountSession { service_url: SERVICE.into(), token: "new-token".into(), device: None }, "acme"));
+    assert_eq!((session, name.as_str()), (AccountSession { service_url: SERVICE.into(), token: "new-token".into(), name: Some("acme".into()), device: None }, "acme"));
     let calls = client.transport.calls();
     assert_eq!(calls.iter().map(body).collect::<Vec<_>>(), [
         json!({"login": "ana@exemplo.com"}), json!({"login": "ana@exemplo.com", "code": "123456", "new_password": "senha-nova"})]);

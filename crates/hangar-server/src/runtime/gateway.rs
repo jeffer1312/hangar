@@ -1093,9 +1093,9 @@ impl RuntimeRegistry {
     }
     /// Texto para a sessão adormecida: entra na fila da chave dela como `pre_transcript`, e a vida nova o
     /// entrega. `runtime_lease`: a vida nova já tem a fila, e o texto vai pela entrada dela.
-    pub async fn queue_asleep(&self,name:&str,key:&str,text:&str) -> Result<(),RuntimeError> {
+    pub async fn queue_asleep(&self,name:&str,key:&str,text:&str,id:Option<&str>) -> Result<(),RuntimeError> {
         let epoch_s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64());
-        let id = crate::mods::state::random_hex(16);
+        let id = id.map_or_else(||crate::mods::state::random_hex(16),str::to_owned);
         let row = Action::Append { text:text.to_owned(),delivered:false,ts:Some(epoch_s),pre_transcript:true,entry_id:Some(id.clone()) };
         self.asleep_queue_action(name,key,&format!("append:{id}"),row).await.map(|_|())
     }
@@ -5293,9 +5293,11 @@ pub(crate) mod tests {
         let home = dir.path().join("home");
         let hangar_account = home.join(".claude-extra");
         std::fs::create_dir_all(&hangar_account).unwrap();
-        // Marca de conta criada pelo Hangar, mas `settings.json` como diretório força erro em `reconcile_dir` se rodar.
         std::fs::write(hangar_account.join(crate::accounts::storage::CLAUDE_MARKER), "").unwrap();
-        std::fs::create_dir_all(hangar_account.join("settings.json")).unwrap();
+        // O arquivo da conta principal só aparece na conta do Hangar se a reconciliação rodar.
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(".claude/CLAUDE.md"), "regras").unwrap();
+        let shared = hangar_account.join("CLAUDE.md");
         let mut env = crate::accounts::environment::AccountEnvironment::capture();
         env.home = home.clone();
         env.claude_base = home.join(".claude");
@@ -5314,7 +5316,8 @@ pub(crate) mod tests {
             config_dir: Some(hangar_account.to_string_lossy().into_owned()),
         };
         let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(hint)).await.err().expect("sem session_id deve falhar em launch_meta");
-        assert_eq!(err.code, "launch_meta", "hint igual deve pular reconcile_sidecar_account e seguir para prepare");
+        assert_eq!(err.code, "launch_meta", "hint igual segue para prepare");
+        assert!(!shared.exists(), "hint igual deve pular reconcile_sidecar_account");
 
         // Chave diferente não reaproveita o hint e executa `reconcile_sidecar_account`.
         let wrong_key = ClaudeLaunchPrep::Reconciled {
@@ -5322,8 +5325,10 @@ pub(crate) mod tests {
             cwd: dir.path().to_path_buf(),
             config_dir: Some(hangar_account.to_string_lossy().into_owned()),
         };
-        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(wrong_key)).await.err().expect("deve falhar na reconciliação");
-        assert_ne!(err.code, "launch_meta", "chave diferente precisa reconciliar antes de prepare");
+        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(wrong_key)).await.err().expect("sem session_id deve falhar em launch_meta");
+        assert_eq!(err.code, "launch_meta");
+        assert!(shared.exists(), "chave diferente precisa reconciliar antes de prepare");
+        std::fs::remove_file(&shared).unwrap();
 
         // Cwd diferente não reaproveita o hint.
         let wrong_cwd = ClaudeLaunchPrep::Reconciled {
@@ -5331,8 +5336,9 @@ pub(crate) mod tests {
             cwd: dir.path().join("outra-pasta"),
             config_dir: Some(hangar_account.to_string_lossy().into_owned()),
         };
-        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(wrong_cwd)).await.err().expect("deve falhar na reconciliação");
-        assert_ne!(err.code, "launch_meta", "cwd diferente precisa reconciliar antes de prepare");
+        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(wrong_cwd)).await.err().expect("sem session_id deve falhar em launch_meta");
+        assert_eq!(err.code, "launch_meta");
+        assert!(shared.exists(), "cwd diferente precisa reconciliar antes de prepare");
     }
 
     #[test]
@@ -5702,7 +5708,6 @@ pub(crate) mod tests {
     }
 
     /// Diário real em pasta temporária para os testes do ciclo de vida.
-    #[cfg(target_os="linux")]
     pub(crate) async fn diag_sink() -> (crate::diag::DiagClient,Arc<tempfile::TempDir>) {
         let reports = Arc::new(tempfile::tempdir().unwrap());
         let diag = crate::diag::DiagClient::new().with_diary(Some(reports.path().to_owned()));

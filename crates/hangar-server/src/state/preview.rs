@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use hangar_api::chat::{ChatEvent, ChatKind};
+use hangar_api::chat::ChatEvent;
 
 use crate::list::facts_files::{FileKey, RACY_WINDOW, file_key};
 
@@ -64,7 +64,7 @@ fn read_failed(stem: &str, e: &std::io::Error) {
 /// Gancho do leitor do transcript: a resposta que um quadro `message` acabou de gravar.
 pub fn committed_from_frame(frame: &[u8]) -> Option<String> {
     // Barato antes do serde: o leitor manda todo quadro, inclusive resultado de ferramenta grande.
-    if memchr::memmem::find(frame, b"\"assistant_msg\"").is_none() {
+    if [&b"\"assistant_msg\""[..], b"\"progress_update\""].iter().all(|mark| memchr::memmem::find(frame, mark).is_none()) {
         return None;
     }
     let frame = std::str::from_utf8(frame).ok()?;
@@ -95,7 +95,7 @@ pub fn committed_from_frame(frame: &[u8]) -> Option<String> {
 
 /// A resposta que o evento grava, normalizada como a prévia compara.
 pub fn committed_from_event(ev: ChatEvent) -> Option<String> {
-    (ev.kind == ChatKind::AssistantMsg && !crate::transcript::is_cli_note(&ev.id)).then_some(ev.text).flatten().filter(|t| !t.is_empty()).map(|t| norm(&t))
+    (ev.is_agent_speech() && !crate::transcript::is_cli_note(&ev.id)).then_some(ev.text).flatten().filter(|t| !t.is_empty()).map(|t| norm(&t))
 }
 
 #[cfg(test)]
@@ -127,6 +127,10 @@ mod tests {
         let frame = tail_frame("assistant_msg", "**Pronto**, terminei.");
         assert_eq!(committed_from_frame(&frame).as_deref(), Some("Pronto, terminei."));
         assert_eq!(committed_from_frame(&tail_frame("user_msg", "oi")), None);
+        assert_eq!(committed_from_frame(&tail_frame("thinking", "raciocínio")), None);
+        let update = crate::tail::sse_frame("message", &serde_json::json!({"kind": "thinking", "id": "u", "text": "Publicado.",
+            "progress_update": true}).to_string(), Some("k:3"));
+        assert_eq!(committed_from_frame(&update).as_deref(), Some("Publicado."));
         // O aviso da CLI sai depois da resposta, no mesmo formato: não pode tomar o lugar dela.
         let note = crate::tail::sse_frame("message", &serde_json::json!({"kind": "assistant_msg", "id": "retry-ok:u1",
             "text": "⚙️ A API voltou na 3ª tentativa"}).to_string(), Some("k:2"));

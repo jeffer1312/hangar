@@ -20,8 +20,9 @@ use hangar_telemetry::events::OpenStep;
 #[derive(Clone, Debug)]
 /// `codex_terminal`: a pasta da conta do terminal Codex que nasceu (o nascimento conta como uso dela).
 /// `restored`: a mesma sessão voltando depois do reboot; o par e o grupo do nome são dela.
+/// `conversation`: a retomada, ou a nova quando o id já é conhecido.
 /// `first_message`: o prompt inicial do Claude com terminal espera na fila da chave (Windows).
-pub struct Born { pub name: String, pub provider: AgentProvider, pub jsonl: Option<String>, pub remember_provider: bool, pub codex_terminal: Option<String>,
+pub struct Born { pub name: String, pub provider: AgentProvider, pub jsonl: Option<String>, pub conversation: Option<String>, pub remember_provider: bool, pub codex_terminal: Option<String>,
     pub restored: bool, pub first_message: bool }
 
 pub trait OpenHost: Send + Sync {
@@ -377,7 +378,7 @@ fn created_body(spec: &SessionSpec, jsonl: Option<&str>, warnings: Vec<String>, 
         "model": spec.model, "effort": spec.effort, "codex_account": codex_account, "pair_peers": null, "pair_external": null, "pair_gid": null, "pair_task": null, "orq_arbiter": null,
         "loop_status": null, "loop_iter": null, "loop_max": null, "plan_name": null, "plan_task": null,
         "plan_task_total": null, "plan_done": null, "plan_total": null, "plan_complete": null, "plan_tasks": null,
-        "plan_hidden": null, "config_dir": spec.account.config_dir(), "account_source": spec.account_source.wire(),
+        "plan_hidden": null, "config_dir": spec.account.config_dir().or_else(|| spec.account.gemini_home()), "account_source": spec.account_source.wire(),
         "provider_source": provider_source,
     });
     let mut body = head;
@@ -1025,7 +1026,7 @@ async fn headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, previous_non
     }
     if let Some(adopting) = adopting.as_deref_mut() { adopting.adopted().await; }
     let jsonl = claude::transcript(spec, &sid, &host.server_projects()).to_string_lossy().into_owned();
-    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: Some(jsonl.clone()), remember_provider, codex_terminal: None, restored: false, first_message: false };
+    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: Some(jsonl.clone()), conversation: spec.conversation.clone(), remember_provider, codex_terminal: None, restored: false, first_message: false };
     let mut warnings = left;
     warnings.extend(announce(host, spec, diary, &born, "sidecar_gravado").await);
     Ok((Some(jsonl), warnings, route))
@@ -1127,7 +1128,7 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
         return Err(error);
     }
     let jsonl = resume.and_then(|id| account.transcript_path(host.home(), id)).map(|p| p.to_string_lossy().into_owned());
-    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), remember_provider, codex_terminal: None, restored: false, first_message: false };
+    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), conversation: spec.conversation.clone(), remember_provider, codex_terminal: None, restored: false, first_message: false };
     warnings.extend(announce(host, spec, diary, &born, "sidecar_gravado").await);
     Ok((jsonl, warnings))
 }
@@ -1153,7 +1154,7 @@ async fn codex_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, codex_
         forget_first_prompt(host, spec, initial_prompt).await;
         return Err(error);
     }
-    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: None, remember_provider, codex_terminal: None, restored: false, first_message: false };
+    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: None, conversation: spec.conversation.clone(), remember_provider, codex_terminal: None, restored: false, first_message: false };
     warnings.extend(announce(host, spec, diary, &born, "sidecar_gravado").await);
     Ok(warnings)
 }
@@ -1301,7 +1302,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
     }
     if let Some(initial) = initial { initial.commit(); }
     diary.step("limpar_estado_anterior");
-    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), remember_provider, codex_terminal: codex_home.map(str::to_owned), restored: restore,
+    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), conversation: spec.conversation.clone(), remember_provider, codex_terminal: codex_home.map(str::to_owned), restored: restore,
         first_message: first_message.is_some() };
     warnings.extend(announce(host, spec, diary, &born, "terminal_criado").await);
     Ok((jsonl, warnings, route))
@@ -1356,6 +1357,12 @@ mod telemetry_tests {
         let claude = SessionSpec { account: Account::Claude { config_dir: "/h/.claude-b".into() }, model: None, effort: None, ..spec() };
         let body = created_body(&claude, None, Vec::new(), None, None, None);
         assert_eq!((&body["config_dir"], &body["codex_account"], &body["model"]), (&json!("/h/.claude-b"), &Value::Null, &Value::Null));
+        let agy_extra = SessionSpec { provider: AgentProvider::Antigravity, account: Account::Antigravity { gemini_home: Some("/h/.antigravity-sec".into()) }, ..spec() };
+        let body = created_body(&agy_extra, None, Vec::new(), None, None, None);
+        assert_eq!(body["config_dir"], json!("/h/.antigravity-sec"));
+        let agy_default = SessionSpec { provider: AgentProvider::Antigravity, account: Account::Antigravity { gemini_home: None }, ..spec() };
+        let body = created_body(&agy_default, None, Vec::new(), None, None, None);
+        assert_eq!(body["config_dir"], Value::Null);
     }
 
     #[test]

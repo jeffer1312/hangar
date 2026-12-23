@@ -4,6 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { pendingCount, stateTone, type AggSession } from '@hangar/core';
 import { Glass } from '../../ui/Glass';
 import { useServers } from '../../stores/servers';
+import { useSessions } from '../../stores/sessions';
+import { isBenchSession } from '../bench/listedSessions';
 import { FilesPanel } from '../files/FilesPanel';
 import { ActivityPanel } from '../activity/ActivityPanel';
 import { GitPanel } from '../git/GitPanel';
@@ -49,7 +51,9 @@ export function ContextPanel({ serverId, name, focused, onPick }: Props) {
   // Com a conversa desligada a aba fica, para ela poder ser religada no tablet.
   const reviewTab = reviewShown || hasVisualPairs(visual) || visual?.listing?.enabled === false;
   // A escolha fica: sem a revisão (lista religando, revisão acabou) mostra o Contexto, e a Revisão volta quando reaparecer.
-  const tab = selected === 'review' && !reviewTab ? 'context' : selected;
+  const bench = useSessions((s) => isBenchSession(s, serverId, name));
+  const shown = (value: PanelTab) => (bench ? value !== 'review' && value !== 'git' : value !== 'review' || reviewTab);
+  const tab = shown(selected) ? selected : 'context';
   const paused = useContext(WorkingMarkPaused);
   const ready = useServers((s) => s.ready);
   const server = useServers((s) => s.servers.find((item) => item.id === serverId));
@@ -57,7 +61,7 @@ export function ContextPanel({ serverId, name, focused, onPick }: Props) {
   return (
     <Glass variant="panel" style={styles.panel}>
       <View style={styles.tabs} accessibilityRole="tablist">
-        {tabs.filter((item) => item.value !== 'review' || reviewTab).map((item) => <Pressable key={item.value}
+        {tabs.filter((item) => shown(item.value)).map((item) => <Pressable key={item.value}
           accessibilityRole="tab" accessibilityLabel={item.label()}
           accessibilityValue={item.value === 'review' && review.summary?.badge ? { text: review.summary.badge.text } : undefined}
           accessibilityState={{ selected: tab === item.value }} onPress={() => setSelection({ key: sessionKey, tab: item.value })}

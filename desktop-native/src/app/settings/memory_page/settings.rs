@@ -1,22 +1,18 @@
-//! Os Ajustes da página Memória, como o desenho aprovado: três colunas (duas abaixo de 1280 px, uma abaixo de 900 px).
-//! Na primeira, Quem anota e Trazer e levar; na segunda, Como os agentes buscam, Máquinas e Onde ficam os arquivos; na
-//! terceira, o Sonho e a Atividade recente. Toda troca grava sozinha e avisa no pé da janela; só a pasta tem "Salvar".
+//! A aba Ajustes, como o desenho aprovado: Quem anota, Como os agentes buscam e Máquinas, cada grupo com a explicação à
+//! esquerda e os controles à direita. "Trazer e levar" e "Onde ficam os arquivos" ficam aqui no código e aparecem embaixo
+//! das notas. Toda troca grava sozinha e avisa no pé da janela; só a pasta tem "Salvar".
 use super::*;
 use super::super::api_keys::Feature;
-use super::super::page_kit::{Look, card, grid_columns, marked, press, s2, s3, svg_icon, toggle};
-use super::super::private_memory::{Choices, Config, Mark};
+use super::super::page_kit::{Look, marked, parse_local, press, s2, s3, svg_icon, toggle};
+use super::super::private_memory::{Choices, ClaudeChange, ClaudePick, Config, Mark, skipped_in};
 use super::detail::small;
 use super::explorer::PlaceKey;
 use super::notes::focus_ring;
+use super::parts::{field_row, line, panel, panel_head, quiet, ruled, stacked};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const ICON_PEN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>"#;
-const ICON_DOWNLOAD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>"#;
-const ICON_SEARCH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
-const ICON_SCREEN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>"#;
 pub(super) const ICON_CHEVRON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l4 4 4-4"/></svg>"#;
-use super::places::{ICON_BULB, ICON_FOLDER};
 
 /// O que os Ajustes guardam entre um desenho e outro.
 #[derive(Default)]
@@ -89,6 +85,9 @@ struct SyncLink {
     #[serde(default)]
     pending: u64,
     problem: Option<String>,
+    /// Notas daqui que a outra máquina recusou.
+    #[serde(default)]
+    refused: u64,
 }
 
 impl SyncLink {
@@ -103,8 +102,17 @@ impl SyncLink {
             "offline" | "relay" | "gap" => return None,
             "key" => "memory_sync_key",
             "storage" => "memory_sync_storage",
+            "refused" => "memory_sync_refused",
+            "apply" => "memory_sync_apply",
+            "approval" => "memory_sync_approval",
             _ => "memory_sync_failure",
         }, &[]))
+    }
+
+    /// As notas que a outra máquina recusou: a ligação confirmada com elas não está em dia.
+    fn left_out(&self) -> Option<String> {
+        let key = match self.refused { 0 => return None, 1 => "memory_sync_left_out_one", _ => "memory_sync_left_out_many" };
+        Some(tr_shared(key, &[("n", &self.refused.to_string())]))
     }
 
     fn retryable(&self) -> bool { self.approved && self.blocked.is_none() }
@@ -120,7 +128,7 @@ fn sync_failure(error: &Failure) -> String {
     }, &[])
 }
 
-// Peças do desenho que os três arquivos dos Ajustes usam.
+// Peças do desenho que as abas usam.
 
 /// O quadradinho da marca: o texto curto ou o logo do agente.
 pub(super) fn logo_tile(mark: Mark, side: f32, radius: f32, text: f32) -> Div {
@@ -156,23 +164,14 @@ pub(super) fn choice(id: impl Into<ElementId>, on: bool, disabled: bool, gap: f3
         .when(!disabled, |el| el.cursor_pointer().when(!on, |el| el.hover(|s| s.border_color(theme::border_strong()))).active(|s| s.opacity(0.85)))
 }
 
-/// A linha com a marca de 40 px, o nome, a frase e as ações à direita (`.approw`).
-pub(super) fn app_row(mark: Div, name: String, desc: impl IntoElement, right: Vec<AnyElement>) -> Div {
-    div().flex().items_center().gap(px(14.)).py(px(14.))
-        .child(mark)
+/// A linha com a marca de 28 px, o nome, a frase e as ações à direita (`.approw`).
+pub(super) fn app_row(mark: Option<Div>, name: String, desc: impl IntoElement, right: Vec<AnyElement>) -> Div {
+    div().flex().items_center().gap(px(14.)).py(px(10.))
+        .children(mark)
         .child(div().flex_1().min_w_0().flex().flex_col()
-            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(name))
+            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(name))
             .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(desc)))
         .children(right)
-}
-
-/// A linha de ajuste (`.row`): título, a frase embaixo e o controle à direita.
-pub(super) fn set_row(title: String, desc: Option<String>, right: impl IntoElement) -> Div {
-    div().flex().items_center().gap(px(12.)).py(px(14.))
-        .child(div().flex_1().min_w_0().flex().flex_col()
-            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title))
-            .children(desc.map(|d| div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(d))))
-        .child(right)
 }
 
 /// Linhas com o traço entre uma e outra (`.rows`).
@@ -180,13 +179,6 @@ pub(super) fn rows(items: Vec<AnyElement>) -> Div {
     div().flex().flex_col().children(items.into_iter().enumerate().map(|(n, item)| {
         div().when(n > 0, |el| el.border_t_1().border_color(theme::settings_card_border())).child(item)
     }))
-}
-
-/// A dica com a lâmpada no pé do cartão (`.why2`).
-pub(super) fn why(text: String) -> Div {
-    div().mt(px(10.)).flex().gap(px(6.)).text_size(px(12.)).text_color(theme::faint())
-        .child(div().mt(px(1.)).flex_shrink_0().child(svg_icon(ICON_BULB, 14., theme::faint())))
-        .child(div().flex_1().min_w_0().whitespace_normal().child(text))
 }
 
 /// A dica miúda (`.hint`); os trechos entre crases viram código.
@@ -197,22 +189,42 @@ pub(super) fn hint(text: String) -> Div {
         .child(StyledText::new(plain).with_highlights(ranges.into_iter().map(move |r| (r, code))))
 }
 
+/// Em que projetos a busca pelo sentido está falhando e quando o servidor tenta de novo.
+fn semantic_failing(state: &super::api::Semantic) -> Option<String> {
+    let names: Vec<&str> = state.failing.iter().take(3).map(String::as_str).collect();
+    if names.is_empty() { return None; }
+    let mut projects = names.join(", ");
+    let more = state.failing.len() - names.len();
+    if more > 0 { projects = tr_shared("memory_semantic_failing_more", &[("projects", &projects), ("n", &more.to_string())]); }
+    let at = state.retry_at.as_deref().and_then(parse_local).filter(|at| *at > chrono::Local::now());
+    Some(match at {
+        Some(at) => tr_shared("memory_semantic_failing_at", &[("projects", &projects), ("time", &at.format("%H:%M").to_string())]),
+        None => tr_shared("memory_semantic_failing", &[("projects", &projects)]),
+    })
+}
+
 /// A barra de 6 px (`.bar2`), cheia até `fraction`.
 pub(super) fn bar(fraction: f32) -> Div {
     div().h(px(6.)).w_full().rounded_full().bg(s3()).overflow_hidden()
         .child(div().h_full().w(relative(fraction.clamp(0., 1.))).rounded_full().bg(theme::accent()))
 }
 
-/// O botão redondo das linhas (`.btn.pillb`).
-pub(super) fn pill(id: impl Into<ElementId>, label: String) -> gpui_kit::base::Button {
-    press(id, Look::Plain).rounded_full().px(px(14.)).py(px(6.)).child(label)
-}
-
-/// O mesmo botão redondo com um menu embaixo.
-pub(super) fn pill_menu(id: impl Into<ElementId>, label: String, disabled: bool) -> Button {
-    Button::new(id).ghost().small().disabled(disabled).rounded_full().px(px(14.)).py(px(6.)).h_auto()
+/// O botão das linhas com um menu embaixo.
+fn menu_button(id: impl Into<ElementId>, label: String, disabled: bool) -> Button {
+    Button::new(id).ghost().small().disabled(disabled).rounded(px(8.)).px(px(13.)).py(px(6.)).h_auto()
         .bg(s2()).border_1().border_color(theme::border_strong()).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
         .child(label)
+}
+
+/// Um grupo da aba: o nome e a explicação à esquerda, com a ação dele, e os controles à direita; em janela estreita, um
+/// embaixo do outro.
+fn section(title: String, notes: Vec<String>, action: Option<AnyElement>, stacked: bool, body: impl IntoElement) -> Div {
+    let side = div().flex().flex_col().items_start().gap(px(8.))
+        .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+        .children(notes.into_iter().map(|note| div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(note)))
+        .children(action);
+    if stacked { return div().flex().flex_col().gap(px(14.)).child(side).child(div().w_full().min_w_0().child(body)); }
+    div().flex().items_start().gap(px(32.)).child(side.w(px(270.)).flex_shrink_0()).child(div().flex_1().min_w_0().child(body))
 }
 
 /// O "select" do desenho: fundo da página, contorno e a seta à direita.
@@ -221,6 +233,56 @@ pub(super) fn select(id: impl Into<ElementId>, label: String, disabled: bool) ->
         .bg(theme::page_backdrop()).border_1().border_color(theme::border_strong()).rounded(px(8.)).px(px(10.)).py(px(6.))
         .text_size(px(13.)).text_color(theme::text())
         .child(div().flex().items_center().gap(px(14.)).child(div().min_w_0().truncate().child(label)).child(svg_icon(ICON_CHEVRON, 10., theme::muted())))
+}
+
+/// Os "selects" do modelo e do esforço do Claude, nessa ordem; `change` recebe só o que mudou.
+pub(super) fn claude_selects(id: &'static str, pick: &ClaudePick, disabled: bool, change: Rc<dyn Fn(ClaudeChange, &mut Window, &mut App)>) -> (AnyElement, AnyElement) {
+    let (menu_pick, menu_change) = (pick.clone(), change.clone());
+    let model = select(SharedString::from(format!("{id}-model")), pick.current.name.clone(), disabled)
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            let mut menu = sidebar::menu_style(menu).min_w(px(240.));
+            for latest in [true, false] {
+                let group: Vec<_> = menu_pick.models.iter().filter(|m| m.latest == latest).cloned().collect();
+                if group.is_empty() { continue; }
+                if !latest { menu = menu.separator(); }
+                menu = menu.label(tr(if latest { "memory_page_model_group_newest" } else { "memory_page_model_group_pinned" }));
+                for model in group {
+                    let on = model.id == menu_pick.current.id;
+                    let (pick, change) = (menu_pick.clone(), menu_change.clone());
+                    menu = menu.item(PopupMenuItem::new(claude_label(&model.name, latest, model.id == pick.default)).checked(on)
+                        .on_click(move |_, window, cx| if !on { change(pick.to_model(&model), window, cx) }));
+                }
+            }
+            menu
+        }).into_any_element();
+    let levels = pick.current.efforts.clone();
+    // O gravado pode ser um nível que este modelo não aceita: escolher o padrão ainda precisa limpá-lo.
+    let saved = pick.effort.clone().unwrap_or_default();
+    let active = pick.effort.clone().filter(|e| levels.contains(e)).unwrap_or_default();
+    let name = |level: &str| if level.is_empty() { tr("memory_page_effort_default") } else { crate::app::controls::effort_label(level) };
+    let label = if levels.is_empty() { tr("memory_page_effort_unsupported") } else { name(&active) };
+    let effort = select(SharedString::from(format!("{id}-effort")), label, disabled || (levels.is_empty() && saved.is_empty()))
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            let mut menu = sidebar::menu_style(menu).min_w(px(200.));
+            for level in std::iter::once(String::new()).chain(levels.clone()) {
+                let (on, stored, change) = (level == active, level == saved, change.clone());
+                menu = menu.item(PopupMenuItem::new(name(&level)).checked(on)
+                    .on_click(move |_, window, cx| if !stored { change(ClaudeChange { model: None, effort: Some(level.clone()) }, window, cx) }));
+            }
+            menu
+        }).into_any_element();
+    (model, effort)
+}
+
+/// O apelido mostra a família, a versão que segue e a marca de padrão; a versão fixa, só o nome.
+fn claude_label(name: &str, latest: bool, default: bool) -> String {
+    if !latest { return name.to_owned(); }
+    let mut parts = match name.split_once(' ') {
+        Some((family, version)) => vec![family.to_owned(), tr("memory_page_model_today").replace("{versao}", version)],
+        None => vec![name.to_owned()],
+    };
+    if default { parts.push(tr("memory_page_model_is_default")); }
+    parts.join(" · ")
 }
 
 /// A caixa que abre embaixo de uma linha (`.subbox`), entrando com o destaque do desenho.
@@ -240,37 +302,29 @@ fn check_row(id: SharedString, on: bool, disabled: bool, label: impl IntoElement
 }
 
 impl Hangar {
-    /// Os Ajustes: o título da seção e as três colunas.
-    pub(super) fn render_memory_settings(&mut self, panel: Option<&Entity<Panel>>, dream: Option<&Entity<DreamPage>>, window: &mut Window,
-        cx: &mut Context<Self>) -> Div {
-        self.settle_memory_saving(panel, dream, cx);
-        let columns = grid_columns(f32::from(window.viewport_size().width));
-        let mut first = Vec::new();
-        let mut second = Vec::new();
-        if let Some(panel) = panel {
-            let summary = self.render_summary_card(panel, window, cx);
-            first.push(self.memory_target(TARGET_SUMMARY, div().child(summary), window, cx).into_any_element());
-            first.push(self.render_transfer_card(panel, window, cx).into_any_element());
-            let search = self.render_search_card(panel, window, cx);
-            second.push(self.memory_target(TARGET_SEARCH, div().child(search), window, cx).into_any_element());
-            if let Some(machines) = self.render_machines_card(window, cx) {
-                second.push(self.memory_target(TARGET_SYNC, div().child(machines), window, cx).into_any_element());
-            }
-            second.push(self.render_files_card(panel, window, cx).into_any_element());
-        }
-        let mut third = Vec::new();
-        if let Some(dream) = dream {
-            let card = self.render_dream_card(dream, window, cx);
-            third.push(self.memory_target(TARGET_DREAM, div().child(card), window, cx).into_any_element());
-        }
-        third.push(self.render_memory_activity(dream, window, cx).into_any_element());
-        let column = |cards: Vec<AnyElement>| div().min_w_0().flex().flex_col().gap(px(24.)).children(cards);
-        div().flex().flex_col()
-            .child(div().mx(px(2.)).mb(px(12.)).flex().flex_wrap().items_baseline().gap_x(px(12.))
-                .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("memory_page_settings_title")))
-                .child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("memory_page_settings_hint"))))
-            .child(div().grid().grid_cols(columns).gap(px(24.)).items_start()
-                .child(column(first)).child(column(second)).child(column(third)))
+    /// As notas: os números, o explorador e, embaixo, o que entra e sai e a pasta dos arquivos.
+    pub(super) fn render_memory_notes_tab(&mut self, panel: Option<&Entity<Panel>>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let numbers = self.render_memory_stats(window, cx);
+        let explorer = self.render_memory_explorer(window, cx);
+        let explorer = self.memory_target(TARGET_EXPLORER, explorer, window, cx);
+        let below = panel.map(|panel| {
+            let (transfer, files) = (self.render_transfer(panel, window, cx), self.render_files(panel, window, cx));
+            if stacked(window) { div().flex().flex_col().gap(px(16.)).child(transfer).child(files) }
+                else { div().flex().items_start().gap(px(16.)).child(transfer.flex_1()).child(files.flex_1()) }
+        });
+        div().flex().flex_col().gap(px(16.)).child(numbers).child(explorer).children(below)
+    }
+
+    pub(super) fn render_memory_settings_tab(&mut self, panel: Option<&Entity<Panel>>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Some(panel) = panel else { return div() };
+        let summary = self.render_memory_summary_card(panel, window, cx);
+        let search = self.render_memory_search_card(panel, window, cx);
+        let machines = self.render_memory_machines_card(window, cx);
+        let mut sections = vec![self.memory_target(TARGET_SUMMARY, summary, window, cx), self.memory_target(TARGET_SEARCH, search, window, cx)];
+        sections.extend(machines.map(|machines| self.memory_target(TARGET_SYNC, machines, window, cx)));
+        div().flex().flex_col().children(sections.into_iter().enumerate().map(|(n, el)| {
+            if n == 0 { el.pt(px(4.)).pb(px(22.)) } else { el.py(px(22.)).border_t_1().border_color(line()) }
+        }))
     }
 
     /// Avisa "Salvando…" e guarda o aviso de quando a gravação terminar.
@@ -280,11 +334,11 @@ impl Hangar {
     }
 
     /// A gravação respondeu: o aviso troca "Salvando…" pelo que mudou, ou diz que não salvou.
-    fn settle_memory_saving(&mut self, panel: Option<&Entity<Panel>>, dream: Option<&Entity<DreamPage>>, cx: &mut Context<Self>) {
+    pub(super) fn settle_memory_saving(&mut self, panel: Option<&Entity<Panel>>, dream: Option<&Entity<DreamPage>>, cx: &mut Context<Self>) {
         let Some(pending) = &self.settings_ui.memory_page.settings.pending else { return };
         let outcome = match &pending.on {
             Waiting::Panel => panel.map(|p| p.read(cx)).and_then(|p| (!p.busy()).then(|| p.failure().is_none() && p.storage_error.is_none() && !p.write_failed)),
-            Waiting::Dream(key) => dream.map(|d| d.read(cx)).and_then(|d| (!d.busy.contains(key)).then(|| d.field_error.is_none() && d.failed.as_ref() != Some(key))),
+            Waiting::Dream(key) => dream.map(|d| d.read(cx)).and_then(|d| (!d.busy.contains(key)).then(|| d.failed.as_ref() != Some(key))),
         };
         let Some(ok) = outcome else {
             if panel.is_none() && dream.is_none() { self.settings_ui.memory_page.settings.pending = None; }
@@ -309,22 +363,24 @@ impl Hangar {
         dream.update(cx, |d, cx| act(d, window, cx));
     }
 
-    fn render_summary_card(&mut self, panel: &Entity<Panel>, _window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let sub = Some(tr("memory_page_sum_sub"));
+    fn render_memory_summary_card(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (title, notes) = (tr("memory_page_sum_title"), vec![tr("memory_page_sum_sub"), tr("memory_page_sum_why")]);
+        let stacked = stacked(window);
         let p = panel.read(cx);
         let Some(config) = p.config.as_ref() else {
-            return card(ICON_PEN, tr("memory_page_sum_title"), sub, None, div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading")));
+            return section(title, notes, None, stacked, div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading")));
         };
         let saving = p.busy();
         let choices = config.summarizers(&p.accounts);
         let current = config.summary.clone();
         let chosen = choices.iter().find(|s| s.mode == current).map(|s| s.name.clone());
-        let models = config.summary_models();
+        let claude = config.claude_pick();
+        let models = if claude.is_some() { None } else { config.summary_models() };
         let api = config.uses_api();
         let fallbacks = api.then(|| config.fallbacks());
         let fallback_models = if api { config.fallback_models() } else { None };
         let catalog_error = p.catalog_error;
-        let grid = div().grid().grid_cols(2).gap(px(8.)).children(choices.into_iter().enumerate().map(|(n, s)| {
+        let grid = div().grid().grid_cols(if stacked { 2 } else { 3 }).gap(px(8.)).children(choices.into_iter().enumerate().map(|(n, s)| {
             let on = s.mode == current;
             let disabled = !s.available || saving;
             let unavailable = (!s.available).then(|| tr(match s.mode.as_str() {
@@ -334,7 +390,7 @@ impl Hangar {
             }));
             let done = if s.mode == "manual" { tr("memory_page_sum_nobody") } else { tr("memory_page_sum_now").replace("{nome}", &s.name) };
             let (panel, mode) = (panel.clone(), s.mode.clone());
-            choice(SharedString::from(format!("memory-sum-{n}")), on, disabled, 8.).px(px(10.))
+            choice(SharedString::from(format!("memory-sum-{n}")), on, disabled, 8.)
                 .child(div().flex().items_center().gap(px(8.))
                     .child(logo_tile(s.mark, 26., 8., 11.5))
                     .child(div().flex_1().min_w_0().whitespace_normal().text_size(px(13.5)).line_height(relative(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(s.name.clone()))
@@ -362,9 +418,19 @@ impl Hangar {
             })
         };
         let kv = |label: String, control: AnyElement| div().flex().items_center().gap(px(10.)).text_size(px(13.))
-            .child(div().w(px(150.)).flex_shrink_0().text_color(theme::muted()).child(label))
+            .child(div().flex_shrink_0().text_color(theme::muted()).child(label))
             .child(div().min_w_0().child(control));
         let mut config_box = Vec::new();
+        if let Some(pick) = &claude {
+            let name = chosen.clone().unwrap_or_default();
+            let (weak, panel) = (cx.entity().downgrade(), panel.clone());
+            let (model, effort) = claude_selects("memory-sum-claude", pick, saving, Rc::new(move |change, window, cx| {
+                let Some(body) = panel.read(cx).config.as_ref().map(|c| c.claude_change(change)) else { return };
+                let _ = weak.update(cx, |this, cx| this.memory_configure(&panel, body, tr("memory_page_saved_toast"), window, cx));
+            }));
+            config_box.push(kv(tr("memory_page_sum_model").replace("{nome}", &name), model));
+            config_box.push(kv(tr("memory_page_sum_effort").replace("{nome}", &name), effort));
+        }
         if let Some(models) = &models {
             let label = tr("memory_page_sum_model").replace("{nome}", &chosen.clone().unwrap_or_default());
             config_box.push(kv(label, menu_select("memory-sum-model", models, |c, id| c.model_change(id), cx).into_any_element()));
@@ -379,15 +445,14 @@ impl Hangar {
             }, cx).into_any_element()));
         }
         let body = div().flex().flex_col().child(grid)
-            .when(!config_box.is_empty(), |el| el.child(div().mt(px(10.)).px(px(14.)).py(px(12.)).rounded(px(12.)).bg(s2())
-                .border_1().border_color(theme::settings_card_border()).flex().flex_col().gap(px(10.)).children(config_box)))
-            .child(why(tr("memory_page_sum_why")))
+            .when(!config_box.is_empty(), |el| el.child(div().mt(px(8.)).px(px(14.)).py(px(12.)).rounded(px(10.)).bg(theme::settings_card())
+                .border_1().border_color(theme::settings_card_border()).flex().flex_wrap().gap_x(px(28.)).gap_y(px(10.)).children(config_box)))
             .when(catalog_error, |el| el.child(div().mt(px(6.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal()
                 .child(tr_shared("memory_beta_catalog_error", &[]))));
-        card(ICON_PEN, tr("memory_page_sum_title"), sub, None, body)
+        section(title, notes, None, stacked, body)
     }
 
-    /// O lugar aberto em "O que ela guardou", como a rota o recebe e como a tela o chama.
+    /// O lugar aberto no explorador, como a rota o recebe e como a tela o chama.
     fn memory_open_place(&self) -> Option<(String, String)> {
         let ex = &self.settings_ui.memory_page.explorer;
         let key = ex.place.as_ref()?;
@@ -401,7 +466,7 @@ impl Hangar {
         Some((wire, label))
     }
 
-    fn render_transfer_card(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_transfer(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.settings_ui.memory_page.settings.copied.is_some_and(|at| at.elapsed() >= super::super::page_kit::SAVED_FOR) {
             self.settings_ui.memory_page.settings.copied = None;
         }
@@ -416,13 +481,13 @@ impl Hangar {
             Some((_, label)) => tr("memory_page_export_sub").replace("{lugar}", label),
             None => tr("memory_page_export_pick"),
         };
-        let export = pill("memory-export", tr(if copied { "memory_page_copied" } else { "memory_page_copy" }))
+        let export = press("memory-export", Look::Plain).child(tr(if copied { "memory_page_copied" } else { "memory_page_copy" }))
             .disabled(place.is_none() || ui.exporting)
             .when(place.is_none(), |el| el.opacity(0.45))
             .on_click(cx.listener(|this, _, _, cx| this.memory_export(cx)));
-        let export = app_row(logo_tile(Mark::Text("⤓"), 40., 12., 15.), tr("memory_page_export"), export_desc, vec![export.into_any_element()]);
-        card(ICON_DOWNLOAD, tr("memory_page_transfer_title"), Some(tr("memory_page_transfer_sub")), None,
-            rows(vec![claude.into_any_element(), markdown.into_any_element(), export.into_any_element()]))
+        let export = app_row(Some(logo_tile(Mark::Text("⤓"), 28., 7., 12.)), tr("memory_page_export"), export_desc, vec![export.into_any_element()]);
+        super::parts::panel().child(panel_head(tr("memory_page_transfer_title"), Some(tr("memory_page_transfer_sub")), None))
+            .child(div().px(px(16.)).pb(px(4.)).children([claude, markdown, export].map(ruled)))
     }
 
     fn render_claude_row(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -451,10 +516,10 @@ impl Hangar {
         let failed = groups.is_none() && !busy && p.claude_status.is_some();
         let action = if failed {
             let panel = panel.clone();
-            pill("memory-claude-retry", tr("memory_page_claude_retry"))
+            press("memory-claude-retry", Look::Plain).child(tr("memory_page_claude_retry"))
                 .on_click(move |_, window, cx| panel.update(cx, |p, cx| p.rescan_claude(window, cx)))
         } else {
-            pill("memory-claude-open", tr("memory_page_import")).disabled(groups.is_none() || empty)
+            press("memory-claude-open", Look::Plain).child(tr("memory_page_import")).disabled(groups.is_none() || empty)
                 .when(groups.is_none() || empty, |el| el.opacity(0.45))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let ui = &mut this.settings_ui.memory_page.settings;
@@ -462,7 +527,7 @@ impl Hangar {
                     cx.notify();
                 }))
         };
-        let row = app_row(logo_tile(Mark::Provider("claude"), 40., 12., 15.), tr("memory_page_claude_name"), desc, vec![action.into_any_element()]);
+        let row = app_row(Some(logo_tile(Mark::Provider("claude"), 28., 7., 12.)), tr("memory_page_claude_name"), desc, vec![action.into_any_element()]);
         let list = groups.filter(|g| open && !g.is_empty()).map(|groups| {
             let count = groups.iter().filter(|g| selected.contains(&g.project_id)).count();
             let go_label = match count { 0 => tr("memory_page_import_pick"), 1 => tr("memory_page_import_one"), n => tr("memory_page_import_n").replace("{n}", &n.to_string()) };
@@ -513,9 +578,9 @@ impl Hangar {
         };
         let undo = ui.imported.as_ref().and_then(|(_, batch)| batch.clone());
         let action = match undo {
-            Some((wire, batch)) => pill("memory-markdown-undo", tr("memory_page_undo"))
+            Some((wire, batch)) => press("memory-markdown-undo", Look::Plain).child(tr("memory_page_undo"))
                 .on_click(cx.listener(move |this, _, _, cx| this.memory_undo_import(wire.clone(), batch.clone(), cx))),
-            None => pill("memory-markdown-open", tr("memory_page_paste")).disabled(place.is_none()).when(place.is_none(), |el| el.opacity(0.45))
+            None => press("memory-markdown-open", Look::Plain).child(tr("memory_page_paste")).disabled(place.is_none()).when(place.is_none(), |el| el.opacity(0.45))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let ui = &mut this.settings_ui.memory_page.settings;
                     if ui.markdown.take().is_none() {
@@ -525,7 +590,7 @@ impl Hangar {
                     cx.notify();
                 })),
         };
-        let row = app_row(logo_tile(Mark::Text("M↓"), 40., 12., 15.), tr("memory_page_markdown"), desc, vec![action.into_any_element()]);
+        let row = app_row(Some(logo_tile(Mark::Text("M↓"), 28., 7., 11.)), tr("memory_page_markdown"), desc, vec![action.into_any_element()]);
         let Some(md) = &self.settings_ui.memory_page.settings.markdown else { return div().child(row) };
         let busy = md.busy;
         let error = md.error.clone();
@@ -613,8 +678,16 @@ impl Hangar {
                 Ok(value) => {
                     let n = value["imported"].as_u64().unwrap_or(0);
                     let batch = value["batch"].as_str().filter(|b| !b.is_empty() && n > 0).map(|b| (wire.clone(), b.to_owned()));
-                    ui.markdown = None;
-                    ui.imported = Some((tr("memory_page_markdown_imported_line").replace("{n}", &n.to_string()).replace("{lugar}", &label), batch));
+                    let mut line = tr("memory_page_markdown_imported_line").replace("{n}", &n.to_string()).replace("{lugar}", &label);
+                    // O que ficou de fora fica na linha, porque o aviso some sozinho, e o texto continua aberto embaixo:
+                    // pode ser a única cópia dele, e importar de novo não duplica o que já entrou.
+                    if let Some(skipped) = skipped_in(&label, &value) {
+                        line = format!("{line} · {skipped}");
+                        if let Some(md) = ui.markdown.as_mut() { (md.busy, md.preview) = (false, None); }
+                    } else {
+                        ui.markdown = None;
+                    }
+                    ui.imported = Some((line, batch));
                     this.memory_page_toast(tr("memory_page_markdown_imported").replace("{n}", &n.to_string()).replace("{lugar}", &label), cx);
                     this.memory_counts_changed(cx);
                     this.load_memory_list(false, cx);
@@ -663,21 +736,27 @@ impl Hangar {
         });
     }
 
-    fn render_search_card(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let sub = Some(tr("memory_page_search_sub"));
+    /// A chave chegou depois de escolher "Pelo sentido": agora grava, em qualquer aba.
+    pub(super) fn save_semantic_draft(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings_ui.memory_page.settings.semantic_draft { return; }
+        let p = panel.read(cx);
+        let Some(config) = p.config.as_ref() else { return };
+        let (semantic, enabled) = (config.semantic, config.enabled);
+        if !semantic && (!config.semantic_available || p.busy()) { return; }
+        self.settings_ui.memory_page.settings.semantic_draft = false;
+        if !semantic {
+            self.memory_configure(panel, json!({"enabled": enabled, "semantic": true}), tr("memory_page_search_meaning_on"), window, cx);
+        }
+    }
+
+    fn render_memory_search_card(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (title, notes) = (tr("memory_page_search_title"), vec![tr("memory_page_search_sub"), tr("memory_page_search_why")]);
+        let stacked = stacked(window);
         let p = panel.read(cx);
         let Some(config) = p.config.as_ref() else {
-            return card(ICON_SEARCH, tr("memory_page_search_title"), sub, None, div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading")));
+            return section(title, notes, None, stacked, div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading")));
         };
         let (semantic, available, first_prompt, saving, enabled) = (config.semantic, config.semantic_available, config.first_prompt, p.busy(), config.enabled);
-        let ui = &mut self.settings_ui.memory_page.settings;
-        // A chave chegou depois de escolher "Pelo sentido": agora grava.
-        if ui.semantic_draft && (semantic || (available && !saving)) {
-            ui.semantic_draft = false;
-            if !semantic {
-                self.memory_configure(panel, json!({"enabled": enabled, "semantic": true}), tr("memory_page_search_meaning_on"), window, cx);
-            }
-        }
         let meaning = semantic || self.settings_ui.memory_page.settings.semantic_draft;
         let option = |n: usize, on: bool, name: &str, detail: &str| choice(SharedString::from(format!("memory-search-{n}")), on, saving, 6.)
             .child(div().flex().items_center().gap(px(8.))
@@ -705,22 +784,21 @@ impl Hangar {
             })));
         let opts = popup::anchor(div().grid().grid_cols(2).gap(px(8.)).child(words).child(by_meaning), crate::tour::anchors::MEMORY_SEMANTIC);
         let body = div().flex().flex_col().child(opts)
-            .when(meaning, |el| el.child(self.render_semantic_box(panel, semantic, available, first_prompt, saving, enabled, window, cx)))
-            .child(why(tr("memory_page_search_why")));
-        card(ICON_SEARCH, tr("memory_page_search_title"), sub, None, body)
+            .when(meaning, |el| el.child(self.render_semantic_box(panel, semantic, available, first_prompt, saving, enabled, window, cx)));
+        section(title, notes, None, stacked, body)
     }
 
     /// A linha da chave de API de um recurso: a marca, o nome, a chave em uso (`unset` sem nenhuma) e o "Trocar" ou
     /// "Escolher" com o menu das chaves; `connected` põe o "Conectada" antes do botão quando há chave. Devolve também o
     /// erro da chave, que cada cartão mostra no seu lugar.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn memory_key_row(&self, id: &'static str, feature: Feature, mark: Mark, name: String, none_label: String, unset: String,
+    pub(super) fn memory_key_row(&self, id: &'static str, feature: Feature, mark: Option<Mark>, name: String, none_label: String, unset: String,
         connected: bool, reload: Rc<dyn Fn(&mut Window, &mut App)>, cx: &mut Context<Self>) -> (Div, Option<String>) {
         let key = self.api_key_view(feature);
         let menu = self.api_key_menu(feature, none_label, Some(reload), cx);
         let bound = key.label.is_some();
         let desc = if key.loading { tr("loading") } else { key.short.clone().unwrap_or(unset) };
-        let trigger = pill_menu(id, tr(if bound { "memory_page_change" } else { "memory_page_choose" }), key.busy || key.loading)
+        let trigger = menu_button(id, tr(if bound { "memory_page_change" } else { "memory_page_choose" }), key.busy || key.loading)
             .dropdown_menu_with_anchor(Anchor::TopRight, menu);
         let mut right = Vec::new();
         if connected && bound {
@@ -728,7 +806,7 @@ impl Hangar {
                 .whitespace_nowrap().child(tr("memory_page_connected")).into_any_element());
         }
         right.push(trigger.into_any_element());
-        (app_row(logo_tile(mark, 40., 12., 15.), name, desc, right), key.error)
+        (app_row(mark.map(|mark| logo_tile(mark, 28., 7., 12.)), name, desc, right), key.error)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -743,12 +821,12 @@ impl Hangar {
                 let _ = owner.update(cx, |this, cx| if this.settings == Some(Page::Memory) { this.load_memory_places(cx); });
             });
         });
-        let (row, error) = self.memory_key_row("memory-semantic-key", Feature::MemorySemantic, Mark::Text("OR"), tr("memory_page_openrouter_key"),
+        let (row, error) = self.memory_key_row("memory-semantic-key", Feature::MemorySemantic, Some(Mark::Text("OR")), tr("memory_page_openrouter_key"),
             tr("memory_page_no_key"), tr("memory_page_no_key"), true, reload, cx);
         let key_row = div().flex().flex_col()
             .child(row)
             .children(error.or_else(|| (semantic && !available).then(|| tr("memory_page_key_missing")))
-                .map(|e| div().mt(px(-8.)).mb(px(8.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(e)));
+                .map(|e| div().mt(px(-4.)).mb(px(8.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(e)));
         let mut items = vec![key_row.into_any_element()];
         if let Some(progress) = self.render_semantic_progress(window, cx) { items.push(progress.into_any_element()); }
         if semantic {
@@ -759,17 +837,17 @@ impl Hangar {
                 let _ = weak.update(cx, |this, cx| this.memory_configure(&panel, json!({"enabled": enabled, "first_prompt": next}),
                     tr(if next { "memory_page_first_prompt_on" } else { "memory_page_first_prompt_off" }), window, cx));
             });
-            let row = set_row(tr("memory_page_first_prompt"), Some(tr("memory_page_first_prompt_sub")), switch);
+            let row = field_row(tr("memory_page_first_prompt"), Some(tr("memory_page_first_prompt_sub")), switch).px(px(0.));
             items.push(popup::anchor(row, crate::tour::anchors::MEMORY_FIRST_PROMPT).into_any_element());
         }
         div().mt(px(8.)).child(rows(items))
     }
 
-    /// O preparo da busca pelo sentido somando os projetos: "N de M" com a barra; pronta, o total.
+    /// O preparo da busca pelo sentido somando os projetos: "N de M" com a barra; pronta, o total. Quem está falhando
+    /// só aparece quando não sobra projeto bem: a tentativa é automática e já vai ao diário.
     fn render_semantic_progress(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let state = self.settings_ui.memory_page.explorer.places.ok().and_then(|p| p.semantic.clone())?;
-        let indexing = state.state == "indexing";
-        if indexing && !self.settings_ui.memory_page.settings.semantic_poll {
+        if (state.indexing || state.state == "indexing") && !self.settings_ui.memory_page.settings.semantic_poll {
             // Enquanto prepara, a contagem anda: relê os lugares de tempos em tempos.
             self.settings_ui.memory_page.settings.semantic_poll = true;
             cx.spawn(async move |this, cx| {
@@ -781,12 +859,14 @@ impl Hangar {
             }).detach();
         }
         let number = |n: u64| super::super::page_kit::thousands(n);
+        let failing = semantic_failing(&state);
         let (title, right, fraction, color) = match state.state.as_str() {
             "indexing" => (tr("memory_page_semantic_preparing"),
                 tr("memory_page_semantic_of").replace("{n}", &number(state.indexed)).replace("{total}", &number(state.total)),
                 if state.total > 0 { state.indexed as f32 / state.total as f32 } else { 0. }, None),
-            "ready" => (tr("memory_page_semantic_ready"), tr("memory_page_semantic_notes").replace("{n}", &number(state.total)), 1., None),
+            "ready" => (tr("memory_page_semantic_ready"), tr("memory_page_semantic_notes").replace("{n}", &number(state.indexed)), 1., None),
             "off" => return None,
+            "suspended" | "unavailable" if failing.is_some() => (failing.unwrap_or_default(), String::new(), 0., Some(theme::danger_text())),
             other => {
                 let key = match other {
                     "no_key" => "memory_semantic_no_key",
@@ -808,7 +888,7 @@ impl Hangar {
     }
 
     /// Máquinas: só no aparelho do dono, pela sincronização do projeto aberto (ou do primeiro).
-    fn render_machines_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    fn render_memory_machines_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let places = self.settings_ui.memory_page.explorer.places.ok()?;
         if !places.sync_supported { return None; }
         let project = match &self.settings_ui.memory_page.explorer.place {
@@ -823,7 +903,7 @@ impl Hangar {
         let ui = &self.settings_ui.memory_page.settings;
         let syncing = ui.syncing;
         let status = ui.sync.ok().cloned();
-        let sync_button = press("memory-sync-now", Look::Ghost).rounded_full().px(px(11.)).py(px(5.)).text_size(px(12.5))
+        let sync_button = small("memory-sync-now", Look::Plain)
             .disabled(syncing || status.is_none() || project.is_none())
             .when(syncing, |el| el.text_color(theme::body_text())
                 .child(chrome::Spinner::new("memory-sync-spin", IconName::LoaderCircle, px(12.), theme::text())))
@@ -839,22 +919,21 @@ impl Hangar {
             }
             (Some(_), Some(status)) => self.render_machine_rows(status, window, cx),
         };
-        Some(card(ICON_SCREEN, tr("memory_page_machines_title"), Some(tr("memory_page_machines_sub")), Some(anchor.into_any_element()),
-            div().mt(px(-8.)).child(body)))
+        Some(section(tr("memory_page_machines_title"), vec![tr("memory_page_machines_sub")], Some(anchor.into_any_element()), stacked(window), body))
     }
 
     fn render_machine_rows(&mut self, status: &SyncStatus, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let ui = &self.settings_ui.memory_page.settings;
         let (syncing, stopping) = (ui.syncing, ui.stop_hosting);
-        let line = |dot_on: bool, name: String, me: bool, state: String, ok: bool| div().w_full().flex().items_center().gap(px(10.)).py(px(9.)).px(px(4.))
+        let row = |dot_on: bool, name: String, me: bool, state: String, ok: bool| div().w_full().flex().flex_wrap().items_center().gap(px(10.)).px(px(16.)).py(px(11.))
             .text_size(px(13.))
             .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(if dot_on { theme::success() } else { theme::faint() }))
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(name))
             .when(me, |el| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(tr("memory_page_this_device"))))
-            .child(div().ml_auto().flex_shrink_0().text_size(px(12.)).text_color(if ok { theme::success() } else { theme::warning() }).child(state));
+            .child(div().ml_auto().text_size(px(12.)).text_color(if ok { theme::success() } else { theme::warning() }).child(state));
         let mut items: Vec<AnyElement> = Vec::new();
         if !status.machine.is_empty() {
-            items.push(line(true, status.machine.clone(), true, tr("memory_page_machine_ok_notes").replace("{n}", &status.notes.to_string()), true).into_any_element());
+            items.push(row(true, status.machine.clone(), true, tr("memory_page_machine_ok_notes").replace("{n}", &status.notes.to_string()), true).into_any_element());
         }
         let others: Vec<String> = status.peers.iter().filter(|p| **p != status.machine).cloned().collect();
         for link in &status.links {
@@ -862,47 +941,43 @@ impl Hangar {
                 Some(problem) => (problem, false),
                 None if !link.approved => (tr("memory_page_machine_unapproved"), false),
                 None if link.pending > 0 => (tr("memory_page_machine_waiting").replace("{n}", &link.pending.to_string()), false),
-                None => (tr("memory_page_machine_ok"), true),
+                None => link.left_out().map_or_else(|| (tr("memory_page_machine_ok"), true), |text| (text, false)),
             };
-            let state = match &link.relay { Some(relay) => format!("{state} · {}", tr("memory_page_machine_via").replace("{maquina}", relay)), None => state };
-            let row = line(link.problem.as_deref() != Some("offline"), link.peer.clone(), false, state, ok);
+            let state = match &link.relay { Some(relay) if !link.approved => format!("{state}, {}", tr("memory_page_machine_via").replace("{maquina}", relay)), _ => state };
+            let el = row(link.problem.as_deref() != Some("offline"), link.peer.clone(), false, state, ok);
             if !link.approved {
-                items.push(row.into_any_element());
+                items.push(el.into_any_element());
                 continue;
             }
-            // Tentar de novo e por onde entregar ficam no menu da máquina.
+            let retry = (!ok && link.retryable()).then(|| {
+                let command = link.command("retry");
+                quiet(SharedString::from(format!("memory-machine-retry-{}", link.peer)), tr("memory_page_machine_retry")).disabled(syncing)
+                    .on_click(cx.listener(move |this, _, _, cx| this.memory_sync_command(command.clone(), cx)))
+            });
             let relays: Vec<Option<String>> = std::iter::once(None).chain(others.iter().filter(|p| **p != link.peer).cloned().map(Some)).collect();
-            let (link, weak) = (link.clone(), cx.entity().downgrade());
-            let trigger = Button::new(SharedString::from(format!("memory-machine-{}", link.peer))).ghost().small().h_auto().p_0().w_full()
-                .rounded(px(8.)).disabled(syncing).child(row);
-            items.push(trigger.dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            let route = |relay: &Option<String>| match relay { Some(r) => tr("memory_page_machine_relay").replace("{maquina}", r), None => tr("memory_page_machine_direct") };
+            let (label, link, weak) = (route(&link.relay), link.clone(), cx.entity().downgrade());
+            let routes = select(SharedString::from(format!("memory-machine-{}", link.peer)), label, syncing).dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let mut menu = sidebar::menu_style(menu).min_w(px(220.));
-                if link.retryable() {
-                    let (weak, command) = (weak.clone(), link.command("retry"));
-                    menu = menu.item(PopupMenuItem::new(tr("memory_page_machine_retry")).on_click(move |_, _, cx| {
-                        let _ = weak.update(cx, |this, cx| this.memory_sync_command(command.clone(), cx));
-                    })).separator();
-                }
                 for relay in relays.clone() {
                     let mut command = link.command("relay");
                     command["relay"] = json!(relay);
-                    let on = relay == link.relay;
-                    let label = match &relay { Some(r) => tr("memory_page_machine_relay").replace("{maquina}", r), None => tr("memory_page_machine_direct") };
-                    let weak = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| if !on {
+                    let (on, weak) = (relay == link.relay, weak.clone());
+                    menu = menu.item(PopupMenuItem::new(route(&relay)).checked(on).on_click(move |_, _, cx| if !on {
                         let _ = weak.update(cx, |this, cx| this.memory_sync_command(command.clone(), cx));
                     }));
                 }
                 menu
-            }).into_any_element());
+            });
+            items.push(el.children(retry).child(routes).into_any_element());
         }
         for peer in others.iter().filter(|p| !status.links.iter().any(|l| l.peer == **p)) {
-            items.push(line(false, peer.clone(), false, tr("memory_page_machine_unlinked"), false).text_color(theme::faint()).into_any_element());
+            items.push(row(false, peer.clone(), false, tr("memory_page_machine_unlinked"), false).text_color(theme::faint()).into_any_element());
         }
         let hosting = status.hosting;
         let weak = cx.entity().downgrade();
         let host = if stopping {
-            div().flex().flex_col().gap(px(10.)).py(px(14.))
+            div().flex().flex_col().gap(px(10.)).px(px(16.)).py(px(14.))
                 .child(div().text_size(px(12.5)).text_color(theme::body_text()).whitespace_normal().child(tr_shared("memory_sync_stop_warning", &[])))
                 .child(div().flex().justify_end().gap(px(8.))
                     .child(small("memory-host-cancel", Look::Ghost).child(tr("memory_page_cancel"))
@@ -913,7 +988,7 @@ impl Hangar {
                             this.memory_sync_command(json!({"op": "host", "enabled": false}), cx);
                         }))))
         } else {
-            set_row(tr("memory_page_host"), Some(tr("memory_page_host_sub")),
+            field_row(tr("memory_page_host"), Some(tr("memory_page_host_sub")),
                 toggle("memory-host".into(), hosting, syncing, tr("memory_page_host"), window, cx, move |next, _, cx| {
                     let _ = weak.update(cx, |this, cx| if next {
                         this.memory_sync_command(json!({"op": "host", "enabled": true}), cx);
@@ -923,9 +998,7 @@ impl Hangar {
                     });
                 }))
         };
-        div().flex().flex_col()
-            .child(rows(items))
-            .child(div().border_t_1().border_color(theme::settings_card_border()).child(host))
+        panel().child(rows(items)).child(ruled(host))
     }
 
     /// O projeto pelo qual a sincronização fala.
@@ -980,7 +1053,7 @@ impl Hangar {
                     Ok(status) => {
                         let mut names: Vec<String> = Vec::new();
                         if !status.machine.is_empty() { names.push(status.machine.clone()); }
-                        names.extend(status.links.iter().filter(|l| l.approved && l.pending == 0 && l.problem().is_none()).map(|l| l.peer.clone()));
+                        names.extend(status.links.iter().filter(|l| l.approved && l.pending == 0 && l.refused == 0 && l.problem().is_none()).map(|l| l.peer.clone()));
                         Some(tr("memory_page_synced").replace("{maquinas}", &crate::app::assistant::and_list(&names)))
                     }
                     Err(error) => Some(error.clone()),
@@ -992,7 +1065,7 @@ impl Hangar {
         }).detach();
     }
 
-    fn render_files_card(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_files(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = panel.read(cx);
         let input = p.storage_input.clone();
         let shown = p.config.as_ref().map(|c| c.shown_storage()).unwrap_or_default();
@@ -1003,7 +1076,7 @@ impl Hangar {
         let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
         let local = active.as_deref().and_then(|dir| self.memory_local_path(dir)).is_some();
         let open = small("memory-files-open", Look::Plain).child(tr(if local { "memory_page_open_folder" } else { "memory_page_copy_path" }))
-            .rounded(px(999.)).disabled(active.is_none())
+            .disabled(active.is_none())
             .on_click(cx.listener(move |this, _, _, cx| if let Some(dir) = active.clone() { this.memory_open_or_copy(dir, cx) }));
         let save_panel = panel.clone();
         let save = small("memory-files-save", Look::Plain).child(tr("memory_page_files_save")).disabled(!changed || saving)
@@ -1015,10 +1088,10 @@ impl Hangar {
         let field = div().flex_1().min_w_0().px(px(10.)).py(px(6.)).rounded(px(8.)).bg(theme::page_backdrop()).shadow(focus_ring(focused))
             .font_family(theme::MONO).text_size(px(12.5))
             .child(Input::new(&input).appearance(false).xsmall().disabled(saving).aria_label(tr("memory_page_files_label")));
-        let body = div().flex().flex_col()
-            .child(div().flex().items_center().gap(px(8.)).child(field).child(open).child(save))
+        let body = div().px(px(16.)).pt(px(4.)).pb(px(14.)).flex().flex_col()
+            .child(div().flex().items_center().gap(px(8.)).child(field).child(save).child(open))
             .children(error.map(|e| div().mt(px(6.)).text_size(px(12.)).text_color(theme::danger_text()).child(e)))
             .child(hint(tr("memory_page_files_hint")));
-        card(ICON_FOLDER, tr("memory_page_files_title"), Some(tr("memory_page_files_sub")), None, body)
+        super::parts::panel().child(panel_head(tr("memory_page_files_title"), Some(tr("memory_page_files_sub")), None)).child(body)
     }
 }

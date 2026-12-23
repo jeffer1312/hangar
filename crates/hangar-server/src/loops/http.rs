@@ -73,6 +73,8 @@ pub trait Backend: Send + Sync {
     fn branch(&self, row: &SessionRow) -> Option<String>;
     /// Na fila da sessão, esperando a vez; o id da entrada ou `(código, mensagem)`.
     fn append<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, Result<String, (String, String)>>;
+    /// O re-prompt não responde ao pedido que a sessão fez ao dono.
+    fn note_reprompt<'a>(&'a self, _name: &'a str, _text: &'a str) -> BoxFuture<'a, ()> { Box::pin(async {}) }
     fn drain<'a>(&'a self, name: &'a str) -> BoxFuture<'a, ()>;
     fn notify(&self, name: &str, status: &str, reason: &str);
     fn refine<'a>(&'a self, goal: &'a str, check_cmd: Option<&'a str>) -> BoxFuture<'a, Result<String, String>>;
@@ -90,6 +92,7 @@ impl tick::Env for RouteEnv<'_> {
     fn last_assistant(&self) -> BoxFuture<'_, Option<String>> { Box::pin(async { None }) }
     fn enqueue(&self, text: String) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
+            self.b.note_reprompt(self.name, &text).await;
             self.b.append(self.name, &text).await.map_err(|(code, _)| code)?;
             if let Some((st, message, terminal)) = self.reprompt {
                 message.accepted(st, "claude", terminal, false);
@@ -339,7 +342,7 @@ pub fn suggest_checks(cwd: &std::path::Path) -> Vec<String> {
 }
 
 /// O servidor de verdade.
-pub struct Live<'a> { pub st: Arc<AppState>, pass: Option<&'a crate::runtime::ingress::IngressPass> }
+pub struct Live<'a> { pub st: Arc<AppState>, pass: Option<&'a crate::runtime::ingress::IngressPass>, guest: bool }
 
 impl Backend for Live<'_> {
     fn store(&self) -> Store { super::store(&self.st) }
@@ -370,8 +373,12 @@ impl Backend for Live<'_> {
         })
     }
     fn branch(&self, row: &SessionRow) -> Option<String> { super::branch(row) }
+    fn note_reprompt<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(crate::owner_ask::guest_wrote(&self.st, name, Some(text), crate::state::monitor::wall_now()))
+    }
     fn append<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, Result<String, (String, String)>> {
         Box::pin(async move {
+            if self.guest { crate::owner_ask::guest_wrote(&self.st, name, Some(text), crate::state::monitor::wall_now()).await; }
             let result = match self.pass {
                 Some(pass) => super::append_entered(&self.st, name, text, pass).await,
                 None => super::append(&self.st, name, text).await,
@@ -465,6 +472,7 @@ async fn serve(st: &Arc<AppState>, req: Request, owner: bool) -> Response {
     let Some((name, operation)) = op(req.method(), req.uri().path()) else {
         return http_response(StatusCode::NOT_FOUND, json!({"detail": "Not Found"}));
     };
+    let guest = crate::telemetry_routes::guest(&req);
     let pass = if operation == Op::Get { None } else {
         match crate::plans::routes::enter(st, &name).await { Ok(p) => p, Err(r) => return r }
     };
@@ -478,7 +486,7 @@ async fn serve(st: &Arc<AppState>, req: Request, owner: bool) -> Response {
         let error=crate::login_guests::schema::validate(schema,&Value::String(text.into())).unwrap_err();
         return http_response(StatusCode::from_u16(error.status).unwrap(),error.body);
     }
-    let (status, body) = handle_request(&Live { st: st.clone(), pass: pass.as_ref() }, &name, operation, &bytes, owner.then_some(st.as_ref())).await;
+    let (status, body) = handle_request(&Live { st: st.clone(), pass: pass.as_ref(), guest }, &name, operation, &bytes, owner.then_some(st.as_ref())).await;
     http_response(status, body)
 }
 

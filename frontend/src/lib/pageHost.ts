@@ -5,7 +5,7 @@ export type Scheme = 'dark' | 'light';
 
 // Nome da variável na página → token do app.
 const MAP: Record<string, string> = {
-  '--foreground': '--text-primary', '--muted-foreground': '--text-muted', '--surface': '--bg-surface',
+  '--background': '--bg-base', '--foreground': '--text-primary', '--muted-foreground': '--text-muted', '--surface': '--bg-surface',
   '--border': '--border-default', '--accent': '--accent', '--accent-foreground': '--text-inverse',
   '--danger': '--error', '--warning': '--warning', '--success': '--success', '--code-background': '--bg-base',
   '--chart-1': '--chart-1', '--chart-2': '--chart-2', '--chart-3': '--chart-3', '--chart-4': '--chart-4',

@@ -10,6 +10,12 @@ use super::vault::{alert_banner, field_error};
 use super::settings::{settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use serde::Deserialize;
 use std::{cell::Cell, rc::Rc};
+use hangar_api::assistant::WhatsappNumber;
+
+mod agent;
+pub(super) use agent::assistant_line;
+pub(crate) use agent::{agent_stat_tiles, agent_status_card, call_account_button, call_card, call_gemini_note, number_picker};
+use agent::{AgentUi, NumberTab};
 
 /// As etapas do job, na ordem do `step` do servidor.
 const STEPS: [(&str, &str); 3] = [("download", "whatsapp_step_download"), ("service", "whatsapp_step_service"), ("start", "whatsapp_step_start")];
@@ -237,11 +243,24 @@ fn should_poll(state: &WaState, awaiting_pair: bool) -> bool {
     matches!(view_of(state), View::Working | View::Pairing) || (awaiting_pair && view_of(state) == View::Unpaired)
 }
 
-/// Só algarismos, de 10 a 15 (código do país, DDD e número); o `+`, espaços e traços somem.
+/// Só algarismos, de 10 a 15 (código do país, DDD e número); o `+`, espaços e traços somem. O número do Brasil digitado
+/// sem o 55 é recusado: ele chegaria ao WhatsApp como o de outro país. O `+` na frente diz que o código está ali.
 fn phone_digits(text: &str) -> Option<String> {
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     let other = text.chars().any(|c| !c.is_ascii_digit() && !matches!(c, '+' | ' ' | '-' | '(' | ')' | '.'));
-    (!other && (10..=15).contains(&digits.len())).then_some(digits)
+    (!other && !country_missing(text) && (10..=15).contains(&digits.len())).then_some(digits)
+}
+
+/// Um número do Brasil digitado sem o 55: DDD e celular com o nono dígito, ou dez algarismos.
+fn country_missing(text: &str) -> bool {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    let local = digits.len() == 10 || (digits.len() == 11 && !digits[1..].starts_with('0') && digits[2..].starts_with('9'));
+    local && !text.trim_start().starts_with('+')
+}
+
+/// O erro do número que `phone_digits` recusou: sem o código do país, ou o texto do campo.
+fn phone_error(text: &str, invalid: &str) -> String {
+    if country_missing(text) { tr_shared("whatsapp_phone_country_missing", &[]) } else { tr(invalid) }
 }
 
 fn seconds_since(at: &str) -> Option<f64> {
@@ -300,6 +319,9 @@ pub(in crate::app) struct WhatsApp {
     own_update: Option<AnyWindowHandle>,
     /// O último Atualizar voltou `whatsapp_busy`: a releitura decide se há job para acompanhar ou se avisa.
     update_refused: bool,
+    /// A aba do seletor "Número": o pessoal fica como sempre foi; o de agente é o zap.
+    tab: NumberTab,
+    agent: AgentUi,
 }
 
 impl Drop for WhatsApp {
@@ -329,6 +351,7 @@ impl Hangar {
         // O aviso de tirar o aparelho no celular fica até outra ação: a pessoa pode não ter lido ainda.
         if w.busy.is_none() { w.error = None; }
         self.whatsapp_read(false, cx);
+        self.zap_opened(cx);
     }
 
     /// Fora da página: a releitura para e o QR sai da memória, o desenho e o SVG do último estado.
@@ -340,6 +363,7 @@ impl Hangar {
         (w.qr, w.qr_wanted) = (None, false);
         (w.own_update, w.update_refused) = (None, false);
         if let Some(Ok(state)) = w.state.value.as_mut() { state.qr_svg = None; }
+        self.zap_page_left();
     }
 
     fn whatsapp_read(&mut self, delay: bool, cx: &mut Context<Self>) {
@@ -409,7 +433,9 @@ impl Hangar {
                 let poll = result.as_ref().is_ok_and(|state| should_poll(state, w.awaiting_pair.is_some_and(|until| Instant::now() < until)));
                 w.state.finish(seq, result);
                 w.poll = None;
-                if poll && self.settings == Some(Page::WhatsApp) && !self.window_tray.hidden { self.whatsapp_read(true, cx); }
+                if poll && self.settings == Some(Page::WhatsApp) && self.whatsapp.tab == NumberTab::Personal && !self.window_tray.hidden {
+                    self.whatsapp_read(true, cx);
+                }
                 // Fora do empréstimo de quem recebeu a resposta: o diálogo abre na janela onde o clique aconteceu.
                 if let Some(handle) = ask.filter(|_| self.settings == Some(Page::WhatsApp)) {
                     let this = cx.entity().downgrade();
@@ -484,9 +510,10 @@ impl Hangar {
 
     fn whatsapp_request_code(&mut self, cx: &mut Context<Self>) {
         let Some(input) = &self.whatsapp.phone else { return };
-        match phone_digits(&input.read(cx).value()) {
+        let typed = input.read(cx).value();
+        match phone_digits(&typed) {
             Some(phone) => { self.whatsapp.phone_error = None; self.whatsapp_pair(Some(phone), cx); }
-            None => { self.whatsapp.phone_error = Some(tr("whatsapp_pair_phone_invalid")); cx.notify(); }
+            None => { self.whatsapp.phone_error = Some(phone_error(&typed, "whatsapp_pair_phone_invalid")); cx.notify(); }
         }
     }
 
@@ -538,12 +565,15 @@ impl Hangar {
             });
     }
 
-    pub(super) fn render_whatsapp(&mut self, cx: &mut Context<Self>) -> SettingsPage {
+    pub(super) fn render_whatsapp(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let mut header = PageHeader::new(Page::WhatsApp.title());
         let mut page = div().flex().flex_col().gap_4();
         if self.api.is_none() {
             return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));
         }
+        self.zap_inputs(window, cx);
+        page = page.child(self.render_number_picker(cx));
+        if self.whatsapp.tab == NumberTab::Agent { return self.render_whatsapp_agent(header, page, window, cx); }
         // O erro de uma ação e o aviso de tirar o aparelho no celular valem para a página: ficam à vista no cabeçalho.
         if let Some(error) = self.whatsapp.error.clone() {
             header = header.note(alert_banner("whatsapp-write-error", error));
@@ -609,7 +639,7 @@ impl Hangar {
             View::Outdated => page.child(self.render_whatsapp_problem("whatsapp-outdated", tr("whatsapp_outdated_title"), tr("whatsapp_outdated_body"),
                 Some(Act::Update), cx)),
             View::Unpaired | View::Pairing => page.child(self.render_whatsapp_pair(state, view, cx)),
-            View::Connected => page.children(self.render_whatsapp_connected(state, cx)),
+            View::Connected => page.children(self.render_whatsapp_connected(state, window, cx)),
         };
         if state.installed && view != View::Working { page = page.child(self.render_whatsapp_actions(view, cx)); }
         SettingsPage::new(header, page)
@@ -724,7 +754,7 @@ impl Hangar {
         }
     }
 
-    fn render_whatsapp_connected(&self, state: &WaState, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_whatsapp_connected(&self, state: &WaState, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(status) = &state.status else { return Vec::new() };
         let t = &status.totals;
         let mut summary = connected_summary(ConnectedFacts {
@@ -738,7 +768,9 @@ impl Hangar {
             .child(div().pb_1().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("whatsapp_media_desc")))
             .child(info_line(true, tr("whatsapp_media_phone_only").replace("{n}", &grouped_number(t.media_phone_only)), hint(tr("whatsapp_media_phone_only_hint"))))
             .child(info_line(false, tr("whatsapp_media_lost").replace("{n}", &grouped_number(t.media_lost)), hint(tr("whatsapp_media_lost_hint"))));
-        vec![summary.into_any_element(), self.mark(div().child(media), "whatsapp_media_title").into_any_element(),
+        // Os vigiados do pessoal logo abaixo do estado: só avisar ou rascunho, sem mudar o que o número faz.
+        let watched = self.render_watched_card(WhatsappNumber::Personal, false, window, cx);
+        vec![summary.into_any_element(), watched.into_any_element(), self.mark(div().child(media), "whatsapp_media_title").into_any_element(),
             self.mark(div().child(usage_box()), "whatsapp_usage_title").into_any_element()]
     }
 
@@ -1198,6 +1230,10 @@ mod tests {
     fn phone_keeps_only_digits_in_range() {
         assert_eq!(phone_digits("+55 (64) 99999-1234"), Some("5564999991234".into()));
         assert_eq!(phone_digits("64 9999"), None);
+        assert_eq!(phone_digits("(64) 99999-1234"), None, "sem o código do país");
+        assert_eq!(phone_digits("6499991234"), None, "sem o código do país nem o nono dígito");
+        assert_eq!(phone_digits("+51 987 654 321"), Some("51987654321".into()), "o + traz o código do país");
+        assert_eq!(phone_digits("1 212 555 0123"), Some("12125550123".into()));
         assert_eq!(phone_digits("5564abc99991234"), None);
         assert_eq!(phone_digits("1234567890123456"), None);
     }

@@ -8,6 +8,7 @@ import { groupGlobal, type AggSession } from '@hangar/core';
 import { Sheet } from '../ui/Sheet';
 import { superficie } from '../theme/superficie';
 import { useSessions } from '../stores/sessions';
+import { useListedRows } from '../features/sessions/useListedRows';
 import { useIdentities } from '../features/pair/identities';
 import { SessionRow } from '../features/sessions/SessionRow';
 import { GroupBlockHeader, groupHex, SessionSectionCard, SessionSectionHeader } from '../features/sessions/SessionSection';
@@ -50,7 +51,7 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const rows = useSessions((s) => s.rows);
+  const rows = useListedRows();
   const byServer = useSessions((s) => s.byServer);
   const loading = useSessions((s) => s.loading);
   const machineStatus = byServer.filter((bucket) => bucket.server.inviteEnded || bucket.error || !bucket.loaded);

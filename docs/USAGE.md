@@ -1103,6 +1103,26 @@ no horário, a tarefa vencida tem uma tentativa quando o servidor volta, sem rep
 intervalos perdidos. Uma entrega que ficou sem confirmação após uma queda aparece na lista e
 não é reenviada sozinha: confira a conversa antes de usar **Executar agora**.
 
+### Modo noite
+
+Ligue ao ir dormir e as sessões continuam trabalhando sem parar em pergunta de rotina. No app de desktop, clique na lua
+da barra de cima; no celular, abra o menu **…** da lista e toque em **Modo noite**. Arraste o ponto do mostrador até a hora
+de voltar (até 12 horas) e use **Ligar**. Dá para desligar antes, a qualquer hora.
+
+- **Sessões:** todas entram, menos as que você desmarcar. Sessão aberta depois entra sozinha; a de convidado, nunca.
+- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela.
+- **Máquinas:** o modo liga em todas as suas que estiverem ligadas na hora.
+
+Com o modo ligado, a pergunta que tem opção recomendada espera 2 minutos e segue por ela (15 se você escreveu naquela
+sessão durante a noite). Sem recomendada, a sessão decide o que for de rotina e anota o resto. Isto espera por você mesmo
+assim: reiniciar ou atualizar o Hangar, abrir janela, apagar o que não volta, push forçado, build no EAS, mensagem em seu
+nome, produção, senha, mudança de escopo e tela sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
+delas estiver aberto na tela.
+
+Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. **Autorizar**
+libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
+**Noites anteriores**.
+
 ### Terminal de verdade
 
 O ícone de terminal no topo do chat abre um **terminal de verdade** — não é uma foto da tela: é a
@@ -1421,8 +1441,14 @@ stdout. Use `claude-engine`.)
 
 A bancada compara agentes no mesmo trabalho: roda cada **competidor** (harness, conta ou motor, modelo e
 esforço, salvos com um nome) em cada **caso** de uma **suíte**, dá a nota pelos testes escondidos do caso e
-mostra o placar. Não tem tela nesta versão: é o comando `hangar-bench` (o mesmo que `hangar-server bench`),
-instalado em `~/.local/bin` junto com o `hangar-send`. `hangar-bench --help` lista os subcomandos.
+mostra o placar. A tela fica em Configurações › Bancada de agentes, no desktop nativo (montar, acompanhar e ver o
+resultado) e no celular (acompanhar, parar e ver o resultado); ela só aparece no servidor que já usou a bancada. Tudo
+também sai pelo comando `hangar-bench` (o mesmo que `hangar-server bench`), instalado em `~/.local/bin` junto com o
+`hangar-send`. `hangar-bench --help` lista os subcomandos.
+
+Na tela, competidor é **agente**, caso é **tarefa**, suíte é **conjunto de tarefas** e rodada é **comparação**. O agente
+que não consegue iniciar fica pausado, com o motivo: **Tentar de novo** ou **Seguir sem ele**. Os outros continuam, e a
+pausa não conta como nota zero.
 
 - **Suíte**: uma pasta versionada fora do Hangar, em geral um repositório privado, com um caso por pasta
   (enunciado, commit de partida, testes escondidos e o comando de nota). O formato está em

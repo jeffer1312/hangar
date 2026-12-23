@@ -97,7 +97,7 @@ async fn invalid_input_and_unknown_session_are_refused() {
     assert_eq!(code(publish(&s, json!({"session": "s1", "html": "<p></p>", "title": "x".repeat(201)})).await), "erro_pagina_invalida");
     assert_eq!(code(publish(&s, json!({"session": "s1", "html": "<p></p>", "title": "x", "height": 79})).await), "erro_pagina_invalida");
     let negative = publish(&s, json!({"session": "s1", "html": "<p></p>", "title": "x", "height": -1})).await;
-    assert_eq!(negative["error"]["detail"], "height fica entre 80 e 2000", "{negative}");
+    assert_eq!(negative["error"]["detail"], "height fica entre 80 e 20000", "{negative}");
     assert_eq!(code(publish(&s, json!({"session": "s1", "html": "<p></p>", "title": "x", "base": "http://x"})).await), "erro_pagina_invalida");
     s.python.set_info(json!({"provider": "claude", "session_key": "k", "history": {}}));
     assert_eq!(code(publish(&s, json!({"session": "s1", "html": "<p></p>", "title": "x"})).await), "erro_pagina_sem_transcript");
@@ -183,6 +183,9 @@ async fn url_page_is_published_without_html() {
     assert!(shot.text().await.unwrap().contains("erro_pagina_sem_html"));
     let tall = publish(&s, json!({"session": "s1", "url": "https://example.com", "title": "T", "height": 900})).await;
     assert_eq!(tall["result"]["hangar_page"]["height"], 900);
+    let page = publish(&s, json!({"session": "s1", "html": "<p>oi</p>", "title": "T", "height": 900})).await;
+    assert_eq!(page["ok"], true);
+    assert_eq!(page["result"]["hangar_page"]["height"], Value::Null, "a página segue o conteúdo, sem rolagem própria");
 }
 
 #[tokio::test]

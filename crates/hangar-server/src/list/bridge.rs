@@ -100,7 +100,7 @@ pub struct Produced { pub rows: Arc<Vec<SessionRow>>, pub facts: Arc<ListFacts>,
 
 /// Últimas leituras boas do disco que podem falhar numa rodada: transferências e atalhos.
 #[derive(Default)]
-struct LocalLast { transfers: Option<(Vec<SessionRow>, HashSet<String>)>, shortcuts: Option<String>,
+struct LocalLast { transfers: Option<local_transfers::Transfers>, shortcuts: Option<String>,
     /// A última leitura dos panes descartou linha: o que falta nela não prova ausência.
     panes_partial: bool }
 
@@ -529,11 +529,11 @@ impl ListBridge {
     pub fn forget_plans(&self, root: PathBuf) { self.caches.plans.apply(move |t| t.forget_root(&root)) }
 
     /// A linha da sessão pelo retrato e, faltando o nome (sessão criada agora, o retrato tem até 2 s),
-    /// por uma rodada nova. Sem os fatos do Python as linhas de transferência e `orq` faltam: aí a
+    /// por uma rodada nova. Com as transferências nunca lidas, a linha que só elas mostram falta: aí a
     /// ausência não prova nada e volta `list_facts_unknown`.
     pub async fn find_row(&self, name: &str) -> Result<Option<SessionRow>, ListError> {
         let found = |rows: &[SessionRow]| rows.iter().find(|r| r.name == name).cloned();
-        if self.snapshot.try_lock().is_err() && let Some(row) = self.recent_row(name) {
+        if self.snapshot.try_lock().is_err() && let Some(row) = self.recent_row(name, LOCATE_STALE) {
             return Ok(Some(row));
         }
         if let Some(row) = found(&self.snapshot().await?.rows) {
@@ -550,9 +550,10 @@ impl ListBridge {
     /// As linhas da última rodada boa, sem pedir outra; `None` antes da primeira.
     pub(crate) fn last_rows(&self) -> Option<Arc<Vec<SessionRow>>> { lock(&self.last_good).as_ref().map(|(_, _, rows)| rows.clone()) }
 
-    fn recent_row(&self, name: &str) -> Option<SessionRow> {
+    /// A linha da última rodada boa, se nada foi invalidado desde então.
+    pub(crate) fn recent_row(&self, name: &str, max_age: Duration) -> Option<SessionRow> {
         let epoch = self.epoch.load(Ordering::SeqCst);
-        lock(&self.last_good).as_ref().filter(|(at, seen, _)| *seen == epoch && at.elapsed() < LOCATE_STALE)
+        lock(&self.last_good).as_ref().filter(|(at, seen, _)| *seen == epoch && at.elapsed() < max_age)
             .and_then(|(_, _, rows)| rows.iter().find(|r| r.name == name).cloned())
     }
 
@@ -662,14 +663,10 @@ impl ListBridge {
         let at = tokio::time::Instant::now();
         // A rodada parcial só parte da última produção que deu certo: sobre uma anterior, publicaria
         // lista velha por cima do erro.
-        let failed = done.as_ref().map_or(true, |(p, _)| p.facts.unknown);
-        if let (true, Some(s)) = (failed, slot.as_mut()) { s.round = None; }
+        if let (true, Some(s)) = (done.is_err(), slot.as_mut()) { s.round = None; }
         let (produced, round) = done?;
-        // Sem fatos ainda não é retrato: guardado, o Python que acabou de responder esperaria 2 s.
-        if !produced.facts.unknown {
-            *lock(&self.last_good) = Some((at, epoch, produced.rows.clone()));
-            *slot = Some(Snapshot { at, epoch, produced: produced.clone(), round });
-        }
+        *lock(&self.last_good) = Some((at, epoch, produced.rows.clone()));
+        *slot = Some(Snapshot { at, epoch, produced: produced.clone(), round });
         Ok(produced)
     }
 
@@ -725,6 +722,7 @@ impl ListBridge {
         self.project_plugins(&mut changed, &plugins);
         super::subagents_count::fill_partial(&mut changed, &snap.rows, &self.plugin_lives(&plugins));
         super::current_tool::only_working(&mut changed);
+        crate::owner_ask::fill_rows(&self.dirs()?.home, &mut changed, &self.facts.diag);
         super::reply::only_free(&mut changed, &super::reply::orq_groups(snap.rows.iter()));
         public_problems(&mut changed);
         list_facts::mark_stale(&mut changed, &snap.facts, snap.facts_ok);
@@ -917,6 +915,7 @@ impl ListBridge {
         rows.extend(aside);
         // Com a lista inteira: as linhas `orq` vêm em `aside`.
         let orq = super::reply::orq_groups(rows.iter());
+        crate::owner_ask::fill_rows(&self.dirs()?.home, &mut rows, &self.facts.diag);
         super::reply::only_free(&mut rows, &orq);
         list_facts::mark_stale(&mut rows, &facts, facts_ok);
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
@@ -929,7 +928,7 @@ impl ListBridge {
 
     /// Os fatos que o Python dava sobre todas as linhas, lidos do disco: transferências, orquestrações,
     /// acesso de convidado, problema do Claude sem terminal, prazo da travada e atalhos. Leitura que
-    /// falha fica com a última boa e vai ao diário.
+    /// falha fica com a última boa e vai ao diário; registro de transferência ilegível tira só ele.
     async fn local_facts(&self, rows: &Arc<Vec<SessionRow>>, dirs: &Dirs, states: list_facts::States,
         shortcuts: Option<Result<String, &'static str>>) -> Result<ListFacts, ListError> {
         let (found, d) = (rows.clone(), dirs.clone());
@@ -943,10 +942,19 @@ impl ListBridge {
             self.facts.diag.report_with("rust.list_orq_unavailable", "", "list_orq_unavailable", "orquestração ilegível; fica a última linha boa",
                 serde_json::json!({"detalhe": why}));
         }
-        let (unknown, (overrides, frozen), shortcuts) = {
+        let (unknown, transfers, shortcuts) = {
             let mut last = lock(&self.local);
             match transfers {
-                Ok(t) => last.transfers = Some(t),
+                Ok(mut now) => {
+                    let before = last.transfers.take().unwrap_or_default();
+                    now.keep_last(&before, rows);
+                    // Uma linha por registro que mudou de situação, não uma por rodada.
+                    for skipped in now.skipped.iter().filter(|skipped| !before.skipped.contains(skipped)) {
+                        self.facts.diag.report_episode("rust.list_transfer_skipped", skipped.session.as_deref().unwrap_or_default(), &skipped.code,
+                            "registro de transferência ilegível ficou de fora; o resto da lista segue", serde_json::json!({"registro": skipped.item}), false);
+                    }
+                    last.transfers = Some(now);
+                }
                 Err(code) => self.facts.diag.report("rust.list_transfers_unavailable", "", &code, "transferências ilegíveis; fica a última leitura boa"),
             }
             match shortcuts {
@@ -956,6 +964,8 @@ impl ListBridge {
             }
             (last.transfers.is_none(), last.transfers.clone().unwrap_or_default(), last.shortcuts.clone())
         };
+        let transfer_problems = transfers.skipped.into_iter().filter_map(|skipped| skipped.session).collect();
+        let (overrides, frozen) = (transfers.rows, transfers.frozen);
         let mut names: Vec<(String, Option<String>)> = Vec::new();
         if guests.has_claims() {
             let all: HashSet<&str> = rows.iter().chain(&overrides).chain(&orq).map(|r| r.name.as_str()).collect();
@@ -970,7 +980,7 @@ impl ListBridge {
         let (owners, hidden) = tokio::task::spawn_blocking(move || guests.access(&names))
             .await.map_err(|e| joined(e, "acesso de convidados interrompido"))?;
         Ok(ListFacts { states, overrides, frozen, orq, owners, hidden: hidden.into_iter().collect(), problems, stall_seconds,
-            shortcuts, unknown })
+            shortcuts, transfer_problems, unknown })
     }
 
     /// Git em segundo plano, um por pasta: um repositório lento não atrasa o card de ninguém. Só
@@ -1823,9 +1833,11 @@ mod tests {
         assert!(tokio::time::timeout(wait, bridge.find_row("b")).await.is_err(), "nome ausente espera a rodada nova");
         tokio::time::advance(LOCATE_STALE).await;
         assert!(tokio::time::timeout(wait, bridge.find_row("a")).await.is_err(), "lista velha demais não serve");
+        assert!(bridge.recent_row("a", Duration::MAX).is_some(), "sem limite de idade, ainda diz quem era");
         gate.add_permits(1);
         tick.await.unwrap().unwrap();
         bridge.invalidate();
+        assert!(bridge.recent_row("a", Duration::MAX).is_none(), "outra sessão pode ter o nome agora");
         let held = tokio::spawn({ let b = bridge.clone(); async move { b.refresh().await } });
         until_rounds(&rounds, 3).await;
         assert!(tokio::time::timeout(wait, bridge.find_row("a")).await.is_err(), "invalidada, a lista de antes não serve");

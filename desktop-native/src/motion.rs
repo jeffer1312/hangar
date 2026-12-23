@@ -102,9 +102,9 @@ pub const ASSISTANT_RING: Duration = Duration::from_millis(1400);
 /// A marca do Assistente trocando entre parada e radar: o anel entra (ou sai) e os arcos aceleram a partir da marca
 /// parada (ou voltam ao descanso dela).
 pub const ASSISTANT_MODE: Spec = Spec::new(400, EASE);
-/// Cartão novo: o pulso circular que sai da marca uma vez.
+/// Cartão ou pendência nova: o pulso circular que sai da marca uma vez.
 pub const ASSISTANT_PING: Spec = Spec::new(900, EASE_OUT);
-/// O número do botão do Assistente com cartão novo: duas batidas.
+/// O número do botão do Assistente com item novo: duas batidas.
 pub const ASSISTANT_BADGE: Spec = Spec::new(1600, EASE);
 /// Mensagem nova do Assistente entrando: sobe 12 px com fade.
 pub const ASSISTANT_ENTER: Spec = Spec::new(550, [0.2, 0.8, 0.2, 1.]);
@@ -151,8 +151,6 @@ pub const PAGE_HOLD: Duration = Duration::from_millis(1200);
 pub const PAGE_RING_PING: Duration = Duration::from_millis(2800);
 /// A faixa de apps: uma volta inteira.
 pub const ASSISTANT_MARQUEE: Duration = Duration::from_secs(40);
-/// O ponto que corre pela faixa "Como funciona": uma passada inteira e a curva de cada trecho dela.
-pub const MEMORY_FLOW_DOT: Spec = Spec::new(6000, [0.77, 0., 0.175, 1.]);
 /// A faixa "Como funciona" voltando e saindo.
 pub const MEMORY_HOW_SHOW: Spec = Spec::new(220, EASE_OUT_WEB);
 pub const MEMORY_HOW_HIDE: Spec = Spec::new(180, EASE_OUT_WEB);

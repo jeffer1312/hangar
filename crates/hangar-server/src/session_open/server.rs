@@ -372,6 +372,7 @@ impl OpenHost for ServerHost {
             if let Some(share) = self.st.share.as_ref().filter(|_| !born.restored) {
                 crate::share::pair_routes::session_died(self.st.clone(), share.clone(), Arc::new(crate::share::pair_routes::Direct), &born.name).await;
             }
+            if !born.restored { crate::groups::child_hold::reused(&self.st, &born.name, born.conversation.clone()).await; }
             if let Some(jsonl) = &born.jsonl { self.st.list.seed(&born.name, jsonl); }
             self.st.list.invalidate();
             if let Some(home) = &born.codex_terminal { self.publish_codex_birth(&born.name, home).await; }
@@ -684,7 +685,8 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
     if !super::open::opens_here(&resolved.spec) { return Decision::NotOurs; }
     let message = initial_message(MessageContext::current(), caller, resolved.initial_prompt.as_deref(), false);
     let (provider, terminal) = (resolved.spec.provider.name(), resolved.spec.surface == super::Surface::Terminal);
-    let child_line = child_of.is_some_and(|parent| super::prefix_child_line(&mut resolved, parent));
+    let verified_coord = crate::coordination_beta::enabled(st);
+    let child_line = child_of.is_some_and(|parent| super::prefix_child_line_for(&mut resolved, parent, verified_coord));
     if let super::Account::Codex { account_id } = &resolved.spec.account {
         match codex_preparation(st,account_id).await {
             Ok(warning) => resolved.warnings.extend(warning),

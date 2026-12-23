@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 //! Hooks autônomos: sinais do Kimi e do Antigravity e guarda do multiplexador, sem servidor ou interpretador.
+mod night;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -68,7 +70,7 @@ pub fn run(mode: &str, host: &dyn Host) -> ExitCode {
                 Ok(None)
             } else {
                 let tool = value["tool_name"].as_str().unwrap_or("");
-                if !["Bash", "PowerShell", "Read", "Grep"].contains(&tool) {
+                if !["Bash", "PowerShell", "Read", "Grep"].contains(&tool) && !night::watches(tool) {
                     return Ok(None);
                 }
                 let input = match value.get("tool_input") {
@@ -76,7 +78,7 @@ pub fn run(mode: &str, host: &dyn Host) -> ExitCode {
                     Some(input) => input,
                     None => &Value::Null,
                 };
-                guard(tool, input, value["cwd"].as_str())
+                checked(tool, input, value["cwd"].as_str())
             }
         });
     match result {
@@ -103,6 +105,17 @@ fn marker_base(home: &Path) -> PathBuf {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".claude"))
+}
+
+/// A guarda de sempre e, passando por ela, a do modo noite. A falha da primeira não solta a segunda.
+fn checked(tool: &str, input: &Value, cwd: Option<&str>) -> Result<Option<String>, &'static str> {
+    match guard(tool, input, cwd) {
+        Ok(Some(reason)) => Ok(Some(reason)),
+        passed => match night::verdict(tool, input, cwd) {
+            Some(reason) => Ok(Some(reason)),
+            None => passed,
+        },
+    }
 }
 
 /// O motivo para barrar a ferramenta, com os nomes e campos do Claude Code; `None` deixa passar. `cwd`: a
@@ -178,7 +191,7 @@ fn agy_guard_decision(host: &dyn Host, input: Result<&[u8], &'static str>, windo
     let reason = input
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json"))
         .and_then(|value| match agy_tool(&value, windows) {
-            Some((tool, args, cwd)) => guard(tool, &args, cwd),
+            Some((tool, args, cwd)) => checked(tool, &args, cwd),
             None => Ok(None),
         });
     match reason {
@@ -216,7 +229,8 @@ fn agy_inject(host: &dyn Host, value: &Value, home: &Path) -> Vec<String> {
         // O número volta a 0 a cada mensagem da pessoa; as outras chamadas do turno não repetem a dica.
         Some("PreInvocation") if value["invocationNum"] == 0 => {
             let prompt = value["lastUserInput"].as_str().unwrap_or_default();
-            hangar_agent_hooks::nav::hint_for(prompt, &hangar_agent_hooks::Context::from_process()).into_iter().collect()
+            let context = hangar_agent_hooks::Context::from_process();
+            hangar_agent_hooks::nav::hint_for(prompt, &context).into_iter().chain(hangar_agent_hooks::night::notice(&context, timestamp())).collect()
         }
         _ => Vec::new(),
     }
@@ -291,6 +305,30 @@ fn ancestor_argvs() -> Vec<Vec<String>> {
     out
 }
 
+fn agy_stop_block(event: &Value, home: &Path) -> Option<&'static str> {
+    if event["hookEventName"] != "Stop" || event["fullyIdle"] == false {
+        return None;
+    }
+    let stop_hook_active = event["stop_hook_active"].as_bool()
+        .or_else(|| event["stopHookActive"].as_bool())
+        .unwrap_or(false);
+    let conversation = event["conversationId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("agy");
+    let transcript = event["transcriptPath"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(Path::new);
+    hangar_delegation::verification::check_stop(
+        home,
+        hangar_delegation::verification::HarnessTranscript::Antigravity,
+        conversation,
+        transcript,
+        stop_hook_active,
+    )
+}
+
 fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
     // Fora do agy interativo do pane só o bilhete fica de fora: o `agy acp` sem terminal do Hangar precisa do texto.
     let skip_ticket = agy_ancestors_nested_or_non_interactive(host, &ancestor_argvs());
@@ -298,6 +336,12 @@ fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
     let value = input
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json"))
         .and_then(|value| if value.is_object() { Ok(value) } else { Err("payload_not_object") });
+    if let (Ok(event), Some(home)) = (&value, &home)
+        && let Some(reason) = agy_stop_block(event, home)
+    {
+        let _ = writeln!(std::io::stdout().lock(), "{}", json!({"decision": "block", "reason": reason}));
+        return ExitCode::SUCCESS;
+    }
     let written = value.as_ref().map_err(|code| *code).and_then(|value| {
         let home = home.as_deref().ok_or("home_unavailable")?;
         write_agy(
@@ -599,11 +643,11 @@ enum Link {
     Nest,
 }
 
-/// Um pedaço do comando, o separador que o encerra e se ele roda num subshell.
+/// Um pedaço do comando, o separador que o encerra e em quantos subshells ele está (0 = no shell de fora).
 struct Piece {
     text: String,
     after: Link,
-    nested: bool,
+    level: usize,
 }
 
 fn segments(command: &str) -> Vec<String> {
@@ -653,7 +697,7 @@ fn pieces(command: &str) -> Vec<Piece> {
                 '&' => Link::Background,
                 _ => Link::Nest,
             };
-            out.push(Piece { text: std::mem::take(&mut buf), after, nested: depth > 0 || backtick });
+            out.push(Piece { text: std::mem::take(&mut buf), after, level: depth + usize::from(backtick) });
             match c {
                 '(' | '$' => depth += 1,
                 ')' => depth = depth.saturating_sub(1),
@@ -666,7 +710,7 @@ fn pieces(command: &str) -> Vec<Piece> {
         buf.push(c);
         i += 1;
     }
-    out.push(Piece { text: buf, after: Link::End, nested: depth > 0 || backtick });
+    out.push(Piece { text: buf, after: Link::End, level: depth + usize::from(backtick) });
     out
 }
 fn tokens(segment: &str) -> Vec<String> {
@@ -1095,7 +1139,7 @@ fn reads(secret: &Secret, place: &Place, command: &str, depth: u8, pwsh: bool) -
             moved.cwd = here.target(segment, pwsh);
             // Só o `cd` que roda no shell de fora (sem subshell, pipeline nem fundo) e de que o resto depende leva a pasta.
             let certain = moved.cwd.is_some()
-                && !piece.nested
+                && piece.level == 0
                 && matches!(before, Link::Then | Link::And | Link::Background)
                 && matches!(link_after(index), Link::And | Link::End);
             if certain {
@@ -1549,20 +1593,23 @@ fn answers_draft(command: &str) -> bool {
     })
 }
 
+/// O comando dado a um dos `SHELLS`, já sem aspas: os argumentos do `eval` ou o que segue a opção com `c` (`-c`, `-lc`).
+fn inline_script(name: &str, args: &[String]) -> Option<String> {
+    if name == "eval" {
+        return Some(args.join(" "));
+    }
+    args.iter()
+        .position(|t| t.starts_with('-') && !t.starts_with("--") && t.contains('c'))
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+}
+
 fn dangerous(command: &str, depth: u8) -> Option<String> {
     for segment in segments(command) {
         let words = tokens(&segment);
         let (name, args) = head(&words);
         if SHELLS.contains(&name) && depth < 3 {
-            let script = if name == "eval" {
-                Some(args.join(" "))
-            } else {
-                args.iter()
-                    .position(|t| t.starts_with('-') && !t.starts_with("--") && t.contains('c'))
-                    .and_then(|i| args.get(i + 1))
-                    .cloned()
-            };
-            if let Some(reason) = script.and_then(|script| dangerous(&script, depth + 1)) {
+            if let Some(reason) = inline_script(name, args).and_then(|script| dangerous(&script, depth + 1)) {
                 return Some(reason);
             }
             continue;

@@ -330,7 +330,7 @@ fn stagger_in(key: impl Into<ElementId>, n: usize, el: impl IntoElement, window:
 
 /// Cartão que sobe 2 px sob o ponteiro (mock `.bo:hover`, `.nx:hover`); flex para o cartão de dentro esticar como antes.
 fn lift(el: impl IntoElement, on: bool, cx: &App) -> Div {
-    div().relative().flex().flex_1().when(on && !cx.reduce_motion(), |el| el.hover(|style| style.top(px(-2.)))).child(el)
+    div().relative().flex().flex_1().min_w_0().when(on && !cx.reduce_motion(), |el| el.hover(|style| style.top(px(-2.)))).child(el)
 }
 
 /// O toque afunda 1 px (o `scale` do mock, que a GPUI não tem); com movimento reduzido, nada.
@@ -1559,7 +1559,7 @@ impl SetupWizard {
                 .on_click(|_, window, cx| tutorials::play_first_chat(window, cx)).into_any_element(),
         ];
         let next: Vec<Div> = next.into_iter().enumerate()
-            .map(|(n, el)| stagger_in(SharedString::from(format!("setup-in-done-next-{n}")), 4 + n, lift(el, true, cx), window, cx).flex()).collect();
+            .map(|(n, el)| stagger_in(SharedString::from(format!("setup-in-done-next-{n}")), 4 + n, lift(el, true, cx), window, cx).flex().min_w_0()).collect();
         let later = (!rows.is_empty()).then(|| stagger_in("setup-in-done-later", 7, div().flex().flex_col().gap(px(10.))
             .children(rows), window, cx));
         let show_replay = matches!(self.runs.end(), Some(End::Ok | End::Pending)) && !cx.reduce_motion();

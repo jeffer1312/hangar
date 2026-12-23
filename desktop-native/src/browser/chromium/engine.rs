@@ -30,6 +30,8 @@ struct Shown {
     texture: wgpu::Texture,
     device: wgpu::Device,
     page: Option<(f32, f32)>,
+    /// Quanto a página estava rolada neste quadro.
+    top: f32,
 }
 
 /// Tamanho em px CSS da página que um quadro mostra, pelo `metadata` dele (`deviceWidth` × `deviceHeight`). Os pixels
@@ -39,8 +41,11 @@ fn page_size(metadata: &Value) -> Option<(f32, f32)> {
     Some((side("deviceWidth")?, side("deviceHeight")?))
 }
 
-/// Um quadro chegado: base64, número para a confirmação e o tamanho da página.
-type Arrived = (String, Value, Option<(f32, f32)>);
+/// O que um quadro mostra: o tamanho da página e quanto ela estava rolada.
+type Seen = (Option<(f32, f32)>, f32);
+
+/// Um quadro chegado: base64, número para a confirmação e o que ele mostra.
+type Arrived = (String, Value, Seen);
 
 /// Limite de threads de decodificação divididas entre todos os `Engine`s (abas do painel e páginas da conversa).
 const FRAME_WORKERS: usize = 2;
@@ -171,6 +176,8 @@ struct Surface {
     slot: Mutex<Slot>,
     /// A textura foi recriada (primeiro quadro, outro tamanho): um desenho guardado ainda aponta para a antiga.
     replaced: AtomicBool,
+    /// Cartão da conversa: a rolagem do quadro diz onde pintá-lo. No painel ela muda a cada quadro e não importa.
+    card: AtomicBool,
     events: async_channel::Sender<Event>,
     /// Confirma um quadro ao Chromium. Ele só manda o próximo com poucos sem confirmação, então confirmar depois de
     /// desenhar faz a página produzir quadros no ritmo da tela, e nenhum quando a janela não desenha.
@@ -241,7 +248,7 @@ impl Surface {
 
     fn in_pool(events: async_channel::Sender<Event>, ack: Acker, pool: Arc<FramePool>) -> Arc<Self> {
         Arc::new(Surface {
-            shown: Mutex::new(None), slot: Mutex::default(), replaced: AtomicBool::new(false), events, ack, pool,
+            shown: Mutex::new(None), slot: Mutex::default(), replaced: AtomicBool::new(false), card: AtomicBool::new(false), events, ack, pool,
             #[cfg(test)] test_upload: None,
         })
     }
@@ -251,7 +258,7 @@ impl Surface {
         let id = params["sessionId"].take();
         let Some(Value::String(data)) = params.get_mut("data").map(Value::take) else { return (self.ack)(id) };
         trace::add(&trace::ARRIVED, 1);
-        let page = page_size(&params["metadata"]);
+        let page = (page_size(&params["metadata"]), crate::browser::page_top(&params["metadata"]));
         let push = {
             let mut slot = lock(&self.slot);
             if slot.closed { return; }
@@ -392,14 +399,15 @@ impl Surface {
         self.pool.request_shrink();
     }
 
-    fn upload(&self, data: &str, page: Option<(f32, f32)>, bytes: &mut Vec<u8>, pixels: &mut Vec<u8>) -> Result<(), String> {
+    fn upload(&self, data: &str, (page, top): Seen, bytes: &mut Vec<u8>, pixels: &mut Vec<u8>) -> Result<(), String> {
         bytes.clear();
         base64::engine::general_purpose::STANDARD.decode_vec(data, bytes).map_err(|e| e.to_string())?;
         let (width, height) = decode_png_into(bytes, pixels)?;
         let (device, queue) = gpui_renderer_wgpu::WgpuContext::shared_device().ok_or("a GPUI não expôs o device wgpu")?;
         let mut shown = lock(&self.shown);
         // Mesma textura enquanto o tamanho e o device não mudam: a fila do wgpu ordena a escrita depois do último desenho.
-        let reuse = shown.as_ref().filter(|s| s.device == device && s.texture.width() == width && s.texture.height() == height);
+        // Outro trecho da página vai em textura nova: o desenho guardado pinta a antiga no lugar antigo.
+        let reuse = shown.as_ref().filter(|s| s.device == device && (s.top == top || !self.card.load(Ordering::Relaxed)) && s.texture.width() == width && s.texture.height() == height);
         if reuse.is_none() { self.replaced.store(true, Ordering::SeqCst); }
         let texture = match reuse {
             Some(s) => s.texture.clone(),
@@ -421,7 +429,7 @@ impl Surface {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: Some(height) },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
-        *shown = Some(Shown { texture, device, page });
+        *shown = Some(Shown { texture, device, page, top });
         Ok(())
     }
 }
@@ -565,6 +573,8 @@ pub struct Engine {
     page_scale: Option<f32>,
     /// Zoom da tela cheia: a página vê `1/zoom` do espaço em densidade `zoom` vezes maior; o quadro não muda de tamanho.
     zoom: Cell<f32>,
+    /// O quadro tem limite de altura: da página alta só um trecho é desenhado.
+    slice: crate::browser::Slice,
     /// Popups anunciados por esta página e ainda vivos: fecham junto com ela, mesmo se ninguém os adotou.
     announced: Popups,
     context: Context,
@@ -586,6 +596,9 @@ impl Engine {
 
     /// Sobe o Chromium das páginas da conversa na escala nativa da janela, sem esperar ele responder.
     pub fn warm_pages(scale: f32, cx: &App) -> Result<Warm, String> { Self::warm_kind(cx, Kind::Pages, scale) }
+
+    /// Segura o processo `Kind::Panel` por um instante para sobreviver à troca de motor sem fechar e reabrir o Chromium.
+    pub fn hold_panel_briefly(cx: &App) { Browser::hold_panel_briefly(cx.foreground_executor(), cx.background_executor()); }
 
     /// Segura o processo `Kind::Pages` vivo por um intervalo curto após a última página sair.
     pub fn hold_pages_idle(cx: &App) { Browser::hold_pages_idle(cx.foreground_executor(), cx.background_executor()); }
@@ -616,7 +629,7 @@ impl Starter {
                 let context = match proxy {
                     None => Context::Profile,
                     Some((port, bypass)) => Context::Proxied(answer(&self.background, "Target.createBrowserContext",
-                        browser.proxied_context(port, bypass)).await?),
+                        browser.proxied_context(port, bypass, &self.background)).await?),
                 };
                 self.open(browser, context, None, events.clone(), Some(downloads.clone())).await
             }).await
@@ -671,6 +684,7 @@ impl Starter {
     }
 
     async fn browser(&self, kind: Kind) -> Result<Rc<Browser>, String> {
+        Browser::wait_previous_exit(kind, &self.background).await;
         let browser = Browser::shared_async(&self.executor, &self.background, kind, self.scale)?;
         browser.ready().await?;
         Ok(browser)
@@ -685,6 +699,11 @@ impl Starter {
     async fn open(&self, browser: &Rc<Browser>, context: Context, document: Option<Document>, events: async_channel::Sender<Event>,
         downloads: Option<DownloadSink>) -> Result<Engine, String> {
         let panel = downloads.is_some();
+        // A sincronização inicial dos cookies do Ardia leva ~100 ms com chaveiro destrancado; espera até 2 s para a
+        // primeira aba já abrir logada sem travar o painel se o chaveiro estiver trancado.
+        if panel && matches!(context, Context::Profile) {
+            let _ = select(pin!(browser.ardia_sync()), pin!(self.background.timer(Duration::from_secs(2)))).await;
+        }
         let mut create = json!({"url": "about:blank", "newWindow": true});
         if let Some(id) = context.id() { create["browserContextId"] = id.into(); }
         let created = self.browser_call(browser, "Target.createTarget", create).await?;
@@ -745,7 +764,7 @@ impl Starter {
                 surface, dead, asleep: Rc::new(Cell::new(false)), sleep_gen: Rc::new(Cell::new(0)), waking: Rc::default(), nav_gen: Rc::new(Cell::new(0)),
                 page_scale: (!panel).then(|| browser.scale()), context, placed: Cell::new(None), bounds_pending: Rc::default(), last_resize: Cell::new(None),
                 pending_move: Rc::default(), move_scheduled: Rc::default(), resizes: Rc::default(), visible: Rc::default(),
-                pressed: Cell::new(false), zoom: Cell::new(1.), exceptions, downloads,
+                pressed: Cell::new(false), zoom: Cell::new(1.), slice: Default::default(), exceptions, downloads,
             }}),
             Err(e) => { surface.close(); Err(e) }
         }
@@ -1378,6 +1397,27 @@ impl Engine {
 
     /// Chamado na pintura da página, a cada quadro visível.
     pub fn place(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        self.slice.whole();
+        self.draw(bounds, false, window);
+    }
+
+    /// Página inteira num cartão de qualquer altura: o quadro tem no máximo `slice` px e acompanha a parte à vista.
+    pub fn place_card(&self, bounds: Bounds<Pixels>, slice: f32, window: &mut Window) {
+        self.surface.card.store(true, Ordering::Relaxed);
+        let height = f32::from(bounds.size.height);
+        let slice = slice.min(height);
+        let shown = lock(&self.surface.shown).as_ref().map_or(0., |s| s.top);
+        if let Some(script) = self.slice.follow(height, slice, shown, crate::browser::visible_part(bounds, window)) { self.evaluate(&script); }
+        self.draw(Bounds { size: gpui_kit::size(bounds.size.width, gpui_kit::px(slice)), ..bounds }, true, window);
+    }
+
+    /// A página informou outra altura (`Slice::resized`).
+    pub fn page_resized(&self) { self.slice.resized(); }
+
+    /// Começo do trecho pintado, em px da página.
+    pub fn card_top(&self) -> f32 { self.slice.top() }
+
+    fn draw(&self, bounds: Bounds<Pixels>, card: bool, window: &mut Window) {
         let scale = window.scale_factor();
         let prev = self.placed.get();
         let resized = prev != Some((bounds.size, scale));
@@ -1416,9 +1456,10 @@ impl Engine {
         let shown = {
             let mut latest = lock(&self.surface.shown);
             if latest.as_ref().is_some_and(|s| Some(&s.device) != device.as_ref()) { *latest = None; }
-            latest.as_ref().map(|s| (s.texture.clone(), s.page))
+            latest.as_ref().map(|s| (s.texture.clone(), s.page, s.top))
         };
-        let Some((texture, page)) = shown else { return };
+        let Some((texture, page, top)) = shown else { return };
+        let bounds = if card { self.slice.paint_at(bounds, top) } else { bounds };
         // Tela emulada pelo `layout` do agente: o painel já encaixou a moldura na proporção dela, e o quadro estica até
         // ela. Fora isso o quadro fica no tamanho da página que ele mostra (vezes o zoom da tela cheia), que nem sempre é
         // o da moldura (resize em curso).
@@ -1464,7 +1505,7 @@ impl Engine {
     /// Qualquer botão, com os modificadores. O `clickCount` da soltura repete o do aperto: sem ele o Chromium não
     /// dispara `dblclick`. Arrasto só se acompanha com o esquerdo. `mouseMoved` é coalescido a ~60 Hz.
     pub fn mouse(&self, kind: Pointer, button: MouseButton, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) {
-        let at = crate::browser::unzoom(at, self.zoom.get());
+        let at = crate::browser::unzoom(self.slice.local(at), self.zoom.get());
         let (x, y) = (f32::from(at.x) as f64, f32::from(at.y) as f64);
         let (name, bit) = match button { MouseButton::Right => ("right", 2), MouseButton::Middle => ("middle", 4), _ => ("left", 1) };
         let left = name == "left";
@@ -1501,7 +1542,7 @@ impl Engine {
     /// Com modificadores: Ctrl+roda é zoom da página e Shift+roda rola de lado.
     pub fn scroll(&self, at: Point<Pixels>, delta: Point<Pixels>, modifiers: &Modifiers) {
         self.flush_move();
-        let (at, delta) = (crate::browser::unzoom(at, self.zoom.get()), crate::browser::unzoom(delta, self.zoom.get()));
+        let (at, delta) = (crate::browser::unzoom(self.slice.local(at), self.zoom.get()), crate::browser::unzoom(delta, self.zoom.get()));
         self.send("Input.dispatchMouseEvent", json!({
             "type": "mouseWheel", "x": f32::from(at.x), "y": f32::from(at.y),
             "deltaX": f32::from(delta.x), "deltaY": f32::from(delta.y), "button": "none", "modifiers": modifier_bits(modifiers),
@@ -1637,7 +1678,7 @@ mod tests {
     #[test]
     fn only_the_latest_frame_is_decoded_after_the_last_one_was_drawn() {
         let mut slot = Slot::default();
-        let frame = |d: &str| Some((d.to_owned(), serde_json::Value::Null, None));
+        let frame = |d: &str| Some((d.to_owned(), serde_json::Value::Null, (None, 0.)));
         slot.data = frame("a");
         slot.data = frame("b");
         assert_eq!(slot.next().map(|f| f.0).as_deref(), Some("b"), "o quadro trocado antes de decodificar não volta");
@@ -2180,6 +2221,7 @@ mod tests {
                 shown: Mutex::new(None),
                 slot: Mutex::default(),
                 replaced: std::sync::atomic::AtomicBool::new(false),
+                card: std::sync::atomic::AtomicBool::new(false),
                 events,
                 ack: Box::new(move |id| ack_out.lock().unwrap().push(id)),
                 pool: pool.clone(),
@@ -2273,6 +2315,7 @@ mod tests {
             nav_gen: Rc::new(Cell::new(0)),
             page_scale: None,
             zoom: Cell::new(1.),
+            slice: Default::default(),
             announced: super::Popups::default(),
             context: super::Context::Profile,
             exceptions: Rc::new(Cell::new(0)),

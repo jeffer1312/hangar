@@ -1,8 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Rect, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
-import { Aquecendo, DAY, cashFormatter, fetchCostsWeekForServer, friendlyCount, intlLocale, motivoDoServidor, shareText, spendRows, tokensText, weekPace, weekSeries, type CostsWeek, type CostsWeekAccount, type Server, type SpendKind } from '@hangar/core';
+import { DAY, friendlyCount, intlLocale, shareText, spendRows, summedWeek, tokensText, weekPace, weekSeries, type CostsWeekAccount, type SpendKind } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -12,34 +12,38 @@ import { useTourAnchor } from '../tour/TourAnchor';
 import { GrowFill, Panel, Ring } from './CostsVisuals';
 import { Action, Copy, number } from './ReportUI';
 
-type Load = { status: 'loading' } | { status: 'warming' } | { status: 'error'; message: string } | { status: 'ok'; data: CostsWeek };
 type Cash = (usd: number) => string;
 
-function span(secs: number): string {
+export function span(secs: number): string {
   const hours = Math.max(0, Math.round(secs / 3600));
   return hours >= 24 ? m.custos_limite_dias_horas({ d: Math.floor(hours / 24), h: hours % 24 }) : m.custos_limite_horas({ h: Math.max(1, hours) });
 }
 
 const date = (secs: number) => new Date(secs * 1000);
-const weekday = (secs: number) => date(secs).toLocaleDateString(intlLocale(), { weekday: 'short' }).replace(/\.$/, '');
-const dayMonth = (secs: number) => `${weekday(secs)} ${date(secs).toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' })}`;
+export const weekday = (secs: number) => date(secs).toLocaleDateString(intlLocale(), { weekday: 'short' }).replace(/\.$/, '');
+export const dayMonth = (secs: number) => `${weekday(secs)} ${date(secs).toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' })}`;
 const clock = (secs: number) => date(secs).toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' });
-const dayAndTime = (secs: number) => m.custos_limite_dia_hora({ dia: dayMonth(secs), hora: clock(secs) });
-// Hora já decidida por quem chama: cheia vira "~22h" ("~10 PM"); fora da hora cheia, com os minutos.
-function roughHour(secs: number): string {
-  if (secs % 3600 !== 0) return clock(secs);
+function wholeHour(secs: number): string {
   const text = date(secs).toLocaleTimeString(intlLocale(), { hour: 'numeric' });
-  return /^\d+$/.test(text) ? `${text}h` : text;
+  return /^\d+$/.test(text) ? `${Number(text)}h` : text;
 }
-function relativeDay(secs: number, now: number): string {
+/** "ter 18h": o rótulo curto de um instante no gráfico, com a hora sem os minutos. */
+export const dayAndHour = (secs: number) => `${weekday(secs)} ${wholeHour(secs)}`;
+export const dayAndTime = (secs: number) => m.custos_limite_dia_hora({ dia: dayMonth(secs), hora: clock(secs) });
+// Hora já decidida por quem chama: cheia vira "~22h" ("~10 PM"); fora da hora cheia, com os minutos.
+export function roughHour(secs: number): string {
+  return secs % 3600 === 0 ? wholeHour(secs) : clock(secs);
+}
+export function relativeDay(secs: number, now: number): string {
   const day = (value: number) => { const d = date(value); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
   const diff = Math.round((day(secs) - day(now)) / (DAY * 1000));
   return diff === 0 ? m.custos_limite_hoje() : diff === 1 ? m.custos_limite_amanha() : dayMonth(secs);
 }
 
 const sourceName = (provider: string) => provider === 'claude' ? m.custos_claude_code() : provider === 'codex' ? 'Codex' : provider;
+export const weekAccountName = (account: CostsWeekAccount) => account.label || sourceName(account.provedor);
 
-function useTone(pct: number) {
+export function useTone(pct: number) {
   const { theme } = useUnistyles();
   return pct >= 80 ? theme.tokens.status.error : pct >= 50 ? theme.tokens.status.warning : theme.tokens.status.success;
 }
@@ -66,7 +70,7 @@ function Tile({ children, tone, wide = false }: { children: ReactNode; tone?: st
     borderRadius: RADIUS.lg, backgroundColor: tone ? withAlpha(tone, 0.1) : c.inset, borderWidth: 1, borderColor: tone ? withAlpha(tone, 0.35) : 'transparent' }}>{children}</View>;
 }
 
-function Expand({ title, children }: { title: string; children: ReactNode }) {
+export function Expand({ title, children }: { title: string; children: ReactNode }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const [open, setOpen] = useState(false);
@@ -81,6 +85,12 @@ function Expand({ title, children }: { title: string; children: ReactNode }) {
 }
 
 const TODAY_LABEL = 80;
+const RESET_LABEL = 130;
+/** Até onde descem as duas linhas do rótulo do reset. */
+const RESET_BOTTOM = 50;
+const RESET_ROW = 210;
+/** O "100%" da linha de cima ocupa o canto esquerdo. */
+const TOP_LABEL = 40;
 
 function WeekChart({ account, now, color, full, final }: { account: CostsWeekAccount; now: number; color: string; full: number | null; final: number | null }) {
   const c = useSettingsColors();
@@ -98,8 +108,24 @@ function WeekChart({ account, now, color, full, final }: { account: CostsWeekAcc
   const today = { x: x(lastTs), y: y(lastPct) };
   const days = Array.from({ length: 7 }, (_, index) => account.inicio_ts + index * DAY);
   const gradient = `weekArea-${account.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
-  const label = [m.custos_limite_grafico_hoje({ pct: number(account.pct) }), full !== null ? m.custos_limite_grafico_sem_cota({ tempo: span(account.reset_ts - full) }) : null].filter(Boolean).join('. ');
+  const resets = account.resets ?? [];
+  const last = resets.at(-1);
+  const lastX = last ? x(last[0]) : 0;
+  const resetText = last ? { when: m.custos_reset_em({ quando: dayAndHour(last[0]) }), until: m.custos_reset_ate_ali({ pct: `${number(last[1])}%` }) } : null;
+  // O rótulo mora à direita da linha, onde a curva recomeça de baixo; sem espaço ou com a curva já alta ali, vai para cima do gráfico.
+  const resetEnd = Math.max(lastX + SPACE[2], TOP_LABEL) + RESET_LABEL;
+  const ahead = end && end.x > today.x && resetEnd > today.x ? today.y + (end.y - today.y) * Math.min(1, (resetEnd - today.x) / (end.x - today.x)) : RESET_BOTTOM;
+  const todayAbove = today.x + SPACE[2] + TODAY_LABEL > width;
+  const resetInside = !!last && resetEnd <= width && ahead >= RESET_BOTTOM
+    && points.every(([ts, pct]) => ts < last[0] || x(ts) > resetEnd || y(pct) >= RESET_BOTTOM)
+    && (!todayAbove || today.x - TODAY_LABEL > resetEnd || today.y - 24 >= RESET_BOTTOM);
+  const resetName = resetText && <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
+    <Icon name="RotateCcw" size={11} color={c.text} />
+    <Text style={{ color: c.text, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold }}>{resetText.when}</Text>
+  </View>;
+  const label = [m.custos_limite_grafico_hoje({ pct: number(account.pct) }), resetText && `${resetText.when}, ${resetText.until}`, full !== null ? m.custos_limite_grafico_sem_cota({ tempo: span(account.reset_ts - full) }) : null].filter(Boolean).join('. ');
   return <View style={{ gap: SPACE[1] }}>
+    {resetText && !resetInside && <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: SPACE[1.5], marginLeft: Math.max(0, Math.min(lastX, width - RESET_ROW)) }}>{resetName}<Small>{resetText.until}</Small></View>}
     <View accessible accessibilityRole="image" accessibilityLabel={label} onLayout={(event) => setWidth(Math.max(1, event.nativeEvent.layout.width))} style={{ height }}>
       <Svg width={width} height={height}>
         <Defs><LinearGradient id={gradient} x1="0" x2="0" y1="0" y2="1"><Stop offset="0" stopColor={color} stopOpacity={0.35} /><Stop offset="1" stopColor={color} stopOpacity={0} /></LinearGradient></Defs>
@@ -107,13 +133,18 @@ function WeekChart({ account, now, color, full, final }: { account: CostsWeekAcc
         <Line x1={0} x2={width} y1={y(100)} y2={y(100)} stroke={c.borderStrong} strokeDasharray="4 5" />
         <Polygon points={`${x(points[0][0])},${height - pad} ${line} ${today.x},${height - pad}`} fill={`url(#${gradient})`} />
         <Polyline points={line} fill="none" stroke={color} strokeWidth={3} strokeLinejoin="round" />
+        {resets.map(([ts]) => <Line key={ts} x1={x(ts)} x2={x(ts)} y1={0} y2={height} stroke={c.text} strokeOpacity={0.8} />)}
         {end && <Line x1={today.x} y1={today.y} x2={end.x} y2={end.y} stroke={color} strokeWidth={3} strokeDasharray="6 5" />}
         {full !== null && <Circle cx={x(full)} cy={y(100)} r={5} fill={theme.tokens.status.error} />}
         <Circle cx={today.x} cy={today.y} r={6} fill={color} stroke={c.text} strokeOpacity={0.2} strokeWidth={3} />
       </Svg>
       <View pointerEvents="none" style={{ position: 'absolute', top: y(100) + SPACE[1], left: SPACE[1] }}><Small>100%</Small></View>
+      {resetText && resetInside && <View pointerEvents="none" style={{ position: 'absolute', top: y(100) + SPACE[1], left: resetEnd - RESET_LABEL }}>
+        {resetName}
+        <Small>{resetText.until}</Small>
+      </View>}
       {/* À direita e abaixo do ponto fica livre: a curva vem da esquerda e a projeção sobe. Sem espaço, vai para cima e à esquerda. */}
-      <View pointerEvents="none" style={today.x + SPACE[2] + TODAY_LABEL <= width
+      <View pointerEvents="none" style={!todayAbove
         ? { position: 'absolute', top: Math.min(today.y + SPACE[1], height - 18), left: today.x + SPACE[2] }
         : { position: 'absolute', top: Math.max(0, today.y - SPACE[2] - 16), left: Math.max(0, today.x - TODAY_LABEL - SPACE[1]) }}>
         <Text style={{ color: c.text, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.bold }}>{m.custos_limite_grafico_hoje({ pct: number(account.pct) })}</Text>
@@ -131,7 +162,25 @@ function WeekChart({ account, now, color, full, final }: { account: CostsWeekAcc
 }
 
 /** Cartão principal: quanto sobra, quando acaba, quando renova e a curva da semana. */
-export function WeekSummary({ account, now, machines }: { account: CostsWeekAccount; now: number; machines: string }) {
+/** A faixa do período "desde a renovação": de qual conta e desde quando, com o X que volta aos 7 dias. */
+export function RenewalBanner({ label, start, onBack }: { label: string; start: number; onBack?: () => void }) {
+  const { theme } = useUnistyles();
+  const sc = useSettingsColors();
+  return <View style={{ gap: SPACE[1], padding: SPACE[3], borderRadius: RADIUS.lg, borderWidth: 1, borderColor: withAlpha(sc.accent, 0.35), backgroundColor: withAlpha(sc.accent, 0.1) }}>
+    <Text style={{ color: sc.text, fontSize: theme.base.text.sm }}><Text style={{ fontWeight: theme.base.weight.semibold }}>{label}</Text>{` ${m.custos_renovacao_desde({ quando: dayAndTime(start) })}`}</Text>
+    <Copy muted>{m.custos_renovacao_faixa_pe()}</Copy>
+    <View style={{ alignSelf: 'flex-start' }}><Action label={m.custos_renovacao_voltar()} icon="X" onPress={onBack ?? (() => {})} /></View>
+  </View>;
+}
+
+function RenewalAction({ account, onRenewal, anchored }: { account: CostsWeekAccount; onRenewal: (account: CostsWeekAccount) => void; anchored: boolean }) {
+  const anchor = useTourAnchor(anchored ? 'costs-week-renewal' : null);
+  return <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false} style={{ alignSelf: 'flex-start' }}>
+    <Action label={m.custos_limite_ver_desde()} icon="Search" onPress={() => { haptic.selection(); onRenewal(account); }} />
+  </View>;
+}
+
+export function WeekSummary({ account, now, machines, onRenewal, anchored = false }: { account: CostsWeekAccount; now: number; machines: string; onRenewal?: (account: CostsWeekAccount) => void; anchored?: boolean }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const tone = useTone(account.pct);
@@ -188,6 +237,7 @@ export function WeekSummary({ account, now, machines }: { account: CostsWeekAcco
       </Tile>
     </View>
     <WeekChart account={account} now={now} color={tone} full={pace.full} final={pace.final} />
+    {onRenewal && <RenewalAction account={account} onRenewal={onRenewal} anchored={anchored} />}
   </Panel>;
 }
 
@@ -267,11 +317,11 @@ export function WeekSpend({ account, cash }: { account: CostsWeekAccount; cash: 
 export function WeekWorth({ account, cash, now }: { account: CostsWeekAccount; cash: Cash; now: number }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const { pct } = account;
+  const { pct } = summedWeek(account);
   const { total, rows } = spendRows(account.uso);
   const pace = weekPace(account, now);
   const one = total / pct;
-  const free = Math.max(0, 100 - pct);
+  const free = Math.max(0, 100 - account.pct);
   const perPoint = pace.rate === null ? null : DAY / pace.rate;
   const tile = (title: string, value: string, caption: string | null) => <View accessible style={{ flexGrow: 1, flexBasis: '45%', minWidth: 140, padding: SPACE[3], gap: SPACE[0.5], borderRadius: RADIUS.lg, backgroundColor: c.inset }}>
     <Small>{title}</Small><Big>{`≈ ${value}`}</Big>{caption && <Small>{caption}</Small>}
@@ -294,53 +344,19 @@ export function WeekWorth({ account, cash, now }: { account: CostsWeekAccount; c
         </View>)}
       </Expand>
     </>}
-    <Expand title={m.custos_limite_como_titulo()}><Small>{m.custos_limite_como({ pct: number(pct) })}</Small></Expand>
+    <Expand title={m.custos_limite_como_titulo()}><Small>{m.custos_limite_como({ pct: number(account.pct) })}</Small>
+      {pct !== account.pct && <Small>{m.custos_limite_como_reset({ pct: number(pct) })}</Small>}</Expand>
   </Panel>;
 }
 
-export function WeekAccount({ account, cash, now, machines }: { account: CostsWeekAccount; cash: Cash; now: number; machines: string }) {
+export function WeekAccount({ account, cash, now, machines, onRenewal, anchored }: { account: CostsWeekAccount; cash: Cash; now: number; machines: string; onRenewal?: (account: CostsWeekAccount) => void; anchored?: boolean }) {
   const { uso: u } = account;
   const used = u.input + u.output + u.cache_write + u.cache_read > 0;
   return <View style={{ gap: SPACE[3] }}>
-    <WeekSummary account={account} now={now} machines={machines} />
+    <WeekSummary account={account} now={now} machines={machines} onRenewal={onRenewal} anchored={anchored} />
     {used ? <><WeekSpend account={account} cash={cash} /><WeekWorth account={account} cash={cash} now={now} /></> : <Copy muted>{m.custos_limite_sem_uso()}</Copy>}
   </View>;
 }
 
-const machineState = (estado: string) => ({ fora: m.custos_limite_estado_fora(), sem_versao: m.custos_limite_estado_sem_versao(),
+export const machineState = (estado: string) => ({ fora: m.custos_limite_estado_fora(), sem_versao: m.custos_limite_estado_sem_versao(),
   aquecendo: m.custos_limite_estado_aquecendo() } as Record<string, string | undefined>)[estado] ?? m.custos_limite_estado_falhou();
-
-/** O limite semanal vem da máquina ativa, que soma as outras do peers.json dela. */
-export function WeekLimit({ server, rate, focused }: { server: Server | undefined; rate: number | null; focused: boolean }) {
-  const { theme } = useUnistyles();
-  const [load, setLoad] = useState<Load>({ status: 'loading' });
-  const [attempt, setAttempt] = useState(0);
-  const anchor = useTourAnchor(server ? 'costs-week-limit' : null);
-  useEffect(() => {
-    if (!server || !focused) return;
-    let alive = true;
-    setLoad({ status: 'loading' });
-    fetchCostsWeekForServer(server).then(
-      (data) => { if (alive) setLoad({ status: 'ok', data }); },
-      (error: unknown) => { if (alive) setLoad(error instanceof Aquecendo ? { status: 'warming' } : { status: 'error', message: motivoDoServidor(error) ?? m.native_network_error() }); },
-    );
-    return () => { alive = false; };
-  }, [server, focused, attempt]);
-  if (!server) return null;
-  const now = Date.now() / 1000;
-  const cash = cashFormatter(rate);
-  const ok = load.status === 'ok' ? load.data.maquinas.filter((item) => item.estado === 'ok').length : 0;
-  const machines = ok > 1 ? m.custos_limite_maquinas({ n: ok }) : m.custos_limite_maquina_uma();
-  const left = load.status === 'ok' ? load.data.maquinas.filter((item) => item.estado !== 'ok').map((item) => `${item.id} (${machineState(item.estado)})`) : [];
-  const accounts = load.status === 'ok' ? load.data.contas : [];
-  return <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false} style={{ gap: SPACE[3] }}>
-    {!accounts.length && <Panel title={m.custos_limite_titulo()} icon="Gauge">
-      {load.status === 'loading' && <Copy muted>{m.custos_limite_carregando()}</Copy>}
-      {load.status === 'warming' && <><Copy muted>{m.custos_limite_aquecendo()}</Copy><Action label={m.config_server_tentar_de_novo()} onPress={() => setAttempt((n) => n + 1)} /></>}
-      {load.status === 'error' && <><Text style={{ color: theme.tokens.status.warning, fontSize: theme.base.text.sm }}>{load.message}</Text><Action label={m.config_server_tentar_de_novo()} onPress={() => setAttempt((n) => n + 1)} /></>}
-      {load.status === 'ok' && <Copy muted>{m.custos_limite_vazio()}</Copy>}
-    </Panel>}
-    {accounts.map((account) => <WeekAccount key={account.id} account={account} cash={cash} now={now} machines={machines} />)}
-    {left.length > 0 && <Copy muted>{m.custos_limite_fora({ maquinas: left.join(', ') })}</Copy>}
-  </View>;
-}

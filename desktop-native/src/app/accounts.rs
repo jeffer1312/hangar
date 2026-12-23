@@ -134,6 +134,8 @@ struct Engine {
     #[serde(default)] api_key_definida: bool,
     cliproxy_accounts: Option<Vec<crate::api::dto::CliProxyAccount>>,
     cliproxy_error: Option<String>,
+    /// Contas do proxy que ficaram de fora e o motivo; o motor segue com as outras.
+    cliproxy_warning: Option<String>,
     cliproxy_binding: Option<String>,
     cliproxy_bound_account: Option<crate::api::dto::CliProxyAccount>,
     cliproxy_binding_error: Option<String>,
@@ -438,6 +440,8 @@ impl Credential {
     fn engine_name(&self) -> Option<&str> { self.id.strip_prefix("chave:") }
     /// A exclusão recebe o nome da pasta: o `nome_natural` de uma conta Claude já vem com o apelido.
     fn claude_folder(&self) -> Option<&str> { claude_folder_name(self.id.strip_prefix("claude:")?) }
+    /// Email do login ou, na conta desconectada, o último conhecido: a tela de conexão diz qual login ela espera.
+    fn known_email(&self) -> Option<String> { self.login.as_ref()?.email.clone().filter(|e| !e.is_empty()) }
     fn logged_in(&self) -> Option<bool> { self.login.as_ref().filter(|l| l.state == "ok").and_then(|l| l.logged_in) }
     fn expired(&self) -> bool { self.quota.as_ref().is_some_and(|q| q.state == "expirada") }
     /// Dias até o login vencer (arredonda para cima, como o CLI). Sem prazo no arquivo, nada.
@@ -572,6 +576,7 @@ fn build_row_with(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_co
                 } else if engine.cliproxy_binding.is_some() || engine.cliproxy_accounts.is_some() {
                     subtitle.push(muted(engine.cliproxy_binding_error.clone().unwrap_or_else(|| crate::i18n::tr_shared("cliproxy_no_bound_account", &[]))));
                 }
+                subtitle.extend(engine.cliproxy_warning.clone().map(|text| (text, Tone::Warn)));
                 if has_kimi_copy { subtitle.push(muted(tr("accounts_kimi_copy"))); }
                 if !engine.model.is_empty() { chips.push(engine.model.clone()); }
                 chips.extend(engine.context_window.map(|n| format!("{}k", (n as f64 / 1000.).round())));
@@ -902,7 +907,7 @@ impl Hangar {
                         let tag = active_tags.and_then(|t| t.accounts.get(&c.id)).map(|b| b.name.clone());
                         let name = tag
                             .or_else(|| c.alias.clone().filter(|a| !a.is_empty()))
-                            .or_else(|| c.login.as_ref().and_then(|l| l.email.clone()).filter(|e| !e.is_empty()))
+                            .or_else(|| c.known_email().filter(|_| c.logged_in() == Some(true)))
                             .unwrap_or_else(|| c.name.clone());
                         let (mut window_label, mut pct_7d, mut reset_days, mut note) = ("7d".to_owned(), None, None, None);
                         match built.quota {
@@ -1879,6 +1884,16 @@ mod tests {
     }
 
     #[test]
+    fn a_proxy_account_left_out_shows_on_the_model_that_still_works() {
+        let engine: Engine = serde_json::from_value(json!({"base_url": "http://127.0.0.1:8317", "model": "gpt-6.1-sol",
+            "cliproxy_accounts": [], "cliproxy_warning": "conta-x: JSON inválido"})).unwrap();
+        let row = build_row(&credential(json!({"id": "chave:gpt", "tipo": "chave", "nome": "gpt"})), &HashMap::from([("gpt".to_owned(), engine)]), false, 0.);
+        let (line, marks) = row.subtitle;
+        assert!(marks.iter().any(|(range, tone)| &line[range.clone()] == "conta-x: JSON inválido" && *tone == Tone::Warn));
+        assert!(row.edit.is_some());
+    }
+
+    #[test]
     fn proxy_targets_use_exact_credential_ids_and_never_unlisted_accounts() {
         let session = crate::api::dto::SessionInfo { provider: "claude".into(), engine: Some("proxy".into()),
             engine_account: Some("default".into()), conta: Some("codex:/first".into()), ..Default::default() };
@@ -1981,6 +1996,16 @@ mod tests {
         assert!(Filter::Other.holds(&rows[3]) && !Filter::Claude.holds(&rows[3]) && Filter::All.holds(&rows[3]));
         assert_eq!(rows[0].email.as_deref(), Some("Rafael@exemplo.com"));
         assert!(!rows[0].subtitle.0.contains("Rafael@exemplo.com") && !rows[0].subtitle.0.starts_with("Claude"));
+    }
+
+    #[test]
+    fn signed_out_account_shows_its_last_email_only_when_connecting() {
+        let account = |email: Option<&str>| credential(json!({"id": "claude:/h/.claude-b", "tipo": "claude", "nome": "b",
+            "login": {"estado": "ok", "loggedIn": false, "email": email}}));
+        let known = account(Some("b@exemplo.com"));
+        assert_eq!(build_row(&known, &HashMap::new(), false, 0.).email, None);
+        assert_eq!(known.known_email().as_deref(), Some("b@exemplo.com"));
+        assert_eq!(account(None).known_email(), None);
     }
 
     #[test]

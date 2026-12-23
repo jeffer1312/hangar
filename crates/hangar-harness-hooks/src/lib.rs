@@ -281,7 +281,9 @@ pub const MARKER_HOOKS: &[(&str, &str, &[&str], &[&str], Option<&str>)] = &[
         Some("AskUserQuestion"),
     ),
 ];
-const GUARD_MATCHER: &str = "Bash|PowerShell|Read|Grep";
+/// Os conectores da conta e o controle da tela entram pelo modo noite: não passam pelo MCP do Hangar. Um nome por `|`,
+/// sem âncora: o adaptador do Pi separa por ele.
+pub const GUARD_MATCHER: &str = "Bash|PowerShell|Read|Grep|mcp__claude_ai_.*|mcp__hangar-computer-control__.*";
 
 /// `"<programa>" <subcomando>` com o sufixo que impede o hook de barrar o agente: em `SessionStart` e
 /// `UserPromptSubmit`, onde o stdout chega ao modelo, a falha vira um aviso para ele contar ao usuário.

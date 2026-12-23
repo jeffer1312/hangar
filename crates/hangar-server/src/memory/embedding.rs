@@ -3,14 +3,17 @@ mod openrouter;
 mod search;
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::{FutureExt, future::BoxFuture};
 use hangar_memory::Error;
 use hangar_memory::semantic::{self, PROFILE};
 use hangar_memory::settings::{self, SemanticGrant};
 use hangar_memory::store::{Stamp, Store};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 
@@ -30,7 +33,7 @@ struct Sending {
 
 struct Block {
     error: Failure,
-    until: Option<Instant>,
+    until: Instant,
     version: Version,
 }
 
@@ -43,6 +46,7 @@ struct StatusKey {
     paused: bool,
     available: bool,
     blocked: Option<Failure>,
+    failing: Option<Failing>,
 }
 
 pub(crate) struct Service {
@@ -116,22 +120,23 @@ impl Service {
 
     fn remember(&self, grant: &SemanticGrant, failure: Failure, version: Version) {
         let delay = match failure {
-            Failure::InvalidKey => Some(3600),
-            Failure::Quota => Some(600),
-            Failure::Unavailable => Some(60),
-            Failure::Rejected | Failure::Unconfirmed => None,
+            Failure::InvalidKey => 3600,
+            Failure::Quota => 600,
+            Failure::Unavailable => 60,
+            // A espera do lote sem resposta ou recusado fica na marca em disco.
+            Failure::Rejected(_) | Failure::Unconfirmed => return,
         };
         let mut errors = self
             .failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        errors.retain(|_, block| block.until.is_none_or(|until| until > Instant::now()));
+        errors.retain(|_, block| block.until > Instant::now());
         errors.insert(
             grant.nonce.clone(),
             Block {
                 error: failure,
                 version,
-                until: delay.map(|seconds| Instant::now() + Duration::from_secs(seconds)),
+                until: Instant::now() + Duration::from_secs(delay),
             },
         );
     }
@@ -141,7 +146,7 @@ impl Service {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&grant.nonce)
-            .filter(|block| block.until.is_none_or(|deadline| deadline > Instant::now()))
+            .filter(|block| block.until > Instant::now())
             .map(|block| block.error)
     }
 }
@@ -221,8 +226,68 @@ pub(super) async fn available(st: &AppState) -> bool {
     key(st).await.is_some()
 }
 
-// Um lote sem recibo pode ter sido cobrado. A suspensão acompanha a autorização até nova escolha.
-fn suspended(st: &AppState, grant: &SemanticGrant) -> std::path::PathBuf {
+/// Segundos até a próxima tentativa, conforme as falhas seguidas.
+const WAITS: [i64; 4] = [5 * 60, 15 * 60, 3600, 6 * 3600];
+/// Com menos falhas seguidas que isto o projeto ainda aparece como preparando.
+const SUSPENDED_AFTER: u32 = 3;
+/// Recusas seguidas antes de a nota sozinha no lote ficar de fora.
+const SKIP_AFTER: u32 = 3;
+const PROBE: &str = "Hangar";
+
+/// O que a falha do lote de um projeto deixa em disco, para a nova tentativa sobreviver a um
+/// reinício. O sucesso apaga.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Marker {
+    /// Lotes seguidos sem resposta ou recusados.
+    attempts: u32,
+    /// Recusas seguidas de `refused_text` sozinho no lote: num lote maior a culpa não é de uma nota.
+    refused: u32,
+    /// Hash do texto recusado sozinho; outro texto, ou a nota editada, recomeça a contagem.
+    refused_text: Option<String>,
+    /// Segundos desde 1970.
+    retry_at: i64,
+    /// Textos no próximo lote; `None` = o lote inteiro.
+    limit: Option<usize>,
+}
+
+impl Marker {
+    fn read(path: &Path) -> Option<Self> {
+        let bytes = match std::fs::read(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            other => other.unwrap_or_default(),
+        };
+        // A marca vazia é da versão que suspendia para sempre: vale uma falha e já pode tentar.
+        Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| Self {
+            attempts: 1,
+            ..Self::default()
+        }))
+    }
+
+    fn write(&self, path: &Path) -> Result<(), Error> {
+        let data = serde_json::to_vec(self).map_err(|_| Error::Unavailable)?;
+        Ok(hangar_core::fs::atomic_write(path, &data)?)
+    }
+
+    /// O lote que vai sair já conta como sem resposta: se o processo cair, a marca está certa.
+    fn sending(&self, now: i64) -> Self {
+        let attempts = self.attempts.saturating_add(1);
+        Self {
+            attempts,
+            refused: 0,
+            refused_text: None,
+            retry_at: now + WAITS[(attempts as usize - 1).min(WAITS.len() - 1)],
+            limit: self.limit,
+        }
+    }
+
+    // O teto cobre o relógio que andou para trás depois da marca.
+    fn waiting(&self, now: i64) -> bool {
+        self.retry_at > now && self.retry_at - now <= WAITS[WAITS.len() - 1]
+    }
+}
+
+fn marker_path(st: &AppState, grant: &SemanticGrant) -> PathBuf {
     st.hangar_dir.join("memory").join(format!(
         "unconfirmed-{}",
         hangar_core::ids::sha256_hex(grant.nonce.as_bytes())
@@ -231,10 +296,13 @@ fn suspended(st: &AppState, grant: &SemanticGrant) -> std::path::PathBuf {
 
 struct Receipt {
     active: Arc<Mutex<Option<String>>>,
-    path: std::path::PathBuf,
+    path: PathBuf,
+    before: Option<Marker>,
+    marker: Marker,
 }
 
 impl Receipt {
+    // Quem chama segura a trava da memória, então a marca vencida só tem um novo dono.
     fn reserve(st: &AppState, grant: &SemanticGrant) -> Result<Self, Error> {
         let mut active = st
             .embeddings
@@ -244,28 +312,57 @@ impl Receipt {
         if active.is_some() {
             return Err(Error::Conflict);
         }
-        let path = suspended(st, grant);
-        let file = std::fs::File::create_new(&path)?;
-        if let Err(error) = file.sync_all() {
-            drop(file);
-            let _ = std::fs::remove_file(&path);
-            return Err(error.into());
+        let path = marker_path(st, grant);
+        let before = Marker::read(&path);
+        let now = Utc::now().timestamp();
+        if before.as_ref().is_some_and(|marker| marker.waiting(now)) {
+            return Err(Error::Conflict);
         }
+        let marker = before.clone().unwrap_or_default().sending(now);
+        marker.write(&path)?;
         *active = Some(grant.nonce.clone());
         Ok(Self {
             active: st.embeddings.active_batch.clone(),
             path,
+            before,
+            marker,
         })
     }
 
     fn finish(self) -> Result<(), Error> {
-        Ok(std::fs::remove_file(&self.path)?)
+        settings::remove_if_present(&self.path)
+    }
+
+    /// Chave, cota ou provedor fora do ar não contam: a marca volta ao que era.
+    fn restore(self) -> Result<(), Error> {
+        match &self.before {
+            Some(before) => before.write(&self.path),
+            None => settings::remove_if_present(&self.path),
+        }
+    }
+
+    /// Lote recusado: o próximo leva metade dos textos, até a nota ruim ficar sozinha.
+    fn refuse(&mut self, batch: &[semantic::Unit]) -> Result<(), Error> {
+        if let [alone] = batch {
+            let before = self
+                .before
+                .as_ref()
+                .filter(|before| before.refused_text.as_ref() == Some(&alone.hash))
+                .map_or(0, |before| before.refused);
+            self.marker.refused = before + 1;
+            self.marker.refused_text = Some(alone.hash.clone());
+        } else {
+            self.marker.limit = Some(batch.len() / 2);
+            // Um lote menor é outro pedido: não herda a espera longa.
+            self.marker.retry_at = Utc::now().timestamp() + WAITS[0];
+        }
+        self.marker.write(&self.path)
     }
 }
 
 impl Drop for Receipt {
     fn drop(&mut self) {
-        // Cancelamento ou desligamento deixa a marca no disco para impedir nova cobrança.
+        // Cancelamento ou desligamento deixa a marca no disco, que vence e libera nova tentativa.
         self.active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -274,15 +371,45 @@ impl Drop for Receipt {
 }
 
 fn blocked(st: &AppState, grant: &SemanticGrant) -> Option<Failure> {
-    st.embeddings.blocked(grant).or_else(|| {
-        let active = st
-            .embeddings
-            .active_batch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (active.as_ref() != Some(&grant.nonce) && suspended(st, grant).try_exists().unwrap_or(true))
-            .then_some(Failure::Unconfirmed)
+    st.embeddings.blocked(grant)
+}
+
+fn waiting(st: &AppState, grant: &SemanticGrant) -> bool {
+    Marker::read(&marker_path(st, grant))
+        .is_some_and(|marker| marker.waiting(Utc::now().timestamp()))
+}
+
+/// Falhas seguidas do projeto e quando ele tenta de novo, para o estado mostrado ao dono.
+#[derive(Clone, PartialEq, Eq)]
+struct Failing {
+    failures: u32,
+    retry_at: Option<i64>,
+}
+
+fn failing(st: &AppState, grant: &SemanticGrant) -> Option<Failing> {
+    let sending = st
+        .embeddings
+        .active_batch
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        == Some(&grant.nonce);
+    let marker = Marker::read(&marker_path(st, grant))?;
+    // O lote em envio já está na conta da marca, mas ainda não falhou.
+    let failures = marker.attempts.saturating_sub(u32::from(sending));
+    (failures > 0).then(|| Failing {
+        failures,
+        retry_at: (!sending && marker.waiting(Utc::now().timestamp())).then_some(marker.retry_at),
     })
+}
+
+/// O próximo lote, no tamanho que a última recusa deixou.
+fn next_plan(st: &AppState, store: &Store, grant: &SemanticGrant) -> Result<semantic::Plan, Error> {
+    let mut plan = semantic::plan(store)?;
+    if let Some(limit) = Marker::read(&marker_path(st, grant)).and_then(|marker| marker.limit) {
+        plan.batch.truncate(limit.max(1));
+    }
+    Ok(plan)
 }
 
 fn active_consent(id: &str, grant: &SemanticGrant) -> String {
@@ -312,6 +439,7 @@ pub(super) fn status(st: &AppState, store: &Store, available: bool) -> Result<Va
     let grant = grant.as_ref();
     let paused = settings::paused(&st.hangar_dir.join("memory"), id);
     let (mut total, mut indexed) = (0, 0);
+    let mut retry_at = None;
     let state = match grant {
         Some(_) if paused => "paused",
         Some(_) if !available => "no_key",
@@ -319,12 +447,16 @@ pub(super) fn status(st: &AppState, store: &Store, available: bool) -> Result<Va
             Ok(plan) => {
                 total = plan.total;
                 indexed = plan.indexed;
+                // Índice completo não tem lote para falhar: a marca que sobrou não conta.
+                let failing = failing(st, grant).filter(|_| !plan.ready);
+                retry_at = failing.as_ref().and_then(|failing| failing.retry_at);
+                let suspended = failing.is_some_and(|f| f.failures >= SUSPENDED_AFTER);
                 match blocked(st, grant) {
                     Some(Failure::InvalidKey) => "invalid_key",
                     Some(Failure::Quota) => "quota",
-                    Some(Failure::Unavailable) => "unavailable",
-                    Some(Failure::Rejected | Failure::Unconfirmed) => "suspended",
+                    Some(_) => "unavailable",
                     None if plan.ready => "ready",
+                    None if suspended => "suspended",
                     None => "indexing",
                 }
             }
@@ -336,10 +468,12 @@ pub(super) fn status(st: &AppState, store: &Store, available: bool) -> Result<Va
     let consent = grant
         .map(|grant| active_consent(id, grant))
         .unwrap_or_default();
-    Ok(
-        json!({"enabled":grant.is_some(),"available":available,"state":state,
-        "total":total,"indexed":indexed,"profile":PROFILE,"consent_id":consent}),
-    )
+    let mut status = json!({"enabled":grant.is_some(),"available":available,"state":state,
+        "total":total,"indexed":indexed,"profile":PROFILE,"consent_id":consent});
+    if let Some(at) = retry_at.and_then(|at| DateTime::from_timestamp(at, 0)) {
+        status["retry_at"] = json!(at.to_rfc3339_opts(SecondsFormat::Secs, true));
+    }
+    Ok(status)
 }
 
 pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, available: bool) {
@@ -375,6 +509,7 @@ pub(super) fn attach_status_with(
         paused: settings::paused(&st.hangar_dir.join("memory"), id),
         available,
         blocked: grant.and_then(|g| blocked(st, g)),
+        failing: grant.and_then(|g| failing(st, g)),
     };
     if let Some((cached_key, cached_val)) = st
         .embeddings
@@ -422,6 +557,8 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         let mut busy: Option<HashSet<String>> = None;
         // Os passes rápidos não adiam para sempre um projeto que saiu de um bloqueio vencido.
         let mut full_pass = Instant::now();
+        // O defeito local (índice que não abre) não tem marca de espera e volta a cada passe: um aviso basta.
+        let mut stuck: HashSet<String> = HashSet::new();
         loop {
             let woken = tokio::select! {
                 _ = tokio::time::sleep(wait) => false,
@@ -450,16 +587,26 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 if only.as_ref().is_some_and(|ids| !ids.contains(&id)) {
                     continue;
                 }
+                // Um aviso de mudança passa pela espera: apagar a nota ruim pode completar o índice.
                 if grant.profile != PROFILE
-                    || matches!(
-                        blocked(&st, &grant),
-                        Some(failure) if !matches!(failure, Failure::InvalidKey | Failure::Quota)
-                    )
+                    || blocked(&st, &grant) == Some(Failure::Unavailable)
+                    || (!woken && waiting(&st, &grant))
                 {
                     continue;
                 }
-                if matches!(advance(&st, config.generation, &id, &grant).await, Ok(true)) {
-                    next.insert(id);
+                match advance(&st, config.generation, &id, &grant).await {
+                    Ok(more) => {
+                        stuck.remove(&id);
+                        if more {
+                            next.insert(id);
+                        }
+                    }
+                    Err(Error::Disabled | Error::Conflict) => {}
+                    Err(error) => {
+                        if stuck.insert(id.clone()) {
+                            tracing::warn!(code = "memory_embedding_unavailable", project = %id, ?error, "a busca pelo sentido de um projeto não avançou");
+                        }
+                    }
                 }
             }
             if !next.is_empty() {
@@ -495,6 +642,24 @@ fn with_project<T>(
     })
 }
 
+/// [with_project] fora da thread assíncrona.
+async fn in_project<T: Send + 'static>(
+    st: &Arc<AppState>,
+    generation: u64,
+    id: &str,
+    grant: &SemanticGrant,
+    action: impl FnOnce(&AppState, &Store, &SemanticGrant) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    let (state, project, permit) = (st.clone(), id.to_owned(), grant.clone());
+    tokio::task::spawn_blocking(move || {
+        with_project(&state, generation, &project, &permit, |store| {
+            action(&state, store, &permit)
+        })
+    })
+    .await
+    .unwrap_or(Err(Error::Unavailable))
+}
+
 async fn advance(
     st: &Arc<AppState>,
     generation: u64,
@@ -511,44 +676,57 @@ async fn advance(
     if !valid(st, generation, id, grant) {
         return Err(Error::Disabled);
     }
-    let state = st.clone();
-    let project = id.to_owned();
-    let permit = grant.clone();
-    let plan = tokio::task::spawn_blocking(move || {
-        with_project(&state, generation, &project, &permit, |store| {
-            if !valid(&state, generation, &project, &permit) {
-                return Err(Error::Disabled);
-            }
-            semantic::plan(store)
-        })
+    let plan = in_project(st, generation, id, grant, move |st, store, grant| {
+        if !valid(st, generation, store.project_id()?, grant) {
+            return Err(Error::Disabled);
+        }
+        next_plan(st, store, grant)
     })
-    .await
-    .map_err(|_| Error::Unavailable)??;
-    if plan.ready || plan.batch.is_empty() {
+    .await?;
+    if plan.ready {
+        settings::remove_if_present(&marker_path(st, grant))?;
         return Ok(false);
     }
+    if plan.batch.is_empty() {
+        return Ok(false);
+    }
+    if waiting(st, grant) {
+        return Err(Error::Disabled);
+    }
     let credential = key(st).await.ok_or(Error::Disabled)?;
-    let state = st.clone();
-    let project = id.to_owned();
-    let permit = grant.clone();
-    let (plan, receipt, sending) = tokio::task::spawn_blocking(move || {
-        with_project(&state, generation, &project, &permit, |store| {
-            admit(&state, store, generation, &permit, plan, credential)
+    let (plan, mut receipt, sending) =
+        in_project(st, generation, id, grant, move |st, store, grant| {
+            admit(st, store, generation, grant, plan, credential)
         })
-    })
-    .await
-    .map_err(|_| Error::Unavailable)??;
+        .await?;
     let vectors = match sending.response.await {
         Ok(values) => values,
         Err(failure) => {
             st.embeddings.remember(grant, failure, sending.version);
-            if matches!(failure, Failure::Unconfirmed | Failure::Rejected) {
-                tracing::warn!(
-                    failure = ?failure,
-                    "busca pelo sentido suspensa após falha sem confirmação no lote"
-                );
-            } else {
-                receipt.finish()?;
+            let sent = plan.batch.len();
+            tracing::warn!(
+                project = id,
+                failure = ?failure,
+                attempt = receipt.marker.attempts,
+                inputs = sent,
+                "lote da busca pelo sentido falhou e será tentado de novo"
+            );
+            match failure {
+                Failure::Rejected(status) => {
+                    receipt.refuse(&plan.batch)?;
+                    if sent == 1
+                        && receipt.marker.refused >= SKIP_AFTER
+                        && valid(st, generation, id, grant)
+                        && provider_accepts(st).await
+                    {
+                        skip(st, generation, id, grant, plan, status).await?;
+                        receipt.finish()?;
+                        return Ok(true);
+                    }
+                }
+                // A marca gravada antes do envio já vale como falha sem resposta.
+                Failure::Unconfirmed => {}
+                Failure::InvalidKey | Failure::Quota | Failure::Unavailable => receipt.restore()?,
             }
             if failure == Failure::Unavailable {
                 diagnostic(st);
@@ -556,23 +734,64 @@ async fn advance(
             return Err(Error::Unavailable);
         }
     };
-    let state = st.clone();
-    let project = id.to_owned();
-    let permit = grant.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        with_project(&state, generation, &project, &permit, |store| {
-            semantic::apply(store, &plan, vectors)
-        })
+    let saved = in_project(st, generation, id, grant, move |_, store, _| {
+        semantic::apply(store, &plan, vectors)
     })
-    .await
-    .unwrap_or(Err(Error::Unavailable));
+    .await;
     if matches!(saved, Ok(()) | Err(Error::Conflict)) {
         receipt.finish()?;
     } else if let Err(error) = &saved {
-        tracing::warn!(?error, "busca pelo sentido suspensa ao gravar embeddings do lote");
+        tracing::warn!(
+            ?error,
+            project = id,
+            attempt = receipt.marker.attempts,
+            "lote da busca pelo sentido não foi gravado e será tentado de novo"
+        );
     }
     saved?;
     Ok(true)
+}
+
+/// Só a nota leva a culpa se o provedor aceita outro texto: numa pane dele, nenhuma fica de fora.
+async fn provider_accepts(st: &AppState) -> bool {
+    let Some(credential) = key(st).await else {
+        return false;
+    };
+    let sending = st
+        .embeddings
+        .start(credential, vec![PROBE.into()], Duration::from_secs(35));
+    sending.response.await.is_ok()
+}
+
+async fn skip(
+    st: &Arc<AppState>,
+    generation: u64,
+    id: &str,
+    grant: &SemanticGrant,
+    plan: semantic::Plan,
+    status: u16,
+) -> Result<(), Error> {
+    let skipped = in_project(st, generation, id, grant, move |_, store, _| {
+        semantic::skip(store, &plan.batch[0], status)
+    })
+    .await;
+    match skipped {
+        Ok(notes) => {
+            for (note, revision) in notes {
+                tracing::warn!(
+                    project = id,
+                    note = %note,
+                    revision,
+                    status,
+                    "nota recusada pelo provedor fica fora da busca pelo sentido até ser editada"
+                );
+            }
+            Ok(())
+        }
+        // A nota mudou durante o envio: a revisão nova entra no próximo lote.
+        Err(Error::Conflict) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn admit(
@@ -586,7 +805,7 @@ fn admit(
     if !valid(st, generation, store.project_id()?, grant) {
         return Err(Error::Disabled);
     }
-    let current = semantic::plan(store)?;
+    let current = next_plan(st, store, grant)?;
     if current.ready || current.fingerprint != plan.fingerprint || current.batch != plan.batch {
         return Err(Error::Conflict);
     }

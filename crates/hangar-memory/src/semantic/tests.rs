@@ -135,6 +135,41 @@ fn memory_embedding_stages_bounded_batches_without_replacing_active_vectors() {
 }
 
 #[test]
+fn memory_embedding_skips_only_the_refused_note_until_it_is_edited() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "recusada")).unwrap();
+    store.save(draft("b", 0, "aceita")).unwrap();
+    let work = plan(&store).unwrap();
+    assert_eq!(work.batch[0].text, "# Nota\nrecusada");
+    assert_eq!(skip(&store, &work.batch[0], 400).unwrap(), [("a".to_owned(), 1)]);
+    let rest = plan(&store).unwrap();
+    assert_eq!((rest.total, rest.batch.len()), (1, 1));
+    apply(&store, &rest, vec![vector(1., 0.)]).unwrap();
+    assert!(plan(&store).unwrap().ready);
+    assert_eq!(rank(&store, &vector(1., 0.), 5).unwrap(), ["b"]);
+    let db = rusqlite::Connection::open(dir.path().join(".hangar/vectors.sqlite3")).unwrap();
+    let rows = || -> Vec<(String, i64, i64)> {
+        db.prepare("SELECT id,revision,status FROM skipped")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(rows(), [("a".to_owned(), 1, 400)]);
+
+    // Outra nota nova não traz a recusada de volta; a edição dela traz.
+    store.save(draft("c", 0, "nova")).unwrap();
+    assert_eq!(plan(&store).unwrap().batch.len(), 1);
+    store.save(draft("a", 1, "corrigida")).unwrap();
+    let edited = plan(&store).unwrap();
+    assert!(edited.batch.iter().any(|unit| unit.text == "# Nota\ncorrigida"));
+    assert!(rows().is_empty());
+    assert!(matches!(skip(&store, &work.batch[0], 400), Err(Error::Conflict)));
+}
+
+#[test]
 fn memory_embedding_keeps_tail_and_utf8_boundaries_in_long_notes() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -187,16 +222,25 @@ fn memory_embedding_rejects_another_profile_and_rebuilds_only_damaged_vectors() 
 }
 
 #[test]
-fn memory_embedding_refuses_changed_revision_metadata_before_sending() {
+fn memory_embedding_leaves_out_a_note_with_changed_revision_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     store.save(draft("a", 0, "alfa")).unwrap();
     let pending = plan(&store).unwrap();
+    store.save(draft("b", 0, "beta")).unwrap();
     let revision = dir.path().join("a.md");
     let markdown = std::fs::read_to_string(&revision).unwrap();
-    std::fs::write(revision, markdown.replace("revision: 1", "revision: 100")).unwrap();
-    assert!(apply(&store, &pending, vec![vector(1., 0.)]).is_err());
-    assert!(plan(&store).is_err());
+    std::fs::write(&revision, markdown.replace("revision: 1", "revision: 100")).unwrap();
+    assert!(matches!(
+        apply(&store, &pending, vec![vector(1., 0.)]),
+        Err(Error::Conflict)
+    ));
+    let rest = plan(&store).unwrap();
+    assert_eq!((rest.total, rest.batch.len()), (1, 1));
+    assert_eq!(rest.batch[0].text, "# Nota\nbeta");
+
+    std::fs::write(&revision, markdown).unwrap();
+    assert_eq!(plan(&store).unwrap().total, 2);
 }
 
 #[cfg(unix)]

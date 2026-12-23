@@ -124,7 +124,12 @@ impl IntegrationsPage {
                 .child(list)
                 .children(detail)
         };
-        div().flex().flex_col().gap_2().child(head).child(body).into_any_element()
+        let left_out = (!self.left_out.is_empty()).then(|| {
+            settings_alert_banner(theme::Alert::Warning, tr_shared("integrations_found_unreadable", &[("files", &self.left_out.join(", "))]))
+                .id("integrations-mine-unreadable")
+                .role(Role::Status)
+        });
+        div().flex().flex_col().gap_2().child(head).children(left_out).child(body).into_any_element()
     }
 
     /// O "+ Adicionar serviço" do fim da lista: rola até o catálogo.
@@ -147,7 +152,7 @@ impl IntegrationsPage {
         let id = item.id.clone();
         let (sub, sub_color) = match item.status {
             // O mesmo nome do estado que o detalhe mostra.
-            IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error => {
+            IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error | IntegrationStatus::Unknown => {
                 status_presentation(item.status)
             }
             IntegrationStatus::Disabled => (
@@ -273,10 +278,13 @@ impl IntegrationsPage {
                         .child(hint),
                 )
             })
-            .child(self.render_policy(item, wide, cx))
-            .child(self.render_tools(item, cx))
-            .child(self.render_where(item, cx))
-            .child(self.render_share(item, cx))
+            // Sem configuração legível não há o que ajustar: ficam o motivo e o Remover.
+            .when(item.transport != Transport::Unreadable, |el| {
+                el.child(self.render_policy(item, wide, cx))
+                    .child(self.render_tools(item, cx))
+                    .child(self.render_where(item, cx))
+                    .child(self.render_share(item, cx))
+            })
             .child(self.render_footer(item, cx))
     }
 
@@ -324,7 +332,7 @@ impl IntegrationsPage {
                             .child(div().min_w_0().truncate().child(item.account_line())),
                     ),
             )
-            .child(
+            .children((item.transport != Transport::Unreadable).then(|| {
                 div()
                     .flex()
                     .items_center()
@@ -333,8 +341,8 @@ impl IntegrationsPage {
                         if on { "integrations_on" } else { "integrations_status_disabled" },
                         &[],
                     )))
-                    .child(switch),
-            )
+                    .child(switch)
+            }))
     }
 
     /// A caixa do que parou: o que houve em palavras da pessoa, o erro cru recolhido e os consertos.
@@ -788,6 +796,7 @@ impl IntegrationsPage {
         let testing = self.testing.contains(&id);
         let locked = self.locked(&id);
         let unknown = item.is_unknown();
+        let readable = item.transport != Transport::Unreadable;
         let test_id = id.clone();
         let test = Button::new(SharedString::from(format!("integrations-test-{id}")))
             .outline()
@@ -855,10 +864,10 @@ impl IntegrationsPage {
             .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .child(test)
+            .children(readable.then_some(test))
             .children(oauth)
             .children(token)
-            .child(edit)
+            .children(readable.then_some(edit))
             .child(div().flex_1())
             .child(remove)
     }

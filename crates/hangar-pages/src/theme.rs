@@ -3,26 +3,32 @@ use super::store::PageMeta;
 use regex::Regex;
 use std::sync::LazyLock;
 
-const DARK: &str = "--background:transparent;--foreground:#d2cbcd;--muted-foreground:#8d8489;--surface:#1a171a;\
+const DARK: &str = "--background:#100e11;--foreground:#d2cbcd;--muted-foreground:#8d8489;--surface:#1a171a;\
 --border:rgba(255,248,244,0.12);--accent:#7c87e8;--accent-foreground:#ffffff;--danger:#ff453a;--warning:#ff9f0a;\
---success:#34c759;--info:#5b9cf5;--code-background:#100e11;--chart-1:#7c87e8;--chart-2:#d95926;--chart-3:#199e70;\
---chart-4:#c98500;--chart-5:#b07ce8;--chart-6:#e8607c;--destructive-foreground:#100e11;--warning-foreground:#100e11;\
+--success:#34c759;--info:#5b9cf5;--code-background:#100e11;--chart-1:#7c87e8;--chart-2:#2dd4bf;--chart-3:#fbbf24;\
+--chart-4:#c084fc;--chart-5:#fb7185;--chart-6:#a3e635;--destructive-foreground:#100e11;--warning-foreground:#100e11;\
 --success-foreground:#100e11;--info-foreground:#100e11;";
-const LIGHT: &str = "--background:transparent;--foreground:#221d1b;--muted-foreground:#6f6660;--surface:#fffdfa;\
+const LIGHT: &str = "--background:#f8f6f2;--foreground:#221d1b;--muted-foreground:#6f6660;--surface:#fffdfa;\
 --border:rgba(50,40,35,0.14);--accent:#5b6ad0;--accent-foreground:#ffffff;--danger:#b3251c;--warning:#7a5408;\
---success:#146c30;--info:#2f6fd6;--code-background:#f8f6f2;--chart-1:#5b6ad0;--chart-2:#eb6834;--chart-3:#1baf7a;\
---chart-4:#eda100;--chart-5:#8a4fd0;--chart-6:#c93d62;--destructive-foreground:#ffffff;--warning-foreground:#ffffff;\
+--success:#146c30;--info:#2f6fd6;--code-background:#f8f6f2;--chart-1:#5b6ad0;--chart-2:#0d9488;--chart-3:#d97706;\
+--chart-4:#9333ea;--chart-5:#e11d48;--chart-6:#65a30d;--destructive-foreground:#ffffff;--warning-foreground:#ffffff;\
 --success-foreground:#ffffff;--info-foreground:#ffffff;";
 const COMMON: &str = "--radius:10px;--font-sans:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",system-ui,sans-serif;\
 --font-mono:\"JetBrains Mono\",ui-monospace,\"SF Mono\",monospace;";
-const BASE: &str = "html{background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-sans);\
-scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}";
+/// Sem cor de fundo: a conversa aparece atrás, e o `--background` fica sendo cor de verdade, que a página usa em texto.
+/// A página que pinta o `html`/`body` com ele ganha a marca `data-hangar-bare` da ponte e também deixa a conversa aparecer.
+/// Os 8 px dos lados são folga para sombra, contorno de foco e canto de cartão não saírem cortados. Só dos lados: em
+/// cima e embaixo eles somavam a um `body` de `100vh`, e a moldura crescia sozinha até o teto.
+const BASE: &str = "html{color:var(--foreground);font:var(--font-size,14px)/var(--line-height,1.5) var(--font-sans);\
+padding:0 8px;box-sizing:border-box;-webkit-font-smoothing:antialiased;scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}\
+html[data-hangar-bare],body[data-hangar-bare]{background-color:transparent}";
 /// Nomes comuns de tema de componente, derivados das cores-base: seguem o tema do app e a troca dele. Especificidade
 /// zero: a página e o cliente sobrescrevem. O `-foreground` de cada cor de estado é o texto sobre ela e mora nos
 /// esquemas (escuro sobre as cores claras do tema escuro, branco sobre as escuras do claro); sobre a superfície suave o
-/// texto é a própria cor.
-const DERIVED: &str = ":where(:root){--muted:var(--surface);--card:var(--surface);--card-foreground:var(--foreground);\
---popover:var(--surface);--popover-foreground:var(--foreground);--secondary:var(--surface);\
+/// texto é a própria cor. `--muted` e `--secondary` ficam um tom acima da caixa: iguais a ela, a barra de gráfico e o
+/// quadro dentro de um cartão sumiam.
+const DERIVED: &str = ":where(:root){--muted:color-mix(in srgb,var(--foreground) 7%,var(--surface));--card:var(--surface);--card-foreground:var(--foreground);\
+--popover:var(--surface);--popover-foreground:var(--foreground);--secondary:var(--muted);\
 --secondary-foreground:var(--foreground);--input:var(--border);--ring:var(--accent);--primary:var(--accent);\
 --primary-foreground:var(--accent-foreground);--accent-surface:color-mix(in srgb,var(--accent) 14%,transparent);\
 --accent-surface-foreground:var(--foreground);--destructive:var(--danger);\
@@ -35,7 +41,8 @@ const DERIVED: &str = ":where(:root){--muted:var(--surface);--card:var(--surface
 /// formulário navegaria a moldura para fora da página; `method="dialog"` só fecha o próprio `<dialog>`. A janela o ouve
 /// primeiro, mas só cancela no fim (ou quando a página para a propagação): cancelado antes, `defaultPrevented` faria a
 /// biblioteca de formulário da página desistir do envio dela. `form.submit()` não dispara o evento e vira nada. No app
-/// nativo a cópia vai direto ao app: o Chromium sem janela tem área de transferência própria e o original "daria certo" lá.
+/// nativo, onde a conversa é que rola, `ui/reveal` diz a ela que parte da página mostrar (link para seção, foco,
+/// `scrollIntoView`), e a cópia vai direto ao app: o Chromium sem janela tem área de transferência própria e o original "daria certo" lá.
 const HOST: &str = r#"(()=>{const send=m=>{const s=JSON.stringify(m);if(window.hangarHost)window.hangarHost(s);
 else if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(s);else if(window.parent!==window)window.parent.postMessage(m,"*")};
 const mem=()=>{const m=new Map(),api={get length(){return m.size},key:i=>{const k=[...m.keys()][i];return k===undefined?null:k},
@@ -58,17 +65,30 @@ const cb=navigator.clipboard,direct=t=>{ask(t);return Promise.resolve()};
 if(cb&&cb.writeText){const w=cb.writeText.bind(cb);try{Object.defineProperty(cb,"writeText",{configurable:true,value:window.hangarHost?direct:t=>w(t).catch(()=>ask(t))})}catch(_){}}
 else try{Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:direct}})}catch(_){}
 const ask=t=>send({jsonrpc:"2.0",method:"ui/copy",params:{text:String(t)}});
-let last=0;const size=()=>{const d=document.documentElement,b=document.body;if(!d)return;
+let last=0,inner=innerHeight;const size=()=>{const d=document.documentElement,b=document.body;if(!d)return;
 const h=Math.ceil(d.scrollHeight>d.clientHeight?d.scrollHeight:Math.max(d.getBoundingClientRect().height,b?b.getBoundingClientRect().height:0));
-if(h!==last){last=h;send({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height:h}})}};
+const viewport=innerHeight!==inner;inner=innerHeight;
+if(h!==last){last=h;send({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height:h,viewport}})}};
 const watch=()=>{const r=new ResizeObserver(size);r.observe(document.documentElement);if(document.body)r.observe(document.body);size()};
-document.readyState==="loading"?document.addEventListener("DOMContentLoaded",watch):watch();addEventListener("load",size);
+document.readyState==="loading"?document.addEventListener("DOMContentLoaded",watch):watch();addEventListener("load",size);addEventListener("resize",size);
 document.addEventListener("click",e=>{if(!e.isTrusted)return;const a=e.target.closest&&e.target.closest("a[href]");if(!a)return;
 const u=a.href;if(!/^https?:/i.test(u))return;e.preventDefault();
 send({jsonrpc:"2.0",method:"ui/open-link",params:{url:u,ctrlKey:e.ctrlKey,metaKey:e.metaKey}})},true);
+const reveal=(e,start)=>{const r=e.getBoundingClientRect(),y=scrollY,top=Math.max(0,r.top+y);
+send({jsonrpc:"2.0",method:"ui/reveal",params:{top,bottom:Math.max(0,r.bottom+y),start,scroll:start?Math.max(0,Math.min(top,document.documentElement.scrollHeight-innerHeight)):y}})};
+document.addEventListener("click",e=>{const a=e.isTrusted&&e.target.closest&&e.target.closest("a[href^='#']");if(a)setTimeout(()=>{if(e.defaultPrevented)return;
+let h=a.getAttribute("href").slice(1);try{h=decodeURIComponent(h)}catch(_){}const t=h?document.getElementById(h)||document.getElementsByName(h)[0]:document.documentElement;if(t)reveal(t,true)})});
+document.addEventListener("focusin",e=>{if(e.target instanceof Element)requestAnimationFrame(()=>reveal(e.target,false))});
+const into=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...a){into.apply(this,a);reveal(this,true)};
 const apply=p=>{const v=(p&&p.styles&&p.styles.variables)||{};const t=p&&p.theme==="light"?"light":"dark";
 const css=Object.entries(v).filter(([k])=>/^--[a-z0-9-]+$/.test(k)).map(([k,x])=>k+":"+String(x).replace(/[;{}<]/g,"")).join(";");
-const el=document.getElementById("hangar-theme");if(el)el.textContent=":root{color-scheme:"+t+";"+(el.dataset[t]||"")+css+"}"+el.dataset.base};
+const el=document.getElementById("hangar-theme");if(el)el.textContent=":root{color-scheme:"+t+";"+(el.dataset[t]||"")+css+"}"+el.dataset.base;bare()};
+const bare=()=>{const s=document.getElementById("hangar-theme"),d=document.documentElement,b=document.body;if(!s||!b)return;
+for(const e of[d,b])delete e.dataset.hangarBare;const v=getComputedStyle(d).getPropertyValue("--background").trim();
+if(![...s.textContent.matchAll(/--background:([^;}]+)/g)].some(m=>m[1].trim()===v))return;
+const p=document.createElement("i");p.style.color=v;d.append(p);const c=getComputedStyle(p).color;p.remove();
+for(const e of[d,b]){const g=getComputedStyle(e);if(g.backgroundImage==="none"&&g.backgroundColor===c)e.dataset.hangarBare=""}};
+document.readyState==="loading"?document.addEventListener("DOMContentLoaded",bare):bare();
 window.__hangarApply=apply;addEventListener("message",e=>{const d=e.data;if(d&&d.method==="ui/notifications/host-context-changed")apply(d.params)})})();"#;
 
 /// Página de tema próprio sem fundo pintado e com texto claro: no branco do navegador ela some. Ganha o fundo do tema
@@ -126,18 +146,20 @@ pub fn source(stored: String, meta: &PageMeta) -> String {
     if meta.original { stored } else { INJECTED.replacen(&stored, 2, "").into_owned() }
 }
 
+/// Sem doctype o navegador cai em modo quirks: o `body` enche a janela, a página nunca encolhe abaixo da altura inicial
+/// e sobra um vão no fim do cartão. O agente manda fragmento com frequência, e o bloco entra depois do doctype.
 pub fn inject(html: &str, follow_app_theme: bool) -> String {
+    let doctype = if DOCTYPE.is_match(html) { "" } else { "<!doctype html>" };
     let inert = inert_ranges(html);
     let ours = block(follow_app_theme);
     if let Some(at) = first_live(&HEAD, html, &inert) {
-        return format!("{}{ours}{}", &html[..at], &html[at..]);
+        return format!("{doctype}{}{ours}{}", &html[..at], &html[at..]);
     }
     if let Some(at) = first_live(&HTML, html, &inert) {
-        return format!("{}<head>{ours}</head>{}", &html[..at], &html[at..]);
+        return format!("{doctype}{}<head>{ours}</head>{}", &html[..at], &html[at..]);
     }
-    // Antes do doctype o navegador cai em modo quirks, e o layout e a altura mudam.
     let at = DOCTYPE.find(html).map_or(0, |m| m.end());
-    format!("{}<head>{ours}</head>{}", &html[..at], &html[at..])
+    format!("{doctype}{}<head>{ours}</head>{}", &html[..at], &html[at..])
 }
 
 #[cfg(test)]
@@ -164,7 +186,7 @@ mod tests {
     #[test]
     fn inject_without_head_or_html() {
         let out = inject("<p>oi</p>", true);
-        assert!(out.starts_with("<head>"));
+        assert!(out.starts_with("<!doctype html><head>"), "fragmento sai do modo quirks");
         assert!(out.ends_with("<p>oi</p>"));
     }
 
@@ -227,7 +249,7 @@ mod tests {
     }
 
     fn meta(original: bool, own_theme: bool) -> PageMeta {
-        PageMeta { title: "t".into(), height: None, heights: Default::default(), created: 0, draft: false, own_theme, url: None, original }
+        PageMeta { title: "t".into(), height: None, heights: Default::default(), created: 0, draft: false, own_theme, url: None, original, file: None }
     }
 
     #[test]
@@ -299,9 +321,9 @@ mod tests {
     #[test]
     fn page_saved_with_the_block_in_the_file_is_served_as_is_and_its_source_drops_it() {
         let m = meta(false, false);
-        let stored = inject("<html><head></head><body>x</body></html>", true);
+        let stored = inject("<!doctype html><html><head></head><body>x</body></html>", true);
         assert_eq!(served(stored.clone(), &m), stored);
-        assert_eq!(source(stored, &m), "<html><head></head><body>x</body></html>");
+        assert_eq!(source(stored, &m), "<!doctype html><html><head></head><body>x</body></html>");
     }
 
     #[test]
@@ -314,17 +336,18 @@ mod tests {
     }
 
     #[test]
-    fn background_is_transparent_in_both_schemes() {
-        let out = inject("<p></p>", true);
-        let css = &out[out.find("\">").unwrap()..out.find("</style>").unwrap()];
-        assert_eq!(css.matches("--background:transparent").count(), 2, "escuro e claro no CSS");
-        assert!(DARK.contains("--background:transparent") && LIGHT.contains("--background:transparent"), "e na troca ao vivo");
+    fn background_is_a_real_color_and_the_page_does_not_paint_it() {
+        for (theme, colors) in [(super::super::Theme::Dark, DARK), (super::super::Theme::Light, LIGHT)] {
+            let (r, g, b) = theme.backdrop();
+            assert!(colors.contains(&format!("--background:#{r:02x}{g:02x}{b:02x};")), "{theme:?}");
+        }
+        assert!(!BASE.contains("var(--background)"), "a conversa aparece atrás");
     }
 
     #[test]
     fn own_theme_gets_only_the_bridge_and_the_background_fallback() {
         let out = inject("<!doctype html><html><head><style>p{}</style></head><body></body></html>", false);
-        assert!(!out.contains("<style id=\"hangar-theme\"") && !out.contains("--background"));
+        assert!(!out.contains("<style id=\"hangar-theme\"") && !out.contains("--background:#"), "sem as cores do app");
         assert!(out.contains("<head><script id=\"hangar-host\">"));
         assert!(out.find("hangar-own-fallback").unwrap() < out.find("<style>p{}").unwrap());
         assert!(out.find("hangar-host").unwrap() < out.find("<style>p{}").unwrap());

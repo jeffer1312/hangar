@@ -36,6 +36,9 @@ mod ask_route;
 mod auth_unavailable;
 mod auto_report;
 mod bench_env;
+// A suíte de demonstração dá nota por `sh`.
+#[cfg(unix)]
+mod bench_routes;
 mod claude_models;
 mod cli_probe;
 mod client_api;

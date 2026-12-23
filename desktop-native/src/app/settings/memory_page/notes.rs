@@ -1,7 +1,7 @@
 //! O painel do meio do explorador: o título do lugar com a quantidade, a frase do que vale, a pasta dos .md, a busca, a
 //! ordem, o filtro por tipo, a caixa "Ensinar algo" e a lista com o uso de cada nota, de 30 em 30.
 use super::*;
-use super::super::page_kit::{Day, Look, day_label, parse_local, press, s2, s3, svg_icon, toggle};
+use super::super::page_kit::{Day, Look, day_label, parse_local, press, s2, s3, svg_icon, thousands, toggle};
 use super::explorer::{Busy, KINDS, PlaceKey, Sort};
 use super::places::{ICON_FOLDER, home_short};
 
@@ -40,17 +40,9 @@ pub(in crate::app) fn kind_key(kind: &str) -> &'static str {
     }
 }
 
-/// A etiqueta do tipo da nota, com a cor de cada tipo.
+/// O tipo da nota, em texto quieto.
 pub(super) fn kind_chip(kind: &str) -> Div {
-    let tint = match kind {
-        "decision" => Some((theme::accent(), theme::accent_text(), 0.16)),
-        "solution" => Some((theme::success(), theme::success_text(), 0.14)),
-        "summary" => Some((theme::warning(), theme::warning_text(), 0.14)),
-        _ => None,
-    };
-    let (bg, fg) = tint.map_or((s3(), theme::muted()), |(base, text, alpha)| (s3().blend(base.opacity(alpha)), text));
-    div().flex_shrink_0().min_w(px(64.)).px(px(8.)).py(px(1.)).rounded_full().bg(bg).text_color(fg).text_size(px(11.))
-        .flex().justify_center().child(tr(kind_key(kind)))
+    div().flex_shrink_0().min_w(px(56.)).text_size(px(12.)).text_color(theme::muted()).child(tr(kind_key(kind)))
 }
 
 /// A etiqueta pequena (`Fixada`, `Rascunho`): no destaque quando `lit`.
@@ -78,25 +70,23 @@ pub(super) struct Row {
 }
 
 pub(super) fn note_row(row: Row) -> Stateful<Div> {
-    let accent = theme::accent();
-    let line = theme::settings_card_border();
     let excerpt = plain_preview(&row.excerpt);
     let meta = div().flex_shrink_0().ml_auto().flex().flex_col().items_end().text_size(px(11.5)).line_height(relative(1.5)).text_color(theme::faint())
         .children(row.uses.map(|n| div().id(SharedString::from(format!("{}-uses", row.id))).text_size(px(11.))
-            .text_color(if n > 0 { theme::accent_text() } else { theme::faint() })
+            .text_color(if n > 0 { theme::body_text() } else { theme::faint() })
             .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("memory_page_uses_tip")).build(window, cx))
             .child(if n > 0 { tr("memory_page_uses").replace("{n}", &n.to_string()) } else { tr("memory_page_never_used") })))
         .child(row.when);
     div().id(row.id).w_full().flex().items_start().gap(px(10.)).p(px(10.)).rounded(px(10.)).cursor_pointer()
         .opacity(row.shown).when(row.shown < 1., |el| el.relative().left(px(-6. * (1. - row.shown))))
-        .map(|el| if row.selected { el.bg(s2().blend(accent.opacity(0.10))).shadow(vec![ring(line.blend(accent.opacity(0.35)))]) } else { el.hover(|s| s.bg(s2())) })
+        .map(|el| if row.selected { el.bg(s3()) } else { el.hover(|s| s.bg(s2())) })
         .child(div().mt(px(1.)).child(kind_chip(&row.kind)))
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().flex().items_start().gap(px(6.)).text_size(px(13.5)).font_weight(FontWeight::MEDIUM).line_height(relative(1.35)).text_color(theme::text())
                 .when(row.draft, |el| el.child(div().mt(px(1.)).child(tag(tr("memory_page_team_draft_tag"), true))))
                 .when(row.pinned, |el| el.child(div().id("pin").flex_shrink_0().mt(px(7.)).size(px(6.)).rounded_full().bg(theme::accent_text())
                     .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("memory_page_pinned")).build(window, cx))))
-                .child(div().flex_1().min_w_0().whitespace_normal().child(row.title)))
+                .child(div().flex_1().min_w_0().truncate().child(row.title)))
             .child(div().mt(px(2.)).text_size(px(12.)).text_color(theme::faint()).truncate().child(excerpt)))
         .child(meta)
 }
@@ -180,7 +170,7 @@ pub(super) fn shown_line(shown: usize, total: u64, capped: bool, sort: Sort) -> 
 
 /// "1 nota" ou "N notas", pelas chaves do singular e do plural.
 pub(super) fn counted(n: u64, one: &str, many: &str) -> String {
-    if n == 1 { tr(one) } else { tr(many).replace("{n}", &n.to_string()) }
+    if n == 1 { tr(one) } else { tr(many).replace("{n}", &thousands(n)) }
 }
 
 impl Hangar {
@@ -258,9 +248,9 @@ impl Hangar {
                 }
                 menu
             });
-        let kinds = div().flex().flex_wrap().gap(px(4.)).children(KINDS.into_iter().map(|(kind, label, tip)| {
+        let kinds = div().w_full().flex().flex_wrap().gap(px(4.)).children(KINDS.into_iter().map(|(kind, label, tip)| {
             let on = ex.kind == kind;
-            div().id(SharedString::from(format!("memory-explorer-kind-{}", kind.unwrap_or("all")))).px(px(10.)).py(px(3.)).rounded_full().cursor_pointer()
+            div().id(SharedString::from(format!("memory-explorer-kind-{}", kind.unwrap_or("all")))).px(px(10.)).py(px(3.)).rounded(px(7.)).cursor_pointer()
                 .text_size(px(12.)).text_color(if on { theme::text() } else { theme::muted() })
                 .when(on, |el| el.bg(s3())).shadow(vec![ring(if on { theme::border_strong() } else { theme::settings_card_border() })])
                 .when(!on, |el| el.hover(|s| s.text_color(theme::text())))
@@ -271,8 +261,7 @@ impl Hangar {
         let head = div().px(px(20.)).pt(px(18.)).pb(px(12.)).border_b_1().border_color(theme::settings_card_border())
             .child(div().flex().items_center().gap(px(10.))
                 .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
-                .child(div().flex_shrink_0().px(px(12.)).py(px(5.)).rounded_full().bg(s2()).shadow(vec![ring(theme::settings_card_border())])
-                    .text_size(px(12.5)).text_color(theme::body_text()).whitespace_nowrap().child(count))
+                .child(div().flex_shrink_0().text_size(px(12.5)).text_color(theme::muted()).whitespace_nowrap().child(count))
                 .children(anotando))
             .child(div().mt(px(4.)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(why))
             .children(files)
@@ -283,12 +272,12 @@ impl Hangar {
         let empty = teach_in.read(cx).value().trim().is_empty();
         let teach_focused = teach_in.read(cx).focus_handle(cx).contains_focused(window, cx)
             || topic_in.read(cx).focus_handle(cx).contains_focused(window, cx);
-        let teach = div().mx(px(8.)).mt(px(10.)).mb(px(6.)).flex().items_center().gap(px(8.)).pl(px(12.)).pr(px(6.)).py(px(6.)).rounded(px(12.))
+        let teach = div().mx(px(8.)).mt(px(10.)).mb(px(6.)).flex().items_center().gap(px(8.)).pl(px(12.)).pr(px(6.)).py(px(6.)).rounded(px(9.))
             .bg(theme::page_backdrop()).shadow(focus_ring(teach_focused))
             .when(knowledge, |el| el.child(div().w(px(110.)).flex_shrink_0().pr(px(8.)).border_r_1().border_color(theme::settings_card_border()).text_size(px(13.))
                 .child(Input::new(&topic_in).appearance(false).xsmall().aria_label(tr("memory_page_teach_topic")))))
             .child(div().flex_1().min_w_0().text_size(px(13.)).child(Input::new(&teach_in).appearance(false).xsmall().aria_label(teach_aria)))
-            .child(press("memory-explorer-teach", Look::Primary).px(px(11.)).py(px(5.)).rounded_full().text_size(px(12.5))
+            .child(press("memory-explorer-teach", Look::Primary).px(px(11.)).py(px(5.)).text_size(px(12.5))
                 .disabled(empty || teaching).when(empty || teaching, |el| el.opacity(0.45))
                 .child(tr(if teaching { "memory_page_teach_saving" } else { "memory_page_teach_save" }))
                 .on_click(cx.listener(|this, _, window, cx| this.memory_teach(window, cx))));
@@ -324,7 +313,7 @@ impl Hangar {
         if let Some(error) = &list.error {
             return div().py(px(22.)).flex().flex_col().items_center().gap(px(10.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal()
                 .child(tr("memory_page_list_failed").replace("{erro}", error))
-                .child(press("memory-explorer-list-retry", Look::Plain).px(px(11.)).py(px(5.)).rounded_full().text_size(px(12.5)).child(tr("retry"))
+                .child(press("memory-explorer-list-retry", Look::Plain).px(px(11.)).py(px(5.)).text_size(px(12.5)).child(tr("retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_memory_list(false, cx))));
         }
         if !list.loaded {
@@ -370,7 +359,7 @@ impl Hangar {
             div().flex().flex_col()
                 .child(div().px(px(10.)).pt(px(8.)).text_size(px(12.5)).text_color(theme::faint())
                     .child(shown_line(list.notes.len(), list.total, list.capped, ex.sort)))
-                .child(div().mx(px(10.)).mt(px(6.)).mb(px(4.)).flex().child(press("memory-explorer-more", Look::Plain).w_full().px(px(11.)).py(px(5.)).rounded_full()
+                .child(div().mx(px(10.)).mt(px(6.)).mb(px(4.)).flex().child(press("memory-explorer-more", Look::Plain).w_full().px(px(11.)).py(px(5.))
                     .text_size(px(12.5)).disabled(loading)
                     .child(tr(if loading { "loading" } else { "memory_page_more" }))
                     .on_click(cx.listener(|this, _, _, cx| this.load_memory_list(true, cx)))))

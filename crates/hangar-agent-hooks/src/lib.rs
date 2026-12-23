@@ -5,12 +5,14 @@
 #![deny(unsafe_code)]
 
 pub mod askq;
+pub mod coord_stop;
 mod input;
 mod integrations;
 pub mod log;
 mod marker;
 mod memory;
 pub mod nav;
+pub mod night;
 pub mod origin;
 pub mod preview;
 mod sessions;
@@ -26,7 +28,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// Os subcomandos deste crate, na forma gravada nos `settings.json`/`hooks.json`.
-pub const MODES: &[&str] = &["state-hook", "preview-hook", "nav-hook", "askq-capture"];
+pub const MODES: &[&str] = &["state-hook", "preview-hook", "nav-hook", "askq-capture", "coord-stop-hook"];
 /// `~/.hangar/<ROSTER>/<session_id>.json`: a lista de sessões que cada conversa Claude já recebeu. Fica fora
 /// da pasta da conta porque a conversa muda de conta no limite e volta.
 pub const ROSTER: &str = "roster";
@@ -34,6 +36,10 @@ pub const ROSTER: &str = "roster";
 pub const INTEGRATIONS_INDEX: &str = "integrations-index.json";
 /// `~/.hangar/<INTEGRATIONS_SENT>/<session_id>.json`: a linha de integrações que cada conversa Claude já recebeu.
 pub const INTEGRATIONS_SENT: &str = "integrations-sent";
+/// `~/.hangar/<NIGHT_SENT>/<session_id>.json`: a regra do modo noite que cada conversa Claude já recebeu.
+pub const NIGHT_SENT: &str = "night-sent";
+/// As pastas do que já foi enviado a cada conversa: somem ao recomeçar o contexto e quando a conversa morre.
+pub const SENT_FOLDERS: [&str; 3] = [ROSTER, INTEGRATIONS_SENT, NIGHT_SENT];
 
 pub fn is_mode(name: &str) -> bool {
     MODES.contains(&name)
@@ -68,6 +74,11 @@ impl Context {
         self.vars.get(key).map(String::as_str).filter(|value| !value.is_empty())
     }
 
+    /// A chave de registro desta sessão, que não muda no rename.
+    pub fn session_key(&self) -> Option<&str> {
+        self.var("CP_SESSION_KEY").or_else(|| self.var("HANGAR_CANO_KEY"))
+    }
+
     /// Pasta base dos marcadores: `CLAUDE_CONFIG_DIR` não vazio, senão `~/.claude`.
     pub fn config_base(&self) -> Option<PathBuf> {
         self.var("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| Some(self.home.as_ref()?.join(".claude")))
@@ -89,6 +100,7 @@ pub fn handle(mode: &str, stdin: &[u8], context: &Context) -> Option<Outcome> {
         "preview-hook" => preview::handle(stdin, context),
         "nav-hook" => nav_hook(stdin, context),
         "askq-capture" => askq::handle(stdin, context),
+        "coord-stop-hook" => coord_stop::handle_codex(stdin, context),
         _ => return None,
     })
 }
@@ -101,7 +113,8 @@ fn nav_hook(stdin: &[u8], context: &Context) -> Outcome {
     let roster = sessions::text(stdin, context, &panes);
     let origin = origin_text(stdin, context, &panes);
     let integrations = integrations::text(stdin, context);
-    let text = [origin, hint, roster, integrations].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    let night = night::text(stdin, context);
+    let text = [origin, hint, roster, integrations, night].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     nav::output(Some(text.as_str()).filter(|text| !text.is_empty()))
 }
 

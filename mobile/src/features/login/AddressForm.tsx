@@ -66,6 +66,7 @@ export function AddressForm({ base: initialBase = '', token: initialToken = '' }
     const added = before.add({ baseUrl: p.base, token: p.token, label: m.native_settings_group_server() });
     try {
       await verifyLoginMachine(added, !existing);
+      useServers.getState().confirmAdded(added.id);
       router.replace('/');
     } catch (e) {
       // rollback: máquina já salva volta como estava; só o cadastro novo sai (mesmo que persist falhe, remove da memória)

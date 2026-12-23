@@ -150,6 +150,14 @@ impl Account {
             Self::Default | Self::Codex { .. } | Self::Antigravity { .. } => None,
         }
     }
+
+    /// Pasta `GEMINI_HOME` de conta adicional do Antigravity (`None` = conta padrão `~/.gemini` ou outro provedor).
+    pub fn gemini_home(&self) -> Option<&str> {
+        match self {
+            Self::Antigravity { gemini_home } => gemini_home.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

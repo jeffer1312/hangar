@@ -13,6 +13,16 @@ use super::*;
 use crate::auth::TrustedHosts;
 use crate::config::Config;
 
+#[test]
+fn only_keys_outside_a_paste_can_send() {
+    for (frame, enter, alt_enter, tab) in [("\r", 1, 0, 0), ("sim\r", 1, 0, 0), ("a\rb\r", 2, 0, 0), ("sim\t", 0, 0, 1), ("\x1b\r", 0, 1, 0),
+        ("\x1b[200~a\rb\x1b[201~\r", 1, 0, 0), ("a\r\x1b[200~b\x1b[201~", 1, 0, 0), ("\x1b[200~a\x1b[201~\r\x1b[200~b\x1b[201~", 1, 0, 0),
+        ("", 0, 0, 0), ("sim", 0, 0, 0), ("\n", 0, 0, 0), ("\x1b[A", 0, 0, 0),
+        ("\x1b[200~a\rb\tc\x1b[201~", 0, 0, 0), ("\x1b[200~a\rb", 0, 0, 0), ("a\rb\x1b[201~", 0, 0, 0)] {
+        assert_eq!(typed(frame.as_bytes()), Typed { enter, alt_enter, tab }, "{frame:?}");
+    }
+}
+
 struct Tmux { _dir: tempfile::TempDir, socket: PathBuf }
 
 impl Tmux {

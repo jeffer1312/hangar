@@ -130,6 +130,10 @@ pub struct ChatEvent {
     /// Só no divisor da troca de agente (`kind: handoff`). Ausente no JSON quando não vale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<HandoffDivider>,
+    /// Só em `thinking` do Claude: a frase de andamento que o Claude Code mostra aberta, como fala, e não o
+    /// raciocínio. Segue sendo `thinking` para quem procura a última resposta. Ausente no JSON quando não vale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_update: Option<bool>,
     /// Byte logo após a linha do transcript: vira o `id:` do SSE e nunca vai no JSON (`exclude=True`).
     #[serde(skip)]
     pub offset: Option<u64>,
@@ -137,4 +141,16 @@ pub struct ChatEvent {
     /// commit do `/history` além das linhas. Nunca vai no JSON (`exclude=True` no Python).
     #[serde(skip)]
     pub commit_blocks: Option<Vec<String>>,
+}
+
+impl ChatEvent {
+    /// A frase de andamento que as telas mostram como fala do agente, fora do bloco de raciocínio.
+    pub fn is_progress_update(&self) -> bool {
+        self.kind == ChatKind::Thinking && self.progress_update == Some(true) && self.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+    }
+
+    /// O que as telas mostram como fala do agente. Quem procura a resposta final usa só `AssistantMsg`.
+    pub fn is_agent_speech(&self) -> bool {
+        self.kind == ChatKind::AssistantMsg || self.is_progress_update()
+    }
 }

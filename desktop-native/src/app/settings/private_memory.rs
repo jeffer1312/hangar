@@ -15,6 +15,50 @@ pub(in crate::app::settings) struct SummaryFallbackConfig {
     pub(in crate::app::settings) model: Option<String>,
 }
 
+/// Um modelo do Claude como o servidor oferece. `latest`: apelido que segue a versão mais nova; falso, versão fixa.
+#[derive(Clone, Deserialize)]
+pub(in crate::app::settings) struct ClaudeModel {
+    pub(in crate::app::settings) id: String,
+    pub(in crate::app::settings) name: String,
+    pub(in crate::app::settings) latest: bool,
+    #[serde(default)]
+    pub(in crate::app::settings) efforts: Vec<String>,
+}
+
+/// O modelo e o esforço gravados para um uso do Claude (anotar ou sonhar), com o que dá para escolher.
+#[derive(Clone)]
+pub(in crate::app::settings) struct ClaudePick {
+    pub(in crate::app::settings) models: Vec<ClaudeModel>,
+    pub(in crate::app::settings) current: ClaudeModel,
+    pub(in crate::app::settings) effort: Option<String>,
+    pub(in crate::app::settings) default: &'static str,
+}
+
+/// O que muda numa escolha; esforço vazio volta ao padrão do modelo.
+pub(in crate::app::settings) struct ClaudeChange {
+    pub(in crate::app::settings) model: Option<String>,
+    pub(in crate::app::settings) effort: Option<String>,
+}
+
+impl ClaudePick {
+    /// `None` com servidor antigo, que manda só `id` e `label` e não guarda o esforço.
+    pub(in crate::app::settings) fn new(models: &Value, model: &str, effort: Option<&str>, default: &'static str) -> Option<Self> {
+        let models: Vec<ClaudeModel> = serde_json::from_value(models.clone()).ok().filter(|m: &Vec<ClaudeModel>| !m.is_empty())?;
+        // O que saiu da lista é versão fixa e aceita qualquer nível.
+        let current = models.iter().find(|m| m.id == model).cloned().unwrap_or_else(|| ClaudeModel {
+            id: model.to_owned(), name: crate::status::model_label(model), latest: false,
+            efforts: crate::app::create::choices::CLAUDE_EFFORTS.map(str::to_owned).to_vec(),
+        });
+        Some(Self { models, current, effort: effort.map(str::to_owned), default })
+    }
+
+    /// Trocar o modelo devolve ao padrão o esforço que o novo não aceita.
+    pub(in crate::app::settings) fn to_model(&self, model: &ClaudeModel) -> ClaudeChange {
+        let lost = self.effort.as_ref().is_some_and(|e| !model.efforts.contains(e));
+        ClaudeChange { model: Some(model.id.clone()), effort: lost.then(String::new) }
+    }
+}
+
 #[derive(Deserialize)]
 pub(in crate::app::settings) struct Config {
     pub(in crate::app::settings) enabled: bool,
@@ -23,6 +67,8 @@ pub(in crate::app::settings) struct Config {
     summary_model: Option<String>,
     #[serde(default)]
     effective_summary_model: Option<String>,
+    #[serde(default)]
+    summary_effort: Option<String>,
     #[serde(default)]
     pub(in crate::app::settings) summary_fallback: Option<SummaryFallbackConfig>,
     #[serde(default)]
@@ -117,21 +163,43 @@ impl Config {
         let mut items: Vec<(String, String)> = self.summary_models.get(bucket).and_then(Value::as_array).map(|items| {
             items.iter().filter_map(|item| {
                 let id = item.get("id").and_then(Value::as_str)?;
-                Some((id.to_owned(), item.get("label").and_then(Value::as_str).unwrap_or(id).to_owned()))
+                let label = match (item.get("name").and_then(Value::as_str), item.get("latest").and_then(Value::as_bool)) {
+                    (Some(name), Some(true)) => format!("{name} · {}", tr("memory_page_model_follows")),
+                    _ => item.get("label").and_then(Value::as_str).unwrap_or(id).to_owned(),
+                };
+                Some((id.to_owned(), label))
             }).collect()
         }).unwrap_or_default();
         if !active.is_empty() && !items.iter().any(|(id, _)| *id == active) { items.insert(0, (active.clone(), active.clone())); }
         Choices { items, active }
     }
 
-    /// Os modelos de quem anota agora; "Ninguém" não tem.
-    pub(in crate::app::settings) fn summary_models(&self) -> Option<Choices> {
+    /// Modelo e esforço do Claude, quando é ele quem anota pela conta e o servidor guarda os dois.
+    pub(in crate::app::settings) fn claude_pick(&self) -> Option<ClaudePick> {
+        if self.bucket()? != "claude" { return None; }
+        let model = self.effective_summary_model.as_deref().or(self.summary_model.as_deref()).unwrap_or("haiku");
+        ClaudePick::new(self.summary_models.get("claude")?, model, self.summary_effort.as_deref(), "haiku")
+    }
+
+    pub(in crate::app::settings) fn claude_change(&self, change: ClaudeChange) -> Value {
+        let mut body = json!({"enabled": self.enabled, "summary": self.summary});
+        if let Some(model) = change.model { body["summary_model"] = json!(model); }
+        if let Some(effort) = change.effort { body["summary_effort"] = json!(effort); }
+        body
+    }
+
+    /// A lista de modelos de quem anota; "Ninguém" e a conta da sessão não têm.
+    fn bucket(&self) -> Option<&str> {
         if self.summary == "manual" || self.summary == "session" { return None; }
-        let bucket = match self.summary.as_str() {
+        Some(match self.summary.as_str() {
             Some(mode @ ("dream_api" | "openrouter" | "api")) => mode,
             _ if self.summary.pointer("/harness/provider").or_else(|| self.summary.pointer("/account/provider")).and_then(Value::as_str) == Some("codex") => "codex",
             _ => "claude",
-        };
+        })
+    }
+
+    pub(in crate::app::settings) fn summary_models(&self) -> Option<Choices> {
+        let bucket = self.bucket()?;
         let active = self.effective_summary_model.clone().or_else(|| self.summary_model.clone()).unwrap_or_default();
         Some(self.models(bucket, active)).filter(|c| !c.items.is_empty())
     }
@@ -214,7 +282,45 @@ struct ClaudeGlobalProjectResult {
     #[serde(default)]
     failed_sources: Vec<String>,
     #[serde(default)]
+    skipped_notes: Vec<ClaudeSkippedNote>,
+    #[serde(default)]
     error: Option<String>,
+}
+
+/// Nota que ficou fora da importação; `reason` é um código curto.
+#[derive(Deserialize)]
+struct ClaudeSkippedNote {
+    /// Pasta de origem; vazia quando quem não abriu foi o lugar no destino.
+    #[serde(default)]
+    source: String,
+    file: String,
+    reason: String,
+}
+
+const SKIPPED_MAX: usize = 5;
+
+/// "Ficaram de fora: .claude/-home-hangar/a.md (grande demais)."; `None` sem nenhum ou em servidor antigo.
+/// Contas diferentes têm arquivos de mesmo nome no mesmo projeto: a pasta de origem diz qual é.
+fn skipped_text(projects: &[ClaudeGlobalProjectResult]) -> Option<String> {
+    let all: Vec<String> = projects.iter().flat_map(|p| p.skipped_notes.iter().map(move |note| {
+        let key = format!("memory_claude_skipped_{}", note.reason);
+        let reason = t(&key);
+        // Motivo de um servidor mais novo sai como veio.
+        let from = if note.source.is_empty() { &p.project_label } else { &note.source };
+        format!("{from}/{} ({})", note.file, if reason == key { &note.reason } else { &reason })
+    })).collect();
+    if all.is_empty() { return None; }
+    let mut files = all[..all.len().min(SKIPPED_MAX)].join(", ");
+    if all.len() > SKIPPED_MAX {
+        files = tr_shared("memory_claude_skipped_more", &[("files", &files), ("n", &(all.len() - SKIPPED_MAX).to_string())]);
+    }
+    Some(tr_shared("memory_claude_skipped", &[("files", &files)]))
+}
+
+/// O mesmo aviso para a importação num lugar só.
+pub(super) fn skipped_in(label: &str, reply: &serde_json::Value) -> Option<String> {
+    let skipped_notes = serde_json::from_value(reply["skipped_notes"].clone()).unwrap_or_default();
+    skipped_text(&[ClaudeGlobalProjectResult { project_label: label.to_owned(), failed_sources: Vec::new(), skipped_notes, error: None }])
 }
 
 #[derive(Deserialize)]
@@ -521,10 +627,11 @@ impl Panel {
                     Ok(reply) => {
                         let unread: Vec<&ClaudeGlobalProjectResult> = reply.projects.iter().filter(|p| !p.failed_sources.is_empty()).collect();
                         let failed: Vec<&str> = reply.projects.iter().filter(|p| p.error.is_some()).map(|p| p.project_label.as_str()).collect();
+                        let skipped = skipped_text(&reply.projects);
                         let mut parts = Vec::new();
                         if reply.imported_notes > 0 {
                             parts.push(tr("memory_page_claude_imported").replace("{n}", &reply.imported_notes.to_string()));
-                        } else if unread.is_empty() && failed.is_empty()
+                        } else if unread.is_empty() && failed.is_empty() && skipped.is_none()
                             // Com pasta sumida fica só o aviso dela: a seleção não veio inteira.
                             && reply.missing_sources.is_empty()
                         {
@@ -536,6 +643,7 @@ impl Panel {
                             let labels: Vec<&str> = unread.iter().map(|p| p.project_label.as_str()).collect();
                             parts.push(tr_shared("memory_beta_claude_global_failed_sources", &[("count", &count.to_string()), ("projects", &labels.join(", "))]));
                         }
+                        parts.extend(skipped);
                         if !reply.missing_sources.is_empty() {
                             parts.push(tr_shared("memory_beta_claude_global_missing_sources", &[("count", &reply.missing_sources.len().to_string())]));
                         }
@@ -563,4 +671,44 @@ impl Panel {
 
 fn t(key: &str) -> String {
     tr_shared(key, &[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClaudeGlobalProjectResult, ClaudePick, skipped_text};
+    use serde_json::json;
+
+    #[test]
+    fn the_files_left_out_come_with_the_reason_and_stop_at_five() {
+        crate::i18n::english_in_this_thread(false);
+        let project = |skipped| vec![serde_json::from_value::<ClaudeGlobalProjectResult>(
+            json!({"project_label": "hangar", "skipped_notes": skipped})).unwrap()];
+        assert_eq!(skipped_text(&project(json!([]))), None);
+        let text = skipped_text(&project(json!([{"file": "a.md", "reason": "too_large"}, {"file": "b.md", "reason": "novo"}]))).unwrap();
+        assert!(text.contains("hangar/a.md (") && !text.contains("too_large") && text.contains("hangar/b.md (novo)"), "{text}");
+        let text = skipped_text(&project(json!([{"source": ".claude/x", "file": "a.md", "reason": "io"}, {"source": ".claude-2/x", "file": "a.md", "reason": "io"},
+            {"source": "", "file": "Regra", "reason": "destination_unreadable"}]))).unwrap();
+        assert!([".claude/x/a.md (", ".claude-2/x/a.md (", "hangar/Regra ("].iter().all(|name| text.contains(name)) && !text.contains("hangar/a.md"), "{text}");
+        let many: Vec<_> = (0..7).map(|n| json!({"file": format!("{n}.md"), "reason": "io"})).collect();
+        let text = skipped_text(&project(json!(many))).unwrap();
+        assert!(text.contains("4.md") && !text.contains("5.md"), "{text}");
+    }
+
+    #[test]
+    fn the_claude_choice_needs_versions_from_the_server_and_drops_an_effort_the_model_lacks() {
+        assert!(ClaudePick::new(&json!([{"id": "haiku", "label": "Haiku"}]), "haiku", None, "haiku").is_none());
+
+        let models = json!([
+            {"id": "sonnet", "name": "Sonnet 5.6", "label": "x", "latest": true, "efforts": ["low", "high"]},
+            {"id": "claude-haiku-4-5", "name": "Haiku 4.5", "label": "x", "latest": false, "efforts": []},
+        ]);
+        let pick = ClaudePick::new(&models, "sonnet", Some("high"), "sonnet").unwrap();
+        assert_eq!(pick.current.name, "Sonnet 5.6");
+        assert_eq!(pick.to_model(&pick.models[0]).effort, None);
+        let change = pick.to_model(&pick.models[1]);
+        assert_eq!((change.model.as_deref(), change.effort.as_deref()), (Some("claude-haiku-4-5"), Some("")));
+
+        let gone = ClaudePick::new(&models, "claude-opus-4-1", None, "sonnet").unwrap();
+        assert_eq!((gone.current.name.as_str(), gone.current.latest), ("Opus 4.1", false));
+    }
 }

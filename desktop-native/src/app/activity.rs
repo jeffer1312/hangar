@@ -903,7 +903,7 @@ impl ActivityPanel {
                 if opened.has_older != older { opened.has_older = older; cx.notify(); }
                 // Resposta igual à anterior não pede quadro.
                 if opened.raw.as_ref() == Some(&value) && opened.done == done { if first || cleared { cx.notify(); } return; }
-                let events: Vec<ChatEvent> = value.get("events").cloned().and_then(|e| serde_json::from_value(e).ok()).unwrap_or_default();
+                let events: Vec<ChatEvent> = value.get("events").and_then(read_events).unwrap_or_default();
                 let has_events = !events.is_empty();
                 let changed = first || cleared || opened.run != run || opened.has_events != has_events || opened.done != done;
                 (opened.run, opened.raw, opened.has_events, opened.done) = (run, Some(value), has_events, done);

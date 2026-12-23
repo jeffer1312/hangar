@@ -222,20 +222,7 @@ async fn update_check_returns_the_entry_only_when_newer() {
 /// Servidor fora do ar (5xx) é falha passageira, com código próprio: não é índice quebrado na publicação.
 #[tokio::test]
 async fn update_index_gateway_timeout_is_unreachable() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut chunk = [0u8; 1024];
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = socket.read(&mut chunk).await.unwrap();
-            if n == 0 { break; }
-            request.extend_from_slice(&chunk[..n]);
-        }
-        socket.write_all(b"HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
-    });
+    let (base, server) = scripted(vec![("HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), Vec::new())]).await;
     let release = Release { base_url: base, channel: "latest".into() };
     let client = crate::http_client().no_proxy().build().unwrap();
     let error = super::read_index(&client, &release, Duration::from_secs(30)).await.unwrap_err();
@@ -246,22 +233,8 @@ async fn update_index_gateway_timeout_is_unreachable() {
 /// Índice entregue inteiro (o `Content-Length` confere) que acaba no meio do JSON é publicação quebrada, não rede.
 #[tokio::test]
 async fn update_index_complete_but_cut_json_is_unavailable() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut chunk = [0u8; 1024];
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = socket.read(&mut chunk).await.unwrap();
-            if n == 0 { break; }
-            request.extend_from_slice(&chunk[..n]);
-        }
-        let body = br#"{"platforms":"#;
-        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
-        socket.write_all(body).await.unwrap();
-    });
+    let body = br#"{"platforms":"#.to_vec();
+    let (base, server) = scripted(vec![(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()), body)]).await;
     let release = Release { base_url: base, channel: "latest".into() };
     let client = crate::http_client().no_proxy().build().unwrap();
     let error = super::read_index(&client, &release, Duration::from_secs(30)).await.unwrap_err();
@@ -273,14 +246,24 @@ async fn update_index_complete_but_cut_json_is_unavailable() {
 /// a leitura tenta de novo e a segunda resposta, inteira, vale.
 #[tokio::test]
 async fn update_index_cut_mid_body_is_read_again() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let fake = FakeRelease::new().await;
     let entry = fake.publish(NEW, b"qualquer", None);
     let index = std::fs::read(fake.root.path().join("package-latest/package-latest.json")).unwrap();
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", index.len());
+    let (base, server) = scripted(vec![(head.clone(), index[..index.len() / 2].to_vec()), (head, index.clone())]).await;
+    let release = Release { base_url: base, channel: "latest".into() };
+    let client = crate::http_client().no_proxy().build().unwrap();
+    assert_eq!(super::entry(&client, &release, PLATFORM).await.unwrap(), entry);
+    server.await.unwrap();
+}
+
+/// Responde a cada conexão, em ordem, com a cabeça e o corpo dados; corpo menor que o `Content-Length` é conexão cortada.
+async fn scripted(replies: Vec<(String, Vec<u8>)>) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        for cut in [true, false] {
+    (base, tokio::spawn(async move {
+        for (head, body) in replies {
             let (mut socket, _) = listener.accept().await.unwrap();
             // A requisição inteira antes da resposta: fechar com bytes por ler manda RST e perde a resposta.
             let mut request = Vec::new();
@@ -290,14 +273,122 @@ async fn update_index_cut_mid_body_is_read_again() {
                 if n == 0 { break; }
                 request.extend_from_slice(&chunk[..n]);
             }
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", index.len());
             socket.write_all(head.as_bytes()).await.unwrap();
-            socket.write_all(if cut { &index[..index.len() / 2] } else { &index }).await.unwrap();
+            socket.write_all(&body).await.unwrap();
         }
-    });
+    }))
+}
+
+/// Pacote que a rede não entrega rodada após rodada: as duas primeiras quedas seguidas não seguram; a terceira
+/// vira download falho, que segura e relata. Download que deu certo zera a contagem, mesmo com a rodada
+/// terminando noutra falha passageira (WMI), e depois da terceira ela também recomeça.
+#[tokio::test]
+async fn update_third_dropped_download_in_a_row_holds_and_reports() {
+    let fake = FakeRelease::new().await;
+    let machine = Machine::new();
+    let (bytes, _) = new_package(&machine, "touch {proof}");
+    fake.publish(NEW, &bytes, None);
+    let index = std::fs::read(fake.root.path().join("package-latest/package-latest.json")).unwrap();
+    let found = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", index.len());
+    let down = ("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(), Vec::new());
+    let package = (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()), bytes.clone());
+    let rounds = [(1, false, "update_download_unreachable", 1), (2, false, "update_download_unreachable", 2),
+        (3, true, "update_restart_wmi_unavailable", 0), (4, false, "update_download_unreachable", 1), (5, false, "update_download_unreachable", 2),
+        (6, false, "update_download_failed", 3), (7, false, "update_download_unreachable", 1)];
+    let replies = rounds.iter().flat_map(|&(_, delivered, _, _)| [(found.clone(), index.clone()), if delivered { package.clone() } else { down.clone() }]).collect();
+    let (base, server) = scripted(replies).await;
+    let release = Release { base_url: base, channel: "latest".into() };
+    let refused = format!("{}: WMI nao respondeu em 2 tentativa(s) de 30 s", crate::update::RESTART_UNTOUCHED);
+    struct Spawned;
+    impl super::executor::Spawner for Spawned {
+        fn spawn(&self, _: &[String]) -> std::io::Result<u32> { Ok(4242) }
+    }
+    let args = super::executor::Args { task: super::executor::Task::Update { channel: None, origin: super::executor::Origin::Auto },
+        listen: "127.0.0.1:8765".parse().unwrap() };
+    for (round, delivered, codigo, quedas) in rounds {
+        // O lançador de verdade, que zera o `codigo` antes de o executor rodar.
+        super::executor::start(machine.home.path(), &machine.home.path().join(".claude"), &args, &Spawned, Some(OLD), false).unwrap();
+        let mut job = machine.job(&release);
+        // Prazo curto demais para esperar entre tentativas: uma tentativa por rodada.
+        job.settings.download_deadline = Duration::from_secs(6);
+        let restart = FakeRestart { fail_first: delivered.then(|| refused.clone()), ..FakeRestart::default() };
+        let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(100, OLD)) };
+
+        let outcome = run(&job, Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+
+        assert!(matches!(outcome, Outcome::Failed { .. }), "rodada {round}: {outcome:?}");
+        let state = machine.state();
+        assert_eq!((state["codigo"].as_str(), state.get("quedas_download").and_then(Value::as_u64)), (Some(codigo), Some(quedas)), "rodada {round}");
+    }
+    server.await.unwrap();
+}
+
+/// Conexão que para de mandar o pacote, antes dos cabeçalhos ou no meio do corpo, cai pelo tempo sem dados, como
+/// rede, antes do prazo da rodada.
+#[tokio::test]
+async fn update_download_stalled_before_headers_or_mid_body_is_unreachable() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for head in [&b""[..], b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 { break; }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            socket.write_all(head).await.unwrap();
+            // A conexão fica aberta e muda até o teste soltar.
+            let _ = released.await;
+        });
+        let client = crate::http_client().no_proxy().build().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        let error = super::download(&client, &base, &dest.path().join("pacote"), Duration::from_secs(60), Duration::from_secs(1)).await.unwrap_err();
+
+        assert_eq!(error.code(), "update_download_unreachable", "{error}");
+        release.send(()).unwrap();
+        server.await.unwrap();
+    }
+}
+
+/// Conexão que cai no meio do pacote não vira atualização falha: o download tenta de novo e a segunda
+/// resposta, inteira, é extraída.
+#[tokio::test]
+async fn update_package_cut_mid_body_is_downloaded_again() {
+    let machine = Machine::new();
+    let bytes = package(NEW, "commit-novo", &[]);
+    let entry = PlatformEntry { version: NEW.into(), asset: format!("hangar-{NEW}-{PLATFORM}.tar.gz"), sha256: sha(&bytes),
+        protocol: PROTOCOL, api: 1, commit: "commit-novo".into(), dist_key: None, notes: None };
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+    let (base, server) = scripted(vec![(head.clone(), bytes[..bytes.len() / 2].to_vec()), (head, bytes.clone())]).await;
     let release = Release { base_url: base, channel: "latest".into() };
     let client = crate::http_client().no_proxy().build().unwrap();
-    assert_eq!(super::entry(&client, &release, PLATFORM).await.unwrap(), entry);
+
+    let dir = super::prepare(&client, &release, &entry, &machine.layout, Duration::from_secs(60)).await.unwrap();
+
+    assert_eq!(dir.file_name(), Some(NEW.as_ref()));
+    assert!(dir.join("manifest.json").exists());
+    server.await.unwrap();
+}
+
+/// Servidor fora do ar (5xx) ou limite de taxa (429) no pacote é falha passageira; pacote ausente (404) é a publicação quebrada.
+#[tokio::test]
+async fn update_download_server_error_is_unreachable_but_missing_asset_is_not() {
+    let reply = |status: &str| (format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), Vec::new());
+    let (base, server) = scripted(vec![reply("503 Service Unavailable"), reply("429 Too Many Requests"), reply("404 Not Found")]).await;
+    let client = crate::http_client().no_proxy().build().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let file = dest.path().join("pacote");
+    let get = || super::download(&client, &base, &file, Duration::from_secs(30), Duration::from_secs(30));
+
+    assert_eq!(get().await.unwrap_err().code(), "update_download_unreachable");
+    assert_eq!(get().await.unwrap_err().code(), "update_download_unreachable");
+    assert_eq!(get().await.unwrap_err().code(), "update_download_failed");
     server.await.unwrap();
 }
 

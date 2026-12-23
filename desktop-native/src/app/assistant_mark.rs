@@ -1,6 +1,6 @@
 //! A marca viva do Assistente: os dois arcos da marca do Hangar (`hangar-mark.svg`) desenhados no quadro. Parado, o
 //! arco de fora respira com um halo no destaque; rodando, os arcos giram em sentidos opostos, como um radar, dentro de
-//! um anel de cor; com cartão novo, um pulso circular sai dela uma vez. A troca entre parada e rodando passa por
+//! um anel de cor; com item novo, um pulso circular sai dela uma vez. A troca entre parada e rodando passa por
 //! `motion::ASSISTANT_MODE`, sem salto. Também os três pontos do "lendo…".
 use super::*;
 use super::chrome::{keyed_view, motion_allowed, pulse, pulse_phase};
@@ -27,7 +27,7 @@ pub(super) enum MarkMode {
 pub(super) struct Frame { pub breathe: f32, pub outer: f32, pub inner: f32, pub ring: f32, pub run: f32, pub ping: Option<f32> }
 
 impl Frame {
-    /// O quadro de agora: a respiração no relógio comum, o giro de `spin`; `ping` é o começo do pulso de cartão novo.
+    /// O quadro de agora: a respiração no relógio comum, o giro de `spin`; `ping` é o começo do pulso de item novo.
     fn now(ping: Option<Instant>, run: f32, [outer, inner, ring]: [f32; 3]) -> Self {
         Self {
             breathe: motion::pulse_wave(pulse_phase(motion::ASSISTANT_BREATHE)),

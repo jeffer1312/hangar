@@ -1292,18 +1292,35 @@ async fn secrets_store_errors_are_surfaced_without_masking() {
     )
     .await;
     assert_eq!(st, 201);
+    let (st, _, _) = call_owner(
+        srv.addr,
+        Method::POST,
+        "/api/integrations",
+        Some(json!({
+            "id": "sem-login",
+            "name": "Sem login",
+            "transport": { "kind": "remote_http", "url": "https://aberto.example.com/mcp", "header_names": [] },
+            "auth": { "kind": "none" }
+        })),
+    )
+    .await;
+    assert_eq!(st, 201);
 
-    // Corrompe secrets.bin e reinicia serviço lendo do mesmo hangar_dir: GET deve retornar 500/503 explícito.
+    // Com secrets.bin corrompido, a que depende dele aparece com o motivo e a outra segue pronta.
     let secrets_path = srv._dir.path().join("integrations/secrets.bin");
     let mut bytes = std::fs::read(&secrets_path).unwrap();
     *bytes.last_mut().unwrap() ^= 0xff;
     std::fs::write(&secrets_path, bytes).unwrap();
 
     let (st_err, err_body, raw_err) = call_owner(srv.addr, Method::GET, "/api/integrations", None).await;
-    assert!(matches!(st_err, 500 | 503), "erro em secrets.bin deve aparecer como 500/503, veio {st_err}: {raw_err}");
-    assert!(err_body["detail"]["code"].as_str().is_some(), "{raw_err}");
+    assert_eq!(st_err, 200, "{raw_err}");
+    let listed = |id: &str| err_body["integrations"].as_array().unwrap().iter().find(|item| item["id"] == id).unwrap().clone();
+    assert_eq!(listed("corrompida")["status"], "error", "{raw_err}");
+    assert!(listed("corrompida")["last_error"].as_str().is_some_and(|reason| !reason.is_empty()), "{raw_err}");
+    assert_eq!(listed("sem-login")["status"], "ready", "{raw_err}");
+    assert!(listed("sem-login")["last_error"].is_null(), "{raw_err}");
 
-    // Chaveiro indisponível (Bus) com `secrets.bin` já existente também retorna 503 sem mascarar.
+    // Chaveiro indisponível (Bus) com `secrets.bin` já existente também aparece na integração, sem mascarar.
     let bus_dir = tempfile::tempdir().unwrap();
     let seed_registry = hangar_integrations::IntegrationRegistry::new(bus_dir.path());
     seed_registry
@@ -1347,12 +1364,45 @@ async fn secrets_store_errors_are_surfaced_without_masking() {
             .await;
     let (st_bus, bus_body, raw_bus) =
         call_owner(srv_bus.addr, Method::GET, "/api/integrations", None).await;
-    assert_eq!(st_bus, 503, "{raw_bus}");
-    assert_eq!(
-        bus_body["detail"]["code"],
-        "integration_secrets_unavailable",
-        "{raw_bus}"
-    );
+    assert_eq!(st_bus, 200, "{raw_bus}");
+    assert_eq!(bus_body["integrations"][0]["status"], "error", "{raw_bus}");
+    assert!(bus_body["integrations"][0]["last_error"].as_str().is_some_and(|reason| !reason.is_empty()), "{raw_bus}");
+}
+
+#[tokio::test]
+async fn unread_catalog_entry_is_listed_with_its_reason_and_can_be_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("integrations")).unwrap();
+    let good = json!({
+        "id": "boa", "name": "Boa", "transport": { "kind": "remote_http", "url": "https://mcp.example.com/mcp" },
+        "auth": { "kind": "none" }, "created_at": 1.0, "updated_at": 1.0
+    });
+    let newer = json!({ "id": "do-futuro", "name": "Do Futuro", "transport": { "kind": "quantum" }, "auth": { "kind": "none" } });
+    let config_path = dir.path().join("integrations/config.json");
+    std::fs::write(&config_path, json!({ "version": 1, "integrations": [newer, good] }).to_string()).unwrap();
+    let srv = spawn_test_server_in_dir(dir, Arc::new(MemoryKeyStore::new())).await;
+
+    let (status, body, raw) = call_owner(srv.addr, Method::GET, "/api/integrations", None).await;
+    assert_eq!(status, 200, "{raw}");
+    let items = body["integrations"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{raw}");
+    let unread = items.iter().find(|item| item["id"] == "do-futuro").unwrap();
+    assert_eq!((&unread["name"], &unread["status"]), (&json!("Do Futuro"), &json!("error")), "{raw}");
+    assert!(unread["last_error"].as_str().is_some_and(|reason| !reason.is_empty()), "{raw}");
+    assert!(items.iter().any(|item| item["id"] == "boa" && item["status"] == "ready"), "{raw}");
+
+    // Editar a boa não apaga a ilegível do arquivo; editar a ilegível diz o que houve.
+    let (status, _, raw) = call_owner(srv.addr, Method::PATCH, "/api/integrations/boa", Some(json!({ "name": "Melhor" }))).await;
+    assert_eq!(status, 200, "{raw}");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    assert!(saved["integrations"].as_array().unwrap().contains(&newer));
+    let (status, refused, _) = call_owner(srv.addr, Method::PATCH, "/api/integrations/do-futuro", Some(json!({ "name": "X" }))).await;
+    assert_eq!((status, &refused["detail"]["code"]), (500, &json!("integration_unreadable")));
+
+    let (status, _, raw) = call_owner(srv.addr, Method::DELETE, "/api/integrations/do-futuro", None).await;
+    assert_eq!(status, 200, "{raw}");
+    let (_, body, _) = call_owner(srv.addr, Method::GET, "/api/integrations", None).await;
+    assert_eq!(body["integrations"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]

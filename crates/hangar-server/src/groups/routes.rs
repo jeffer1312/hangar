@@ -389,9 +389,10 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
 /// como na abertura (`session_open::prefix_child_line`); sem ela, como recado do pai.
 async fn deliver_linked_task(st: &AppState, parent: &str, children: &[String], harness: &BTreeMap<String, String>, prompt: &str) -> Vec<Value> {
     let mut failed = Vec::new();
+    let verified = crate::coordination_beta::enabled(st);
     for child in children {
         let text = if harness.get(child).is_some_and(|p| super::link_return::returnable(p)) {
-            hangar_delegation::guidance::with_child_prefix(parent, prompt)
+            hangar_delegation::guidance::with_child_prefix_for(parent, prompt, verified)
         } else {
             format!("[de: {parent}] {prompt}")
         };
@@ -576,7 +577,7 @@ pub(super) async fn linked_child_answer(State(st): State<Arc<AppState>>, Connect
                 forward = forward.header(key, value);
             }
         }
-        let Ok(forward) = forward.body(axum::body::Body::from(payload.to_string())) else {
+        let Ok(forward) = forward.extension(crate::session_write::NotThePerson).body(axum::body::Body::from(payload.to_string())) else {
             super::link_return::parent_answer_settled(&st_task, &target, &attempt, false).await;
             return (StatusCode::INTERNAL_SERVER_ERROR.as_u16(), detail_body("child_answer_failed", "pedido inválido", json!({"maybe_sent": false})), false);
         };

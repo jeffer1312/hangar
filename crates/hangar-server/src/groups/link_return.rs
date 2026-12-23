@@ -147,7 +147,7 @@ pub(crate) async fn renamed(st: &AppState, old: &str, new: &str) {
 
 /// Pi, omp e Kimi não têm retorno automático: nem seguram a assinatura da lista.
 pub(crate) fn returnable(provider: &str) -> bool {
-    matches!(Provider::parse(provider), Some(Provider::Claude | Provider::ClaudeHeadless | Provider::Codex | Provider::Antigravity))
+    hangar_api::session::reply_returns_to_parent(provider)
 }
 
 /// Filhas com vínculo válido (o pai entre os `peers`), como (stem, provedor do `harness`), e poda o
@@ -261,6 +261,8 @@ struct Watcher {
     claude_parents: HashSet<String>,
     /// Texto da filha antes da pergunta, lido uma vez por `interaction_id`; `None` = não havia ou não leu.
     question_context: HashMap<String, (String, Option<String>)>,
+    /// Flag Beta "Nova coordenação" lida no começo de cada rodada.
+    coordination_beta: bool,
 }
 
 impl Watcher {
@@ -277,6 +279,7 @@ impl Watcher {
     }
 
     async fn round(&mut self, st: &Arc<AppState>, server: &str, children: &[&SessionRow], current: &Rows<'_>) {
+        self.coordination_beta = crate::coordination_beta::enabled(st);
         let now = Instant::now();
         let present = |n: &String| children.iter().any(|r| &r.name == n);
         self.idle.retain(|n, _| present(n));
@@ -360,6 +363,7 @@ impl Watcher {
             let mut check = Check {
                 last_reply_at: row.last_reply_at, link: links.as_ref().and_then(|l| l.get(&row.name)).cloned(), now: wall_now(),
                 parent: row.linked_by.as_deref().unwrap_or_default(), server, continues: false,
+                coordination_beta: self.coordination_beta,
             };
             self.handled.insert(row.name.clone(), reply_at);
             if !settled(&check) { continue; }
@@ -418,7 +422,7 @@ impl Watcher {
         let relay = row.linked_by.as_ref().is_some_and(|parent| self.claude_parents.contains(parent));
         let reask = reask(link, row);
         let context = self.question_context.get(child).filter(|(seen, _)| *seen == id).and_then(|(_, text)| text.as_deref());
-        let text = question_message(child, &id, row, kind, relay, reask, context);
+        let text = question_message_for(child, &id, row, kind, relay, reask, context, self.coordination_beta);
         let asked = match self.notified.get(child) {
             Some(notified) => *notified == id,
             // Vigia nova (reinício): o ID antigo morreu, vale a chave gravada, que o reinício não muda.
@@ -814,14 +818,24 @@ fn reask(link: &LinkReturn, row: &SessionRow) -> Reask {
 /// Só a pergunta (`Question`) convida o pai a responder; menu, plano e permissão são do dono.
 fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&InteractionKind>, relay: bool, reask: Reask,
     context: Option<&str>) -> String {
+    question_message_for(child, id, row, kind, relay, reask, context, false)
+}
+
+fn question_message_for(child: &str, id: &str, row: &SessionRow, kind: Option<&InteractionKind>, relay: bool, reask: Reask,
+    context: Option<&str>, beta: bool) -> String {
+    let prefix = if beta {
+        format!("[de: {child}] [{}]", hangar_delegation::coord_marker::CHILD_CHANNEL)
+    } else {
+        format!("[de: {child}]")
+    };
     if kind != Some(&InteractionKind::Question) {
         let text = row.question.as_deref().or(row.label.as_deref()).filter(|t| !t.trim().is_empty()).unwrap_or("sem texto");
-        return format!("[de: {child}] pedido esperando o dono: {}. O dono decide no app.", cut(text, ASK_CHARS));
+        return format!("{prefix} pedido esperando o dono: {}. O dono decide no app.", cut(text, ASK_CHARS));
     }
     let items = asked_items(row);
-    let same = format!("[de: {child}] a mesma pergunta já avisada, ainda aberta, agora com interaction_id {id} (o anterior não vale mais).");
+    let same = format!("{prefix} a mesma pergunta já avisada, ainda aberta, agora com interaction_id {id} (o anterior não vale mais).");
     let mut text = match reask {
-        Reask::New | Reask::Pending => format!("[de: {child}] pergunta (interaction_id {id}):"),
+        Reask::New | Reask::Pending => format!("{prefix} pergunta (interaction_id {id}):"),
         Reask::NotClosed => format!("{same} Sua resposta anterior não a fechou: responda de novo com o ID novo:"),
         Reask::Unanswered => format!("{same} Nenhuma resposta a fechou (recado não responde pergunta): responda com o ID novo:"),
     };
@@ -839,6 +853,9 @@ fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&Inter
     if !files.is_empty() {
         text.push_str(&format!("\nArquivos que a filha citou (o dono só os vê num texto da sua resposta, um caminho absoluto por linha, \
             antes de perguntar; dentro da pergunta não aparecem):\n{}", files.join("\n")));
+    }
+    if beta {
+        text.push_str("\nConfira primeiro seu próprio contexto, código e contratos para responder diretamente à filha via child_answer. Só abra AskUserQuestion ao dono se for decisão real dele ou senha/token.");
     }
     text.push_str(&format!("\nResponda com child_answer (alvo {child}, interaction_id {id})."));
     text.push_str(&format!("\nSem a tool child_answer: {ANSWER_COMMAND} {child} {id} <n.º da opção | \"{}resposta livre\">.", hangar_delegation::answer::TEXT_PREFIX));
@@ -995,13 +1012,22 @@ fn relay_answer_text(child: &str, closure: Option<&Closure>) -> String {
 
 /// Recado ao pai sem pergunta de repasse aberta (pai Codex, pai livre, ou sem a marca).
 fn answered_message(child: &str, id: &str, closure: Option<&Closure>) -> String {
+    answered_message_for(child, id, closure, false)
+}
+
+fn answered_message_for(child: &str, id: &str, closure: Option<&Closure>, beta: bool) -> String {
     let what = match closure {
         Some(Closure::Answer(answer)) => format!("foi respondida pelo dono na filha: {}", answer.trim_end_matches('.')),
         Some(Closure::Secret) => "foi respondida pelo dono na filha (resposta omitida: pergunta secreta)".to_owned(),
         Some(Closure::Declined) => "foi encerrada na filha sem resposta".to_owned(),
         None => "foi fechada na filha; se houve resposta, ela vem no recado final da filha".to_owned(),
     };
-    format!("[de: {child}] a pergunta (interaction_id {id}) {what}. Não responda nem repita.")
+    let body = format!("a pergunta (interaction_id {id}) {what}. Não responda nem repita.");
+    if beta {
+        hangar_delegation::coord_marker::with_child_channel(&format!("[de: {child}]"), &body)
+    } else {
+        format!("[de: {child}] {body}")
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -1040,7 +1066,8 @@ async fn tell_parent(st: &Arc<AppState>, parent: &str, child: &str, call: &str, 
         }
     }
     let message = MessageContext::automation(st, true);
-    let (status, value) = message.scope(crate::session_write::input::deliver_reply(st, parent, &answered_message(child, notice_id, closure))).await;
+    let beta = crate::coordination_beta::enabled(st);
+    let (status, value) = message.scope(crate::session_write::input::deliver_reply(st, parent, &answered_message_for(child, notice_id, closure, beta))).await;
     if status.is_success() {
         st.diag.record_line(answered_line(child));
         return Told::Done;
@@ -1065,6 +1092,8 @@ pub(crate) struct Check<'a> {
     pub server: &'a str,
     /// O continuar sozinho vai seguir o turno parado no erro (`continues_alone`).
     pub continues: bool,
+    /// Beta "Nova coordenação" ligado nesta máquina.
+    pub coordination_beta: bool,
 }
 
 /// Critério 3 pela linha (parada há `SETTLE` e provedor devolvível já filtrados no `round`): resposta
@@ -1101,13 +1130,28 @@ pub(crate) fn user_request(e: &ChatEvent) -> bool {
     !hangar_auto_continue::text::is_auto_continue(&stripped)
 }
 
+/// Pedido que inicia o turno da filha (com Beta ligado em coordenadora aninhada, ignora retornos `[filha]`
+/// de netas para que a janela de leitura alcance o pedido original do avô).
+fn origin_user_request(e: &ChatEvent, beta: bool) -> bool {
+    if !user_request(e) {
+        return false;
+    }
+    if beta
+        && let Some(text) = e.text.as_deref()
+        && hangar_delegation::coord_marker::is_child_peer_message(text)
+    {
+        return false;
+    }
+    true
+}
+
 /// Lê para trás crescendo a janela até achar a última mensagem do usuário. `Err` = não achada no teto de
 /// `max_read` bytes, com a cauda lida.
-fn read_turn(mut read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len: u64, max_read: u64) -> io::Result<Result<Turn, Vec<ChatEvent>>> {
+fn read_turn_with(mut read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len: u64, max_read: u64, beta: bool) -> io::Result<Result<Turn, Vec<ChatEvent>>> {
     let mut events = Vec::new();
     for limit in WINDOWS {
         events = read(limit)?;
-        let has_user = events.iter().any(user_request);
+        let has_user = events.iter().any(|e| origin_user_request(e, beta));
         // Menos eventos que o pedido: a leitura parou no começo do arquivo ou no teto de bytes.
         let exhausted = events.len() < limit;
         if has_user || exhausted {
@@ -1116,6 +1160,11 @@ fn read_turn(mut read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len
         }
     }
     Ok(Err(events))
+}
+
+#[cfg(test)]
+fn read_turn(read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len: u64, max_read: u64) -> io::Result<Result<Turn, Vec<ChatEvent>>> {
+    read_turn_with(read, file_len, max_read, false)
 }
 
 /// O que a leitura do fim da conversa da filha achou.
@@ -1135,15 +1184,53 @@ const SCAN_REACH: u64 = 8;
 
 /// Critério 4: a última mensagem do usuário veio do pai, ou é a primeira da conversa (o
 /// `initial_prompt`; `first_counts` falso na filha ligada já aberta). Turno dado à mão na filha não volta.
-fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool) -> bool {
-    let mut users = turn.events.iter().filter(|e| user_request(e));
-    let Some(last) = users.next_back() else { return false };
+/// Com Beta ligado numa coordenadora aninhada (avô → pai → neta), retornos `[de: ...] [filha]` das netas
+/// são pulados ao procurar o pedido que originou o trabalho para o avô.
+fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, beta: bool) -> bool {
+    let mut users = turn.events.iter().enumerate().filter(|(_, e)| {
+        if !user_request(e) {
+            return false;
+        }
+        if beta
+            && let Some(text) = e.text.as_deref()
+            && hangar_delegation::coord_marker::is_child_peer_message(text)
+        {
+            return false;
+        }
+        true
+    });
+    let Some((last_idx, last)) = users.next_back() else { return false };
     let text = last.text.as_deref().unwrap_or_default().trim_start();
     let from_parent = text.starts_with(&format!("[de: {parent}]"))
         || (!server.is_empty() && text.starts_with(&format!("[de: {server}::{parent}]")))
         // A primeira mensagem da filha, mesmo quando a conversa é longa demais para ser lida inteira.
-        || text.starts_with(&hangar_delegation::guidance::child_prefix(parent));
-    from_parent || (first_counts && turn.whole && users.next().is_none())
+        || text.starts_with(&hangar_delegation::guidance::child_prefix(parent))
+        || text.starts_with(&hangar_delegation::guidance::child_prefix_for(parent, true));
+    let authorized = from_parent || (first_counts && turn.whole && users.next().is_none());
+    if !authorized {
+        return false;
+    }
+    // Na coordenação aninhada, um recado ou retorno de neta que chega depois que o pedido do pai
+    // já teve resposta final real (não narração pré-ferramenta, não `api_error`, não `[coord-*]`)
+    // não reabre aquele pedido nem pode devolver resposta nova ao pai.
+    if beta {
+        for (offset, ev) in turn.events[last_idx + 1..].iter().enumerate() {
+            if ev.kind == ChatKind::UserMsg
+                && ev.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_child_peer_message)
+            {
+                let child_idx = last_idx + 1 + offset;
+                if let Some((prev_answer, _)) = final_answer(&turn.events[last_idx..child_idx])
+                    && !api_error(prev_answer)
+                    && !hangar_delegation::coord_marker::is_coord_only_reply(
+                        prev_answer.text.as_deref().unwrap_or_default(),
+                    )
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Por que a resposta não volta.
@@ -1158,18 +1245,29 @@ enum Refusal {
     Unchecked(String),
     /// O turno parou numa queda passageira que o continuar sozinho vai seguir: a resposta real volta depois.
     ApiError,
+    /// Coordenadora aninhada (avô → pai → neta): turno interno `[coord-interno]` não é resposta final ao pai.
+    InternalTurn,
 }
 
 /// Critérios 4 em diante, sobre o turno lido: devolve o texto e a identidade da resposta.
 fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
     let strict = c.link.as_ref().is_some_and(|l| l.adopted);
-    if !asked_by_parent(turn, c.parent, c.server, !strict) || (before_link(c) && (strict || !first_turn(turn))) { return Err(Refusal::NotAsked); }
+    if !asked_by_parent(turn, c.parent, c.server, !strict, c.coordination_beta)
+        || (before_link(c) && (strict || !first_turn(turn)))
+    {
+        return Err(Refusal::NotAsked);
+    }
     let returned = |key: &str| c.link.as_ref().and_then(|l| l.returned_key.as_deref()) == Some(key);
     let Some((answer, asked)) = final_answer(&turn.events) else {
         let key = unanswered_key(&turn.events);
         return Err(if returned(&key) { Refusal::AlreadyReturned } else { Refusal::NoAnswer(key) });
     };
     if c.continues && api_error(answer) { return Err(Refusal::ApiError); }
+    if c.coordination_beta
+        && hangar_delegation::coord_marker::is_coord_only_reply(answer.text.as_deref().unwrap_or_default())
+    {
+        return Err(Refusal::InternalTurn);
+    }
     let key = answer_key(answer, asked);
     if returned(&key) { return Err(Refusal::AlreadyReturned); }
     // `last_reply_at` cai no mtime do transcript sem hora no evento; a do evento é a da resposta.
@@ -1211,7 +1309,7 @@ fn api_error(e: &ChatEvent) -> bool {
 /// Só a queda passageira com o interruptor ligado e o registro esperando a rede (ou já tendo mandado o
 /// "continue" dela) segue sozinha. Limite, login recusado, prompt longo, teto ou Cancelar nunca continuam: o
 /// erro volta ao pai, senão ele espera para sempre.
-async fn continues_alone(st: &AppState, row: &SessionRow) -> bool {
+pub(crate) async fn continues_alone(st: &AppState, row: &SessionRow) -> bool {
     if row.auto_continue_off || !matches!(Provider::parse(&row.provider), Some(Provider::Claude | Provider::ClaudeHeadless)) { return false; }
     let (Some(auto), Some(jsonl)) = (st.auto_continue.get(), row.jsonl.clone().filter(|j| !j.is_empty())) else { return false };
     let Ok(Some(key)) = blocking(move || Ok(transient_stop(Path::new(&jsonl)))).await else { return false };
@@ -1269,18 +1367,39 @@ fn unanswered_key(events: &[ChatEvent]) -> String {
 
 /// O pai pediu e espera: resposta descartada vira um aviso curto, não silêncio.
 fn not_returned(child: &str, why: &str) -> String {
-    format!("[de: {child}] (a resposta não voltou sozinha: {why}; abra a conversa de {child})")
+    not_returned_for(child, why, false)
+}
+
+fn not_returned_for(child: &str, why: &str, beta: bool) -> String {
+    let body = format!("(a resposta não voltou sozinha: {why}; abra a conversa de {child})");
+    if beta {
+        hangar_delegation::coord_marker::with_child_channel(&format!("[de: {child}]"), &body)
+    } else {
+        format!("[de: {child}] {body}")
+    }
 }
 
 /// `key` vai no corte: a página seguinte pedida com ela não junta o pedaço de outra resposta.
 fn message(child: &str, answer: &str, key: &str) -> String {
-    if answer.chars().count() <= MAX_CHARS { return format!("[de: {child}] {answer}"); }
-    let cut: String = answer.chars().take(MAX_CHARS).collect();
-    format!("[de: {child}] {cut}\n(cortado; o resto pela tool child_status, offset {MAX_CHARS}, answer_key {key})")
+    message_for(child, answer, key, false)
+}
+
+fn message_for(child: &str, answer: &str, key: &str, beta: bool) -> String {
+    let body = if answer.chars().count() <= MAX_CHARS {
+        answer.to_owned()
+    } else {
+        let cut: String = answer.chars().take(MAX_CHARS).collect();
+        format!("{cut}\n(cortado; o resto pela tool child_status, offset {MAX_CHARS}, answer_key {key})")
+    };
+    if beta {
+        hangar_delegation::coord_marker::with_child_channel(&format!("[de: {child}]"), &body)
+    } else {
+        format!("[de: {child}] {body}")
+    }
 }
 
 /// Pai ocupado, reabrindo ou runtime doente passam; o resto (sessão sumida, pedido recusado) não.
-fn transient(status: StatusCode) -> bool {
+pub(super) fn transient(status: StatusCode) -> bool {
     status == StatusCode::CONFLICT || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
@@ -1308,12 +1427,12 @@ fn report(st: &AppState, child: &str, code: &str, reason: &'static str, detail: 
 }
 
 /// `known`: a varredura já feita para esta mesma resposta. Volta a feita agora, para ser guardada.
-fn read_history(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&Scanned>) -> io::Result<(TurnRead, Option<Scanned>)> {
+fn read_history_with(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&Scanned>, beta: bool) -> io::Result<(TurnRead, Option<Scanned>)> {
     let meta = std::fs::metadata(jsonl);
     let file_len = meta.as_ref().map_or(u64::MAX, |m| m.len());
-    let tail = match read_turn(|limit| merged_history_capped(&HistoryRequest {
+    let tail = match read_turn_with(|limit| merged_history_capped(&HistoryRequest {
         provider, jsonl: jsonl.to_path_buf(), queue: None, limit: Some(limit), tail_window: TAIL_WINDOW,
-    }, max_read), file_len, max_read)? {
+    }, max_read), file_len, max_read, beta)? {
         Ok(turn) => return Ok((TurnRead::Found(turn), None)),
         Err(tail) => tail,
     };
@@ -1329,13 +1448,18 @@ fn read_history(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&
     // Turno maior que o teto (horas de prints): só o pedido é procurado antes da cauda, sem ler o resto.
     let scanned = match known {
         Some(scanned) => scanned.clone(),
-        None => history::last_event_before(provider, jsonl, before.saturating_sub(max_read.saturating_mul(SCAN_REACH)), before, user_request)?,
+        None => history::last_event_before(provider, jsonl, before.saturating_sub(max_read.saturating_mul(SCAN_REACH)), before, |e| origin_user_request(e, beta))?,
     };
     let read = match scanned.clone() {
         Some(asked) => TurnRead::Found(Turn { events: std::iter::once(asked).chain(tail).collect(), whole: false }),
         None => TurnRead::Unchecked(tail),
     };
     Ok((read, Some(scanned)))
+}
+
+#[cfg(test)]
+fn read_history(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&Scanned>) -> io::Result<(TurnRead, Option<Scanned>)> {
+    read_history_with(provider, jsonl, max_read, known, false)
 }
 
 /// Pedido achado pela varredura, por filha, para a resposta (`last_reply_at`) e o transcript em que foi achado. O
@@ -1366,9 +1490,9 @@ fn keep_scan(child: &str, reply_at: Option<f64>, jsonl: &Path, scanned: Option<S
 }
 
 /// Lê o turno e guarda a varredura feita para a resposta `reply_at`.
-fn read_child(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f64>, max_read: u64) -> io::Result<TurnRead> {
+fn read_child(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f64>, max_read: u64, beta: bool) -> io::Result<TurnRead> {
     let known = known_scan(child, reply_at, jsonl);
-    let (read, scanned) = read_history(provider, jsonl, max_read, known.as_ref())?;
+    let (read, scanned) = read_history_with(provider, jsonl, max_read, known.as_ref(), beta)?;
     keep_scan(child, reply_at, jsonl, scanned);
     Ok(read)
 }
@@ -1376,16 +1500,62 @@ fn read_child(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f6
 /// O fim da conversa da filha pela mesma leitura do retorno, para o `child_status`: os eventos e se o pedido do
 /// turno foi achado. `None` = pedido fora do teto sem varredura possível (provedor, transcript, cauda).
 pub(crate) fn child_turn(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f64>) -> io::Result<Option<(Vec<ChatEvent>, bool)>> {
-    Ok(match read_child(child, provider, jsonl, reply_at, MAX_READ)? {
+    Ok(match read_child(child, provider, jsonl, reply_at, MAX_READ, false)? {
         TurnRead::Found(turn) => Some((turn.events, true)),
         TurnRead::Unchecked(tail) => Some((tail, false)),
         TurnRead::Unknown(_) => None,
     })
 }
 
+/// O turno em que parou uma sessão que `asker` acionou sem ser pai dela (o Assistente).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FollowedTurn {
+    /// Uma pessoa pediu o último turno.
+    NotAsked,
+    /// Pedido por `asker`, ainda sem resposta final (ou só com a de coordenação).
+    Unfinished,
+    Answered,
+    /// Pedido por `asker`, e a última resposta é um erro da API.
+    Failed,
+    /// O pedido do turno não foi achado na leitura, ou o turno veio de outra sessão (o retorno de uma filha, um recado).
+    Unknown,
+}
+
+fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
+    let Some(last) = turn.events.iter().rfind(|e| user_request(e)) else { return FollowedTurn::Unknown };
+    if !asked_by_parent(turn, asker, server, first_counts, beta) {
+        let relay = crate::session_write::input::is_relay(last.text.as_deref().unwrap_or_default());
+        // Um pedido só, sem o começo da conversa: pode ser o inicial, que não leva prefixo.
+        let maybe_first = first_counts && !turn.whole && turn.events.iter().filter(|e| user_request(e)).count() == 1;
+        return if relay || maybe_first { FollowedTurn::Unknown } else { FollowedTurn::NotAsked };
+    }
+    match final_answer(&turn.events) {
+        Some((answer, _)) if api_error(answer) => FollowedTurn::Failed,
+        Some((answer, _)) if !(beta && hangar_delegation::coord_marker::is_coord_only_reply(answer.text.as_deref().unwrap_or_default())) =>
+            FollowedTurn::Answered,
+        _ => FollowedTurn::Unfinished,
+    }
+}
+
+/// `FollowedTurn` pelo transcript desta máquina. Lê o disco.
+pub(crate) fn followed_turn(row: &SessionRow, asker: &str, server: &str, first_counts: bool, beta: bool) -> io::Result<FollowedTurn> {
+    let (Some(provider), Some(jsonl)) = (Provider::parse(&row.provider), row.jsonl.as_deref().filter(|path| !path.is_empty())) else {
+        return Ok(FollowedTurn::Unknown);
+    };
+    Ok(match read_child(&row.name, provider, Path::new(jsonl), row.last_reply_at, MAX_READ, beta)? {
+        TurnRead::Found(turn) => followed(&turn, asker, server, first_counts, beta),
+        TurnRead::Unchecked(_) | TurnRead::Unknown(_) => FollowedTurn::Unknown,
+    })
+}
+
+/// `FollowedTurn` pelo fim da conversa lido noutra máquina; `whole` = os eventos vêm desde o começo.
+pub(crate) fn followed_events(events: Vec<ChatEvent>, whole: bool, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
+    followed(&Turn { events, whole }, asker, server, first_counts, beta)
+}
+
 /// Lê o turno, decide e entrega; `returned_at` só depois da entrega: perder um retorno é pior que
 /// repetir um após queda no meio.
-async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at: f64, rate: &mut RateLimit,
+async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, reply_at: f64, rate: &mut RateLimit,
     current: &Rows<'_>) -> Outcome {
     let child = row.name.as_str();
     let (Some(provider), Some(jsonl)) = (Provider::parse(&row.provider), row.jsonl.as_deref().filter(|j| !j.is_empty())) else {
@@ -1395,7 +1565,8 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
     };
     let jsonl = PathBuf::from(jsonl);
     let name = child.to_owned();
-    let read = match blocking(move || read_child(&name, provider, &jsonl, Some(reply_at), MAX_READ)).await {
+    let beta = check.coordination_beta;
+    let read = match blocking(move || read_child(&name, provider, &jsonl, Some(reply_at), MAX_READ, beta)).await {
         Ok(read) => read,
         Err(e) => {
             report(st, child, "link_return_history_failed", "histórico da filha ilegível", &io_kind(&e));
@@ -1418,7 +1589,7 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
             count(child, check, "too_old", false);
             return Outcome::Done;
         }
-        Err(Refusal::NotAsked | Refusal::AlreadyReturned) => return Outcome::Done,
+        Err(Refusal::NotAsked | Refusal::AlreadyReturned | Refusal::InternalTurn) => return Outcome::Done,
         // Sem aviso ao pai: o continue sozinho dá a resposta real, que volta com outra chave. Relê depois: a espera
         // que desiste (Cancelar, teto, envio recusado) devolve o erro ao pai.
         Err(Refusal::ApiError) => {
@@ -1429,7 +1600,8 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
         Ok(_) | Err(Refusal::NoAnswer(_) | Refusal::Unchecked(_)) => {}
     }
     if !still_same(current().as_deref().map(Vec::as_slice), child, reply_at) { return Outcome::Moved; }
-    let Some(reply) = reply(&signed(child, check), found, || rate.allow(child, Instant::now())) else { return Outcome::Done };
+    let beta = crate::coordination_beta::enabled(st);
+    let Some(reply) = reply_for(&signed(child, check), found, || rate.allow(child, Instant::now()), beta) else { return Outcome::Done };
     let dropped = reply.dropped;
     if let Some((code, reason)) = dropped { report(st, child, code, reason, ""); }
     if dropped == Some(RATE_LIMITED) && !rate.notice_once(child, Instant::now()) { return Outcome::Done; }
@@ -1442,8 +1614,10 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
         Sent::No(status, answer) => {
             let code = answer["detail"]["code"].as_str().unwrap_or("erro_envio_falhou_desconhecida");
             report(st, child, code, "entrega da resposta da filha ao pai falhou", &status.as_u16().to_string());
-            let again = transient(status);
+            let again = transient(status) && retries_in_time(check.now, reply_at);
             count(child, check, if again { "unreachable" } else { "refused" }, again);
+            // A filha calou o próprio aviso contando com esta entrega.
+            if !again && beta { tell_owner(st, child); }
             return if again { Outcome::Retry } else { Outcome::Done };
         }
     }
@@ -1458,6 +1632,17 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
     // O aviso de resposta descartada já tem código próprio no diário.
     if dropped.is_none() { st.diag.record_line(delivered_line(child)); }
     Outcome::Done
+}
+
+/// Ainda cabe outra tentativa antes de a resposta passar de `MAX_AGE`.
+fn retries_in_time(now: f64, reply_at: f64) -> bool { now + BACKOFF.as_secs_f64() - reply_at < MAX_AGE }
+
+/// A coordenadora não vai receber o resultado: o dono fica sabendo pela própria filha.
+fn tell_owner(st: &Arc<AppState>, child: &str) {
+    match crate::push::send::Sender::from_state(st.clone()) {
+        Ok(sender) => sender.parent_missed(child),
+        Err(code) => report(st, child, code, "a resposta não chegou à coordenadora, e o aviso ao dono não saiu", ""),
+    }
 }
 
 /// `link_return` da telemetria: como terminou a devolução e se o pai é de outra máquina. A falha passageira, que se
@@ -1486,7 +1671,7 @@ fn signed(child: &str, check: &Check) -> String {
 
 /// Como terminou a entrega ao pai.
 #[derive(Debug, PartialEq)]
-enum Sent {
+pub(super) enum Sent {
     Yes,
     /// Saiu daqui e a resposta não veio: pode ter chegado, e repetir daria o recado em dobro.
     Maybe,
@@ -1507,9 +1692,14 @@ async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
         };
         return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
     };
+    deliver_remote(st, &message, server, name, &reply.remote_input(), true).await
+}
+
+/// `automatic`: retorno automático, e não recado que a filha mandou.
+pub(super) async fn deliver_remote(st: &AppState, message: &MessageContext, server: &str, name: &str, body: &serde_json::Value, automatic: bool) -> Sent {
     let path = format!("/api/sessions/{}/input", super::exit::segment(name));
     let peers = st.peers.with_message_source(message.wire_source());
-    remote_sent(peers.call_unsent(server, reqwest::Method::POST, &path, Some(&reply.remote_input())).await)
+    remote_sent(peers.with_child_return(automatic).call_unsent(server, reqwest::Method::POST, &path, Some(body)).await)
 }
 
 fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::PeerError, bool)>) -> Sent {
@@ -1553,15 +1743,25 @@ const UNCHECKED_KEY: &str = "sem-conferir:";
 /// Resposta pedida pelo pai e descartada vira aviso, com a mesma identidade: avisa uma vez e não relê.
 /// `allow` só é consultado com resposta inteira ou aviso de turno não conferido (conta no limite quando deixa passar).
 fn reply(child: &str, found: Result<(&str, String), Refusal>, allow: impl FnOnce() -> bool) -> Option<Reply> {
-    let limited = |key| Reply { text: not_returned(child, "respostas demais em 10 minutos, parece um laço entre vocês"), key, dropped: Some(RATE_LIMITED) };
+    reply_for(child, found, allow, false)
+}
+
+fn reply_for(child: &str, found: Result<(&str, String), Refusal>, allow: impl FnOnce() -> bool, beta: bool) -> Option<Reply> {
+    let limited = |key| Reply { text: not_returned_for(child, "respostas demais em 10 minutos, parece um laço entre vocês", beta), key, dropped: Some(RATE_LIMITED) };
     match found {
-        Ok((answer, key)) => Some(if allow() { Reply { text: message(child, answer, &key), key, dropped: None } } else { limited(key) }),
+        Ok((answer, key)) => Some(if allow() { Reply { text: message_for(child, answer, &key, beta), key, dropped: None } } else { limited(key) }),
         Err(Refusal::NoAnswer(key)) => Some(Reply {
-            text: not_returned(child, "o turno terminou sem resposta em texto (interrompido ou parado em ferramenta)"), key, dropped: Some(NO_ANSWER),
+            text: not_returned_for(child, "o turno terminou sem resposta em texto (interrompido ou parado em ferramenta)", beta), key, dropped: Some(NO_ANSWER),
         }),
         // Conta no limite como uma resposta: sem saber quem pediu, dois turnos longos em laço também giram.
         Err(Refusal::Unchecked(key)) => Some(if allow() {
-            Reply { text: format!("[de: {child}] a resposta de {child} não pôde ser conferida: turno longo demais; veja a conversa dela"), key, dropped: Some(UNCHECKED) }
+            let body = format!("a resposta de {child} não pôde ser conferida: turno longo demais; veja a conversa dela");
+            let text = if beta {
+                hangar_delegation::coord_marker::with_child_channel(&format!("[de: {child}]"), &body)
+            } else {
+                format!("[de: {child}] {body}")
+            };
+            Reply { text, key, dropped: Some(UNCHECKED) }
         } else { limited(key) }),
         Err(_) => None,
     }
@@ -1585,6 +1785,7 @@ mod tests {
         Check {
             last_reply_at: Some(NOW - 60.0),
             link: Some(LinkReturn { linked_at: NOW - 600.0, ..LinkReturn::default() }), now: NOW, parent: "pai", server: "casa", continues: false,
+            coordination_beta: false,
         }
     }
 
@@ -1616,6 +1817,26 @@ mod tests {
         assert_eq!(signed("f", &check()), "f", "o pai daqui lê o nome cru");
         let Reply { text, .. } = reply(&signed("f", &remote), Ok(("feito", "k".into())), || true).unwrap();
         assert_eq!(text, "[de: lab::f] feito");
+    }
+
+    #[test]
+    fn a_followed_session_is_only_taken_over_by_a_person() {
+        let follow = |text: &str| followed(&turn(asked(text), true), "assistente", "casa", false, false);
+        assert_eq!(follow("[de: assistente] faz isso"), FollowedTurn::Answered);
+        assert_eq!(follow("agora é comigo"), FollowedTurn::NotAsked);
+        let failed = turn(vec![ev(ChatKind::UserMsg, "[de: assistente] faz isso"), ev(ChatKind::AssistantMsg, "API Error: 400 prompt is too long")], true);
+        assert_eq!(followed(&failed, "assistente", "casa", false, false), FollowedTurn::Failed);
+        assert_eq!(follow("[de: neta] pronto"), FollowedTurn::Unknown, "o retorno da filha dela não é o dono");
+        assert_eq!(follow("[de fora: ana::rev] olha isto"), FollowedTurn::Unknown, "nem o par de outra pessoa");
+    }
+
+    #[test]
+    fn a_cut_first_turn_of_an_opened_session_is_not_taken_over() {
+        let first = || vec![ev(ChatKind::UserMsg, "faz isso"), ev(ChatKind::AssistantMsg, "feito")];
+        let follow = |whole, opened| followed(&turn(first(), whole), "assistente", "casa", opened, false);
+        assert_eq!(follow(true, true), FollowedTurn::Answered);
+        assert_eq!(follow(false, true), FollowedTurn::Unknown);
+        assert_eq!(follow(false, false), FollowedTurn::NotAsked);
     }
 
     #[test]
@@ -1660,18 +1881,18 @@ mod tests {
     fn the_child_line_keeps_the_first_message_returnable() {
         let first = format!("{} faz a busca", hangar_delegation::guidance::child_prefix("pai"));
         let whole = turn(vec![ev(ChatKind::UserMsg, &first), ev(ChatKind::AssistantMsg, "achei")], true);
-        assert!(asked_by_parent(&whole, "pai", "casa", true), "a primeira da conversa continua sendo do pai");
+        assert!(asked_by_parent(&whole, "pai", "casa", true, false), "a primeira da conversa continua sendo do pai");
         let typed = turn(vec![ev(ChatKind::UserMsg, "faz a busca"), ev(ChatKind::AssistantMsg, "achei")], true);
-        assert!(!asked_by_parent(&typed, "pai", "casa", false), "na ligada já aberta, a primeira é de quem a abriu");
+        assert!(!asked_by_parent(&typed, "pai", "casa", false, false), "na ligada já aberta, a primeira é de quem a abriu");
         let adopted = Check { link: Some(LinkReturn { adopted: true, ..check().link.unwrap() }), ..check() };
         assert_eq!(decide(&adopted, &typed), Err(Refusal::NotAsked));
         assert_eq!(decide(&check(), &whole).map(|(a, _)| a), Ok("achei"));
         // Conversa lida só pelo fim: é a linha que diz que o pedido veio do pai.
         let cut = turn(vec![ev(ChatKind::UserMsg, &first), ev(ChatKind::AssistantMsg, "achei")], false);
-        assert!(asked_by_parent(&cut, "pai", "casa", true), "a linha marca o pedido do pai");
-        assert!(!asked_by_parent(&cut, "outro", "casa", true), "a linha de outro pai não serve");
+        assert!(asked_by_parent(&cut, "pai", "casa", true, false), "a linha marca o pedido do pai");
+        assert!(!asked_by_parent(&cut, "outro", "casa", true, false), "a linha de outro pai não serve");
         let plain = turn(vec![ev(ChatKind::UserMsg, "faz a busca"), ev(ChatKind::AssistantMsg, "achei")], false);
-        assert!(!asked_by_parent(&plain, "pai", "casa", true), "sem a linha e sem ler o começo, o turno não é do pai");
+        assert!(!asked_by_parent(&plain, "pai", "casa", true, false), "sem a linha e sem ler o começo, o turno não é do pai");
     }
 
     #[test]
@@ -1990,9 +2211,9 @@ mod tests {
         let (_dir, path) = transcript(claude_turn(Some("[de: pai] tira os prints"), 20));
         let first = |read: TurnRead| found(read).events[0].text.clone();
         keep_scan("filha-cache-teste", Some(1.0), &path, Some(Some(ev(ChatKind::UserMsg, "[de: pai] guardado"))));
-        let cached = read_child("filha-cache-teste", Provider::Claude, &path, Some(1.0), SMALL_CAP).unwrap();
+        let cached = read_child("filha-cache-teste", Provider::Claude, &path, Some(1.0), SMALL_CAP, false).unwrap();
         assert_eq!(first(cached).as_deref(), Some("[de: pai] guardado"), "veio da varredura guardada");
-        let fresh = read_child("filha-cache-teste", Provider::Claude, &path, Some(2.0), SMALL_CAP).unwrap();
+        let fresh = read_child("filha-cache-teste", Provider::Claude, &path, Some(2.0), SMALL_CAP, false).unwrap();
         assert_eq!(first(fresh).as_deref(), Some("[de: pai] tira os prints"), "outra resposta varre de novo");
         assert!(known_scan("filha-cache-teste", Some(2.0), &path).is_some_and(|s| s.is_some()), "e guarda a nova");
         keep_scan("filha-cache-teste", None, &path, None);
@@ -2089,6 +2310,12 @@ mod tests {
         assert!(rate.notice_once("f", t0 + RATE_WINDOW));
         rate.forget_old(t0 + RATE_WINDOW * 3);
         assert!(rate.1.is_empty());
+    }
+
+    #[test]
+    fn the_last_try_is_the_one_that_still_fits_the_age_limit() {
+        assert!(retries_in_time(NOW, NOW - 60.0));
+        assert!(!retries_in_time(NOW, NOW - MAX_AGE + 1.0));
     }
 
     #[test]
@@ -2697,5 +2924,68 @@ mod tests {
             ..ChatEvent::default()
         };
         assert!(!user_request(&event), "dossiê inline + CONTINUE não é pedido humano");
+    }
+
+    #[test]
+    fn coordination_beta_marks_child_channel_and_blocks_nested_internal_turns() {
+        assert_eq!(message_for("f", "ok", "k1", true), "[de: f] [filha] ok");
+        assert!(not_returned_for("f", "motivo", true).starts_with("[de: f] [filha] "));
+        assert!(answered_message_for("f", "q1", Some(&Closure::Declined), true).starts_with("[de: f] [filha] "));
+        let q = question_message_for("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), true, Reask::New, None, true);
+        assert!(q.starts_with("[de: f] [filha] pergunta"));
+        assert!(q.contains("Confira primeiro seu próprio contexto"));
+
+        // Coordenadora aninhada (avô → pai → neta): turno 1 `[coord-interno]` não volta ao avô,
+        // e no turno 2 após `[de: neta] [filha]` a resposta final verificada volta normalmente.
+        let beta_check = Check { coordination_beta: true, ..check() };
+        let nested = turn(vec![
+            ev(ChatKind::UserMsg, &hangar_delegation::guidance::with_child_prefix_for("pai", "faz X", true)),
+            ev(ChatKind::AssistantMsg, "[coord-interno] aguardando neta"),
+        ], true);
+        assert_eq!(decide(&beta_check, &nested), Err(Refusal::InternalTurn));
+        // Com Beta desligado, não suprime `[coord-interno]`.
+        assert!(decide(&check(), &nested).is_ok());
+
+        let nested_final = turn(vec![
+            ev(ChatKind::UserMsg, &hangar_delegation::guidance::with_child_prefix_for("pai", "faz X", true)),
+            ev(ChatKind::AssistantMsg, "[coord-interno] aguardando neta"),
+            ev(ChatKind::UserMsg, "[de: neta] [filha] Alterado em src/a.rs:10"),
+            ev(ChatKind::AssistantMsg, "Conferido em src/a.rs:10, tudo pronto."),
+        ], true);
+        assert_eq!(
+            decide(&beta_check, &nested_final).map(|(a, _)| a),
+            Ok("Conferido em src/a.rs:10, tudo pronto.")
+        );
+
+        // Prompt inicial com CHILD_VERIFIED ainda é reconhecido em asked_by_parent.
+        let verified_done = turn(vec![
+            ev(ChatKind::UserMsg, &hangar_delegation::guidance::with_child_prefix_for("pai", "faz X", true)),
+            ev(ChatKind::AssistantMsg, "Conferido em src/a.rs:10"),
+        ], false);
+        assert!(decide(&beta_check, &verified_done).is_ok());
+
+        // Narração pré-ferramenta seguida de ferramenta antes do retorno da neta NÃO bloqueia a entrega ao avô.
+        let nested_with_pretool_narration = turn(vec![
+            ev(ChatKind::UserMsg, &hangar_delegation::guidance::with_child_prefix_for("pai", "faz X", true)),
+            ev(ChatKind::AssistantMsg, "Vou abrir a neta para conferir."),
+            ev(ChatKind::ToolUse, "new_session"),
+            ev(ChatKind::ToolResult, "ok"),
+            ev(ChatKind::AssistantMsg, "[coord-interno] aguardando neta"),
+            ev(ChatKind::UserMsg, "[de: neta] [filha] Alterado em src/a.rs:10"),
+            ev(ChatKind::AssistantMsg, "Conferido em src/a.rs:10, tudo pronto."),
+        ], true);
+        assert_eq!(
+            decide(&beta_check, &nested_with_pretool_narration).map(|(a, _)| a),
+            Ok("Conferido em src/a.rs:10, tudo pronto.")
+        );
+
+        // Depois de o pedido do pai já ter recebido resposta final, um recado posterior de neta não devolve nova resposta ao pai.
+        let post_completion_grandchild = turn(vec![
+            ev(ChatKind::UserMsg, &hangar_delegation::guidance::with_child_prefix_for("pai", "faz X", true)),
+            ev(ChatKind::AssistantMsg, "Conferido em src/a.rs:10, tudo pronto."),
+            ev(ChatKind::UserMsg, "[de: neta] [filha-recado] lembrei de um detalhe"),
+            ev(ChatKind::AssistantMsg, "Entendido, vou anotar aqui."),
+        ], true);
+        assert_eq!(decide(&beta_check, &post_completion_grandchild), Err(Refusal::NotAsked));
     }
 }

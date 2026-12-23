@@ -7,6 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub const UNAVAILABLE: &str = "list_facts_unavailable";
+/// O registro da troca de conversa desta sessão não pôde ser lido: a linha fica, e as escritas que dependem dele recusam.
+pub const TRANSFER_UNREADABLE: &str = "transfer_record_unreadable";
 /// Provedores de terminal cujo ator publica os fatos da lista.
 pub const OTHERS: [&str; 4] = ["pi", "omp", "kimi", "antigravity"];
 
@@ -60,8 +62,9 @@ pub struct ListFacts {
     pub stall_seconds: f64,
     /// JSON dos terminais de atalho, a última leitura boa; `None` antes da primeira.
     pub shortcuts: Option<String>,
-    /// Transferências nunca lidas: a linha que só elas mostram é desconhecida, não ausente. Todas
-    /// as linhas levam o problema, e o hub não serve a lista ao dono.
+    /// Sessões cujo registro de transferência não pôde ser lido nesta rodada.
+    pub transfer_problems: HashSet<String>,
+    /// Transferências nunca lidas: a lista sai com o resto, mas a linha que só elas mostram é desconhecida, não ausente.
     pub unknown: bool,
 }
 
@@ -69,7 +72,7 @@ impl Default for ListFacts {
     fn default() -> Self {
         Self { states: States::default(), overrides: Vec::new(), frozen: HashSet::new(), orq: Vec::new(),
             owners: HashMap::new(), hidden: HashSet::new(), problems: BTreeMap::new(),
-            stall_seconds: 300.0, shortcuts: None, unknown: true }
+            stall_seconds: 300.0, shortcuts: None, transfer_problems: HashSet::new(), unknown: true }
     }
 }
 
@@ -90,8 +93,11 @@ impl FactsClient {
 
 /// Problema mais preciso que a linha já tenha fica.
 pub fn mark_stale(rows: &mut [SessionRow], facts: &ListFacts, ok: bool) {
-    for row in rows.iter_mut().filter(|r| facts.unknown || (!ok && is_other(&r.provider, r.headless))) {
-        row.problema.get_or_insert_with(|| UNAVAILABLE.into());
+    for row in rows.iter_mut() {
+        if facts.transfer_problems.contains(&row.name) && row.problema.as_deref().is_none_or(crate::problem_gate::is_diagnostic) {
+            row.problema = Some(TRANSFER_UNREADABLE.into());
+        }
+        if !ok && is_other(&row.provider, row.headless) { row.problema.get_or_insert_with(|| UNAVAILABLE.into()); }
     }
 }
 
@@ -183,9 +189,6 @@ pub fn apply(rows: Vec<SessionRow>, facts: &ListFacts, ok: bool) -> (Vec<Session
             row.last_reply_at = s.last_reply_at;
         }
         if !ok { row.problema = Some(UNAVAILABLE.into()); }
-    }
-    if facts.unknown {
-        for row in work.iter_mut() { row.problema = Some(UNAVAILABLE.into()); }
     }
     for row in work.iter_mut().chain(aside.iter_mut()) {
         row.owner = facts.owners.get(&row.name).cloned();
@@ -285,6 +288,20 @@ mod tests {
             &ListFacts { orq: vec![row(json!({"name": "g-orq", "provider": "orq"}))], unknown: false, ..Default::default() }, false);
         assert_eq!((work[0].problema.as_deref(), work[1].problema.as_deref(), aside[0].problema.as_deref()), (None, Some(UNAVAILABLE), None));
         mark_stale(&mut rows, &ListFacts::default(), true);
-        assert_eq!(rows[0].problema.as_deref(), Some(UNAVAILABLE), "transferências nunca lidas: toda linha");
+        assert_eq!(rows[0].problema, None, "transferências nunca lidas não marcam quem não tem nada com elas");
+        assert_eq!(apply(vec![row(json!({"name": "c", "provider": "claude"}))], &ListFacts::default(), true).0[0].problema, None);
+    }
+
+    /// O registro ilegível marca só a sessão dele, sem cobrir um problema de tela que a linha já tem.
+    #[test]
+    fn unreadable_transfer_marks_only_its_session() {
+        let row = |v: Value| serde_json::from_value::<SessionRow>(v).unwrap();
+        let mut rows = vec![row(json!({"name": "bad", "provider": "claude"})), row(json!({"name": "good", "provider": "claude"})),
+            row(json!({"name": "down", "provider": "claude", "problema": "headless_caiu"})),
+            row(json!({"name": "hidden", "provider": "claude", "problema": UNAVAILABLE}))];
+        let facts = ListFacts { transfer_problems: ["bad", "down", "hidden"].map(String::from).into(), unknown: false, ..Default::default() };
+        mark_stale(&mut rows, &facts, true);
+        let got: Vec<_> = rows.iter().map(|r| r.problema.as_deref()).collect();
+        assert_eq!(got, [Some(TRANSFER_UNREADABLE), None, Some("headless_caiu"), Some(TRANSFER_UNREADABLE)]);
     }
 }

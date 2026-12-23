@@ -5,11 +5,10 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnistyles } from 'react-native-unistyles';
 import {
-  getWhatsApp, installWhatsApp, logoutWhatsApp, pairWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp,
+  addWatched, getWhatsApp, installWhatsApp, logoutWhatsApp, pairWhatsApp, uninstallWhatsApp, updateWhatsApp, watchedOf, wipeWhatsApp,
   type Server, type WhatsAppState,
 } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
-import { PageHeader } from '../../src/features/config/PageHeader';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { Chip, Muted } from '../../src/features/config/ServerConfigParts';
 import { useSettingsColors } from '../../src/features/config/colors';
@@ -19,6 +18,11 @@ import {
 } from '../../src/features/config/whatsapp';
 import { AcceptRisks, Button, Check, Connected, Off, Pair, Problem, Version, Working, styles, type Act } from '../../src/features/config/WhatsAppParts';
 import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
+import { TourAnchor } from '../../src/features/tour/TourAnchor';
+import { AgentNumber, NumberPicker, agentPill, type Tone } from '../../src/features/config/AgentNumber';
+import { ContactSheet, WatchedCard } from '../../src/features/config/WatchedContacts';
+import { serverScope } from '../../src/features/config/keptState';
+import { useZapStore } from '../../src/features/config/zapStore';
 import { superficie } from '../../src/theme/superficie';
 import { Sheet } from '../../src/ui/Sheet';
 import { haptic } from '../../src/ui/haptics';
@@ -178,6 +182,13 @@ export default function WhatsApp() {
 
   useEffect(() => { useWhatsAppSeen.getState().markSeen(); }, []);
 
+  // O número de agente e os vigiados: o store é do servidor, e sair da página não perde o que estava em curso.
+  const zapStore = useZapStore();
+  const [pickingPersonal, setPickingPersonal] = useState(false);
+  useEffect(() => {
+    if (server) void useZapStore.getState().load(server);
+  }, [server?.id, server?.baseUrl, server?.token]);
+
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       setAppActive(state === 'active');
@@ -290,6 +301,17 @@ export default function WhatsApp() {
     else act('uninstall', (s) => uninstallWhatsApp(s, logoutFirst));
   };
 
+  const zapHere = !!server && zapStore.serverKey === serverScope(server);
+  // Servidor sem o zap (rotas antigas) fica como era: só o pessoal, sem o seletor.
+  const picker = zapHere && !zapStore.zapMissing && zapStore.zap ? zapStore.zap : null;
+  const number = picker ? zapStore.number : 'personal';
+  const personalTone: Tone = view === 'connected' ? 'success' : view === 'off' || !view ? 'muted' : 'warning';
+  const overview = zapHere ? zapStore.overview : null;
+  // Os vigiados do pessoal valem para o Assistente desta máquina; com ele em outra, o cartão não aparece.
+  const personalList = overview && !picker?.assistant_elsewhere ? watchedOf(overview.watched_contacts, 'personal') : null;
+  const personalWatched = server && personalList ? <WatchedCard number="personal" contacts={personalList}
+    onSave={(mine) => { void zapStore.saveWatched(server, 'personal', mine); }} onAdd={() => setPickingPersonal(true)} /> : null;
+
   let body: ReactNode;
   if (!server) body = <InfoNotice text={m.native_settings_offline()} />;
   else if (load.status === 'loading') body = <Loading />;
@@ -334,7 +356,7 @@ export default function WhatsApp() {
         : view === 'outdated' ? <Problem tone="warning" icon="TriangleAlert" title={m.native_whatsapp_outdated_title()} text={m.native_whatsapp_outdated_body()}
           action={m.native_whatsapp_update()} primary busy={!!busy} loading={busy === 'update'} onPress={() => update()} />
         : view === 'connected' ? <Connected state={data} version={line
-          ? <Version line={line} busy={busy} onUpdate={update} onAsk={() => setConfirm('migrate')} /> : null} />
+          ? <Version line={line} busy={busy} onUpdate={update} onAsk={() => setConfirm('migrate')} /> : null} watched={personalWatched} />
         : <Pair state={data} view={view} busy={busy} qrWanted={qrWanted} asked={asked} phone={phone} phoneError={phoneError}
           awaiting={awaitUntil !== null && Date.now() < awaitUntil}
           onPhone={(t) => { setPhone(t); setPhoneError(''); }} onRequestCode={() => requestCode()} onShowQr={showQr}
@@ -353,13 +375,26 @@ export default function WhatsApp() {
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
       <Pagina>
         <View style={styles.titleRow}>
-          <PageHeader title={m.native_settings_page_whatsapp()} />
           <Chip text={m.native_server_scope()} />
         </View>
-        {writeError ? <Problem tone="error" icon="CircleAlert" text={writeError} /> : null}
-        {unlinkOnPhone ? <Problem tone="warning" icon="TriangleAlert" text={m.native_whatsapp_unlink_on_phone()} /> : null}
-        {body}
+        {picker && server ? <TourAnchor id="settings-whatsapp-numbers">
+          <NumberPicker value={number} onChange={(n) => zapStore.select(server, n)}
+            personal={{ tone: personalTone, sub: view === 'connected' ? data?.status?.device ?? '' : '' }} agent={agentPill(picker)} />
+        </TourAnchor> : null}
+        {number === 'agent' && server ? <AgentNumber server={server} /> : <>
+          {writeError ? <Problem tone="error" icon="CircleAlert" text={writeError} /> : null}
+          {unlinkOnPhone ? <Problem tone="warning" icon="TriangleAlert" text={m.native_whatsapp_unlink_on_phone()} /> : null}
+          {zapHere && zapStore.saveError && personalList ? <Problem tone="error" icon="CircleAlert" text={zapStore.saveError} /> : null}
+          {body}
+        </>}
       </Pagina>
+      {server && personalList && pickingPersonal ? <ContactSheet open onClose={() => setPickingPersonal(false)} allowGroups
+        title={m.whatsapp_watched_title()} source={{ kind: 'personal', server, taken: new Set(personalList.map((c) => c.jid)) }}
+        onPick={(contact) => {
+          const mine = overview ? addWatched(overview.watched_contacts, 'personal', contact) : null;
+          if (mine) void zapStore.saveWatched(server, 'personal', mine);
+          setPickingPersonal(false);
+        }} /> : null}
       {confirm && data && (confirm !== 'migrate' || migration) ? <ConfirmSheet kind={confirm} running={data.service === 'running'}
         connected={view === 'connected'} migration={migration} onConfirm={confirmed} onClose={() => setConfirm(null)} /> : null}
     </KeyboardAvoidingView>

@@ -318,9 +318,31 @@ impl AccountSync {
 
     fn record_refusal(&self, suspended_before: Option<bool>) -> bool {
         let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.read.send_if_modified(|good| { *good = false; false });
         self.refusal_gen.fetch_add(1, Ordering::AcqRel);
         let was = self.devices.suspend_account_devices(true);
         !suspended_before.unwrap_or(was)
+    }
+
+    /// Leitura que falhou sem recusa: a conta deixa de contar como lida, na mesma vez das liberações.
+    fn mark_unread(&self) {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.read.send_if_modified(|good| { *good = false; false });
+    }
+
+    /// A suspensão da subida conta como recusa para leitura iniciada antes dela: só a leitura nova libera.
+    fn suspend_for_start(&self) -> (bool, u64) {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = self.refusal_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        (self.devices.suspend_account_devices(true), generation)
+    }
+
+    /// Devolve a suspensão de antes da subida, salvo se uma recusa veio depois dela.
+    fn restore_after_start(&self, suspended_before: bool, start_gen: u64) {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.refusal_gen.load(Ordering::Acquire) == start_gen {
+            self.devices.suspend_account_devices(suspended_before);
+        }
     }
 
     /// `suspended_before`: a suspensão de antes da subida, que já a ligou; o aviso no log sai quando ela começa.
@@ -333,10 +355,10 @@ impl AccountSync {
             }
             Err(failure) => failure,
         };
-        // Sem avisar: só a volta a `true` interessa a quem escuta.
-        self.read.send_if_modified(|good| { *good = false; false });
         let refused = failure.machine_refused();
         let error = ConnectError::from(failure);
+        // `read` volta a `false` sem avisar (só a volta a `true` interessa a quem escuta), sob a mesma trava das liberações.
+        if !refused { self.mark_unread(); }
         let newly_suspended = refused && self.record_refusal(suspended_before);
         let outcome = if refused { Pass::Refused } else { Pass::Failed };
         if self.failing.swap(true, Ordering::Relaxed) && !newly_suspended {
@@ -352,9 +374,9 @@ impl AccountSync {
 
     /// A primeira leitura de uma subida, junto com o túnel: os aparelhos da conta esperam suspensos por ela, e a
     /// falha que não é recusa da conta os devolve como estavam antes, como faria a leitura antes do túnel.
-    async fn first_pass(&self, linked: &Linked, suspended_before: bool) {
+    async fn first_pass(&self, linked: &Linked, suspended_before: bool, start_gen: u64) {
         if self.pass_since(linked, Some(suspended_before)).await == Pass::Failed {
-            self.devices.suspend_account_devices(suspended_before);
+            self.restore_after_start(suspended_before, start_gen);
         }
     }
 }
@@ -653,7 +675,7 @@ impl Supervisor {
         self.stages.at(ConnectStep::DownloadingCaddy);
         // Suspensos antes do túnel e até a primeira leitura, que corre junto com a subida: aparelho revogado na conta
         // com a máquina desligada não entra nem por um minuto, e a subida não espera o serviço responder.
-        let suspended_before = self.devices.suspend_account_devices(true);
+        let (suspended_before, start_gen) = self.account_sync.suspend_for_start();
         // A falha aparece na hora, sem esperar a leitura da conta que corre junto.
         let launch = async {
             let launched = self.launch(linked).await;
@@ -662,7 +684,7 @@ impl Supervisor {
             }
             launched
         };
-        let ((), launched) = tokio::join!(self.account_sync.first_pass(linked, suspended_before), launch);
+        let ((), launched) = tokio::join!(self.account_sync.first_pass(linked, suspended_before, start_gen), launch);
         *run = Some(launched?);
         Ok(())
     }

@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::PoisonError;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
@@ -303,6 +303,14 @@ pub(super) fn targets(index: &Index) -> Option<Targets> {
     Some(out)
 }
 
+/// Link em laço dentro da árvore: a pasta real já é vigiada. Outra subpasta sem vigia (permissão, falta de recurso)
+/// é um buraco na cobertura e derruba o observador, para a busca voltar a disparar passada.
+pub(super) fn is_link_loop(error: &notify::Error, roots: &Targets) -> bool {
+    matches!(error.kind, notify::ErrorKind::Generic(_))
+        && !error.paths.is_empty()
+        && error.paths.iter().all(|path| roots.iter().all(|(root, _)| root != path))
+}
+
 /// O que um evento do observador pede ao produtor.
 pub(super) fn wakes(event: &notify::Result<notify::Event>) -> Option<Wake> {
     let e = match event {
@@ -349,13 +357,23 @@ fn rewatch(index: &Index, tx: &Sender<Wake>, watch: &mut Watch) {
         return;
     }
     watch.watcher = None;
-    let events = tx.clone();
+    let (events, roots) = (tx.clone(), wanted.clone());
+    // O notify avisa a subpasta que falhou pelo callback e ainda assim devolve `Ok` no `watch`.
+    let missed: Arc<Mutex<Option<String>>> = Arc::default();
+    let first_missed = missed.clone();
     let built = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Err(error) = &event {
+            if is_link_loop(error, &roots) { return; }
+            first_missed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| error.to_string());
+        }
         if let Some(wake) = wakes(&event) { let _ = events.send(wake); }
     });
     let result = built.and_then(|mut w| {
         for (path, mode) in &wanted {
             w.watch(path, *mode)?;
+        }
+        if let Some(detail) = missed.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            return Err(notify::Error::generic(&detail));
         }
         Ok(w)
     });

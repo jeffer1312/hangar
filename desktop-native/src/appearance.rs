@@ -78,6 +78,16 @@ impl<'de> Deserialize<'de> for ThemeId {
 #[serde(rename_all = "snake_case")]
 pub enum SidebarHeight { Full, Content }
 
+/// Largura das abas: a fixa de sempre, a do conteúdo (com a fixa como máximo) ou a digitada em `tab_custom_width`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabWidth { Auto, Custom, #[serde(other)] Classic }
+
+/// Limites da largura digitada: abaixo o nome some, acima uma aba toma a faixa.
+/// Abaixo disso o ícone, o contador das filhas e o estado, que não encolhem, passam por cima da aba vizinha.
+const TAB_WIDTH_MIN: u16 = 140;
+const TAB_WIDTH_MAX: u16 = 600;
+
 /// Onde ficam as sessões e como as linhas da barra lateral são apresentadas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -319,9 +329,14 @@ pub struct Appearance {
     /// Largura arrastada da barra cheia (`cp_sidebar_w` do web), uma só para Barra lateral e Conversas; `None` usa a do modo.
     pub sidebar_width: Option<f32>,
     pub ticket_detail_width: Option<f32>,
+    /// Largura e altura arrastadas do painel de coordenação; `None` usa a padrão.
+    pub coord_panel_size: Option<[f32; 2]>,
     pub sidebar_compact: bool,
     /// Abas com pasta, branch e a marca do terminal sob o nome, numa faixa mais alta.
     pub tabs_full: bool,
+    pub tab_width: TabWidth,
+    /// Largura da aba em px com `TabWidth::Custom`; guardada também nas outras escolhas.
+    pub tab_custom_width: u16,
     /// Com o mouse parado numa aba, a conversa dela e o compositor abrem por cima.
     pub tab_preview: bool,
     /// Depois dos grupos, as abas que estão trabalhando vêm antes das outras.
@@ -398,6 +413,11 @@ pub struct Appearance {
     pub chrome_autofill: bool,
     /// Geral, só Linux: o navegador embutido usa o Chrome completo do sistema em vez do `chrome-headless-shell`.
     pub full_chrome: bool,
+    /// Beta, só Linux no painel: usa o Ardia como motor do navegador embutido (trazendo PDF inline) e acompanha a opção do servidor.
+    pub ardia_browser: bool,
+    /// Beta: compartilha os logins do navegador (inclusive do Ardia) nas sessões remotas das máquinas do dono e
+    /// aprova pedidos de login sem exibir a barra de confirmação. Nasce desligado.
+    pub auto_browser_login: bool,
     /// Configurações › Integrações: a faixa "Como funciona" escondida neste aparelho ("Entendi, esconder").
     pub integrations_how_hidden: bool,
     /// Configurações › Memória: a faixa "Como funciona" escondida neste aparelho ("Entendi, esconder").
@@ -412,11 +432,11 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeM
     desktop_text: DesktopText::Desktop, dark: MODE_COLORS, light: MODE_COLORS, transparency: 40, surface_material: SurfaceMaterial::Glass, solidity: 70,
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
     font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
-    navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, sidebar_compact: false, tabs_full: false, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
+    navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_width: TabWidth::Classic, tab_custom_width: 180, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
     tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
-    terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false, integrations_how_hidden: false, memory_how_hidden: false, memory_video_seen: false, assistant_video_seen: false };
+    terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false, ardia_browser: false, auto_browser_login: false, integrations_how_hidden: false, memory_how_hidden: false, memory_video_seen: false, assistant_video_seen: false };
 
 thread_local! {
     /// A miniatura da novidade desenha um lado ou o outro, qualquer que seja a escolha guardada.
@@ -451,11 +471,11 @@ impl Appearance {
         Self { panels: self.panels, font: self.font, theme: self.theme, palette: self.palette, theme_id: self.theme_id, before_themes: self.before_themes, new_look_asked: self.new_look_asked, desktop_text: self.desktop_text,
             surface_material: self.surface_material,
             background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list, task_list_default_on: self.task_list_default_on,
-            thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, central_beta: self.central_beta, central_widgets: self.central_widgets, central_motion_paused: self.central_motion_paused, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
+            thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, central_beta: self.central_beta, central_widgets: self.central_widgets, central_motion_paused: self.central_motion_paused, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, coord_panel_size: self.coord_panel_size, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
             side_width: self.side_width, side_browser_width: self.side_browser_width, terminal_height: self.terminal_height,
             language: self.language, currency: self.currency, hands_free: self.hands_free, skip_chat_confirmations: self.skip_chat_confirmations,
             delivery: self.delivery, steer_while_working: self.steer_while_working, jev_delivery: self.jev_delivery, accounts_compact: self.accounts_compact, machines_tray_compact: self.machines_tray_compact, sidebar_group: self.sidebar_group, side_tab: self.side_tab,
-            code_font: self.code_font, terminal_font: self.terminal_font, keep_in_tray: self.keep_in_tray, chrome_autofill: self.chrome_autofill, full_chrome: self.full_chrome,
+            code_font: self.code_font, terminal_font: self.terminal_font, keep_in_tray: self.keep_in_tray, chrome_autofill: self.chrome_autofill, full_chrome: self.full_chrome, ardia_browser: self.ardia_browser, auto_browser_login: self.auto_browser_login,
             integrations_how_hidden: self.integrations_how_hidden,
             memory_how_hidden: self.memory_how_hidden, memory_video_seen: self.memory_video_seen, assistant_video_seen: self.assistant_video_seen,
             ..Self::default() }
@@ -507,6 +527,7 @@ impl Appearance {
         self.text_contrast = self.text_contrast.min(100);
         for colors in [&mut self.dark, &mut self.light] { colors.tint_strength = colors.tint_strength.clamp(5, 100); }
         for v in [&mut self.text_size, &mut self.line_height, &mut self.column] { *v = (*v).clamp(50, 150); }
+        self.tab_custom_width = self.tab_custom_width.clamp(TAB_WIDTH_MIN, TAB_WIDTH_MAX);
         self.code_size = self.code_size.clamp(16, 48);
         self.ui_text_offset = self.ui_text_offset.min(4);
         self.terminal_size = self.terminal_size.clamp(8, 24);
@@ -630,6 +651,15 @@ pub fn last_root() -> Option<String> { std::fs::read_to_string(dir()?.join("last
 
 pub fn remember_root(path: &str) {
     if let Some(dir) = dir() { let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("last-root"), path)); }
+}
+
+/// Último perfil de navegador escolhido ao importar cookies do disco (Chrome, Ardia, Firefox…); falha só faz esquecer.
+pub fn cookie_source() -> Option<String> {
+    std::fs::read_to_string(dir()?.join("cookie-source")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+pub fn remember_cookie_source(label: &str) {
+    if let Some(dir) = dir() { let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("cookie-source"), label)); }
 }
 
 /// Ordem escolhida na lista de Contas, no formato do `cp_accounts_sort` do web; ilegível volta à ordem padrão. Bloqueantes.
@@ -1144,6 +1174,9 @@ mod tests {
         let old: Appearance = serde_json::from_str(r#"{"navigation":"conversations"}"#).unwrap();
         assert_eq!(old.sidebar_width, None);
         assert_eq!((old.side_width, old.side_browser_width, old.terminal_height), (300., None, 260.));
+        assert_eq!(old.coord_panel_size, None);
+        let sized = Appearance { coord_panel_size: Some([700., 400.]), ..Appearance::default() };
+        assert_eq!(sized.reset_keeping_choices().coord_panel_size, Some([700., 400.]));
         let panels = Appearance { side_width: 410., side_browser_width: Some(700.), terminal_height: 500., ..Appearance::default() };
         let kept = panels.reset_keeping_choices();
         assert_eq!((kept.side_width, kept.side_browser_width, kept.terminal_height), (410., Some(700.), 500.));

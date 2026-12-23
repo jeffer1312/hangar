@@ -39,7 +39,7 @@ it('recado de par externo tem escopo próprio', () => {
 });
 
 it('mensagem de plugin do Claude Code vira aviso automático', () => {
-  expect(parsePeerMessage('The acme plugin sent a message: [acme] Aviso automático do mod'))
+  expect(parsePeerMessage('The acme plugin sent a message:\n[acme] Aviso automático do mod\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns.'))
     .toEqual({ from: 'plugin acme', text: '[acme] Aviso automático do mod', scope: 'panel' });
 });
 

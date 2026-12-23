@@ -79,6 +79,12 @@ pub(crate) fn clear_suppressed_dead(name: &str) {
     suppressed_dead().lock().unwrap_or_else(|e| e.into_inner()).remove(name);
 }
 
+/// O fechamento de propósito já terminou: a ausência é ele, mesmo com a lista incompleta.
+fn closed_on_purpose(name: &str) -> bool {
+    suppressed_dead().lock().unwrap_or_else(|e| e.into_inner()).get(name)
+        .is_some_and(|(in_flight, at, _)| !in_flight && at.elapsed() < SUPPRESS_DEAD_TTL)
+}
+
 fn take_suppressed_dead(name: &str) -> bool {
     let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
     map.retain(|_, (_, at, _)| at.elapsed() < SUPPRESS_DEAD_TTL);
@@ -114,6 +120,9 @@ pub struct Memory {
     #[serde(default)] pub last_idle: BTreeMap<String, f64>,
     #[serde(default)] pub stalled: BTreeSet<String>,
     #[serde(default)] pub limited: BTreeSet<String>,
+    /// Sessões com push de término suprimido por resposta `[coord-interno]`: na próxima entrega final
+    /// real, libera o piso `finish_min_seconds` mesmo após `SERIES_GAP` ou reinício do servidor.
+    #[serde(default)] pub coord_suppressed: BTreeSet<String>,
     /// Vivas na varredura anterior desta execução: nome → chave da conversa. Fica fora do disco: quem
     /// não voltou depois do reinício (reboot, restauração em curso) não vira "caiu" em massa.
     #[serde(skip)] pub seen: BTreeMap<String, Option<String>>,
@@ -145,7 +154,11 @@ impl Memory {
     }
 
     /// A sessão morreu: a série dela acaba.
-    pub fn forget(&mut self, sid: &str) { self.started.remove(sid); self.last_idle.remove(sid); }
+    pub fn forget(&mut self, sid: &str) {
+        self.started.remove(sid);
+        self.last_idle.remove(sid);
+        self.coord_suppressed.remove(sid);
+    }
 
     /// Uma varredura da lista: o que avisar (nome, aviso) e o que liberar.
     pub fn sweep(&mut self, rows: &[SweepRow], notify_dead: bool) -> Vec<(String, Notice)> {
@@ -334,22 +347,30 @@ pub fn undelivered(claude: &Path, name: &str) -> bool {
 
 /// Fim de turno que espera a escolha do dono. No Claude decide só o transcript lido agora (`scanned`: a resposta crua ainda
 /// sem pedido depois), porque a linha pode ser de antes da resposta do dono; nos outros, a marca da lista. `orq`: os grupos
-/// de `list::reply::orq_groups`.
+/// de `list::reply::orq_groups`. Com pedido aberto não há aviso das letras: ele não notifica.
 pub fn awaits_choice(row: &hangar_api::session::SessionRow, scanned: Option<Option<&str>>, orq: &[String]) -> bool {
     match scanned {
-        Some(reply) => reply.is_some_and(hangar_api::lettered::awaits_reply) && crate::list::reply::may_await(row, orq),
-        None => row.awaiting_reply,
+        Some(reply) => reply.is_some_and(|text| {
+            !hangar_delegation::coord_marker::is_coord_only_reply(text) && hangar_api::lettered::awaits_reply(text)
+        }) && row.owner_ask.is_none() && crate::list::reply::may_await(row, orq),
+        None => crate::list::reply::awaits_letters(row),
     }
 }
 
 /// Pergunta de verdade (`_real` do Python): aberta no sidecar, menu no estado ou painel de teclas no pane.
 pub fn really_awaiting(ask: bool, state: &str, overlay: bool) -> bool { ask || state == "awaiting_input" || overlay }
 
-/// As linhas da varredura; `None` com os fatos desconhecidos, quando sessão viva pode faltar.
-pub fn rows_for_sweep(produced: &crate::list::bridge::Produced) -> Option<Vec<SweepRow>> {
-    if produced.facts.unknown { return None; }
-    Some(produced.rows.iter().filter(|r| r.provider != "orq").map(|r| (r.name.clone(),
-        r.jsonl.as_deref().map(crate::locate::session_key), r.stalled, r.limited.then(|| r.limit_reset.clone()))).collect())
+/// As linhas da varredura. Com os fatos desconhecidos sessão viva pode faltar: a que `memory` viu e não veio fica
+/// como estava, sem "caiu". A que o Hangar fechou sai agora, enquanto a marca que cala o aviso ainda vale.
+pub fn rows_for_sweep(produced: &crate::list::bridge::Produced, memory: &Memory) -> Vec<SweepRow> {
+    let mut rows: Vec<SweepRow> = produced.rows.iter().filter(|r| r.provider != "orq").map(|r| (r.name.clone(),
+        r.jsonl.as_deref().map(crate::locate::session_key), r.stalled, r.limited.then(|| r.limit_reset.clone()))).collect();
+    if produced.facts.unknown {
+        let missing: Vec<SweepRow> = memory.seen.iter().filter(|(name, _)| !rows.iter().any(|r| r.0 == **name) && !closed_on_purpose(name))
+            .map(|(name, sid)| (name.clone(), sid.clone(), memory.stalled.contains(name), memory.limited.contains(name).then_some(None))).collect();
+        rows.extend(missing);
+    }
+    rows
 }
 
 /// Na primeira leitura depois da subida, a série aberta antes do reinício que já parou segue para o "terminou".
@@ -470,7 +491,7 @@ impl Watch {
         if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { return; }
         let same = |me: &Self| me.memory.lock().unwrap_or_else(|e| e.into_inner()).started.get(&sid) == Some(&started);
         if !same(&self) { return; }
-        let row = match source.row(&sid).await {
+        let mut row = match source.row(&sid).await {
             Ok(row) => row,
             Err(code) => { source.failure(&sid, &code); return; }
         };
@@ -479,29 +500,62 @@ impl Watch {
             finished::settled(source, &sid, started, idle_ts).await;
             return;
         }
-        let (mut reply, mut answered, mut scanned) = (None, false, false);
+        let (mut reply, mut answered, mut scanned, mut open) = (None, false, false, false);
         if let Some(jsonl) = row.as_ref().filter(|r| r.provider == "claude").and_then(|r| r.jsonl.clone()) {
             match tokio::task::spawn_blocking(move || scan(Path::new(&jsonl), now_epoch())).await {
-                Ok(Ok(s)) if s.open > 0 => return,
-                Ok(Ok(s)) => (reply, answered, scanned) = (s.last_reply, s.answered, true),
+                Ok(Ok(s)) => (reply, answered, scanned, open) = (s.last_reply, s.answered, true, s.open > 0),
                 _ => tracing::warn!(code = "push_finished_scan_failed", "terminou: transcript ilegível; aviso sai mesmo assim"),
             }
         }
+        // Resposta interna ou boletim de andamento (`[coord-interno]` / `[coord-update]`): suprime ANTES de
+        // consumir a série, para que o turno final posterior não caia no tempo mínimo nem perca a série.
+        // Com `scanned`, uma resposta anterior a um novo pedido (`answered == true`) não pertence ao turno atual.
+        let settled_reply = if scanned {
+            reply.as_deref().filter(|_| !answered)
+        } else {
+            row.as_ref().and_then(|r| r.last_reply.as_deref())
+        };
+        if crate::coordination_beta::enabled(&self.st)
+            && settled_reply.is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
         {
+            {
+                let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+                if m.started.get(&sid) != Some(&started) { return; }
+                m.coord_suppressed.insert(sid.clone());
+            }
+            self.persist();
+            return;
+        }
+        // Respondido no terminal, o pedido sai da linha, e as letras da resposta nova voltam a contar.
+        if let Some(answered) = &row && source.settle_ask(answered).await {
+            row = match source.row(&sid).await {
+                Ok(row) => row,
+                Err(code) => { source.failure(&sid, &code); return; }
+            };
+        }
+        let orq = crate::list::reply::current_orq_groups(&self.st);
+        let raw = scanned.then(|| reply.as_deref().filter(|_| !answered));
+        let choice = row.as_ref().is_some_and(|row| turn_notices(&row.provider) && awaits_choice(row, raw, &orq));
+        // Monitor ou build em segundo plano segura o "Terminou", nunca o pedido ao dono.
+        if open && !choice { return; }
+        // A leitura da conversa pode demorar: se a sessão voltou a trabalhar, a série segue para a parada seguinte.
+        if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { return; }
+        // Sem espera entre a conferência do marcador e a retirada da série.
+        let suppressed = {
             let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             if m.started.get(&sid) != Some(&started) { return; }
             m.started.remove(&sid);
-        }
+            m.coord_suppressed.remove(&sid)
+        };
         self.persist();
+        let bypass_min = suppressed;
         let Some(row) = row else {
             tracing::warn!(code = "push_finished_row_missing", "terminou: sessão fora da lista; aviso não saiu");
             return;
         };
         if !turn_notices(&row.provider) { return; }
         // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
-        let orq = self.st.list.last_rows().map(|rows| crate::list::reply::orq_groups(rows.iter())).unwrap_or_default();
-        let scanned = scanned.then(|| reply.as_deref().filter(|_| !answered));
-        if awaits_choice(&row, scanned, &orq) {
+        if choice {
             source.awaiting(&row.name, summary(reply.as_deref().or(row.last_reply.as_deref())));
             return;
         }
@@ -509,7 +563,11 @@ impl Watch {
             Ok(values) => values,
             Err(code) => {source.failure(&sid, &code); return;}
         };
-        let allowed = finished::permitted(&enabled, &minimum, idle_ts - started);
+        let allowed = match finished::permitted(&enabled, &minimum, idle_ts - started) {
+            Ok(true) => Ok(true),
+            Ok(false) if bypass_min => finished::permitted(&enabled, &serde_json::json!(0), idle_ts - started),
+            other => other,
+        };
         crate::orchestration::codec::discard(enabled);
         crate::orchestration::codec::discard(minimum);
         match allowed {
@@ -599,11 +657,12 @@ impl Watch {
             // Retrato com erro perde o ciclo; nunca vira "todos morreram".
             Err(e) => { tracing::warn!(code = e.code, "vigia de avisos: lista indisponível; ciclo perdido"); return false; }
         };
-        let Some(rows) = rows_for_sweep(&produced) else {
-            tracing::warn!(code = "list_facts_unknown", "vigia de avisos: fatos da lista desconhecidos; ciclo perdido");
-            return false;
+        let (rows, notices) = {
+            let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+            let rows = rows_for_sweep(&produced, &memory);
+            let notices = memory.sweep(&rows, s.notify_dead);
+            (rows, notices)
         };
-        let notices = self.memory.lock().unwrap_or_else(|e| e.into_inner()).sweep(&rows, s.notify_dead);
         self.persist();
         for (name, reset) in resume_candidates(&rows, &notices, first) { self.auto_resume(s, &name, &reset, armed); }
         for (name, notice) in notices {
@@ -623,7 +682,7 @@ impl Watch {
             });
         let limited = self.memory.lock().unwrap_or_else(|e| e.into_inner()).limited.clone();
         armed.retain(|n| limited.contains(n));
-        true
+        !produced.facts.unknown
     }
 
     /// Opt-in (`CP_AUTO_RESUME` e a chave mestra): drena a fila da sessão no horário de volta.

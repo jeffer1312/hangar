@@ -19,7 +19,7 @@ vi.mock('react-native', async original => {
   };
 });
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useNavigation: () => ({ dispatch: vi.fn() }), router: { push: vi.fn() } }));
+vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useNavigation: () => ({ dispatch: vi.fn() }), useIsFocused: () => true, router: { push: vi.fn() } }));
 vi.mock('expo-router/react-navigation', () => ({ usePreventRemove: vi.fn(), useHeaderHeight: () => 44 }));
 vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View, useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }) }));
 vi.mock('expo-blur', async () => ({ BlurTargetView: (await import('react-native')).View, BlurView: (await import('react-native')).View }));

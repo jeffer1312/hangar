@@ -61,51 +61,49 @@ caminhos de workspace no Metro e `react-dom` dos testes na versão de `react`.
 Ao alterar instalação ou empacotamento, consulte a [evidência em instalacao.md](docs/decisoes/instalacao.md#instalação-seletiva-dos-workspaces).
 
 ```bash
+# Conferência: a do que mudou, uma vez, no fim
+scripts/cargo-pinned check -p <crate>      # crates/; em agente, o hangar-server só uma vez por push e sem --tests (a trava recusa)
+scripts/cargo-pinned check --manifest-path ../desktop-native/Cargo.toml
+npm --prefix frontend run check            # svelte-check + tsc — THIS is the type gate
+npm run check:app                          # Expo; core ou messages/: `npm run check` na raiz, que cobre os três
+scripts/check-pr-locally --body-file <f>   # antes do gh pr create: as travas de diff do portão e a descrição (--pr N lê pelo gh)
+
+# Testes: uma vez, antes do push, só os dos arquivos mexidos (regra abaixo)
+scripts/cargo-pinned test -p <crate> -- <filtro> # compila na trava e roda os testes depois de soltá-la, cada executável com prazo HANGAR_TEST_TIMEOUT (padrão 20m)
+(cd frontend && npx vitest run src/x.test.ts src/y.test.ts)
+
+# Só com pedido do dono (regra abaixo)
 # Server — binds http://127.0.0.1:8765 (set CP_LAN_BIND_IP to a LAN IP for phone access)
 CP_AUTH_TOKEN=$(openssl rand -hex 24) CP_LAN_BIND_IP=127.0.0.1 ./scripts/hangar-server-command
-node --test scripts/test-omp-extensions.mjs # provas das extensões OMP em Node (sem Python)
-
-# Frontend (run from repo root with --prefix, or cd frontend first)
 npm --prefix frontend run dev              # Vite dev server
 npm --prefix frontend run build            # production build — does NOT typecheck
-npm --prefix frontend run check            # svelte-check + tsc — THIS is the type gate
-
+node --test scripts/test-omp-extensions.mjs # provas das extensões OMP em Node (sem Python)
 scripts/cargo-pinned build -p hangar-server   # um build por vez na máquina, jobs pela memória livre com o hangar_server em fila, cache entre worktrees; fixa o binário em crates/target da worktree
-scripts/cargo-pinned test -p <crate> -- <filtro> # compila na trava e roda os testes depois de soltá-la, cada executável com prazo HANGAR_TEST_TIMEOUT (padrão 20m)
-scripts/verificar-local                    # opcional: só o ligado aos arquivos mudados (quem trava o PR é o CI)
-scripts/verificar-local --completo         # o que o CI rodaria para o commit (Linux + VM Windows)
+scripts/verificar-local                    # só o ligado aos arquivos mudados; --completo: o que o CI rodaria (Linux + VM Windows)
 scripts/verificar-local --passos rust      # repete só um passo (o que já passou nesta árvore fica gravado)
-scripts/check-pr-locally --body-file <f>   # antes do gh pr create: as travas de diff do portão e a descrição (--pr N lê pelo gh)
 ./scripts/test-wrappers.sh                 # claude-engine (bash/zsh/fish) against a fake `claude`, no tmux
 ./scripts/test-statusline.sh               # statusline.js contract (engine sessions suppress cost), needs node
 node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subagente do Pi não rouba o pane
 ```
 
-**A verificação da tarefa é o uso real**: abrir a tela, clicar, rodar o fluxo. **Teste
-automatizado avulso (vitest, cargo test, check) só roda quando o usuário pedir** — ele pede no fim, antes do
-push; nem entre edições, nem ao terminar a tarefa. Pedido o focado: num comando só, os testes dos
-arquivos tocados (`cd frontend && npx vitest run src/x.test.ts src/y.test.ts`,
-`scripts/cargo-pinned test -p hangar-server --test it -- <filtro>`); falhou → repita só o que falhou.
-Pedido o completo: `npm run check` na raiz e `vitest` inteiro. **Quem trava o PR é o CI, não a
-máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
-(`scripts/check-*` e os testes de `scripts/rule-tests.py`), PR sem `## Revisão local` na descrição e o
-que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
-testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila em três binários paralelos para
-quatro fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
-diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push não
-exige nada local; no Claude Code, o hook do `gh pr create` roda o `scripts/check-pr-locally`. Regra que a máquina confere ganha trava no portão; a que pede
-julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
-`HANGAR_<REGRA>_AUTORIZADO: <motivo>` só entra num commit com a autorização dita pelo dono; decisão em
-[instalacao.md](docs/decisoes/instalacao.md#portão-do-pr-compila-e-testa-o-que-mudou-24112026).
-`scripts/verificar-local` é opcional, para conferir antes do push: ele roda, numa árvore fixa da
-máquina e em fila única, só o ligado aos arquivos que o commit muda (`--completo`: o que o CI rodaria),
-no Linux e, com arquivo de Windows no diff, na VM (`git config hangar.verificarWindows <host>`, teto de
-10 min), e grava pela árvore cada passo que passou; commit cujo ancestral já passou roda só o que mudou
-desde ele. De Rust o padrão confere se o workspace compila (`cargo check`) e testa os crates mudados e
-os que dependem deles, menos o `hangar-server`. No Linux os
-passos rodam em faixas paralelas: `git config hangar.verificarProcessos <n>`
-(padrão 4; `1` = tudo em fila). O Node é o do `.node-version`, o mesmo do CI: com o `fnm` instalado, o
-script e o `ci-gates.sh` trocam sozinhos; sem ele, o aviso diz que front e mobile podem falhar por isso. `npm run build` só para servir o `dist` local. Ao reportar, diga o que foi conferido no uso real e que os testes automatizados não rodaram.
+**Na máquina do dono** ([motivo](docs/decisoes/instalacao.md#build-e-teste-na-máquina-do-dono-21122026)):
+
+- **Testes: uma vez, antes do push, num comando só, os dos arquivos que a entrega mexeu.** Falhou → corrija e
+  repita só o que falhou. Antes disso, teste só para reproduzir defeito relatado ou a pedido.
+- **Só com pedido dele na mensagem do turno:** suíte inteira, de crate ou de pacote, `scripts/verificar-local`,
+  build e subir servidor ou app. Etapa de outra regra ou skill que compile ou abra o app (novidade, galeria,
+  atualização real) continua devida, mas espera o pedido. Pedido ver funcionando: a prova é o uso real (abrir a
+  tela, clicar, rodar o fluxo). Pedido o completo: `npm run check` na raiz e `vitest` inteiro.
+- **Subagente nunca compila nem testa.**
+
+**Quem trava o PR é o CI (`merge-gate`), não a máquina**; o push não é bloqueado aqui, e os testes acima
+continuam devidos. O PR leva `## Revisão local` na
+descrição e diz o que foi conferido e o que ficou sem prova, inclusive o que o CI dele não roda: Rust e PowerShell
+no Windows e os `scripts/test-*` fora dos workflows. Regra que a máquina confere ganha trava no portão; a que pede
+julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca `HANGAR_<REGRA>_AUTORIZADO: <motivo>`
+só entra num commit com a autorização dita pelo dono. Portão ou job do CI vermelho, mudança no próprio portão ou
+`verificar-local` pedido: leia `merge-gate`, `CI` e `verificar-local` em
+[Regras vigentes](docs/decisoes/instalacao.md#regras-vigentes).
 
 Claude sessions with a terminal must run as `claude --session-id <uuid>` **inside tmux** —
 `scripts/install-claude-wrapper.sh` sets this up. Headless Claude/Codex sessions are created by the
@@ -140,7 +138,7 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 
 - **Duas interfaces, não uma: front web (`frontend/`, Svelte) e app nativo (`mobile/`, Expo).**
   Lógica (API, formatação, parser, tipos) entra em `packages/core` e serve as duas. Tela é por
-  interface, escrita duas vezes. O check completo, quando pedido, é `npm run check` **na raiz**,
+  interface, escrita duas vezes. O check completo é `npm run check` **na raiz**,
   que cobre as três.
 - **Melhoria visual ou recurso que o usuário vê entra no desktop nativo (`desktop-native/`) e no
   app Expo (`mobile/`), quando faz sentido nos dois.** O nativo costuma estar à frente e é a
@@ -189,8 +187,8 @@ vigentes" de `docs/decisoes/windows.md`**.
 - **Reiniciar o backend**: sem `--reload`; mate `-9` o pid da porta e suba destacado. No Linux é
   `systemctl --user restart`.
 
-**Antes de mexer em** `install.sh`/`install.ps1`, `scripts/install-*`, `atualizar.py`,
-`atualizacoes.py`, `docs/atualizacoes/`, `VERSION`, `frontend/dist` servido pelo backend, na
+**Antes de mexer em** `install.sh`/`install.ps1`, `scripts/install-*`,
+`docs/atualizacoes/`, `VERSION`, `frontend/dist` servido pelo backend, na
 criação de sessão sob escopo do systemd ou no pacote por versão (`crates/hangar-package`,
 `crates/hangar-server/src/update/`, `scripts/montar-pacote.py`, `scripts/migrar-pacote.*`,
 `scripts/hangar-server-lookup`, `~/.hangar/config`), no lançador e na subida (`crates/hangar-boot`,

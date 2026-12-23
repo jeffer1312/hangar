@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::mcp::identity;
 use crate::routes::AppState;
+pub(crate) mod claude_models;
 mod forget;
 mod place;
 mod places;
@@ -46,6 +47,8 @@ struct Change {
     enabled: bool,
     summary: Option<settings::SummaryMode>,
     summary_model: Option<String>,
+    /// Esforço de quem anota pelo Claude; vazio volta ao padrão do modelo.
+    summary_effort: Option<String>,
     summary_fallback: Option<FallbackChange>,
     api_id: Option<String>,
     storage_dir: Option<String>,
@@ -110,8 +113,15 @@ async fn apply_change(
     let value = tokio::task::spawn_blocking(move || {
         // Uma tela aberta antes de a memória ser desligada (aqui ou noutra máquina) não a
         // religa ao trocar a busca; ligar continua sendo um pedido só de ligar.
-        if semantic_change && settings::read(&hangar_dir)?.enabled != change.enabled {
+        if (semantic_change || change.summary_effort.is_some())
+            && settings::read(&hangar_dir)?.enabled != change.enabled
+        {
             return Err(Error::Conflict);
+        }
+        let summary_effort = change.summary_effort.as_deref().map(str::trim);
+        // Antes de gravar o resto: um nível inválido não pode deixar a mudança pela metade.
+        if summary_effort.is_some_and(|e| !e.is_empty() && !hangar_dream::config::EFFORTS.contains(&e)) {
+            return Err(Error::Invalid);
         }
         let summary_model = change.summary_model.map(|raw| {
             let trimmed = raw.trim();
@@ -143,7 +153,7 @@ async fn apply_change(
                 Some(trimmed.to_owned())
             }
         });
-        let updated = settings::update_config(
+        let mut updated = settings::update_config(
             &hangar_dir,
             change.enabled,
             change.summary,
@@ -153,6 +163,9 @@ async fn apply_change(
             destination,
             storage,
         )?;
+        if let Some(effort) = summary_effort {
+            updated = settings::set_summary_effort(&hangar_dir, Some(effort).filter(|e| !e.is_empty()))?;
+        }
         if !updated.enabled || !semantic_change {
             return Ok(updated);
         }
@@ -195,7 +208,9 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
         Some(change) => {
             let _choices = st.memory_sync.choices.lock().await;
             let touched = shared::Touched {
-                summary: change.summary.is_some() || change.summary_model.is_some(),
+                summary: change.summary.is_some()
+                    || change.summary_model.is_some()
+                    || change.summary_effort.is_some(),
                 fallback: change.summary_fallback.is_some(),
                 semantic: change.semantic.is_some() || change.first_prompt.is_some(),
             };
@@ -247,9 +262,10 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
                     "summary": mode,
                     "summary_model": value.summary_model,
                     "effective_summary_model": effective_model,
+                    "summary_effort": value.summary_effort,
                     "summary_fallback": value.summary_fallback,
                     "effective_summary_fallback_model": effective_fallback_model,
-                    "summary_models": summary::model_options(apis.dictation_model.as_deref()),
+                    "summary_models": summary::model_options(apis.dictation_model.as_deref(), claude_models::options(&st)),
                     "capture_since": value.capture_since,
                     "dream_api_available": apis.dream_api,
                     "openrouter_available": apis.openrouter,
@@ -360,7 +376,14 @@ fn denied() -> Response {
 }
 
 fn failure(error: Error) -> Response {
+    let msg = error.to_string();
     let (status, code) = match error {
+        // Só com o nome o dono sabe qual nota consertar.
+        Error::Unreadable(note) => {
+            let code = "memory_note_unreadable";
+            let detail = json!({"code":code,"params":{"note":note},"msg":msg});
+            return json_response(StatusCode::CONFLICT, json!({"code":code,"detail":detail}));
+        }
         Error::Disabled => (StatusCode::FORBIDDEN, "memory_disabled"),
         Error::UnknownProject => (StatusCode::FORBIDDEN, "memory_unknown_project"),
         Error::Invalid => (StatusCode::BAD_REQUEST, "memory_invalid"),
@@ -781,9 +804,14 @@ fn exposes(result: &Value) -> bool {
         || result["context"].as_str().is_some_and(|t| !t.is_empty())
 }
 
-/// Notas vigentes de uma camada; camada nunca usada não cria pasta.
-fn layer_notes(root: &Path, layer: Layer) -> Result<Vec<hangar_memory::store::Note>, Error> {
-    hangar_memory::layer::current_notes(&hangar_memory::layer::open(root, layer)?)
+/// Notas vigentes de uma camada para a abertura; camada nunca usada não cria pasta, e a que falha
+/// não tira o contexto do projeto.
+fn layer_notes(root: &Path, layer: Layer) -> Vec<hangar_memory::store::Note> {
+    use hangar_memory::layer::{current_notes, open, or_left_out};
+
+    or_left_out(layer, root, open(root, layer))
+        .and_then(|store| or_left_out(layer, store.path(), current_notes(&store)))
+        .unwrap_or_default()
 }
 
 async fn execute(
@@ -969,8 +997,8 @@ async fn execute(
             };
             let result = if matches!(other, Action::Brief) {
                 let notes = store.search("", hangar_memory::brief::MAX_NOTES + 1)?;
-                let personal = layer_notes(&root, Layer::Personal)?;
-                let knowledge = layer_notes(&root, Layer::Knowledge)?;
+                let personal = layer_notes(&root, Layer::Personal);
+                let knowledge = layer_notes(&root, Layer::Knowledge);
                 let matched = hangar_memory::layer::detect_topics(&path);
                 let (context, refs) =
                     hangar_memory::brief::layered(&notes, &personal, &knowledge, &matched);
@@ -1185,8 +1213,7 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
             selected,
         } => {
             let data = preview(markdown, okf_base64, claude_project, home)?;
-            let (batch, imported) = portable::import(store, data, &digest, selected)?;
-            json!({"batch":batch,"imported":imported})
+            json!(portable::import_notes(store, data, &digest, selected)?)
         }
         Action::Read { id } => {
             if let Some(meta) = store.read_meta_doc(&id)? {
@@ -1195,7 +1222,7 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
                 json!({"note": store.read_hit(&id)?})
             }
         }
-        Action::History { id } => json!({"notes":store.history(&id)?}),
+        Action::History { id } => json!(store.history_view(&id)?),
         Action::Save { note } => json!({"note":store.save(note.into_draft())?}),
         Action::Forget {
             id,

@@ -1,8 +1,6 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, {
-  useAnimatedStyle, useReducedMotion, useSharedValue, withTiming,
-} from 'react-native-reanimated';
+import { Pressable, ScrollView, Text, TextInput, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
+import { useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -13,13 +11,10 @@ import type { TagToneName } from './memoryPageModel';
 // Peças da página Memória no celular, nas medidas do mock aprovado (aprovado-celular.html, opção B) e nas cores do tema.
 
 /** Bloco da página: rótulo pequeno em cima, com contador ou link à direita. */
-export function Section({ title, right, children, style, onLayout }: {
-  title: string; right?: ReactNode; children: ReactNode; style?: StyleProp<ViewStyle>;
-  onLayout?: (y: number) => void;
-}) {
+export function Section({ title, right, children, style }: { title: string; right?: ReactNode; children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const p = usePalette();
   return (
-    <View style={style} onLayout={onLayout ? (e) => onLayout(e.nativeEvent.layout.y) : undefined}>
+    <View style={style}>
       <View style={styles.sh}>
         <Text style={[styles.shText, { color: p.sub }]} accessibilityRole="header">{title}</Text>
         {right}
@@ -29,7 +24,7 @@ export function Section({ title, right, children, style, onLayout }: {
   );
 }
 
-/** Link do cabeçalho do bloco (Esconder, Ver tudo). */
+/** Link do cabeçalho do bloco (Ver tudo). */
 export function SectionLink({ label, onPress }: { label: string; onPress: () => void }) {
   const p = usePalette();
   return (
@@ -39,20 +34,15 @@ export function SectionLink({ label, onPress }: { label: string; onPress: () => 
   );
 }
 
-export function SectionCount({ text }: { text: string }) {
-  const p = usePalette();
-  return <Text style={[styles.shText, { color: p.ter }]}>{text}</Text>;
-}
-
-/** Grupo de linhas num fundo só, com a divisória recuada até o texto entre elas. */
-export function Group({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+/** Grupo de linhas num fundo só, com a divisória recuada até o texto entre elas. `plain`: linhas sem ícone. */
+export function Group({ children, style, plain }: { children: ReactNode; style?: StyleProp<ViewStyle>; plain?: boolean }) {
   const p = usePalette();
   const items = Children.toArray(children).filter(isValidElement) as ReactElement[];
   return (
     <View style={[styles.grp, { backgroundColor: p.s1 }, style]}>
       {items.map((child, i) => (
         <View key={child.key ?? i}>
-          {i > 0 ? <View style={[styles.divider, { backgroundColor: p.line }]} /> : null}
+          {i > 0 ? <View style={[styles.divider, plain && styles.plainDivider, { backgroundColor: p.line }]} /> : null}
           {child}
         </View>
       ))}
@@ -75,11 +65,13 @@ export function RowIcon({ icon, glyph, accent, color: brand }: { icon?: IconName
 }
 
 /** Linha do mock: ícone, título e descrição, peça da direita e seta quando abre algo. */
-export function Row({ icon, glyph, accent, iconColor, leading, title, description, right, chevron, onPress, disabled, below, alignTop, label }: {
-  icon?: IconName; glyph?: string; accent?: boolean; iconColor?: string; leading?: ReactNode; title: ReactNode; description?: ReactNode; right?: ReactNode;
-  chevron?: boolean; onPress?: () => void; disabled?: boolean; below?: ReactNode; alignTop?: boolean; label?: string;
+export function Row({ icon, glyph, accent, iconColor, leading, title, description, descriptionTone, right, chevron, onPress, disabled, below, alignTop, label }: {
+  icon?: IconName; glyph?: string; accent?: boolean; iconColor?: string; leading?: ReactNode; title: ReactNode; description?: ReactNode;
+  descriptionTone?: 'warn' | 'error'; right?: ReactNode; chevron?: boolean; onPress?: () => void; disabled?: boolean; below?: ReactNode; alignTop?: boolean; label?: string;
 }) {
   const p = usePalette();
+  const { theme } = useUnistyles();
+  const tone = descriptionTone === 'warn' ? theme.tokens.status.warning : descriptionTone === 'error' ? p.danger : p.sub;
   const body = (
     <>
       <View style={[styles.row, alignTop && styles.rowTop]}>
@@ -87,7 +79,7 @@ export function Row({ icon, glyph, accent, iconColor, leading, title, descriptio
         <View style={styles.rb}>
           {typeof title === 'string' ? <Text style={[styles.rt, { color: p.ink }]}>{title}</Text> : title}
           {description ? typeof description === 'string'
-            ? <Text style={[styles.rd, { color: p.sub }]}>{description}</Text> : description : null}
+            ? <Text style={[styles.rd, { color: tone }]}>{description}</Text> : description : null}
         </View>
         {right}
         {chevron ? <Icon name="ChevronRight" size={17} color={p.ter} /> : null}
@@ -147,26 +139,20 @@ export function Pill({ label, onPress, primary, disabled }: { label: string; onP
   );
 }
 
-/**
- * Segmentado do mock (ordem das notas): trilho no fundo e a escolhida mais clara, com sombra. `compact` é o Chave | Conta
- * de dentro da linha; `value` `null` deixa nenhum aceso (os escolhidos estão de jeitos diferentes).
- */
-export function Seg<T extends string>({ options, value, onChange, label, compact, disabled }: {
-  options: ReadonlyArray<{ v: T; label: string }>; value: T | null; onChange: (v: T) => void; label: string; compact?: boolean; disabled?: boolean;
+/** Segmentado do mock (ordem das notas): trilho no fundo e a escolhida mais clara, com sombra. */
+export function Seg<T extends string>({ options, value, onChange, label }: {
+  options: ReadonlyArray<{ v: T; label: string }>; value: T; onChange: (v: T) => void; label: string;
 }) {
   const p = usePalette();
   const reduced = useReducedMotion();
   return (
-    <View style={[compact ? [styles.mini, { backgroundColor: p.canvas, borderColor: p.line }] : [styles.seg, { backgroundColor: p.s2 }],
-      disabled && styles.disabled]} accessibilityRole="radiogroup" accessibilityLabel={label}>
+    <View style={[styles.seg, { backgroundColor: p.s2 }]} accessibilityRole="radiogroup" accessibilityLabel={label}>
       {options.map((o) => {
         const on = o.v === value;
         return (
-          <Pressable key={o.v} onPress={() => { if (!on) { haptic.selection(); onChange(o.v); } }} disabled={disabled} accessibilityRole="radio"
-            accessibilityLabel={o.label} accessibilityState={{ checked: on, selected: on, disabled: !!disabled }}
-            hitSlop={compact ? { top: 8, bottom: 8, left: 2, right: 2 } : undefined}
-            style={({ pressed }) => [compact ? [styles.miniBtn, on && { backgroundColor: p.s3, borderColor: p.line2 }]
-              : [styles.segBtn, on && [styles.segOn, { backgroundColor: p.s3 }]], pressed && !on && !reduced && styles.segPressed]}>
+          <Pressable key={o.v} onPress={() => { if (!on) { haptic.selection(); onChange(o.v); } }} accessibilityRole="radio"
+            accessibilityLabel={o.label} accessibilityState={{ checked: on, selected: on }}
+            style={({ pressed }) => [styles.segBtn, on && [styles.segOn, { backgroundColor: p.s3 }], pressed && !on && !reduced && styles.segPressed]}>
             <Text style={[styles.segText, { color: on ? p.ink : p.sub }]} numberOfLines={1}>{o.label}</Text>
           </Pressable>
         );
@@ -235,8 +221,10 @@ export function Foot({ children }: { children: ReactNode }) {
   return <Text style={[styles.foot, { color: p.ter }]}>{children}</Text>;
 }
 
-/** Texto do bloco que não tem o que mostrar: carregando, vazio ou erro, com o "Tentar de novo" quando cabe. */
-export function StateRow({ text, error, onRetry, retryLabel }: { text: string; error?: boolean; onRetry?: () => void; retryLabel?: string }) {
+/** Texto do bloco que não tem o que mostrar: carregando, vazio ou erro, com o "Tentar de novo" e o "Dispensar" quando cabem. */
+export function StateRow({ text, error, onRetry, retryLabel, onDismiss, dismissLabel }: {
+  text: string; error?: boolean; onRetry?: () => void; retryLabel?: string; onDismiss?: () => void; dismissLabel?: string;
+}) {
   const p = usePalette();
   return (
     <Group>
@@ -244,36 +232,30 @@ export function StateRow({ text, error, onRetry, retryLabel }: { text: string; e
         <Text selectable style={[styles.rd, styles.rb, { color: error ? p.danger : p.sub }]}>{text}</Text>
       </View>
       {onRetry && retryLabel ? <LinkRow label={retryLabel} onPress={onRetry} /> : null}
+      {onDismiss && dismissLabel ? <LinkRow label={dismissLabel} onPress={onDismiss} /> : null}
     </Group>
   );
 }
 
-/** Bloco de escolha (Quem anota, Busca): encolhe ao apertar e acende com o fio do destaque quando escolhido. */
-export function ChoiceTile({ title, description, icon, checked, disabled, onPress }: {
-  title: string; description: string; icon?: ReactNode; checked: boolean; disabled?: boolean; onPress: () => void;
+/** Opção de uma lista em que só uma vale (Quem anota, Como os agentes buscam), com o visto na escolhida. */
+export function OptionRow({ title, description, checked, disabled, onPress }: {
+  title: string; description: string; checked: boolean; disabled?: boolean; onPress: () => void;
 }) {
   const p = usePalette();
-  const reduced = useReducedMotion();
-  const s = useSharedValue(1);
-  const anim = useAnimatedStyle(() => ({ transform: [{ scale: s.value }] }));
-  // O bloco ocupa a altura da linha da grade, como no mock: o Pressable e o desenho crescem juntos.
   return (
-    <Pressable style={styles.fill} disabled={disabled} accessibilityRole="radio" accessibilityLabel={`${title}. ${description}`}
-      accessibilityState={{ checked, selected: checked, disabled: !!disabled }}
-      onPress={() => { haptic.selection(); onPress(); }}
-      onPressIn={() => { if (!reduced) s.value = withTiming(0.97, { duration: 90 }); }}
-      onPressOut={() => { s.value = withTiming(1, { duration: reduced ? 0 : 160 }); }}>
-      <Animated.View style={[styles.fill, styles.tile, { backgroundColor: checked ? p.accA(0.1) : p.s1, borderColor: checked ? p.acc : p.line },
-        checked && styles.tileOn, disabled && styles.disabled, anim]}>
-        {icon}
-        <Text style={[styles.tileName, { color: p.ink }, !icon && styles.tileNameBare]}>{title}</Text>
-        <Text style={[styles.tileDesc, { color: p.sub }]}>{description}</Text>
-      </Animated.View>
+    <Pressable disabled={disabled} accessibilityRole="radio" accessibilityLabel={`${title}. ${description}`}
+      accessibilityState={{ checked, disabled: !!disabled }} onPress={() => { if (checked) return; haptic.selection(); onPress(); }}
+      style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.s2 }, disabled && styles.disabled]}>
+      <View style={styles.rb}>
+        <Text style={[styles.rt, { color: p.ink }]}>{title}</Text>
+        <Text style={[styles.rd, { color: p.sub }]}>{description}</Text>
+      </View>
+      {checked ? <Icon name="Check" size={17} color={p.acc2} /> : null}
     </Pressable>
   );
 }
 
-/** Grade de duas colunas dos blocos de escolha e dos números. */
+/** Grade de duas colunas dos números. */
 export function Grid2({ children }: { children: ReactNode }) {
   const items = Children.toArray(children);
   return (
@@ -304,10 +286,21 @@ export function WeekBars({ days }: { days: readonly number[] }) {
   );
 }
 
+/** Barra fina do topo de uma aba: o andamento do sonho ou o gasto dentro do teto. */
+export function Meter({ percent, ...a11y }: { percent: number } & Pick<ViewProps, 'accessibilityRole' | 'accessibilityValue'>) {
+  const p = usePalette();
+  return (
+    <View {...a11y} style={[styles.track, { backgroundColor: p.s3 }]}>
+      <View style={[styles.fill, { backgroundColor: p.acc, width: `${percent}%` }]} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   sh: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: theme.base.space[1], marginBottom: theme.base.space[1.5] },
   shText: { fontSize: theme.base.text.xs },
   grp: { borderRadius: theme.base.radius.md, overflow: 'hidden' },
+  plainDivider: { marginLeft: theme.base.space[3] },
   divider: { height: StyleSheet.hairlineWidth * 2, marginLeft: theme.base.space[10] + theme.base.space[3] + theme.base.space[0.5] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], minHeight: 48, paddingVertical: theme.base.space[3],
     paddingHorizontal: theme.base.space[3] },
@@ -332,9 +325,6 @@ const styles = StyleSheet.create((theme) => ({
   segBtn: { flex: 1, minHeight: 32, paddingHorizontal: theme.base.space[1], borderRadius: theme.base.radius.sm - 2, alignItems: 'center', justifyContent: 'center' },
   segOn: { shadowColor: '#000000', shadowOpacity: 0.4, shadowRadius: 3, shadowOffset: { width: 0, height: 1 } },
   segText: { fontSize: theme.base.text.xs },
-  mini: { flexDirection: 'row', padding: theme.base.space[0.5], gap: theme.base.space[0.5], borderRadius: theme.base.radius.sm, borderWidth: 1 },
-  miniBtn: { minHeight: 28, paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm - 3, borderWidth: 1, borderColor: 'transparent',
-    alignItems: 'center', justifyContent: 'center' },
   search: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.md,
     paddingHorizontal: theme.base.space[3], minHeight: 40 },
   searchInput: { flex: 1, fontSize: theme.base.text.sm, paddingVertical: theme.base.space[2] },
@@ -345,14 +335,10 @@ const styles = StyleSheet.create((theme) => ({
   tagText: { fontSize: theme.base.text.xxxs },
   pill: { minHeight: 44, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], alignItems: 'center', justifyContent: 'center' },
   pillText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
-  tile: { borderRadius: theme.base.radius.md, borderWidth: 1, padding: theme.base.space[3], minHeight: 44 },
-  tileOn: { borderWidth: 1.5 },
-  tileName: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, marginTop: theme.base.space[1.5] },
-  tileNameBare: { marginTop: 0 },
-  tileDesc: { fontSize: theme.base.text.xxs, lineHeight: 16 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   cell: { flexBasis: '45%', flexGrow: 1 },
-  fill: { flexGrow: 1 },
+  track: { width: '100%', maxWidth: 260, height: 5, borderRadius: theme.base.radius.full, overflow: 'hidden', marginTop: theme.base.space[2] },
+  fill: { height: '100%', borderRadius: theme.base.radius.full },
   spark: { flexDirection: 'row', alignItems: 'flex-end', gap: theme.base.space[0.5] + 1, height: 22, marginTop: theme.base.space[1.5] },
   sparkBar: { width: 6, borderRadius: theme.base.space[0.5] },
 }));

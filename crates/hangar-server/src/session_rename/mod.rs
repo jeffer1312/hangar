@@ -296,7 +296,7 @@ impl Ctx {
     }
 
     async fn group(&self, old: &str, new: &str) -> Result<(), String> {
-        let Some(groups) = self.st.groups.clone() else { crate::auto_continue::renamed(&self.st, old, new); return Ok(()) };
+        let Some(groups) = self.st.groups.clone() else { crate::auto_continue::renamed(&self.st, old, new).await; return Ok(()) };
         match crate::groups::fed_exit::rename(&self.st, &groups, old, new).await {
             Some(done) => done,
             None => groups.rename(old, new).await,
@@ -304,7 +304,7 @@ impl Ctx {
         crate::groups::link_return::renamed(&self.st, old, new).await;
         crate::groups::link_orphans::renamed(&self.st, old, new).await;
         // Renomear não pode servir de saída dos tetos da continuação.
-        crate::auto_continue::renamed(&self.st, old, new);
+        crate::auto_continue::renamed(&self.st, old, new).await;
         Ok(())
     }
 

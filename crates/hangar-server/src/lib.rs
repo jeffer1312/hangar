@@ -10,6 +10,7 @@ mod auxiliary;
 pub mod central;
 pub mod archive_history;
 pub mod assistant;
+pub mod agent_call;
 pub mod archive_list;
 pub mod artifacts;
 pub use hangar_core::auth;
@@ -23,6 +24,7 @@ pub mod command_capture;
 pub mod cli_probe;
 pub mod commands;
 pub mod orq_conductor;
+mod owner_ask;
 pub use hangar_orq::storage as orq_storage;
 pub mod claude_customizations;
 pub mod jev_aux;
@@ -78,11 +80,13 @@ pub mod session_open;
 pub mod session_description;
 pub mod session_rename;
 pub mod session_defaults;
+pub mod coordination_beta;
 pub mod placement;
 pub mod session_sleep;
 pub mod session_visibility;
 pub mod notice_ignores;
 pub mod themes_routes;
+pub mod night;
 pub mod notice_actions;
 mod sidecar_prune;
 pub mod tags;
@@ -137,6 +141,7 @@ pub use hangar_core::user_data;
 pub mod connectors_cli;
 pub mod mission_notify;
 pub mod work_review_watch;
+pub mod bench_service;
 pub mod visual;
 pub mod whatsapp_outbox;
 pub mod machine_peers;
@@ -153,6 +158,7 @@ pub mod dream;
 mod computer_control;
 mod computer_control_install;
 mod whatsapp_update;
+mod zap_update;
 mod worktree_context;
 mod worktree_fetch;
 pub mod worktree_policy;
@@ -248,7 +254,11 @@ pub async fn serve_until_with_guest(
     guest: Option<std::net::SocketAddr>,
     stop: impl std::future::Future<Output = ()>,
 ) -> std::io::Result<()> {
-    let _ = state.settings_snapshot();
+    // Convidados, avisos e Codex nascem uma vez só desta leitura: a falha que passa sozinha não pode desligá-los até reiniciar.
+    for wait in [200, 400, 800, 1600] {
+        if state.settings_snapshot().is_ok() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+    }
     let boot_environment = state.accounts.env.base.clone();
     let boot_root = install_root::root(&state.accounts.env.home)
         .unwrap_or_else(||state.accounts.env.home.join(".hangar/current"));
@@ -302,6 +312,11 @@ pub async fn serve_until_with_guest(
     let _recovery = AbortOnDrop(tokio::spawn({
         let (readiness, transcription) = (state.startup.clone(), transcription.clone());
         async move { readiness.wait().await; if let Some(home) = std::env::home_dir() { transcription.recover_on_startup(&home).await; } }
+    }));
+    let _ardia_updates = AbortOnDrop(tokio::spawn({
+        let (readiness, home, dir) = (state.startup.clone(), state.accounts.env.home.clone(), state.hangar_dir.clone());
+        let diary = diag::diary_dir_in(&state.accounts.env);
+        async move { readiness.wait().await; ardia::routes::keep_updated(home, dir, diary).await; }
     }));
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     let _allocator_trim = AbortOnDrop(tokio::spawn(async {
@@ -629,5 +644,6 @@ pub mod login_guests;
 pub mod shortcuts;
 pub mod shortcut_transfer;
 
+pub mod ardia;
 pub mod engines;
 pub use hangar_core::http_body_input;

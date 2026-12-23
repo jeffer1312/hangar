@@ -1,5 +1,5 @@
 import {
-  assistantSettingsBody, errorText, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
+  assistantSettingsBody, errorText, joinList, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
   type AssistantPlace, type AssistantSettings, type AssistantSettingsInput,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -37,12 +37,8 @@ export function daysText(weekdays: readonly number[]): string {
   return days.size ? m.assistant_page_n_days({ count: days.size }) : m.assistant_page_no_days();
 }
 
-/** "Slack, GitHub e 6 sessões"; vazio sem nada lido. */
-export function joinList(items: readonly string[]): string {
-  if (items.length < 2) return items[0] ?? '';
-  return m.assistant_page_and({ a: items.slice(0, -1).join(', '), b: items[items.length - 1] });
-}
 const sessionsText = (count: number) => (count === 1 ? m.assistant_page_sessions_one() : m.assistant_page_sessions({ count }));
+/** "Slack, GitHub e 6 sessões"; vazio sem nada lido. */
 export const readWhat = (apps: readonly string[], sessions: number) => joinList([...apps, ...(sessions > 0 ? [sessionsText(sessions)] : [])]);
 export const cardsText = (count: number) => (count === 1 ? m.assistant_page_cards_one() : m.assistant_page_cards({ count }));
 
@@ -128,13 +124,18 @@ export async function turnOffAssistant(found: AssistantDiscovery): Promise<void>
 }
 
 // Da máquina, não da configuração: o Beta e as notas ficam onde estão, e ligar é a própria troca.
-// `engines` cita contas desta máquina: na outra elas não existem.
-const NOT_CARRIED = new Set(['beta', 'notes', 'enabled', 'enabled_at', 'configured', 'engines']);
+// `engines` e a voz da ligação citam contas desta máquina: na outra elas não existem, e o PUT da voz com a conta que
+// falta é recusado. Os vigiados, os avisos e a ligação ao dono são do número de agente desta máquina, que não vai junto.
+const NOT_CARRIED = new Set(['beta', 'notes', 'enabled', 'enabled_at', 'configured', 'engines', 'call_voice', 'call_voice_account',
+  'watched_contacts', 'whatsapp_notify', 'call_owner_urgent']);
+/** O que a troca de máquina leva da dona: o que a escolhida também conhece (campo que ela não tem seria recusado), menos
+ *  o que é da máquina. */
+export const carriedSettings = (settings: AssistantSettings, target: AssistantSettings): AssistantSettingsInput =>
+  Object.fromEntries(Object.entries(settings)
+    .filter(([k, v]) => v !== undefined && !NOT_CARRIED.has(k) && k in target)) as AssistantSettingsInput;
 /** Troca de máquina: Beta ligado na escolhida se preciso, desliga a dona e liga a escolhida com a configuração dela. */
 export async function moveAssistant(from: AssistantPlace, settings: AssistantSettings, to: AssistantPlace): Promise<void> {
-  // Leva o que a escolhida também conhece: campo que ela não tem seria recusado.
-  const carry = Object.fromEntries(Object.entries(settings)
-    .filter(([k, v]) => v !== undefined && !NOT_CARRIED.has(k) && k in to.status.settings)) as AssistantSettingsInput;
+  const carry = carriedSettings(settings, to.status.settings);
   // Fora do Beta a escolhida não roda: liga antes, e a falha aqui ainda não mexeu em nada.
   if (to.status.settings.beta !== true) await putAssistantBeta(to.server, true);
   // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.

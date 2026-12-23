@@ -1,4 +1,17 @@
-import type { ChatEvent, SubagentRun } from '@hangar/core';
+import type { ChatEvent, SubagentRun, ToolFamily } from '@hangar/core';
+import type { OrbActivity } from '../ui/orbFrame';
+
+const TOOL_ACTIVITY: Record<ToolFamily, OrbActivity> = {
+  read: 'search', search: 'search', web: 'search', edit: 'edit', create: 'edit', run: 'run', agent: 'think', mcp: 'think', other: 'think',
+};
+
+/** O movimento da bolinha: a ferramenta em uso vence a resposta chegando; o que não se conhece é "pensando". A mesma
+ *  regra do `OrbActivity::of` do app de PC. */
+export function workActivity(tool: ToolFamily | null | undefined, writing: boolean): OrbActivity {
+  // Família de um servidor mais novo que o app não está no mapa.
+  if (tool) return TOOL_ACTIVITY[tool] ?? 'think';
+  return writing ? 'write' : 'think';
+}
 
 // Rótulo do terminal partido em texto e tempo: "Bash: ls … (5m 11s · ↓ 5k tokens)" →
 // { text: "Bash: ls …", elapsed: "5m 11s" }. O tempo do terminal vale mesmo abrindo a conversa no

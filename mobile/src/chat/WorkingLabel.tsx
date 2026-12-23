@@ -1,0 +1,40 @@
+import { memo, useState } from 'react';
+import { Text, View } from 'react-native';
+import { useDerivedValue } from 'react-native-reanimated';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { BAND, LitText } from '../ui/ShimmerText';
+import { WorkingOrb } from '../ui/WorkingOrb';
+import { ORB, type OrbActivity } from '../ui/orbFrame';
+import { useLoop } from '../ui/useLoop';
+
+// Uma passada da luz, a mesma do app de PC: entra antes da bolinha e sai depois da palavra.
+const PASS_MS = 2600;
+const ENTER = 40;
+const LEAVE = 50;
+
+/** A bolinha da atividade e a palavra ao lado, com uma luz só atravessando as duas. Em `memo`: o relógio da linha
+ *  redesenha a cada segundo, isto não. */
+export const WorkingLabel = memo(function WorkingLabel({ text, activity }: { text: string; activity: OrbActivity }) {
+  const { theme } = useUnistyles();
+  const [width, setWidth] = useState(0);
+  const textAt = ORB + theme.base.space[2];
+  const end = textAt + width;
+  // A volta não depende da largura: rótulo que muda no meio da passada não a recomeça.
+  const { value: pass, running, reduced } = useLoop(true, PASS_MS);
+  const light = useDerivedValue(() => -ENTER + pass.value * (end + ENTER + LEAVE), [end]);
+  const band = useDerivedValue(() => light.value - textAt - BAND / 2, [textAt]);
+  return (
+    <View style={styles.row}>
+      <WorkingOrb activity={activity} light={light} running={running} reduced={reduced} color={theme.tokens.accent.base} litColor={theme.tokens.text.primary} />
+      {reduced
+        ? <Text style={[styles.text, { color: theme.tokens.text.secondary }]} numberOfLines={1}>{text}</Text>
+        : <LitText text={text} style={styles.text} color={theme.tokens.text.muted} litColor={theme.tokens.text.primary}
+            x={band} running={running && width > 0} width={width} onWidth={setWidth} />}
+    </View>
+  );
+});
+
+const styles = StyleSheet.create((theme) => ({
+  row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], flexShrink: 1, minWidth: 0 },
+  text: { flexShrink: 1, fontSize: theme.base.text.xs },
+}));

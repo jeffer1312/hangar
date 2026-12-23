@@ -201,7 +201,14 @@ pub(crate) struct ExecCost {
     pub null_reason: Option<String>,
 }
 
-fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
+impl ExecCost {
+    /// Sem registro de uso, a execução não gastou; com uso sem preço, gastou e não dá para contar.
+    pub(crate) fn unpriced(&self) -> bool {
+        self.usd.is_none() && !without_use(self.null_reason.as_deref())
+    }
+}
+
+pub(crate) fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
     if let Some(usd) = exec.cost_usd {
         return ExecCost { usd: Some(usd), source: Some("record"), null_reason: None };
     }
@@ -311,6 +318,9 @@ pub(crate) struct CompetitorRow {
     pub unisolated: Vec<String>,
     /// Execuções suspeitas (tentaram ler fora da cópia), com os tipos do que tentaram.
     pub suspect: Vec<Ungraded>,
+    /// O dono seguiu sem ele: o que não fez saiu da rodada.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dropped: bool,
     /// Casos da rodada sem `record.json` deste competidor (rodada interrompida).
     pub missing_cases: Vec<String>,
     /// Por caso com duas ou mais execuções com nota: a maior `pct` menos a menor.
@@ -392,6 +402,14 @@ pub(crate) struct Report {
     pub leak_suspects: Vec<LeakRow>,
     /// Registros que o placar não leu, com o motivo: o placar sai sem eles.
     pub unreadable: Vec<String>,
+    /// Não se sabe quem saiu da comparação: sem veredito, que poderia ser de quem saiu.
+    #[serde(skip)]
+    pub dropped_unread: bool,
+}
+
+/// O custo é nulo porque não houve uso; por qualquer outro motivo, gastou e não dá para contar.
+pub(crate) fn without_use(null_reason: Option<&str>) -> bool {
+    matches!(null_reason, Some("no_usage" | "no_tokens" | "no_transcript"))
 }
 
 /// Uma conta usada na rodada: quem a usou e o uso de 7 dias lido no começo e no fim.
@@ -429,7 +447,7 @@ pub(crate) struct QuotaRead {
 }
 
 /// Mesma conta: o caminho do Claude pela regra do servidor (barra final, link, Windows); os outros ids sem a barra final.
-fn same_account(a: &str, b: &str) -> bool {
+pub(crate) fn same_account(a: &str, b: &str) -> bool {
     match (a.strip_prefix("claude:"), b.strip_prefix("claude:")) {
         (Some(a), Some(b)) => known_config_dir([a], b).is_some(),
         _ => a.trim_end_matches(['/', '\\']) == b.trim_end_matches(['/', '\\']),
@@ -483,9 +501,20 @@ pub(crate) type Loaded = (Value, Vec<Exec>, Vec<String>);
 ///
 /// `run.json` ausente ou ilegível, ou a pasta `exec` que não abre.
 pub(crate) fn load(run_dir: &Path) -> Result<Loaded, String> {
+    #[cfg(test)]
+    crate::on_loop::note();
     let run_file = run_dir.join("run.json");
     let text = std::fs::read_to_string(&run_file).map_err(|error| format!("{}: {error}", run_file.display()))?;
-    let run: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", run_file.display()))?;
+    let mut run: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", run_file.display()))?;
+    let mut unreadable = Vec::new();
+    match crate::service::dropped_in(run_dir) {
+        Ok(dropped) if dropped.is_empty() => {}
+        Ok(dropped) => run["dropped"] = serde_json::json!(dropped),
+        Err(error) => {
+            unreadable.push(format!("{error}; sem saber quem saiu da comparação, o placar não dá veredito"));
+            run["dropped_unread"] = true.into();
+        }
+    }
     let exec_dir = run_dir.join("exec");
     let mut dirs: Vec<_> = match std::fs::read_dir(&exec_dir) {
         Ok(entries) => entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect(),
@@ -494,7 +523,6 @@ pub(crate) fn load(run_dir: &Path) -> Result<Loaded, String> {
     };
     dirs.sort();
     let mut execs: Vec<Exec> = Vec::new();
-    let mut unreadable = Vec::new();
     for dir in dirs {
         let path = dir.join("record.json");
         let parsed = std::fs::read_to_string(&path)
@@ -531,7 +559,20 @@ pub(crate) fn build(run_id: &str, run: &Value, execs: &[Exec], unreadable: Vec<S
     // Rodada de antes do `--repeat`: uma execução por par.
     let repeat = run["repeat"].as_u64().unwrap_or(1).max(1);
     let costs: Vec<ExecCost> = execs.iter().map(|exec| exec_cost(exec, pricing)).collect();
-    let rows = competitors.iter().map(|info| competitor_row(info, &cases, execs, &costs, repeat)).collect();
+    let dropped = strings(&run["dropped"]);
+    let rows = competitors
+        .iter()
+        .map(|info| {
+            let mut row = competitor_row(info, &cases, execs, &costs, repeat);
+            // Quem saiu da comparação não deve nada: vale o que já tinha terminado.
+            if dropped.contains(&info.id) {
+                row.dropped = true;
+                row.missing_cases.clear();
+                row.missing_repeats.clear();
+            }
+            row
+        })
+        .collect();
     let case_rows = cases.iter().map(|case| case_row(case, execs, &costs, repeat)).collect();
     let leak_suspects = execs
         .iter()
@@ -547,6 +588,7 @@ pub(crate) fn build(run_id: &str, run: &Value, execs: &[Exec], unreadable: Vec<S
         cases: case_rows,
         leak_suspects,
         unreadable,
+        dropped_unread: run["dropped_unread"] == true,
     }
 }
 
@@ -717,6 +759,7 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
                 Ungraded { case: exec.case.clone(), status: exec.status.clone(), reason: kinds.into_iter().collect::<Vec<_>>().join(", ") }
             })
             .collect(),
+        dropped: false,
         missing_cases: cases.iter().filter(|case| !mine.iter().any(|(exec, _)| exec.case == **case)).cloned().collect(),
         variation_by_case,
         variation,
@@ -820,6 +863,9 @@ pub(crate) fn text(report: &Report) -> String {
         if !row.suspect.is_empty() {
             let items: Vec<String> = row.suspect.iter().map(|item| format!("{} {}", item.case, item.reason)).collect();
             let _ = writeln!(out, "    suspeita: {} ({})", row.suspect.len(), items.join("; "));
+        }
+        if row.dropped {
+            let _ = writeln!(out, "    saiu da comparação: vale só o que já tinha terminado");
         }
         if !row.missing_cases.is_empty() {
             let _ = writeln!(out, "    sem registro: {}", row.missing_cases.join(", "));

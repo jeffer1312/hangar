@@ -74,36 +74,43 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   useEffect(() => {
     let alive = true;
     setCatalogLoading(true); setCatalogError('');
+    // Cada lista falha sozinha: o aviso diz qual, e o que veio continua escolhível.
+    const failures = new Set<string>();
+    const read = <T,>(label: string, request: Promise<T>) => request.catch((e: unknown) => { failures.add(`${label}: ${scheduledError(e)}`); return null; });
     const load = async () => {
       if (target.kind === 'session') {
-        const list = await fetchSessionsForServer(server);
-        if (alive) setSessions(list.filter((s) => s.state !== 'dead'));
+        const list = await read(m.scheduled_session(), fetchSessionsForServer(server));
+        if (alive && list) setSessions(list.filter((s) => s.state !== 'dead' && !s.bench_env));
       } else {
-        const providers = await getProvidersForServer(server);
+        const providers = await read(m.scheduled_agent(), getProvidersForServer(server));
         if (!alive) return;
-        setProbe(providers);
+        if (providers) setProbe(providers);
         if (!launch.provider && !serverProvider) {
-          setServerProvider(CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.default && providers[p]?.disponivel)
+          if (providers) setServerProvider(CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.default && providers[p]?.disponivel)
             ?? CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.disponivel) ?? 'claude');
           return;
         }
         const [defaults, modelList, accountList] = await Promise.all([
-          getSessionDefaultsForServer(server, provider, launch.engine), modelOptionsForServer(server, provider, launch.engine, launch.config_dir, launch.codex_account),
-          provider === 'claude' ? listClaudeConfigsForServer(server) : provider === 'codex' ? getCodexAccountsForServer(server) : Promise.resolve([]),
+          read(m.scheduled_model(), getSessionDefaultsForServer(server, provider, launch.engine)),
+          read(m.scheduled_model(), modelOptionsForServer(server, provider, launch.engine, launch.config_dir, launch.codex_account)),
+          read<Array<ConfigDirInfo | CodexAccount>>(m.scheduled_account(),
+            provider === 'claude' ? listClaudeConfigsForServer(server) : provider === 'codex' ? getCodexAccountsForServer(server) : Promise.resolve([])),
         ]);
         if (!alive) return;
-        setDefaultModel(defaults?.model ?? modelList.default ?? ''); setModels(modelList.models);
-        setAccounts(provider === 'claude' ? (accountList as ConfigDirInfo[]).map((a) => ({ id: a.path, label: a.label }))
-          : (accountList as CodexAccount[]).map((a) => ({ id: a.id, label: a.name, disabled: a.auth.status !== 'connected' })));
+        setDefaultModel(defaults?.model ?? modelList?.default ?? ''); setModels(modelList?.models ?? []);
+        setAccounts(provider === 'claude' ? ((accountList ?? []) as ConfigDirInfo[]).map((a) => ({ id: a.path, label: a.label }))
+          : ((accountList ?? []) as CodexAccount[]).map((a) => ({ id: a.id, label: a.name, disabled: a.auth.status !== 'connected' })));
       }
     };
-    void load().catch((e) => { if (alive) setCatalogError(scheduledError(e)); }).finally(() => { if (alive) setCatalogLoading(false); });
+    void load().catch((e) => { failures.add(scheduledError(e)); }).finally(() => { if (alive) { setCatalogError([...failures].join('\n')); setCatalogLoading(false); } });
     return () => { alive = false; };
   }, [server, target.kind, provider, launch.provider, serverProvider, launch.engine, launch.config_dir, launch.codex_account, retry]);
 
   const providerKnown = !!launch.provider || !!serverProvider;
+  // Lista que falhou não segura a gravação: sem escolha, o servidor decide a cada execução e recusa o que não existir.
+  const waitingCatalog = catalogLoading || (target.kind === 'new' && !providerKnown && !catalogError);
   const save = async () => {
-    if (lock.current || catalogLoading || catalogError || (target.kind === 'new' && !providerKnown)) return;
+    if (lock.current || waitingCatalog) return;
     const schedule = kind === 'weekly' ? { kind, time, weekdays: days } as const
       : kind === 'interval' ? { kind, minutes: Number(interval) * (unit === 'hours' ? 60 : 1) } as const
       : { kind: 'once' as const, at: task?.schedule.kind === 'once' && date === once.date && time === once.time
@@ -177,14 +184,14 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
       <MachineGroup>
         <SettingRow icon="Folder" label={m.scheduled_folder()} value={launch.cwd || m.scheduled_choose_folder()} disabled={busy} onPress={() => setFolderOpen(!folderOpen)} />
         {folderOpen ? <CwdPicker server={server} selected={launch.cwd} autoSelect={false} compact onPick={(cwd) => patchLaunch({ cwd })} onDone={() => setFolderOpen(false)} /> : null}
-        <SettingRow icon="Activity" label={m.scheduled_agent()} value={providerKnown ? providerName(provider) : m.scheduled_loading()} disabled={busy || catalogLoading}
+        <SettingRow icon="Activity" label={m.scheduled_agent()} value={providerKnown ? providerName(provider) : catalogError ? m.scheduled_account_default() : m.scheduled_loading()} disabled={busy || catalogLoading}
           actions={CREATE_SESSION_PROVIDERS.map((p) => ({ id: p, title: providerName(p), attributes: { disabled: probe[p]?.disponivel === false } }))}
           onAction={(p) => { setLaunch({ cwd: launch.cwd, provider: p as Provider, ...(launch.read_only ? { read_only: true } : {}) }); setDirty(true); }} />
         {provider === 'claude' || provider === 'codex' ? <SettingRow icon="User" label={m.scheduled_account()} value={accounts.find((a) => a.id === accountValue)?.label ?? (accountValue || m.scheduled_account_default())}
-          disabled={busy || catalogLoading || !!catalogError} actions={[{ id: '', title: m.scheduled_account_default() }, ...accounts.map((a) => ({ id: a.id, title: a.label, attributes: { disabled: a.disabled } }))]}
+          disabled={busy || catalogLoading || !providerKnown} actions={[{ id: '', title: m.scheduled_account_default() }, ...accounts.map((a) => ({ id: a.id, title: a.label, attributes: { disabled: a.disabled } }))]}
           onAction={(value) => patchLaunch({ ...pinProvider(value), ...(provider === 'claude' ? { config_dir: value || null, model: null } : { codex_account: value || null, model: null }) })} /> : null}
         <SettingRow icon="Cpu" label={m.scheduled_model()} value={models.find((model) => modelValue(model) === launch.model)?.name ?? launch.model ?? (defaultModel ? `${m.scheduled_model_default()} · ${defaultModel}` : m.scheduled_model_default())}
-          disabled={busy || catalogLoading || !!catalogError} actions={[{ id: '', title: m.scheduled_model_default() }, ...models.filter((md) => md.id !== 'default').map((model) => ({ id: modelValue(model), title: model.name ?? model.id }))]}
+          disabled={busy || catalogLoading || !providerKnown} actions={[{ id: '', title: m.scheduled_model_default() }, ...models.filter((md) => md.id !== 'default').map((model) => ({ id: modelValue(model), title: model.name ?? model.id }))]}
           onAction={(model) => patchLaunch({ ...pinProvider(model), model: model || null })} />
         <MachineRow title={m.scheduled_worktree()} checked={worktree} disabled={busy} onPress={() => change(setWorktree)(!worktree)} description={m.scheduled_worktree_hint()} />
         {worktree ? <MachineField label={m.scheduled_base()} value={base} onChangeText={change(setBase)} editable={!busy} /> : null}
@@ -203,7 +210,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     {error ? <Notice text={error} error /> : null}
     {conflict ? <MachineGroup><MachineRow title={m.scheduled_reload_draft()} disabled={busy} onPress={reload} /></MachineGroup> : null}
     <MachineGroup>
-      <MachineRow title={busy ? m.scheduled_saving() : task ? m.scheduled_save() : m.scheduled_create()} action disabled={busy || catalogLoading || !!catalogError || conflict || (target.kind === 'new' && !providerKnown)} onPress={() => void save()} />
+      <MachineRow title={busy ? m.scheduled_saving() : task ? m.scheduled_save() : m.scheduled_create()} action disabled={busy || waitingCatalog || conflict} onPress={() => void save()} />
       <MachineRow title={m.scheduled_cancel()} disabled={busy} onPress={close} />
     </MachineGroup>
   </Pagina></KeyboardAvoidingView>;

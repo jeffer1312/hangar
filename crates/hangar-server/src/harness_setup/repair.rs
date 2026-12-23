@@ -239,6 +239,7 @@ impl Service {
             }
             "contas" => {
                 let mut warnings = vec![];
+                let mut problems = vec![];
                 for account in self
                     .accounts
                     .snapshot(Provider::Claude)
@@ -251,13 +252,15 @@ impl Service {
                         None,
                         claude_config::Wait::within(Duration::from_secs(30)),
                     );
-                    warnings.extend(
-                        result
-                            .result
-                            .map_err(|e| failed(e.to_string()))?
-                            .into_iter()
-                            .map(|s| format!("{}: {s}", account.id)),
-                    );
+                    match result.result {
+                        Ok(found) => warnings.extend(found.into_iter().map(|s| format!("{}: {s}", account.id))),
+                        Err(error) => problems.push(format!("{}: {error}", account.id)),
+                    }
+                }
+                if !problems.is_empty() {
+                    // Os avisos das contas que deram certo vão junto: a falha é a única linha que a tela mostra.
+                    problems.extend(warnings);
+                    return Err(failed(problems.join("; ")));
                 }
                 Ok(if warnings.is_empty() {
                     "contas reconciliadas, nada fora do lugar".into()

@@ -156,12 +156,18 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sistema só sobe com os dois artefatos dele (`server-<sistema>` e `testes-ok-<sistema>`). Na main e no
   canal, o push novo cancela os jobs de teste e de build do run anterior; o `publish` (Server e Native)
   tem grupo próprio sem cancelamento e nunca é cortado no meio do upload. Cache só a main grava, e quem
-  grava apaga as cópias antigas do mesmo prefixo. O LTO completo do `dist` fica. Evidência em
-  [CI paralelo e cancelamento](#ci-testes-em-paralelo-e-cancelamento-do-run-substituído-19102026).
+  grava apaga as cópias antigas do mesmo prefixo. O `dist` do servidor usa LTO completo; o do app nativo, LTO leve (`thin`, 4 unidades de
+  código). Evidência em
+  [CI paralelo e cancelamento](#ci-testes-em-paralelo-e-cancelamento-do-run-substituído-19102026) e
+  [LTO leve no app nativo](#lto-leve-no-app-nativo-22122026).
 - **Cada sistema do servidor tem o próprio run no CI, e nenhum espera o outro.** O `server.yml` compila só o
   Linux e o `server-windows.yml`, com os mesmos gatilhos, só o Windows; o Package escuta os dois e confere cada
   sistema no workflow dele. Num run só, o `publish` e o Package do Linux esperavam os testes do Windows.
   [Medição](#servidor-linux-e-windows-em-runs-separados-25112026).
+- **`tmux` do Mac Intel compilado no CI, sem Homebrew (22/12/2026).** O Homebrew não publica mais pacote pronto para
+  Intel, e o `brew install tmux` compilava também cmake e openssl: de 29 a 40 min por rodada, e o job estourava os 90 min.
+  O `server-jobs.yml` compila só libevent, jemalloc e tmux, com versão e sha256 fixos, em 3 min 30 s (run 51098991409). O
+  Mac Apple Silicon segue no `brew`.
 - **macOS no CI roda à parte e nada espera por ele.** O `native.yml` compila só Linux e Windows (o servidor,
   como dito acima); os jobs estão em `server-jobs.yml` e `native-build.yml` (`workflow_call`). O `server-macos.yml`
   e o `native-macos.yml` disparam por `workflow_run` quando o Server ou o Native da main ou do `beta`
@@ -226,8 +232,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   transiente, o motor nasce no cgroup do backend e o `systemctl restart` o mata antes de gravar
   "pronto". Nas etapas `reiniciar` e `nativo`, backend com outro pid e disco no `commit_para` =
   sucesso com aviso de que o app nativo não foi atualizado; fora disso, falha.
-- **`scripts/verificar-local` é opcional: push e `gh pr create` não o exigem; quem trava o PR é o
-  `merge-gate`.** Todo passo fixa o par do porteiro numa cópia própria
+- **`scripts/verificar-local` é opcional e só roda com pedido do dono: push e `gh pr create` não o exigem;
+  quem trava o PR é o `merge-gate`.** Todo passo fixa o par do porteiro numa cópia própria
   (`target/par-auth`), e com a `main` juntada a base do plano é o `merge-base` com `origin/main`.
   Commit cujo ancestral (até 30 na linha principal) já passou em todo o plano dele roda só o plano do
   que mudou desde esse ancestral, e grava o plano inteiro. O padrão é o rápido: só o ligado aos arquivos mudados
@@ -248,7 +254,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `--tudo --passos mobile`). Evidência em
   [Verificação local antes do push](#verificação-local-antes-do-push-06102026).
 - **O check `merge-gate` (`gate.yml`) roda em todo pull request e barra regra descumprida e o que
-  não compila ou quebra teste do que o PR mudou.** As
+  não compila ou quebra teste do que o PR mudou.** Também barra PR sem `## Revisão local` na descrição; no
+  Claude Code, o hook do `gh pr create` confere isso e as travas de diff antes, pelo `scripts/check-pr-locally`. As
   regras que saem do diff estão em `scripts/check-*` (linha nova em `backend/app`, crate dependendo do
   `hangar-server`, passo de atualização, `CLIENT_API`); as que são teste, na lista por nome de
   `scripts/rule-tests.py`, que falha se um deles não rodar. Regra nova que a máquina confere entra num
@@ -279,7 +286,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   é o único que compila e instala; os passos rodam em faixas paralelas (`git config
   hangar.verificarProcessos`, padrão 4; `1` = em fila). Um passo que passou
   fica gravado para a árvore, e a rodada seguinte só repete o que falta. O Node é o do `.node-version`
-  da árvore verificada. Evidência em
+  da árvore verificada, o mesmo do CI: com o `fnm` instalado, o script e o `ci-gates.sh` trocam sozinhos; sem
+  ele, o aviso diz que front e mobile podem falhar por isso. Evidência em
   [Verificação local em paralelo](#verificação-local-em-paralelo-09102026).
 - **A verificação não compila sem memória, nem as duas versões do `hangar_server` juntas.** A
   biblioteca do servidor compila e é conferida duas vezes (normal e de teste): primeiro as de teste
@@ -321,9 +329,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   máquina. Dentro dele, com o wrapper das worktrees, o cargo usa um job por GB livre além da folga,
   até o número de núcleos, e o wrapper põe o `rustc` do `hangar_server` numa segunda trava
   (`<trava>.server`): a biblioteca normal e a de teste nunca compilam juntas. Subagente só confere
-  (`cargo-pinned check -p <crate>`, ou teste de crate que não seja o `hangar-server`): na worktree
-  dele, build ou teste do servidor recompila o workspace inteiro e segura a fila; o hook
-  `hangar-build-trava.py` barra. Build e teste do servidor ficam com a sessão principal, uma vez. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
+  (`cargo-pinned check -p <crate>`): na worktree dele, build ou teste do servidor recompila o workspace
+  inteiro e segura a fila. Na sessão principal, os testes dos arquivos mexidos rodam uma vez, antes do push; o build, com pedido do dono
+  ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Em sessão de agente, o próprio `cargo-pinned` recusa o segundo
+  `check` do `hangar-server` da mesma entrega e o `check` dele com os testes; repete se falhou ou depois do push, e
+  `HANGAR_CHECK_AUTORIZADO=<motivo>` libera, só com pedido do dono. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
   de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
@@ -477,15 +487,25 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   do formato segue `update_index_unavailable`, que segura e sai como relatório: é a publicação quebrada.
   Origem: relatório `hnzvgu7k` (10/12/2026), um 504 do GitHub nas três tentativas segurou a
   atualização automática da máquina por 24 h.
+- **Pacote que a rede não entregou (`update_download_unreachable`: 5xx, 408, 429, prazo, conexão caída
+  no meio do corpo) tenta de novo duas vezes dentro do mesmo prazo e, se ainda falhar, também não segura nem sai
+  como relatório** (`update::is_harmless`). Nada foi extraído nem trocado. Pacote ausente (outro 4xx) segue
+  `update_download_failed`, que segura e relata, e a 3ª queda seguida (`quedas_download` no estado) também
+  vira `update_download_failed`, para link lento demais para o prazo ou proxy que sempre corta não repetir
+  toda hora sem aviso. Origem: relatório `jxfj4bvf` (17/12/2026), `error
+  decoding response body` no meio do download segurou a atualização automática de uma máquina Windows por 24 h.
 - **Reinício que o WMI do Windows não deixou começar (`update_restart_wmi_unavailable`) também não
   segura nem sai como relatório, e a volta não reinicia nada.** O `windows-tasks.ps1` não lê os
-  processos do backend, imprime `hangar-reinicio: recusado antes de parar` e sai sem parar processo
+  processos do backend, ou acha ocupada a trava `Local\HangarInstall` (instalação ou recuperação em
+  andamento) ou a `Local\HangarRestart-hangar-backend`, imprime `hangar-reinicio: recusado antes de parar` e sai sem parar processo
   algum. Com essa linha, a volta só devolve o `current` e confere que a versão anterior, que nunca
   caiu (o mesmo processo), responde; a rodada seguinte tenta de novo e a telemetria o conta. Se ela
   não responder, a volta reinicia como sempre e a falha é `update_restart_failed`, que segura e
   relata. A 3ª recusa seguida (`recusas_wmi` no estado) também vira `update_restart_failed`, ainda
   sem reiniciar: sem o teto, o WMI parado de vez baixaria e trocaria a versão toda hora sem aviso.
-  Origem: relatório `ayg26f6m` (14/12/2026), o WMI parado na máquina segurou a atualização por 24 h.
+  Origem: relatório `ayg26f6m` (14/12/2026), o WMI parado na máquina segurou a atualização por 24 h;
+  a trava ocupada, relatório `3n5hmoju` (18/12/2026), com o instalador ainda rodando uma hora depois
+  de o servidor subir.
 - **Passo de máquina tem de funcionar com a versão anterior**: a volta não o desfaz. Script,
   skill, hook e atalho chegam com o pacote e deixam de ser passo.
 - **Integração de tipo novo não sobrevive à volta de versão.** A versão anterior recusa o
@@ -535,6 +555,13 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   condição do `HANGAR_FRESH_PACKAGE`. O download do `bootstrap.ps1` tem teto total (o
   `--max-time` do curl), não só por leitura. A barra de status do
   Claude grava o caminho pelo `current` (`configure-statusline.cjs`), nos dois sistemas.
+- **No assistente do app nativo, o pacote em `~/.hangar/current` vence a pasta de trabalho do serviço**
+  (`setup/local.rs::pick`). A migração no Windows troca só o `.vbs`: a tarefa segue com a pasta do clone, e
+  escolher o clone faz o bootstrap recusar toda tentativa. Conferência interrompida procura a instalação de novo
+  ao reabrir. Origem: relatórios de instalação de 18 e 21/12/2026, 11 recusas na mesma máquina.
+- **Git e ripgrep são opcionais no 1/8 do `install.ps1`: não usam `Instale`**, cuja pendência para a
+  instalação no portão, e o `-Update` não os instala. Falha do winget fica como aviso e item pendente.
+  Origem: relatório de instalação de 17/12/2026.
 - **A tela web é opcional, ligada por padrão, e servida pelo Rust** de `~/.hangar/ui/<dist_key>/`
   (checkout: `frontend/dist`). `GET`/`PUT /api/web-ui` (só o dono) grava `~/.hangar/web-ui.json`;
   desligada, a raiz responde 404 `web_ui_disabled` e o atualizador não baixa a tela. O interruptor
@@ -553,6 +580,28 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## Build e teste na máquina do dono (21/12/2026)
+
+- **O caso.** Os agentes compilavam e testavam o `hangar-server` a cada etapa, também em subagente, e seguravam
+  a fila única da máquina enquanto as outras sessões esperavam. O dono pediu mais de uma vez para parar.
+- **Por que continuava.** O `AGENTS.md` proibia o teste sem pedido, mas trazia `cargo-pinned build -p hangar-server`
+  como comando do dia a dia, punha o `check` entre o proibido e dizia que a verificação da tarefa era o uso real,
+  que obriga a compilar. Cada agente seguia um trecho.
+- **A regra de 21/12.** Sem pedido na mensagem do turno, só o `check` do que mudou, uma vez, no fim. Build e testes
+  ficavam com o CI do PR.
+- **Testes focados sem pedido (22/12/2026, pedido do Waldir).** Os testes dos arquivos que a entrega mexeu rodam uma
+  vez, antes do push, num comando só; o que falhar se corrige e só ele se repete. O que prendia a fila era repetir a
+  cada mudança, e isso continua fora: antes do push, teste só para reproduzir defeito relatado ou a pedido. Suíte
+  inteira, de crate ou de pacote, `scripts/verificar-local`, build e subir servidor ou app seguem no CI ou com pedido,
+  que vale para aquele turno; o agente não oferece compilar.
+- **O check do servidor ganhou trava (22/12/2026).** A regra "uma vez, no fim" só estava escrita: uma sessão fez 14
+  checks numa manhã, 8 com o `hangar-server`, e com `--tests`, que compila o servidor duas vezes. A trava fica no
+  `cargo-pinned`, e não no hook de um agente, para valer em qualquer agente e na máquina de quem mais trabalha no
+  projeto. Entrega é o que há entre dois pushes da branch: o registro guarda a branch e o commit dela no `origin`. O
+  terminal de uma pessoa não é limitado, nem o teste filtrado. O `cargo` chamado direto escapa.
+- **O que fica descoberto.** O CI do PR não roda Rust nem PowerShell no Windows (só no push da `main` e da `beta`)
+  nem os `scripts/test-*` que só o `verificar-local` chama. O autor escreve isso no PR quando o diff toca neles.
 
 ## Integração de tipo novo e a volta de versão (15/12/2026)
 
@@ -1885,6 +1934,24 @@ está no CI) não exercitam a atualização nem a criação de sessão.
   `hangar-api` e `hangar-workspace`, mas o desktop também depende de `hangar-local-server` e
   `hangar-video`: mudança neles não rodava o `Native`. O `gate-areas.py` segue os `path` dos
   `Cargo.toml` (inclusive os `workspace = true`), e o filtro do `native.yml` ganhou os dois.
+
+## LTO leve no app nativo (22/12/2026)
+
+O build publicado do app levava quase todo o tempo no LTO completo com uma unidade de código: na `main`, com 99% de
+acerto no sccache, o cargo ainda gastava 24 min 52 s no Linux e 36 min 33 s no Windows (run 51064388131). O
+`release` sem LTO, com o cache das dependências, gastava 9 min 05 s e 11 min 08 s (run 51021966904). Medido na branch
+`ci/measure-thin-lto` (run 51088315714), uma rodada por sistema e quase sem acerto de cache:
+
+| | LTO completo, 1 unidade | LTO `thin`, 4 unidades |
+|---|---|---|
+| Cargo no Linux | 24 min 52 s | 14 min 28 s |
+| Cargo no Windows | 36 min 33 s | 19 min 50 s |
+| Binário no Linux | 186 MB | 208 MB |
+| Binário no Windows | 220 MB | 232 MB |
+
+O dono aceitou o binário maior em troca do tempo, revendo para o app a escolha de 19/10. Não medido: a fluidez do app e
+o macOS, que não teve runner. O servidor fica com o LTO completo: no Windows o `thin` levou 45 min 51 s, dentro da faixa
+do completo.
 
 ## Servidor Linux e Windows em runs separados (25/11/2026)
 

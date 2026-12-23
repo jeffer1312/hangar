@@ -164,7 +164,7 @@ fn startup_repairs_an_existing_python_guard_but_never_installs_one() {
     assert!(ours(&data, "PreToolUse", "guard_tmux.py").is_empty(), "{data}");
     let guard: Vec<_> = data["hooks"]["PreToolUse"].as_array().unwrap().iter()
         .filter(|block| hooks::refers(&block["hooks"][0]["command"], "guard-tmux", true)).cloned().collect();
-    assert_eq!(guard, vec![json!({"matcher": "Bash|PowerShell|Read|Grep", "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
+    assert_eq!(guard, vec![json!({"matcher": hangar_harness_hooks::GUARD_MATCHER, "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
     let fresh = tempfile::tempdir().unwrap();
     let (service, settings, repo) = claude_home(fresh.path());
     hooks::sync_installers(&service, &repo, &names).unwrap();
@@ -211,7 +211,7 @@ fn shared_config_hooks_item_runs_the_seven_installers_with_the_subcommands() {
     assert!(ours(&data, "PreToolUse", "guard_tmux.py").is_empty(), "{data}");
     let guard: Vec<_> = data["hooks"]["PreToolUse"].as_array().unwrap().iter()
         .filter(|block| hooks::refers(&block["hooks"][0]["command"], "guard-tmux", true)).cloned().collect();
-    assert_eq!(guard, vec![json!({"matcher": "Bash|PowerShell|Read|Grep", "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
+    assert_eq!(guard, vec![json!({"matcher": hangar_harness_hooks::GUARD_MATCHER, "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
     assert_eq!(ours(&data, "Stop", "state-hook"), vec![format!("{} || exit 0", command(root.path(), "state-hook"))]);
     assert_eq!(ours(&data, "MessageDisplay", "preview-hook"), vec![format!("{} || exit 0", command(root.path(), "preview-hook"))]);
     assert_eq!(ours(&data, "PostToolUseFailure", "askq-capture"), vec![format!("{} || exit 0", command(root.path(), "askq-capture"))]);
@@ -269,14 +269,14 @@ fn codex_hooks_append_after_the_existing_groups_and_settle() {
     fs::write(codex.join("hooks.json"), json!({"hooks": {"PreToolUse": [review, rtk]}}).to_string()).unwrap();
     let windows = cfg!(windows);
     let touched = codex_hooks::sync(&codex, root.path(), windows).unwrap();
-    assert_eq!(touched, vec!["UserPromptSubmit".to_owned(), "PreToolUse".to_owned()]);
+    assert_eq!(touched, vec!["UserPromptSubmit".to_owned(), "PreToolUse".to_owned(), "Stop".to_owned()]);
     let data = read(&codex.join("hooks.json"));
     let pre = data["hooks"]["PreToolUse"].as_array().unwrap();
     assert_eq!((&pre[0], &pre[1]), (&review, &rtk));
     assert_eq!(pre.len(), 3, "{data}");
     assert!(pre[2]["matcher"] == "Bash" && hooks::refers(&pre[2]["hooks"][0]["command"], "guard-tmux", true));
-    // O hook de estado não entra mais no Codex.
-    for event in ["SessionStart", "PostToolUse", "Stop"] {
+    // O hook de estado não entra mais no Codex; Stop recebe apenas o gate de coordenação (`coord-stop-hook`).
+    for event in ["SessionStart", "PostToolUse"] {
         assert!(data["hooks"].get(event).is_none(), "{event}: {data}");
     }
     let nav = ours(&data, "UserPromptSubmit", "nav-hook");
@@ -284,6 +284,7 @@ fn codex_hooks_append_after_the_existing_groups_and_settle() {
     if !windows {
         assert_eq!(nav, vec![format!("{} || exit 0", command(root.path(), "nav-hook"))]);
         assert_eq!(ours(&data, "PreToolUse", "guard-tmux"), vec![command(root.path(), "guard-tmux")]);
+        assert_eq!(ours(&data, "Stop", "coord-stop-hook"), vec![format!("{} || exit 0", command(root.path(), "coord-stop-hook"))]);
     }
     assert!(codex_hooks::sync(&codex, root.path(), windows).unwrap().is_empty());
 }
@@ -467,7 +468,7 @@ fn startup_writes_hooks_and_bridges_through_the_unresolved_current() {
     assert!(!text.contains("versions") && !text.contains("python"), "{text}");
     let codex = read(&home.join(".codex/hooks.json"));
     assert_eq!(ours(&codex, "UserPromptSubmit", "nav-hook"), vec![format!("\"{}\" nav-hook || exit 0", copy.display())]);
-    assert!(codex["hooks"].get("Stop").is_none());
+    assert_eq!(ours(&codex, "Stop", "coord-stop-hook"), vec![format!("\"{}\" coord-stop-hook || exit 0", copy.display())]);
     assert_eq!(fs::read_link(home.join(".pi/agent/skills-bridge/from-repo")).unwrap(), current.join("skills/from-repo"));
 }
 

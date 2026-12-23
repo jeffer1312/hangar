@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   errorText, getDreamRuns, memoryActivity, memoryPlaces, memorySettings, memoryStats, type DreamRunSummary, type MemoryActivity,
@@ -27,11 +27,15 @@ export function memoryServerNow(): Server | null {
   return owned(useServers.getState().active());
 }
 
+type MemoryBlock = 'places' | 'stats' | 'activity';
+const ALL_BLOCKS: readonly MemoryBlock[] = ['places', 'stats', 'activity'];
+
 /**
  * Ajustes, lugares, números da semana e atividade da memória no servidor ativo. Cada bloco carrega e falha por conta própria;
  * resposta de uma leitura que já não é a última não entra.
+ * `blocks`: os que a tela mostra; os outros não são lidos. Passe uma constante do módulo: lista nova a cada render relê sem parar.
  */
-export function useMemoryPage(server: Server | null) {
+export function useMemoryPage(server: Server | null, blocks: readonly MemoryBlock[] = ALL_BLOCKS) {
   const [config, setConfigState] = useState<Load<MemoryConfig>>({ kind: 'loading' });
   const configRef = useRef<Load<MemoryConfig>>(config);
   const setConfig = useCallback((next: Load<MemoryConfig>) => {
@@ -62,10 +66,10 @@ export function useMemoryPage(server: Server | null) {
         if (live()) set(next);
       });
     };
-    read(() => memoryPlaces(target), setPlaces);
-    read(() => memoryStats(target), setStats);
-    read(() => memoryActivity(target), setActivity);
-  }, []);
+    if (blocks.includes('places')) read(() => memoryPlaces(target), setPlaces);
+    if (blocks.includes('stats')) read(() => memoryStats(target), setStats);
+    if (blocks.includes('activity')) read(() => memoryActivity(target), setActivity);
+  }, [blocks]);
 
   const apply = useCallback((target: Server, next: MemoryConfig, reload = true) => {
     setConfig({ kind: 'ok', data: next });
@@ -138,6 +142,8 @@ export function useMemoryPage(server: Server | null) {
 export function useDreamRuns(dreamer: Server | null) {
   const [runs, setRuns] = useState<DreamRunSummary[] | null>(null);
   const seq = useRef(0);
+  // De outra máquina, as rodadas da anterior não ficam na tela.
+  useEffect(() => setRuns(null), [dreamer?.id]);
   const load = useCallback(() => {
     if (!dreamer) return;
     const id = ++seq.current;
@@ -145,5 +151,8 @@ export function useDreamRuns(dreamer: Server | null) {
       .then((data) => { if (id === seq.current) setRuns(data.runs); }, () => { if (id === seq.current) setRuns(null); });
   }, [dreamer]);
   useFocusEffect(useCallback(() => { load(); return () => { ++seq.current; }; }, [load]));
-  return { runs, reload: load };
+  // Quem espera outra leitura antes de reler não pode voltar à máquina que valia quando o gesto começou.
+  const latest = useRef(load);
+  latest.current = load;
+  return { runs, reload: useCallback(() => latest.current(), []) };
 }

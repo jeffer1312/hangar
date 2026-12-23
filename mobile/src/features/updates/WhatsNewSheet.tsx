@@ -8,7 +8,8 @@ import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { useSettingsColors } from '../config/colors';
 import { Icon } from '../../ui/Icon';
 import { animationFor } from './animations';
-import { NewsVideo, ScrollWatch, useScrollWatch } from './NewsVideo';
+import { ScrollWatch, useScrollWatch } from '../../ui/onScreen';
+import { NewsVideo } from './NewsVideo';
 import { markShownNews, peekShownNews } from './pending';
 import * as m from '@hangar/core/src/paraglide/messages';
 

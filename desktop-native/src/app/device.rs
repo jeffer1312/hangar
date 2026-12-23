@@ -366,6 +366,7 @@ impl Hangar {
         self.kept_page_reopened(page, window, cx);
         match page {
             Page::General if !self.device.rate.loading && self.device.rate_value().is_none() => self.load_rate(cx),
+            Page::Beta => self.refresh_ardia_status(cx),
             // O relatório enviado, com o código para passar ao suporte, fica até a pessoa começar outro.
             Page::Diary => self.load_diary(cx),
             Page::About => {
@@ -383,6 +384,7 @@ impl Hangar {
             Page::Sessions => self.auto_hide_opened(cx),
             Page::Assistant => self.assistant_page_opened(cx),
             Page::Memory => self.memory_page_opened(),
+            Page::Bench => self.bench_page_opened(cx),
             Page::Updates => self.updates_opened(cx),
             Page::Manual => self.manual_opened(cx),
             Page::Shortcuts => self.shortcuts_opened(cx),
@@ -1448,7 +1450,7 @@ fn settings_values(a: &appearance::Appearance, seen: &crate::tour::state::Seen) 
         "answer_buttons": wire(a.answer_buttons),
         "delivery": wire(a.delivery_mode()), "hands_free": on(a.hands_free), "compact_style": on(a.compact_style() == *a),
         "navigation": wire(a.navigation), "sidebar_compact": on(a.sidebar_compact), "sidebar_height": wire(a.sidebar_height),
-        "sidebar_group": wire(a.sidebar_group), "session_order": if a.manual_order { "manual" } else { "auto" }, "tabs_full": on(a.tabs_full), "language": wire(a.language),
+        "sidebar_group": wire(a.sidebar_group), "session_order": if a.manual_order { "manual" } else { "auto" }, "tabs_full": on(a.tabs_full), "tab_width": wire(a.tab_width), "language": wire(a.language),
         "tips": on(!seen.tips_off()), "tour": seen.tour.map_or(Value::from("none"), wire),
     });
     for (name, value) in crate::row_layout::get().telemetry(a.tabs_full) { values[name] = Value::from(value); }

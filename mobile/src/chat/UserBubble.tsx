@@ -70,7 +70,7 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   const linkProps = { plain: true, selectable: false, onLinkLongPress: alternar };
   // Legenda com citação ou elemento (bloco <hangar-ref>): segmentos no lugar do texto cru.
   const renderCaption = (t: string) => (hasContextRefs(t)
-    ? <ContextRefView text={t} onLinkLongPress={alternar} onQuoteClick={onQuoteClick} />
+    ? <ContextRefView text={t} serverId={serverId} onLinkLongPress={alternar} onQuoteClick={onQuoteClick} />
     : <InlineText {...linkProps} style={[styles.txt, { color: theme.tokens.text.primary }]}>{t}</InlineText>);
 
   // O texto não é `selectable`: no Android a seleção come o toque longo que abre as ações, e copiar

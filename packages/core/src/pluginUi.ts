@@ -21,9 +21,23 @@ export interface RasterCell {
   bg: string | null;
 }
 
-/** Faixa sem nada para mostrar: ninguém desenhou, ou só o marcador do próprio engine. */
+/** Nó que não deixa marca na tela, como o `draws_nothing` do app nativo. */
+function drawsNothing(node: PluginNode): boolean {
+  if (node == null || typeof node === 'boolean') return true;
+  if (typeof node === 'string') return node.trim() === '';
+  if (typeof node !== 'object') return false;
+  if (node.type === 'engine') return true;
+  if (node.hover) return false;
+  const props = node.props ?? {};
+  if (props.display === 'none') return true;
+  // Caixa com `key` pode ser marcador que o app desenha por conta própria.
+  return (node.type === 'Box' || node.type === 'Text') && props.key == null && props.borderStyle == null
+    && props.backgroundColor == null && !props.inverse && !props.underline && !props.strikethrough && (node.children ?? []).every(drawsNothing);
+}
+
+/** Faixa sem nada para mostrar: ninguém desenhou, ou só há nós que não deixam marca na tela. */
 export function isEmptyBand(tree: PluginNode): boolean {
-  return !tree || typeof tree !== 'object' || tree.type === 'engine';
+  return !tree || typeof tree !== 'object' || drawsNothing(tree);
 }
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

@@ -32,7 +32,7 @@
   import TerminalMobile from '../components/TerminalMobile.svelte';
   import AskQuestionCard from '../components/AskQuestionCard.svelte';
   import AskQuestionSheet from '../components/AskQuestionSheet.svelte';
-  import { proposedPlan } from '@hangar/core';
+  import { isAgentSpeech, proposedPlan, recordsPreview } from '@hangar/core';
   import { implementCodexPlan as requestCodexPlanImplementation } from '@hangar/core';
   import RunSheet from '../components/RunSheet.svelte';
   import MoreSheet from '../components/MoreSheet.svelte';
@@ -48,7 +48,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   import { prefetchOrq, lerCaudaChat, guardarCaudaChat } from '../lib/queries';
   import { sessionsStore } from '../lib/sessionsStore.svelte';
   import { fitKeyboard } from '../lib/keyboardInset';
-  import { textoProblema } from '../lib/problema';
+  import { listOnlyProblem, textoProblema } from '../lib/problema';
   import { aoAquecer, segurarAquecimento, soltarAquecimento } from '../lib/aquecimento';
   import { capacidades } from '../lib/capacidades.svelte';
   // Ciclo de import de propósito (PairChatModal importa este Chat): é o mesmo Chat montado por
@@ -116,6 +116,8 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     shortcutsFor, loadShortcuts, projectShortcutsFor, projectShortcutsError, loadProjectShortcuts, customOf,
   } from '../lib/shortcuts.svelte';
   import { abrirConfig } from '../lib/configNav';
+  import { viewingToggle } from '@hangar/core';
+  import { watchAttention } from '../lib/viewing';
   import { listServers, listOwnServers, getActiveId, getBaseUrl, selectServer, isActiveInvite } from '../lib/auth';
   import { parentSessionServerId, provideSessionServer } from '../lib/sessionServer';
   import { getIdentificador } from '../lib/peers';
@@ -1338,14 +1340,18 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   }
   // Sessão com motor GPT: as contas ChatGPT do proxy entram no cartão, como no nativo.
   let contasMotor = $state<CliProxyAccount[] | null>(null);
+  let avisoContasMotor = $state<string | null>(null);
   let contaMotorAlvo = $state<CliProxyAccount | null>(null);
   $effect(() => {
-    if (desktop || !accountsOpen || !sessionEngine) { if (!sessionEngine) contasMotor = null; return; }
+    if (desktop || !accountsOpen || !sessionEngine) { if (!sessionEngine) { contasMotor = null; avisoContasMotor = null; } return; }
     const engine = sessionEngine;
     const srv = sessionServer();
     (srv ? getEnginesForServer(srv) : getEngines())
-      .then((r) => { contasMotor = (r.motores[engine]?.cliproxy_accounts ?? []).filter((a) => !!a.account && /^codex:./.test(a.credential_id)); })
-      .catch(() => { contasMotor = null; });
+      .then((r) => {
+        contasMotor = (r.motores[engine]?.cliproxy_accounts ?? []).filter((a) => !!a.account && /^codex:./.test(a.credential_id));
+        avisoContasMotor = r.motores[engine]?.cliproxy_warning ?? null;
+      })
+      .catch(() => { contasMotor = null; avisoContasMotor = null; });
   });
   const contaMotorAtiva = $derived(contasMotor?.find((a) => a.credential_id === sessaoAtual?.conta)?.account ?? null);
   async function executarTrocaContaMotor() {
@@ -2501,6 +2507,10 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
               cancelPreviewDrop();
               previewText = '';
             }
+          } else if (recordsPreview(ev, previewText)) {
+            swapIds.add(ev.id);
+            cancelPreviewDrop();
+            previewText = '';
           }
         }
       } catch { quadroFalhou('message'); }
@@ -2849,6 +2859,14 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     if (g !== histGen || !alive) return;
   }
 
+  // Conversa à vista: o servidor sabe que a pessoa está nela (convite não informa).
+  // O chat do par e o arquivo aberto ficam por cima desta.
+  $effect(() => {
+    const server = listOwnServers().find((s) => s.id === chatServerId);
+    if (!server || peerChat || visorAberto) return;
+    return watchAttention(viewingToggle(server, sessionName));
+  });
+
   onMount(() => {
     alive = true;
     connectSSE();
@@ -3083,11 +3101,11 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     // (c) residual coberto por QUALQUER das últimas msgs commitadas (não só a última): entre turnos o
     // pane ainda mostra o bloco anterior como "● tail" e o broker reemite -> dropa se já é bolha.
     const p = _norm(pv);
-    if (p.length >= 16) {
+    if ([...p].length >= 16) {
       let seen = 0;
       for (let i = events.length - 1; i >= 0 && seen < 6; i--) {
         const e = events[i];
-        if (e.kind === 'assistant_msg' && e.text) {
+        if (isAgentSpeech(e) && e.text) {
           seen++;
           if (_norm(e.text).includes(p)) { cancelPreviewDrop(); previewText = ''; return; }
         }
@@ -3128,15 +3146,16 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   // Problema publicado pelo backend (processo caiu, turno com erro, sem resposta): linha discreta
   // acima do composer enquanto durar. Dispensar vale só pra este problema; outro volta a aparecer.
   let problemaDispensado = $state<string | null>(null);
+  const problemaAtual = $derived(stateEvent?.problema ?? listOnlyProblem(sessaoAtual?.problema));
   $effect(() => {
-    if (!stateEvent?.problema) problemaDispensado = null;   // ocorrência nova aparece de novo
+    if (!problemaAtual) problemaDispensado = null;   // ocorrência nova aparece de novo
   });
-  const problemaChave = $derived(stateEvent?.problema ? `${stateEvent.problema}\n${stateEvent.problema_detalhe ?? ''}` : null);
+  const problemaChave = $derived(problemaAtual ? `${problemaAtual}\n${stateEvent?.problema_detalhe ?? ''}` : null);
   const faixaProblema = $derived.by(() => {
     if (!problemaChave || problemaChave === problemaDispensado) return null;
     // O painel "Na fila" já mostra este aviso com o Reabrir; repetir aqui o leitor de tela anunciaria duas vezes.
     if (stateEvent?.problema === DELIVERY_STALLED && queuePanelShown && queueList.entries.length > 0) return null;
-    const texto = textoProblema(stateEvent?.problema ?? null);
+    const texto = textoProblema(problemaAtual);
     if (!texto) return null;
     // Hook que barrou o prompt, ou código e motivo da falha do runtime: o detalhe é a informação
     // inteira, não cabe cortar.
@@ -4111,6 +4130,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
                    blocked={!modoLivre || trocandoConta}
                    onInterrupt={currentState === 'working' ? handleInterrupt : undefined}
                    engineAccounts={sessionEngine ? contasMotor : null} activeEngineAccount={contaMotorAtiva}
+                   engineWarning={sessionEngine ? avisoContasMotor : null}
                    onSwitchEngineAccount={sessionEngine ? (a) => (contaMotorAlvo = a) : undefined}
                    onOpenSettings={() => abrirConfig('contas', chatServerId ?? null)} />
   {/if}

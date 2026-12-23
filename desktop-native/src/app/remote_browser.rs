@@ -512,7 +512,8 @@ impl Render for RemoteBrowser {
         let copy = chrome::icon_button("remote-browser-copy", if self.copied { IconName::Check } else { IconName::Copy }, tr("browser_copy"), cx)
             .disabled(open_url.is_none())
             .on_click(cx.listener({ let url = open_url.clone(); move |this, _, _, cx| this.copy_address(url.clone(), cx) }));
-        let open_out = chrome::icon_button("remote-browser-open-out", IconName::ExternalLink, tr("browser_open_out"), cx)
+        let open_out_tip = if crate::appearance::get().ardia_browser { tr("browser_open_out_ardia") } else { tr("browser_open_out") };
+        let open_out = chrome::icon_button("remote-browser-open-out", IconName::ExternalLink, open_out_tip, cx)
             .disabled(open_url.is_none())
             .on_click(cx.listener(move |_, _, _, cx| if let Some(url) = &open_url { cx.emit(RemoteBrowserEvent::OpenOut { url: url.clone() }); }));
         let popout_btn = chrome::icon_button(

@@ -84,7 +84,7 @@ pub(in crate::app) fn entering(key: SharedString, el: Div, window: &mut Window, 
 
 /// O botão pequeno arredondado das ações.
 pub(super) fn small(id: impl Into<ElementId>, look: Look) -> gpui_kit::base::Button {
-    press(id, look).px(px(11.)).py(px(5.)).rounded_full().text_size(px(12.5))
+    press(id, look).px(px(11.)).py(px(5.)).text_size(px(12.5))
 }
 
 /// A caixa que pergunta antes de agir: título, explicação e os dois botões.
@@ -173,7 +173,7 @@ impl Hangar {
             .child(tr(if note.pinned { "memory_page_unpin" } else { "memory_page_pin" }))
             .on_click(cx.listener(|this, _, _, cx| this.memory_toggle_pin(cx)));
         let history_el = match history {
-            Some(Ok(notes)) => div().text_size(px(12.)).text_color(theme::faint()).child(history_line(note.revision, &notes)).into_any_element(),
+            Some(Ok(history)) => div().text_size(px(12.)).text_color(theme::faint()).child(history_line(note.revision, &history)).into_any_element(),
             Some(Err(error)) => div().text_size(px(12.)).text_color(theme::danger_text()).child(error).into_any_element(),
             None => small("memory-detail-history", Look::Ghost).disabled(busy.is_some()).child(tr("memory_page_history"))
                 .on_click(cx.listener(|this, _, _, cx| this.memory_history(cx))).into_any_element(),
@@ -281,7 +281,7 @@ impl Hangar {
             let ex = &mut this.settings_ui.memory_page.explorer;
             ex.busy = None;
             ex.history = Some(result.map_err(|e| Hangar::fetch_failure(&e))
-                .and_then(|v| serde_json::from_value::<PlaceHistory>(v).map(|h| h.notes).map_err(|_| tr("invalid_response"))));
+                .and_then(|v| serde_json::from_value::<PlaceHistory>(v).map_err(|_| tr("invalid_response"))));
             cx.notify();
         });
     }
@@ -351,12 +351,17 @@ fn parse_note(result: Result<serde_json::Value, Failure>) -> Result<Note, String
     }
 }
 
-/// "Versão 3 (atual) · versão 2 de 10/12", ou só a atual quando não há outra.
-fn history_line(revision: u64, notes: &[Note]) -> String {
+/// "Versão 3 (atual) · versão 2 de 10/12", ou só a atual quando não há outra; as que não puderam ser lidas vão no fim.
+fn history_line(revision: u64, history: &PlaceHistory) -> String {
     let mut text = tr("memory_page_history_current").replace("{n}", &revision.to_string());
-    if let Some(previous) = notes.iter().filter(|n| n.revision < revision).max_by_key(|n| n.revision) {
+    if let Some(previous) = history.notes.iter().filter(|n| n.revision < revision).max_by_key(|n| n.revision) {
         let date = parse_local(&previous.updated_at).map(|d| d.format("%d/%m").to_string()).unwrap_or_default();
         text.push_str(&tr("memory_page_history_previous").replace("{n}", &previous.revision.to_string()).replace("{data}", &date));
+    }
+    if !history.unreadable.is_empty() {
+        let versions: Vec<String> = history.unreadable.iter().map(u64::to_string).collect();
+        text.push_str(" · ");
+        text.push_str(&tr_shared("memory_history_unreadable", &[("n", &versions.join(", "))]));
     }
     text
 }
@@ -378,7 +383,16 @@ fn empty_detail() -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{evidence_line, file_label, provider_name};
+    use super::{PlaceHistory, evidence_line, file_label, history_line, provider_name};
+
+    #[test]
+    fn the_history_names_the_versions_that_could_not_be_read() {
+        crate::i18n::english_in_this_thread(false);
+        let line = |value| history_line(3, &serde_json::from_value::<PlaceHistory>(value).unwrap());
+        let current = line(serde_json::json!({"notes": []}));
+        let broken = line(serde_json::json!({"notes": [], "unreadable": [2, 1]}));
+        assert!(broken.starts_with(&current) && broken.len() > current.len() && broken.contains("2, 1"), "{broken}");
+    }
 
     #[test]
     fn where_it_came_from_translates_the_conversation_and_the_import() {

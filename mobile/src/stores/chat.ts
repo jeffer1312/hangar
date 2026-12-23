@@ -55,6 +55,7 @@ import {
   unseenLivePages,
   type LivePage,
   routeWaitMs,
+  recordsPreview,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -409,7 +410,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     // de antes em seenIds, e na mesma conversa; o histórico mais antigo nunca passa por aqui.
     const arrived = events.some((e) => e.kind === 'user_msg' && !e.id.startsWith('queued-') && !sent.seenIds?.includes(e.id)
       && (e.ts == null ? !!sent.untimed && sent.startedAt! > resetAt : e.ts >= since) && !!e.text && sameMessage(sent.text, e.text));
-    if (!arrived) return false;
+    // Com o agente trabalhando, a mensagem entregue espera no painel "Na fila" antes de virar fala na conversa.
+    const live = useChatStore.getState();
+    const queued = !arrived && currentQueuePanel(live.queuePanel, live.events).entries.some((q) => !sent.seenIds?.includes(`queued-${q.id}`)
+      && q.ts != null && q.ts >= since && sameMessage(sent.text, q.text));
+    if (!arrived && !queued) return false;
     // Sem gravar, o aviso fica: é o lado seguro.
     try { settleDelivered(serverId, name, draft); } catch { return false; }
     confirmedSend = sent.text;
@@ -734,7 +739,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (ev.kind === 'thinking' && useChatStore.getState().pensamento) limparPensamento();
     if (ev.kind === 'tool_use' && useChatStore.getState().ferramenta) limparFerramenta();
     // Swap prévia->bolha: o bloco real chegou, a prévia sai no MESMO flush.
-    if (ev.kind === 'assistant_msg' && ev.text && currentPreview()) limparPreview();
+    if (currentPreview() && ((ev.kind === 'assistant_msg' && ev.text) || recordsPreview(ev, currentPreview()))) limparPreview();
   }
 
   const echoDeadlines = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1026,6 +1031,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const before = useChatStore.getState().queuePanel;
         const pending = settleQueued(useChatStore.getState().pending, queuePanel?.entries ?? [], removed);
         publishEvents(events, 'rebuild', { queuePanel, pending });
+        confirmSubmission([]);
         // A entrada pode aparecer no painel depois do prazo contado na chegada da bolha: o eco da conversa sai com ele.
         const listed = (panel: typeof queuePanel, entry: string) => !!panel?.entries.some((e) => `queued-${e.id}` === entry);
         for (const p of pending) {
@@ -1599,9 +1605,11 @@ export async function submitConversationDraft(serverId: string, name: string, te
     const same = (t: string | null | undefined) => !!t && sameMessage(text, t);
     // Um envio igual ainda a caminho ecoaria sem horário como se fosse este: aí só o horário confirma.
     // No reenvio do incerto, o igual a caminho é a mesma mensagem, e o eco dele vale.
+    const queued = currentQueuePanel(live.queuePanel, live.events).entries;
     const ambiguous = current.submission?.status !== 'unknown' && (live.pending.some((p) => same(p.text))
-      || currentQueuePanel(live.queuePanel, live.events).entries.some((q) => same(q.text)));
-    const seenIds = live.events.filter((e) => e.kind === 'user_msg' && same(e.text)).map((e) => e.id);
+      || queued.some((q) => same(q.text)));
+    const seenIds = [...live.events.filter((e) => e.kind === 'user_msg' && same(e.text)).map((e) => e.id),
+      ...queued.filter((q) => same(q.text)).map((q) => `queued-${q.id}`)];
     const submission = { text, draftRevision: draftRevision ?? current.revision, status: 'sending' as const, startedAt: Date.now(), seenIds,
       ...(store.historyLoaded() && !ambiguous ? { untimed: true } : {}),
       ...(fromField ? { typed: current.text } : {}),

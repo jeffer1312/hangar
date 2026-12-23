@@ -53,7 +53,8 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
    abre a sessão) → agir/ler → `close` (**feche ao terminar**; deixe aberto só se continuar usando
    ou se o usuário for testar, informando isso). Num turno que editou arquivo com página local aberta,
    não feche antes de o turno acabar: o print de depois sai dessa página no fim do turno.
-2. Com navegador já aberto, prefira `goto <url>`, `back` (`Alt+ArrowLeft` não volta) ou `reload`
+   Mockup: `open <arquivo.html>` direto, sem servidor local; mudou o arquivo, `open` de novo.
+2. Com navegador já aberto, prefira `goto <url>` (sem navegador aberto, ele abre), `back` (`Alt+ArrowLeft` não volta) ou `reload`
    (`open` traz o painel à frente se a sessão estiver na tela).
 3. O painel só aparece na tela do usuário quando ele abre a sessão: diga sempre que a página está
    aberta no navegador da sessão, nunca que apareceu na tela dele.

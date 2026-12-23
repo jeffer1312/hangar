@@ -314,6 +314,22 @@ describe('entrar no Hangar', () => {
     expect(el.textContent).toContain(m.connect_session_ended());
   });
 
+  it('endereço com token que a máquina recusa deixa no cofre a entrada ilegível do mesmo endereço', async () => {
+    const saved = { servers: [{ id: 'note', label: 'Notebook', baseUrl: 'http://10.0.0.9:8765', token: 7 }], activeId: null };
+    mocks.vault.set('cp_servers_v1', JSON.stringify(saved));
+    await useServers.getState().load();
+    vi.mocked(fetch).mockImplementation(async () => json({}, 401));
+    await render();
+    await click(m.login_other_ways());
+    await click(m.login_address_token());
+    await type(m.sessao_url_servidor(), 'http://10.0.0.9:8765');
+    await type(m.sessao_token(), 'fixture-wrong-token');
+    await click(m.login_conectar());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.login_url_token_invalidos()));
+    await vi.waitFor(() => expect(JSON.parse(mocks.vault.get('cp_servers_v1')!)).toEqual(saved));
+    expect(mocks.replace).not.toHaveBeenCalled();
+  });
+
   it('QR, convite e endereço com token abrem os caminhos de antes', async () => {
     await render();
     await click(m.login_other_ways());

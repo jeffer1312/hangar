@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, memo, useImperativeHandle, type ComponentProps, type ReactNode, type Ref } from 'react';
+import { act, createElement, memo, useContext, useImperativeHandle, type ComponentProps, type ReactNode, type Ref } from 'react';
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list/react-native';
 import { createRoot, type Root } from 'react-dom/client';
@@ -8,6 +8,7 @@ import { configureApi, configureLocale, type ChatEvent, type OrqEntry, type Sess
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { MessageList } from './MessageList';
 import { chatStore, _resetChatsForTests } from '../stores/chat';
+import { useCoordinationBeta } from '../stores/coordinationBeta';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -28,7 +29,12 @@ const servers = vi.hoisted(() => ({ servers: [
   { id: 'a', label: 'a', baseUrl: 'http://10.0.0.1:8765', token: 'token-a' },
   { id: 'b', label: 'b', baseUrl: 'http://10.0.0.2:8765', token: 'token-b' },
 ] }));
-vi.mock('../stores/servers', () => ({ useServers: { getState: () => servers } }));
+vi.mock('../stores/servers', () => ({
+  useServers: Object.assign(
+    (select: (s: typeof servers) => unknown) => select(servers),
+    { getState: () => servers },
+  ),
+}));
 const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined }));
 vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
@@ -43,7 +49,13 @@ vi.mock('../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) =
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('./PreviewBubble', () => ({ PreviewBubble: () => null }));
-vi.mock('./LiveWork', () => ({ AgentesRodando: () => null, PensamentoVivo: () => null, WorkingLine: () => null }));
+const pill = vi.hoisted(() => ({ onHeight: (_height: number) => {} }));
+vi.mock('./CoordinationFloat', () => ({ CoordinationFloat: ({ onHeight }: { onHeight: (height: number) => void }) => { pill.onHeight = onHeight; return null; } }));
+vi.mock('./LiveWork', async () => {
+  const { WorkingMarkPaused } = await import('../ui/WorkingMark');
+  return { AgentesRodando: () => null, PensamentoVivo: () => null,
+    WorkingLine: () => createElement('u', { 'data-work-paused': String(useContext(WorkingMarkPaused)) }) };
+});
 vi.mock('./TaskList', () => ({ TaskList: () => null }));
 vi.mock('./tools/ToolCard', () => ({ ToolCard: () => null }));
 vi.mock('./tools/ToolDetailSheet', () => ({ ToolDetailSheet: () => null }));
@@ -107,7 +119,14 @@ function mount(node: ReactNode) {
 }
 const discardButtons = (container: HTMLElement) => [...container.querySelectorAll<HTMLButtonElement>('[aria-label^="native_queue_discard_message:"]')];
 
+// A medida nativa, que o DOM não tem: a posição na janela de quem perguntar.
+const onWindow = { y: 700 };
+Object.assign(HTMLElement.prototype, {
+  measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, onWindow.y, 390, 32),
+});
+
 beforeEach(() => {
+  onWindow.y = 700;
   appearance.ferramentas = undefined;
   list.memoRows = false;
   list.render.mockClear();
@@ -131,6 +150,26 @@ afterEach(() => {
 const groupEvents = (count = 2): ChatEvent[] => Array.from({ length: count }, (_, i) => ({ id: `thought-${i}`, kind: 'thinking', text: `thought-${i}-text` }));
 const latestList = () => list.props.mock.lastCall![0];
 const expandGroup = (container: HTMLElement) => act(() => container.querySelector<HTMLButtonElement>('[data-row] button')!.click());
+
+it('a pílula da coordenação reserva espaço no fim da lista enquanto aparece', () => {
+  useCoordinationBeta.getState().setServerEnabled('a', true);
+  const { container } = mount(createElement(MessageList, props([event()], { coordinationEnabled: true, serverId: 'a', sessionName: 'sess', bottomInset: 100 })));
+  const inset = () => parseFloat(container.querySelector<HTMLElement>('[testid="list-end-inset"]')!.style.height);
+  expect(inset()).toBe(100);
+  act(() => pill.onHeight(32));
+  expect(inset()).toBeGreaterThan(132);
+  act(() => pill.onHeight(0));
+  expect(inset()).toBe(100);
+  useCoordinationBeta.getState().setServerEnabled('a', false);
+});
+
+it('a resposta [coord-interno] não aparece com a Nova coordenação desligada', () => {
+  const { container } = mount(createElement(MessageList, props([
+    event({ id: 'reply', kind: 'assistant_msg', text: 'resposta ao dono' }),
+    event({ id: 'internal', kind: 'assistant_msg', text: '[coord-interno] conferido' }),
+  ], { coordinationEnabled: true, serverId: 'a', sessionName: 'sess' })));
+  expect([...container.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'))).toEqual(['reply']);
+});
 
 it('Terminal vai ao fim sem animação e pausa o acompanhamento ao expandir', () => {
   appearance.ferramentas = 'terminal';
@@ -199,6 +238,19 @@ it('expansão manual pausa todos os gatilhos e resiste a clone, append e callbac
 const scrollList = (y: number, height: number, viewport: number) => act(() => latestList().onScroll({
   nativeEvent: { contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: viewport } },
 } as NativeSyntheticEvent<NativeScrollEvent>));
+
+it('a linha de trabalho para de animar fora da vista e volta com ela', () => {
+  const { container } = mount(createElement(MessageList, props([event({ id: 'sent' })])));
+  const paused = () => container.querySelector('[data-work-paused]')?.getAttribute('data-work-paused');
+  scrollList(2500, 3000, 500);
+  expect(paused()).toBe('false');
+  onWindow.y = 900; // Abaixo da janela de 844 do dublê.
+  scrollList(2300, 3000, 500);
+  expect(paused()).toBe('true');
+  onWindow.y = 700;
+  scrollList(2500, 3000, 500);
+  expect(paused()).toBe('false');
+});
 
 it('scroll atrasado não desfaz pausa antes nem depois da nova medida', () => {
   vi.useFakeTimers();

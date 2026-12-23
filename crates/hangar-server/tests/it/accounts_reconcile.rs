@@ -112,6 +112,8 @@ fn with_path(mut s: Scenario, step: usize, line: usize, path: &str) -> Scenario 
 const SYMLINK_SUFFIX: &str = ". No Windows isso exige o Modo Desenvolvedor ligado (Configurações → Sistema → Para \
     desenvolvedores). Sem ele a conta ficaria com uma CÓPIA, que passa a divergir do original sem ninguém perceber.";
 const FAILED: &str = "hangar-conta: falha ao executar: ";
+/// O aviso de quem não sincronizou por erro do sistema; o resto da conta segue.
+const NOT_SYNCED: &str = "hangar-conta: não consegui sincronizar ";
 const PREP: [&str; 2] = ["--prep", "conta2"];
 const NEW: [&str; 2] = ["--new", "conta2"];
 
@@ -322,9 +324,9 @@ fn scenario(name: &str) -> Scenario {
             ln(&h.join(".claude-x/.hangar-conta"), h.join("marcador"));
             mkdirs(&h.join(".claude-y/.hangar-conta"));
         }, vec![cli(&["--prep", "x"]), cli(&["--prep", "y"])]),
-        "prep_shared_missing" => with_path(d2(sc(|h| conta(h, "conta2"), vec![cli(&PREP)]), 0, 0, FAILED, ""), 0, 0, "<HOME>/.claude"),
+        "prep_shared_missing" => with_path(d2(sc(|h| conta(h, "conta2"), vec![cli(&PREP)]), 0, 0, NOT_SYNCED, ""), 0, 0, "<HOME>/.claude"),
         "prep_shared_is_file" => with_path(d2(sc(|h| { put(&h.join(".claude"), "arquivo"); conta(h, "conta2"); }, vec![cli(&PREP)]),
-            0, 0, FAILED, ""), 0, 0, "<HOME>/.claude"),
+            0, 0, NOT_SYNCED, ""), 0, 0, "<HOME>/.claude"),
         "prep_guard_busy" => sc(|h| { casa(h); conta(h, "conta2"); }, vec![Step::Busy(PREP.map(str::to_owned).into())]),
         "prep_symlink_refused" => {
             let s = sc(|h| { casa(h); conta(h, "conta2"); put(&h.join(".claude").join(long_name()), "longo"); }, vec![cli(&PREP)]);
@@ -335,7 +337,9 @@ fn scenario(name: &str) -> Scenario {
         "prep_account_readonly" => {
             let s = d2(sc(|h| { casa(h); conta(h, "conta2"); chmod(&h.join(".claude-conta2"), 0o555); }, vec![cli(&PREP)]),
                 0, 0, "hangar-conta: não consegui criar o atalho CLAUDE.md: ", SYMLINK_SUFFIX);
-            with_path(with_path(s, 0, 0, "<HOME>/.claude/CLAUDE.md"), 0, 0, "<HOME>/.claude-conta2/CLAUDE.md.hangar-novo.<PID>.<HEX>")
+            let s = with_path(with_path(s, 0, 0, "<HOME>/.claude/CLAUDE.md"), 0, 0, "<HOME>/.claude-conta2/CLAUDE.md.hangar-novo.<PID>.<HEX>");
+            let s = with_path(d2(s, 0, 1, "hangar-conta: não consegui criar o atalho skills: ", SYMLINK_SUFFIX), 0, 1, "<HOME>/.claude/skills");
+            with_path(d2(s, 0, 2, NOT_SYNCED, ""), 0, 2, "<HOME>/.claude-conta2/settings.json")
         }
 
         // ── settings.json ──
@@ -357,7 +361,7 @@ fn scenario(name: &str) -> Scenario {
             0, 0, "hangar-conta: não consegui ler o settings.json da conta: ", ""),
         "settings_principal_missing" => sc(|h| { casa(h); conta(h, "conta2"); rm(&h.join(".claude/settings.json")); }, vec![cli(&PREP)]),
         "settings_principal_corrupt_seeded" => d2(sc(|h| { casa(h); conta(h, "conta2"); put(&h.join(".claude/settings.json"), "{bad"); },
-            vec![cli(&PREP)]), 0, 0, "hangar-conta: não consegui ler o settings.json da conta: ", ""),
+            vec![cli(&PREP)]), 0, 0, "hangar-conta: não consegui ler o settings.json principal: ", ""),
         "settings_dead_old_link" => sc(|h| { casa(h); conta(h, "conta2"); rm(&h.join(".claude/settings.json"));
             ln(&h.join(".claude-conta2/settings.json"), h.join(".claude/settings.json")); }, vec![cli(&PREP)]),
         "settings_link_elsewhere" => sc(|h| { casa(h); conta(h, "conta2"); put(&h.join("outro.json"), r#"{"x": 1}"#);
@@ -521,7 +525,7 @@ fn scenario(name: &str) -> Scenario {
             s
         }
         "memory_local_project_is_file" => with_path(d2(sc(|h| { casa(h); conta(h, "conta2"); put(&h.join(".claude-conta2/projects/-tmp-x"), "x"); },
-            vec![cli(&PREP)]), 0, 0, FAILED, ""), 0, 0, "<HOME>/.claude-conta2/projects/-tmp-x"),
+            vec![cli(&PREP)]), 0, 0, NOT_SYNCED, ""), 0, 0, "<HOME>/.claude-conta2/projects/-tmp-x"),
         "shared_pending_marker" => sc(|h| { casa(h); conta(h, "conta2"); put(&h.join(".claude/.hangar-account-pending"), ""); },
             vec![cli(&PREP), cli(&PREP), cli(&["--list"])]),
         "relative_link_kept" => sc(|h| { casa(h); conta(h, "conta2"); }, vec![cli(&PREP), fs(|h| {
@@ -599,13 +603,13 @@ fn scenario(name: &str) -> Scenario {
             put(&h.join(".claude-conta2/settings.json"), r#"{"theme":"light"}"#);
             chmod(&h.join(".claude-conta2/settings.json"), 0o600);
         }, vec![cli(&PREP)]),
-        // C95: a cópia da mudança para o compartilhado somente leitura falha.
+        // C95: a cópia da mudança para o compartilhado somente leitura falha: o arquivo da conta fica, e o resto sincroniza.
         "prep_shared_readonly_collision" => with_path(d2(sc(|h| {
             casa(h);
             conta(h, "conta2");
             chmod(&h.join(".claude/CLAUDE.md"), 0o444);
             put(&h.join(".claude-conta2/CLAUDE.md"), "# editado na conta");
-        }, vec![cli(&PREP)]), 0, 0, FAILED, ""), 0, 0, "<HOME>/.claude/CLAUDE.md"),
+        }, vec![cli(&PREP)]), 0, 0, NOT_SYNCED, ""), 0, 0, "<HOME>/.claude/CLAUDE.md"),
         // C123: objetos aninhados trocados inteiros pelos do principal.
         "settings_nested_objects_shallow" => sc(|h| {
             casa(h);
@@ -1160,6 +1164,57 @@ fn a_long_project_name_still_fits_the_memory_drawer() {
     let name_a = &first.iter().find(|(n, _)| home.join(format!(".claude-conta2/.drift/{n}.1/MEMORY.md")).is_file()
         && std::fs::read_to_string(home.join(format!(".claude-conta2/.drift/{n}.1/MEMORY.md"))).unwrap() == format!("local {long_a}")).unwrap().0;
     assert_eq!(second, vec![(name_a.clone(), "2".to_owned())], "o nome não é o mesmo a cada passada");
+}
+
+/// Um item que não sincroniza é o único que fica de fora, com o motivo; consertado, a passada seguinte o traz.
+#[test]
+fn what_cannot_be_synced_is_a_warning_and_the_rest_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    casa(&home);
+    conta(&home, "conta2");
+    let account = home.join(".claude-conta2");
+    put(&home.join(".claude/settings.json"), "{bad");
+    put(&home.join(".claude/projects/-tmp-y/memory/MEMORY.md"), "m");
+    put(&account.join("projects/-tmp-x"), "arquivo no lugar da pasta");
+    put(&account.join(".drift"), "arquivo no lugar da gaveta");
+    mkdirs(&account.join("skills"));
+    let prep = || claude_config::reconcile_account(&home, Some(home.join(".claude.json").as_path()), "conta2", Some("-novo"), EACH).result.unwrap();
+    let links_to = |path: &str, target: &str| std::fs::read_link(account.join(path)).is_ok_and(|t| t == home.join(target));
+
+    let warnings = prep();
+    assert_eq!(warnings.len(), 3, "um aviso por item: {warnings:?}");
+    for part in [".drift", "settings.json principal", "projects/-tmp-x"] {
+        assert!(warnings.iter().any(|w| w.contains(part)), "falta o aviso de {part}: {warnings:?}");
+    }
+    assert!(links_to("CLAUDE.md", ".claude/CLAUDE.md"));
+    assert!(links_to("projects/-tmp-y/memory", ".claude/projects/-tmp-y/memory") && links_to("projects/-novo/memory", ".claude/projects/-novo/memory"));
+    assert!(account.join("skills").is_dir() && !links_to("skills", ".claude/skills"), "o que não saiu para a gaveta fica no lugar");
+    assert!(!account.join("settings.json").exists(), "o principal quebrado não vira a cópia da conta");
+
+    put(&home.join(".claude/settings.json"), r#"{"theme":"dark"}"#);
+    rm(&account.join("projects/-tmp-x"));
+    rm(&account.join(".drift"));
+    let warnings = prep();
+    assert!(warnings.len() == 1 && warnings[0].contains("movido pra .drift/skills.1"), "{warnings:?}");
+    assert!(links_to("skills", ".claude/skills") && links_to("projects/-tmp-x/memory", ".claude/projects/-tmp-x/memory"));
+    assert_eq!(std::fs::read_to_string(account.join("settings.json")).unwrap(), r#"{"theme":"dark"}"#);
+}
+
+/// Com o `~/.claude` fora do ar todo atalho da conta parece morto: nenhum é apagado.
+#[test]
+fn a_missing_shared_folder_leaves_the_account_links_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    casa(&home);
+    conta(&home, "conta2");
+    let account = home.join(".claude-conta2");
+    let prep = || claude_config::reconcile_account(&home, Some(home.join(".claude.json").as_path()), "conta2", None, EACH).result.unwrap();
+    assert_eq!(prep(), Vec::<String>::new());
+    std::fs::rename(home.join(".claude"), home.join("fora-do-ar")).unwrap();
+    assert_eq!(prep().len(), 1);
+    assert!(std::fs::symlink_metadata(account.join("skills")).unwrap().file_type().is_symlink());
+    assert!(!home.join(".claude").exists(), "a pasta principal não é recriada vazia");
 }
 
 /// U9(a): a vaga da gaveta ocupada por link morto conta como ocupada. Por livre, a pasta não entrava (toda

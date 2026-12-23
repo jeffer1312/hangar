@@ -27,6 +27,10 @@ pub fn set_software_gpu(software: bool) { SOFTWARE_GPU.set(software); }
 
 /// Animação pode andar: sem movimento reduzido, com a janela em foco e com desenho por GPU.
 pub fn motion_allowed(cx: &App) -> bool { !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get() }
+
+/// Números com dígitos da mesma largura: o valor que muda não empurra o vizinho.
+pub(crate) fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
+
 /// Resposta que chega antes disso não mostra esqueleto: o espaço fica vazio e a lista entra direto.
 const SKELETON_DELAY: Duration = Duration::from_millis(150);
 
@@ -519,18 +523,22 @@ where LiveLabel<K>: Render {
     view.cached(StyleRefinement::default().size_full())
 }
 
+/// Cor por letra, de `base` a `lit`: `amount` recebe a posição estimada da letra no texto (0 a 1), sem medir glifo.
+pub(super) fn lit_letters(text: &str, base: Hsla, lit: Hsla, amount: impl Fn(f32) -> f32) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let chars = text.chars().count().max(1) as f32;
+    text.char_indices().enumerate().filter_map(|(n, (at, ch))| {
+        let amount = amount((n as f32 + 0.5) / chars);
+        (amount > 0.).then(|| (at..at + ch.len_utf8(), HighlightStyle { color: Some(base.blend(lit.alpha(amount))), ..Default::default() }))
+    }).collect()
+}
+
 impl Render for LiveLabel<Shimmer> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let base = theme::muted();
         let lit = if self.style.accent { theme::accent_text() } else { theme::text() };
-        let chars = self.text.chars().count().max(1) as f32;
-        // Cor por letra pela posição no título: sem medir glifo, e a faixa anda por fração da largura.
-        let highlights: Vec<_> = if cx.reduce_motion() { Vec::new() } else {
+        let highlights = if cx.reduce_motion() { Vec::new() } else {
             let phase = (self.born.elapsed().as_secs_f32() / crate::motion::TOOL_SHIMMER.as_secs_f32()).fract();
-            self.text.char_indices().enumerate().filter_map(|(n, (at, ch))| {
-                let amount = crate::motion::shimmer_amount((n as f32 + 0.5) / chars, phase);
-                (amount > 0.).then(|| (at..at + ch.len_utf8(), HighlightStyle { color: Some(base.blend(lit.alpha(amount))), ..Default::default() }))
-            }).collect()
+            lit_letters(&self.text, base, lit, |x| crate::motion::shimmer_amount(x, phase))
         };
         let visible = self.visible.clone();
         div().size_full().min_w_0().flex().items_center().text_size(px(self.style.size)).font_weight(self.style.weight).text_color(base)
@@ -734,6 +742,12 @@ pub fn pill_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .hover(theme::hover()).active(theme::hover()))
         .bg(fill).h(px(26.)).px(px(8.)).rounded(px(6.)).text_size(px(12.5))
         .when(!ghost && !theme::legacy(), |el| el.border_1().border_color(theme::control_border()))
+}
+
+/// Ponto com halo da mesma cor: algo espera a pessoa.
+pub fn halo_dot(color: Hsla) -> Div {
+    div().flex_shrink_0().size(px(13.)).rounded_full().bg(color.opacity(0.18)).flex().items_center().justify_center()
+        .child(div().size(px(7.)).rounded_full().bg(color))
 }
 
 /// Tecla de atalho mostrada ao lado de uma ação.
@@ -948,9 +962,14 @@ pub fn glass_panel(panel: impl IntoElement, radius: Pixels) -> AnyElement {
 
 /// Superfície dos popovers do compositor: mesma borda de vidro e sombra `--elev-2` do web.
 pub fn popover(content: AnyElement, narrow: bool) -> AnyElement {
-    let surface = div().when(narrow, |el| el.w(px(380.))).rounded(px(12.)).border_1().border_color(theme::glass_border())
-        .bg(theme::popup_fill(theme::raised())).shadow(theme::popover_shadow()).child(content);
-    if appearance::get().surface_material == SurfaceMaterial::Glass { Glass::new(surface, px(12.)).into_any_element() }
+    popover_rounded(div().when(narrow, |el| el.w(px(380.))).child(content), 12.)
+}
+
+/// A mesma superfície com outro raio: o do modo noite acompanha o mostrador redondo.
+pub fn popover_rounded(content: Div, radius: f32) -> AnyElement {
+    let surface = content.rounded(px(radius)).border_1().border_color(theme::glass_border())
+        .bg(theme::popup_fill(theme::raised())).shadow(theme::popover_shadow());
+    if appearance::get().surface_material == SurfaceMaterial::Glass { Glass::new(surface, px(radius)).into_any_element() }
     else { surface.into_any_element() }
 }
 

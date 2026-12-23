@@ -253,13 +253,15 @@ pub const PLACEMENT_REASONS: &[&str] = &[
 /// e de grupo; `index` é a pasta, a raiz é `home` e antes do primeiro quadro é `startup`.
 pub const MOBILE_SCREENS: &[&str] = &[
     "archive", "assistant", "assistant-start", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.assistant", "config.attachments", "config.atualizacoes",
-    "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.group", "config.harnesses", "config.integrations",
+    "config.bench", "config.beta", "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.group", "config.harnesses", "config.integrations",
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call", "config.memoria-note", "config.memoria-place", "config.memoria-team-access",
-    "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",
+    "config.memoria-calls", "config.memoria-folders", "config.memoria-how", "config.memoria-machines", "config.memoria-outside", "config.memoria-project", "config.memoria-run", "config.memoria-search", "config.memoria-writer",
+    "config.memoria.ajustes", "config.memoria.gasto", "config.memoria.projetos", "config.memoria.sonho", "config.notifications",
     "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
     "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.webhooks", "config.whatsapp",
-    "config.worktrees", "connect", "convite", "costs", "create", "home", "importar", "login", "reviews",
+    "config.worktrees", "connect", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "home", "importar", "login",
+    "night", "night-history", "night-list", "night-report", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
     "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
     "s.terminal", "s.work-review", "search", "search-point", "slack.callback", "startup", "stats", "tours", "update-confirm", "whats-new",
@@ -573,6 +575,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("sidebar_group", &["none", "project", "machine"]),
     ("session_order", &["auto", "manual"]),
     ("tabs_full", ON_OFF),
+    ("tab_width", &["classic", "auto", "custom"]),
     ("list_group", &["none", "server", "project"]),
     ("list_organize", &["sessions", "conversations"]),
     ("home_screen", &["sessions", "new_conversation"]),
@@ -703,6 +706,8 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_group_rows_trim", ON_OFF),
     ("row_tabs_row_ask_fill", ON_OFF),
     ("row_tabs_current_tool", ON_OFF),
+    ("row_tabs_hide_child_tags", ON_OFF),
+    ("row_tabs_hide_child_count", ON_OFF),
     ("list_group_colors", ON_OFF),
     ("list_machine_remote_only", ON_OFF),
     ("list_group_rows_trim", ON_OFF),
@@ -1102,8 +1107,8 @@ pub const CLIENT_CODES: &[&str] = &[
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
-    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed",
-    "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed",
+    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed", "campo_ilegivel",
+    "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed", "night_seen_failed",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
@@ -1111,7 +1116,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
-    "lista", "login", "machines", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "night", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 

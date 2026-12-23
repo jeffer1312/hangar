@@ -88,6 +88,7 @@ function Reset-State {
     $script:taskXml = $null
     $script:registeredXml = $null
     $script:registerFails = $false
+    $script:closingReads = 0
 }
 # Processo vivo que nao e da tarefa (o executor da atualizacao sai do Job): nao a segura em Running.
 function Get-TaskLive { @($script:live.Keys | Where-Object { [int]$_ -notin $script:apart }).Count }
@@ -101,7 +102,14 @@ function Test-Path { param($LiteralPath)
     if ($LiteralPath -like '*\.hangar\current') { return $script:migrated }
     return Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
 }
-function Get-ScheduledTask { param($TaskName, $ErrorAction) return $script:task }
+# closingReads: a tarefa ainda fecha (o wscript sai logo depois do lancador) e deixa Running nesta leitura.
+function Get-ScheduledTask { param($TaskName, $ErrorAction)
+    if ($script:closingReads -gt 0) {
+        $script:closingReads--
+        if ($script:closingReads -eq 0) { $script:task.State = 'Ready' }
+    }
+    return $script:task
+}
 function Get-ScheduledTaskInfo { param($TaskName, $ErrorAction) return @{ LastRunTime = $script:lastRun; LastTaskResult = $script:lastResult } }
 function Set-ScheduledTask { param($TaskName, $Settings, $ErrorAction) $script:events += "settings:$($Settings.RestartCount)" }
 function Get-NetTCPConnection { param($State, $LocalPort, $ErrorAction)
@@ -503,25 +511,59 @@ try {
         Assert ('start' -notin $script:events) "Duplicou processo: $scenario"
         Assert ($script:task.Settings.RestartCount -eq 3) "Perdeu recuperacao automatica: $scenario"
     }
-    $lockJob = Start-Job {
-        $mutex = New-Object Threading.Mutex($false, 'Local\HangarInstall')
-        try {
+    # Servidor grande leva segundos para sair depois do Stop-Process: nao e processo travado.
+    Reset-State
+    $script:live[11] | Add-Member ScriptMethod WaitForExit { param($timeout) return $timeout -ge 10000 } -Force
+    Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null
+    Assert (($script:events -join ',') -eq 'stop:10,stop:11,start') "Servidor que sai em 10 s tratado como travado: $($script:events -join ',')"
+    Reset-State
+    $script:live[11] | Add-Member ScriptMethod WaitForExit { param($timeout) return $false } -Force
+    $failed = $null
+    try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $failed = "$_" }
+    Assert ($failed -match 'nao encerrou' -and 'start' -notin $script:events) "Processo que nunca sai nao barrou o inicio: $failed"
+    # Lancador recem-saido: a tarefa deixa Running sozinha e nao ha processo a parar.
+    Reset-State
+    $script:live = @{}
+    $script:owner = $null
+    $script:processRows = @((Row 1 0 'System' ''))
+    $script:closingReads = 3
+    Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null
+    Assert (($script:events -join ',') -eq 'start') "Tarefa ainda fechando recusou o inicio: $($script:events -join ',')"
+    Reset-State
+    $script:live = @{}
+    $script:owner = $null
+    $script:processRows = @((Row 1 0 'System' ''))
+    $failed = $null
+    try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $failed = "$_" }
+    Assert ($failed -match 'sem processo identificado' -and 'start' -notin $script:events) "Tarefa presa em execucao sem processo foi reiniciada: $failed"
+    # Trava ocupada por outro dono recusa antes de parar algo, com a linha fixa para a volta nao reiniciar.
+    # O dono e outra thread: o Mutex e da thread, e evento com nome nao existe no PowerShell do Linux.
+    foreach ($trava in @('HangarInstall', 'HangarRestart-hangar-backend')) {
+        $travou = New-Object Threading.ManualResetEventSlim($false)
+        $solta = New-Object Threading.ManualResetEventSlim($false)
+        $dono = [powershell]::Create().AddScript({
+            param($trava, $travou, $solta)
+            $mutex = New-Object Threading.Mutex($false, "Local\$trava")
             [void]$mutex.WaitOne()
-            Write-Output 'locked'
-            Start-Sleep -Seconds 20
-        } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
-    }
-    try {
-        foreach ($attempt in 1..100) {
-            if ('locked' -in @(Receive-Job $lockJob -Keep)) { break }
-            [Threading.Thread]::Sleep(50)
+            try { $travou.Set(); [void]$solta.Wait(60000) }
+            finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
+        }).AddArgument($trava).AddArgument($travou).AddArgument($solta)
+        $donoRodando = $dono.BeginInvoke()
+        try {
+            Assert ($travou.Wait(30000)) "Dono de teste nao adquiriu a exclusao $trava"
+            Reset-State
+            $failed = $null
+            $linhas = @()
+            try { Restart-HangarTasks 'C:\repo' 8765 0 | ForEach-Object { $linhas += "$_" } } catch { $failed = "$_" }
+            Assert ($failed -match 'em andamento' -and -not $script:events.Count) "Reinicio do atualizador interferiu com $trava em outro processo: $failed"
+            Assert ('hangar-reinicio: recusado antes de parar' -in $linhas) "Trava $trava ocupada sem a linha fixa da recusa"
+        } finally {
+            $solta.Set()
+            $soltou = $donoRodando.AsyncWaitHandle.WaitOne(30000)
+            $dono.Dispose(); $travou.Dispose(); $solta.Dispose()
+            Assert $soltou "Dono de teste nao soltou a exclusao $trava"
         }
-        Assert ('locked' -in @(Receive-Job $lockJob -Keep)) 'Processo de teste nao adquiriu a exclusao'
-        Reset-State
-        $failed = $null
-        try { Restart-HangarTasks 'C:\repo' 8765 0 } catch { $failed = "$_" }
-        Assert ($failed -match 'em andamento' -and -not $script:events.Count) "Reinicio do atualizador interferiu com instalacao em outro processo: $failed"
-    } finally { Remove-Job $lockJob -Force }
+    }
     # Com -Retry (antes da parada) a leitura que estoura o prazo tenta de novo uma vez; sem ele, nao.
     $table = @((Row 1 0 'System' ''))
     function Read-HangarProcessJob([int]$seconds) {

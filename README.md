@@ -18,7 +18,7 @@
   ·
   <a href="docs/USAGE.md">User guide</a>
   ·
-  <a href="LICENSE">MIT</a>
+  <a href="LICENSE">AGPL-3.0</a>
 </p>
 
 <p align="center">
@@ -215,6 +215,10 @@ desktop app), `frontend/` (Svelte PWA), `mobile/` (Expo app, in development), `p
 `items` com referências de artefatos Claude (`id`, `url`, `title` e `version` opcional).
 A consulta é passiva e não publica conteúdo.
 
+**Modo noite (Rust, somente o dono):** `GET /api/night` traz o estado, as sessões e o prazo das perguntas abertas;
+`POST /api/night` liga ou atualiza (hora de fim, sessões de fora, quem pode mesclar) e `POST /api/night/stop` desliga.
+`GET /api/night/reports` lista os relatórios e `POST /api/night/reports` marca visto, autoriza um item ou troca uma escolha.
+
 **Tarefas por horário (Rust, somente o dono):** `GET /api/scheduled-tasks` lista as tarefas e o
 fuso do servidor; `POST` cria (o `request_id` opcional faz a repetição devolver a mesma tarefa)
 e `PUT /api/scheduled-tasks/{id}` edita com revisão. A mesma tarefa
@@ -264,4 +268,10 @@ Hangar is sponsored by [Promedico](https://pmedico.com).
 
 ## License
 
-[MIT](LICENSE)
+Copyright (c) 2026 Jefferson Felizardo.
+
+Hangar is licensed under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`).
+Contributions are welcome under the terms in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+The **Hangar** name and the brand assets in [`assets/brand/`](assets/brand/) are not covered by
+the code license and may not be used to brand or promote forks or third-party distributions.

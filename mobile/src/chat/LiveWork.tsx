@@ -1,16 +1,17 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Animated, Pressable, Text, View } from 'react-native';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import Reanimated, { Easing, useAnimatedStyle } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatElapsed, type AgentRun, type ChatEvent, type CodexCommand } from '@hangar/core';
-import { WorkingMark } from '../ui/WorkingMark';
 import { Icon } from '../ui/Icon';
 import { ShimmerText } from '../ui/ShimmerText';
+import { ORB, type OrbActivity } from '../ui/orbFrame';
 import { useLoop } from '../ui/useLoop';
 import { superficie } from '../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { workingLabel } from './liveWork';
+import { WorkingLabel } from './WorkingLabel';
 import { SubagentsButton } from './SubagentsButton';
 import { agentIdentities, agentModel, matchAgentSubagent } from '../features/activity/agentModel';
 import { useAgentSubagents, type AgentSubagents } from '../features/activity/useAgentSubagents';
@@ -40,21 +41,8 @@ function useAgora(): number {
   return agora;
 }
 
-function Pulso({ children }: { children: ReactNode }) {
-  const op = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    const l = Animated.loop(Animated.sequence([
-      Animated.timing(op, { toValue: 0.4, duration: 900, useNativeDriver: true }),
-      Animated.timing(op, { toValue: 1, duration: 900, useNativeDriver: true }),
-    ]));
-    l.start();
-    return () => l.stop();
-  }, [op]);
-  return <Animated.View style={{ opacity: op }}>{children}</Animated.View>;
-}
-
 /** "Pensando… 12s": texto e tempo do rótulo do terminal; sem tempo nele, conta do começo do turno. */
-export function WorkingLine({ label, since }: { label?: string | null; since: number | null }) {
+export function WorkingLine({ label, since, activity = 'think' }: { label?: string | null; since: number | null; activity?: OrbActivity }) {
   const { theme } = useUnistyles();
   const agora = useAgora();
   const lido = workingLabel(label);
@@ -63,8 +51,7 @@ export function WorkingLine({ label, since }: { label?: string | null; since: nu
   return (
     <View style={styles.linha} accessibilityRole="text" accessibilityLiveRegion="polite"
       accessibilityLabel={[verbo, tempo, lido.detail].filter(Boolean).join(', ')}>
-      <WorkingMark size={16} color={theme.tokens.accent.base} />
-      <Text style={[styles.verbo, { color: theme.tokens.text.secondary }]} numberOfLines={1}>{verbo}</Text>
+      <WorkingLabel text={verbo} activity={activity} />
       {tempo ? <Text style={[styles.tempo, { color: theme.tokens.text.muted }]}>{tempo}</Text> : null}
       {/* Os tokens cedem a linha antes do verbo e do tempo. */}
       {lido.detail ? <Text style={[styles.detalhe, { color: theme.tokens.text.muted }]} numberOfLines={1}>{lido.detail}</Text> : null}
@@ -82,8 +69,7 @@ export function PensamentoVivo({ texto }: { texto: string }) {
   return (
     <View style={styles.pensamento} accessibilityLiveRegion="none">
       <View style={styles.linha}>
-        <Pulso><Icon name="Brain" size={THOUGHT_ICON} color={theme.tokens.accent.base} /></Pulso>
-        <Text style={[styles.verbo, { color: theme.tokens.text.secondary }]}>{m.pensamento_vivo()}</Text>
+        <WorkingLabel text={m.pensamento_vivo()} activity="think" />
         <Text style={[styles.tempo, { color: theme.tokens.text.muted }]}>
           {formatElapsed(Math.max(0, agora - inicio) / 1000)}
         </Text>
@@ -202,8 +188,6 @@ export function AgentCard({ description, tag, model, tempo, waiting = false, onP
 }
 
 const EMPTY_EVENTS: ChatEvent[] = [];
-// A cauda do pensamento começa na coluna do texto: depois do ícone e do vão da linha.
-const THOUGHT_ICON = 15;
 
 const styles = StyleSheet.create((theme) => ({
   linha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 32 },
@@ -212,7 +196,8 @@ const styles = StyleSheet.create((theme) => ({
   // O encolhimento pesa pelo tamanho do texto: o peso alto faz os tokens cederem antes do verbo.
   detalhe: { flexShrink: 100, minWidth: 0, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] },
   pensamento: { gap: theme.base.space[0.5] },
-  cauda: { fontSize: theme.base.text.xs, fontStyle: 'italic', paddingLeft: THOUGHT_ICON + theme.base.space[2] },
+  // A cauda do pensamento começa na coluna do texto: depois da bolinha e do vão da linha.
+  cauda: { fontSize: theme.base.text.xs, fontStyle: 'italic', paddingLeft: ORB + theme.base.space[2] },
   agentes: { gap: theme.base.space[1] },
   agente: {
     flexDirection: 'row',

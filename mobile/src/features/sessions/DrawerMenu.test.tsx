@@ -34,6 +34,7 @@ vi.mock('../../stores/sessions', () => ({ useSessions: (pick: (s: unknown) => un
   { server: state.server, sessions: [], error: null, loaded: true },
   { server: { id: 'trabalho', label: 'Trabalho' }, sessions: [], error: 'offline', loaded: true },
 ] }) }));
+vi.mock('../../stores/aparencia', () => ({ useAparencia: (pick: (s: unknown) => unknown) => pick({ hideChildSessions: false }) }));
 vi.mock('../connect/connectStore', () => ({
   useConnect: Object.assign((pick: (s: unknown) => unknown) => pick(state.connect), { getState: () => state.connect }),
 }));

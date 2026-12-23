@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
-import type { ChatEvent } from '@hangar/core';
-import { subagentRunning, turnStart, workingLabel } from './liveWork';
+import type { ChatEvent, ToolFamily } from '@hangar/core';
+import orb from '../../../packages/core/src/workingOrb.fixtures.json';
+import { subagentRunning, turnStart, workActivity, workingLabel } from './liveWork';
 
 test('rótulo do terminal: texto, o tempo que o terminal já conta e os tokens', () => {
   expect(workingLabel('Sketching… (6s · esc to interrupt)')).toEqual({ text: 'Sketching…', elapsed: '6s', detail: null });
@@ -11,6 +12,15 @@ test('rótulo do terminal: texto, o tempo que o terminal já conta e os tokens',
   expect(workingLabel('Writing tests…')).toEqual({ text: 'Writing tests…', elapsed: null, detail: null });
   expect(workingLabel('Running (esc to interrupt)')).toEqual({ text: 'Running', elapsed: null, detail: null });
   expect(workingLabel(null)).toEqual({ text: null, elapsed: null, detail: null });
+});
+
+// A regra que o app de PC também confere.
+test.each(orb.activities)('movimento da bolinha: $tool, respondendo $writing', ({ tool, writing, activity }) => {
+  expect(workActivity(tool as ToolFamily | null, writing)).toBe(activity);
+});
+
+test('movimento da bolinha: família que o app não conhece é pensar', () => {
+  expect(workActivity('nova' as ToolFamily, true)).toBe('think');
 });
 
 test('começo do turno: o mais novo entre o envio gravado e a virada vista; fila não conta', () => {

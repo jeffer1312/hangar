@@ -55,6 +55,8 @@ export type RowOption = typeof ROW_OPTIONS[number];
 export const TABS_ROW_OPTIONS = ['group_colors', 'group_rows_trim', 'row_ask_fill', 'current_tool'] as const satisfies readonly RowOption[];
 
 export interface SessionInfo {
+  /** Ambiente da comparação que abriu a sessão; preenchido, ela é da Bancada e fica fora das listas. */
+  bench_env?: string | null;
   interaction_id?: string | null;
   /** Formulário da pergunta aberta (AskUserQuestion, também a segurada pelo plugin), com o ID dele:
    *  o card responde pelo `/answer`, como o passo a passo do chat. */
@@ -130,6 +132,8 @@ export interface SessionInfo {
   pending_questions?: number;
   /** A resposta final terminou com opções em letras para a pessoa; o estado segue `idle`. O servidor não manda o falso. */
   awaiting_reply?: boolean;
+  /** Pedido aberto da sessão ao dono; `at` (epoch em segundos) o identifica e `replies` são as respostas prontas. */
+  owner_ask?: { reason: string; at: number; replies?: string[] } | null;
   options?: string[] | null;   // awaiting_input: rótulos das opções
   // True quando "working" ha mais de CP_STALL_SECONDS sem avancar (feature #7: watchdog de travada) —
   // so tinge a linha; o servidor (vigia do Rust) e quem decide o push.
@@ -312,9 +316,13 @@ export interface ChatEvent {
     fix_of?: string; attempt?: number; state?: string; child?: string;
     /** Nota do continuar sozinho (`kind: "auto_continue"`): horários em segundos, `code` do desfecho, `cause` do reboot. */
     kind?: string; stopped_at?: number; continued_at?: number; code?: string; cause?: string;
+    /** Nota da escolha do modo noite (`kind: "night_choice"`); o formato é o `NightChoiceMeta` de `night.ts`. */
+    report_id?: string; choice_id?: string; at?: number; question?: string; answer?: string | null; options?: string[]; changed_to?: string | null;
   } | null;
   /** Só em notice `skill_loaded`: a skill que o harness injetou como fala do usuário. */
   skill?: { name: string; path?: string | null; body: string } | null;
+  /** Só em `thinking` do Claude: frase de andamento, que a tela mostra como fala (ver `isProgressUpdate`). */
+  progress_update?: boolean | null;
   /** Só no divisor da troca de agente: de qual agente e modelo para qual. */
   handoff?: HandoffDivider | null;
 }
@@ -721,6 +729,34 @@ export interface CostsWeekSpent {
   cost_cache_read: number;
   // Tokens de modelos sem preço na tabela; ausente em servidor antigo.
   unpriced?: number;
+  // Sessões e subagentes distintos; só no bloco "comparar".
+  sessions?: number;
+  subagents?: number;
+}
+
+/** Uma semana anterior até o mesmo ponto da atual; a % só existe quando a leitura foi guardada. */
+export interface CostsWeekPast {
+  inicio_ts: number;
+  ate_ts: number;
+  uso: CostsWeekSpent;
+  history?: [number, number][];
+  pct: number | null;
+}
+
+export interface CostsWeekCompare {
+  atual: CostsWeekSpent;
+  // Da mais recente (semana passada) para a mais antiga.
+  semanas: CostsWeekPast[];
+}
+
+/** Uma semana do modo "limite das contas": da renovação até bater 100% (ou até o fim dela, ou agora). */
+export interface CostsWeekLimit {
+  inicio_ts: number;
+  ate_ts: number;
+  bateu_ts: number | null;
+  // Desconhecida quando a semana é de antes do histórico guardado.
+  pct: number | null;
+  uso: CostsWeekSpent;
 }
 
 export interface CostsWeekAccount {
@@ -733,19 +769,31 @@ export interface CostsWeekAccount {
   lido_ts: number | null;
   // Leituras da cota ao longo da semana, [ts, pct]; ausente em servidor antigo.
   history?: [number, number][];
+  // Cota zerada no meio da semana (reset dado), [ts, % de antes, % na primeira leitura depois]; ausente em servidor antigo.
+  resets?: [number, number, number][];
   uso: CostsWeekSpent;
+  // Ausente em servidor antigo.
+  comparar?: CostsWeekCompare;
+  // A semana atual e as anteriores, cada uma até bater 100%; ausente em servidor antigo.
+  limite?: CostsWeekLimit[];
 }
 
 export interface CostsWeekMachine {
   id: string;
   estado: 'ok' | 'fora' | 'sem_versao' | 'aquecendo' | 'falhou';
   local?: boolean;
+  // Rótulo das contas que ela não conseguiu ler; as outras entraram na soma.
+  contas_fora?: string[];
 }
 
 export interface CostsWeek {
   contas: CostsWeekAccount[];
+  // Contas da máquina que respondeu fora da soma, com o motivo.
+  contas_fora?: { id: string; label: string; provedor: string; motivo: 'login_ilegivel' }[];
   maquinas: CostsWeekMachine[];
   usd_brl: number | null;
+  // Máquinas somadas no limite mas fora da comparação, por versão antiga.
+  comparar_fora?: string[];
 }
 
 // Mesmo carimbo de máquina do ComboLocal, pelo mesmo motivo.
@@ -775,6 +823,23 @@ export interface RateInfo {
 // máquina A" com "sempre da máquina B" e mostraria como um período só.
 export interface Applied {
   period: string;
+  // Só no período "desde a renovação": o instante (segundos) e a conta pedidos, ecoados pelo servidor.
+  inicio?: number;
+  identidade?: string;
+}
+
+// O período "desde a renovação" de uma conta do limite semanal; cada máquina traduz a conta para as pastas dela.
+export interface Renovacao {
+  inicio: number;
+  identidade: string;
+}
+
+export const PERIODO_RENOVACAO = 'renovacao';
+
+// A resposta é deste pedido: período e, na renovação, instante e conta. Servidor antigo ecoa outro período.
+export function aplicadoConfere(applied: Applied | null | undefined, period: string, renovacao: Renovacao | null = null): boolean {
+  if (applied?.period !== period) return false;
+  return !renovacao || (applied.inicio === renovacao.inicio && applied.identidade === renovacao.identidade);
 }
 
 // Formato COMPLETO — o que mergeReports produz e a tela consome. A tolerância a servidor antigo

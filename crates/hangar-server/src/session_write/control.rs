@@ -284,6 +284,7 @@ pub async fn select(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         return answer(&ctx, panel_open_refusal());
     }
     let operation_id = random_hex(16);
+    let sent_at = crate::state::monitor::wall_now();
     let result = match &ctx.target.handle {
         EntryHandle::Terminal { handle, .. } => match select_plan(&expected, option, st.term.is_active(&ctx.name)) {
             Err(refused) => refused,
@@ -300,6 +301,8 @@ pub async fn select(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             select_headless_answer(&headless.command(RuntimeCommand { operation_id, kind: OperationKind::Select, payload }).await)
         }
     };
+    // Permissão e menu não respondem ao pedido: a sessão pode ter seguido noutra parte com ele aberto.
+    if ctx.owner && expected.target.kind == crate::interactions::InteractionKind::Question && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name, sent_at).await; }
     answer(&ctx, result)
 }
 
@@ -320,7 +323,8 @@ pub async fn select_submit(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
     if let EntryHandle::OtherTerminal {handle,..}=&ctx.target.handle {
         if st.term.is_active(&ctx.name) {return answer(&ctx,panel_open_refusal());}
         let (answered,diary)=submit_answer(&handle.control(random_hex(16),"submit_selected".into(),json!({"interaction_id":supplied})).await);
-        report(&ctx,diary);return answer(&ctx,answered);
+        report(&ctx,diary);
+        return answer(&ctx,answered);
     }
     let EntryHandle::Terminal { handle, .. } = &ctx.target.handle else { unreachable!("o sem terminal foi recusado acima") };
     if expected.target.kind != crate::interactions::InteractionKind::Menu { return answer(&ctx, interaction_failure(InteractionError::Changed)); }
@@ -510,6 +514,10 @@ fn stop_headless_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
     }
 }
 
+fn typed_key(key: Option<&str>) -> crate::owner_ask::Typed {
+    crate::owner_ask::Typed { enter: usize::from(key == Some("Enter")), tab: usize::from(key == Some("Tab")), ..Default::default() }
+}
+
 pub async fn keys(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let guest = crate::telemetry_routes::guest(&req);
     let (ctx, bytes) = match admit(&st, peer, req, WriteRoute::Keys).await {
@@ -517,7 +525,7 @@ pub async fn keys(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
         Err(response) => return response,
     };
     let Some(key) = parse_key(&bytes).filter(|_| json_content_type(ctx.headers())) else { return invalid_body(ctx.headers()) };
-    if guest { crate::telemetry_hooks::terminal::guest_input(&ctx.name); }
+    if guest { crate::owner_ask::guest_typed(&st, &ctx.name, typed_key(Some(&key))).await; }
     let result = match &ctx.target.handle {
         EntryHandle::Terminal { handle, .. } => control_step_answer(&handle.control(random_hex(16), "navigation_key".into(), json!({"key": key})).await),
         // Codex com terminal: o pane é do Rust também, pelo mesmo escritor de teclas.
@@ -540,7 +548,12 @@ pub async fn term_input(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
         Err(refused) => refused,
         Ok(steps) => {
             let mut done = ok();
-            if guest && !steps.is_empty() { crate::telemetry_hooks::terminal::guest_input(&ctx.name); }
+            if guest && !steps.is_empty() {
+                // Texto com quebra de linha entra como colagem, e nela o Tab não é tecla.
+                let mut typed = typed_key(key.as_deref());
+                typed.tab += text.as_deref().filter(|text| !text.contains('\n')).map_or(0, |text| text.matches('\t').count());
+                crate::owner_ask::guest_typed(&st, &ctx.name, typed).await;
+            }
             for (control, payload) in steps {
                 let step = match &ctx.target.handle {
                     EntryHandle::Terminal { handle, .. } => control_step_answer(&handle.control(random_hex(16), control.into(), payload).await),
@@ -649,8 +662,9 @@ pub async fn queue_remove(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
 /// O X do painel com `only_waiting`, de dentro do servidor: tira a linha só se ainda espera, sem acordar a
 /// adormecida. `Ok(true)` = tirada; `Ok(false)` = já entregue ou fora da fila; `Err` = o código da falha.
 pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) -> Result<bool, String> {
+    if crate::groups::child_hold::cancel(st, name, entry_id).await? { return Ok(true); }
     let runtime = st.state.runtime.get().ok_or("runtime_watcher")?;
-    let cancel = || Action::Cancel { entry_id: entry_id.to_owned() };
+    let cancel = |rows: Value| Action::Cancel { entry_id: crate::groups::child_hold::queued_as(&rows, entry_id) };
     let cancelled = |done: Result<Value, RuntimeError>| done.map(|v| v == json!("cancelled")).map_err(|e| e.code);
     if runtime.waking_key(name).is_some() { return Err("asleep_waking".into()); }
     {
@@ -658,12 +672,16 @@ pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) ->
         let Ok(_pass) = runtime.ingress().enter(name, st.write_gate_wait).await else { return Err("busy".into()) };
         if runtime.waking_key(name).is_some() { return Err("asleep_waking".into()); }
         if runtime.writable(name).await.is_none() && let Some(mark) = runtime.asleep(name).await {
-            return cancelled(runtime.asleep_queue_action(name, &mark.key, &random_hex(16), cancel()).await);
+            let rows = runtime.asleep_queue_action(name, &mark.key, &random_hex(16), Action::Load).await.map_err(|e| e.code)?;
+            return cancelled(runtime.asleep_queue_action(name, &mark.key, &random_hex(16), cancel(rows)).await);
         }
     }
     match route_write(runtime, name, WriteRoute::QueueRemove, st.write_gate_wait).await {
         Write::Rust(held, target) => {
-            let done = target.handle.queue(random_hex(16), cancel()).await;
+            let done = match target.handle.queue(random_hex(16), Action::Load).await {
+                Ok(rows) => target.handle.queue(random_hex(16), cancel(rows)).await,
+                Err(error) => Err(error),
+            };
             drop(held);
             cancelled(done)
         }

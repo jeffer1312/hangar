@@ -14,8 +14,10 @@ export interface ScheduledTask extends ScheduledTaskInput {
   last_status: 'never' | 'dispatching' | 'sent' | 'failed' | 'uncertain' | 'skipped';
   last_error: string | null; last_session: string | null;
 }
-/** `automatic: false`: a máquina só executa pelo botão; servidor antigo não manda o campo. */
-export interface ScheduledTasksList { tasks: ScheduledTask[]; server_time: string; timezone: string; automatic?: boolean }
+/** Tarefa gravada por outra versão, que este servidor não consegue ler: só dá para apagar. */
+export interface UnreadableTask { id: string; reason: string; name?: string }
+/** `automatic: false`: a máquina só executa pelo botão. Servidor antigo não manda `automatic` nem `unreadable`. */
+export interface ScheduledTasksList { tasks: ScheduledTask[]; unreadable?: UnreadableTask[]; server_time: string; timezone: string; automatic?: boolean }
 const root = '/api/scheduled-tasks';
 const taskPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
 export const getScheduledTasks = (server: Server) => apiFetchForServer<ScheduledTasksList>(server, root);
@@ -26,6 +28,9 @@ export const updateScheduledTask = (server: Server, id: string, revision: number
 export const setScheduledTaskEnabled = (server: Server, id: string, revision: number, enabled: boolean) => apiFetchForServer<ScheduledTask>(server, `${taskPath(id)}/enabled`, { method: 'PATCH', body: JSON.stringify({ enabled, revision }) });
 export const runScheduledTask = (server: Server, id: string) => apiFetchForServer<{ ok: true }>(server, `${taskPath(id)}/run`, { method: 'POST' });
 export const deleteScheduledTask = (server: Server, id: string, revision: number) => apiFetchForServer<void>(server, `${taskPath(id)}?revision=${revision}`, { method: 'DELETE' });
+/** Sem revisão: ela está no corpo que o servidor não lê. O servidor recusa este pedido para tarefa legível. */
+export const deleteUnreadableTask = (server: Server, id: string) => apiFetchForServer<void>(server, taskPath(id), { method: 'DELETE' });
+export const unreadableTaskDetail = (row: UnreadableTask) => [row.name, row.id, row.reason].filter(Boolean).join(' · ');
 
 // Cada leitura traz a lista inteira: sem reaproveitar o que não mudou, toda linha ganha objeto novo e o memo não segura nada.
 export function reuseUnchangedTasks(prev: readonly ScheduledTask[] | undefined, next: ScheduledTask[]): ScheduledTask[] {

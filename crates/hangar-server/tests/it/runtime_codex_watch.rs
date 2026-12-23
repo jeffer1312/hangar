@@ -1812,7 +1812,7 @@ async fn codex_headless_sleeps_and_open_parked_wakes() {
     assert!(!registry.sleep_codex("cx-h",Duration::ZERO).await.unwrap(),"já adormecida: nada a fazer");
 
     // A mensagem vai à fila e a sessão acorda sem terminal, na mesma conversa, sem a marca.
-    registry.queue_asleep("cx-h","k-sleep","bom dia").await.unwrap();
+    registry.queue_asleep("cx-h","k-sleep","bom dia",None).await.unwrap();
     assert_eq!(registry.adopt_now("cx-h").await.map(|r|r.map_err(|e|e.code)),Some(Err(ASLEEP_WAKING.into())));
     let awake_until = Instant::now() + Duration::from_secs(10);
     while !registry.owns_codex_headless("cx-h").await || fx.sidecar("cx-h").unwrap().get("asleep").is_some() {
@@ -1881,7 +1881,7 @@ async fn codex_terminal_sleeps_and_wakes_in_terminal() {
     assert_eq!(spawns(&fx),0,"recusas não abrem terminal");
 
     // A mensagem vai à fila e acorda com terminal, na mesma conversa; nenhum sem terminal sobe.
-    registry.queue_asleep("cx-proof",&key,"acorda e responde").await.unwrap();
+    registry.queue_asleep("cx-proof",&key,"acorda e responde",None).await.unwrap();
     // Guardada há uma hora (um acordar anterior falhou): o acordar a leva com a hora de agora.
     let hour_ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() - 3600.0;
     let mut slept = fx.sidecar("cx-proof").unwrap();
@@ -1949,7 +1949,7 @@ async fn codex_terminal_lowered_by_the_app_wakes_in_ask() {
 
     assert!(sleep_until(&watcher,&registry,"cx-proof").await);
     assert_eq!(fx.sidecar("cx-proof").unwrap()["permission_mode"],"Ask for approval","a menos permissiva vence a rodada em Full Access");
-    registry.queue_asleep("cx-proof",&key,"de volta").await.unwrap();
+    registry.queue_asleep("cx-proof",&key,"de volta",None).await.unwrap();
     let _ = registry.adopt_now("cx-proof").await;
     let awake_until = Instant::now() + Duration::from_secs(20);
     while !registry.owns_codex_terminal("cx-proof") {
@@ -2011,7 +2011,7 @@ async fn register_wakes_asleep_codex_terminal_in_terminal() {
     let registry = sleep_registry(&fx).await;
     let watcher = relaunch_watcher(&fx,&waking_tmux(&fx,&server.endpoint,"Full Access"));
     registry.bind_watcher(watcher.clone());
-    registry.queue_asleep("cx-proof","k-asleep","mensagem da noite").await.unwrap();
+    registry.queue_asleep("cx-proof","k-asleep","mensagem da noite",None).await.unwrap();
     watcher.register_codex_headless(&registry).await;
     let awake_until = Instant::now() + Duration::from_secs(20);
     while !registry.owns_codex_terminal("cx-proof") {

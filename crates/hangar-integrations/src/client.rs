@@ -1023,8 +1023,9 @@ impl McpClientManager {
         let secrets = self
             .inner
             .secrets
-            .get(integration_id)
+            .get_for(&config)
             .await
+            .map(Option::unwrap_or_default)
             .map_err(|err| {
                 (
                     ConnectFailure::Other(ClientError::Secrets(err)),
@@ -1032,8 +1033,7 @@ impl McpClientManager {
                     Some(config_fp),
                     None,
                 )
-            })?
-            .unwrap_or_default();
+            })?;
         // Confirma que a configuração não trocou de destino entre as leituras de config e segredos.
         let confirmed_cfg = self
             .load_enabled_config(integration_id)
@@ -1111,8 +1111,9 @@ impl McpClientManager {
         let secrets = self
             .inner
             .secrets
-            .get(integration_id)
+            .get_for(&config)
             .await
+            .map(Option::unwrap_or_default)
             .map_err(|err| {
                 (
                     ConnectFailure::Other(ClientError::Secrets(err)),
@@ -1120,8 +1121,7 @@ impl McpClientManager {
                     Some(config_fp),
                     None,
                 )
-            })?
-            .unwrap_or_default();
+            })?;
         // Confirma que a configuração não trocou de destino entre as leituras de config e segredos.
         let confirmed_cfg = self
             .load_enabled_config(integration_id)

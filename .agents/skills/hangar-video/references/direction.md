@@ -1,5 +1,13 @@
 # Direção e aprendizados
 
+## Comercial
+
+Escolha o que a pessoa deve perceber nos primeiros segundos e qual imagem vai provar o ganho no fim. Um exemplo dado na conversa ajuda a entender a necessidade. Crie a história a partir dela, sem transformar o relato em depoimento ou levar nomes e dados reais para a tela.
+
+Quando o recurso tiver vários usos, ligue as cenas por algo que o público reconheça. Em “Amanhã chegou”, a promessa de mandar uma prévia reaparece no resumo, vira uma resposta para aprovar e termina com o link entregue. A história também dá espaço às outras pendências e às sessões.
+
+Assista ao corte sem som. Dá para entender o que mudou e qual foi a participação do Hangar? Se o detalhe do exemplo tomar conta do filme, encurte a explicação e mostre a decisão e seu efeito. No Instagram, confira o enquadramento no celular com espaço para os controles.
+
 ## Qual história cabe aqui?
 
 - **Apresentação geral** — em “Conheça o Hangar”, a abertura mostra várias tarefas no desktop. A câmera encontra o problema no navegador, acompanha a correção e mostra a revisão. O celular fecha a história. Para mostrar painéis lado a lado, prefira o horizontal. Na série aprovada, a peça principal tem 90 s.

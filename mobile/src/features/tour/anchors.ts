@@ -8,7 +8,35 @@ const nodes = new Map<string, View>();
  * Quais peças estão na tela, um contador que muda quando alguma se move (o balão mede de novo) e quantas
  * linhas a lista da tela inicial desenha de fato (ocultas, grupos recolhidos e o que a busca tira não contam).
  */
-export const useAnchors = create<{ onScreen: string[]; moved: number; homeRows: number | null }>(() => ({ onScreen: [], moved: 0, homeRows: null }));
+export const useAnchors = create<{ onScreen: string[]; moved: number; homeRows: number | null; scrolls: boolean; tipPage: TipPage | null }>(() => ({
+  onScreen: [], moved: 0, homeRows: null, scrolls: false, tipPage: null,
+}));
+
+/** Página cujas dicas moram em mais de uma aba ou tela: ela diz a ordem, leva até cada uma e reconhece as próprias rotas. */
+export interface TipPage {
+  ids: readonly string[];
+  /** A rota onde a peça da dica mora. */
+  at: (id: string) => string;
+  open: (id: string, pathname: string) => void;
+  owns: (pathname: string) => boolean;
+}
+
+export function publishTips(tipPage: TipPage | null) { useAnchors.setState({ tipPage }); }
+
+/** A rolagem da página em foco: onde o conteúdo começa a aparecer e como andar por ela. */
+export interface PageScroller { top: () => number; by: (dy: number, animated: boolean) => void }
+let scrollers: PageScroller[] = [];
+
+export function registerScroller(scroller: PageScroller) {
+  scrollers = [...scrollers, scroller];
+  useAnchors.setState({ scrolls: true });
+  return () => {
+    scrollers = scrollers.filter((s) => s !== scroller);
+    useAnchors.setState({ scrolls: scrollers.length > 0 });
+  };
+}
+
+export const pageScroller = (): PageScroller | null => scrollers.at(-1) ?? null;
 
 export function setHomeRows(rows: number | null) {
   if (useAnchors.getState().homeRows !== rows) useAnchors.setState({ homeRows: rows });

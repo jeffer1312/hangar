@@ -304,13 +304,14 @@ pub fn stdout_files(_pid: i64) -> Result<Vec<std::path::PathBuf>, &'static str> 
 }
 
 /// A saída ao vivo de um Bash da sessão `sid`: só os processos abaixo do agente dela contam, e o
-/// comando é o texto do `eval` da linha de comando do shell.
-pub fn bash_output(dirs: &[std::path::PathBuf], sid: &str, command: &str, procs: &dyn crate::list::procs::ProcessView) -> Result<Option<String>, &'static str> {
+/// comando é o texto do `eval` da linha de comando do shell. `cano` é a raiz da sessão sem terminal: o Claude
+/// num envelope com PID próprio registra o pid de dentro, que na máquina é de outro processo.
+pub fn bash_output(dirs: &[std::path::PathBuf], sid: &str, cano: Option<i64>, command: &str, procs: &dyn crate::list::procs::ProcessView) -> Result<Option<String>, &'static str> {
     let wanted = command.trim();
     if wanted.is_empty() || sid.is_empty() {
         return Ok(None);
     }
-    let roots = crate::list::facts_files::native_pids(dirs, sid);
+    let roots = cano.map_or_else(|| crate::list::facts_files::native_pids(dirs, sid), |pid| vec![pid]);
     if roots.is_empty() {
         return Ok(None);
     }
@@ -326,6 +327,8 @@ pub fn bash_output(dirs: &[std::path::PathBuf], sid: &str, command: &str, procs:
             continue;
         }
         if let Some(file) = stdout_files(pid)?.into_iter().find(|f| is_task_output(f)) {
+            // Pelo descritor: o caminho pode ser do `/tmp` de dentro do envelope.
+            let file = if cfg!(target_os = "linux") { format!("/proc/{pid}/fd/1").into() } else { file };
             return read_tail(&file, OUTPUT_TAIL);
         }
     }
@@ -472,13 +475,17 @@ async fn serve_bash_output(st: &AppState, name: &str, req: Request) -> Response 
         Ok(info) => info,
         Err(e) => return list_unavailable(st, "rust.bash_output_failed", name, e.0, INFO_REASON),
     };
-    let Some(sid) = info.map(|i| i.session_key).filter(|s| !s.is_empty()) else {
+    let Some((sid, headless)) = info.map(|i| (i.session_key, i.provider == "claude-headless")).filter(|(sid, _)| !sid.is_empty()) else {
         return json_response(StatusCode::OK, json!({"text": null}));
     };
-    let list = st.list.clone();
+    let (list, session) = (st.list.clone(), name.to_owned());
     let found = tokio::task::spawn_blocking(move || {
-        let (dirs, _) = list.state_dirs_blocking().map_err(|e| e.code)?;
-        bash_output(&dirs, &sid, &command, &*list.env().procs)
+        let (dirs, places) = list.state_dirs_blocking().map_err(|e| e.code)?;
+        let cano = if headless { crate::state::parked::cano_pid(&session, &places.home).map_err(|_| "bash_output_sidecar_unreadable")? } else { None };
+        if headless && cano.is_none() {
+            return Ok(None);
+        }
+        bash_output(&dirs, &sid, cano, &command, &*list.env().procs)
     })
     .await;
     match found {

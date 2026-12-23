@@ -91,9 +91,25 @@ fn target_key(cx: &Cx<'_>) -> Result<Option<String>, Fail> {
 }
 
 async fn command(cx: &Cx<'_>, key: Option<&str>, verb: &str, args: &[String], tab: Option<i64>) -> Result<u8, Fail> {
+    if matches!(verb, "goto" | "tab-new") && let Some(file) = args.first().and_then(|arg| html_file(cx, arg)) {
+        return Err(Fail::new(format!("arquivo .html abre na aba ativa, fora do batch: hangar-preview open {file}")));
+    }
     let Reply { text, code } = call(cx, key, verb, args, tab).await?;
     cx.say(&without_token(&text));
     Ok(code)
+}
+
+/// `goto` que o `open` atende: arquivo `.html`, ou sessão conhecida sem navegador aberto nesta máquina.
+fn goto_opens(cx: &Cx<'_>) -> bool {
+    if !cx.external.is_empty() || cx.flags.tab().is_some() { return false; }
+    let Some(url) = cx.pos.get(1).filter(|url| !url.is_empty()) else { return false };
+    html_file(cx, url).is_some() || (!cx.remote.get() && session_name(cx).is_some_and(|name| nav::goto_opens(&cx.inv.home, &name)))
+}
+
+/// O arquivo `.html` citado no `open`, absoluto contra a pasta do agente; `None` para endereço.
+fn html_file(cx: &Cx<'_>, arg: &str) -> Option<String> {
+    let path = absolute(&cx.inv.cwd, arg);
+    (nav::is_html(&path) && path.is_file()).then(|| path.to_string_lossy().into_owned())
 }
 
 async fn app_verb(cx: &Cx<'_>, verb: &str) -> Result<u8, Fail> {
@@ -101,6 +117,7 @@ async fn app_verb(cx: &Cx<'_>, verb: &str) -> Result<u8, Fail> {
     if verb == "eval" && first.is_none() { return Err(Fail::new("eval precisa de um trecho JS: hangar-preview eval 'document.title'")); }
     if verb == "upload" && first.is_none() { return Err(Fail::new("upload precisa de arquivo: hangar-preview upload <alvo> <arquivo...>")); }
     prepare(cx).await?;
+    if verb == "goto" && goto_opens(cx) { return open(cx).await; }
     let key = target_key(cx)?;
     let mut args = cx.pos[1..].to_vec();
     // Sempre absoluto, contra a pasta do agente: relativo gravaria onde o app subiu, não onde o agente vai procurar.
@@ -140,6 +157,8 @@ async fn open(cx: &Cx<'_>) -> Result<u8, Fail> {
     let Some(url) = cx.pos.get(1).filter(|url| !url.is_empty()) else {
         return Err(Fail::new("open precisa de uma url: hangar-preview open localhost:3000"));
     };
+    let file = html_file(cx, url);
+    let url = file.as_ref().unwrap_or(url);
     let Some(name) = session_name(cx) else { return Err(Fail::new("não deu para identificar esta sessão — use --sessao <nome>")) };
     prepare(cx).await?;
     if cx.remote.get() {

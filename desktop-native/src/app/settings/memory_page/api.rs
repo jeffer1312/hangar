@@ -22,7 +22,7 @@ pub(super) struct Places {
     pub semantic: Option<Semantic>,
 }
 
-/// `state`: o pior entre os projetos (`indexing`, `ready`, `off`, `no_key`...).
+/// `state`: o da maior parte dos projetos (`indexing`, `ready`, `off`, `no_key`...).
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Semantic {
     pub state: String,
@@ -30,11 +30,35 @@ pub(super) struct Semantic {
     pub indexed: u64,
     #[serde(default)]
     pub total: u64,
+    /// Algum projeto ainda no preparo, mesmo com o estado geral pronto.
+    #[serde(default)]
+    pub indexing: bool,
+    /// Os nomes dos projetos com a busca falhando.
+    #[serde(default)]
+    pub failing: Vec<String>,
+    /// A tentativa mais próxima entre os que falham.
+    #[serde(default)]
+    pub retry_at: Option<String>,
 }
 
 /// `pessoal` ou `conhecimento`.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct Layer { pub id: String, pub count: u64 }
+pub(super) struct Layer {
+    pub id: String,
+    pub count: u64,
+    #[serde(default)]
+    pub unreadable: Vec<Unreadable>,
+    #[serde(default)]
+    pub refused: Vec<Refused>,
+}
+
+/// Nota que o servidor deixou fora da lista e da busca porque o arquivo não pôde ser lido.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct Unreadable { pub id: String }
+
+/// Versão de outra máquina que o servidor recusou; a nota pode abrir normal na versão de antes.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct Refused { pub id: String, pub reason: String }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(super) struct Team {
@@ -56,6 +80,11 @@ pub(super) struct Project {
     /// Pasta dos .md na máquina do servidor.
     pub dir: String,
     pub count: u64,
+    /// Vazio em servidor de antes.
+    #[serde(default)]
+    pub unreadable: Vec<Unreadable>,
+    #[serde(default)]
+    pub refused: Vec<Refused>,
 }
 
 /// Uma nota como a página mostra.
@@ -121,7 +150,12 @@ pub(super) struct ReadUses {
 
 /// Ação `history`: as versões anteriores da nota, da mais nova para a mais velha.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct PlaceHistory { pub notes: Vec<Note> }
+pub(super) struct PlaceHistory {
+    pub notes: Vec<Note>,
+    /// Versões que o servidor não conseguiu ler; o antigo não manda.
+    #[serde(default)]
+    pub unreadable: Vec<u64>,
+}
 
 /// O vínculo de um projeto com a memória da empresa; `project` é o do cartão, não o id local.
 #[derive(Clone, Debug, Deserialize)]
@@ -195,38 +229,19 @@ pub(super) struct TeamRegistry {
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct TeamPreview { pub draft: serde_json::Value, pub token: String }
 
-/// `GET /api/memory/stats?days=7`. Sonho e mês vêm da máquina que sonha: fora do ar, `None`.
+/// `GET /api/memory/stats?days=7`. O Sonho e o mês da resposta ficam de fora: a tela os lê da máquina que sonha.
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Stats {
     pub notes: NoteStats,
     pub uses: UseStats,
-    pub dreams: Option<DreamStats>,
-    pub month: Option<MonthStats>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct NoteStats { pub total: u64, pub new_week: u64, pub daily: Vec<u64> }
+pub(super) struct NoteStats { pub total: u64, pub new_week: u64 }
 
-/// `search` soma a busca do agente e a consulta automática; `daily` conta só as duas.
+/// `search` soma a busca do agente e a consulta automática.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct UseStats { pub search: u64, pub read: u64, pub empty: u64, pub daily: Vec<u64> }
-
-/// `daily` = notas mexidas por dia.
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct DreamStats { pub runs: u64, pub notes_changed: u64, pub daily: Vec<u64> }
-
-/// `cap_known: false`: a máquina que sonha é de versão anterior e o teto é desconhecido, não ausente. `daily` = o gasto
-/// de cada dia, do mais velho a hoje.
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct MonthStats {
-    pub key_usd: f64,
-    #[serde(default)]
-    pub cap_known: bool,
-    #[serde(default)]
-    pub cap_usd: Option<f64>,
-    #[serde(default)]
-    pub daily: Vec<f64>,
-}
+pub(super) struct UseStats { pub search: u64, pub read: u64, pub empty: u64 }
 
 /// `GET /api/memory/activity`.
 #[derive(Clone, Debug, Deserialize)]
@@ -265,25 +280,38 @@ pub(super) struct Runs { pub runs: Vec<Run> }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Run {
+    pub run_id: String,
     /// Segundos Unix.
     pub at: i64,
     pub projects: u64,
     pub cost_usd: f64,
+    #[serde(default)]
+    pub notes: Option<NoteCounts>,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, PlaceList, PlaceRead, Places, Runs, Stats, TeamDrafts, TeamPublished, TeamStatus};
+    use super::super::super::memory_dream::RunDetail;
+    use super::{Activity, PlaceList, PlaceRead, Places, Runs, Semantic, Stats, TeamDrafts, TeamPublished, TeamStatus};
     use serde_json::json;
 
     #[test]
     fn the_server_replies_parse() {
         let places: Places = serde_json::from_value(json!({
-            "layers": [{"id": "pessoal", "count": 3}, {"id": "conhecimento", "count": 0}], "team": {"drafts": 1},
-            "projects": [{"id": "p1", "label": "hangar", "path": "/src/hangar", "dir": "/m/p1", "count": 318, "paused": false, "last_at": null}],
+            "layers": [{"id": "pessoal", "count": 3, "unreadable": [{"id": "notes/x", "reason": "no_header"}]}, {"id": "conhecimento", "count": 0}], "team": {"drafts": 1},
+            "projects": [{"id": "p1", "label": "hangar", "path": "/src/hangar", "dir": "/m/p1", "count": 318, "paused": false, "last_at": null,
+                "refused": [{"id": "notes/y", "reason": "taken"}]}],
             "storage_dir": "/m", "team_supported": true, "sync_supported": false,
         })).unwrap();
         assert_eq!((places.layers.len(), places.team.drafts, places.projects[0].count), (2, 1, 318));
+        assert_eq!(places.layers[0].unreadable[0].id, "notes/x");
+        assert_eq!((places.projects[0].refused[0].id.as_str(), places.layers[0].refused.len()), ("notes/y", 0));
+        assert!(places.layers[1].unreadable.is_empty() && places.projects[0].unreadable.is_empty());
+        let semantic: Semantic = serde_json::from_value(json!({"state": "ready", "indexed": 5, "total": 7, "retry_at": "2030-01-02T03:00:00Z",
+            "failing": ["app"]})).unwrap();
+        assert_eq!((semantic.failing[0].as_str(), semantic.retry_at.is_some()), ("app", true));
+        let old: Semantic = serde_json::from_value(json!({"state": "suspended"})).unwrap();
+        assert!(old.failing.is_empty() && old.retry_at.is_none());
 
         let note = json!({"id": "n", "revision": 2, "title": "t", "body": "b", "kind": "decision", "validity": "current", "pinned": false,
             "updated_at": "2026-12-16T00:00:00Z", "evidence": null});
@@ -301,9 +329,7 @@ mod tests {
             "uses": {"search": 52, "read": 34, "empty": 9, "daily": [1, 2, 3, 4, 5, 6, 7]},
             "dreams": null, "month": {"key_usd": 3.4, "account_usd": 0.0, "cap_known": true, "cap_usd": 20.0, "daily": [0, 0, 0, 0, 0, 1.2, 2.2]},
         })).unwrap();
-        assert!(stats.dreams.is_none());
-        assert_eq!(stats.month.as_ref().and_then(|m| m.cap_usd), Some(20.0));
-        assert_eq!(stats.month.map(|m| m.daily.len()), Some(7));
+        assert_eq!((stats.notes.total, stats.notes.new_week, stats.uses.search, stats.uses.empty), (414, 23, 52, 9));
 
         let activity: Activity = serde_json::from_value(json!({"items": [{"at": 1, "kind": "dream", "run_id": "r", "projects": 3, "cost_usd": 0.42,
             "notes": {"new": 3, "changed": 5, "removed": 0}},
@@ -313,7 +339,15 @@ mod tests {
 
         let runs: Runs = serde_json::from_value(json!({"runs": [{"run_id": "r", "at": 1797000000, "projects": 3, "cost_usd": 0.42,
             "notes": {"new": 3, "changed": 5, "removed": 0}}], "month": {"month": "2026-12", "key_usd": 3.4, "account_usd": 0.0}, "month_cap_usd": null})).unwrap();
-        assert_eq!(runs.runs[0].projects, 3);
+        assert_eq!((runs.runs[0].run_id.as_str(), runs.runs[0].projects, runs.runs[0].notes.map(|n| n.changed)), ("r", 3, Some(5)));
+
+        let detail: RunDetail = serde_json::from_value(json!({"run_id": "r", "projects": [{"run_id": "r", "project": "memory:p1", "at": "2026-12-16T00:00:00Z",
+            "cost_usd": 0.2, "places": [{"machine": "notebook", "root": "memory:p1", "dir": null, "before": {"a.md": "x"}, "after": {"a.md": "y"},
+            "written": true, "error": null}]}]})).unwrap();
+        assert_eq!((detail.projects[0].project.as_str(), detail.projects[0].places[0].written), ("memory:p1", true));
+        assert!(detail.projects[0].dropped.is_empty(), "servidor de antes não manda as recusas");
+        let refused: RunDetail = serde_json::from_value(json!({"projects": [{"project": "memory:p1", "places": [], "dropped": ["Descartada (merge) — motivo"]}]})).unwrap();
+        assert_eq!(refused.projects[0].dropped, ["Descartada (merge) — motivo"]);
 
         let drafts: TeamDrafts = serde_json::from_value(json!({"drafts": [{"project": "p1", "label": "hangar",
             "binding": {"name": "Web", "org": "pmedico", "project": "c1", "hosted": true, "card": "x"},

@@ -33,9 +33,10 @@ import { SessionIntegrationRequests } from '../features/integrations/Integration
 import { SessionOutboxRequests } from '../features/whatsapp/OutboxRequests';
 import { AskReopenPill } from '../features/ask/AskReopenPill';
 import { askDraftScope, readAskDraft } from '../features/ask/askDraft';
+import { NightAskCountdown, useNightAsk } from '../features/night/NightAskCountdown';
 import { OptionButtons } from './OptionButtons';
 import { PendingPlan } from './PendingPlan';
-import { SessionProblem, showsSessionProblem } from './SessionProblem';
+import { listOnlyProblem, SessionProblem, showsSessionProblem } from './SessionProblem';
 import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
@@ -82,7 +83,7 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
     return kept.length ? kept : NO_VISUAL_PAIRS;
   }, [visual.listing?.pairs, visual.dismissed]);
   return <MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
-    visualPairs={visiblePairs} />;
+    visualPairs={visiblePairs} coordinationEnabled />;
 }
 const MemoChatHeader = memo(ChatHeader);
 const MemoComposer = memo(Composer);
@@ -264,7 +265,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     const r = s.rows.find((x) => x.serverId === serverId && x.name === name);
     return r ? { provider: r.provider, tracked: r.tracked, state: r.state, problema: r.problema, startup_steps: r.startup_steps,
       label: r.label, question: r.question, guest_kind: r.guest_kind, headless: r.headless, ask_form: r.ask_form,
-      orq_arbiter: r.orq_arbiter } : null;
+      orq_arbiter: r.orq_arbiter, bench_env: r.bench_env } : null;
   }));
   const currentSession = fetchedSession === undefined ? listSession : fetchedSession;
   const codexPreThread = currentSession?.provider === 'codex' && currentSession.tracked === false;
@@ -404,7 +405,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const orq = isOrq({ provider });
   // Par em "ver e mandar recado": a conversa é de outra pessoa e só se acompanha.
   // O nível segue a linha da lista quando ela existe: a leitura avulsa fica velha quando o dono libera ou baixa o acesso.
-  const soLeitura = (listSession ? listSession.guest_kind : currentSession?.guest_kind) === 'pair';
+  const ofBench = !!(listSession ? listSession.bench_env : currentSession?.bench_env);
+  const soLeitura = ofBench || (listSession ? listSession.guest_kind : currentSession?.guest_kind) === 'pair';
   const wasPreThread = useRef(false);
   useEffect(() => {
     if (wasPreThread.current && currentSession?.tracked) chat.retry();
@@ -419,8 +421,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
 
   // abrir a folha quando o store pedir
   useEffect(() => {
-    if (askOpen) router.push(`/s/${serverId}/${name}/ask` as never);
-  }, [askOpen, serverId, name, router]);
+    if (askOpen && !ofBench) router.push(`/s/${serverId}/${name}/ask` as never);
+  }, [askOpen, ofBench, serverId, name, router]);
 
   // Pi/Kimi: pergunta vem como tool_use, não como SSE ask_question
   useEffect(() => {
@@ -429,14 +431,14 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       if (askPiId) chat.markAskDismissed();
       return;
     }
-    if (askOpen || askPiDismissed === q.id) return;
+    if (ofBench || askOpen || askPiDismissed === q.id) return;
     const payload = askPayloadFromToolUse(q, provider as Provider);
     if (!payload) {
       console.warn('ask: payload inesperado', q.tool_input);
       return;
     }
     chat.openAsk(payload, q.id);
-  }, [pendingAsk, provider, askOpen, askPiId, askPiDismissed, chat]);
+  }, [pendingAsk, provider, askOpen, askPiId, askPiDismissed, ofBench, chat]);
 
   // A pergunta da lista (fora do quadro ou segurada pelo plugin) abre o passo a passo na hora, com o ID do
   // formulário: responde pelo `/answer` sem esperar o stream. Uma vez por formulário, para fechar não reabrir.
@@ -444,16 +446,16 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const listFormOpened = useRef<string | null>(null);
   useEffect(() => {
     const id = listForm?.interaction_id;
-    if (!listForm?.questions?.length || !id || listFormOpened.current === id) return;
+    if (ofBench || !listForm?.questions?.length || !id || listFormOpened.current === id) return;
     // Visto antes de decidir: o formulário que o stream já abriu (e foi respondido) não reabre pela lista atrasada.
     listFormOpened.current = id;
     if (askOpen || askPayload?.interaction_id === id) return;
     chat.openAsk(listForm);
-  }, [listForm, askOpen, askPayload, chat]);
+  }, [listForm, askOpen, askPayload, ofBench, chat]);
 
   // quem responde: OptionButtons quando awaiting_input com question/options e sem a folha da mesma pergunta (aberta
   // ou na pílula que a reabre); senão os botões repetiriam só a pergunta que a tela do terminal mostra.
-  const showOptions = !!(!askOpen && !askCoversOptions(askPayload, stateEvent) && stateEvent?.state === 'awaiting_input' && stateEvent.question && stateEvent.options?.length);
+  const showOptions = !!(!ofBench && !askOpen && !askCoversOptions(askPayload, stateEvent) && stateEvent?.state === 'awaiting_input' && stateEvent.question && stateEvent.options?.length);
   const optionKey = JSON.stringify([serverId, name, showOptions, stateEvent?.interaction_id ?? [stateEvent?.question, stateEvent?.options]]);
   const optionScope = useRef({ key: optionKey, generation: 0 });
   if (optionScope.current.key !== optionKey) {
@@ -652,17 +654,21 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       throw err;
     }
   };
+  // No modo noite, a pergunta com prazo mostra quanto falta mesmo quando a resposta é por letras, sem opções para tocar.
+  const nightAsk = useNightAsk(serverId, name);
   // O plano vem antes das ações: a pessoa lê o que vai aprovar. Sem ações, fica só o plano.
   const planPending = stateEvent?.claude_plan_pending;
-  const optionsSlot = showOptions || planPending || decidablePlan || aviso ? (
+  const actionablePlan = ofBench ? null : decidablePlan;
+  const optionsSlot = showOptions || planPending || actionablePlan || aviso || nightAsk ? (
     <View style={styles.slot}>
+      {nightAsk ? <NightAskCountdown serverId={serverId} name={name} /> : null}
       {planPending ? (
         <PendingPlan key={planPending.tool_use_id ?? undefined} {...planPending}
                      {...(showOptions ? { options: stateEvent!.options!, question: stateEvent!.question!, interactionId: stateEvent!.interaction_id,
                                           onSelect: handleSelectOption, onCancel: handleCancelOptions } : {})} />
       ) : null}
-      {decidablePlan && !planPending ? (
-        <PlanActions key={decidablePlan.id} plan={decidablePlan.plan} onImplement={implementPlan}
+      {actionablePlan && !planPending ? (
+        <PlanActions key={actionablePlan.id} plan={actionablePlan.plan} onImplement={implementPlan}
                      disabled={stateEvent?.state !== 'idle' || pending.length > 0} />
       ) : null}
       {showOptions && !planPending ? (
@@ -672,7 +678,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     </View>
   ) : undefined;
   // Antes da thread o SSE da conversa ainda não publica o problema; a lista (repetida a cada 2 s) sim.
-  const problem = codexPreThread ? currentSession.problema : stateEvent?.problema;
+  const problem = codexPreThread ? currentSession.problema : stateEvent?.problema ?? listOnlyProblem(listSession?.problema);
   const problemDetail = codexPreThread ? null : stateEvent?.problema_detalhe;
   // Mesma condição que monta o Composer (e o painel "Na fila" dentro dele), com mensagem esperando.
   const queuePanelShown = !codexPreThread && fetchedSession != null && !dead && !orq && !soLeitura && queuePanel.entries.length > 0;
@@ -723,7 +729,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         onEditDescription={descriptionEditable ? openDescription : undefined}
       />
       <MoreSheet open={moreOpen} onClose={() => setMoreOpen(false)} serverId={serverId} name={name} orq={orq}
-                 provider={provider} semTerminal={semTerminal} temPergunta={!!askPayload}
+                 provider={provider} semTerminal={semTerminal} temPergunta={!!askPayload} watchOnly={ofBench}
                  onAddDescription={descriptionEditable && !ownDescription ? openDescription : undefined}
                  recarregar={recarregavel ? { bloqueado: recarregarBloqueado, onPress: recarregar } : undefined}
                  trocarModo={modoTrocavel && !soLeitura && !codexPreThread ? { bloqueado: modoBloqueado, trocando: trocandoModo, onPress: trocarModo } : undefined} />
@@ -818,7 +824,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               onLoadOlder={chat.loadOlder}
               pending={pending}
               optionsSlot={optionsSlot}
-              floating={!servidorSumiu && !askOpen && askPayload && askPending(askPayload, stateEvent)
+              floating={!servidorSumiu && !ofBench && !askOpen && askPayload && askPending(askPayload, stateEvent)
                 ? <AskReopenPill total={askPayload.questions?.length ?? 0} step={readAskDraft(askDraftScope(serverId, name), askPayload)?.step ?? 0}
                     onPress={chat.reopenAsk} /> : undefined}
               sessionName={name}
@@ -874,6 +880,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             )
             : orq
             ? <OrqFooter serverId={serverId} name={name} arbiter={listSession ? listSession.orq_arbiter : currentSession?.orq_arbiter} />
+            : ofBench
+            ? <Text style={styles.notice} accessibilityRole="text">{m.bench_mobile_chat_read_only()}</Text>
             : soLeitura
             ? <PairGuestCard serverId={serverId} name={name}
                 fallback={<Text style={styles.notice} accessibilityRole="text">{m.native_par_so_leitura()}</Text>} />

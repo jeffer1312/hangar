@@ -232,7 +232,48 @@ fn read_tail(body: &[u8], sent: &str, home: &str, started: f64) -> Tail {
     if untimed { Tail::Doubtful } else { Tail::Absent }
 }
 
-/// O mesmo recado, inclusive com o remetente escrito com ou sem o `home::` do servidor que o recebeu.
+/// Verifica se o evento do histórico corresponde exatamente ao corpo enviado ou ao mesmo corpo
+/// envolvido apenas pelos acréscimos de coordenação do servidor (`[filha]`/`[filha-recado]` no início
+/// e bloco `[regras de coordenação]` + rodapé `[coord: ...]` no fim), sem descartar texto do corpo enviado.
+fn body_matches_with_coord_enrichment(said_body: &str, sent_body: &str) -> bool {
+    let said_body = said_body.trim();
+    let sent_body = sent_body.trim();
+    if said_body == sent_body {
+        return true;
+    }
+    let mut candidate = said_body;
+    for tag in ["[filha-recado]", "[filha]"] {
+        if let Some(after) = candidate.strip_prefix(tag)
+            && (after.is_empty() || after.starts_with(char::is_whitespace))
+        {
+            candidate = after.trim_start();
+            break;
+        }
+    }
+    let Some(suffix) = candidate.strip_prefix(sent_body) else {
+        return false;
+    };
+    if suffix.is_empty() {
+        return true;
+    }
+    let tail = suffix.trim_start();
+    let sep = &suffix[..suffix.len() - tail.len()];
+    if !sep.contains("\n\n") {
+        return false;
+    }
+    is_single_line_coord_footer(tail)
+        || tail
+            .strip_prefix("[regras de coordenação]\n")
+            .and_then(|after_rules| after_rules.rsplit_once('\n'))
+            .is_some_and(|(_, footer)| is_single_line_coord_footer(footer))
+}
+
+fn is_single_line_coord_footer(text: &str) -> bool {
+    text.starts_with("[coord: ") && text.ends_with(']') && !text.contains('\n')
+}
+
+/// O mesmo recado, inclusive com o remetente escrito com ou sem o `home::` do servidor que o recebeu,
+/// e tolerando o enriquecimento da Nova coordenação no lado do pai.
 /// Outro remetente é outro recado, mesmo com o texto igual.
 fn same_message(event_text: &str, sent: &str, home: &str) -> bool {
     let (said, sent) = (event_text.trim(), sent.trim());
@@ -240,7 +281,10 @@ fn same_message(event_text: &str, sent: &str, home: &str) -> bool {
         return true;
     }
     match (split_sender(said), split_sender(sent)) {
-        (Some((a, said_body)), Some((b, sent_body))) => said_body == sent_body && local_name(a, home) == local_name(b, home),
+        (Some((a, said_body)), Some((b, sent_body))) => {
+            body_matches_with_coord_enrichment(said_body, sent_body)
+                && local_name(a, home) == local_name(b, home)
+        }
         _ => false,
     }
 }
@@ -294,7 +338,9 @@ pub(crate) fn report_delivery(response: &[u8], target: &str, out: &mut dyn Write
         let _ = writeln!(err, "erro: resposta ilegível do envio para {target} — não dá para dizer se foi entregue; confira com hangar-send --list");
         return 1;
     };
-    let line = if truthy(result.get("native")) {
+    let line = if truthy(result.get("held")) {
+        format!("guardado -> {target} (tem pergunta aberta ao dono; entra depois que ele responder, não reenvie)")
+    } else if truthy(result.get("native")) {
         format!("entregue agora -> {target} (no socket do Claude dele, entra no meio do turno; retenção ou recusa pela política de lá chega depois como aviso [painel: entrega de recado])")
     } else if truthy(result.get("steered")) {
         format!("entregue agora -> {target}")
@@ -305,4 +351,37 @@ pub(crate) fn report_delivery(response: &[u8], target: &str, out: &mut dyn Write
     };
     let _ = writeln!(out, "{line}");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_message;
+
+    #[test]
+    fn same_message_matches_promoted_child_direct_and_coord_footer() {
+        let sent = "[de: web] ANDAMENTO W1 entregue no commit 6057c794e";
+        let enriched = "[de: web] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e\n\n[regras de coordenação]\n- Regra\n[coord: nenhuma outra filha ativa aqui]";
+        assert!(same_message(enriched, sent, "casa"));
+        assert!(same_message("[de: casa::web] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e\n\n[coord: nenhuma outra filha ativa aqui]", sent, "casa"));
+        assert!(!same_message("[de: outra] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e", sent, "casa"));
+
+        // Conteúdo original que contém `[coord: ...]` continua distinto entre recados diferentes.
+        let msg_a = "[de: web] Resumo\n[coord: caso A]";
+        let msg_b = "[de: web] Resumo\n[coord: caso B]";
+        assert!(!same_message(msg_a, msg_b, "casa"));
+        assert!(!same_message("[de: web] [filha-recado] Resumo\n[coord: caso A]\n\n[coord: nenhuma outra filha ativa aqui]", msg_b, "casa"));
+        assert!(same_message("[de: web] [filha-recado] Resumo\n[coord: caso A]\n\n[coord: nenhuma outra filha ativa aqui]", msg_a, "casa"));
+
+        // Recado enviado com espaço ou quebra de linha no fim continua sendo reconhecido após o enriquecimento.
+        assert!(same_message(
+            "[de: web] [filha-recado] ANDAMENTO W1 \n\n[coord: nenhuma outra filha ativa aqui]",
+            "[de: web] ANDAMENTO W1 ",
+            "casa",
+        ));
+        assert!(same_message(
+            "[de: web] [filha-recado] ANDAMENTO W1\n\n\n[coord: nenhuma outra filha ativa aqui]",
+            "[de: web] ANDAMENTO W1\n",
+            "casa",
+        ));
+    }
 }

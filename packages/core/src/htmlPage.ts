@@ -9,7 +9,9 @@ export type HtmlPageRef = { id: string; title: string; height: number | null; he
 export type PageFetchState = 'loading' | 'ready' | 'error' | 'expired';
 
 const MIN = 80;
-const MAX = 2000;
+const MAX = 4000;
+// Até onde o navegador mostra a página inteira; a WebView do Expo fica no `MAX`.
+export const PAGE_MAX_WEB = 20_000;
 const FALLBACK = 240;
 // Mesma regra do `is_page_call` do nativo.
 export function isHtmlRenderTool(name: string | null | undefined): boolean {
@@ -88,18 +90,30 @@ export function addLivePage(live: readonly LivePage[], next: LivePage): readonly
   return live.some((p) => p.page.id === next.page.id) ? live : [...live, next];
 }
 
-const clamp = (n: number) => Math.min(MAX, Math.max(MIN, Math.round(n)));
+const clamp = (n: number, max: number) => Math.min(max, Math.max(MIN, Math.round(n)));
 
-export function reservedHeight(ref: HtmlPageRef, width: number): number {
+export function reservedHeight(ref: HtmlPageRef, width: number, max = MAX): number {
   const ws = Object.keys(ref.heights).map(Number).filter((w) => ref.heights[String(w)] > 0);
   if (!ws.length) return FALLBACK;
   const near = ws.reduce((a, b) => (Math.abs(b - width) < Math.abs(a - width) ? b : a));
-  return clamp(ref.heights[String(near)]);
+  return clamp(ref.heights[String(near)], max);
 }
 
-export function frameHeight(ref: HtmlPageRef, width: number, reported: number | null): number {
-  const natural = reported ?? reservedHeight(ref, width);
-  return clamp(ref.height != null ? Math.min(ref.height, natural) : natural);
+export function frameHeight(ref: HtmlPageRef, width: number, reported: number | null, max = MAX): number {
+  const natural = reported ?? reservedHeight(ref, width, max);
+  return clamp(ref.height != null ? Math.min(ref.height, natural) : natural, max);
+}
+
+// Página com `100vh` e mais alguma coisa mede sempre um pouco além da moldura: crescer com ela não acaba nunca. Recusa a
+// mesma sobra repetida, só quando foi a moldura que mexeu na altura (`viewport`): conteúdo novo sempre passa.
+export function frameGrowthGuard(): (reported: number, frame: number, viewport: boolean) => boolean {
+  let extra = 0, times = 0;
+  return (reported, frame, viewport) => {
+    const next = reported - frame;
+    times = viewport && next > 0 && next <= 64 && next === extra ? times + 1 : 0;
+    extra = next;
+    return times < 2;
+  };
 }
 
 // `code` é o `detail.code` do corpo JSON da resposta: só o servidor de páginas diz `erro_pagina_expirou`;
@@ -122,13 +136,13 @@ export function pageUrls(base: string, session: string, id: string) {
 
 // As cores-base que o cliente tira do próprio tema; as derivadas (`--card`, `--primary`, `--ring`…) a página calcula
 // delas, e a que o cliente não tem (`--info`, `--chart-5/6`) fica com o padrão do esquema guardado na página.
-const VARS = ['--foreground', '--muted-foreground', '--surface', '--border', '--accent', '--accent-foreground',
+const VARS = ['--background', '--foreground', '--muted-foreground', '--surface', '--border', '--accent', '--accent-foreground',
   '--danger', '--warning', '--success', '--code-background', '--chart-1', '--chart-2', '--chart-3', '--chart-4',
   '--font-sans', '--font-mono'];
 
 // Lê do app (por nome da variável da página) o valor real do tema; vazio fica com o padrão injetado.
 export function themeVariables(get: (name: string) => string): Record<string, string> {
-  const out: Record<string, string> = { '--background': 'transparent' };
+  const out: Record<string, string> = {};
   for (const v of VARS) { const x = get(v).trim(); if (x) out[v] = x; }
   return out;
 }
@@ -220,7 +234,7 @@ export function pageExpandable(ref: HtmlPageRef, state: PageFetchState): boolean
   return !ref.url && state === 'ready';
 }
 
-export type HostMessage = { kind: 'height'; height: number } | { kind: 'link'; url: string } | { kind: 'copy'; text: string };
+export type HostMessage = { kind: 'height'; height: number; viewport: boolean } | { kind: 'link'; url: string } | { kind: 'copy'; text: string };
 
 // A ponte que o servidor injeta segura o envio de formulário na página (`form.submit()` vira nada); a de servidor
 // anterior não, e o envio trocaria a página da moldura por outra. O trecho é o mesmo que o teste do servidor confere
@@ -240,10 +254,10 @@ export function parseHostMessage(data: unknown): HostMessage | null {
     try { d = JSON.parse(d); } catch { return null; }
   }
   if (!d || typeof d !== 'object') return null;
-  const { method, params } = d as { method?: unknown; params?: { height?: unknown; url?: unknown; text?: unknown } };
+  const { method, params } = d as { method?: unknown; params?: { height?: unknown; viewport?: unknown; url?: unknown; text?: unknown } };
   const h = params?.height;
   if (method === 'ui/notifications/size-changed' && typeof h === 'number' && Number.isFinite(h) && h > 0) {
-    return { kind: 'height', height: h };
+    return { kind: 'height', height: h, viewport: params?.viewport === true };
   }
   const url = params?.url;
   if (method === 'ui/open-link' && typeof url === 'string' && /^https?:\/\//i.test(url)) return { kind: 'link', url };

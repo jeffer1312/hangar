@@ -1812,7 +1812,7 @@ async fn text_stored_long_before_the_wake_is_still_delivered() {
     std::fs::write(fx.state.with_extension("keys"),"").unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
     let registry = fx.registry().await;
-    for text in ["antigo","antigo2"] { registry.queue_asleep("s1",&key,text).await.map_err(|e|e.code).unwrap(); }
+    for text in ["antigo","antigo2"] { registry.queue_asleep("s1",&key,text,None).await.map_err(|e|e.code).unwrap(); }
     let path = fx.queue.join(format!("runtime/{key}.json"));
     let mut queued:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&path).unwrap().unwrap()).unwrap();
     for row in queued["rows"].as_array_mut().unwrap() { row["ts"] = json!(now-3600.0); }
@@ -1850,7 +1850,7 @@ async fn queue_panel_on_asleep_changes_the_queue_and_wakes_nothing() {
     asleep_terminal(&fx,&key);
     let registry = fx.registry().await;
     let (_,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
-    for text in ["um","dois"] { registry.queue_asleep("s1",&key,text).await.map_err(|e|e.code).unwrap(); }
+    for text in ["um","dois"] { registry.queue_asleep("s1",&key,text,None).await.map_err(|e|e.code).unwrap(); }
     assert_eq!(registry.write_health("s1").await,Some(true),"o painel da adormecida tem botões");
     let rows = || -> Vec<Value> {
         let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
@@ -1963,7 +1963,7 @@ async fn register_wakes_asleep_with_pending_queue_in_terminal() {
     let key = "c3".repeat(16);
     asleep_terminal(&fx,&key);
     let registry = fx.registry().await;
-    registry.queue_asleep("s1",&key,"oi").await.map_err(|e|e.code).unwrap();
+    registry.queue_asleep("s1",&key,"oi",None).await.map_err(|e|e.code).unwrap();
     registry.clone().register_claude_headless().await;
     until("acordou na subida",||{let registry=registry.clone();async move {
         registry.waking_key("s1").is_none() && registry.terminal_view("s1").await.is_some()}}).await;
@@ -2022,7 +2022,7 @@ async fn a_session_moving_to_another_machine_is_never_raised_here() {
     fx.transcript();
     fx.put_sidecar(json!({"name":"s1","provider":"claude","headless":true,"key":key,"cwd":fx.cwd,"session_id":SID,"permission_mode":"acceptEdits","cano":null}));
     let registry = fx.registry().await;
-    registry.queue_asleep("s1",&key,"antes").await.map_err(|e|e.code).unwrap();
+    registry.queue_asleep("s1",&key,"antes",None).await.map_err(|e|e.code).unwrap();
     let origin = Origin { provider:P::Claude,surface:Sf::Headless,key:key.clone(),cwd:fx.cwd.to_string_lossy().into_owned(),
         git_cwd:fx.cwd.to_string_lossy().into_owned(),repo:None,managed_worktree:false };
     let mut parked = Outgoing::new("m1","s1","casa",origin,"/b",1.0);

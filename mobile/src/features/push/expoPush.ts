@@ -88,12 +88,18 @@ export function pushRegistrationKey(servers: Server[], locale: string): string {
 }
 
 export function openFromNotification(data: unknown, servers: Server[]): void {
-  const d = (data ?? {}) as { server?: unknown; session?: unknown; server_id?: unknown; request_id?: unknown; whatsapp_draft_id?: unknown; assistant_message_id?: unknown };
+  const d = (data ?? {}) as { server?: unknown; session?: unknown; server_id?: unknown; request_id?: unknown; whatsapp_draft_id?: unknown; assistant_message_id?: unknown; bench_run_id?: unknown; night_report_id?: unknown };
   const known = typeof d.server === 'string' && servers.some((s) => s.id === d.server);
   const ownerKnown = typeof d.server_id === 'string' && servers.some((s) => s.id === d.server_id);
   // Aviso do Assistente: abre a conversa dele, começando pela máquina que avisou.
   if (typeof d.assistant_message_id === 'string' && d.assistant_message_id && ownerKnown) {
     router.push({ pathname: '/assistant', params: { server: d.server_id as string } } as never);
+  // Fim da rodada da bancada: a página dela, na máquina que avisou, mostra o resultado e a rodada ativa.
+  } else if (typeof d.bench_run_id === 'string' && d.bench_run_id && ownerKnown) {
+    router.push({ pathname: '/config/bench', params: { server: d.server_id as string } } as never);
+  // Fim do modo noite: o relatório daquela noite, juntado de todas as máquinas.
+  } else if (typeof d.night_report_id === 'string' && d.night_report_id && ownerKnown) {
+    router.push({ pathname: '/night-report', params: { id: d.night_report_id } } as never);
   // Rascunho de WhatsApp: a folha mora na raiz do app, como a do cofre.
   } else if (typeof d.whatsapp_draft_id === 'string' && d.whatsapp_draft_id && ownerKnown) {
     openWhatsAppDraft({ serverId: d.server_id as string, draftId: d.whatsapp_draft_id });

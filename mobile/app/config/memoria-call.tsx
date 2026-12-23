@@ -40,9 +40,10 @@ function Step({ step }: { step: DreamStep }) {
 
 export default function MemoriaCall() {
   // `title` vem da lista, que conhece as partes da sessão ("Conversa 3 · parte 2").
-  const { run, project, n, title } = useLocalSearchParams<{ run?: string; project?: string; n?: string; title?: string }>();
+  const { run, project, n, title, server } = useLocalSearchParams<{ run?: string; project?: string; n?: string; title?: string; server?: string }>();
   const d = useDream();
-  const { dreamer, progress } = d;
+  const { progress } = d;
+  const source = d.serverOf(server);
   const c = useSettingsColors();
   const [call, setCall] = useState<DreamCall | null>(null);
   const [error, setError] = useState('');
@@ -52,16 +53,16 @@ export default function MemoriaCall() {
   // Chamada em andamento relê no máximo a cada 2 s de atividade da rodada; acabada, não muda mais.
   const tick = running && progress && progress.run_id === run ? Math.floor(Date.parse(progress.last_activity_at) / 2000) : null;
   useEffect(() => {
-    if (!dreamer || !run || !project || n === undefined) return;
+    if (!source || !run || !project || n === undefined) return;
     let alive = true;
-    getDreamCall(dreamer, run, project, Number(n))
+    getDreamCall(source, run, project, Number(n))
       .then((r) => { if (alive) { setCall(r); setError(''); } })
       .catch((e: unknown) => { if (alive) setError(`${m.dream_load_error()} · ${dreamFailure(e)}`); });
     return () => { alive = false; };
-  }, [dreamer, run, project, n, attempt, tick]);
+  }, [source, run, project, n, attempt, tick]);
 
   const meta = call?.meta;
-  const failure = run && project && n !== undefined ? error || d.error : m.dream_load_error();
+  const failure = run && project && n !== undefined ? error || (source ? '' : d.error) : m.dream_load_error();
   const header = meta ? [
     dreamModelName(meta.model),
     meta.ended_at ? dreamSpan(Date.parse(meta.ended_at) - Date.parse(meta.started_at)) : m.dream_call_running({ elapsed: dreamSince(meta.started_at) }),
@@ -71,18 +72,18 @@ export default function MemoriaCall() {
   return <Pagina>
     <Stack.Screen options={{ title: title ?? (meta ? dreamCallTitle(dreamCallLabel(meta.label), d.labelOf) : m.dream_calls_title()) }} />
     {failure ? <><Notice text={failure} error /><MachineGroup>
-      <MachineRow title={m.lista_tentar_novamente()} action onPress={() => { if (dreamer) setAttempt((x) => x + 1); else void d.reload(); }} />
+      <MachineRow title={m.lista_tentar_novamente()} action onPress={() => { if (source) setAttempt((x) => x + 1); else void d.reload(); }} />
     </MachineGroup></> : null}
     {!call && !failure ? <InfoNotice text={m.comum_carregando()} /> : null}
     {call && meta ? <>
       <MachineHelp>{header}</MachineHelp>
-      {meta.status === 'failed' && meta.error ? <Notice text={dreamErrorText(meta.error)} error /> : null}
+      {meta.error && (meta.status === 'failed' || meta.error === 'dream_steps_unreadable') ? <Notice text={dreamErrorText(meta.error)} error /> : null}
       <SectionCard>
         <View style={styles.body}>
           {call.steps.map((step, i) => <Step key={i} step={step} />)}
           {running ? <View style={styles.stepLine}><Pulse size={8} /><Text style={[styles.small, { color: c.muted }]}>
             {m.dream_call_running({ elapsed: dreamSince(meta.started_at) })}</Text></View> : null}
-          {!call.steps.length && !running ? <Text style={[styles.small, { color: c.muted }]}>{m.dream_calls_empty()}</Text> : null}
+          {!call.steps.length && !running && meta.error !== 'dream_steps_unreadable' ? <Text style={[styles.small, { color: c.muted }]}>{m.dream_calls_empty()}</Text> : null}
         </View>
       </SectionCard>
       <MachineGroup>

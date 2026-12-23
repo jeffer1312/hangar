@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { addServerWithRollback, getBaseUrl, validarPareamento } from '../lib/auth';
+  import { addServerWithRollback, getBaseUrl, unreadServers, validarPareamento } from '../lib/auth';
   import { getSessions } from '@hangar/core';
   import { focusFirstInvalid } from '../lib/focusCycle';
   import { syncStatus, cachedSyncStatus, register as syncRegister, login as syncLogin } from '../lib/sync';
@@ -13,6 +13,8 @@
     onSyncLogin?: (encKey: CryptoKey) => void | Promise<void>; // sync mode: hydrate the vault before flipping in
   }
   let { onLogin, onSyncLogin }: Props = $props();
+
+  const unreadMachines = unreadServers();
 
   let baseUrl = $state(getBaseUrl() || origemDoProprioServidor());
   // Critério da porta: preenche com a origem SÓ na porta do uvicorn (8765, default). Vite (5173)
@@ -166,6 +168,10 @@
     <div class="app-mark"><HangarIntro size={64} /></div>
     <h1 class="app-name">Hangar</h1>
     <p class="app-tagline">{m.login_tagline()}</p>
+
+    {#each unreadMachines as unread}
+      <p class="error-msg" role="alert">{m.servers_warning_server_unread(unread)}</p>
+    {/each}
 
     {#if syncMode}
       <form onsubmit={doSyncSubmit} class="login-form">
@@ -329,6 +335,8 @@
     border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--accent-dim);
   }
+
+  .login-content > .error-msg { margin-bottom: var(--space-4); }
 
   .error-msg {
     font-size: var(--text-sm);

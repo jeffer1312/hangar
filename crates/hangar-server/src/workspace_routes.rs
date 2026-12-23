@@ -188,8 +188,10 @@ async fn transfer_blocked(st: &Arc<AppState>, name: &str) -> Result<bool, &'stat
     let dirs = st.list.env().dirs.clone().ok_or("sessoes")?;
     let name = name.to_owned();
     tokio::task::spawn_blocking(move || {
-        crate::list::local_transfers::transfers(&rows, &dirs)
-            .map(|(_, blocked)| blocked.contains(&name)).map_err(|_| "transferencia")
+        // O registro ilegível de outra sessão não impede esta; o desta recusa, porque a troca pode estar em curso.
+        let transfers = crate::list::local_transfers::transfers(&rows, &dirs).map_err(|_| "transferencia")?;
+        if transfers.unreadable(&name) { return Err("transferencia"); }
+        Ok(transfers.frozen.contains(&name))
     }).await.map_err(|_| "leitura")?
 }
 

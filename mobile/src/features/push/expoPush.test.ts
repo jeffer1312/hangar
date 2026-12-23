@@ -134,6 +134,22 @@ describe('openFromNotification', () => {
     expect(h.push).toHaveBeenCalledWith({ pathname: '/assistant', params: { server: 'casa' } });
   });
 
+  it('fim da rodada da bancada abre a página da bancada da máquina que avisou', () => {
+    openFromNotification({ server: 'casa', server_id: 'casa', bench_run_id: 'r-1' }, [casa]);
+    expect(h.push).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa' } });
+    h.push.mockReset();
+    openFromNotification({ server: 'outro', server_id: 'outro', bench_run_id: 'r-1' }, [casa]);
+    expect(h.push).toHaveBeenCalledWith('/');
+  });
+
+  it('fim do modo noite abre o relatório daquela noite', () => {
+    openFromNotification({ server: 'casa', server_id: 'casa', night_report_id: 'n-1' }, [casa]);
+    expect(h.push).toHaveBeenCalledWith({ pathname: '/night-report', params: { id: 'n-1' } });
+    h.push.mockReset();
+    openFromNotification({ server: 'outro', server_id: 'outro', night_report_id: 'n-1' }, [casa]);
+    expect(h.push).toHaveBeenCalledWith('/');
+  });
+
   it('rascunho de máquina fora da lista do aparelho não abre folha', () => {
     openWhatsAppDraft(null);
     openFromNotification({ server_id: 'outro', whatsapp_draft_id: 'd1' }, [casa]);

@@ -6,6 +6,7 @@ import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { keptClear, keptGet, keptKey, useKept } from '../../src/features/config/keptState';
 import { ownServers, useServers } from '../../src/stores/servers';
 import { useSessions } from '../../src/stores/sessions';
+import { listedRows } from '../../src/features/bench/listedSessions';
 import { PairAcceptSheet, type PairAcceptTarget } from '../../src/features/pair/PairAcceptSheet';
 import { MachineGroup, MachineListRow, MachineRow, routeLabel } from '../../src/features/machines/MachineRows';
 import { AddMachineSheet, addMachineKey } from '../../src/features/machines/AddMachineSheet';
@@ -29,7 +30,7 @@ export default function Maquinas() {
     if (keptGet(addMachineKey(owner, 'added'), null)) keptClear(addMachineKey(owner, ''));
     setAdding(null);
   };
-  const rows = useSessions((s) => s.rows);
+  const rows = useSessions((s) => listedRows(s.rows));
   const byServer = useSessions((s) => s.byServer);
   // A mesma lista alimenta os pontos de conexão e a escolha de sessão no par externo.
   useEffect(() => useSessions.getState().retain(), []);

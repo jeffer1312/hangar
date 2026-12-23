@@ -3,7 +3,7 @@ import * as Haptics from 'expo-haptics';
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { broadcast, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, relimparDitado, estilosDitado, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED } from '@hangar/core';
+import { broadcast, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, relimparDitado, estilosDitado, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, searchFiles, mentionQueryAt, insertSessionMention, removeSessionMention, type RankedSessionMention } from '@hangar/core';
 import type { CommandInfo, MotivoFim, Provider, QueueEdit, QueuePanel as QueuePanelModel, Server } from '@hangar/core';
 import { ComposerActions, ComposerBox, ComposerInput } from './ComposerField';
 import { DraftSaveError, uploadAttachment, type UploadedFields } from '../stores/attachmentUpload';
@@ -13,7 +13,7 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, sameLifeOwner, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, writeRecoverableDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, joinDrafts, keepRecoverable, mergeAttachments, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { useServers } from '../stores/servers';
 import { useHandsFree } from '../stores/handsFree';
 import { revealOnSend } from '../features/sessions/revealOnSend';
@@ -31,6 +31,8 @@ import { CommandSheet, useSessionCommands } from './CommandSheet';
 import { SessionSettingsButton } from './SessionSettings';
 import { SideQuestionSheet } from './SideQuestionSheet';
 import { SlashSuggest } from './SlashSuggest';
+import { SessionMentionSuggest, useSessionMentionCandidates, type FileMentionState } from './SessionMentionSuggest';
+import { useIdentities } from '../features/pair/identities';
 import { QueuePanel } from './QueuePanel';
 import { useReducedMotion } from 'react-native-reanimated';
 import { flightRoute } from './SendFlight';
@@ -43,10 +45,11 @@ import { AttachSheet } from '../ui/AttachSheet';
 import { AttachmentPreview } from '../ui/AttachmentPreview';
 import { ContextRefTray } from '../ui/ContextRefTray';
 import { CiteReplyModal } from './CiteReplyModal';
+import { OwnerAskBox, ownerAskOf } from './OwnerAskBox';
 import { useComposerSend } from './composerSend';
 import { ensureAiConsent, hasAiConsent, subscribeAiConsent } from '../features/aiConsent/aiConsent';
 import { composeWithContextRefs, refsForMessage, splitContextRefs } from '@hangar/core';
-import { contextRefsKey, contextRefsSnapshot, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
+import { addSessionContextRef, contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
 
 interface Props {
@@ -85,13 +88,9 @@ function composeForSend(typed: string, refs: readonly DraftContextRef[], attachm
 
 // O tamanho é só da prévia: fora do disco, para a comparação com o guardado não ver diferença.
 const toDraftAttachments = (list: readonly PendingAttach[]): DraftAttachment[] => list.map(({ size: _size, ...a }) => a);
-const mergeAttachments = (a: readonly DraftAttachment[], b: readonly DraftAttachment[]) =>
-  [...a, ...b.filter((x) => !a.some((y) => y.uri === x.uri))];
 // O caminho que o upload em segundo plano grava não é mudança da pessoa nos anexos.
 const sameAttachments = (a: readonly DraftAttachment[], b: readonly DraftAttachment[]) =>
   JSON.stringify(a.map(withoutUpload)) === JSON.stringify(b.map(withoutUpload));
-const mergeRecordings = (a: ConversationDraft['recordings'] = [], b: ConversationDraft['recordings'] = []) =>
-  [...a, ...b.filter((recording) => !a.some((existing) => existing.id === recording.id))];
 
 // O campo é só um `/nome` sendo digitado (nem argumento nem outro texto): é ele que o comando
 // escolhido substitui por inteiro. Espaço no fim não conta: a lista abre com o cursor antes dele.
@@ -127,20 +126,6 @@ function loadDraft(serverId: string, name: string, transcript: string | null, li
     // Com o antigo ainda só na chave principal, gravar o texto novo o apagaria.
     return { draft: resolved.draft, recoverable: null, dictation: null, issue: e instanceof Error ? e.message : m.draft_read_error(), blocked: true };
   }
-}
-
-const joinDrafts = (before: string, after: string) => (before.trim() && after.trim() ? `${before}\n${after}` : before.trim() ? before : after);
-
-// Guarda o antigo antes de a sessão recriada gravar; um pendente de outra recriação é somado, nunca trocado.
-function keepRecoverable(serverId: string, name: string, old: ConversationDraft): ConversationDraft {
-  const pending = readRecoverableDraft(serverId, name);
-  // Sem transcript, duas sessões podem ter a mesma revisão: só a vida separa o pendente desta do da outra.
-  if (pending && pending.transcript === old.transcript && pending.revision === old.revision
-    && (old.transcript !== null || sameLifeOwner(pending.life, old.life))) return pending;
-  const value = pending ? { ...old, text: joinDrafts(pending.text, old.text), attachments: mergeAttachments(pending.attachments, old.attachments),
-    recordings: mergeRecordings(pending.recordings, old.recordings) } : old;
-  writeRecoverableDraft(serverId, name, value);
-  return value;
 }
 
 const VERSION_KEYS = ['cru', 'limpar', 'prosa', 'briefing'];
@@ -224,6 +209,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     return byServer?.find((x) => x.name === name)?.pair_peers ?? s.rows.find((x) => x.name === name)?.pair_peers ?? null;
   });
   const pairPeersKey = pairPeers?.join('\u0000') ?? '';
+  const ownerAsked = useSessions((s) => {
+    const ask = ownerAskOf(s, serverId, name);
+    return ask ? (ask.replies?.length ? 'replies' : 'text') : null;
+  });
   const isCodex = provider === 'codex';
   const isClaude = !provider || provider === 'claude';
   const isAgy = provider === 'antigravity';
@@ -781,6 +770,24 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     throw new Error(issue?.message ?? (current.phase === 'created'
       ? m.composer_falha_envio() : m.nova_conversa_envio_incerto()));
   }, [serverId, name, firstInputId, draft, chat, persistText, deliveryTiming, sendToPair, pairPeers]);
+
+  // Só a resposta pronta sai: o rascunho e os anexos do campo ficam onde estão.
+  const answerOwnerAsk = useCallback(async (reply: string): Promise<boolean> => {
+    if (sendingRef.current || isSubmitting(origin.serverId, origin.name)) return false;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      await sendText(reply, undefined, true);
+      setError('');
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : m.composer_falha_envio());
+      return false;
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }, [sendText, origin]);
 
   const handleSend = useCallback(async (voiceReady = false) => {
     if (voiceReady && (chat.use.getState().queueEdit || submissionBlocksSend || sendingRef.current || sending || uploading
@@ -1484,6 +1491,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     }
     return true;
   };
+  const showSubmissionCard = !!submission && submission.status !== 'sending' && !sending && !isSubmitting(origin.serverId, origin.name) && !editing;
   const canSend = (hasContent || voiceActive) && !micStarting && !waitingVoiceSend && !sending && !uploading && !readBlocked && !submissionBlocksSend;
   const showTextSteer = state === 'working' && (isCodex || isAgy || (isClaude && headless))
     && (!!text.trim() || voiceActive) && !text.trimStart().startsWith('/') && !editing && !(sendToPair && pairPeers?.length);
@@ -1604,18 +1612,102 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setSelection({ start: cursor, end: cursor });
   }, [persistText]);
 
+  // ── Menção `@` unificada (sessões vivas + arquivos do projeto) ──
+  const mentionMatch = useMemo(() => (slashToken || editing ? null : mentionQueryAt(text, caretPos)), [slashToken, editing, text, caretPos]);
+  const mentionQuery = mentionMatch?.query ?? null;
+  const allServers = useServers((s) => s.servers);
+  const hostServer = useMemo(() => allServers.find((x) => x.id === serverId) ?? null, [allServers, serverId]);
+  const { identities: mentionIdentities } = useIdentities(mentionQuery !== null ? allServers : []);
+  const { sessions: mentionSessions, offlineMachines: mentionOffline, loading: mentionSessionsLoading } = useSessionMentionCandidates({
+    hostServerId: serverId,
+    identities: mentionIdentities,
+    excludeSessionName: name,
+    allowRemote: !hostServer?.invite,
+    query: mentionQuery,
+  });
+  const [fileMentions, setFileMentions] = useState<FileMentionState>({ paths: [], loading: false, error: '' });
+  useEffect(() => {
+    const q = mentionQuery?.trim() ?? '';
+    if (mentionQuery === null || !q || !hostServer) {
+      setFileMentions({ paths: [], loading: false, error: '' });
+      return;
+    }
+    let cancelled = false;
+    setFileMentions((prev) => ({ ...prev, loading: true, error: '' }));
+    const timer = setTimeout(() => {
+      searchFiles(name, q, 'names', hostServer)
+        .then((res) => {
+          if (cancelled) return;
+          const paths = (res.hits ?? []).slice(0, 8).map((h) => h.path);
+          setFileMentions({ paths, loading: false, error: '' });
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setFileMentions({ paths: [], loading: false, error: formataErro(err) ?? '' });
+        });
+    }, 150);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [mentionQuery, hostServer, name]);
+
+  const pickSessionMention = useCallback((candidate: RankedSessionMention) => {
+    if (!mentionMatch) return;
+    const existing = contextRefsSnapshot(refsKey)
+      .filter((r): r is Extract<DraftContextRef, { kind: 'session' }> => r.kind === 'session')
+      .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
+    const inserted = insertSessionMention(textRef.current, mentionMatch, candidate, existing);
+    if (inserted.limited || !inserted.mention) return;
+    replaceText(inserted.text, inserted.cursor);
+    addSessionContextRef(refsKey, {
+      kind: 'session',
+      target: candidate.target,
+      name: candidate.name,
+      machine: candidate.machine ?? '',
+      machineLabel: inserted.mention.machine_label ?? '',
+      token: inserted.mention.token,
+      comment: '',
+    });
+  }, [mentionMatch, refsKey, replaceText]);
+
+  const pickFileMention = useCallback((path: string) => {
+    if (!mentionMatch) return;
+    const token = path.includes(' ') ? `@"${path}"` : `@${path}`;
+    const current = textRef.current;
+    const after = current.slice(mentionMatch.end);
+    const insert = after.startsWith(' ') ? token : `${token} `;
+    const next = `${current.slice(0, mentionMatch.start)}${insert}${after}`;
+    replaceText(next, mentionMatch.start + insert.length + (after.startsWith(' ') ? 1 : 0));
+  }, [mentionMatch, replaceText]);
+
+  const removeSessionToken = useCallback((token: string) => {
+    if (!token) return;
+    const all = contextRefsSnapshot(refsKey)
+      .filter((r): r is Extract<DraftContextRef, { kind: 'session' }> => r.kind === 'session' && Boolean(r.token))
+      .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
+    const target = all.find((m) => m.token === token)?.target ?? token;
+    const list = all.some((m) => m.target === target) ? all : [...all, { token, target, name: target, machine: null, machine_label: null }];
+    const next = removeSessionMention(textRef.current, list, target).text;
+    if (next !== textRef.current) replaceText(next, next.length);
+  }, [refsKey, replaceText]);
+
   // Toda saída da edição devolve o campo aqui (o store não alcança o campo): o texto que a saída deixou em
-  // `queueEditExit` ou, sem ele, o rascunho de antes dela.
+  // `queueEditExit` ou, sem ele, o rascunho de antes dela. A reconciliação de menções da bandeja fica suspensa
+  // durante a edição da fila e só roda depois que o campo volta a representar o rascunho.
   const lastEditRef = useRef<QueueEdit | null>(null);
   useEffect(() => {
     const prev = lastEditRef.current;
     lastEditRef.current = queueEdit;
-    if (!prev || queueEdit) return;
-    const exit = chat.use.getState().queueEditExit;
-    if (exit !== null) chat.use.setState({ queueEditExit: null });
-    const next = exit ?? prev.savedDraft;
-    replaceText(next, next.length);
-  }, [queueEdit, replaceText, chat]);
+    if (prev && !queueEdit) {
+      const exit = chat.use.getState().queueEditExit;
+      if (exit !== null) chat.use.setState({ queueEditExit: null });
+      const next = exit ?? prev.savedDraft;
+      replaceText(next, next.length);
+      reconcileSessionContextRefs(refsKey, next);
+      return;
+    }
+    if (!queueEdit) {
+      reconcileSessionContextRefs(refsKey, text);
+    }
+  }, [queueEdit, replaceText, chat, refsKey, text]);
 
   // A mensagem saiu da fila durante a edição (entregue, orientada ou apagada noutro aparelho).
   useEffect(() => {
@@ -1837,6 +1929,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       value={text}
       onChangeText={handleInputChangeText}
       placeholder={busyVoice ? m.composer_transcrevendo_audio()
+        : ownerAsked ? (ownerAsked === 'replies' ? m.owner_ask_or_write() : m.owner_ask_write())
         : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
       onKeyPress={handleKeyPress}
       selection={selection}
@@ -1930,7 +2023,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         </View>
       ) : null}
 
-      {error && (!dictation || busyVoice || editing || error !== dictationMessage) ? (
+      {error && (!dictation || busyVoice || editing || error !== dictationMessage) && !(showSubmissionCard && error === m.chat_envio_incerto()) ? (
         <View style={styles.errorRow}>
           <Text style={[styles.error, { color: theme.tokens.status.error }]} accessibilityRole="alert" accessibilityLiveRegion="assertive">{error}</Text>
           {failed ? (
@@ -1953,24 +2046,24 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       ) : null}
 
       {/* Em voo a mensagem já aparece no painel "Na fila": aqui só o resultado que pede ação. */}
-      {submission && submission.status !== 'sending' && !sending && !isSubmitting(origin.serverId, origin.name) && !editing ? (
-        <View style={styles.undoRow}>
-          <Text style={[styles.hint, styles.recoverText, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">
+      {showSubmissionCard && submission ? (
+        <View style={styles.submissionCard}>
+          <Text style={[styles.hint, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">
             {submission.status === 'rejected' ? m.composer_submission_rejected() : m.chat_envio_incerto()}
           </Text>
-          <Pressable onPress={handleRecoverSubmission} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-            <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
-          </Pressable>
-          {submission.status === 'unknown' ? (
-            <Pressable onPress={chat.retry} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-              <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_submission_check()}</Text>
+          <View style={styles.submissionActions}>
+            <Pressable onPress={handleRecoverSubmission} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+              <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
             </Pressable>
-          ) : null}
-          {submission.status === 'unknown' ? (
-            <Pressable onPress={handleSubmissionArrived} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-              <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_submission_arrived()}</Text>
-            </Pressable>
-          ) : null}
+            {submission.status === 'unknown' ? (<>
+              <Pressable onPress={chat.retry} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+                <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_submission_check()}</Text>
+              </Pressable>
+              <Pressable onPress={handleSubmissionArrived} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+                <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_submission_arrived()}</Text>
+              </Pressable>
+            </>) : null}
+          </View>
         </View>
       ) : null}
 
@@ -2027,7 +2120,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   return (
     <>
-    <ComposerBox focused={focado} footer={actions} field={field} below={below} recording={gravando}>
+    <ComposerBox focused={focado || !!ownerAsked} footer={actions} field={field} below={below} recording={gravando}>
+        <OwnerAskBox serverId={serverId} name={name} disabled={sending || uploading || editing || readBlocked || submissionBlocksSend} onReply={answerOwnerAsk} />
         {/* Faixa de cima da caixa: o que espera a vez no Hangar e as ações por mensagem. */}
         <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)}
           editingId={queueEdit?.entryId ?? null} busy={queueBusy}
@@ -2096,7 +2190,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         ) : null}
 
         {refs.length && !editing ? (
-          <ContextRefTray refs={refs} draftKey={refsKey} disabled={sending} />
+          <ContextRefTray refs={refs} draftKey={refsKey} disabled={sending} onRemoveSessionToken={removeSessionToken} />
         ) : null}
         {/* "Finalizar" leva ao campo depois que o modal sai da tela: focado antes, o iOS ignora. No
             Android o teclado só abre quando a janela do modal já devolveu o foco; antes disso o campo
@@ -2118,6 +2212,15 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         ) : null}
 
 
+        <SessionMentionSuggest
+          query={mentionQuery}
+          sessions={mentionSessions}
+          loading={mentionSessionsLoading}
+          offlineMachines={mentionOffline}
+          files={fileMentions}
+          onPickSession={pickSessionMention}
+          onPickFile={pickFileMention}
+        />
         <SlashSuggest matches={suggestions} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
     </ComposerBox>
@@ -2195,6 +2298,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   recoverText: {
     flex: 1,
+  },
+  submissionCard: {
+    gap: theme.base.space[2],
+  },
+  submissionActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.base.space[2],
   },
   undoBtn: {
     minWidth: 44,

@@ -286,10 +286,7 @@ export default function UsageLogPage() {
   };
 
   const header = (
-    <PageHeader
-      title={m.native_settings_page_diary()}
-      subtitle={m.native_settings_diary_lead({ server: server?.label ?? '' })}
-    />
+    <PageHeader subtitle={m.native_settings_diary_lead({ server: server?.label ?? '' })} />
   );
   if (!server) return <Pagina>{header}<InfoNotice text={m.native_settings_offline()} /></Pagina>;
 

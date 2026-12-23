@@ -125,6 +125,12 @@ impl Store {
         out
     }
 
+    pub fn any_active(&self) -> bool { self.stems().iter().any(|stem| self.get(stem).is_some_and(|d| is_active(&d))) }
+
+    pub fn any_chain(&self) -> bool {
+        std::fs::read_dir(self.chain_dir()).is_ok_and(|dir| dir.flatten().any(|e| e.path().extension().is_some_and(|x| x == "json")))
+    }
+
     pub fn chain(&self, name: &str) -> Option<Loop> { read_object(&self.chain_file(name)) }
 
     pub fn set_chain(&self, name: &str, target: &str, text: &str) -> io::Result<()> {

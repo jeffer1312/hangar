@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Pressable, Text, View, useWindowDimensions } from 'react-native';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Pressable, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { useReducedMotion } from 'react-native-reanimated';
@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import { ASSISTANT_VIDEO_URL, ASSISTANT_VIDEO_YOUTUBE, MEMORY_VIDEO_URL, MEMORY_VIDEO_YOUTUBE, type UpdateNewsVideo } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
+import { useOnScreen } from '../../ui/onScreen';
 import { LightboxModal } from '../attachments/LightboxModal';
 import { useAssistantVideoSeen, useMemoryVideoSeen } from '../privateMemory/memoryVideoSeen';
 import { useVoiceAudioState } from '../voice/audioSession';
@@ -47,33 +48,13 @@ export function useVideoOpener(): { open: (video: PlayableVideo) => void; modal:
   return { open, modal: <LightboxModal media={media} onClose={() => setVideo(null)} /> };
 }
 
-/** A lista que rola avisa cada passo; a prévia mede se continua à vista. Sem quem avise, ela se dá por visível. */
-export const ScrollWatch = createContext<{ subscribe: (check: () => void) => () => void } | null>(null);
-
-export function useScrollWatch() {
-  const subs = useRef(new Set<() => void>());
-  const value = useMemo(() => ({
-    subscribe(check: () => void) { subs.current.add(check); return () => { subs.current.delete(check); }; },
-  }), []);
-  const onScroll = useCallback(() => { subs.current.forEach((check) => check()); }, []);
-  return { value, onScroll };
-}
-
 /** A prévia do vídeo no lugar da animação do cartão: sem som, em laço, pausada fora da tela ou com o visor aberto; com
  *  "reduzir movimento" fica a capa com o play. O toque abre o vídeo com som. */
 export function NewsVideo({ video, title }: { video: UpdateNewsVideo; title: string }) {
   const { theme } = useUnistyles();
   const still = useReducedMotion();
   const opener = useVideoOpener();
-  const ref = useRef<View>(null);
-  const watch = useContext(ScrollWatch);
-  const { height: screen } = useWindowDimensions();
-  const [visible, setVisible] = useState(true);
-  // Pelo menos 15% à vista, como no mock. Antes do primeiro layout não há medida: continua como estava.
-  const measure = useCallback(() => ref.current?.measureInWindow((_x, y, _w, h) => {
-    if (h > 0) setVisible(Math.min(y + h, screen) - Math.max(y, 0) >= h * 0.15);
-  }), [screen]);
-  useEffect(() => (watch ? watch.subscribe(measure) : undefined), [watch, measure]);
+  const { ref, onLayout, visible } = useOnScreen();
   const player = useVideoPlayer(still ? null : video.preview, (p) => {
     p.muted = true;
     p.loop = true;
@@ -87,7 +68,7 @@ export function NewsVideo({ video, title }: { video: UpdateNewsVideo; title: str
   const length = video.duration;
   return (
     <>
-      <Pressable ref={ref} onLayout={watch ? measure : undefined} onPress={() => opener.open({ url: video.url, title, duration: length })}
+      <Pressable ref={ref} onLayout={onLayout} onPress={() => opener.open({ url: video.url, title, duration: length })}
         accessibilityRole="button" accessibilityLabel={m.update_news_video_watch_label({ title, length })}
         style={({ pressed }) => [styles.frame, pressed && !still && styles.pressed]}>
         <Image source={{ uri: video.poster }} style={StyleSheet.absoluteFill} contentFit="cover" accessible={false} />

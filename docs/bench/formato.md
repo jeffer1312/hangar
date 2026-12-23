@@ -27,6 +27,9 @@ Todo arquivo TOML recusa campo desconhecido. `format = 1` é obrigatório no `su
   runs/<run_id>/run.json            rodada: suíte (caminho + commit), casos, categoria, competidores, ambiente, repeat,
                                     versões, estimativa e a cota de 7 dias das contas (começo e fim)
   runs/<run_id>/events.jsonl        um evento por fase, em append
+  runs/<run_id>/service.json        só na rodada começada pelo servidor (/api/bench): estado, motivo, request_id,
+                                    retomadas da subida e o gasto das tentativas cortadas no meio
+  active.json                       a rodada que o servidor está rodando; na subida, ela é retomada
   runs/<run_id>/exec/<exec_id>/     prompt.md, reply.md, diff.patch, junit.xml, grade.log, record.json; harness/ (o
                                     CODEX_HOME da execução isolada, com o transcript dela)
 
@@ -133,6 +136,14 @@ Antigravity sem Fast ignoram o `default`.
 
 O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids só diferem nisso (`opus-4.5` e
 `opus-4-5`) abririam a mesma sessão, e o arquivo é recusado com o erro citando os dois.
+
+Trocar o modelo, a conta ou o esforço de um agente na Nova comparação pede o competidor daquela combinação
+(`POST /api/bench/competitors/variant`): o servidor devolve o que já existe ou cria um com `auto = true` e o nome do
+modelo, somando esforço, conta ou número quando o nome já está em uso. Ao criar, saem do arquivo os `auto = true` que
+nunca entraram numa rodada e que o rascunho não usa; competidor escrito à mão nunca sai por aí. As rotas
+`POST` e `DELETE /api/bench/competitors` criam um com nome escolhido e tiram o que nunca rodou; nome ou combinação
+repetida é recusado. O arquivo muda por bloco `[[competitor]]`, e os comentários dos outros blocos ficam. Na primeira
+gravação, o arquivo de antes fica copiado em `competitors.toml.original`.
 
 ## record.json (uma execução)
 
@@ -291,9 +302,13 @@ Sem repetição, a saída do placar não muda.
 
 ## events.jsonl
 
-Um evento por linha, em append, com a chave `event`: `copy_ready` (com `base_sha`), `session_opened`, `agent_done`,
-`session_closed`, `graded`, `recorded`, `failed`, cada um com `exec_id` e `ts` e campos da fase (`session`, `result`,
-`phase`, `error`, `outcome`, `score`). A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
+Um evento por linha, em append, com a chave `event`: `copy_ready` (com `base_sha`), `session_opened`,
+`transcript_found`, `agent_done`, `session_closed`, `graded`, `recorded`, `failed`, `start_failed`, cada um com `exec_id` e `ts` e
+campos da fase (`session`, `result`, `phase`, `error`, `outcome`, `score`). O `session_opened` leva o `transcript` que
+a abertura devolveu; quando o caminho só aparece depois, vem um `transcript_found` à parte, também com `transcript`,
+que vale para a tentativa aberta por último. O `start_failed` (com `error`) é o agente que não chegou a iniciar: a
+execução volta para a fila, sem registro nem nota. Com `spent` verdadeiro a conversa já tinha uso, e a tentativa conta no
+teto e no custo da rodada pelo `usd` (nulo sem preço). A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
 só as execuções sem `recorded`. Evento que não grava não para a rodada (o `record.json` é a fonte), mas ela
 termina com saída 1 e um aviso com quantos se perderam: sem `recorded` o `--resume` refaz a execução, e sem
 `session_closed` pode deixar de fechar a sessão.
@@ -319,3 +334,37 @@ famílias pela regex `family` do `generator.toml` e grava o curinga, que o `--va
 Id da solução que não aparece na partida (erro de coleta: o arquivo de teste importa o que a tarefa cria e nem
 carrega) faz o `--validate` rodar de novo a cópia da partida com os testes como eram antes da tarefa, se algum arquivo
 de teste já existia nela; o arquivo de teste que a tarefa cria entra vazio. O teste que passava nela já existia e vai para `passing`, não para `new`.
+
+## Rodada pelo servidor (`/api/bench`)
+
+O servidor roda uma rodada por vez, numa tarefa própria: a tela só começa, acompanha e pede para parar. O
+`service.json` da rodada guarda `state` (`running`, `stopping`, `interrupted`, `stopped`, `done`), `error`,
+`request_id` (o mesmo pedido devolve a mesma rodada), `auto_resumes` e `recorded_at_resume`, `lost` (o gasto de
+cada tentativa que abriu sessão e não chegou ao registro: lido do transcript dela ou, sem ele, o previsto) e
+`capped` (parou pelo teto).
+
+- Na subida, a rodada do `active.json` volta pelo caminho do `--resume`. Não volta, e fica `interrupted` com o
+  motivo, quando a retomada falha, quando o servidor caiu de novo depois de uma retomada automática sem nenhuma
+  execução nova registrada, ou quando o gasto até aqui (registros mais `lost`) já chegou ao `max_usd` do `run.json`
+  ou passaria dele com o previsto para o que falta. Continuar passa pela mesma conta do teto.
+- Durante a rodada, antes de abrir cada execução, o mesmo gasto (registros mais `lost`) que chegou ao `max_usd`
+  para a fila: as que já rodam terminam e a rodada fica `interrupted` com "teto de US$ X atingido" e `capped`.
+  O `POST runs/{id}/continue` aceita `{max_usd}`, gravado no `run.json` antes da conta; sem corpo, o teto fica.
+- `GET overview` traz `interrupted`: a rodada mais nova, quando está interrompida (nenhuma outra a seguiu). Ela não é
+  `active`: a tela a mostra no Resultado com o Continuar. O `RunSummary` traz `max_usd` e `capped`.
+- `available` no `GET overview` e no evento `bench` da lista ao vivo: a bancada já tem uso no servidor (alguma
+  rodada com `run.json`, o `competitors.toml` da pasta da bancada ou o `draft.json` com `suite` na Nova rodada ou
+  no Escrever caso). Só olha o disco, sem montar placar; sem ele, os apps escondem a página e a novidade sai da lista.
+- Rodada sem `service.json` (a do terminal) aparece como `done` com tudo registrado e `interrupted` faltando
+  execução; com a trava de outro processo vivo, `running`.
+- `draft.json` (na pasta da bancada): o rascunho único da Nova rodada e do Escrever caso, com `revision` (o `PUT`
+  com a versão velha recebe 409 e a de agora) e o `request_id` da próxima rodada, que só muda depois que ela
+  começou.
+- `holdout` no pedido: um terço dos casos (para baixo; pede ao menos 3) vira a prova final escondida. O
+  `run.json` grava `holdout: {seed, cases}`; a mesma semente e os mesmos casos refazem a mesma divisão. Esses casos
+  ficam fora do placar, do veredito e das listas por caso do `GET runs/{id}`, que traz só `holdout: {cases,
+  competitors: [{id, name, mean_pct, graded, executions}]}`; o detalhe de uma execução escondida responde 403.
+- A estimativa (`POST estimate`) soma, além do custo, o tempo médio de agente das execuções com nota de cada
+  competidor no caso (ou do mesmo modelo) mais o preparo e a nota medidos nos eventos (`copy_ready` até `recorded`,
+  menos o agente), dividido pelo paralelismo; e estima a semana de cada conta pelos pontos por US$ que
+  `quota.start`/`quota.end` mediram nas rodadas anteriores dela (sem rodada assim, nulo).

@@ -4,6 +4,8 @@ mod video;
 pub(crate) use video::{ICON_PLAY, NewsVideo, hosted_media, slot as video_slot};
 
 mod account_tags;
+mod agent_call;
+mod agent_number;
 mod api_keys;
 mod assistant;
 mod agy_account;
@@ -13,6 +15,7 @@ mod agy_terms;
 mod antigravity;
 mod auto_continue;
 mod auto_report;
+mod bench;
 mod browser_downloads;
 mod browser_popout;
 mod visual_page;
@@ -25,6 +28,7 @@ mod central_widgets;
 mod claude_notices;
 mod cliproxy_wizard;
 mod notice_actions;
+mod new_coordination;
 mod codex_activity;
 mod code_comments;
 mod compact_idle;
@@ -111,6 +115,10 @@ mod work_review;
 mod whatsapp_readonly;
 mod whatsapp_draft;
 mod week_limit;
+mod costs_renewal;
+mod costs_limit;
+mod night_mode;
+mod working_orb;
 
 use std::{cell::Cell, time::{Duration, Instant}};
 use gpui_kit::*;
@@ -142,6 +150,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
     match name {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
+        "custos-desde-renovacao" => Some(costs_renewal::render),
+        "custos-limite-contas" => Some(costs_limit::render),
         "historico-compositor" => Some(composer_history::render),
         "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
@@ -251,7 +261,13 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "api-keys" => Some(api_keys::render),
         "aviso-login-vencendo" => Some(login_expiring::render),
         "assistente" => Some(assistant::render),
+        "numero-de-agente" => Some(agent_number::render),
+        "ligacao-do-assistente" => Some(agent_call::render),
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
+        "bancada-de-agentes" => Some(bench::render),
+        "nova-coordenacao" => Some(new_coordination::render),
+        "modo-noite" => Some(night_mode::render),
+        "bolinha-do-trabalho" => Some(working_orb::render),
         _ => None,
     }
 }

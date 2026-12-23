@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { agruparConversa, entraNoPensamento, htmlPageFromResult, parseVisualPair, type ChatEvent, type VisualPair } from '@hangar/core';
 import { foldConversation, summaryTitle, foldTitle } from './tools/fold';
-import { placeVisualRows, projectConversation, type ConversationProjection, type ProjectionInput } from './conversationProjection';
+import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ProjectionInput } from './conversationProjection';
 
 const tool = (id: string, name = 'Bash', input = {}): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: name, tool_input: input });
 const result = (id: string, text = 'ok', error = false): ChatEvent => ({ id: `r-${id}`, kind: 'tool_result', tool_use_id: id, result: text, is_error: error });
@@ -20,7 +20,7 @@ describe.each([[true, false], [false, false], [false, true]])('contrato do agrup
   it.each(['nada', 'busca', 'tudo'] as const)('preserva cada prefixo com preferência %s', (pref) => {
     const events: ChatEvent[] = [
       message('a'), { id: 'thought', kind: 'thinking', text: 'reason' }, tool('load', 'ToolSearch'),
-      tool('search', 'WebSearch'), tool('t1'), tool('t2'), tool('t3'),
+      tool('search', 'WebSearch'), { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('t1'), tool('t2'), tool('t3'),
       tool('agent', 'Agent'), tool('html', 'mcp__hangar__html_render'), tool('read', 'Read'),
       pageResult('html'), message('b'), tool('after'), result('t2', 'failed', true),
     ];
@@ -35,6 +35,25 @@ describe.each([[true, false], [false, false], [false, true]])('contrato do agrup
       for (const row of state.data) if (row.type === 'fold') expect(summaryTitle(row.summary!)).toBe(foldTitle(row.parts));
     }
   });
+});
+
+it('tira a resposta interna lendo só a cauda e relê tudo quando o meio muda', () => {
+  const internal: ChatEvent = { id: 'internal', kind: 'assistant_msg', text: '[coord-interno] conferido' };
+  const filter = internalReplyFilter();
+  const first = [message('a')];
+  expect(filter(first, 0)).toBe(first);
+  const second = [...first, internal];
+  expect(filter(second, 0)).toEqual(first);
+  expect(filter([...second, message('b')], 0).map((ev) => ev.id)).toEqual(['a', 'b']);
+  expect(filter([message('older'), ...second], 1).map((ev) => ev.id)).toEqual(['older', 'a']);
+});
+
+it('a frase de andamento do Claude fica aberta, fora do trecho recolhido', () => {
+  const events: ChatEvent[] = [
+    { id: 'thought', kind: 'thinking', text: 'reason' }, { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('one'),
+  ];
+  const rows = projectConversation(null, input(events)).data;
+  expect(rows.map((row) => row.type === 'fold' ? row.parts.map((p) => p.id) : row.id)).toEqual([['thought'], 'update', ['one']]);
 });
 
 it('Claude Desktop agrupa sequência de uma chamada e o Agent corta o grupo', () => {

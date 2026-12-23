@@ -58,6 +58,7 @@ impl ClaudeModel {
         let mut stop = super::progress::STOP.subscribe();
         let spec = Spec {
             model: call.model,
+            effort: call.effort,
             input: Input::Text(&call.prompt),
             workdir: call.workdir,
             budget_usd: Some(call.budget_usd),
@@ -116,6 +117,8 @@ impl Turn {
 /// Parar e a árvore morta no fim são os mesmos.
 pub struct Spec<'a> {
     pub model: &'a str,
+    /// `--effort`; `None` usa o esforço padrão do modelo no Claude CLI.
+    pub effort: Option<&'a str>,
     pub input: Input<'a>,
     pub workdir: &'a Path,
     /// `--max-budget-usd`; `None` roda sem teto em dólar.
@@ -145,6 +148,9 @@ pub async fn run(
     // `stream-json` (que exige `--verbose`) solta cada passo na hora; a última linha é a mesma do `json`.
     command
         .args(["-p", "--model", spec.model, "--output-format", "stream-json", "--verbose"]);
+    if let Some(effort) = spec.effort {
+        command.args(["--effort", effort]);
+    }
     if let Some(budget) = spec.budget_usd {
         command.arg("--max-budget-usd").arg(format!("{budget:.4}"));
     }

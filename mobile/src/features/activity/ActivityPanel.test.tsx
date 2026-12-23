@@ -256,7 +256,7 @@ it('■ fica fora do convidado só de leitura e do Codex', async () => {
     shells: [{ id: 'call-sh', command: 'npm run dev', rotulo: 'npm run dev', running: true, taskId: 'bg1' }] };
   const { useSessions } = await import('../../stores/sessions');
   const before = useSessions.getState().rows;
-  for (const row of [{ provider: 'codex' }, { provider: 'claude', guest_kind: 'pair' }]) {
+  for (const row of [{ provider: 'codex' }, { provider: 'claude', guest_kind: 'pair' }, { provider: 'claude', bench_env: 'clean' }]) {
     useSessions.setState({ rows: [{ serverId: 'a', name: 'sess', ...row }] as never });
     try {
       const el = await mount();

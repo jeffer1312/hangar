@@ -1,6 +1,6 @@
 //! Seletor de pasta da máquina onde a sessão vai nascer: raízes, busca numa raiz ou em todas, navegação por migalhas,
-//! cópias (worktrees) sob o repositório, recentes, caminho digitado e "Pasta do computador". A nova sessão e o aceite de
-//! par usam o mesmo; quem o mostra decide o que fazer com a pasta pelos eventos.
+//! cópias (worktrees) sob o repositório, recentes, caminho digitado e "Pasta do computador". A nova sessão, o aceite de
+//! par e as pastas de projetos do Sonho usam o mesmo; quem o mostra decide o que fazer com a pasta pelos eventos.
 use super::*;
 use super::chrome::Skeleton;
 use super::create::{alert, choice, line_button, muted, recents, soft_choice};
@@ -291,6 +291,8 @@ pub(super) struct FolderPicker {
     pub(super) pick_root: bool,
     /// A raiz escolhida vira a lembrada neste aparelho; no aceite de par não, para não mudar a próxima nova sessão.
     pub(super) remember_roots: bool,
+    /// "Usar esta pasta" também na raiz: nas pastas de projetos do Sonho a raiz costuma ser a própria escolha.
+    pub(super) use_root: bool,
     /// O Enter atual é repetição de tecla segurada: só a primeira pressão escolhe ou segue.
     pub(super) enter_repeat: bool,
     /// Pastas das sessões da máquina, da mais recente, vindas da lista que a janela já recebe.
@@ -365,7 +367,7 @@ impl FolderPicker {
             Err(error) => (true, Some(format!("{} {error}", tr("create_search_preference_failed")))),
         };
         Self {
-            api, runtime, send, compact: false, locked: false, submit_on_enter: true, computer: true, pick_root: true, remember_roots: true, enter_repeat: false, recent: Vec::new(),
+            api, runtime, send, compact: false, locked: false, submit_on_enter: true, computer: true, pick_root: true, remember_roots: true, use_root: false, enter_repeat: false, recent: Vec::new(),
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(), folder_active: None,
             folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_root: None, roots_failure_logged: None,
             picked_query: String::new(), picked_dir: String::new(), choosing: false, choose_error: None, manual_open: false, manual,
@@ -768,7 +770,7 @@ impl FolderPicker {
     /// computador e o caminho digitado.
     /// `machine`: o nome do servidor, dito no popover da raiz nova.
     pub(super) fn render_dialog(&self, machine: &str, cx: &mut Context<Self>) -> Div {
-        let drilled = self.root.as_ref().filter(|r| r.path != self.dir && !self.global_search(cx));
+        let drilled = self.root.as_ref().filter(|r| (self.use_root || r.path != self.dir) && !self.global_search(cx));
         let path_row = drilled.map(|root| div().flex().flex_col().gap(px(8.))
             .child(div().id("create-crumbs").aria_label(tr("create_path")).flex().flex_wrap().items_center().gap(px(2.))
                 .children(crumbs(root, &self.dir).into_iter().enumerate().map(|(n, (text, path))| div().flex().items_center().gap(px(2.))

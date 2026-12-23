@@ -14,8 +14,8 @@ pub enum HangarToolKind {
 /// projeto, interromper a própria filha) ou já existem no próprio Assistente (integrações). Conversa de outra sessão,
 /// arquivo (inclusive nome de arquivo e de branch) e busca na frota trazem o que essas sessões leram da web, de e-mail
 /// ou do Slack: contam como terceiros. As `help_*` rodam o `ppc help-pm` desta máquina: a PM é texto de outras pessoas.
-const HANGAR_TOOLS: [(&str, HangarToolKind); 21] = [
-    ("sessions", HangarToolKind::Read), ("machines", HangarToolKind::Read), ("hangar_help", HangarToolKind::Read),
+const HANGAR_TOOLS: [(&str, HangarToolKind); 22] = [
+    ("sessions", HangarToolKind::Read), ("machines", HangarToolKind::Read), ("accounts", HangarToolKind::Read), ("hangar_help", HangarToolKind::Read),
     ("new_session", HangarToolKind::Act), ("send", HangarToolKind::Act), ("close_session", HangarToolKind::Act),
     ("session_rename", HangarToolKind::Act), ("session_description", HangarToolKind::Act), ("scheduled_tasks", HangarToolKind::Act),
     ("session_read", HangarToolKind::External), ("fleet_search", HangarToolKind::External), ("remote_read", HangarToolKind::External),

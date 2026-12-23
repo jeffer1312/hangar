@@ -537,6 +537,7 @@ export class NewChatDraft {
       claude && !this.configsLoading && !this.configsError && this.configs.length === 0 && this.#cfgSeq > 0
         ? m.native_new_chat_no_accounts() : '',
       !this.providerAvailable ? m.native_create_provider_missing({ p: this.provider }) : '',
+      this.motor?.cliproxy_warning,
       this.sameFolder ? m.criar_ja_existe() : '',
       this.providersError && m.criar_providers_erro_detalhe({ erro: this.providersError }),
     ].find(Boolean);

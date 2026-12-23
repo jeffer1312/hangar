@@ -529,7 +529,7 @@ impl Dictation {
         match &mut self.voice_hold { Some(choice) => { *choice = muted; true } None => muted }
     }
 
-    fn clear_config_error(&mut self) {
+    pub(super) fn clear_config_error(&mut self) {
         if let Some(shown) = self.config_error.take() && self.error.as_ref() == Some(&shown) { self.error = None; }
     }
 
@@ -931,6 +931,8 @@ impl Hangar {
                 };
                 let shown = format!("{failed} ({error})");
                 this.dictation.error = Some(shown.clone());
+                #[cfg(debug_assertions)]
+                if std::env::var_os("HANGAR_NATIVE_PREVIEW").is_some() { return; }
                 this.dictation.config_error = Some(shown);
                 // Nova leitura só depois de uma pausa: limpar a tarefa na hora faria o observador reler a cada redesenho.
                 this.dictation.style_task = Some(cx.spawn(async move |this, cx| {
@@ -1231,9 +1233,14 @@ impl Hangar {
                     let mut submitted = false;
                     // Sem sessão, enviar é criar: deu certo quando a abertura começou.
                     if this.selected.is_none() {
-                        submitted = true;
-                        this.submit(false, false, window, cx);
-                        if this.opening.is_none() { this.dictation.error = Some(tr("dictation_auto_send_failed")); }
+                        let view = this.new_chat.clone().filter(|_| this.reopen.is_none());
+                        // Com a branch presa, o envio escolheria a pasta sozinho: isso fica para um toque da pessoa.
+                        if !view.as_ref().is_some_and(|view| view.read(cx).holds_branch(cx)) {
+                            submitted = true;
+                            this.submit(false, false, window, cx);
+                        }
+                        // Guardado à espera das opções também conta: ele sai sozinho.
+                        if this.opening.is_none() && !view.is_some_and(|view| view.read(cx).send_pending()) { this.dictation.error = Some(tr("dictation_auto_send_failed")); }
                     } else if !this.can_send() || key.as_ref().is_none_or(|key| this.delivery.pending(key)
                         || this.uploading.contains_key(key) || this.attachments.get(key).is_some_and(|files| !files.is_empty())) {
                         this.dictation.error = Some(tr("dictation_auto_send_failed"));

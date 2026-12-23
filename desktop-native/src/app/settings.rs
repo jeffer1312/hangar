@@ -18,6 +18,9 @@ mod beta_page;
 mod private_memory;
 pub(crate) mod memory_dream;
 pub(super) mod memory_page;
+mod bench_page;
+// As partes que a animação da novidade `bancada-de-agentes` desenha.
+pub(crate) use bench_page::{pill_view as bench_pill_view, verdict_card_view as bench_verdict_card_view};
 pub(super) mod page_kit;
 pub(super) mod page_seal;
 mod guide;
@@ -48,7 +51,7 @@ pub(super) enum PageScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
-    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
+    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced, Bench,
 }
 
 impl Page {
@@ -56,8 +59,8 @@ impl Page {
     // O Assistente e a Memória também: o interruptor de cada um vale para todas as máquinas.
     const DEVICE: [Page; 9] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
-        Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
+    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+        Page::Voice, Page::Jev, Page::Bench, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// Onde a configuração faz efeito: só neste computador, em todas as máquinas ou no servidor ativo.
     pub(super) fn scope(self) -> PageScope {
@@ -76,7 +79,7 @@ impl Page {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Assistant => "assistant", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
             Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
-            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced",
+            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced", Page::Bench => "bench",
         }
     }
 
@@ -86,7 +89,7 @@ impl Page {
         match self {
             Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
             Page::Accounts | Page::Harnesses if roomy => PageWidth::Wide,
-            Page::Assistant | Page::Memory | Page::Integrations => PageWidth::Full,
+            Page::Assistant | Page::Memory | Page::Integrations | Page::Bench => PageWidth::Full,
             _ => PageWidth::Comfortable,
         }
     }
@@ -95,7 +98,7 @@ impl Page {
     pub(super) fn area(self) -> SealArea {
         match self {
             Page::General | Page::Manual | Page::About | Page::Advanced => SealArea::Graphite,
-            Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev => SealArea::Violet,
+            Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev | Page::Bench => SealArea::Violet,
             Page::Memory | Page::Diary | Page::Sync | Page::SharedConfig => SealArea::Teal,
             Page::Webhooks | Page::Plugins | Page::ResourceCatalog | Page::Integrations => SealArea::Amber,
             Page::Updates | Page::Servers | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
@@ -122,6 +125,7 @@ impl Page {
             Page::Jev => Glyph::Icon(IconName::Zap), Page::Windows => Glyph::Icon(IconName::AppWindow), Page::Notifications => Glyph::Icon(IconName::Bell),
             Page::Shortcuts => Glyph::Icon(IconName::Keyboard), Page::Attachments => Glyph::Icon(IconName::Paperclip), Page::Worktrees => Glyph::Icon(IconName::GitBranch),
             Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
+            Page::Bench => Glyph::Icon(IconName::FlaskConical),
         }
     }
 
@@ -147,7 +151,7 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 45] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 46] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
     ("settings_panels", Some("settings_panels_floating_desc")), ("settings_themes_group", Some("settings_themes_desc")),
@@ -166,7 +170,28 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 45] = [
     ("settings_composer_pills", Some("settings_composer_pills_desc")), ("settings_composer_button", Some("settings_composer_button_desc")),
     ("settings_collapsed_nav", None), ("settings_sidebar_density", Some("settings_sidebar_density_hint")), ("settings_sidebar_height", Some("settings_only_floating")),
     ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")), ("settings_row_layout", Some("settings_row_layout_hint")),
-    ("settings_session_order", Some("settings_session_order_hint")),
+    ("settings_session_order", Some("settings_session_order_hint")), ("settings_tab_width", Some("settings_tab_width_hint")),
+];
+
+#[cfg(not(target_os = "macos"))]
+const BETA_ROWS: &[(&str, Option<&str>)] = &[
+    ("settings_central_beta", Some("settings_central_beta_hint")),
+    ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
+    ("settings_code_mode", Some("settings_code_mode_hint")),
+    ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_ardia_update", Some("settings_ardia_update_hint")),
+    ("settings_coordination_beta", Some("settings_coordination_beta_hint")),
+    ("settings_auto_browser_login", Some("settings_auto_browser_login_desc")),
+];
+
+#[cfg(target_os = "macos")]
+const BETA_ROWS: &[(&str, Option<&str>)] = &[
+    ("settings_central_beta", Some("settings_central_beta_hint")),
+    ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
+    ("settings_code_mode", Some("settings_code_mode_hint")),
+    ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_ardia_update", Some("settings_ardia_update_hint")),
+    ("settings_coordination_beta", Some("settings_coordination_beta_hint")),
 ];
 
 /// Linhas das outras páginas prontas, no mesmo formato.
@@ -190,7 +215,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
         ("settings_tray", Some("settings_tray_desc")), ("settings_chrome_autofill", Some("settings_chrome_autofill_desc")),
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
-    (Page::Beta, &[("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Beta, BETA_ROWS),
     (Page::Assistant, &[("assistant_page_instructions_title", Some("assistant_page_instructions_sub")), ("assistant_page_where_title", Some("assistant_page_where_sub")),
         ("assistant_page_apps_title", None), ("assistant_page_when_title", None), ("assistant_page_model_title", None), ("assistant_engines_title", Some("assistant_engines_sub")), ("assistant_page_activity_title", None)]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),
@@ -223,6 +248,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Shortcuts, &[("shortcuts_add", Some("shortcuts_lead")), ("shortcuts_restore", Some("shortcuts_restore_help")),
         ("keyboard_title", Some("keyboard_lead")), ("keyboard_hold_title", Some("keyboard_hold_help"))]),
     (Page::Harnesses, &[("agents_subtitle", None)]),
+    (Page::Bench, &[("bench_tab_new", Some("bench_subtitle")), ("bench_tab_runs", None), ("bench_tab_cases", None)]),
     // Cada bloco da Status: a busca rola até ele, pela mesma marca do pulo da lista de atenção.
     (Page::Status, &[("status_memory", None), ("status_cpu", None), ("status_days_title", Some("status_legend_crash")),
         ("status_machines_title", Some("status_machines_hint")), ("status_sessions_title", None), ("status_slow_title", Some("status_slow_legend")),
@@ -263,7 +289,10 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("memory_page_stats", None), ("memory_beta_title", Some("memory_beta_intro")), ("dream_enabled", Some("dream_enabled_hint")), ("dream_user_memory", Some("dream_user_memory_hint")),("dream_machine", Some("dream_machine_hint")),
         ("dream_key", Some("dream_key_hint")), ("dream_hour", None), ("dream_project_cap", Some("dream_project_cap_hint")),
         ("dream_month_cap", Some("dream_month_cap_hint")), ("dream_month_spent", None), ("dream_projects", None),
-        ("dream_suggestions", Some("dream_suggestions_hint"))]),
+        ("dream_suggestions", Some("dream_suggestions_hint")),
+        ("memory_page_sum_title", Some("memory_page_sum_sub")), ("memory_page_search_title", Some("memory_page_search_sub")),
+        ("memory_page_machines_title", Some("memory_page_machines_sub")), ("memory_page_transfer_title", Some("memory_page_transfer_sub")),
+        ("memory_page_files_title", Some("memory_page_files_sub"))]),
 ];
 
 /// Texto de uma linha da busca: as chaves sem `native_` são as que o web também usa.
@@ -463,6 +492,8 @@ pub(super) struct SettingsUi {
     /// Campo do tamanho personalizado de cada área e as áreas em que ele foi escolhido na lista.
     custom_sizes: Vec<(Area, Entity<InputState>)>,
     custom_open: Vec<Area>,
+    /// Largura digitada da aba, em px.
+    tab_width_input: Entity<InputState>,
     /// Cor livre de Destaque e de Tinta.
     accent_picker: Entity<ColorPickerState>,
     tint_picker: Entity<ColorPickerState>,
@@ -503,6 +534,8 @@ pub(super) struct SettingsUi {
     pub(super) engines_news: Option<crate::tour::Note>,
     /// O estado vivo da página Memória.
     memory_page: memory_page::PageUi,
+    /// O estado vivo da Bancada de agentes, também fora da página: a pílula e o aviso do fim moram nele.
+    pub(super) bench: bench_page::PageUi,
     session_options: Option<(u64, Option<crate::api::SessionOptions>)>,
     /// Leitura ou gravação das opções que falhou, mostrada na linha do Code Mode.
     session_options_error: Option<String>,
@@ -510,6 +543,22 @@ pub(super) struct SettingsUi {
     session_options_saving: Option<u64>,
     /// Conversa nova escolhida aqui que o servidor daquela conexão ainda não recebeu.
     conversation_pending: Option<(u64, bool)>,
+    /// Flag Beta "Nova coordenação" no servidor (`/api/coordination/beta`), por conexão; `None` dentro = ainda lendo.
+    coordination_beta: Option<(u64, Option<bool>)>,
+    /// Falha na leitura ou gravação da Nova coordenação, mostrada na linha dela na página Beta.
+    pub(super) coordination_beta_error: Option<String>,
+    /// Conexão com gravação da Nova coordenação em voo.
+    coordination_beta_saving: Option<u64>,
+    /// Estado do Ardia (Beta) no servidor (`GET /api/ardia`), por conexão; `None` dentro = carregando.
+    ardia_status: Option<(u64, Option<beta_page::ArdiaStatus>)>,
+    /// Erro da última consulta, gravação ou instalação do Ardia, mostrado na linha do Beta.
+    ardia_error: Option<(u64, String)>,
+    /// Gravação ou pedido de instalação do Ardia em voo nesta conexão.
+    ardia_saving: Option<u64>,
+    /// Polling de 1 s enquanto uma instalação do Ardia está em andamento no servidor.
+    ardia_poll: Option<Task<()>>,
+    /// Sequência monotônica das consultas/gravações do Ardia para descartar respostas fora de ordem.
+    ardia_seq: u64,
     _subscriptions: Vec<Subscription>,
     _disk_watch: Task<()>,
 }
@@ -625,6 +674,19 @@ impl SettingsUi {
             type_picks.push((area, font, size));
             custom_sizes.push((area, custom));
         }
+        let tab_width_input = cx.new(|cx| InputState::new(window, cx).placeholder("px").default_value(current.tab_custom_width.to_string()));
+        subscriptions.push(cx.subscribe_in(&tab_width_input, window, |this: &mut Hangar, input, event: &InputEvent, window, cx| {
+            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) { return; }
+            let typed = input.read(cx).value().trim().trim_end_matches("px").trim().replace(',', ".").parse::<f32>();
+            let mut next = appearance::get();
+            // Fora dos limites, quem corta é a própria aparência ao gravar.
+            if let Some(width) = typed.ok().filter(|w| w.is_finite()).map(|w| w.round() as u16).filter(|w| *w != next.tab_custom_width) {
+                next.tab_custom_width = width;
+                this.apply_appearance(next, true, cx);
+            }
+            // O campo mostra o valor em vigor, também depois de um texto que não é número.
+            this.sync_tab_width(window, cx);
+        }));
         let mut picker = |which: Custom, cx: &mut Context<Hangar>| {
             let colors = *current.colors(theme::is_dark());
             let saved = match which { Custom::Accent => colors.accent, Custom::Tint => colors.tint };
@@ -652,8 +714,9 @@ impl SettingsUi {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("settings_search")));
         subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
-                // Atualizações e Manual somem para o convidado; a busca também não os acha.
-                let found = find(&state.read(cx).value()).into_iter().filter(|f| this.guide_visible(f.page)).collect();
+                // Atualizações e Manual somem para o convidado, e a Bancada no servidor que nunca a usou; a busca também não os acha.
+                let shown = this.settings_shown(None);
+                let found = find(&state.read(cx).value()).into_iter().filter(|f| shown.keeps(f.page)).collect();
                 let ui = &mut this.settings_ui;
                 ui.found = found;
                 (ui.pick, ui.hit) = (0, None);
@@ -662,9 +725,9 @@ impl SettingsUi {
             InputEvent::PressEnter { .. } => this.search_go(None, window, cx),
             _ => {}
         }));
-        Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
+        Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(), tab_width_input,
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, coordination_beta: None, coordination_beta_error: None, coordination_beta_saving: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -682,6 +745,7 @@ impl Hangar {
         self.costs.view = None;
         (self.worktrees.view, self.worktrees.open) = (None, None);
         self.close_reviews(window, cx);
+        self.close_night(window, cx);
         self.mission.open = false;
         // O ícone de saúde sai da tela com a página: o popover dele fecharia sem desenho e voltaria ao fechar a página.
         if std::mem::take(&mut self.health_open) { self.popup_tip_closed(); }
@@ -826,6 +890,8 @@ impl Hangar {
             self.settings_opened(found.page, window, cx);
         }
         if found.page == Page::Status && let Some(row) = found.row { self.status_search_result(row); }
+        if found.page == Page::Bench && let Some(row) = found.row { self.settings_ui.bench.search_result(row); }
+        if found.page == Page::Memory && let Some(row) = found.row { self.memory_search_result(row, cx); }
         cx.notify();
     }
 
@@ -838,7 +904,10 @@ impl Hangar {
 
     /// Esc na busca: com texto, limpa; vazia, fecha a página como o Esc de fora.
     fn search_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_ui.search.read(cx).value().is_empty() { return self.close_settings(window, cx); }
+        if self.settings_ui.search.read(cx).value().is_empty() {
+            if !self.bench_escape(cx) { self.close_settings(window, cx); }
+            return;
+        }
         self.settings_ui.search.update(cx, |input, cx| input.set_value("", window, cx));
         let ui = &mut self.settings_ui;
         (ui.found, ui.pick, ui.hit) = (Vec::new(), 0, None);
@@ -1027,6 +1096,7 @@ impl Hangar {
             state.update(cx, |slider, cx| slider.set_value(knob.read(&current) as f32, window, cx));
         }
         self.sync_type_picks(window, cx);
+        self.sync_tab_width(window, cx);
         // Os seletores de cor livre mostram a do modo na tela.
         let colors = *current.colors(theme::is_dark());
         for (state, saved) in [(self.settings_ui.accent_picker.clone(), colors.accent), (self.settings_ui.tint_picker.clone(), colors.tint)] {
@@ -1035,6 +1105,11 @@ impl Hangar {
                 Swatch::Preset(_) => picker.clear_value(window, cx),
             });
         }
+    }
+
+    fn sync_tab_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = appearance::get().tab_custom_width.to_string();
+        self.settings_ui.tab_width_input.update(cx, |input, cx| if input.value() != width.as_str() { input.set_value(width, window, cx); });
     }
 
     /// Listas de fonte e tamanho no valor gravado, com o rótulo no idioma da tela ("12,5 px" / "12.5 px").
@@ -1201,12 +1276,7 @@ impl Hangar {
                         .size(px(7.)).flex_shrink_0().rounded_full().bg(color))))
                 .when_some(status_dot.clone().filter(|_| page_item == Page::Status), |el, (_, text)| el.tooltip(text))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_settings(page_item, window, cx)))
-                .map(|button| div().relative().flex_shrink_0().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
-                    .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG))
-                    .when(page_item == Page::LimitSwitch, |el| popup::anchor(el, crate::tour::anchors::LIMIT_SWITCH))
-                    .when(page_item == Page::ApiKeys, |el| popup::anchor(el, crate::tour::anchors::API_KEYS))
-                    .when(page_item == Page::Company, |el| popup::anchor(el, crate::tour::anchors::COMPANY))
-                    .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS))
+                .map(|button| div().relative().flex_shrink_0().when_some(navigation::nav_anchor(page_item), |el, id| popup::anchor(el, id))
                     .child(button)
                     .when(reveal_here_item, |el| el.child(navigation::reveal_nav_item(nav_scroll.clone(), nav_reveal.clone(), page_item))))
         };
@@ -1214,7 +1284,8 @@ impl Hangar {
             self.render_found(&server_scope, cx).into_any_element()
         } else {
             let viewport_height = f32::from(window.viewport_size().height);
-            let blocks = self.settings_ui.navigation.blocks(page, guides, viewport_height);
+            let shown = self.settings_shown(Some(page));
+            let blocks = self.settings_ui.navigation.blocks(page, shown, viewport_height);
             let mut list = div().id("settings-nav").h_full().overflow_y_scroll()
                 .track_scroll(&nav_scroll).flex().flex_col().pr(px(2.)).gap(px(2.));
             for block in &blocks {
@@ -1283,10 +1354,11 @@ impl Hangar {
             Page::ApiKeys => self.render_api_keys(window, cx),
             Page::Vault => self.render_vault(window, cx),
             Page::Integrations => self.render_integrations(window, cx),
-            Page::WhatsApp => self.render_whatsapp(cx),
+            Page::WhatsApp => self.render_whatsapp(window, cx),
             Page::Plugins => self.render_plugins(window, cx),
             Page::Scheduled => self.render_scheduled(window, cx),
             Page::Memory => self.render_memory_page(window, cx),
+            Page::Bench => self.render_bench_page(window, cx),
             Page::ResourceCatalog => self.render_resource_catalog(window, cx),
             Page::Orchestration => self.render_orchestration(cx),
             Page::Shortcuts => self.render_shortcuts_page(cx),
@@ -1313,7 +1385,7 @@ impl Hangar {
             (None, PageWidth::Comfortable) => page_column(div()),
         };
         let open_top = matches!(width, PageWidth::Full);
-        let SettingsPage { header, body, footer, sidebar } = view;
+        let SettingsPage { header, body, footer, sidebar, aside, over } = view;
         let scope_badge = self.render_page_scope_badge(page, &server_scope);
         let server_bar = (page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx.entity().downgrade(), cx)).flatten();
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
@@ -1329,9 +1401,10 @@ impl Hangar {
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
             .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
-        let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
+        let middle = div().relative().flex_1().min_h_0().flex().children(sidebar).child(scroll).children(aside)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
-                .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))));
+                .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))))
+            .children(over);
         // Teto do rodapé, como o do cabeçalho: falhas acumuladas (uma por máquina) não tiram a altura do corpo.
         let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().max_h(relative(0.3)).overflow_y_scroll().border_t_1().border_color(theme::border())
             .bg(theme::settings_header_bg()).child(column().py(px(12.)).child(footer)));
@@ -1380,6 +1453,11 @@ impl Hangar {
     }
 
     pub(super) fn search_hit(&self, key: &str) -> bool { self.settings_ui.hit == Some(key) }
+
+    /// As páginas que dependem do servidor ativo; `open`, a aberta agora, fica na barra mesmo sem a bancada (aberta por link).
+    fn settings_shown(&self, open: Option<Page>) -> navigation::Shown {
+        navigation::Shown { guides: self.guide_visible(Page::Updates), bench: open == Some(Page::Bench) || self.settings_ui.bench.available(&self.active_key()) }
+    }
 
     /// Atalho de seção de outras páginas: rola até a linha marcada com `key`.
     pub(super) fn jump_to(&mut self, key: &'static str) {
@@ -1655,20 +1733,28 @@ pub(crate) struct SettingsPage {
     body: AnyElement,
     footer: Option<AnyElement>,
     sidebar: Option<AnyElement>,
+    aside: Option<AnyElement>,
+    over: Option<AnyElement>,
 }
 
 impl SettingsPage {
     pub(crate) fn new(header: PageHeader, body: impl IntoElement) -> Self {
-        Self { header: Some(header), body: body.into_any_element(), footer: None, sidebar: None }
+        Self { header: Some(header), body: body.into_any_element(), footer: None, sidebar: None, aside: None, over: None }
     }
 
     /// Só o corpo, sem a faixa fixa do título: a página desenha o topo dela, centralizado.
     pub(crate) fn bare(body: impl IntoElement) -> Self {
-        Self { header: None, body: body.into_any_element(), footer: None, sidebar: None }
+        Self { header: None, body: body.into_any_element(), footer: None, sidebar: None, aside: None, over: None }
     }
 
     /// A lista de máquinas do Status rola independente do corpo.
     pub(super) fn sidebar(mut self, rail: AnyElement) -> Self { self.sidebar = Some(rail); self }
+
+    /// O painel à direita do corpo, fora da rolagem dele (o detalhe de um caso da Bancada).
+    pub(super) fn aside(mut self, panel: AnyElement) -> Self { self.aside = Some(panel); self }
+
+    /// O que cobre o corpo inteiro da página, fora da rolagem dele (a conversa de um agente da Bancada).
+    pub(super) fn over(mut self, panel: AnyElement) -> Self { self.over = Some(panel); self }
 
     /// O rodapé fixo, fora da rolagem; o conteúdo dele costuma ser um `settings_footer`.
     pub(crate) fn footer(mut self, footer: impl IntoElement) -> Self { self.footer = Some(footer.into_any_element()); self }
@@ -1945,6 +2031,29 @@ fn segment_button(id: &str, n: usize, count: usize, label: &str, on: bool, enabl
 #[cfg(test)]
 mod tests {
     use super::{fold, matching};
+
+    #[test]
+    fn the_bench_is_a_full_width_server_page_found_by_search() {
+        use super::{Page, PageWidth, find};
+        crate::i18n::english_in_this_thread(false);
+        assert!(Page::SERVER.contains(&Page::Bench));
+        assert_eq!(Page::sections().filter(|p| p.key() == "bench").count(), 1);
+        assert!(matches!(Page::Bench.width(false), PageWidth::Full));
+        assert_eq!(Page::Bench.title(), "Bancada de agentes");
+        assert!(find("bancada").iter().any(|hit| hit.page == Page::Bench && hit.row.is_none()));
+        assert!(find("nova comparação").iter().any(|hit| hit.page == Page::Bench && hit.row == Some("bench_tab_new")));
+    }
+
+    /// A busca segue a mesma regra da barra: no servidor que nunca usou a bancada, nem a página nem as abas dela.
+    #[test]
+    fn search_finds_the_bench_only_where_the_server_uses_it() {
+        use super::{Page, find, navigation::Shown};
+        crate::i18n::english_in_this_thread(false);
+        let hits = |bench: bool| find("bancada").into_iter().chain(find("nova comparação")).filter(|f| Shown { guides: true, bench }.keeps(f.page))
+            .filter(|f| f.page == Page::Bench).count();
+        assert_eq!(hits(false), 0);
+        assert!(hits(true) >= 2);
+    }
 
     #[test]
     fn a_kept_page_survives_leaving_and_goes_with_the_connection() {

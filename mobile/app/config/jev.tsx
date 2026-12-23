@@ -115,7 +115,7 @@ export default function Jev() {
 
   return (
     // Releitura que falha depois do atalho troca a página pelo erro: o "gravado" fica embaixo dele.
-    <ServerConfigPage title={m.jev_title()} cfg={cfg} extra={cfg.load.status !== 'ready' && cliproxyMsg ? (
+    <ServerConfigPage cfg={cfg} extra={cfg.load.status !== 'ready' && cliproxyMsg ? (
       <Text accessibilityLiveRegion="polite" style={[styles.note, { color: cliproxyMsg.ok ? c.muted : failed }]}>{cliproxyMsg.text}</Text>
     ) : null}>
       <Muted>{m.jev_intro()}</Muted>

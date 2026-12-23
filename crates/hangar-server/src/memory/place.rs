@@ -389,8 +389,7 @@ impl Job<'_> {
                     Place::Layer(which) if claude_project.is_none() => {
                         let data = super::preview(markdown, okf_base64, None, self.home)?;
                         let data = portable::for_layer(data, *which, topic.as_deref())?;
-                        let (batch, imported) = portable::import_layer(self.root, *which, data, &digest, selected)?;
-                        json!({"batch": batch, "imported": imported})
+                        json!(portable::import_layer(self.root, *which, data, &digest, selected)?)
                     }
                     _ => return Err(Error::Invalid),
                 };
@@ -402,13 +401,13 @@ impl Job<'_> {
                 result
             }
             PlaceRequest::UndoImport { batch } => {
-                let undone = match self.place {
-                    Place::Project(_) => portable::undo(self.store, &batch)?,
+                let (undone, left) = match self.place {
+                    Place::Project(_) => (portable::undo(self.store, &batch)?, Vec::new()),
                     Place::Layer(which) => portable::undo_layer(self.root, *which, &batch)?,
                 };
                 self.changed();
                 super::usage::forget(self.st, &self.place.key(), &undone);
-                json!({"undone": true})
+                super::layers::undone_reply(&left)
             }
             PlaceRequest::Sync { command } => {
                 // A sincronização das camadas nasce da sessão de um projeto, como no caminho com sessão.

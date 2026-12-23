@@ -32,6 +32,9 @@ import {
 } from '@hangar/core';
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
+import { useListedRows } from './useListedRows';
+import { useCoordinationBeta } from '../../stores/coordinationBeta';
 import { useAparencia } from '../../stores/aparencia';
 import { beginVisualRename } from '../visual/entries';
 import { HangarMark } from '../../ui/HangarMark';
@@ -41,7 +44,7 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { SessionRow, type PairAction } from './SessionRow';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
-import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, type SessionSection } from './sessionSections';
+import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, withoutHiddenChildren, type SessionSection } from './sessionSections';
 import { movedOrder, orderRanks, seededOrder } from './manualOrder';
 import { isMachineSection, movedMachine, orderMachineSections } from './machineOrder';
 import { haptic } from '../../ui/haptics';
@@ -56,6 +59,7 @@ import { leaveExternal } from '../pair/leaveExternal';
 import { pickKey } from '../pair/groupPairs';
 import { useIdentities } from '../pair/identities';
 import { ConversationList } from './ConversationList';
+import { NightStrip } from '../night/NightStrip';
 import { KeyringNotice } from './KeyringNotice';
 import { LoginExpiringNotice } from './LoginExpiringNotice';
 import { VaultRequests } from '../vault/VaultRequests';
@@ -98,7 +102,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const router = useRouter();
   const savedTodos = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
-  const rows = useSessions((s) => s.rows);
+  const rows = useListedRows();
   const loading = useSessions((s) => s.loading);
   const byServer = useSessions((s) => s.byServer);
   const loginExpiring = useSessions((s) => s.loginExpiring);
@@ -108,6 +112,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     [ready, savedTodos, byServer],
   );
   const liveServers = useMemo(() => ownServers(savedTodos), [savedTodos]);
+  // O resumo da coordenadora na lista depende do Beta de cada servidor; os do snapshot de boot não têm token.
+  useEffect(() => {
+    if (!ready) return;
+    for (const server of liveServers) if (!server.invite) useCoordinationBeta.getState().ensureLoaded(server);
+  }, [ready, liveServers]);
   // A entrada do par de fora não é máquina desta pessoa: não conta nem aparece como servidor.
   const servers = useMemo(() => ownServers(todos), [todos]);
   const agrupar = useAparencia((s) => s.agrupar);
@@ -418,7 +427,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     } else if (a.kind === 'invite') {
       setConvite({ server, name: s.name, members: (s.pair_peers ?? []).filter((p) => !p.includes('::')) });
     } else if (a.kind === 'accept') {
-      setAceite({ server, name: s.name, sessions: useSessions.getState().rows.filter((r) => r.serverId === server.id) });
+      setAceite({ server, name: s.name, sessions: listedRows(useSessions.getState().rows).filter((r) => r.serverId === server.id) });
     } else if (a.kind === 'leave' && s.outside) {
       const { alias } = s.outside;
       const owner = pairShownName(s.outside);
@@ -497,7 +506,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     const manual = ap.sessionOrder === 'manual';
     // A ordem parte da lista inteira como ela aparece (sem busca, chip nem grupo recolhido): quem ainda não tem lugar
     // ganha o que já tem na tela. Passando para a manual, o passo vale na lista já sem as seções do topo.
-    const full = buildSessionSections(rows, 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined);
+    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined);
     const order = seededOrder(ap.manualOrder, sectionBlocks(full).flat(2));
     const view = manual ? sections
       : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));
@@ -853,6 +862,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         {conversas ? null : <View style={styles.buscaLinha}>{campoBusca}{collapseAllControl}{groupControl}</View>}
         {conversas ? null : <FilterChips chips={chips} active={activeChip} onPick={setChip} anchorId={home ? 'filter-chips' : null} />}
         {conversas ? null : buscarDentro}
+        <NightStrip />
         {machineStatus}
         {keyringNotices}
         {loginNotices}

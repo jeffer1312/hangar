@@ -1,7 +1,7 @@
 [
  {
   "name": "who_am_i",
-  "description": "Identifica esta sessão no Hangar (nome, origem do cabeçalho) e, em sessões do dono, traz identidade desta máquina e resumo da frota.",
+  "description": "Identifica esta sessão no Hangar (nome, origem do cabeçalho) e, em sessões do dono, traz identidade desta máquina, resumo da frota e `owner_view`: `here` (o dono está com esta conversa na tela), `elsewhere` (no Hangar, em outra conversa) ou `away` (fora). Confira antes de mostrar algo ao vivo (tour, tela, demonstração): fora de `here`, abra o pedido com `notify_owner` (`kind: \"needs_you\"`) e espere ele responder.",
   "inputSchema": {
    "properties": {},
    "title": "who_am_iArguments",
@@ -707,7 +707,7 @@
  },
  {
   "name": "browser_open",
-  "description": "Abre ou navega o navegador embutido desta sessão no app desktop e aguarda ficar pronto. Para página já aberta, prefira `browser` com `goto`; se o app estiver fechado, informe o usuário uma vez.",
+  "description": "Abre ou navega o navegador embutido desta sessão no app desktop e aguarda ficar pronto. `url` é um endereço ou o caminho absoluto de um `.html`: mockup abre assim, sem servidor local nem cópia na conversa. Se o app estiver fechado, informe o usuário uma vez.",
   "inputSchema": {
    "properties": {
     "url": {
@@ -734,7 +734,7 @@
  },
  {
   "name": "html_render",
-  "description": "Renderiza página HTML pronta (gráfico, tabela, diagrama, mock interativo, comparação) ou `url` ao vivo dentro desta conversa, acima da sua resposta. Chame antes do texto final e faça perguntas sobre ela em chamada separada depois. Valide mocks interativos com `draft: true` antes de publicar. Regras de layout, variáveis CSS de tema e `own_theme`: `hangar_help(topic=\"html_render\")`.",
+  "description": "Mostra uma página HTML viva (gráfico, tabela, diagrama, comparação, simulação) dentro desta conversa, acima da resposta final, por `html` ou pelo `path` absoluto do arquivo. Tendência ou comparação de dados, propostas, plano e fluxo saem assim, sem o dono pedir: em texto não basta. Publique antes do texto final, sem anunciar nem repetir a página nele.\n\nConfira com `draft: true`, que devolve o print. A conversa é o único lugar dela. Mockup de tela vai no navegador da sessão, pelo `browser_open`. `url` é só para site de verdade.\n\nA forma é sua: JavaScript, CSS, SVG, canvas, animação, abas, filtros, controles e bibliotecas ou fontes por CDN funcionam. Use o que explicar melhor.\n\nLayout: a página continua o texto da resposta, na largura dela (~360 px no celular a ~1500 px), sobre o fundo da conversa. `html`, `body` e o elemento externo ficam sem cor de fundo, borda, título de página ou margem lateral; por dentro, componha como quiser. O conteúdo define a altura, sem limite: use px, não `vh` nem `height:100%`. Largura fluida; tabela larga em div com `overflow-x:auto`.\n\nTexto, fundos e bordas pelas variáveis do tema, que acompanham claro e escuro; em dados e ilustração, outras cores à vontade: `--background`, `--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--primary-foreground`, `--success`, `--warning`, `--destructive`, `--info`, `--accent-surface`, `--code-background`, `--chart-1` a `--chart-6`, `--radius`, `--font-sans`, `--font-mono`.\n\n`own_theme`, imagens locais e site: `hangar_help(topic=\"html_render\")`.",
   "inputSchema": {
    "properties": {
     "title": {
@@ -752,6 +752,18 @@
      ],
      "default": null,
      "title": "Html"
+    },
+    "path": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Path"
     },
     "url": {
      "anyOf": [
@@ -1398,9 +1410,19 @@
  },
  {
   "name": "notify_owner",
-  "description": "Revela esta sessão oculta na lista do dono e envia notificação push com um resumo curto (`reason`). Use em tarefas agendadas ocultas somente quando houver algo importante para comunicar, alertar ou decidir com o dono.",
+  "description": "Marca esta sessão como \"Esperando você\" e mostra o pedido ao dono junto do campo de mensagem; não manda notificação. `kind: \"needs_you\"`: você depende de resposta, escolha, aprovação ou ação dele, inclusive com outra parte do trabalho andando; `reason` é o pedido completo, com as opções, que ele entenda sem ler a conversa (até 1.500 caracteres), e fica à vista até ele escrever qualquer mensagem ou dispensar: aí o pedido acabou, mesmo sem resposta. Enquanto ele está aberto, o que suas filhas mandam espera a resposta dele; `child_status` lê na hora. Não reabra pedido que ele deixou para trás; peça de novo só se o trabalho de agora depender disso; `replies` são até três respostas prontas que viram botões, na ordem, a recomendada por último (até 60 caracteres cada): mande sempre que uma frase curta responda, como em \"Posso mesclar?\". Chame por iniciativa própria, na hora em que passar a depender dele, sem esperar ser perguntada; pergunta com opções segue na tool de pergunta. `kind: \"done\"`: tudo o que ele pediu terminou, sem filha, build ou etapa pendente; `reason` é o resultado. `kind: \"resolved\"`: o pedido aberto deixou de valer. Sem `kind`: revela esta sessão oculta (tarefa agendada) e avisa o celular com `reason`. O retorno traz `owner_view`: `here` (ele está com esta conversa na tela), `elsewhere` ou `away`.",
   "inputSchema": {
    "properties": {
+    "kind": {
+     "default": null,
+     "enum": [
+      "needs_you",
+      "done",
+      "resolved",
+      null
+     ],
+     "title": "Kind"
+    },
     "reason": {
      "anyOf": [
       {
@@ -1412,6 +1434,15 @@
      ],
      "default": null,
      "title": "Reason"
+    },
+    "replies": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 3,
+     "title": "Replies",
+     "type": "array"
     }
    },
    "title": "notify_ownerArguments",
@@ -2249,6 +2280,45 @@
   "outputSchema": {
    "additionalProperties": true,
    "title": "continue_on_machineDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "accounts",
+  "description": "Lista as contas cadastradas do dono (Claude, Codex e Antigravity) com nome, qual é a padrão e uso/cota atual. Use antes de passar `conta` ou `codex_account` em `new_session` (`provider` filtra; `machine` consulta outra máquina).",
+  "inputSchema": {
+   "properties": {
+    "machine": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Machine"
+    },
+    "provider": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Provider"
+    }
+   },
+   "title": "accountsArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "accountsDictOutput",
    "type": "object"
   }
  },

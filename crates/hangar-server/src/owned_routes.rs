@@ -30,14 +30,15 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || hangar_shortcut_transfer::owns_path(path)
         || crate::central::owns_path(path)
         || crate::assistant::http::matches(path)
+        || hangar_bench::http::owns_path(path)
         || matches!(path, "/api/config-sync/apply" | "/api/update-channel") { return true; }
     if *method == Method::GET && matches!(path, "/api/config-sync/manifest" | "/api/config-sync/bundle") { return true; }
     if crate::ui::matches(method, path) || crate::dictation::http::matches(method, path)
         || crate::speech::http::matches(method, path) { return true; }
     // O serviço MCP responde também aos métodos recusados, sem repasse ao Python.
-    if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/") { return true; }
+    if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/" | "/mcp/call" | "/mcp/call/") { return true; }
     if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
-    if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
+    if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/coordination/beta" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
     if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
     if (matches!(*method, Method::GET | Method::PUT) && path == "/api/update-channel") { return true; }
     if (*method == Method::GET && path == "/api/atualizacao")
@@ -64,6 +65,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if crate::vault::http::matches(method, path) { return true; }
     // Integrações MCP (`integrations::http`): nunca repassado.
     if crate::integrations::http::matches(method, path) { return true; }
+    // Navegador Ardia (Beta): detecção, preferência e instalação automática.
+    if crate::ardia::routes::matches(method, path) { return true; }
     // Relatório de diagnóstico (`diag_report::report_route`): só o dono, nunca repassado.
     if *method == Method::POST && path == "/api/diag/report" { return true; }
     if *method == Method::POST && matches!(path, "/api/update/accept" | "/api/update/arrived/seen") { return true; }
@@ -80,7 +83,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if *method == Method::GET {
         if matches!(path, "/api/sessions" | "/api/sessions/events" | "/api/sessions/creation-progress" | "/api/costs" | "/api/costs/week" | "/api/costs/week/local" | "/api/cotacao" | "/api/uso" | "/api/status" | "/api/status/events" | "/api/presence" | "/api/update/notes" | "/api/update/arrived" | "/api/news" | "/api/manual"
             | "/api/voice" | "/api/voice/settings" | "/api/voice/memory" | "/api/jev/aux/cliproxy" | "/api/jev/aux/uso" | "/api/jev/delivery" | "/api/client-api"
-            | "/api/search" | "/api/search/context" | "/api/port-tunnel" | "/api/browser-host") {
+            | "/api/search" | "/api/search/context" | "/api/port-tunnel" | "/api/browser-host" | "/api/night" | "/api/night/reports") {
             return true;
         }
         if path.strip_prefix("/api/status/peer/").is_some_and(|id| !id.is_empty() && !id.contains('/')) { return true; }
@@ -104,7 +107,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     }
     // Interface dos mods: o Rust atende as sessões dele e repassa as outras.
     if *method == Method::POST {
-        if matches!(path, "/api/sessions" | "/api/claude/defaults" | "/api/presence" | "/api/presence/heartbeat" | "/api/presence/app" | "/api/jev/aux/models" | "/api/jev/aux/proxy/chat/completions" | "/api/mermaid") {
+        if matches!(path, "/api/sessions" | "/api/claude/defaults" | "/api/presence" | "/api/presence/heartbeat" | "/api/presence/app" | "/api/presence/viewing" | "/api/jev/aux/models" | "/api/jev/aux/proxy/chat/completions" | "/api/mermaid" | "/api/night" | "/api/night/stop" | "/api/night/reports") {
             return true;
         }
         let tail = path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);
@@ -155,8 +158,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if matches!(*method, Method::PUT | Method::DELETE) && tail == Some("hidden") {
         return true;
     }
-    // Aviso ao dono a partir de sessão oculta (`scheduled_tasks::watch`): só o dono, nunca repassada.
-    if *method == Method::POST && tail == Some("notify-owner") {
+    // Pedido da sessão ao dono (`scheduled_tasks::watch`), aberto por ela e dispensado por ele: só o dono, nunca repassada.
+    if matches!(*method, Method::POST | Method::DELETE) && tail == Some("notify-owner") {
         return true;
     }
     // Continuar sozinho depois de queda (`auto_continue`): interruptor e Cancelar, só do dono, nunca repassada.
@@ -321,6 +324,9 @@ mod tests {
             assert!(rust_route(&method, path), "{method} {path}");
         }
         assert!(!rust_route(&Method::GET, "/api/api-keys/ak_1"));
+        // Bancada (`hangar_bench::http`), montada fora do texto lido acima.
+        assert!(rust_route(&Method::GET, "/api/bench/overview") && rust_route(&Method::POST, "/api/bench/runs/x/stop")
+            && rust_route(&Method::GET, "/api/bench/runs/x/execs/y") && !rust_route(&Method::GET, "/api/benchx"));
         assert!(!rust_route(&Method::POST, "/api/api-keys/bindings/memory_semantic"));
     }
 

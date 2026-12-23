@@ -15,6 +15,18 @@ impl Readiness {
         let _ = receiver.wait_for(|ready| *ready).await;
     }
 }
+/// Quanto um serviço espera as sessões voltarem na subida antes de seguir sem elas.
+const RESTORATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Espera a preparação e o restauro das sessões; `false` quando o prazo venceu e o serviço segue sem eles.
+pub(crate) async fn restored(state: &crate::routes::AppState, restoration: &Readiness) -> bool {
+    let ready = async {
+        state.startup.wait().await;
+        restoration.wait().await;
+    };
+    tokio::time::timeout(RESTORATION_DEADLINE, ready).await.is_ok()
+}
+
 /// O cancelamento da porta pede a parada; o cleanup externo conserva o handle para aguardá-la.
 #[derive(Default)]
 pub struct Producers(std::sync::Mutex<Option<crate::AbortOnDrop>>);
@@ -77,6 +89,8 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
     crate::computer_control_install::spawn(state.clone());
     // O WhatsApp troca de versão sozinho sob os mesmos portões, 2 min depois da subida e de hora em hora.
     crate::whatsapp_update::spawn(state.clone());
+    // O zap do Assistente também, com os mesmos portões.
+    crate::zap_update::spawn(state.clone());
     {
         use crate::costs::pricing_refresh::{PricingRefresh, URL};
         let _ = PricingRefresh::start(crate::costs::pricing::default_dir(), URL, PricingRefresh::offline());
