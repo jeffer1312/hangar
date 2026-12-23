@@ -153,18 +153,17 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
         Err(dropped) => return Step::Refused(peer_unavailable(&fallback, dropped.as_ref())),
     };
     let reserve = ctx.cwd_root.clone().map(|root| (root, dest.server_id.clone()));
-    let inherited = match inherited(st, request).await {
-        Ok(inherited) => inherited,
-        Err(error) => return Step::Refused(error),
-    };
     // Antes do clone: conta que não existe lá não deixa um repositório clonado para trás.
     let owner = if request.provider.as_deref() == Some("antigravity") { AgentProvider::Antigravity } else { AgentProvider::Claude };
-    let config_dir = match account_there(&st.peers, &server, owner, request.config_dir.as_deref()).await {
-        Ok(dir) => dir,
+    let (config_dir, codex_account) = match tokio::try_join!(account_there(&st.peers, &server, owner, request.config_dir.as_deref()),
+        account_there(&st.peers, &server, AgentProvider::Codex, request.codex_account.as_deref())) {
+        Ok(found) => found,
         Err(error) => return Step::Refused(error),
     };
-    let codex_account = match account_there(&st.peers, &server, AgentProvider::Codex, request.codex_account.as_deref()).await {
-        Ok(id) => id,
+    // A herança olha a conta já achada: a pasta da padrão do Antigravity é a padrão, não uma adicional.
+    let mut forwarded_request = SessionOpenRequest { config_dir, codex_account, ..request.clone() };
+    let inherited = match inherited(st, &forwarded_request).await {
+        Ok(inherited) => inherited,
         Err(error) => return Step::Refused(error),
     };
     let missing = ctx.cwd_project.as_ref().filter(|p| !dest.repos.iter().any(|r| &r.project == *p));
@@ -176,8 +175,6 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
         };
         dest.repos.push(KnownRepo { project: project.clone(), root });
     }
-    let mut forwarded_request = request.clone();
-    (forwarded_request.config_dir, forwarded_request.codex_account) = (config_dir, codex_account);
     if remote_short_repo {
         match crate::fleet::find_repo_root(&dest.repos, &request.cwd) {
             Some(root) => forwarded_request.cwd = root,
@@ -801,7 +798,7 @@ mod tests {
     #[test]
     fn the_mcp_and_cli_wait_longer_than_the_worst_open_elsewhere() {
         use crate::groups::peers::{CLONE_TIMEOUT, OPEN_TIMEOUT};
-        let worst = FACTS_WAIT * 2 + CLONE_TIMEOUT + OPEN_TIMEOUT;
+        let worst = FACTS_WAIT * 2 + on_peer::ACCOUNTS_WAIT + CLONE_TIMEOUT + OPEN_TIMEOUT;
         assert!(Duration::from_secs(hangar_registration::mcp_register::TOOL_TIMEOUT_S) > worst);
         // O `hangar-send --new` só espera tanto com máquina pedida (`auto` ou id); sem ela, o prazo curto de sempre.
         for machine in ["auto", "nb"] { assert!(Duration::from_secs_f64(hangar_send::create_timeout(machine)) > worst, "{machine}"); }

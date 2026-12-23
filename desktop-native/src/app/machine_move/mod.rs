@@ -103,7 +103,7 @@ pub(super) struct Conversation { pub(super) mode: String, pub(super) reason: Opt
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
-pub(super) struct Left { pub(super) path: String, pub(super) bytes: Option<u64> }
+pub(super) struct Left { pub(super) path: String, pub(super) bytes: Option<u64>, pub(super) keep: bool }
 
 /// `GET /api/sessions/{name}/move/preview?machine=`. Campo que falta vale o padrão e campo novo é ignorado: servidor de outra
 /// versão não derruba a janela.
@@ -167,10 +167,11 @@ impl Preview {
         (!self.ignored_deleted.is_empty()).then(|| tr_shared("machine_move_deleted", &[("files", &self.ignored_deleted.join(", "))]))
     }
 
-    /// Os ignorados que não vão e se refazem lá (`node_modules`), com o tamanho; além de `LEFT_SHOWN`, só a conta do resto.
+    /// Os ignorados que não vão, com o tamanho; além de `LEFT_SHOWN`, só a conta do resto, menos os que não se refazem lá (`keep`).
     pub(super) fn left_line(&self) -> Option<String> {
         if self.ignored_left.is_empty() { return None; }
-        let (shown, rest) = self.ignored_left.split_at(self.ignored_left.len().min(LEFT_SHOWN));
+        let shown = LEFT_SHOWN.max(self.ignored_left.iter().filter(|l| l.keep).count());
+        let (shown, rest) = self.ignored_left.split_at(self.ignored_left.len().min(shown));
         let mut files = shown.iter().map(|l| match l.bytes {
             Some(bytes) => format!("{} ({})", l.path, super::device::size_text(bytes)),
             None => l.path.clone(),
@@ -521,8 +522,11 @@ mod tests {
         assert_eq!(p.conversation_line(), "Conversa inteira: o agente continua de onde parou");
         assert_eq!(p.deleted_line().as_deref(), Some("Somem desta máquina junto com a pasta: .env, dados.sqlite"));
         assert_eq!(p.left_line().as_deref(), Some("Não vão: node_modules (420,0 MB)"));
-        let many = Preview { ignored_left: (0..300).map(|i| Left { path: format!("f{i}"), bytes: Some(1024) }).collect(), ..Preview::default() };
+        let many = Preview { ignored_left: (0..300).map(|i| Left { path: format!("f{i}"), bytes: Some(1024), keep: false }).collect(), ..Preview::default() };
         assert_eq!(many.left_line().as_deref(), Some("Não vão: f0 (1,0 KB), f1 (1,0 KB), f2 (1,0 KB), f3 (1,0 KB) e mais 296 (296,0 KB)"));
+        let secrets = Preview { ignored_left: (0..9).map(|i| Left { path: format!("f{i}"), bytes: Some(1024), keep: i < 6 }).collect(), ..Preview::default() };
+        let line = secrets.left_line().unwrap();
+        assert!(line.contains("f5") && !line.contains("f6"), "o que não se refaz lá aparece sempre: {line}");
         let summary = Preview { conversation: Some(Conversation { mode: "summary".into(), reason: None }), clone: true, ..p };
         assert_eq!(summary.conversation_line(), "Só um resumo da conversa vai junto (clone novo: instale as dependências lá)");
         let reason = |r: &str| Preview { conversation: Some(Conversation { mode: "summary".into(), reason: Some(r.into()) }), ..Preview::default() }.conversation_line();

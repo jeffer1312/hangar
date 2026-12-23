@@ -112,6 +112,10 @@ it('os ignorados que não vão são contados depois dos primeiros', () => {
   expect(text).toContain('f3 (512 B)');
   expect(text).not.toContain('f4 ');
   expect(text).toContain('296');
+  const secrets = Array.from({ length: 6 }, (_, i) => ({ path: `app${i}/.env`, bytes: 512, keep: true }));
+  const withSecrets = machineMoveLeftText([...secrets, ...left(3)])!;
+  for (const s of secrets) expect(withSecrets).toContain(s.path);
+  expect(withSecrets).not.toContain('f0');
 });
 
 it('o motivo do resumo sai no idioma do app; motivo novo aparece como veio', () => {

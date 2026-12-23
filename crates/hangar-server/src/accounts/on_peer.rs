@@ -1,10 +1,15 @@
 //! A conta pedida para outra máquina, procurada na lista de contas de lá.
+use std::time::Duration;
+
 use reqwest::Method;
 use serde_json::Value;
 
 use super::antigravity::DEFAULT_ID;
 use crate::groups::peers::{PeerClient, PeerError};
 use crate::session_open::AgentProvider;
+
+/// A lista de lá confere o login de cada conta antes de responder (o `agy` tem 20 s), além do prazo comum entre máquinas.
+pub(crate) const ACCOUNTS_WAIT: Duration = Duration::from_secs(30);
 
 pub(crate) enum NotFound {
     /// A lista de lá não veio.
@@ -20,13 +25,21 @@ pub(crate) async fn find(peers: &PeerClient, server: &str, provider: AgentProvid
         AgentProvider::Codex => "/api/codex-contas",
         _ => "/api/claude-configs",
     };
-    let answer = peers.call(server, Method::GET, path, None).await.map_err(NotFound::Unread)?.unwrap_or(Value::Null);
+    let answer = tokio::time::timeout(ACCOUNTS_WAIT, peers.call_opening(server, Method::GET, path, None)).await
+        .unwrap_or_else(|_| Err(PeerError::Transport(format!("{server} não respondeu as contas em {} s", ACCOUNTS_WAIT.as_secs()))))
+        .map_err(NotFound::Unread)?.unwrap_or(Value::Null);
+    if !rows_of(&answer, provider).is_array() {
+        return Err(NotFound::Unread(PeerError::Transport(format!("{server} respondeu uma lista de contas ilegível"))));
+    }
     pick(&answer, provider, account, server).map_err(NotFound::Unknown)
 }
 
+fn rows_of(answer: &Value, provider: AgentProvider) -> &Value {
+    if provider == AgentProvider::Antigravity { &answer["contas"] } else { answer }
+}
+
 pub(crate) fn pick(answer: &Value, provider: AgentProvider, account: &str, server: &str) -> Result<String, String> {
-    let list = if provider == AgentProvider::Antigravity { &answer["contas"] } else { answer };
-    let rows = list.as_array().map(Vec::as_slice).unwrap_or_default();
+    let rows = rows_of(answer, provider).as_array().map(Vec::as_slice).unwrap_or_default();
     match provider {
         AgentProvider::Antigravity => antigravity(rows, account, server),
         AgentProvider::Codex => by_id_or_name(rows, ("id", "name"), account, server),
@@ -34,19 +47,20 @@ pub(crate) fn pick(answer: &Value, provider: AgentProvider, account: &str, serve
     }
 }
 
-/// O identificador exato vence, depois o nome da pasta (`work` acha `.claude-work`), depois o rótulo, que só vale sozinho:
-/// escolher entre duas gastaria a cota da conta errada sem dizer.
+/// O identificador exato vence, depois o nome da pasta (`work` acha `.claude-work`), depois o rótulo. Pasta e rótulo só
+/// valem sozinhos: escolher entre duas gastaria a cota da conta errada sem dizer.
 fn by_id_or_name(rows: &[Value], (id, label): (&str, &str), account: &str, server: &str) -> Result<String, String> {
     let ids = || rows.iter().filter_map(|row| row[id].as_str());
     let in_folder = |path: &str| {
         let folder = path.rsplit(['/', '\\']).next().unwrap_or_default();
         folder == account || folder.strip_prefix(".claude-") == Some(account)
     };
-    if let Some(found) = ids().find(|value| *value == account).or_else(|| ids().find(|value| in_folder(value))) {
-        return Ok(found.to_owned());
+    if let Some(found) = ids().find(|value| *value == account) { return Ok(found.to_owned()); }
+    let mut found: Vec<&str> = ids().filter(|value| in_folder(value)).collect();
+    if found.is_empty() {
+        found = rows.iter().filter(|row| row[label] == account).filter_map(|row| row[id].as_str()).collect();
     }
-    let labeled: Vec<&str> = rows.iter().filter(|row| row[label] == account).filter_map(|row| row[id].as_str()).collect();
-    match labeled.as_slice() {
+    match found.as_slice() {
         [only] => Ok((*only).to_owned()),
         [] => {
             let labels: Vec<&str> = rows.iter().filter_map(|row| row[label].as_str()).collect();
@@ -93,12 +107,16 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_wins_over_a_label_and_a_repeated_label_is_refused() {
+    fn the_folder_wins_over_a_label_and_a_repeated_name_is_refused() {
         let rows = json!([{"path": "/r/.claude-a", "label": "work"}, {"path": "/r/.claude-work", "label": "b"}]);
         assert_eq!(pick(&rows, AgentProvider::Claude, "work", "casa").as_deref(), Ok("/r/.claude-work"));
         let twins = json!([{"path": "/r/.claude-a", "label": "time"}, {"path": "/r/.claude-b", "label": "time"}]);
         let error = pick(&twins, AgentProvider::Claude, "time", "casa").unwrap_err();
         assert!(error.contains("/r/.claude-a") && error.contains("/r/.claude-b"), "{error}");
+        let folders = json!([{"path": "/d1/.claude-work", "label": "a"}, {"path": "/d2/.claude-work", "label": "b"}]);
+        let error = pick(&folders, AgentProvider::Claude, "work", "casa").unwrap_err();
+        assert!(error.contains("/d1/.claude-work") && error.contains("/d2/.claude-work"), "{error}");
+        assert_eq!(pick(&folders, AgentProvider::Claude, "/d2/.claude-work", "casa").as_deref(), Ok("/d2/.claude-work"));
     }
 
     #[test]

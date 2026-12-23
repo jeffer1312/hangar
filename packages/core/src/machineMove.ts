@@ -22,7 +22,8 @@ export interface MachineMovePreview {
   cwd_there: string | null;
   clone: boolean;
   ignored_deleted: string[];
-  ignored_left: { path: string; bytes: number }[];
+  /** `keep`: não se refaz lá (`.env`, banco local, chave); vem primeiro. */
+  ignored_left: { path: string; bytes: number; keep?: boolean }[];
   warnings: MachineMoveRefusal[];
 }
 
@@ -63,7 +64,7 @@ export function readMachineMovePreview(raw: unknown, machine: string): MachineMo
     ignored_deleted: list(o.ignored_deleted).filter((p): p is string => typeof p === 'string'),
     ignored_left: list(o.ignored_left).flatMap((e) => {
       const path = str(obj(e)?.path);
-      return path ? [{ path, bytes: num(obj(e)?.bytes) }] : [];
+      return path ? [{ path, bytes: num(obj(e)?.bytes), ...(obj(e)?.keep === true ? { keep: true } : {}) }] : [];
     }),
     warnings: list(o.warnings).flatMap((w) => refusalOf(w) ?? []),
   };
@@ -193,11 +194,12 @@ export function machineMoveConversationText(c: MachineMovePreview['conversation'
 
 const LEFT_SHOWN = 4;
 
-/** Os ignorados que não vão, com o tamanho; além de `LEFT_SHOWN`, só a conta do resto. `null` sem nenhum. */
+/** Os ignorados que não vão, com o tamanho; além de `LEFT_SHOWN`, só a conta do resto, menos os que não se refazem lá. `null` sem nenhum. */
 export function machineMoveLeftText(left: MachineMovePreview['ignored_left']): string | null {
   if (!left.length) return null;
-  const files = left.slice(0, LEFT_SHOWN).map((f) => `${f.path} (${fmtBytes(f.bytes)})`).join(', ');
-  const rest = left.slice(LEFT_SHOWN);
+  const shown = Math.max(LEFT_SHOWN, left.filter((f) => f.keep).length);
+  const files = left.slice(0, shown).map((f) => `${f.path} (${fmtBytes(f.bytes)})`).join(', ');
+  const rest = left.slice(shown);
   if (!rest.length) return m.machine_move_left({ files });
   const size = fmtBytes(rest.reduce((sum, f) => sum + f.bytes, 0));
   return m.machine_move_left({ files: m.machine_move_left_more({ files, n: rest.length, size }) });

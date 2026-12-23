@@ -208,7 +208,7 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
         "staged": numbers.staged, "untracked": numbers.untracked, "bytes": bytes, "conversation": conversation,
         "route": st.peers.upload_route(machine).await, "cwd_there": cwd_there, "clone": there["repo"]["clone_dir"].is_string(),
         "ignored_deleted": if deleted { ignored.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>() } else { Vec::new() },
-        "ignored_left": if deleted { Vec::new() } else { ignored.iter().map(|(p, b)| json!({"path": p, "bytes": b})).collect::<Vec<_>>() },
+        "ignored_left": if deleted { Vec::new() } else { ignored.iter().map(|(p, b)| json!({"path": p, "bytes": b, "keep": irreplaceable(p)})).collect::<Vec<_>>() },
         "warnings": warnings,
     })
 }

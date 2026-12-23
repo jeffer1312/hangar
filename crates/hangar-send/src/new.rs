@@ -291,7 +291,12 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     }
     // Com --machine quem procura a conta é o servidor daqui, na lista da máquina pedida: vai o nome, nunca a pasta desta máquina.
     let machine = options.machine.as_str();
-    let elsewhere = !matches!(machine, "" | "auto") && !machine.eq_ignore_ascii_case("local") && machine != cx.settings.server_id;
+    let mut elsewhere = !matches!(machine, "" | "auto") && !machine.eq_ignore_ascii_case("local") && machine != cx.settings.server_id;
+    // O id que o Connect dá a esta máquina não está no `.env`: só o servidor sabe.
+    if elsewhere && options.account == "auto" {
+        let facts = cx.api(&endpoint, "GET", "/api/placement/facts", None, &mut std::io::sink()).ok().and_then(|body| parse(&body));
+        elsewhere = facts.is_none_or(|facts| facts["server_id"] != machine);
+    }
     if elsewhere && !options.account.is_empty() {
         if options.account == "auto" {
             return fail(err, &format!("erro: --conta auto lê a cota desta máquina; para {m}, use --conta <nome> ou {m}::<nome> sem --link", m = options.machine), 2);

@@ -109,10 +109,26 @@ fn the_account_with_a_machine_goes_by_name_and_auto_is_refused() {
     let post = server.requests().into_iter().rfind(|r| r.path == "/api/sessions").expect("POST /api/sessions");
     let body: Value = serde_json::from_slice(&post.body).unwrap();
     assert_eq!((&body["machine"], &body["config_dir"]), (&Value::from("nb"), &Value::from("work")), "{body}");
-    let before = server.requests().len();
+    let opened = |server: &FakeServer| server.requests().into_iter().filter(|r| r.path == "/api/sessions").count();
+    let before = opened(&server);
     let done = home.run(&["--new", "s", "/p", "--machine", "nb", "--conta", "auto"], &[], &host);
     assert_eq!(done.code, 2, "{}", done.stderr);
-    assert_eq!(server.requests().len(), before, "nada é pedido ao servidor");
+    assert_eq!(opened(&server), before, "nenhuma sessão é pedida");
+}
+
+/// O id que o Connect deu a esta máquina não está no `.env`: `--conta auto` continua valendo com ele.
+#[test]
+fn auto_still_works_with_the_connect_id_of_this_machine() {
+    let server = FakeServer::start(vec![Route::new("GET", "/api/placement/facts", 200, r#"{"server_id": "pc"}"#),
+        Route::new("GET", "/api/cotas/sugestao", 200, r#"{"path": "/r/.claude-work", "label": "work"}"#),
+        Route::new("POST", "/api/sessions", 200, r#"{"name": "s", "provider": "claude"}"#)]);
+    let home = Home::new(server.port, "");
+    let host = FakeHost::new(None, BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() })]));
+    let done = home.run(&["--new", "s", "/p", "--machine", "pc", "--conta", "auto"], &[], &host);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    let post = server.requests().into_iter().rfind(|r| r.path == "/api/sessions").expect("POST /api/sessions");
+    let body: Value = serde_json::from_slice(&post.body).unwrap();
+    assert_eq!(body["config_dir"], Value::from("/r/.claude-work"), "{body}");
 }
 
 /// `link` no corpo: ausente sem flag (o servidor liga pelo padrão quando há criadora), `false` com --no-link e `true`
