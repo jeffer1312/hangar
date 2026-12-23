@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { asset, directory, ffmpeg } from './media.mjs';
+import { asset, directory, ffmpeg, root } from './media.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -29,6 +29,8 @@ try {
   const composition = await selectComposition({ ...settings, id: 'Caderno' });
   const { fps, durationInFrames } = composition;
   if (times) {
+    const late = times.filter(t => t * fps >= durationInFrames);
+    if (late.length) throw new Error('O vídeo tem ' + durationInFrames / fps + ' s. Fora dele: ' + late.join(', '));
     for (const [i, t] of times.entries()) {
       const frame = Math.min(durationInFrames - 1, Math.round(t * fps));
       await renderStill({ ...settings, composition, frame, scale: 0.3, output: join(work, i + '.png') });
@@ -38,7 +40,7 @@ try {
     console.log(sheet);
   } else {
     const cues = values['no-sounds'] ? [] : composition.props.sounds;
-    const files = cues.map(([name]) => join(resolve(values.sounds), name + '.mp3'));
+    const files = cues.map(([name]) => join(resolve(root, values.sounds), name + '.mp3'));
     const missing = [...new Set(files.filter(file => !existsSync(file)))];
     if (missing.length) throw new Error('Faltam efeitos. Indique a pasta em --sounds ou use --no-sounds:\n' + missing.join('\n'));
     if (values.music) files.push(asset(values.music));
@@ -56,7 +58,7 @@ try {
     if (values.music) filters.push('[' + files.length + ':a]loudnorm=I=-20:TP=-3,' + stereo + ',atrim=duration=' + seconds + ',afade=t=out:st=' + (seconds - 1.5) + ':d=1.5[a' + cues.length + ']');
     const audio = files.length ? ['-filter_complex', filters.join(';') + ';' + files.map((_, i) => '[a' + i + ']').join('') + 'amix=inputs=' + files.length + ':normalize=0:duration=longest,alimiter=limit=0.84:level=false[o]', '-map', '[o]', '-c:a', 'aac', '-b:a', '192k'] : [];
     const file = join(output, values.draft ? 'previa.mp4' : 'caderno.mp4');
-    ffmpeg(['-i', silent, ...files.flatMap(f => ['-i', f]), ...audio, '-map', '0:v', '-c:v', 'libx264', '-crf', values.draft ? '26' : '17',
+    ffmpeg(['-i', silent, ...files.flatMap((f, i) => i < cues.length ? ['-i', f] : ['-stream_loop', '-1', '-i', f]), ...audio, '-map', '0:v', '-c:v', 'libx264', '-crf', values.draft ? '26' : '17',
       '-pix_fmt', 'yuv420p', '-r', '30', '-t', String(seconds), '-movflags', '+faststart', file]);
     console.log(file);
   }
