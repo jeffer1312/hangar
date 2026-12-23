@@ -1238,7 +1238,8 @@ impl Hangar {
                     Err(reason) => accounts.order_error = Some((server.clone(), tr("usage_card_order_failed").replace("{reason}", &reason))),
                 }
                 // A lista pedida antes traria a ordem antiga, e a falha não prova que o servidor não gravou.
-                if server.is_none() { self.load_accounts(false, cx); }
+                // Com outra leitura a caminho, a nova sai forçada: a descartada podia ser a que buscava a cota de agora.
+                if server.is_none() { let force = accounts.list.loading; self.load_accounts(force, cx); }
                 else if accounts.session_server == server {
                     accounts.session_list.loading = false;
                     self.load_session_accounts(cx);
