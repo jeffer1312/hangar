@@ -291,9 +291,9 @@ pub(super) struct Accounts {
     pub(super) card_since: Option<Instant>,
     /// Filtro de harness ativo no cartão de contas (`None` = todos os harnesses).
     pub(super) card_filter: Option<String>,
-    /// Ordem das contas a caminho do servidor, e por que a última não foi gravada.
+    /// Ordem das contas a caminho do servidor, e por que a última não foi gravada (com a máquina dela; `None` = a ativa).
     order_saving: bool,
-    order_error: Option<String>,
+    order_error: Option<(Option<String>, String)>,
     filter: Filter,
     /// Coluna e sentido escolhidos (`name`, `reset` ou o rótulo da janela); `None` = em uso primeiro. Lida do disco uma vez.
     sort: Option<(String, i8)>,
@@ -1235,7 +1235,13 @@ impl Hangar {
                 };
                 match saved {
                     Ok(order) => if let Some(Ok(rows)) = list.and_then(|list| list.value.as_mut()) { order::apply(rows, provider, &order); },
-                    Err(reason) => accounts.order_error = Some(tr("usage_card_order_failed").replace("{reason}", &reason)),
+                    Err(reason) => accounts.order_error = Some((server.clone(), tr("usage_card_order_failed").replace("{reason}", &reason))),
+                }
+                // A lista pedida antes traria a ordem antiga, e a falha não prova que o servidor não gravou.
+                if server.is_none() { self.load_accounts(false, cx); }
+                else if accounts.session_server == server {
+                    accounts.session_list.loading = false;
+                    self.load_session_accounts(cx);
                 }
             }
             AccountsReply::SessionEngines(seq, server, result) => {

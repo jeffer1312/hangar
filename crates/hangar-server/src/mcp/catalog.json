@@ -2324,7 +2324,7 @@
  },
  {
   "name": "account_order",
-  "description": "Define a ordem das contas de um agente (`provider`): as de `accounts` recebem primeiro toda sessão aberta sem conta escolhida e a troca por limite; as outras seguem a escolha automática. A lista substitui a ordem inteira: uma conta só = \"abre só nesta\"; vazia = volta ao automático. Conta a 95% ou mais cede a vez à próxima. Use só a pedido do dono; nomes na tool `accounts`.",
+  "description": "Define a ordem das contas de um agente (`provider`): as de `accounts` recebem primeiro toda sessão aberta sem conta escolhida e a troca por limite; as outras seguem a escolha automática. A lista substitui a ordem inteira: uma conta só = \"abre só nesta\"; vazia = volta ao automático. Conta a 95% ou mais cede a vez à próxima. O Antigravity com terminal abre sempre a conta padrão. Use só a pedido do dono; nomes na tool `accounts`.",
   "inputSchema": {
    "properties": {
     "accounts": {

@@ -450,7 +450,8 @@ impl Hangar {
                     footer_summary = Some(usage_footer_summary(total_free, total_count));
 
                     div().flex().flex_col().gap(px(8.))
-                        .when_some(self.accounts.order_error.clone(), |el, error| el.child(note(error, theme::warning())))
+                        .when_some(self.accounts.order_error.clone().filter(|(server, _)| *server == self.open_api.is_some().then(|| self.open_server())),
+                            |el, (_, error)| el.child(note(error, theme::warning())))
                         .when(proxy, |el| el.child(note(tr("usage_card_proxy_hint"), theme::faint())))
                         .when_some(self.session_engine().and_then(|e| e.cliproxy_error.as_ref()), |el, error|
                             el.child(note(tr("create_proxy_error").replace("{reason}", error), theme::warning())))

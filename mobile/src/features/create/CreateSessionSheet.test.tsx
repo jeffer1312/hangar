@@ -2278,6 +2278,30 @@ describe('CreateSessionSheet Codex', () => {
     } finally { act(() => root.unmount()); }
   });
 
+  it('Antigravity com a conta padrão escolhida à mão a leva no pedido, mesmo sem ordem do dono', async () => {
+    calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
+    calls.agy.mockResolvedValue({ instalado: true, contas: [
+      { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: true, termos_aceitos: true, em_uso: false },
+      { id: 'trabalho', padrao: false, pasta: '/h/.antigravity-trabalho', credencial: 'antigravity:/h/.antigravity-trabalho',
+        logado: true, termos_aceitos: true, em_uso: false },
+    ] });
+    calls.models.mockResolvedValue({ kind: 'antigravity', reduced: false, models: [{ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      const choose = async (label: string) => {
+        await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')]
+          .find((b) => b.getAttribute('aria-label')?.startsWith('mobile_create_antigravity_account'))!.click());
+        await act(async () => button(container, label)!.click());
+        for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      };
+      await choose('trabalho');
+      await choose('mobile_antigravity_default_account');
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toEqual(expect.objectContaining({ config_dir: 'default' }));
+    } finally { act(() => root.unmount()); }
+  });
+
   it('Antigravity sem escolha segue a ordem do dono só sem terminal, também quando a pessoa troca o modo', async () => {
     calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
     calls.config.mockResolvedValue({ campos: { headless_default: { valor: false, definido: true, origem: 'app' } }, somente_leitura: {} });

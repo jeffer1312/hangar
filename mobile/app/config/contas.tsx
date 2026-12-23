@@ -5,7 +5,7 @@ import { useRouter } from 'expo-router';
 import { ACCOUNT_FILTERS, accountInFilter, accountMatches, codexCliAusente, credentialAuth, credentialGroup, deleteCodexAccountForServer,
   getCodexAccountsForServer, getCredentialsForServer, accountDeletedNotice, motivoLoginIndisponivel, parseAccountSort, sortAccounts,
   getAntigravityAccountsForServer, deleteAntigravityAccountForServer, signOutAntigravityAccountForServer, providerName, createSessionForServer, orderedAccounts, withAccountOrder,
-  type AccountFilter, type AccountSort, type AntigravityAccount, type AntigravityAccounts, type CodexAccount, type Credencial, type Server } from '@hangar/core';
+  type AccountFilter, type AccountOrderProvider, type AccountSort, type AntigravityAccount, type AntigravityAccounts, type CodexAccount, type Credencial, type Server } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { PageHeader, Pill, type PageAction } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
@@ -107,7 +107,10 @@ function ServerAccounts({ server }: { server: Server | null }) {
     antigravityTerms: (account) => handlersNow.current?.antigravityTerms(account),
     saveOrder: (provider, order) => handlersNow.current?.saveOrder(provider, order),
   }), []);
+  // Gravadas com uma leitura a caminho: ela pode trazer a ordem de antes.
+  const savedOrders = useRef<[AccountOrderProvider, string[]][]>([]);
   const saveOrder = useSaveAccountOrder(server, (provider, order) => {
+    savedOrders.current.push([provider, order]);
     if (alive.current) setCredentials((prev) => withAccountOrder(prev, provider, order));
   }, setActionError);
 
@@ -148,6 +151,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
     controller.current?.abort();
     const nextController = new AbortController();
     controller.current = nextController;
+    savedOrders.current = [];
     setError('');
     void loadAgy(target);
     if (!target) {
@@ -164,7 +168,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
       const reason = (cause: unknown) => cause instanceof Error ? cause.message : m.codex_ui_login_error();
       // Uma leitura que falha não esconde a outra: fica o que já estava na tela, com o motivo.
       if (codex.status === 'fulfilled') setAccounts(codex.value);
-      if (credential.status === 'fulfilled') setCredentials(credential.value);
+      if (credential.status === 'fulfilled') setCredentials(savedOrders.current.reduce((list, [provider, order]) => withAccountOrder(list, provider, order), credential.value));
       setError([
         credential.status === 'rejected' ? `${m.mobile_accounts_credentials_error()} ${reason(credential.reason)}` : '',
         codex.status === 'rejected' ? `${m.mobile_accounts_codex_error()} ${reason(codex.reason)}` : '',

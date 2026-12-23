@@ -1381,14 +1381,15 @@ impl NewSession {
         self.chosen_agy().filter(|a| self.agy_extra() && !a.default).map(|a| a.folder.clone())
     }
 
-    /// O `config_dir` da abertura: a padrão à vista vai como `default` quando a ordem do dono abriria outra. A tarefa
-    /// agendada só o leva se já o tinha ou se a pessoa escolheu a conta: sem escolha, a ordem vale na hora em que ela roda.
+    /// O `config_dir` da abertura: a padrão à vista vai como `default` quando a ordem do dono abriria outra. A escolhida
+    /// à mão vai sempre assim. A tarefa agendada sem escolha só o leva se já o tinha: a ordem vale na hora em que ela roda.
     fn agy_requested_dir(&self) -> Option<String> {
+        if self.provider != "antigravity" { return None; }
         self.agy_extra_dir().or_else(|| {
             let original = self.scheduled_original.as_ref();
             let kept = original.is_some_and(|saved| saved["config_dir"] == "default");
             let other_first = self.agy.ok().is_some_and(|list| list.iter().any(|a| a.suggested && !a.default));
-            (self.agy_route() == "default" && (kept || (other_first && (self.agy_touched || (original.is_none() && !self.scheduled))))).then(|| "default".to_owned())
+            (self.agy_route() == "default" && (kept || self.agy_touched || (other_first && original.is_none() && !self.scheduled))).then(|| "default".to_owned())
         })
     }
 

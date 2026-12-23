@@ -832,8 +832,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     // Permissão do Codex só vale sem terminal; o corpo só existe com o modo já conhecido.
     ? { provider: 'codex', model: modelo || null, effort: esforco || null, permission_mode: headless ? permissao || null : null, codex_account: codexAccount, ...headlessField }
     : provider === 'antigravity'
-    // A conta padrão (~/.gemini) vai sem pasta, ou como `default` quando a ordem do dono abriria outra; o esforço vem no id do modelo.
-    ? { provider, config_dir: agyExtra && contaAgy ? contaAgy.pasta : agyAccounts.some((account) => account.suggested && !account.padrao) ? 'default' : null, model: modelo || null,
+    // A conta padrão (~/.gemini) vai sem pasta, ou como `default` se escolhida à mão ou se a ordem do dono abriria outra; o esforço vem no id do modelo.
+    ? { provider, config_dir: agyExtra && contaAgy ? contaAgy.pasta : agyPick === 'default' || agyAccounts.some((account) => account.suggested && !account.padrao) ? 'default' : null, model: modelo || null,
       permission_mode: agyPermission || null, ...headlessField }
     : {
       provider,

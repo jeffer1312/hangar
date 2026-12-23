@@ -195,12 +195,15 @@ fn account_provider(raw: &str) -> Result<String, String> {
 /// A linha de `/api/credenciais` que `wanted` nomeia: pelo nome da tela ou da tool `accounts`; sem nenhuma, pela
 /// pasta, id ou e-mail. Nome que serve a mais de uma conta é recusado.
 fn find_account<'a>(rows: &[&'a Value], wanted: &str) -> Result<&'a Value, String> {
-    let wanted = wanted.trim().to_lowercase();
+    let exact = wanted.trim();
+    let wanted = exact.to_lowercase();
     let is = |value: &Value| value.as_str().is_some_and(|text| text.to_lowercase() == wanted);
     let default = |row: &Value| wanted == "default" && (row["ativa"] == true || row["id"].as_str().is_some_and(|id| id.ends_with(".gemini")));
     let by_name: Vec<&Value> = rows.iter().copied()
         .filter(|row| ["nome", "apelido", "nome_natural", "codex_account"].iter().any(|field| is(&row[*field])) || default(row)).collect();
-    let found = if by_name.is_empty() {
+    // Pasta e id valem como escritos: no Linux, `Work` e `work` são contas diferentes.
+    let written: Vec<&Value> = rows.iter().copied().filter(|row| row["id"] == exact || row["path"] == exact).collect();
+    let found = if !written.is_empty() { written } else if by_name.is_empty() {
         rows.iter().copied().filter(|row| is(&row["id"]) || is(&row["path"]) || is(&row["login"]["email"])).collect()
     } else { by_name };
     let names = |rows: &[&Value]| rows.iter().filter_map(|row| row["nome"].as_str()).collect::<Vec<_>>().join(", ");
@@ -3172,6 +3175,8 @@ mod tests {
         }
         assert_eq!(find_account(&rows, " B ").unwrap()["id"], second["id"]);
         assert!(find_account(&rows, "a@example.com").is_err(), "o e-mail serve às duas");
+        let (upper, lower) = (json!({"id": "claude:/h/Work", "path": "/h/Work"}), json!({"id": "claude:/h/work", "path": "/h/work"}));
+        assert_eq!(find_account(&[&upper, &lower], "/h/work").unwrap()["id"], lower["id"], "a pasta escrita decide entre as que só diferem na caixa");
         assert!(find_account(&rows, "outra").is_err());
     }
 

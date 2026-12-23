@@ -55,6 +55,7 @@ para toda conversa sem conta escolhida, inclusive as que os agentes abrem.
 - Você também pode pedir a um agente: "agora abre só nesta conta" ou "volta ao automático".
 
 O número mostra o lugar da conta; sem número, ela segue a escolha automática. Uma conta com 95% ou mais de uso cede a vez à próxima.
+O Antigravity com terminal só abre a conta padrão: a ordem dele vale para a conversa sem terminal.
 
 ## Levar a conversa para outra conta
 
