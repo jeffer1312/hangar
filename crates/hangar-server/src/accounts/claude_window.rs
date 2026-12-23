@@ -22,12 +22,19 @@ pub trait WindowBackend: Send + Sync {
         -> BoxFuture<'a, Result<Value, &'static str>> {
         self.call(key, operation, "open", None)
     }
+    /// A CLI já disse nesta janela que o login acabou. Só importa no macOS, onde o token novo vai para o Chaveiro e
+    /// nenhum arquivo muda.
+    fn finished<'a>(&'a self, _key: &'a AccountKey, _operation: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
     /// Fecha as janelas de login deste servidor que nenhuma operação viva usa.
     fn sweep(&self) -> BoxFuture<'_, ()>;
 }
 
 const PREFIX: &str = "term-login-";
 const PROMPT: &str = "paste code here if prompted";
+/// O que o `claude auth login` escreve depois de guardar o token.
+const SUCCESS: &str = "Login successful";
 
 #[derive(Default)]
 struct Table {
@@ -184,6 +191,12 @@ impl ClaudeWindows {
         }
     }
 
+    pub async fn finished(&self, key: &AccountKey, operation: &str) -> bool {
+        let table = self.table.lock().await;
+        Self::require(&table, key, operation).is_ok()
+            && self.screen(&format!("{PREFIX}{operation}")).await.is_ok_and(|screen| screen.contains(SUCCESS))
+    }
+
     /// O código entra por stdin num buffer nomeado, nunca no argv; o buffer sai mesmo na falha.
     pub async fn code(&self, key: &AccountKey, operation: &str, code: &str) -> Result<(), &'static str> {
         if !valid_code(code) { return Err("window_invalid_code"); }
@@ -250,6 +263,10 @@ impl WindowBackend for ClaudeWindows {
     fn open_with_browser<'a>(&'a self, key: &'a AccountKey, operation: &'a str, script: &'a Path)
         -> BoxFuture<'a, Result<Value, &'static str>> {
         Box::pin(async move { ClaudeWindows::open_with_browser(self, key, operation, script).await.map(|()| json!({"ok": true})) })
+    }
+
+    fn finished<'a>(&'a self, key: &'a AccountKey, operation: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { cfg!(target_os = "macos") && ClaudeWindows::finished(self, key, operation).await })
     }
 
     fn sweep(&self) -> BoxFuture<'_, ()> { Box::pin(ClaudeWindows::sweep(self)) }

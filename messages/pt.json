@@ -7892,7 +7892,7 @@
   "ports_stop_server_desc": "O processo e o grupo dele recebem o pedido para encerrar; o que ainda estiver rodando depois de 3 segundos é encerrado à força.",
   "ports_stop_err_not_found": "A porta não é mais desta sessão.",
   "ports_stop_err_shared": "Quem escuta nessa porta é o próprio agente, o terminal da sessão ou o Hangar; pare-o por lá.",
-  "ports_stop_err_unsupported": "Parar servidor só funciona quando a máquina da sessão é Linux.",
+  "ports_stop_err_unsupported": "Parar servidor só funciona quando a máquina da sessão é Linux ou macOS.",
   "ports_stop_err_failed": "Não deu para parar o servidor: {error}",
   "native_settings_page_accounts": "Contas e provedores",
   "native_settings_page_vault": "Cofre",

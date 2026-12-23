@@ -137,7 +137,7 @@ pub(crate) fn fill(rows: &mut [SessionRow], panes: &[Pane], agent_pids: &HashMap
     let sockets = owners::resolve(&mut cache, &scan, &hangar_session_ports::alive,
         &mut |wanted| hangar_session_ports::holders(wanted, FD_BUDGET), &mut hangar_session_ports::process_info);
     let mut by_session = owners::assign(&owned, &keys, &excluded, &sockets, cache.procs());
-    let dial = owners::dial_first(&owned, &keys, &excluded, &sockets, cache.procs());
+    let dial = owners::dial_first(owners::DIAL, &owned, &keys, &excluded, &sockets, cache.procs());
     drop(cache);
     set_dial_first(dial.first);
     note_unreached(dial.unreached);

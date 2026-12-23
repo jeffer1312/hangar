@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs, io,
-    sync::{Arc, Mutex, Weak, atomic::{AtomicUsize, Ordering}},
+    sync::{Arc, Mutex, Weak, atomic::{AtomicBool, AtomicUsize, Ordering}},
     time::Duration,
 };
 use tokio::sync::Mutex as AsyncMutex;
@@ -46,6 +46,8 @@ struct Attempt {
     channel: Option<Arc<dyn BrowserChannel>>,
     /// Confirmações em curso (com prazo próprio): o prazo de abandono espera por elas.
     confirming: AtomicUsize,
+    /// A CLI já disse na janela que o login acabou: continua valendo depois que a janela fecha.
+    announced: AtomicBool,
     /// Abertura ou última leitura do passo: a tela que acompanha o login (o 2FA pode passar do prazo) não é abandono.
     last_seen: Mutex<std::time::Instant>,
 }
@@ -118,6 +120,9 @@ impl WindowClient {
         })
         .await
         .map_err(|_| bridge_error())?
+    }
+    async fn finished(&self, key: &AccountKey, operation: &str) -> bool {
+        self.0.finished(key, operation).await
     }
     async fn open_with_browser(
         &self,
@@ -411,6 +416,7 @@ impl AccountService {
             dispatch: Mutex::new(None),
             channel: target.as_ref().map(|login| login.channel.clone()),
             confirming: AtomicUsize::new(0),
+            announced: AtomicBool::new(false),
             last_seen: Mutex::new(std::time::Instant::now()),
         });
         self.claude_logins
@@ -592,7 +598,13 @@ impl AccountService {
         };
         self.validate_claude(&attempt.account, &attempt.key)?;
         let signature_before = claude_auth::token_signature(&attempt.account.home, strict)?;
-        if !strict && (signature_before.is_none() || signature_before == attempt.old_token) {
+        let renewed = signature_before.is_some() && signature_before != attempt.old_token;
+        // Sem token novo em arquivo, só a CLI pode dizer que terminou.
+        if !renewed && client.finished(&attempt.key, &attempt.operation).await {
+            attempt.announced.store(true, Ordering::Release);
+        }
+        let concluded = renewed || attempt.announced.load(Ordering::Acquire);
+        if !strict && !concluded {
             return waiting();
         }
         let state = self.claude_auth_guarded(&attempt.account).await;
@@ -619,10 +631,7 @@ impl AccountService {
             return waiting();
         }
         let signature_after = claude_auth::token_signature(&attempt.account.home, strict)?;
-        if signature_after != signature_before
-            || signature_after.is_none()
-            || signature_after == attempt.old_token
-        {
+        if signature_after != signature_before || !concluded {
             return waiting();
         }
         // A guarda continua viva enquanto a CLI termina e o onboarding é publicado.
@@ -1216,6 +1225,34 @@ mod tests {
         token("second");
         assert_eq!(service.claude_step("work", client).await.unwrap()["etapa"], "concluido");
         assert_eq!(service.last_login_target("work"), Some(stored));
+    }
+
+    /// Janela em que a CLI já disse que o login acabou.
+    struct Finished;
+    impl super::super::claude_window::WindowBackend for Finished {
+        fn call<'a>(&'a self, _key: &'a AccountKey, _operation: &'a str, _action: &'a str, _code: Option<&'a str>)
+            -> BoxFuture<'a, Result<Value, &'static str>> {
+            Box::pin(async { Ok(json!({"ok":true,"url":null})) })
+        }
+        fn finished<'a>(&'a self, _key: &'a AccountKey, _operation: &'a str) -> BoxFuture<'a, bool> { Box::pin(async { true }) }
+        fn sweep(&self) -> BoxFuture<'_, ()> { Box::pin(async {}) }
+    }
+
+    #[tokio::test]
+    async fn a_token_that_reaches_no_file_concludes_when_the_cli_says_the_login_ended() {
+        let (_root, service, account) = logged_in_service();
+        let (silent, _observed) = recorder();
+        service.start_claude_login("work", silent.clone()).await.unwrap();
+        let key = AccountKey::new(Provider::Claude, &account.home).unwrap();
+        let attempt = service.claude_logins.attempts.lock().await[&key].clone();
+        // A conta já respondia logada antes: sozinho, isso não prova o login novo.
+        assert_eq!(service.claude_step("work", silent.clone()).await.unwrap()["etapa"], "aguardando");
+        let done = service.claude_step("work", WindowClient::with(Arc::new(Finished))).await.unwrap();
+        assert_eq!(done["etapa"], "concluido");
+        assert_eq!(done["email"], "fixture@example.test");
+        let confirmed = service.observe_attempt(&attempt, &silent, true).await.unwrap().unwrap();
+        assert_eq!(confirmed["ok"], true, "a confirmação do código que chega depois da janela fechada também conclui");
+        assert!(!account.home.join(".credentials.json").exists());
     }
 
     #[tokio::test]
