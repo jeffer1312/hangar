@@ -5567,7 +5567,7 @@ impl Hangar {
             }
         }
         self.confirm = None;
-        if let Some(at) = self.owner_ask_here(true).map(|ask| ask.at) { self.owner_ask_typed.insert(key.clone(), at); }
+        if let Some(at) = self.owner_ask_here().map(|ask| ask.at) { self.owner_ask_typed.insert(key.clone(), at); }
         self.action_feedback.remove(&key);
         // O grupo é o da hora do Enter: o texto pode sair depois, com outra conversa aberta ou o grupo mudado.
         let group = if steer { None } else { self.group_targets(&key, &text) };
@@ -8451,8 +8451,6 @@ impl Hangar {
             tr("terminal_suggestion").replace("{text}", &conversation::one_line(&self.terminal_suggestion, 120))
         } else if let Some(folder) = central.then(|| self.new_chat.as_ref().and_then(|view| view.read(cx).folder_name())).flatten() {
             tr("composer_in_folder").replace("{agent}", agent_name(provider)).replace("{folder}", &folder)
-        } else if let Some(ask) = self.owner_ask_here(readable) {
-            tr_shared(if ask.replies.is_empty() { "owner_ask_write" } else { "owner_ask_or_write" }, &[])
         } else { tr("composer").replace("{agent}", agent_name(provider)) };
         // Com a mensagem enviada ainda por cima do campo, o texto de exemplo apareceria por baixo dela.
         let placeholder = if self.send_over_field() { String::new() } else { placeholder };

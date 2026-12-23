@@ -1,4 +1,4 @@
-//! `--avisar`: o pedido ao dono leva as respostas prontas e mostra a dica do servidor quando faltam.
+//! `--avisar`: o pedido ao dono leva as respostas sugeridas e mostra a dica do servidor quando faltam.
 
 mod common;
 

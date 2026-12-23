@@ -10436,22 +10436,28 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
 - **Conversa à vista** (`POST /api/presence/viewing`): cada aparelho conta a sua, ao mudar e a cada 30 s, e some com 75 s de
   silêncio. No nativo e na web exige janela em foco e uso nos últimos 10 min, porque janela aberta não prova que há
   alguém olhando; página ou chat por cima da conversa também a tira de vista. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
-- **A pergunta aparece ao entrar na sessão.** Nativo e Expo desenham o pedido dentro da caixa de mensagem: o texto, até três respostas
-  prontas (`replies`, 60 caracteres cada) e o X. Antes, o `reason` só saía na lista e no aviso: o dono abria a sessão marcada e achava
-  mensagens internas, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
-- **Pedido sem `replies` é aceito, e o retorno traz `hint` lembrando as respostas prontas para o próximo** (23/12/2026). No primeiro dia nenhum pedido
+- **Em cima do campo aparece só a resposta sugerida, nunca o texto do pedido** (23/12/2026). Nativo e Expo desenham uma linha com a
+  última de `replies` (até 120 caracteres, inteira, em quantas linhas precisar), o Enviar e o X; o campo segue livre. Ela sai sozinha,
+  sem tocar no rascunho. No primeiro dia a caixa trazia o pedido inteiro, e ele repetia a mensagem que já estava na conversa. Por isso
+  a tool manda escrever a pergunta também na resposta: sem sugestão, o dono só tem a marca e a conversa.
+- **A sugestão só aparece com a sessão parada e sem opções em letras na última resposta:** os botões delas já respondem, e antes da
+  resposta final não se sabe se ela trará opções. Quem decide é o servidor, que esvazia `replies` na linha (`owner_ask::fill_rows`),
+  também quando há texto depois das opções. Ele guarda só a última de `replies` e descarta a que é só letra (`A`, `1A 2B`). O pedido
+  continua na linha, para as letras seguirem sem avisar.
+- **Pedido sem `replies` é aceito, e o retorno traz `hint` lembrando a resposta sugerida para o próximo** (23/12/2026). No primeiro dia nenhum pedido
   conferido nas conversas desta máquina trouxe `replies`: o `hangar-send --avisar` nem tinha como mandar, e a caixa saía sem os botões
-  do desenho aprovado. Agora há `--reply`. Não é recusa porque há pergunta aberta, sem resposta curta, e o pedido recusado se perderia.
+  do desenho. Agora há `--reply`. Não é recusa porque há pergunta aberta, sem resposta curta, e o pedido recusado se perderia.
   A dica não manda repetir: o dono pode ter acabado de responder ou dispensar, e a repetição reabriria o pedido.
 - **No desktop, dois Enter com a caixa vazia enviam a recomendada** (a última): o primeiro só a mostra no lugar do texto de exemplo.
   Um Enter só aprovaria sem querer: pedido que chegou no instante da tecla, cartão de permissão aberto, resposta contrária que ainda não
   saiu da lista. Ela não vira rascunho, que sobraria no campo depois de o pedido mudar e iria ao grupo com esse envio ligado. Digitar,
-  apertar Esc, trocar de conversa ou chegar outro pedido recomeça a conta. Quem já mandou mensagem com o pedido aberto só o responde pelo botão.
+  apertar Esc, trocar de conversa ou chegar outro pedido recomeça a conta. Quem já mandou mensagem com o pedido aberto só o responde pelo Enviar da linha.
   A tecla presa não conta; no X11, que não marca a repetição, vale o soltar da tecla.
-- **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. O `at` evita
+- **O X da sugestão dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos.
+  Sem sugestão na tela não há X, e o pedido fecha com a próxima mensagem do dono. O `at` evita
   dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora. As opções em letras da mesma resposta também deixam de marcar
   a sessão, senão a marca voltaria por baixo do pedido dispensado; a resposta seguinte volta a contar.
-- **O texto do pedido vai até 1.500 caracteres**, e não 240: o corte comia as opções, e o dono respondia sem saber o que escolhia.
+- **O texto do pedido vai até 1.500 caracteres**, e não 240: o modo noite o devolve à sessão, e o corte comia as opções.
 - **`[painel: parada]` e `[coord-interno]` não aparecem na conversa** do nativo e do Expo ("Mostrar tudo na conversa" os mostra).
   O primeiro só existe em conversa gravada por versão anterior.
 - **Só o dono fecha o pedido, também em sessão compartilhada.** A conversa gravada não diz quem escreveu, e a releitura na parada
