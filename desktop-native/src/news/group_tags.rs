@@ -36,7 +36,7 @@ fn still() -> [Frame; 2] {
 }
 
 /// A pergunta de exemplo da linha que aguarda; não há chave de mensagem para ela.
-const SAMPLE_QUESTION: &str = "Posso apagar os testes antigos do login?";
+pub(super) const SAMPLE_QUESTION: &str = "Posso apagar os testes antigos do login?";
 
 /// O texto embaixo do nome de cada sessão do grupo: o que faz agora, a pergunta e a última resposta.
 fn subs(f: Frame) -> [(String, RowSub); 3] {
@@ -83,16 +83,9 @@ fn member(i: usize, name: String, state: State, sub: (String, RowSub), f: Frame,
     let waiting = state == State::Waiting;
     let (text, kind) = sub;
     let sub_color = if kind == RowSub::Question { theme::warning() } else { theme::muted() };
-    let strip = if f.colors {
-        div().absolute().left_0().top(px(-1.)).bottom(px(-1.)).w(px(2.)).bg(tint)
-    } else {
-        div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(if waiting { theme::warning() } else { theme::accent() })
-    };
-    app::session_row_frame(SharedString::from(format!("news-group-tags-row-{i}")), false).ml(px(8.))
+    let row = app::session_row_frame(SharedString::from(format!("news-group-tags-row-{i}")), false);
+    app::group_edge(row, crate::row_layout::GroupLines::Strip, false, f.colors.then_some(tint), waiting)
         .when(f.ask && waiting, |el| el.bg(theme::ask_highlight().opacity(0.14)))
-        .child(strip)
-        .when(f.colors && waiting, |el| el.child(div().absolute().left(px(-2.)).top_0().bottom_0().flex().items_center()
-            .child(div().size(px(6.)).rounded_full().bg(theme::warning()))))
         .child(avatar)
         .child(app::session_row_text().child(app::session_row_name(name))
             .child(app::session_row_sub(text, kind, sub_color, kind == RowSub::Working)))

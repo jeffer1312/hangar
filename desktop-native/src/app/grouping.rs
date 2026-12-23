@@ -9,7 +9,7 @@ use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::{WindowExt, menu::PopupMenu};
 use crate::api::dto::{GroupTag, PairExternalEntry};
 use crate::appearance::Navigation;
-use crate::row_layout::{RowLayout, RowOptions, View, ViewLayout};
+use crate::row_layout::{GroupLines, RowLayout, RowOptions, View, ViewLayout};
 use std::{borrow::Cow, cell::{Cell, RefCell}, rc::Rc};
 
 /// Por que soltar a origem sobre o alvo não agrupa (`DropReason` do web).
@@ -289,14 +289,28 @@ pub(super) enum ListRow<'a> {
     External { block: String, gid: String, own: &'a str, pair: PairExternalEntry },
 }
 
+impl ListRow<'_> {
+    /// A chave do bloco em que a linha está.
+    pub(super) fn block(&self) -> Option<&str> {
+        match self { ListRow::Header { .. } => None, ListRow::Session { block, .. } => block.as_deref(), ListRow::External { block, .. } => Some(block) }
+    }
+}
+
 /// `clusterByPair` do web, entre máquinas: `sections` são as seções da barra na ordem da tela. Cada grupo do modelo global
 /// vira um bloco só, com o cabeçalho no lugar do primeiro membro seguido de todos os membros (de qualquer máquina e seção),
 /// que saem de onde estariam. O rótulo é a tarefa ou os nomes; só membro de máquina sem conexão aqui entra depois da seta.
 // ponytail: busca dos membros quadrática no número de linhas; a lista de sessões é curta.
-pub(super) fn cluster<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, String>) -> Vec<Vec<ListRow<'a>>> {
-    let all: Vec<Row<'a>> = sections.iter().flatten().copied().collect();
+pub(super) fn cluster<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, String>) -> Vec<Vec<ListRow<'a>>> { cluster_lifted(sections, ids, false) }
+
+/// `cluster` com quem espera resposta fora do bloco quando `lift`: a primeira vez que ela aparece é a linha dela, na seção do
+/// topo; a segunda, só o lugar que ela tinha, onde o bloco do grupo continua. O cabeçalho segue contando todos.
+pub(super) fn cluster_lifted<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, String>, lift: bool) -> Vec<Vec<ListRow<'a>>> {
+    let lifted = |row: &Row| lift && row.session.shown_state() == "awaiting_input";
+    let mut up: HashSet<(&str, &str)> = HashSet::new();
+    let seats: Vec<bool> = sections.iter().flatten().map(|r| lifted(r) && !up.insert((r.server, r.session.name.as_str()))).collect();
+    let all: Vec<Row<'a>> = sections.iter().flatten().zip(&seats).filter(|(_, seat)| !**seat).map(|(r, _)| *r).collect();
     let groups = global_groups(&all, ids);
-    let of: Vec<Option<usize>> = all.iter().map(|r| groups.iter().position(|g| g.members.iter()
+    let of: Vec<Option<usize>> = sections.iter().flatten().map(|r| groups.iter().position(|g| g.members.iter()
         .any(|m| matches!(m, Member::Here { server, name } if server == r.server && *name == r.session.name)))).collect();
     let mut done = vec![false; groups.len()];
     let mut at = 0;
@@ -304,11 +318,16 @@ pub(super) fn cluster<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, Strin
         let mut out = Vec::new();
         for row in section {
             at += 1;
-            let Some(g) = of[at - 1] else { out.push(ListRow::Session { row: *row, block: None }); continue };
-            if std::mem::replace(&mut done[g], true) { continue; }
+            let seat = seats[at - 1];
+            if lifted(row) && !seat { out.push(ListRow::Session { row: *row, block: None }); continue; }
+            let Some(g) = of[at - 1] else {
+                if !seat { out.push(ListRow::Session { row: *row, block: None }); }
+                continue;
+            };
+            if done[g] { continue; }
             let group = &groups[g];
             let block = format!("pair:{}", group.key);
-            let members: Vec<Row<'a>> = all.iter().zip(&of).filter(|(_, o)| **o == Some(g)).map(|(r, _)| *r).collect();
+            let members: Vec<Row<'a>> = sections.iter().flatten().zip(&of).zip(&seats).filter(|((_, of), seat)| **of == Some(g) && !**seat).map(|((r, _), _)| *r).collect();
             let gid = members.iter().find_map(|m| m.session.pair_gid.clone().filter(|g| !g.is_empty())).unwrap_or_else(|| group.key.clone());
             let mut outside: Vec<(&'a str, PairExternalEntry)> = Vec::new();
             for m in &members {
@@ -316,11 +335,14 @@ pub(super) fn cluster<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, Strin
                     if !outside.iter().any(|(_, o)| o.alias == p.alias && o.session == p.session) { outside.push((m.server, p.clone())); }
                 }
             }
+            // Todos subiram e não há par de fora: não sobra linha para o cabeçalho encabeçar.
+            if members.iter().all(lifted) && outside.is_empty() { continue; }
+            done[g] = true;
             let missing: Vec<String> = group.members.iter().filter_map(|m| match m {
                 Member::Missing { server_id, name } => Some(format!("{server_id}::{name}")), _ => None }).collect();
             let pairs: Vec<PairExternalEntry> = outside.iter().map(|(_, p)| p.clone()).collect();
             out.push(ListRow::Header { key: block.clone(), gid: gid.clone(), label: pair_header_label(&group.label, &missing, &pairs), members: members.clone() });
-            out.extend(members.into_iter().map(|row| ListRow::Session { row, block: Some(block.clone()) }));
+            out.extend(members.into_iter().filter(|row| !lifted(row)).map(|row| ListRow::Session { row, block: Some(block.clone()) }));
             out.extend(outside.into_iter().map(|(own, pair)| ListRow::External { block: block.clone(), gid: gid.clone(), own, pair }));
         }
         out
@@ -401,13 +423,58 @@ pub(super) struct Looks {
     pub tag_chips: Vec<(String, String, &'static str)>,
 }
 
-/// A vista e as opções da lista na navegação `navigation`: as abas (e a bandeja delas) usam as das abas; o modo Conversas,
-/// só a cor do grupo e a máquina da barra lateral; a barra lateral, as dela.
+/// A vista e as opções da lista na navegação `navigation`; as abas e a bandeja delas dividem as mesmas.
 pub(super) fn list_options(navigation: Navigation, layout: &RowLayout) -> (View, RowOptions) {
-    match navigation {
-        Navigation::Tabs | Navigation::BottomTabs => (View::Tabs, layout.tabs.options),
-        Navigation::Conversations => (View::Sidebar, layout.sidebar.options.conversations()),
-        Navigation::Sidebar => (View::Sidebar, layout.sidebar.options),
+    let view = navigation.row_view();
+    (view, layout.view(view).options)
+}
+
+/// Onde a linha caiu na barra lateral.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum RowPlace {
+    Loose,
+    /// Levada para "Esperando você".
+    Lifted,
+    /// Dentro do bloco do grupo; `last` fecha a árvore, e `color` só vem com "Cor por grupo".
+    Member { last: bool, color: Option<Hsla> },
+}
+
+/// A linha da árvore: a posição dela a partir da borda da lista, embaixo da seta do cabeçalho, e a espessura.
+const TREE_X: f32 = 15.;
+const TREE_LINE: f32 = 1.5;
+const TREE_INDENT: f32 = 26.;
+const TREE_RADIUS: f32 = 7.;
+
+/// Quem espera, por cima da faixa na cor do grupo.
+fn waiting_dot() -> Div {
+    div().absolute().left(px(-2.)).top_0().bottom_0().flex().items_center().child(div().size(px(6.)).rounded_full().bg(theme::warning()))
+}
+
+fn tree_color(color: Option<Hsla>) -> Hsla { color.map_or_else(|| theme::faint().opacity(0.5), |c| c.opacity(0.7)) }
+
+/// Recua a linha do bloco e desenha o trecho dela da linha do grupo. Os trechos se encontram no vão de 2 px da lista sem se
+/// sobrepor: a cor é translúcida e a sobra apareceria mais escura.
+pub(crate) fn group_edge<E: Styled + ParentElement + FluentBuilder>(el: E, lines: GroupLines, last: bool, color: Option<Hsla>, waiting: bool) -> E {
+    match lines {
+        GroupLines::None => el.ml(px(12.)),
+        GroupLines::Tree => {
+            // Do topo da linha até o meio da marca do agente.
+            const ELBOW: f32 = 18.75;
+            let (left, line) = (TREE_X - TREE_INDENT, tree_color(color));
+            el.ml(px(TREE_INDENT))
+                .child(div().absolute().left(px(left)).top(px(-1.)).w(px(9.)).h(px(ELBOW)).border_l(px(TREE_LINE)).border_b(px(TREE_LINE))
+                    .rounded_bl(px(TREE_RADIUS)).border_color(line))
+                .when(!last, |el| el.child(div().absolute().left(px(left)).top(px(ELBOW - 1. - TREE_RADIUS)).bottom(px(-1.)).w(px(TREE_LINE)).bg(line)))
+        }
+        GroupLines::Strip => {
+            let strip = div().absolute().left_0().w(px(2.));
+            let el = el.ml(px(8.));
+            match color {
+                None => el.child(strip.top(px(6.)).bottom(px(6.)).rounded_full().bg(if waiting { theme::warning() } else { theme::accent() })),
+                Some(color) => el.child(strip.top(px(-1.)).bottom(px(-1.)).bg(color))
+                    .when(waiting, |el| el.child(waiting_dot())),
+            }
+        }
     }
 }
 
@@ -431,7 +498,7 @@ impl ListFrame {
     }
 
     /// O layout da vista desta lista.
-    pub(super) fn view_layout(&self) -> &ViewLayout { if self.view == View::Tabs { &self.layout.tabs } else { &self.layout.sidebar } }
+    pub(super) fn view_layout(&self) -> &ViewLayout { self.layout.view(self.view) }
 
     /// A âncora da dica da etiqueta vai no primeiro cabeçalho editável desenhado neste quadro: duas com o mesmo id brigariam
     /// pela posição, e a do primeiro grupo do modelo podia estar recolhida ou fora da lista.
@@ -861,19 +928,16 @@ impl Hangar {
             .on_drop(cx.listener(|this, dragged: &SessionDrag, window, cx| this.drop_session(dragged.target.clone(), None, window, cx)))
     }
 
-    /// Linha da lista, de qualquer máquina: arrastável, alvo de soltar e, no bloco, recuada com a faixa do grupo (âmbar
+    /// Aba ou linha da bandeja, de qualquer máquina: arrastável, alvo de soltar e, no bloco, recuada com a faixa do grupo (âmbar
     /// quando espera resposta, como o web). `remote` é a chave da máquina quando ela não é a ativa; `outside_block`, a linha
-    /// desenhada fora do bloco do par (o grupo "Ocultas"), que não leva a faixa. Segue as opções de `frame`: com "Cor por
-    /// grupo" a faixa leva a cor do grupo e, na barra lateral, emenda com a do vizinho (o vão da lista é de 2 px) até o
-    /// cabeçalho; quem espera resposta ganha um ponto âmbar sobre ela em vez de pintá-la, para a faixa não se partir.
+    /// desenhada fora do bloco do par (o grupo "Ocultas"), que não leva a faixa. Com "Cor por grupo" a faixa leva a cor do
+    /// grupo, e quem espera resposta ganha um ponto âmbar sobre ela.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn group_row(&self, el: Stateful<Div>, session: &SessionInfo, remote: Option<&str>, radius: f32, outside_block: bool,
         frame: &ListFrame, cx: &mut Context<Self>) -> Stateful<Div> {
         let target = Target::new(&remote.map(str::to_owned).unwrap_or_else(|| self.active_key()), &session.name);
         let member = session.pair_gid.is_some() && !outside_block;
-        let lifted = self.dragging(cx) == Some(&target);
         let waiting = session.shown_state() == "awaiting_input";
-        let view = frame.view;
         let look = (member && frame.options.group_colors).then(|| frame.look(&target, session));
         // Na aba em pílula a borda só encosta na esquerda no meio: a faixa reta ficaria por fora da curva, então vira o
         // arco esquerdo da própria borda.
@@ -881,28 +945,46 @@ impl Hangar {
         let arc = |color: Hsla| div().absolute().inset_0().rounded(px(radius - 1.)).border_l_2().border_color(color);
         let el = match look {
             None => {
-                let bar = if waiting { theme::warning() } else { theme::accent() };
+                if !member { el } else if !pill { group_edge(el, GroupLines::Strip, false, None, waiting) }
                 // Na pílula o destaque fica só com a aba aberta: a faixa aparece só para quem espera resposta.
-                el.when(member, |el| el.ml(px(8.)).when(!pill || waiting, |el| el.child(if pill { arc(bar) }
-                    else { div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(bar) })))
+                else { el.ml(px(8.)).when(waiting, |el| el.child(arc(theme::warning()))) }
             }
             Some(look) => {
-                let strip = if pill { arc(look.hsla()) } else {
-                    let strip = div().absolute().left_0().w(px(2.)).bg(look.hsla());
-                    if view == View::Sidebar { strip.top(px(-1.)).bottom(px(-1.)) } else { strip.top(px(6.)).bottom(px(6.)).rounded_full() }
-                };
+                let strip = if pill { arc(look.hsla()) }
+                    else { div().absolute().left_0().w(px(2.)).bg(look.hsla()).top(px(6.)).bottom(px(6.)).rounded_full() };
                 el.ml(px(8.)).child(strip)
-                    .when(waiting, |el| el.child(div().absolute().left(px(-2.)).top_0().bottom_0().flex().items_center()
-                        .child(div().size(px(6.)).rounded_full().bg(theme::warning()))))
+                    .when(waiting, |el| el.child(waiting_dot()))
             }
         };
-        let el = el.when(lifted, |el| el.opacity(0.45));
+        self.draggable_row(el, target, radius, cx)
+    }
+
+    /// A linha da barra lateral: arrastável, alvo de soltar e, dentro do bloco, ligada ao cabeçalho pelas "Linhas do grupo".
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn list_row(&self, el: Stateful<Div>, session: &SessionInfo, remote: Option<&str>, radius: f32, place: RowPlace, frame: &ListFrame,
+        cx: &mut Context<Self>) -> Stateful<Div> {
+        let target = Target::new(&remote.map(str::to_owned).unwrap_or_else(|| self.active_key()), &session.name);
+        let el = match place {
+            RowPlace::Member { last, color } => group_edge(el, frame.view_layout().group_lines, last, color, session.shown_state() == "awaiting_input"),
+            RowPlace::Loose | RowPlace::Lifted => el,
+        };
+        self.draggable_row(el, target, radius, cx)
+    }
+
+    fn draggable_row(&self, el: Stateful<Div>, target: Target, radius: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let el = el.when(self.dragging(cx) == Some(&target), |el| el.opacity(0.45));
         let weak = cx.entity().downgrade();
         let el = el.on_drag(SessionDrag { target: target.clone() }, move |dragged, _, _, cx| {
             let _ = weak.update(cx, |this, cx| this.start_session_drag(dragged.target.clone(), cx));
             cx.new(|_| DragChip { name: dragged.target.name.clone(), hangar: weak.clone() })
         });
         self.drop_target(el, DropSpot::Row(target), radius, cx)
+    }
+
+    /// O visual do grupo de um cabeçalho; fora do modelo global (máquina de convite), a etiqueta sai de todos os membros.
+    pub(super) fn header_look<'f>(&self, gid: &str, members: &[Row], frame: &'f ListFrame) -> Cow<'f, GroupLook> {
+        members.first().and_then(|m| frame.get(&Target::new(m.server, &m.session.name))).map_or_else(
+            || Cow::Owned(GroupLook::new(gid, header_tag(members, &self.identities()))), Cow::Borrowed)
     }
 
     /// Cabeçalho do bloco (`.pair-head` do web): ▾, glifo, chave da tarefa em destaque e o resto em cinza, quantas esperam e o
@@ -920,9 +1002,7 @@ impl Hangar {
         // A etiqueta gravada aparece sempre, na cor dela, e o clique direito a edita (como no Expo). Com "Cor por grupo",
         // o grupo ganha a cor no glifo, no código e na faixa, e o ⋯ visível que também edita. Grupo `orq` não tem etiqueta.
         let options = frame.options;
-        // Fora do modelo global (máquina de convite), a etiqueta sai de todos os membros, como no modelo.
-        let group_look = members.first().and_then(|m| frame.get(&Target::new(m.server, &m.session.name))).map_or_else(
-            || Cow::Owned(GroupLook::new(gid, header_tag(members, &self.identities()))), Cow::Borrowed);
+        let group_look = self.header_look(gid, members, frame);
         let tag_color = group_look.hsla();
         let tag_label = group_look.label().map(str::to_owned);
         let orq = members.iter().any(|m| m.session.orq());
@@ -981,8 +1061,12 @@ impl Hangar {
             .when(awaiting > 0, |el| el.child(pill(awaiting.to_string(), theme::warning(), theme::warning().opacity(0.14))))
             .child(pill(members.len().to_string(), theme::muted(), theme::inset()))
             .children(edit)
-            // A faixa do grupo começa embaixo da seta e emenda com a da primeira linha (`group_row`), só na barra lateral.
-            .when(look.is_some() && open && frame.view == View::Sidebar, |el| el.child(div().absolute().left(px(8.)).top(px(20.)).bottom(px(-3.)).w(px(2.)).bg(tint)))
+            // A linha do grupo começa embaixo da seta e emenda com a da primeira linha (`group_edge`), só na barra lateral.
+            .when(open && frame.view.is_list(), |el| match frame.view_layout().group_lines {
+                GroupLines::Tree => el.child(div().absolute().left(px(TREE_X - 1.)).top(px(20.)).bottom(px(-2.)).w(px(TREE_LINE)).bg(tree_color(look.as_ref().map(|_| tint)))),
+                GroupLines::Strip if look.is_some() => el.child(div().absolute().left(px(8.)).top(px(20.)).bottom(px(-3.)).w(px(2.)).bg(tint)),
+                _ => el,
+            })
             .when_some(open_editor, |el, open| el.on_mouse_down(MouseButton::Right, move |_, window, cx| open(window, cx)))
             .on_change(move |_, _, _, cx| { let _ = weak.update(cx, |this, cx| this.toggle_group(key.clone(), cx)); });
         match spot { Some(spot) => self.drop_target(header, spot, 8., cx).into_any_element(), None => header.into_any_element() }
@@ -1259,7 +1343,7 @@ pub(super) fn fill_group(menu: PopupMenu, hangar: &WeakEntity<Hangar>, origin: &
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` do gpui_kit, que o `super::*` traz, esconderia o `#[test]` da linguagem.
-    use super::{GlobalGroup, Grant, IdSlot, ListRow, Member, Refusal, Row, SessionInfo, can_leave, can_pair, candidates, cluster, existing_group, full_grants,
+    use super::{GlobalGroup, Grant, IdSlot, ListRow, Member, Refusal, Row, SessionInfo, can_leave, can_pair, candidates, cluster, cluster_lifted, existing_group, full_grants,
         global_groups, group_hide_targets, group_show_targets, header_tag, id_slot, identity_settled, memo, pair_header_label, qualified, seal_text, split_code};
     use crate::api::dto::{OutsideMark, PairExternal, PairExternalEntry, PairResult};
     use serde_json::Value;
@@ -1387,6 +1471,30 @@ mod tests {
         assert!(matches!(&cluster(&[on("h", &tasked)], &ids)[0][0], ListRow::Header { label, .. } if label == "ABC-1 tela"));
     }
 
+    fn asking(name: &str, gid: Option<&str>, peers: &[&str]) -> SessionInfo { SessionInfo { state: "awaiting_input".into(), ..s(name, gid, peers) } }
+
+    #[test]
+    fn a_waiting_member_goes_up_and_the_block_stays_where_it_was() {
+        let ids = HashMap::new();
+        let all = [asking("a", Some("g"), &["z"]), s("m", None, &[]), s("z", Some("g"), &["a"])];
+        // A primeira seção é a do topo; a segunda guarda o lugar de quem subiu.
+        let sections = [on("h", &all[..1]), on("h", &all)];
+        assert_eq!(shape(&cluster_lifted(&sections, &ids, true)), [vec!["h:a"], vec!["[a, z 2]", "h:z", "h:m"]], "o bloco fica no lugar de `a`, e o cabeçalho conta os dois");
+        let rows = cluster_lifted(&sections, &ids, true);
+        assert_eq!((rows[0][0].block(), rows[1][1].block()), (None, Some("pair:local:h/g")));
+    }
+
+    #[test]
+    fn a_group_with_everyone_waiting_keeps_the_header_only_for_an_outside_session() {
+        let ids = HashMap::new();
+        let alone = [asking("a", Some("g"), &["b"]), asking("b", Some("g"), &["a"])];
+        assert_eq!(shape(&cluster_lifted(&[on("h", &alone), on("h", &alone)], &ids, true)), [vec!["h:a", "h:b"], vec![]]);
+        let shared = [SessionInfo { pair_external: Some(PairExternal { alias: "pc-ana".into(), owner: "pc-ana".into(), session: "Y".into() }),
+            ..asking("X", Some("g"), &["pc-ana::Y"]) }];
+        let got = shape(&cluster_lifted(&[on("h", &shared), on("h", &shared)], &ids, true));
+        assert_eq!((got[0].clone(), got[1].last().cloned(), got[1].len()), (vec!["h:X".to_owned()], Some("ext Y".to_owned()), 2));
+    }
+
     // O grupo g1 do relato: duas sessões em cada máquina, dono lab.
     fn fed(name: &str, peers: &[&str]) -> SessionInfo {
         SessionInfo { pair_owner: Some("lab".into()), ..s(name, Some("g1"), peers) }
@@ -1430,8 +1538,8 @@ mod tests {
         let (nb, dp, ids) = two_machines();
         let none = std::collections::HashSet::new();
         for by_project in [false, true] {
-            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None) },
-                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None) }];
+            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None, true) },
+                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None, true) }];
             // Por máquina: Aguardando, Trabalhando, nb, dp. Por projeto: nb, Aguardando dela, o grupo dela; o mesmo para dp.
             // Sem agrupar: Aguardando e Sessões de todas as máquinas, com o bloco do grupo uma vez só.
             for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, if by_project { vec![5, 0, 5, 1, 0, 1] } else { vec![0, 6] })] {
@@ -1632,9 +1740,8 @@ mod tests {
         for tabs in [Navigation::Tabs, Navigation::BottomTabs] {
             assert_eq!(super::list_options(tabs, &layout), (View::Tabs, layout.tabs.options), "a bandeja das abas segue as abas");
         }
-        assert_eq!(super::list_options(Navigation::Conversations, &layout),
-            (View::Sidebar, RowOptions { group_colors: true, machine_remote_only: true, ..RowOptions::default() }),
-            "Conversas: sem chips, recolher todos nem resumo do recolhido");
+        layout.conversations.options = RowOptions { filter_chips: true, ..RowOptions::default() };
+        assert_eq!(super::list_options(Navigation::Conversations, &layout), (View::Conversations, layout.conversations.options), "Conversas tem as dela");
     }
 
     #[test]

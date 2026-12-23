@@ -7,7 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock, atomic::{AtomicU64, Ordering}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum View { Sidebar, Tabs }
+pub enum View { Sidebar, Conversations, Tabs }
+
+impl View {
+    pub const ALL: [View; 3] = [View::Sidebar, View::Conversations, View::Tabs];
+
+    /// A vista em linhas (barra lateral ou Conversas): tem linhas extras, árvore do grupo e as mesmas melhorias.
+    pub fn is_list(self) -> bool { self != View::Tabs }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Slot { Line1, Line2, Line3, Line4, Line5, Main, Below, Plate, Hidden }
@@ -112,15 +119,18 @@ impl MarkSize {
 pub enum StateShow { Auto, BadgeOnMark, IconAtEnd, Text }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Height { Fit, Same }
+/// Como as sessões de um grupo se ligam ao cabeçalho; nas abas não há cabeçalho e a escolha não vale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupLines { Tree, Strip, None }
 
-/// Melhoria opcional da lista (`ROW_OPTIONS` do core): nasce desligada, e cada vista guarda as suas. As duas `HideChild*` são
-/// só do nativo.
+/// Melhoria opcional da lista (`ROW_OPTIONS` do core), e cada vista guarda as suas. Nascem desligadas, menos `WaitingOnTop`.
+/// As duas `HideChild*` são só do nativo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowOption { GroupColors, MachineRemoteOnly, GroupRowsTrim, RowAskFill, CollapsedSummary, FilterChips, RowCompact, CollapseAll, CurrentTool,
-    HideChildTags, HideChildCount }
+    HideChildTags, HideChildCount, WaitingOnTop }
 
 impl RowOption {
-    pub const ALL: [RowOption; 11] = [Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
+    pub const ALL: [RowOption; 12] = [Self::WaitingOnTop, Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
         Self::CollapsedSummary, Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount];
 
     /// Nome no arquivo e na telemetria; o texto na tela é `row_option_<chave>` (e `_hint`), lido por `tr_shared`.
@@ -129,7 +139,7 @@ impl RowOption {
             Self::GroupColors => "group_colors", Self::MachineRemoteOnly => "machine_remote_only", Self::GroupRowsTrim => "group_rows_trim",
             Self::RowAskFill => "row_ask_fill", Self::CollapsedSummary => "collapsed_summary", Self::FilterChips => "filter_chips",
             Self::RowCompact => "row_compact", Self::CollapseAll => "collapse_all", Self::CurrentTool => "current_tool",
-            Self::HideChildTags => "hide_child_tags", Self::HideChildCount => "hide_child_count",
+            Self::HideChildTags => "hide_child_tags", Self::HideChildCount => "hide_child_count", Self::WaitingOnTop => "waiting_on_top",
         }
     }
 
@@ -137,7 +147,7 @@ impl RowOption {
     /// etiquetas e o contador das filhas só existem na aba.
     pub fn offered(view: View) -> &'static [RowOption] {
         match view {
-            View::Sidebar => &[Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill, Self::CollapsedSummary,
+            View::Sidebar | View::Conversations => &[Self::WaitingOnTop, Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill, Self::CollapsedSummary,
                 Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool],
             View::Tabs => &[Self::GroupColors, Self::GroupRowsTrim, Self::RowAskFill, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount],
         }
@@ -165,6 +175,8 @@ pub struct RowOptions {
     pub hide_child_tags: bool,
     /// Sem o contador das filhas dentro da aba do grupo.
     pub hide_child_count: bool,
+    /// Quem espera resposta vai para uma seção no topo e volta ao lugar quando é respondido.
+    pub waiting_on_top: bool,
 }
 
 impl RowOptions {
@@ -176,19 +188,18 @@ impl RowOptions {
             RowOption::RowCompact => &mut self.row_compact, RowOption::CollapseAll => &mut self.collapse_all,
             RowOption::CurrentTool => &mut self.current_tool,
             RowOption::HideChildTags => &mut self.hide_child_tags, RowOption::HideChildCount => &mut self.hide_child_count,
+            RowOption::WaitingOnTop => &mut self.waiting_on_top,
         }
     }
 
     pub fn get(mut self, option: RowOption) -> bool { *self.field(option) }
 
-    /// As que o modo Conversas segue da barra lateral: a cor do grupo e a máquina só quando é de fora; o resto fica desligado.
-    pub fn conversations(self) -> Self {
-        Self { group_colors: self.group_colors, machine_remote_only: self.machine_remote_only, ..Self::default() }
-    }
+    /// As de fábrica da vista.
+    pub fn for_view(view: View) -> Self { Self { waiting_on_top: view.is_list(), ..Self::default() } }
 
-    /// Leitura tolerante: só o que a vista oferece e com valor booleano; o resto fica desligado.
+    /// Leitura tolerante: só o que a vista oferece e com valor booleano; o resto fica como de fábrica.
     fn read(value: Option<&Value>, view: View) -> Self {
-        let mut options = Self::default();
+        let mut options = Self::for_view(view);
         for option in RowOption::offered(view) {
             if let Some(on) = value.and_then(|v| v.get(option.key())).and_then(Value::as_bool) { *options.field(*option) = on; }
         }
@@ -204,6 +215,7 @@ pub struct ViewLayout {
     /// Anel de contexto em volta da marca; não tem lugar nas faixas.
     pub ring: bool,
     pub height: Height,
+    pub group_lines: GroupLines,
     pub options: RowOptions,
 }
 
@@ -211,6 +223,7 @@ pub struct ViewLayout {
 pub struct RowLayout {
     pub version: u32,
     pub sidebar: ViewLayout,
+    pub conversations: ViewLayout,
     pub tabs: ViewLayout,
     /// O que estava sob o nome antes da Compacta: a Completa devolve o mesmo.
     pub tabs_below_saved: Option<Vec<Item>>,
@@ -246,7 +259,7 @@ fn counted(items: &[Item]) -> usize { items.iter().filter(|i| !matches!(i, Item:
 impl View {
     pub fn slots(self) -> &'static [Slot] {
         match self {
-            View::Sidebar => &[Slot::Line1, Slot::Line2, Slot::Line3, Slot::Hidden],
+            View::Sidebar | View::Conversations => &[Slot::Line1, Slot::Line2, Slot::Line3, Slot::Hidden],
             View::Tabs => &[Slot::Main, Slot::Below, Slot::Plate, Slot::Hidden],
         }
     }
@@ -270,6 +283,42 @@ fn valid_saved(saved: Vec<Item>) -> Vec<Item> {
     }).collect()
 }
 
+/// As peças do editor por assunto, fora o nome e o espaço, que não se ligam nem desligam.
+pub const PIECE_GROUPS: [(&str, &[ItemKind]); 5] = {
+    use ItemKind::*;
+    [("who", &[Account, Machine, Number, Model, Group]),
+        ("doing", &[Summary, Time, Badges, Questions, Waiting, WorkingTime, Plan, Queue]),
+        ("code", &[Branch, Folder, Sync, Diff, Review, Dirty]),
+        ("usage", &[ContextPercent, Cost, Limit]),
+        ("technical", &[NoTerminal, Engine, Orphan, Children, Loop, Ports])]
+};
+
+/// Os modelos prontos do editor: só dizem onde cada peça fica; o jeito de cada uma e as outras escolhas não mudam.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset { Lean, Balanced, Full }
+
+impl Preset {
+    pub const ALL: [Preset; 3] = [Preset::Lean, Preset::Balanced, Preset::Full];
+
+    fn lanes(self, view: View) -> Vec<(Slot, Vec<ItemKind>)> {
+        use ItemKind::*;
+        use Slot::{Below, Line1, Line2, Line3, Line4, Line5, Main, Plate};
+        match (view.is_list(), self) {
+            (true, Preset::Lean) => vec![(Line1, vec![Name, Badges, Spacer, Time]), (Line2, vec![Summary])],
+            (true, Preset::Balanced) => vec![(Line1, vec![Name, Badges, Review, Questions, Spacer, Time]), (Line2, vec![Summary]),
+                (Line3, vec![Machine, Branch, Sync, Diff])],
+            (true, Preset::Full) => vec![(Line1, vec![Number, Name, NoTerminal, Badges, Review, Questions, Spacer, Account, Time]), (Line2, vec![Summary]),
+                (Line3, vec![Machine, Folder, Branch, Sync, Diff, Dirty]), (Line4, vec![Model, ContextPercent, Cost, Plan, WorkingTime, Waiting, Queue]),
+                (Line5, vec![Group, Engine, Orphan, Children, Loop, Ports, Limit])],
+            (false, Preset::Lean) => vec![(Main, vec![Name]), (Below, vec![Summary]), (Plate, vec![Account])],
+            (false, Preset::Balanced) => vec![(Main, vec![Name, Review]), (Below, vec![Folder, Branch, Sync, Badges]), (Plate, vec![Machine, Account])],
+            // Sob o nome cabem quatro: os avisos ficam na linha do nome.
+            (false, Preset::Full) => vec![(Main, vec![Number, Name, NoTerminal, Badges, Questions, Review]), (Below, vec![Folder, Branch, Sync, Summary]),
+                (Plate, vec![Machine, Account])],
+        }
+    }
+}
+
 fn below_full() -> Vec<Item> { vec![Item::Folder(LabelLook::IconAndName), Item::Branch(LabelLook::IconAndName), Item::Sync] }
 
 impl ViewLayout {
@@ -278,7 +327,13 @@ impl ViewLayout {
         let line1 = vec![Number, Name, NoTerminal, Badges, Group, Review, Questions, Spacer, Account(AccountLook::DotAndName), Time(TimeLook::Short)];
         let line3 = vec![Orphan, Engine, Machine(LabelLook::IconAndName), Folder(LabelLook::IconAndName), Branch(LabelLook::IconAndName), Sync, Diff];
         Self { slots: vec![(Slot::Line1, line1), (Slot::Line2, vec![Summary(SummaryLook::OneLine)]), (Slot::Line3, line3), (Slot::Hidden, [vec![ContextPercent], newer()].concat())],
-            mark: MarkSize::Large, state: StateShow::Auto, ring: false, height: Height::Fit, options: RowOptions::default() }
+            mark: MarkSize::Large, state: StateShow::Auto, ring: false, height: Height::Fit, group_lines: GroupLines::Tree, options: RowOptions::for_view(View::Sidebar) }
+    }
+
+    fn conversations_default() -> Self {
+        let mut layout = Self { options: RowOptions::for_view(View::Conversations), ..Self::sidebar_default() };
+        layout.apply_preset(View::Conversations, Preset::Balanced);
+        layout
     }
 
     fn tabs_default(full: bool) -> Self {
@@ -289,7 +344,8 @@ impl ViewLayout {
         let mut hidden = [vec![Group, Time(TimeLook::Short), Summary(SummaryLook::OneLine), Orphan, Engine, Diff, ContextPercent], newer()].concat();
         let below = if full { below_full() } else { hidden.splice(0..0, [NoTerminal].into_iter().chain(below_full())); vec![] };
         Self { slots: vec![(Slot::Main, main), (Slot::Below, below), (Slot::Plate, vec![Machine(LabelLook::IconAndName), Account(AccountLook::DotAndName)]),
-            (Slot::Hidden, hidden)], mark: MarkSize::Large, state: StateShow::Auto, ring: true, height: Height::Fit, options: RowOptions::default() }
+            (Slot::Hidden, hidden)], mark: MarkSize::Large, state: StateShow::Auto, ring: true, height: Height::Fit, group_lines: GroupLines::Strip,
+            options: RowOptions::for_view(View::Tabs) }
     }
 
     pub fn items(&self, slot: Slot) -> &[Item] {
@@ -339,7 +395,7 @@ impl ViewLayout {
         if let Some(items) = self.slot_mut(at.0) && items.get(at.1) == Some(&Item::Spacer) { items.remove(at.1); }
     }
 
-/// Acrescenta a próxima linha da barra lateral; `None` quando já tem todas.
+    /// Acrescenta a próxima linha da barra lateral; `None` quando já tem todas.
     pub fn add_line(&mut self) -> Option<Slot> {
         let next = EXTRA_LINES.into_iter().find(|line| self.slot_mut(*line).is_none())?;
         // Na ordem da releitura: antes da linha extra que vem depois dela, senão antes de Ocultos.
@@ -360,6 +416,59 @@ impl ViewLayout {
         if let Some(hidden) = self.slot_mut(Slot::Hidden) { hidden.extend(kept); }
     }
 
+    /// A linha onde a peça está à vista; `None` em Ocultos.
+    pub fn shown_in(&self, kind: ItemKind) -> Option<Slot> { self.find(kind).map(|(slot, _)| slot).filter(|slot| *slot != Slot::Hidden) }
+
+    /// Põe a peça em `slot` no jeito em que está: na linha do nome, antes do espaço que empurra a conta e o tempo para o fim.
+    pub fn place(&mut self, kind: ItemKind, slot: Slot) -> Result<ItemKind, Refusal> {
+        let from = self.find(kind).ok_or(Refusal::UnknownSlot)?;
+        if from.0 == slot { return Ok(kind); }
+        let items = self.items(slot);
+        let end = items.len();
+        let at = if matches!(kind, ItemKind::Account | ItemKind::Time) || !items.contains(&Item::Name) { end }
+            else { items.iter().position(|i| *i == Item::Spacer).unwrap_or(end) };
+        self.move_item(from, (slot, at))
+    }
+
+    /// Liga ou desliga a peça: ligada, vai para a linha de costume dela ou, cheia, para a primeira com lugar.
+    pub fn show(&mut self, view: View, kind: ItemKind, on: bool) -> Result<ItemKind, Refusal> {
+        if !on { return self.place(kind, Slot::Hidden); }
+        if self.shown_in(kind).is_some() { return Ok(kind); }
+        use ItemKind::*;
+        let home: &[Slot] = match (view, kind) {
+            (View::Tabs, Machine | Account) => &[Slot::Plate, Slot::Below, Slot::Main],
+            (View::Tabs, _) => &[Slot::Below, Slot::Main],
+            (_, Number | NoTerminal | Badges | Group | Review | Questions | Account | Time) => &[Slot::Line1, Slot::Line3, Slot::Line2, Slot::Line4, Slot::Line5],
+            (_, Summary) => &[Slot::Line2, Slot::Line3, Slot::Line4, Slot::Line5],
+            _ => &[Slot::Line3, Slot::Line4, Slot::Line5, Slot::Line2],
+        };
+        if let Some(kind) = home.iter().find_map(|slot| self.place(kind, *slot).ok()) { return Ok(kind); }
+        // Com as linhas todas cheias, a lista ganha mais uma em vez de recusar.
+        match view.is_list().then(|| self.add_line()).flatten() {
+            Some(slot) => self.place(kind, slot),
+            None => Err(Refusal::LineFull(home[0].capacity())),
+        }
+    }
+
+    pub fn apply_preset(&mut self, view: View, preset: Preset) {
+        let lanes = preset.lanes(view);
+        let mut pieces: Vec<Item> = std::mem::take(&mut self.slots).into_iter().flat_map(|(_, items)| items).filter(|i| *i != Item::Spacer).collect();
+        self.slots = lanes.into_iter().map(|(slot, kinds)| (slot, kinds.into_iter().map(|kind| match pieces.iter().position(|i| i.kind() == kind) {
+            Some(at) => pieces.remove(at),
+            None => kind.first(),
+        }).collect())).collect();
+        self.slots.push((Slot::Hidden, pieces));
+        self.normalize(view);
+    }
+
+    /// O modelo que as linhas de agora repetem; `None` quando a pessoa montou o próprio.
+    pub fn preset(&self, view: View) -> Option<Preset> {
+        let kinds = |items: &[Item]| items.iter().map(|i| i.kind()).collect::<Vec<_>>();
+        let shown: Vec<(Slot, Vec<ItemKind>)> = self.slots.iter().filter(|(slot, items)| *slot != Slot::Hidden && !items.is_empty())
+            .map(|(slot, items)| (*slot, kinds(items))).collect();
+        Preset::ALL.into_iter().find(|preset| preset.lanes(view) == shown)
+    }
+
     pub fn below_visible(&self) -> bool { self.items(Slot::Below).iter().any(|i| *i != Item::Spacer) }
 
     /// As faixas à vista com as peças que têm dado nesta linha; `Same` guarda a faixa vazia para a altura não mudar.
@@ -377,7 +486,7 @@ impl ViewLayout {
 
     /// Conserta o que veio do arquivo: faixas da vista na ordem, uma de cada peça, nome à vista, o que faltar em Ocultos.
     fn normalize(&mut self, view: View) {
-        let extra: Vec<Slot> = if view == View::Sidebar { EXTRA_LINES.into_iter().filter(|l| self.slots.iter().any(|(s, _)| s == l)).collect() } else { Vec::new() };
+        let extra: Vec<Slot> = if view.is_list() { EXTRA_LINES.into_iter().filter(|l| self.slots.iter().any(|(s, _)| s == l)).collect() } else { Vec::new() };
         let mut slots: Vec<(Slot, Vec<Item>)> = view.slots().iter().filter(|s| **s != Slot::Hidden).chain(extra.iter()).chain([Slot::Hidden].iter())
             .map(|s| (*s, Vec::new())).collect();
         let mut seen = std::collections::HashSet::new();
@@ -425,7 +534,7 @@ impl ViewLayout {
         }).collect()).unwrap_or_else(|| fallback.slots.clone());
         let mut layout = Self { slots, mark: pick(value, "mark").unwrap_or(fallback.mark), state: pick(value, "state").unwrap_or(fallback.state),
             ring: pick(value, "ring").unwrap_or(fallback.ring), height: pick(value, "height").unwrap_or(fallback.height),
-            options: RowOptions::read(value.get("options"), view) };
+            group_lines: pick(value, "group_lines").unwrap_or(fallback.group_lines), options: RowOptions::read(value.get("options"), view) };
         layout.normalize(view);
         layout
     }
@@ -433,11 +542,15 @@ impl ViewLayout {
 
 impl RowLayout {
     pub fn default_for(tabs_full: bool) -> Self {
-        Self { version: VERSION, sidebar: ViewLayout::sidebar_default(), tabs: ViewLayout::tabs_default(tabs_full), tabs_below_saved: None }
+        Self { version: VERSION, sidebar: ViewLayout::sidebar_default(), conversations: ViewLayout::conversations_default(), tabs: ViewLayout::tabs_default(tabs_full), tabs_below_saved: None }
     }
 
-    pub fn view(&self, view: View) -> &ViewLayout { match view { View::Sidebar => &self.sidebar, View::Tabs => &self.tabs } }
-    pub fn view_mut(&mut self, view: View) -> &mut ViewLayout { match view { View::Sidebar => &mut self.sidebar, View::Tabs => &mut self.tabs } }
+    pub fn view(&self, view: View) -> &ViewLayout {
+        match view { View::Sidebar => &self.sidebar, View::Conversations => &self.conversations, View::Tabs => &self.tabs }
+    }
+    pub fn view_mut(&mut self, view: View) -> &mut ViewLayout {
+        match view { View::Sidebar => &mut self.sidebar, View::Conversations => &mut self.conversations, View::Tabs => &mut self.tabs }
+    }
 
     /// Liga ou desliga uma opção; a que a vista não oferece fica como está e devolve `false`.
     pub fn set_option(&mut self, view: View, option: RowOption, on: bool) -> bool {
@@ -448,15 +561,17 @@ impl RowLayout {
 
     /// "Ligar tudo": as melhorias de cada vista (`RowOption::enabled_together`).
     pub fn enable_all_options(&mut self) {
-        for view in [View::Sidebar, View::Tabs] {
+        for view in View::ALL {
             for option in RowOption::enabled_together(view) { self.set_option(view, option, true); }
         }
     }
 
-    /// Voltar ao padrão só da vista aberta; as abas voltam na altura em que estão.
+    /// Voltar ao padrão só da vista aberta; as abas voltam na altura em que estão, e as Conversas, na densidade.
     pub fn reset(&mut self, view: View) {
         match view {
             View::Sidebar => self.sidebar = ViewLayout::sidebar_default(),
+            View::Conversations => self.conversations = ViewLayout { options: RowOptions { row_compact: self.conversations.options.row_compact,
+                ..RowOptions::for_view(View::Conversations) }, ..ViewLayout::conversations_default() },
             View::Tabs => { self.tabs = ViewLayout::tabs_default(self.tabs.below_visible()); self.tabs_below_saved = None; }
         }
     }
@@ -498,12 +613,21 @@ impl RowLayout {
         if tabs_full { self.tabs_full() } else { self.tabs_compact() }
     }
 
+    /// O que a Aparência guarda manda aqui: a Compacta/Completa das abas e a densidade das Conversas.
+    pub fn align(&mut self, tabs_full: bool, conversations_compact: bool) {
+        self.align_tabs(tabs_full);
+        self.conversations.options.row_compact = conversations_compact;
+    }
+
     fn from_value(value: &Value, tabs_full: bool) -> Self {
         let fallback = Self::default_for(tabs_full);
         let view = |key: &str, v: View, f: &ViewLayout| value.get(key).map_or_else(|| f.clone(), |x| ViewLayout::from_value(x, v, f));
         let saved = value.get("tabs_below_saved").and_then(Value::as_array)
             .map(|items| items.iter().filter_map(|i| serde_json::from_value::<Item>(i.clone()).ok()).collect());
-        let mut layout = Self { version: VERSION, sidebar: view("sidebar", View::Sidebar, &fallback.sidebar),
+        // Arquivo de antes da vista Conversas: ela começa igual à barra lateral que a pessoa montou.
+        let sidebar = view("sidebar", View::Sidebar, &fallback.sidebar);
+        let conversations = value.get("conversations").map_or_else(|| sidebar.clone(), |x| ViewLayout::from_value(x, View::Conversations, &fallback.conversations));
+        let mut layout = Self { version: VERSION, sidebar, conversations,
             tabs: view("tabs", View::Tabs, &fallback.tabs), tabs_below_saved: saved };
         layout.align_tabs(tabs_full);
         layout
@@ -513,8 +637,8 @@ impl RowLayout {
 impl RowLayout {
     /// O que a pessoa vê igual: as faixas à vista e as escolhas fixas; a ordem de Ocultos e o guardado da Compacta não contam.
     pub fn looks_like(&self, other: &Self) -> bool {
-        let seen = |v: &ViewLayout| (v.slots.iter().filter(|(s, _)| *s != Slot::Hidden).cloned().collect::<Vec<_>>(), v.mark, v.state, v.ring, v.height, v.options);
-        seen(&self.sidebar) == seen(&other.sidebar) && seen(&self.tabs) == seen(&other.tabs)
+        let seen = |v: &ViewLayout| (v.slots.iter().filter(|(s, _)| *s != Slot::Hidden).cloned().collect::<Vec<_>>(), v.mark, v.state, v.ring, v.height, v.group_lines, v.options);
+        View::ALL.into_iter().all(|view| seen(self.view(view)) == seen(other.view(view)))
     }
 
     /// O retrato do layout para a telemetria: onde cada peça está e as escolhas fixas, com os nomes da lista do servidor.
@@ -523,12 +647,17 @@ impl RowLayout {
             Slot::Line1 => "line1", Slot::Line2 => "line2", Slot::Line3 => "line3", Slot::Line4 => "line4", Slot::Line5 => "line5",
             Slot::Main => "main", Slot::Below => "below", Slot::Plate => "plate", Slot::Hidden => "hidden",
         };
-        let mut out = vec![
-            ("row_layout".to_owned(), if self.looks_like(&Self::default_for(tabs_full)) { "default" } else { "custom" }),
-            ("row_sidebar_lines".to_owned(), match EXTRA_LINES.iter().filter(|l| self.sidebar.slots.iter().any(|(s, _)| s == *l)).count() {
-                0 => "base", 1 => "plus_one", _ => "plus_two" }),
-        ];
-        for (name, which, view) in [("sidebar", View::Sidebar, &self.sidebar), ("tabs", View::Tabs, &self.tabs)] {
+        // A densidade das Conversas é da Aparência e tem o retrato dela (`sidebar_compact`).
+        let mut factory = Self::default_for(tabs_full);
+        factory.conversations.options.row_compact = self.conversations.options.row_compact;
+        let mut out = vec![("row_layout".to_owned(), if self.looks_like(&factory) { "default" } else { "custom" })];
+        for (name, which) in [("sidebar", View::Sidebar), ("conversations", View::Conversations), ("tabs", View::Tabs)] {
+            let view = self.view(which);
+            if which.is_list() {
+                out.push((format!("row_{name}_lines"), match EXTRA_LINES.iter().filter(|l| view.slots.iter().any(|(s, _)| s == *l)).count() {
+                    0 => "base", 1 => "plus_one", _ => "plus_two" }));
+                out.push((format!("row_{name}_group_lines"), match view.group_lines { GroupLines::Tree => "tree", GroupLines::Strip => "strip", GroupLines::None => "none" }));
+            }
             out.push((format!("row_{name}_mark"), match view.mark { MarkSize::Large => "large", MarkSize::Small => "small", MarkSize::None => "none" }));
             out.push((format!("row_{name}_state"), match view.state { StateShow::Auto => "auto", StateShow::BadgeOnMark => "badge", StateShow::IconAtEnd => "end", StateShow::Text => "text" }));
             out.push((format!("row_{name}_ring"), if view.ring { "on" } else { "off" }));
@@ -552,6 +681,9 @@ pub fn shared() -> std::sync::Arc<RowLayout> {
     CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone()
         .unwrap_or_else(|| std::sync::Arc::new(RowLayout::default_for(crate::appearance::get().tabs_full)))
 }
+
+/// Quantas vezes o layout mudou: quem guarda medida das linhas refaz a conta quando ele sobe.
+pub fn generation() -> u64 { GENERATION.load(Ordering::Relaxed) }
 
 /// Uma cópia para editar.
 pub fn get() -> RowLayout { (*shared()).clone() }
@@ -612,11 +744,93 @@ mod tests {
     fn kinds(items: &[Item]) -> Vec<ItemKind> { items.iter().map(|i| i.kind()).collect() }
 
     #[test]
-    fn conversations_keep_only_group_colors_and_machine_from_the_sidebar() {
-        let every = RowOptions { group_colors: true, machine_remote_only: true, group_rows_trim: true, row_ask_fill: true, collapsed_summary: true,
-            filter_chips: true, row_compact: true, collapse_all: true, current_tool: true, hide_child_tags: true, hide_child_count: true };
-        assert_eq!(every.conversations(), RowOptions { group_colors: true, machine_remote_only: true, ..RowOptions::default() });
-        assert_eq!(RowOptions::default().conversations(), RowOptions::default());
+    fn conversations_start_as_the_sidebar_of_an_older_file_and_then_keep_their_own() {
+        let file = tmp("conv-copy", br#"{"sidebar":{"slots":[["Line1",["Name",{"Time":"Clock"}]],["Line2",["Cost"]]],"mark":"Small","ring":true,"options":{"group_colors":true}}}"#);
+        let mut layout = load_at(&file, false);
+        assert_eq!(layout.conversations, layout.sidebar, "sem a chave, a vista nova copia a da barra");
+        assert!(layout.conversations.options.get(RowOption::GroupColors) && layout.conversations.options.get(RowOption::WaitingOnTop));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        layout.conversations.show(View::Conversations, ItemKind::Branch, true).unwrap();
+        let file = tmp("conv-own", &serde_json::to_vec(&layout).unwrap());
+        let read = load_at(&file, false);
+        assert_eq!(read, layout);
+        assert!(read.conversations.shown_in(ItemKind::Branch).is_some() && read.sidebar.shown_in(ItemKind::Branch).is_none(), "cada vista guarda a sua");
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn without_a_file_conversations_start_balanced_and_the_sidebar_stays_as_it_was() {
+        let layout = RowLayout::default_for(false);
+        assert_eq!(layout.conversations.preset(View::Conversations), Some(Preset::Balanced));
+        assert_eq!(layout.sidebar.preset(View::Sidebar), None);
+        assert_eq!((layout.sidebar.group_lines, layout.conversations.group_lines), (GroupLines::Tree, GroupLines::Tree));
+    }
+
+    #[test]
+    fn waiting_on_top_and_tree_are_on_until_the_person_turns_them_off() {
+        for view in [View::Sidebar, View::Conversations] {
+            let on: Vec<RowOption> = RowOption::ALL.into_iter().filter(|o| RowOptions::for_view(view).get(*o)).collect();
+            assert_eq!(on, [RowOption::WaitingOnTop], "as outras melhorias seguem desligadas");
+        }
+        assert_eq!(RowOptions::for_view(View::Tabs), RowOptions::default());
+        let file = tmp("tree-off", br#"{"sidebar":{"group_lines":"Strip","options":{"waiting_on_top":false}},"conversations":{"group_lines":"Cipo"}}"#);
+        let read = load_at(&file, false);
+        assert_eq!(read.sidebar.group_lines, GroupLines::Strip);
+        assert!(!read.sidebar.options.get(RowOption::WaitingOnTop));
+        assert_eq!(read.conversations.group_lines, GroupLines::Tree, "valor desconhecido fica com o de fábrica");
+        assert!(read.conversations.options.get(RowOption::WaitingOnTop));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn piece_groups_list_every_piece_once() {
+        let mut listed: Vec<ItemKind> = PIECE_GROUPS.iter().flat_map(|(_, kinds)| kinds.iter().copied()).collect();
+        assert_eq!(listed.len(), ItemKind::ALL.len() - 2, "todas menos o nome e o espaço");
+        listed.dedup();
+        for kind in ItemKind::ALL.into_iter().filter(|k| !matches!(k, ItemKind::Name | ItemKind::Spacer)) {
+            assert_eq!(listed.iter().filter(|k| **k == kind).count(), 1, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn presets_fit_keep_every_piece_and_the_look_of_each() {
+        for view in View::ALL {
+            for preset in Preset::ALL {
+                let mut layout = RowLayout::default_for(true).view(view).clone();
+                let at = layout.find(ItemKind::Branch).unwrap();
+                layout.set_item(at, Branch(LabelLook::IconOnly)).unwrap();
+                layout.apply_preset(view, preset);
+                assert_eq!(layout.preset(view), Some(preset), "{view:?} {preset:?}: nenhuma linha passa do limite");
+                let all: Vec<ItemKind> = layout.slots.iter().flat_map(|(_, i)| kinds(i)).filter(|k| *k != ItemKind::Spacer).collect();
+                assert_eq!(all.len(), ItemKind::ALL.len() - 1);
+                let (slot, at) = layout.find(ItemKind::Branch).unwrap();
+                assert_eq!(layout.items(slot)[at], Branch(LabelLook::IconOnly));
+                if preset == Preset::Full && view.is_list() { assert!(layout.items(Slot::Hidden).is_empty(), "Completo mostra tudo"); }
+            }
+        }
+    }
+
+    #[test]
+    fn switching_a_piece_keeps_its_look_and_finds_a_line_with_room() {
+        let mut s = RowLayout::default_for(false).conversations;
+        let at = s.find(ItemKind::Account).unwrap();
+        s.set_item(at, Account(AccountLook::DotOnly)).unwrap();
+        s.show(View::Conversations, ItemKind::Account, true).unwrap();
+        assert_eq!(s.items(Slot::Line1).last(), Some(&Account(AccountLook::DotOnly)), "a conta fica depois do espaço");
+        s.show(View::Conversations, ItemKind::Number, true).unwrap();
+        let line = kinds(s.items(Slot::Line1));
+        let place = |kind| line.iter().position(|k| *k == kind).unwrap();
+        assert!(place(ItemKind::Number) < place(ItemKind::Spacer), "o resto fica junto do nome");
+        s.show(View::Conversations, ItemKind::Account, false).unwrap();
+        assert_eq!(s.shown_in(ItemKind::Account), None);
+        for (_, group) in PIECE_GROUPS { for kind in group { s.show(View::Conversations, *kind, true).unwrap(); } }
+        assert!(s.items(Slot::Hidden).is_empty(), "ligar tudo abre as linhas que faltarem");
+        let mut t = RowLayout::default_for(true).tabs;
+        t.show(View::Tabs, ItemKind::Machine, false).unwrap();
+        t.show(View::Tabs, ItemKind::Machine, true).unwrap();
+        assert_eq!(t.shown_in(ItemKind::Machine), Some(Slot::Plate));
+        let refused = PIECE_GROUPS.iter().flat_map(|(_, g)| g.iter()).filter(|k| t.show(View::Tabs, **k, true).is_err()).count();
+        assert!(refused > 0, "a aba tem altura fixa: cheia, recusa");
     }
 
     #[test]
@@ -651,7 +865,7 @@ mod tests {
     #[test]
     fn every_piece_once_per_view() {
         for layout in [RowLayout::default_for(false), RowLayout::default_for(true)] {
-            for view in [&layout.sidebar, &layout.tabs] {
+            for view in [&layout.sidebar, &layout.conversations, &layout.tabs] {
                 let all: Vec<ItemKind> = view.slots.iter().flat_map(|(_, i)| kinds(i)).filter(|k| *k != ItemKind::Spacer).collect();
                 assert_eq!(all.len(), ItemKind::ALL.len() - 1, "{all:?}");
             }
@@ -689,8 +903,9 @@ mod tests {
     #[test]
     fn telemetry_covers_every_piece_once_per_view() {
         let values = RowLayout::default_for(false).telemetry(false);
-        let options = RowOption::offered(View::Sidebar).len() + RowOption::offered(View::Tabs).len();
-        assert_eq!(values.len(), 2 + 2 * (4 + ItemKind::ALL.len() - 2) + options);
+        let options: usize = View::ALL.into_iter().map(|v| RowOption::offered(v).len()).sum();
+        assert_eq!(values.len(), 1 + 2 * 2 + View::ALL.len() * (4 + ItemKind::ALL.len() - 2) + options);
+        assert!(values.contains(&("row_conversations_group_lines".into(), "tree")) && values.contains(&("row_conversations_summary".into(), "line2")));
         assert!(values.contains(&("row_layout".into(), "default")) && values.contains(&("row_sidebar_lines".into(), "base")));
         assert!(values.contains(&("row_tabs_folder".into(), "hidden")), "Compacta: pasta oculta na aba");
         assert!(values.contains(&("row_sidebar_group_colors".into(), "off")) && values.contains(&("row_tabs_current_tool".into(), "off")));
@@ -713,11 +928,11 @@ mod tests {
     fn row_options_start_off_and_old_file_reads_off() {
         let layout = RowLayout::default_for(false);
         for view in [View::Sidebar, View::Tabs] {
-            assert!(RowOption::ALL.iter().all(|o| !layout.view(view).options.get(*o)), "{view:?} nasce desligada");
+            assert!(RowOption::ALL.iter().filter(|o| **o != RowOption::WaitingOnTop).all(|o| !layout.view(view).options.get(*o)), "{view:?} nasce desligada");
         }
         let file = tmp("old-options", br#"{"sidebar":{"slots":[["Line1",["Name"]]],"mark":"Small"},"tabs":{"ring":false}}"#);
         let read = load_at(&file, false);
-        assert_eq!(read.sidebar.options, RowOptions::default());
+        assert_eq!(read.sidebar.options, RowOptions::for_view(View::Sidebar));
         assert_eq!(read.tabs.options, RowOptions::default());
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
@@ -742,7 +957,7 @@ mod tests {
         assert!(!read.tabs.options.get(RowOption::RowCompact) && read.tabs.options.get(RowOption::RowAskFill));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         let file = tmp("options-wrong", br#"{"sidebar":{"options":[true]}}"#);
-        assert_eq!(load_at(&file, false).sidebar.options, RowOptions::default());
+        assert_eq!(load_at(&file, false).sidebar.options, RowOptions::for_view(View::Sidebar));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
@@ -766,7 +981,7 @@ mod tests {
         assert!(layout.set_option(View::Sidebar, RowOption::GroupColors, false));
         assert!(!layout.sidebar.options.get(RowOption::GroupColors) && layout.tabs.options.get(RowOption::GroupColors), "cada vista guarda a sua");
         layout.reset(View::Sidebar);
-        assert_eq!(layout.sidebar.options, RowOptions::default(), "voltar ao padrão desliga");
+        assert_eq!(layout.sidebar.options, RowOptions::for_view(View::Sidebar), "voltar ao padrão desliga");
     }
 
     #[test]
@@ -944,6 +1159,15 @@ mod tests {
         assert!(layout.tabs.below_visible());
         layout.align_tabs(false);
         assert!(!layout.tabs.below_visible());
+    }
+
+    #[test]
+    fn conversations_density_follows_appearance() {
+        let mut layout = RowLayout::default_for(false);
+        layout.align(false, true);
+        assert!(layout.conversations.options.row_compact && !layout.sidebar.options.row_compact, "a densidade é só das Conversas");
+        layout.align(false, false);
+        assert!(!layout.conversations.options.row_compact);
     }
 
     #[test]

@@ -337,7 +337,7 @@ impl Hangar {
                 grouping::ListRow::Session { block: Some(b), .. } | grouping::ListRow::External { block: b, .. } if self.sidebar.is_collapsed(&b) => {}
                 grouping::ListRow::Session { row, .. } => rows.push(self.render_machine_session(row.session, key, m.invite, false, frame, window, cx)),
                 grouping::ListRow::External { gid, pair, .. } =>
-                    rows.push(self.render_external_pair_row(&gid, &pair.owner, &pair.session, &pair.alias, remote, window, cx)),
+                    rows.push(self.render_external_pair_row(&gid, &pair.owner, &pair.session, &pair.alias, remote, (crate::row_layout::GroupLines::Strip, false, None), window, cx)),
             }
         }
         // As ocultas no fim, recolhidas pelo mesmo interruptor do grupo da barra lateral.

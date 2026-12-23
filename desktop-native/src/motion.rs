@@ -84,7 +84,13 @@ const FOCUS_STOPS: [(f32, f32); 7] = [(0., 0.), (10.8, 0.12), (25.2, 0.55), (36.
 /// Largura de cada recorte da faixa: 24 recortes cobrem os 72 px sem degrau visível no texto.
 const FOCUS_STRIP: f32 = 3.;
 /// Linha trocando de lugar na lista (FLIP): desliza da posição antiga para a nova, e a que muda de seção acende.
-pub const REORDER: Spec = Spec::new(320, EASE_OUT_QUINT);
+pub const REORDER: Spec = Spec::new(240, EASE_OUT_QUINT);
+/// Linha nova aparecendo na lista.
+pub const ROW_IN: Spec = Spec::new(200, EASE_OUT_WEB);
+/// O texto da segunda linha trocando.
+pub const ROW_TEXT: Spec = Spec::new(180, EASE_OUT_WEB);
+/// O "certo" se desenhando na marca de quem terminou.
+pub const ROW_CHECK: Spec = Spec::new(280, EASE_OUT_WEB);
 /// A mensagem enviada indo do campo (ou do painel "Na fila") até o lugar dela; o painel fecha no mesmo tempo.
 pub const FLIGHT: Spec = Spec::new(320, EASE_OUT_EXPO);
 /// A linha que chega na conversa colada no fim abre a altura no começo do fade, em vez de entrar inteira.
@@ -337,7 +343,7 @@ pub fn request_frame(window: &Window, cx: &App) {
 /// seção de cada uma; cada linha, ao ganhar lugar (`place`), compara com onde foi pintada na passada anterior. Só uma
 /// ordem nova anima: rolar ou redimensionar muda a posição sem mexer na ordem e não desliza nada.
 #[derive(Default)]
-pub struct FlipBook { pass: u64, epoch: u64, order: Vec<String>, rows: std::collections::HashMap<String, FlipRow> }
+pub struct FlipBook { pass: u64, epoch: u64, order: Vec<String>, rows: std::collections::HashMap<String, FlipRow>, quiet: bool }
 
 struct FlipRow { section: String, y: f32, placed: Option<u64>, epoch: u64, fade: Option<Instant>, slide: Option<Slide> }
 
@@ -354,9 +360,10 @@ pub struct Placement { pub dy: f32, pub lift: bool, pub moving: bool }
 
 impl FlipBook {
     /// Abre a passada, antes de desenhar as linhas, com a seção de cada uma que pode mudar de seção: quem mudou acende e
-    /// passa por cima (`lifting`), o que o desenho dela precisa saber já.
+    /// passa por cima (`lifting`), o que o desenho dela precisa saber já. Com `reduce`, nada desta passada anima.
     pub fn sections(&mut self, entries: &[(String, String)], now: Instant, reduce: bool) {
         self.pass += 1;
+        self.quiet = reduce;
         let (pass, epoch) = (self.pass, self.epoch);
         for (key, section) in entries {
             let row = self.rows.entry(key.clone()).or_insert_with(|| FlipRow::new(section.clone(), epoch));
@@ -395,7 +402,7 @@ impl FlipBook {
     }
 
     pub fn place(&mut self, key: &str, y: f32, now: Instant, reduce: bool) -> Placement {
-        let (pass, epoch) = (self.pass, self.epoch);
+        let (pass, epoch, reduce) = (self.pass, self.epoch, reduce || self.quiet);
         let still = Placement { dy: 0., lift: false, moving: false };
         let Some(row) = self.rows.get_mut(key) else { return still };
         if reduce || !row.placed.is_some_and(|p| p + 1 == pass) { row.slide = None; }
