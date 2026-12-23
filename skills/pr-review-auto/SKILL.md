@@ -29,8 +29,8 @@ in PR tree; `<main tree>` = line 1 of `git worktree list`.
    - Someone else (another login) watched this PR before you and you will fix, push or reply in it
      (e.g. finishing another author's PR) → post once, before your first commit or reply, the takeover
      line `gh pr comment <N> --body "pr-review-auto: assumido por <your login>"` (skip if the newest such
-     line is already yours). Their watch sees it at its next poll and stops. Before each push or reply
-     (§4), re-read the newest takeover line (`--once`, `taken_over_by`) and stop if it names another
+     line is already yours). Their watch sees it at its next poll and stops. Before each push, reply
+     (§4) or merge (§5), re-read the newest takeover line (`--once`, `taken_over_by`) and stop if it names another
      login; this narrows the window for two sessions publishing on the same branch, it does not close it.
 4. Check `git status`: exclude foreign dirty files from all commits.
 5. Read the full PR description, comments and reviews (`gh pr view <N> --json title,body,comments,reviews`
@@ -53,7 +53,7 @@ Polls GitHub every 60 s, prints actionable events only, and persists state in
 Your own notes never wake the watch — including notes the user wrote by hand under the same GitHub
 account. Re-arm the same command silently (no `--reset`) on `{"control":"window_ended"}` or Monitor
 expiry; on `{"control":"expired"}` (24 h), inform user and stop. The watch runs until `closed`,
-`taken_over` or `expired`, also after `ready` when you cannot merge (§5). After arming, **end the turn** (no
+`taken_over` or `expired`, also after `ready` when the PR stays unmerged (§5). After arming, **end the turn** (no
 sleeps, crons, or periodic updates).
 
 ## 3. Handle events
@@ -119,20 +119,22 @@ The script computes `ready` (open, non-draft, mergeable, CodeRabbit `SUCCESS` on
 none failed, unchanged 90 s), except it does not track nitpicks.
 
 1. Confirm every nitpick in your log is handled, and verify
-   `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` returns `ready: true` on the same `head`
+   `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` returns `ready: true` on the same `head`, which includes `taken_over_by: null`
    (else keep watching).
-2. Merge: `gh pr merge <N> --merge --match-head-commit <head>` (merge commit, keeps branch; fails if new
+2. Description lists a changed rule under `## Regras alteradas` → do not merge before the user's OK for that
+   change: show it to them and go to step 4.
+3. Merge: `gh pr merge <N> --merge --match-head-commit <head>` (merge commit, keeps branch; fails if new
    commit arrived). `main` requires no approval: `viewer_permission` `WRITE`, `MAINTAIN` and `ADMIN` all merge, so
    never report the PR as waiting for an admin.
-3. Not merged: GitHub refused → tell the user its exact message; `viewer_permission` `READ` or `TRIAGE` → tell the
-   user the PR is ready and needs someone with write access (the script sends this `ready` once per state, across
-   re-arms). Keep the Monitor running and end the turn. Late CodeRabbit threads, reviews and failing checks are
+4. Not merged: GitHub refused → tell the user its exact message; `viewer_permission` `READ` or `TRIAGE` → tell the
+   user the PR is ready and needs someone with write access. Then run `python3 SKILL_DIR/scripts/pr_watch.py <N> --hold-ready`
+   (this same state is not announced again after a re-arm), keep the Monitor running and end the turn. Late CodeRabbit threads, reviews and failing checks are
    handled as in §3; stop on `closed`, `taken_over` or `expired`.
-4. Stop Monitor via **TaskStop**.
-5. Move the board cards of the issues the PR closed to the done column:
+5. Stop Monitor via **TaskStop**.
+6. Move the board cards of the issues the PR closed to the done column:
    `python3 SKILL_DIR/scripts/board_done.py <N>` (failure → report it; never say the card moved).
-6. In `<main tree>` (if on `main` and clean): `git fetch origin && git merge --ff-only origin/main`
+7. In `<main tree>` (if on `main` and clean): `git fetch origin && git merge --ff-only origin/main`
    (if dirty or non-FF, just report it).
-7. Report: PR, merge commit, fixed vs answered summary, board lines, and `gh run list --branch main -L 1`.
+8. Report: PR, merge commit, fixed vs answered summary, board lines, and `gh run list --branch main -L 1`.
 
 User says stop → **TaskStop**, do not resume.

@@ -9888,6 +9888,7 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Mescla quem tem escrita (23/12/2026).** A `main` não exige aprovação (`required_approving_review_count: 0`), então
   a `pr-review-auto` mescla com permissão `WRITE`, `MAINTAIN` ou `ADMIN`, sem `--admin`. Antes ela só mesclava com
   `ADMIN` e, nas outras contas, dizia que o PR pronto esperava um administrador.
+  PR com regra em `## Regras alteradas` espera o OK da pessoa antes do merge, em qualquer permissão.
 - **CodeRabbit sem cota (06/12/2026).** Check NEUTRAL por falta de cota não segura o merge: a revisão local do head
   vale no lugar dele, sem esperar a cota voltar. A espera anterior está em
   [superado.md](superado.md#espera-pela-cota-do-coderabbit-05-a-06122026).
