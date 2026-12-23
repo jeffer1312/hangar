@@ -54,6 +54,8 @@ function WeekCompare() {
   const now = Date.now() / 1000;
   const cur = currentWeek(account, now);
   const reset = weekReset(account);
+  const share = (value: number) => `${number(value)}%`;
+  const split = reset && m.custos_reset_soma({ antes: share(reset.before), depois: share(account.pct) });
   const count = list.length;
   const at = weekAt(list, pick);
   const other = at.point!;
@@ -95,7 +97,7 @@ function WeekCompare() {
     </> : <WeekBars key={`${account.id}:${shown}`} bars={bars} mean={mean === null ? null : { value: mean, text: shown === 'cost' ? moneyShort(mean) : compactNumber(mean) }} />}
     <View>
       <Measure icon="Clock" tint={theme.tokens.status.warning} name={m.custos_semana_unid_pct()} now={cur.pct === null ? null : { value: cur.pct, text: `${number(cur.pct)}%` }} then={other.pct === null ? null : { value: other.pct, text: `${number(other.pct)}%` }}
-        delta={cur.pct === null || other.pct === null ? null : { text: `${signedNumber(cur.pct - other.pct)} ${m.custos_semana_pts_curto()}`, color: tone(cur.pct - other.pct) }} index={0} split={reset && m.custos_reset_soma({ antes: `${number(reset.before)}%`, depois: `${number(account.pct)}%` })} />
+        delta={cur.pct === null || other.pct === null ? null : { text: `${signedNumber(cur.pct - other.pct)} ${m.custos_semana_pts_curto()}`, color: tone(cur.pct - other.pct) }} index={0} split={split} />
       <Measure icon="Cpu" tint={sc.accent} name={m.custos_semana_tokens_novos()} now={{ value: cur.fresh, text: compactNumber(cur.fresh) }} then={{ value: other.fresh, text: compactNumber(other.fresh) }} delta={change(cur, other, 'fresh', tone)} index={1} />
       <Measure icon="CircleDollarSign" tint={theme.tokens.status.success} name={m.custos_semana_estimativa()} now={{ value: cur.cost, text: money(cur.cost) }} then={{ value: other.cost, text: money(other.cost) }} delta={change(cur, other, 'cost', tone)} index={2} />
       <View accessible accessibilityLabel={`${m.custos_semana_sessoes()}, ${m.custos_semana_esta()}: ${number(cur.sessions)}, ${number(cur.subagents)}, ${m.mobile_costs_compared()}: ${number(other.sessions)}, ${number(other.subagents)}`}
