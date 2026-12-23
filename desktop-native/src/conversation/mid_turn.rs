@@ -28,7 +28,7 @@ impl MidTurn {
     pub(super) fn push(&mut self, i: usize, event: &ChatEvent, known_children: &HashSet<String>) {
         match event.kind.as_str() {
             "user_msg" if !event.queued() => {
-                let peer = crate::cards::peer_message(event.text.as_deref().unwrap_or(""));
+                let peer = super::coord_message(event.text.as_deref().unwrap_or(""));
                 let automatic = peer.is_some_and(|peer| coord_peer(&peer, known_children).is_some());
                 // Outro recado no meio do turno automático não o fecha: as falas dele continuam à espera.
                 let same_turn = automatic && self.automatic && !self.closed;

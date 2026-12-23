@@ -459,6 +459,16 @@ fn hidden_messages_keep_the_run_whole_in_every_batch() {
     }
 }
 
+#[test]
+fn a_subagent_report_becomes_a_panel_notice_and_a_peer_message_does_not() {
+    use crate::cards::PeerScope;
+    let parts = |text: &str| conversation::coord_message(text).map(|m| (m.scope, m.from, m.body));
+    assert_eq!(parts("[de: Juiz de Testes] [subagente] aprovado"), Some((PeerScope::Panel, "subagente Juiz de Testes".into(), "aprovado".into())));
+    let codex = r#"<subagent_notification>{"agent_path":"/root/revisor","status":{"completed":"Sem achados"}}</subagent_notification>"#;
+    assert_eq!(parts(codex), Some((PeerScope::Panel, "subagente revisor".into(), "Sem achados".into())));
+    assert_eq!(parts("[de: outra] oi"), Some((PeerScope::Peer, "outra".into(), "oi".into())));
+}
+
 /// Os ids que ficam na conversa com o turno parado. A cada evento, com o turno correndo ou não, a lista é a da montagem inteira.
 fn shown(events: &[ChatEvent]) -> Vec<String> {
     let children = HashSet::from(["f".to_owned()]);
@@ -497,7 +507,8 @@ fn text_in_the_middle_of_an_automatic_turn_leaves_the_conversation() {
     let with = |rest: Vec<ChatEvent>| shown(&[start.to_vec(), rest].concat()).split_off(2);
     let text = || said("m", "assistant_msg", "Vou conferir.");
     let end = || said("z", "assistant_msg", "Tudo certo.");
-    for opener in ["[de: f] [filha] pronto", "[painel: espera] Aviso", "The acme plugin sent a message: build verde"] {
+    for opener in ["[de: f] [filha] pronto", "[painel: espera] Aviso", "The acme plugin sent a message: build verde",
+        "[de: Juiz] [subagente] aprovado", r#"<subagent_notification>{"agent_path":"/root/juiz","status":{"completed":"ok"}}</subagent_notification>"#] {
         assert_eq!(with(vec![said("n", "user_msg", opener), text(), ran("b", "Bash"), end()]), ["b", "z"], "{opener}");
     }
     let notice = || said("n", "user_msg", "[de: f] [filha] pronto");

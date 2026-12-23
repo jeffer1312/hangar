@@ -174,6 +174,9 @@ fn notice_source(from: &str) -> String {
     if let Some(what) = from.strip_prefix("vigia ") {
         return tr_shared("coord_panel_notice_watch", &[("name", what)]);
     }
+    if let Some(name) = from.strip_prefix(conversation::COORD_SUBAGENT_CHANNEL).and_then(|rest| rest.strip_prefix(' ')) {
+        return tr_shared("coord_panel_notice_subagent", &[("name", name)]);
+    }
     format!("Hangar · {from}")
 }
 
@@ -663,7 +666,7 @@ impl Hangar {
         for (ev_idx, ev) in self.chat.events.iter().enumerate() {
             if ev.kind == "user_msg"
                 && let Some(text) = ev.text.as_deref()
-                && let Some(peer) = crate::cards::peer_message(text)
+                && let Some(peer) = conversation::coord_message(text)
             {
                 let kind = match conversation::coord_peer(&peer, &known_names) {
                     Some(CoordPeer::Notice) => {

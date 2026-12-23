@@ -86,6 +86,8 @@ fn interim_notification(text: &str) -> bool {
 
 pub const COORD_CHILD_CHANNEL: &str = "filha";
 pub const COORD_CHILD_DIRECT_CHANNEL: &str = "filha-recado";
+/// Relato de um subagente do próprio agente.
+pub const COORD_SUBAGENT_CHANNEL: &str = "subagente";
 pub const COORD_INTERNAL_PREFIX: &str = "[coord-interno]";
 pub const COORD_UPDATE_PREFIX: &str = "[coord-update]";
 /// Remetente da antiga conferência automática (`[painel: parada]`), que as conversas gravadas ainda trazem.
@@ -168,12 +170,25 @@ pub fn needs_coord_prefix_buffer(text: &str) -> bool {
 /// O recado que mora no painel de coordenação, e não na conversa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoordPeer {
-    /// Aviso automático do Hangar, do vigia ou de plugin (`[painel: …]`).
+    /// Aviso automático do Hangar, do vigia ou de plugin (`[painel: …]`), ou relato de subagente.
     Notice,
     /// Retorno automático de filha ligada (`[filha]`).
     Return,
     /// Recado ou marco de grupo mandado por filha.
     Direct,
+}
+
+/// Recado de uma mensagem, com o relato de subagente (Antigravity, equipe do Claude, Codex) na forma de aviso do painel.
+pub fn coord_message(text: &str) -> Option<crate::cards::PeerMessage> {
+    use crate::cards::{PeerMessage, PeerScope};
+    let notice = |name: &str, body| PeerMessage { from: format!("{COORD_SUBAGENT_CHANNEL} {name}"), scope: PeerScope::Panel, canal: None, body };
+    if let Some(card) = crate::cards::codex_subagent(text) {
+        let name: String = card.agent_path.rsplit('/').next().unwrap_or("").chars().take(24).collect();
+        return Some(notice(if name.is_empty() { "Codex" } else { &name }, card.report));
+    }
+    let peer = crate::cards::peer_message(text)?;
+    if peer.scope == PeerScope::Peer && peer.canal.as_deref() == Some(COORD_SUBAGENT_CHANNEL) { return Some(notice(&peer.from, peer.body)); }
+    Some(peer)
 }
 
 /// O filtro da conversa e o painel decidem por aqui: o que some de um aparece no outro.
@@ -198,7 +213,7 @@ fn hidden_message(event: &ChatEvent, view: View, known_children: &HashSet<String
             text.trim().is_empty() && event.tool_input.is_none() && event.orq.is_none()
                 && event.image_count.unwrap_or(0) == 0 && event.is_error != Some(true)
         }
-        "user_msg" => crate::cards::peer_message(text).is_some_and(|peer| {
+        "user_msg" => coord_message(text).is_some_and(|peer| {
             (peer.scope == crate::cards::PeerScope::Panel && peer.from.eq_ignore_ascii_case("revisão do PR"))
                 || (!view.show_internal && peer.scope == crate::cards::PeerScope::Panel && peer.from == STOP_CHECK_PANEL)
                 || (view.filter_child_chatter && coord_peer(&peer, known_children).is_some())
