@@ -57,11 +57,11 @@ e tudo aparece parado.
 
 - **Peças:** há uma por agente (`data-tiles`) e ela atravessa a página. Cada `[data-scene]` marca com
   `<i class="slot" data-slot="<agente>">` onde a peça fica, e o `data-mode` diz como ela chega: `float` flutua (o padrão),
-  `drop` cai e quica, `dock` encaixa. Agente novo entra em `AGENTS` e `COMMANDS` (`src/strings.py`) e ganha lugar no topo e
-  no fecho, escritos à mão em `src/page.html`.
+  `drop` cai e quica, `dock` encaixa. Agente novo entra em `AGENTS` e `COMMANDS` (`src/strings.py`), no topo e no fecho de
+  `src/page.html` e na lista de lugares do topo em `src/site.css` (`.hero [data-slot=…]`).
 - **Cenas presas** (topo, dez sessões e máquinas): precisam caber inteiras na tela. Ao mexer nelas, confira em 1339x528,
-  390x664 e 375x553. Abaixo de 440 px de altura (520 px em tela estreita) elas rolam como texto: a condição está em `flat`,
-  no `motion.js`, e no `@media` igual do `site.css`. Mude as duas juntas.
+  390x664 e 375x553. Abaixo de 440 px de altura (520 px em tela estreita) o `site.css` solta as duas últimas, que rolam como
+  texto.
 - **Vídeos em `[data-solo]`:** toca um por vez, e nenhum durante a rolagem. Vídeo inclinado em 3D derruba os quadros.
 - **Reduzir movimento:** nada prende nem se mexe, e tudo já nasce visível.
 
@@ -103,6 +103,9 @@ site/tools/record/enc.sh <cena> <lang>
 - Variáveis: `HANGAR_RECORD_MONITOR=<nome>` escolhe o monitor (padrão: o focado);
   `HANGAR_RECORD_SIZE`, `HANGAR_RECORD_POS`, `HANGAR_NATIVE_BIN` (padrão: `hangar-native` no
   `PATH`) e `HANGAR_RECORD_OUT` mudam tamanho, posição, binário e pasta de saída.
+
+Os tempos de `agents`, `ask`, do vídeo do celular e de `news-whatsapp` estão escritos no `src/motion.js` (`initHero`, `initFan` e
+`initDraftVideo`): regravou um deles, confira lá.
 
 Animações das novidades (`media/news-*.mp4`): build de debug do nativo, aberto com
 `HANGAR_NATIVE_PREVIEW=<nome da animação>` na mesma configuração isolada do `launch.sh`, gravando só o quadro

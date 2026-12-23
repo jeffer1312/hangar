@@ -109,11 +109,10 @@ export function mostCentral(boxes, viewport) {
 
 function initLoopVideos() {
   const vids = [...document.querySelectorAll('video.loop')];
-  if (reducedMotion() || typeof IntersectionObserver === 'undefined') { vids.forEach((v) => { v.controls = true; }); return; }
+  if (reducedMotion()) { vids.forEach((v) => { v.controls = true; }); return; }
   // vídeo inclinado em 3D derruba quadros: num grupo toca um só, e nenhum enquanto a página rola
   const groups = [...document.querySelectorAll('[data-solo]')];
-  const solo = groups.map((g) => [...g.querySelectorAll('video.loop')]);
-  const inGroup = new Set(solo.flat());
+  const alone = (v) => !v.closest('[data-solo]');
   const visible = new Set();
   const play = (v) => { if (v.paused) v.play().catch((err) => { if (err.name !== 'AbortError') v.controls = true; }); };
   const measure = (v) => {
@@ -122,9 +121,9 @@ function initLoopVideos() {
     return { top, height, covered: Number(card.style.getPropertyValue('--s')), hovered: card.matches(':hover') };
   };
   const pick = () => {
-    for (const v of visible) if (!inGroup.has(v)) play(v);
-    for (const group of solo) {
-      const shown = group.filter((v) => visible.has(v));
+    for (const v of visible) if (alone(v)) play(v);
+    for (const group of groups) {
+      const shown = [...visible].filter((v) => group.contains(v));
       const winner = shown[mostCentral(shown.map(measure), innerHeight)];
       for (const v of shown) if (v === winner) play(v); else v.pause();
     }
@@ -139,7 +138,7 @@ function initLoopVideos() {
   vids.forEach((v) => io.observe(v));
   let rest;
   addEventListener('scroll', () => {
-    for (const v of visible) if (inGroup.has(v)) v.pause();
+    for (const v of visible) if (!alone(v)) v.pause();
     clearTimeout(rest);
     rest = setTimeout(pick, 140);
   }, { passive: true });
@@ -225,10 +224,7 @@ function initTutorials() {
   fromApp();
 }
 
-const whenSeen = (el, fn, threshold) => {
-  if (typeof IntersectionObserver === 'undefined') { fn(true); return; }
-  new IntersectionObserver((es) => fn(es.at(-1).isIntersecting), { threshold }).observe(el);
-};
+const whenSeen = (el, fn, options) => new IntersectionObserver((entries) => fn(entries.at(-1).isIntersecting), options).observe(el);
 
 function initHead(head) {
   const paint = () => head.classList.toggle('solid', scrollY > 40);
@@ -237,11 +233,11 @@ function initHead(head) {
 }
 
 function initBrowser(el) {
-  whenSeen(el, (on) => el.classList.toggle('in-view', on), 0.3);
+  whenSeen(el, (on) => el.classList.toggle('in-view', on), { threshold: 0.3 });
 }
 
 function initBaton(el) {
-  whenSeen(el, (on) => { if (on) el.classList.add('in-view'); }, 0.3);
+  whenSeen(el, (on) => { if (on) el.classList.add('in-view'); }, { threshold: 0.3 });
   const button = el.querySelector('[data-pass]');
   button.addEventListener('click', () => button.setAttribute('aria-pressed', String(el.classList.toggle('passed'))));
 }
@@ -276,7 +272,7 @@ function initRace(root) {
   root.querySelector('[data-replay]').addEventListener('click', run);
   if (reducedMotion()) { root.classList.add('ran'); return; }
   let done = false;
-  whenSeen(root.querySelector('[data-time]'), (on) => { if (on && !done) { done = true; run(); } }, 0.7);
+  whenSeen(root.querySelector('[data-time]'), (on) => { if (on && !done) { done = true; run(); } }, { threshold: 0.7 });
 }
 
 if (typeof document !== 'undefined') {

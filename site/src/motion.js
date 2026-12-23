@@ -1,8 +1,7 @@
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const finePointer = matchMedia('(hover: hover) and (pointer: fine)').matches;
+// o contrário do @media que põe o topo em coluna no site.css
 const wide = matchMedia('(min-width: 900px) and (min-height: 440px)');
-// tela baixa demais para cena presa: a seção rola normal e já nasce pronta
-const flat = matchMedia('(max-height: 439px), (max-width: 899px) and (max-height: 519px)');
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -15,14 +14,25 @@ const easeOut = (t, power) => 1 - (1 - t) ** power;
 const follow = (dt, speed) => 1 - Math.exp(-dt * speed);
 
 const frames = [];
-const near = (el, margin = 300) => {
+const near = (el, margin = 0) => {
   const r = el.getBoundingClientRect();
   return r.bottom > -margin && r.top < innerHeight + margin ? r : null;
 };
 const pinned = (r, pinHeight) => clamp(-r.top / Math.max(1, r.height - pinHeight));
-const whenSeen = (el, fn, options = {}) => new IntersectionObserver((entries) => fn(entries.at(-1).isIntersecting), options).observe(el);
+// tela baixa ou menos movimento: o site.css solta a cena, que rola normal e já nasce pronta
+const unpinned = (pin) => getComputedStyle(pin).position !== 'sticky';
+const whenSeen = (el, fn, options) => new IntersectionObserver((entries) => fn(entries.at(-1).isIntersecting), options).observe(el);
+const onceSeen = (els, fn, options) => {
+  const seen = new IntersectionObserver((entries) => entries.forEach(({ isIntersecting, target }) => {
+    if (!isIntersecting) return;
+    seen.unobserve(target);
+    fn(target);
+  }), options);
+  els.forEach((el) => seen.observe(el));
+};
 const replay = (el, name) => { el.classList.remove(name); void el.offsetWidth; el.classList.add(name); };
 const setVars = (el, vars) => Object.entries(vars).forEach(([name, value]) => el.style.setProperty(name, value));
+const play = (video) => video.play().catch((e) => { if (e.name !== 'AbortError') video.controls = true; });
 
 const pointer = { x: innerWidth / 2, y: innerHeight / 2, seen: false };
 addEventListener('pointermove', (e) => {
@@ -55,6 +65,12 @@ function splitWords(root) {
    Cada cena diz onde elas ficam com <i data-slot>, e como chegam lá com data-mode (float, drop ou dock). */
 const TILE = 128;
 const GRAVITY = 4300;
+// spring, loose (recém-jogada) e twist: força e freio; dodge: força do desvio do mouse e quanto dela vale na vertical
+const MODES = {
+  float: { spring: [58, 8.4], loose: [6, 0.9], twist: [70, 8], dodge: [21000, 1], lean: 1, bob: 11, sway: 4 },
+  dock: { spring: [170, 21], loose: [6, 0.9], twist: [70, 8], lean: 1, bob: 0, sway: 0, docked: true },
+  drop: { spring: [62, 9], loose: [7, 1.2], twist: [150, 13], dodge: [5200, 0.2], lean: 0.4, bob: 0, sway: 0, falls: true },
+};
 const tiles = [];
 const tileOf = (key) => tiles.find((tile) => tile.key === key);
 
@@ -70,7 +86,7 @@ function initTiles() {
   const box = $('[data-tiles]');
   const scenes = $$('[data-scene]').map((el) => ({
     el,
-    mode: el.dataset.mode || 'float',
+    mode: MODES[el.dataset.mode || 'float'],
     slots: Object.fromEntries($$('[data-slot]', el).map((slot) => [slot.dataset.slot, slot])),
   }));
   $$('.tile', box).forEach((el, order) => tiles.push({
@@ -80,55 +96,45 @@ function initTiles() {
     vx: 0, vy: 0, vr: 0, vs: 0,
     tx: 0, ty: 0, tr: 0, ts: 0,
     tiltX: 0, tiltY: 0, lit: null,
-    scene: null, slot: null, landed: false, next: null, due: 0,
+    scene: null, slot: null, landed: false, due: Infinity,
     held: false, looseUntil: 0, grabX: 0, grabY: 0,
   }));
   let current = null;
-  let clock = 0;
 
   const slotOf = (tile) => tile.scene?.slots[tile.key];
+  const measure = (slot, bounds) => {
+    const r = slot.getBoundingClientRect();
+    return { tx: r.left + r.width / 2 - bounds.left, ty: r.top + r.height / 2 - bounds.top, size: r.width / TILE };
+  };
   const setLanded = (tile, landed) => {
     tile.landed = landed;
     slotOf(tile)?.closest('li')?.classList.toggle('landed', landed);
   };
 
   function enter(tile, scene, bounds) {
-    if (tile.scene) setLanded(tile, false);
     const first = !tile.scene;
+    if (!first) setLanded(tile, false);
     tile.scene = scene;
+    tile.el.classList.add('live');
     const slot = slotOf(tile);
     if (!slot) return;
-    const r = slot.getBoundingClientRect();
-    const tx = r.left + r.width / 2 - bounds.left;
-    const ty = r.top + r.height / 2 - bounds.top;
+    const { tx, ty, size } = measure(slot, bounds);
     const top = -bounds.top;
-    if (reduced) {
-      tile.el.classList.add('live');
-      Object.assign(tile, { x: tx, y: ty });
-      return;
-    }
-    if (first) {
-      Object.assign(tile, { x: tx + (Math.random() - 0.3) * 420, y: top - 180 - tile.order * 40, vy: 500 });
-      Object.assign(tile, { r: (Math.random() - 0.5) * 90, s: r.width / TILE });
-      tile.el.classList.add('live');
-      return;
-    }
     // a rolagem pulou longe: entra pela borda da tela em vez de cruzar a página
     const far = innerHeight * 1.5;
-    if (tile.y < ty - far) Object.assign(tile, { x: tx + (Math.random() - 0.5) * 300, y: top - 200 - tile.order * 60, vy: 300 });
+    if (first) Object.assign(tile, { x: tx + (Math.random() - 0.3) * 420, y: top - 180 - tile.order * 40, vy: 500, r: (Math.random() - 0.5) * 90, s: size });
+    else if (tile.y < ty - far) Object.assign(tile, { x: tx + (Math.random() - 0.5) * 300, y: top - 200 - tile.order * 60, vy: 300 });
     else if (tile.y > ty + far) Object.assign(tile, { x: tx + (Math.random() - 0.5) * 300, y: top + innerHeight + 200, vy: -300 });
   }
 
   function aim(tile, bounds) {
     const slot = slotOf(tile);
     if (!slot) { tile.ts = 0; return; }
-    const r = slot.getBoundingClientRect();
-    const tx = r.left + r.width / 2 - bounds.left;
-    const ty = r.top + r.height / 2 - bounds.top;
+    const { tx, ty, size } = measure(slot, bounds);
     // encaixada, anda junto com o cartão; a mola fica só para a chegada
-    if (tile.scene.mode === 'dock' && tile.slot === slot) { tile.x += tx - tile.tx; tile.y += ty - tile.ty; }
-    const waiting = slot.closest('.tl-card:not(.tl-send,.in)');
-    Object.assign(tile, { slot, tx, ty, tr: Number(slot.dataset.r) || 0, ts: waiting ? 0 : r.width / TILE });
+    if (tile.scene.mode.docked && tile.slot === slot) { tile.x += tx - tile.tx; tile.y += ty - tile.ty; }
+    const waiting = slot.closest('[data-in]:not(.in)');
+    Object.assign(tile, { slot, tx, ty, tr: Number(slot.dataset.r) || 0, ts: waiting ? 0 : size });
   }
 
   function settle(tile) {
@@ -138,35 +144,30 @@ function initTiles() {
 
   function move(tile, h, t, mx, my) {
     const { mode } = tile.scene;
-    const loose = t < tile.looseUntil;
     let lean = clamp(tile.vx * 0.028, -30, 30);
     let ax;
     let ay;
     if (tile.held) {
       ax = (mx + tile.grabX - tile.x) * 620 - tile.vx * 34;
       ay = (my + tile.grabY - tile.y) * 620 - tile.vy * 34;
-    } else if (mode === 'drop') {
-      ax = (tile.tx - tile.x) * (loose ? 7 : 62) - tile.vx * (loose ? 1.2 : 9);
-      // abaixo do chão, porque a página rolou: sobe por mola em vez de cair
-      ay = tile.y > tile.ty + 3 ? (tile.ty - 70 - tile.y) * 80 - tile.vy * 8 : GRAVITY;
-      lean *= 0.4;
     } else {
-      const [pull, drag] = loose ? [6, 0.9] : mode === 'dock' ? [170, 21] : [58, 8.4];
-      const bob = mode === 'float' ? 11 : 0;
-      ax = (tile.tx + Math.sin(t * 0.8 + tile.order * 2.1) * bob - tile.x) * pull - tile.vx * drag;
-      ay = (tile.ty + Math.cos(t * 0.95 + tile.order * 1.4) * bob - tile.y) * pull - tile.vy * drag;
-      if (mode === 'float') lean += Math.sin(t * 0.7 + tile.order * 1.9) * 4;
+      const [pull, drag] = t < tile.looseUntil ? mode.loose : mode.spring;
+      ax = (tile.tx + Math.sin(t * 0.8 + tile.order * 2.1) * mode.bob - tile.x) * pull - tile.vx * drag;
+      ay = (tile.ty + Math.cos(t * 0.95 + tile.order * 1.4) * mode.bob - tile.y) * pull - tile.vy * drag;
+      // abaixo do chão, porque a página rolou: sobe por mola em vez de cair
+      if (mode.falls) ay = tile.y > tile.ty + 3 ? (tile.ty - 70 - tile.y) * 80 - tile.vy * 8 : GRAVITY;
+      lean = lean * mode.lean + Math.sin(t * 0.7 + tile.order * 1.9) * mode.sway;
     }
-    if (finePointer && pointer.seen && !tile.held && mode !== 'dock') {
+    if (finePointer && pointer.seen && !tile.held && mode.dodge) {
       const dx = tile.x - mx;
       const dy = tile.y - my;
       const d = Math.hypot(dx, dy) || 1;
       const reach = 74 + tile.s * TILE * 0.62;
       // com o mouse em cima da peça ela para, senão não dá para pegar
       if (d < reach && d > tile.s * TILE * 0.5) {
-        const push = (1 - d / reach) ** 2 * (mode === 'drop' ? 5200 : 21000);
+        const push = (1 - d / reach) ** 2 * mode.dodge[0];
         ax += (dx / d) * push;
-        ay += (dy / d) * push * (mode === 'drop' ? 0.2 : 1);
+        ay += (dy / d) * push * mode.dodge[1];
       }
     }
     const before = tile.y;
@@ -174,14 +175,14 @@ function initTiles() {
     tile.vy += ay * h;
     tile.x += tile.vx * h;
     tile.y += tile.vy * h;
-    if (mode === 'drop' && !tile.held && before <= tile.ty + 0.5 && tile.y >= tile.ty) {
+    if (mode.falls && !tile.held && before <= tile.ty + 0.5 && tile.y >= tile.ty) {
       tile.y = tile.ty;
       const bounces = tile.vy > 190;
       if (bounces) tile.vr += (Math.random() - 0.5) * Math.min(700, tile.vy * 0.5);
       tile.vy *= bounces ? -0.36 : 0;
       if (!tile.landed) setLanded(tile, true);
     }
-    const [twist, twistDrag] = mode === 'drop' ? [150, 13] : [70, 8];
+    const [twist, twistDrag] = mode.twist;
     tile.vr += ((tile.tr + lean - tile.r) * twist - tile.vr * twistDrag) * h;
     tile.r += tile.vr * h;
     tile.vs += ((tile.ts * (tile.held ? 1.1 : 1) - tile.s) * 190 - tile.vs * 20) * h;
@@ -189,7 +190,7 @@ function initTiles() {
   }
 
   function collide(a, b) {
-    if (!a.scene || !b.scene || a.scene.mode === 'dock' || b.scene.mode === 'dock') return;
+    if (!a.scene || !b.scene || a.scene.mode.docked || b.scene.mode.docked) return;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const d = Math.hypot(dx, dy) || 1;
@@ -231,9 +232,9 @@ function initTiles() {
   }
 
   box.addEventListener('pointerdown', (e) => {
+    if (e.button) return;
     const el = e.target.closest('.tile');
-    const tile = tiles.find((candidate) => candidate.el === el);
-    if (!tile || e.button) return;
+    const tile = tileOf(el.dataset.tile);
     if (e.pointerType === 'touch') { hop(tile); return; }
     e.preventDefault();
     const bounds = main.getBoundingClientRect();
@@ -244,7 +245,7 @@ function initTiles() {
     const track = (ev) => { moved ||= Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 5; };
     const release = () => {
       tile.held = false;
-      if (moved) tile.looseUntil = clock + 0.9; else hop(tile);
+      if (moved) tile.looseUntil = performance.now() / 1000 + 0.9; else hop(tile);
       el.removeEventListener('pointermove', track);
       ['pointerup', 'pointercancel'].forEach((type) => el.removeEventListener(type, release));
     };
@@ -252,18 +253,22 @@ function initTiles() {
     ['pointerup', 'pointercancel'].forEach((type) => el.addEventListener(type, release));
   });
 
+  const still = (tile) => tile.due === Infinity
+    && ['x', 'y', 'r', 's'].every((axis) => Math.abs(tile[axis] - tile[`t${axis}`]) + Math.abs(tile[`v${axis}`]) < 0.01);
+
   frames.push((dt, t) => {
-    clock = t;
-    const bounds = main.getBoundingClientRect();
     const scene = scenes.findLast(({ el }) => el.getBoundingClientRect().top < innerHeight * 0.6) ?? scenes[0];
     if (scene !== current) {
-      tiles.forEach((tile) => Object.assign(tile, { next: scene, due: t + (current ? tile.order * 0.055 : 0.55 + tile.order * 0.11) }));
+      tiles.forEach((tile) => { tile.due = t + (current ? tile.order * 0.055 : 0.55 + tile.order * 0.11); });
       current = scene;
     }
+    // cena fora da tela e peças paradas nela: nada a medir nem pintar
+    if (!near(scene.el) && tiles.every(still)) return;
+    const bounds = main.getBoundingClientRect();
     const mx = pointer.x - bounds.left;
     const my = pointer.y - bounds.top;
     for (const tile of tiles) {
-      if (tile.next && t >= tile.due) { enter(tile, tile.next, bounds); tile.next = null; }
+      if (t >= tile.due) { enter(tile, scene, bounds); tile.due = Infinity; }
       aim(tile, bounds);
     }
     if (reduced) tiles.forEach(settle);
@@ -300,7 +305,7 @@ function initHero() {
     if (reduced || video === live) return;
     live?.pause();
     live = video;
-    video?.play().catch((e) => { if (e.name !== 'AbortError') video.controls = true; });
+    if (video) play(video);
   };
   if (!reduced) {
     winVideo.currentTime = 6;
@@ -311,19 +316,23 @@ function initHero() {
     });
   }
 
-  wide.addEventListener('change', () => [win, phone, copy].forEach((el) => el.removeAttribute('style')));
+  wide.addEventListener('change', () => [pin, win, phone, copy].forEach((el) => el.removeAttribute('style')));
   let progress = 0;
   let age = 0;
   let lookX = 0;
   let lookY = 0;
   frames.push((dt) => {
-    const r = near(hero, 0);
+    const r = near(hero);
     stage(r && (wide.matches && progress > 0.4 ? winVideo : turn));
-    if (!r) return;
-    if (!wide.matches) { pin.style.setProperty('--p', 0); return; }
+    if (!r || !wide.matches) return;
 
     const W = pin.clientWidth;
     const H = pin.clientHeight;
+    const winW = win.offsetWidth;
+    const winH = win.offsetHeight;
+    const phoneW = phone.offsetWidth;
+    const phoneH = phone.offsetHeight;
+    const toastW = toast.offsetWidth;
     progress += (pinned(r, H * 1.12) - progress) * (reduced ? 1 : follow(dt, 12));
     age = reduced ? 9 : age + dt;
     lookX += (reduced ? 0 : pointer.x / innerWidth - 0.5 - lookX) * follow(dt, 5);
@@ -334,9 +343,8 @@ function initHero() {
     pin.style.setProperty('--p', e.toFixed(4));
 
     const winIn = easeOut(span(age, 0.15, 1.6), 4);
-    const winW = win.offsetWidth;
     const winX = mix(W * 0.785, W / 2, e) - winW / 2 - lookX * 26 * loose;
-    const winY = mix(H * 0.56, H / 2 + 30, e) + (1 - winIn) * 340 - win.offsetHeight / 2 - lookY * 18 * loose;
+    const winY = mix(H * 0.56, H / 2 + 30, e) + (1 - winIn) * 340 - winH / 2 - lookY * 18 * loose;
     const winRx = mix(17, 0, e) + (1 - winIn) * 46 - lookY * 9 * loose;
     const winRy = mix(-25, 0, e) + lookX * 13 * loose;
     const winScale = mix(Math.min(W * 0.58, 1060) / winW, 1, e);
@@ -344,8 +352,6 @@ function initHero() {
     win.style.opacity = winIn;
 
     const phoneIn = easeOut(span(age, 0.45, 1.9), 4);
-    const phoneW = phone.offsetWidth;
-    const phoneH = phone.offsetHeight;
     const phoneX = mix(W * 0.872, Math.min(W / 2 + winW / 2 - phoneW * 0.3, W - phoneW * 0.56), e) - lookX * 62 * loose;
     const phoneY = mix(H * 0.57, H / 2 + 60, e) + (1 - phoneIn) * 620 - lookY * 40 * loose;
     const phoneRz = mix(9, 0, e) + lookX * 5 * loose + Math.sin(nod * 14) * nod * 9;
@@ -360,7 +366,7 @@ function initHero() {
     const toastIn = span(age, 2.5, 3);
     const toastOpacity = clamp(toastIn * 3) * (1 - span(age, 7.4, 7.8)) * (1 - span(progress, 0.04, 0.16));
     const toastPop = toastIn < 1 ? 1 - Math.cos(toastIn * 9) * Math.exp(-toastIn * 5) : 1;
-    const toastX = phoneX - phoneW * 0.5 - toast.offsetWidth * 0.55;
+    const toastX = phoneX - phoneW * 0.5 - toastW * 0.55;
     toast.style.opacity = toastOpacity;
     toast.style.transform = `translate(${toastX}px,${phoneY - phoneH * 0.27}px) rotate(${phoneRz - 11}deg) scale(${toastOpacity ? toastPop : 0.6})`;
   });
@@ -371,13 +377,14 @@ function initPain(section) {
   const minutes = $('[data-count]', section);
   const card = $('[data-ask-card]', section);
   const dot = $('[data-dot]', section);
+  const total = Number(minutes.textContent);
   let run = 0;
   const count = (from, to, ms) => {
     const id = ++run;
     const start = performance.now();
     const step = (now) => {
       if (id !== run) return;
-      const k = clamp((now - start) / ms);
+      const k = span(now, start, start + ms);
       minutes.textContent = Math.round(mix(from, to, easeOut(k, 3)));
       if (k < 1) requestAnimationFrame(step);
     };
@@ -388,18 +395,18 @@ function initPain(section) {
     $$('.picked', section).forEach((option) => option.classList.remove('picked'));
     dot.className = 'dot d-need';
     run++;
-    minutes.textContent = '40';
+    minutes.textContent = total;
   };
   let lit = 0;
   let counted = false;
   frames.push(() => {
-    if (!near(section, 0)) { if (section.classList.contains('solved')) reset(); return; }
+    if (!near(section)) { if (section.classList.contains('solved')) reset(); return; }
     const start = words[0].getBoundingClientRect().top;
     const end = words.at(-1).getBoundingClientRect().bottom;
     const read = clamp((innerHeight * 0.8 - start) / (end - start + innerHeight * 0.3));
     const n = reduced ? words.length : Math.round(read * words.length);
     if (n !== lit) { words.forEach((word, i) => word.classList.toggle('on', i < n)); lit = n; }
-    if (!counted && !reduced && minutes.classList.contains('on')) { counted = true; count(0, 40, 1500); }
+    if (!counted && !reduced && minutes.classList.contains('on')) { counted = true; count(0, total, 1500); }
     card.classList.toggle('in', n >= words.length - 1);
   });
   $$('[data-opt]', section).forEach((option) => option.addEventListener('click', () => {
@@ -407,7 +414,7 @@ function initPain(section) {
     option.classList.add('picked');
     section.classList.add('solved');
     dot.className = 'dot d-work';
-    count(40, 0, 900);
+    count(total, 0, 900);
     const tile = tileOf('claude');
     tile.vs += 3;
     tile.vr += 900;
@@ -424,7 +431,6 @@ function initFan(section) {
   const videos = [phone, desk];
   let state = 'idle';
   let timer;
-  const play = (video) => video.play().catch((e) => { if (e.name !== 'AbortError') video.controls = true; });
   const begin = () => {
     state = 'intro';
     section.classList.remove('is-waiting', 'answered');
@@ -447,7 +453,7 @@ function initFan(section) {
     if (!reduced) timer = setTimeout(answer, 9000);
   };
   phone.addEventListener('timeupdate', () => { if (state === 'intro' && phone.currentTime >= ASKED) wait(); });
-  phone.addEventListener('ended', () => { state = 'rest'; timer = setTimeout(begin, 3200); });
+  phone.addEventListener('ended', () => { state = 'idle'; timer = setTimeout(begin, 3200); });
   $('[data-answer]', section).addEventListener('click', answer);
   if (reduced) {
     videos.forEach((video) => { video.currentTime = ASKED; });
@@ -456,7 +462,7 @@ function initFan(section) {
     whenSeen(fan, (visible) => {
       clearTimeout(timer);
       if (!visible) videos.forEach((video) => video.pause());
-      else if (state === 'idle' || state === 'rest') begin();
+      else if (state === 'idle') begin();
       else if (state === 'waiting') wait();
       else if (state === 'intro') play(phone);
       else videos.forEach(play);
@@ -464,9 +470,9 @@ function initFan(section) {
   }
   let open = 0;
   frames.push((dt) => {
-    const r = near(fan);
+    const r = near(fan, 300);
     if (!r) return;
-    const goal = smooth(clamp((innerHeight * 1.02 - r.top) / (innerHeight * 0.74)));
+    const goal = smooth(span(r.top / innerHeight, 1.02, 0.28));
     open = reduced ? 1 : open + (goal - open) * follow(dt, 9);
     fan.style.setProperty('--f', open.toFixed(4));
   });
@@ -482,10 +488,10 @@ function initTen(section) {
     setVars(row, { '--fx': `${side * (130 + i * 14)}px`, '--fy': `${(i % 3 - 1) * 70}px`, '--fr': `${side * (7 + i)}deg` });
   });
   frames.push(() => {
-    const r = near(section, 0);
+    const r = near(section);
     if (!r) return;
-    const progress = reduced || flat.matches ? 1 : pinned(r, pin.offsetHeight);
-    const shown = 1 + Math.floor(span(progress, 0.1, 0.8) * 9.99);
+    const progress = unpinned(pin) ? 1 : pinned(r, pin.offsetHeight);
+    const shown = 1 + Math.floor(span(progress, 0.1, 0.8) * (rows.length - 0.01));
     grid.classList.toggle('many', progress > 0.09);
     rows.forEach((row, i) => row.classList.toggle('in', i < shown));
   });
@@ -508,10 +514,10 @@ function initTen(section) {
 function initStack(section) {
   const cards = $$('.card', section);
   frames.push(() => {
-    if (!near(section, 0)) return;
+    if (!near(section)) return;
     const tops = cards.map((card) => card.getBoundingClientRect().top);
     cards.forEach((card, i) => {
-      const covered = i + 1 < cards.length ? clamp((innerHeight * 0.92 - tops[i + 1]) / (innerHeight * 0.74)) : 0;
+      const covered = i + 1 < cards.length ? span(tops[i + 1] / innerHeight, 0.92, 0.18) : 0;
       card.style.setProperty('--s', covered.toFixed(3));
     });
   });
@@ -524,7 +530,7 @@ function initFleet(section) {
   const send = $('.tl-send', board);
   const got = $('.tl-got', board);
   const back = $('.tl-back', board);
-  const others = $$('.tl-front,.tl-docs', board);
+  const arrivals = $$('[data-in]', board);
   const link = $('.tl-link', board);
   const [there, here] = [$('[data-p1]', board), $('[data-p2]', board)];
   const [thereDot, hereDot] = [$('[data-k1]', board), $('[data-k2]', board)];
@@ -558,11 +564,12 @@ function initFleet(section) {
 
   let progress = 0;
   frames.push((dt) => {
-    if (section.getBoundingClientRect().top > innerHeight || pin.getBoundingClientRect().bottom < -60) return;
-    const lead = innerHeight * 0.35;
-    const goal = clamp((lead - track.getBoundingClientRect().top) / (track.offsetHeight - pin.offsetHeight + lead));
-    progress = reduced || flat.matches ? 1 : progress + (goal - progress) * follow(dt, 10);
-    typed.textContent = text.slice(0, Math.round(span(progress, 0.05, 0.27) * text.length));
+    const r = near(track, 60);
+    if (!r) return;
+    const goal = span(r.top, innerHeight * 0.35, pin.offsetHeight - r.height);
+    progress = unpinned(pin) ? 1 : progress + (goal - progress) * follow(dt, 10);
+    const length = Math.round(span(progress, 0.05, 0.27) * text.length);
+    if (typed.textContent.length !== length) typed.textContent = text.slice(0, length);
     section.classList.toggle('sent', progress > 0.3);
 
     // o recado é escrito grande no centro e depois encaixa na faixa da máquina dele
@@ -575,12 +582,10 @@ function initFleet(section) {
     board.style.setProperty('--k', dock.toFixed(3));
 
     there.style.strokeDashoffset = 1 - span(progress, 0.43, 0.54);
-    got.classList.toggle('in', progress > 0.53);
     thereDot.classList.toggle('run', progress > 0.54 && progress < 0.7);
-    others.forEach((card, i) => card.classList.toggle('in', progress > 0.6 + i * 0.05));
     here.style.strokeDashoffset = 1 - span(progress, 0.72, 0.83);
-    back.classList.toggle('in', progress > 0.82);
     hereDot.classList.toggle('run', progress > 0.83);
+    arrivals.forEach((card) => card.classList.toggle('in', progress > Number(card.dataset.in)));
   });
 }
 
@@ -609,22 +614,18 @@ function initBaton(section) {
 }
 
 function initWords() {
-  $$('[data-words]').forEach((heading) => {
-    splitWords(heading);
-    whenSeen(heading, (visible) => { if (visible) heading.classList.add('in'); }, { threshold: 0.25, rootMargin: '0px 0px -8% 0px' });
-  });
+  const headings = $$('[data-words]');
+  headings.forEach((heading) => splitWords(heading));
+  onceSeen(headings, (heading) => heading.classList.add('in'), { threshold: 0.25, rootMargin: '0px 0px -8% 0px' });
 }
 
 function initRise() {
-  $$('[data-rise]').forEach((group) => [...group.children].forEach((el, i) => {
-    el.style.setProperty('--i', i % 3);
-    whenSeen(el, (visible) => {
-      if (!visible || el.classList.contains('in')) return;
-      el.classList.add('in');
-      setTimeout(() => el.classList.add('set'), 420);
-      setTimeout(() => el.classList.remove('set'), 2120);
-    }, { threshold: 0.3 });
-  }));
+  $$('[data-rise]').forEach((group) => [...group.children].forEach((el, i) => el.style.setProperty('--i', i % 3)));
+  onceSeen($$('[data-rise]>*'), (el) => {
+    el.classList.add('in');
+    setTimeout(() => el.classList.add('set'), 420);
+    setTimeout(() => el.classList.remove('set'), 2120);
+  }, { threshold: 0.3 });
 }
 
 function initPointerPlay() {
@@ -634,6 +635,7 @@ function initPointerPlay() {
     return { x: e.clientX - r.left, y: e.clientY - r.top, u: (e.clientX - r.left) / r.width, v: (e.clientY - r.top) / r.height };
   };
   const onPointer = (el, move, leave) => { el.addEventListener('pointermove', move); el.addEventListener('pointerleave', leave); };
+  const clearVars = (el, ...names) => names.forEach((name) => el.style.removeProperty(name));
 
   $$('.btn').forEach((button) => onPointer(button, (e) => {
     const { u, v } = within(button, e);
@@ -641,27 +643,24 @@ function initPointerPlay() {
     setVars(button, { '--mx': `${(u - 0.5) * 16}px`, '--my': `${(v - 0.5) * 14}px` });
   }, () => {
     button.classList.remove('pull');
-    setVars(button, { '--mx': '0px', '--my': '0px' });
+    clearVars(button, '--mx', '--my');
   }));
 
-  $$('[data-tilt]').forEach((el) => {
-    const rest = el.classList.contains('card-media') ? -3.6 : 0;
-    onPointer(el, (e) => {
-      const { u, v } = within(el, e);
-      el.classList.add('live');
-      setVars(el, { '--rx': `${(0.5 - v) * 11}deg`, '--ry': `${rest + (u - 0.5) * 14}deg` });
-    }, () => {
-      el.classList.remove('live');
-      ['--rx', '--ry'].forEach((name) => el.style.removeProperty(name));
-    });
-  });
+  $$('[data-tilt]').forEach((el) => onPointer(el, (e) => {
+    const { u, v } = within(el, e);
+    el.classList.add('live');
+    setVars(el, { '--rx': `${(0.5 - v) * 11}deg`, '--ry': `${(u - 0.5) * 14}deg` });
+  }, () => {
+    el.classList.remove('live');
+    clearVars(el, '--rx', '--ry');
+  }));
 
   $$('[data-spot]').forEach((group) => {
     const items = $$('li,.clip,.dl', group);
-    onPointer(group, (e) => items.forEach((item) => {
-      const { x, y } = within(item, e);
-      setVars(item, { '--x': `${x}px`, '--y': `${y}px` });
-    }), () => items.forEach((item) => setVars(item, { '--x': '-400px', '--y': '-400px' })));
+    onPointer(group, (e) => {
+      const spots = items.map((item) => within(item, e));
+      items.forEach((item, i) => setVars(item, { '--x': `${spots[i].x}px`, '--y': `${spots[i].y}px` }));
+    }, () => items.forEach((item) => clearVars(item, '--x', '--y')));
   });
 
   $$('[data-dock]').forEach((dock) => {
@@ -670,15 +669,15 @@ function initPointerPlay() {
       const r = dock.getBoundingClientRect();
       dock.classList.add('on');
       // medido pelo layout: a caixa na tela já vem aumentada e o ícone tremeria
-      items.forEach((item) => {
+      const pulls = items.map((item) => {
         const x = item.offsetLeft + item.offsetWidth / 2 + r.left - dock.offsetLeft;
         const y = item.offsetTop + item.offsetHeight / 2 + r.top - dock.offsetTop;
-        const pull = Math.exp(-((e.clientX - x) ** 2 + (e.clientY - y) ** 2) / 9800);
-        item.style.setProperty('--m', pull.toFixed(3));
+        return Math.exp(-((e.clientX - x) ** 2 + (e.clientY - y) ** 2) / 9800);
       });
+      items.forEach((item, i) => item.style.setProperty('--m', pulls[i].toFixed(3)));
     }, () => {
       dock.classList.remove('on');
-      items.forEach((item) => item.style.setProperty('--m', 0));
+      items.forEach((item) => clearVars(item, '--m'));
     });
   });
 
@@ -748,21 +747,21 @@ function initSteps(section) {
   const list = $('.steps', section);
   const steps = [...list.children];
   frames.push(() => {
-    const r = near(list, 0);
+    const r = near(list);
     if (!r) return;
-    const t = reduced ? 1 : clamp((innerHeight * 0.82 - r.top) / (innerHeight * 0.42));
+    const t = reduced ? 1 : span(r.top / innerHeight, 0.82, 0.4);
     list.style.setProperty('--t', t.toFixed(3));
     steps.forEach((step, i) => step.classList.toggle('on', t >= i / (steps.length - 1) - 0.02));
   });
 }
 
-// acende com cinco peças no chão e só apaga quando todas saem: uma peça quicando não pisca a luz
+// acende antes da última peça e só apaga quando todas saem: uma peça quicando não pisca a luz
 function initClosing(section) {
   const list = $('.bays', section);
   const bays = [...list.children];
   new MutationObserver(() => {
     const landed = bays.filter((bay) => bay.classList.contains('landed')).length;
-    section.classList.toggle('lit', landed >= (section.classList.contains('lit') ? 1 : 5));
+    section.classList.toggle('lit', landed >= (section.classList.contains('lit') ? 1 : bays.length - 1));
   }).observe(list, { subtree: true, attributeFilter: ['class'] });
 }
 

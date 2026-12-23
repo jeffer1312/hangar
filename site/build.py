@@ -20,6 +20,7 @@ OS_ICON = {"linux": "linux", "windows": "windows", "macos": "apple", "android": 
 HANGAR_ARCS = '<path d="M 34.18 138 A 76 76 0 1 1 165.82 138"></path><path d="M 49.59 116.38 A 53 53 0 1 1 150.41 116.38"></path><path d="M 70.16 103.14 A 30 30 0 1 1 129.84 103.14"></path>'
 DOWNLOAD_ARROW = '<path d="M12 4v12"></path><path d="m7 11 5 5 5-5"></path><path d="M5 20h14"></path>'
 GO_ARROW = '<path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path>'
+TICK = '<svg class="tick" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="1" d="m5 12.5 4.5 4.5L19 7.5"></path></svg>'
 OWN_ICONS = {
     "antigravity": '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M20.553 21.436C21.743 22.329 23.527 21.734 21.891 20.098C16.984 15.34 18.025 2.254 11.928 2.254C5.832 2.254 6.873 15.34 1.966 20.098C0.181 21.882 2.114 22.329 3.304 21.436C7.914 18.314 7.616 12.812 11.928 12.812C16.241 12.812 15.943 18.314 20.553 21.436Z"></path></svg>',
     "pi": '<svg viewBox="0 0 560 560" fill="currentColor" aria-hidden="true"><path d="M420 280H280V140H0V0H420V280Z"></path><path d="M560 560H420V280H560V560Z"></path><path d="M140 560H0V140H140V280H280V420H140V560Z"></path></svg>',
@@ -86,21 +87,17 @@ def lines(*cuts):
     return " ".join(f'<span class="ln">{esc(c)}</span>' for c in cuts)
 
 
-def two_lines(text):
-    """Corta onde as duas linhas ficam mais parecidas, com preferência por depois de uma vírgula."""
-    words = text.split()
-
-    def unevenness(k):
-        first, second = " ".join(words[:k]), " ".join(words[k:])
-        return abs(len(first) - len(second)) - (9 if first.endswith(",") else 0)
-
-    cut = min(range(1, len(words)), key=unevenness)
-    return lines(" ".join(words[:cut]), " ".join(words[cut:]))
+def heading(text):
+    """Título em duas linhas, cortado no \\n; a primeira fica apagada quando é uma frase completa."""
+    first, second = text.split("\n")
+    if first[-1] not in ".?":
+        return lines(first, second)
+    return f'<span class="ln lead-in">{esc(first)}</span> {lines(second)}'
 
 
 def slot(key):
     """Lugar onde a peça do agente pousa na cena; quem a leva até lá é o motion.js."""
-    return f'<i class="slot" data-slot="{key}" data-r="0"></i>'
+    return f'<i class="slot" data-slot="{key}"></i>'
 
 
 def render_tiles():
@@ -116,7 +113,7 @@ def render_pain_words(i):
     out = []
     for text, cls in ((before, "w"), (hot, "w hot"), (after, "w")):
         for word in text.split():
-            count = ' data-count="40"' if word == "40" else ""
+            count = " data-count" if word.isdigit() else ""
             out.append(f'<span class="{cls}"{count}>{esc(word)}</span>')
     # as peças entram na frase logo depois de "dez agentes"
     out.insert(2, f'<span class="inl w">{"".join(slot(key) for key, _ in S.AGENTS)}</span>')
@@ -136,25 +133,15 @@ def render_chips(i):
     return "".join(f"<li>{lucide(icon)}{esc(text[i])}</li>" for icon, *text in S.PHONE_CHIPS)
 
 
-# duas colunas de alturas parecidas; a altura (de 520 px de largura) reserva o lugar do vídeo
-CLIP_COLUMNS = (
-    (("news-connect", 348), ("news-continuar", 144)),
-    (("news-portas", 248), ("news-filhas", 234)),
-)
-
-
 def render_news_cards(i):
-    texts = {key: (title[i], text[i]) for key, title, text in S.NEWS_CARDS}
-
-    def clip(key, height):
-        title, text = map(esc, texts[key])
-        return (
-            '<article class="clip">'
-            f'<video class="loop" src="{lang_media(i, key + ".mp4")}" poster="{lang_media(i, key + ".jpg")}" width="520" height="{height}" muted loop playsinline preload="metadata" aria-label="{title}"></video>'
-            f'<h3>{title}</h3><p>{text}</p></article>'
-        )
-
-    return "\n".join(f'<div class="clips-col">{"".join(clip(*item) for item in column)}</div>' for column in CLIP_COLUMNS)
+    cards = [
+        '<article class="clip">'
+        f'<video class="loop" src="{lang_media(i, key + ".mp4")}" poster="{lang_media(i, key + ".jpg")}" width="520" height="{height}" muted loop playsinline preload="none" aria-label="{esc(title[i])}"></video>'
+        f'<h3>{esc(title[i])}</h3><p>{esc(text[i])}</p></article>'
+        for key, height, title, text in S.NEWS_CARDS
+    ]
+    half = len(cards) // 2
+    return "\n".join(f'<div class="clips-col">{"".join(column)}</div>' for column in (cards[:half], cards[half:]))
 
 
 def lang_switch(lang):
@@ -165,7 +152,7 @@ def lang_switch(lang):
 
 def render_small(i):
     out = []
-    for n, f in enumerate(S.SMALL[S.LANGS[i]]):
+    for f in S.SMALL[S.LANGS[i]]:
         tag = "Beta" if "beta" in f["k"] else ("Pi · omp" if f["k"] == "pi · omp" else "")
         chip = f'<span class="chip-beta">{tag}</span>' if tag else ""
         out.append(
@@ -204,11 +191,6 @@ def media(name):
     return f"/assets/media/{name}"
 
 
-def two_tone(text):
-    m = re.match(r"(.+?[.?])\s+(.+)", text)
-    return f'<span class="ln lead-in">{m[1]}</span> <span class="ln">{m[2]}</span>' if m else two_lines(text)
-
-
 def render_faq(i):
     return "\n".join(
         f'<details class="faq-item"><summary>{esc(f["q"][i])}</summary><p>{esc(f["a"][i])}</p></details>'
@@ -226,7 +208,7 @@ def render_page(i):
         **{f"LUCIDE:{name}": lucide(name) for name in LUCIDE},
         "APK_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "android"),
         "APPLE_PATH": OS_ICONS[OS_ICON["iphone"]],
-        **{k: two_tone(S.T[k][i]) for k in ("f_h2", "p_h2", "b_h", "m_h2", "t_h2", "n_h2", "h_h2", "close_h2", "pv_h3", "cli_h")},
+        **{k: heading(S.T[k][i]) for k in ("f_h2", "p_h2", "b_h", "m_h2", "t_h2", "n_h2", "h_h2", "close_h2", "pv_h3", "cli_h")},
         "lang_switch": lang_switch(lang),
         "SMALL": render_small(i),
         "DOWNLOADS": render_downloads(i),
@@ -236,6 +218,8 @@ def render_page(i):
         "MOTION_URL": f"/assets/{asset_name('motion.js')}",
         "PAIN_WORDS": render_pain_words(i),
         "TILES": render_tiles(),
+        "TICK": TICK,
+        **{f"SLOT_{key}": slot(key) for key, _ in S.AGENTS},
         "FLOOR": render_floor(),
         "TEN": render_ten(i),
         "CHIPS": render_chips(i),
@@ -252,8 +236,6 @@ def render_page(i):
         "NEWS_CARDS": render_news_cards(i),
         "VIDEO_wa": lang_media(i, "news-whatsapp.mp4"), "POSTER_wa": lang_media(i, "news-whatsapp.jpg"),
     }
-    for k, paths in ICONS.items():
-        extra[f"ICON_{k}"] = "".join(p.replace("/>", "></path>") for p in paths)
     for key, value in {**{k: v[i] for k, v in S.T.items()}, **extra}.items():
         page = page.replace(f"«{key}»", value)
     left = sorted(set(re.findall(r"«[^»]*»", page)))
