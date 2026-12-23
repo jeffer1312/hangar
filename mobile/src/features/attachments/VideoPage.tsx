@@ -243,7 +243,7 @@ function VideoStage({ player, playback, status, title, rate, onRate, actions, as
     const side = x < width.current / 2 ? -1 : 1;
     haptic.selection();
     skip(side);
-    setSkipped((s) => ({ side, n: (s?.n ?? 0) + 1 }));
+    setSkipped((s) => ({ side, n: s?.side === side ? s.n + 1 : 1 }));
   };
   const double = Gesture.Tap().numberOfTaps(2).maxDistance(24).maxDelay(DOUBLE_TAP_MS)
     .onEnd((e, success) => { if (success) scheduleOnRN(onDoubleTap, e.x); });

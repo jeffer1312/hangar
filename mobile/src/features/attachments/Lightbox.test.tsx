@@ -521,6 +521,16 @@ it('skips 10 s each way without leaving the video, and plays again from the star
   expect(player.playing).toBe(true);
 });
 
+it('double taps on one side add up on screen, and the other side starts again', async () => {
+  const { container } = await openVideo();
+  const tapAt = (x: number) => act(async () => { tapGesture(2).handlers.onEnd?.({ x } as never, true); });
+  await tapAt(1);
+  await tapAt(1);
+  expect(container.textContent).toContain('+20 s');
+  await tapAt(-1);
+  expect(container.textContent).toContain('−10 s');
+});
+
 it('full screen has share, which the Hangar own videos do not', async () => {
   const { shareFile } = await import('./mediaCache');
   vi.mocked(shareFile).mockReset().mockResolvedValue();
