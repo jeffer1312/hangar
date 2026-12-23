@@ -165,7 +165,7 @@ pub fn shown_name<'a>(name: Option<&'a str>, account: &'a str) -> &'a str { disp
 pub struct OwnerAsk {
     pub reason: String,
     pub at: f64,
-    /// Respostas prontas que a sessão sugeriu.
+    /// A resposta que a sessão sugeriu; lista porque versões antigas mandavam mais de uma, e a tela mostra a última.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
     /// A última resposta e a marca de espera que o pedido cobre na linha; só o servidor usa.
@@ -255,6 +255,9 @@ pub struct SessionRow {
     /// no Rust; `false` não vai ao JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_reply: bool,
+    /// A última resposta tem opções em letras, que a conversa mostra com botões, mesmo sem terminar nelas; só o servidor usa.
+    #[serde(skip)]
+    pub lettered_options: bool,
     /// O pedido ao dono ainda sem resposta, também enquanto a sessão trabalha. Só existe no Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_ask: Option<OwnerAsk>,

@@ -34,12 +34,11 @@ const MAX_RUN_AGE_SECS: f64 = 12.0 * 3600.0;
 const APPEAR_GRACE_SECS: f64 = 45.0;
 const HISTORY_LIMIT: usize = 120;
 const MAX_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
-/// O pedido aparece inteiro na conversa: cortado, ele perdia as últimas opções. O push tem o corte dele.
+/// O modo noite devolve o pedido à sessão: cortado, ele perdia as últimas opções. O push tem o corte dele.
 const REASON_MAX_CHARS: usize = 1_500;
-const REPLIES_MAX: usize = 3;
-const REPLY_MAX_CHARS: usize = 60;
+const REPLY_MAX_CHARS: usize = 120;
 /// Não manda repetir: o dono pode já ter respondido ou dispensado, e a repetição reabriria o pedido.
-const REPLIES_HINT: &str = "o pedido apareceu para o dono sem botões. Não o repita. No próximo que uma frase curta responda, mande as respostas prontas (`replies`, ou `--reply` no hangar-send): até 3, a recomendada por último";
+const REPLIES_HINT: &str = "o dono só vê a marca de que você espera por ele: a pergunta precisa estar no texto da sua resposta. Não repita o pedido. No próximo que uma frase curta responda, mande essa frase como sugestão (`replies`, ou `--reply` no hangar-send); com opções A/B/C na conversa, não precisa";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackedRun {
@@ -570,15 +569,19 @@ struct NotifyOwnerBody {
     replies: Vec<String>,
 }
 
-/// `None` quando a sugestão não cabe num botão: cortada, ela diria outra coisa.
+/// Só a letra das opções (`A`, `1A 2B`): a conversa já tem os botões delas, e sozinha ela não diz o que será enviado.
+fn only_letters(reply: &str) -> bool {
+    reply.split_whitespace().all(|word| matches!(word.trim_start_matches(|c: char| c.is_ascii_digit()).trim_end_matches(')'), "A" | "B" | "C" | "D" | "E" | "F"))
+}
+
+/// A última, que é a recomendada: a tela mostra uma só. `None` quando ela passa do limite, porque cortada diria outra coisa.
 fn clean_replies(raw: &[String]) -> Option<Vec<String>> {
-    let mut replies: Vec<String> = Vec::new();
-    for reply in raw.iter().map(|reply| reply.split_whitespace().collect::<Vec<_>>().join(" ")) {
-        // A repetida fica no último lugar, que é o da recomendada.
-        replies.retain(|kept| *kept != reply);
-        if !reply.is_empty() { replies.push(reply); }
+    let last = raw.iter().map(|reply| reply.split_whitespace().collect::<Vec<_>>().join(" ")).rfind(|reply| !reply.is_empty());
+    match last {
+        Some(reply) if reply.chars().count() > REPLY_MAX_CHARS => None,
+        Some(reply) if !only_letters(&reply) => Some(vec![reply]),
+        _ => Some(Vec::new()),
     }
-    (replies.len() <= REPLIES_MAX && replies.iter().all(|reply| reply.chars().count() <= REPLY_MAX_CHARS)).then_some(replies)
 }
 
 fn replies_hint(kind: crate::owner_ask::Kind, replies: &[String]) -> Option<&'static str> {
@@ -667,7 +670,7 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
     // sessão segue oculta e acompanhada.
     if let Some(kind) = parsed.kind {
         let Some(replies) = clean_replies(&parsed.replies) else {
-            return refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_replies_invalid", &format!("`replies` aceita até {REPLIES_MAX} respostas de até {REPLY_MAX_CHARS} caracteres"));
+            return refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_replies_invalid", &format!("a resposta sugerida em `replies` vai até {REPLY_MAX_CHARS} caracteres"));
         };
         let hint = replies_hint(kind, &replies);
         match crate::owner_ask::declare(st, &row, kind, reason.clone(), replies).await {
@@ -1535,12 +1538,13 @@ mod tests {
     }
 
     #[test]
-    fn suggested_replies_fit_the_buttons_or_are_refused() {
+    fn only_the_recommended_reply_is_kept_and_it_fits_the_limit() {
         let of = |replies: &[&str]| clean_replies(&replies.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>());
-        assert_eq!(of(&["  Pode  encerrar ", ""]), Some(vec!["Pode encerrar".to_owned()]));
-        assert_eq!(of(&["Pode", "Não", "Pode"]), Some(vec!["Não".to_owned(), "Pode".to_owned()]), "a recomendada continua por último");
-        assert_eq!(of(&["a", "b", "c", "d"]), None);
-        assert_eq!(of(&[&"a".repeat(REPLY_MAX_CHARS + 1)]), None);
+        let long = "a".repeat(REPLY_MAX_CHARS + 1);
+        assert_eq!(of(&[&long, "Não", "  Pode  encerrar ", ""]), Some(vec!["Pode encerrar".to_owned()]));
+        assert_eq!(of(&["Pode", &long]), None);
+        for letters in ["C", "B)", "1A 2B"] { assert_eq!(of(&["Não mescla", letters]), Some(vec![]), "{letters}: a contrária não vira a sugerida"); }
+        assert_eq!(of(&["A primeira"]), Some(vec!["A primeira".to_owned()]));
     }
 
     #[test]
