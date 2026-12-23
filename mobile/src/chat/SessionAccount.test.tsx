@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, useLayoutEffect } from 'react';
+import { act, createElement, useLayoutEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _limparEsfriamentoParaTestes, _resetRotasForTests, configureApi, type AggSession, type SessionInfo, type Server, type StateEvent } from '@hangar/core';
@@ -21,6 +21,7 @@ vi.mock('react-native-unistyles', async original => {
     return { ...value, theme: new Proxy(value.theme, {}) };
   } };
 });
+vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('sonner-native', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }), Toaster: () => null }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock('../stores/sessions', async () => {

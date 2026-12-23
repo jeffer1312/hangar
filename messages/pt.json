@@ -12992,6 +12992,7 @@
   "mobile_account_order": "Outras contas · mais livres primeiro",
   "mobile_account_order_place": "Posição {n} na ordem das contas",
   "mobile_account_order_hint": "Toque e segure para mudar a ordem das contas",
+  "mobile_account_order_saving": "a mudança anterior ainda está sendo gravada",
   "mobile_account_reset_unknown": "Retorno da janela não informado",
   "mobile_account_windows_unknown": "Janelas de 5 h e 7 d sem leitura detalhada",
   "mobile_account_login_unknown": "Login não confirmado pelo servidor",

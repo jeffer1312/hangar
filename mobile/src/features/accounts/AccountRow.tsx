@@ -117,7 +117,7 @@ export const AccountRow = memo(function AccountRow({ row, term, enterIndex, serv
       <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
       {order && orderAgent && credential ? (
         <AccountOrderMenu order={order} id={credential.id} title={row.title} onSave={(next) => handlers.saveOrder(orderAgent, next)}>
-          {(onLongPress) => <Pressable onLongPress={onLongPress} accessibilityHint={m.mobile_account_order_hint()} style={styles.head}>{head}</Pressable>}
+          {(press) => <Pressable {...press} accessibilityHint={m.mobile_account_order_hint()} style={styles.head}>{head}</Pressable>}
         </AccountOrderMenu>
       ) : <View style={styles.head}>{head}</View>}
       </View>

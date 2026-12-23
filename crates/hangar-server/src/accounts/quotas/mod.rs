@@ -737,7 +737,7 @@ impl AccountService {
         };
         let quotas = quotas.as_array().map(Vec::as_slice).unwrap_or_default();
         // A cota gravada sobrevive ao login: a conta que a própria lista diz estar fora não é sugerida.
-        let signed_out: Vec<String> = rows.iter().filter(|row| row["logado"] == false || row["auth"]["status"] == "disconnected")
+        let signed_out: Vec<String> = rows.iter().filter(|row| row["logado"] == false || (row["auth"].is_object() && row["auth"]["status"] != "connected"))
             .filter_map(|row| row[id_field].as_str().map(spent_key)).collect();
         let Some(first) = hangar_quota_priority::first_pinned(quotas, provider, now(), |id| {
             let id = spent_key(id);
@@ -1120,6 +1120,9 @@ mod tests {
         let mut signed_out = [json!({"credencial": id, "logado": false})];
         service.mark_suggested("antigravity", "credencial", &mut signed_out).await;
         assert_eq!(signed_out[0]["suggested"], Value::Null, "conta sem login não é sugerida");
+        let mut unread = [json!({"credencial": id, "auth": {"status": "unavailable"}})];
+        service.mark_suggested("antigravity", "credencial", &mut unread).await;
+        assert_eq!(unread[0]["suggested"], Value::Null, "as telas só aceitam a sugerida com login confirmado");
         // Ordem ilegível não derruba a lista.
         std::fs::write(store.path(), "{ quebrado").unwrap();
         let rows = service.quotas(None, false, true).await.unwrap();

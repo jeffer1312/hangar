@@ -28,11 +28,11 @@ impl Render for AccountDrag {
     }
 }
 
-fn order_menu(hangar: WeakEntity<Hangar>, id: String, at: usize, order: Rc<AccountOrder>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+fn order_menu(hangar: WeakEntity<Hangar>, id: String, at: usize, order: Rc<AccountOrder>, saving: bool) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, _, _| {
         let item = |label: &str, icon: IconName, next: Option<Vec<String>>| {
             let (hangar, provider) = (hangar.clone(), order.provider);
-            PopupMenuItem::new(tr(label)).icon(icon).disabled(next.is_none()).on_click(move |_, _, cx| {
+            PopupMenuItem::new(tr(label)).icon(icon).disabled(saving || next.is_none()).on_click(move |_, _, cx| {
                 let Some(next) = next.clone() else { return };
                 let _ = hangar.update(cx, |this, cx| this.save_account_order(provider, next, cx));
             })
@@ -91,7 +91,7 @@ impl Hangar {
                 .on_drop(cx.listener(move |this, drag: &AccountDrag, _, cx| {
                     if let Some(next) = placed(&target.shown, target.pinned, &drag.id, at) { this.save_account_order(provider, next, cx); }
                 })))
-            .context_menu(order_menu(cx.entity().downgrade(), id.to_owned(), at, order.clone()))
+            .context_menu(order_menu(cx.entity().downgrade(), id.to_owned(), at, order.clone(), saving))
             .into_any_element()
     }
 

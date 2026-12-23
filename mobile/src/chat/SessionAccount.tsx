@@ -9,7 +9,7 @@ import { useSessions } from '../stores/sessions';
 import { sessionAccountLabel } from './sessionAccountLabel';
 import { accountOptions, isCurrentAccount, sessionCredential, type AccountSession, type SwitchTarget } from './sessionAccountOptions';
 import { SessionAccountCard } from './SessionAccountCard';
-import { AccountOrderMenu, accountOrderProvider, accountPlace, useSaveAccountOrder } from '../features/accounts/AccountOrder';
+import { AccountOrderMenu, accountOrderProvider, accountPlace, useSaveAccountOrder, type AccountOrderPress } from '../features/accounts/AccountOrder';
 import { ConversationTransfer, canTransferSession } from './ConversationTransfer';
 import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -219,11 +219,11 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
     const provider = accountOrderProvider(credential);
     return credential && provider && credentials.filter(c => c.tipo === provider).length > 1 ? { credential, provider } : null;
   };
-  const ordered = (id: string | undefined, title: string, card: (extra: { place?: number; onLongPress?: () => void }) => ReactElement) => {
+  const ordered = (id: string | undefined, title: string, card: (extra: { place?: number; orderPress?: AccountOrderPress }) => ReactElement) => {
     const found = orderable(id);
     return found ? <AccountOrderMenu key={id} order={orderedAccounts(credentials, found.provider)} id={found.credential.id} title={title}
       onSave={order => saveOrder(found.provider, order)}>
-      {onLongPress => card({ place: accountPlace(credentials, found.credential), onLongPress })}
+      {orderPress => card({ place: accountPlace(credentials, found.credential), orderPress })}
     </AccountOrderMenu> : card({});
   };
   const currentLabel = noBinding ? m.cliproxy_no_bound_account() : activeTarget?.label || activeCredential?.apelido || activeCredential?.nome || label || m.native_invalid_response();

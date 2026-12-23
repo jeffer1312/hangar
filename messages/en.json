@@ -12992,6 +12992,7 @@
   "mobile_account_order": "Other accounts · most available first",
   "mobile_account_order_place": "Place {n} in the account order",
   "mobile_account_order_hint": "Touch and hold to change the account order",
+  "mobile_account_order_saving": "the previous change is still being saved",
   "mobile_account_reset_unknown": "Window reset time unavailable",
   "mobile_account_windows_unknown": "Detailed 5 h and 7 d windows unavailable",
   "mobile_account_login_unknown": "Login not confirmed by the server",

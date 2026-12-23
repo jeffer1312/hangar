@@ -3,16 +3,16 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { intlLocale, motivoCotaAntiga, motivoLoginIndisponivel, quotaFailureReason, resetsIn, type Credencial } from '@hangar/core';
 import { Icon } from '../ui/Icon';
 import { superficie } from '../theme/superficie';
-import { AccountOrderBadge } from '../features/accounts/AccountOrder';
+import { AccountOrderBadge, type AccountOrderPress } from '../features/accounts/AccountOrder';
 import { accountFolder } from './sessionAccountOptions';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = { label: string; context?: string | null; credential?: Credencial; path?: string; pct?: number | null;
   full?: boolean; unconfirmed?: boolean; noLogin?: boolean; current?: boolean; disabled?: boolean; onPress?: () => void;
   /** Lugar na ordem do dono; 0 ou ausente = automático. */
-  place?: number; onLongPress?: () => void };
+  place?: number; orderPress?: AccountOrderPress };
 
-export function SessionAccountCard({ label, context, credential, path, pct, full, unconfirmed, noLogin, current, disabled, onPress, place, onLongPress }: Props) {
+export function SessionAccountCard({ label, context, credential, path, pct, full, unconfirmed, noLogin, current, disabled, onPress, place, orderPress }: Props) {
   const { theme } = useUnistyles();
   const quota = credential?.cota;
   const windows = quota?.estado === 'lida' ? quota.janelas.filter(w => Number.isFinite(w.pct)) : [];
@@ -77,11 +77,11 @@ export function SessionAccountCard({ label, context, credential, path, pct, full
     {loginReason ? <Text style={styles.warning}>{loginReason}</Text> : null}
   </>;
   const card = [styles.card, { backgroundColor: superficie(theme, 0.4) }, current && styles.active, (exhausted || noLogin) && !current && styles.exhausted];
-  const hint = [email, folder, onLongPress ? m.mobile_account_order_hint() : ''].filter(Boolean).join(', ');
+  const hint = [email, folder, orderPress ? m.mobile_account_order_hint() : ''].filter(Boolean).join(', ');
   // A conta que não pode receber a conversa ainda se ordena: com o toque longo, só o toque simples desliga.
-  return onPress || onLongPress ? <Pressable accessibilityRole={onPress ? 'button' : undefined} accessibilityLabel={label} accessibilityHint={hint}
+  return onPress || orderPress ? <Pressable {...orderPress} accessibilityRole={onPress ? 'button' : undefined} accessibilityLabel={label} accessibilityHint={hint}
     accessibilityValue={{ text: [place ? m.mobile_account_order_place({ n: place }) : '', spoken].filter(Boolean).join(', ') }}
-    accessibilityState={{ disabled: !!disabled }} disabled={disabled && !onLongPress} onPress={disabled ? undefined : onPress} onLongPress={onLongPress}
+    accessibilityState={{ disabled: !!disabled }} disabled={orderPress ? undefined : disabled} onPress={disabled ? undefined : onPress}
     style={({ pressed }) => [...card, pressed && styles.pressed]}>{body}</Pressable> : <View style={card}>{body}</View>;
 }
 

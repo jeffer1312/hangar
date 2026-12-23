@@ -165,6 +165,8 @@ fn the_google_account_follows_the_owner_order_only_without_a_terminal(cx: &mut T
         assert_eq!(dialog.agy_requested_dir().as_deref(), Some("default"));
         dialog.scheduled_original = Some(json!({}));
         assert_eq!(dialog.agy_requested_dir(), None);
+        (dialog.scheduled, dialog.scheduled_original) = (true, None);
+        assert_eq!(dialog.agy_requested_dir(), None, "a tarefa nova sem escolha segue a ordem quando roda");
     }));
 }
 

@@ -286,6 +286,12 @@ describe('contas Codex', () => {
     await act(async () => first()[0].click());
     expect(calls.saveOrder).toHaveBeenLastCalledWith(server, 'claude', ['claude:/a', 'claude:/b']);
     expect(container.textContent).toContain(m.native_usage_card_order_failed({ reason: 'sem resposta' }));
+    calls.saveOrder.mockClear();
+    calls.saveOrder.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => first()[0].click());
+    await act(async () => first()[0].click());
+    expect(calls.saveOrder).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(m.native_usage_card_order_failed({ reason: m.mobile_account_order_saving() }));
     root.unmount();
   });
   it('filtra por agente, busca por email e guarda a ordem escolhida', async () => {
