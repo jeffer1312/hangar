@@ -38,16 +38,19 @@ const render = (disabled = false) => act(() => root.render(createElement(OwnerAs
 const button = (text: string) => [...host.querySelectorAll<HTMLButtonElement>('button')]
   .find((b) => b.textContent === text || b.getAttribute('aria-label') === text)!;
 
-it('mostra a pergunta e manda uma vez a resposta pronta que a pessoa tocou', async () => {
+const send = () => button(`${m.pergunta_enviar()}: Pode encerrar`);
+
+it('mostra só a resposta sugerida, a última, e a manda uma vez', async () => {
   render();
-  expect(host.textContent).toContain('Posso encerrar os dois?');
-  await act(async () => button('Pode encerrar').click());
-  await act(async () => button('Não encerra').click());
+  expect(host.textContent).toContain('Pode encerrar');
+  expect(host.textContent).not.toMatch(/Posso encerrar os dois|Não encerra/);
+  await act(async () => send().click());
+  await act(async () => send().click());
   expect(h.reply).toHaveBeenCalledExactlyOnceWith('Pode encerrar');
 });
 
-it('sem pedido aberto, nada aparece', () => {
-  h.row.owner_ask = null;
+it.each([null, { reason: 'Qual caminho? A) Mesclar B) Esperar', at: 1 }])('sem pedido ou sem sugestão, nada aparece', (ask) => {
+  h.row.owner_ask = ask;
   render();
   expect(host.textContent).toBe('');
 });
@@ -62,6 +65,6 @@ it('o X dispensa o pedido no servidor, e a falha aparece', async () => {
 
 it('com um envio em curso, a resposta pronta não sai', async () => {
   render(true);
-  await act(async () => button('Pode encerrar').click());
+  await act(async () => send().click());
   expect(h.reply).not.toHaveBeenCalled();
 });

@@ -1569,6 +1569,14 @@ impl RuntimeRegistry {
         *barrier.parked.lock().map_err(|_|failure("lifecycle_parked"))?=Some(name.to_owned());
         Ok(Some(idle))
     }
+    /// Nada em aberto na sessão sem terminal `name`: nem turno, nem pergunta, nem tarefa em segundo plano. Sem entrada, ela está
+    /// estacionada e não tem processo. `None` = o motor não disse.
+    pub(crate) async fn headless_quiet(&self,name:&str) -> Option<bool> {
+        let handle=self.entries.lock().await.values().find(|entry|entry.name==name).map(|entry|entry.handle.clone());
+        let Some(handle)=handle else {return Some(true)};
+        let view=tokio::time::timeout(Duration::from_secs(1),handle.view()).await.ok()?.ok()?;
+        Some(view["park_idle_s"].is_number())
+    }
     /// A vigia de adormecer pede: o Codex `name`, com ou sem terminal, parado há `after` e sem nada em aberto,
     /// tem os processos fechados e fica no sidecar sem terminal marcado `asleep`. Tudo é conferido de novo
     /// com a porta fechada. `Ok(false)`: desistiu.
