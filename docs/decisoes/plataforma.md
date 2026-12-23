@@ -10390,6 +10390,15 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
 - **A pergunta aparece ao entrar na sessão.** Nativo e Expo desenham o pedido dentro da caixa de mensagem: o texto, até três respostas
   prontas (`replies`, 60 caracteres cada) e o X. Antes, o `reason` só saía na lista e no aviso: o dono abria a sessão marcada e achava
   mensagens internas, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
+- **Pedido sem `replies` é aceito, e o retorno traz `hint` lembrando as respostas prontas para o próximo** (23/12/2026). No primeiro dia nenhum pedido
+  conferido nas conversas desta máquina trouxe `replies`: o `hangar-send --avisar` nem tinha como mandar, e a caixa saía sem os botões
+  do desenho aprovado. Agora há `--reply`. Não é recusa porque há pergunta aberta, sem resposta curta, e o pedido recusado se perderia.
+  A dica não manda repetir: o dono pode ter acabado de responder ou dispensar, e a repetição reabriria o pedido.
+- **No desktop, dois Enter com a caixa vazia enviam a recomendada** (a última): o primeiro só a mostra no lugar do texto de exemplo.
+  Um Enter só aprovaria sem querer: pedido que chegou no instante da tecla, cartão de permissão aberto, resposta contrária que ainda não
+  saiu da lista. Ela não vira rascunho, que sobraria no campo depois de o pedido mudar e iria ao grupo com esse envio ligado. Digitar,
+  apertar Esc, trocar de conversa ou chegar outro pedido recomeça a conta. Quem já mandou mensagem com o pedido aberto só o responde pelo botão.
+  A tecla presa não conta; no X11, que não marca a repetição, vale o soltar da tecla.
 - **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. O `at` evita
   dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora. As opções em letras da mesma resposta também deixam de marcar
   a sessão, senão a marca voltaria por baixo do pedido dispensado; a resposta seguinte volta a contar.
