@@ -719,14 +719,6 @@ pub(super) struct MachineSplit<'a> {
     pub(super) rest: Vec<&'a SessionInfo>,
 }
 
-impl<'a> MachineSplit<'a> {
-    /// Um pedaço como `Layout` de um grupo só, para reaproveitar quem anda e desenha as linhas.
-    pub(super) fn only(&self, list: &[&'a SessionInfo]) -> Layout<'a> {
-        let groups = if list.is_empty() { Vec::new() } else { vec![Group { key: "*".into(), label: String::new(), sessions: list.to_vec(), seats: list.to_vec() }] };
-        Layout { waiting: Vec::new(), groups, by_project: false, manual: false, total: list.len(), filtering: false }
-    }
-}
-
 pub(super) fn working(s: &SessionInfo) -> bool { s.state == "working" && s.limited != Some(true) }
 
 pub(super) fn machine_split<'a>(layout: &Layout<'a>) -> MachineSplit<'a> {
@@ -2766,37 +2758,11 @@ impl Hangar {
     /// As sessões do trilho na ordem em que ele as desenha, com a máquina de cada uma (`None` a ativa); o número das
     /// sessões com o trilho à vista segue a mesma ordem.
     pub(super) fn rail_rows(&self, cx: &App) -> Vec<(Option<String>, SessionInfo)> {
-        let mut out: Vec<(Option<String>, SessionInfo)> = Vec::new();
-        let rows_of = |layout: &Layout, remote: Option<&str>| layout.waiting.iter().chain(layout.groups.iter().flat_map(|g| g.sessions.iter()))
-            .map(|s| (remote.map(str::to_owned), (*s).clone())).collect::<Vec<_>>();
-        let multi = self.multi_server();
-        if Self::by_machine() {
-            let machines = self.machine_lists(cx);
-            let split: Vec<MachineSplit> = machines.iter().map(|m| machine_split(&m.layout)).collect();
-            for pick in [0, 1, 2] {
-                for (m, p) in machines.iter().zip(&split) {
-                    let part = match pick { 0 => &p.waiting, 1 => &p.working, _ => &p.rest };
-                    out.extend(rows_of(&p.only(part), m.remote.as_deref()));
-                }
-            }
-        } else if multi && !Self::by_project() {
-            // Sem agrupar, a mesma lista corrida da barra, de todas as máquinas.
-            let machines = self.machine_lists(cx);
-            let active = self.active_key();
-            for part in sections(&machines, false, true, self.order_ranks().as_ref()) {
-                out.extend(part.rows.into_iter().map(|row| ((row.server != active).then(|| row.server.to_owned()), row.session.clone())));
-            }
-        } else if multi {
-            let active = self.active_key();
-            for entry in self.ordered_servers().into_iter().filter(|s| !s.disabled) {
-                let key = servers::norm(&entry.address);
-                if key == active { out.extend(rows_of(&self.sidebar_layout(cx), None)); }
-                else if let Some(list) = self.remote.get(&key) { out.extend(rows_of(&self.remote_layout(&key, &list.sessions, cx), Some(&key))); }
-            }
-        } else {
-            out.extend(rows_of(&self.sidebar_layout(cx), None));
-        }
-        out
+        let active = self.active_key();
+        let machines = self.machine_lists(cx);
+        // As mesmas seções da barra aberta: o Ctrl+↓/↑ anda por elas.
+        sections(&machines, Self::by_machine(), self.multi_server(), self.order_ranks().as_ref()).into_iter().flat_map(|part| part.rows)
+            .map(|row| ((row.server != active).then(|| row.server.to_owned()), row.session.clone())).collect()
     }
 
     fn render_rail_row(&self, session: SessionInfo, selected: bool, remote: Option<String>, options: RowOptions, cx: &mut Context<Self>) -> AnyElement {
@@ -3221,7 +3187,6 @@ mod tests {
         assert_eq!((names(&split.waiting), names(&split.working), names(&split.rest)),
             (vec!["beta".to_owned()], vec!["alfa".to_owned(), "gama".to_owned()], vec!["cota".to_owned(), "zeta".to_owned()]),
             "no limite de uso não está trabalhando; cada uma aparece uma vez, por nome");
-        assert!(split.only(&split.rest).groups[0].sessions.len() == 2 && split.only(&[]).groups.is_empty());
     }
 
     #[test]

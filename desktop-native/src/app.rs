@@ -10436,7 +10436,8 @@ impl Hangar {
                 .calm(if selected { selection } else { surface }, step.check, layout.state == StateShow::BadgeOnMark);
             if let Some(sent) = sent.filter(|s| !matches!(*s, "working" | "input" | "idle" | "limited" | "dead" | "unknown")) { mark_look = mark_look.ring(theme::conversation_status(sent)); }
             let mark = self.nav_avatar(format!("row-mark-{row_key}"), mark_look, size);
-            if layout.ring { session_tabs::with_context_ring(mark, session_tabs::context_pct(&session), size + 4.) } else { mark }
+            // O arco de quem trabalha ocupa a volta da marca: o anel de contexto vai por fora dele, com a marca no centro.
+            if layout.ring { session_tabs::with_context_ring(ring_seat(mark, size + 4.), session_tabs::context_pct(&session), size + 4.) } else { mark }
         });
         let when = if conversations { session.last_activity } else { session.last_reply_at.filter(|_| state == "idle") };
         let account = account_chip(session.conta.as_deref()).filter(|_| trim.is_none_or(|t| t.keeps_account(session.conta.as_deref())));
@@ -10729,6 +10730,11 @@ pub(crate) fn session_row_text() -> Div {
 
 pub(crate) fn session_row_name(name: String) -> Div {
     div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name)
+}
+
+/// A marca no centro do espaço do anel de contexto, que fica reservado mesmo sem porcentagem.
+fn ring_seat(mark: AnyElement, side: f32) -> AnyElement {
+    div().size(px(side)).flex_shrink_0().flex().items_center().justify_center().child(mark).into_any_element()
 }
 
 /// O Resumo como a lista o desenha.
