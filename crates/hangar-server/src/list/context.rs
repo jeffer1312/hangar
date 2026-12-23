@@ -285,8 +285,8 @@ impl ContextCache {
         if !self.unsaved.is_empty() { self.save_windows(); }
         let learned = key.and_then(|k| self.windows.get(&k).map(|l| l.window));
         let (mut ctx, model) = reading_with(inputs, scan, learned);
-        // Motor não obedece ao limite do autocompact: compacta na janela declarada. Com os 200k só presumidos, o ponto sairia
-        // cedo demais numa sessão de 1M.
+        // Motor não obedece ao limite do autocompact: compacta na janela declarada. Com a janela só presumida, o
+        // ponto sairia cedo demais numa sessão de janela maior.
         let known = |window: u64| window != WINDOW_DEFAULT || learned.is_some() || inputs.declared.is_some() || measured(inputs.jsonl).is_some();
         if let Some(ctx) = ctx.as_mut().filter(|ctx| !inputs.engine && known(ctx.window)) {
             let settings = session_settings(inputs.account_dir, inputs.cwd);

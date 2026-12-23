@@ -389,7 +389,7 @@ fn auto_compact_window(settings:&Map<String,Value>,model:Option<&str>) -> Option
     of_model.or_else(||settings.get("autoCompactWindow")).and_then(compact_window_tokens)
 }
 
-/// `550000`, `"550000"`, `"550k"` ou `"1M"`; abaixo de 100 mil o Claude ignora.
+/// Número, texto numérico ou com sufixo `k`/`M`; abaixo do mínimo dele o Claude ignora.
 fn compact_window_tokens(value:&Value) -> Option<u64> {
     let tokens=match value {
         Value::String(text)=>{
