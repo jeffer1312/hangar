@@ -50,8 +50,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   que age fora da pasta da sessão entra no `GUARD_MATCHER` de `hangar-harness-hooks`; sem isso a guarda não a vê. Ver
   [modo noite](plataforma.md#modo-noite-22122026).
 
-- **Comando de hook do Codex no Windows é PowerShell 5.1: `& "exe" … ; exit 0`, nunca `"exe" … || …`.** Vale para o
-  `hooks.json` (`harness_setup/codex_hooks.rs`) e para os hooks da conversa (`runtime/codex_launch/recall.rs`). Ver
+- **Comando de hook do Codex no Windows é PowerShell 5.1: `&` antes do programa entre aspas, nunca `||`.** O que não
+  barra termina em `; exit 0` (`codex_hooks::never_blocks`, usado pelo `hooks.json` e pelos hooks da conversa em
+  `runtime/codex_launch/recall.rs`); o guarda, em `; exit $LASTEXITCODE`, porque o código 2 é o que bloqueia. Ver
   [hooks da memória no PowerShell](#hooks-da-memória-do-codex-no-powershell-23122026).
 
 - **O Kimi fica só com os provedores dele: motor nenhum vai ao `config.toml` do Kimi.** O espelho de

@@ -55,7 +55,7 @@ fn memory_recall_codex_trusts_only_its_session_commands_in_both_transports() {
     }
     for (program, windows) in [
         ("'/pasta com espaço/hangar'", false),
-        (r#""C:\pasta com espaço\hangar.exe""#, true),
+        (r"'C:\pasta com espaço\hangar.exe'", true),
     ] {
         for (_, value) in overrides(program, &key, windows) {
             let via_cli = value.to_string().parse::<toml::Value>().unwrap();
@@ -67,14 +67,18 @@ fn memory_recall_codex_trusts_only_its_session_commands_in_both_transports() {
 /// O Windows PowerShell 5.1 recusa `"exe" arg` sem `&` e o operador `||`.
 #[test]
 fn memory_recall_codex_windows_commands_are_powershell_5_1() {
-    let flags = overrides(r#""C:\h\hangar.exe""#, &"a".repeat(32), true);
+    let key = "a".repeat(32);
+    let program = hangar_terminal_launch::quote(r"C:\Zé $x\hangar.exe", true);
+    let flags = overrides(&program, &key, true);
+    let call = format!(r"& 'C:\Zé $x\hangar.exe' codex-recall-hook {}", session_fingerprint(&key));
     for (event, _) in EVENTS {
+        let expected = if event == "UserPromptSubmit" {
+            format!("{call} ; if (-not $?) {{ Write-Output '{FAILURE}' }} ; exit 0")
+        } else {
+            format!("{call} ; exit 0")
+        };
         let group = json!(&flags[&format!("hooks.{event}")]);
-        let command = group[0]["hooks"][0]["command"].as_str().unwrap();
-        assert!(command.starts_with(r#"& "C:\h\hangar.exe" codex-recall-hook "#), "{command}");
-        assert!(!command.contains("||"), "{command}");
-        assert!(command.ends_with("; exit 0"), "{command}");
-        assert_eq!(command.contains("$?"), event == "UserPromptSubmit", "{command}");
+        assert_eq!(group[0]["hooks"][0]["command"], expected, "{event}");
     }
 }
 

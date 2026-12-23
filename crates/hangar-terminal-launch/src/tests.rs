@@ -224,3 +224,10 @@ fn free_space_is_read_from_an_existing_dir_and_absent_for_a_missing_one() {
     assert!(crate::scope::free_mib(dir.path()).is_some_and(|mb| mb > 0), "{:?}", crate::scope::free_mib(dir.path()));
     assert_eq!(crate::scope::free_mib(&dir.path().join("ausente")), None);
 }
+
+/// No PowerShell a aspa curva fecha a string como a reta; no `sh` ela é texto.
+#[test]
+fn quote_keeps_every_single_quote_inside_the_argument() {
+    assert_eq!(quote(r"C:\O'Neil\D’Ávila $x\a.exe", true), r"'C:\O''Neil\D’’Ávila $x\a.exe'");
+    assert_eq!(quote("/home/D’Ávila", false), "'/home/D’Ávila'");
+}

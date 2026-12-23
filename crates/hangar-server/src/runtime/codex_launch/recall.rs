@@ -67,15 +67,7 @@ pub(crate) fn flags(key: &str) -> Table {
     let Some(path) = path.to_str() else {
         return Table::new();
     };
-    let program = if cfg!(windows) {
-        // O PowerShell expande os dois primeiros entre aspas duplas; a aspa as fecharia.
-        if path.contains(['$', '`', '"']) {
-            return Table::new();
-        }
-        format!("\"{path}\"")
-    } else {
-        hangar_terminal_launch::quote(path, false)
-    };
+    let program = hangar_terminal_launch::quote(path, cfg!(windows));
     overrides(&program, key, cfg!(windows))
 }
 
@@ -125,12 +117,12 @@ fn overrides(program: &str, key: &str, windows: bool) -> Table {
     let mut flags = Table::new();
     let mut state = Table::new();
     for (event, label) in EVENTS {
-        // No Windows o Codex roda o hook pelo PowerShell, e o 5.1 não tem `||`.
-        let command = match (windows, event == "UserPromptSubmit") {
-            (true, true) => format!("& {base} ; if (-not $?) {{ Write-Output \"{FAILURE}\" }} ; exit 0"),
-            (true, false) => format!("& {base} ; exit 0"),
-            (false, true) => format!("{base} || echo \"{FAILURE}\""),
-            (false, false) => format!("{base} || exit 0"),
+        let command = match (event, windows) {
+            ("UserPromptSubmit", true) => {
+                format!("& {base} ; if (-not $?) {{ Write-Output '{FAILURE}' }} ; exit 0")
+            }
+            ("UserPromptSubmit", false) => format!("{base} || echo \"{FAILURE}\""),
+            _ => crate::harness_setup::codex_hooks::never_blocks(&base, windows),
         };
         // A abertura monta as três camadas; o recall só lê o que o servidor já separou.
         let timeout = if event == "SessionStart" { 5 } else { 2 };
