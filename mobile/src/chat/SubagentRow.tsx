@@ -15,7 +15,8 @@ import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useNow } from '../ui/useNow';
 import { WorkingMark } from '../ui/WorkingMark';
 
-type Call = Omit<SubagentCall, 'eventId'>;
+// Sem `eventId`, o que abriu antes do trecho carregado.
+type Call = Omit<SubagentCall, 'eventId' | 'later'> & Partial<Pick<SubagentCall, 'eventId'>>;
 export interface Subagent { call: Call; row: AggSession | undefined; phase: SubagentPhase }
 
 const isSubagentOf = (row: AggSession, serverId: string, parent: string) => row.serverId === serverId && row.linked_by === parent && isSubagent(row);
@@ -30,10 +31,10 @@ function usePhases(serverId: string, items: readonly Omit<Subagent, 'phase'>[]):
   return all;
 }
 
-export function useSubagents(serverId: string, parent: string, calls: readonly Call[]): Subagent[] {
+export function useSubagents(serverId: string, parent: string, calls: readonly SubagentCall[]): Subagent[] {
   const rows = useSessions(useShallow((s) => {
     const own = s.rows.filter((r) => isSubagentOf(r, serverId, parent));
-    return calls.map((call) => subagentRowOf(own, call.name));
+    return calls.map((call) => subagentRowOf(own, call));
   }));
   return usePhases(serverId, calls.map((call, i) => ({ call, row: rows[i] })));
 }
@@ -42,8 +43,8 @@ export function useSubagents(serverId: string, parent: string, calls: readonly C
 export function useSubagentList(serverId: string, parent: string, events: readonly ChatEvent[]): Subagent[] {
   const live = useSessions(useShallow((s) => s.rows.filter((r) => isSubagentOf(r, serverId, parent))));
   const items = useMemo(() => {
-    const byName = new Map<string, Call>(subagentCalls(events).map((call) => [call.name, call]));
-    const called = [...byName.values()].map((call) => ({ call, row: subagentRowOf(live, call.name) }));
+    const byEvent = new Map(subagentCalls(events).map((call) => [call.eventId, call]));
+    const called = [...byEvent.values()].map((call) => ({ call, row: subagentRowOf(live, call) }));
     const shown = new Set(called.map((item) => item.row));
     const older = live.filter((row) => !shown.has(row))
       .map((row) => ({ call: { name: row.name, provider: row.provider ?? null, model: row.model ?? null, account: null, ts: null, opened: true }, row }));
@@ -54,6 +55,8 @@ export function useSubagentList(serverId: string, parent: string, events: readon
 
 /** O nome que abre a conversa: o de agora, que pode não ser mais o da chamada. */
 export const subagentName = ({ call, row }: Subagent) => row?.name ?? call.name;
+
+export const subagentKey = ({ call }: Subagent) => call.eventId ?? call.name;
 
 export const isCurrent = ({ phase }: Subagent) => phase === 'opening' || phase === 'waiting' || phase === 'working';
 
@@ -92,7 +95,7 @@ export function SubagentRow({ item, onOpen, ago = false, elapsed }: { item: Suba
   const waiting = phase === 'waiting';
   const muted = theme.tokens.text.muted;
   const warning = theme.tokens.pill.input;
-  const open = phase === 'closed' || (phase === 'opening' && !row) ? undefined : onOpen;
+  const open = phase === 'closed' || (!row && (phase === 'opening' || phase === 'unknown')) ? undefined : onOpen;
   const state = SPOKEN[phase]?.();
   const content = (
     <>

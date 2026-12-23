@@ -58,8 +58,8 @@ impl ServerModels {
     }
 }
 
-/// Etiqueta com o mouse em cima: o modelo, onde ela está e se é a do campo da prévia.
-pub(super) struct TagHover { model: Model, bounds: Bounds<Pixels>, preview: bool }
+/// Etiqueta com o mouse em cima: o nome no texto, onde ela está e se é a do campo da prévia.
+pub(super) struct TagHover { token: String, bounds: Bounds<Pixels>, preview: bool }
 
 fn matches_query(needle: &[String], model: &AgentModel, provider: &str) -> bool {
     let hay = fold_text(&format!("{} {} {provider} {}", model.name, model.id, provider_name(provider)));
@@ -95,15 +95,15 @@ fn groups(agents: &[AgentAccount], query: &str) -> Vec<Group> {
     }
     found.sort_by_key(|(name, ..)| !name.starts_with(first.as_str()));
     found.truncate(GROUPS_MAX);
-    found.into_iter().map(|(_, name, parts)| Group { name, rows: parts.into_iter().flat_map(account_rows).collect() }).collect()
+    found.into_iter().map(|(_, name, parts)| Group { name, rows: parts.into_iter().flat_map(|rows| account_rows(rows, agents)).collect() }).collect()
 }
 
-/// As linhas de um agente com o modelo: várias contas ganham a "Automática" na frente; a conta única não mostra o nome,
-/// e a escolha fica com o servidor.
-fn account_rows(mut rows: Vec<Choice>) -> Vec<Choice> {
+/// As linhas de um agente com o modelo: várias contas ganham a "Automática" na frente. A conta única do agente não mostra o
+/// nome, e a escolha fica com o servidor; a única que tem o modelo mostra, porque o servidor poderia escolher outra.
+fn account_rows(mut rows: Vec<Choice>, agents: &[AgentAccount]) -> Vec<Choice> {
     if rows.iter().all(|row| row.account.is_none()) { return rows; }
     let any = Choice { account: None, account_label: String::new(), ..rows[0].clone() };
-    if rows.len() == 1 { return vec![any]; }
+    if rows.len() == 1 { return if agents.iter().filter(|agent| agent.provider == any.provider).count() == 1 { vec![any] } else { rows }; }
     rows.insert(0, Choice { used_pct: None, auto: true, ..any });
     rows
 }
@@ -208,10 +208,10 @@ pub(super) fn with_tags(textarea: Textarea, models: Vec<Model>, preview: bool, o
         })
         .on_token_hover(move |event, _, cx| {
             let name: &str = event.token().text();
-            let model = hovered.iter().find(|m| event.is_hovered() && m.token == name).cloned();
+            let token = hovered.iter().find(|m| event.is_hovered() && m.token == name).map(|m| m.token.clone());
             let bounds = event.bounds();
             let _ = owner.update(cx, |this, cx| {
-                this.tag_hover = model.map(|model| TagHover { model, bounds, preview });
+                this.tag_hover = token.map(|token| TagHover { token, bounds, preview });
                 this.redraw(panes::Area::Bottom, cx);
                 if preview { cx.notify(); }
             });
@@ -368,8 +368,9 @@ impl Hangar {
     /// Cartão da etiqueta sob o mouse, acima dela.
     pub(super) fn render_tag_card(&self, window: &mut Window, cx: &App) -> Option<AnyElement> {
         let hover = self.tag_hover.as_ref().filter(|hover| hover.preview == self.in_tab_preview)?;
+        // Nome apagado ou conversa trocada com o mouse parado: a etiqueta some sem avisar que o mouse saiu dela.
+        let model = self.held_models(&self.composer_key()?).into_iter().find(|m| m.token == hover.token)?;
         let t = motion::enter("model-tag-card", motion::MENU_IN, window, cx);
-        let model = &hover.model;
         let body = div().w(px(250.)).px(px(13.)).py(px(11.)).flex().gap(px(10.))
             .child(chrome::provider_glyph(&model.provider, 28.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
@@ -413,6 +414,15 @@ mod tests {
             .map(|row| (row.provider.as_str(), row.account.as_deref(), row.account_label.as_str(), row.auto)).collect();
         assert_eq!(rows, [("claude", None, "", true), ("claude", Some("a"), "Conta A", false), ("claude", Some("b"), "Conta B", false),
             ("antigravity", None, "", false)]);
+    }
+
+    #[test]
+    fn a_model_that_only_one_of_the_accounts_has_takes_that_account() {
+        let list = groups(&agents(), "sonnet");
+        assert_eq!(list[0].rows.len(), 1);
+        let row = &list[0].rows[0];
+        assert_eq!((row.account.as_deref(), row.account_label.as_str(), row.auto), (Some("a"), "Conta A", false));
+        assert_eq!(model_from(row, &[]).account, "a", "o bloco leva a conta");
     }
 
     #[test]

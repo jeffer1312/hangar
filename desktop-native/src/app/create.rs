@@ -1788,7 +1788,11 @@ impl NewSession {
         self.born_on = there.as_ref().map(|(_, api)| api.identity());
         if let Some(first) = first.as_mut() {
             let born = super::servers::norm(&self.born_on.clone().unwrap_or_else(|| self.link.api.identity()));
-            for r in &mut first.refs { super::quotes::seen_from(r, super::grouping::identity_of(&born, &first.ids)); }
+            let moved = born != super::servers::norm(self.link.api.identity_str());
+            for r in &mut first.refs {
+                super::quotes::seen_from(r, super::grouping::identity_of(&born, &first.ids));
+                if moved { super::quotes::drop_account(r); }
+            }
         }
         let there = there.map(|(_, api)| api);
         // A renovação para antes do POST: atrasada, ela subiria outra reserva depois da adoção.
@@ -4141,11 +4145,18 @@ impl Hangar {
                 view
             }));
             cx.observe(self.new_chat.as_ref().unwrap(), |this, _, cx| {
+                this.follow_new_chat_machine(cx);
                 this.check_dictation_owner(cx);
                 this.redraw(panes::Area::Bottom, cx);
             }).detach();
         }
+        self.follow_new_chat_machine(cx);
         self.new_chat.clone().unwrap()
+    }
+
+    fn follow_new_chat_machine(&mut self, cx: &App) {
+        let Some(server) = self.new_chat.as_ref().map(|view| super::servers::norm(view.read(cx).link.api.identity_str())) else { return };
+        self.new_chat_refs_on(server);
     }
 
     fn new_session_link(&self, api: Api, servers: Vec<ServerChoice>) -> Link {

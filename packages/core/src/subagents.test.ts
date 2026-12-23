@@ -20,27 +20,65 @@ describe('subagentCalls', () => {
     expect(subagentCalls(events)[0]).toMatchObject({ eventId: 'a', provider: 'claude', model: 'opus', account: 'casa', ts: 10 });
   });
 
-  it('sem a ferramenta, o comando do hangar-send vale igual', () => {
-    const shell = (id: string, command: string, key = 'command'): ChatEvent =>
-      ({ id, kind: 'tool_use', tool_name: 'Bash', tool_use_id: id, tool_input: { [key]: command }, ts: 10 }) as unknown as ChatEvent;
+  const shell = (id: string, command: string, key = 'command'): ChatEvent =>
+    ({ id, kind: 'tool_use', tool_name: 'Bash', tool_use_id: id, tool_input: { [key]: command }, ts: 10 }) as unknown as ChatEvent;
+
+  it('sem a ferramenta, o comando do hangar-send vale igual, com o nome que a saída dá', () => {
     const asked = shell('a', "~/.local/bin/hangar-send --new procurar-furos /tmp --provider codex --model gpt-6 --conta 'casa' --como-subagente --prompt 'x'");
     expect(subagentCalls([asked])).toEqual([
-      { eventId: 'a', name: 'procurar-furos', provider: 'codex', model: 'gpt-6', account: 'casa', ts: 10, opened: false },
+      { eventId: 'a', name: 'procurar-furos', provider: 'codex', model: 'gpt-6', account: 'casa', ts: 10, opened: false, later: 0 },
     ]);
     expect(subagentCalls([asked, result('a', 'sessão criada: procurar-furos-2 (/tmp) [codex]')])[0]).toMatchObject({ name: 'procurar-furos-2', opened: true });
     expect(subagentCalls([asked, result('a', 'erro', true)])).toEqual([]);
-    expect(isSubagentAsk(shell('b', 'hangar-send --new "furos" --como-subagente', 'cmd'))).toBe(true);
-    for (const other of ['hangar-send --new filha /tmp', 'hangar-send --help | grep -- --como-subagente', 'ls']) expect(isSubagentAsk(shell('c', other)), other).toBe(false);
+    expect(subagentCalls([shell('b', 'CP_X=1 hangar-send --new "furos" --conta auto \\\n  --como-subagente', 'cmd')])[0]).toMatchObject({ name: 'furos', account: null });
+  });
+
+  it('a saída sem "sessão criada" não abriu ninguém, mesmo sem erro e com um nome em JSON', () => {
+    const asked = shell('a', 'hangar-send --new x --como-subagente 2>&1 | tail -3');
+    expect(subagentCalls([asked])[0].name).toBe('x');
+    for (const answer of ['erro: já existe uma sessão com esse nome', '{"name": "x"}', '']) expect(subagentCalls([asked, result('a', answer)]), answer).toEqual([]);
+  });
+
+  it('com mais de uma sessão no comando, só a do subagente', () => {
+    const asked = shell('a', 'hangar-send --new a && hangar-send --new b --como-subagente');
+    const both = 'sessão criada: a (/tmp) — fala com ela\nsessão criada: b (/tmp) — fala com ela';
+    expect([subagentCalls([asked]), subagentCalls([asked, result('a', both)])].map((calls) => calls.map((c) => c.name))).toEqual([['b'], ['b']]);
+    expect(subagentCalls([asked, result('a', both.replace(': b', ': b-2'))])[0].name).toBe('b-2');
+    expect(subagentCalls([asked, result('a', 'sessão criada: a (/tmp)\nerro: recusada')])).toEqual([]);
+  });
+
+  it.each([
+    'rg -n "hangar-send --new <nome> --como-subagente" crates',
+    'git commit -m "docs: hangar-send --new x --como-subagente; hangar-send --new y --como-subagente"',
+    "echo 'a && hangar-send --new x --como-subagente'",
+    '# hangar-send --new x --como-subagente',
+    'hangar-send --new x; echo --como-subagente',
+    'hangar-send --help | grep -- --como-subagente',
+    'hangar-send --new --como-subagente',
+  ])('não é pedido: %s', (command) => {
+    expect(isSubagentAsk(shell('a', command))).toBe(false);
+  });
+
+  it('conta quantas chamadas depois reusaram o nome', () => {
+    const open = (id: string, nome: string) => call(id, { nome, subagent: true });
+    expect(subagentCalls([open('a', 'rever'), open('b', 'buscar'), open('c', 'rever')]).map((c) => c.later)).toEqual([1, 0, 0]);
   });
 });
 
 describe('subagentRowOf', () => {
-  const rows = [{ name: 'conferir', opened_as: 'rever' }, { name: 'buscar' }];
+  const renamed = { name: 'conferir', opened_as: 'rever' };
+  const found = (rows: { name: string; opened_as?: string }[], name: string) => [0, 1].map((later) => subagentRowOf(rows, { name, later })?.name);
+
   it('acha pelo nome atual e, no que mudou de nome, pelo nome com que abriu', () => {
-    expect(['rever', 'buscar', 'outro'].map((name) => subagentRowOf(rows, name)?.name)).toEqual(['conferir', 'buscar', undefined]);
-    // O nome atual de quem mudou não é o da chamada, e o nome que ficou livre é de quem o usa agora.
-    expect(subagentRowOf(rows, 'conferir')).toBeUndefined();
-    expect(subagentRowOf([...rows, { name: 'rever' }], 'rever')?.name).toBe('rever');
+    expect(found([renamed, { name: 'buscar' }], 'buscar')).toEqual(['buscar', undefined]);
+    expect(found([renamed], 'rever')).toEqual(['conferir', undefined]);
+    // O nome atual de quem mudou não é o da chamada.
+    expect(found([renamed], 'conferir')).toEqual([undefined, undefined]);
+  });
+
+  it('no nome reusado, a sessão viva é da chamada mais nova e a anterior só tem a que mudou de nome', () => {
+    expect(found([{ name: 'rever' }], 'rever')).toEqual(['rever', undefined]);
+    expect(found([renamed, { name: 'rever' }], 'rever')).toEqual(['rever', 'conferir']);
   });
 });
 

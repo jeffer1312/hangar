@@ -2613,6 +2613,8 @@ impl Hangar {
 
     /// A mesma sessão de novo (Tentar de novo), na máquina em que ela já estava.
     fn reselect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // No campo da conversa ao lado, quem tenta de novo é ela.
+        if self.in_tab_preview { self.error = None; return self.retry_preview_history(cx); }
         if let Some(cache_key) = self.current_cache_key() { self.session_cache.evict(&cache_key); }
         if let Some(session) = self.selected.clone() {
             // Descarta a cópia atual em memória para não re-entrar no cache logo antes de recarregar.
@@ -2636,8 +2638,11 @@ impl Hangar {
     }
 
     fn open_session(&mut self, open_api: Option<Api>, session: SessionInfo, window: &mut Window, cx: &mut Context<Self>) {
+        // Clique de dentro da conversa ao lado: quem sai da tela é a principal.
+        self.leave_tab_preview_event();
         api::open_trace_start(&session.name);
         self.mention_peek = None;
+        self.tag_hover = None;
         self.coord_float.reset_view();
         self.forget_notice_actions();
         // Outra conversa escolhida no meio da criação: a mensagem segue sendo enviada, mas a bolha é da tela que ficou.
@@ -2657,6 +2662,8 @@ impl Hangar {
         // Avisos, atalhos globais e contas passam a ser os da máquina desta conversa.
         if !same_server { self.load_notification_preferences(); }
         let target = sidebar::Target::new(&self.open_server(), &session.name);
+        // A que estava ao lado passa à principal: fechar grava o texto do campo dela antes de ele ser lido aqui.
+        if self.beside_target() == Some(&target) { self.close_tab_preview(cx); }
         self.scroll_target_tab(&target);
         self.selection += 1;
         self.revision += 1;
@@ -2972,6 +2979,7 @@ impl Hangar {
 
     /// Fecha a sessão aberta, guardando o rascunho dela.
     pub(super) fn close_open_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_tab_preview_event();
         if self.selected.is_none() { return; }
         self.close_terminal(false, window, cx);
         self.keep_draft(cx);

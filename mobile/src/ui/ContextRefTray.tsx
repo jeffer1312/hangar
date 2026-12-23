@@ -79,11 +79,11 @@ export function ContextRefTray({ refs, draftKey, disabled, onRemoveSessionToken,
       {models.length ? (
         <View style={styles.models}>
           {models.map(({ ref, index }) => (
-            <ModelChip key={ref.draftId} model={ref} style={styles.model}>
+            <View key={ref.draftId} style={styles.model}>
+              <ModelChip model={ref} style={styles.modelChip} />
               <Pressable
                 onPress={() => { onRemoveModel?.(ref); removeContextRef(draftKey, index); }}
                 disabled={disabled}
-                hitSlop={{ top: 8, bottom: 8, right: 8 }}
                 style={[styles.modelRemove, disabled && styles.disabled]}
                 accessibilityRole="button"
                 accessibilityLabel={m.mention_model_remove({ name: modelRefLabel(ref) })}
@@ -91,7 +91,7 @@ export function ContextRefTray({ refs, draftKey, disabled, onRemoveSessionToken,
               >
                 <Icon name="X" size={13} color={theme.tokens.text.secondary} />
               </Pressable>
-            </ModelChip>
+            </View>
           ))}
         </View>
       ) : null}
@@ -113,10 +113,11 @@ const styles = StyleSheet.create((theme) => ({
   label: { flex: 1, fontSize: theme.base.text.sm },
   btn: { width: 40, height: 40, borderRadius: theme.base.radius.full, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   disabled: { opacity: 0.5 },
-  // O espaço entre as linhas não deixa a área de toque de um X cobrir o outro.
-  models: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[2], rowGap: theme.base.space[4] },
-  model: { minHeight: 28, paddingRight: 0 },
-  modelRemove: { width: 36, height: 28, alignItems: 'center', justifyContent: 'center' },
+  models: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[2] },
+  // A folga em volta da etiqueta é a área de toque do X: no Android ela não passa do pai.
+  model: { minHeight: 44, maxWidth: '100%', justifyContent: 'center' },
+  modelChip: { minHeight: 28, paddingRight: 36 },
+  modelRemove: { position: 'absolute', top: 0, bottom: 0, right: 0, width: 44, paddingLeft: 8, alignItems: 'center', justifyContent: 'center' },
   input: {
     borderWidth: 1,
     borderRadius: theme.base.radius.sm,

@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react';
 import { Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { providerName, type ModelRef, type Provider } from '@hangar/core';
@@ -7,9 +6,7 @@ import { misturar } from '../theme/paleta';
 import { ProviderGlyph, providerColor } from './ProviderGlyph';
 
 /** Logo e nome do modelo na cor do agente, com a conta menor ao lado: igual na bandeja e na mensagem enviada. */
-export function ModelChip({ model, style, children }: {
-  model: Pick<ModelRef, 'provider' | 'label' | 'accountLabel'>; style?: StyleProp<ViewStyle>; children?: ReactNode;
-}) {
+export function ModelChip({ model, style }: { model: Pick<ModelRef, 'provider' | 'label' | 'accountLabel'>; style?: StyleProp<ViewStyle> }) {
   const { theme, rt } = useUnistyles();
   const color = providerColor(model.provider, rt.themeName !== 'light');
   // A cor de marca pura não tem contraste sobre a própria tinta: puxa um terço para a do texto.
@@ -23,7 +20,6 @@ export function ModelChip({ model, style, children }: {
         <Text style={[styles.name, { color: ink }]} numberOfLines={1}>{model.label}</Text>
         {model.accountLabel ? <Text style={[styles.account, { color: ink }]} numberOfLines={1}>{model.accountLabel}</Text> : null}
       </View>
-      {children}
     </View>
   );
 }

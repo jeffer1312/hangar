@@ -113,6 +113,16 @@ describe('subagentes com sessão própria', () => {
     expect(shape(asked)).toEqual([{ calls: [['s1', false], ['furos', false]] }]);
     const answered = projectConversation(asked, input([opens('s1'), shell, result('sh', 'sessão criada: furos-2 (/tmp)')]));
     expect(shape(answered)).toEqual([{ calls: [['s1', false], ['furos-2', true]] }]);
+    // Recusada sem erro no comando: volta a ser uma chamada comum.
+    const refused = projectConversation(asked, input([opens('s1'), shell, result('sh', 'recusada')]));
+    expect(shape(refused)).toEqual([{ calls: [['s1', false]] }, 'f-sh']);
+  });
+
+  it('o nome reusado mais adiante refaz o cartão de antes', () => {
+    const events = [opens('s1'), opened('s1'), message('m')];
+    const before = projectConversation(null, input(events));
+    const again = projectConversation(before, input([...events, tool('s2', 'mcp__hangar__new_session', { nome: 's1', subagent: true })]));
+    expect(again.data.flatMap((row) => (row.type === 'agents' ? row.calls?.map((call) => call.later) : []))).toEqual([1, 0]);
   });
 
   it('não se mistura com os do próprio agente; filha comum e chamada recusada seguem no grupo comum', () => {

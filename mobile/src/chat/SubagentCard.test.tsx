@@ -19,7 +19,7 @@ vi.mock('../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => createEleme
 
 const NOW = 1_800_000_000;
 const call = (name: string, patch: Partial<SubagentCall> = {}): SubagentCall =>
-  ({ eventId: `ev-${name}`, name, provider: 'claude', model: 'opus', account: null, ts: NOW - 42, opened: true, ...patch });
+  ({ eventId: `ev-${name}`, name, provider: 'claude', model: 'opus', account: null, ts: NOW - 42, opened: true, later: 0, ...patch });
 const row = (name: string, patch: Partial<AggSession> = {}): AggSession => ({
   name, serverId: 's1', serverLabel: 's1', serverColor: '#999', state: 'working', provider: 'claude', model: 'opus', linked_by: 'pai', subagent: true, ...patch,
 });
@@ -68,11 +68,12 @@ it('esperando o dono: o cabeçalho e a linha dizem, e a linha continua abrindo',
   expect(buttons()).toHaveLength(2);
 });
 
-it('encerrado só quando a lista do servidor diz que ele saiu, e então não abre', () => {
+it('encerrado só quando a lista do servidor diz que ele saiu; sem a sessão na lista, não abre', () => {
   list([], false);
   render(call('rever'));
+  expect(host.textContent).toContain('Rever');
   expect(host.textContent).not.toContain(m.subagent_row_closed());
-  expect(buttons()).toHaveLength(1);
+  expect(buttons()).toHaveLength(0);
   list([]);
   expect(host.textContent).toContain(m.subagent_row_closed());
   expect(buttons()).toHaveLength(0);
@@ -112,6 +113,14 @@ it('quem mudou de nome continua na linha da chamada, com o nome de agora, que é
   expect(buttons()[0].textContent).toContain('Conferir rotas');
   act(() => buttons()[0].click());
   expect(push).toHaveBeenCalledWith('/s/s1/conferir-rotas');
+});
+
+it('nome reusado: a sessão viva é da última chamada, e a de antes aparece encerrada', () => {
+  list([row('rever')]);
+  render(call('rever', { eventId: 'first', later: 1 }), call('rever'));
+  expect(host.textContent).toContain(m.subagent_row_closed());
+  expect(buttons()).toHaveLength(1);
+  expect(buttons()[0].textContent).not.toContain(m.subagent_row_closed());
 });
 
 it('sessão com o mesmo nome aberta por outra não é o subagente desta conversa', () => {

@@ -19,37 +19,75 @@ export interface SubagentCall {
   ts: number | null;
   /** A chamada já voltou: sem linha na lista, o subagente fechou; antes disso, ainda abre. */
   opened: boolean;
+  /** Quantas chamadas depois desta abriram com o mesmo nome. */
+  later: number;
 }
 
 const text = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
 
-/** O nome com que a sessão de fato abriu: o servidor troca o pedido quando ele já existe. */
-function openedName(result: string | null | undefined): string | null {
-  const found = /"name"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(result ?? '');
-  // Sem JSON, a linha que o `hangar-send` escreve: "sessão criada: <nome> (<pasta>)".
-  if (!found) return text(/sessão criada: (.+?)(?: \(|$)/m.exec(result ?? '')?.[1]);
+interface SubagentAsk {
+  wanted: Pick<SubagentCall, 'name' | 'provider' | 'model' | 'account'>;
+  /** O nome com que a sessão de fato abriu, que pode não ser o pedido; null quando a resposta não diz que ela abriu. */
+  openedName: (answer: string) => string | null;
+}
+
+function jsonName(answer: string): string | null {
+  const found = /"name"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(answer);
+  if (!found) return null;
   try { return text(JSON.parse(`"${found[1]}"`)); } catch { return null; }
 }
 
-/** O pedido de subagente, pela ferramenta ou pelo `hangar-send --como-subagente`; null em qualquer outra chamada. O nativo
- *  segue a mesma regra (`linked_request`): mudou aqui, muda lá. */
-function subagentAsk(ev: ChatEvent): Pick<SubagentCall, 'name' | 'provider' | 'model' | 'account'> | null {
+/** Os comandos de uma linha de shell, cada um em palavras já sem as aspas. */
+function shellCommands(line: string): string[][] {
+  const commands: string[][] = [[]];
+  // Separador, comentário ou palavra, que junta pedaços entre aspas, escapes e caracteres soltos.
+  const tokens = line.replace(/\\\r?\n/g, '').matchAll(/&&|\|\|?|[;\n]|#[^\n]*|(?:'[^']*'?|"(?:\\[^]|[^"\\])*"?|\\[^]|&(?!&)|[^\s;|&'"\\])+/g);
+  for (const [token] of tokens) {
+    if (/^(?:&&|\|\|?|[;\n])$/.test(token)) commands.push([]);
+    else if (token[0] !== '#') {
+      commands[commands.length - 1].push(token.replace(/'([^']*)'?|"((?:\\[^]|[^"\\])*)"?|\\([^])/g,
+        (_, plain?: string, quoted?: string, char?: string) => plain ?? quoted?.replace(/\\(["\\$`])/g, '$1') ?? char ?? ''));
+    }
+  }
+  return commands;
+}
+
+/** O pedido de subagente, pela ferramenta ou pelo `hangar-send --como-subagente`; null em qualquer outra chamada, também
+ *  na que só cita o comando. O nativo segue a mesma regra (`linked_request`): mudou aqui, muda lá. */
+function subagentAsk(ev: ChatEvent): SubagentAsk | null {
   const input = ev.tool_input;
   if (ev.kind !== 'tool_use' || !input) return null;
   if (hangarToolName(ev.tool_name ?? '') === 'new_session') {
     const name = input.subagent === true ? text(input.nome) : null;
-    return name === null ? null : { name, provider: text(input.provider), model: text(input.model), account: text(input.conta) ?? text(input.codex_account) };
+    if (name === null) return null;
+    const wanted = { name, provider: text(input.provider), model: text(input.model), account: text(input.conta) ?? text(input.codex_account) };
+    return { wanted, openedName: (answer) => jsonName(answer) ?? name };
   }
-  const command = text(input.command ?? input.cmd);
-  if (!command?.includes('--como-subagente') || !command.includes('hangar-send')) return null;
-  const words = command.split(/\s+/).map((word) => word.replace(/^['"]+|['"]+$/g, ''));
-  const after = (flag: string) => {
-    const at = words.indexOf(flag);
-    const value = at < 0 ? null : text(words[at + 1]);
-    return value?.startsWith('--') ? null : value;
-  };
-  const name = after('--new');
-  return name === null ? null : { name, provider: after('--provider'), model: after('--model'), account: after('--conta') };
+  const line = text(input.command ?? input.cmd);
+  if (!line?.includes('--como-subagente') || !line.includes('hangar-send')) return null;
+  const opens = shellCommands(line).flatMap((all) => {
+    const words = all.slice(all.findIndex((word) => !/^\w+=/.test(word)));
+    if (!/(?:^|\/)hangar-send$/.test(words[0] ?? '')) return [];
+    const after = (flag: string) => {
+      const at = words.indexOf(flag);
+      const value = at < 0 ? null : text(words[at + 1]);
+      return value?.startsWith('--') ? null : value;
+    };
+    const name = after('--new');
+    const account = after('--conta');
+    return name === null ? [] : [{
+      subagent: words.includes('--como-subagente'),
+      wanted: { name, provider: after('--provider'), model: after('--model'), account: account === 'auto' ? null : account },
+    }];
+  });
+  const at = opens.findIndex((open) => open.subagent);
+  if (at < 0) return null;
+  const { wanted } = opens[at];
+  return { wanted, openedName: (answer) => {
+    const created = Array.from(answer.matchAll(/sessão criada: (.+?)(?: \(|$)/gm), (found) => found[1]);
+    // O servidor limpa acento e espaço do nome: sem o pedido na saída, vale o lugar dele quando todas abriram.
+    return created.find((name) => name === wanted.name) ?? (created.length === opens.length ? created[at] : null);
+  } };
 }
 
 /** A chamada que pede um subagente, com ou sem resposta. */
@@ -64,17 +102,19 @@ export function subagentCalls(events: readonly ChatEvent[]): SubagentCall[] {
   const ids = new Set(asks.map(({ ev }) => ev.tool_use_id));
   const results = new Map<string, ChatEvent>();
   for (const ev of events) if (ev.kind === 'tool_result' && ev.tool_use_id && ids.has(ev.tool_use_id)) results.set(ev.tool_use_id, ev);
-  return asks.flatMap(({ ev, ask }) => {
+  const calls = asks.flatMap(({ ev, ask }) => {
     const result = ev.tool_use_id ? results.get(ev.tool_use_id) : undefined;
     if (result?.is_error) return [];
-    const name = openedName(typeof result?.result === 'string' ? result.result : result?.text) ?? ask.name;
-    return [{ ...ask, eventId: ev.id, name, ts: ev.ts ?? null, opened: !!result }];
+    const name = result ? ask.openedName((typeof result.result === 'string' ? result.result : result.text) ?? '') : ask.wanted.name;
+    return name === null ? [] : [{ ...ask.wanted, eventId: ev.id, name, ts: ev.ts ?? null, opened: !!result }];
   });
+  return calls.map((call, i) => ({ ...call, later: calls.slice(i + 1).filter((next) => next.name === call.name && next.eventId !== call.eventId).length }));
 }
 
-/** A linha do subagente que abriu como `name`: a que ainda tem esse nome, senão a que mudou de nome depois. */
-export function subagentRowOf<T extends Pick<SessionInfo, 'name' | 'opened_as'>>(rows: readonly T[], name: string): T | undefined {
-  return rows.find((row) => row.name === name && !row.opened_as) ?? rows.find((row) => row.opened_as === name);
+/** A linha do subagente que a chamada abriu. A sessão que tem o nome hoje é da chamada mais nova; a de antes só acha a que
+ *  mudou de nome depois de abrir. */
+export function subagentRowOf<T extends Pick<SessionInfo, 'name' | 'opened_as'>>(rows: readonly T[], { name, later }: Pick<SubagentCall, 'name' | 'later'>): T | undefined {
+  return [...rows.filter((row) => row.name === name && !row.opened_as), ...rows.filter((row) => row.opened_as === name)][later];
 }
 
 export type SubagentPhase = 'opening' | 'waiting' | 'working' | 'done' | 'failed' | 'closed' | 'unknown';

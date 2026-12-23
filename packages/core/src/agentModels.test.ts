@@ -22,6 +22,13 @@ describe('modelMentionGroups', () => {
     expect(pi.rows[0]).toMatchObject({ provider: 'pi', model: 'rota/opus-5', account: null, accountLabel: 'rota' });
   });
 
+  it('o modelo que só uma das contas do agente tem mostra a conta e a leva no bloco', () => {
+    const [{ rows }] = modelMentionGroups(agents, 'haiku');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ account: '/h/.claude', accountLabel: 'Casa', auto: false });
+    expect(modelRefFrom(rows[0], [])).toMatchObject({ account: '/h/.claude', accountLabel: 'Casa', token: 'Haiku 5.5' });
+  });
+
   it('não abre com menos de duas letras e casa por pedaços', () => {
     expect(modelMentionGroups(agents, 'o')).toEqual([]);
     expect(modelMentionGroups(agents, 'opus 5.6').map((g) => g.name)).toEqual(['Opus 5.6']);

@@ -7,7 +7,7 @@ import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
 import { useIdentities } from '../pair/identities';
 import { composerStatus, usageWindows } from '../../chat/usage';
-import { isCurrent, SubagentRow, useSubagentList } from '../../chat/SubagentRow';
+import { isCurrent, subagentKey, SubagentRow, useSubagentList } from '../../chat/SubagentRow';
 import { ActionsGrid } from './ActionsGrid';
 import { isWorking } from './barRows';
 import { isBenchSession, listedRows } from '../bench/listedSessions';
@@ -91,7 +91,7 @@ function Subagents({ serverId, name, onPick }: { serverId: string; name: string;
   const section = (label: string, items: typeof all, ago: boolean) => (items.length ? <View style={styles.section}>
     <Text style={styles.label} accessibilityRole="header">{label}</Text>
     <View style={styles.subagents}>
-      {items.map((item) => <SubagentRow key={item.call.name} item={item} ago={ago} onOpen={onPick && item.row ? () => onPick(item.row!) : undefined} />)}
+      {items.map((item) => <SubagentRow key={subagentKey(item)} item={item} ago={ago} onOpen={onPick && item.row ? () => onPick(item.row!) : undefined} />)}
     </View>
   </View> : null);
   return <>

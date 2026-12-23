@@ -135,7 +135,7 @@ function pushToBatch(rows: MessageRow[], batch: string, ev: ChatEvent, call?: Su
   }
 }
 const sameCalls = (a: SubagentCall[] = [], b: SubagentCall[] = []) => a.length === b.length
-  && a.every((call, i) => call.eventId === b[i].eventId && call.name === b[i].name && call.opened === b[i].opened);
+  && a.every((call, i) => call.eventId === b[i].eventId && call.name === b[i].name && call.opened === b[i].opened && call.later === b[i].later);
 const emptyGroup = (): GroupState => ({ mode: null, count: 0, first: '' });
 
 function configKey(input: ProjectionInput): string {

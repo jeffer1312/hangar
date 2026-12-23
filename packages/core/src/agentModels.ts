@@ -70,7 +70,9 @@ export function modelMentionGroups(agents: readonly AgentAccount[], query: strin
   if (needle.join('').length < MODEL_QUERY_MIN) return [];
   // Por nome e, dentro dele, por agente e modelo: as contas da mesma escolha ficam juntas.
   const groups = new Map<string, { name: string; choices: Map<string, ModelMention[]> }>();
+  const accounts = new Map<string, number>();
   for (const { provider, account, label, used_pct, models } of agents) {
+    accounts.set(provider, (accounts.get(provider) ?? 0) + 1);
     for (const model of models) {
       const { key, hay } = foldedModel(model, provider);
       if (!needle.every((part) => hay.includes(part))) continue;
@@ -86,14 +88,16 @@ export function modelMentionGroups(agents: readonly AgentAccount[], query: strin
   return [...groups]
     .sort(([a], [b]) => rank(a) - rank(b))
     .slice(0, MODEL_GROUPS_MAX)
-    .map(([, { name, choices }]) => ({ name, rows: [...choices.values()].flatMap(accountRows) }));
+    .map(([, { name, choices }]) => ({ name, rows: [...choices.values()].flatMap((rows) => accountRows(rows, accounts.get(rows[0].provider) === 1)) }));
 }
 
-/** Mais de uma conta: a "Automática" e cada conta. Uma só não mostra o nome dela, e a escolha fica com o servidor. */
-function accountRows(rows: ModelMention[]): ModelMention[] {
+/** Mais de uma conta com o modelo: a "Automática" e cada conta. A conta única do agente não mostra o nome, e a escolha fica
+ *  com o servidor; a única que tem o modelo mostra, porque o servidor poderia escolher outra. */
+function accountRows(rows: ModelMention[], onlyAccount: boolean): ModelMention[] {
   if (rows[0].account === null) return rows;
   const unnamed = { ...rows[0], account: null, accountLabel: '' };
-  return rows.length > 1 ? [{ ...unnamed, usedPct: null, auto: true }, ...rows] : [unnamed];
+  if (rows.length > 1) return [{ ...unnamed, usedPct: null, auto: true }, ...rows];
+  return onlyAccount ? [unnamed] : rows;
 }
 
 /** O nome que entra no texto: o que a mesma escolha já tem na bandeja, senão o mais curto que nenhuma outra usa. O nativo

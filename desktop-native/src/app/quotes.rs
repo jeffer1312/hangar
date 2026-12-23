@@ -37,6 +37,8 @@ pub(super) struct Quotes {
     saved: Option<(SessionKey, Vec<Held>)>,
     /// As referências do Enviar da tela sem sessão, fora da bandeja até a criação responder.
     first: Vec<Held>,
+    /// A máquina da tela sem sessão, de onde são as contas dos modelos citados nela.
+    new_chat_server: Option<String>,
 }
 
 /// O elemento sem o comentário: o mesmo elemento escolhido de novo é igual a ele mesmo comentado.
@@ -87,6 +89,11 @@ pub(super) fn compose_refs(refs: &[ContextRef], typed: &str) -> String {
 /// O alvo da sessão visto de `machine`, onde a mensagem vai ser lida: a de lá fica só com o nome.
 pub(super) fn seen_from(r: &mut ContextRef, machine: Option<&str>) {
     if let ContextRef::Session(s) = r && machine == Some(s.machine.as_str()) { s.target = s.name.clone(); }
+}
+
+/// A conta de um modelo citado só existe na máquina em que ele foi escolhido: noutra, quem escolhe é o servidor.
+pub(super) fn drop_account(r: &mut ContextRef) {
+    if let ContextRef::Model(m) = r { m.account.clear(); m.account_label.clear(); }
 }
 
 /// O texto digitado e as referências de uma mensagem já montada (a da fila que volta ao campo para editar); o inverso
@@ -345,6 +352,13 @@ impl Hangar {
         if let Some(list) = self.quotes.context_refs.remove(from) { self.quotes.context_refs.insert(to.clone(), list); }
     }
 
+    /// A tela sem sessão está na máquina `server` (chave): se é outra, os modelos já citados perdem a conta da de antes.
+    pub(super) fn new_chat_refs_on(&mut self, server: String) {
+        if self.quotes.new_chat_server.as_ref() == Some(&server) { return; }
+        self.quotes.new_chat_server = Some(server);
+        for held in self.quotes.context_refs.get_mut(&super::create::new_chat_key()).into_iter().flatten() { drop_account(&mut held.r); }
+    }
+
     /// O Enviar da tela sem sessão saiu: a bandeja dela fica livre para outro rascunho enquanto a conversa nasce.
     pub(super) fn hold_first_refs(&mut self) {
         self.quotes.first = self.quotes.context_refs.remove(&super::create::new_chat_key()).unwrap_or_default();
@@ -360,7 +374,11 @@ impl Hangar {
     pub(super) fn settle_first_refs(&mut self, key: SessionKey, server: &str, sent: Option<&str>) {
         let mut list = std::mem::take(&mut self.quotes.first);
         let ids = self.identities();
-        for held in &mut list { seen_from(&mut held.r, super::grouping::identity_of(server, &ids)); }
+        let moved = self.quotes.new_chat_server.as_deref() != Some(server);
+        for held in &mut list {
+            seen_from(&mut held.r, super::grouping::identity_of(server, &ids));
+            if moved { drop_account(&mut held.r); }
+        }
         list.retain(|h| sent.is_none_or(|text| !text.contains(&h.r.serialize())));
         if !list.is_empty() { self.quotes.context_refs.insert(key, list); }
     }

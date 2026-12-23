@@ -582,7 +582,7 @@ impl Hangar {
         });
     }
 
-    fn retry_preview_history(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn retry_preview_history(&mut self, cx: &mut Context<Self>) {
         if let Some(preview) = self.tab_preview.as_mut().filter(|p| !p.busy && !p.blocked) {
             preview.error = None;
             preview.loaded = false;
