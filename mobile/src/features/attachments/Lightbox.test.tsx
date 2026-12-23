@@ -21,12 +21,15 @@ vi.mock('react-native-gesture-handler', async () => {
     GestureHandlerRootView: ({ children }: { children: ReactNode }) => children,
     GestureDetector: ({ gesture, children }: { gesture: ReturnType<typeof GestureObjects.Simultaneous>; children: ReactNode }) => {
       gesture.prepare();
-      native.gestures = gesture.toGestureArray();
+      // O vídeo tem dois detectores (os toques dele e a faixa de passar): cada um troca só os gestos do mesmo tipo.
+      const next = gesture.toGestureArray();
+      const id = (g: GestureType) => `${g.handlerName}:${(g.config as { numberOfTaps?: number }).numberOfTaps ?? 1}`;
+      native.gestures = [...next, ...native.gestures.filter((old) => !next.some((g) => id(g) === id(old)))];
       return children;
     },
   };
 });
-vi.mock('react-native', async (original) => ({ ...await original<object>(), StatusBar: { currentHeight: 24 } }));
+vi.mock('react-native', async (original) => ({ ...await original<object>(), StatusBar: { currentHeight: 24, setHidden: () => {} } }));
 // Só o estilo com `transform` é o da foto; os outros são o esmaecer do fundo e das barras.
 vi.mock('react-native-reanimated', async (original) => ({
   ...await original<object>(),
@@ -48,23 +51,36 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
   visor_anterior: () => 'previous', visor_proxima: () => 'next',
   gallery_video_swipe_hint: () => 'swipe', gallery_video_close_hint: () => 'swipe_close',
   visor_nao_carregou: () => 'did not load', comum_carregando: () => 'loading', arquivo_carregar_erro: () => 'error',
-  lista_tentar_novamente: () => 'retry', file_card_cancel: () => 'cancelar' }));
+  lista_tentar_novamente: () => 'retry', file_card_cancel: () => 'cancelar',
+  native_video_play: () => 'play', native_video_pause: () => 'pause', native_video_fullscreen: () => 'fullscreen', native_video_exit_fullscreen: () => 'exit',
+  native_video_forward: () => 'forward', native_video_back: () => 'back', native_video_speed: ({ rate }: { rate: string }) => `speed ${rate}` }));
 
 type FakePlayer = {
-  source: unknown; status: string; play: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn>;
-  listeners: Set<(e: { status: string; error?: { message: string } }) => void>;
-  addListener: (ev: string, l: (e: { status: string; error?: { message: string } }) => void) => { remove: () => void };
+  source: unknown; status: string; playing: boolean; muted: boolean; currentTime: number; duration: number; bufferedPosition: number; playbackRate: number;
+  play: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn>; replay: ReturnType<typeof vi.fn>;
+  generateThumbnailsAsync: () => Promise<{ width: number; height: number }[]>;
+  addListener: (ev: string, l: (e: object) => void) => { remove: () => void };
+  emit: (ev: string, e?: object) => void;
 };
-const video = vi.hoisted(() => ({ players: [] as FakePlayer[] }));
+const video = vi.hoisted(() => ({ players: [] as FakePlayer[], frame: { width: 160, height: 90 } }));
 vi.mock('expo-video', async () => {
   const React = await import('react');
   return {
     useVideoPlayer: (source: unknown, setup?: (p: FakePlayer) => void) => {
       const [p] = React.useState(() => {
-        const listeners = new Set<(e: { status: string; error?: { message: string } }) => void>();
+        const listeners = new Map<string, Set<(e: object) => void>>();
         const pl: FakePlayer = {
-          source, status: 'idle', play: vi.fn(), pause: vi.fn(), listeners,
-          addListener: (_ev, l) => { listeners.add(l); return { remove: () => listeners.delete(l) }; },
+          source, status: 'idle', playing: false, muted: false, currentTime: 0, duration: 120, bufferedPosition: 0, playbackRate: 1,
+          play: vi.fn(() => { pl.playing = true; pl.emit('playingChange', { isPlaying: true }); }),
+          pause: vi.fn(() => { pl.playing = false; pl.emit('playingChange', { isPlaying: false }); }),
+          replay: vi.fn(() => { pl.currentTime = 0; }),
+          generateThumbnailsAsync: async () => [video.frame],
+          addListener: (ev, l) => {
+            const set = listeners.get(ev) ?? new Set();
+            listeners.set(ev, set.add(l));
+            return { remove: () => set.delete(l) };
+          },
+          emit: (ev, e = {}) => listeners.get(ev)?.forEach((l) => l(e)),
         };
         setup?.(pl);
         video.players.push(pl);
@@ -82,6 +98,9 @@ import { clampPan, Lightbox, panLimits, type LightboxProps } from './Lightbox';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ImageThumb } from '../../chat/ImageThumb';
 import { useVoiceAudioState } from '../voice/audioSession';
+import { applyOrientationLock } from '../tablet/orientationLock';
+import { OrientationLock } from 'expo-screen-orientation';
+import * as ScreenOrientation from 'expo-screen-orientation';
 
 const roots: Root[] = [];
 afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); });
@@ -354,7 +373,7 @@ it('vídeo do servidor toca pelo player com o token no header, sem baixar antes'
   expect(video.players[0].play).toHaveBeenCalledTimes(1);
   expect(saveImage).not.toHaveBeenCalled();
   // Erro do player aparece com o motivo, não some calado.
-  act(() => video.players[0].listeners.forEach((l) => l({ status: 'error', error: { message: 'HTTP 403' } })));
+  act(() => video.players[0].emit('statusChange', { status: 'error', error: { message: 'HTTP 403' } }));
   expect(container.textContent).toContain('did not load');
   expect(container.textContent).toContain('HTTP 403');
 });
@@ -396,6 +415,132 @@ it('video steps by the buttons and the strip below the player, which also closes
   expect(onStep).toHaveBeenLastCalledWith(1);
   drag(5, 200);
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+const button = (root: ParentNode, label: string) => root.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+const press = (root: ParentNode, label: string) => act(async () => button(root, label)!.click());
+
+async function openVideo(frame = { width: 160, height: 90 }) {
+  video.players.length = 0;
+  video.frame = frame;
+  const lock = vi.spyOn(ScreenOrientation, 'lockAsync');
+  lock.mockClear();
+  const view = await render({ kind: 'video', uri: 'https://srv/a.mp4', filename: 'a.mp4' });
+  await act(async () => video.players[0].emit('statusChange', { status: 'readyToPlay' }));
+  return { ...view, lock };
+}
+
+it('a wide video turns the phone in full screen, survives the layout re-applying the lock, and turns back on exit', async () => {
+  const { container, lock } = await openVideo();
+  await press(container, 'fullscreen');
+  expect(lock).toHaveBeenLastCalledWith(OrientationLock.LANDSCAPE);
+  expect(container.querySelectorAll('[data-testid="video"]')).toHaveLength(1);
+  // Virar a tela muda as dimensões e o layout reaplica a trava: ela não pode puxar de volta ao retrato.
+  await applyOrientationLock({ width: 390, height: 844, scale: 3, fontScale: 1 });
+  expect(lock).toHaveBeenLastCalledWith(OrientationLock.LANDSCAPE);
+  await press(container, 'exit');
+  expect(lock).toHaveBeenLastCalledWith(OrientationLock.PORTRAIT_UP);
+  expect(button(container, 'fullscreen')).not.toBeNull();
+});
+
+it('a video recorded upright stays upright in full screen', async () => {
+  const { container, lock } = await openVideo({ width: 90, height: 160 });
+  await press(container, 'fullscreen');
+  expect(button(container, 'exit')).not.toBeNull();
+  expect(lock).not.toHaveBeenCalled();
+});
+
+it('full screen opened before the shape is known turns as soon as it is', async () => {
+  video.players.length = 0;
+  video.frame = { width: 160, height: 90 };
+  const lock = vi.spyOn(ScreenOrientation, 'lockAsync');
+  lock.mockClear();
+  const { container } = await render({ kind: 'video', uri: 'https://srv/a.mp4', filename: 'a.mp4' });
+  await press(container, 'fullscreen');
+  expect(lock).not.toHaveBeenCalled();
+  await act(async () => video.players[0].emit('statusChange', { status: 'readyToPlay' }));
+  expect(lock).toHaveBeenLastCalledWith(OrientationLock.LANDSCAPE);
+});
+
+it('a finished video still plays again from the start after leaving full screen', async () => {
+  const { container } = await openVideo();
+  const player = video.players[0];
+  await press(container, 'fullscreen');
+  await press(container, 'pause');
+  await act(async () => player.emit('playToEnd'));
+  await press(container, 'exit');
+  await press(container, 'play');
+  expect(player.replay).toHaveBeenCalledTimes(1);
+});
+
+it('choosing a speed on a paused video waits for play, because the iPhone would start it', async () => {
+  const { container } = await openVideo();
+  const player = video.players[0];
+  await press(container, 'pause');
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label^="speed"]')!.click());
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => /^2x$/.test(b.textContent ?? ''))!.click());
+  expect(player.playbackRate).toBe(1);
+  await press(container, 'play');
+  expect(player.playbackRate).toBe(2);
+});
+
+it('closing the viewer in full screen gives the upright screen back', async () => {
+  const { container, root, lock } = await openVideo();
+  await press(container, 'fullscreen');
+  await act(async () => root.render(null));
+  expect(lock).toHaveBeenLastCalledWith(OrientationLock.PORTRAIT_UP);
+});
+
+it('the chosen speed stays for the next video', async () => {
+  const { container, root, onClose, onStep } = await openVideo();
+  const speed = () => container.querySelector<HTMLButtonElement>('[aria-label^="speed"]')!;
+  await act(async () => speed().click());
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => /^1[.,]5x$/.test(b.textContent ?? ''))!.click());
+  expect(video.players[0].playbackRate).toBe(1.5);
+  await act(async () => root.render(createElement(Lightbox, { visible: true, kind: 'video', uri: 'https://srv/b.mp4', filename: 'b.mp4', onClose, onStep })));
+  expect(video.players[1].playbackRate).toBe(1.5);
+});
+
+it('skips 10 s each way without leaving the video, and plays again from the start at the end', async () => {
+  const { container } = await openVideo();
+  const player = video.players[0];
+  await press(container, 'forward');
+  // O pulo carrega por um instante, e o próximo toque chega no meio disso.
+  await act(async () => player.emit('statusChange', { status: 'loading' }));
+  await press(container, 'forward');
+  expect(player.currentTime).toBe(20);
+  await act(async () => player.emit('statusChange', { status: 'readyToPlay' }));
+  await press(container, 'back');
+  await press(container, 'back');
+  await press(container, 'back');
+  expect(player.currentTime).toBe(0);
+  await press(container, 'pause');
+  await act(async () => { player.currentTime = 120; player.emit('playToEnd'); });
+  await press(container, 'play');
+  expect(player.replay).toHaveBeenCalledTimes(1);
+  expect(player.playing).toBe(true);
+});
+
+it('double taps on one side add up on screen, and the other side starts again', async () => {
+  const { container } = await openVideo();
+  const tapAt = (x: number) => act(async () => { tapGesture(2).handlers.onEnd?.({ x } as never, true); });
+  await tapAt(1);
+  await tapAt(1);
+  expect(container.textContent).toContain('+20 s');
+  await tapAt(-1);
+  expect(container.textContent).toContain('−10 s');
+});
+
+it('full screen has share, which the Hangar own videos do not', async () => {
+  const { shareFile } = await import('./mediaCache');
+  vi.mocked(shareFile).mockReset().mockResolvedValue();
+  const { container, root, onClose } = await openVideo();
+  await press(container, 'fullscreen');
+  const inFull = () => button(container, 'exit')!.parentElement!;
+  await press(inFull(), 'share');
+  expect(shareFile).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(createElement(Lightbox, { visible: true, kind: 'video', uri: 'https://srv/a.mp4', filename: 'a.mp4', onClose, hideActions: true })));
+  expect(button(inFull(), 'share')).toBeNull();
 });
 
 it('caption, share and "in chat"', async () => {

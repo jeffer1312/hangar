@@ -197,7 +197,7 @@ function Start-HangarTask([string]$name, [int]$port) {
     throw "Tarefa $name nao iniciou depois de 3 tentativas ($result)"
 }
 
-# Confere a identidade e para o processo. O que saiu sozinho entre a leitura e a parada (o
+# Confere a identidade, para o processo e espera a saida. O que saiu sozinho entre a leitura e a parada (o
 # hangar-server sai com o Python dele) conta como parado: o erro dele nao pode cancelar o inicio.
 # Identidade divergente aborta sempre.
 function Stop-HangarCandidate($candidate, $process) {
@@ -226,6 +226,8 @@ function Stop-HangarCandidate($candidate, $process) {
         $failure = $_
         if (-not (Test-HangarExited $process)) { throw $failure }
     }
+    # Servidor grande leva varios segundos para sair depois do TerminateProcess.
+    if (-not $process.WaitForExit(30000)) { throw "Processo $($candidate.ProcessId) nao encerrou" }
 }
 
 # HasExited ilegivel (processo sem direito de consulta) nao prova que saiu.
@@ -273,9 +275,6 @@ function Restart-HangarTask([string]$name, [int]$port, [string]$directory, [swit
                 throw "Porta $port ocupada por outro processo ($quem); $name nao sera reiniciada. $dica"
             }
         }
-        if ($task.State -eq 'Running' -and -not $candidates.Count) {
-            throw "Tarefa $name em execucao sem processo identificado; nao e seguro reiniciar"
-        }
         # NAO se pausa o reinicio automatico aqui, por dois motivos medidos (12/09/2026).
         # 1) Nao da: zerar o RestartCount por Set-ScheduledTask produz um <RestartOnFailure> com
         #    <Interval> e sem <Count>, e o Agendador recusa o XML INTEIRO - HRESULT 0x80041319,
@@ -294,13 +293,14 @@ function Restart-HangarTask([string]$name, [int]$port, [string]$directory, [swit
             if (-not $process) { continue }
             # Nao encerra a arvore: psmux e o atualizador precisam sobreviver ao backend.
             Stop-HangarCandidate $candidate $process
-            if (-not $process.WaitForExit(5000)) { throw "Processo $($candidate.ProcessId) nao encerrou" }
         }
+        # Sem candidato, Running ainda pode ser o wscript da tarefa saindo logo depois do lancador.
         foreach ($attempt in 1..50) {
             if ((Get-ScheduledTask -TaskName $name -ErrorAction Stop).State -ne 'Running') { break }
             Start-Sleep -Milliseconds 100
         }
         if ((Get-ScheduledTask -TaskName $name -ErrorAction Stop).State -eq 'Running') {
+            if (-not $candidates.Count) { throw "Tarefa $name em execucao sem processo identificado; nao e seguro reiniciar" }
             throw "Lancador de $name ainda esta rodando; nova instancia nao sera iniciada"
         }
         $held = @()
@@ -344,7 +344,6 @@ function Stop-HangarFrontend([string]$raiz) {
             $process = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
             if (-not $process) { continue }
             Stop-HangarCandidate $candidate $process
-            if (-not $process.WaitForExit(5000)) { throw "Processo $($candidate.ProcessId) nao encerrou" }
         }
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }
