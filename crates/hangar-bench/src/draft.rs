@@ -1,6 +1,6 @@
 //! O rascunho da Nova rodada e do Escrever caso, um só por servidor: a escolha sobrevive a fechar a tela, o app ou
 //! trocar de aparelho. O `request_id` da próxima rodada mora aqui e só muda depois que ela começou, para dois cliques
-//! ou dois aparelhos mandarem o mesmo.
+//! ou dois aparelhos mandarem o mesmo. O do próximo duelo é outro: um id é de um tipo de rodada só.
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -20,6 +20,11 @@ pub(crate) struct Draft {
     pub new_run: Value,
     #[serde(default)]
     pub case: Value,
+    #[serde(default)]
+    pub new_duel: Value,
+    /// Vazio no rascunho de antes do duelo, até a próxima leitura.
+    #[serde(default)]
+    pub duel_request_id: String,
 }
 
 /// Corpo do `PUT /api/bench/draft`: a parte ausente fica como está; `null` a apaga.
@@ -31,6 +36,8 @@ pub struct DraftUpdate {
     pub new_run: Option<Value>,
     #[serde(default, deserialize_with = "present")]
     pub case: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub new_duel: Option<Value>,
 }
 
 fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
@@ -94,26 +101,38 @@ impl Drafts {
         self.read().is_some_and(|draft| [&draft.new_run, &draft.case].into_iter().any(|part| part["suite"].as_str().is_some_and(|suite| !suite.trim().is_empty())))
     }
 
-    /// Os competidores escolhidos na Nova rodada. Nunca cria o arquivo.
+    /// Os competidores escolhidos na Nova rodada e no Novo duelo. Nunca cria o arquivo.
     pub(crate) fn competitors(&self) -> Vec<String> {
         let Some(draft) = self.read() else { return Vec::new() };
-        draft.new_run["competitors"].as_array().into_iter().flatten().filter_map(|id| id.as_str().or_else(|| id["id"].as_str())).map(str::to_owned).collect()
+        let chosen = [&draft.new_run, &draft.new_duel].into_iter().filter_map(|part| part["competitors"].as_array()).flatten();
+        chosen.filter_map(|id| id.as_str().or_else(|| id["id"].as_str())).map(str::to_owned).collect()
     }
 
     /// O rascunho de agora; o primeiro já nasce gravado, para todo aparelho ler o mesmo `request_id`.
     pub(crate) fn get(&self) -> Result<Draft, String> {
         let _guard = self.guard();
-        if let Some(draft) = self.read() {
+        if let Some(mut draft) = self.read() {
+            if draft.duel_request_id.is_empty() {
+                draft.duel_request_id = new_request_id();
+                self.write(&draft)?;
+            }
             return Ok(draft);
         }
-        let draft = Draft { revision: 1, request_id: new_request_id(), new_run: Value::Null, case: Value::Null };
+        let draft = Draft {
+            revision: 1,
+            request_id: new_request_id(),
+            new_run: Value::Null,
+            case: Value::Null,
+            new_duel: Value::Null,
+            duel_request_id: new_request_id(),
+        };
         self.write(&draft)?;
         Ok(draft)
     }
 
     pub(crate) fn put(&self, update: DraftUpdate) -> Result<Draft, PutError> {
         let size = |value: &Option<Value>| value.as_ref().map_or(0, |value| value.to_string().len());
-        if size(&update.new_run) > MAX_BYTES || size(&update.case) > MAX_BYTES {
+        if [&update.new_run, &update.case, &update.new_duel].into_iter().any(|part| size(part) > MAX_BYTES) {
             return Err(PutError::TooLarge);
         }
         let current = self.get().map_err(PutError::Io)?;
@@ -127,6 +146,8 @@ impl Drafts {
             request_id: current.request_id,
             new_run: update.new_run.unwrap_or(current.new_run),
             case: update.case.unwrap_or(current.case),
+            new_duel: update.new_duel.unwrap_or(current.new_duel),
+            duel_request_id: current.duel_request_id,
         };
         self.write(&next).map_err(PutError::Io)?;
         Ok(next)
@@ -140,10 +161,8 @@ impl Drafts {
     pub(crate) fn rotate(&self, used: &str) -> Result<(), String> {
         let _guard = self.guard();
         let Some(mut draft) = self.read() else { return Ok(()) };
-        if draft.request_id != used {
-            return Ok(());
-        }
-        draft.request_id = new_request_id();
+        let Some(id) = [&mut draft.request_id, &mut draft.duel_request_id].into_iter().find(|id| id.as_str() == used) else { return Ok(()) };
+        *id = new_request_id();
         draft.revision += 1;
         self.write(&draft)
     }
@@ -176,6 +195,25 @@ mod tests {
         assert_eq!(cleared.case, Value::Null);
         let big = json!({"new_run": {"text": "x".repeat(MAX_BYTES)}});
         assert_eq!(drafts.put(update(cleared.revision, big)), Err(PutError::TooLarge));
+    }
+
+    #[test]
+    fn the_duel_has_its_own_choices_and_request_id() {
+        let dir = tempfile::tempdir().unwrap();
+        // Rascunho de antes do duelo: ganha o id na primeira leitura, sem mudar a revisão que os aparelhos têm.
+        std::fs::write(dir.path().join(FILE), json!({"revision": 4, "request_id": "req-a", "new_run": {"competitors": ["a"]}}).to_string()).unwrap();
+        let drafts = Drafts::new(dir.path());
+        let first = drafts.get().unwrap();
+        assert_eq!((first.revision, first.request_id.as_str(), &first.new_duel), (4, "req-a", &Value::Null));
+        assert!(!first.duel_request_id.is_empty() && first.duel_request_id != first.request_id);
+        assert_eq!(Drafts::new(dir.path()).get().unwrap(), first, "outro aparelho lê o mesmo id");
+        let saved = drafts.put(update(4, json!({"new_duel": {"competitors": ["b", "c"], "asks": ["duel-sales"], "own": ""}}))).unwrap();
+        assert_eq!((&saved.new_run, &saved.new_duel["asks"]), (&first.new_run, &json!(["duel-sales"])));
+        assert_eq!(drafts.competitors(), ["a", "b", "c"], "os dois protegem o competidor escolhido");
+        drafts.rotate(&saved.duel_request_id).unwrap();
+        let next = drafts.get().unwrap();
+        assert_eq!((next.revision, &next.request_id), (saved.revision + 1, &saved.request_id), "o id da rodada de testes fica");
+        assert_ne!(next.duel_request_id, saved.duel_request_id);
     }
 
     #[test]

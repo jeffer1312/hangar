@@ -17,7 +17,7 @@ use crate::cases::{self, ReviewError, ReviewRequest, Reviews};
 use crate::draft::{self, DraftUpdate, Drafts, PutError};
 use crate::generate::write::{self as authoring, CaseRequest, CheckPhase, SaveError};
 use crate::driver::{self, Driver, HttpDriver};
-use crate::estimate;
+use crate::estimate::{self, Estimate};
 use crate::newrun::{self, EstimateRequest};
 use crate::record::{self, RunLock};
 use crate::report;
@@ -276,6 +276,8 @@ pub struct Finished {
     pub headline: Option<verdict::Headline>,
     /// Por que parou, no texto do servidor.
     pub error: Option<String>,
+    /// `duel` no duelo de layout; nulo na rodada de testes.
+    pub kind: Option<&'static str>,
     /// Conta os fins deste servidor: a mesma rodada interrompida duas vezes com o mesmo motivo ainda são dois avisos.
     pub serial: u64,
 }
@@ -359,6 +361,10 @@ pub enum ServiceError {
     CompetitorRan,
     /// Tentar de novo ou seguir sem um competidor que não está pausado.
     NotPaused,
+    /// O `request_id` já começou uma rodada do outro tipo: devolver o id dela abriria a tela errada.
+    RequestTaken { run_id: String },
+    /// Um lado do duelo antes dos votos: a sessão, o custo e o tempo diriam de quem é a página.
+    DuelBlind,
     Io(String),
 }
 
@@ -419,7 +425,7 @@ enum Kind {
 }
 
 pub struct Service {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     work_root: Option<PathBuf>,
     timing: Timing,
     probe: bool,
@@ -447,6 +453,13 @@ pub struct Service {
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn check_request_id(id: &str) -> Result<(), ServiceError> {
+    if id.trim().is_empty() || id.len() > 200 {
+        return Err(ServiceError::Invalid("request_id vazio ou longo demais".to_owned()));
+    }
+    Ok(())
 }
 
 /// Ritmo da demonstração: sessões de segundos, sem o `settle` de dez segundos do agente real.
@@ -584,7 +597,13 @@ impl Service {
             }
             let event = json!({
                 "active": active,
-                "finished": feed.finished.as_ref().map(|finished| json!({"run_id": finished.run_id, "state": finished.state})),
+                "finished": feed.finished.as_ref().map(|finished| {
+                    let mut end = json!({"run_id": finished.run_id, "state": finished.state});
+                    if let Some(kind) = finished.kind {
+                        end["kind"] = kind.into();
+                    }
+                    end
+                }),
                 "available": available,
             });
             if feed.event == event && !changed_finish {
@@ -601,9 +620,7 @@ impl Service {
 
     fn new_run(&self, request: StartRequest) -> Result<NewRun, ServiceError> {
         let invalid = |text: &str| ServiceError::Invalid(text.to_owned());
-        if request.request_id.trim().is_empty() || request.request_id.len() > 200 {
-            return Err(invalid("request_id vazio ou longo demais"));
-        }
+        check_request_id(&request.request_id)?;
         let env = driver::parse_env(&request.env).ok_or_else(|| invalid("env: use clean, user ou user_no_memory"))?;
         let category = match request.category.as_deref() {
             None | Some("" | "all") => None,
@@ -651,21 +668,9 @@ impl Service {
     }
 
     async fn start_inner(self: Arc<Self>, request: StartRequest) -> Result<String, ServiceError> {
-        if self.launcher.get().is_none() {
-            return Err(ServiceError::Unavailable);
-        }
         let request_id = request.request_id.clone();
-        let _gate = self.gate.lock().await;
-        if let Some(run_id) = self.find_request(&request_id) {
-            self.rotate_draft(&request_id);
-            return Ok(run_id);
-        }
-        if let Some(run_id) = self.active_id().or_else(|| read_active(&self.root)) {
-            return Err(ServiceError::Active { run_id });
-        }
-        let run = self.new_run(request)?;
-        let me = self.clone();
-        let reserved = tokio::task::spawn_blocking(move || {
+        self.reserve(request_id, false, move |me| {
+            let run = me.new_run(request)?;
             let selection = start::select(&me.root, &run)?;
             if run.holdout && selection.cases.len() < crate::holdout::MIN_CASES {
                 return Err(ServiceError::Invalid(format!("a prova final escondida precisa de ao menos {} casos", crate::holdout::MIN_CASES)));
@@ -674,6 +679,34 @@ impl Service {
             if let Some(reason) = estimate::refusal(&estimate, run.max_usd, run.allow_unestimated) {
                 return Err(ServiceError::Refused(reason));
             }
+            Ok((run, selection, estimate))
+        })
+        .await
+    }
+
+    /// Reserva a rodada que `select` monta e a põe para andar. `select` lê o disco: roda fora do laço do servidor, e só
+    /// quando nenhuma outra anda.
+    pub(crate) async fn reserve<F>(self: Arc<Self>, request_id: String, duel: bool, select: F) -> Result<String, ServiceError>
+    where
+        F: FnOnce(&Self) -> Result<(NewRun, Selection, Estimate), ServiceError> + Send + 'static,
+    {
+        if self.launcher.get().is_none() {
+            return Err(ServiceError::Unavailable);
+        }
+        let _gate = self.gate.lock().await;
+        if let Some(run_id) = self.find_request(&request_id) {
+            if view::read_run(&self.root, &run_id).is_ok_and(|run| record::is_duel(&run) != duel) {
+                return Err(ServiceError::RequestTaken { run_id });
+            }
+            self.rotate_draft(&request_id);
+            return Ok(run_id);
+        }
+        if let Some(run_id) = self.active_id().or_else(|| read_active(&self.root)) {
+            return Err(ServiceError::Active { run_id });
+        }
+        let me = self.clone();
+        let reserved = tokio::task::spawn_blocking(move || {
+            let (run, selection, estimate) = select(&me)?;
             let work_root = me.work_root.clone().map_or_else(|| record::work_root(&me.root), Ok).map_err(ServiceError::Io)?;
             let allocated = start::allocate(&me.root, &work_root, &run, &selection, &estimate).map_err(ServiceError::Io)?;
             let run_id = allocated.paths.run_id.clone();
@@ -985,8 +1018,18 @@ impl Service {
     }
 
     async fn ended(&self, run_id: &str, phase: Phase, error: Option<&str>) -> Finished {
-        let headline = if phase == Phase::Done { self.headline(run_id).await } else { None };
-        Finished { run_id: run_id.to_owned(), state: phase, headline, error: error.map(str::to_owned), serial: self.ends.fetch_add(1, Ordering::Relaxed) + 1 }
+        let duel = view::read_run(&self.root, run_id).ok().filter(record::is_duel);
+        let headline = if phase == Phase::Done && duel.is_none() { self.headline(run_id).await } else { None };
+        // O nome da sessão diz a tarefa e o agente: no duelo o aviso contaria de quem é a página.
+        let error = error.map(|error| duel.as_ref().map_or_else(|| error.to_owned(), |run| view::blind_text(error, run)));
+        Finished {
+            run_id: run_id.to_owned(),
+            state: phase,
+            headline,
+            error,
+            kind: duel.is_some().then_some(crate::duel::KIND),
+            serial: self.ends.fetch_add(1, Ordering::Relaxed) + 1,
+        }
     }
 
     fn launch(self: &Arc<Self>, run_id: String, kind: Kind) {
@@ -1194,11 +1237,14 @@ impl Service {
                 runs.push(loaded.summary);
             }
         }
+        let suites = view::suites(&files);
         let active_id = self.active_id().or_else(|| read_active(&self.root));
         let active = active_id.and_then(|id| runs.iter().find(|run| run.run_id == id && run.state.is_active()).cloned());
         // A interrompida que nenhuma rodada seguiu: a tela abre nela, com o Continuar.
         let interrupted = runs.first().filter(|run| active.is_none() && run.state == Phase::Interrupted).cloned();
-        json!({"active": active, "interrupted": interrupted, "runs": runs, "suites": view::suites(&files), "available": self.note_available()})
+        // O duelo tem lista e placar próprios.
+        runs.retain(|run| run.kind.is_none());
+        json!({"active": active, "interrupted": interrupted, "runs": runs, "suites": suites, "available": self.note_available()})
     }
 
     /// `GET runs/{id}`.
@@ -1226,6 +1272,9 @@ impl Service {
             return Err(ServiceError::NotFound);
         }
         let run = view::read_run(&self.root, run_id).map_err(|_| ServiceError::NotFound)?;
+        if record::is_duel(&run) {
+            return Err(ServiceError::DuelBlind);
+        }
         let hidden = crate::holdout::hidden(&run);
         if view::planned(&run).iter().any(|exec| exec.id == exec_id && hidden.contains(&exec.case)) {
             return Err(ServiceError::Hidden);
@@ -1328,13 +1377,16 @@ impl Service {
         }
     }
 
-    /// O rascunho com um `request_id` que nenhuma rodada usou: o giro que não gravou é refeito aqui.
+    /// O rascunho com ids que nenhuma rodada usou: o giro que não gravou é refeito aqui.
     fn fresh_draft(&self) -> Result<draft::Draft, ServiceError> {
         let draft = self.drafts.get().map_err(ServiceError::Io)?;
-        if self.find_request(&draft.request_id).is_none() {
+        let used: Vec<String> = [draft.request_id.clone(), draft.duel_request_id.clone()].into_iter().filter(|id| self.find_request(id).is_some()).collect();
+        if used.is_empty() {
             return Ok(draft);
         }
-        self.drafts.rotate(&draft.request_id).map_err(ServiceError::Io)?;
+        for id in &used {
+            self.drafts.rotate(id).map_err(ServiceError::Io)?;
+        }
         self.drafts.get().map_err(ServiceError::Io)
     }
 
@@ -2613,9 +2665,9 @@ mod tests {
         let draft = service.draft().unwrap();
         assert!(!service.available(), "abrir a Nova rodada grava o rascunho, mas ainda não é uso");
         let revision = draft["revision"].as_u64().unwrap();
-        service.put_draft(DraftUpdate { expected_revision: revision, new_run: Some(json!({"suite": ""})), case: None }).unwrap();
+        service.put_draft(DraftUpdate { expected_revision: revision, new_run: Some(json!({"suite": ""})), case: None, new_duel: None }).unwrap();
         assert!(!feed.has_changed().unwrap(), "suíte vazia não conta");
-        service.put_draft(DraftUpdate { expected_revision: revision + 1, new_run: None, case: Some(json!({"suite": "/suites/demo"})) }).unwrap();
+        service.put_draft(DraftUpdate { expected_revision: revision + 1, new_run: None, case: Some(json!({"suite": "/suites/demo"})), new_duel: None }).unwrap();
         assert!(feed.has_changed().unwrap(), "o rascunho com suíte republica o evento");
         assert_eq!(feed.borrow_and_update().event["available"], true);
         assert_eq!(fresh().overview()["available"], true, "outro servidor na mesma pasta lê o mesmo");

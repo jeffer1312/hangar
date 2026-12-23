@@ -1363,6 +1363,7 @@ dependencies = [
  "hangar-bench-isolation",
  "hangar-core",
  "hangar-costs",
+ "hangar-pages",
  "hangar-session-open-policy",
  "hangar-transcript",
  "percent-encoding",

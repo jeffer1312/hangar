@@ -9,7 +9,7 @@ use hangar_costs::pricing::Pricing;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::record::graded;
+use crate::record::{self, graded};
 use crate::report::{self, Exec};
 use crate::suite::Competitor;
 
@@ -80,12 +80,15 @@ impl Past {
 }
 
 /// Lê `<raiz>/runs/*/exec/*/record.json` pelo mesmo leitor do placar, menos a rodada `skip` (a que está
-/// rodando). Registro ilegível é pulado: a estimativa só fica com menos base.
+/// rodando) e os duelos de layout, que não têm nota. Registro ilegível é pulado: a estimativa só fica com menos base.
 pub(crate) fn load_history(bench_root: &Path, skip: Option<&str>) -> Vec<Past> {
     let mut out = Vec::new();
     let Ok(runs) = std::fs::read_dir(bench_root.join("runs")) else { return out };
     for run in runs.flatten() {
         if skip.is_some_and(|skip| run.file_name() == skip) {
+            continue;
+        }
+        if record::read_run_value(&run.path().join("run.json")).is_ok_and(|run| record::is_duel(&run)) {
             continue;
         }
         let Ok(execs) = std::fs::read_dir(run.path().join("exec")) else { continue };

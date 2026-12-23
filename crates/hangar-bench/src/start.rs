@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::cli::{canonical, pick_competitors};
 use crate::copy::has_commits;
 use crate::driver::{self, BenchEnv, Closed, Driver};
+use crate::duel::{self, asks::{self, Ask}};
 use crate::error::ExecError;
 use crate::estimate::{self, Estimate};
 use crate::record::{self, EventLog, EventSummary, RunFile, RunLock, RunPaths, SuiteInfo};
@@ -44,6 +45,8 @@ pub(crate) struct Selection {
     pub cases: Vec<Case>,
     pub competitors: Vec<Competitor>,
     pub repos: Vec<(String, PathBuf)>,
+    /// Os pedidos do duelo de layout; `None` na rodada de testes. Com eles, a pasta da suíte é a da própria rodada.
+    pub duel: Option<Vec<Ask>>,
 }
 
 /// Como a rodada roda: ritmo da espera, tabela de preços e se a máquina é conferida (versões dos CLIs e envelope
@@ -225,7 +228,7 @@ pub(crate) fn select(root: &Path, run: &NewRun) -> Result<Selection, Refusal> {
             Refusal::Clone(format!("a pasta do repositório {name:?} não tem o commit de alguma tarefa (falta um git fetch?): {} ({reason})", clone.display()))
         })?;
     }
-    Ok(Selection { suite, cases, competitors, repos })
+    Ok(Selection { suite, cases, competitors, repos, duel: None })
 }
 
 /// O custo previsto pela história da bancada.
@@ -249,11 +252,12 @@ pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &
     }
     let paths = RunPaths { root: root.to_owned(), run_id: run_id.clone(), work_root: work_root.to_owned() };
     let lock = RunLock::acquire(&paths.run_dir())?;
+    let suite_dir = if selection.duel.is_some() { paths.run_dir() } else { selection.suite.dir.clone() };
     let run_file = RunFile {
         format: FORMAT,
         run_id,
         created_ts: record::now_ts(),
-        suite: SuiteInfo { path: selection.suite.dir.to_string_lossy().into_owned(), commit: None, dirty: false },
+        suite: SuiteInfo { path: suite_dir.to_string_lossy().into_owned(), commit: None, dirty: false },
         cases: selection.cases.iter().map(|case| case.id.clone()).collect(),
         competitors: selection.competitors.iter().map(record::competitor_snapshot).collect(),
         env: run.env.name(),
@@ -268,6 +272,8 @@ pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &
         isolation: "none".to_owned(),
         isolation_reason: None,
         holdout: run.holdout.then(|| crate::holdout::to_json(crate::holdout::new_seed(), &selection.cases.iter().map(|case| case.id.clone()).collect::<Vec<_>>())),
+        kind: selection.duel.is_some().then_some(duel::KIND),
+        duel: selection.duel.as_ref().map(|asks| json!({"asks": asks})),
         prepared: false,
     };
     run_file.write(&paths.run_file()).map_err(|error| format!("{}: {error}", paths.run_file().display()))?;
@@ -280,10 +286,16 @@ fn unprobed() -> RunIsolation {
 }
 
 /// Confere a suíte e a máquina, completa o `run.json` e monta o plano.
-pub(crate) async fn prepare(setup: &Setup, allocated: Allocated, selection: Selection, run: &NewRun) -> Result<(Arc<Plan>, RunLock), String> {
+pub(crate) async fn prepare(setup: &Setup, allocated: Allocated, mut selection: Selection, run: &NewRun) -> Result<(Arc<Plan>, RunLock), String> {
     let Allocated { paths, lock, mut run_file } = allocated;
-    let (commit, dirty) = runner::suite_commit(&selection.suite.dir).await;
+    let (commit, dirty) = if selection.duel.is_some() {
+        selection.suite.dir = paths.run_dir();
+        (None, false)
+    } else {
+        runner::suite_commit(&selection.suite.dir).await
+    };
     match (&commit, dirty) {
+        _ if selection.duel.is_some() => {}
         (None, _) => eprintln!("hangar-server bench: aviso: a suíte não está num repositório git; o run.json fica sem o commit dela"),
         (Some(_), true) => eprintln!("hangar-server bench: aviso: a suíte tem mudança fora do commit; o run.json marca dirty"),
         _ => {}
@@ -314,6 +326,7 @@ pub(crate) async fn prepare(setup: &Setup, allocated: Allocated, selection: Sele
         timing: setup.timing,
         pricing: setup.pricing.clone(),
         isolation,
+        duel: selection.duel,
     });
     Ok((plan, lock))
 }
@@ -342,9 +355,16 @@ pub(crate) async fn resume<D: Driver>(
     // A rodada continua na raiz em que começou; a gravada antes do campo ganha a de agora.
     let work_root = saved.work_root.clone().map_or_else(|| record::work_root(&root), Ok).map_err(|message| format!("raiz das cópias: {message}"))?;
     let paths = RunPaths { root, run_id: run_id.to_owned(), work_root };
-    let suite = Suite::load(&saved.suite_path).map_err(|error| error.to_string())?;
-    let cases = load_cases(&suite, &saved.cases)?;
-    let repos = {
+    let (suite, cases) = if let Some(asks) = &saved.duel {
+        (duel::suite_in(paths.run_dir()), asks.iter().map(asks::case_of).collect())
+    } else {
+        let suite = Suite::load(&saved.suite_path).map_err(|error| error.to_string())?;
+        let cases = load_cases(&suite, &saved.cases)?;
+        (suite, cases)
+    };
+    let repos = if saved.duel.is_some() {
+        Vec::new()
+    } else {
         let (root, dir, saved, extra, cases) = (paths.root.clone(), suite.dir.clone(), saved.repos.clone(), extra_repos.to_vec(), cases.clone());
         tokio::task::spawn_blocking(move || resume_repos(&root, &dir, &saved, &extra, &cases)).await.map_err(|error| error.to_string())??
     };
@@ -352,7 +372,7 @@ pub(crate) async fn resume<D: Driver>(
     // Antes de ler os eventos e de fechar qualquer sessão: outro processo na mesma rodada é recusado.
     let lock = RunLock::acquire(&paths.run_dir())?;
     let events = record::read_events(&paths.events_file()).map_err(|error| format!("{}: {error}", paths.events_file().display()))?;
-    let (commit, dirty) = runner::suite_commit(&suite.dir).await;
+    let (commit, dirty) = if saved.duel.is_some() { (None, false) } else { runner::suite_commit(&suite.dir).await };
     if saved.prepared && commit != saved.suite_commit {
         eprintln!("hangar-server bench: aviso: a suíte mudou de commit desde o começo da rodada ({:?} → {commit:?})", saved.suite_commit);
     }
@@ -380,6 +400,7 @@ pub(crate) async fn resume<D: Driver>(
         timing: setup.timing,
         pricing: setup.pricing.clone(),
         isolation,
+        duel: saved.duel,
     });
     let leftovers = runner::close_leftovers(driver, &plan, &events).await;
     let mut skip = events.recorded.clone();

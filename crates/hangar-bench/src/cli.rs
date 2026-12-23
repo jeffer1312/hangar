@@ -478,6 +478,9 @@ fn show_report(run_id: &str, json: bool) -> ExitCode {
         Ok(loaded) => loaded,
         Err(message) => return fail(&message),
     };
+    if record::is_duel(&run) {
+        return fail(&format!("{run_id} é um duelo de layout e não tem nota; veja-o no app"));
+    }
     for line in &unreadable {
         eprintln!("hangar-server bench: aviso: registro fora do placar: {line}");
     }

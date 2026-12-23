@@ -13,6 +13,8 @@ use tokio::task::JoinSet;
 
 use crate::copy::{self, PreparedCopy};
 use crate::driver::{self, BenchEnv, Closed, Driver, DriverError, OpenSpec};
+use crate::duel::asks::{self, Ask};
+use crate::duel::page::{self, PageError};
 use crate::error::ExecError;
 use crate::grade;
 use crate::junit::Results;
@@ -70,6 +72,8 @@ pub(crate) struct Plan {
     pub timing: Timing,
     pub pricing: Arc<Pricing>,
     pub isolation: RunIsolation,
+    /// Os pedidos do duelo de layout, na ordem de `cases`; `None` na rodada de testes.
+    pub duel: Option<Vec<Ask>>,
 }
 
 /// O envelope de leitura da rodada.
@@ -342,6 +346,12 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
         if !recorded && !all_closed {
             out.blocked.insert(exec.id.clone());
         }
+        if recorded
+            && all_closed
+            && let Err(error) = collect_late(plan, &exec.id)
+        {
+            emit("failed", &exec.id, json!({"phase": "page", "error": error}));
+        }
         // A execução registrada tinha guardado a cópia só porque a sessão podia seguir mexendo nela.
         if recorded && all_closed && !plan.keep_copies {
             let work = plan.paths.work_dir(&exec.id);
@@ -353,6 +363,14 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
     }
     out.events_lost = events.as_ref().map_or_else(|| unopened_lost.load(std::sync::atomic::Ordering::Relaxed), EventLog::lost);
     out
+}
+
+/// No duelo, a página da execução registrada antes de a sessão dela fechar.
+fn collect_late(plan: &Plan, exec_id: &str) -> Result<(), String> {
+    if plan.duel.is_none() {
+        return Ok(());
+    }
+    page::collect_late(&plan.paths.work_dir(exec_id).join("agent"), &plan.paths.exec_dir(exec_id))
 }
 
 /// Partidas seguidas que falharam para o competidor sair da fila: a primeira tem uma nova tentativa sozinha.
@@ -386,7 +404,8 @@ impl Streak {
 enum ExecEnd {
     Finished(ExecResult),
     /// O agente não iniciou: sem registro. `requeue` falso quando a sessão não fechou e a cópia ainda pode estar em uso.
-    NotStarted { reason: String, requeue: bool },
+    /// `pause`: tentar de novo sozinho não resolve (a conta no limite).
+    NotStarted { reason: String, requeue: bool, pause: bool },
 }
 
 /// Roda as execuções que não estão em `skip`. `interrupt` resolvido = Ctrl+C: as tarefas caem (os processos de
@@ -480,8 +499,8 @@ where
                             streaks[exec.competitor].restart();
                             result
                         }
-                        ExecEnd::NotStarted { reason, requeue } => {
-                            if streaks[exec.competitor].failed(launched) {
+                        ExecEnd::NotStarted { reason, requeue, pause } => {
+                            if streaks[exec.competitor].failed(launched) || pause {
                                 control.pause(id_of(&exec), &reason);
                             }
                             if requeue {
@@ -533,6 +552,11 @@ where
         shared.live().remove(&name);
         // A execução tinha guardado a pasta só porque a sessão podia seguir mexendo nela.
         let returned = locked(&shared.returned).contains(&exec);
+        if !returned
+            && let Err(error) = collect_late(&plan, &exec)
+        {
+            shared.events.emit("failed", &exec, json!({"phase": "page", "error": error}));
+        }
         let mut dirs = Vec::new();
         if locked(&shared.unconfirmed).contains(&name) && (returned || !plan.keep_copies) {
             dirs.push(plan.paths.work_dir(&exec));
@@ -824,7 +848,7 @@ async fn run_exec<D: Driver>(shared: Arc<Shared<D>>, exec: Exec) -> ExecEnd {
         cli_version: plan.versions.get(competitor.harness.as_str()).cloned().flatten(),
         ..EffectiveRecord::default()
     };
-    let mut run = ExecRun { shared: &shared, exec: &exec, case, competitor, exec_dir, work, record, keep_agent_copy: false, error: None, not_started: None };
+    let mut run = ExecRun { shared: &shared, exec: &exec, case, competitor, exec_dir, work, record, keep_agent_copy: false, error: None, not_started: None, limited: false };
     run.go().await;
     match run.not_started.take() {
         Some(reason) => run.give_back(reason).await,
@@ -845,6 +869,8 @@ struct ExecRun<'a, D> {
     error: Option<String>,
     /// O agente não iniciou: a execução volta para a fila sem registro.
     not_started: Option<String>,
+    /// O `not_started` é da conta no limite.
+    limited: bool,
 }
 
 impl<D: Driver> ExecRun<'_, D> {
@@ -882,6 +908,9 @@ impl<D: Driver> ExecRun<'_, D> {
             let error = copy::io_error(&self.exec_dir, source);
             return self.fail("reset", "setup_error", &error);
         }
+        if let Some(asks) = &plan.duel {
+            return self.go_page(&asks[self.exec.case]).await;
+        }
         let Some(clone) = plan.repos.iter().find(|(name, _)| *name == self.case.repo).map(|(_, clone)| clone.clone()) else {
             return self.fail("copy", "setup_error", &ExecError::MissingRepo { repo: self.case.repo.clone() });
         };
@@ -915,6 +944,61 @@ impl<D: Driver> ExecRun<'_, D> {
         };
         self.record.status = status;
         self.grade(&clone, &agent, &mut setup_time).await;
+        self.read_usage_and_leaks().await;
+    }
+
+    /// A execução do duelo: a cópia nasce vazia e não há nota; vale a página que o agente deixou, mesmo parando no meio.
+    async fn go_page(&mut self, ask: &Ask) {
+        let agent = match copy::prepare_empty(&self.work.join("agent")).await {
+            Ok(agent) => agent,
+            Err(error) => return self.fail("copy", "setup_error", &error),
+        };
+        self.record.base_sha = Some(agent.base_sha.clone());
+        self.emit("copy_ready", json!({"base_sha": agent.base_sha, "copy": agent.dir}));
+        let prompt = asks::compose(ask);
+        let prompt_file = self.exec_dir.join("prompt.md");
+        if let Err(source) = std::fs::write(&prompt_file, &prompt) {
+            return self.fail("prompt", "setup_error", &copy::io_error(&prompt_file, source));
+        }
+
+        let Some(end) = self.agent(&agent, &prompt).await else { return };
+
+        let status = end.graded_status().unwrap_or(if matches!(end, AgentEnd::Limited(_)) { "account_limit" } else { "agent_error" });
+        let collected = if self.keep_agent_copy {
+            Err(PageError::Unclosed)
+        } else {
+            let (from, to) = (agent.dir, self.exec_dir.clone());
+            match tokio::task::spawn_blocking(move || page::collect(&from, &to)).await {
+                Ok(collected) => collected,
+                Err(error) => Err(PageError::Io(copy::io_error(&self.exec_dir, std::io::Error::other(error)))),
+            }
+        };
+        match collected {
+            Ok(artifact) => {
+                self.record.status = status;
+                self.record.artifact = Some(artifact);
+            }
+            Err(error) => {
+                if let AgentEnd::Limited(reset) = end {
+                    self.emit("failed", json!({"phase": "page", "error": error.to_string()}));
+                    let reset = reset.map_or_else(String::new, |reset| format!("; renova: {reset}"));
+                    self.not_started = Some(format!("a conta chegou ao limite de uso{reset}"));
+                    self.limited = true;
+                    return;
+                }
+                let (failed_as, reason) = error.outcome(status);
+                // O erro do agente explica mais que a página que falta por causa dele.
+                let agent_error = self.error.take();
+                self.fail("page", failed_as, &error);
+                if agent_error.is_some() {
+                    self.error = agent_error;
+                }
+                self.record.invalid_reason = reason.map(str::to_owned);
+                if matches!(error, PageError::Unclosed) {
+                    self.record.pending_status = Some(status);
+                }
+            }
+        }
         self.read_usage_and_leaks().await;
     }
 
@@ -1240,7 +1324,7 @@ impl<D: Driver> ExecRun<'_, D> {
         }
         // Por último: um evento depois dele abriria outra tentativa na leitura do andamento.
         self.emit("start_failed", json!({"error": reason, "spent": spent, "usd": usd, "partial": partial}));
-        ExecEnd::NotStarted { reason, requeue: !self.keep_agent_copy }
+        ExecEnd::NotStarted { reason, requeue: !self.keep_agent_copy, pause: self.limited }
     }
 
     /// Grava o registro e apaga as cópias (a do agente só depois de a sessão fechar).
@@ -1386,6 +1470,8 @@ pub(crate) mod tests {
         pub(crate) refusals: Mutex<BTreeMap<String, usize>>,
         /// As respostas de `GET /api/cotas`, em ordem; acabaram, o servidor não responde.
         pub(crate) quotas: Mutex<VecDeque<Result<Value, DriverError>>>,
+        /// O que cada abertura achou na pasta do agente.
+        pub(crate) found_in_cwd: Mutex<Vec<Vec<String>>>,
     }
 
     impl FakeDriver {
@@ -1440,6 +1526,8 @@ pub(crate) mod tests {
     impl Driver for FakeDriver {
         async fn open(&self, body: Value) -> Result<Opened, DriverError> {
             self.opened.lock().unwrap().push(body.clone());
+            let found = std::fs::read_dir(body["cwd"].as_str().unwrap_or_default()).into_iter().flatten().flatten();
+            self.found_in_cwd.lock().unwrap().push(found.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect());
             let name = body["name"].as_str().unwrap().to_owned();
             if let Some(left) = self.refusals.lock().unwrap().get_mut(body["model"].as_str().unwrap()).filter(|left| **left > 0) {
                 *left -= 1;
@@ -1480,6 +1568,10 @@ pub(crate) mod tests {
                     self.hang_listed_twice.notify_one();
                 }
                 let mut row = Row { name: name.clone(), state: "working".into(), jsonl: (!session.jsonl.is_empty()).then(|| session.jsonl.clone()), ..Row::default() };
+                // Os modelos `page…` criam a página do duelo e terminam de jeitos diferentes.
+                if session.model.starts_with("page") && session.polls == 2 {
+                    std::fs::write(session.cwd.join("index.html"), "<!doctype html><title>pronta</title>").unwrap();
+                }
                 match (session.model.as_str(), session.polls) {
                     ("vanish", _) => continue,
                     // Parada desde a abertura: nunca trabalha nem responde.
@@ -1491,7 +1583,11 @@ pub(crate) mod tests {
                     }
                     ("hang", _) | (_, 1) => {}
                     ("ask", _) => row.state = "awaiting_input".into(),
-                    ("limit", _) => {
+                    ("page_dead", _) => {
+                        row.state = "dead".into();
+                        row.last_reply_at = Some(1.0);
+                    }
+                    ("limit" | "page_limit", _) => {
                         row.state = "idle".into();
                         row.limited = true;
                         row.limit_reset = Some("18h".into());
@@ -1571,6 +1667,7 @@ pub(crate) mod tests {
             timing: FAST,
             pricing: Arc::new(Pricing::load(&toy.root.path().join("pricing"))),
             isolation: RunIsolation::default(),
+            duel: None,
         })
     }
 

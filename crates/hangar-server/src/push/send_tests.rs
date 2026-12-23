@@ -138,7 +138,7 @@ fn the_assistant_push_opens_the_message_with_the_subscription_server() {
 #[test]
 fn the_bench_push_names_the_run_for_the_app() {
     let end = |state: hangar_bench::Phase, headline: Option<hangar_bench::Headline>, error: Option<&str>| hangar_bench::Finished {
-        run_id: "r-1".into(), state, headline, error: error.map(str::to_owned), serial: 1,
+        run_id: "r-1".into(), kind: None, state, headline, error: error.map(str::to_owned), serial: 1,
     };
     let tie = hangar_bench::Headline::Tie { a: "A".into(), b: "B".into(), points: 2.0, margin: Some(5.0) };
     let done = Outgoing::bench("casa".into(), end(hangar_bench::Phase::Done, Some(tie), None));
