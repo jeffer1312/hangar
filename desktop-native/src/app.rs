@@ -4975,6 +4975,8 @@ impl Hangar {
                 let tasks_on_bar = self.trailing_active_tasks().is_some();
                 self.chat.update_state(state);
                 let tasks_moved = tasks_on_bar != self.trailing_active_tasks().is_some();
+                // A resposta final de um turno automático sai do painel de coordenação para a conversa.
+                let pages_turned = self.conversation.set_turn_running(self.chat.state.state == "working") || pages_turned;
                 let rebuilt_rows = pages_turned || native_changed || stalled_changed;
                 if let Some(text) = finished_text {
                     self.chat.turn_done = Some(text);
@@ -6537,6 +6539,7 @@ impl Hangar {
             HashSet::new()
         };
         self.conversation.set_known_children(known_children);
+        self.conversation.set_turn_running(self.chat.state.state == "working");
         let had_activity = self.has_activity();
         let delta = self.conversation.update(
             &self.chat.events,

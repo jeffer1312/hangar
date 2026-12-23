@@ -289,6 +289,20 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if options.headless == "true" && !matches!(options.provider.as_str(), "" | "claude" | "codex" | "antigravity" | "opencode") {
         return fail(err, &format!("erro: --headless só vale com provider claude, codex, antigravity ou opencode (veio: {})", options.provider), 2);
     }
+    // Com --machine quem procura a conta é o servidor daqui, na lista da máquina pedida: vai o nome, nunca a pasta desta máquina.
+    let machine = options.machine.as_str();
+    let mut elsewhere = !matches!(machine, "" | "auto") && !machine.eq_ignore_ascii_case("local") && machine != cx.settings.server_id;
+    // O id que o Connect dá a esta máquina não está no `.env`: só o servidor sabe.
+    if elsewhere && options.account == "auto" {
+        let facts = cx.api(&endpoint, "GET", "/api/placement/facts", None, &mut std::io::sink()).ok().and_then(|body| parse(&body));
+        elsewhere = facts.is_none_or(|facts| facts["server_id"] != machine);
+    }
+    if elsewhere && !options.account.is_empty() {
+        if options.account == "auto" {
+            return fail(err, &format!("erro: --conta auto lê a cota desta máquina; para {m}, use --conta <nome> ou {m}::<nome> sem --link", m = options.machine), 2);
+        }
+        options.config_dir.clone_from(&options.account);
+    }
     // Sem conta com leitura de cota, para aqui em vez de cair calado na padrão (talvez a esgotada).
     if options.account == "auto" {
         let Ok(suggestion) = cx.api(&endpoint, "GET", "/api/cotas/sugestao", None, err) else {
@@ -421,8 +435,7 @@ fn default_provider(cx: &Ctx, endpoint: &Endpoint, err: &mut dyn Write) -> Resul
     Ok("claude".into())
 }
 
-/// A conta de lá pelo caminho, rótulo, nome da pasta ou `.claude-<nome>`: a primeira linha que bate,
-/// a mesma regra do `remote_account` do MCP.
+/// A conta de lá pelo caminho, rótulo, nome da pasta ou `.claude-<nome>`: a primeira linha que bate.
 fn remote_account(cx: &Ctx, endpoint: &Endpoint, remote: &str, account: &str, err: &mut dyn Write) -> Result<String, u8> {
     let Ok(body) = cx.api(endpoint, "GET", "/api/claude-configs", None, err) else { return Err(1) };
     let Some(Value::Array(configs)) = parse(&body) else { return Err(crate::unreadable(err, "/api/claude-configs")) };

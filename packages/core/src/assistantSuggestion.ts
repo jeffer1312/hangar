@@ -58,7 +58,8 @@ export const assistantSessionName = (choice: Pick<AssistantLaunch, 'cwd'>, taken
   uniqueSessionName(folderLabel(choice.cwd) || 'sessao', new Set(taken));
 
 /** O corpo do `POST /api/sessions` do Iniciar, no servidor dono do Assistente. `ownMachine`: o id dessa máquina; escolher ela
- * (ou `null`) não manda `machine`. Conta automática não manda conta: o servidor escolhe a de mais folga. Esforço só vai ao
+ * (ou `null`) não manda `machine`. Conta automática não manda conta: o servidor escolhe a de mais folga. A padrão do
+ * Antigravity escolhida noutra máquina vai como `default`: omitida, lá abriria a primeira da ordem do dono. Esforço só vai ao
  * agente que tem nível (o Kimi não tem). */
 export function buildQuickCreateBody(card: AssistantTaskCard, choice: AssistantLaunch, opts: { name: string; ownMachine?: string | null }): CreateSessionBody {
   const provider = asProvider(clean(choice.provider));
@@ -67,6 +68,7 @@ export function buildQuickCreateBody(card: AssistantTaskCard, choice: AssistantL
   const effort = clean(choice.effort);
   const account = clean(choice.account);
   const agent = provider ?? 'claude';
+  const elsewhere = !!machine && machine !== opts.ownMachine;
   return {
     name: opts.name,
     initial_prompt: assistantTaskPrompt(card),
@@ -76,8 +78,8 @@ export function buildQuickCreateBody(card: AssistantTaskCard, choice: AssistantL
     ...(effort && (agent === 'codex' || agent === 'antigravity' || agent === 'opencode' || EFFORT_LEVELS[agent]) ? { effort } : {}),
     ...(account && agent === 'claude' ? { config_dir: account } : {}),
     ...(account && agent === 'codex' ? { codex_account: account } : {}),
-    ...(account && agent === 'antigravity' && account !== 'default' ? { config_dir: account } : {}),
-    ...(machine && machine !== opts.ownMachine ? { machine } : {}),
+    ...(account && agent === 'antigravity' && (elsewhere || account !== 'default') ? { config_dir: account } : {}),
+    ...(elsewhere ? { machine } : {}),
   };
 }
 

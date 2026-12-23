@@ -32,7 +32,7 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { collectKnownCoordinationChildren, currentTool, currentToolLabel, directChat, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, linkedChildrenForParent, needsCoordPrefixBuffer, pendingTool, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { collectKnownCoordinationChildren, currentTool, currentToolLabel, directChat, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, midTurn, linkedChildrenForParent, needsCoordPrefixBuffer, pendingTool, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
 import { useShallow } from 'zustand/shallow';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
@@ -227,17 +227,40 @@ export function MessageList({
     () => (filterChildChatter ? [...knownChildren].sort().join('\0') : ''),
     [filterChildChatter, knownChildren],
   );
-  const coordProjectionRef = useRef<{ filter: boolean; internal: boolean; childrenKey: string; baseRev: number | undefined; rev: number }>({
+  const turnRunning = stateEvent?.state === 'working';
+  const turn = useMemo(
+    () => (filterChildChatter ? midTurn(events, knownChildren, turnRunning) : null),
+    [events, eventsRevision, filterChildChatter, knownChildrenKey, turnRunning],
+  );
+  const automaticTurn = turnRunning && !!turn?.automatic;
+  const visiblePreview = !showInternal && rawPreview
+    && ((filterChildChatter ? isCoordOnlyReply : isInternalCoordReply)(rawPreview) || needsCoordPrefixBuffer(rawPreview) || automaticTurn)
+    ? ''
+    : rawPreview;
+  const dropInternal = useRef(internalReplyFilter());
+  const filteredEvents = useMemo(
+    () => {
+      if (filterChildChatter) return events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren) && !turn?.texts.has(ev));
+      return showInternal ? events : dropInternal.current(events, eventsRevision);
+    },
+    [events, eventsRevision, filterChildChatter, showInternal, knownChildrenKey, turn],
+  );
+  const coordProjectionRef = useRef<{ filter: boolean; internal: boolean; childrenKey: string; shown: readonly ChatEvent[]; baseRev: number | undefined; rev: number }>({
     filter: filterChildChatter,
     internal: showInternal,
     childrenKey: knownChildrenKey,
+    shown: filteredEvents,
     baseRev: eventsRevision,
     rev: 1,
   });
   let projectionRevision: number | undefined;
   if (eventsRevision !== undefined) {
     const cur = coordProjectionRef.current;
-    if (cur.filter !== filterChildChatter || cur.internal !== showInternal || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision) {
+    // O texto que se revelou do meio do turno, ou a resposta final que voltou, muda a lista antes do fim dela.
+    const kept = !filterChildChatter || cur.shown === filteredEvents
+      || (cur.shown.length <= filteredEvents.length && cur.shown.every((ev, i) => ev === filteredEvents[i]));
+    cur.shown = filteredEvents;
+    if (cur.filter !== filterChildChatter || cur.internal !== showInternal || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision || !kept) {
       cur.filter = filterChildChatter;
       cur.internal = showInternal;
       cur.childrenKey = knownChildrenKey;
@@ -246,18 +269,6 @@ export function MessageList({
     }
     projectionRevision = cur.rev;
   }
-  const visiblePreview = !showInternal && rawPreview
-    && ((filterChildChatter ? isCoordOnlyReply : isInternalCoordReply)(rawPreview) || needsCoordPrefixBuffer(rawPreview))
-    ? ''
-    : rawPreview;
-  const dropInternal = useRef(internalReplyFilter());
-  const filteredEvents = useMemo(
-    () => {
-      if (filterChildChatter) return events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren));
-      return showInternal ? events : dropInternal.current(events, eventsRevision);
-    },
-    [events, eventsRevision, filterChildChatter, showInternal, knownChildrenKey],
-  );
   const detail = useRef<ToolDetailHandle>(null);
   const pref = useAparencia((s) => s.pensamentoTools);
   const look = useAparencia((s) => s.ferramentas);
@@ -767,6 +778,8 @@ export function MessageList({
         sessionName={sessionName}
         events={events}
         preview={rawPreview}
+        running={turnRunning}
+        automaticTurn={automaticTurn}
         bottomInset={bottomInset}
         onHeight={setCoordPillH}
         hasRightFloating={longeDoFim || Boolean(floating)}
