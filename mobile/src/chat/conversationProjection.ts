@@ -1,10 +1,12 @@
 import {
-  agruparConversa, entraNoPensamento, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
+  agruparConversa, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
   isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, type ChatEvent, type PensamentoTools, type QueuePanel, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
-export type MessageRow = ConversationRow & {
+/** Subagentes lançados juntos, depois que o último termina: uma linha só. */
+export type AgentsRow = { type: 'agents'; id: string; parts: ChatEvent[] };
+export type MessageRow = (ConversationRow | AgentsRow) & {
   dayTs?: number;
   summary?: FoldSummary;
   resultOf?: (ev: ChatEvent) => ChatEvent | null;
@@ -40,7 +42,6 @@ export interface ConversationProjection {
   tools: Map<string, ChatEvent[]>;
   toolRows: Map<ChatEvent, number>;
   eventRows: Map<string, number>;
-  starts: Map<string, number | null>;
   group: GroupState;
   lastDay: string;
   lastSent: number | null;
@@ -50,6 +51,8 @@ export interface ConversationProjection {
   lastAnchor: string | null;
   seenIds: Set<string>;
   duplicateIds: boolean;
+  /** Chamadas que esperam fora da conversa: o lote delas ainda tem alguém rodando. */
+  held: ChatEvent[];
 }
 
 const isTask = (ev: ChatEvent) => ev.kind === 'tool_use' && (ev.tool_name === 'TaskCreate' || ev.tool_name === 'TaskUpdate' || ev.tool_name === 'TodoWrite');
@@ -79,6 +82,44 @@ function activeTasksSlot(rows: readonly MessageRow[]): number {
 }
 const visible = (ev: ChatEvent) => ev.kind === 'user_msg' ? !!ev.text || !!ev.image_count : ev.kind !== 'assistant_msg' || !!ev.text;
 const resultOf = (results: Map<string, ChatEvent>) => (ev: ChatEvent) => results.get(ev.tool_use_id ?? '') ?? null;
+const inQueuePanel = (ev: ChatEvent, input: ProjectionInput) => !!input.queuePanel && hiddenByQueuePanel(ev, input.queuePanel);
+const isAgentCall = (ev: ChatEvent) => ev.kind === 'tool_use' && !!ev.tool_use_id
+  && (ev.tool_name === 'Agent' || ev.tool_name === 'AgentSwarm' || isCodexAgentSpawn(ev.tool_name ?? ''));
+
+/** O lote de cada subagente, pelo id do primeiro evento dele: qualquer coisa que aparece entre dois os separa. */
+function agentBatches(input: ProjectionInput) {
+  const first = new Map<string, string>();
+  const size = new Map<string, number>();
+  let open: string | null = null;
+  for (let i = 0; i < input.events.length; i++) {
+    const ev = input.events[i];
+    if (ev.kind === 'tool_result') continue;
+    if (isAgentCall(ev)) {
+      if (first.has(ev.tool_use_id!)) continue;
+      open ??= ev.id;
+      first.set(ev.tool_use_id!, open);
+      size.set(open, (size.get(open) ?? 0) + 1);
+    } else if (ev.kind === 'tool_use' || (visible(ev) && !inQueuePanel(ev, input))) open = null;
+  }
+  const running = new Set([...input.running].flatMap((id) => first.get(id) ?? []));
+  const groupOf = (ev: ChatEvent) => first.get(ev.tool_use_id ?? '');
+  return {
+    /** O lote de dois ou mais em que a chamada entra. */
+    batchOf: (ev: ChatEvent) => { const group = groupOf(ev); return group && size.get(group)! > 1 ? group : undefined; },
+    /** O lote inteiro espera quem ainda roda, para o grupo não aparecer em dois lugares. */
+    isHeld: (ev: ChatEvent) => {
+      if (ev.kind !== 'tool_use') return false;
+      const group = groupOf(ev);
+      return group ? running.has(group) : input.running.has(ev.tool_use_id ?? '');
+    },
+  };
+}
+/** Põe a chamada na linha do lote dela, que é a última ou nasce agora. */
+function pushToBatch(rows: MessageRow[], batch: string, ev: ChatEvent) {
+  const last = rows[rows.length - 1];
+  if (last?.type !== 'agents' || last.id !== `a-${batch}`) rows.push({ type: 'agents', id: `a-${batch}`, parts: [ev] });
+  else if (!last.parts.some((part) => part.tool_use_id === ev.tool_use_id)) last.parts.push(ev);
+}
 const emptyGroup = (): GroupState => ({ mode: null, count: 0, first: '' });
 
 function configKey(input: ProjectionInput): string {
@@ -92,6 +133,7 @@ function sameRow(a: MessageRow, b: MessageRow, results: Map<string, ChatEvent>, 
   if (a.type === 'tasks') return b.type === 'tasks' && a.tasks === b.tasks;
   if (a.type === 'page') return b.type === 'page' && a.ev === b.ev
     && results.get(a.ev.tool_use_id ?? '') === before.get(a.ev.tool_use_id ?? '');
+  if (a.type === 'agents') return b.type === 'agents' && a.parts.length === b.parts.length && a.parts.every((ev, i) => ev === b.parts[i]);
   return b.type === 'fold' && a.source === b.source && a.parts.length === b.parts.length
     && a.parts.every((ev, i) => ev === b.parts[i]
       && results.get(ev.tool_use_id ?? '') === before.get(ev.tool_use_id ?? ''));
@@ -104,19 +146,22 @@ export function projectConversation(before: ConversationProjection | null, input
   const config = configKey(input);
   if (before && before.events === input.events && before.revision === input.eventsRevision && before.config === config) return before;
   const append = !!before && before.config === config && input.eventsRevision !== undefined
-    && before.revision === input.eventsRevision && input.events.length >= before.events.length;
+    && before.revision === input.eventsRevision && input.events.length >= before.events.length
+    // Subagente novo pode entrar no lote de um que já virou linha.
+    && !input.events.slice(before.events.length).some(isAgentCall);
   if (append && before.events.length === input.events.length) return { ...before, events: input.events };
   const start = append ? before.events.length : 0;
   // Só os recipientes são copiados: eventos e linhas já publicados nunca são alterados.
   const next: ConversationProjection = append ? {
     ...before, events: input.events, rows: before.rows.slice(), group: { ...before.group },
     results: new Map(before.results), tools: new Map(before.tools), toolRows: new Map(before.toolRows),
-    eventRows: new Map(before.eventRows), starts: new Map(before.starts), taskEvents: before.taskEvents.slice(), seenIds: new Set(before.seenIds),
+    eventRows: new Map(before.eventRows), taskEvents: before.taskEvents.slice(), seenIds: new Set(before.seenIds),
   } : {
     events: input.events, revision: input.eventsRevision, config, rows: [], data: [], results: new Map(),
-    tools: new Map(), toolRows: new Map(), eventRows: new Map(), starts: new Map(), group: emptyGroup(),
-    lastDay: '', lastSent: null, taskEvents: [], tasks: [], taskAnchor: null, lastAnchor: null, seenIds: new Set(), duplicateIds: false,
+    tools: new Map(), toolRows: new Map(), eventRows: new Map(), group: emptyGroup(),
+    lastDay: '', lastSent: null, taskEvents: [], tasks: [], taskAnchor: null, lastAnchor: null, seenIds: new Set(), duplicateIds: false, held: [],
   };
+  const batches = append ? null : agentBatches(input);
   const { rows } = next;
   const changedResults = new Set<string>();
   let tasksChanged = !append;
@@ -176,24 +221,32 @@ export function projectConversation(before: ConversationProjection | null, input
     if (kind === 'tool_use' && ev.tool_use_id) {
       const id = ev.tool_use_id;
       next.tools.set(id, [...(next.tools.get(id) ?? []), ev]);
-      if (!next.starts.has(id)) next.starts.set(id, ev.ts ? ev.ts * 1000 : null);
     }
     if (isTask(ev)) {
       next.taskEvents.push(ev);
       next.taskAnchor = next.lastAnchor;
       tasksChanged = true;
     } else next.lastAnchor = ev.id;
+    if (batches?.isHeld(ev)) {
+      if (!next.held.some((held) => held.tool_use_id === ev.tool_use_id)) next.held.push(ev);
+      continue;
+    }
     if (!visible(ev) || (input.tasksEnabled && isTask(ev))
       || (kind === 'tool_use' && input.running.has(ev.tool_use_id ?? ''))
-      || (input.queuePanel && hiddenByQueuePanel(ev, input.queuePanel))) continue;
+      || inQueuePanel(ev, input)) continue;
+    const batch = batches?.batchOf(ev);
     const g = next.group;
-    if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use'
+    if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use' && !batch
       && !isHtmlRenderTool(ev.tool_name) && entraNoPensamento(input.pref, ev.tool_name))) {
       const extend = g.mode === 'thought';
       addFold(ev, extend ? `p-${g.first}` : `p-${ev.id}`, 'pensamento', extend);
       if (!extend) g.first = ev.id;
       g.mode = 'thought';
       g.count = 0;
+    } else if (batch) {
+      next.group = emptyGroup();
+      pushToBatch(rows, batch, ev);
+      remember(ev, rows.length - 1);
     } else if (kind === 'tool_use' && ev.tool_name !== 'Agent' && !isHtmlRenderTool(ev.tool_name)) {
       const extend = g.mode === 'run';
       if (!extend) { g.first = ev.id; g.count = 0; }
@@ -268,23 +321,35 @@ export function projectConversation(before: ConversationProjection | null, input
     }
     next.toolRows.clear(); next.eventRows.clear();
     rows.forEach((row, i) => {
-      if (row.type === 'fold') row.parts.forEach((ev) => remember(ev, i));
+      if (row.type === 'fold' || row.type === 'agents') row.parts.forEach((ev) => remember(ev, i));
       else if (row.type === 'event' || row.type === 'page') remember(row.ev, i);
     });
   }
   if (normalizeKeys) {
     const days = new Map(rows.flatMap((r) => r.type === 'event' ? [[r.ev, r.dayTs] as const] : []));
-    const visibleEvents = input.events.filter((ev) => visible(ev) && !(input.tasksEnabled && isTask(ev))
-      && !(ev.kind === 'tool_use' && input.running.has(ev.tool_use_id ?? ''))
-      && !(input.queuePanel && hiddenByQueuePanel(ev, input.queuePanel)));
-    const normalized = foldConversation(agruparConversa(visibleEvents, { entraNoPensamento: (name) => entraNoPensamento(input.pref, name), groupMin }), input.merge, pageOf);
+    const visibleEvents = input.events.filter((ev) => ev.kind !== 'tool_result' && visible(ev) && !(input.tasksEnabled && isTask(ev))
+      && !(ev.kind === 'tool_use' && (input.running.has(ev.tool_use_id ?? '') || next.held.some((held) => held.tool_use_id === ev.tool_use_id)))
+      && !inQueuePanel(ev, input));
+    const { batchOf } = batches ?? agentBatches(input);
+    // Um aviso guarda o lugar de cada lote: as chaves se desempatam na conversa inteira, de uma vez.
+    const lots: MessageRow[] = [];
+    const placed = visibleEvents.flatMap((ev): ChatEvent[] => {
+      const batch = batchOf(ev);
+      if (!batch) return [ev];
+      const known = lots.length;
+      pushToBatch(lots, batch, ev);
+      return lots.length > known ? [{ id: `a-${batch}`, kind: 'notice' }] : [];
+    });
+    const lotOf = new Map(lots.map((row) => [row.id, row]));
+    const normalized = foldConversation(agruparConversa(placed, { entraNoPensamento: (name) => entraNoPensamento(input.pref, name), groupMin }), input.merge, pageOf)
+      .map((r): MessageRow => (r.type === 'event' && r.ev.kind === 'notice' && lotOf.get(r.ev.id)) || r);
     rows.splice(0, rows.length, ...normalized.map((r) => ({ ...r,
       ...(r.type === 'event' && r.ev.orq && { dayTs: days.get(r.ev) }),
       ...(r.type === 'fold' && { summary: appendFoldSummary(undefined, r.parts, resultOf(next.results)), resultOf: resultOf(next.results) }),
     })));
     next.toolRows.clear(); next.eventRows.clear();
     rows.forEach((row, i) => {
-      if (row.type === 'fold') row.parts.forEach((ev) => remember(ev, i));
+      if (row.type === 'fold' || row.type === 'agents') row.parts.forEach((ev) => remember(ev, i));
       else if (row.type === 'event' || row.type === 'page') remember(row.ev, i);
     });
   }
@@ -299,6 +364,7 @@ export function projectConversation(before: ConversationProjection | null, input
       const previous = old.get(rows[i].id);
       if (previous && sameRow(rows[i], previous, next.results, before.results)) rows[i] = previous;
     }
+    if (before.held.length === next.held.length && before.held.every((held, i) => held === next.held[i])) next.held = before.held;
   }
   next.data = rows;
   if (input.tasksEnabled && next.tasks.length) {

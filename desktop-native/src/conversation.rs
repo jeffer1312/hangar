@@ -10,6 +10,8 @@ pub enum Item {
     Event(usize),
     Tool(Tool),
     Group { id: String, tools: Vec<Tool> },
+    /// Subagentes lançados juntos, depois que o último termina.
+    Agents { id: String, tools: Vec<Tool> },
     Thinking { id: String, parts: Vec<usize> },
     Orphan(usize),
     /// Bloco de progresso da lista de tarefas, no lugar da última chamada TaskCreate/TaskUpdate.
@@ -67,7 +69,7 @@ impl Item {
     pub fn id(&self, events: &[ChatEvent]) -> String {
         match self {
             Item::Event(i) | Item::Orphan(i) | Item::Tool(Tool { call: i, .. }) => events[*i].id.clone(),
-            Item::Group { id, .. } | Item::Thinking { id, .. } | Item::Tasks { id, .. } => id.clone(),
+            Item::Group { id, .. } | Item::Agents { id, .. } | Item::Thinking { id, .. } | Item::Tasks { id, .. } => id.clone(),
         }
     }
 }
@@ -285,9 +287,66 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
     build_with_children(events, view, pinned, &HashSet::new())
 }
 
+/// Com a cápsula ligada, o pensamento vazio não aparece em estilo nenhum.
+fn dropped_thinking(event: &ChatEvent, view: View) -> bool {
+    view.thinking_capsule && event.kind == "thinking" && !event.is_progress_update() && !is_visible_thinking(event)
+}
+
+/// O que separa dois subagentes em lotes diferentes: qualquer coisa que aparece entre eles.
+fn breaks_batch(event: &ChatEvent, hidden: bool, orphan: bool) -> bool {
+    match event.kind.as_str() {
+        "tool_use" => true,
+        "tool_result" => orphan && !tool_key(event).is_some_and(|key| key.starts_with("task:")),
+        _ => !hidden,
+    }
+}
+
+/// O lote de cada subagente: a chamada e a primeira do lote dela.
+#[derive(Default)]
+struct AgentBatches { first: HashMap<usize, usize>, open: Option<usize> }
+
+impl AgentBatches {
+    fn push(&mut self, i: usize, event: &ChatEvent, hidden: bool, orphan: bool) {
+        if event.kind == "tool_use" && is_agent_call(event.tool_name.as_deref()) {
+            let first = *self.open.get_or_insert(i);
+            self.first.insert(i, first);
+        } else if breaks_batch(event, hidden, orphan) { self.open = None; }
+    }
+
+    /// Os lotes com alguém rodando: esperam inteiros fora da conversa, para o grupo não aparecer em dois lugares.
+    fn held(&self, pinned: &HashSet<usize>) -> HashSet<usize> { pinned.iter().filter_map(|call| self.first.get(call).copied()).collect() }
+
+    fn is_held(&self, call: usize, held: &HashSet<usize>) -> bool { self.first.get(&call).is_some_and(|first| held.contains(first)) }
+
+    /// Põe o subagente no item do lote que ele continua; `false` quando ele abre um item próprio.
+    fn join(&self, last: Option<&mut Item>, tool: Tool, events: &[ChatEvent]) -> bool {
+        let Some(&first) = self.first.get(&tool.call).filter(|first| **first != tool.call) else { return false };
+        let same = |other: &Tool| self.first.get(&other.call) == Some(&first);
+        match last {
+            Some(Item::Agents { tools, .. }) if tools.first().is_some_and(same) => {
+                if tools.iter().all(|other| events[other.call].id != events[tool.call].id) { tools.push(tool); }
+                true
+            }
+            Some(item) => {
+                let Item::Tool(other) = item else { return false };
+                let other = *other;
+                if !same(&other) { return false; }
+                if events[other.call].id == events[tool.call].id { return true; }
+                *item = Item::Agents { id: format!("a-{}", events[other.call].id), tools: vec![other, tool] };
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 /// Variante de `build` que também oculta recados diretos sem etiqueta (`[de: <filha>] ...`) de filhas conhecidas.
 pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<usize>, known_children: &HashSet<String>) -> Vec<Item> {
     let (paired, orphans) = pair_results(events);
+    let hidden: Vec<bool> = events.iter().map(|event| hidden_message(event, view, known_children)).collect();
+    let mut batches = AgentBatches::default();
+    for (i, event) in events.iter().enumerate() { batches.push(i, event, hidden[i] || dropped_thinking(event, view), orphans.contains(&i)); }
+    let held = batches.held(pinned);
     let mut items = Vec::new();
     let mut run: Vec<Tool> = Vec::new();
     let mut thinking: Vec<usize> = Vec::new();
@@ -307,7 +366,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
         }
     };
     for (i, event) in events.iter().enumerate() {
-        if pinned.contains(&i) { continue; }
+        if pinned.contains(&i) || batches.is_held(i, &held) { continue; }
         match event.kind.as_str() {
             "tool_result" if !orphans.contains(&i) => continue,
             // Sinal sintético de fim de tarefa em segundo plano: não é saída de ferramenta.
@@ -333,7 +392,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
             _ => {}
         }
         // O que não aparece também não parte o grupo: sem isto, chamadas vizinhas na tela viravam uma linha cada.
-        if hidden_message(event, view, known_children) { continue; }
+        if hidden[i] { continue; }
         flush_thinking(&mut thinking, &mut items);
         if event.kind == "tool_use" {
             let tool = Tool { call: i, result: paired.get(&i).copied() };
@@ -341,7 +400,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
             // fechado o que ainda roda ficaria escondido. A página publicada fica fora pelo mesmo motivo.
             if is_agent_call(event.tool_name.as_deref()) || is_page_call(event.tool_name.as_deref()) {
                 flush_run(&mut run, &mut items);
-                items.push(Item::Tool(tool));
+                if !batches.join(items.last_mut(), tool, events) { items.push(Item::Tool(tool)); }
             } else { run.push(tool); }
             continue;
         }

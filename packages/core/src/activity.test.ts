@@ -29,6 +29,15 @@ describe('Agent lançado de dentro de um script do Code Mode', () => {
   });
 });
 
+it('pelo prompt, o subagente que já existia na hora da chamada é de outra execução', () => {
+  const at = Date.parse('2026-12-01T10:00:00Z') / 1000;
+  const subs = [{ agentId: 'a', prompt: 'mesma tarefa', startedAt: '2026-12-01T10:00:00Z' } as SubagentRun];
+  const match = (ts?: number, id = 'c') => matchAgentSubagent(subs, { id, prompt: 'mesma tarefa', ts })?.agentId;
+  expect([match(at - 1), match(at + 600), match()]).toEqual(['a', undefined, 'a']);
+  // A chamada de script leva a hora do fim do script.
+  expect(match(at + 600, 'toolu_cc_1')).toBe('a');
+});
+
 describe('subagentes nativos do Codex', () => {
   const spawn = (name = 'spawn_agent'): ChatEvent => ({ id: 'spawn', kind: 'tool_use', tool_name: name, tool_use_id: 'launch',
     tool_input: { task_name: 'review', agent_type: 'worker', message: `gAAAA${'x'.repeat(80)}` } });

@@ -310,10 +310,10 @@ impl Hangar {
         let since = timed.then(|| self.state_since(target, if working { "working" } else { "waiting" }));
         // O tempo é pintado fora da área guardada: a caixa reserva a largura dele.
         parts.put(ItemKind::WorkingTime, since.filter(|_| working).map(|at| div().w(px(AGO_WIDTH)).flex_shrink_0().h(px(14.))
-            .child(self.ago_slot(panes::Area::Nav, format!("row-working-{key}"), at, None, chrome::ElapsedLook::Ago { size: 10.5, color: theme::faint(), dot: false }))));
+            .child(self.ago_slot(panes::Area::Nav, format!("row-working-{key}"), at, None, chrome::ElapsedLook::Ago { size: 10.5, color: theme::faint() }))));
         parts.put(ItemKind::Waiting, since.filter(|_| waiting && !working).map(|at| div().flex_shrink_0().flex().items_center().gap(px(3.)).text_color(theme::waiting())
             .child(small("?".into(), theme::waiting())).child(div().w(px(AGO_WIDTH)).h(px(14.))
-            .child(self.ago_slot(panes::Area::Nav, format!("row-waiting-{key}"), at, None, chrome::ElapsedLook::Ago { size: 10.5, color: theme::waiting(), dot: false })))));
+            .child(self.ago_slot(panes::Area::Nav, format!("row-waiting-{key}"), at, None, chrome::ElapsedLook::Ago { size: 10.5, color: theme::waiting() })))));
         let kids = if shown(ItemKind::Children) { self.sessions_of(&target.server).iter().filter(|s| s.linked_by.as_deref() == Some(target.name.as_str())).count() } else { 0 };
         parts.put(ItemKind::Children, (kids > 0).then(|| small(tr("row_layout_children_n").replace("{n}", &kids.to_string()), theme::muted())));
         let ports: Vec<String> = session.ports.iter().take(2).map(|p| format!(":{}", p.port)).collect();

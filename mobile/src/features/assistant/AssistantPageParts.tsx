@@ -5,6 +5,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { superficie } from '../../theme/superficie';
+import { DisclosureChevron } from '../../ui/DisclosureChevron';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors, withAlpha } from '../config/colors';
@@ -178,16 +179,6 @@ export function Collapse({ open, children, style }: { open: boolean; children: R
   return <Animated.View style={[style, anim]}>{children}</Animated.View>;
 }
 
-/** Seta de abrir: aponta para a direita e gira para baixo quando aberto. */
-export function DisclosureChevron({ open, size = 13, color }: { open: boolean; size?: number; color?: string }) {
-  const p = usePalette();
-  const reduced = useReducedMotion();
-  const turn = useSharedValue(open ? 1 : 0);
-  useEffect(() => { turn.value = withTiming(open ? 1 : 0, { duration: reduced ? 0 : 150 }); }, [open, reduced, turn]);
-  const arrow = useAnimatedStyle(() => ({ transform: [{ rotate: `${90 * turn.value}deg` }] }));
-  return <Animated.View style={arrow}><Icon name="ChevronRight" size={size} color={color ?? p.sub} /></Animated.View>;
-}
-
 /** O `details` do mock: a seta gira e o conteúdo aparece embaixo. */
 export function Disclosure({ title, initial = false, children }: { title: string; initial?: boolean; children: ReactNode }) {
   const p = usePalette();
@@ -196,7 +187,7 @@ export function Disclosure({ title, initial = false, children }: { title: string
     <View style={[styles.details, { borderTopColor: p.line }]}>
       <Pressable onPress={() => { haptic.selection(); setOpen((v) => !v); }} accessibilityRole="button" accessibilityState={{ expanded: open }}
         accessibilityLabel={title} hitSlop={8} style={styles.summary}>
-        <DisclosureChevron open={open} />
+        <DisclosureChevron open={open} color={p.sub} />
         <Text style={[styles.summaryText, { color: p.sub }]}>{title}</Text>
       </Pressable>
       {open ? <Animated.View>{children}</Animated.View> : null}

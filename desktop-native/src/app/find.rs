@@ -85,7 +85,7 @@ pub(super) fn covers(item: &Item, ix: usize) -> bool {
     match item {
         Item::Event(i) | Item::Orphan(i) => *i == ix,
         Item::Tool(tool) => tool.call == ix || tool.result == Some(ix),
-        Item::Group { tools, .. } => tools.iter().any(|t| t.call == ix || t.result == Some(ix)),
+        Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().any(|t| t.call == ix || t.result == Some(ix)),
         Item::Thinking { parts, .. } => parts.contains(&ix),
         Item::Tasks { .. } => false,
     }

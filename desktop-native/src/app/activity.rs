@@ -114,6 +114,10 @@ pub(super) enum ActivityReply {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SubRun {
     agent_id: String, agent_type: Option<String>, prompt: Option<String>, calls: u64, last_tool: Option<String>,
+    /// As últimas ações: ferramenta e alvo, da mais velha para a mais nova.
+    recent: Vec<(String, String)>,
+    /// O último texto que ele escreveu.
+    last_text: String,
     /// `prompt_key` do prompt, feito na leitura: o desenho casa subagentes e Agents várias vezes por quadro.
     prompt_key: Option<String>,
     agent_path: Option<String>,
@@ -144,6 +148,11 @@ fn wall_seconds(at: &str) -> Option<f64> {
     chrono::DateTime::parse_from_rfc3339(at).ok().map(|at| at.timestamp_millis() as f64 / 1000.)
 }
 
+impl SubRun {
+    /// `failed` só diz o erro de API; o interrompido e o de sessão morta chegam só em `state`.
+    fn ended_in_failure(&self) -> bool { self.failed || self.state.as_deref() == Some("failed") }
+}
+
 fn parse_sub(item: &Value) -> Option<SubRun> {
     let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
     let prompt = text(item, "prompt");
@@ -163,6 +172,9 @@ fn parse_sub(item: &Value) -> Option<SubRun> {
         prompt,
         calls: item.get("toolCalls").and_then(Value::as_u64).unwrap_or(0),
         last_tool: item.get("recent").and_then(Value::as_array).and_then(|recent| recent.last()).and_then(|last| text(last, "name")),
+        recent: item.get("recent").and_then(Value::as_array).map(|recent| recent.iter()
+            .filter_map(|call| Some((text(call, "name")?, text(call, "target").unwrap_or_default()))).collect()).unwrap_or_default(),
+        last_text: text(item, "lastText").unwrap_or_default(),
         finished: item.get("finished").and_then(Value::as_bool).unwrap_or(false),
         unreadable: item.get("ilegivel").and_then(Value::as_bool).unwrap_or(false),
         tools: item.get("tools").and_then(Value::as_array).map(|tools| tools.iter()
@@ -230,14 +242,19 @@ fn agent_model(subs: &[SubRun], agent: &AgentRun, asked: Option<String>) -> Opti
 }
 
 fn match_sub<'a>(subs: &'a [SubRun], prompt: Option<&str>) -> Option<&'a SubRun> {
-    match_key(subs, &prompt_key(prompt?))
+    match_key(subs, &prompt_key(prompt?), None)
 }
 
-/// Como `match_sub`, com o prompt já em `prompt_key`.
-fn match_key<'a>(subs: &'a [SubRun], full: &str) -> Option<&'a SubRun> {
+/// Folga entre a hora da chamada e a do registro do subagente dela.
+const LAUNCH_SLACK_SECS: f64 = 30.;
+
+/// Como `match_sub`, com o prompt já em `prompt_key`. Subagente que já existia na hora da chamada (`launched`) é de
+/// outra execução com o mesmo prompt.
+fn match_key<'a>(subs: &'a [SubRun], full: &str, launched: Option<f64>) -> Option<&'a SubRun> {
     if full.is_empty() { return None; }
     let only = |test: &dyn Fn(&str) -> bool| {
-        let mut found = subs.iter().filter(|s| s.prompt_key.as_deref().is_some_and(test));
+        let mut found = subs.iter().filter(|s| s.prompt_key.as_deref().is_some_and(test)
+            && !s.started.zip(launched).is_some_and(|(started, launched)| started < launched - LAUNCH_SLACK_SECS));
         match (found.next(), found.next()) { (Some(sub), None) => Some(sub), _ => None }
     };
     only(&|key| key == full).or_else(|| {
@@ -249,7 +266,9 @@ fn match_key<'a>(subs: &'a [SubRun], full: &str) -> Option<&'a SubRun> {
 fn match_agent<'a>(subs: &'a [SubRun], agent: &AgentRun) -> Option<&'a SubRun> {
     if let Some(id) = &agent.agent_id { return subs.iter().find(|sub| &sub.agent_id == id); }
     if let Some(path) = &agent.agent_path { return subs.iter().find(|sub| sub.agent_path.as_ref() == Some(path)); }
-    agent.prompt_key.as_deref().and_then(|key| match_key(subs, key))
+    // A chamada de script só é gravada no fim dele: a hora dela não separa execuções.
+    let launched = agent.started_at.filter(|_| !crate::conversation::is_script_call(&agent.id));
+    agent.prompt_key.as_deref().and_then(|key| match_key(subs, key, launched))
 }
 
 fn agent_running(agent: &AgentRun, agents: &[AgentRun], subs: &[SubRun], now: f64) -> bool {
@@ -332,12 +351,12 @@ fn parent_of<'a>(agents: &'a [AgentRun], subs: &[SubRun], run: &SubRun) -> Optio
 /// pelo prompt, só quando um subagente sem dono e este Agent casam um com o outro e mais ninguém.
 fn agent_failed(agents: &[AgentRun], subs: &[SubRun], call: usize) -> bool {
     let Some(agent) = agents.iter().find(|a| a.call == call) else { return false };
-    if agent.agent_id.is_some() || agent.agent_path.is_some() { return match_agent(subs, agent).is_some_and(|sub| sub.failed); }
+    if agent.agent_id.is_some() || agent.agent_path.is_some() { return match_agent(subs, agent).is_some_and(SubRun::ended_in_failure); }
     let owned = |s: &SubRun| agents.iter().any(|a| (a.agent_id.is_some() || a.agent_path.is_some()) && match_agent(std::slice::from_ref(s), a).is_some());
     let mut candidates = subs.iter().filter(|s| !owned(s) && match_agent(std::slice::from_ref(*s), agent).is_some());
     let (Some(sub), None) = (candidates.next(), candidates.next()) else { return false };
     let claimants = agents.iter().filter(|a| a.agent_id.is_none() && a.agent_path.is_none() && match_agent(std::slice::from_ref(sub), a).is_some()).count();
-    claimants == 1 && sub.failed
+    claimants == 1 && sub.ended_in_failure()
 }
 
 /// Primeira linha útil do prompt (pula o cabeçalho de skill e títulos), até 90 caracteres.
@@ -1363,11 +1382,15 @@ pub(super) struct ActivityState {
     count_seq: u64,
     count_busy: bool,
     count_loaded: bool,
+    /// A última leitura da lista falhou.
+    count_failed: bool,
     count_again: bool,
     native_ids: HashSet<String>,
     /// A lista da mesma leitura da conta: o cartão Agent do pai sabe da falha do seu subagente sem a aba aberta.
     subs: Vec<SubRun>,
     count_timer: Option<Task<()>>,
+    /// O laço da gaveta Agentes aberta está de pé.
+    drawer_watched: bool,
     tabs: Vec<SubagentTab>,
     active_tab: Option<u64>,
     tab_seq: u64,
@@ -1385,7 +1408,7 @@ fn tab_after_close(active: Option<u64>, closed: u64, previous: Option<u64>, rema
 
 impl ActivityState {
     pub fn new(cx: &mut App) -> Self {
-        Self { view: cx.new(ActivityPanel::new), count: 0, count_seq: 0, count_busy: false, count_loaded: false, count_again: false, native_ids: HashSet::new(), subs: Vec::new(), count_timer: None,
+        Self { view: cx.new(ActivityPanel::new), count: 0, count_seq: 0, count_busy: false, count_loaded: false, count_failed: false, count_again: false, native_ids: HashSet::new(), subs: Vec::new(), count_timer: None, drawer_watched: false,
             tabs: Vec::new(), active_tab: None, tab_seq: 0, pending_tab: None, tab_error: None,
             tab_scroll: ScrollHandle::new() }
     }
@@ -1562,6 +1585,7 @@ impl Hangar {
         self.act.count_seq += 1;
         self.act.count_busy = false;
         self.act.count_loaded = false;
+        self.act.count_failed = false;
         self.act.count_again = false;
         self.act.native_ids.clear();
         self.act.count_timer = None;
@@ -1592,8 +1616,24 @@ impl Hangar {
         !self.window_tray.hidden && self.provider().0 != "codex" && self.chat.state.state == "working"
     }
 
+    /// Com a gaveta Agentes aberta, pede a lista na batida do detalhe, também com a sessão parada e no Codex: é dela que vêm as
+    /// ações de cada linha. O laço acaba sozinho quando a gaveta fecha ou ninguém mais roda.
+    pub(super) fn watch_agents_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.act.drawer_watched || !self.agents_drawer_live() { return; }
+        self.act.drawer_watched = true;
+        self.count_subagents();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(DETAIL_EVERY).await;
+            if this.update(cx, |this, _| {
+                this.act.drawer_watched = this.agents_drawer_live();
+                if this.act.drawer_watched { this.count_subagents(); }
+                this.act.drawer_watched
+            }).ok() != Some(true) { break; }
+        }).detach();
+    }
+
     /// Um pedido por vez: com um em voo, a batida seguinte não pede outro.
-    fn count_subagents(&mut self) {
+    pub(super) fn count_subagents(&mut self) {
         if self.window_tray.hidden || self.act.count_busy { return; }
         let (Some(link), Some(key)) = (self.activity_link(), self.selected_key()) else { return };
         self.act.count_busy = true;
@@ -1610,6 +1650,7 @@ impl Hangar {
                 if seq != self.act.count_seq || self.selected_key().as_ref() != Some(&key) { return; }
                 self.act.count_busy = false;
                 let Ok(mut subs) = result else {
+                    if !std::mem::replace(&mut self.act.count_failed, true) { self.refresh_agent_groups(cx); }
                     if self.act.pending_tab.take().is_some() { self.act.tab_error = Some(web("atividade_erro_vivo")); cx.notify(); }
                     if self.provider().0 == "codex" {
                         self.act.count_timer = Some(cx.spawn(async move |this, cx| {
@@ -1621,21 +1662,27 @@ impl Hangar {
                 };
                 if self.provider().0 == "codex" { self.act.count_timer = None; }
                 let first = !self.act.count_loaded;
+                let recovered = std::mem::take(&mut self.act.count_failed);
                 self.act.count_loaded = true;
                 project_native_subs(&mut subs, self.chat.state.codex_subagents.as_ref());
                 let before = self.has_activity();
                 self.act.count = subs.len();
-                // Redesenha só quando muda quem falhou ou o modelo de alguém: a batida de 5 s não refaz a conversa a cada chamada contada.
-                let shown = |subs: &[SubRun]| subs.iter().map(|s| (s.agent_id.clone(), s.failed, s.model.clone(), s.state.clone(), s.finished, s.ended)).collect::<Vec<_>>();
+                // Redesenha só quando muda quem falhou, o modelo de alguém ou o que o terminado deixou: a batida não refaz a conversa a
+                // cada chamada contada.
+                let ended = |s: &SubRun| s.state.as_deref().map_or(s.finished || s.failed || s.ended.is_some(), |state| state != "running");
+                let shown = |subs: &[SubRun]| subs.iter().map(|s| (s.agent_id.clone(), s.failed, s.model.clone(), s.state.clone(), s.finished, s.ended,
+                    ended(s).then(|| (s.calls, s.last_text.clone())))).collect::<Vec<_>>();
                 let changed = shown(&subs) != shown(&self.act.subs);
                 self.act.subs = subs;
                 self.act.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx));
                 for tab in &self.act.tabs { tab.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx)); }
                 if let Some(request) = self.act.pending_tab.take() { self.resolve_agent_tab(request, cx); }
                 if first || changed { self.sync_rows(cx); self.sync_activity(cx); self.notify_areas(panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE, cx); }
+                if first || changed || recovered { self.refresh_agent_groups(cx); }
                 // Só a presença da aba e do botão depende da conta: o número dela não aparece.
                 if self.has_activity() != before { self.sync_activity(cx); self.notify_areas(panes::AreaSet::SIDE, cx); }
                 self.sync_open_subagents(cx);
+                self.sync_footer_dock(cx);
                 if std::mem::take(&mut self.act.count_again) { self.count_subagents(); }
             }
             ActivityReply::List(seq, result) => self.act.view.update(cx, |view, cx| view.receive(seq, result, cx)),
@@ -1649,7 +1696,7 @@ impl Hangar {
             ActivityReply::TabDetail(id, seq, result) => {
                 if let Some(tab) = self.act.tabs.iter().find(|t| t.id == id) {
                     let changed = tab.view.update(cx, |view, cx| {
-                        let status = |v: &ActivityPanel| (v.opened.as_ref().map(|o| (o.done, o.run.failed, o.run.unreadable, o.has_older, o.loading_older)), v.notice.is_some());
+                        let status = |v: &ActivityPanel| (v.opened.as_ref().map(|o| (o.done, o.run.ended_in_failure(), o.run.unreadable, o.has_older, o.loading_older)), v.notice.is_some());
                         let before = status(view);
                         view.receive_detail(seq, result, cx);
                         before != status(view)
@@ -1677,6 +1724,18 @@ impl Hangar {
     pub(super) fn agent_card_model(&self, call: usize, asked: Option<String>) -> Option<String> {
         let Some(agent) = self.conversation.activity.agents.iter().find(|a| a.call == call) else { return asked };
         agent_model(&self.act.subs, agent, asked)
+    }
+
+    /// O que o subagente desta chamada fez, quando ele já está na lista: chamadas, as últimas ações e o último texto.
+    pub(super) fn agent_work(&self, call: usize) -> Option<(u64, &[(String, String)], &str)> {
+        let agent = self.conversation.activity.agents.iter().find(|agent| agent.call == call)?;
+        match_agent(&self.act.subs, agent).filter(|sub| !sub.unreadable).map(|sub| (sub.calls, sub.recent.as_slice(), sub.last_text.as_str()))
+    }
+
+    /// A lista diz que o subagente desta chamada terminou, mesmo sem resultado na conversa.
+    pub(super) fn agent_ended(&self, call: usize) -> bool {
+        self.conversation.activity.agents.iter().find(|agent| agent.call == call).and_then(|agent| match_agent(&self.act.subs, agent))
+            .is_some_and(|sub| sub.finished || sub.state.as_deref() == Some("finished"))
     }
 
     /// Começo do subagente lido por referência: o da conversa ou, sem ele, o da lista de subagentes.
@@ -1723,8 +1782,20 @@ impl Hangar {
         states.into_iter().map(|(id, (running, ended))| (id, running, ended)).collect()
     }
 
+    /// A lista de subagentes não pôde ser lida: o que as linhas mostram pode estar velho ou faltando.
+    pub(super) fn subagents_unread(&self) -> bool { self.act.count_failed }
+
+    /// O grupo aberto na conversa muda de altura com a lista: ações, conclusão e o aviso de leitura.
+    fn refresh_agent_groups(&mut self, cx: &mut Context<Self>) {
+        for (row, item) in self.conversation.items.iter().enumerate() {
+            if matches!(item, conversation::Item::Agents { id, .. } if self.expanded.contains(id)) { self.list_state.remeasure_items(row..row + 1); }
+        }
+        self.notify_areas(panes::AreaSet::CONVERSATION, cx);
+        self.sync_footer_dock(cx);
+    }
+
     pub(super) fn agent_failed(&self, call: usize) -> bool {
-        self.act.subs.iter().any(|s| s.failed) && agent_failed(&self.conversation.activity.agents, &self.act.subs, call)
+        self.act.subs.iter().any(SubRun::ended_in_failure) && agent_failed(&self.conversation.activity.agents, &self.act.subs, call)
     }
 
     /// A marca da aba Atividade, pintada fora dela e do painel.
@@ -1815,7 +1886,7 @@ impl Hangar {
             let unavailable = view.notice.is_some() || opened.is_some_and(|o| o.run.unreadable || o.run.problem.is_some());
             let silent = opened.is_some_and(|o| sub_silent(&view.activity.agents, &view.subs, &o.run));
             let running = !unavailable && !silent && opened.is_some_and(|o| !o.done);
-            let failed = opened.is_some_and(|o| o.run.failed);
+            let failed = opened.is_some_and(|o| o.run.ended_in_failure());
             let waiting = running && opened.is_some_and(|o| sub_waiting(&view.activity.agents, &view.subs, &o.run));
             let icon = if waiting { chrome::small_icon(IconName::Hourglass, 12., theme::muted()).into_any_element() }
                 else if running { self.working_mark_slot(super::panes::Area::Side, format!("subagent-tab-{id}"), 12., theme::accent()) }
@@ -2437,6 +2508,9 @@ mod tests {
         let at = |call, prompt: &str, id: Option<&str>| AgentRun { call, ..parent("t", prompt, id, false) };
         assert!(agent_failed(&[at(1, "rode a suíte", None)], &failed, 1));
         assert!(agent_failed(&[at(1, "outra coisa", Some("f"))], &failed, 1));
+        // O interrompido chega só pelo `state`, sem o erro de API.
+        let stopped = vec![SubRun { state: Some("failed".into()), ..sub("f", "rode a suíte") }];
+        assert!(agent_failed(&[at(1, "rode a suíte", None)], &stopped, 1) && agent_failed(&[at(1, "outra coisa", Some("f"))], &stopped, 1));
         // O agentId de outro subagente vence o prompt igual.
         assert!(!agent_failed(&[at(1, "rode a suíte", Some("g"))], &failed, 1));
         // Prompt repetido em dois Agent: nenhum dos dois afirma a falha.
@@ -2452,7 +2526,7 @@ mod tests {
     }
 
     fn sub(id: &str, prompt: &str) -> SubRun {
-        SubRun { agent_id: id.into(), agent_path: None, nickname: None, agent_type: None, prompt: Some(prompt.into()), prompt_key: Some(prompt_key(prompt)), calls: 0, last_tool: None, finished: false, unreadable: false, tools: Vec::new(), failed: false, started: None,
+        SubRun { agent_id: id.into(), agent_path: None, nickname: None, agent_type: None, prompt: Some(prompt.into()), prompt_key: Some(prompt_key(prompt)), calls: 0, last_tool: None, recent: Vec::new(), last_text: String::new(), finished: false, unreadable: false, tools: Vec::new(), failed: false, started: None,
             state: None, ended: None, updated: None, can_message: false, message_blocked: None, problem: None, model: None }
     }
 
@@ -2556,6 +2630,12 @@ mod tests {
         let subs = vec![sub("a", "Pesquise  na web\nfontes"), sub("b", &format!("{long} fim")), sub("c", "outro")];
         assert_eq!(match_sub(&subs, Some("pesquise na web fontes")).map(|s| s.agent_id.as_str()), Some("a"));
         assert_eq!(match_sub(&subs, Some(&format!("{long} diferente"))).map(|s| s.agent_id.as_str()), Some("b"));
+        // O subagente que já existia na hora da chamada é de outra execução com o mesmo prompt.
+        let old = [SubRun { started: Some(100.), ..sub("a", "tarefa um") }];
+        let launched = |at: f64| AgentRun { started_at: Some(at), ..parent("t1", "tarefa um", None, true) };
+        assert!(super::match_agent(&old, &launched(99.)).is_some());
+        assert_eq!(super::match_agent(&old, &launched(500.)), None);
+        assert!(super::match_agent(&old, &AgentRun { id: "toolu_cc_1".into(), ..launched(500.) }).is_some());
         assert_eq!(match_sub(&subs, Some("nada")), None);
         assert_eq!(match_sub(&subs, None), None);
     }

@@ -1,12 +1,9 @@
-import { useState } from 'react';
 import { Text, View, type StyleProp, type TextStyle } from 'react-native';
 import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
-import { useLoop } from './useLoop';
 
-// O brilho do "Pensando" do app de PC (`ThinkingFocus`): a mesma faixa passa no mesmo ritmo, com o
+// O brilho do "Pensando" do app de PC (`ThinkingFocus`): a mesma faixa, com o
 // alfa destes pontos (posição na faixa, alfa).
 export const BAND = 72;
-const PASS_MS = 2200;
 const STOPS = [[0, 0], [10.8, 0.12], [25.2, 0.55], [36, 1], [46.8, 0.55], [61.2, 0.12], [72, 0]] as const;
 // Recortes da faixa: com 8 a borda dela não aparece como degrau no texto.
 const STRIPS = 8;
@@ -20,18 +17,6 @@ function bandAlpha(u: number): number {
     return a0 + ((a1 - a0) * (u - x0)) / (x1 - x0);
   }
   return 0;
-}
-
-/** Texto apagado com uma faixa clara passando pelas letras enquanto `active`; parado, ou com movimento
- *  reduzido, é o texto normal na cor `litColor`. Uma linha só. */
-export function ShimmerText({ text, style, color, litColor, active }: {
-  text: string; style?: StyleProp<TextStyle>; color: string; litColor: string; active: boolean;
-}) {
-  const [width, setWidth] = useState(0);
-  const { value: x, running, reduced } = useLoop(active && width > 0, PASS_MS, { from: -BAND, to: width });
-  const animate = active && !reduced;
-  if (!animate) return <Text style={[style, { color: litColor }]} numberOfLines={1}>{text}</Text>;
-  return <LitText text={text} style={style} color={color} litColor={litColor} x={x} running={running} width={width} onWidth={setWidth} />;
 }
 
 /** O texto apagado com a faixa clara na posição `x` (borda esquerda dela, em px do começo do texto), que vem de quem

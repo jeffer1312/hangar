@@ -1,0 +1,32 @@
+{
+  "note": "A ferramenta em uso a partir da chamada, lida por currentTool.test.ts e por crates/hangar-api/src/current_tool.rs.",
+  "cases": [
+    {"name":"Bash","input":{"command":"export TOKEN=abc && cargo test -p x"},"expected":{"family":"run","name":"Bash","target":"cargo test"}},
+    {"name":"Read","input":{"file_path":"/a/b/app.rs"},"expected":{"family":"read","name":"Read","target":"app.rs"}},
+    {"name":"WebFetch","input":{"url":"https://x.com/p?q=1"},"expected":{"family":"web","name":"WebFetch","target":"x.com"}},
+    {"name":"mcp__hangar__send","input":{"alvo":"x","texto":"segredo"},"expected":{"family":"mcp","name":"hangar · send","target":null}},
+    {"name":"Bash","input":{"command":"FOO=1 BAR=2 /usr/bin/make"},"expected":{"family":"run","name":"Bash","target":"make"}},
+    {"name":"Bash","input":{"command":"cd /tmp/x && git status --short"},"expected":{"family":"run","name":"Bash","target":"git status"}},
+    {"name":"Bash","input":{"command":"curl -H 'Authorization: Bearer abc' https://api.x.com"},"expected":{"family":"run","name":"Bash","target":"curl"}},
+    {"name":"Bash","input":{"command":"echo SECRET=abc"},"expected":{"family":"run","name":"Bash","target":"echo"}},
+    {"name":"Bash","input":{"command":"./scripts/cargo-pinned test -p hangar"},"expected":{"family":"run","name":"Bash","target":"cargo-pinned test"}},
+    {"name":"Bash","input":{"description":"sem comando"},"expected":{"family":"run","name":"Bash","target":null}},
+    {"name":"REPL","input":{"code":"await $`cat segredo`","description":"Lê o segredo"},"expected":{"family":"run","name":"REPL","target":null}},
+    {"name":"Poll","input":{},"expected":{"family":"run","name":"Poll","target":null}},
+    {"name":"Edit","input":{"file_path":"C:\\repo\\src\\row_layout.rs","old_string":"a","new_string":"b"},"expected":{"family":"edit","name":"Edit","target":"row_layout.rs"}},
+    {"name":"Write","input":{"file_path":"/x/novo.md","content":"texto"},"expected":{"family":"create","name":"Write","target":"novo.md"}},
+    {"name":"Grep","input":{"pattern":"senha"},"expected":{"family":"search","name":"Grep","target":null}},
+    {"name":"Glob","input":{"pattern":"**/*.rs"},"expected":{"family":"search","name":"Glob","target":null}},
+    {"name":"WebSearch","input":{"query":"o que procurar"},"expected":{"family":"web","name":"WebSearch","target":null}},
+    {"name":"WebFetch","input":{"url":"https://user:pass@docs.rs:443/x"},"expected":{"family":"web","name":"WebFetch","target":"docs.rs"}},
+    {"name":"Agent","input":{"subagent_type":"Explore","prompt":"ache tudo"},"expected":{"family":"agent","name":"Agent","target":"Explore"}},
+    {"name":"Task","input":{"prompt":"sem tipo"},"expected":{"family":"agent","name":"Task","target":null}},
+    {"name":"TodoWrite","input":{"todos":[]},"expected":{"family":"other","name":"TodoWrite","target":null}},
+    {"name":"bash","input":{"command":"ls -la"},"expected":{"family":"run","name":"bash","target":"ls"}},
+    {"name":"read","input":{"path":"/x/y.rs"},"expected":{"family":"read","name":"read","target":"y.rs"}},
+    {"name":"Shell","input":{"command":"npm run build"},"expected":{"family":"run","name":"Shell","target":"npm run"}},
+    {"name":"StrReplaceFile","input":{"path":"/x/z.ts"},"expected":{"family":"edit","name":"StrReplaceFile","target":"z.ts"}},
+    {"name":"FetchURL","input":{"url":"http://localhost:8765/api?token=abc"},"expected":{"family":"web","name":"FetchURL","target":"localhost"}},
+    {"name":"apply_patch","input":{"code":"*** Begin Patch","file_path":["/x/a.py","/x/b.py"]},"expected":{"family":"edit","name":"apply_patch","target":"a.py"}}
+  ]
+}

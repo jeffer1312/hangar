@@ -21,6 +21,8 @@ const PANEL_GAP: f32 = 6.;
 const LIST_SIDE: f32 = 6.;
 const ROW_SIDE: f32 = 4.;
 const ROW_TEXT: f32 = 20.;
+/// Miniaturas por linha: vídeo leva os quadros dele junto e encheria a linha.
+const ROW_IMAGES: usize = 3;
 
 /// O que se arrasta pela alça.
 #[derive(Clone)]
@@ -33,7 +35,7 @@ impl Render for QueueDragChip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().max_w(px(320.)).px(px(10.)).py(px(4.)).rounded(px(8.)).bg(theme::raised()).border_1().border_color(theme::border_strong())
             .shadow(theme::popover_shadow()).text_size(px(12.5)).text_color(theme::text()).truncate()
-            .child(conversation::one_line(&super::quotes::summary(&self.text), 80))
+            .child(conversation::one_line(&row_label(&self.text).0, 80))
     }
 }
 
@@ -97,6 +99,16 @@ impl QueueUi {
         (slides && self.slide.is_some_and(|(_, opening, at)| slide_spec(opening).raw(at) < 1.))
             .then(|| (panel_height(rows) + PANEL_GAP) * self.fraction())
     }
+}
+
+/// O texto da linha e as fotos da mensagem: a legenda e o nome dos arquivos, nunca o marcador com o caminho.
+fn row_label(text: &str) -> (String, Vec<String>) {
+    let Some(marked) = composer::parse_marked(text) else { return (super::quotes::summary(text), Vec::new()) };
+    let (images, files): (Vec<_>, Vec<_>) = marked.files.into_iter().partition(|(image, name)| *image && composer::image_format(name).is_some());
+    let mut parts: Vec<String> = Some(super::quotes::summary(&marked.caption)).filter(|caption| !caption.is_empty()).into_iter().collect();
+    parts.extend(files.into_iter().map(|(_, name)| name));
+    if parts.is_empty() { parts.push(super::activity::web("board_imagem")); }
+    (parts.join(" · "), images.into_iter().map(|(_, name)| name).collect())
 }
 
 fn slide_spec(opening: bool) -> motion::Spec { if opening { motion::QUEUE_OPEN } else { motion::FLIGHT } }
@@ -425,6 +437,19 @@ impl Hangar {
             .child(div().absolute().left_0().right_0().bottom(px(PANEL_GAP)).child(panel)).into_any_element())
     }
 
+    /// A miniatura da foto da mensagem, na altura do texto da linha; enquanto não chega, o ícone.
+    fn queue_row_image(&mut self, name: String) -> AnyElement {
+        let source = Source::Upload(name);
+        self.ensure_media(&source, false);
+        let picture = self.selected_key().and_then(|key| match self.media.get(&(key, source)) {
+            Some(media::MediaState::Image(picture)) => Some(picture.clone()), _ => None });
+        div().size(px(ROW_TEXT)).flex_shrink_0().rounded(px(5.)).overflow_hidden().flex().items_center().justify_center().bg(theme::inset())
+            .map(|el| match picture {
+                Some(picture) => el.child(img(picture).size_full().object_fit(ObjectFit::Cover)),
+                None => el.child(chrome::small_icon(IconName::Image, 12., theme::faint())),
+            }).into_any_element()
+    }
+
     /// `(actions, steer)`: tirar, editar e mover; orientar, que pede o agente de pé.
     fn render_queue_row(&mut self, entries: &Rc<[QueueEntry]>, (actions, steer): (bool, bool), i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let entry = &entries[i];
@@ -486,7 +511,8 @@ impl Hangar {
                 }))
                 .when(dragging && self.queue.dragged.as_deref() == Some(id.as_str()), |el| el.opacity(0.5));
         }
-        let full = super::quotes::summary(&text);
+        let (full, images) = row_label(&text);
+        for name in images.into_iter().take(ROW_IMAGES) { row = row.child(self.queue_row_image(name)); }
         let arriving = self.send_arrives_at_queue_row(&id);
         row = row.child(div().id(SharedString::from(format!("queue-text-{i}"))).flex_1().min_w_0().px(px(4.)).truncate()
             .text_size(px(12.5)).text_color(theme::text()).child(conversation::one_line(&full, 400))
@@ -522,9 +548,17 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeliveryMode, effective_mode, panel_height, row_place_above, sends_direct, stalled_notice};
+    use super::{DeliveryMode, effective_mode, panel_height, row_label, row_place_above, sends_direct, stalled_notice};
     use crate::api::dto::ChatEvent;
     use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn a_queued_photo_shows_its_caption_and_never_the_path() {
+        assert_eq!(row_label("a — 📎 imagem: /home/j/.hangar/uploads/17-58a5f9.png"), ("a".into(), vec!["17-58a5f9.png".into()]));
+        assert_eq!(row_label("veja — 📎 arquivo: /up/nota.txt 📎 imagem: /up/1.png"), ("veja · nota.txt".into(), vec!["1.png".into()]));
+        assert!(!row_label("📎 imagem: /up/1.png").0.contains("/up"));
+        assert_eq!(row_label("sem anexo"), ("sem anexo".into(), Vec::<String>::new()));
+    }
 
     #[test]
     fn the_local_row_has_its_place_above_the_composer_before_the_panel_is_drawn() {
