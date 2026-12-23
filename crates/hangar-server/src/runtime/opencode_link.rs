@@ -49,6 +49,8 @@ impl Trouble {
             Self::Call(error)=>error.to_string(),
         }
     }
+    /// Para o registro: o texto da recusa é do OpenCode e pode repetir a conversa.
+    fn cause(&self) -> String { match self { Self::Call(error)=>error.cause(),other=>other.detail() } }
     /// Conversa apagada só volta por escolha da pessoa.
     fn passes(&self) -> bool { !matches!(self,Self::Gone) }
 }
@@ -88,7 +90,9 @@ impl Link {
 
     /// A conversa pode ter ficado diferente do que o motor sabe: relê o retrato inteiro.
     fn resync(&self) {
-        self.again.store(true,Ordering::Release);
+        self.again.store(true,Ordering::SeqCst);
+        // Sem serviço no ar não há o que reler: quem pediu espera ele voltar.
+        if self.client().is_none() { return self.wake(); }
         self.retry.notify_one();
     }
 
@@ -104,7 +108,7 @@ impl Link {
         };
         if let Err(error) = client.call("PUT",&self.path("/environment"),Some(&json!({"variables":self.setup.environment}))).await {
             if error.status().is_none() { return Err(error.into()); }
-            tracing::warn!(conversation=%self.setup.conversation,%error,"o OpenCode não aceitou o ambiente da sessão; as ferramentas rodam no ambiente do serviço");
+            tracing::warn!(conversation=%self.setup.conversation,cause=error.cause(),"o OpenCode não aceitou o ambiente da sessão; as ferramentas rodam no ambiente do serviço");
         }
         self.sync(client,mirror).await?;
         let place = hangar_opencode::client::directory_query(&self.setup.cwd.to_string_lossy());
@@ -196,7 +200,7 @@ async fn catch_up(link:&Link,client:&Client,mirror:&mut Mirror,behind:&mut Optio
     stale(link,&trouble);
     if !trouble.passes() { return None; }
     let wait = behind.map_or(RETRY_FIRST,|wait|(wait * 2).min(RETRY_LAST));
-    if behind.replace(wait).is_none() { emit(lines,json!({"type":"opencode_behind","detail":trouble.detail()})).await; }
+    if behind.replace(wait).is_none() { emit(lines,json!({"type":"opencode_behind","detail":trouble.cause()})).await; }
     Some(Instant::now() + wait)
 }
 
@@ -220,8 +224,7 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
         let (path,session,cwd) = (path.clone(),session.clone(),cwd.clone());
         let opened = tokio::task::spawn_blocking(move||Mirror::open(&path,&session,&cwd)).await.map_err(std::io::Error::other).and_then(|found|found);
         let trouble = match opened { Ok(mirror)=>break mirror, Err(error)=>Trouble::Mirror(error.to_string()) };
-        stale(&link,&trouble);
-        emit(&lines,json!({"type":"opencode_link","up":false,"code":trouble.code(),"detail":trouble.detail()})).await?;
+        emit(&lines,down(&link,&trouble)).await?;
         // Com mensagem na fila, a seguinte não chega ao motor para acordar a ligação.
         tokio::select! { () = link.retry.notified() => {}, () = tokio::time::sleep(wait) => {} }
         wait = (wait * 2).min(RETRY_LAST);
@@ -233,6 +236,8 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
     let (mut retry_at,mut retry_wait) = (None::<Instant>,RETRY_FIRST);
     let (mut dirty,mut synced) = (None::<Instant>,Instant::now());
     let mut busy = false;
+    // Releitura pedida e ainda não feita: a queda no meio não a esquece.
+    let mut owed = false;
     let mut behind = None::<Duration>;
     let mut resynced = None::<Instant>;
     loop {
@@ -244,8 +249,9 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
                 Signal::Down=>{
                     link.set_client(None);
                     (waiting,retry_at,dirty) = (None,None,None);
+                    owed |= link.again.swap(false,Ordering::SeqCst);
                     // Turno em andamento não fica sem fim: o serviço volta e o retrato diz o que sobrou dele.
-                    if busy { link.wake(); }
+                    if busy || owed { link.wake(); }
                     emit(&lines,json!({"type":"opencode_link","up":false,"opening":link.asked.load(Ordering::Acquire)})).await?;
                 }
                 Signal::Failed(failure)=>if link.asked.load(Ordering::Acquire) {
@@ -282,12 +288,13 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
                 }
             }
             () = link.retry.notified() => {
-                if link.again.swap(false,Ordering::AcqRel) && waiting.is_none() && let Some(client) = link.client() {
+                owed |= link.again.swap(false,Ordering::SeqCst);
+                if owed && waiting.is_none() && let Some(client) = link.client() {
                     if resynced.replace(Instant::now()).is_none_or(|last|last.elapsed() > 2 * RETRY_LAST) { retry_wait = RETRY_FIRST; }
                     (waiting,retry_at) = (Some(client),Some(Instant::now() + retry_wait));
                     retry_wait = (retry_wait * 2).min(RETRY_LAST);
                 } else {
-                    if waiting.is_none() && link.client().is_none() { emit(&lines,opening.clone()).await?; }
+                    if waiting.is_none() && link.client().is_none() && link.asked.load(Ordering::Acquire) { emit(&lines,opening.clone()).await?; }
                     attempt = waiting.is_some();
                 }
             }
@@ -299,16 +306,15 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
         match link.prepare(&client,&mut mirror).await {
             Ok(line)=>{
                 (waiting,dirty,synced,behind) = (None,None,Instant::now(),None);
-                busy = line["busy"] == true;
+                (busy,owed) = (line["busy"] == true,false);
                 link.asked.store(false,Ordering::Release);
                 link.set_client(Some(client.clone()));
                 emit(&lines,line).await?;
                 measure(&link,client,&lines);
             }
             Err(trouble)=>{
-                stale(&link,&trouble);
                 link.set_client(None);
-                emit(&lines,json!({"type":"opencode_link","up":false,"code":trouble.code(),"detail":trouble.detail()})).await?;
+                emit(&lines,down(&link,&trouble)).await?;
                 if trouble.passes() { retry_at = Some(Instant::now() + retry_wait); retry_wait = (retry_wait * 2).min(RETRY_LAST); }
             }
         }
@@ -316,7 +322,14 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
 }
 
 fn stale(link:&Link,trouble:&Trouble) {
-    tracing::warn!(conversation=%link.setup.conversation,code=trouble.code(),detail=%trouble.detail(),"conversa do OpenCode fora de dia");
+    tracing::warn!(conversation=%link.setup.conversation,code=trouble.code(),cause=trouble.cause(),"conversa do OpenCode fora de dia");
+}
+
+/// A conversa que não ficou pronta. Sem pedido da pessoa à espera, a falha que passa fica só no registro.
+fn down(link:&Link,trouble:&Trouble) -> Value {
+    stale(link,trouble);
+    if trouble.passes() && !link.asked.load(Ordering::Acquire) { return json!({"type":"opencode_link","up":false}); }
+    json!({"type":"opencode_link","up":false,"code":trouble.code(),"detail":trouble.detail()})
 }
 
 async fn write(link:Arc<Link>,mut commands:mpsc::Receiver<WireFrame>,mut ui_commands:mpsc::Receiver<WireFrame>,lines:mpsc::Sender<IoEvent>) {
@@ -353,7 +366,7 @@ pub async fn interrupt_all(hub:&Hub,conversation:&str) -> Result<(),RuntimeError
         Ok(Some(client))=>client,
         Ok(None)=>return Ok(()),
         // O Hangar não usa esse serviço, então nenhum turno daqui roda nele.
-        Err(failure) if matches!(failure.code,"opencode_service_in_session" | "opencode_service_old")=>{
+        Err(failure) if matches!(failure.code,"opencode_service_in_session" | "opencode_service_old" | "opencode_service_refused")=>{
             tracing::warn!(conversation,code=failure.code,"sessão do OpenCode fechada sem falar com o serviço no ar");
             return Ok(());
         }

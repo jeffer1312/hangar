@@ -7,7 +7,7 @@ use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// O serviço manda um sinal de vida a cada 10 a 15 s; mais que isto calado é ligação morta.
+/// O serviço manda sinais de vida: mais que isto calado é ligação morta.
 const SILENCE: Duration = Duration::from_secs(45);
 
 /// Desfecho de um pedido que não deu certo. `NotSent` é o único que prova que o serviço não o recebeu.
@@ -20,6 +20,11 @@ pub enum CallError {
 
 impl CallError {
     pub fn status(&self) -> Option<u16> { if let Self::Refused { status, .. } = self { Some(*status) } else { None } }
+
+    /// O que pode ir ao registro: a mensagem da recusa é texto do OpenCode.
+    pub fn cause(&self) -> String {
+        match self { Self::Refused { status, tag, .. } => format!("{status} {tag}"), Self::NotSent(detail) | Self::Unknown(detail) => detail.clone() }
+    }
 }
 
 impl fmt::Display for CallError {

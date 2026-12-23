@@ -973,7 +973,10 @@ fn opencode_opens_with_its_own_rules_and_the_marked_guest_with_the_mode_that_ask
     for choice in [json!({"model": "sonnet"}), json!({"model": "fake/"}), json!({"effort": "high"})] {
         assert_eq!(open(&OWNER, choice.clone()).err().map(|e| e.code), Some(Some("opencode_model_invalid")), "{choice}");
     }
-    assert!(open(&OWNER, json!({"model": "fake/x", "effort": "high"})).is_ok());
+    // Nome que o provedor ou a pessoa deu, fora do que a linha de comando dos outros agentes aceita.
+    for (model, effort) in [("fake/x", "high"), ("vertex/claude-x@20250514", "high-fast"), ("fake/x", "16k")] {
+        assert!(open(&OWNER, json!({"model": model, "effort": effort})).is_ok(), "{model} {effort}");
+    }
     let guest = |asks_approval| resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval };
     assert_eq!(open(&guest(false), json!({})).unwrap().spec.permission_mode, None);
     let marked = open(&guest(true), json!({"headless": false})).unwrap().spec;

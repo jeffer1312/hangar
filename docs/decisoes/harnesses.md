@@ -174,11 +174,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: sem escolha ficam as regras do próprio
   OpenCode; o modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
   sessão que fechou. Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
-  antes. O modelo escolhido ao retomar segura as mensagens do mesmo jeito, até o OpenCode aceitar ou recusar.
+  antes. O modelo escolhido ao retomar segura as mensagens do mesmo jeito, até o OpenCode aceitar ou recusar. Regra recusada
+  outra vez continua segurando, com o motivo na tela. Chat que parou de acompanhar a conversa vai ao diário, não à tela.
   Os modos que perguntam cobrem também as ferramentas de servidor MCP (`*_*`), que o OpenCode libera; o que a
   pessoa proíbe na configuração dela para leitura continua valendo, porque o Hangar não escreve regra de leitura.
   O convidado abre como o dono; o marcado para pedir aprovação abre no modo que pergunta e fica só no chat, porque a TUI
-  responderia por ele. "Permitir sempre" grava a regra no projeto inteiro do OpenCode, e o cartão diz isso.
+  responderia por ele. "Permitir sempre" grava a regra no projeto inteiro do OpenCode, e o cartão diz isso; ao marcado, o
+  servidor recusa. O texto que vem do OpenCode (recusa, saída do serviço) vai à tela, nunca ao registro.
   `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome
   e variantes. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
 

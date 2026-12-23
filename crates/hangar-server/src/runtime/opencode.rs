@@ -13,7 +13,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::sync::Arc;
 
 /// O OpenCode responde, mas a cópia da conversa que o chat lê parou.
-const BEHIND:&str = "opencode_chat_behind";
+pub(crate) const BEHIND:&str = "opencode_chat_behind";
 
 /// Mensagem aceita que não abre turno neste prazo: a fila volta a andar.
 const START_LIMIT:f64 = 30.0;
@@ -131,8 +131,6 @@ pub struct Engine {
     effort:Option<String>,
     /// Conversa retomada com modelo ou modo escolhido agora: a primeira ligação os aplica.
     apply_choices:bool,
-    /// Por que o chat parou de acompanhar a conversa, enquanto dura.
-    behind:Option<String>,
     agent:Option<String>,
     mode:Option<String>,
     token_usage:Value,
@@ -160,7 +158,7 @@ impl Engine {
             .ok_or_else(||error("launch_meta","conversa do OpenCode fora do formato no sidecar"))?.to_owned();
         Ok(Self { interactions:None,generation,clock,counter:metadata["runtime_counter"].as_u64().unwrap_or(0),initialized:false,ready:false,opening:false,
             conversation,transcript:metadata["rollout_path"].as_str().unwrap_or("").into(),cwd:metadata["cwd"].as_str().unwrap_or("").into(),
-            model:text(&metadata["model"]),effort:text(&metadata["effort"]),apply_choices:metadata["apply_choices"] == true,behind:None,agent:None,mode,token_usage:Value::Null,
+            model:text(&metadata["model"]),effort:text(&metadata["effort"]),apply_choices:metadata["apply_choices"] == true,agent:None,mode,token_usage:Value::Null,
             running:false,starting:None,start_due:None,turn_id:None,retrying:None,
             state:StateEvent { session:metadata["name"].as_str().unwrap_or("").into(),state:"idle".into(),headless:true,..StateEvent::default() },
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tools:Vec::new(),calls:BTreeMap::new(),requests:Vec::new(),
@@ -174,10 +172,10 @@ impl Engine {
 
     fn changing_mode(&self) -> bool { self.calls.values().any(|call|matches!(call.kind,Kind::Mode(_))) }
 
-    fn applying_model(&self) -> bool { self.calls.values().any(|call|call.operation_id.is_none() && matches!(call.kind,Kind::Model { .. })) }
-
     /// Com a troca de modo ou o modelo da retomada no ar, a mensagem rodaria com a escolha de antes.
-    pub(super) fn deliverable(&self) -> bool { self.ready && !self.in_progress() && self.requests.is_empty() && !self.changing_mode() && !self.applying_model() }
+    fn adjusting(&self) -> bool { self.changing_mode() || self.calls.values().any(|call|call.operation_id.is_none() && matches!(call.kind,Kind::Model { .. })) }
+
+    pub(super) fn deliverable(&self) -> bool { self.ready && !self.in_progress() && self.requests.is_empty() && !self.adjusting() }
 
     pub fn next_deadline(&self) -> Option<f64> {
         self.preview.deadline().into_iter().chain(self.thinking.deadline()).chain(self.start_due).min_by(f64::total_cmp)
@@ -320,13 +318,8 @@ impl Engine {
 
     pub fn clear_problem(&mut self,code:&str) -> Vec<Effect> {
         if self.state.problema.as_deref() != Some(code) { return Vec::new(); }
-        self.drop_problem();
+        (self.state.problema,self.state.problema_detalhe) = (None,None);
         vec![Effect::StateChanged]
-    }
-
-    /// O chat atrasado volta a aparecer quando sai o problema que o cobria.
-    fn drop_problem(&mut self) {
-        (self.state.problema,self.state.problema_detalhe) = match &self.behind { Some(detail) => (Some(BEHIND.into()),Some(detail.clone())), None => (None,None) };
     }
 
     fn policy(&mut self,kind:&str,payload:Value,effects:&mut Vec<Effect>) {
@@ -439,6 +432,7 @@ impl Engine {
                 } else {
                     let chosen = payload["option"].as_u64().and_then(|n|n.checked_sub(1)).and_then(|n|request.choices().into_iter().nth(n as usize));
                     match chosen.map(|(_,decision)|decision).ok_or_else(||invalid("opção fora da pergunta"))? {
+                        "always" if payload["asks_approval"] == true => return Err(error(hangar_session_open_policy::GUEST_MODE_REFUSED,"o convidado não libera a ação para o projeto inteiro")),
                         "cancel" => json!({"method":"DELETE","path":request.path()}),
                         decision => json!({"method":"POST","path":format!("{}/reply",request.path()),"body":{"decision":decision}}),
                     }
@@ -484,13 +478,10 @@ impl Engine {
                 Some("opencode_link") => self.link_down(&line,&mut effects),
                 Some("opencode_event") => self.event(&line["event"],&mut effects),
                 Some("opencode_usage") => { self.token_usage = line["usage"].clone(); effects.push(Effect::StateChanged); }
-                Some("opencode_behind") => {
-                    self.behind = line["detail"].as_str().map(short);
-                    match self.behind.clone() {
-                        Some(detail) => effects.extend(self.set_problem(BEHIND,Some(detail))),
-                        None => effects.extend(self.clear_problem(BEHIND)),
-                    }
-                }
+                Some("opencode_behind") => match line["detail"].as_str() {
+                    Some(detail) => effects.extend(self.set_problem(BEHIND,Some(detail.to_owned()))),
+                    None => effects.extend(self.clear_problem(BEHIND)),
+                },
                 Some("opencode_reply") => {
                     let outcome = if line["ok"] == true { Outcome::Done } else if line["not_sent"] == true { Outcome::NotWritten } else {
                         let detail = line["error"].as_str().unwrap_or("o OpenCode recusou").to_owned();
@@ -531,8 +522,7 @@ impl Engine {
     }
 
     fn link_up(&mut self,line:&Value,effects:&mut Vec<Effect>) {
-        (self.ready,self.opening,self.behind) = (true,false,None);
-        self.forget_link_problem();
+        (self.ready,self.opening) = (true,false);
         let session = &line["session"];
         let resumed = self.apply_choices;
         let chosen = self.model.clone().filter(|_|resumed);
@@ -565,15 +555,18 @@ impl Engine {
         let other_agent = resumed && self.contradicts(self.mode.as_deref());
         if modes::rules(self.mode.as_deref()).is_some_and(|rules|other_agent || rules.permissions != found) { self.apply_mode(None,self.mode.clone(),effects); }
         self.left_plan(effects);
-        self.choices_settled(effects);
+        self.settled(effects);
         effects.push(Effect::RecheckInputs);
         effects.push(Effect::WakeQueue);
         effects.push(Effect::StateChanged);
     }
 
-    /// A escolha da retomada fica no arquivo até o OpenCode decidir modelo e modo: a falha no meio a aplica de novo.
-    fn choices_settled(&mut self,effects:&mut Vec<Effect>) {
-        if self.apply_choices && self.ready && !self.applying_model() && !self.changing_mode() { self.forget_choices(effects); }
+    /// Nada mais a acertar com o OpenCode. Até aqui a escolha da retomada fica no arquivo, para a falha no meio a aplicar de
+    /// novo, e o motivo da falha anterior fica na tela, para a recusa repetida não piscar.
+    fn settled(&mut self,effects:&mut Vec<Effect>) {
+        if !self.ready || self.adjusting() { return; }
+        self.forget_link_problem();
+        if self.apply_choices { self.forget_choices(effects); }
     }
 
     fn forget_choices(&mut self,effects:&mut Vec<Effect>) {
@@ -585,6 +578,8 @@ impl Engine {
         self.ready = false;
         self.opening = line["opening"] == true;
         if let Some(code) = line["code"].as_str() { self.put_problem(code,line["detail"].as_str().map(short)); }
+        // Mensagem aceita e ainda sem turno: sem o serviço de volta, ela e as da fila esperariam para sempre.
+        else if self.starting.is_some() && !self.opening { self.wake(effects); }
         self.clear_live_text(effects);
         effects.push(Effect::StateChanged);
     }
@@ -707,7 +702,7 @@ impl Engine {
                 effects.push(Effect::UsageLimit { limit:UsageLimit { window:"opencode".into(),resets_at } });
             }
             self.put_problem("headless_turno_erro",Some(short(detail)));
-        } else if self.state.problema.as_deref() == Some("headless_turno_erro") { self.drop_problem(); }
+        } else if self.state.problema.as_deref() == Some("headless_turno_erro") { (self.state.problema,self.state.problema_detalhe) = (None,None); }
         effects.push(Effect::RecheckInputs);
         effects.push(Effect::WakeQueue);
         effects.push(Effect::StateChanged);
@@ -716,6 +711,7 @@ impl Engine {
     /// Desfecho de um quadro: resposta do OpenCode, ou a certeza de que ele não saiu.
     fn settle(&mut self,frame:&str,outcome:Outcome,effects:&mut Vec<Effect>) {
         let Some(Call { operation_id,kind,.. }) = self.calls.remove(frame) else { return };
+        let adjusts = matches!(kind,Kind::Mode(_) | Kind::Model { .. });
         let (disposition,mut payload) = match &outcome {
             Outcome::Done => (Disposition::Accepted,json!({"write_outcome":WriteOutcome::Written})),
             Outcome::NotWritten => (Disposition::Rejected,json!({"write_outcome":WriteOutcome::NotWritten,"error":"o OpenCode não está respondendo"})),
@@ -783,7 +779,7 @@ impl Engine {
             },
             Kind::Compact => {}
         }
-        self.choices_settled(effects);
+        if adjusts { self.settled(effects); }
         if let Some(operation_id) = operation_id { effects.push(Effect::Reply { operation_id,disposition,payload }); }
         effects.push(Effect::StateChanged);
     }
@@ -904,6 +900,38 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_that_asks_approval_does_not_release_the_action_for_the_whole_project() {
+        let mut engine = opened(Some("manual"));
+        event(&mut engine,"permission.asked",json!({"id":"per_1","sessionID":CONVERSATION,"action":"shell","resources":["ls"],"save":["ls *"]}));
+        let interaction = engine.view()["interaction_id"].clone();
+        let answer = |option:u64| json!({"interaction_id":interaction,"option":option,"asks_approval":true});
+        let refused = engine.command(RuntimeCommand { operation_id:"a1".into(),kind:OperationKind::Select,payload:answer(2) },at(1.0));
+        assert_eq!(refused.err().map(|error|error.code),Some("erro_convidado_modo_permissao".into()));
+        assert_eq!(frames(&command(&mut engine,"a2",OperationKind::Select,answer(1)))[0]["calls"][0]["body"],json!({"decision":"once"}));
+    }
+
+    #[test]
+    fn a_message_accepted_without_a_turn_brings_the_service_back() {
+        let mut engine = opened(None);
+        let frame = frames(&command(&mut engine,"m1",OperationKind::Input,json!({"entry_id":"q1","text":"oi"}))).remove(0);
+        accept(&mut engine,&frame);
+        assert_eq!(frames(&feed(&mut engine,json!({"type":"opencode_link","up":false,"opening":false}))),[json!({"type":"wake"})]);
+        assert!(frames(&feed(&mut opened(None),json!({"type":"opencode_link","up":false,"opening":false}))).is_empty(),"sessão parada não sobe o serviço");
+    }
+
+    #[test]
+    fn rules_refused_again_keep_the_reason_on_the_screen_and_the_messages_waiting() {
+        let mut engine = engine(Some("manual"));
+        let frame = frames(&feed(&mut engine,up(None))).remove(0);
+        feed(&mut engine,json!({"type":"opencode_reply","id":frame["id"],"ok":false,"status":400,"error":"x"}));
+        assert_eq!(engine.problem(),Some("opencode_conversation_failed"));
+        let again = frames(&feed(&mut engine,up(None))).remove(0);
+        assert_eq!((engine.problem(),engine.deliverable()),(Some("opencode_conversation_failed"),false));
+        accept(&mut engine,&again);
+        assert_eq!((engine.problem(),engine.deliverable()),(None,true));
+    }
+
+    #[test]
     fn a_question_is_answered_with_the_value_of_the_chosen_option() {
         let mut engine = opened(None);
         event(&mut engine,"form.created",json!({"form":{"id":"frm_1","sessionID":CONVERSATION,"fields":[
@@ -979,11 +1007,7 @@ mod tests {
         feed(&mut engine,json!({"type":"opencode_behind","detail":"disco cheio"}));
         assert_eq!((engine.problem(),engine.view()["problema_detalhe"].as_str()),(Some("opencode_chat_behind"),Some("disco cheio")));
         assert!(engine.deliverable());
-        // O erro de um turno cobre o aviso, e o turno bom seguinte o devolve.
-        event(&mut engine,"session.execution.failed",json!({"sessionID":CONVERSATION,"error":{"message":"x"}}));
-        assert_eq!(engine.problem(),Some("headless_turno_erro"));
-        event(&mut engine,"session.execution.succeeded",json!({"sessionID":CONVERSATION}));
-        assert_eq!(engine.problem(),Some("opencode_chat_behind"));
+        assert!(crate::problem_gate::is_diagnostic("opencode_chat_behind"),"dado velho que volta sozinho não vai à tela");
         feed(&mut engine,json!({"type":"opencode_behind"}));
         assert_eq!(engine.problem(),None);
     }

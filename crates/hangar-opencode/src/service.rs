@@ -96,7 +96,8 @@ async fn running(launch: &Launch) -> Result<Option<Client>, Failure> {
     let info = match client.call_within(Duration::from_secs(5), "GET", "/api/info", None).await {
         Ok(info) => info,
         Err(CallError::NotSent(_)) => return Ok(None),
-        Err(error) => return Err(refused(format!("o serviço do OpenCode não respondeu: {error}"))),
+        // É o serviço que o Hangar usa: um turno daqui pode estar rodando nele.
+        Err(error) => return Err(Failure::new("opencode_service_failed", format!("o serviço do OpenCode não respondeu: {error}"))),
     };
     let info = if info["data"].is_object() { &info["data"] } else { &info };
     if info["pid"].as_u64() != Some(found.pid.into()) { return Err(refused("o serviço do OpenCode que respondeu não é o que ele anunciou".into())); }

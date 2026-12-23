@@ -210,7 +210,7 @@ impl Inner {
         loop {
             match events.next().await {
                 Ok(found) => for event in found { self.route(client, event).await; },
-                Err(error) => { tracing::warn!(%error, "ligação de eventos do OpenCode caiu"); return; }
+                Err(error) => { tracing::warn!(cause = error.cause(), "ligação de eventos do OpenCode caiu"); return; }
             }
             let mut state = self.state();
             if state.subscribers.is_empty() { return; }
@@ -235,7 +235,7 @@ impl Inner {
             };
             if !valid_id("ses_", &asked) { return; }
             if let Err(error) = self.parent(client, &asked).await {
-                tracing::warn!(%error, kind, "dona de uma sessão do OpenCode não encontrada; as sessões refazem o retrato");
+                tracing::warn!(cause = error.cause(), kind, "dona de uma sessão do OpenCode não encontrada; as sessões refazem o retrato");
                 self.state().lose();
                 return;
             }
@@ -263,7 +263,8 @@ async fn work(inner: Arc<Inner>) {
             }
             Ok(None) => {}
             Err(failure) => {
-                tracing::warn!(code = failure.code, detail = failure.detail, wanted, "OpenCode fora do ar");
+                // O detalhe pode trazer a saída do processo dele: vai à tela, nunca ao registro.
+                tracing::warn!(code = failure.code, wanted, "OpenCode fora do ar");
                 if wanted { inner.state().broadcast(|| Signal::Failed(failure.clone())); }
             }
         }

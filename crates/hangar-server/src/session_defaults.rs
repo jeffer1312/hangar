@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, io, net::SocketAddr, path::Path, sync::Arc};
 pub use hangar_session_open_policy::{Defaults, SessionOptions};
 
+use hangar_session_open_policy::{AgentProvider, check_effort, valid_model_of};
 use crate::{routes::{AppState, gate}, session_open::PermissionMode, session_write::{detail_body, json_response}};
 
 #[derive(Deserialize)]
@@ -24,8 +25,11 @@ impl Scope {
     }
 
     fn accepts(&self, value: &Defaults) -> bool {
-        (value.model.is_empty() || super::session_open::resolve::valid_model(&value.model))
-            && ["", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&value.effort.as_str())
+        let opencode = self.provider == "opencode";
+        let agent = if opencode { AgentProvider::OpenCode } else { AgentProvider::Claude };
+        (value.model.is_empty() || valid_model_of(agent, &value.model))
+            && (["", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&value.effort.as_str())
+                || (opencode && check_effort(agent, &value.effort).is_ok()))
             && (value.permission.is_empty() || match self.provider.as_str() {
                 "claude" => PermissionMode::claude(&value.permission).is_some(),
                 "codex" => PermissionMode::codex(&value.permission).is_some(),

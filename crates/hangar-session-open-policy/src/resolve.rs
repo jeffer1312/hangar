@@ -155,6 +155,15 @@ pub struct Resolved {
 static MODEL_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9._:~/\[\]-]{1,128}\z").unwrap());
 /// O id de modelo que pode ir à linha de comando: a regex e sem `-` na frente.
 pub fn valid_model(model: &str) -> bool { MODEL_OK.is_match(model) && !model.starts_with('-') }
+
+/// Modelo e variante do OpenCode têm o nome que o provedor ou a pessoa deu, e vão em JSON à API dele, nunca a um comando.
+fn opencode_name(name: &str) -> bool { !name.is_empty() && name.chars().count() <= 200 && !name.chars().any(char::is_control) }
+
+/// O modelo na forma que o agente aceita; o do OpenCode leva o provedor junto.
+pub fn valid_model_of(provider: AgentProvider, model: &str) -> bool {
+    if provider != AgentProvider::OpenCode { return valid_model(model); }
+    opencode_name(model) && model.split_once('/').is_some_and(|(owner, id)| !owner.is_empty() && !id.is_empty())
+}
 static CODEX_EFFORT_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[a-z]{2,32}\z").unwrap());
 const EFFORT_CLAUDE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_PI: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -961,11 +970,12 @@ fn codex_fits(request: &SessionOpenRequest, account: &str, facts: &dyn OpenFacts
 /// 400 com os níveis do agente, ou que ele não escolhe esforço (Kimi).
 pub fn check_effort(provider: AgentProvider, effort: &str) -> Result<(), OpenError> {
     let levels: &[&str] = match provider {
-        AgentProvider::Codex | AgentProvider::OpenCode if CODEX_EFFORT_OK.is_match(effort) => return Ok(()),
+        AgentProvider::Codex if CODEX_EFFORT_OK.is_match(effort) => return Ok(()),
+        AgentProvider::OpenCode if opencode_name(effort) => return Ok(()),
         AgentProvider::Codex => return Err(OpenError::plain(400,
             "effort: use letras minúsculas (2 a 32) — os níveis do Codex variam por modelo e vêm do provedor")),
         AgentProvider::OpenCode => return Err(OpenError::plain(400,
-            "effort: use letras minúsculas (2 a 32); as variantes do OpenCode variam por modelo e vêm do provedor")),
+            "effort: até 200 caracteres; as variantes do OpenCode variam por modelo e vêm do provedor")),
         AgentProvider::Claude => &EFFORT_CLAUDE,
         AgentProvider::Pi | AgentProvider::Omp => &EFFORT_PI,
         // `agy --effort` aceita os mesmos níveis do Claude.
@@ -983,15 +993,14 @@ pub fn check_effort(provider: AgentProvider, effort: &str) -> Result<(), OpenErr
 
 /// `model_args.validar`: a regex é a barreira do shell, e cada binário tem a própria flag de esforço.
 fn validate_choice(provider: AgentProvider, model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> Result<(), OpenError> {
-    if let Some(model) = model && (!MODEL_OK.is_match(model) || model.starts_with('-')) {
+    if provider != AgentProvider::OpenCode && model.is_some_and(|model| !valid_model(model)) {
         return Err(OpenError::plain(400, "model: use letras, números e . _ : / - ~ [ ] (até 128 caracteres, sem começar com -)"));
     }
     if let Some(effort) = effort {
         check_effort(provider, effort)?;
     }
     // Fora desta forma a conversa abriria no modelo padrão, sem avisar.
-    let named = |model: &str| model.split_once('/').is_some_and(|(owner, id)| !owner.is_empty() && !id.is_empty());
-    if provider == AgentProvider::OpenCode && (model.is_some() || effort.is_some()) && !model.is_some_and(named) {
+    if provider == AgentProvider::OpenCode && (model.is_some() || effort.is_some()) && !model.is_some_and(|model| valid_model_of(provider, model)) {
         return Err(OpenError::new(400, "opencode_model_invalid", "model: no OpenCode use provedor/modelo; o esforço exige o modelo junto"));
     }
     let (known, modes): (fn(&str) -> Option<PermissionMode>, &[PermissionMode]) = if provider == AgentProvider::Antigravity {

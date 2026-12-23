@@ -41,7 +41,7 @@ pub async fn open_terminal(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, n
         (Presence::Absent, _) => {}
     }
     terminal::spawn(host.mux(), host.terminal(), &pane(&host, name, &meta)?).await.map_err(|error| {
-        tracing::warn!(session = %name, code = error.code, stderr = %error.stderr, "terminal do OpenCode não criado");
+        tracing::warn!(session = %name, code = error.code, "terminal do OpenCode não criado");
         RuntimeError::new(error.code, "o terminal do OpenCode não abriu; a conversa segue no chat")
     })?;
     st.list.invalidate();

@@ -91,7 +91,7 @@ describe('recusas do OpenCode', () => {
     expect(formataErro({ code: 'opencode_missing', params: {}, msg: 'motivo-do-servidor' })).not.toContain('motivo-do-servidor');
   });
 
-  it.each(['opencode_missing', 'opencode_old_version', 'opencode_service_failed', 'opencode_service_refused', 'opencode_service_old', 'opencode_service_in_session', 'opencode_conversation_gone', 'opencode_conversation_failed', 'opencode_chat_behind', 'opencode_stop_failed', 'opencode_offline', 'opencode_answer_invalid', 'opencode_model_invalid', 'opencode_unsupported', 'opencode_sidecar_unreadable', 'opencode_entry_conflict', 'opencode_not_ready', 'erro_rota_so_opencode'])(
+  it.each(['opencode_missing', 'opencode_old_version', 'opencode_service_failed', 'opencode_service_refused', 'opencode_service_old', 'opencode_service_in_session', 'opencode_conversation_gone', 'opencode_conversation_failed', 'opencode_stop_failed', 'opencode_offline', 'opencode_answer_invalid', 'opencode_model_invalid', 'opencode_unsupported', 'opencode_sidecar_unreadable', 'opencode_entry_conflict', 'opencode_not_ready', 'erro_rota_so_opencode'])(
     '%s vira frase do app, não o texto do servidor', (code) => {
       const texto = formataErro({ code, params: {}, msg: 'texto-do-servidor' });
       expect(texto).not.toBe('texto-do-servidor');

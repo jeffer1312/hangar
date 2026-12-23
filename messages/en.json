@@ -18150,7 +18150,6 @@
   "opencode_service_in_session": "The OpenCode service was started by another session and would die with it. Stop it with `opencode service stop` and try again.",
   "opencode_conversation_gone": "This conversation was deleted in OpenCode.",
   "opencode_conversation_failed": "OpenCode could not open this conversation.",
-  "opencode_chat_behind": "The chat stopped following this conversation, which goes on in OpenCode.",
   "opencode_stop_failed": "OpenCode did not confirm that the conversation stopped.",
   "opencode_offline": "Reconnecting to OpenCode. Try again in a moment.",
   "opencode_answer_invalid": "OpenCode does not accept that answer for this question.",

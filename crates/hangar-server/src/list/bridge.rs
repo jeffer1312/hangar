@@ -1378,6 +1378,9 @@ fn decorate(env: &ListEnv, caches: &Caches, dirs: &Dirs, config_dirs: &[PathBuf]
             let live = inp.headless.as_ref().and_then(|views| views.get(&row.name)).map(|snapshot| &snapshot["view"]);
             d.agy.decorate(row, &pricing, live);
         }
+        for row in rows.iter_mut().filter(|r| r.provider == "opencode") {
+            row.context = inp.headless.as_ref().and_then(|views| views.get(&row.name)).and_then(|snapshot| super::agy_context::live_usage(&snapshot["view"]));
+        }
         // O fim do transcript já gravado: o aviso de limite do Claude com terminal vai ao vigia daqui.
         // Antes das respostas: o vigia relê pelo mtime, e elas trocam `last_activity` pela hora da conversa.
         for row in rows.iter() {

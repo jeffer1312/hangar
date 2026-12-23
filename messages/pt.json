@@ -18150,7 +18150,6 @@
   "opencode_service_in_session": "O serviço do OpenCode foi aberto por outra sessão e morreria com ela. Feche-o com `opencode service stop` e tente de novo.",
   "opencode_conversation_gone": "Esta conversa foi apagada no OpenCode.",
   "opencode_conversation_failed": "O OpenCode não abriu esta conversa.",
-  "opencode_chat_behind": "O chat parou de acompanhar esta conversa, que continua no OpenCode.",
   "opencode_stop_failed": "O OpenCode não confirmou a parada da conversa.",
   "opencode_offline": "Reconectando ao OpenCode. Tente de novo em instantes.",
   "opencode_answer_invalid": "O OpenCode não aceita essa resposta para esta pergunta.",

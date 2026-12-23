@@ -1757,7 +1757,7 @@ function modelOptionsPath(provider: string, engine?: string | null, configDir?: 
 
 export function modelOptionsForServer(server: Server, provider: string, engine?: string | null,
   configDir?: string | null, account?: string | null, signal?: AbortSignal, engineAccount?: string | null): ReturnType<typeof modelOptions> {
-  // O `agy models` da conta leva até 20 s no servidor antes de desistir; o OpenCode pode precisar subir o serviço dele antes.
+  // O `agy models` da conta demora a desistir no servidor; o OpenCode pode precisar subir o serviço dele antes.
   const timeout = provider === 'opencode' ? 60_000 : provider === 'antigravity' ? 30_000 : 8000;
   return apiFetchForServer(server, modelOptionsPath(provider, engine, configDir, account, engineAccount), { signal: comTeto(signal, timeout) }, timeout);
 }

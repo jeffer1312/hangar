@@ -298,6 +298,7 @@ pub async fn select(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         headless => {
             let mut payload = json!({"option": option, "interaction_id": supplied});
             if let Some(text) = text { payload["text"] = json!(text); }
+            if ctx.asks_approval() { payload["asks_approval"] = json!(true); }
             select_headless_answer(&headless.command(RuntimeCommand { operation_id, kind: OperationKind::Select, payload }).await)
         }
     };
