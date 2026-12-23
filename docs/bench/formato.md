@@ -514,8 +514,9 @@ Código em `crates/hangar-bench/src/duel/request.rs`.
  "pick": {"choice": "answer", "answer": "pg-…", "over": ["pg-…"], "ts": 1766500000.0}, "revealed_ts": 1766500000.0}
 ```
 
-A cédula nasce na primeira leitura, ainda durante a criação: as letras (A, B, C…) são a ordem dos ids, sorteados. Quem sai do
-pedido some da lista.
+A cédula nasce na primeira leitura com tudo pronto: as letras (A, B, C…) são a ordem dos ids, sorteados. As letras da criação
+são outras, tiradas do id da rodada e nunca gravadas (`revision` 0): um agente pausado aparece pelo nome, e a única letra parada
+seria a dele. Quem sai do pedido some da lista.
 
 | Rota | O que faz |
 |---|---|
@@ -523,11 +524,11 @@ pedido some da lista.
 | `GET requests/{id}` | O pedido, abaixo. |
 | `POST requests/{id}/pick` | `{choice: "answer", answer}`, `{choice: "tie"}` ou `{choice: "none"}`. Revela os nomes na hora. A mesma escolha repetida é aceita; outra é 409 `bench_duel_vote_conflict`, com o pedido de agora em `detail.params.duel`. |
 | `POST requests/{id}/restart` | `{revision}`: escolher de novo, com letras novas. A escolha de antes vale no ranking até a nova. |
-| `GET requests/{id}/answers/{answer}/chat` | `{events}`, no formato do histórico de uma sessão. Só depois da escolha; antes é 409 `bench_duel_blind`. |
+| `GET requests/{id}/answers/{answer}/chat` | `{events}`, no formato do histórico de uma sessão, vazio para quem falhou antes de conversar. Só depois da escolha; antes é 409 `bench_duel_blind`. |
 | `GET duels/{id}/pages/{answer}` e `/shot` | Os mesmos do duelo. Com `raw=1`, a página como o agente a escreveu, para baixar. |
 
 ```json
-{"run_id": "…", "phase": "running", "stage": "creating", "revision": 1, "again": false, "prompt": "…", "project": "nome da pasta",
+{"run_id": "…", "phase": "running", "stage": "creating", "revision": 0, "again": false, "prompt": "…", "project": "nome da pasta",
  "files": ["foto.png"], "pick": null,
  "answers": [{"id": "pg-…", "state": "working", "step": "answer", "since_ts": 1766500000.0, "agent_s": null, "kind": null, "text": null,
    "reason": null, "competitor": null, "usd": null, "usd_partial": false}]}

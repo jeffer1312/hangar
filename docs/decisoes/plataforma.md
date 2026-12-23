@@ -1616,6 +1616,8 @@ para escolher por gosto.
   ela não diz quem foi melhor.
 - **A lista de quem ainda trabalha some do resumo.** No duelo há várias páginas por agente; aqui é uma só, e o nome que sai da
   lista no instante em que uma letra fica pronta entrega o autor.
+- **As letras da escolha não são as da criação.** O aviso de agente pausado tem o nome dele, e a única letra parada seria a
+  dele: com as mesmas letras, quem tenta de novo já escolhe sabendo de quem é.
 - **A última mensagem só vale de quem terminou.** A de quem parou no limite ou no prazo é o aviso do próprio agente, que
   apareceria como resposta e ainda diria qual agente é.
 - **Cópia do último commit, e não da pasta como está:** é o que a rodada de testes já sabe copiar e o que isola o projeto. A

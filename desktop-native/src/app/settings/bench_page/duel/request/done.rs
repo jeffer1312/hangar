@@ -29,7 +29,7 @@ fn verdict(request: &Request, agents: &Agents) -> (String, String) {
         (None, Some(PickChoice::Tie)) => tr("bench_request_tie"),
         _ => tr("bench_request_none"),
     };
-    let counts = request.pick.as_ref().is_some_and(|pick| pick.choice != PickChoice::None);
+    let counts = request.contested() && request.pick.as_ref().is_some_and(|pick| pick.choice != PickChoice::None);
     (title, tr(if counts { "bench_request_counts" } else { "bench_request_not_counts" }))
 }
 
@@ -128,10 +128,10 @@ mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
     use super::{answer_name, names, verdict, winner};
     use crate::api::bench_duel::DuelAgent;
-    use crate::api::bench_request::{Answer, Pick, PickChoice, Request, RequestStage};
+    use crate::api::bench_request::{Answer, AnswerState, Pick, PickChoice, Request, RequestStage};
 
     fn request(stage: RequestStage, pick: Option<Pick>) -> Request {
-        let answer = |id: &str, name: &str| Answer { id: id.into(), competitor: Some(DuelAgent { id: format!("c-{id}"), name: name.into(), harness: "claude".into(), ..Default::default() }), ..Default::default() };
+        let answer = |id: &str, name: &str| Answer { id: id.into(), state: AnswerState::Done, competitor: Some(DuelAgent { id: format!("c-{id}"), name: name.into(), harness: "claude".into(), ..Default::default() }), ..Default::default() };
         Request { stage, pick, answers: vec![answer("x", "Opus 5.6"), answer("y", "Gemini Neon")], ..Default::default() }
     }
 
@@ -156,5 +156,8 @@ mod tests {
         let (none, (_, none_counts)) = told(PickChoice::None, None);
         assert_eq!((tie, none), (None, None), "sem preferida, nenhum cartão ganha destaque");
         assert!(tie_counts == counts && none_counts != counts, "só \"nenhuma serviu\" fica fora do ranking");
+        let mut alone = request(RequestStage::Revealed, Some(Pick { choice: PickChoice::Answer, answer: Some("y".into()) }));
+        alone.answers[0].state = AnswerState::Failed;
+        assert_eq!(verdict(&alone, &names(&alone)).1, none_counts, "a única entregue não venceu ninguém");
     }
 }

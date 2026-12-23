@@ -35,6 +35,12 @@ pub(crate) struct Votes {
     pub ballots: Vec<Ballot>,
 }
 
+impl Votes {
+    pub(super) const fn new(ballots: Vec<Ballot>) -> Self {
+        Self { format: FORMAT, revision: 0, ballots }
+    }
+}
+
 /// `Ok(None)`: ninguém abriu a votação ainda.
 pub(crate) fn load(root: &Path, run_id: &str) -> Result<Option<Votes>, String> {
     let path = view::run_dir(root, run_id).join(FILE);
@@ -229,7 +235,7 @@ impl Service {
         body: impl FnOnce(&Votes) -> Result<Value, ServiceError>,
     ) -> Result<Value, ServiceError> {
         let _guard = locked(&self.votes);
-        let mut votes = load(&self.root, run_id).map_err(ServiceError::Io)?.unwrap_or_else(|| Votes { format: FORMAT, revision: 0, ballots: Vec::new() });
+        let mut votes = load(&self.root, run_id).map_err(ServiceError::Io)?.unwrap_or_else(|| Votes::new(Vec::new()));
         let drawn = votes.ballots.is_empty();
         if drawn {
             votes.ballots.push(draw());
@@ -319,7 +325,7 @@ impl Service {
 
     /// A pasta com a página `page_id` da cédula de agora.
     pub(crate) fn duel_page_dir(&self, run_id: &str, page_id: &str) -> Result<PathBuf, ServiceError> {
-        // O pedido livre tem cédula desde o começo: a página que fica pronta primeiro espera as outras.
+        // No pedido livre a tela já mostra as letras: a página que fica pronta primeiro espera as outras, não sumiu.
         if self.kind_of(run_id)? == Kind::Request && service::read_state(&self.root, run_id).is_some_and(|saved| saved.state != Phase::Done) {
             return Err(ServiceError::Duel { refusal: Refusal::NotReady, duel: Value::Null });
         }

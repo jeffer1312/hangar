@@ -131,6 +131,9 @@ impl Request {
     /// Quantas ficaram prontas; a que não foi entregue não conta.
     pub fn ready(&self) -> usize { self.answers.iter().filter(|a| a.state == AnswerState::Done).count() }
 
+    /// Uma resposta sozinha não vence nem empata com ninguém.
+    pub fn contested(&self) -> bool { self.ready() > 1 }
+
     /// As páginas prontas, na ordem das letras.
     pub fn pages(&self) -> impl Iterator<Item = &Answer> { self.answers.iter().filter(|a| a.is_page()) }
 }

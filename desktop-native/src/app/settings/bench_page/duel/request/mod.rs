@@ -41,6 +41,8 @@ enum RequestScreen {
 pub(super) struct RequestUi {
     /// O pedido aberto e a escolha dele; sem ele, a tela de escrever um.
     ballot: Ballot<Request>,
+    /// A última releitura falhou; a que der certo o apaga.
+    reread_error: Option<String>,
     start: Remote<()>,
     field: Option<(Entity<TextareaState>, Subscription)>,
     files: attach::AttachUi,
@@ -65,6 +67,7 @@ impl RequestUi {
     /// Abre um pedido, ou volta para a tela de escrever um.
     pub(super) fn open(&mut self, run_id: Option<String>) {
         self.ballot.open(run_id);
+        self.reread_error = None;
         self.panes.solo = None;
         self.chat.close();
         self.rest();
@@ -80,8 +83,9 @@ impl RequestUi {
 
     /// A leitura respondeu. Uma que falha não tira o pedido já na tela: o erro aparece em cima dele.
     fn receive(&mut self, seq: u64, result: Result<Request, String>) {
-        let Some(error) = self.ballot.receive(seq, result) else { return };
-        if !self.ballot.action.loading { self.ballot.action.set(Err(error)); }
+        let current = seq == self.ballot.read.seq;
+        let error = self.ballot.receive(seq, result);
+        if current { self.reread_error = error; }
     }
 
     /// Uma recusa da escolha; devolve o aviso quando quem mudou foi outro aparelho.
@@ -222,6 +226,7 @@ impl Hangar {
             let notice = match answer.unwrap_or_else(|failure| Err(Box::new(Refusal { failure, duel: None }))) {
                 Ok(request) => {
                     ui.ballot.action.finish(seq, Ok(()));
+                    ui.reread_error = None;
                     ui.ballot.adopt(request);
                     // A escolha conta no ranking na hora.
                     duel.ranking_for = None;
@@ -280,11 +285,13 @@ impl Hangar {
 
     /// O pedido aberto e a falha da última ação ou releitura, com o Tentar de novo dela.
     fn request_error(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let error = self.settings_ui.bench.duel.request.ballot.action.failed()?;
+        let ui = &self.settings_ui.bench.duel.request;
+        let error = ui.ballot.action.failed().or_else(|| ui.reread_error.clone())?;
         Some(div().flex().flex_col().gap(px(10.)).mb(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error))
             .child(div().flex().child(press("bench-request-reread", Look::Plain).child(tr("retry")).on_click(cx.listener(|this, _, _, cx| {
                 let ui = &mut this.settings_ui.bench.duel.request;
                 ui.ballot.action.reset();
+                ui.reread_error = None;
                 ui.stale();
                 cx.notify();
             })))))
@@ -331,6 +338,20 @@ mod tests {
         let (_, seq) = ui.ballot.start_read(None).unwrap();
         ui.receive(seq, Err("caiu".into()));
         assert!(ui.shown().is_some() && ui.ballot.action.failed().is_some(), "o erro aparece por cima das respostas");
+    }
+
+    /// A rede que caiu numa releitura da criação e voltou na seguinte não deixa erro na tela.
+    #[test]
+    fn a_good_read_clears_the_error_of_the_one_before() {
+        let mut ui = opened(request(0, RequestStage::Creating));
+        let mut read = |result| {
+            ui.stale();
+            let (_, seq) = ui.ballot.start_read(None).unwrap();
+            ui.receive(seq, result);
+            ui.reread_error.clone()
+        };
+        assert_eq!(read(Err("sem rede".into())).as_deref(), Some("sem rede"));
+        assert_eq!(read(Ok(request(0, RequestStage::Creating))), None);
     }
 
     #[test]

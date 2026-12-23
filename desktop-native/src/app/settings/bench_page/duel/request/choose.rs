@@ -146,7 +146,7 @@ impl Hangar {
             .when(!notices.is_empty(), |el| el.child(div().mb(px(14.)).flex().flex_col().gap(px(8.)).children(notices)))
             .child(answers_grid(columns, cards))
             .when(!nothing, |el| el.child(div().mt(px(20.)).flex().flex_wrap().justify_center().gap(px(10.))
-                .child(quiet("bench-request-tie", "bench_duel_tie", PickChoice::Tie, cx)).child(quiet("bench-request-none", "bench_request_none", PickChoice::None, cx))))
+                .when(request.contested(), |el| el.child(quiet("bench-request-tie", "bench_duel_tie", PickChoice::Tie, cx))).child(quiet("bench-request-none", "bench_request_none", PickChoice::None, cx))))
             .into_any_element()
     }
 }

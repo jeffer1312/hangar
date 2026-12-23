@@ -105,8 +105,8 @@ impl<'a> Board<'a> {
         Ok(Self { loaded, entries: staying.map(|exec| (exec, entry(root, loaded, &work, exec))).collect() })
     }
 
-    fn draw(&self) -> Ballot {
-        ballot::lineup(self.entries.iter().map(|(exec, _)| exec.id.clone()).collect(), &hangar_core::ids::random_hex(16))
+    fn draw(&self, seed: &str) -> Ballot {
+        ballot::lineup(self.entries.iter().map(|(exec, _)| exec.id.clone()).collect(), seed)
     }
 
     /// Os ids das respostas que dá para escolher.
@@ -281,9 +281,15 @@ impl Service {
         .map_err(|error| ServiceError::Io(error.to_string()))?
     }
 
-    /// `GET requests/{run_id}`. A primeira leitura sorteia as letras, ainda durante a criação.
+    /// `GET requests/{run_id}`. A primeira leitura com tudo pronto sorteia as letras da escolha. As da criação são outras e
+    /// não se gravam: o aviso de um agente pausado tem o nome dele, e a única letra parada seria a dele.
     pub(crate) fn request(&self, run_id: &str) -> Result<Value, ServiceError> {
-        self.on_request(&self.load_kind(run_id, Kind::Request)?, |_, _, _| Ok(false))
+        let loaded = self.load_kind(run_id, Kind::Request)?;
+        if loaded.summary.state == Phase::Done {
+            return self.on_request(&loaded, |_, _, _| Ok(false));
+        }
+        let board = Board::new(&self.root, &loaded)?;
+        board.body(self, &Votes::new(vec![board.draw(run_id)]))
     }
 
     pub(crate) fn request_pick(&self, run_id: &str, favorite: Favorite) -> Result<Value, ServiceError> {
@@ -301,7 +307,7 @@ impl Service {
 
     fn on_request(&self, loaded: &Loaded, change: impl FnOnce(&Board<'_>, &mut Votes, &dyn Fn() -> Ballot) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
         let board = Board::new(&self.root, loaded)?;
-        self.revise(&loaded.summary.run_id, &|| board.draw(), |votes, draw| change(&board, votes, draw), |votes| board.body(self, votes))
+        self.revise(&loaded.summary.run_id, &|| board.draw(&hangar_core::ids::random_hex(16)), |votes, draw| change(&board, votes, draw), |votes| board.body(self, votes))
     }
 
     /// `GET requests/{run_id}/answers/{answer}/chat`: a conversa de quem respondeu, que diz quem ele é.
@@ -315,10 +321,12 @@ impl Service {
         };
         let exec_id = ballot.exec_of(answer).ok_or_else(|| ServiceError::Missing("resposta desconhecida neste pedido".to_owned()))?;
         let path = store::exec_dir(&self.root, run_id, exec_id).join(CHAT_FILE);
-        let text = std::fs::read_to_string(&path).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => ServiceError::Missing("a conversa desta resposta não foi guardada".to_owned()),
-            _ => ServiceError::Io(format!("{}: {error}", path.display())),
-        })?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            // Quem falhou antes de conversar não deixou conversa, e a tela diz isso.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(json!({"events": []})),
+            Err(error) => return Err(ServiceError::Io(format!("{}: {error}", path.display()))),
+        };
         let events: Value = serde_json::from_str(&text).map_err(|error| ServiceError::Io(format!("{}: {error}", path.display())))?;
         Ok(json!({"events": events}))
     }
@@ -404,6 +412,8 @@ mod tests {
         let wanted = [("a", ""), ("b", ""), ("c", "answer_missing"), ("d", "agent_error")];
         assert_eq!(who, wanted.map(|(who, why)| (who.to_owned(), why.to_owned())).into_iter().collect());
         assert_eq!(service.request_chat(&run_id, &id(text)).unwrap()["events"][0]["kind"], "assistant_msg");
+        std::fs::remove_file(store::exec_dir(&bed.root(), &run_id, "duel-own__b").join(CHAT_FILE)).unwrap();
+        assert_eq!(service.request_chat(&run_id, &id(text)), Ok(json!({"events": []})), "sem conversa guardada, o pedido continua existindo");
 
         let overview = service.overview();
         assert_eq!((&overview["duels"], &overview["runs"]), (&json!([]), &json!([])));
@@ -419,7 +429,7 @@ mod tests {
         assert_eq!(ranking::ranking(&bed.root())["votes"], 1, "a escolha de antes vale até a nova");
     }
 
-    /// Durante a criação cada letra mostra o andamento dela, e nenhuma saída liga a letra ao agente.
+    /// Durante a criação cada letra mostra o andamento dela, e as letras da escolha são outras.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_progress_shows_each_letter_without_saying_whose_it_is() {
         let bed = bed(["answer_page", "cites", "mute", "hang"]);
@@ -450,7 +460,14 @@ mod tests {
         service.stop(&run_id).await.unwrap();
         finished(&service, &run_id, Phase::Stopped).await;
         let stopped = service.request(&run_id).unwrap();
-        assert_eq!((&stopped["stage"], by_state(&stopped, "queue").len(), &stopped["revision"]), (&json!("creating"), 1, &body["revision"]), "as letras ficam");
+        assert_eq!((&stopped["stage"], by_state(&stopped, "queue").len(), &stopped["revision"]), (&json!("creating"), 1, &body["revision"]), "as letras da criação ficam");
+        *bed.driver.override_model.lock().unwrap() = Some("cites".into());
+        service.resume(&run_id, None).await.unwrap();
+        finished(&service, &run_id, Phase::Done).await;
+        let ids = |body: &Value| body["answers"].as_array().unwrap().iter().map(id).collect::<BTreeSet<_>>();
+        let choosing = service.request(&run_id).unwrap();
+        assert!(choosing["stage"] == "choosing" && ids(&choosing).is_disjoint(&ids(&body)), "quem viu a letra parada não sabe qual é a dela na escolha");
+        assert_eq!(ids(&service.request(&run_id).unwrap()), ids(&choosing), "as da escolha não mudam mais");
     }
 
     async fn project(bed: &Bed) -> PathBuf {
