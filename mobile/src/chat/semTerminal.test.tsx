@@ -2,7 +2,7 @@
 import { act, createElement, forwardRef, useContext, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configureApi, estilosDitado, fetchSessionsForServer, implementCodexPlan, interrupt, loadLiveVoiceSettings, recarregarSessao, setPermissionMode, _limparEsfriamentoParaTestes, _resetRotasForTests, type FirstConversationAttempt, type MotivoFim, type QueuePanel, type SessionInfo } from '@hangar/core';
+import { configureApi, currentTool, currentToolLabel, estilosDitado, fetchSessionsForServer, implementCodexPlan, interrupt, loadLiveVoiceSettings, recarregarSessao, setPermissionMode, _limparEsfriamentoParaTestes, _resetRotasForTests, type FirstConversationAttempt, type MotivoFim, type QueuePanel, type SessionInfo } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -2580,7 +2580,7 @@ describe('bloco trabalhando no fim da lista', () => {
       agentesRodando: [{ id: 'tu1', kind: 'agent', description: 'Revisar diff', running: true, subagentType: 'Explore' }],
     } as never));
     // A chamada em curso diz mais que o verbo do terminal.
-    expect(container.textContent).toContain('Delegando');
+    expect(container.textContent).toContain(currentToolLabel(currentTool('Agent', {})));
     expect(container.textContent).not.toContain('Pensando…');
     expect(container.textContent).not.toContain('esc to interrupt');
     // O tempo do terminal vence o contado no app: vale mesmo com o envio fora da janela carregada.

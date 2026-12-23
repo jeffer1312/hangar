@@ -279,7 +279,7 @@ const styles = StyleSheet.create((theme) => ({
   ending: { fontSize: theme.base.text.sm, lineHeight: 20, paddingBottom: theme.base.space[1] },
   step: { height: STEP, paddingLeft: theme.base.space[4], justifyContent: 'center' },
   // O traço sobe até o meio da ação de cima.
-  elbow: { position: 'absolute', left: 3, top: -STEP / 2, width: 9, height: STEP, borderLeftWidth: 1, borderBottomWidth: 1, borderBottomLeftRadius: 6 },
+  elbow: { position: 'absolute', left: 3, top: -STEP / 2, width: 9, height: STEP, borderLeftWidth: 1, borderBottomWidth: 1, borderBottomLeftRadius: theme.base.radius.xs },
   stepText: { fontSize: theme.base.text.xs },
   foot: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2], paddingTop: theme.base.space[1.5] },
   who: { flexShrink: 1, fontSize: theme.base.text.xxs },

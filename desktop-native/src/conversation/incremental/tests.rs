@@ -411,7 +411,7 @@ fn agents_launched_together_enter_the_conversation_as_one_row_when_the_last_ends
 #[test]
 fn what_shows_between_two_agents_splits_the_batch_and_a_hidden_message_does_not() {
     let thought = event(json!({"id":"t","kind":"thinking","text":"Mais um"}));
-    let hidden = event(json!({"id":"n","kind":"user_msg","text":"The pmedico plugin sent a message: [pmedico] build verde"}));
+    let hidden = event(json!({"id":"n","kind":"assistant_msg","text":"[coord-interno] conferido"}));
     let run = |middle: ChatEvent| {
         let events = vec![agent("a"), middle, agent("b"), answer("a"), answer("b"), event(json!({"id":"m","kind":"assistant_msg","text":"Fim"}))];
         exercise(events.clone());
