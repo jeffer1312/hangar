@@ -248,9 +248,9 @@ def watch(a, owner, repo):
             if full != stable_sig:
                 stable_sig, stable_since = full, now
             elif now - stable_since >= a.stable and ready_sent != full:
-                # Kept on disk only for non-admins, whose watch keeps running after telling the user.
+                # Kept on disk only for who cannot merge, whose watch keeps running after telling the user.
                 ready_sent = full
-                if s["viewer_permission"] != "ADMIN":
+                if s["viewer_permission"] not in ("ADMIN", "MAINTAIN", "WRITE"):
                     st["ready_sent"] = full
                     save_state(state_file, st)
                 emit({"event": "ready", "pr": a.pr, "head": s["head"], "url": s["url"]})

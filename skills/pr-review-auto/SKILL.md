@@ -10,7 +10,7 @@ description: |
 
 Scope authorized for the named PR only: fix code on the PR branch, commit, push to that branch,
 reply to and resolve CodeRabbit threads, and merge when ready (§5). Forbidden: force push, rebase,
-`--admin` outside §5, closing PR, pushing to `main`, deleting branch, or running `coderabbit` CLI.
+`--admin`, closing PR, pushing to `main`, deleting branch, or running `coderabbit` CLI.
 
 `SKILL_DIR` = this skill's directory; `<repo>` = `gh repo view --json nameWithOwner -q .nameWithOwner`
 in PR tree; `<main tree>` = line 1 of `git worktree list`.
@@ -27,7 +27,7 @@ in PR tree; `<main tree>` = line 1 of `git worktree list`.
    - Not checked out → ask user where to check it out (never create a worktree or switch `<main tree>` on your own).
    - Cross-repo PR with `maintainerCanModify: false` → reply to threads only; report needed fixes.
    - Someone else (another login) watched this PR before you and you will fix, push or reply in it
-     (e.g. the admin finishing an author's PR) → post once, before your first commit or reply, the takeover
+     (e.g. finishing another author's PR) → post once, before your first commit or reply, the takeover
      line `gh pr comment <N> --body "pr-review-auto: assumido por <your login>"` (skip if the newest such
      line is already yours). Their watch sees it at its next poll and stops. Before each push or reply
      (§4), re-read the newest takeover line (`--once`, `taken_over_by`) and stop if it names another
@@ -121,12 +121,13 @@ none failed, unchanged 90 s), except it does not track nitpicks.
 1. Confirm every nitpick in your log is handled, and verify
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` returns `ready: true` on the same `head`
    (else keep watching).
-2. Check `viewer_permission`: if not `ADMIN` (`main` requires 1 approval with no other reviewer),
-   do not merge — tell user the PR is ready for admin approval/merge (the script sends this `ready`
-   once per state, across re-arms), keep the Monitor running and end the turn. Late CodeRabbit threads, reviews and failing checks are handled
-   as in §3; stop on `closed`, `taken_over` or `expired`.
-3. If `ADMIN`: `gh pr merge <N> --merge --admin --match-head-commit <head>` (merge commit, keeps
-   branch; fails if new commit arrived).
+2. Merge: `gh pr merge <N> --merge --match-head-commit <head>` (merge commit, keeps branch; fails if new
+   commit arrived). `main` requires no approval: `viewer_permission` `WRITE`, `MAINTAIN` and `ADMIN` all merge, so
+   never report the PR as waiting for an admin.
+3. Not merged: GitHub refused → tell the user its exact message; `viewer_permission` `READ` or `TRIAGE` → tell the
+   user the PR is ready and needs someone with write access (the script sends this `ready` once per state, across
+   re-arms). Keep the Monitor running and end the turn. Late CodeRabbit threads, reviews and failing checks are
+   handled as in §3; stop on `closed`, `taken_over` or `expired`.
 4. Stop Monitor via **TaskStop**.
 5. Move the board cards of the issues the PR closed to the done column:
    `python3 SKILL_DIR/scripts/board_done.py <N>` (failure → report it; never say the card moved).
