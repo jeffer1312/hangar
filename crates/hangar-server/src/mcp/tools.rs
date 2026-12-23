@@ -531,38 +531,6 @@ pub(super) fn remote_target(nome: &str) -> Result<Option<(String, String)>, Stri
     Ok(Some((server.to_owned(), name.to_owned())))
 }
 
-/// A conta de lá pelo caminho, rótulo ou nome da pasta (`work` acha `.claude-work`), como o `hangar-send`.
-pub(crate) fn remote_account(rows: &[Value], conta: &str) -> Option<String> {
-    rows.iter().filter_map(|c| Some((c["path"].as_str()?, c["label"].as_str().unwrap_or_default()))).find(|(path, label)| {
-        let folder = path.replace('\\', "/").rsplit('/').next().unwrap_or_default().to_owned();
-        [*path, *label, folder.as_str()].contains(&conta) || folder == format!(".claude-{conta}")
-    }).map(|(path, _)| path.to_owned())
-}
-
-/// Conta do Antigravity noutra máquina pelo nome (`id`), `"default"`, `.antigravity-<nome>` ou pasta.
-/// `Ok(None)` = conta padrão (`~/.gemini`); `Ok(Some(pasta))` = adicional; `Err` lista as opções existentes lá.
-pub(crate) fn resolve_remote_antigravity_account(rows: &[Value], conta: &str, server: &str) -> Result<Option<String>, String> {
-    let trimmed = conta.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case(crate::accounts::antigravity::DEFAULT_ID)
-        || trimmed.eq_ignore_ascii_case("padrao")
-        || trimmed.eq_ignore_ascii_case("padrão")
-    {
-        return Ok(None);
-    }
-    let stripped = trimmed.strip_prefix(hangar_antigravity::paths::ACCOUNT_PREFIX).unwrap_or(trimmed);
-    for row in rows {
-        let id = row["id"].as_str().unwrap_or_default();
-        let pasta = row["pasta"].as_str().unwrap_or_default();
-        if id.eq_ignore_ascii_case(trimmed) || id.eq_ignore_ascii_case(stripped) || (!pasta.is_empty() && pasta == trimmed) {
-            return Ok(if row["padrao"] == true { None } else { Some(pasta.to_owned()) });
-        }
-    }
-    let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
-    let list = if ids.is_empty() { crate::accounts::antigravity::DEFAULT_ID.to_owned() } else { ids.join(", ") };
-    Err(format!("conta '{trimmed}' não existe no Antigravity em '{server}' — lá há: {list}"))
-}
-
 /// Nome amigável da conta usada na sessão criada, para a resposta do `new_session` sempre dizer qual conta abriu
 /// (inclusive a padrão do Antigravity, cujo `config_dir` é `null`, e provedores de conta única).
 fn account_label_from_created(info: &Value) -> String {
@@ -631,18 +599,16 @@ async fn remote_session(peers: &PeerClient, server: &str, mut a: NewSession) -> 
         peers.call(server, method, &path, body.as_ref()).await.map(|v| v.unwrap_or(Value::Null)).map_err(|e| peer_failed(&e, server))
     };
     if let Some(conta) = a.conta.clone().filter(|c| !c.is_empty()) {
-        if a.provider.as_deref() == Some("antigravity") {
-            let configs = call(reqwest::Method::GET, "/api/antigravity-contas".into(), None).await?;
-            let rows = configs["contas"].as_array().map(Vec::as_slice).unwrap_or_default();
-            a.conta = resolve_remote_antigravity_account(rows, &conta, server)
-                .map_err(|msg| { fail("remote_account_unknown"); msg })?;
-        } else {
-            let configs = call(reqwest::Method::GET, "/api/claude-configs".into(), None).await?;
-            let rows = configs.as_array().map(Vec::as_slice).unwrap_or_default();
-            let labels: Vec<&str> = rows.iter().filter_map(|c| c["label"].as_str()).collect();
-            a.conta = Some(remote_account(rows, &conta)
-                .ok_or_else(|| { fail("remote_account_unknown"); format!("conta '{conta}' não existe em '{server}' — lá há: {}", labels.join(", ")) })?);
-        }
+        use crate::accounts::on_peer::{NotFound, find};
+        use crate::session_open::AgentProvider;
+        let antigravity = a.provider.as_deref() == Some("antigravity");
+        let provider = if antigravity { AgentProvider::Antigravity } else { AgentProvider::Claude };
+        let found = find(peers, server, provider, &conta).await.map_err(|error| match error {
+            NotFound::Unread(error) => peer_failed(&error, server),
+            NotFound::Unknown(msg) => { fail("remote_account_unknown"); msg }
+        })?;
+        // A retomada não conhece o nome `default`: lá a padrão é a conta omitida.
+        a.conta = Some(found).filter(|found| resume.is_none() || !antigravity || found != crate::accounts::antigravity::DEFAULT_ID);
     }
     if let Some(sid) = resume {
         let info = call(reqwest::Method::POST, format!("/api/archive/-/{}/resume", segment(&sid)), Some(a.clone_for_resume()?)).await?;
@@ -1879,8 +1845,8 @@ impl Tools {
             guest_stays_here()?;
             match self.st.fleet.resolve_machine(&self.st, raw_machine).await {
                 crate::fleet::ResolveResult::Peer(id) => {
-                    // Com conta explícita e sem `link: true`, vai direto para a API do peer, sem a tradução de pasta e branch
-                    // do `placement` local.
+                    // Com conta explícita e sem `link: true`, vai direto para a API do peer: o `placement` daqui não retoma
+                    // conversa de lá e recusa quem conduz orquestração.
                     let has_remote_account = a.conta.as_deref().is_some_and(|c| !c.is_empty())
                         || a.codex_account.as_deref().is_some_and(|c| !c.is_empty());
                     if a.link != Some(true) && has_remote_account {
@@ -1916,23 +1882,16 @@ impl Tools {
             let remote_peer = a.machine.as_deref().filter(|m| {
                 !m.is_empty() && *m != crate::placement::suggest::AUTO && !m.eq_ignore_ascii_case("local") && *m != own
             });
-            a.conta = match remote_peer {
-                Some(peer) => {
-                    let configs = self.st.peers.call(peer, Method::GET, "/api/antigravity-contas", None).await
-                        .map(|v| v.unwrap_or(Value::Null))
-                        .map_err(|e| peer_failed(&e, peer))?;
-                    let rows = configs["contas"].as_array().map(Vec::as_slice).unwrap_or_default();
-                    resolve_remote_antigravity_account(rows, &raw_conta, peer)
-                        .map_err(|msg| { fail("invalid_antigravity_account"); msg })?
-                }
+            // De outra máquina, quem procura a conta é a abertura, na lista de lá.
+            if remote_peer.is_none() {
                 // Escolha explícita de `default` preserva `"default"` até a política para não herdar conta adicional da criadora.
-                None => match crate::accounts::antigravity::resolve_account_arg(&self.home(), &raw_conta)
+                a.conta = match crate::accounts::antigravity::resolve_account_arg(&self.home(), &raw_conta)
                     .map_err(|msg| { fail("invalid_antigravity_account"); msg })?
                 {
                     Some(dir) => Some(dir.to_string_lossy().into_owned()),
                     None => Some(crate::accounts::antigravity::DEFAULT_ID.to_owned()),
-                },
-            };
+                };
+            }
         }
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
         let asked = a.link == Some(true);
@@ -3220,19 +3179,6 @@ mod tests {
         assert_eq!(out["account"], json!("default"));
     }
 
-    #[test]
-    fn remote_antigravity_account_resolves_name_default_and_lists_options_on_error() {
-        let rows = vec![
-            json!({"id": "default", "padrao": true, "pasta": "/home/r/.gemini"}),
-            json!({"id": "trabalho", "padrao": false, "pasta": "/home/r/.antigravity-trabalho"}),
-        ];
-        assert_eq!(resolve_remote_antigravity_account(&rows, "default", "pc").unwrap(), None);
-        assert_eq!(resolve_remote_antigravity_account(&rows, "trabalho", "pc").unwrap().as_deref(), Some("/home/r/.antigravity-trabalho"));
-        assert_eq!(resolve_remote_antigravity_account(&rows, ".antigravity-trabalho", "pc").unwrap().as_deref(), Some("/home/r/.antigravity-trabalho"));
-        let err = resolve_remote_antigravity_account(&rows, "inexistente", "pc").unwrap_err();
-        assert!(err.contains("default") && err.contains("trabalho"), "{err}");
-    }
-
     #[tokio::test]
     async fn a_route_body_past_the_limit_is_an_error_not_an_empty_answer() {
         let api = Router::new().route("/big", axum::routing::get(|| async { vec![b'x'; ROUTE_BODY_LIMIT + 1] }));
@@ -3742,15 +3688,6 @@ mod tests {
         let peers = PeerClient::new(crate::groups::peers::PeerBook::new(None));
         let err = remote_session(&peers, "lab", new_args(json!({"nome": "filha", "cwd": "/tmp", "inherit": true}))).await.unwrap_err();
         assert!(err.contains("inherit"), "{err}");
-    }
-
-    #[test]
-    fn remote_account_comes_from_the_peer_configs() {
-        let rows = [json!({"path": "C:\\Users\\r\\.claude", "label": "default"}), json!({"path": "C:\\Users\\r\\.claude-work", "label": "trabalho"})];
-        for conta in ["work", "trabalho", ".claude-work", "C:\\Users\\r\\.claude-work"] {
-            assert_eq!(remote_account(&rows, conta).as_deref(), Some("C:\\Users\\r\\.claude-work"), "{conta}");
-        }
-        assert_eq!(remote_account(&rows, "outra"), None);
     }
 
     /// A retomada desta máquina leva os avisos (troca de conta por cota) como a de outra.

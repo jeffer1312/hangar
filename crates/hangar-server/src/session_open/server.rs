@@ -830,7 +830,7 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         async move { crate::routes::pass(&st, Request::from_parts(parts, Body::from(bytes)), &fwd).await }
     };
     if !owner && guest.is_none() { return pass(parts, bytes).await; }
-    let Ok(request) = SessionOpenRequest::parse(&bytes) else { return crate::session_write::invalid_body(&parts.headers) };
+    let Ok(mut request) = SessionOpenRequest::parse(&bytes) else { return crate::session_write::invalid_body(&parts.headers) };
     let _progress = super::open::Progress::track(request.name.as_deref().unwrap_or(""));
     let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
     let done = |mut response: Response| {
@@ -845,7 +845,10 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         Err(error) => return done(reply(&error)),
     };
     let placement = match crate::placement::suggest::step(&st, &request, &caller).await {
-        Step::Here(placement) => placement,
+        Step::Here(placement) => {
+            if guest.is_none() && let Err(error) = crate::placement::suggest::name_account_here(&st, &mut request).await { return done(reply(&error)); }
+            placement
+        }
         Step::Refused(error) => return done(reply(&error)),
         Step::There { server, body, placement, cloned, reserve, warnings } => {
             let message = initial_message(message, &caller, request.initial_prompt.as_deref(), cloned);

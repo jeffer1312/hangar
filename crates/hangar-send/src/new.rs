@@ -290,7 +290,8 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         return fail(err, &format!("erro: --headless só vale com provider claude, codex ou antigravity (veio: {})", options.provider), 2);
     }
     // Com --machine quem procura a conta é o servidor daqui, na lista da máquina pedida: vai o nome, nunca a pasta desta máquina.
-    let elsewhere = !matches!(options.machine.as_str(), "" | "auto" | "local") && options.machine != cx.settings.server_id;
+    let machine = options.machine.as_str();
+    let elsewhere = !matches!(machine, "" | "auto") && !machine.eq_ignore_ascii_case("local") && machine != cx.settings.server_id;
     if elsewhere && !options.account.is_empty() {
         if options.account == "auto" {
             return fail(err, &format!("erro: --conta auto lê a cota desta máquina; para {m}, use --conta <nome> ou {m}::<nome> sem --link", m = options.machine), 2);
@@ -429,8 +430,7 @@ fn default_provider(cx: &Ctx, endpoint: &Endpoint, err: &mut dyn Write) -> Resul
     Ok("claude".into())
 }
 
-/// A conta de lá pelo caminho, rótulo, nome da pasta ou `.claude-<nome>`: a primeira linha que bate,
-/// a mesma regra do `remote_account` do MCP.
+/// A conta de lá pelo caminho, rótulo, nome da pasta ou `.claude-<nome>`: a primeira linha que bate.
 fn remote_account(cx: &Ctx, endpoint: &Endpoint, remote: &str, account: &str, err: &mut dyn Write) -> Result<String, u8> {
     let Ok(body) = cx.api(endpoint, "GET", "/api/claude-configs", None, err) else { return Err(1) };
     let Some(Value::Array(configs)) = parse(&body) else { return Err(crate::unreadable(err, "/api/claude-configs")) };

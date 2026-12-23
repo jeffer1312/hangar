@@ -2450,9 +2450,9 @@ Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
 - **Emenda de 23/12/2026: com a máquina pedida, a conta é a de lá.** O cartão de tarefa do Assistente
   confere a conta na lista da máquina sugerida e o Iniciar manda `machine` com `config_dir`; a abertura
   recusava com `placement_not_here`, porque lia toda conta como desta máquina. Com `machine` diferente de
-  `auto`, `config_dir` é procurado nas contas de lá (`account_there`: pasta, rótulo ou nome), antes do
-  clone, e a que não existe recusa com `placement_account_unknown`; `codex_account` vai como veio e lá é
-  conferido. No `auto`, a conta continua prendendo a abertura aqui (`local_field`). O `hangar-send --machine`
+  `auto`, `config_dir` é procurado nas contas de lá (`accounts/on_peer.rs`: caminho, nome da pasta ou rótulo, este só
+  quando é de uma conta só) e `codex_account` nas do Codex, antes do clone; a que não existe recusa com
+  `placement_account_unknown`. Sem agente no pedido, a conta decide o agente antes da criadora. No `auto`, a conta continua prendendo a abertura aqui (`local_field`). O `hangar-send --machine`
   manda o nome da conta em vez da pasta daqui, e recusa `--conta auto`, que leria a cota desta máquina.
 
 ## Portas da sessão, túnel e navegador emprestado (23/11/2026)

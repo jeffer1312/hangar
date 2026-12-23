@@ -12,8 +12,8 @@ use hangar_core::project::ProjectId;
 use hangar_placement::{AgentMode, KnownRepo, MachineFacts, OpenContext, Placement, PlacementConfig, ReasonCode, UiMode, choose, text, why_text};
 
 use super::{clone, context, facts, forward};
+use crate::accounts::on_peer::{self, NotFound};
 use crate::groups::peers::{PeerClient, PeerError};
-use crate::mcp::tools::{remote_account, resolve_remote_antigravity_account};
 use crate::routes::{AppState, owner_gate};
 use crate::session_open::resolve::{CreatorFacts, creator_codex_mode, creator_mode};
 use crate::session_open::{AgentProvider, OpenCaller, OpenError, SessionOpenRequest};
@@ -158,15 +158,14 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
         Err(error) => return Step::Refused(error),
     };
     // Antes do clone: conta que não existe lá não deixa um repositório clonado para trás.
-    let config_dir = match request.config_dir.as_deref().filter(|account| !account.is_empty()) {
-        Some(account) => {
-            let provider = request.provider.as_deref().or(inherited.provider.as_deref());
-            match account_there(&st.peers, &server, provider, account).await {
-                Ok(dir) => dir,
-                Err(error) => return Step::Refused(error),
-            }
-        }
-        None => None,
+    let owner = if request.provider.as_deref() == Some("antigravity") { AgentProvider::Antigravity } else { AgentProvider::Claude };
+    let config_dir = match account_there(&st.peers, &server, owner, request.config_dir.as_deref()).await {
+        Ok(dir) => dir,
+        Err(error) => return Step::Refused(error),
+    };
+    let codex_account = match account_there(&st.peers, &server, AgentProvider::Codex, request.codex_account.as_deref()).await {
+        Ok(id) => id,
+        Err(error) => return Step::Refused(error),
     };
     let missing = ctx.cwd_project.as_ref().filter(|p| !dest.repos.iter().any(|r| &r.project == *p));
     let cloned = missing.is_some();
@@ -178,7 +177,7 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
         dest.repos.push(KnownRepo { project: project.clone(), root });
     }
     let mut forwarded_request = request.clone();
-    forwarded_request.config_dir = config_dir;
+    (forwarded_request.config_dir, forwarded_request.codex_account) = (config_dir, codex_account);
     if remote_short_repo {
         match crate::fleet::find_repo_root(&dest.repos, &request.cwd) {
             Some(root) => forwarded_request.cwd = root,
@@ -203,28 +202,31 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
     }
 }
 
-/// A pasta, em `server`, da conta pedida (Claude ou Antigravity); `None` é a padrão do Antigravity. A do Codex vai como
-/// veio: quem abre lá a confere.
-async fn account_there(peers: &PeerClient, server: &str, provider: Option<&str>, account: &str) -> Result<Option<String>, OpenError> {
-    let antigravity = provider == Some("antigravity");
-    let path = if antigravity { "/api/antigravity-contas" } else { "/api/claude-configs" };
-    let answer = peers.call(server, Method::GET, path, None).await.map_err(|error| {
-        let cause = error.text(server);
-        OpenError::new(503, "placement_accounts_unavailable", format!("não consegui ler as contas de {server}: {cause}"))
-            .with_params(json!({"server": server, "cause": cause}))
-    })?.unwrap_or(Value::Null);
-    account_in(&answer, server, antigravity, account)
+/// O identificador, em `server`, da conta pedida.
+async fn account_there(peers: &PeerClient, server: &str, provider: AgentProvider, account: Option<&str>) -> Result<Option<String>, OpenError> {
+    let Some(account) = account.filter(|account| !account.is_empty()) else { return Ok(None) };
+    on_peer::find(peers, server, provider, account).await.map(Some).map_err(|error| match error {
+        NotFound::Unread(error) => {
+            let cause = error.text(server);
+            OpenError::new(503, "placement_accounts_unavailable", format!("não consegui ler as contas de {server}: {cause}"))
+                .with_params(json!({"server": server, "cause": cause}))
+        }
+        NotFound::Unknown(msg) => OpenError::new(400, "placement_account_unknown", msg).with_params(json!({"server": server})),
+    })
 }
 
-fn account_in(answer: &Value, server: &str, antigravity: bool, account: &str) -> Result<Option<String>, OpenError> {
-    let rows = if antigravity { &answer["contas"] } else { answer }.as_array().map(Vec::as_slice).unwrap_or_default();
-    let found = if antigravity { resolve_remote_antigravity_account(rows, account, server) } else {
-        remote_account(rows, account).map(Some).ok_or_else(|| {
-            let labels: Vec<&str> = rows.iter().filter_map(|row| row["label"].as_str()).collect();
-            format!("conta '{account}' não existe em {server} — lá há: {}", labels.join(", "))
-        })
-    };
-    found.map_err(|msg| OpenError::new(400, "placement_account_unknown", msg).with_params(json!({"server": server})))
+/// A máquina pedida pelo nome é esta: o nome da conta Claude (`work`), que o `hangar-send --machine` manda, vira a pasta daqui.
+pub async fn name_account_here(st: &AppState, request: &mut SessionOpenRequest) -> Result<(), OpenError> {
+    let Some(account) = request.config_dir.as_deref().filter(|a| !a.is_empty() && !a.contains(['/', '\\'])) else { return Ok(()) };
+    if request.machine.as_deref().is_none_or(|machine| machine == AUTO) || request.provider.as_deref() == Some("antigravity") { return Ok(()) }
+    let accounts = st.accounts.clone();
+    let list = tokio::task::spawn_blocking(move || accounts.claude_catalog()).await.map_err(|error| error.to_string())
+        .and_then(|read| read.map_err(|error| format!("{error:?}")))
+        .map_err(|cause| OpenError::new(503, "placement_accounts_unavailable", format!("não consegui ler as contas desta máquina: {cause}")))?;
+    let dir = on_peer::pick(&list, AgentProvider::Claude, account, &st.current_server_id())
+        .map_err(|msg| OpenError::new(400, "placement_account_unknown", msg))?;
+    request.config_dir = Some(dir);
+    Ok(())
 }
 
 /// Clona em `dest` o repositório da pasta do pedido e devolve a raiz lá. A pasta é a da escolha; com a
@@ -525,14 +527,18 @@ async fn inherited(st: &Arc<AppState>, request: &SessionOpenRequest) -> Result<f
 }
 
 fn from_creator(request: &SessionOpenRequest, creator: &CreatorFacts) -> forward::Inherited {
-    // Motor e perfil ficaram aqui (`kept_by_request`); o modelo de subagente é do Claude, como na abertura.
+    // Motor e perfil ficaram aqui (`kept_by_request`); a conta e o modelo de subagente dizem o agente, como na abertura.
+    let named = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
+    let implied = if named(&request.config_dir) || request.subagent_model.is_some() { Some(AgentProvider::Claude) }
+        else if named(&request.codex_account) { Some(AgentProvider::Codex) } else { None };
     let provider = match request.provider.as_deref() {
         Some(name) => AgentProvider::parse(name),
-        None if request.subagent_model.is_some() => Some(AgentProvider::Claude),
-        None => Some(creator.provider),
+        None => Some(implied.unwrap_or(creator.provider)),
     };
+    let agy_extra = provider == Some(AgentProvider::Antigravity)
+        && request.config_dir.as_deref().is_some_and(|dir| !dir.is_empty() && !dir.trim().eq_ignore_ascii_case("default"));
     let surfaces = matches!(provider, Some(AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity));
-    let headless = (request.headless.is_none() && surfaces && !request.read_only).then_some(creator.headless);
+    let headless = (request.headless.is_none() && surfaces && !agy_extra && !request.read_only).then_some(creator.headless);
     // Com `inherit: true` o modo da criadora vem antes do padrão salvo; sem ele vale o padrão de lá.
     let asked = request.inherit == Some(true) && matches!(creator.provider, AgentProvider::Claude | AgentProvider::Codex);
     let permission_mode = match provider {
@@ -551,7 +557,7 @@ fn from_creator(request: &SessionOpenRequest, creator: &CreatorFacts) -> forward
     } else { Vec::new() };
     forward::Inherited {
         warnings,
-        provider: (request.provider.is_none() && request.subagent_model.is_none()).then(|| creator.provider.name().to_owned()),
+        provider: (request.provider.is_none() && implied.is_none()).then(|| creator.provider.name().to_owned()),
         permission_mode: permission_mode.map(|mode| mode.name().to_owned()),
         headless,
     }
@@ -629,16 +635,19 @@ mod tests {
     }
 
     #[test]
-    fn the_account_is_looked_up_on_the_chosen_machine() {
-        let claude = json!([{"path": "/r/.claude", "label": "default"}, {"path": "/r/.claude-work", "label": "trabalho"}]);
-        for account in ["/r/.claude-work", "trabalho", "work"] {
-            assert_eq!(account_in(&claude, "casa", false, account).unwrap().as_deref(), Some("/r/.claude-work"), "{account}");
-        }
-        let error = account_in(&claude, "casa", false, "/outra/.claude-x").unwrap_err();
-        assert_eq!((error.status, error.code), (400, Some("placement_account_unknown")));
-        let google = json!({"contas": [{"id": "default", "pasta": "/r/.gemini", "padrao": true}, {"id": "work", "pasta": "/r/.antigravity-work"}]});
-        assert_eq!(account_in(&google, "casa", true, "/r/.antigravity-work").unwrap().as_deref(), Some("/r/.antigravity-work"));
-        assert_eq!(account_in(&google, "casa", true, "default").unwrap(), None);
+    fn the_asked_account_decides_the_agent_before_the_creator() {
+        let asked = |config_dir: Option<&str>, codex: Option<&str>, provider: Option<&str>| SessionOpenRequest { cwd: "/x".into(),
+            config_dir: config_dir.map(str::to_owned), codex_account: codex.map(str::to_owned), provider: provider.map(str::to_owned),
+            ..Default::default() };
+        let codex = creator(AgentProvider::Codex, true, "Full Access");
+        let claude = creator(AgentProvider::Claude, false, "manual");
+        // Sem agente no corpo, lá a conta decide, como na abertura daqui.
+        assert_eq!(from_creator(&asked(Some("work"), None, None), &codex).provider, None);
+        assert_eq!(from_creator(&asked(None, Some("work"), None), &claude).provider, None);
+        assert_eq!(from_creator(&asked(None, None, None), &codex).provider.as_deref(), Some("codex"));
+        // A conta adicional do Antigravity só abre sem terminal: a superfície da criadora não vai.
+        assert_eq!(from_creator(&asked(Some("work"), None, Some("antigravity")), &claude).headless, None);
+        assert_eq!(from_creator(&asked(Some("default"), None, Some("antigravity")), &claude).headless, Some(false));
     }
 
     #[test]
