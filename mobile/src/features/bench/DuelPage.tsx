@@ -23,7 +23,9 @@ const stays = ({ url }: { url: string }) => /^about:(blank(#|$)|srcdoc)/.test(ur
 
 /** Uma página do duelo, viva e isolada: chega como texto, sem token, sem canal com o app e sem rede. No computador ela é
  *  desenhada em 1280 e encolhida para caber. */
-export function DuelPage({ load, letter, device, mark }: { load: DuelPageLoad; letter: string; device: DuelDevice; mark?: 'win' | 'lose' }) {
+export function DuelPage({ load, letter, device, mark, onCrash }: {
+  load: DuelPageLoad; letter: string; device: DuelDevice; mark?: 'win' | 'lose'; onCrash?: (crashed: boolean) => void;
+}) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const { width: screen } = useWindowDimensions();
@@ -32,7 +34,7 @@ export function DuelPage({ load, letter, device, mark }: { load: DuelPageLoad; l
   const [opened, setOpened] = useState(0);
   const [crashed, setCrashed] = useState(false);
   const onLayout = useCallback((e: LayoutChangeEvent) => setMeasured(e.nativeEvent.layout.width), []);
-  const crash = useCallback(() => setCrashed(true), []);
+  const crash = useCallback(() => { setCrashed(true); onCrash?.(true); }, [onCrash]);
   const html = load && 'html' in load ? load.html : '';
   const source = useMemo(() => ({ html: withDeviceViewport(html) }), [html]);
   const width = measured || screen - 2 * theme.base.space[3] - 2;
@@ -45,7 +47,7 @@ export function DuelPage({ load, letter, device, mark }: { load: DuelPageLoad; l
           : 'error' in load ? null
           : crashed ? <View style={styles.center} accessibilityRole="alert">
             <Text style={[styles.note, { color: c.muted }]}>{m.bench_mobile_duel_page_crashed()}</Text>
-            <Button kind="ghost" label={m.bench_mobile_duel_page_reopen()} onPress={() => { setCrashed(false); setOpened((n) => n + 1); }} />
+            <Button kind="ghost" label={m.bench_mobile_duel_page_reopen()} onPress={() => { setCrashed(false); onCrash?.(false); setOpened((n) => n + 1); }} />
           </View>
           : <View style={[styles.page, { width: pageWidth, height: FRAME_HEIGHT / scale, transform: [{ scale }], alignSelf: device === 'pc' ? 'flex-start' : 'center' }]}>
             <WebView

@@ -126,12 +126,14 @@ impl DuelUi {
         Some((id, self.duel.start()))
     }
 
-    /// A leitura respondeu. Uma que falha não derruba a votação já na tela: o erro aparece em cima dela.
+    /// A leitura respondeu. Uma que falha com a votação já na tela é acompanhamento: ela fica, e a falha vai ao diário e ao log.
     fn receive(&mut self, seq: u64, result: Result<Duel, String>) {
         match result {
             Err(error) if seq == self.duel.seq && self.shown().is_some() => {
                 self.duel.loading = false;
-                if !self.action.loading { self.action.set(Err(error)); }
+                let line = format!("[duelo] releitura da votação falhou: {error}");
+                eprintln!("{line}");
+                crate::log_line(&line);
             }
             Ok(duel) if self.shown().is_some_and(|shown| shown.revision > duel.revision) => if seq == self.duel.seq { self.duel.loading = false; },
             result => { self.duel.finish(seq, result.map(Rc::new)); }
@@ -300,7 +302,7 @@ impl Hangar {
 
     fn undo_duel_vote(&mut self, cx: &mut Context<Self>) {
         let duel = self.settings_ui.bench.duel.shown();
-        let Some(id) = duel.and_then(|duel| Some(duel.matches[duel.last_vote()?].id.clone())) else { return };
+        let Some(id) = duel.and_then(|duel| duel.last_vote.clone()) else { return };
         self.change_duel(reqwest::Method::DELETE, vec!["votes".into(), id], None, cx);
     }
 
@@ -492,8 +494,9 @@ mod tests {
         assert!(ui.action_error().is_some() && ui.must_read());
         assert!(ui.shown().is_some(), "a votação continua na tela");
         let (_, seq) = ui.start_read().unwrap();
+        ui.action.reset();
         ui.receive(seq, Err("caiu".into()));
-        assert!(ui.shown().is_some(), "uma leitura que falha também não a tira");
+        assert!(ui.shown().is_some() && ui.action_error().is_none(), "uma releitura que falha não a tira nem vira aviso");
     }
 
     #[test]

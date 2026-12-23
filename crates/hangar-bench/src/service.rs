@@ -246,20 +246,15 @@ fn competitor_name(run: &Value, id: &str) -> String {
     found.and_then(|competitor| competitor["name"].as_str()).unwrap_or(id).to_owned()
 }
 
-/// As sessões que não fecharam, para o motivo da rodada; nulo sem nenhuma. O nome da sessão diz também o pedido: no duelo
-/// vai o do agente, senão o motivo contaria de quem é a página que falta.
+/// As sessões que não fecharam, para o motivo da rodada; nulo sem nenhuma. No duelo só a quantidade: o motivo aparece antes
+/// dos votos, e o nome diria de quem é a página que falta.
 fn unclosed_text(root: &Path, run_id: &str, sessions: &[String]) -> Option<String> {
     if sessions.is_empty() {
         return None;
     }
     let run = view::read_run(root, run_id).unwrap_or_default();
-    let planned = if record::is_duel(&run) { view::planned(&run) } else { Vec::new() };
-    let shown = sessions.iter().map(|session| {
-        // O servidor pode abrir com um final a mais no nome pedido; o nome de um agente pode ser o começo do de outro.
-        let exec = planned.iter().filter(|exec| session.starts_with(&exec.session)).max_by_key(|exec| exec.session.len());
-        exec.map_or_else(|| session.clone(), |exec| competitor_name(&run, &exec.competitor))
-    });
-    Some(format!("sessões que não fecharam: {}", shown.collect::<Vec<_>>().join(", ")))
+    let shown = if record::is_duel(&run) { sessions.len().to_string() } else { sessions.join(", ") };
+    Some(format!("sessões que não fecharam: {shown}"))
 }
 
 /// Por que a rodada parou com execução faltando: quem não iniciou ou bateu no limite, pelo nome, ou o que ficou sem registro.

@@ -155,6 +155,10 @@ function Pair({ server, runId, match, held, choice, device, onDevice, busy, lock
   const { theme } = useUnistyles();
   const [side, setSide] = useState<Side>('a');
   const [pages, setPages] = useState<Record<Side, DuelPageLoad>>({ a: null, b: null });
+  const [crashed, setCrashed] = useState<Record<Side, boolean>>({ a: false, b: false });
+  const onCrash = useCallback((now: boolean) => setCrashed((prev) => ({ ...prev, [side]: now })), [side]);
+  // A página recomeça ao voltar para o lado dela.
+  const show = (next: Side) => { setSide(next); setCrashed((prev) => ({ ...prev, [next]: false })); };
   // O objeto do servidor muda a cada atualização da store e buscaria de novo.
   const from = useRef(server);
   from.current = server;
@@ -169,19 +173,19 @@ function Pair({ server, runId, match, held, choice, device, onDevice, busy, lock
   }, [runId, a, b, held]);
   useEffect(() => { read('a'); read('b'); }, [read]);
   // Votar sem ter como abrir uma das duas não compara nada.
-  const ready = (['a', 'b'] as const).every((s) => { const load = pages[s]; return !!load && 'html' in load; });
+  const ready = (['a', 'b'] as const).every((s) => { const load = pages[s]; return !!load && 'html' in load && !crashed[s]; });
   const off = locked || !ready;
   const mark = choice === undefined ? undefined : choice === 'tie' || choice === side ? 'win' as const : 'lose' as const;
   const pageLabel = (s: Side) => m.bench_mobile_duel_page({ letra: s.toUpperCase() });
   return <>
     <View style={styles.switches}>
-      <View style={styles.switch}><Segmented<Side> label={m.bench_mobile_duel_side()} value={side} onChange={setSide} minHeight={44}
+      <View style={styles.switch}><Segmented<Side> label={m.bench_mobile_duel_side()} value={side} onChange={show} minHeight={44}
         options={[{ v: 'a', label: pageLabel('a') }, { v: 'b', label: pageLabel('b') }]} /></View>
       <View style={styles.switch}><Segmented<DuelDevice> label={m.bench_mobile_duel_device()} value={device} onChange={onDevice} minHeight={44}
         options={[{ v: 'pc', label: m.bench_mobile_duel_pc(), aria: m.native_bench_duel_computer() }, { v: 'phone', label: m.bench_mobile_duel_phone(), aria: m.native_bench_duel_phone() }]} /></View>
     </View>
     {progress}
-    <DuelPage key={side} load={pages[side]} letter={side.toUpperCase()} device={device} mark={mark} />
+    <DuelPage key={side} load={pages[side]} letter={side.toUpperCase()} device={device} mark={mark} onCrash={onCrash} />
     {(['a', 'b'] as const).map((s) => {
       const load = pages[s];
       return load && 'error' in load ? <View key={s} style={styles.failure}>

@@ -235,7 +235,7 @@ impl Hangar {
         if solo != Some(Choice::A) { cards.push(self.duel_side(Choice::B, &id, b, waiting, window, cx)); }
         let choice = |id: &'static str, key: &str, value: Choice, cx: &mut Context<Self>| choice_button(id, value != Choice::Tie, locked).child(tr(key))
             .on_click(cx.listener(move |this, _, _, cx| this.cast_duel_vote(value, cx)));
-        let undo = duel.last_vote().is_some().then(|| quiet_link("bench-duel-undo", tr("bench_duel_undo"), busy).on_click(cx.listener(|this, _, _, cx| this.undo_duel_vote(cx))));
+        let undo = duel.last_vote.is_some().then(|| quiet_link("bench-duel-undo", tr("bench_duel_undo"), busy).on_click(cx.listener(|this, _, _, cx| this.undo_duel_vote(cx))));
         div().id("bench-duel-vote").flex().flex_col().track_focus(&focus).role(Role::Group).aria_label(tr("bench_duel_which"))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 // Tecla segurada votaria também na dupla seguinte.

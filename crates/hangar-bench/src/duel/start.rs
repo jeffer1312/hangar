@@ -281,7 +281,7 @@ mod tests {
         let service = stuck.service();
         let run_id = service.start_duel(request("r", &["duel-sales"])).await.unwrap();
         let end = finished(&service, &run_id, Phase::Done).await;
-        assert!(end.error.is_some_and(|error| error.contains("Agente a") && !error.contains("bench-")), "o aviso não diz a sessão");
+        assert!(end.error.is_some_and(|error| error.starts_with("sessões que não fecharam: ") && !error.contains("Agente") && !error.contains("bench-")), "o aviso sai antes dos votos e não diz de quem são");
         let record = stuck.record(&run_id, "duel-sales__a").unwrap();
         assert_eq!((&record["status"], &record["invalid_reason"]), (&json!("page_error"), &json!("session_not_closed")));
         assert!(!stuck.page(&run_id, "duel-sales__a"));

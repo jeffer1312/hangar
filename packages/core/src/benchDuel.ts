@@ -26,7 +26,7 @@ export interface BenchDuel {
   run_id: string; phase: BenchRunState; stage: BenchDuelStage;
   /** Cresce a cada gravação: entre duas respostas, vale a maior. */
   revision: number;
-  voted: number; total: number; asks: BenchDuelAsk[]; matches: BenchDuelMatch[];
+  voted: number; total: number; asks: BenchDuelAsk[]; matches: BenchDuelMatch[]; last_vote: string | null;
   /** Já houve outra votação destas páginas, com os nomes revelados no fim. */
   again: boolean;
   /** Só depois de revelar. */
@@ -64,7 +64,7 @@ export function parseBenchDuel(raw: unknown): BenchDuel {
     run_id: str(o.run_id), phase: readRunState(o.phase), stage, revision: count(o.revision), again: o.again === true,
     voted: num(o.voted) ?? matches.filter((x) => x.vote).length, total: num(o.total) ?? matches.length,
     asks: list(o.asks, (a) => ({ id: str(a.id), title: str(a.title), prompt: str(a.prompt), pages: strs(a.pages), failed: count(a.failed) })),
-    matches,
+    matches, last_vote: str(o.last_vote) || null,
     // Nome que chegue antes da hora não entra: a tela não tem como mostrá-lo.
     results: stage === 'revealed' ? list(o.results, result).sort((p, q) => p.position - q.position) : null,
   };
@@ -164,8 +164,8 @@ export function duelNext(duel: BenchDuel): { match: BenchDuelMatch; number: numb
   const at = duel.matches.findIndex((x) => !x.vote);
   return at < 0 ? null : { match: duel.matches[at], number: at + 1 };
 }
-/** O voto que dá para desfazer. */
-export const duelLastVoted = (duel: BenchDuel): BenchDuelMatch | null => [...duel.matches].reverse().find((x) => x.vote) ?? null;
+/** O voto que dá para desfazer: o último a chegar, que com dois aparelhos pode não ser o último da ordem. */
+export const duelLastVoted = (duel: BenchDuel): BenchDuelMatch | null => duel.matches.find((x) => x.id === duel.last_vote) ?? null;
 
 // ── Frases.
 

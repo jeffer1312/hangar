@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::copy::io_error;
 use crate::error::ExecError;
-use crate::record::{self, Artifact, graded};
+use crate::record::{self, Artifact, GRADED, graded};
 
 /// O arquivo pedido ao agente, na raiz da cópia.
 const PAGE: &str = "index.html";
@@ -53,14 +53,32 @@ impl PageError {
     }
 }
 
-/// Se o agente deixou algo no lugar da página; se serve, quem diz é [`collect`].
+/// Se a cópia tem uma página que ainda pode ser guardada: a que hoje não serve não segura quem parou no limite. Bloqueia.
 pub(crate) fn left(copy: &Path) -> bool {
-    std::fs::symlink_metadata(copy.join(PAGE)).is_ok()
+    matches!(read(copy), Ok(_) | Err(PageError::Io(_)))
 }
 
-/// Se o registro ainda espera a página, que só existe na cópia. Bloqueia.
+/// Se o registro ainda espera a página, que só existe na cópia. O que não se lê também espera: dar por terminado perderia
+/// a página. Bloqueia.
 pub(crate) fn waits(exec_dir: &Path) -> bool {
-    record::read_run_value(&exec_dir.join("record.json")).is_ok_and(|saved| saved["pending_status"].is_string())
+    let path = exec_dir.join("record.json");
+    match record::read_run_value(&path) {
+        Ok(saved) => saved["pending_status"].is_string(),
+        Err(_) => !std::fs::symlink_metadata(&path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+    }
+}
+
+/// O que a coleta do fim da rodada mudou no registro.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Late {
+    pub status: &'static str,
+    /// Por que a página não serviu.
+    pub error: Option<String>,
+}
+
+/// Os status de quem pode ficar à espera da página.
+fn ended(status: &str) -> Option<&'static str> {
+    GRADED.into_iter().chain(["account_limit", "agent_error"]).find(|known| *known == status)
 }
 
 /// A página de quem foi registrado com a sessão sem fechar: ela fechou, e a cópia não muda mais. Registro que não espera
@@ -69,33 +87,37 @@ pub(crate) fn waits(exec_dir: &Path) -> bool {
 /// # Errors
 ///
 /// `record.json` que não lê ou não grava, ou a cópia que não lê.
-pub(crate) fn collect_late(copy: &Path, exec_dir: &Path) -> Result<(), String> {
+pub(crate) fn collect_late(copy: &Path, exec_dir: &Path) -> Result<Option<Late>, String> {
     let path = exec_dir.join("record.json");
     // A rodada interrompida antes do registro: a retomada refaz a execução.
     if !path.is_file() {
-        return Ok(());
+        return Ok(None);
     }
     let mut saved = record::read_run_value(&path)?;
-    let Some(end) = saved["pending_status"].as_str().map(str::to_owned) else { return Ok(()) };
-    let (status, reason, artifact) = match collect(copy, exec_dir) {
-        Ok(artifact) => (end.as_str(), None, Some(artifact)),
+    let Some(pending) = saved["pending_status"].as_str() else { return Ok(None) };
+    let end = ended(pending).ok_or_else(|| format!("{}: pending_status desconhecido: {pending}", path.display()))?;
+    let invalid = saved["pending_reason"].as_str().map(str::to_owned);
+    let (late, reason, artifact) = match collect(copy, exec_dir) {
+        Ok(artifact) => (Late { status: if invalid.is_some() { "invalid" } else { end }, error: None }, invalid, Some(artifact)),
         // O registro continua dizendo que a sessão não fechou: não ler a cópia não é culpa do agente.
         Err(PageError::Io(error)) => return Err(error.to_string()),
         Err(error) => {
-            let (status, reason) = error.outcome(&end);
-            (status, reason, None)
+            let (status, reason) = error.outcome(end);
+            (Late { status, error: Some(error.to_string()) }, reason.map(str::to_owned), None)
         }
     };
-    saved["status"] = json!(status);
+    saved["status"] = json!(late.status);
     saved["invalid_reason"] = json!(reason);
     if let Some(fields) = saved.as_object_mut() {
         fields.remove("pending_status");
+        fields.remove("pending_reason");
         if let Some(artifact) = artifact {
             fields.insert("artifact".to_owned(), json!(artifact));
         }
     }
     let bytes = serde_json::to_vec_pretty(&saved).map_err(|error| error.to_string())?;
-    hangar_core::fs::atomic_write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))
+    hangar_core::fs::atomic_write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some(late))
 }
 
 /// Copia o `index.html` de `copy` para `exec_dir`. Bloqueia; a sessão do agente já precisa ter fechado.
@@ -104,21 +126,26 @@ pub(crate) fn collect_late(copy: &Path, exec_dir: &Path) -> Result<(), String> {
 ///
 /// O motivo de a página não servir, ou a leitura ou gravação que falhou.
 pub(crate) fn collect(copy: &Path, exec_dir: &Path) -> Result<Artifact, PageError> {
+    let bytes = read(copy)?;
+    let target = exec_dir.join(PAGE_FILE);
+    hangar_core::fs::atomic_write(&target, &bytes).map_err(|source| io_error(&target, source))?;
+    Ok(Artifact { kind: "page", file: PAGE_FILE, bytes: bytes.len() as u64 })
+}
+
+/// O `index.html` da cópia, se serve de página.
+fn read(copy: &Path) -> Result<Vec<u8>, PageError> {
     // Disco desmontado ou cópia apagada por fora: não é o agente que deixou de entregar.
     std::fs::metadata(copy).map_err(|source| io_error(copy, source))?;
     let path = copy.join(PAGE);
     let mut bytes = Vec::new();
     open_regular(&path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|source| io_error(&path, source))?;
-    let size = bytes.len() as u64;
-    if size > MAX_BYTES {
+    if bytes.len() as u64 > MAX_BYTES {
         return Err(PageError::TooLarge);
     }
     if !std::str::from_utf8(&bytes).is_ok_and(looks_like_html) {
         return Err(PageError::NotHtml);
     }
-    let target = exec_dir.join(PAGE_FILE);
-    hangar_core::fs::atomic_write(&target, &bytes).map_err(|source| io_error(&target, source))?;
-    Ok(Artifact { kind: "page", file: PAGE_FILE, bytes: size })
+    Ok(bytes)
 }
 
 /// Um atalho levaria a página de outro lugar da máquina: o caminho precisa ser arquivo comum antes de abrir, e o que
@@ -252,5 +279,44 @@ mod tests {
         std::fs::remove_file(copy.join(PAGE)).unwrap();
         collect_late(&copy, &exec_dir).unwrap();
         assert_eq!(record::read_run_value(&path).unwrap(), saved, "a segunda passada não mexe");
+
+        std::fs::write(&path, "{\"status\": ").unwrap();
+        assert!(waits(&exec_dir) && collect_late(&copy, &exec_dir).is_err(), "o registro que não se lê não vira rodada terminada");
+        std::fs::remove_file(&path).unwrap();
+        assert!(!waits(&exec_dir));
+    }
+
+    /// O esforço pedido que não rodou invalida também a execução cuja página só chegou no fim.
+    #[test]
+    fn a_late_page_keeps_the_reason_that_invalidates_its_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        let (copy, exec_dir) = (dir.path().join("copy"), dir.path().join("exec"));
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        let path = exec_dir.join("record.json");
+        let pending = json!({"status": "page_error", "invalid_reason": "session_not_closed", "pending_status": "ok", "pending_reason": "effort_not_applied"});
+        std::fs::write(&path, pending.to_string()).unwrap();
+        std::fs::write(copy.join(PAGE), "<!doctype html><p>oi</p>").unwrap();
+        assert_eq!(collect_late(&copy, &exec_dir).unwrap(), Some(Late { status: "invalid", error: None }));
+        let saved = record::read_run_value(&path).unwrap();
+        assert_eq!((&saved["status"], &saved["invalid_reason"], saved.get("pending_reason")), (&json!("invalid"), &json!("effort_not_applied"), None));
+
+        std::fs::write(&path, pending.to_string()).unwrap();
+        std::fs::remove_file(copy.join(PAGE)).unwrap();
+        let late = collect_late(&copy, &exec_dir).unwrap().unwrap();
+        assert_eq!((late.status, late.error.is_some()), ("page_error", true));
+        assert_eq!(record::read_run_value(&path).unwrap()["invalid_reason"], "page_missing");
+    }
+
+    /// Um arquivo que não é página não conta como página a guardar: quem parou no limite pausa em vez de ficar sem ela.
+    #[test]
+    fn only_a_page_that_can_still_be_kept_counts_as_left() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!left(dir.path()));
+        std::fs::write(dir.path().join(PAGE), "rascunho").unwrap();
+        assert!(!left(dir.path()));
+        std::fs::write(dir.path().join(PAGE), "<!doctype html><p>oi</p>").unwrap();
+        assert!(left(dir.path()));
+        assert!(left(&dir.path().join("sumiu")), "a cópia que não se lê ainda pode ter uma");
     }
 }
