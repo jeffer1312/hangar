@@ -974,14 +974,22 @@ impl Hangar {
         speak_extras(&mut label, account_spoken, ctx);
         use crate::row_layout::{StateShow};
         let state_show = if compact { StateShow::Auto } else { layout.state };
-        let working_mark = || (session.state == "working").then(|| self.working_mark_slot(panes::Area::Nav, format!("tab-state-{}", target.id()), 14., theme::accent()));
+        // A janela das filhas cobre a camada em que a barra pinta o que anima: ali a marca se desenha dentro da própria aba.
+        let in_window = in_group && !grouped;
+        let working_mark = || (session.state == "working").then(|| {
+            let key = format!("tab-state-{}", target.id());
+            if in_window { chrome::WorkingMark::new(SharedString::from(key), 14., theme::accent()).into_any_element() }
+            else { self.working_mark_slot(panes::Area::Nav, key, 14., theme::accent()) }
+        });
         let tab_end = match state_show {
             StateShow::Auto => beta_end.then(|| beta_tab_end(&session.state, waits(session), working_mark()).into_any_element()),
             other => row_pieces::state_end(other, session, (other == StateShow::IconAtEnd).then(working_mark).flatten()),
         };
         let side = if compact { Some(16.) } else { layout.mark.side(20., 16.) };
         let mark = side.map(|side| {
-            let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", target.id()), row_pieces::look_for(state_show, session).subagents(subagents > 0), side);
+            let (key, look) = (format!("tab-mark-{}", target.id()), row_pieces::look_for(state_show, session).subagents(subagents > 0));
+            let mark = if in_window && look.animated() { chrome::LiveAvatar::new(SharedString::from(key), look, side).into_any_element() }
+                else { self.avatar_slot(panes::Area::Nav, key, look, side) };
             if compact || layout.ring { with_context_ring(mark, ctx, side) } else { mark }
         });
         let pick = target.clone();
