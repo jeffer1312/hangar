@@ -746,6 +746,7 @@ fn producer_rereads_the_catalog() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "o FSEvents observa pasta sem permissão sem recusar")]
 fn watcher_that_fails_is_reported_and_search_takes_over() {
     // M1: observador que não sobe vai ao diário e a busca dispara a passada (IDX-10).
     use std::os::unix::fs::PermissionsExt;

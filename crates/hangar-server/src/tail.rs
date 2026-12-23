@@ -1098,8 +1098,9 @@ mod tests {
         assert_eq!(watchers.watched_dir_count(), 2);
 
         // Escrita em arquivo irmão não acorda `a`, escrita em `b` só acorda `b`.
-        while tokio::time::timeout(Duration::from_millis(200), wake_a.notified()).await.is_ok() {}
-        while tokio::time::timeout(Duration::from_millis(200), wake_b.notified()).await.is_ok() {}
+        // O FSEvents (macOS) entrega com atraso as escritas de cima.
+        while tokio::time::timeout(Duration::from_secs(1), wake_a.notified()).await.is_ok() {}
+        while tokio::time::timeout(Duration::from_secs(1), wake_b.notified()).await.is_ok() {}
         write(&sibling_a, 1..2, "");
         assert!(tokio::time::timeout(Duration::from_millis(200), wake_a.notified()).await.is_err());
 

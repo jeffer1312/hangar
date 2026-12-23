@@ -246,6 +246,8 @@ async fn cmd_connection_refused() {
     let reserved = TcpSocket::new_v4().unwrap();
     reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     write_files(&scene, &frozen["inputs"]["files"], reserved.local_addr().unwrap().port());
+    // O macOS não responde a quem disca uma porta reservada sem `listen`: a recusa só vem com ela solta.
+    let reserved = (!cfg!(target_os = "macos")).then_some(reserved);
     let before = files(&scene.nav_dir());
     send_dimensions(&mut client, &mut events, "erro").await;
     assert_eq!(events.last().unwrap(), &json!({"t":"erro","m":message}));

@@ -595,11 +595,20 @@ async fn waiting_for_the_rollout_does_not_rewrite_the_queue_on_each_attempt() {
             .await.unwrap_or_else(|_|panic!("menos de {n} tentativas de assinar"));
         tokio::time::sleep(Duration::from_millis(300)).await;
     };
+    let seq = || fx.queue_json(&key)["next_seq"].as_u64().unwrap();
     wait_resumes(1).await;
-    let before = fx.queue_json(&key)["next_seq"].as_u64().unwrap();
-    wait_resumes(3).await;
-    // Cada `thread/resume` recusado por `no rollout found` é só "ainda não": nada durável mudou.
-    assert_eq!(fx.queue_json(&key)["next_seq"].as_u64().unwrap(),before,"tentativa recusada gravou a fila");
+    // A adoção ainda grava a fila depois da 1ª tentativa quando o disco é lento (macOS): espera a primeira tentativa sem
+    // gravação. Se cada `thread/resume` recusado por `no rollout found` gravasse, ela nunca viria.
+    let mut before = seq();
+    let mut attempts = 1;
+    loop {
+        attempts += 1;
+        wait_resumes(attempts).await;
+        let now = seq();
+        if now == before { break; }
+        assert!(attempts < 5,"tentativa recusada gravou a fila");
+        before = now;
+    }
     assert!(registry.owns_codex_terminal("cx-proof"));
     finish(&mut [&mut app,&mut tui]);
 }

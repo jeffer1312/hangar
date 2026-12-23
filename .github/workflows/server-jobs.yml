@@ -36,10 +36,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.experimental }}
     # Teste travado não pode segurar o portão nem a publicação pelas 6 h do padrão do GitHub.
-    timeout-minutes: 90
+    # O Mac compila sem cache por uns 45 min e roda os testes em outros 40.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 180 || 90 }}
     concurrency:
       group: server-testes-${{ inputs.branch }}-${{ matrix.platform }}
-      cancel-in-progress: true
+      # A rodada do Mac dura mais que o intervalo entre merges: cancelada a cada um, ela nunca publicaria.
+      cancel-in-progress: ${{ !startsWith(matrix.os, 'macos') }}
     # O incremental não serve entre runs; debug=0 alinha as flags com o Portão para o sccache dar cache hit nos PRs.
     env:
       CARGO_INCREMENTAL: "0"
@@ -119,6 +121,9 @@ jobs:
           fi
           # Darwin exige o alias para o teste de bind público distinto do loopback privado.
           sudo ifconfig lo0 alias 127.0.0.2 up
+          # O TMPDIR do macOS passa por um atalho (/var -> /private/var): o caminho que o teste monta e o que o servidor
+          # resolve sairiam diferentes.
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Conferir tmux nos testes Unix
         if: runner.os != 'Windows'
         run: tmux -V
@@ -172,7 +177,7 @@ jobs:
         shell: pwsh
         run: Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$env:GITHUB_WORKSPACE\scripts\ci-hang-stacks.ps1", '-Out', "$env:RUNNER_TEMP\hang-stacks.txt"
       - run: cargo test --locked --workspace --no-fail-fast
-        timeout-minutes: 60
+        timeout-minutes: ${{ runner.os == 'macOS' && 120 || 60 }}
         env:
           RUST_MIN_STACK: ${{ runner.os == 'Windows' && '8388608' || '' }}
       - name: Pilha dos testes travados no Windows
@@ -236,7 +241,7 @@ jobs:
     continue-on-error: ${{ matrix.experimental }}
     concurrency:
       group: server-build-${{ inputs.branch }}-${{ matrix.platform }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ !startsWith(matrix.os, 'macos') }}
     env:
       CARGO_INCREMENTAL: "0"
       SCCACHE_RW: *sccache-rw
