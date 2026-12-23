@@ -3,6 +3,7 @@ import { ActivityIndicator, AppState, Pressable, ScrollView, Text, TextInput, Vi
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useShallow } from 'zustand/react/shallow';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   assistantInbox, assistantPendingPr, canMergeReview, errorText, getOpenAssistantPendings, getReviewForServer, listOpenAssistantCards, providerName,
@@ -20,16 +21,16 @@ import { withAlpha } from '../config/colors';
 import { PendingOrigin } from './AssistantMessage';
 import { Button, Collapse, Spinner, usePalette } from './AssistantPageParts';
 import {
-  answerItem, clearItem, flushInbox, forgetMergeError, forgetRows, goneRows, mergeFailed, mergeInboxPr, queueInbox, refreshInbox, replyItem, snoozeItem,
+  answerItem, clearItem, flushInbox, forgetMergeError, forgetRows, goneRows, mergeFailed, mergeInboxPr, queueInbox, refreshInbox, replyItem, sendWritten, snoozeItem,
   undoInbox, useInbox, writeAnswer, writtenKey,
   type InboxKind, type InboxRow,
 } from './inbox';
 import { counted, useAssistantLive } from './model';
-import { InboxTitle, OpenCardRows, OpenCardsToolbar, useOpenCards, type BatchDismissResult } from './OpenCardsList';
+import { InboxTitle, OpenCardRows, OpenCardsToolbar, useOpenCards, type BatchDismissResult, type DismissUndo } from './OpenCardsList';
 import { splitSessionRef } from './suggestion';
 import { launchCard, type SuggestionHandlers } from './SuggestionCard';
 import { cardSends, currentLaunch, useSuggestionState } from './suggestionState';
-import { UndoToast } from './UndoToast';
+import { TOAST_STEP, UndoToast } from './UndoToast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface InboxHandlers {
@@ -41,8 +42,6 @@ export interface InboxHandlers {
 }
 
 const NO_ROWS: Readonly<Record<string, InboxRow>> = {};
-// Altura do aviso com o vão: a segunda leva fica em cima da primeira.
-const TOAST_STEP = 56;
 // Resposta mais longa que isto vai embaixo do texto, inteira: o rótulo é o que será enviado.
 const SHORT_ANSWER = 18;
 /** De quanto em quanto tempo o PR com o CI rodando é lido de novo. */
@@ -52,14 +51,15 @@ const SENDING: Record<InboxKind, (count: number) => string> = {
   answers: (count) => counted(count, m.assistant_inbox_sending_answers_one, m.assistant_inbox_sending_answers_many),
   messages: (count) => counted(count, m.assistant_inbox_sending_messages_one, m.assistant_inbox_sending_messages_many),
   clear: (count) => counted(count, m.assistant_inbox_clearing_one, m.assistant_inbox_clearing_many),
+  snooze: (count) => counted(count, m.assistant_inbox_snoozing_one, m.assistant_inbox_snoozing_many),
 };
 
-/** A tirada some na hora; a resposta fica na linha até sair. */
-const hidden = (row: InboxRow | undefined) => row?.phase === 'gone' || (!!row && 'kind' in row && row.kind === 'clear');
+/** A tirada e a adiada somem na hora; a resposta fica na linha até sair. */
+const hidden = (row: InboxRow | undefined) => row?.phase === 'gone' || (!!row && 'kind' in row && (row.kind === 'clear' || row.kind === 'snooze'));
 
 /** "Esperando você": todas as pendências abertas, pela ação que o dono precisa fazer, e os cartões que nenhuma cita. */
-export const PendingInbox = memo(function PendingInbox({ server, handlers, onBatchDismissed }: {
-  server: Server; handlers: InboxHandlers; onBatchDismissed: (result: BatchDismissResult) => void;
+export const PendingInbox = memo(function PendingInbox({ server, handlers, dismissUndos, onBatchDismissed }: {
+  server: Server; handlers: InboxHandlers; dismissUndos: readonly DismissUndo[]; onBatchDismissed: (result: BatchDismissResult) => void;
 }) {
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
@@ -96,6 +96,9 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
 
   const rows = useInbox((s) => s.rows[serverId]) ?? NO_ROWS;
   const batches = useInbox((s) => s.batches).filter((b) => b.serverId === serverId);
+  // Só quais têm texto: a folha não redesenha a cada letra.
+  const written = useInbox(useShallow((s) => Object.keys(s.written).filter((key) => s.written[key].text.trim())));
+  const [undoError, setUndoError] = useState('');
   const [open, setOpen] = useState<Partial<Record<AssistantInboxGroup, boolean>>>({ asks: true });
   const inbox = useMemo(() => (pendings && items ? assistantInbox(pendings.pendings, items, pendings.held_cards) : null), [pendings, items]);
   const byId = useMemo(() => new Map((items ?? []).map((x) => [x.card.id, x.card])), [items]);
@@ -120,14 +123,15 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
   });
   const reply = (p: AssistantPending) => replyItem(server, p, p.reply_card!);
   const clear = (list: readonly AssistantPending[]) => queueInbox(serverId, 'clear', list.map((p) => clearItem(server, p)));
-  const asksIdle = idle(asks);
+  // Com outra resposta escrita, a sugerida não é a do dono: ela não vai no lote.
+  const asksIdle = idle(asks).filter((p) => !written.includes(writtenKey(serverId, p.id)));
   const repliesIdle = idle(replies);
   const staleIdle = idle(stale);
 
   return <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.wrap}>
     <View style={styles.header}>
       <InboxTitle title={m.assistant_inbox_title()} count={total} />
-      {error ? <Notice text={error} error /> : null}
+      {error || undoError ? <Notice text={error || undoError} error /> : null}
       {error && inbox ? <View style={styles.actions}><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></View> : null}
     </View>
     {!inbox ? <View style={styles.centered}>
@@ -137,7 +141,7 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
       <Icon name="Check" size={22} color={theme.tokens.text.muted} />
       <Text style={styles.muted}>{m.assistant_inbox_empty()}</Text>
     </View> : <ScrollView keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[styles.list, { paddingBottom: theme.base.space[4] + batches.length * TOAST_STEP }]}>
+      contentContainerStyle={[styles.list, { paddingBottom: theme.base.space[4] + (batches.length + dismissUndos.length) * TOAST_STEP }]}>
       {asks.length ? <Group {...group('asks')} icon="MessageCircle" tint={theme.tokens.status.warning} hint={m.assistant_inbox_asks_hint()}
         title={counted(asks.length, m.assistant_inbox_asks_one, m.assistant_inbox_asks_many)}
         action={asksIdle.length ? <Button kind="primary"
@@ -176,9 +180,9 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, onBat
         <OpenCardRows state={cards} items={loose} />
       </> : null}
     </ScrollView>}
-    {batches.map((b, i) => <View key={b.id} style={{ transform: [{ translateY: -i * TOAST_STEP }] }}>
-      <UndoToast text={SENDING[b.kind](b.items.length)} restartAt={b.at} onUndo={() => undoInbox(b.id)} onDone={() => {}} />
-    </View>)}
+    {batches.map((b, i) => <UndoToast key={b.id} level={i} text={SENDING[b.kind](b.items.length)} restartAt={b.at} onUndo={() => undoInbox(b.id)} onDone={() => {}} />)}
+    {dismissUndos.map((u, i) => <UndoToast key={u.dismissal} level={batches.length + i} text={u.text} restartAt={u.at} onDone={u.onDone}
+      onUndo={() => void u.onUndo().then((problem) => { setUndoError(problem ?? ''); refreshInbox(serverId); })} />)}
     <View style={{ height: insets.bottom }} />
   </KeyboardAvoidingView>;
 });
@@ -274,17 +278,19 @@ function StartButton({ server, task, title, handlers }: { server: Server; task: 
 }
 
 /** A tarefa, de onde veio, a citação, o rascunho e o que dá para fazer com a pendência em qualquer grupo. `inRow`: o que a
- * linha já oferece fora do detalhe. */
-function PendingDetail({ server, pending: p, title, row, handlers, reply, task: card, inRow = [], children }: LinkedCards & {
-  server: Server; pending: AssistantPending; title: string; row?: InboxRow; handlers: InboxHandlers; inRow?: readonly ('send' | 'start' | 'done')[]; children?: ReactNode;
+ * linha já oferece fora do detalhe; `answers`: a linha mostra a pergunta da sessão, e dá para escrever outra resposta. */
+function PendingDetail({ server, pending: p, title, row, handlers, reply, task: card, inRow = [], answers = false }: LinkedCards & {
+  server: Server; pending: AssistantPending; title: string; row?: InboxRow; handlers: InboxHandlers; inRow?: readonly ('send' | 'start' | 'done')[]; answers?: boolean;
 }) {
   const c = usePalette();
   const task = taskOf(card);
   const launchError = useLaunchError(task);
   const link = p.link;
   const pr = assistantPendingPr(p);
-  const session = p.ask?.session ?? p.session;
+  const ask = p.ask;
+  const session = ask?.session ?? p.session;
   const free = !progressOf(row);
+  const other = useInbox((s) => s.written[writtenKey(server.id, p.id)] ?? null);
   const offers = (action: 'send' | 'start' | 'done') => free && !inRow.includes(action);
   return <View style={styles.detail}>
     {task ? <>
@@ -303,39 +309,32 @@ function PendingDetail({ server, pending: p, title, row, handlers, reply, task: 
       {pr && link ? <Button {...inLine(m.assistant_inbox_open_pr(), title)} onPress={() => openTextLink(link)} /> : null}
       {session ? <Button {...inLine(m.assistant_inbox_open_session(), title)} onPress={() => handlers.onOpenSession(session)} />
         : link && !pr ? <Button {...inLine(m.assistant_inbox_open_session(), title)} onPress={() => openTextLink(link)} /> : null}
-      {children}
+      {ask && answers && free && !other ? <Button {...inLine(m.assistant_inbox_other_answer(), title)}
+        onPress={() => writeAnswer(server.id, p.id, { text: '', reply: ask.reply })} /> : null}
       {offers('done') ? <Button {...inLine(m.assistant_pending_done(), title)} onPress={() => queueInbox(server.id, 'clear', [clearItem(server, p)])} /> : null}
-      {free ? <Button {...inLine(m.assistant_pending_remind(), title)} onPress={() => queueInbox(server.id, 'clear', [snoozeItem(server, p)])} /> : null}
+      {free ? <Button {...inLine(m.assistant_pending_remind(), title)} onPress={() => queueInbox(server.id, 'snooze', [snoozeItem(server, p)])} /> : null}
     </View>
+    {answers && free && other ? <View style={styles.other}>
+      <TextInput multiline autoFocus value={other.text} onChangeText={(text) => writeAnswer(server.id, p.id, { ...other, text })} maxLength={ASSISTANT_ANSWER_MAX}
+        accessibilityLabel={m.assistant_inbox_other_answer()} style={[styles.draft, styles.input, { backgroundColor: c.canvas, borderColor: c.line2 }]} />
+      <View style={[styles.actions, styles.end]}>
+        <Button kind="ghost" label={m.comum_cancelar()} onPress={() => writeAnswer(server.id, p.id, null)} />
+        <Button kind="primary" label={m.assistant_inbox_other_send()} disabled={!other.text.trim()} onPress={() => sendWritten(server, p)} />
+      </View>
+    </View> : null}
   </View>;
 }
 
 /** A sessão que espera um sim: o botão é a própria resposta, e o detalhe deixa escrever outra. */
 function AskRow({ server, pending, row, handlers, reply, task }: LinkedCards & { server: Server; pending: AssistantPending; row?: InboxRow; handlers: InboxHandlers }) {
-  const c = usePalette();
-  const other = useInbox((s) => s.written[writtenKey(server.id, pending.id)] ?? null);
-  const setOther = (text: string | null) => writeAnswer(server.id, pending.id, text);
   const ask = pending.ask!;
   const answer = ask.answers[0];
   const title = splitSessionRef(ask.session).name;
-  const send = (text: string) => queueInbox(server.id, 'answers', [answerItem(server, pending, text)]);
-  const button = <Button {...inLine(answer, title)} onPress={() => send(answer)} />;
+  const button = <Button {...inLine(answer, title)} onPress={() => queueInbox(server.id, 'answers', [answerItem(server, pending, answer)])} />;
   const short = answer.length <= SHORT_ANSWER;
   return <InboxLine title={title} body={ask.question} row={row} action={short ? button : null}
     below={short ? null : <View style={styles.actions}>{button}</View>}
-    detail={<>
-      <PendingDetail server={server} pending={pending} title={title} row={row} handlers={handlers} reply={reply} task={task}>
-        {other === null && !progressOf(row) ? <Button {...inLine(m.assistant_inbox_other_answer(), title)} onPress={() => setOther('')} /> : null}
-      </PendingDetail>
-      {other !== null && !progressOf(row) ? <View style={styles.other}>
-        <TextInput multiline autoFocus value={other} onChangeText={setOther} maxLength={ASSISTANT_ANSWER_MAX}
-          accessibilityLabel={m.assistant_inbox_other_answer()} style={[styles.draft, styles.input, { backgroundColor: c.canvas, borderColor: c.line2 }]} />
-        <View style={[styles.actions, styles.end]}>
-          <Button kind="ghost" label={m.comum_cancelar()} onPress={() => setOther(null)} />
-          <Button kind="primary" label={m.assistant_inbox_other_send()} disabled={!other.trim()} onPress={() => send(other.trim())} />
-        </View>
-      </View> : null}
-    </>} />;
+    detail={<PendingDetail server={server} pending={pending} title={title} row={row} handlers={handlers} reply={reply} task={task} answers />} />;
 }
 
 /** "Decidir um por um": as respostas possíveis, a tarefa ou a conversa, e sempre o "Já resolvi". */
@@ -351,13 +350,13 @@ function SingleCard({ server, pending: p, row, reply, task: card, handlers, onCl
     <InboxLine first title={p.title} body={p.ask?.question} note={p.ask ? undefined : p.why} row={row}
       error={launchError}
       below={<View style={styles.actions}>
-        {answers.map((answer) => <Button key={answer} {...inLine(answer, p.title)}
+        {answers.map((answer, i) => <Button key={`${i}:${answer}`} {...inLine(answer, p.title)}
           onPress={() => queueInbox(server.id, 'answers', [answerItem(server, p, answer)])} />)}
         {task ? <StartButton server={server} task={task} title={p.title} handlers={handlers} />
           : session && !answers.length ? <Button {...inLine(m.assistant_inbox_open_session(), p.title)} onPress={() => handlers.onOpenSession(session)} /> : null}
         <Button {...inLine(m.assistant_pending_done(), p.title)} onPress={onClear} />
       </View>}
-      detail={<PendingDetail server={server} pending={p} title={p.title} row={row} handlers={handlers} reply={reply} task={card} inRow={['start', 'done']} />} />
+      detail={<PendingDetail server={server} pending={p} title={p.title} row={row} handlers={handlers} reply={reply} task={card} inRow={['start', 'done']} answers={!!p.ask} />} />
   </View>;
 }
 
@@ -370,12 +369,14 @@ function PrGroup({ server, prs, rowOf, linked, handlers, onClear, open, onToggle
   onClear: (p: AssistantPending) => void; open: boolean; onToggle: () => void;
 }) {
   const { theme } = useUnistyles();
+  // Pelo link: a pendência que passa a apontar outro PR não herda a leitura do anterior.
   const [reads, setReads] = useState<Record<string, PrRead>>({});
+  const readOf = (p: AssistantPending): PrRead | undefined => reads[p.link!];
   // `quiet`: a linha fica como está até a resposta chegar. `merged`: a leitura logo depois de tentar o merge.
   const read = useCallback(async (p: AssistantPending, how?: 'quiet' | 'merged') => {
     const target = assistantPendingPr(p);
     if (!target) return;
-    const put = (next: PrRead) => setReads((r) => ({ ...r, [p.id]: next }));
+    const put = (next: PrRead) => setReads((r) => ({ ...r, [p.link!]: next }));
     if (how !== 'quiet') put('loading');
     try {
       const detail = await getReviewForServer(server, target);
@@ -384,11 +385,11 @@ function PrGroup({ server, prs, rowOf, linked, handlers, onClear, open, onToggle
       if (how !== 'merged' || !canMergeReview(detail)) forgetMergeError(server.id, p.id);
     } catch (e) { put({ error: errorText(e) }); }
   }, [server]);
-  useEffect(() => { for (const p of prs) if (!reads[p.id]) void read(p); }, [prs, reads, read]);
+  useEffect(() => { for (const p of prs) if (!reads[p.link!]) void read(p); }, [prs, reads, read]);
   // O botão de mesclar aparece sozinho quando o CI fica verde. A leitura que falhou também entra, senão uma queda de rede a pararia.
   const pending = prs.filter((p) => {
     if (mergeFailed(rowOf(p))) return true;
-    const state = reads[p.id];
+    const state = readOf(p);
     const detail = detailOf(state);
     return detail ? reviewWaitsOnChecks(detail) : !!state && state !== 'loading';
   });
@@ -402,7 +403,7 @@ function PrGroup({ server, prs, rowOf, linked, handlers, onClear, open, onToggle
     }, PR_RECHECK_MS);
     return () => clearInterval(timer);
   }, [waits, read]);
-  const states = prs.map((p) => reads[p.id] ?? 'loading');
+  const states = prs.map((p) => readOf(p) ?? 'loading');
   const ready = states.map(detailOf).filter((detail) => detail && canMergeReview(detail)).length;
   const hint = states.includes('loading') ? m.assistant_inbox_prs_checking()
     : ready === 0 ? m.assistant_inbox_prs_none() : counted(ready, m.assistant_inbox_prs_ready_one, m.assistant_inbox_prs_ready_many);
@@ -416,13 +417,15 @@ function PrGroup({ server, prs, rowOf, linked, handlers, onClear, open, onToggle
 function PrRow({ server, pending: p, read, row, handlers, reply, task, onRetry, onMerged, onClear }: LinkedCards & {
   server: Server; pending: AssistantPending; read: PrRead; row?: InboxRow; handlers: InboxHandlers; onRetry: () => void; onMerged: () => void; onClear: () => void;
 }) {
-  const [confirming, setConfirming] = useState(false);
+  // O link confirmado: a pergunta aberta para um PR não vale para o que entrou no lugar dele.
+  const [asked, setAsked] = useState<string | null>(null);
+  const confirming = asked === p.link;
   const detail = detailOf(read);
   const ready = !!detail && canMergeReview(detail);
   const closed = !!detail && detail.state !== 'open';
   const merge = () => {
     const target = assistantPendingPr(p);
-    setConfirming(false);
+    setAsked(null);
     // Sem confirmação o merge pode ter acontecido: o PR relido diz.
     if (target) void mergeInboxPr(server, p, target).finally(onMerged);
   };
@@ -430,12 +433,12 @@ function PrRow({ server, pending: p, read, row, handlers, reply, task, onRetry, 
     body={!detail ? read === 'loading' ? m.assistant_inbox_prs_checking() : undefined
       : closed ? m.assistant_inbox_pr_done() : ready ? mergeFailed(row) ? undefined : m.native_review_ready() : reviewBlockedText(detail)}
     action={closed ? <Button {...inLine(m.assistant_inbox_clear_one(), p.title)} onPress={onClear} />
-      : ready ? confirming ? null : <Button {...inLine(m.assistant_inbox_merge(), p.title)} onPress={() => setConfirming(true)} />
+      : ready ? confirming ? null : <Button {...inLine(m.assistant_inbox_merge(), p.title)} onPress={() => setAsked(p.link)} />
       : read !== 'loading' && 'error' in read ? <Button {...inLine(m.assistant_retry(), p.title)} onPress={onRetry} /> : null}
     below={confirming && ready && detail ? <View style={styles.confirm} accessibilityLiveRegion="polite">
       <Text style={styles.confirmText}>{m.assistant_inbox_merge_confirm({ branch: detail.target })}</Text>
       <View style={[styles.actions, styles.end]}>
-        <Button kind="ghost" label={m.comum_cancelar()} onPress={() => setConfirming(false)} />
+        <Button kind="ghost" label={m.comum_cancelar()} onPress={() => setAsked(null)} />
         <Button kind="primary" {...inLine(m.assistant_inbox_merge(), p.title)} onPress={merge} />
       </View>
     </View> : null}

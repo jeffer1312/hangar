@@ -64,7 +64,8 @@ export type AssistantInbox = Record<AssistantInboxGroup, AssistantPending[]> & {
 function inboxGroup(p: AssistantPending, reply: AssistantCard | undefined, task: AssistantCard | undefined): AssistantInboxGroup {
   if (p.stale) return 'stale';
   if (assistantPendingPr(p)) return 'prs';
-  if (p.ask?.answers.length === 1) return 'asks';
+  // A sessão parada espera a resposta dela, não um rascunho: com escolha ou sem sugestão, o dono decide.
+  if (p.ask) return p.ask.answers.length === 1 ? 'asks' : 'singles';
   // A promessa que também pode virar tarefa é escolha do dono, não um envio de lote.
   if (openCard(reply, 'action') && !(p.kind === 'promised' && openCard(task, 'task'))) return 'replies';
   return 'singles';

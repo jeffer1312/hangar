@@ -336,16 +336,18 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             #[serde(deny_unknown_fields)]
             struct Answer {
                 text: String,
+                /// O `PendingAsk::reply` da pergunta que o dono viu.
+                reply: String,
             }
             let from = (req.headers().clone(), req.extensions().get::<ConnectInfo<SocketAddr>>().map(|info| info.0));
-            let Answer { text } = body(req).await?;
+            let Answer { text, reply } = body(req).await?;
             let text = text.trim().to_owned();
             if text.is_empty() || text.chars().count() > PENDING_ANSWER_MAX {
                 return Err(Error::invalid(format!("A resposta precisa ter de 1 a {PENDING_ANSWER_MAX} caracteres.")));
             }
             let (st, id) = (st.clone(), (*id).to_owned());
             // Tarefa própria: a tela que desiste no meio não deixa a resposta entregue com a pendência aberta.
-            match tokio::spawn(async move { answer_pending(&st, id, &text, from).await }).await {
+            match tokio::spawn(async move { answer_pending(&st, id, &text, &reply, from).await }).await {
                 Ok(answer) => answer,
                 Err(error) => {
                     tracing::error!(code = "assistant_answer_failed", reason = %join_failure(error), "a resposta à sessão caiu no meio");
@@ -480,15 +482,18 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
     }
 }
 
-/// As pendências com resposta a caminho: duas telas não respondem à mesma pergunta, e uma máquina lenta não segura as outras.
+/// As sessões com resposta a caminho: duas telas não respondem à mesma pergunta, e uma máquina lenta não segura as outras.
 static ANSWERING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// A última resposta já respondida de cada sessão: a lista demora a ver o turno novo, e duas pendências da mesma resposta
+/// mandariam dois textos.
+static ANSWERED: std::sync::Mutex<std::collections::BTreeMap<String, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 struct Answering(String);
 
 impl Answering {
-    fn start(id: &str) -> Option<Self> {
+    fn start(session: &str) -> Option<Self> {
         let mut open = ANSWERING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        open.insert(id.to_owned()).then(|| Self(id.to_owned()))
+        open.insert(session.to_owned()).then(|| Self(session.to_owned()))
     }
 }
 
@@ -500,17 +505,22 @@ impl Drop for Answering {
 
 /// A resposta do dono à sessão de `Pending::ask`, como mensagem dele. Só sai se ela ainda está parada na mesma pergunta: a
 /// resposta pronta de uma pergunta antiga autorizaria outra coisa.
-async fn answer_pending(st: &Arc<AppState>, id: String, text: &str, from: (axum::http::HeaderMap, Option<SocketAddr>)) -> Result<Value, Error> {
+async fn answer_pending(st: &Arc<AppState>, id: String, text: &str, seen: &str, from: (axum::http::HeaderMap, Option<SocketAddr>)) -> Result<Value, Error> {
     use super::followup::NotAsking;
     let moved = || Error::new(409, "assistant_ask_moved", "A sessão já andou depois dessa pergunta. Abra a conversa antes de responder.");
     let closed = || Error::new(409, "assistant_pending_closed", "Esta pendência já foi fechada.");
-    let _one = Answering::start(&id).ok_or_else(closed)?;
     let wanted = id.clone();
     let pending = with_store(st, move |store| store.pendings(&[wanted], Utc::now())).await?.pop().ok_or_else(|| Error::missing("A pendência"))?;
     if pending.state != PendingState::Open {
         return Err(closed());
     }
     let ask = pending.ask.ok_or_else(moved)?;
+    let _one = Answering::start(&ask.session).ok_or_else(moved)?;
+    let answered = || ANSWERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A rodada pode ter trocado a pergunta entre o toque e a chegada, sem a tela saber.
+    if ask.reply != seen || answered().get(&ask.session) == Some(&ask.reply) {
+        return Err(moved());
+    }
     match super::followup::asking(st, &ask.session).await {
         Ok(reply) if reply == ask.reply => {}
         Ok(_) | Err(NotAsking::Busy) => return Err(moved()),
@@ -534,10 +544,19 @@ async fn answer_pending(st: &Arc<AppState>, id: String, text: &str, from: (axum:
             })?;
         }
     }
+    answered().insert(ask.session, ask.reply);
     let answer = text.to_owned();
-    let pending = with_store(st, move |store| store.answered_pending(&id, &answer, Utc::now())).await?;
+    let saved = with_store(st, move |store| match store.answered_pending(&id, &answer, Utc::now()) {
+        // Fechada por outra tela enquanto a resposta saía: ela saiu, e é isso que a tela precisa saber.
+        Err(error) if error.code == "assistant_pending_closed" => store.pendings(&[id], Utc::now())?.pop().ok_or_else(|| Error::missing("A pendência")),
+        saved => saved,
+    })
+    .await;
     st.assistant.mark_pendings_changed();
-    Ok(json!(pending))
+    saved.map(|pending| json!(pending)).map_err(|error| {
+        tracing::error!(code = "assistant_answer_unsaved", reason = %error.code, "resposta entregue à sessão, pendência não fechada");
+        Error::new(503, "assistant_ask_unsaved", "A resposta foi enviada, mas a pendência não fechou. Confira na sessão antes de repetir.")
+    })
 }
 
 /// O Descartar de um cartão: o da tela e o "2 <código>" do dono no WhatsApp do agente.

@@ -9,7 +9,7 @@ import { mergeAssistantPendings } from './model';
 import { UNDO_MS } from './UndoToast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-export type InboxKind = 'answers' | 'messages' | 'clear';
+export type InboxKind = 'answers' | 'messages' | 'clear' | 'snooze';
 /** O que esta tela fez com a pendência. O erro vale para a versão dela que o recebeu: a pendência que mudou volta limpa.
  * `merge`: o erro é do merge, e o PR relido pode desmenti-lo. */
 export type InboxRow =
@@ -31,8 +31,9 @@ export const useInbox = create<{
   settled: Record<string, number>;
   /** Quantas levas de cada servidor estão saindo: a lista só relê no fim delas. */
   sending: Record<string, number>;
-  /** A outra resposta que o dono escreveu, por `writtenKey`: fica até sair, com a linha fora da tela ou a folha fechada. */
-  written: Record<string, string>;
+  /** A outra resposta que o dono escreveu, por `writtenKey`: fica até sair, com a linha fora da tela ou a folha fechada.
+   * `reply`: a pergunta (`ask.reply`) para a qual ele escreve. */
+  written: Record<string, { text: string; reply: string }>;
   /** O servidor da lista na tela; sem ela, a falha vira aviso do app. */
   shown: string | null;
 }>(() => ({ rows: {}, batches: [], settled: {}, sending: {}, written: {}, shown: null }));
@@ -58,19 +59,23 @@ export const goneRows = (serverId: string) =>
 export const forgetRows = (serverId: string, ids: readonly string[]) => { if (ids.length) setRows(serverId, ids, null); };
 
 export const writtenKey = (serverId: string, id: string) => `${serverId}:${id}`;
-export const writeAnswer = (serverId: string, id: string, text: string | null) => useInbox.setState((s) => {
+export const writeAnswer = (serverId: string, id: string, next: { text: string; reply: string } | null) => useInbox.setState((s) => {
   const { [writtenKey(serverId, id)]: _, ...rest } = s.written;
-  return { written: text === null ? rest : { ...rest, [writtenKey(serverId, id)]: text } };
+  return { written: next ? { ...rest, [writtenKey(serverId, id)]: next } : rest };
 });
 
-export const answerItem = (server: Server, pending: AssistantPending, text: string): InboxItem => ({
-  pending, uncertain: m.assistant_inbox_err_uncertain(),
-  run: async () => {
-    mergeAssistantPendings(server.id, [await answerAssistantPending(server, pending.id, text)]);
-    writeAnswer(server.id, pending.id, null);
-    return null;
-  },
-});
+/** Responde à pergunta que está em `pending` agora, no toque: a que chegar durante o prazo não herda a resposta. */
+export const answerItem = (server: Server, pending: AssistantPending, text: string): InboxItem => {
+  const { reply } = pending.ask!;
+  return {
+    pending, uncertain: m.assistant_inbox_err_uncertain(),
+    run: async () => {
+      mergeAssistantPendings(server.id, [await answerAssistantPending(server, pending.id, text, reply)]);
+      writeAnswer(server.id, pending.id, null);
+      return null;
+    },
+  };
+};
 export const replyItem = (server: Server, pending: AssistantPending, cardId: string): InboxItem => ({
   pending, uncertain: m.assistant_send_uncertain(),
   run: async () => {
@@ -124,6 +129,19 @@ function fail(serverId: string, pending: AssistantPending, text: string, merge =
   setRows(serverId, [pending.id], { phase: 'error', text, updatedAt: pending.updated_at, merge });
   if (useInbox.getState().shown === serverId) haptic.error();
   else toast.erro(`${pending.title}: ${text}`);
+}
+
+/** Envia a outra resposta. Se a pergunta trocou enquanto o dono escrevia, avisa na linha e só o toque seguinte envia. */
+export function sendWritten(server: Server, pending: AssistantPending): void {
+  const written = useInbox.getState().written[writtenKey(server.id, pending.id)];
+  const reply = pending.ask?.reply;
+  if (!written?.text.trim() || reply === undefined || !free(server.id, pending.id)) return;
+  if (written.reply !== reply) {
+    writeAnswer(server.id, pending.id, { ...written, reply });
+    fail(server.id, pending, m.assistant_inbox_err_moved());
+    return;
+  }
+  queueInbox(server.id, 'answers', [answerItem(server, pending, written.text.trim())]);
 }
 
 async function sendBatch(id: number): Promise<void> {

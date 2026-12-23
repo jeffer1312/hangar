@@ -299,9 +299,10 @@ export interface OpenAssistantPendings { pendings: AssistantPending[]; held_card
 export const getOpenAssistantPendings = (server: Server) =>
   apiFetchForServer<OpenAssistantPendings>(server, `${root}/pendings?state=open`);
 const pendingPath = (id: string, action: string) => `${root}/pendings/${encodeURIComponent(id)}/${action}`;
-/** Responde à sessão de `ask` como o dono e fecha a pendência. O prazo é maior que o padrão: a sessão pode estar noutra máquina. */
-export const answerAssistantPending = (server: Server, id: string, text: string) =>
-  apiFetchForServer<AssistantPending>(server, pendingPath(id, 'answer'), { ...json('POST', { text }), headers: personMessageHeaders(server) }, 30_000);
+/** Responde à sessão de `ask` como o dono e fecha a pendência. `reply`: o `ask.reply` da pergunta que o dono viu, para a resposta
+ * não cair em outra. O prazo é maior que o padrão: a sessão pode estar noutra máquina. */
+export const answerAssistantPending = (server: Server, id: string, text: string, reply: string) =>
+  apiFetchForServer<AssistantPending>(server, pendingPath(id, 'answer'), { ...json('POST', { text, reply }), headers: personMessageHeaders(server) }, 30_000);
 /** "Já resolvi". */
 export const resolveAssistantPending = (server: Server, id: string) =>
   apiFetchForServer<AssistantPending>(server, pendingPath(id, 'resolve'), { method: 'POST' });

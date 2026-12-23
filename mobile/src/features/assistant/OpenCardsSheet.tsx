@@ -7,18 +7,19 @@ import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { Pill } from '../config/PageHeader';
 import { Notice } from '../machines/parts';
-import { InboxTitle, OpenCardRows, OpenCardsToolbar, useOpenCards, type BatchDismissResult } from './OpenCardsList';
+import { InboxTitle, OpenCardRows, OpenCardsToolbar, useOpenCards, type BatchDismissResult, type DismissUndo } from './OpenCardsList';
 import { PendingInbox, type InboxHandlers } from './PendingInbox';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Folha do que espera o dono: com `inbox`, as pendências pela ação de cada uma e os cartões soltos; sem ele (servidor
  * anterior a `ASSISTANT_PENDING_INBOX_API`), só os cartões abertos. */
 export function OpenCardsSheet({
-  open, server, inbox, onDismiss, onBatchDismissed,
+  open, server, inbox, dismissUndos, onDismiss, onBatchDismissed,
 }: {
   open: boolean;
   server: Server;
   inbox: InboxHandlers | null;
+  dismissUndos: readonly DismissUndo[];
   onDismiss: () => void;
   onBatchDismissed: (result: BatchDismissResult) => void;
 }) {
@@ -28,7 +29,7 @@ export function OpenCardsSheet({
   if (!mounted) return null;
   return (
     <Sheet open={open} sizes={['medium', 'large']} scrollable onDismiss={onDismiss}>
-      {!open ? null : inbox ? <PendingInbox server={server} handlers={inbox} onBatchDismissed={onBatchDismissed} />
+      {!open ? null : inbox ? <PendingInbox server={server} handlers={inbox} dismissUndos={dismissUndos} onBatchDismissed={onBatchDismissed} />
         : <OpenCardsBody server={server} onBatchDismissed={onBatchDismissed} />}
     </Sheet>
   );

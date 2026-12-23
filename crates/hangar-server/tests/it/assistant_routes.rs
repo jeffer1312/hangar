@@ -832,16 +832,19 @@ async fn assistant_routes_serve_and_change_pendings() {
     let (status, body) = scene.call(Method::GET, "/api/assistant/pendings?state=resolved", None).await;
     assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "{body}");
     let answer = format!("/api/assistant/pendings/{}/answer", first.id);
-    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "Aprovo"}))).await;
+    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "Aprovo", "reply": "10"}))).await;
     assert_eq!((status, code(&body)), (409, &json!("assistant_ask_moved")), "sem pergunta não há a quem responder: {body}");
-    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "  "}))).await;
+    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "  ", "reply": "10"}))).await;
     assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "{body}");
     let asked = hangar_assistant::Track {
         ask: Some(hangar_api::assistant::PendingAsk { session: "sumiu".into(), question: "Aprova?".into(), answers: vec!["Aprovo".into()], reply: "10".into() }),
         ..track("c")
     };
     let (asked, _) = store.track_pending(asked, at()).unwrap();
-    let (status, body) = scene.call(Method::POST, &format!("/api/assistant/pendings/{}/answer", asked.id), Some(json!({"text": "Aprovo"}))).await;
+    let answer = format!("/api/assistant/pendings/{}/answer", asked.id);
+    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "Aprovo", "reply": "9"}))).await;
+    assert_eq!((status, code(&body)), (409, &json!("assistant_ask_moved")), "a tela mostrava outra pergunta: {body}");
+    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "Aprovo", "reply": "10"}))).await;
     assert_eq!((status, code(&body)), (409, &json!("assistant_ask_gone")), "{body}");
     assert!(store.open_pendings(at()).unwrap().iter().any(|p| p.id == asked.id), "a recusada continua aberta");
 

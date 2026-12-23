@@ -39,6 +39,9 @@ function expiresHint(expiresAt: string | null | undefined): string | null {
   return hours <= 1 ? m.assistant_cards_inbox_expires_soon() : m.assistant_cards_inbox_expires_hours({ hours });
 }
 
+/** O Desfazer de um ignorar. `onUndo` devolve o erro, para quem o mostra. */
+export interface DismissUndo { dismissal: string; at: number; text: string; onUndo: () => Promise<string | null>; onDone: () => void }
+
 /** `apply`: o que mais a leitura trouxe, gravado só quando ela é a mais nova. */
 export type OpenCardsRead = Awaited<ReturnType<typeof listOpenAssistantCards>> & { apply?: () => void };
 
@@ -139,6 +142,7 @@ export function useOpenCards(server: Server, onBatchDismissed: (result: BatchDis
       }
       const msg = errorText(e);
       if (dismissedIds.size > 0) {
+        setItems((prev) => prev?.filter((x) => !dismissedIds.has(x.card.id)) ?? prev);
         onBatchDismissed({ dismissal, ids: [...dismissedIds], cards: dismissedCards, partialError: msg });
       }
       setError(msg);

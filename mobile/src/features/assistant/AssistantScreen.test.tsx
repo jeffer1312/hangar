@@ -1222,6 +1222,13 @@ const sheetButtons = (label: string) => [...host.querySelectorAll<HTMLButtonElem
   .filter((b) => b.getAttribute('aria-label') === label || b.textContent === label);
 const inSheet = (label: string) => sheetButtons(label)[0];
 const tap = (b: HTMLButtonElement | undefined) => act(async () => b!.click());
+const otherField = () => host.querySelector<HTMLTextAreaElement>(`section textarea[aria-label="${m.assistant_inbox_other_answer()}"]`);
+async function writeOther(title: string, text: string) {
+  await tap(toggle(title));
+  await tap(inSheet(`${m.assistant_inbox_other_answer()} ${title}`));
+  await act(async () => { otherField()!.value = text; otherField()!.dispatchEvent(new Event('input', { bubbles: true })); });
+}
+const changed = () => act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: true, open_cards: 0, inbox: 24, pendings_rev: 1 })));
 async function openInbox(list: typeof waiting, cards: unknown[] = [], held?: string[]) {
   waiting = list;
   messages = [];
@@ -1260,7 +1267,7 @@ it('as respostas saem uma por uma; a que falha fica com o erro na linha e as out
   await until(() => expect(host.textContent).toContain(m.assistant_inbox_err_gone()));
   await until(() => expect(host.textContent).not.toContain('Pergunta c?'));
   expect(posts()).toEqual(['a', 'b', 'c'].map((id) => `/api/assistant/pendings/${id}/answer`));
-  expect(JSON.parse(String(calls('/api/assistant/pendings/a/answer', 'POST')[0][1]?.body))).toEqual({ text: 'Pode seguir a' });
+  expect(JSON.parse(String(calls('/api/assistant/pendings/a/answer', 'POST')[0][1]?.body))).toEqual({ text: 'Pode seguir a', reply: 'r-a' });
   expect(host.textContent).not.toContain('Pergunta a?');
   expect(host.textContent).toContain('Pergunta b?');
   // A que falhou não volta para o lote: só o botão da linha repete.
@@ -1413,6 +1420,7 @@ it('toda linha oferece "Já resolvi" e "Lembrar amanhã"; adiar tira da lista', 
   vi.useFakeTimers();
   await tap(inSheet(`${m.assistant_pending_remind()} Título velha`));
   expect(host.textContent).not.toContain('Título velha');
+  expect(host.textContent).toContain(m.assistant_inbox_snoozing_one());
   await pass(5000);
   await until(() => expect(calls('/api/assistant/pendings/velha/snooze', 'POST')).toHaveLength(1));
   expect(JSON.parse(String(calls('/api/assistant/pendings/velha/snooze', 'POST')[0][1]?.body))).toEqual({ until: 'tomorrow' });
@@ -1446,10 +1454,8 @@ it('o cartão de pendência que não está mais aberta não aparece solto', asyn
 it('a outra resposta escrita volta ao campo no Desfazer e na falha, também depois de fechar a folha', async () => {
   routes['POST /api/assistant/pendings/a/answer'] = () => json({ detail: { code: 'assistant_ask_refused', msg: 'x' } }, 409);
   await openInbox([asking('a')]);
-  const field = () => host.querySelector<HTMLTextAreaElement>(`section textarea[aria-label="${m.assistant_inbox_other_answer()}"]`);
-  await tap(toggle('sessao-a'));
-  await tap(inSheet(`${m.assistant_inbox_other_answer()} sessao-a`));
-  await act(async () => { field()!.value = 'Só depois do almoço'; field()!.dispatchEvent(new Event('input', { bubbles: true })); });
+  const field = otherField;
+  await writeOther('sessao-a', 'Só depois do almoço');
   vi.useFakeTimers();
   await tap(inSheet(m.assistant_inbox_other_send()));
   expect(field()).toBeNull();
@@ -1458,7 +1464,7 @@ it('a outra resposta escrita volta ao campo no Desfazer e na falha, também depo
   await tap(inSheet(m.assistant_inbox_other_send()));
   await pass(5000);
   await until(() => expect(host.textContent).toContain(m.assistant_inbox_err_refused()));
-  expect(JSON.parse(String(calls('/api/assistant/pendings/a/answer', 'POST')[0][1]?.body))).toEqual({ text: 'Só depois do almoço' });
+  expect(JSON.parse(String(calls('/api/assistant/pendings/a/answer', 'POST')[0][1]?.body))).toEqual({ text: 'Só depois do almoço', reply: 'r-a' });
   expect(field()!.value).toBe('Só depois do almoço');
   await tap(inSheet(`${m.assistant_inbox_open_session()} sessao-a`));
   expect(field()).toBeNull();
@@ -1466,6 +1472,121 @@ it('a outra resposta escrita volta ao campo no Desfazer e na falha, também depo
   await until(() => expect(toggle('sessao-a')).toBeTruthy());
   await tap(toggle('sessao-a'));
   expect(field()!.value).toBe('Só depois do almoço');
+});
+
+it('a resposta vai para a pergunta que estava na tela no toque, mesmo que outra chegue no prazo', async () => {
+  routes['POST /api/assistant/pendings/a/answer'] = () => json({ detail: { code: 'assistant_ask_moved', msg: 'x' } }, 409);
+  await openInbox([asking('a')]);
+  vi.useFakeTimers();
+  await tap(inSheet('Pode seguir a sessao-a'));
+  waiting = [{ ...asking('a'), ask: { session: 'sessao-a', question: 'Pergunta nova?', answers: ['Pode seguir a'], reply: 'r-nova' } } as typeof waiting[number]];
+  await changed();
+  await until(() => expect(host.textContent).toContain('Pergunta nova?'));
+  await pass(5000);
+  await until(() => expect(calls('/api/assistant/pendings/a/answer', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/assistant/pendings/a/answer', 'POST')[0][1]?.body))).toEqual({ text: 'Pode seguir a', reply: 'r-a' });
+});
+
+it('a pergunta que troca enquanto o dono escreve segura o envio, e o toque seguinte responde à nova', async () => {
+  routes['POST /api/assistant/pendings/a/answer'] = closes('a');
+  await openInbox([asking('a')]);
+  await writeOther('sessao-a', 'Só depois do almoço');
+  waiting = [{ ...asking('a'), ask: { session: 'sessao-a', question: 'Pergunta nova?', answers: ['Pode seguir a'], reply: 'r-nova' } } as typeof waiting[number]];
+  await changed();
+  await until(() => expect(host.textContent).toContain('Pergunta nova?'));
+  vi.useFakeTimers();
+  await tap(inSheet(m.assistant_inbox_other_send()));
+  expect(host.textContent).toContain(m.assistant_inbox_err_moved());
+  expect(otherField()!.value).toBe('Só depois do almoço');
+  await pass(10_000);
+  expect(posts()).toEqual([]);
+  await tap(inSheet(m.assistant_inbox_other_send()));
+  await pass(5000);
+  await until(() => expect(posts()).toEqual(['/api/assistant/pendings/a/answer']));
+  expect(JSON.parse(String(calls('/api/assistant/pendings/a/answer', 'POST')[0][1]?.body))).toEqual({ text: 'Só depois do almoço', reply: 'r-nova' });
+});
+
+it('a linha com outra resposta escrita fica fora do lote, e o texto continua lá', async () => {
+  routes['POST /api/assistant/pendings/b/answer'] = closes('b');
+  await openInbox([asking('a'), asking('b')]);
+  expect(inSheet(m.assistant_inbox_answer_many({ count: 2 }))).toBeTruthy();
+  await writeOther('sessao-a', 'Espera a revisão');
+  expect(inSheet(m.assistant_inbox_answer_many({ count: 2 }))).toBeUndefined();
+  vi.useFakeTimers();
+  await tap(inSheet(m.assistant_inbox_answer_one()));
+  await pass(5000);
+  await until(() => expect(host.textContent).not.toContain('Pergunta b?'));
+  expect(posts()).toEqual(['/api/assistant/pendings/b/answer']);
+  expect(otherField()!.value).toBe('Espera a revisão');
+});
+
+it('a pergunta com escolha aceita outra resposta, e resposta repetida não colide', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  routes['POST /api/assistant/pendings/d/answer'] = closes('d');
+  await openInbox([asking('d', ['Sim', 'Sim', 'Não'])]);
+  expect(sheetButtons('Sim Título d')).toHaveLength(2);
+  expect(errors.mock.calls.flat().join(' ')).not.toContain('same key');
+  await writeOther('Título d', 'Só na sexta');
+  vi.useFakeTimers();
+  await tap(inSheet(m.assistant_inbox_other_send()));
+  await pass(5000);
+  await until(() => expect(calls('/api/assistant/pendings/d/answer', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/assistant/pendings/d/answer', 'POST')[0][1]?.body))).toEqual({ text: 'Só na sexta', reply: 'r-d' });
+});
+
+it('ignorar um cartão não fecha a folha nem manda a resposta que ainda dá para desfazer', async () => {
+  routes['POST /api/assistant/cards/dismiss-batch'] = () => json({ dismissal: 'd1', cards: [{ ...action, state: 'hidden' }], open_cards: 0, unseen_cards: 0 });
+  routes['POST /api/assistant/cards/restore-batch'] = () => json({ cards: [action], open_cards: 1, unseen_cards: 0 });
+  await openInbox([asking('a')], [action]);
+  vi.useFakeTimers();
+  await tap(inSheet('Pode seguir a sessao-a'));
+  await tap(inSheet(m.assistant_cards_inbox_ignore_all()));
+  await until(() => expect(sheetButtons(m.assistant_suggest_undo())).toHaveLength(2));
+  expect(host.querySelector('section')!.textContent).toContain(m.assistant_cards_inbox_ignored_one());
+  expect(host.textContent).not.toContain(m.assistant_cards_inbox_title());
+  expect(posts()).toEqual([]);
+  // A resposta fica embaixo; o ignorar, em cima dela.
+  await tap(sheetButtons(m.assistant_suggest_undo())[1]);
+  await until(() => expect(host.textContent).toContain(m.assistant_cards_inbox_title()));
+  expect(calls('/api/assistant/cards/restore-batch', 'POST')).toHaveLength(1);
+  await tap(inSheet(m.assistant_suggest_undo()));
+  await pass(10_000);
+  expect(posts()).toEqual([]);
+});
+
+it('dois cartões ignorados em seguida têm cada um o seu Desfazer, e a volta que falha aparece na folha', async () => {
+  routes['POST /api/assistant/cards/dismiss-batch'] = (init) => {
+    const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
+    return json({ dismissal: 'd1', cards: [reply, action].filter((c) => ids.includes(c.id)).map((c) => ({ ...c, state: 'hidden' })), open_cards: 0, unseen_cards: 0 });
+  };
+  routes['POST /api/assistant/cards/restore-batch'] = () => json({ detail: { code: 'assistant_unavailable', msg: 'x' } }, 503);
+  await openInbox([asking('a')], [reply, action]);
+  vi.useFakeTimers();
+  const ignore = `${m.assistant_cards_inbox_ignore_one()} Slack · send_message`;
+  await tap(inSheet(ignore));
+  await until(() => expect(sheetButtons(m.assistant_suggest_undo())).toHaveLength(1));
+  await tap(inSheet(ignore));
+  await until(() => expect(sheetButtons(m.assistant_suggest_undo())).toHaveLength(2));
+  await tap(inSheet(m.assistant_suggest_undo()));
+  await until(() => expect(host.querySelector('section [role="alert"]')).not.toBeNull());
+  // O que não voltou continua com o Desfazer.
+  expect(sheetButtons(m.assistant_suggest_undo())).toHaveLength(2);
+});
+
+it('a pendência que passa a apontar outro PR não herda a leitura nem a confirmação', async () => {
+  const link = (n: number) => ({ link: `https://github.com/dono/repo/pull/${n}` });
+  routes['GET /api/reviews/detail'] = (_init, url) => json(review(Number(url!.searchParams.get('number')), {}));
+  await openInbox([plain('pr', link(1))]);
+  await until(() => expect(host.textContent).toContain(m.assistant_inbox_prs_ready_one()));
+  await tap(toggle(m.assistant_inbox_prs_one()));
+  await tap(inSheet(`${m.assistant_inbox_merge()} Título pr`));
+  expect(host.textContent).toContain(m.assistant_inbox_merge_confirm({ branch: 'main' }));
+  waiting = [plain('pr', link(2))];
+  await changed();
+  await until(() => expect(calls('/api/reviews/detail').map(([url]) => new URL(String(url)).searchParams.get('number'))).toEqual(['1', '2']));
+  await until(() => expect(inSheet(`${m.assistant_inbox_merge()} Título pr`)).toBeTruthy());
+  expect(host.textContent).not.toContain(m.assistant_inbox_merge_confirm({ branch: 'main' }));
+  expect(posts()).toEqual([]);
 });
 
 it('enquanto a leva sai, o evento não relê a lista; o fim dela relê', async () => {

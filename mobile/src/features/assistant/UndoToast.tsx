@@ -11,6 +11,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Quanto tempo o Desfazer fica à vista. */
 export const UNDO_MS = 5000;
+/** A altura do aviso com o vão: o segundo fica em cima do primeiro. */
+export const TOAST_STEP = 56;
 
 const rise: EntryExitAnimationFunction = () => {
   'worklet';
@@ -28,8 +30,8 @@ const sink: EntryExitAnimationFunction = () => {
 };
 
 /** O aviso do descarte, acima do campo: o texto, o Desfazer e a barra que esvazia até ele sumir. `restartAt` novo (outro
- * descarte no mesmo aviso) enche a barra e recomeça o prazo sem a entrada de novo. */
-export function UndoToast({ text, restartAt, onUndo, onDone }: { text: string; restartAt: number; onUndo: () => void; onDone: () => void }) {
+ * descarte no mesmo aviso) enche a barra e recomeça o prazo sem a entrada de novo. `level`: quantos avisos há embaixo dele. */
+export function UndoToast({ text, restartAt, level = 0, onUndo, onDone }: { text: string; restartAt: number; level?: number; onUndo: () => void; onDone: () => void }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const reduced = useReducedMotion();
@@ -46,7 +48,7 @@ export function UndoToast({ text, restartAt, onUndo, onDone }: { text: string; r
   const bar = useAnimatedStyle(() => ({ transform: [{ scaleX: left.value }] }));
   const [r, g, b] = theme.tokens.glass.panelRgb;
   // Âncora de altura zero logo acima do campo: o aviso cresce para cima sem empurrar a conversa.
-  return <View style={styles.anchor} pointerEvents="box-none"><View style={styles.wrap} pointerEvents="box-none">
+  return <View style={[styles.anchor, level ? { transform: [{ translateY: -level * TOAST_STEP }] } : null]} pointerEvents="box-none"><View style={styles.wrap} pointerEvents="box-none">
     <Animated.View entering={reduced ? undefined : rise} exiting={reduced ? undefined : sink} accessibilityLiveRegion="polite"
       style={[styles.toast, { backgroundColor: `rgba(${r},${g},${b},${Math.max(0.94, alphaDoVidro(theme, 'modal'))})`, borderColor: c.borderStrong }]}>
       <Text style={styles.text} numberOfLines={2}>{text}</Text>

@@ -35,7 +35,7 @@ const GROUPS: [Slot; 4] = [Slot::Asks, Slot::Replies, Slot::Prs, Slot::Stale];
 pub(super) fn slot(pending: &Pending, reply: bool, task: bool) -> Slot {
     if pending.stale.is_some() { return Slot::Stale; }
     if pending.link.as_deref().is_some_and(change_request) { return Slot::Prs; }
-    if pending.ask.as_ref().is_some_and(|ask| ask.answers.len() == 1) { return Slot::Asks; }
+    if let Some(ask) = &pending.ask { return if ask.answers.len() == 1 { Slot::Asks } else { Slot::Singles }; }
     // A promessa com tarefa pronta tem dois caminhos: quem escolhe é o dono.
     if reply && !(task && pending.kind == PendingKind::Promised) { return Slot::Replies; }
     Slot::Singles
@@ -45,7 +45,12 @@ pub(super) fn slot(pending: &Pending, reply: bool, task: bool) -> Slot {
 enum BatchKind { Answers, Messages, Clear }
 
 #[derive(Clone, Debug)]
-enum Outgoing { Answer(String), Approve(String), Resolve }
+enum Outgoing {
+    /// `reply`: a pergunta que estava na tela no clique; trocada no meio, o servidor recusa.
+    Answer { text: String, reply: String },
+    Approve(String),
+    Resolve,
+}
 
 /// O que saiu num clique: espera `UNDO_FOR` e vai uma por uma.
 struct Batch { id: u64, kind: BatchKind, rows: Vec<(String, Outgoing)>, owner: String, api: Api, sending: bool }
@@ -66,6 +71,8 @@ pub(in crate::app) struct Inbox {
     merged: HashSet<String>,
     /// "Escrever outra resposta" aberto: a pendência e o campo.
     writing: Option<(String, Entity<TextareaState>)>,
+    /// A pergunta (`PendingAsk::reply`) que estava na linha quando o campo de cada pendência abriu.
+    written_for: HashMap<String, String>,
     /// O campo da resposta escrita que ainda não foi confirmada: o Desfazer e a falha o devolvem.
     sent_drafts: HashMap<String, Entity<TextareaState>>,
     /// Cartões abertos de pendência adiada ou fechada: não contam como soltos.
@@ -105,6 +112,7 @@ impl Inbox {
 
     fn drop_row(&mut self, pending: &str) {
         self.sent_drafts.remove(pending);
+        self.written_for.remove(pending);
         if let Some(Ok(list)) = self.items.value.as_mut() { list.retain(|p| p.id != pending); }
     }
 }
@@ -128,7 +136,7 @@ fn waiting(id: String, text: String) -> Div {
 
 async fn deliver(api: &Api, pending: &str, what: &Outgoing) -> Result<Value, Failure> {
     let (path, body) = match what {
-        Outgoing::Answer(text) => (["assistant", "pendings", pending, "answer"], Some(json!({ "text": text }))),
+        Outgoing::Answer { text, reply } => (["assistant", "pendings", pending, "answer"], Some(json!({ "text": text, "reply": reply }))),
         Outgoing::Approve(card) => (["assistant", "cards", card.as_str(), "approve"], None),
         Outgoing::Resolve => (["assistant", "pendings", pending, "resolve"], None),
     };
@@ -290,7 +298,7 @@ impl Hangar {
                     (Outgoing::Approve(_), Ok(value)) => {
                         let card = serde_json::from_value::<Card>(value).ok();
                         match card.as_ref().filter(|c| matches!(c.state, CardState::Failed | CardState::Uncertain)).map(state_text) {
-                            Some(text) => { this.assistant.card_errors.insert(error_key(&pending), text.unwrap_or_else(|| tr("assistant_err_uncertain"))); }
+                            Some(text) => this.inbox_failed(&pending, text.unwrap_or_else(|| tr("assistant_err_uncertain")), cx),
                             None => this.assistant.inbox.drop_row(&pending),
                         }
                         if let Some(card) = card { this.assistant_replace_card(card); }
@@ -301,7 +309,7 @@ impl Hangar {
                         this.assistant.inbox.drop_row(&pending);
                     }
                     (_, Err(error)) => {
-                        this.assistant.card_errors.insert(error_key(&pending), Self::assistant_failure(&error));
+                        this.inbox_failed(&pending, Self::assistant_failure(&error), cx);
                         this.assistant.inbox.restore_draft(&pending);
                     }
                 }
@@ -310,11 +318,28 @@ impl Hangar {
         });
     }
 
+    /// O erro fica na linha; com a lista fora da tela, sai também num aviso, senão o dono acha que respondeu.
+    fn inbox_failed(&mut self, pending: &str, text: String, cx: &mut Context<Self>) {
+        if !(self.assistant.open && self.assistant.cards_inbox.open)
+            && let Some(title) = self.assistant.inbox.items.ok().and_then(|list| list.iter().find(|p| p.id == pending)).map(|p| p.title.clone())
+            && let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
+            let notice = format!("{title}: {text}");
+            cx.defer(move |cx| { let _ = cx.update_window(window, |_, window, cx| window.push_notification(Notification::error(notice), cx)); });
+        }
+        self.assistant.card_errors.insert(error_key(pending), text);
+    }
+
     fn write_answer(&mut self, pending: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8));
         input.update(cx, |input, cx| input.focus(window, cx));
+        if let Some(reply) = self.shown_reply(&pending) { self.assistant.inbox.written_for.insert(pending.clone(), reply); }
         self.assistant.inbox.writing = Some((pending, input));
         cx.notify();
+    }
+
+    /// A pergunta que a linha mostra agora.
+    fn shown_reply(&self, pending: &str) -> Option<String> {
+        self.assistant.inbox.items.ok()?.iter().find(|p| p.id == pending)?.ask.as_ref().map(|ask| ask.reply.clone())
     }
 
     fn send_written_answer(&mut self, cx: &mut Context<Self>) {
@@ -325,7 +350,13 @@ impl Hangar {
             self.assistant.card_errors.insert(error_key(&pending), tr_shared("assistant_inbox_err_long", &[("max", &PENDING_ANSWER_MAX.to_string())]));
             return cx.notify();
         }
-        self.queue_inbox(BatchKind::Answers, vec![(pending, Outgoing::Answer(text))], cx);
+        let Some(reply) = self.shown_reply(&pending) else { return };
+        // A pergunta trocou enquanto ele escrevia: avisa, e o próximo clique responde à nova.
+        if self.assistant.inbox.written_for.insert(pending.clone(), reply.clone()).is_some_and(|before| before != reply) {
+            self.assistant.card_errors.insert(error_key(&pending), tr_shared("assistant_inbox_err_moved", &[]));
+            return cx.notify();
+        }
+        self.queue_inbox(BatchKind::Answers, vec![(pending, Outgoing::Answer { text, reply })], cx);
     }
 
     // ------------------------------------------------------------------------------------------------- PRs
@@ -387,7 +418,7 @@ impl Hangar {
                     if settling { this.recheck_inbox_prs(cx); }
                 }
                 Ok(Ok(closed)) => {
-                    if let Err(error) = closed { crate::log_line(&format!("assistant: merged, pending {pending} not closed: {}", error.detail)); }
+                    if let Err(error) = closed { this.inbox_failed(&pending, Self::assistant_failure(&error), cx); }
                     this.assistant.inbox.merged.insert(pending.clone());
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(MERGED_STAY).await;
@@ -489,13 +520,17 @@ impl Hangar {
         list
     }
 
-    /// O que o botão do grupo manda: as linhas que ainda não saíram e não estão sendo editadas. A que falhou pode ter chegado:
-    /// só o botão dela repete.
-    fn inbox_group_batch(&self, slot: Slot, group: &[&Pending]) -> Option<(BatchKind, &'static str, Vec<(String, Outgoing)>)> {
+    /// O que o botão do grupo manda: as linhas que ainda não saíram e não estão sendo editadas (a resposta escrita à mão vale
+    /// mais que a pronta). A que falhou pode ter chegado: só o botão dela repete.
+    fn inbox_group_batch(&self, slot: Slot, group: &[&Pending], cx: &App) -> Option<(BatchKind, &'static str, Vec<(String, Outgoing)>)> {
         let editing = self.assistant.reply_edit.as_ref().map(|(card, _)| card.as_str());
-        let free = group.iter().filter(|p| self.assistant.inbox.held(&p.id).is_none() && !self.assistant.card_errors.contains_key(&error_key(&p.id)));
+        let written = self.assistant.inbox.writing.as_ref().filter(|(_, input)| !input.read(cx).value().trim().is_empty()).map(|(id, _)| id.as_str());
+        let free = group.iter().filter(|p| written != Some(p.id.as_str()) && self.assistant.inbox.held(&p.id).is_none() && !self.assistant.card_errors.contains_key(&error_key(&p.id)));
         let (kind, label, rows): (_, _, Vec<_>) = match slot {
-            Slot::Asks => (BatchKind::Answers, "answer", free.filter_map(|p| Some((p.id.clone(), Outgoing::Answer(p.ask.as_ref()?.answers.first()?.clone())))).collect()),
+            Slot::Asks => (BatchKind::Answers, "answer", free.filter_map(|p| {
+                let ask = p.ask.as_ref()?;
+                Some((p.id.clone(), Outgoing::Answer { text: ask.answers.first()?.clone(), reply: ask.reply.clone() }))
+            }).collect()),
             Slot::Replies => (BatchKind::Messages, "send", free.filter(|p| p.reply_card.as_deref() != editing)
                 .filter_map(|p| Some((p.id.clone(), Outgoing::Approve(p.reply_card.clone()?)))).collect()),
             Slot::Stale => (BatchKind::Clear, "clear", free.map(|p| (p.id.clone(), Outgoing::Resolve)).collect()),
@@ -519,7 +554,7 @@ impl Hangar {
             cx.notify();
         });
         let turn = fold_turn(format!("assistant-inbox-{name}-turn"), open, window, cx);
-        let action = self.inbox_group_batch(slot, group).map(|(kind, label, rows)| Button::new(SharedString::from(format!("assistant-inbox-{name}-all"))).small().primary()
+        let action = self.inbox_group_batch(slot, group, cx).map(|(kind, label, rows)| Button::new(SharedString::from(format!("assistant-inbox-{name}-all"))).small().primary()
             .label(counted(label, rows.len())).on_click(cx.listener(move |this, _, _, cx| this.queue_inbox(kind, rows.clone(), cx))));
         let head = div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(11.))
             .child(Press::new(SharedString::from(format!("assistant-inbox-{name}"))).flex_1().min_w_0().flex().items_center().gap(px(11.)).text_left().rounded(px(8.)).cursor_pointer()
@@ -647,7 +682,8 @@ impl Hangar {
             }
             Slot::Asks | Slot::Singles => {
                 if !answers.is_empty() {
-                    return answers.iter().enumerate().map(|(n, answer)| queue(&format!("answer-{n}"), answer_label(answer), BatchKind::Answers, Outgoing::Answer(answer.clone()), cx)).collect();
+                    let reply = pending.ask.as_ref().map(|ask| ask.reply.clone()).unwrap_or_default();
+                    return answers.iter().enumerate().map(|(n, answer)| queue(&format!("answer-{n}"), answer_label(answer), BatchKind::Answers, Outgoing::Answer { text: answer.clone(), reply: reply.clone() }, cx)).collect();
                 }
                 if let Some(card) = self.inbox_card(pending.task_card.as_deref()) {
                     let (go, busy) = (card.id.clone(), self.assistant.busy.contains(&card.id));
@@ -742,6 +778,7 @@ mod tests {
         assert_eq!(of(json!({"ask": ask(&["Aprovo"])}), false, false), Slot::Asks);
         assert_eq!(of(json!({"ask": ask(&["Sim", "Não"])}), false, false), Slot::Singles, "com mais de uma resposta quem escolhe é o dono");
         assert_eq!(of(json!({"ask": ask(&[])}), false, false), Slot::Singles);
+        assert_eq!(of(json!({"ask": ask(&["Sim", "Não"])}), true, false), Slot::Singles, "o rascunho não decide pela pergunta");
         assert_eq!(of(json!({"link": pr, "ask": ask(&["Pode mesclar"])}), false, false), Slot::Prs, "merge não sai por resposta em lote");
         assert_eq!(of(json!({"link": pr, "stale": "Já foi mesclado"}), false, false), Slot::Stale);
         assert_eq!(of(json!({}), true, false), Slot::Replies);

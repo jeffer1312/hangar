@@ -1275,12 +1275,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   e o resto, um por um. O cartão aberto que nenhuma pendência cita fica embaixo, com seleção e Ignorar. O número do
   botão é `ListEvent::inbox`, que não conta duas vezes o cartão citado.
   - `ask` é a sessão parada numa resposta que um recado responde; o servidor preenche `reply` (a última resposta dela) e
-    `POST /pendings/{id}/answer` só entrega, como mensagem do dono, se ela ainda está parada nessa mesma resposta. Andou: 409
+    `POST /pendings/{id}/answer` leva o `reply` que a tela mostrava e só entrega, como mensagem do dono, se ele é o gravado e
+    ela ainda está parada nessa mesma resposta. Andou: 409
     `assistant_ask_moved`, porque a resposta pronta autorizaria outra coisa. O assunto que anda sem pergunta nova perde o `ask` e o link
     do PR. A rodada só grava `ask` da sessão que leu nela mesma (`session_read`) e que não andou desde então.
   - `stale` é suspeita da rodada, sem prova para fechar: quem tira é o dono, e sai na rodada que não a repete.
-  - A resposta entra pelo `send_as_owner`: o pedido que esperava o dono se encerra como se ele escrevesse na sessão. Duas
-    telas não respondem à mesma pendência, e sessão da bancada não aceita `ask`.
+  - A resposta entra pelo `send_as_owner`: o pedido que esperava o dono se encerra como se ele escrevesse na sessão. Cada
+    resposta da sessão se responde uma vez só, mesmo citada por duas pendências, e sessão da bancada não aceita `ask`.
   - Responder, enviar e tirar esperam 5 s no cliente, com Desfazer, e saem um por um; a que falha volta com o erro e
     fica fora do botão do grupo, porque pode ter chegado. Fechar a tela não cancela.
   - O cartão de pendência adiada ou fechada não volta como solto (`held_cards`), nem conta no botão.

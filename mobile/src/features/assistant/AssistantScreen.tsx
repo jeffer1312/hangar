@@ -41,7 +41,7 @@ import { useIdentities } from '../pair/identities';
 import { dismissalReread, launchSuggestion, serverForMachine, sessionTarget } from './suggestion';
 import { SuggestionIdentities, SuggestionIdentitiesLoading, type SuggestionHandlers } from './SuggestionCard';
 import { SuggestionSheets } from './SuggestionSheet';
-import type { BatchDismissResult } from './OpenCardsList';
+import type { BatchDismissResult, DismissUndo } from './OpenCardsList';
 import { OpenCardsSheet } from './OpenCardsSheet';
 import type { InboxHandlers } from './PendingInbox';
 import { UndoToast } from './UndoToast';
@@ -357,7 +357,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
   const openCards = useAssistantLive((s) => s.byServer[server.id]?.openCards ?? 0);
   const unseenCards = useAssistantLive((s) => s.byServer[server.id]?.unseenCards);
   const running = useAssistantLive((s) => s.byServer[server.id]?.running);
-  const [batchUndo, setBatchUndo] = useState<{ id: number; at: number; dismissal: string; ids: string[] } | null>(null);
+  const [batchUndos, setBatchUndos] = useState<{ at: number; dismissal: string; ids: string[] }[]>([]);
   const seenUnsupported = useRef(false);
   // Ao abrir o Assistente em foco (ou voltar a ele com item novo), marca visto no servidor (limpa badge em todos os aparelhos).
   useEffect(() => {
@@ -707,11 +707,46 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
   }), [suggestion, openRef, onCloseCardsInbox]);
   const onBatchDismissed = useCallback((result: BatchDismissResult) => {
     for (const c of result.cards) applyCard(c);
-    setBatchUndo({ id: Date.now(), at: Date.now(), dismissal: result.dismissal, ids: result.ids });
+    const next = { at: Date.now(), dismissal: result.dismissal, ids: result.ids };
+    setBatchUndos((all) => (pendingInbox ? [...all, next] : [next]));
     if (result.partialError) setNotice(result.partialError);
-    // Fecha a folha para deixar o UndoToast acessível imediatamente na conversa.
-    onCloseCardsInbox();
-  }, [applyCard, onCloseCardsInbox]);
+    // Fecha a folha para deixar o UndoToast acessível imediatamente na conversa. A "Esperando você" mostra o dela e fica
+    // aberta: fechar enviaria na hora o que ainda dá para desfazer.
+    if (!pendingInbox) onCloseCardsInbox();
+  }, [applyCard, onCloseCardsInbox, pendingInbox]);
+  const dismissUndos = useMemo(() => batchUndos.map((current): DismissUndo => {
+    const drop = () => setBatchUndos((all) => all.filter((x) => x.dismissal !== current.dismissal));
+    return {
+      dismissal: current.dismissal, at: current.at, onDone: drop,
+      text: current.ids.length === 1 ? m.assistant_cards_inbox_ignored_one() : m.assistant_cards_inbox_ignored_many({ count: current.ids.length }),
+      onUndo: async () => {
+        drop();
+        const restoredIds = new Set<string>();
+        try {
+          const res = await restoreAssistantCardsBatch(server, current.ids, current.dismissal, {
+            onChunk: (chunk) => {
+              setAssistantCounts(server.id, chunk.open_cards, chunk.unseen_cards);
+              for (const c of chunk.cards) {
+                restoredIds.add(c.id);
+                applyCard(c);
+              }
+            },
+          });
+          setAssistantCounts(server.id, res.open_cards, res.unseen_cards);
+          for (const c of res.cards) applyCard(c);
+          haptic.success();
+          return null;
+        } catch (e) {
+          haptic.error();
+          const problem = errorText(e);
+          setNotice(problem);
+          const remaining = current.ids.filter((id) => !restoredIds.has(id));
+          if (remaining.length > 0) setBatchUndos((all) => [...all, { at: Date.now(), dismissal: current.dismissal, ids: remaining }]);
+          return problem;
+        }
+      },
+    };
+  }), [batchUndos, server, applyCard]);
   const handlers = useMemo<CardHandlers>(() => ({
     busy: busyCards,
     onHide: (c) => void cardAction(c, hideAssistantCard),
@@ -857,41 +892,9 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
         </View>
         {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
         {undo ? <UndoToast key={undo.id} restartAt={undo.at} text={undoText(undo)} onUndo={() => void restore()} onDone={() => setUndo(null)} /> : null}
-        {batchUndo ? (
-          <UndoToast
-            key={batchUndo.id}
-            restartAt={batchUndo.at}
-            text={batchUndo.ids.length === 1 ? m.assistant_cards_inbox_ignored_one() : m.assistant_cards_inbox_ignored_many({ count: batchUndo.ids.length })}
-            onUndo={() => {
-              const current = batchUndo;
-              setBatchUndo(null);
-              const restoredIds = new Set<string>();
-              void restoreAssistantCardsBatch(server, current.ids, current.dismissal, {
-                onChunk: (chunk) => {
-                  setAssistantCounts(server.id, chunk.open_cards, chunk.unseen_cards);
-                  for (const c of chunk.cards) {
-                    restoredIds.add(c.id);
-                    applyCard(c);
-                  }
-                },
-              })
-                .then((res) => {
-                  setAssistantCounts(server.id, res.open_cards, res.unseen_cards);
-                  for (const c of res.cards) applyCard(c);
-                  haptic.success();
-                })
-                .catch((e) => {
-                  haptic.error();
-                  setNotice(errorText(e));
-                  const remaining = current.ids.filter((id) => !restoredIds.has(id));
-                  if (remaining.length > 0) {
-                    setBatchUndo({ id: Date.now(), at: Date.now(), dismissal: current.dismissal, ids: remaining });
-                  }
-                });
-            }}
-            onDone={() => setBatchUndo(null)}
-          />
-        ) : null}
+        {/* Com a "Esperando você" aberta o Desfazer é dela: aqui ele ficaria atrás da folha. */}
+        {cardsInboxOpen && pendingInbox ? null : dismissUndos.map((u, i) => <UndoToast key={u.dismissal} restartAt={u.at} text={u.text} level={i}
+          onUndo={() => void u.onUndo()} onDone={u.onDone} />)}
         <AssistantComposer server={server} sending={sending} onSend={send} />
         <SuggestionSheets handlers={suggestion} onDismiss={dismiss} />
         <OpenCardsSheet
@@ -904,6 +907,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
             afterInbox.current = null;
             then?.();
           }}
+          dismissUndos={dismissUndos}
           onBatchDismissed={onBatchDismissed}
         />
       </ComposerViewport>

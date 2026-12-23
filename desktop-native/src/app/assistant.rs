@@ -1212,6 +1212,7 @@ impl Hangar {
             Some("assistant_ask_gone") => crate::i18n::tr_shared("assistant_inbox_err_gone", &[]),
             Some("assistant_ask_refused") => crate::i18n::tr_shared("assistant_inbox_err_refused", &[]),
             Some("assistant_ask_unreadable") => crate::i18n::tr_shared("assistant_inbox_err_unreadable", &[]),
+            Some("assistant_ask_unsaved") => crate::i18n::tr_shared("assistant_inbox_err_unsaved", &[]),
             Some("assistant_ask_uncertain") => crate::i18n::tr_shared("assistant_inbox_err_uncertain", &[]),
             Some("assistant_pending_closed") => crate::i18n::tr_shared("assistant_inbox_err_closed", &[]),
             _ if error.uncertain => tr("assistant_err_uncertain"),

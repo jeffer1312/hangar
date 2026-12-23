@@ -667,7 +667,7 @@ fn ask_ok(ask: &PendingAsk) -> bool {
         && short(&ask.question, 200)
         && short(&ask.reply, 64)
         && ask.answers.len() <= PENDING_ANSWERS_MAX
-        && ask.answers.iter().all(|answer| !answer.trim().is_empty() && answer.chars().count() <= PENDING_ANSWER_MAX && !answer.contains('\0'))
+        && ask.answers.iter().all(|answer| !answer.trim().is_empty() && !answer.trim_start().starts_with('/') && answer.chars().count() <= PENDING_ANSWER_MAX && !answer.contains('\0'))
 }
 
 /// O cartão citado existe e é do tipo certo: resposta é cartão de ação, tarefa é cartão de tarefa.

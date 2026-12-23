@@ -25,13 +25,13 @@ it('responder à sessão vai como mensagem da pessoa, com o aparelho de onde sai
   configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn(),
     deviceIdentity: () => ({ id: 'd1', kind: 'ios' }) });
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
-  await answerAssistantPending(server('casa'), 'p1', 'Pode seguir');
+  await answerAssistantPending(server('casa'), 'p1', 'Pode seguir', 'r-7');
   const init = fetchMock.mock.calls[0][1];
   const headers = new Headers(init?.headers);
   expect(headers.get('X-Hangar-Message-Source')).toBe('person');
   expect(headers.get('X-Hangar-Client')).toBe('ios');
   expect(headers.get('Authorization')).toBe('Bearer token-casa');
-  expect(JSON.parse(String(init?.body))).toEqual({ text: 'Pode seguir' });
+  expect(JSON.parse(String(init?.body))).toEqual({ text: 'Pode seguir', reply: 'r-7' });
 });
 
 it('acha a máquina ligada; a que falhou fica desconhecida, a antiga e a desligada não', async () => {

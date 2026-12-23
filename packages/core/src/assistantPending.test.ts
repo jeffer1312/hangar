@@ -70,8 +70,8 @@ it('cada pendência cai em um grupo só, e o cartão que nenhuma cita fica solto
     pending({ id: 'resposta', reply_card: 'c1', task_card: 'c2' }),
     pending({ id: 'promessa', kind: 'promised', reply_card: 'c1', task_card: 'c2' }),
     pending({ id: 'promessa-sem-tarefa', kind: 'promised', reply_card: 'c1' }),
-    pending({ id: 'escolha', ask: ask('A', 'B') }),
-    pending({ id: 'aberta', ask: ask() }),
+    pending({ id: 'escolha', ask: ask('A', 'B'), reply_card: 'c1' }),
+    pending({ id: 'aberta', ask: ask(), reply_card: 'c1' }),
     pending({ id: 'cartao-usado', reply_card: 'c7' }),
   ];
   const inbox = assistantInbox(list, [open(reply), open(task), open(loose)]);
@@ -93,6 +93,7 @@ it('o cartão citado por pendência que não está mais aberta não fica solto',
 
 it('o erro da lista vem do código; sem resposta, a frase de incerto', () => {
   expect(assistantInboxErrorText({ status: 409, code: 'assistant_ask_gone' }, 'incerto')).toBe(m.assistant_inbox_err_gone());
+  expect(assistantInboxErrorText({ status: 500, code: 'assistant_ask_unsaved' }, 'incerto')).toBe(m.assistant_inbox_err_unsaved());
   expect(assistantInboxErrorText({ status: 409, code: 'assistant_pending_closed' })).toBe(m.assistant_inbox_err_closed());
   expect(assistantInboxErrorText(new TypeError('Network request failed'), 'incerto')).toBe('incerto');
   expect(assistantInboxErrorText(new Error('caiu'))).toBe('caiu');

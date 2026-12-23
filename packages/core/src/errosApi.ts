@@ -749,6 +749,7 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   assistant_ask_refused: () => m.assistant_inbox_err_refused(),
   assistant_ask_unreadable: () => m.assistant_inbox_err_unreadable(),
   assistant_ask_uncertain: () => m.assistant_inbox_err_uncertain(),
+  assistant_ask_unsaved: () => m.assistant_inbox_err_unsaved(),
   assistant_pending_closed: () => m.assistant_inbox_err_closed(),
   assistant_invalid: () => m.assistant_error_invalid(),
   assistant_unavailable: () => m.assistant_error_unavailable(),
