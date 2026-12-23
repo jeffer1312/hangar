@@ -1002,6 +1002,13 @@ impl Hangar {
         cx.notify();
     }
 
+    /// A ordem lida de cada lista (a da máquina ativa e a da sessão), com a máquina dela.
+    fn account_pins(&self) -> [Option<(String, Vec<(u32, String)>)>; 2] {
+        let accounts = &self.accounts;
+        [self.api.as_ref().map(|api| super::servers::norm(api.identity_str())).zip(accounts.list.ok().map(|rows| order::pins(rows))),
+            accounts.session_server.clone().zip(accounts.session_list.ok().map(|rows| order::pins(rows)))]
+    }
+
     /// Contas da máquina da sessão aberta: a lista do servidor ativo, ou a lida da outra máquina quando a sessão é de lá.
     pub(super) fn load_session_accounts(&mut self, cx: &mut Context<Self>) {
         if self.selected.as_ref().is_some_and(|s| s.engine.as_deref().is_some_and(|e| !e.is_empty()) || s.uses_engine_account()) {
@@ -1186,6 +1193,7 @@ impl Hangar {
     pub(super) fn receive_accounts(&mut self, reply: AccountsReply, window: &mut Window, cx: &mut Context<Self>) {
         // As contas decidem passos do tour (`account_kinds`); os Termos não mexem nelas.
         if !matches!(reply, AccountsReply::AgyTerms(_)) { self.tour_dirty = true; }
+        let before = self.account_pins();
         let accounts = &mut self.accounts;
         match reply {
             AccountsReply::List(seq, result) => {
@@ -1279,6 +1287,12 @@ impl Hangar {
             AccountsReply::AgyTerms(reply) => { if self.receive_agy_terms(reply, window, cx) { cx.notify(); } return; }
             AccountsReply::Cliproxy(reply) => self.receive_cliproxy(reply, window, cx),
             AccountsReply::ProxyUpdate(reply) => self.receive_proxy_update(reply, window, cx),
+        }
+        // Vale também para a ordem mudada por um modelo ou por outro aparelho, que chega na releitura da lista.
+        for (old, new) in before.into_iter().zip(self.account_pins()) {
+            let (Some((server, old)), Some((now_server, new))) = (old, new) else { continue };
+            if server != now_server { continue; }
+            for provider in order::moved(&old, &new) { self.follow_account_order(&server, provider, cx); }
         }
         // A lista chegou sem ordem para apontar: o destaque pedido antes dela não fica esperando a peça.
         if !self.session_accounts().loading && !self.can_order_accounts() { self.tour.dismiss_news_for(crate::tour::anchors::ACCOUNT_ORDER); }

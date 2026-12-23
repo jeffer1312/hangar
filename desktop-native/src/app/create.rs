@@ -394,7 +394,7 @@ pub(super) enum CreateReply {
     Sessions(u64, Result<Vec<SessionInfo>, Failure>),
     Providers(u64, Result<Value, Failure>),
     Configs(u64, Result<Value, Failure>),
-    ConfigSuggestion(u64, u64, Result<Value, Failure>),
+    ConfigSuggestion(u64, u64, u64, Result<Value, Failure>),
     Customizations(u64, customizations::CustomizationContext, Result<Value, Failure>),
     Codex(u64, Result<Value, Failure>),
     Antigravity(u64, Result<Value, Failure>),
@@ -719,6 +719,7 @@ pub(in crate::app) struct NewSession {
     /// Pedidos em voo que ainda podem trocar a máquina (`rule_seq`) e a conta (`configs.seq`): o Enviar guardado espera por eles.
     rule_pending: Option<u64>,
     suggestion_pending: Option<u64>,
+    suggestion_turn: u64,
     /// A máquina onde a última criação nasceu, quando foi encaminhada pela regra: a conversa abre lá.
     born_on: Option<String>,
     /// O atalho da Central aplicado e ainda à espera das listas da máquina (conta, catálogo).
@@ -806,7 +807,7 @@ impl NewSession {
             preview_scroll: ScrollHandle::new(), resuming: false, baton, baton_by_model: false, baton_open: false,
             baton_preview: Remote::default(), assistant: None, suggested_name: String::new(), prewarm, tags: HashMap::new(),
             room: Rc::new(Cell::new([0.; 5])), recents_fit: true, placement: None, placement_seq: 0, machine_touched: false,
-            rule_offer: None, rule_seq: 0, rule_pending: None, suggestion_pending: None, born_on: None, wish: None,
+            rule_offer: None, rule_seq: 0, rule_pending: None, suggestion_pending: None, suggestion_turn: 0, born_on: None, wish: None,
             _subscriptions: subscriptions,
         };
         dialog.start_prewarm(cx);
@@ -1187,6 +1188,33 @@ impl NewSession {
         self.request(cx, move |api, send| Box::pin(async move { send(CreateReply::Configs(seq, api.server_read(&["claude-configs"], &[], 15).await)).await }));
     }
 
+    fn request_suggestion(&mut self, cx: &mut Context<Self>) {
+        self.suggestion_turn += 1;
+        let (seq, models, turn) = (self.configs.seq, self.models.seq, self.suggestion_turn);
+        self.suggestion_pending = Some(seq);
+        self.request(cx, move |api, send| Box::pin(async move {
+            send(CreateReply::ConfigSuggestion(seq, models, turn, api.server_read(&["cotas", "sugestao"], &[], 15).await)).await
+        }));
+    }
+
+    /// A ordem das contas de `provider` mudou com esta tela aberta: a conta que ninguém escolheu acompanha.
+    pub(super) fn follow_account_order(&mut self, provider: &str, cx: &mut Context<Self>) {
+        if provider != self.provider || self.creating || self.scheduled || self.is_transfer() || self.wish.is_some() { return; }
+        match provider {
+            "claude" if !self.account_touched && !self.configs.loading && self.engine.is_empty() => {
+                self.model_choice_touched = false;
+                self.request_suggestion(cx);
+            }
+            "codex" => {
+                let automatic = self.codex.ok().is_none_or(|list| choose_codex_account(list, None).is_none_or(|at| list[at].id == self.codex_account));
+                if automatic { self.load_codex(cx); }
+            }
+            "antigravity" if !self.agy_touched => self.load_agy(cx),
+            _ => return,
+        }
+        cx.notify();
+    }
+
     fn load_codex(&mut self, cx: &mut Context<Self>) {
         // O número continua do anterior: resposta da ida passada ao Codex não passa por desta.
         let seq = self.codex.start();
@@ -1316,6 +1344,8 @@ impl NewSession {
         if provider == "antigravity" { self.load_agy(cx); } else { self.drop_agy(); }
         self.build_engine_account_pick(window, cx);
         self.load_models(window, cx);
+        // A ordem pode ter mudado enquanto a tela estava noutro agente.
+        if provider == "claude" { self.follow_account_order(provider, cx); }
         // A tela sem sessão não retoma conversa antiga: o arquivo da pasta não serve a ela.
         if !self.compact { self.load_archive(window, cx); }
         cx.notify();
@@ -1959,16 +1989,14 @@ impl NewSession {
                 // Lista que falhou também pede o catálogo: sem conta, o backend usa a padrão.
                 self.load_models(window, cx);
                 if self.provider == "claude" && self.engine.is_empty() && !self.is_transfer() {
-                    let models = self.models.seq;
-                    self.suggestion_pending = Some(seq);
-                    self.request(cx, move |api, send| Box::pin(async move {
-                        send(CreateReply::ConfigSuggestion(seq, models, api.server_read(&["cotas", "sugestao"], &[], 15).await)).await
-                    }));
+                    self.request_suggestion(cx);
                 }
                 // Depois do pedido da sugestão: a conta do atalho relê o catálogo e a sugestão velha cai.
                 self.settle_wish(window, cx);
             }
-            CreateReply::ConfigSuggestion(seq, models, result) => {
+            CreateReply::ConfigSuggestion(seq, models, turn, result) => {
+                // Duas trocas de ordem seguidas: só vale a resposta da última.
+                if turn != self.suggestion_turn { return None; }
                 if self.suggestion_pending == Some(seq) { self.suggestion_pending = None; }
                 // Trocar conta, provider ou motor relê o catálogo e invalida a sugestão inicial.
                 if seq != self.configs.seq || models != self.models.seq || self.model_choice_touched || self.creating || self.account_busy
@@ -4198,6 +4226,13 @@ impl Hangar {
     pub(super) fn recheck_new_chat_agy(&mut self, after_login: bool, cx: &mut Context<Self>) {
         for view in self.new_session_views() {
             view.update(cx, |view, cx| { if after_login { view.reload_agy_after_login(cx); } else { view.recheck_agy(cx); } });
+        }
+    }
+
+    /// A ordem das contas de `provider` mudou na máquina `server`: as telas de criação dela releem a conta sugerida.
+    pub(super) fn follow_account_order(&mut self, server: &str, provider: &str, cx: &mut Context<Self>) {
+        for view in self.new_session_views() {
+            view.update(cx, |view, cx| if super::servers::norm(view.link.api.identity_str()) == server { view.follow_account_order(provider, cx); });
         }
     }
 

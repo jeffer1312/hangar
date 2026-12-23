@@ -174,6 +174,35 @@ fn the_google_account_follows_the_owner_order_only_without_a_terminal(cx: &mut T
     }));
 }
 
+#[::gpui::test]
+fn an_open_screen_follows_a_new_account_order_unless_the_account_was_picked(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, cx| {
+        dialog.provider = "claude";
+        dialog.configs.set(Ok(serde_json::from_value(json!([{"path": "/a", "label": "A", "active": true}])).unwrap()));
+        dialog.suggestion_pending = None;
+        dialog.follow_account_order("codex", cx);
+        assert_eq!(dialog.suggestion_pending, None, "a ordem de outro agente não mexe nesta tela");
+        dialog.account_touched = true;
+        dialog.follow_account_order("claude", cx);
+        assert_eq!(dialog.suggestion_pending, None, "a escolhida à mão fica");
+        dialog.account_touched = false;
+        dialog.follow_account_order("claude", cx);
+        assert_eq!(dialog.suggestion_pending, Some(dialog.configs.seq));
+
+        dialog.provider = "codex";
+        let list = json!([{"id": "a", "name": "A", "is_default": true, "auth": {"status": "connected"}},
+            {"id": "b", "name": "B", "auth": {"status": "connected"}}]);
+        dialog.codex.set(Ok(serde_json::from_value(list).unwrap()));
+        dialog.codex_account = "b".into();
+        dialog.follow_account_order("codex", cx);
+        assert!(!dialog.codex.loading && dialog.codex_account == "b", "a escolhida à mão fica");
+        dialog.codex_account = "a".into();
+        dialog.follow_account_order("codex", cx);
+        assert!(dialog.codex.loading);
+    }));
+}
+
 /// Conta a 95% ou mais escolhida à mão cede a vez à de mais folga; "abrir nela mesmo assim" volta para ela e o pedido
 /// leva `force_account`; desfazer troca de novo.
 #[::gpui::test]

@@ -55,6 +55,19 @@ pub(super) fn apply(accounts: &mut [Credential], provider: &str, order: &[String
     }
 }
 
+/// As contas com lugar, em ordem.
+pub(super) fn pins(accounts: &[Credential]) -> Vec<(u32, String)> {
+    let mut pins: Vec<_> = accounts.iter().filter_map(|c| Some((c.pin?, c.id.clone()))).collect();
+    pins.sort();
+    pins
+}
+
+/// Os agentes cuja ordem difere entre as duas leituras.
+pub(super) fn moved(before: &[(u32, String)], after: &[(u32, String)]) -> Vec<&'static str> {
+    let of = |pins: &[(u32, String)], kind: &str| pins.iter().filter(|(_, id)| id.split(':').next() == Some(kind)).cloned().collect::<Vec<_>>();
+    ["claude", "codex", "antigravity"].into_iter().filter(|kind| of(before, kind) != of(after, kind)).collect()
+}
+
 /// O botão do cabeçalho do agente que volta à escolha automática.
 pub(crate) fn auto_button(provider: &str) -> Button {
     Button::new(SharedString::from(format!("usage-order-auto-{provider}"))).outline().xsmall()
@@ -112,7 +125,17 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::placed;
+    use super::{moved, placed};
+
+    #[test]
+    fn only_the_agent_whose_order_changed_is_reported() {
+        let pins = |ids: &[&str]| ids.iter().zip(1..).map(|(id, at)| (at, id.to_string())).collect::<Vec<_>>();
+        let before = pins(&["claude:/a", "claude:/b"]);
+        assert!(moved(&before, &before).is_empty());
+        assert_eq!(moved(&before, &pins(&["claude:/b", "claude:/a"])), ["claude"]);
+        assert_eq!(moved(&before, &[]), ["claude"]);
+        assert_eq!(moved(&[], &pins(&["codex:/a"])), ["codex"]);
+    }
 
     #[test]
     fn a_placed_account_pins_itself_and_the_ones_above_it() {
