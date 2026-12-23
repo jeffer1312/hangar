@@ -3,22 +3,17 @@ import { Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SubagentCall } from '@hangar/core';
-import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../theme/superficie';
 import { Icon } from '../ui/Icon';
 import { useTourAnchor } from '../features/tour/TourAnchor';
-import { SubagentRow, useSubagents, type Subagent } from './SubagentRow';
+import { groupFacts, SubagentRow, useSubagents, type Subagent } from './SubagentRow';
 
 /** A caixa com as linhas prontas, sem ler a lista de sessões: a novidade usa a mesma. */
 export function SubagentGroup({ items, onOpen, anchor, elapsed }: {
   items: readonly Subagent[]; onOpen: (item: Subagent) => void; anchor?: ReturnType<typeof useTourAnchor>; elapsed?: number;
 }) {
   const { theme } = useUnistyles();
-  const count = (phase: Subagent['phase']) => items.filter((item) => item.phase === phase).length;
-  const waiting = count('waiting');
-  const working = count('working');
-  const title = items.length === 1 ? m.subagent_group_one() : m.subagent_group_many({ count: items.length });
-  const facts = waiting ? m.subagent_group_waiting({ count: waiting }) : working ? m.subagent_group_working({ count: working }) : '';
+  const { title, facts, waiting } = groupFacts(items);
   return (
     <View ref={anchor?.ref} onLayout={anchor?.onLayout} collapsable={false} style={[styles.box, { borderColor: theme.tokens.border.subtle, backgroundColor: superficie(theme, 0.8) }]}>
       <View style={styles.head} accessible accessibilityRole="header" accessibilityLabel={[title, facts].filter(Boolean).join(', ')}>

@@ -233,7 +233,7 @@ impl Hangar {
     /// A conversa do subagente é desenhada dentro do painel: o que redesenha a conversa e o compositor dela vale para ele.
     /// Envio, anexo e ditado chegam pela sessão, com a principal no lugar, e só pedem a faixa de baixo.
     fn redraws_beside(&self, areas: AreaSet) -> bool {
-        self.subagent_beside() && (areas.contains(Area::Bottom) || self.in_tab_preview && areas.contains(Area::Conversation))
+        self.subagent_beside() && areas.contains(Area::Bottom) || self.side_in_place() && areas.contains(Area::Conversation)
     }
 
     /// Redesenha a raiz e apenas as áreas em `areas`, mantendo as demais em cache (e preservando suas âncoras do `tour/`).
@@ -288,7 +288,7 @@ impl Hangar {
     /// senão apagariam os da conversa principal.
     fn place(&self, area: Area, key: impl Into<SharedString>, draw: Floating) -> AnyElement {
         let key = key.into();
-        let (area, key) = if self.in_tab_preview && self.subagent_beside() { (Area::Side, SharedString::from(format!("beside-{key}"))) } else { (area, key) };
+        let (area, key) = if self.side_in_place() { (Area::Side, SharedString::from(format!("beside-{key}"))) } else { (area, key) };
         mark_place(self.panes.marks.clone(), area, key, draw).into_any_element()
     }
 
@@ -342,7 +342,7 @@ impl Hangar {
     /// ponto e a palavra parados.
     pub(super) fn orb_label_slot(&self, area: Area, key: impl Into<SharedString>, activity: super::working_orb::OrbActivity, text: String, style: super::working_orb::OrbLabelStyle) -> AnyElement {
         let text = SharedString::from(text);
-        let still = self.in_tab_preview && !self.subagent_beside();
+        let still = self.linked_still();
         div().relative().min_w_0().flex().items_center().gap(px(style.gap))
             .child(div().size(px(super::working_orb::ORB)).flex_shrink_0().flex().items_center().justify_center()
                 .when(still, |el| el.child(div().size(px(7.)).rounded_full().bg(crate::theme::accent()))))

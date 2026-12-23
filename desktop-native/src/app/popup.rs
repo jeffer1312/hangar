@@ -15,8 +15,8 @@ thread_local! {
 }
 
 /// Com a conversa do subagente no lugar da principal, as peças dela gravam e leem âncoras próprias: os dois compositores
-/// estão na tela, com os mesmos ids. Devolve o valor de antes.
-pub(super) fn anchors_beside(on: bool) -> bool { BESIDE.replace(on) }
+/// estão na tela, com os mesmos ids.
+pub(super) fn anchors_beside(on: bool) { BESIDE.set(on) }
 
 fn anchor_id(id: SharedString) -> SharedString { if BESIDE.get() { format!("beside/{id}").into() } else { id } }
 
@@ -621,9 +621,9 @@ mod tests {
     #[test]
     fn the_conversation_beside_never_reads_the_anchor_of_the_main_one() {
         ANCHORS.with(|a| a.borrow_mut().record("composer".into(), at(1.), None, 0));
-        assert!(!anchors_beside(true));
+        anchors_beside(true);
         assert_eq!(anchor_peek("composer"), None);
-        assert!(anchors_beside(false));
+        anchors_beside(false);
         assert_eq!(anchor_peek("composer"), Some(at(1.)));
     }
 

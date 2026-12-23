@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { AggSession, ServerBucket, SubagentCall } from '@hangar/core';
+import { subagentsCountLabel, type AggSession, type ServerBucket, type SubagentCall } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useAnchors } from '../features/tour/anchors';
 import { useSessions } from '../stores/sessions';
@@ -45,9 +45,9 @@ afterEach(() => {
 });
 
 it('trabalhando: conta quem trabalha, o tempo anda e o toque abre a conversa dele', () => {
-  list([row('rever'), row('buscar', { state: 'idle', last_reply_at: NOW - 12, conta: 'claude:/h/.claude-casa' })]);
+  list([row('rever'), row('buscar', { state: 'idle', last_reply: 'ok', last_reply_at: NOW - 12, conta: 'claude:/h/.claude-casa' })]);
   render(call('rever'), call('buscar'));
-  expect(host.textContent).toContain(m.subagent_group_many({ count: 2 }));
+  expect(host.textContent).toContain(subagentsCountLabel(2));
   expect(host.textContent).toContain(m.subagent_group_working({ count: 1 }));
   expect(buttons()[0].textContent).toContain('0:42');
   act(() => { vi.advanceTimersByTime(1000); });
@@ -94,6 +94,15 @@ it('só o cartão com a dica ligada entra no tour, e sai ao desmontar', () => {
   expect(useAnchors.getState().onScreen).toContain('subagent-group');
   act(() => root.render(null));
   expect(useAnchors.getState().onScreen).not.toContain('subagent-group');
+});
+
+it('na lista e ainda sem o pedido: diz que abre, sem tempo, e o toque já abre a conversa', () => {
+  list([row('rever', { state: 'idle', last_activity: NOW - 40 })]);
+  render(call('rever'));
+  expect(buttons()[0].textContent).toContain(m.subagent_row_opening());
+  expect(buttons()[0].textContent).not.toMatch(/\d:\d\d/);
+  act(() => buttons()[0].click());
+  expect(push).toHaveBeenCalledWith('/s/s1/rever');
 });
 
 it('sessão com o mesmo nome aberta por outra não é o subagente desta conversa', () => {

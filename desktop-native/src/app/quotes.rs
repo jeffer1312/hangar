@@ -295,9 +295,12 @@ impl Hangar {
     pub(super) fn reconcile_mention_refs(&mut self, key: &SessionKey, text: &str) -> bool {
         let Some(list) = self.quotes.context_refs.get_mut(key) else { return false };
         if !list.iter().any(|h| matches!(h.r, ContextRef::Session(_) | ContextRef::Model(_))) { return false; }
-        let kept: Vec<ContextRef> = refs_for(list.iter().map(|h| &h.r), text).into_iter().cloned().collect();
+        // Roda a cada aviso do campo: marca por endereço, sem copiar as referências.
+        let refs = refs_for(list.iter().map(|h| &h.r), text);
+        let kept: Vec<bool> = list.iter().map(|h| refs.iter().any(|r| std::ptr::eq(*r, &h.r))).collect();
         let before = list.len();
-        list.retain(|h| kept.contains(&h.r));
+        let mut kept = kept.into_iter();
+        list.retain(|_| kept.next().unwrap_or(true));
         let changed = list.len() != before;
         if list.is_empty() { self.quotes.context_refs.remove(key); }
         changed

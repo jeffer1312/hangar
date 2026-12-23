@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import fixtures from './contextRefs.fixtures.json';
 import {
   ELEMENT_NOTE, MODEL_NOTE, QUOTE_NOTE, SESSION_NOTE, buildQuoteRef, composeWithContextRefs, contextRefLabel, contextRefsPlainText,
-  hasContextRefs, locateInMarkdown, locateQuote, parseContextRefs, quoteAffixesInMarkdown, quoteAffixes, quoteTooLong, refsForMessage, modelRefSpans, serializeContextRef,
+  hasContextRefs, locateInMarkdown, locateQuote, parseContextRefs, quoteAffixesInMarkdown, quoteAffixes, quoteTooLong, citedRefs, refsForMessage, modelRefSpans, serializeContextRef,
   splitContextRefs, withContextRefComment, type ContextRef, type ModelRef, type QuoteRef, type SessionRef,
 } from './contextRefs';
 import { parseContextRefs as parsePluginContextRefs } from '../../../plugins/hangar/hooks/contextRefs';
@@ -187,5 +187,7 @@ describe('trecho desenhado na fonte Markdown', () => {
     const api2: SessionRef = { kind: 'session', target: 'api2', name: 'api2', machine: 'm1', machineLabel: 'M1', token: '@api2', comment: '' };
     expect(refsForMessage([api, api2], 'checa @api2 agora')).toEqual([api2]);
     expect(refsForMessage([api, api2], '/status @api2')).toEqual([]);
+    // A bandeja não perde a citação enquanto o comando ainda é digitado.
+    expect(citedRefs([api, api2], '/status @api2')).toEqual([api2]);
   });
 });

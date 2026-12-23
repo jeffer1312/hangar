@@ -947,7 +947,7 @@ impl Hangar {
 
     /// A sessão da linha, lida da lista viva da máquina dela; o subagente, que não está em lista, também.
     pub(super) fn target_session(&self, target: &Target) -> Option<&SessionInfo> {
-        self.sessions_of(&target.server).iter().chain(self.linked.of(&target.server)).find(|s| s.name == target.name)
+        self.session_named(&target.server, &target.name)
     }
 
     /// A aberta, com a máquina dela.

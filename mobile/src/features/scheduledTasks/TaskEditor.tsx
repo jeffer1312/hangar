@@ -4,9 +4,10 @@ import { Stack, useNavigation } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { fetchSessionsForServer, getCodexAccountsForServer, getProvidersForServer, listClaudeConfigsForServer,
-  getSessionDefaultsForServer, isSubagent, modelOptionsForServer, providerName, CREATE_SESSION_PROVIDERS, taskDateParts, taskDateToInstant, validateScheduledTask,
+  getSessionDefaultsForServer, modelOptionsForServer, providerName, CREATE_SESSION_PROVIDERS, taskDateParts, taskDateToInstant, validateScheduledTask,
   type ConfigDirInfo, type CodexAccount, type ModelOption, type Provider, type ScheduledTask, type ScheduledTaskInput,
   type Server, type SessionInfo, type TaskLaunch, type TaskTarget, type TaskValidation, type TaskVisibility } from '@hangar/core';
+import { isUnlisted } from '../bench/listedSessions';
 import { Pagina } from '../config/Pagina';
 import { Segmented } from '../config/Segmented';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
@@ -80,7 +81,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     const load = async () => {
       if (target.kind === 'session') {
         const list = await read(m.scheduled_session(), fetchSessionsForServer(server));
-        if (alive && list) setSessions(list.filter((s) => s.state !== 'dead' && !s.bench_env && !isSubagent(s)));
+        if (alive && list) setSessions(list.filter((s) => s.state !== 'dead' && !isUnlisted(s)));
       } else {
         const providers = await read(m.scheduled_agent(), getProvidersForServer(server));
         if (!alive) return;

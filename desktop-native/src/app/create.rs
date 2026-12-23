@@ -3946,7 +3946,7 @@ impl Hangar {
         match reply {
             TransferReply::Canceled => {}
             TransferReply::Requested(request) => {
-                if !self.sessions_of(&request.target.server).iter().chain(self.linked.of(&request.target.server)).any(|s| request.source_matches(s)) {
+                if !self.target_session(&request.target).is_some_and(|s| request.source_matches(s)) {
                     entity.update(cx, |d, cx| {
                         d.creating = false;
                         d.transfer_blocked = true;

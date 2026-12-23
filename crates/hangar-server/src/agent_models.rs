@@ -127,28 +127,26 @@ struct Source {
 }
 
 /// As contas dos agentes instalados, e o que não deu para listar.
-fn sources(service: &AccountService) -> (Vec<Source>, Vec<AgentPending>) {
-    let installed = |cli: &str| crate::cli_probe::resolve_program(cli, &service.env).is_some();
-    let config = quotas::other::load(&service.env);
-    let (listed, problems) = listed_ids(service, &config);
+fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Source>, Vec<AgentPending>) {
+    let agents = crate::placement::facts::installed_agents(&service.env);
+    let installed = |agent: &str| agents.contains(&agent);
+    let (listed, problems) = listed_ids(service, config);
     let mut failed: Vec<AgentPending> = problems.into_iter()
         .map(|(provider, code)| AgentPending { provider: provider.as_str().into(), label: provider.as_str().into(), code: Some(code.into()) }).collect();
-    let (claude, codex, agy) = (installed("claude"), installed("codex"), installed("agy"));
     let name = |id: &str, natural: &Value| config.aliases.get(id).unwrap_or(natural).as_str().unwrap_or_default().to_owned();
     let mut out: Vec<Source> = listed.into_iter().filter_map(|Listed { id, natural, origin }| {
         let label = name(&id, &natural);
-        let (provider, account, default, reader) = match origin {
-            Origin::Claude(row, account) if claude =>
-                ("claude", row["path"].as_str()?.to_owned(), account.is_default, Reader::Cli("claude", account.home)),
-            Origin::Codex(account) if codex => ("codex", account.id, account.is_default, Reader::Cli("codex", account.home)),
-            Origin::Antigravity(account) if agy => {
+        let (provider, account, reader) = match origin {
+            Origin::Claude(row, account) => ("claude", row["path"].as_str()?.to_owned(), Reader::Cli("claude", account.home)),
+            Origin::Codex(account) => ("codex", account.id, Reader::Cli("codex", account.home)),
+            Origin::Antigravity(account) => {
                 let conta = antigravity::id_of(&account);
-                ("antigravity", conta.clone(), account.is_default(), Reader::Antigravity(conta))
+                ("antigravity", conta.clone(), Reader::Antigravity(conta))
             }
             _ => return None,
         };
-        Some(Source {
-            row: AgentAccount { provider: provider.into(), account: Some(account), label, default, credential: Some(id.clone()), ..Default::default() },
+        installed(provider).then(|| Source {
+            row: AgentAccount { provider: provider.into(), account: Some(account), label, credential: Some(id.clone()), ..Default::default() },
             read: Some((id, reader)),
         })
     }).collect();
@@ -165,7 +163,7 @@ fn sources(service: &AccountService) -> (Vec<Source>, Vec<AgentPending>) {
     }
     for provider in ["pi", "omp"].into_iter().filter(|cli| installed(cli)) {
         out.push(Source {
-            row: AgentAccount { provider: provider.into(), label: provider.into(), default: true, ..Default::default() },
+            row: AgentAccount { provider: provider.into(), label: provider.into(), ..Default::default() },
             read: Some((provider.into(), Reader::Catalog(provider))),
         });
     }
@@ -178,7 +176,7 @@ fn by_provider(agent: &str, models: &[Value]) -> Vec<AgentAccount> {
     for model in models {
         let provider = model["provider"].as_str().unwrap_or_default();
         let at = out.iter().position(|row| row.label == provider).unwrap_or_else(|| {
-            out.push(AgentAccount { provider: agent.into(), label: provider.into(), default: true, ..Default::default() });
+            out.push(AgentAccount { provider: agent.into(), label: provider.into(), ..Default::default() });
             out.len() - 1
         });
         out[at].models.push(model_row(agent, model));
@@ -214,7 +212,10 @@ fn rows(row: &AgentAccount, models: &[Value]) -> Vec<AgentAccount> {
 /// Os modelos de todas as contas. `wait` espera só a primeira leitura de cada uma; lista vencida sai como está.
 pub async fn collect(st: &Arc<AppState>, wait: Duration) -> Result<AgentModels, tokio::task::JoinError> {
     let service = st.accounts.clone();
-    let (sources, failed) = tokio::task::spawn_blocking(move || sources(&service)).await?;
+    let ((sources, failed), config) = tokio::task::spawn_blocking(move || {
+        let config = quotas::other::load(&service.env);
+        (sources(&service, &config), Arc::new(config))
+    }).await?;
     let store = &st.agent_models;
     let keys: Vec<&(String, Reader)> = sources.iter().filter_map(|source| source.read.as_ref()).collect();
     store.cells().retain(|key, _| keys.iter().any(|(known, _)| known == key));
@@ -235,7 +236,7 @@ pub async fn collect(st: &Arc<AppState>, wait: Duration) -> Result<AgentModels, 
             out.agents.extend(rows(&source.row, &cell.models));
         }
     }
-    match st.accounts.quotas_with(None, false, true, None).await {
+    match st.accounts.quotas_with(None, false, true, Some(config)).await {
         Ok(quotas) => for row in &mut out.agents {
             row.used_pct = quotas.as_array().into_iter().flatten().find(|quota| row.credential.as_deref().is_some_and(|id| quota["id"] == id))
                 .and_then(|quota| hangar_quota_priority::general_usage(quota["janelas"].as_array()?, quotas::now()));

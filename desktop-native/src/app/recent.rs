@@ -53,6 +53,11 @@ impl ArchiveEntry {
     }
 }
 
+/// A resposta das rotas que listam conversas guardadas.
+pub(super) fn archive_entries(result: Result<Value, Failure>) -> Result<Vec<ArchiveEntry>, String> {
+    result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value(v).map_err(|_| tr("invalid_response")))
+}
+
 /// Uma mensagem da prévia: a do usuário vem realçada.
 pub(super) struct PreviewLine { mine: bool, view: Entity<TextViewState> }
 
@@ -127,8 +132,7 @@ impl Hangar {
             let _ = this.update(cx, |this, cx| {
                 if this.connection != connection || this.recents.list.seq != seq { return; }
                 let list = match joined {
-                    Ok(result) => result.map_err(|e| Self::fetch_failure(&e))
-                        .and_then(|v| serde_json::from_value::<Vec<ArchiveEntry>>(v).map_err(|_| tr("invalid_response"))),
+                    Ok(result) => archive_entries(result),
                     Err(_) => Err(web("conversas_recentes_falhou")),
                 }.map(|list| list.into_iter().filter(|e| !e.live).collect::<Vec<_>>());
                 if let Ok(list) = &list {

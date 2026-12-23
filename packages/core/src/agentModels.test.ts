@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { modelMentionGroups, modelRefFrom, type AgentAccount } from './agentModels';
 
 const account = (provider: string, id: string | null, label: string, models: [string, string][], used: number | null = null): AgentAccount =>
-  ({ provider, account: id, label, default: false, used_pct: used, models: models.map(([m, name]) => ({ id: m, name })) });
+  ({ provider, account: id, label, used_pct: used, models: models.map(([m, name]) => ({ id: m, name })) });
 
 const agents = [
   account('claude', '/h/.claude', 'Casa', [['opus', 'Opus 5.6'], ['haiku', 'Haiku 5.5']], 11),

@@ -318,6 +318,7 @@ function childRenames(events: readonly Pick<ChatEvent, 'kind' | 'tool_name' | 't
 export function collectKnownCoordinationChildren(
   events: readonly Pick<ChatEvent, 'kind' | 'text' | 'tool_name' | 'tool_input' | 'tool_use_id' | 'result' | 'is_error'>[],
   liveChildren: ReadonlySet<string>,
+  renamed: ReadonlyMap<string, string> = childRenames(events),
 ): Set<string> {
   const names = new Set(liveChildren);
   const resultsById = new Map<string, Pick<ChatEvent, 'result' | 'text' | 'is_error'>>();
@@ -345,7 +346,7 @@ export function collectKnownCoordinationChildren(
       }
     }
   }
-  const renames = [...childRenames(events)];
+  const renames = [...renamed];
   for (const [from, to] of renames) if (names.has(from)) names.add(to);
   for (const [from, to] of renames.reverse()) if (names.has(to)) names.add(from);
   return names;
@@ -443,9 +444,10 @@ export function buildCoordinationFeed(
   /** Nome antigo → novo das filhas que o cliente viu mudar de nome na lista. */
   renamed?: ReadonlyMap<string, string>,
 ): { items: CoordinationFeedItem[]; updates: CoordinationUpdateItem[]; hiddenCount: number; directCount: number; noticeCount: number } {
-  const childNames = collectKnownCoordinationChildren(events, knownChildren);
+  const asked = childRenames(events);
+  const childNames = collectKnownCoordinationChildren(events, knownChildren, asked);
   for (const [from, to] of renamed ?? []) if (childNames.has(to)) childNames.add(from);
-  const newer = new Map([...(renamed ?? []), ...childRenames(events)]);
+  const newer = new Map([...(renamed ?? []), ...asked]);
   // O histórico guarda o nome da época; o nome em uso por uma filha viva é dela, e não de quem o deixou.
   const currentName = (name: string): string => {
     const seen = new Set([name]);

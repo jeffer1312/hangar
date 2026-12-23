@@ -87,14 +87,17 @@ function trackRenames(parent: string, children: readonly { displayName: string; 
 
 const FEED_LINES = 10;
 
+// Estimativa pela largura: o aviso de linhas do sistema não conta as cortadas nas duas plataformas.
+function feedLines(text: string, width: number): number {
+  const perLine = Math.max(20, Math.floor((width - 80) / 6.5));
+  return text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / perLine)), 0);
+}
+
 /** Texto do feed: o longo começa cortado, e só ele ganha o "Ver mais". */
-function FeedText({ text, color, whole, width }: { text: string; color: string; whole: boolean; width: number }) {
+const FeedText = memo(function FeedText({ text, color, whole, width }: { text: string; color: string; whole: boolean; width: number }) {
   const { theme } = useUnistyles();
   const [expanded, setExpanded] = useState(false);
-  // Estimativa pela largura: o aviso de linhas do sistema não conta as cortadas nas duas plataformas.
-  const perLine = Math.max(20, Math.floor((width - 80) / 6.5));
-  const lines = text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / perLine)), 0);
-  const long = !whole && lines > FEED_LINES;
+  const long = !whole && feedLines(text, width) > FEED_LINES;
   return (
     <>
       <Text style={[styles.entryText, { color }]} numberOfLines={long && !expanded ? FEED_LINES : undefined}>{text}</Text>
@@ -105,7 +108,7 @@ function FeedText({ text, color, whole, width }: { text: string; color: string; 
       ) : null}
     </>
   );
-}
+});
 
 /**
  * Pílula flutuante discreta no canto inferior esquerdo + folha inferior com abas

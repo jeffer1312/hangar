@@ -1,6 +1,6 @@
 import {
   agruparConversa, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
-  isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
+  isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSubagentAsk, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
@@ -88,7 +88,7 @@ const isAgentCall = (ev: ChatEvent) => ev.kind === 'tool_use' && !!ev.tool_use_i
   && (ev.tool_name === 'Agent' || ev.tool_name === 'AgentSwarm' || isCodexAgentSpawn(ev.tool_name ?? ''));
 
 // Sem sessão na tela não há de quem o subagente seja: a chamada fica no grupo comum.
-const opensSubagent = (ev: ChatEvent, input: ProjectionInput) => input.pagesEnabled && ev.kind === 'tool_use' && !!ev.tool_use_id && subagentCalls([ev]).length > 0;
+const opensSubagent = (ev: ChatEvent, input: ProjectionInput) => input.pagesEnabled && !!ev.tool_use_id && isSubagentAsk(ev);
 
 /** O lote de cada subagente, pelo id do primeiro evento dele: qualquer coisa que aparece entre dois os separa. */
 function agentBatches(input: ProjectionInput) {

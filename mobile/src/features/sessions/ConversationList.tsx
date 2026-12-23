@@ -4,7 +4,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import {
   getArchiveRecentForServer,
-  isSubagent,
   mergeConversations,
   rememberEntry,
   relativeTime,
@@ -19,6 +18,7 @@ import { useSessions } from '../../stores/sessions';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { superficie } from '../../theme/superficie';
+import { isUnlisted } from '../bench/listedSessions';
 import { HeadlessSignal } from './HeadlessSignal';
 import { pickKey } from '../pair/groupPairs';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -65,7 +65,7 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
   }, [rows, servers]);
   const list = useMemo(() => {
     // A da bancada e o subagente entram na junção, para a entrada deles no arquivo não aparecer como fechada, e saem depois.
-    const unlisted = new Set(live.filter((r) => r.bench_env || isSubagent(r)).map((r) => pickKey(r.serverId, r.name)));
+    const unlisted = new Set(live.filter(isUnlisted).map((r) => pickKey(r.serverId, r.name)));
     const merged = mergeConversations(live, closedByServer);
     return unlisted.size ? merged.filter((r) => r.kind !== 'live' || !unlisted.has(pickKey(r.serverId, r.name))) : merged;
   }, [live, closedByServer]);

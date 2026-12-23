@@ -58,9 +58,6 @@ impl ServerModels {
     }
 }
 
-/// O último agrupamento e do que ele saiu (servidor, versão da lista, busca): o desenho roda a cada quadro.
-pub(super) type GroupsMemo = std::cell::RefCell<Option<((String, u64, String), Rc<Vec<Group>>)>>;
-
 /// Etiqueta com o mouse em cima: o modelo, onde ela está e se é a do campo da prévia.
 pub(super) struct TagHover { model: Model, bounds: Bounds<Pixels>, preview: bool }
 
@@ -79,38 +76,36 @@ fn needle_of(query: &str) -> Vec<String> {
 fn groups(agents: &[AgentAccount], query: &str) -> Vec<Group> {
     let needle = needle_of(query);
     let Some(first) = needle.first() else { return Vec::new() };
-    let mut found: Vec<(String, Group)> = Vec::new();
+    let mut found: Vec<(String, String, Vec<Vec<Choice>>)> = Vec::new();
     for agent in agents {
         for model in agent.models.iter().filter(|model| matches_query(&needle, model, &agent.provider)) {
             let key = fold_text(&model.name);
-            let at = found.iter().position(|(name, _)| *name == key).unwrap_or_else(|| {
-                found.push((key, Group { name: model.name.clone(), rows: Vec::new() }));
+            let at = found.iter().position(|(name, ..)| *name == key).unwrap_or_else(|| {
+                found.push((key, model.name.clone(), Vec::new()));
                 found.len() - 1
             });
-            let rows = &mut found[at].1.rows;
+            let parts = &mut found[at].2;
             let choice = Choice { provider: agent.provider.clone(), model: model.id.clone(), name: model.name.clone(), account: agent.account.clone(),
                 account_label: agent.label.clone(), used_pct: agent.used_pct, auto: false };
-            // A segunda conta do mesmo agente traz a "Automática", antes das duas.
-            if agent.account.is_some() && !rows.iter().any(|row| row.auto && row.same(&choice))
-                && let Some(first) = rows.iter().position(|row| !row.auto && row.same(&choice)) {
-                rows.insert(first, Choice { account: None, account_label: String::new(), used_pct: None, auto: true, ..choice.clone() });
+            match parts.iter().position(|rows| rows[0].same(&choice)) {
+                Some(part) => parts[part].push(choice),
+                None => parts.push(vec![choice]),
             }
-            rows.push(choice);
         }
     }
-    found.sort_by_key(|(name, _)| !name.starts_with(first.as_str()));
+    found.sort_by_key(|(name, ..)| !name.starts_with(first.as_str()));
     found.truncate(GROUPS_MAX);
-    found.into_iter().map(|(_, group)| sole_account(group)).collect()
+    found.into_iter().map(|(_, name, parts)| Group { name, rows: parts.into_iter().flat_map(account_rows).collect() }).collect()
 }
 
-/// Agente de uma conta só não mostra o nome dela, e a escolha fica com o servidor.
-fn sole_account(mut group: Group) -> Group {
-    let sole: Vec<bool> = group.rows.iter().map(|row| !row.auto && row.account.is_some()
-        && group.rows.iter().filter(|other| !other.auto && other.same(row)).count() == 1).collect();
-    for (row, sole) in group.rows.iter_mut().zip(sole) {
-        if sole { row.account = None; row.account_label = String::new(); }
-    }
-    group
+/// As linhas de um agente com o modelo: várias contas ganham a "Automática" na frente; a conta única não mostra o nome,
+/// e a escolha fica com o servidor.
+fn account_rows(mut rows: Vec<Choice>) -> Vec<Choice> {
+    if rows.iter().all(|row| row.account.is_none()) { return rows; }
+    let any = Choice { account: None, account_label: String::new(), ..rows[0].clone() };
+    if rows.len() == 1 { return vec![any]; }
+    rows.insert(0, Choice { used_pct: None, auto: true, ..any });
+    rows
 }
 
 /// O nome que entra no texto: o do modelo, ou com a conta (ou o agente) quando ele já nomeia outra escolha.
@@ -237,7 +232,7 @@ pub(crate) fn row_face(provider: &str, account: Option<String>, used_pct: Option
         .child(div().flex_1().min_w_0().truncate().text_color(color).child(account.unwrap_or_else(|| tr_shared("mention_model_auto", &[]))))
         .children(used_pct.map(|pct| div().flex_shrink_0().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::faint())
             .child(chrome::ring_sized(Some(pct), 14., 12., 2.))
-            .child(tr_shared("mention_model_used", &[("pct", &format!("{pct:.0}"))]))))
+            .child(format!("{pct:.0}%"))))
         .when(selected, |el| el.child(mention_kbd("↵")))
 }
 
@@ -296,15 +291,14 @@ impl Hangar {
 
     /// Os modelos que casam com o `@` sob o cursor.
     pub(super) fn model_groups(&self, cx: &App) -> Rc<Vec<Group>> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
         let query = self.mention.query();
         if query.is_empty() { return Rc::default(); }
         let Some(server) = self.model_api(cx).map(|api| api.identity()) else { return Rc::default() };
         let Some(held) = self.agent_models.get(&server) else { return Rc::default() };
-        let from = (server, held.rev, query.to_owned());
-        if let Some((key, list)) = self.mention.groups.borrow().as_ref() && *key == from { return list.clone(); }
-        let list = Rc::new(held.data.as_ref().map(|data| groups(&data.agents, query)).unwrap_or_default());
-        *self.mention.groups.borrow_mut() = Some((from, list.clone()));
-        list
+        let mut hasher = DefaultHasher::new();
+        (server, held.rev, query).hash(&mut hasher);
+        super::grouping::memo(&self.mention.groups, hasher.finish(), || held.data.as_ref().map(|data| groups(&data.agents, query)).unwrap_or_default())
     }
 
     /// O servidor da conversa atende a lista de modelos.

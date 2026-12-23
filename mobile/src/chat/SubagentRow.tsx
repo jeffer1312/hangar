@@ -3,8 +3,8 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/shallow';
 import {
-  formatCountdown, formatElapsed, isFallenSession, isSubagent, modelDisplay, parseStatusLine, relativeTime, rotuloEstado, subagentCalls, subagentTitle, waitsForUser,
-  type AggSession, type ChatEvent, type SubagentCall,
+  formatCountdown, formatElapsed, isSubagent, modelDisplay, parseStatusLine, relativeTime, rotuloEstado, subagentCalls, subagentPhase, subagentsCountLabel,
+  subagentTitle, type AggSession, type ChatEvent, type SubagentCall, type SubagentPhase,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { accountChip } from '../features/sessions/accountChip';
@@ -15,29 +15,8 @@ import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useNow } from '../ui/useNow';
 import { WorkingMark } from '../ui/WorkingMark';
 
-type Phase = 'opening' | 'waiting' | 'working' | 'done' | 'failed' | 'closed' | 'unknown';
 type Call = Omit<SubagentCall, 'eventId'>;
-export interface Subagent { call: Call; row: AggSession | undefined; phase: Phase }
-
-// A linha chega à lista pouco depois da volta da chamada; a chamada que nunca voltou não fica abrindo para sempre.
-const LISTED_WITHIN_S = 20;
-const OPENS_WITHIN_S = 180;
-
-// Só o que cortou o trabalho: aviso da lista ou de configuração não é "parou com erro".
-const STOPPED_BY = new Set(['headless_turno_erro', 'headless_processo_caiu', 'headless_caiu', 'headless_nao_subiu', 'headless_sem_login', 'runtime_falhou',
-  'codex_turno_cortado', 'codex_abertura_falhou', 'codex_headless_nao_subiu', 'codex_conversa_nao_abriu', 'codex_sem_conexao', 'codex_sem_login', 'codex_limite_uso']);
-
-function phaseOf(call: Call, row: AggSession | undefined, listed: boolean): Phase {
-  if (!row) {
-    const opening = call.ts === null ? !call.opened : Date.now() / 1000 - call.ts < (call.opened ? LISTED_WITHIN_S : OPENS_WITHIN_S);
-    return opening ? 'opening' : listed ? 'closed' : 'unknown';
-  }
-  if (isFallenSession(row)) return 'failed';
-  if (row.state === 'dead') return 'closed';
-  if (waitsForUser(row)) return 'waiting';
-  if (row.state === 'working') return 'working';
-  return STOPPED_BY.has(row.problema ?? '') ? 'failed' : 'done';
-}
+export interface Subagent { call: Call; row: AggSession | undefined; phase: SubagentPhase }
 
 const isSubagentOf = (row: AggSession, serverId: string, parent: string) => row.serverId === serverId && row.linked_by === parent && isSubagent(row);
 
@@ -45,7 +24,8 @@ export function useSubagents(serverId: string, parent: string, calls: readonly C
   const rows = useSessions(useShallow((s) => calls.map((call) => s.rows.find((r) => r.name === call.name && isSubagentOf(r, serverId, parent)))));
   // Sem a lista do servidor, a falta da linha não diz que ele fechou.
   const listed = useSessions((s) => !!s.byServer?.some((b) => b.server.id === serverId && b.loaded && !b.error));
-  const all = calls.map((call, i): Subagent => ({ call, row: rows[i], phase: phaseOf(call, rows[i], listed) }));
+  const now = Date.now() / 1000;
+  const all = calls.map((call, i): Subagent => ({ call, row: rows[i], phase: subagentPhase(call, rows[i], listed, now) }));
   // Quem abre e fecha depressa nunca aparece na lista: só o relógio tira a linha do "Abrindo".
   useNow(all.some((item) => item.phase === 'opening'), 5000);
   return all;
@@ -65,6 +45,15 @@ export function useSubagentList(serverId: string, parent: string, events: readon
 
 export const isCurrent = ({ phase }: Subagent) => phase === 'opening' || phase === 'waiting' || phase === 'working';
 
+/** O cabeçalho do grupo: quantos são e, quando há, quem espera a pessoa ou trabalha. */
+export function groupFacts(items: readonly Subagent[]): { title: string; facts: string; waiting: boolean } {
+  const count = (phase: SubagentPhase) => items.filter((item) => item.phase === phase).length;
+  const waiting = count('waiting');
+  const working = count('working');
+  const facts = waiting ? m.subagent_group_waiting({ count: waiting }) : working ? m.subagent_group_working({ count: working }) : '';
+  return { title: subagentsCountLabel(items.length), facts, waiting: waiting > 0 };
+}
+
 /** "modelo · conta"; a conta padrão não distingue ninguém e fica de fora. */
 export function subagentDetail(row: AggSession | undefined, call?: Call): string {
   const provider = row?.provider ?? call?.provider ?? 'claude';
@@ -75,10 +64,10 @@ export function subagentDetail(row: AggSession | undefined, call?: Call): string
   return [model, account].filter(Boolean).join(' · ');
 }
 
-const WORD: Partial<Record<Phase, () => string>> = {
+const WORD: Partial<Record<SubagentPhase, () => string>> = {
   waiting: () => m.subagent_row_waiting(), failed: () => m.subagent_row_failed(), opening: () => m.subagent_row_opening(), closed: () => m.subagent_row_closed(),
 };
-const SPOKEN: Partial<Record<Phase, () => string>> = { ...WORD, done: () => m.subagent_row_done(), working: () => rotuloEstado('working') };
+const SPOKEN: Partial<Record<SubagentPhase, () => string>> = { ...WORD, done: () => m.subagent_row_done(), working: () => rotuloEstado('working') };
 
 /** Uma linha por subagente: na conversa, na faixa do telefone e no painel do tablet. `ago` troca a duração por há quanto tempo parou;
  * `elapsed` traz os segundos prontos, sem relógio (a miniatura da novidade). */
@@ -91,7 +80,7 @@ export function SubagentRow({ item, onOpen, ago = false, elapsed }: { item: Suba
   const waiting = phase === 'waiting';
   const muted = theme.tokens.text.muted;
   const warning = theme.tokens.pill.input;
-  const open = phase === 'opening' || phase === 'closed' ? undefined : onOpen;
+  const open = phase === 'closed' || (phase === 'opening' && !row) ? undefined : onOpen;
   const state = SPOKEN[phase]?.();
   const content = (
     <>
@@ -127,7 +116,7 @@ function SubagentTime({ item: { call, row, phase }, ago, elapsed }: { item: Suba
   const live = elapsed === undefined && phase === 'working' && call.ts !== null;
   const now = useNow(live) / 1000;
   const stopped = (phase === 'done' ? row?.last_reply_at : null) ?? row?.last_activity ?? null;
-  const end = live ? now : stopped;
+  const end = phase === 'opening' ? null : live ? now : stopped;
   const seconds = elapsed ?? (call.ts !== null && end !== null ? Math.max(0, Math.floor(end - call.ts)) : null);
   const text = ago ? relativeTime(stopped) : seconds === null ? '' : seconds < 3600 ? formatCountdown(seconds) : formatElapsed(seconds);
   return text ? <Text style={[styles.time, { color: theme.tokens.text.muted }]}>{text}</Text> : null;

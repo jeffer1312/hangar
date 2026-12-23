@@ -5,57 +5,59 @@ use crate::conversation::LinkedCall;
 
 const ROW: f32 = 40.;
 const MARK: f32 = 9.;
-/// A lista da máquina chega depois da resposta da chamada: até esse prazo, sem linha ainda é "abrindo", não "encerrado".
-const LIST_DELAY: f64 = 20.;
+/// A linha chega à lista pouco depois da volta da chamada; a chamada que nunca voltou não fica abrindo para sempre.
+const LISTED_WITHIN: f64 = 20.;
+const OPENS_WITHIN: f64 = 180.;
 /// Parada e sem resposta nenhuma logo depois de abrir, a sessão ainda não recebeu o pedido.
-const START_DELAY: f64 = 120.;
+const STARTS_WITHIN: f64 = 120.;
+/// Só o que cortou o trabalho: aviso da lista ou de configuração não é "parou com erro" (`STOPPED_BY` do core).
+const STOPPED_BY: [&str; 13] = ["headless_turno_erro", "headless_processo_caiu", "headless_caiu", "headless_nao_subiu", "headless_sem_login", "runtime_falhou",
+    "codex_turno_cortado", "codex_abertura_falhou", "codex_headless_nao_subiu", "codex_conversa_nao_abriu", "codex_sem_conexao", "codex_sem_login", "codex_limite_uso"];
 
 /// Os subagentes de cada máquina, fora de `sessions` e de `remote`: quem lista ou conta sessões não os vê.
 #[derive(Default)]
 pub(super) struct LinkedSubagents {
     rows: HashMap<String, Vec<SessionInfo>>,
-    /// Os que saíram desde o último `settle_gone`, por máquina.
-    left: HashMap<String, Vec<String>>,
     /// Começo do trabalho de agora; o primeiro conta do pedido que abriu.
     turns: HashMap<Target, f64>,
-    moved: bool,
+}
+
+/// A lista nova de uma máquina, já sem os subagentes.
+pub(super) struct ListSplit {
+    pub(super) sessions: Vec<SessionInfo>,
+    /// Quem estava aberto, na lista ou como subagente, e não veio.
+    pub(super) gone: Vec<String>,
+    /// Os pais cujos subagentes entraram, saíram ou mudaram.
+    pub(super) parents: Vec<String>,
 }
 
 impl LinkedSubagents {
     pub(super) fn of(&self, server: &str) -> &[SessionInfo] { self.rows.get(&servers::norm(server)).map_or(&[][..], Vec::as_slice) }
 
-    /// Tira os subagentes da lista de `server` (chave da máquina) e guarda; o segundo valor diz se eles mudaram.
-    pub(super) fn split(&mut self, server: &str, sessions: Vec<SessionInfo>) -> (Vec<SessionInfo>, bool) {
-        let (rows, mut rest): (Vec<_>, Vec<_>) = sessions.into_iter().partition(SessionInfo::is_subagent);
+    /// Tira os subagentes da lista que chegou de `server` (chave da máquina) e os guarda; `visible` é a lista de antes.
+    pub(super) fn split(&mut self, server: &str, visible: &[SessionInfo], sessions: Vec<SessionInfo>) -> ListSplit {
         let before = self.rows.remove(server).unwrap_or_default();
-        let moved = before != rows;
-        self.moved |= moved;
+        let mut gone = servers::left_list(visible, &sessions);
+        gone.extend(servers::left_list(&before, &sessions));
+        let (rows, mut sessions): (Vec<_>, Vec<_>) = sessions.into_iter().partition(SessionInfo::is_subagent);
+        let mut parents: Vec<String> = before.iter().filter(|row| !rows.contains(row)).chain(rows.iter().filter(|row| !before.contains(row)))
+            .filter_map(|row| row.linked_by.clone()).collect();
+        parents.dedup();
         for row in rows.iter().filter(|row| sidebar::working(row)) {
             if before.iter().any(|old| old.name == row.name && !sidebar::working(old)) { self.turns.insert(Target::new(server, &row.name), side::now_seconds()); }
         }
         self.turns.retain(|target, _| target.server != server || rows.iter().any(|row| row.name == target.name));
-        let left = before.into_iter().map(|old| old.name).filter(|name| !rows.iter().chain(&rest).any(|row| row.name == *name)).collect::<Vec<_>>();
-        if !left.is_empty() { self.left.entry(server.to_owned()).or_default().extend(left); }
         if !rows.is_empty() {
-            for row in &mut rest { ungroup(row, &rows); }
+            for row in &mut sessions { ungroup(row, &rows); }
             self.rows.insert(server.to_owned(), rows);
         }
-        (rest, moved)
+        ListSplit { sessions, gone, parents }
     }
-
-    /// Se algum mudou desde a última pergunta: a conversa e o painel de quem abriu redesenham.
-    pub(super) fn take_moved(&mut self) -> bool { std::mem::take(&mut self.moved) }
 
     /// A lista guardada, de volta com os subagentes: quem a recebe separa de novo.
     pub(super) fn join(&self, server: &str, mut sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
         sessions.extend(self.of(server).iter().cloned());
         sessions
-    }
-
-    /// Acerta as sessões que saíram da lista: a que virou subagente segue aberta, e o subagente que fechou também saiu.
-    pub(super) fn settle_gone(&mut self, server: &str, gone: &mut Vec<String>) {
-        gone.retain(|name| !self.of(server).iter().any(|row| row.name == *name));
-        gone.extend(self.left.remove(server).unwrap_or_default());
     }
 
     /// Máquina que não volta: os nomes dos subagentes dela, já esquecidos.
@@ -99,23 +101,21 @@ fn child_request(message: &str) -> Option<(&str, &str)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase { Opening, Working, Waiting, Done, Failed, Closed, Unknown }
 
-/// `opened`: a chamada já voltou. `live`: sem resposta, ela é do turno em curso. `listed`: a lista da máquina já chegou.
-fn phase(row: Option<&SessionInfo>, opened: bool, live: bool, listed: bool, age: Option<f64>) -> Phase {
+/// A regra é a `subagentPhase` do core. `opened`: a chamada já voltou; `age`: segundos desde ela, se a hora é conhecida;
+/// `listed`: a lista da máquina já chegou.
+fn phase(row: Option<&SessionInfo>, opened: bool, listed: bool, age: Option<f64>) -> Phase {
     let Some(row) = row else {
-        return if !opened { if live { Phase::Opening } else { Phase::Unknown } }
-            else if !listed { Phase::Unknown }
-            else if age.is_some_and(|age| age < LIST_DELAY) { Phase::Opening }
-            else { Phase::Closed };
+        return if !opened { if age.is_none_or(|age| age < OPENS_WITHIN) { Phase::Opening } else { Phase::Unknown } }
+            else if age.is_some_and(|age| age < LISTED_WITHIN) { Phase::Opening }
+            else if listed { Phase::Closed } else { Phase::Unknown };
     };
-    let said = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.trim().is_empty());
+    if sidebar::fallen(row) { return Phase::Failed; }
+    if row.state == "dead" { return Phase::Closed; }
     if row.waits_for_user() { return Phase::Waiting; }
-    if sidebar::working(row) { return Phase::Working; }
-    if row.limited == Some(true) || said(&row.problema) { return Phase::Failed; }
-    match row.shown_state() {
-        "dead" => Phase::Closed,
-        "idle" if said(&row.last_reply) || age.is_none_or(|age| age >= START_DELAY) => Phase::Done,
-        _ => Phase::Opening,
-    }
+    if row.state == "working" { return Phase::Working; }
+    if row.limited == Some(true) || row.problema.as_deref().is_some_and(|problem| STOPPED_BY.contains(&problem)) { return Phase::Failed; }
+    let answered = row.last_reply.as_deref().is_some_and(|text| !text.trim().is_empty());
+    if answered || age.is_none_or(|age| age >= STARTS_WITHIN) { Phase::Done } else { Phase::Opening }
 }
 
 /// Um subagente como a linha, a aba e o Contexto o mostram.
@@ -162,10 +162,6 @@ impl Line {
 /// O subagente que a conversa carregada não mostra abrindo (o pedido ficou antes do trecho lido).
 fn unseen_call(name: &str) -> LinkedCall { LinkedCall { name: name.to_owned(), provider: None, model: None, account: None, ts: None, opened: true } }
 
-fn count_title(count: usize) -> String {
-    if count == 1 { tr_shared("subagent_group_one", &[]) } else { tr_shared("subagent_group_many", &[("count", &count.to_string())]) }
-}
-
 /// A caixa do grupo com o cabeçalho; quem chama põe as linhas. A miniatura das novidades usa a mesma.
 pub(crate) fn linked_group_frame(title: String, counts: Vec<(String, Hsla)>) -> Div {
     div().w_full().max_w(px(GROUP_MAX_W)).flex().flex_col().p(px(5.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed()).font_family(theme::ui_font())
@@ -202,10 +198,9 @@ impl Hangar {
         let server = self.open_server();
         let target = Target::new(&server, &call.name);
         // Sem o pai ele volta à lista: a linha segue mostrando a mesma sessão.
-        let row = self.linked.of(&server).iter().chain(self.sessions_of(&server).iter().filter(|row| row.subagent)).find(|row| row.name == call.name);
-        let listed = if self.is_active_key(&server) { !self.sessions.is_empty() } else { self.remote.get(&server).is_some_and(|list| list.loaded) };
-        let now = side::now_seconds();
-        let phase = phase(row, call.opened, self.chat.state.state == "working", listed, call.ts.map(|ts| now - ts));
+        let parent = self.selected.as_ref().map(|open| open.name.as_str());
+        let row = self.session_named(&server, &call.name).filter(|row| row.is_subagent() || row.orphaned_from.is_some() && row.orphaned_from.as_deref() == parent);
+        let phase = phase(row, call.opened, self.list_arrived(&server), call.ts.map(|ts| side::now_seconds() - ts));
         let since = self.linked.turns.get(&target).copied().or(call.ts);
         let ended = row.and_then(|row| row.last_reply_at);
         let named = |text: Option<String>| text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
@@ -227,7 +222,7 @@ impl Hangar {
     }
 
     /// Na prévia por cima da aba o que anima seria pintado por baixo dela.
-    fn linked_still(&self) -> bool { self.in_tab_preview && !self.subagent_beside() }
+    pub(super) fn linked_still(&self) -> bool { self.in_tab_preview && !self.side_in_place() }
 
     fn linked_mark(&self, area: Area, key: &str, line: &Line) -> Option<AnyElement> {
         match line.phase {
@@ -256,7 +251,7 @@ impl Hangar {
         if lines.is_empty() { return None; }
         let working = lines.iter().filter(|line| line.running()).count();
         let waiting = lines.iter().filter(|line| line.phase == Phase::Waiting).count();
-        let title = count_title(lines.len());
+        let title = chrome::subagents_label(lines.len());
         let counts = [(waiting, "subagent_group_waiting", theme::ask_highlight_text()), (working, "subagent_group_working", theme::muted())].into_iter()
             .filter(|(count, ..)| *count > 0).map(|(count, key, color)| (tr_shared(key, &[("count", &count.to_string())]), color)).collect::<Vec<_>>();
         let spoken = std::iter::once(title.clone()).chain(counts.iter().map(|(text, _)| text.clone())).collect::<Vec<_>>().join(", ");
@@ -327,7 +322,7 @@ impl Hangar {
     }
 
     fn linked_line_of(&self, target: &Target) -> Line {
-        let call = self.conversation.linked_calls(&self.chat.events).into_iter().rev().find(|call| call.name == target.name);
+        let call = self.conversation.linked_call_named(&self.chat.events, &target.name);
         self.linked_line(&call.unwrap_or_else(|| unseen_call(&target.name)))
     }
 
@@ -385,6 +380,11 @@ impl Hangar {
         if let Some(session) = self.select_target(target, window, cx) { self.focus_composer_for(&session, window, cx); }
     }
 
+    /// A conversa aberta é a de um dos `parents` da máquina `server`: só então os subagentes deles estão na tela.
+    pub(super) fn subagents_shown(&self, server: &str, parents: &[String]) -> bool {
+        self.selected_target().is_some_and(|open| open.server == server && parents.contains(&open.name))
+    }
+
     /// Quem abriu o subagente que está na tela principal.
     pub(super) fn open_subagent_parent(&self) -> Option<Target> {
         let parent = self.selected.as_ref().filter(|row| row.is_subagent())?.linked_by.as_deref()?;
@@ -423,26 +423,28 @@ mod tests {
     #[test]
     fn subagents_leave_the_list_and_do_not_leave_their_parent_in_a_group_of_one() {
         let mut linked = LinkedSubagents::default();
-        let (list, moved) = linked.split("pc", vec![paired("pai", &["sub"]), child("sub", "idle"), paired("outra", &["amiga", "sub"])]);
-        assert!(moved);
+        let list = linked.split("pc", &[], vec![paired("pai", &["sub"]), child("sub", "idle"), paired("outra", &["amiga", "sub"])]);
+        assert_eq!(list.parents, ["pai"]);
+        let list = list.sessions;
         assert_eq!(list.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["pai", "outra"]);
         assert_eq!((list[0].pair_peers.clone(), list[0].pair_gid.clone()), (None, None));
         assert_eq!((list[1].peers().to_vec(), list[1].pair_gid.as_deref()), (vec!["amiga".to_owned()], Some("g")), "o grupo de verdade fica");
         assert_eq!(linked.of("pc").len(), 1);
         assert!(linked.of("outro").is_empty());
-        assert!(!linked.split("pc", linked.join("pc", list)).1, "a troca de servidor não perde os subagentes");
+        let again = linked.split("pc", &list, linked.join("pc", list.clone()));
+        assert!(again.parents.is_empty() && again.gone.is_empty(), "a troca de servidor não perde os subagentes");
     }
 
     #[test]
-    fn a_closed_subagent_is_forgotten_and_a_session_turned_subagent_is_not() {
+    fn a_closed_subagent_is_gone_and_a_session_turned_subagent_is_not() {
         let mut linked = LinkedSubagents::default();
-        linked.split("pc", vec![child("sub", "idle"), child("orfa", "idle")]);
-        let promoted = SessionInfo { linked_by: None, ..child("orfa", "idle") };
-        let (list, _) = linked.split("pc", vec![promoted, child("comum", "idle")]);
-        assert_eq!(list.len(), 1, "sem pai, volta à lista");
-        let mut gone = vec!["comum".to_owned(), "fechada".to_owned()];
-        linked.settle_gone("pc", &mut gone);
-        assert_eq!(gone, ["fechada", "sub"]);
+        linked.split("pc", &[], vec![child("sub", "idle"), child("orfa", "idle")]);
+        let promoted = SessionInfo { linked_by: None, subagent: false, orphaned_from: Some("pai".into()), ..child("orfa", "idle") };
+        let visible = [session("comum", "idle"), session("fechada", "idle")];
+        let list = linked.split("pc", &visible, vec![promoted, child("comum", "idle")]);
+        assert_eq!(list.sessions.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["orfa"], "sem pai, volta à lista");
+        assert_eq!(list.gone, ["fechada", "sub"]);
+        assert_eq!(list.parents, ["pai"]);
         assert_eq!(linked.forget("pc"), ["comum"]);
         assert!(linked.of("pc").is_empty());
     }
@@ -451,12 +453,12 @@ mod tests {
     fn the_clock_restarts_when_a_stopped_subagent_works_again() {
         let mut linked = LinkedSubagents::default();
         let target = Target::new("pc", "sub");
-        linked.split("pc", vec![child("sub", "working")]);
+        linked.split("pc", &[], vec![child("sub", "working")]);
         assert!(!linked.turns.contains_key(&target), "o primeiro trabalho conta do pedido");
-        linked.split("pc", vec![child("sub", "idle")]);
-        linked.split("pc", vec![child("sub", "working")]);
+        linked.split("pc", &[], vec![child("sub", "idle")]);
+        linked.split("pc", &[], vec![child("sub", "working")]);
         assert!(linked.turns.contains_key(&target));
-        linked.split("pc", Vec::new());
+        linked.split("pc", &[], Vec::new());
         assert!(linked.turns.is_empty());
     }
 
@@ -470,30 +472,36 @@ mod tests {
 
     #[test]
     fn the_request_comes_without_the_child_instructions() {
-        let line = "Você é filha ligada de 'pai': sua resposta final volta sozinha ao pai; não a mande por `send`. Dúvida que trava vira pergunta (AskUserQuestion), que chega ao pai.";
-        assert_eq!(child_request(&format!("{line} Procure furos.\nQue chega ao pai.")), Some(("pai", "Procure furos.\nQue chega ao pai.")));
-        let waiting = " Turno que só registra espera (build) começa com `[coord-interno]` e não volta ao pai; a entrega vai sem o marcador.";
-        assert_eq!(child_request(&format!("{line}{waiting} Procure furos.")), Some(("pai", "Procure furos.")));
-        assert_eq!(child_request("Procure furos."), None);
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../../../packages/core/src/childRequest.fixtures.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in &cases {
+            assert_eq!(child_request(case["message"].as_str().unwrap()), case["parent"].as_str().zip(case["request"].as_str()), "{}", case["name"]);
+        }
+    }
+
+    // Os casos são os do `subagentPhase` em `packages/core/src/subagents.test.ts`.
+    #[test]
+    fn a_call_out_of_the_list_opens_for_a_while_and_then_closed_or_unknown() {
+        let absent = |opened, age, listed| phase(None, opened, listed, age);
+        assert_eq!([absent(false, None, true), absent(false, Some(179.), true), absent(false, Some(180.), true)], [Phase::Opening, Phase::Opening, Phase::Unknown]);
+        assert_eq!([absent(true, Some(19.), true), absent(true, Some(20.), true), absent(true, None, true)], [Phase::Opening, Phase::Closed, Phase::Closed]);
+        assert_eq!([absent(true, Some(19.), false), absent(true, Some(20.), false)], [Phase::Opening, Phase::Unknown]);
     }
 
     #[test]
-    fn the_phase_never_calls_a_missing_row_closed_without_proof() {
-        let absent = |opened, live, listed, age| phase(None, opened, live, listed, Some(age));
-        assert_eq!(absent(false, true, true, 300.), Phase::Opening);
-        assert_eq!(absent(false, false, true, 300.), Phase::Unknown, "o turno acabou sem a resposta da chamada");
-        assert_eq!(absent(true, false, false, 300.), Phase::Unknown, "a lista ainda não chegou");
-        assert_eq!(absent(true, false, true, 3.), Phase::Opening);
-        assert_eq!(absent(true, false, true, 300.), Phase::Closed);
-        let seen = |row: SessionInfo, age| phase(Some(&row), true, false, true, Some(age));
-        assert_eq!(seen(child("s", "working"), 3.), Phase::Working);
-        assert_eq!(seen(child("s", "awaiting_input"), 3.), Phase::Waiting);
-        assert_eq!(seen(SessionInfo { pending_questions: 1, ..child("s", "working") }, 3.), Phase::Waiting);
-        assert_eq!(seen(child("s", "idle"), 3.), Phase::Opening, "ainda não recebeu o pedido");
-        assert_eq!(seen(child("s", "idle"), 300.), Phase::Done);
-        assert_eq!(seen(SessionInfo { last_reply: Some("Achou 2 problemas.".into()), ..child("s", "idle") }, 3.), Phase::Done);
-        assert_eq!(seen(SessionInfo { problema: Some("x".into()), ..child("s", "idle") }, 300.), Phase::Failed);
-        assert_eq!(seen(SessionInfo { limited: Some(true), ..child("s", "working") }, 300.), Phase::Failed);
-        assert_eq!(seen(child("s", "dead"), 300.), Phase::Closed);
+    fn a_listed_subagent_has_the_state_of_its_session_and_fails_only_when_the_work_was_cut() {
+        let seen = |row: SessionInfo, age| phase(Some(&row), true, true, age);
+        let problem = |state: &str, code: &str| SessionInfo { problema: Some(code.into()), ..child("s", state) };
+        assert_eq!(seen(child("s", "dead"), Some(3.)), Phase::Closed);
+        assert_eq!(seen(problem("dead", "terminal_died"), Some(3.)), Phase::Failed);
+        assert_eq!(seen(child("s", "awaiting_input"), Some(3.)), Phase::Waiting);
+        assert_eq!(seen(SessionInfo { pending_questions: 1, ..child("s", "working") }, Some(3.)), Phase::Waiting);
+        assert_eq!(seen(problem("working", "codex_limite_uso"), Some(3.)), Phase::Working);
+        assert_eq!(seen(SessionInfo { limited: Some(true), ..child("s", "idle") }, Some(3.)), Phase::Failed);
+        assert_eq!(seen(problem("idle", "codex_limite_uso"), Some(3.)), Phase::Failed);
+        let said = |text: &str| SessionInfo { last_reply: Some(text.into()), ..child("s", "idle") };
+        assert_eq!(seen(SessionInfo { problema: Some("aviso_da_lista".into()), ..said("ok") }, Some(3.)), Phase::Done);
+        assert_eq!([seen(child("s", "idle"), Some(3.)), seen(child("s", "idle"), Some(119.)), seen(said(" "), Some(3.))], [Phase::Opening; 3], "ainda não recebeu o pedido");
+        assert_eq!([seen(said("ok"), Some(3.)), seen(child("s", "idle"), Some(120.)), seen(child("s", "idle"), None)], [Phase::Done; 3]);
     }
 }

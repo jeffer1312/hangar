@@ -110,9 +110,9 @@ fn child_life(session: &SessionInfo) -> Option<&str> {
 }
 
 /// Lê a lista nova de uma máquina: a filha que trocou de nome continua a mesma, com o nome novo por último.
-fn follow_children(known: &mut Vec<KnownChild>, server: &str, sessions: &[SessionInfo]) {
+fn follow_children(known: &mut Vec<KnownChild>, server: &str, sessions: &[&SessionInfo]) {
     let names: HashSet<&str> = sessions.iter().map(|s| s.name.as_str()).collect();
-    let lives: HashSet<&str> = sessions.iter().filter_map(child_life).collect();
+    let lives: HashSet<&str> = sessions.iter().copied().filter_map(child_life).collect();
     for s in sessions.iter().filter(|s| s.linked_by.is_some()) {
         let Some(life) = child_life(s) else { continue };
         let same_life = |k: &KnownChild| k.server == server && k.life == life;
@@ -168,11 +168,8 @@ impl Feed {
         // Os avisos se acumulam às dezenas: o mais recente vem primeiro, como nos boletins.
         if *tab == CoordTab::Notices { rows.reverse(); }
         let keys: Vec<String> = rows.iter().map(|&i| snap.items[i].key.clone()).chain(streaming.then(|| "streaming".to_owned())).collect();
-        let prefix = self.keys.iter().zip(&keys).take_while(|(a, b)| a == b).count();
-        let suffix = self.keys[prefix..].iter().rev().zip(keys[prefix..].iter().rev()).take_while(|(a, b)| a == b).count();
-        if prefix + suffix < self.keys.len().max(keys.len()) {
-            self.list.splice(prefix..self.keys.len() - suffix, keys.len() - prefix - suffix);
-        }
+        let patch = super::row_patch::RowPatch::between(0, &self.keys, &self.keys, &keys, &keys, 0);
+        if !patch.remove.is_empty() || !patch.insert.is_empty() { self.list.splice(patch.remove, patch.insert.len()); }
         (self.keys, self.rows, self.shown) = (keys, Rc::new(rows), Some((snap.clone(), tab.clone(), streaming)));
         self.rows.clone()
     }
@@ -939,7 +936,7 @@ impl Hangar {
     pub(super) fn follow_coord_children(&mut self) {
         if !self.coordination_beta_enabled() { return; }
         let mut known = self.coord_float.known.list.clone();
-        for machine in self.group_machines() { follow_children(&mut known, &machine, &self.linked.join(&machine, self.sessions_of(&machine).to_vec())); }
+        for machine in self.group_machines() { follow_children(&mut known, &machine, &self.sessions_of(&machine).iter().chain(self.linked.of(&machine)).collect::<Vec<_>>()); }
         if known == self.coord_float.known.list { return; }
         let before = std::mem::replace(&mut self.coord_float.known.list, known);
         self.coord_float.known.changes += 1;
@@ -1035,8 +1032,7 @@ impl Hangar {
         let key = self.coord_snapshot_key(&live);
         let snap = super::grouping::memo(&self.coord_float.snapshot, key, || {
             let known = self.known_child_names(&names, &live);
-            let listed = |server: &str| if self.is_active_key(server) { !self.sessions.is_empty() } else { self.remote.get(server).is_some_and(|list| list.loaded) };
-            let mut snap = build_snapshot(&self.chat.events, live, &known, &names, listed, |event| self.conversation.is_mid_turn(event), self.coord_float.open);
+            let mut snap = build_snapshot(&self.chat.events, live, &known, &names, |server: &str| self.list_arrived(server), |event| self.conversation.is_mid_turn(event), self.coord_float.open);
             order_children(&mut snap.children, &mut order);
             snap
         });
@@ -1055,8 +1051,7 @@ impl Hangar {
             let _ = this.update(cx, |this, cx| {
                 if this.connection != connection { return; }
                 let found = match joined {
-                    Ok(result) => result.map_err(|e| Self::fetch_failure(&e))
-                        .and_then(|v| serde_json::from_value::<Vec<ArchiveEntry>>(v).map_err(|_| tr("invalid_response"))),
+                    Ok(result) => super::recent::archive_entries(result),
                     Err(_) => Err(tr("search_interrupted")),
                 }.map(|list| closed_entry(list, &names, last));
                 if this.coord_float.closed.get_mut(&id).is_some_and(|search| search.finish(seq, found)) { cx.notify(); }
@@ -1069,7 +1064,7 @@ impl Hangar {
         let current = child.names.last().cloned().unwrap_or_default();
         // Nome igual pode ser de outra sessão: com a vida conhecida, é ela que decide.
         let life = self.coord_float.known.list.iter().find(|k| k.id == child.id).map(|k| k.life.as_str());
-        if self.sessions_of(&child.server).iter().chain(self.linked.of(&child.server)).any(|s| s.name == current && life.is_none_or(|life| child_life(s) == Some(life))) {
+        if self.session_named(&child.server, &current).is_some_and(|s| life.is_none_or(|life| child_life(s) == Some(life))) {
             let target = Target::new(&child.server, &current);
             let link = open_session_link().on_click(cx.listener(move |this, _, window, cx| {
                 this.coord_float.open = false;
@@ -2118,8 +2113,8 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_renamed_child_is_one_tab_with_its_current_name() {
         let mut known = Vec::new();
-        follow_children(&mut known, HERE, &[listed_child("filha", "t:5"), listed_child("irma", "t:5")]);
-        follow_children(&mut known, HERE, &[listed_child("build", "t:5"), listed_child("irma", "t:5")]);
+        follow_children(&mut known, HERE, &[&listed_child("filha", "t:5"), &listed_child("irma", "t:5")]);
+        follow_children(&mut known, HERE, &[&listed_child("build", "t:5"), &listed_child("irma", "t:5")]);
         let known_names = |known: &[KnownChild]| known.iter().map(|k| k.names.join(">")).collect::<Vec<_>>();
         assert_eq!(known_names(&known), ["filha>build", "irma"], "irmãs do mesmo segundo não se misturam");
 
@@ -2132,14 +2127,14 @@ mod tests {
         }
 
         // Nome largado e usado por outra filha passa a ser dela.
-        follow_children(&mut known, HERE, &[listed_child("build", "t:5"), listed_child("filha", "t:9")]);
+        follow_children(&mut known, HERE, &[&listed_child("build", "t:5"), &listed_child("filha", "t:9")]);
         assert_eq!(known_names(&known), ["build", "irma", "filha"]);
 
         // Sem terminal, reabrir troca só a geração da vida.
         let mut known = Vec::new();
         let life = |generation: u8| format!("k:{}:g:{generation}", "a".repeat(32));
-        follow_children(&mut known, AWAY, &[listed_child("antes", &life(1))]);
-        follow_children(&mut known, AWAY, &[listed_child("depois", &life(2))]);
+        follow_children(&mut known, AWAY, &[&listed_child("antes", &life(1))]);
+        follow_children(&mut known, AWAY, &[&listed_child("depois", &life(2))]);
         assert_eq!(known_names(&known), ["antes>depois"]);
         assert_eq!(names(&known).written("longe::antes").name, "longe::depois");
     }

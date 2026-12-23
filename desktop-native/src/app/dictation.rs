@@ -1508,9 +1508,8 @@ impl Hangar {
         self.dictation.recorder.as_ref()?;
         let beside = self.subagent_beside() && self.dictation_in_tab_preview(cx);
         let pill = self.pane_element(panes::Area::Dictation, StyleRefinement::default().w(px(PILL_WIDTH)).h(px(PILL_HEIGHT)));
-        let anchors = popup::anchors_beside(beside);
-        let composer = popup::anchor_bounds(crate::tour::anchors::COMPOSER);
-        popup::anchors_beside(anchors);
+        let anchor = || popup::anchor_bounds(crate::tour::anchors::COMPOSER);
+        let composer = if beside { self.with_tab_preview_slot(cx, |_, _| anchor()).flatten() } else { anchor() };
         let place = match composer {
             Some(composer) => div().absolute().left(composer.origin.x).w(composer.size.width).top(composer.origin.y - px(PILL_HEIGHT + PILL_GAP)),
             None => div().absolute().left_0().right_0().bottom(px(PILL_GAP)),

@@ -1,4 +1,4 @@
-import { isSubagent, type AggSession, type ServerBucket } from '@hangar/core';
+import { isSubagent, type AggSession, type ServerBucket, type SessionInfo } from '@hangar/core';
 
 // A sessão que a bancada abre e o subagente ficam no store, para a conversa abrir pela página da Bancada e por quem o
 // chamou, e fora do que lista, busca ou conta sessões.
@@ -18,12 +18,15 @@ function dropPeers(row: AggSession, gone: ReadonlySet<string>): AggSession {
   return next;
 }
 
+/** Da bancada ou subagente: fora do que lista, busca ou conta sessões. */
+export const isUnlisted = (row: SessionInfo) => !!row.bench_env || isSubagent(row);
+
 /** Memoizado: serve dentro de um seletor do store. Sem sessão da bancada nem subagente, devolve a própria lista. */
 export function listedRows<T extends AggSession[] | undefined>(rows: T): T {
   if (!rows) return rows;
   let out = listed.get(rows);
   if (!out) {
-    out = rows.some((r) => r.bench_env || isSubagent(r)) ? rows.filter((r) => !r.bench_env && !isSubagent(r)) : rows;
+    out = rows.some(isUnlisted) ? rows.filter((r) => !isUnlisted(r)) : rows;
     const gone = new Set(rows.filter(isSubagent).map((r) => `${r.serverId}::${r.name}`));
     if (gone.size) out = out.map((r) => dropPeers(r, gone));
     listed.set(rows, out);

@@ -772,7 +772,7 @@ impl Hangar {
                 if generation != self.side.files_gen { return; }
                 // Servidor sem a rota (versão anterior): fica o repositório da pasta, pelas contagens da linha da sessão.
                 let older = matches!(&result, Err(error) if error.status == Some(404));
-                let fallback = older.then(|| self.sessions_of(&key.server).iter().chain(self.linked.of(&key.server)).find(|s| s.name == key.name).and_then(repo_of_session)).flatten();
+                let fallback = older.then(|| self.session_named(&key.server, &key.name).and_then(repo_of_session)).flatten();
                 let result = if older { Ok(Value::Null) } else { result };
                 let partial = !older && matches!(&result, Ok(value) if value.get("children").is_none());
                 let previous = self.side.beta_files_last.as_ref().filter(|(owner, _)| *owner == key).map(|(_, list)| list.rows.clone()).unwrap_or_default();

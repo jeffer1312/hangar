@@ -217,9 +217,13 @@ export function modelRefSpans<T extends ContextRef>(text: string, refs: readonly
   return out;
 }
 
-/** Citações que acompanham o texto digitado: nenhuma em comando de barra, e menções de sessão ou de modelo só se o token completo continuar no texto. */
+/** Citações que acompanham o texto digitado: nenhuma em comando de barra. */
 export function refsForMessage<T extends ContextRef>(all: readonly T[], typed: string): T[] {
-  if (typed.trim().startsWith('/')) return [];
+  return typed.trim().startsWith('/') ? [] : citedRefs(all, typed);
+}
+
+/** As citações que valem para o texto: menção de sessão ou de modelo só enquanto o token completo continua nele. */
+export function citedRefs<T extends ContextRef>(all: readonly T[], typed: string): T[] {
   const citedModels = new Set<T>(modelRefSpans(typed, all).map((s) => s.ref));
   const refs = all.filter((r) => r.kind !== 'model' || !r.token || citedModels.has(r));
   const sessionMentions = refs

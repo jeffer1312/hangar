@@ -114,6 +114,11 @@ impl Incremental {
         self.linked.iter().filter_map(|&call| super::linked_call(events, Tool { call, result: self.paired.get(&call).copied() })).collect()
     }
 
+    /// O último subagente aberto com o nome `name`.
+    pub fn linked_call_named(&self, events: &[ChatEvent], name: &str) -> Option<super::LinkedCall> {
+        self.linked.iter().rev().filter_map(|&call| super::linked_call(events, Tool { call, result: self.paired.get(&call).copied() })).find(|call| call.name == name)
+    }
+
     /// Os lotes inteiros das chamadas `calls`, na ordem em que foram lançados: cada chamada com a primeira do lote dela.
     pub fn agents_beside(&self, calls: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
         let lots: HashSet<usize> = calls.filter_map(|call| self.batches.first.get(&call).copied()).collect();

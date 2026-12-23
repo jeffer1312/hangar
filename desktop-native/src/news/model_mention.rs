@@ -104,7 +104,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
                 tr("working_line"), theme::muted(), None);
             div().flex().flex_col().gap(px(12.))
                 .child(div().flex().justify_end().child(app::user_bubble(phrase(after.clone()).text_size(px(13.5)))))
-                .child(app::linked_group_frame(tr_shared("subagent_group_one", &[]), vec![working]).child(div().w_full().h(px(40.)).px(px(9.)).child(row)))
+                .child(app::linked_group_frame(chrome::subagents_label(1), vec![working]).child(div().w_full().h(px(40.)).px(px(9.)).child(row)))
         }
         Step::Typing(_) | Step::Writing(_) => div(),
     };

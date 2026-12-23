@@ -2288,6 +2288,16 @@ impl Hangar {
         self.remote.get(&servers::norm(server)).map_or(&[], |list| &list.sessions)
     }
 
+    /// A sessão `name` da máquina `server`, na lista ou, sendo subagente, fora dela.
+    pub(super) fn session_named(&self, server: &str, name: &str) -> Option<&SessionInfo> {
+        self.sessions_of(server).iter().chain(self.linked.of(server)).find(|s| s.name == name)
+    }
+
+    /// A lista da máquina `server` (chave) já foi lida: antes disso, quem falta nela pode estar vivo.
+    pub(super) fn list_arrived(&self, server: &str) -> bool {
+        if self.is_active_key(server) { !self.sessions.is_empty() } else { self.remote.get(server).is_some_and(|list| list.loaded) }
+    }
+
     fn open_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.connection_dialog { self.connection_origin = window.focused(cx).map(|focus| focus.downgrade()); }
         self.connection_dialog = true;
@@ -3307,7 +3317,7 @@ impl Hangar {
                         _ => None,
                     };
                     // Menu, renomear, fechar e grupo das linhas desta máquina acompanham a lista dela como os da ativa.
-                    let (changed, gone) = self.receive_remote(generation, key.clone(), update, cx);
+                    let (changed, gone, parents) = self.receive_remote(generation, key.clone(), update, cx);
                     if changed { self.notify_replies(&key, window); }
                     if self.window_tray.hidden {
                         if changed { self.window_tray.list_dirty = true; }
@@ -3339,7 +3349,7 @@ impl Hangar {
                         } else {
                             panes::AreaSet::NAV
                         };
-                        if self.linked.take_moved() { areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
+                        if self.subagents_shown(&key, &parents) { areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
                         if self.should_filter_child_chatter()
                             && self.coord_known_children() != *self.conversation.known_children()
                         {
@@ -3440,9 +3450,9 @@ impl Hangar {
                     self.sync_updater(cx);
                 }
                 let sessions = self.settings_ui.bench.split_sessions(&self.active_key(), sessions).0;
-                let sessions = self.linked.split(&self.active_key(), sessions).0;
-                self.replace_sessions(sessions, window, cx);
-                if self.linked.take_moved() && let Some(areas) = &mut notify_areas { *areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
+                let list = self.linked.split(&self.active_key(), &self.sessions, sessions);
+                self.replace_sessions(list.sessions, list.gone, window, cx);
+                if self.subagents_shown(&self.active_key(), &list.parents) && let Some(areas) = &mut notify_areas { *areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
                 if self.should_filter_child_chatter()
                     && self.coord_known_children() != *self.conversation.known_children()
                 {
@@ -3620,8 +3630,8 @@ impl Hangar {
                         Some(sessions) => {
                             let (sessions, bench_moved) = self.settings_ui.bench.split_sessions(&self.active_key(), sessions);
                             if bench_moved && self.bench_page_open() { cx.notify(); }
-                            let (sessions, linked_moved) = self.linked.split(&self.active_key(), sessions);
-                            let changed = linked_moved || self.sessions != sessions;
+                            let linked_subagents::ListSplit { sessions, gone, parents } = self.linked.split(&self.active_key(), &self.sessions, sessions);
+                            let changed = !parents.is_empty() || self.sessions != sessions;
                             if self.window_tray.hidden {
                                 if changed {
                                     if self.window_tray.hidden_focused_tab.is_none() {
@@ -3632,8 +3642,6 @@ impl Hangar {
                                                 focus.is_focused(window).then(|| (ix, target.name, focus.downgrade()))
                                             });
                                     }
-                                    let mut gone = servers::left_list(&self.sessions, &sessions);
-                                    self.linked.settle_gone(&self.active_key(), &mut gone);
                                     self.window_tray.closed_sessions.extend(gone);
                                     self.sessions = sessions;
         self.pair_access.dirty = true;
@@ -3653,7 +3661,7 @@ impl Hangar {
                                 self.list_error = None;
                                 let selected_before = self.selected.clone();
                                 if changed {
-                                    self.replace_sessions(sessions, window, cx);
+                                    self.replace_sessions(sessions, gone, window, cx);
                                     let active = self.active_key();
                                     self.notify_replies(&active, window);
                                 } else {
@@ -3670,7 +3678,7 @@ impl Hangar {
                                 } else if changed && self.new_chat_screen() && self.central_enabled() {
                                     notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::BOTTOM);
                                 }
-                                if self.linked.take_moved() && let Some(areas) = &mut notify_areas { *areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
+                                if self.subagents_shown(&self.active_key(), &parents) && let Some(areas) = &mut notify_areas { *areas |= panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE; }
                                 true
                             }
                         }
@@ -4416,15 +4424,14 @@ impl Hangar {
         }
     }
 
-    fn replace_sessions(&mut self, sessions: Vec<SessionInfo>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `gone`: quem estava aberto na máquina ativa e não veio na lista nova.
+    fn replace_sessions(&mut self, sessions: Vec<SessionInfo>, gone: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.mission_sessions_changed(&sessions,window,cx);
         let old = self.selected.clone();
         // Aba com o foco, pela posição na lista antiga: se a sessão dela sumir, o foco não pode ficar numa alça morta.
         let focused_tab = self.visible_order(cx).into_iter().enumerate().find(|(_, target)| self.is_active_key(&target.server)
             && self.row_focus(target).is_some_and(|focus| focus.is_focused(window)));
         // Sessão que sumiu da lista acabou de fechar: a conversa dela passa a ser recente.
-        let mut gone = servers::left_list(&self.sessions, &sessions);
-        self.linked.settle_gone(&self.active_key(), &mut gone);
         let closed = !gone.is_empty();
         self.sessions = sessions;
         self.pair_access.dirty = true;
@@ -5491,6 +5498,11 @@ impl Hangar {
         self.commands_key(cx).and_then(|key| self.commands.get(&key)).and_then(|r| r.as_ref().ok()).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Comando digitado (`/compact`, `/btw …`) vai sem os blocos das referências, que o desfariam.
+    fn sends_alone(&self, text: &str, cx: &App) -> bool {
+        composer::typed_command(self.command_list(cx), text).is_some() || composer::side_question(text)
+    }
+
     // Codex muda a lista conforme o modo: sempre relê. Os demais usam a lista já buscada, salvo `force`
     // (abrir o `/` ou o painel), que mantém a guardada na tela enquanto a nova chega.
     fn ensure_commands(&mut self, force: bool, cx: &App) {
@@ -5567,9 +5579,7 @@ impl Hangar {
                 }
                 let selection = self.selection;
                 let names = attached.iter().map(|(name, ..)| name.clone()).collect();
-                // Comando digitado vai sozinho, como na conversa aberta: blocos na frente o desfariam.
-                let command = composer::typed_command(self.command_list(cx), &text).is_some() || composer::side_question(&text);
-                let refs = if command { Vec::new() } else { self.context_refs_snapshot(&create::new_chat_key(), &text) };
+                let refs = if self.sends_alone(&text, cx) { Vec::new() } else { self.context_refs_snapshot(&create::new_chat_key(), &text) };
                 let first = create::FirstMessage { selection, text: text.clone(), refs, ids: self.identities(), files: attached };
                 view.update(cx, |view, cx| view.create(Some(first), cx));
                 if view.read(cx).creating {
@@ -5586,7 +5596,7 @@ impl Hangar {
         let attached = self.attachments.get(&key).is_some_and(|list| !list.is_empty());
         // Comando digitado (`/compact`, `/btw …`) vai sozinho: blocos na frente o desfariam, e a bandeja fica para a
         // próxima mensagem.
-        let command = composer::typed_command(self.command_list(cx), &text).is_some() || composer::side_question(&text);
+        let command = self.sends_alone(&text, cx);
         // As referências do Enter: a mensagem pode sair só depois dos anexos subirem, com a bandeja já mudada.
         let refs = if command { Vec::new() } else { self.context_refs_snapshot(&key, &text) };
         let referenced = !refs.is_empty();
@@ -5730,7 +5740,7 @@ impl Hangar {
         // O `/steer` do Claude com terminal ignora o texto, e o do Kimi e do Antigravity com terminal só aperta a tecla
         // da fila da TUI; `/input` orienta somente a entrada deste envio.
         let typed = |provider: &str| matches!(provider, "claude" | "kimi" | "antigravity");
-        let kind = self.sessions_of(&key.server).iter().chain(self.linked.of(&key.server)).find(|s| s.name == key.name).map(|s| (typed(&s.provider), s.headless))
+        let kind = self.session_named(&key.server, &key.name).map(|s| (typed(&s.provider), s.headless))
             .or_else(|| selected.then(|| { let (provider, headless) = self.provider(); (typed(provider), headless) }));
         let terminal_claude = steer == SendTiming::Direct && kind == Some((true, false));
         let (connection, tx) = (self.connection, self.tx.clone());

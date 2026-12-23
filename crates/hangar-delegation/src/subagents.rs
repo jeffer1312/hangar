@@ -3,31 +3,14 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 pub type Subagents = BTreeSet<String>;
 
-/// Ler e regravar sem perder a escrita de outra tarefa do processo.
-static LOCK: Mutex<()> = Mutex::new(());
-
 pub fn path(hangar_dir: &Path) -> PathBuf { hangar_dir.join("link-subagents.json") }
 
-/// Ausente é vazio; ilegível é erro: regravar por cima apagaria as marcas das outras.
-pub fn read(hangar_dir: &Path) -> io::Result<Subagents> {
-    match std::fs::read(path(hangar_dir)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Subagents::new()),
-        Err(error) => Err(error),
-    }
-}
+pub fn read(hangar_dir: &Path) -> io::Result<Subagents> { crate::marks::read(&path(hangar_dir)) }
 
-fn modify(hangar_dir: &Path, change: impl FnOnce(&mut Subagents) -> bool) -> io::Result<()> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut all = read(hangar_dir)?;
-    if !change(&mut all) { return Ok(()); }
-    std::fs::create_dir_all(hangar_dir)?;
-    hangar_core::fs::atomic_write(&path(hangar_dir), &serde_json::to_vec_pretty(&all).map_err(io::Error::other)?)
-}
+fn modify(hangar_dir: &Path, change: impl FnOnce(&mut Subagents) -> bool) -> io::Result<()> { crate::marks::modify(&path(hangar_dir), change) }
 
 pub fn record(hangar_dir: &Path, name: &str) -> io::Result<()> { modify(hangar_dir, |all| all.insert(name.to_owned())) }
 

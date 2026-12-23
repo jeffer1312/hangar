@@ -3766,7 +3766,7 @@ impl Hangar {
             {
                 // A lista da máquina dona da sessão, não a do servidor ativo.
                 let (server, name) = key.rsplit_once("::").unwrap_or(("", key.as_str()));
-                let working = self.sessions_of(server).iter().chain(self.linked.of(server)).any(|s| s.name == name && s.state == "working");
+                let working = self.session_named(server, name).is_some_and(|s| s.state == "working");
                 if browser.read(cx).session_working != working { browser.update(cx, |panel, cx| panel.set_session_working(working, cx)); }
             }
             let detached = self.is_local_browser_detached(&key, browser.entity_id());

@@ -1,4 +1,5 @@
 // Modelos que cada conta dos agentes oferece: a lista do `@` no campo de mensagem e a referência que vai no texto.
+import { fold } from './accountsList';
 import { apiFetchForServer } from './api';
 import type { ContextRef, ModelRef } from './contextRefs';
 import { providerName } from './format';
@@ -13,7 +14,6 @@ export interface AgentAccount {
   /** Valor de `conta` ou `codex_account` na abertura; nulo em Kimi, Pi e omp. */
   account: string | null;
   label: string;
-  default: boolean;
   credential?: string | null;
   used_pct?: number | null;
   models: AgentModel[];
@@ -51,47 +51,49 @@ export interface ModelMentionGroup { name: string; rows: ModelMention[] }
 export const MODEL_QUERY_MIN = 2;
 const MODEL_GROUPS_MAX = 6;
 
-const fold = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+// Os objetos são os mesmos entre as teclas: cada modelo é normalizado uma vez.
+const normalized = new WeakMap<AgentModel, { key: string; hay: string }>();
 
-/** O texto de busca casa por pedaços: `opus 5` e `gpt-6` acham o nome com espaço ou hífen. */
-function matches(needle: string[], model: AgentModel, provider: string): boolean {
-  const hay = fold(`${model.name} ${model.id} ${provider} ${providerName(provider as SessionInfo['provider'])}`);
-  return needle.every((part) => hay.includes(part));
+function foldedModel(model: AgentModel, provider: string): { key: string; hay: string } {
+  let known = normalized.get(model);
+  if (!known) {
+    known = { key: fold(model.name), hay: fold(`${model.name} ${model.id} ${provider} ${providerName(provider as SessionInfo['provider'])}`) };
+    normalized.set(model, known);
+  }
+  return known;
 }
 
 /** As linhas do `@`, agrupadas pelo nome do modelo; o nome que começa pelo que foi digitado vem antes. */
 export function modelMentionGroups(agents: readonly AgentAccount[], query: string): ModelMentionGroup[] {
+  // O texto de busca casa por pedaços: `opus 5` e `gpt-6` acham o nome com espaço ou hífen.
   const needle = fold(query.trim()).split(/[\s-]+/).filter(Boolean);
   if (needle.join('').length < MODEL_QUERY_MIN) return [];
-  const groups = new Map<string, { group: ModelMentionGroup; at: number }>();
-  for (const agent of agents) {
-    for (const model of agent.models) {
-      if (!matches(needle, model, agent.provider)) continue;
-      const key = fold(model.name);
-      const entry = groups.get(key) ?? { group: { name: model.name, rows: [] }, at: groups.size };
-      groups.set(key, entry);
-      const own = { provider: agent.provider, model: model.id, name: model.name };
-      const last = entry.group.rows.findIndex((row) => row.provider === agent.provider && row.model === model.id && !row.auto);
-      // A segunda conta do mesmo agente traz a "Automática", antes das duas.
-      if (last >= 0 && agent.account !== null && !entry.group.rows.some((row) => row.auto && row.provider === agent.provider && row.model === model.id)) {
-        entry.group.rows.splice(last, 0, { ...own, account: null, accountLabel: '', usedPct: null, auto: true });
-      }
-      entry.group.rows.push({ ...own, account: agent.account, accountLabel: agent.label, usedPct: agent.used_pct ?? null, auto: false });
+  // Por nome e, dentro dele, por agente e modelo: as contas da mesma escolha ficam juntas.
+  const groups = new Map<string, { name: string; choices: Map<string, ModelMention[]> }>();
+  for (const { provider, account, label, used_pct, models } of agents) {
+    for (const model of models) {
+      const { key, hay } = foldedModel(model, provider);
+      if (!needle.every((part) => hay.includes(part))) continue;
+      const group = groups.get(key) ?? { name: model.name, choices: new Map<string, ModelMention[]>() };
+      groups.set(key, group);
+      const choice = `${provider}\n${model.id}`;
+      const rows = group.choices.get(choice) ?? [];
+      group.choices.set(choice, rows);
+      rows.push({ provider, model: model.id, name: model.name, account, accountLabel: label, usedPct: used_pct ?? null, auto: false });
     }
   }
-  const rank = (name: string) => (fold(name).startsWith(needle[0]) ? 0 : 1);
-  return [...groups.values()]
-    .sort((a, b) => rank(a.group.name) - rank(b.group.name) || a.at - b.at)
+  const rank = (key: string) => (key.startsWith(needle[0]) ? 0 : 1);
+  return [...groups]
+    .sort(([a], [b]) => rank(a) - rank(b))
     .slice(0, MODEL_GROUPS_MAX)
-    .map(({ group }) => ({ ...group, rows: soleAccount(group.rows) }));
+    .map(([, { name, choices }]) => ({ name, rows: [...choices.values()].flatMap(accountRows) }));
 }
 
-/** Agente de uma conta só não mostra o nome dela, e a escolha fica com o servidor. */
-function soleAccount(rows: ModelMention[]): ModelMention[] {
-  return rows.map((row) => {
-    const same = rows.filter((other) => other.provider === row.provider && other.model === row.model && !other.auto);
-    return row.auto || row.account === null || same.length > 1 ? row : { ...row, account: null, accountLabel: '' };
-  });
+/** Mais de uma conta: a "Automática" e cada conta. Uma só não mostra o nome dela, e a escolha fica com o servidor. */
+function accountRows(rows: ModelMention[]): ModelMention[] {
+  if (rows[0].account === null) return rows;
+  const unnamed = { ...rows[0], account: null, accountLabel: '' };
+  return rows.length > 1 ? [{ ...unnamed, usedPct: null, auto: true }, ...rows] : [unnamed];
 }
 
 /** O nome que entra no texto: o do modelo, ou com a conta (ou o agente) quando ele já nomeia outra escolha. */

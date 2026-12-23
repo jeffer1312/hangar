@@ -155,10 +155,18 @@ fn wallpaper_window() -> bool {
     a.background == appearance::Background::Desktop && a.wallpaper == appearance::Wallpaper::Window
 }
 
-pub(super) struct TabPreview {
-    embedded: bool,
+/// Onde a conversa da prévia é desenhada.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PreviewPlace {
+    /// Por cima da aba, com o mouse parado nela.
+    Tab,
+    Ticket,
     /// A do subagente, no painel direito, com a conversa principal na tela ao mesmo tempo.
-    beside: bool,
+    Side,
+}
+
+pub(super) struct TabPreview {
+    place: PreviewPlace,
     server: String,
     binding: SessionInfo,
     blocked: bool,
@@ -205,19 +213,33 @@ impl Hangar {
         if owner.as_ref()==Some(&current) {self.with_tab_preview_slot(cx,action);} else {action(self,cx);}
     }
 
-    pub(super) fn embedded_conversation(&self) -> bool {self.tab_preview.as_ref().is_some_and(|p|p.embedded)}
+    fn embedded_conversation(&self) -> bool {self.tab_preview.as_ref().is_some_and(|p|p.place!=PreviewPlace::Tab)}
 
-    pub(super) fn beside_target(&self) -> Option<&Target> { self.tab_preview.as_ref().filter(|p| p.beside).map(|p| &p.target) }
+    pub(super) fn ticket_conversation(&self) -> bool {self.tab_preview.as_ref().is_some_and(|p|p.place==PreviewPlace::Ticket)}
+
+    pub(super) fn beside_target(&self) -> Option<&Target> { self.tab_preview.as_ref().filter(|p| p.place == PreviewPlace::Side).map(|p| &p.target) }
 
     pub(super) fn subagent_beside(&self) -> bool { self.beside_target().is_some() }
 
+    /// A conversa no lugar da principal é a do painel. A prévia da busca também liga `in_tab_preview`, até com o painel
+    /// aberto: só o pacote fora do `slot` diz qual das duas é.
+    pub(super) fn side_in_place(&self) -> bool {
+        self.in_tab_preview && self.tab_preview.as_ref().is_some_and(|p| p.place == PreviewPlace::Side && p.slot.is_none())
+    }
+
+    /// Entra ou sai da conversa da prévia, com as âncoras da que ficou no lugar. Devolve o valor de antes.
+    pub(super) fn set_in_preview(&mut self, inside: bool) -> bool {
+        let before = std::mem::replace(&mut self.in_tab_preview, inside);
+        popup::anchors_beside(self.side_in_place());
+        before
+    }
+
     /// A conversa de `target` ligada no painel direito; a que perdeu a sessão (reaberta, outra conta) liga de novo.
     pub(super) fn ensure_beside(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_preview.as_ref().is_some_and(|p| p.beside && p.target == *target && !p.blocked) { return; }
+        if self.tab_preview.as_ref().is_some_and(|p| p.place == PreviewPlace::Side && p.target == *target && !p.blocked) { return; }
         // Sem conexão com a máquina ela não liga, e o desenho do painel tentaria de novo a cada quadro.
         if self.machine_api(&target.server).is_none() { return; }
-        self.open_embedded_conversation(target.clone(), window, cx);
-        if let Some(preview) = self.tab_preview.as_mut().filter(|p| p.embedded) { preview.beside = true; }
+        self.open_embedded_conversation(target.clone(), PreviewPlace::Side, window, cx);
     }
 
     /// A prévia é da raiz; a do painel, de uma área guardada, que só redesenha chamada.
@@ -225,16 +247,17 @@ impl Hangar {
         if self.subagent_beside() { self.notify_areas(panes::AreaSet::SIDE, cx); } else { cx.notify(); }
     }
 
-    pub(super) fn open_embedded_conversation(&mut self,target: Target,window: &mut Window,cx: &mut Context<Self>) {
-        if self.tab_preview.as_ref().is_some_and(|p|p.embedded && p.target==target && !p.blocked) {
-            if self.tab_preview.as_ref().is_some_and(|p|p.error.is_some()) { self.retry_preview_history(cx); }
+    pub(super) fn open_embedded_conversation(&mut self,target: Target,place: PreviewPlace,window: &mut Window,cx: &mut Context<Self>) {
+        if let Some(preview)=self.tab_preview.as_mut().filter(|p|p.place!=PreviewPlace::Tab && p.target==target && !p.blocked) {
+            preview.place=place;
+            if preview.error.is_some() { self.retry_preview_history(cx); }
             return;
         }
         self.close_tab_preview(cx);
         self.open_tab_preview(target.clone(),window,cx);
         let Some(api)=self.machine_api(&target.server) else {return;};
         if let Some(preview)=self.tab_preview.as_mut() {
-            preview.embedded=true;
+            preview.place=place;
             preview._poll=None;
             let (seq,connection,tx)=(preview.seq,self.connection,self.tx.clone());
             preview._events=Some(self.runtime.spawn(super::forward_stream_to(api,Some(target.name),connection,None,tx,
@@ -286,13 +309,11 @@ impl Hangar {
     pub(super) fn with_tab_preview_slot<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &mut Context<Self>) -> R) -> Option<R> {
         let mut slot = self.tab_preview.as_mut()?.slot.take()?;
         self.swap_conversation(&mut slot);
-        let inside = std::mem::replace(&mut self.in_tab_preview, true);
-        let anchors = popup::anchors_beside(self.subagent_beside());
+        let inside = self.set_in_preview(true);
         let result = f(self, cx);
-        popup::anchors_beside(anchors);
-        self.in_tab_preview = inside;
         self.swap_conversation(&mut slot);
         if let Some(preview) = self.tab_preview.as_mut() { preview.slot = Some(slot); }
+        self.set_in_preview(inside);
         Some(result)
     }
 
@@ -309,8 +330,7 @@ impl Hangar {
         let Some(mut slot) = self.tab_preview.as_mut().and_then(|p| p.slot.take()) else { return; };
         self.swap_conversation(&mut slot);
         self.tab_preview_parked = Some(slot);
-        self.in_tab_preview = true;
-        popup::anchors_beside(self.subagent_beside());
+        self.set_in_preview(true);
         cx.defer_in(window, |this, _, _| this.leave_tab_preview_event());
     }
 
@@ -318,8 +338,7 @@ impl Hangar {
     pub(super) fn leave_tab_preview_event(&mut self) {
         let Some(mut parked) = self.tab_preview_parked.take() else { return; };
         self.swap_conversation(&mut parked);
-        self.in_tab_preview = false;
-        popup::anchors_beside(false);
+        self.set_in_preview(false);
         // A prévia pode ter fechado no meio do evento: o pacote dela vai junto.
         if let Some(preview) = self.tab_preview.as_mut() { preview.slot = Some(parked); }
     }
@@ -506,7 +525,7 @@ impl Hangar {
             cx.background_executor().timer(POLL_EVERY).await;
         });
         self.tab_preview = Some(TabPreview {
-            embedded:false, beside:false,
+            place: PreviewPlace::Tab,
             server,
             binding, blocked:false,
             history_epoch:0,
@@ -662,7 +681,7 @@ impl Hangar {
         match result {
             Ok(history) => {
                 (preview.etag, preview.error, preview.loaded) = (history.etag, None, true);
-                let (limit, anchor,embedded) = (preview.limit, preview.older_anchor.take(),preview.embedded);
+                let (limit, anchor,embedded) = (preview.limit, preview.older_anchor.take(),preview.place!=PreviewPlace::Tab);
                 let read_mode = !std::mem::replace(&mut preview.mode_read, true);
                 // A lista é a fonte do estado ao vivo da sessão (trabalhando, aguardando), sem SSE próprio.
                 let mode = self.with_tab_preview_slot(cx, |this, cx| {
@@ -763,7 +782,7 @@ impl Hangar {
             .capture_key_down(cx.listener(|this,event: &KeyDownEvent,window,cx| {
                 if event.keystroke.key=="escape" && !this.tab_preview_owns_popup(cx) {
                     if !this.leave_subagent_field(window,cx) {
-                        if this.embedded_conversation() {this.mission.conversation=false;} else {this.close_tab_preview(cx);}
+                        if this.ticket_conversation() {this.mission.conversation=false;} else {this.close_tab_preview(cx);}
                     }
                     cx.stop_propagation();cx.notify();return;
                 }

@@ -12,7 +12,7 @@ import { Icon } from '../ui/Icon';
 import { StateDot } from '../ui/StateDot';
 import { haptic } from '../ui/haptics';
 import { superficie } from '../theme/superficie';
-import { isCurrent, SubagentRow, useSubagentList } from './SubagentRow';
+import { groupFacts, isCurrent, SubagentRow, useSubagentList } from './SubagentRow';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // As duas faixas do que esta sessão abriu. No tablet deitado os subagentes ficam na aba Contexto.
@@ -33,18 +33,15 @@ function Subagents({ serverId, name }: { serverId: string; name: string }) {
   if (all.length === 0) return null;
   const current = all.filter(isCurrent);
   const previous = all.filter((item) => !isCurrent(item));
-  const waiting = all.filter((item) => item.phase === 'waiting').length;
-  const working = all.filter((item) => item.phase === 'working').length;
+  const { title, facts, waiting } = groupFacts(all);
   const rows = (items: typeof all) => items.map((item) => <SubagentRow key={item.call.name} item={item} ago={!isCurrent(item)}
     onOpen={() => router.push(`/s/${serverId}/${encodeURIComponent(item.call.name)}` as never)} />);
   return <View style={styles.wrap}>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => { haptic.selection(); setOpen(v => !v); }} style={styles.head}>
       <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={theme.tokens.text.muted} />
       <Icon name="Bot" size={14} color={theme.tokens.text.secondary} />
-      <Text style={styles.count}>{all.length === 1 ? m.subagent_group_one() : m.subagent_group_many({ count: all.length })}</Text>
-      {waiting || working ? <Text style={[styles.meta, waiting > 0 && { color: theme.tokens.pill.input.fg }]} numberOfLines={1}>
-        {waiting ? m.subagent_group_waiting({ count: waiting }) : m.subagent_group_working({ count: working })}
-      </Text> : null}
+      <Text style={styles.count}>{title}</Text>
+      {facts ? <Text style={[styles.meta, waiting && { color: theme.tokens.pill.input.fg }]} numberOfLines={1}>{facts}</Text> : null}
     </Pressable>
     {open ? <ScrollView style={styles.subagents} nestedScrollEnabled keyboardShouldPersistTaps="handled">
       {rows(current)}

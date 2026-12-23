@@ -1420,7 +1420,11 @@ impl Tools {
         };
         let machine_id = self.account_machine(peer.as_deref());
         let get = |path: &'static str| self.ok_at(peer.as_deref(), Method::GET, path, None);
-        let quotas = get("/api/cotas").await.ok();
+        // As duas leituras esperam a rede das contas: em sequência, os prazos somariam.
+        let (quotas, models) = tokio::join!(get("/api/cotas"), async {
+            match model { Some(_) => Some(get(MODELS_ROUTE).await), None => None }
+        });
+        let quotas = quotas.ok();
         let mut usage_by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
         if let Some(rows) = quotas.as_ref().and_then(Value::as_array) {
             for row in rows {
@@ -1504,9 +1508,9 @@ impl Tools {
             }).collect();
             out["antigravity"] = Value::Array(list);
         }
-        if let Some(model) = model {
+        if let (Some(model), Some(found)) = (model, models) {
             // Máquina com versão anterior não tem a rota: as contas saem assim mesmo.
-            match get(MODELS_ROUTE).await.and_then(|found| serde_json::from_value(found).map_err(|error| error.to_string())) {
+            match found.and_then(|found| serde_json::from_value(found).map_err(|error| error.to_string())) {
                 Ok(found) => add_models(&mut out, found, model, provider.as_deref()),
                 Err(error) => out["models_error"] = json!(error),
             }

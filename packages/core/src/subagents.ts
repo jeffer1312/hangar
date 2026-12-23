@@ -1,4 +1,6 @@
 // Subagente: filha ligada fora da lista de sessões, vista de dentro da conversa de quem a abriu.
+import { isFallenSession } from './api';
+import { waitsForUser } from './format';
 import { hangarToolName } from './toolSheet';
 import type { ChatEvent, SessionInfo } from './types';
 
@@ -28,26 +30,63 @@ function openedName(result: string | null | undefined): string | null {
   try { return text(JSON.parse(`"${found[1]}"`)); } catch { return null; }
 }
 
+/** A chamada que pede um subagente, com ou sem resposta. */
+export function isSubagentAsk(ev: ChatEvent): boolean {
+  return ev.kind === 'tool_use' && ev.tool_input?.subagent === true && !!text(ev.tool_input.nome) && hangarToolName(ev.tool_name ?? '') === 'new_session';
+}
+
 /** Os subagentes abertos na conversa, na ordem; a chamada recusada não conta. */
 export function subagentCalls(events: readonly ChatEvent[]): SubagentCall[] {
+  const asks = events.filter(isSubagentAsk);
+  if (!asks.length) return [];
+  const ids = new Set(asks.map((ev) => ev.tool_use_id));
   const results = new Map<string, ChatEvent>();
-  for (const ev of events) if (ev.kind === 'tool_result' && ev.tool_use_id) results.set(ev.tool_use_id, ev);
-  const out: SubagentCall[] = [];
-  for (const ev of events) {
-    if (ev.kind !== 'tool_use' || hangarToolName(ev.tool_name ?? '') !== 'new_session') continue;
-    const input = (ev.tool_input ?? {}) as Record<string, unknown>;
-    const asked = text(input.nome);
-    if (input.subagent !== true || !asked) continue;
+  for (const ev of events) if (ev.kind === 'tool_result' && ev.tool_use_id && ids.has(ev.tool_use_id)) results.set(ev.tool_use_id, ev);
+  return asks.flatMap((ev) => {
+    const input: Record<string, unknown> = ev.tool_input ?? {};
     const result = ev.tool_use_id ? results.get(ev.tool_use_id) : undefined;
-    if (result?.is_error) continue;
-    out.push({
+    if (result?.is_error) return [];
+    return [{
       eventId: ev.id,
-      name: openedName(typeof result?.result === 'string' ? result.result : result?.text) ?? asked,
+      name: openedName(typeof result?.result === 'string' ? result.result : result?.text) ?? text(input.nome) ?? '',
       provider: text(input.provider), model: text(input.model), account: text(input.conta) ?? text(input.codex_account), ts: ev.ts ?? null,
       opened: !!result,
-    });
+    }];
+  });
+}
+
+export type SubagentPhase = 'opening' | 'waiting' | 'working' | 'done' | 'failed' | 'closed' | 'unknown';
+
+// A chamada que nunca voltou não fica abrindo para sempre; a que voltou chega à lista pouco depois.
+const OPENS_WITHIN_S = 180;
+const LISTED_WITHIN_S = 20;
+// A sessão aparece parada na lista antes de receber o pedido.
+const STARTS_WITHIN_S = 120;
+
+// Só o que cortou o trabalho: aviso da lista ou de configuração não é "parou com erro".
+const STOPPED_BY = new Set(['headless_turno_erro', 'headless_processo_caiu', 'headless_caiu', 'headless_nao_subiu', 'headless_sem_login', 'runtime_falhou',
+  'codex_turno_cortado', 'codex_abertura_falhou', 'codex_headless_nao_subiu', 'codex_conversa_nao_abriu', 'codex_sem_conexao', 'codex_sem_login', 'codex_limite_uso']);
+
+/** Em que pé está o subagente. `listed`: a lista da máquina já chegou; `now` em segundos. O nativo segue a mesma regra
+ *  (`linked_subagents.rs`): mudou aqui, muda lá. */
+export function subagentPhase(
+  call: Pick<SubagentCall, 'ts' | 'opened'>,
+  row: Pick<SessionInfo, 'state' | 'problema' | 'limited' | 'last_reply' | 'pending_questions' | 'awaiting_reply'> | undefined,
+  listed: boolean,
+  now: number,
+): SubagentPhase {
+  const age = call.ts === null ? null : now - call.ts;
+  if (!row) {
+    if (!call.opened) return age === null || age < OPENS_WITHIN_S ? 'opening' : 'unknown';
+    if (age !== null && age < LISTED_WITHIN_S) return 'opening';
+    return listed ? 'closed' : 'unknown';
   }
-  return out;
+  if (isFallenSession(row)) return 'failed';
+  if (row.state === 'dead') return 'closed';
+  if (waitsForUser(row)) return 'waiting';
+  if (row.state === 'working') return 'working';
+  if (row.limited || STOPPED_BY.has(row.problema ?? '')) return 'failed';
+  return row.last_reply?.trim() || age === null || age >= STARTS_WITHIN_S ? 'done' : 'opening';
 }
 
 /** O que a linha diz do trabalho: a descrição da sessão, senão o nome sem os hífens. */

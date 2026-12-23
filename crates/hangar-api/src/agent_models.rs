@@ -20,8 +20,6 @@ pub struct AgentAccount {
     #[serde(default)]
     pub account: Option<String>,
     pub label: String,
-    #[serde(default)]
-    pub default: bool,
     /// Id da conta em `/api/credenciais` e `/api/cotas`.
     #[serde(default)]
     pub credential: Option<String>,

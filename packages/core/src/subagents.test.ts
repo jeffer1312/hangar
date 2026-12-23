@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { childRequest, isSubagent, subagentCalls, subagentTitle } from './subagents';
+import requests from './childRequest.fixtures.json';
+import { childRequest, isSubagent, subagentCalls, subagentPhase, subagentTitle } from './subagents';
 import type { ChatEvent } from './types';
 
 const call = (id: string, input: Record<string, unknown>): ChatEvent =>
@@ -20,12 +21,38 @@ describe('subagentCalls', () => {
   });
 });
 
+describe('subagentPhase', () => {
+  const NOW = 1_000;
+  type Row = NonNullable<Parameters<typeof subagentPhase>[1]>;
+  const absent = (opened: boolean, age: number | null, listed = true) => subagentPhase({ opened, ts: age === null ? null : NOW - age }, undefined, listed, NOW);
+  const seen = (row: Partial<Row>, age: number | null = 3) => subagentPhase({ opened: true, ts: age === null ? null : NOW - age }, { state: 'idle', ...row }, true, NOW);
+
+  it('fora da lista: a chamada sem volta abre por três minutos, a que voltou espera a lista e depois fechou', () => {
+    expect([absent(false, null), absent(false, 179), absent(false, 180)]).toEqual(['opening', 'opening', 'unknown']);
+    expect([absent(true, 19), absent(true, 20), absent(true, null)]).toEqual(['opening', 'closed', 'closed']);
+    expect([absent(true, 19, false), absent(true, 20, false)]).toEqual(['opening', 'unknown']);
+  });
+
+  it('na lista: vale o estado da sessão, e só o que cortou o trabalho é falha', () => {
+    expect(seen({ state: 'dead' })).toBe('closed');
+    expect(seen({ state: 'dead', problema: 'terminal_died' })).toBe('failed');
+    expect(seen({ state: 'awaiting_input' })).toBe('waiting');
+    expect(seen({ state: 'working', pending_questions: 1 })).toBe('waiting');
+    expect(seen({ state: 'working', problema: 'codex_limite_uso' })).toBe('working');
+    expect(seen({ limited: true })).toBe('failed');
+    expect(seen({ problema: 'codex_limite_uso' })).toBe('failed');
+    expect(seen({ problema: 'aviso_da_lista', last_reply: 'ok' })).toBe('done');
+  });
+
+  it('parada: terminou quando já respondeu ou abriu há dois minutos; antes disso ainda não recebeu o pedido', () => {
+    expect([seen({}), seen({}, 119), seen({ last_reply: ' ' })]).toEqual(['opening', 'opening', 'opening']);
+    expect([seen({ last_reply: 'ok' }), seen({}, 120), seen({}, null)]).toEqual(['done', 'done', 'done']);
+  });
+});
+
 describe('childRequest', () => {
-  const line = "Você é filha ligada de 'pai': sua resposta final volta sozinha ao pai; não a mande por `send`. Dúvida que trava vira pergunta (AskUserQuestion), que chega ao pai.";
-  it('tira só a linha da filha, nas duas variantes', () => {
-    expect(childRequest(`${line} Procure furos.\nQue chega ao pai.`)).toBe('Procure furos.\nQue chega ao pai.');
-    expect(childRequest(`${line} Turno que só registra espera (build) começa com \`[coord-interno]\` e não volta ao pai; a entrega vai sem o marcador. Procure furos.`)).toBe('Procure furos.');
-    expect(childRequest('Procure furos.')).toBeNull();
+  it.each(requests)('tira só a linha da filha: $name', ({ message, request }) => {
+    expect(childRequest(message)).toBe(request);
   });
 });
 

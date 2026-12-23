@@ -155,7 +155,7 @@ pub(super) struct Mention {
     glide: HighlightGlide,
     /// Onde cada item escolhível está entre os filhos da lista desenhada, para a rolagem.
     child_ixs: RefCell<Vec<usize>>,
-    pub(super) groups: super::model_mention::GroupsMemo,
+    pub(super) groups: RefCell<Option<(u64, Rc<Vec<super::model_mention::Group>>)>>,
     #[cfg(debug_assertions)]
     pub(super) preview_candidates: Option<Vec<SessionCandidate>>,
 }
@@ -743,7 +743,7 @@ impl Hangar {
             // Sessão remota precisa da identidade da máquina para montar `servidor::nome`.
             if !is_host && machine_id.is_none() { continue; }
             for s in sessions {
-                if s.state == "dead" || s.outside.is_some() || s.subagent { continue; }
+                if s.state == "dead" || s.outside.is_some() { continue; }
                 if is_host && exclude_name == Some(s.name.as_str()) { continue; }
                 let target = if is_host {
                     s.name.clone()
@@ -970,53 +970,41 @@ impl Hangar {
         let glide = active_key.as_deref().and_then(|key| self.mention.glide.resolve(key, window, cx));
         let fallback_bg = glide.is_none();
         let enter_t = motion::enter("session-mention-popup-in", motion::MENU_IN, window, cx);
-        let mut list = div().id("session-mention-popup").relative().w_full().max_h(px(330.))
-            .overflow_y_scroll().track_scroll(&self.mention.scroll).flex().flex_col().gap(px(1.))
-            .child(self.mention.glide.container_probe())
-            .child(match glide {
-                Some((y, h)) => render_glide_backdrop(y, h).into_any_element(),
-                None => div().absolute().size_0().into_any_element(),
-            });
-        // Filhos já postos na lista: a sonda e o fundo deslizante.
-        let mut placed = 2;
+        let mut rows: Vec<AnyElement> = vec![self.mention.glide.container_probe(), match glide {
+            Some((y, h)) => render_glide_backdrop(y, h).into_any_element(),
+            None => div().absolute().size_0().into_any_element(),
+        }];
         let mut child_ixs = Vec::with_capacity(total);
-        let note = |text: String| div().px(px(8.)).py(px(6.)).text_xs().text_color(theme::muted()).child(text);
+        let note = |text: String| div().px(px(8.)).py(px(6.)).text_xs().text_color(theme::muted()).child(text).into_any_element();
         // Modelos primeiro: só aparecem quando a busca casa com um. As outras seções, então, só com resultado.
         for group in groups.iter() {
-            list = list.child(super::model_mention::render_group_title(&group.name));
-            placed += 1;
+            rows.push(super::model_mention::render_group_title(&group.name).into_any_element());
             for choice in &group.rows {
                 let (ix, picked) = (child_ixs.len(), choice.clone());
-                list = list.child(super::model_mention::render_row(choice, ix == active_pick, fallback_bg, self.mention.glide.row_probe(choice.key()),
+                child_ixs.push(rows.len());
+                rows.push(super::model_mention::render_row(choice, ix == active_pick, fallback_bg, self.mention.glide.row_probe(choice.key()),
                     cx.listener(move |this, hovered: &bool, _, cx| if *hovered { this.hover_mention(ix, cx); }),
                     cx.listener(move |this, _, window, cx| this.pick_model(picked.clone(), window, cx))));
-                child_ixs.push(placed);
-                placed += 1;
             }
         }
-        if let Some(text) = self.model_note(models > 0, total == 0, cx) {
-            list = list.child(note(text));
-            placed += 1;
-        }
+        rows.extend(self.model_note(models > 0, total == 0, cx).map(note));
         // Sessões vivas
         if models == 0 || !sessions.is_empty() {
-            list = list.when(models > 0, |el| el.child(popup::separator())).child(popup::title(tr_shared("mention_sessions_heading", &[]), None));
-            placed += 1 + usize::from(models > 0);
+            if models > 0 { rows.push(popup::separator().into_any_element()); }
+            rows.push(popup::title(tr_shared("mention_sessions_heading", &[]), None).into_any_element());
         }
         if sessions.is_empty() && models == 0 {
             let msg = if loading { tr_shared("mention_sessions_loading", &[]) }
                 else if empty_query { tr_shared("mention_sessions_empty", &[]) }
                 else { tr_shared("mention_sessions_no_match", &[("query", self.mention.query.trim())]) };
-            list = list.child(note(msg));
-            placed += 1;
+            rows.push(note(msg));
         } else {
             for candidate in &sessions {
                 let (ix, picked) = (child_ixs.len(), candidate.clone());
-                child_ixs.push(placed);
-                placed += 1;
+                child_ixs.push(rows.len());
                 let key = format!("s:{}", candidate.target);
                 let probe = self.mention.glide.row_probe(key);
-                list = list.child(render_session_row(
+                rows.push(render_session_row(
                     SharedString::from(format!("mention-session-{ix}-{}", candidate.target)),
                     candidate,
                     ix == active_pick,
@@ -1024,14 +1012,13 @@ impl Hangar {
                     probe,
                     cx.listener(move |this, hovered: &bool, _, cx| if *hovered { this.hover_mention(ix, cx); }),
                     cx.listener(move |this, _, window, cx| this.pick_session_mention(picked.clone(), window, cx)),
-                ));
+                ).into_any_element());
             }
         }
         // Arquivos do projeto; a busca é por sessão, e a conversa por nascer ainda não tem uma.
         if self.selected.is_some() && (models == 0 || !files.is_empty()) {
-            list = list.child(popup::separator())
-                .child(popup::title(tr_shared("mention_files_heading", &[]), None));
-            placed += 2;
+            rows.push(popup::separator().into_any_element());
+            rows.push(popup::title(tr_shared("mention_files_heading", &[]), None).into_any_element());
             let file_note = match &self.mention.result {
                 None if empty_query => Some(tr_shared("mention_files_hint", &[])),
                 None => Some(tr("mention_loading")),
@@ -1040,16 +1027,15 @@ impl Hangar {
                 _ => None,
             };
             if let Some(text) = file_note {
-                list = list.child(note(text));
+                rows.push(note(text));
             } else {
                 for (ix, path) in files.iter().enumerate() {
                     let picked = path.clone();
                     let global_ix = child_ixs.len();
-                    child_ixs.push(placed);
-                    placed += 1;
+                    child_ixs.push(rows.len());
                     let key = format!("f:{path}");
                     let probe = self.mention.glide.row_probe(key);
-                    list = list.child(render_file_row(
+                    rows.push(render_file_row(
                         SharedString::from(format!("mention-file-{ix}-{path}")),
                         path,
                         global_ix == active_pick,
@@ -1057,12 +1043,14 @@ impl Hangar {
                         probe,
                         cx.listener(move |this, hovered: &bool, _, cx| if *hovered { this.hover_mention(global_ix, cx); }),
                         cx.listener(move |this, _, window, cx| this.pick_mention(picked.clone(), window, cx)),
-                    ));
+                    ).into_any_element());
                 }
             }
         }
-        if empty_query && self.has_agent_models(cx) { list = list.child(note(tr_shared("mention_models_hint", &[]))); }
+        if empty_query && self.has_agent_models(cx) { rows.push(note(tr_shared("mention_models_hint", &[]))); }
         *self.mention.child_ixs.borrow_mut() = child_ixs;
+        let list = div().id("session-mention-popup").relative().w_full().max_h(px(330.))
+            .overflow_y_scroll().track_scroll(&self.mention.scroll).flex().flex_col().gap(px(1.)).children(rows);
         let body = div().w(px(POPUP_WIDTH)).max_w_full().flex().flex_col().p(px(popup::INSET))
             .child(list)
             .child(render_popup_footer(&offline));
