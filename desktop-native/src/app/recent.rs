@@ -20,6 +20,8 @@ pub(super) struct ArchiveEntry {
     #[serde(default)] pub(super) conta: String,
     #[serde(default)] pub(super) provider: String,
     pub(super) codex_account: Option<String>,
+    /// O nome da sessão que fechou com esta conversa, quando o servidor o guardou.
+    #[serde(default)] pub(super) name: Option<String>,
 }
 
 impl ArchiveEntry {
@@ -142,7 +144,7 @@ impl Hangar {
     }
 
     /// Clicar numa fechada: a sessão aberta sai, a área principal mostra o histórico dela com o compositor.
-    fn open_closed(&mut self, entry: ArchiveEntry, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_closed(&mut self, entry: ArchiveEntry, window: &mut Window, cx: &mut Context<Self>) {
         if self.recents.sending { return; }
         let Some(api) = self.api.clone() else { return };
         self.stash_view_draft(cx);

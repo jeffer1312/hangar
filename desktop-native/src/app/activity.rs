@@ -1392,6 +1392,7 @@ pub(super) struct ActivityState {
     /// O laço da gaveta Agentes aberta está de pé.
     drawer_watched: bool,
     tabs: Vec<SubagentTab>,
+    linked: Option<LinkedTab>,
     active_tab: Option<u64>,
     tab_seq: u64,
     pending_tab: Option<(Option<String>, String)>,
@@ -1401,6 +1402,10 @@ pub(super) struct ActivityState {
 
 struct SubagentTab { id: u64, agent_id: String, title: String, view: Entity<ActivityPanel>, previous: Option<u64> }
 
+/// A aba com a conversa de um subagente do Hangar, uma por vez: abrir outro toma o lugar. O `id` sai da mesma conta das
+/// outras abas, e `active_tab` diz qual está à vista.
+struct LinkedTab { id: u64, target: super::sidebar::Target, previous: Option<u64> }
+
 fn tab_after_close(active: Option<u64>, closed: u64, previous: Option<u64>, remaining: &[u64]) -> Option<u64> {
     if active != Some(closed) { return active; }
     previous.filter(|id| remaining.contains(id))
@@ -1409,7 +1414,7 @@ fn tab_after_close(active: Option<u64>, closed: u64, previous: Option<u64>, rema
 impl ActivityState {
     pub fn new(cx: &mut App) -> Self {
         Self { view: cx.new(ActivityPanel::new), count: 0, count_seq: 0, count_busy: false, count_loaded: false, count_failed: false, count_again: false, native_ids: HashSet::new(), subs: Vec::new(), count_timer: None, drawer_watched: false,
-            tabs: Vec::new(), active_tab: None, tab_seq: 0, pending_tab: None, tab_error: None,
+            tabs: Vec::new(), linked: None, active_tab: None, tab_seq: 0, pending_tab: None, tab_error: None,
             tab_scroll: ScrollHandle::new() }
     }
 }
@@ -1489,7 +1494,42 @@ impl Hangar {
     pub(super) fn subagent_tab_shown(&self) -> Option<u64> { self.act.active_tab }
 
     /// Volta à aba de subagente `id`, se ela ainda está aberta.
-    pub(super) fn reopen_subagent_tab(&mut self, id: u64, cx: &mut Context<Self>) { self.select_agent_tab(id, cx); }
+    pub(super) fn reopen_subagent_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        match self.act.linked.as_ref().filter(|tab| tab.id == id).map(|tab| tab.target.clone()) {
+            Some(target) => self.show_linked_tab(target, cx),
+            None => self.select_agent_tab(id, cx),
+        }
+    }
+
+    /// O subagente do Hangar que tem aba, à vista ou não.
+    pub(super) fn linked_tab(&self) -> Option<&super::sidebar::Target> { self.act.linked.as_ref().map(|tab| &tab.target) }
+
+    /// O da aba à vista no painel aberto.
+    pub(super) fn linked_tab_shown(&self) -> Option<&super::sidebar::Target> {
+        self.act.linked.as_ref().filter(|tab| self.side.open && self.act.active_tab == Some(tab.id)).map(|tab| &tab.target)
+    }
+
+    /// Abre o painel na aba da conversa de `target`.
+    pub(super) fn show_linked_tab(&mut self, target: super::sidebar::Target, cx: &mut Context<Self>) {
+        (self.side.open, self.side.menu) = (true, false);
+        (self.act.pending_tab, self.act.tab_error) = (None, None);
+        if self.linked_tab() != Some(&target) {
+            self.act.tab_seq += 1;
+            let previous = self.act.active_tab.filter(|open| self.act.tabs.iter().any(|tab| tab.id == *open));
+            self.act.linked = Some(LinkedTab { id: self.act.tab_seq, target, previous });
+        }
+        self.act.active_tab = self.act.linked.as_ref().map(|tab| tab.id);
+        self.sync_activity(cx);
+        cx.notify();
+    }
+
+    fn close_linked_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_subagent_field(window, cx);
+        let Some(tab) = self.act.linked.take() else { return };
+        self.act.active_tab = tab_after_close(self.act.active_tab, tab.id, tab.previous, &self.act.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+        self.sync_activity(cx);
+        cx.notify();
+    }
 
     /// A aba lembrada desta sessão, se ela tem o que mostrar nela; senão, Contexto.
     pub(super) fn side_tab(&self) -> SideTab {
@@ -1520,6 +1560,8 @@ impl Hangar {
     pub(super) fn sync_activity(&mut self, cx: &mut Context<Self>) {
         let key = self.selected_key();
         if !self.side.open { self.act.pending_tab = None; }
+        // Fora da vista a conversa ao lado solta o stream; o rascunho dela fica, e a aba a religa quando volta.
+        if !self.in_tab_preview && self.subagent_beside() && self.beside_target() != self.linked_tab_shown() { self.close_tab_preview(cx); }
         let target = key.filter(|_| self.side.open && !self.side_menu_shown() && self.side_tab() == SideTab::Activity).zip(self.activity_link());
         let servers = self.selected.as_ref().map(|s| s.plugin_tool_servers.clone()).unwrap_or_default();
         let (activity, processes) = (&self.conversation.activity, &self.chat.state.shells);
@@ -1577,6 +1619,7 @@ impl Hangar {
     /// Sessão nova: a conta recomeça e o pedido em voo da anterior é descartado.
     pub(super) fn reset_subagent_count(&mut self) {
         self.act.tabs.clear();
+        self.act.linked = None;
         self.act.active_tab = None;
         self.act.pending_tab = None;
         self.act.tab_error = None;
@@ -1857,7 +1900,7 @@ impl Hangar {
     fn close_agent_tab(&mut self, id: u64, cx: &mut Context<Self>) {
         let previous = self.act.tabs.iter().find(|t| t.id == id).and_then(|t| t.previous);
         self.act.tabs.retain(|t| t.id != id);
-        self.act.active_tab = tab_after_close(self.act.active_tab, id, previous, &self.act.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+        self.act.active_tab = tab_after_close(self.act.active_tab, id, previous, &self.act.tabs.iter().map(|t| t.id).chain(self.act.linked.as_ref().map(|t| t.id)).collect::<Vec<_>>());
         if let Some(index) = self.act.tabs.iter().position(|t| Some(t.id) == self.act.active_tab) { self.act.tab_scroll.scroll_to_item(index); }
         self.act.pending_tab = None;
         self.sync_activity(cx);
@@ -1985,7 +2028,20 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.close_ports(cx); }));
                 el.child(tab("side-tab-ports", tr("ports_title"), SideTab::Ports, Some(close.into_any_element()), cx))
             })
+            .children(self.render_linked_tab(cx))
             .into_any_element()
+    }
+
+    /// A aba do subagente do Hangar na fileira das outras: ela é uma conversa, não uma ferramenta do painel.
+    fn render_linked_tab(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = self.linked_tab()?.clone();
+        let (provider, title) = self.linked_tab_face()?;
+        let selected = self.linked_tab_shown().is_some();
+        let label = tr_shared("subagent_close_tab", &[]);
+        let close = Button::new("side-tab-subagent-close").ghost().xsmall().icon(TAB_CROSS).tooltip(label.clone()).accessibility_label(format!("{label}: {title}"))
+            .on_click(cx.listener(|this, _, window, cx| { cx.stop_propagation(); this.close_linked_tab(window, cx); }));
+        Some(side_tab_slot(selected, side_tab_led("side-tab-subagent", Some(chrome::provider_glyph(&provider, 16.).into_any_element()), title, selected, Some(close.into_any_element()), cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.show_linked_tab(target.clone(), cx)))).max_w(px(190.)).into_any_element())
     }
 
     /// "Em segundo plano · N": agentes, subagentes e comandos ainda rodando.
@@ -2021,7 +2077,16 @@ impl Hangar {
 
 /// O botão de uma aba do painel; quem chama põe o clique. `extra` vem depois do rótulo (selo, ×).
 pub(crate) fn side_tab_button(id: &'static str, label: String, selected: bool, extra: Option<AnyElement>, cx: &App) -> Button {
+    side_tab_led(id, None, label, selected, extra, cx)
+}
+
+/// A mesma aba com uma marca antes do rótulo.
+fn side_tab_led(id: &'static str, lead: Option<AnyElement>, label: String, selected: bool, extra: Option<AnyElement>, cx: &App) -> Button {
     let text = div().min_w_0().truncate().text_size(px(12.)).child(label.clone());
+    let text = match lead {
+        Some(lead) => div().min_w_0().flex().items_center().gap(px(6.)).child(lead).child(text),
+        None => text,
+    };
     // O × mora dentro do botão da aba, como o das abas de subagente: o clique dele para ali e não escolhe a aba.
     let body = match extra {
         Some(extra) => div().min_w_0().flex().items_center().gap(px(2.)).child(text).child(extra).into_any_element(),

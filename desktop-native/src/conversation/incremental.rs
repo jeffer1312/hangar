@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use serde_json::Value;
 use super::{Activity, ActivityTask, AgentBatches, AgentRun, Item, ShellRun, Task, TaskStatus, Tool, View,
-    active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_page_call, is_task_call, joins_thinking, loose_id,
+    active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_linked_call, is_task_call, joins_thinking, loose_id,
     task_status, tool_key, whole_list, word_after, shown_agent_id, agent_run, codex_agent_identity,
-    is_codex_agent_spawn, is_codex_agent_followup, GROUP_MIN};
+    is_codex_agent_spawn, is_codex_agent_followup, opens_card, GROUP_MIN};
 use crate::api::dto::{ChatEvent, ChatEventExt as _};
 
 /// A região anterior a `from` conserva linhas e conteúdo, não apenas os eventos.
@@ -23,6 +23,8 @@ pub struct Incremental {
     pub orphans: HashSet<usize>,
     pub activity: Activity,
     pub pinned: HashSet<usize>,
+    /// Chamadas que pediram um subagente do Hangar, guardadas para o painel não varrer a conversa a cada desenho.
+    linked: Vec<usize>,
     batches: AgentBatches,
     /// Lotes (pela primeira chamada) com alguém rodando.
     held: HashSet<usize>,
@@ -107,6 +109,11 @@ impl Incremental {
     /// Nenhuma mensagem veio depois da chamada, nem uma escondida, que também abre ou fecha o turno.
     pub fn nothing_said_after(&self, call: usize) -> bool { self.last_spoken.is_none_or(|last| call > last) }
 
+    /// Os subagentes do Hangar abertos nesta conversa, na ordem.
+    pub fn linked_calls(&self, events: &[ChatEvent]) -> Vec<super::LinkedCall> {
+        self.linked.iter().filter_map(|&call| super::linked_call(events, Tool { call, result: self.paired.get(&call).copied() })).collect()
+    }
+
     /// Os lotes inteiros das chamadas `calls`, na ordem em que foram lançados: cada chamada com a primeira do lote dela.
     pub fn agents_beside(&self, calls: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
         let lots: HashSet<usize> = calls.filter_map(|call| self.batches.first.get(&call).copied()).collect();
@@ -162,6 +169,7 @@ impl Incremental {
                 self.frontier = i + 1;
             }
             if event.kind == "tool_use" {
+                if is_linked_call(event) { self.linked.push(i); }
                 if let Some(key) = tool_key(event) { self.open.entry(key.to_owned()).or_default().push_back(i); }
                 if is_task_call(event.tool_name.as_deref()) {
                     self.first_task.get_or_insert_with(|| format!("tasks-{}", event.id));
@@ -295,15 +303,14 @@ impl Incremental {
                     tasks_at = Some((items.len(), i));
                     continue;
                 }
-                "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) => { thinking.push(i); continue; }
+                "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) && !is_linked_call(event) => { thinking.push(i); continue; }
                 _ => {}
             }
             if self.hidden[i] { continue; }
             flush_thinking(&mut thinking, &mut items);
             if event.kind == "tool_use" {
                 let tool = Tool { call: i, result: self.paired.get(&i).copied() };
-                // A página publicada fica fora do grupo como o subagente: ela existe para ser vista.
-                if is_agent_call(event.tool_name.as_deref()) || is_page_call(event.tool_name.as_deref()) {
+                if opens_card(events, tool) {
                     flush_run(&mut run, &mut items);
                     if !self.batches.join(items.last_mut().map(|(_, item)| item), tool, events) { items.push((i, Item::Tool(tool))); }
                 } else { run.push(tool); }

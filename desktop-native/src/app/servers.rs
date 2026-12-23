@@ -312,14 +312,16 @@ impl Hangar {
         match update {
             RemoteUpdate::Sessions(Ok(sessions)) => {
                 let sessions = self.settings_ui.bench.split_sessions(&key, sessions).0;
-                changed = !same(list, &sessions);
+                let (sessions, moved) = self.linked.split(&key, sessions);
+                changed = moved || !same(list, &sessions);
                 gone = left_list(&list.sessions, &sessions);
+                self.linked.settle_gone(&key, &mut gone);
                 list.sessions = sessions; list.loaded = true; list.error = None; list.unreachable = false;
             }
             RemoteUpdate::Sessions(Err(error)) if ended(&error) => {
                 self.invite_ended.insert(key.clone());
                 // Convite encerrado não volta: as sessões dele saem como as fechadas.
-                gone = std::mem::take(&mut list.sessions).into_iter().map(|s| s.name).collect();
+                gone = std::mem::take(&mut list.sessions).into_iter().map(|s| s.name).chain(self.linked.forget(&key)).collect();
                 list.error = Some(tr_shared("convite_encerrado", &[]));
             }
             RemoteUpdate::Sessions(Err(error)) => { list.unreachable = error.status.is_none(); list.error = Some(Self::failure(&error)) }
@@ -338,7 +340,7 @@ impl Hangar {
                 list.live_terms.clear();
                 list.error = Some(if ended(&error) {
                     self.invite_ended.insert(key.clone());
-                    gone = std::mem::take(&mut list.sessions).into_iter().map(|s| s.name).collect();
+                    gone = std::mem::take(&mut list.sessions).into_iter().map(|s| s.name).chain(self.linked.forget(&key)).collect();
                     tr_shared("convite_encerrado", &[])
                 } else { Self::failure(&error) });
                 // Máquina fora é tentada sem parar: a mesma queda de antes não redesenha.
@@ -349,8 +351,10 @@ impl Hangar {
                     "sessions" => match read_sessions(&frame.data) {
                         Some(sessions) => {
                             let sessions = self.settings_ui.bench.split_sessions(&key, sessions).0;
-                            changed = !same(list, &sessions);
+                            let (sessions, moved) = self.linked.split(&key, sessions);
+                            changed = moved || !same(list, &sessions);
                             gone = left_list(&list.sessions, &sessions);
+                            self.linked.settle_gone(&key, &mut gone);
                             list.sessions = sessions; list.loaded = true; list.error = None; true
                         }
                         None => { list.error = Some(tr("invalid_response")); false }
@@ -428,7 +432,8 @@ impl Hangar {
     pub(super) fn open_remote(&mut self, key: &str, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_remote = None;
         let list = self.remote.get(key);
-        match list.filter(|l| l.loaded).map(|l| l.sessions.iter().find(|s| s.name == name).cloned()) {
+        match list.filter(|l| l.loaded).map(|l| l.sessions.iter().chain(self.linked.of(key)).find(|s| s.name == name).cloned()) {
+            Some(Some(session)) if session.is_subagent() => self.open_target(&super::sidebar::Target::new(key, &session.name), window, cx),
             Some(Some(session)) => {
                 if self.select_on(key, session.clone(), window, cx) { self.focus_composer_for(&session, window, cx); }
             }
@@ -497,7 +502,8 @@ impl Hangar {
         self.machine_move_follow(window, cx);
         // Lista lida sem a sessão esperada: desiste, em vez de esperar a próxima para sempre.
         if waiting && let Some((_, name)) = self.pending_remote.take() {
-            match list.into_iter().find(|s| s.name == name) {
+            match list.into_iter().chain(self.linked.of(key).to_vec()).find(|s| s.name == name) {
+                Some(session) if session.is_subagent() => self.open_target(&super::sidebar::Target::new(key, &session.name), window, cx),
                 Some(session) => {
                     if self.select_on(key, session.clone(), window, cx) { self.focus_composer_for(&session, window, cx); }
                 }
@@ -510,7 +516,7 @@ impl Hangar {
     /// Troca o servidor ativo sem diálogo, como o `selectServer` do web. A sessão aberta continua aberta, na máquina dela.
     pub(super) fn activate_server(&mut self, entry: ServerEntry, window: &mut Window, cx: &mut Context<Self>) {
         let target = norm(&entry.address);
-        self.ready_sessions = self.remote.get(&target).filter(|l| l.loaded).map(|l| self.settings_ui.bench.join_sessions(&target, l.sessions.clone()));
+        self.ready_sessions = self.remote.get(&target).filter(|l| l.loaded).map(|l| self.linked.join(&target, self.settings_ui.bench.join_sessions(&target, l.sessions.clone())));
         let draft = self.selected.is_none().then(|| self.composer.read(cx).value().to_string()).filter(|d| !d.is_empty());
         self.address.update(cx, |input, cx| input.set_value(entry.address, window, cx));
         self.token.update(cx, |input, cx| input.set_value(entry.token, window, cx));

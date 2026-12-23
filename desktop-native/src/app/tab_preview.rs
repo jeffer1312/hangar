@@ -157,6 +157,8 @@ fn wallpaper_window() -> bool {
 
 pub(super) struct TabPreview {
     embedded: bool,
+    /// A do subagente, no painel direito, com a conversa principal na tela ao mesmo tempo.
+    beside: bool,
     server: String,
     binding: SessionInfo,
     blocked: bool,
@@ -204,6 +206,24 @@ impl Hangar {
     }
 
     pub(super) fn embedded_conversation(&self) -> bool {self.tab_preview.as_ref().is_some_and(|p|p.embedded)}
+
+    pub(super) fn beside_target(&self) -> Option<&Target> { self.tab_preview.as_ref().filter(|p| p.beside).map(|p| &p.target) }
+
+    pub(super) fn subagent_beside(&self) -> bool { self.beside_target().is_some() }
+
+    /// A conversa de `target` ligada no painel direito; a que perdeu a sessão (reaberta, outra conta) liga de novo.
+    pub(super) fn ensure_beside(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_preview.as_ref().is_some_and(|p| p.beside && p.target == *target && !p.blocked) { return; }
+        // Sem conexão com a máquina ela não liga, e o desenho do painel tentaria de novo a cada quadro.
+        if self.machine_api(&target.server).is_none() { return; }
+        self.open_embedded_conversation(target.clone(), window, cx);
+        if let Some(preview) = self.tab_preview.as_mut().filter(|p| p.embedded) { preview.beside = true; }
+    }
+
+    /// A prévia é da raiz; a do painel, de uma área guardada, que só redesenha chamada.
+    fn notify_preview(&self, cx: &mut Context<Self>) {
+        if self.subagent_beside() { self.notify_areas(panes::AreaSet::SIDE, cx); } else { cx.notify(); }
+    }
 
     pub(super) fn open_embedded_conversation(&mut self,target: Target,window: &mut Window,cx: &mut Context<Self>) {
         if self.tab_preview.as_ref().is_some_and(|p|p.embedded && p.target==target && !p.blocked) {
@@ -267,7 +287,9 @@ impl Hangar {
         let mut slot = self.tab_preview.as_mut()?.slot.take()?;
         self.swap_conversation(&mut slot);
         let inside = std::mem::replace(&mut self.in_tab_preview, true);
+        let anchors = popup::anchors_beside(self.subagent_beside());
         let result = f(self, cx);
+        popup::anchors_beside(anchors);
         self.in_tab_preview = inside;
         self.swap_conversation(&mut slot);
         if let Some(preview) = self.tab_preview.as_mut() { preview.slot = Some(slot); }
@@ -288,6 +310,7 @@ impl Hangar {
         self.swap_conversation(&mut slot);
         self.tab_preview_parked = Some(slot);
         self.in_tab_preview = true;
+        popup::anchors_beside(self.subagent_beside());
         cx.defer_in(window, |this, _, _| this.leave_tab_preview_event());
     }
 
@@ -296,6 +319,7 @@ impl Hangar {
         let Some(mut parked) = self.tab_preview_parked.take() else { return; };
         self.swap_conversation(&mut parked);
         self.in_tab_preview = false;
+        popup::anchors_beside(false);
         // A prévia pode ter fechado no meio do evento: o pacote dela vai junto.
         if let Some(preview) = self.tab_preview.as_mut() { preview.slot = Some(parked); }
     }
@@ -482,7 +506,7 @@ impl Hangar {
             cx.background_executor().timer(POLL_EVERY).await;
         });
         self.tab_preview = Some(TabPreview {
-            embedded:false,
+            embedded:false, beside:false,
             server,
             binding, blocked:false,
             history_epoch:0,
@@ -584,7 +608,7 @@ impl Hangar {
             TabPreviewReply::History(seq, epoch, result) => (seq, epoch, result),
             TabPreviewReply::Live(seq,update)=> {
                 if self.tab_preview.as_ref().is_none_or(|p|p.seq!=seq) {return;}
-                if !self.validate_preview_binding() { cx.notify(); return; }
+                if !self.validate_preview_binding() { self.notify_preview(cx); return; }
                 match update {
                     Update::Online=>{
                         let installed=self.with_tab_preview_slot(cx,|this,_|{this.chat_online=true;this.chat.new_connection();this.history_installed}).unwrap_or(false);
@@ -613,7 +637,7 @@ impl Hangar {
                         }
                     }
                 }
-                cx.notify();return;
+                self.notify_preview(cx);return;
             }
             TabPreviewReply::Wallpaper(result) => {
                 self.tab_preview_wallpaper_loading = false;
@@ -629,7 +653,7 @@ impl Hangar {
                 return;
             }
         };
-        if !self.validate_preview_binding() { cx.notify(); return; }
+        if !self.validate_preview_binding() { self.notify_preview(cx); return; }
         let Some(target) = self.tab_preview.as_ref().map(|p| p.target.clone()) else { return; };
         let session = self.target_session(&target).cloned();
         let Some(preview) = self.tab_preview.as_mut() else { return; };
@@ -675,7 +699,7 @@ impl Hangar {
             }
             Err(error) => (preview.error, preview.loaded) = (Some(Self::fetch_failure(&error)), true),
         }
-        cx.notify();
+        self.notify_preview(cx);
     }
 
     /// A Aparência mudou o desenho das linhas: refaz as da prévia e remede todas, como a principal.
@@ -738,7 +762,9 @@ impl Hangar {
             .capture_any_mouse_up(cx.listener(|this,_,window,cx|this.enter_tab_preview_event(window,cx)))
             .capture_key_down(cx.listener(|this,event: &KeyDownEvent,window,cx| {
                 if event.keystroke.key=="escape" && !this.tab_preview_owns_popup(cx) {
-                    if this.embedded_conversation() {this.mission.conversation=false;} else {this.close_tab_preview(cx);}
+                    if !this.leave_subagent_field(window,cx) {
+                        if this.embedded_conversation() {this.mission.conversation=false;} else {this.close_tab_preview(cx);}
+                    }
                     cx.stop_propagation();cx.notify();return;
                 }
                 if let Some(preview)=this.tab_preview.as_mut() {preview.engaged=true;}

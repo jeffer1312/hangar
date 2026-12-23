@@ -137,6 +137,7 @@ struct MentionSync {
 /// Um item selecionável no popup `@` unificado das sessões normais.
 #[derive(Clone)]
 enum SessionPopupItem {
+    Model(super::model_mention::Choice),
     Session(SessionCandidate),
     File(String),
 }
@@ -152,11 +153,18 @@ pub(super) struct Mention {
     pick: usize,
     scroll: ScrollHandle,
     glide: HighlightGlide,
+    /// Onde cada item escolhível está entre os filhos da lista desenhada, para a rolagem.
+    child_ixs: RefCell<Vec<usize>>,
+    pub(super) groups: super::model_mention::GroupsMemo,
     #[cfg(debug_assertions)]
     pub(super) preview_candidates: Option<Vec<SessionCandidate>>,
 }
 
 impl Mention {
+    pub(super) fn query(&self) -> &str { &self.query }
+
+    pub(super) fn range(&self) -> Option<Range<usize>> { self.range.clone() }
+
     pub fn close(&mut self) {
         self.serial += 1;
         self.range = None;
@@ -308,7 +316,7 @@ fn mention_query_in_rope(rope: &Rope, selected: &Range<usize>) -> Option<(Range<
 }
 
 /// Normaliza caixa e acentos mais comuns do português para busca tolerante.
-fn fold_text(value: &str) -> String {
+pub(super) fn fold_text(value: &str) -> String {
     value.chars().map(|c| match c.to_lowercase().next().unwrap_or(c) {
         'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
         'é' | 'è' | 'ê' | 'ë' => 'e',
@@ -571,7 +579,7 @@ fn split_file_path(path: &str) -> (Option<&str>, &str) {
 }
 
 /// Tecla discreta no rodapé ou na ponta da linha ativa (estilo Raycast).
-fn mention_kbd(keys: &'static str) -> Div {
+pub(super) fn mention_kbd(keys: &'static str) -> Div {
     div().flex_none().h(px(18.)).px(px(5.)).rounded(px(5.))
         .bg(theme::inset()).border_1().border_color(theme::border())
         .flex().items_center().justify_center()
@@ -735,7 +743,7 @@ impl Hangar {
             // Sessão remota precisa da identidade da máquina para montar `servidor::nome`.
             if !is_host && machine_id.is_none() { continue; }
             for s in sessions {
-                if s.state == "dead" || s.outside.is_some() { continue; }
+                if s.state == "dead" || s.outside.is_some() || s.subagent { continue; }
                 if is_host && exclude_name == Some(s.name.as_str()) { continue; }
                 let target = if is_host {
                     s.name.clone()
@@ -816,19 +824,24 @@ impl Hangar {
 
     fn session_popup_list(&self, cx: &App) -> Vec<SessionPopupItem> {
         let (sessions, _, _, files) = self.session_mention_items(cx);
-        sessions.into_iter().map(SessionPopupItem::Session)
+        self.model_groups(cx).iter().flat_map(|group| group.rows.iter().cloned().map(SessionPopupItem::Model)).collect::<Vec<_>>().into_iter()
+            .chain(sessions.into_iter().map(SessionPopupItem::Session))
             .chain(files.into_iter().map(SessionPopupItem::File))
             .collect()
     }
 
     pub(super) fn refresh_mention(&mut self, cx: &mut Context<Self>) {
         let key = self.composer_key();
-        // Reconcilia chips de sessão na bandeja caso o usuário tenha apagado o `@token` do texto.
-        if let Some(key) = key.clone() {
-            let text = self.composer.read(cx).value().to_string();
-            if self.reconcile_session_refs(&key, &text) {
-                self.redraw(panes::Area::Bottom, cx);
+        // Menção apagada do texto sai da bandeja. Com o envio em voo o campo está vazio e a bandeja espera a resposta dele,
+        // para a falha devolver o texto com as menções.
+        if let Some(key) = &key {
+            if !self.delivery.pending(key) && !self.uploading.contains_key(key) {
+                let text = self.composer.read(cx).value().to_string();
+                if self.reconcile_mention_refs(key, &text) {
+                    self.redraw(panes::Area::Bottom, cx);
+                }
             }
+            self.sync_model_tags(key, cx);
         }
         let token = {
             let input = self.composer.read(cx);
@@ -838,6 +851,7 @@ impl Hangar {
         let chosen_tokens = key.as_ref().map(|k| self.session_ref_tokens(k)).unwrap_or_default();
         let token = token.filter(|(_, q)| !chosen_tokens.iter().any(|(tok, _)| tok.strip_prefix('@') == Some(q.as_str())));
         let has_target = token.is_some() && key.is_some() && (self.open_api.is_some() || self.api.is_some());
+        if has_target { self.ensure_agent_models(cx); }
         let sync = self.mention.sync_token(self.connection, self.selection, token, has_target);
         if sync.redraw {
             self.redraw(panes::Area::Bottom, cx);
@@ -870,18 +884,13 @@ impl Hangar {
 
     pub(super) fn move_mention(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
         if !self.mention_is_open(cx) { return false; }
-        let (sessions, _, _, files) = self.session_mention_items(cx);
-        let total = sessions.len() + files.len();
+        let total = self.session_popup_list(cx).len();
         if total > 0 {
             let cur = self.mention.pick.min(total - 1);
             let next = (cur as isize + step).rem_euclid(total as isize) as usize;
             self.mention.pick = next;
-            let child_ix = if next < sessions.len() {
-                3 + next
-            } else {
-                5 + sessions.len().max(1) + (next - sessions.len())
-            };
-            self.mention.scroll.scroll_to_item(child_ix);
+            let child_ix = self.mention.child_ixs.borrow().get(next).copied();
+            if let Some(child_ix) = child_ix { self.mention.scroll.scroll_to_item(child_ix); }
         }
         self.redraw(panes::Area::Bottom, cx);
         true
@@ -893,6 +902,7 @@ impl Hangar {
         if !items.is_empty() {
             let ix = self.mention.pick.min(items.len() - 1);
             match items[ix].clone() {
+                SessionPopupItem::Model(choice) => self.pick_model(choice, window, cx),
                 SessionPopupItem::Session(candidate) => self.pick_session_mention(candidate, window, cx),
                 SessionPopupItem::File(path) => self.pick_mention(path, window, cx),
             }
@@ -904,6 +914,11 @@ impl Hangar {
         if !self.mention_is_open(cx) { return; }
         let range = self.mention.range.clone().unwrap();
         self.replace_composer(range, at_mention(&path), window, cx);
+        self.settle_mention(cx);
+    }
+
+    /// O escolhido já está no texto: a lista fecha e não reabre no mesmo lugar.
+    pub(super) fn settle_mention(&mut self, cx: &mut Context<Self>) {
         self.mention.snapshot = self.mention_token_snapshot(cx);
         self.mention.close();
         self.redraw(panes::Area::Bottom, cx);
@@ -927,10 +942,7 @@ impl Hangar {
                 comment: String::new(),
             }, cx);
         }
-        self.mention.snapshot = self.mention_token_snapshot(cx);
-        self.mention.close();
-        self.redraw(panes::Area::Bottom, cx);
-        self.tour_event(crate::tour::TourEvent::ContextAdded, cx);
+        self.settle_mention(cx);
     }
 
     fn hover_mention(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -943,35 +955,65 @@ impl Hangar {
     pub(super) fn render_mentions(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.mention_is_open(cx) { return None; }
         let (sessions, offline, loading, files) = self.session_mention_items(cx);
-        let total = sessions.len() + files.len();
+        let groups = self.model_groups(cx);
+        let models: usize = groups.iter().map(|group| group.rows.len()).sum();
+        let total = models + sessions.len() + files.len();
         let active_pick = if total > 0 { self.mention.pick.min(total - 1) } else { 0 };
         let empty_query = self.mention.query.trim().is_empty();
-        let active_key = if active_pick < sessions.len() {
-            Some(format!("s:{}", sessions[active_pick].target))
+        let active_key = if active_pick < models {
+            groups.iter().flat_map(|group| &group.rows).nth(active_pick).map(super::model_mention::Choice::key)
+        } else if active_pick < models + sessions.len() {
+            Some(format!("s:{}", sessions[active_pick - models].target))
         } else {
-            files.get(active_pick.saturating_sub(sessions.len())).map(|p| format!("f:{p}"))
+            files.get(active_pick.saturating_sub(models + sessions.len())).map(|p| format!("f:{p}"))
         };
         let glide = active_key.as_deref().and_then(|key| self.mention.glide.resolve(key, window, cx));
         let fallback_bg = glide.is_none();
         let enter_t = motion::enter("session-mention-popup-in", motion::MENU_IN, window, cx);
         let mut list = div().id("session-mention-popup").relative().w_full().max_h(px(330.))
             .overflow_y_scroll().track_scroll(&self.mention.scroll).flex().flex_col().gap(px(1.))
-            // Filhos fixos 0 (sonda), 1 (fundo deslizante) e 2 (título): os índices de `scroll_to_item` são determinísticos.
             .child(self.mention.glide.container_probe())
             .child(match glide {
                 Some((y, h)) => render_glide_backdrop(y, h).into_any_element(),
                 None => div().absolute().size_0().into_any_element(),
             });
-        // Seção 1: Sessões vivas
-        list = list.child(popup::title(tr_shared("mention_sessions_heading", &[]), None));
-        if sessions.is_empty() {
+        // Filhos já postos na lista: a sonda e o fundo deslizante.
+        let mut placed = 2;
+        let mut child_ixs = Vec::with_capacity(total);
+        let note = |text: String| div().px(px(8.)).py(px(6.)).text_xs().text_color(theme::muted()).child(text);
+        // Modelos primeiro: só aparecem quando a busca casa com um. As outras seções, então, só com resultado.
+        for group in groups.iter() {
+            list = list.child(super::model_mention::render_group_title(&group.name));
+            placed += 1;
+            for choice in &group.rows {
+                let (ix, picked) = (child_ixs.len(), choice.clone());
+                list = list.child(super::model_mention::render_row(choice, ix == active_pick, fallback_bg, self.mention.glide.row_probe(choice.key()),
+                    cx.listener(move |this, hovered: &bool, _, cx| if *hovered { this.hover_mention(ix, cx); }),
+                    cx.listener(move |this, _, window, cx| this.pick_model(picked.clone(), window, cx))));
+                child_ixs.push(placed);
+                placed += 1;
+            }
+        }
+        if let Some(text) = self.model_note(models > 0, total == 0, cx) {
+            list = list.child(note(text));
+            placed += 1;
+        }
+        // Sessões vivas
+        if models == 0 || !sessions.is_empty() {
+            list = list.when(models > 0, |el| el.child(popup::separator())).child(popup::title(tr_shared("mention_sessions_heading", &[]), None));
+            placed += 1 + usize::from(models > 0);
+        }
+        if sessions.is_empty() && models == 0 {
             let msg = if loading { tr_shared("mention_sessions_loading", &[]) }
                 else if empty_query { tr_shared("mention_sessions_empty", &[]) }
                 else { tr_shared("mention_sessions_no_match", &[("query", self.mention.query.trim())]) };
-            list = list.child(div().px(px(8.)).py(px(6.)).text_xs().text_color(theme::muted()).child(msg));
+            list = list.child(note(msg));
+            placed += 1;
         } else {
-            for (ix, candidate) in sessions.iter().enumerate() {
-                let picked = candidate.clone();
+            for candidate in &sessions {
+                let (ix, picked) = (child_ixs.len(), candidate.clone());
+                child_ixs.push(placed);
+                placed += 1;
                 let key = format!("s:{}", candidate.target);
                 let probe = self.mention.glide.row_probe(key);
                 list = list.child(render_session_row(
@@ -985,10 +1027,11 @@ impl Hangar {
                 ));
             }
         }
-        // Seção 2: Arquivos do projeto; a busca é por sessão, e a conversa por nascer ainda não tem uma.
-        if self.selected.is_some() {
+        // Arquivos do projeto; a busca é por sessão, e a conversa por nascer ainda não tem uma.
+        if self.selected.is_some() && (models == 0 || !files.is_empty()) {
             list = list.child(popup::separator())
                 .child(popup::title(tr_shared("mention_files_heading", &[]), None));
+            placed += 2;
             let file_note = match &self.mention.result {
                 None if empty_query => Some(tr_shared("mention_files_hint", &[])),
                 None => Some(tr("mention_loading")),
@@ -996,12 +1039,14 @@ impl Hangar {
                 Some(Ok(paths)) if paths.is_empty() => Some(tr("mention_empty")),
                 _ => None,
             };
-            if let Some(note) = file_note {
-                list = list.child(div().px(px(8.)).py(px(6.)).text_xs().text_color(theme::muted()).child(note));
+            if let Some(text) = file_note {
+                list = list.child(note(text));
             } else {
                 for (ix, path) in files.iter().enumerate() {
                     let picked = path.clone();
-                    let global_ix = sessions.len() + ix;
+                    let global_ix = child_ixs.len();
+                    child_ixs.push(placed);
+                    placed += 1;
                     let key = format!("f:{path}");
                     let probe = self.mention.glide.row_probe(key);
                     list = list.child(render_file_row(
@@ -1016,6 +1061,8 @@ impl Hangar {
                 }
             }
         }
+        if empty_query && self.has_agent_models(cx) { list = list.child(note(tr_shared("mention_models_hint", &[]))); }
+        *self.mention.child_ixs.borrow_mut() = child_ixs;
         let body = div().w(px(POPUP_WIDTH)).max_w_full().flex().flex_col().p(px(popup::INSET))
             .child(list)
             .child(render_popup_footer(&offline));

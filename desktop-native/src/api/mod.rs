@@ -1,3 +1,4 @@
+mod agent_models;
 pub mod dto;
 pub mod bench;
 pub mod download;

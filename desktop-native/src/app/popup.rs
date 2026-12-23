@@ -11,7 +11,14 @@ use super::panes::{Area, AreaSet};
 thread_local! {
     // ponytail: uma janela só; com várias, o id do gatilho precisaria levar a janela.
     static ANCHORS: RefCell<Anchors> = RefCell::default();
+    static BESIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// Com a conversa do subagente no lugar da principal, as peças dela gravam e leem âncoras próprias: os dois compositores
+/// estão na tela, com os mesmos ids. Devolve o valor de antes.
+pub(super) fn anchors_beside(on: bool) -> bool { BESIDE.replace(on) }
+
+fn anchor_id(id: SharedString) -> SharedString { if BESIDE.get() { format!("beside/{id}").into() } else { id } }
 
 /// Quem desenhou a âncora: uma área guardada (`panes`) ou, com `None`, a raiz (diálogos, camadas e o que vai em
 /// `deferred`, pintado fora do desenho da área).
@@ -83,7 +90,7 @@ impl Anchors {
 /// Guarda onde `el` foi desenhado, para o painel (ou o balão do tour) preso a `id` abrir ali. Vale do quadro seguinte
 /// em diante, enquanto quem o desenhou não redesenhar sem ele.
 pub(crate) fn anchor<E: ParentElement>(el: E, id: impl Into<SharedString>) -> E {
-    let id = id.into();
+    let id = anchor_id(id.into());
     el.child(canvas(move |bounds, window, _| {
         // A raiz lê a posição antes deste prepaint: mudou, desenha mais um quadro para o painel acompanhar.
         let moved = ANCHORS.with(|a| {
@@ -98,10 +105,12 @@ pub(crate) fn anchor<E: ParentElement>(el: E, id: impl Into<SharedString>) -> E 
 
 /// A posição do quadro anterior; `None` se a peça não está na tela.
 pub(crate) fn anchor_bounds(id: &str) -> Option<Bounds<Pixels>> {
+    let id = anchor_id(SharedString::from(id.to_owned()));
     ANCHORS.with(|a| {
         let mut a = a.borrow_mut();
-        if !a.read.contains(id) { a.read.insert(SharedString::from(id.to_owned())); }
-        a.valid(id)
+        let bounds = a.valid(&id);
+        a.read.insert(id);
+        bounds
     })
 }
 
@@ -115,7 +124,10 @@ pub(crate) fn frame_height(suffix: &str) -> Option<f32> {
 
 /// A mesma posição, sem virar leitor: para varrer candidatas (as linhas da lista) sem que mexer em cada uma redesenhe
 /// a janela. A escolhida passa depois por `anchor_bounds`.
-pub(crate) fn anchor_peek(id: &str) -> Option<Bounds<Pixels>> { ANCHORS.with(|a| a.borrow().valid(id)) }
+pub(crate) fn anchor_peek(id: &str) -> Option<Bounds<Pixels>> {
+    let id = anchor_id(SharedString::from(id.to_owned()));
+    ANCHORS.with(|a| a.borrow().valid(&id))
+}
 
 /// Um quadro da raiz: as leituras do quadro anterior saem na entrada; a geração da raiz sobe na saída, depois de a
 /// raiz ler as posições do quadro anterior e antes de as âncoras dela gravarem as deste.
@@ -485,7 +497,7 @@ pub(super) fn skeleton(id: &str, rows: usize) -> Div {
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
-    use super::{ANCHORS, Anchors, Area, Presence, anchor_bounds, anchor_peek, centered_top, px, vertical_room};
+    use super::{ANCHORS, Anchors, Area, Presence, anchor_bounds, anchor_peek, anchors_beside, centered_top, px, vertical_room};
     use crate::motion;
     use gpui_kit::{Bounds, Pixels, point, size};
 
@@ -604,6 +616,15 @@ mod tests {
         assert!(ANCHORS.with(|a| !a.borrow().read.contains("row")), "a varredura não pede outro quadro");
         assert_eq!(anchor_bounds("row"), Some(at(1.)));
         assert!(ANCHORS.with(|a| a.borrow().read.contains("row")));
+    }
+
+    #[test]
+    fn the_conversation_beside_never_reads_the_anchor_of_the_main_one() {
+        ANCHORS.with(|a| a.borrow_mut().record("composer".into(), at(1.), None, 0));
+        assert!(!anchors_beside(true));
+        assert_eq!(anchor_peek("composer"), None);
+        assert!(anchors_beside(false));
+        assert_eq!(anchor_peek("composer"), Some(at(1.)));
     }
 
     #[test]

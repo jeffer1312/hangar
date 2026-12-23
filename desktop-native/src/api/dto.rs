@@ -222,6 +222,8 @@ pub struct SessionInfo {
     #[serde(default)] pub current_tool: Option<CurrentTool>,
     /// Sessão que abriu esta como filha ligada; o servidor só manda se ela está em `pair_peers`.
     #[serde(default)] pub linked_by: Option<String>,
+    /// Filha ligada fora da lista de sessões, vista só de dentro da conversa do pai; ler por `is_subagent`.
+    #[serde(default)] pub subagent: bool,
     /// Pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta, sem `linked_by`.
     #[serde(default)] pub orphaned_from: Option<String>,
     /// O dono desligou o continuar sozinho depois de queda passageira nesta sessão.
@@ -371,6 +373,8 @@ impl SessionInfo {
     /// Esperando a pessoa: pergunta aberta, perguntas pendentes ou opções em letras na resposta final.
     pub fn waits_for_user(&self) -> bool { self.shown_state() == "awaiting_input" || self.pending_questions > 0 }
     pub fn peers(&self) -> &[String] { self.pair_peers.as_deref().unwrap_or_default() }
+    /// Fora de toda lista de sessões. Sem pai ela volta: sem ninguém para mostrá-la, sumiria.
+    pub fn is_subagent(&self) -> bool { self.subagent && self.linked_by.as_deref().is_some_and(|parent| !parent.is_empty()) }
     /// O orquestrador sem LLM: tem linha do tempo, mas não recebe mensagem, nome novo, fechar nem interromper.
     pub fn orq(&self) -> bool { self.provider == "orq" }
     /// Tem compositor: a linha `orq` lê a linha do tempo, mas ninguém escreve nela.

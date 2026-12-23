@@ -1,0 +1,499 @@
+//! Subagentes do Hangar: filhas ligadas que ficam fora de toda lista de sessões. Saem da lista na chegada, moram aqui e
+//! aparecem só de dentro da conversa de quem as abriu: a linha no ponto da chamada, a aba ao lado e a seção do Contexto.
+use super::{agent_group::{GROUP_MAX_W, TIME_W, ending_text, line_button}, panes::Area, sidebar::Target, *};
+use crate::conversation::LinkedCall;
+
+const ROW: f32 = 40.;
+const MARK: f32 = 9.;
+/// A lista da máquina chega depois da resposta da chamada: até esse prazo, sem linha ainda é "abrindo", não "encerrado".
+const LIST_DELAY: f64 = 20.;
+/// Parada e sem resposta nenhuma logo depois de abrir, a sessão ainda não recebeu o pedido.
+const START_DELAY: f64 = 120.;
+
+/// Os subagentes de cada máquina, fora de `sessions` e de `remote`: quem lista ou conta sessões não os vê.
+#[derive(Default)]
+pub(super) struct LinkedSubagents {
+    rows: HashMap<String, Vec<SessionInfo>>,
+    /// Os que saíram desde o último `settle_gone`, por máquina.
+    left: HashMap<String, Vec<String>>,
+    /// Começo do trabalho de agora; o primeiro conta do pedido que abriu.
+    turns: HashMap<Target, f64>,
+    moved: bool,
+}
+
+impl LinkedSubagents {
+    pub(super) fn of(&self, server: &str) -> &[SessionInfo] { self.rows.get(&servers::norm(server)).map_or(&[][..], Vec::as_slice) }
+
+    /// Tira os subagentes da lista de `server` (chave da máquina) e guarda; o segundo valor diz se eles mudaram.
+    pub(super) fn split(&mut self, server: &str, sessions: Vec<SessionInfo>) -> (Vec<SessionInfo>, bool) {
+        let (rows, mut rest): (Vec<_>, Vec<_>) = sessions.into_iter().partition(SessionInfo::is_subagent);
+        let before = self.rows.remove(server).unwrap_or_default();
+        let moved = before != rows;
+        self.moved |= moved;
+        for row in rows.iter().filter(|row| sidebar::working(row)) {
+            if before.iter().any(|old| old.name == row.name && !sidebar::working(old)) { self.turns.insert(Target::new(server, &row.name), side::now_seconds()); }
+        }
+        self.turns.retain(|target, _| target.server != server || rows.iter().any(|row| row.name == target.name));
+        let left = before.into_iter().map(|old| old.name).filter(|name| !rows.iter().chain(&rest).any(|row| row.name == *name)).collect::<Vec<_>>();
+        if !left.is_empty() { self.left.entry(server.to_owned()).or_default().extend(left); }
+        if !rows.is_empty() {
+            for row in &mut rest { ungroup(row, &rows); }
+            self.rows.insert(server.to_owned(), rows);
+        }
+        (rest, moved)
+    }
+
+    /// Se algum mudou desde a última pergunta: a conversa e o painel de quem abriu redesenham.
+    pub(super) fn take_moved(&mut self) -> bool { std::mem::take(&mut self.moved) }
+
+    /// A lista guardada, de volta com os subagentes: quem a recebe separa de novo.
+    pub(super) fn join(&self, server: &str, mut sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
+        sessions.extend(self.of(server).iter().cloned());
+        sessions
+    }
+
+    /// Acerta as sessões que saíram da lista: a que virou subagente segue aberta, e o subagente que fechou também saiu.
+    pub(super) fn settle_gone(&mut self, server: &str, gone: &mut Vec<String>) {
+        gone.retain(|name| !self.of(server).iter().any(|row| row.name == *name));
+        gone.extend(self.left.remove(server).unwrap_or_default());
+    }
+
+    /// Máquina que não volta: os nomes dos subagentes dela, já esquecidos.
+    pub(super) fn forget(&mut self, server: &str) -> Vec<String> {
+        self.turns.retain(|target, _| target.server != server);
+        self.rows.remove(server).into_iter().flatten().map(|row| row.name).collect()
+    }
+}
+
+/// O vínculo com o subagente é um grupo no servidor; sem ele na lista, o pai apareceria agrupado com ninguém.
+fn ungroup(row: &mut SessionInfo, subagents: &[SessionInfo]) {
+    let Some(peers) = row.pair_peers.as_mut() else { return };
+    let before = peers.len();
+    peers.retain(|peer| !subagents.iter().any(|subagent| subagent.name == *peer));
+    if peers.len() == before || !peers.is_empty() || row.pair_external.is_some() || row.pair_externals.as_ref().is_some_and(|pairs| !pairs.is_empty()) { return; }
+    (row.pair_peers, row.pair_gid, row.pair_task) = (None, None, None);
+    (row.pair_tag, row.pair_owner, row.pair_lead) = (None, None, None);
+}
+
+/// O que a linha diz do trabalho (`subagentTitle` do core): a descrição da sessão, senão o nome sem os hífens.
+fn subagent_title(name: &str, row: Option<&SessionInfo>) -> String {
+    let said = row.and_then(|row| [&row.description, &row.description_suggestion].into_iter().flatten().map(|text| text.trim()).find(|text| !text.is_empty()));
+    if let Some(said) = said { return said.to_owned(); }
+    let words = name.split(['-', '_', ' ']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    let mut letters = words.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => name.to_owned(),
+    }
+}
+
+/// Quem pediu e o pedido que abriu a sessão, sem a linha de instruções da filha (`childRequest` do core); nada em
+/// mensagem que não a traz.
+fn child_request(message: &str) -> Option<(&str, &str)> {
+    let (parent, rest) = message.strip_prefix("Você é filha ligada de '")?.split_once("': sua resposta final volta sozinha ao pai;")?;
+    let (_, request) = rest.split_once("que chega ao pai.")?;
+    let waiting = request.strip_prefix(" Turno que só registra espera ").and_then(|rest| rest.split_once("a entrega vai sem o marcador."));
+    Some((parent, waiting.map_or(request, |(_, request)| request).trim_start()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase { Opening, Working, Waiting, Done, Failed, Closed, Unknown }
+
+/// `opened`: a chamada já voltou. `live`: sem resposta, ela é do turno em curso. `listed`: a lista da máquina já chegou.
+fn phase(row: Option<&SessionInfo>, opened: bool, live: bool, listed: bool, age: Option<f64>) -> Phase {
+    let Some(row) = row else {
+        return if !opened { if live { Phase::Opening } else { Phase::Unknown } }
+            else if !listed { Phase::Unknown }
+            else if age.is_some_and(|age| age < LIST_DELAY) { Phase::Opening }
+            else { Phase::Closed };
+    };
+    let said = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.trim().is_empty());
+    if row.waits_for_user() { return Phase::Waiting; }
+    if sidebar::working(row) { return Phase::Working; }
+    if row.limited == Some(true) || said(&row.problema) { return Phase::Failed; }
+    match row.shown_state() {
+        "dead" => Phase::Closed,
+        "idle" if said(&row.last_reply) || age.is_none_or(|age| age >= START_DELAY) => Phase::Done,
+        _ => Phase::Opening,
+    }
+}
+
+/// Um subagente como a linha, a aba e o Contexto o mostram.
+struct Line {
+    target: Target,
+    provider: String,
+    title: String,
+    model: Option<String>,
+    account: Option<String>,
+    phase: Phase,
+    since: Option<f64>,
+    took: Option<Duration>,
+    ended: Option<f64>,
+    /// A ação de agora, a primeira frase da resposta ou o motivo da falha.
+    note: Option<String>,
+}
+
+impl Line {
+    fn running(&self) -> bool { matches!(self.phase, Phase::Opening | Phase::Working) }
+
+    fn summary(&self) -> (String, Hsla) {
+        let note = |fallback: &str| self.note.clone().unwrap_or_else(|| tr_shared(fallback, &[]));
+        match self.phase {
+            Phase::Opening => (tr_shared("subagent_row_opening", &[]), theme::muted()),
+            Phase::Working => (self.note.clone().unwrap_or_else(|| tr("working_line")), theme::muted()),
+            Phase::Waiting => (tr_shared("subagent_row_waiting", &[]), theme::ask_highlight_text()),
+            Phase::Done => (note("subagent_row_done"), theme::muted()),
+            Phase::Failed => (note("subagent_row_failed"), theme::danger_text()),
+            Phase::Closed => (tr_shared("subagent_row_closed", &[]), theme::faint()),
+            Phase::Unknown => (tr("no_data"), theme::faint()),
+        }
+    }
+
+    /// "modelo · conta"; com `agent`, "Modelo · Agente · conta".
+    fn who(&self, agent: bool) -> String {
+        let agent = agent.then(|| agent_name(&self.provider).to_owned());
+        [self.model.clone(), agent, self.account.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+
+    /// Para quem ouve a tela: a ação, a tarefa e o estado, que a cor e o girador dizem a quem vê.
+    fn spoken(&self) -> String { format!("{}. {}", tr_shared("subagent_open", &[("name", &self.title)]), self.summary().0) }
+}
+
+/// O subagente que a conversa carregada não mostra abrindo (o pedido ficou antes do trecho lido).
+fn unseen_call(name: &str) -> LinkedCall { LinkedCall { name: name.to_owned(), provider: None, model: None, account: None, ts: None, opened: true } }
+
+fn count_title(count: usize) -> String {
+    if count == 1 { tr_shared("subagent_group_one", &[]) } else { tr_shared("subagent_group_many", &[("count", &count.to_string())]) }
+}
+
+/// A caixa do grupo com o cabeçalho; quem chama põe as linhas. A miniatura das novidades usa a mesma.
+pub(crate) fn linked_group_frame(title: String, counts: Vec<(String, Hsla)>) -> Div {
+    div().w_full().max_w(px(GROUP_MAX_W)).flex().flex_col().p(px(5.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed()).font_family(theme::ui_font())
+        .child(div().h(px(32.)).px(px(9.)).min_w_0().flex().items_center().gap(px(8.)).text_size(px(12.5))
+            .child(chrome::small_icon(IconName::Bot, 15., theme::muted()))
+            .child(div().flex_shrink_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+            .children(counts.into_iter().map(|(text, color)| div().min_w_0().truncate().text_color(color).child(text))))
+}
+
+/// O miolo da linha, sem o botão em volta; ocupa a altura de quem o recebe.
+pub(crate) fn linked_row_face(provider: &str, title: String, who: String, mark: Option<AnyElement>, summary: String, color: Hsla, time: Option<AnyElement>) -> Div {
+    div().size_full().min_w_0().flex().items_center().gap(px(10.)).text_size(px(12.5))
+        .child(chrome::provider_glyph(provider, 22.))
+        .child(div().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title))
+        .child(div().min_w_0().truncate().text_color(theme::faint()).child(who))
+        .child(div().flex_1().min_w(px(90.)).flex().items_center().justify_end().gap(px(7.))
+            .children(mark)
+            .child(div().min_w_0().truncate().text_color(color).child(summary)))
+        .children(time)
+        .child(chrome::small_icon(IconName::ChevronRight, 14., theme::faint()))
+}
+
+/// O pedido de quem abriu, no lugar da bolha da pessoa: não foi ela que escreveu.
+pub(super) fn request_bubble(parent: &str, content: impl IntoElement) -> Div {
+    div().w_full().flex().flex_col().gap(px(8.))
+        .child(div().flex().items_center().gap(px(7.)).text_size(px(12.)).font_family(theme::ui_font()).text_color(theme::muted())
+            .child(chrome::small_icon(IconName::Bot, 13., theme::muted()))
+            .child(div().min_w_0().truncate().child(tr_shared("subagent_request_from", &[("name", parent)]))))
+        .child(div().w_full().px(px(13.)).py(px(10.)).rounded(px(12.)).bg(theme::user_bubble()).child(content))
+}
+
+impl Hangar {
+    fn linked_line(&self, call: &LinkedCall) -> Line {
+        let server = self.open_server();
+        let target = Target::new(&server, &call.name);
+        // Sem o pai ele volta à lista: a linha segue mostrando a mesma sessão.
+        let row = self.linked.of(&server).iter().chain(self.sessions_of(&server).iter().filter(|row| row.subagent)).find(|row| row.name == call.name);
+        let listed = if self.is_active_key(&server) { !self.sessions.is_empty() } else { self.remote.get(&server).is_some_and(|list| list.loaded) };
+        let now = side::now_seconds();
+        let phase = phase(row, call.opened, self.chat.state.state == "working", listed, call.ts.map(|ts| now - ts));
+        let since = self.linked.turns.get(&target).copied().or(call.ts);
+        let ended = row.and_then(|row| row.last_reply_at);
+        let named = |text: Option<String>| text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+        let provider = named(row.map(|row| row.provider.clone())).or_else(|| call.provider.clone()).unwrap_or_else(|| "claude".into());
+        let model = named(row.and_then(|row| row.model.clone())).or_else(|| call.model.clone()).or_else(|| named(row.and_then(|row| row.engine.clone())));
+        let account = row.and_then(|row| row.conta.as_deref()).and_then(|conta| self.tags.get(&server).and_then(|tags| tags.accounts.get(conta)).map(|badge| badge.name.clone())
+            .or_else(|| account_chip(Some(conta)).filter(|_| !default_account(Some(conta))).map(|(label, _)| label)));
+        let note = row.and_then(|row| match phase {
+            Phase::Working => doing_label(row.current_tool.as_ref(), row.label.as_deref()),
+            Phase::Done => row.last_reply.as_deref().and_then(ending_text),
+            Phase::Failed if row.limited == Some(true) => Some(tr_shared("estado_limite", &[])),
+            Phase::Failed => row.problema.as_deref().and_then(problem_text),
+            _ => None,
+        });
+        Line {
+            title: subagent_title(&call.name, row), provider, model: model.map(|id| crate::status::model_label(&id)), account: named(account).or_else(|| call.account.clone()),
+            phase, since, took: since.zip(ended).and_then(|(start, end)| Duration::try_from_secs_f64(end - start).ok()), ended, note, target,
+        }
+    }
+
+    /// Na prévia por cima da aba o que anima seria pintado por baixo dela.
+    fn linked_still(&self) -> bool { self.in_tab_preview && !self.subagent_beside() }
+
+    fn linked_mark(&self, area: Area, key: &str, line: &Line) -> Option<AnyElement> {
+        match line.phase {
+            Phase::Opening | Phase::Working if self.linked_still() => Some(div().size(px(MARK)).flex_shrink_0().rounded_full().bg(theme::accent()).into_any_element()),
+            Phase::Opening | Phase::Working => Some(self.working_mark_slot(area, format!("{key}-mark"), MARK, theme::accent())),
+            Phase::Done => Some(chrome::small_icon(IconName::Check, 13., theme::success()).into_any_element()),
+            _ => None,
+        }
+    }
+
+    /// O tempo à direita: corre enquanto trabalha; terminado, quanto levou.
+    fn linked_time(&self, area: Area, key: &str, line: &Line, size: f32) -> Option<AnyElement> {
+        let place = div().w(px(TIME_W)).h(px(16.)).flex_shrink_0().flex().items_center().justify_end().text_size(px(size)).text_color(theme::muted());
+        if line.running() {
+            let since = line.since.and_then(activity::since_wall)?;
+            let running = if self.linked_still() { place.child(chrome::format_elapsed(since.elapsed())) }
+                else { place.child(self.ago_slot(area, format!("{key}-time"), since, None, chrome::ElapsedLook::End { size, color: theme::muted() })) };
+            return Some(running.into_any_element());
+        }
+        line.took.filter(|_| line.phase == Phase::Done).map(|took| place.child(chrome::format_elapsed(took)).into_any_element())
+    }
+
+    /// Os subagentes que as chamadas `tools` abriram, no ponto delas; nada se nenhuma abriu um.
+    pub(super) fn render_linked_group(&self, id: &str, tools: &[Tool], cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lines: Vec<Line> = tools.iter().filter_map(|tool| conversation::linked_call(&self.chat.events, *tool)).map(|call| self.linked_line(&call)).collect();
+        if lines.is_empty() { return None; }
+        let working = lines.iter().filter(|line| line.running()).count();
+        let waiting = lines.iter().filter(|line| line.phase == Phase::Waiting).count();
+        let title = count_title(lines.len());
+        let counts = [(waiting, "subagent_group_waiting", theme::ask_highlight_text()), (working, "subagent_group_working", theme::muted())].into_iter()
+            .filter(|(count, ..)| *count > 0).map(|(count, key, color)| (tr_shared(key, &[("count", &count.to_string())]), color)).collect::<Vec<_>>();
+        let spoken = std::iter::once(title.clone()).chain(counts.iter().map(|(text, _)| text.clone())).collect::<Vec<_>>().join(", ");
+        let rows = lines.iter().map(|line| self.render_linked_row(id, line, cx)).collect::<Vec<_>>();
+        Some(linked_group_frame(title, counts).id(SharedString::from(format!("{id}-linked"))).role(Role::Group).aria_label(spoken).children(rows)
+            .when(!self.in_tab_preview, |el| popup::anchor(el, crate::tour::anchors::SUBAGENT_GROUP)).into_any_element())
+    }
+
+    fn render_linked_row(&self, group: &str, line: &Line, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("{group}-linked-{}", line.target.name);
+        let open = self.linked_tab_shown() == Some(&line.target);
+        let (summary, color) = line.summary();
+        let target = line.target.clone();
+        let (mark, time) = (self.linked_mark(Area::Conversation, &key, line), self.linked_time(Area::Conversation, &key, line, 12.));
+        let head = linked_row_face(&line.provider, line.title.clone(), line.who(false), mark, summary, color, time);
+        div().w_full().rounded(px(8.)).when(open, |el| el.bg(theme::hover())).when(line.phase == Phase::Waiting, |el| el.bg(theme::ask_highlight().opacity(0.14)))
+            // Encerrado, não há conversa viva para abrir: o servidor só lê a das sessões da lista.
+            .child(line_button(key, ROW, cx).toggled(open).disabled(line.phase == Phase::Closed).accessibility_label(line.spoken()).child(head)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_subagent(&target, window, cx))))
+            .into_any_element()
+    }
+
+    /// "Subagentes" e "Anteriores" da aba Contexto; nada em conversa que não abriu nenhum.
+    pub(super) fn render_linked_section(&self, beta: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let parent = self.selected.as_ref()?.name.as_str();
+        // Do mais novo ao mais antigo; aberto de novo com o mesmo nome, vale o último.
+        let mut seen = HashSet::new();
+        let mut calls = self.conversation.linked_calls(&self.chat.events);
+        calls.reverse();
+        calls.retain(|call| seen.insert(call.name.clone()));
+        calls.extend(self.linked.of(&self.open_server()).iter().filter(|row| row.linked_by.as_deref() == Some(parent) && !seen.contains(&row.name)).map(|row| unseen_call(&row.name)));
+        if calls.is_empty() { return None; }
+        let (past, now): (Vec<Line>, Vec<Line>) = calls.iter().map(|call| self.linked_line(call)).partition(|line| matches!(line.phase, Phase::Done | Phase::Failed | Phase::Closed));
+        let mut body = div().flex().flex_col();
+        for (key, lines) in [("subagent_section", now), ("subagent_section_previous", past)] {
+            if lines.is_empty() { continue; }
+            let title = tr_shared(key, &[]);
+            let rows = lines.iter().map(|line| self.render_linked_entry(line, cx)).collect::<Vec<_>>();
+            body = body.child(div().when(key == "subagent_section_previous", |el| el.mt(px(12.)))
+                .child(if beta { side::beta_title(title.clone()).mb(px(4.)) } else { chrome::section_label(title.clone()).mb(px(4.)) })
+                // A linha tem recuo próprio para o fundo do hover; o texto fica na margem da seção.
+                .child(div().id(key).role(Role::Group).aria_label(title).mx(px(-9.)).flex().flex_col().children(rows)));
+        }
+        Some(body.into_any_element())
+    }
+
+    fn render_linked_entry(&self, line: &Line, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("side-linked-{}", line.target.name);
+        let target = line.target.clone();
+        let faint = |text: String| div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(text).into_any_element();
+        let status = match line.phase {
+            Phase::Working | Phase::Opening => self.linked_time(Area::Side, &key, line, 12.),
+            Phase::Done | Phase::Closed if line.ended.is_some() => line.ended.map(|at| faint(side::ago(side::now_seconds() - at))),
+            _ => None,
+        };
+        let (summary, color) = line.summary();
+        // Sem tempo a mostrar, o estado em palavras: a falha e a espera nunca ficam só na cor.
+        let status = status.unwrap_or_else(|| div().flex_shrink_0().max_w(px(130.)).truncate().text_size(px(12.)).text_color(color).child(summary).into_any_element());
+        let who = line.who(false);
+        line_button(key, 46., cx).disabled(line.phase == Phase::Closed).accessibility_label(line.spoken())
+            .child(div().size_full().min_w_0().flex().items_center().gap(px(10.))
+                .child(chrome::provider_glyph(&line.provider, 20.))
+                .child(div().flex_1().min_w_0().flex().flex_col().items_start()
+                    .child(div().w_full().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(line.title.clone()))
+                    .when(!who.is_empty(), |el| el.child(div().w_full().truncate().text_size(px(12.)).text_color(theme::muted()).child(who))))
+                .child(status))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_subagent(&target, window, cx))).into_any_element()
+    }
+
+    fn linked_line_of(&self, target: &Target) -> Line {
+        let call = self.conversation.linked_calls(&self.chat.events).into_iter().rev().find(|call| call.name == target.name);
+        self.linked_line(&call.unwrap_or_else(|| unseen_call(&target.name)))
+    }
+
+    /// Agente e título da aba do subagente.
+    pub(super) fn linked_tab_face(&self) -> Option<(String, String)> {
+        let line = self.linked_line_of(self.linked_tab()?);
+        Some((line.provider, line.title))
+    }
+
+    /// O corpo do painel com a aba do subagente à vista: quem é, a conversa e o campo dele.
+    pub(super) fn render_linked_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = self.linked_tab_shown()?.clone();
+        let line = self.linked_line_of(&target);
+        let listed = self.target_session(&target).is_some();
+        // Saindo, o painel ainda desenha: a conversa que o fechar encerrou não abre de novo.
+        if listed && !self.side_closing() { self.ensure_beside(&target, window, cx); }
+        let expand = target.clone();
+        let header = div().flex_shrink_0().px(px(16.)).py(px(11.)).flex().items_center().gap(px(11.)).border_b_1().border_color(theme::border())
+            .child(chrome::provider_glyph(&line.provider, 24.))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(line.title.clone()))
+                .child(div().truncate().text_size(px(12.)).text_color(theme::muted()).child(line.who(true))))
+            .children(self.linked_mark(Area::Side, "linked-head", &line))
+            .map(|el| match self.linked_time(Area::Side, "linked-head", &line, 12.5) {
+                Some(time) => el.child(time),
+                None => { let (text, color) = line.summary(); el.child(div().flex_shrink_0().max_w(px(150.)).truncate().text_size(px(12.5)).text_color(color).child(text)) }
+            })
+            .when(listed, |el| el.child(chrome::icon_button("linked-expand", IconName::Maximize, tr_shared("subagent_expand", &[]), cx).flex_shrink_0()
+                .on_click(cx.listener(move |this, _, window, cx| this.expand_subagent(&expand, window, cx)))));
+        let body = if listed && self.beside_target() == Some(&target) { self.render_embedded_conversation(window, cx) } else {
+            let text = if self.side_closing() { String::new() } else if line.phase == Phase::Closed { tr("session_gone") } else { line.summary().0 };
+            div().size_full().p_4().flex().items_center().justify_center().text_center().text_sm().text_color(theme::faint()).child(text).into_any_element()
+        };
+        Some(div().flex_1().min_h_0().flex().flex_col().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element())
+    }
+
+    /// Mostra o subagente ao lado da conversa de quem o abriu, abrindo-a antes se for outra a da tela. Sem o pai ou sem
+    /// largura para o painel, ele abre na tela principal.
+    pub(super) fn open_subagent(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        // Clique vindo de dentro da conversa ao lado: a que decide é a principal.
+        self.leave_tab_preview_event();
+        let parent = self.target_session(target).and_then(|row| row.linked_by.as_deref()).map(|parent| Target::new(&target.server, parent));
+        let Some(parent) = parent.filter(|parent| self.target_session(parent).is_some()) else { return self.expand_subagent(target, window, cx) };
+        if self.selected_target().as_ref() != Some(&parent) && self.select_target(&parent, window, cx).is_none() { return; }
+        if !self.side_fits(window) { return self.expand_subagent(target, window, cx); }
+        self.show_linked_tab(target.clone(), cx);
+        self.ensure_beside(target, window, cx);
+        self.with_tab_preview_slot(cx, |this, cx| this.composer.update(cx, |input, cx| input.focus(window, cx)));
+    }
+
+    /// A mesma sessão na tela principal; o caminho de volta é o botão do cabeçalho dela.
+    fn expand_subagent(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        // O rascunho do campo ao lado é gravado ao fechar, antes de a principal ler o dela.
+        if self.beside_target() == Some(target) { self.close_tab_preview(cx); }
+        if let Some(session) = self.select_target(target, window, cx) { self.focus_composer_for(&session, window, cx); }
+    }
+
+    /// Quem abriu o subagente que está na tela principal.
+    pub(super) fn open_subagent_parent(&self) -> Option<Target> {
+        let parent = self.selected.as_ref().filter(|row| row.is_subagent())?.linked_by.as_deref()?;
+        Some(Target::new(&self.open_server(), parent))
+    }
+
+    /// O Esc no campo ao lado devolve o foco ao da conversa principal, e a aba fica.
+    pub(super) fn leave_subagent_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.subagent_beside() { return false; }
+        self.leave_tab_preview_event();
+        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        true
+    }
+
+    /// Quem pediu e o pedido, quando a mensagem `markdown` é a que abriu o subagente da conversa no lugar.
+    pub(super) fn subagent_request(&self, markdown: &str) -> Option<(String, String)> {
+        self.selected.as_ref().filter(|row| row.is_subagent())?;
+        child_request(markdown).map(|(parent, request)| (parent.to_owned(), request.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // O glob traz o `test` da gpui, que colide com o atributo padrão; o nome explícito vence o glob.
+    use core::prelude::v1::test;
+
+    fn session(name: &str, state: &str) -> SessionInfo { SessionInfo { name: name.into(), state: state.into(), ..Default::default() } }
+
+    fn child(name: &str, state: &str) -> SessionInfo { SessionInfo { linked_by: Some("pai".into()), subagent: true, ..session(name, state) } }
+
+    fn paired(name: &str, peers: &[&str]) -> SessionInfo {
+        SessionInfo { pair_peers: Some(peers.iter().map(|peer| (*peer).to_owned()).collect()), pair_gid: Some("g".into()), ..session(name, "idle") }
+    }
+
+    #[test]
+    fn subagents_leave_the_list_and_do_not_leave_their_parent_in_a_group_of_one() {
+        let mut linked = LinkedSubagents::default();
+        let (list, moved) = linked.split("pc", vec![paired("pai", &["sub"]), child("sub", "idle"), paired("outra", &["amiga", "sub"])]);
+        assert!(moved);
+        assert_eq!(list.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["pai", "outra"]);
+        assert_eq!((list[0].pair_peers.clone(), list[0].pair_gid.clone()), (None, None));
+        assert_eq!((list[1].peers().to_vec(), list[1].pair_gid.as_deref()), (vec!["amiga".to_owned()], Some("g")), "o grupo de verdade fica");
+        assert_eq!(linked.of("pc").len(), 1);
+        assert!(linked.of("outro").is_empty());
+        assert!(!linked.split("pc", linked.join("pc", list)).1, "a troca de servidor não perde os subagentes");
+    }
+
+    #[test]
+    fn a_closed_subagent_is_forgotten_and_a_session_turned_subagent_is_not() {
+        let mut linked = LinkedSubagents::default();
+        linked.split("pc", vec![child("sub", "idle"), child("orfa", "idle")]);
+        let promoted = SessionInfo { linked_by: None, ..child("orfa", "idle") };
+        let (list, _) = linked.split("pc", vec![promoted, child("comum", "idle")]);
+        assert_eq!(list.len(), 1, "sem pai, volta à lista");
+        let mut gone = vec!["comum".to_owned(), "fechada".to_owned()];
+        linked.settle_gone("pc", &mut gone);
+        assert_eq!(gone, ["fechada", "sub"]);
+        assert_eq!(linked.forget("pc"), ["comum"]);
+        assert!(linked.of("pc").is_empty());
+    }
+
+    #[test]
+    fn the_clock_restarts_when_a_stopped_subagent_works_again() {
+        let mut linked = LinkedSubagents::default();
+        let target = Target::new("pc", "sub");
+        linked.split("pc", vec![child("sub", "working")]);
+        assert!(!linked.turns.contains_key(&target), "o primeiro trabalho conta do pedido");
+        linked.split("pc", vec![child("sub", "idle")]);
+        linked.split("pc", vec![child("sub", "working")]);
+        assert!(linked.turns.contains_key(&target));
+        linked.split("pc", Vec::new());
+        assert!(linked.turns.is_empty());
+    }
+
+    #[test]
+    fn the_title_is_the_description_or_the_name_without_hyphens() {
+        assert_eq!(subagent_title("revisar-plano", None), "Revisar plano");
+        assert_eq!(subagent_title("x", Some(&SessionInfo { description: Some(" Procurar furos ".into()), ..Default::default() })), "Procurar furos");
+        assert_eq!(subagent_title("x", Some(&SessionInfo { description: Some(" ".into()), description_suggestion: Some("Ler o log".into()), ..Default::default() })), "Ler o log");
+        assert_eq!(subagent_title("--", None), "--");
+    }
+
+    #[test]
+    fn the_request_comes_without_the_child_instructions() {
+        let line = "Você é filha ligada de 'pai': sua resposta final volta sozinha ao pai; não a mande por `send`. Dúvida que trava vira pergunta (AskUserQuestion), que chega ao pai.";
+        assert_eq!(child_request(&format!("{line} Procure furos.\nQue chega ao pai.")), Some(("pai", "Procure furos.\nQue chega ao pai.")));
+        let waiting = " Turno que só registra espera (build) começa com `[coord-interno]` e não volta ao pai; a entrega vai sem o marcador.";
+        assert_eq!(child_request(&format!("{line}{waiting} Procure furos.")), Some(("pai", "Procure furos.")));
+        assert_eq!(child_request("Procure furos."), None);
+    }
+
+    #[test]
+    fn the_phase_never_calls_a_missing_row_closed_without_proof() {
+        let absent = |opened, live, listed, age| phase(None, opened, live, listed, Some(age));
+        assert_eq!(absent(false, true, true, 300.), Phase::Opening);
+        assert_eq!(absent(false, false, true, 300.), Phase::Unknown, "o turno acabou sem a resposta da chamada");
+        assert_eq!(absent(true, false, false, 300.), Phase::Unknown, "a lista ainda não chegou");
+        assert_eq!(absent(true, false, true, 3.), Phase::Opening);
+        assert_eq!(absent(true, false, true, 300.), Phase::Closed);
+        let seen = |row: SessionInfo, age| phase(Some(&row), true, false, true, Some(age));
+        assert_eq!(seen(child("s", "working"), 3.), Phase::Working);
+        assert_eq!(seen(child("s", "awaiting_input"), 3.), Phase::Waiting);
+        assert_eq!(seen(SessionInfo { pending_questions: 1, ..child("s", "working") }, 3.), Phase::Waiting);
+        assert_eq!(seen(child("s", "idle"), 3.), Phase::Opening, "ainda não recebeu o pedido");
+        assert_eq!(seen(child("s", "idle"), 300.), Phase::Done);
+        assert_eq!(seen(SessionInfo { last_reply: Some("Achou 2 problemas.".into()), ..child("s", "idle") }, 3.), Phase::Done);
+        assert_eq!(seen(SessionInfo { problema: Some("x".into()), ..child("s", "idle") }, 300.), Phase::Failed);
+        assert_eq!(seen(SessionInfo { limited: Some(true), ..child("s", "working") }, 300.), Phase::Failed);
+        assert_eq!(seen(child("s", "dead"), 300.), Phase::Closed);
+    }
+}

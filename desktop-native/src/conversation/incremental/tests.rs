@@ -377,6 +377,21 @@ fn published_page_stays_out_of_groups_like_the_full_build() {
     ]);
 }
 
+#[test]
+fn hangar_subagents_match_the_full_build_and_are_listed_in_order() {
+    let open = |id: &str| event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":"mcp__hangar__new_session","tool_input":{"nome":id,"subagent":true}}));
+    let events = vec![
+        event(json!({"id":"t","kind":"thinking","text":"Dividir"})), open("um"), open("dois"),
+        event(json!({"id":"r2","kind":"tool_result","tool_use_id":"dois","result":"erro","is_error":true})),
+        event(json!({"id":"r1","kind":"tool_result","tool_use_id":"um","result":"{\"name\":\"um-2\"}"})),
+        open("tres"), agent("a"), answer("a"),
+    ];
+    exercise(events.clone());
+    let mut state = Incremental::default();
+    state.update(&events, 0, View::default());
+    assert_eq!(state.linked_calls(&events).into_iter().map(|call| call.name).collect::<Vec<_>>(), ["um-2", "tres"]);
+}
+
 fn agent(id: &str) -> ChatEvent {
     event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":"Agent","tool_input":{"description":id,"prompt":id}}))
 }

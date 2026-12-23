@@ -920,7 +920,7 @@ impl Hangar {
         let conversation=self.mission.conversation;
         let width=self.ticket_detail_width(window);
         let expanded=self.mission.detail_expanded;
-        if conversation && !self.embedded_conversation() && let Some(name)=linked.clone() {self.open_linked(name,window,cx);}
+        if conversation && (!self.embedded_conversation() || self.subagent_beside()) && let Some(name)=linked.clone() {self.open_linked(name,window,cx);}
         let body=if conversation {self.render_embedded_conversation(window,cx)} else {self.render_mission_detail(cx).w_full().border_0().into_any_element()};
         let mut header=div().flex_shrink_0().p(px(8.)).flex().flex_wrap().items_center().gap(px(6.)).border_b_1().border_color(theme::border())
                 .child(Button::new("tickets-details").ghost().small().label(tr("mission_details")).selected(!conversation)
