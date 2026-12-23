@@ -506,6 +506,8 @@ fn text_in_the_middle_of_an_automatic_turn_leaves_the_conversation() {
     assert_eq!(with(vec![notice(), text(), ran("b", "mcp__hangar__close_session")]), ["m", "b"], "a última fala do turno nunca some");
     assert_eq!(with(vec![notice(), text(), ran("b", "Bash"), notice()]), ["m", "b"]);
     assert_eq!(with(vec![notice(), text(), ran("b", "Bash"), notice(), end()]), ["b", "z"], "outro recado no meio do turno");
+    let retry = event(json!({"id":"r","kind":"assistant_msg","text":"Nova tentativa","notice_meta":{"kind":"retry"}}));
+    assert_eq!(with(vec![notice(), text(), ran("b", "Bash"), retry]), ["m", "b", "r"], "o aviso da CLI não é fala do agente");
     for call in ["mcp__hangar__notify_owner", "AskUserQuestion", "ask", "question"] {
         assert_eq!(with(vec![notice(), text(), ran("s", "ToolSearch"), ran("b", call), end()]), ["m", "s", "b", "z"], "{call}: é o contexto do pedido ao dono");
     }

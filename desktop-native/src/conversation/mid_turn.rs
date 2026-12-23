@@ -45,8 +45,8 @@ impl MidTurn {
                 // O texto antes destas é o contexto que o dono lê.
                 if asks_owner(name) || matches!(hangar_tool(name), Some("notify_owner" | "html_render" | "request_secret")) { self.release(); }
             }
-            // A saída de um comando local do dono também chega como fala.
-            _ if event.is_agent_speech() && !event.id.starts_with("local-") && event.text.as_deref().is_some_and(|text| !text.trim().is_empty()) => {
+            // O aviso da CLI e a saída de um comando local do dono também chegam como fala.
+            _ if event.is_agent_speech() && event.notice_meta.is_none() && !event.id.starts_with("local-") && event.text.as_deref().is_some_and(|text| !text.trim().is_empty()) => {
                 // Frase de andamento nunca fecha o turno.
                 self.closed |= !event.is_progress_update();
                 self.inner.extend(self.open.drain(..self.followed));

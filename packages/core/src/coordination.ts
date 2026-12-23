@@ -231,8 +231,8 @@ export function midTurn(events: readonly ChatEvent[], knownChildren: ReadonlySet
       if (QUESTION_TOOLS.has(name)) automatic = false;
       // O texto antes destas é o contexto que o dono lê.
       if (QUESTION_TOOLS.has(name) || OWNER_HANGAR_TOOLS.has(hangarToolName(name) ?? '')) release();
-      // A saída de um comando local do dono também chega como fala.
-    } else if (isAgentSpeech(ev) && !ev.id.startsWith('local-') && ev.text?.trim()) {
+      // O aviso da CLI e a saída de um comando local do dono também chegam como fala.
+    } else if (isAgentSpeech(ev) && ev.notice_meta == null && !ev.id.startsWith('local-') && ev.text?.trim()) {
       // Frase de andamento nunca fecha o turno.
       if (!isProgressUpdate(ev)) closed = true;
       for (const said of open.splice(0, followed)) texts.add(said);

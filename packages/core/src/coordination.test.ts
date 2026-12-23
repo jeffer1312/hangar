@@ -99,6 +99,7 @@ describe('coordination markers and O(1) filter', () => {
     expect(inner([notice, text])).toEqual([]);
     const end = said('z', 'assistant_msg', '[coord-interno] conferido');
     expect(inner([notice, text, ran('b', 'mcp__hangar__close_session')])).toEqual([]);
+    expect(inner([notice, text, ran('b', 'Bash'), { ...said('r', 'assistant_msg', 'Nova tentativa'), notice_meta: { kind: 'retry' } }])).toEqual([]);
     for (const call of ['mcp__hangar__notify_owner', 'AskUserQuestion', 'ask', 'question']) {
       expect(inner([notice, text, ran('s', 'ToolSearch'), ran('b', call), end])).toEqual([]);
     }
