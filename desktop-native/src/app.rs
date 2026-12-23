@@ -1265,6 +1265,11 @@ pub struct Hangar {
     delivery: DeliveryTracker,
     /// Pedido já respondido pelo botão, pela hora dele: só sai da tela na lista seguinte.
     owner_ask_answered: HashMap<SessionKey, f64>,
+    /// A resposta que o próximo Enter vazio envia e o pedido dela, pela hora.
+    owner_ask_armed: Option<(SessionKey, f64, String)>,
+    /// O último Enter veio da tecla presa: o `PressEnter` do campo não diz, e o X11 não marca a repetição.
+    enter_repeat: bool,
+    enter_down: bool,
     stopping: HashSet<SessionKey>,
     stop_feedback: HashMap<SessionKey, (String, bool)>,
     drafts: HashMap<SessionKey, String>,
@@ -1970,6 +1975,7 @@ impl Hangar {
             let Some(event) = window.current_key_down_event().cloned() else { return; };
             if event.keystroke != stroke.keystroke { return; }
             let _ = weak.update(cx, |this, cx| {
+                if event.keystroke.key == "enter" { this.enter_repeat = event.is_held || std::mem::replace(&mut this.enter_down, true); }
                 // Com o assistente aberto, os atalhos da conversa (Ctrl+número, Esc da sessão) não valem.
                 if this.setup.is_some() { return; }
                 let root_key = this.new_session.clone().is_some_and(|dialog| dialog.update(cx, |dialog, cx| dialog.root_key_down(&event, window, cx)));
@@ -1986,7 +1992,7 @@ impl Hangar {
             connection_dialog: true, list_online: false, chat_online: false, loading: false, history_started: false,
             history_installed: false, replace_on_history: false, replace_retry: 0, stream_caught_up: false, hold_expired: false, held_history: None, pending_chat: Vec::new(),
             history_limit: 400, has_older: false, history_fallback: None, revalidate_after_online: false, etag: None, tail_etag: None, history_req_id: 0, cached_bytes: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
-            delivery: DeliveryTracker::default(), owner_ask_answered: HashMap::new(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
+            delivery: DeliveryTracker::default(), owner_ask_answered: HashMap::new(), owner_ask_armed: None, enter_repeat: false, enter_down: false, stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
@@ -5128,6 +5134,7 @@ impl Hangar {
                     self.pick_command(command.clone(), false, window, cx);
                     return;
                 }
+                if self.enter_on_ask(window, cx) { return; }
                 self.submit(false, false, window, cx);
             }
             // Com "Na conversa" escolhido, o Ctrl+Enter é a saída para a Fila; nos outros modos ele segue sem ação.
@@ -5140,6 +5147,7 @@ impl Hangar {
             // o próprio `TextareaState` se redesenha sem reconstruir toda a área `Bottom`.
             InputEvent::Change => {
                 self.suggest_pick = 0;
+                self.owner_ask_armed = None;
                 let (open, empty) = {
                     let input = self.composer.read(cx);
                     let rope = input.text();
@@ -8428,7 +8436,9 @@ impl Hangar {
         // Na Central o mesmo compositor fica em duas faixas, com o logo do túnel antes do texto.
         let central = self.new_chat_screen() && self.central_enabled();
         // A dica do terminal e o destinatário moram no placeholder, como no web.
-        let placeholder = if readable && !self.terminal_suggestion.is_empty() {
+        let placeholder = if let Some(reply) = self.owner_ask_armed_reply(cx).filter(|_| readable) {
+            tr_shared("owner_ask_enter_again", &[("text", &reply)])
+        } else if readable && !self.terminal_suggestion.is_empty() {
             tr("terminal_suggestion").replace("{text}", &conversation::one_line(&self.terminal_suggestion, 120))
         } else if let Some(folder) = central.then(|| self.new_chat.as_ref().and_then(|view| view.read(cx).folder_name())).flatten() {
             tr("composer_in_folder").replace("{agent}", agent_name(provider)).replace("{folder}", &folder)
@@ -12914,7 +12924,8 @@ impl Render for Hangar {
                 this.keyboard_modifiers_changed(event, window, cx);
                 this.session_number_modifiers(event.modifiers, window, cx);
             }))
-            .capture_key_up(cx.listener(|this, _: &KeyUpEvent, window, cx| {
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                if event.keystroke.key == "enter" { this.enter_down = false; }
                 this.session_number_modifiers(window.modifiers(), window, cx);
             }))
             .on_action(cx.listener(|this, action: &keyboard::RunShortcut, window, cx| this.run_keyboard_shortcut(action, window, cx)))
