@@ -6,9 +6,9 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
-  benchElapsed, benchRequestFailure, benchRequestPageDownload, continueBenchRun, errorText, fetchBenchDuelPage, fileAuthHeader, getBenchRequest,
+  benchElapsed, benchRequestFailure, benchRequestPageDownload, continueBenchRun, errorText, fetchBenchDuelPage, fileAuthHeader, getBenchRequest, getBenchRun,
   pickBenchRequest, requestCounts, requestHalt, requestReady, requestReason, requestVerdict, restartBenchRequest, stopBenchRun,
-  type BenchRequest, type BenchRequestAnswer, type BenchRequestPick, type BenchRunSummary, type Server,
+  type BenchRequest, type BenchRequestAnswer, type BenchRequestPick, type BenchRunDetail, type BenchRunSummary, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
@@ -21,7 +21,7 @@ import { useSettingsColors } from '../config/colors';
 import { Segmented } from '../config/Segmented';
 import { Button } from '../config/WhatsAppParts';
 import { ANY_ORIENTATION } from '../tablet/orientationLock';
-import { Notice, Status, useBallot, useBenchAction, useOverview } from './benchLoad';
+import { Notice, Status, useBallot, useBenchAction, useLoad, useOverview } from './benchLoad';
 import { PageFrame, type DuelDevice, type DuelPageLoad } from './DuelPage';
 import { DuelHeadline } from './DuelParts';
 import { AnswerCard, AnswerFoot, Letter, MadeBy, PromptBubble } from './RequestParts';
@@ -40,16 +40,21 @@ const failure = (e: unknown) => {
 export function BenchRequestView({ server, runId }: { server: Server; runId: string }) {
   const { data, active, reload: rereadOverview } = useOverview(server);
   // A lista de comparações não traz pedido.
-  const run = [active, data?.interrupted].find((x) => x?.run_id === runId) ?? null;
-  const progress = run ? `${run.state}:${run.done}/${run.total}:${run.paused.length}:${run.dropped.length}` : '';
+  const listed = [active, data?.interrupted].find((x) => x?.run_id === runId) ?? null;
+  const progress = listed ? `${listed.state}:${listed.done}/${listed.total}:${listed.paused.length}:${listed.dropped.length}` : '';
   const { ballot: request, load, reload, step, act } = useBallot<BenchRequest, Step>(server, runId, { name: 'request', read: getBenchRequest, failure, refresh: progress });
   // Parado, não há passo novo para ler.
-  const working = request?.stage === 'creating' && !requestHalt(request, null);
+  const halted = !!request && !!requestHalt(request, null);
+  const working = request?.stage === 'creating' && !halted;
   useFocusEffect(useCallback(() => {
     if (!working) return;
     const timer = setInterval(reload, REREAD_MS);
     return () => clearInterval(timer);
   }, [working, reload]));
+  // O resumo só traz a última interrompida: o motivo de outra parada vem do detalhe dela.
+  const [detail] = useLoad<BenchRunDetail>(halted && data && !listed ? () => getBenchRun(server, runId) : null, `${server.id}|${server.baseUrl}|${runId}`,
+    { refresh: `${halted}|${!!data}|${!!listed}` });
+  const run = listed ?? (halted && detail.kind === 'ok' ? detail.data.summary : null);
   const pages = usePages(server, runId);
   const [device, setDevice] = useState<DuelDevice>('phone');
   if (!request) return <Status load={load} retry={reload}>{() => null}</Status>;
@@ -151,7 +156,7 @@ const LetterPicker = ({ answers, current, onChange }: { answers: BenchRequestAns
     options={answers.map((a) => ({ v: a.id, label: a.letter, aria: m.native_bench_request_letter({ letter: a.letter }) }))} />;
 
 /** O que o agente entregou. Antes da escolha, a que falhou só diz que não veio. */
-function AnswerBody({ answer, pages, device }: { answer: BenchRequestAnswer; pages: Pages; device: DuelDevice }) {
+function AnswerBody({ answer, pages, device, onCrash }: { answer: BenchRequestAnswer; pages: Pages; device: DuelDevice; onCrash?: (crashed: boolean) => void }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const md = useMemo(() => mkMarkdownStyle(theme), [theme]);
@@ -169,7 +174,7 @@ function AnswerBody({ answer, pages, device }: { answer: BenchRequestAnswer; pag
     <Notice text={m.bench_request_page_failed({ letter: answer.letter, error: load.error })} error flush />
     <Button kind="ghost" label={m.bench_mobile_retry()} onPress={() => pages.read(page)} />
   </View>;
-  return <PageFrame key={page} load={load} label={m.native_bench_request_letter({ letter: answer.letter })} device={device} height={PAGE_HEIGHT} />;
+  return <PageFrame key={page} load={load} label={m.native_bench_request_letter({ letter: answer.letter })} device={device} height={PAGE_HEIGHT} onCrash={onCrash} />;
 }
 
 /** A página na tela inteira. */
@@ -208,6 +213,9 @@ function EnlargeButton({ answer, pages, device }: { answer: BenchRequestAnswer; 
 function Choosing({ request, pages, device, onDevice, busy, onPick }: AnswersProps & { onPick: (pick: BenchRequestPick) => void }) {
   const c = useSettingsColors();
   const [current, setCurrent] = useState<string | null>(null);
+  const [crashed, setCrashed] = useState(false);
+  // Trocar de letra recomeça a página.
+  const show = (id: string) => { setCurrent(id); setCrashed(false); };
   // Qual botão mostra a espera; o pedido de agora diz se há uma.
   const [picked, setPicked] = useState<string | null>(null);
   const pick = (choice: BenchRequestPick) => { setPicked(choice.answer ?? choice.choice); onPick(choice); };
@@ -215,8 +223,8 @@ function Choosing({ request, pages, device, onDevice, busy, onPick }: AnswersPro
   const ready = request.answers.filter((a) => a.state === 'done').length;
   const answer = request.answers.find((a) => a.id === current) ?? request.answers[0];
   const load = answer && pages.loads[answer.id];
-  // A página que não abriu ainda não foi vista.
-  const seen = answer?.kind !== 'page' || (!!load && 'html' in load);
+  // A página que não abriu, ou que caiu, ainda não foi vista.
+  const seen = answer?.kind !== 'page' || (!!load && 'html' in load && !crashed);
   if (!ready || !answer) return <>
     <Text accessibilityRole="header" style={[styles.big, { color: c.text }]}>{m.native_bench_request_nothing()}</Text>
     <Button label={m.native_bench_request_see_why()} loading={busy} onPress={() => pick({ choice: 'none', answer: null })} />
@@ -227,11 +235,11 @@ function Choosing({ request, pages, device, onDevice, busy, onPick }: AnswersPro
       <Text style={[styles.body, { color: c.muted }]}>{request.again ? m.native_bench_request_seen() : m.native_bench_request_names_later()}</Text>
     </View>
     <DevicePicker request={request} device={device} onDevice={onDevice} />
-    <LetterPicker answers={request.answers} current={answer.id} onChange={setCurrent} />
+    <LetterPicker answers={request.answers} current={answer.id} onChange={show} />
     <AnswerCard key={answer.id} label={m.native_bench_request_letter({ letter: answer.letter })} head={<>
       <Letter>{answer.letter}</Letter><View style={styles.grow} /><EnlargeButton answer={answer} pages={pages} device={device} />
     </>}>
-      <AnswerBody answer={answer} pages={pages} device={device} />
+      <AnswerBody answer={answer} pages={pages} device={device} onCrash={setCrashed} />
       {answer.state === 'done' ? <AnswerFoot><View style={styles.half}>
         <Button label={m.native_bench_request_like({ letter: answer.letter })} disabled={!seen || (busy && !waits(answer.id))} loading={waits(answer.id)} onPress={() => pick({ choice: 'answer', answer: answer.id })} />
       </View></AnswerFoot> : null}

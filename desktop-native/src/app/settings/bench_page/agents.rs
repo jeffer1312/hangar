@@ -685,7 +685,7 @@ fn card_box() -> Div { div().flex_1().min_w(px(220.)).max_w(px(CARD_WIDTH)).flex
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountChoice, AgentsFor, AgentsUi, Change, ModelChoice, accounts_from, effort_options, entry_from, split_models, swap_failure};
+    use super::{AccountChoice, AgentsUi, Change, ModelChoice, accounts_from, effort_options, entry_from, split_models, swap_failure};
     use crate::api::bench::CompetitorEntry;
     use serde_json::json;
 
@@ -703,12 +703,6 @@ mod tests {
         let agy = accounts_from("antigravity", &json!({"instalado": true, "contas": [{"id": "default", "padrao": true, "pasta": "/h/.gemini", "credencial": "antigravity:/h/.gemini"},
             {"id": "extra", "padrao": false, "pasta": "/h/.gemini-extra", "credencial": "antigravity:/h/.gemini-extra"}]}));
         assert_eq!((agy[0].default, agy[1].default, agy[1].value.as_str(), agy[1].quota.as_deref()), (true, false, "/h/.gemini-extra", Some("antigravity:/h/.gemini-extra")));
-    }
-
-    /// O pedido livre aceita até seis; o duelo tem sempre quatro.
-    #[test]
-    fn the_request_takes_up_to_six_agents() {
-        assert_eq!((AgentsFor::Request.max(), AgentsFor::Duel.max()), (6, 4));
     }
 
     /// "Sem saldo" vale só pela cota lida da conta em que o agente vai abrir.

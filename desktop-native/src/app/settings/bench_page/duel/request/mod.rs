@@ -179,7 +179,9 @@ impl Hangar {
     /// O campo do pedido, quando é ele que está na tela: o ditado e o atalho dele vão para cá.
     pub(in crate::app) fn bench_ask_field(&self) -> Option<AnyInputState> {
         let bench = &self.settings_ui.bench;
-        let writing = self.bench_page_open() && bench.tab == Tab::Duel && !bench.duel.is_open() && bench.duel.view == View::Request;
+        // Sem isto tudo lido, a tela mostra um aviso no lugar do campo.
+        let drawn = bench.overview.ok().is_some_and(|o| o.requests.is_some()) && bench.new_run.draft.ok().is_some() && bench.new_run.competitors.ok().is_some();
+        let writing = drawn && self.bench_page_open() && bench.tab == Tab::Duel && !bench.duel.is_open() && bench.duel.view == View::Request;
         bench.duel.request.field.as_ref().filter(|_| writing).map(|(input, _)| AnyInputState::Textarea(input.clone()))
     }
 

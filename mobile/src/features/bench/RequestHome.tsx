@@ -18,7 +18,7 @@ import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 import { AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments, type AttachmentSlot } from '../attachments/composerAttachments';
 import { useSettingsColors } from '../config/colors';
-import { serverScope } from '../config/keptState';
+import { keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { Segmented } from '../config/Segmented';
 import { Button } from '../config/WhatsAppParts';
 import { CwdPicker } from '../create/CwdPicker';
@@ -96,6 +96,7 @@ function PreviousRow({ request, onPress }: { request: BenchRequestSummary; onPre
 // Os anexos que ainda sobem, por máquina: sair e voltar no meio não os perde.
 const slots = new Map<string, AttachmentSlot>();
 const uploading = new Set<string>();
+const NONE_FAILED: Record<string, string> = {};
 function slotOf(server: Server): AttachmentSlot {
   const key = serverScope(server);
   let slot = slots.get(key);
@@ -114,10 +115,12 @@ function useRequestFiles(server: Server, state: RequestDraft) {
   const field = useComposerAttachments(slot, {
     limit: { max: BENCH_REQUEST_MAX_FILES - files.length, error: () => m.assistant_attachments_max({ max: BENCH_REQUEST_MAX_FILES }) },
   });
-  const [failed, setFailed] = useState<Record<string, string>>({});
+  // Fora da tela, como o anexo: o envio que começou numa visita pode falhar na seguinte.
+  const failedKey = useKeptPage('bench', serverScope(server))('request-upload-failed');
+  const [failed] = useKept<Record<string, string>>(failedKey, NONE_FAILED);
   const { attachments } = field;
   const { edit } = state;
-  const forget = useCallback((uri: string) => setFailed(({ [uri]: _gone, ...rest }) => rest), []);
+  const forget = useCallback((uri: string) => keptSet<Record<string, string>>(failedKey, ({ [uri]: _gone, ...rest }) => rest, NONE_FAILED), [failedKey]);
   const upload = useCallback(async (a: PickedAttachment) => {
     if (uploading.has(a.uri)) return;
     uploading.add(a.uri);
@@ -129,11 +132,11 @@ function useRequestFiles(server: Server, state: RequestDraft) {
       edit((draft) => ({ ...draft, files: [...draft.files, { file, name: a.name }] }));
       release(slot, a.uri);
     } catch (e) {
-      setFailed((prev) => ({ ...prev, [a.uri]: errorText(e) }));
+      keptSet<Record<string, string>>(failedKey, (prev) => ({ ...prev, [a.uri]: errorText(e) }), NONE_FAILED);
     } finally {
       uploading.delete(a.uri);
     }
-  }, [server, slot, edit]);
+  }, [server, slot, edit, failedKey]);
   useEffect(() => { for (const a of attachments) if (!(a.uri in failed)) void upload(a); }, [attachments, failed, upload]);
   return { ...field, files, failed, retry: forget, remove: (uri: string) => { forget(uri); release(slot, uri); } };
 }

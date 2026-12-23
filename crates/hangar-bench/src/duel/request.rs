@@ -205,10 +205,12 @@ pub(crate) fn brief(root: &Path, loaded: &Loaded) -> Value {
         let found = if let Favorite::Answer { answer } = &pick.favorite { winner(answer) } else { None };
         json!({"choice": picked(&pick.favorite)["choice"], "name": found.map(|found| &found.name), "harness": found.and_then(|found| found.harness.as_ref())})
     });
+    // A que falhou também tem registro, mas não é resposta pronta.
+    let delivered = loaded.planned.iter().filter(|exec| !summary.dropped.contains(&exec.competitor) && store::failure(root, loaded, &exec.id).is_none()).count();
     json!({
         "run_id": summary.run_id, "created_ts": summary.created_ts, "phase": summary.state, "stage": stage(summary.state, ballot),
         "title": loaded.run["duel"]["asks"][0]["title"], "agents": summary.competitors.iter().filter(|competitor| !summary.dropped.contains(&competitor.id)).count(),
-        "answers_done": summary.done, "picked": pick,
+        "answers_done": delivered, "picked": pick,
     })
 }
 
@@ -226,6 +228,13 @@ async fn project_at(path: &Path) -> Result<(PathBuf, Project), ServiceError> {
     Ok((top, Project { name, commit }))
 }
 
+/// Nome que o Windows reserva a um dispositivo, com qualquer extensão.
+fn windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    let numbered = |prefix: &str| stem.strip_prefix(prefix).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
+}
+
 /// Os nomes que os arquivos ganham na rodada: o da pessoa, sem o que algum sistema recusa e sem repetir. O nome do envio
 /// já serve, porque o servidor o abriu.
 fn kept_names(files: &[Attached]) -> Vec<String> {
@@ -234,7 +243,7 @@ fn kept_names(files: &[Attached]) -> Vec<String> {
         let last = attached.name.rsplit(['/', '\\']).next().unwrap_or_default();
         let clean: String = last.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '-' } else { c }).collect();
         let clean = clean.trim().trim_end_matches(['.', ' ']);
-        let wanted = if clean.is_empty() || clean.len() > FILE_NAME_MAX { attached.file.as_str() } else { clean };
+        let wanted = if clean.is_empty() || clean.len() > FILE_NAME_MAX || windows_device(clean) { attached.file.as_str() } else { clean };
         let taken = |name: &str| names.iter().any(|other| other.to_lowercase() == name.to_lowercase());
         let name = std::iter::once(wanted.to_owned()).chain((2..).map(|n| format!("{n}-{wanted}"))).find(|name| !taken(name));
         names.extend(name);
@@ -418,7 +427,7 @@ mod tests {
         let overview = service.overview();
         assert_eq!((&overview["duels"], &overview["runs"]), (&json!([]), &json!([])));
         let line = &overview["requests"][0];
-        assert_eq!((&line["title"], &line["agents"], &line["answers_done"]), (&json!("Escreva um convite"), &json!(4), &json!(4)));
+        assert_eq!((&line["title"], &line["agents"], &line["answers_done"]), (&json!("Escreva um convite"), &json!(4), &json!(2)));
         assert_eq!(line["picked"], json!({"choice": "answer", "name": "Agente b", "harness": "claude"}));
         let board = ranking::ranking(&bed.root());
         assert_eq!((&board["votes"], &board["rows"][0]["name"], &board["rows"][0]["pct"]), (&json!(1), &json!("Agente b"), &json!(100)));
@@ -565,8 +574,8 @@ mod tests {
     #[test]
     fn a_file_keeps_its_name_when_every_system_takes_it() {
         let long = "x".repeat(FILE_NAME_MAX + 1);
-        let files = [("e1", "C:\\fotos\\praia.png"), ("e2", "Praia.png"), ("e3", "praia.png"), ("e4", ".."), ("e5", "a:b?.txt "), ("e6", long.as_str())];
+        let files = [("e1", "C:\\fotos\\praia.png"), ("e2", "Praia.png"), ("e3", "praia.png"), ("e4", ".."), ("e5", "a:b?.txt "), ("e6", long.as_str()), ("e7", "aux.txt"), ("e8", "com10.txt")];
         let names = kept_names(&files.map(|(file, name)| attached(file, name)));
-        assert_eq!(names, ["praia.png", "2-Praia.png", "3-praia.png", "e4", "a-b-.txt", "e6"]);
+        assert_eq!(names, ["praia.png", "2-Praia.png", "3-praia.png", "e4", "a-b-.txt", "e6", "e7", "com10.txt"]);
     }
 }

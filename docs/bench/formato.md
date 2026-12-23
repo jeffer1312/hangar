@@ -542,7 +542,7 @@ seria a dele. Quem sai do pedido some da lista.
 - `pick`: `{choice, answer}`.
 
 `overview.requests` lista os pedidos, do mais novo ao mais velho: `run_id`, `created_ts`, `phase`, `stage`, `title` (a primeira
-linha), `agents`, `answers_done` e `picked` (`{choice, name, harness}`, nulo antes da escolha). Eles não entram em `overview.duels`.
+linha), `agents`, `answers_done` (sem as que falharam) e `picked` (`{choice, name, harness}`, nulo antes da escolha). Eles não entram em `overview.duels`.
 O resumo da rodada (`overview.active`, `interrupted` e o evento) sai com `kind: "request"` e `running` vazio, porque a lista de
 quem ainda trabalha diria de quem é cada letra; `GET runs/{id}` de um pedido devolve `execs: []` pelo mesmo motivo; `paused` continua com o nome, porque é preciso decidir. O evento `bench` avisa a
 escolha no mesmo campo `duel` da votação, e o `finished` leva `kind: "request"`. O `draft.json` ganha `new_request`

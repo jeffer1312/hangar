@@ -82,8 +82,8 @@ export function useRequestDraft(server: Server): RequestDraft {
   const [state] = useKept<Pending>(key, EMPTY);
   const [load, retry] = useLoad<BenchAgentEntry[]>(async () => {
     const [draft, roster] = await Promise.all([getBenchDraft(server), getBenchAgents(server)]);
-    // O que ainda não foi gravado aqui não se perde para a leitura.
-    patch(key, (prev) => (prev.edits === prev.saved ? { ...prev, base: draft, mine: draft.request, error: null } : { ...prev, base: draft }));
+    // O que ainda não foi gravado aqui não se perde para a leitura, nem o que se gravou enquanto ela vinha.
+    patch(key, (prev) => (prev.base && draft.revision < prev.base.revision ? prev : prev.edits === prev.saved ? { ...prev, base: draft, mine: draft.request, error: null } : { ...prev, base: draft }));
     return roster;
   }, `${server.id}|${server.baseUrl}`, { failure: (e) => benchRequestFailure(e).text });
   useEffect(() => () => { if (timers.has(key)) flushQuietly(server, key); }, [server, key]);

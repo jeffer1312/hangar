@@ -13,12 +13,13 @@ import './RequestHome';
 import './RequestView';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const nav = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn(), replace: vi.fn() }));
+const nav = vi.hoisted(() => ({ params: {} as Record<string, string>, focus: 0, push: vi.fn(), replace: vi.fn() }));
+const web = vi.hoisted(() => ({ props: [] as Record<string, unknown>[] }));
 const live = vi.hoisted(() => ({ byServerRecord: {} as Record<string, object[]>, retain: () => () => {} }));
 const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async (_text: string) => true) }));
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => nav.params, useRouter: () => nav, useIsFocused: () => true, router: nav,
-  useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
+  useFocusEffect: (effect: () => void) => useEffect(effect, [effect, nav.focus]),
   Stack: { Screen: () => null },
 }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
@@ -29,7 +30,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children, open }: { children: React
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn(), aviso: vi.fn() } }));
 vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({ paragraph: {} }) }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
-vi.mock('react-native-webview', () => ({ WebView: ({ source }: { source: { html: string } }) => createElement('div', { 'data-html': source.html }) }));
+vi.mock('react-native-webview', () => ({ WebView: (props: { source: { html: string } }) => { web.props.push(props); return createElement('div', { 'data-html': props.source.html }); } }));
 // Módulos nativos que o compositor puxa; aqui não importam.
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('expo-blur', async () => { const { View } = await import('react-native'); return { BlurTargetView: View, BlurView: View }; });
@@ -79,7 +80,7 @@ let draft: Draft;
 let overview: Record<string, unknown>;
 let request: Record<string, unknown>;
 let sent: { method: string; path: string; body: Body }[];
-let override: Record<string, () => Response>;
+let override: Record<string, () => Response | Promise<Response>>;
 let container: HTMLDivElement;
 let root: Root;
 const json = (data: unknown, status = 200) => () => new Response(JSON.stringify(data), { status });
@@ -98,7 +99,7 @@ const run = (extra: object = {}) => ({ run_id: 'r9', kind: 'request', created_ts
   error: null, paused: [], dropped: [], ...extra });
 const listed = (extra: object = {}) => ({ run_id: 'r9', created_ts: NOW - 60, phase: 'done', stage: 'choosing', title: 'Escreva um aviso.', agents: 3, answers_done: 3, picked: null, ...extra });
 
-function respond(method: string, path: string, body: Body): Response {
+function respond(method: string, path: string, body: Body): Response | Promise<Response> {
   const own = override[`${method} ${path}`];
   if (own) return own();
   if (path === OVERVIEW) return json(overview)();
@@ -143,7 +144,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW * 1000);
   container = document.createElement('div'); root = createRoot(container);
-  nav.params = {}; nav.push.mockClear(); nav.replace.mockClear(); clipboard.setStringAsync.mockClear();
+  nav.params = {}; nav.focus = 0; web.props = []; nav.push.mockClear(); nav.replace.mockClear(); clipboard.setStringAsync.mockClear();
   draft = { revision: 1, ask_request_id: 'req-1', new_run: null, new_request: null };
   overview = { active: null, runs: [], suites: [], duels: [], requests: [] };
   request = asked();
@@ -250,6 +251,38 @@ it('o anexo sobe ao ser escolhido e vai no pedido; falhou, diz qual e deixa tent
   await until(() => expect(calls('POST', '/api/bench/requests').map((x) => x.body?.files)).toEqual([[{ file: 'u1.png', name: 'foto.png' }]]));
 });
 
+it('o envio que falha depois de trocar de aba diz a falha na volta', async () => {
+  let answerUpload = (_: Response) => {};
+  override[`POST ${UPLOADS}`] = () => new Promise((resolve) => { answerUpload = resolve; });
+  await openAsk();
+  await press(m.composer_adicionar_ao_chat());
+  await press('pick-image');
+  await until(() => expect(calls('POST', UPLOADS)).toHaveLength(1));
+  await press(m.native_bench_request_tab_list());
+  await press(m.native_bench_request_tab_ask());
+  await until(() => expect(text()).toContain('foto.png'));
+  await act(async () => answerUpload(refusal('too_big', 413, {}, 'arquivo grande demais')()));
+  await until(() => expect(text()).toContain('arquivo grande demais'));
+  delete override[`POST ${UPLOADS}`];
+  await press(m.bench_mobile_retry());
+  await until(() => expect(button(m.bench_request_remove_file({ name: 'foto.png' }))).toBeTruthy());
+});
+
+it('a releitura que chega depois da gravação não apaga o que foi escrito', async () => {
+  await openAsk();
+  await until(() => expect(field()).toBeTruthy());
+  let answerAgents = (_: Response) => {};
+  override['GET /api/bench/competitors'] = () => new Promise((resolve) => { answerAgents = resolve; });
+  nav.focus += 1;
+  await render();
+  await until(() => expect(calls('GET', '/api/bench/draft')).toHaveLength(2));
+  await write('escrito durante a leitura');
+  await vi.waitFor(() => expect(draft.new_request?.text).toBe('escrito durante a leitura'), { timeout: 5000 });
+  await act(async () => answerAgents(json({ competitors: competitors.map((x) => ({ ...x, name: `${x.name} novo` })) })()));
+  await until(() => expect(button(m.native_bench_request_swap({ name: 'Alfa novo' }))).toBeTruthy());
+  expect(field()?.value).toBe('escrito durante a leitura');
+});
+
 it('com uma rodada andando o pedido espera; a recusa do servidor aparece e o texto fica', async () => {
   await openAsk();
   await write('oi');
@@ -317,6 +350,14 @@ it('interrompido, diz o motivo, continua dali e deixa decidir sobre o agente pau
   await until(() => expect(calls('POST', '/api/bench/runs/r9/continue')).toHaveLength(1));
 });
 
+it('a parada que o resumo não traz diz o motivo pelo detalhe da rodada', async () => {
+  request = asked({ phase: 'interrupted', stage: 'creating' });
+  override['GET /api/bench/runs/r9'] = json({ summary: run({ state: 'interrupted', error: 'passou do teto', capped: true }), execs: [] });
+  await openRequest();
+  await until(() => expect(text()).toContain('passou do teto'));
+  expect(button(m.native_bench_continue())).toBeUndefined();
+});
+
 it('parado pelo teto de gasto, manda para o computador', async () => {
   overview.interrupted = run({ state: 'interrupted', error: 'passou do teto', capped: true });
   request = asked({ phase: 'interrupted', stage: 'creating' });
@@ -351,6 +392,17 @@ it('a página que não abre diz por quê e tenta de novo', async () => {
   delete override['GET /api/bench/duels/r9/pages/p2'];
   await press(m.bench_mobile_retry());
   await until(() => expect(pages()).toEqual(['p2']));
+});
+
+it('a página que cai não se escolhe até reabrir', async () => {
+  await openRequest();
+  await press(letter('B'));
+  const like = m.native_bench_request_like({ letter: 'B' });
+  await until(() => expect(button(like)?.disabled).toBe(false));
+  await act(async () => (web.props.at(-1)!.onRenderProcessGone as () => void)());
+  expect(button(like)?.disabled).toBe(true);
+  await press(m.bench_mobile_duel_page_reopen());
+  await until(() => expect(button(like)?.disabled).toBe(false));
 });
 
 it('escolher revela quem fez, com o motivo da que falhou, a conversa e o texto para copiar', async () => {
