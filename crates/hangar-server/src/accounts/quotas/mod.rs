@@ -736,7 +736,13 @@ impl AccountService {
             }
         };
         let quotas = quotas.as_array().map(Vec::as_slice).unwrap_or_default();
-        let Some(first) = hangar_quota_priority::first_pinned(quotas, provider, now(), |id| off.contains(&spent_key(id))).map(spent_key) else { return };
+        // A cota gravada sobrevive ao login: a conta que a própria lista diz estar fora não é sugerida.
+        let signed_out: Vec<String> = rows.iter().filter(|row| row["logado"] == false || row["auth"]["status"] == "disconnected")
+            .filter_map(|row| row[id_field].as_str().map(spent_key)).collect();
+        let Some(first) = hangar_quota_priority::first_pinned(quotas, provider, now(), |id| {
+            let id = spent_key(id);
+            off.contains(&id) || signed_out.contains(&id)
+        }).map(spent_key) else { return };
         for row in rows.iter_mut().filter(|row| row[id_field].as_str().is_some_and(|id| spent_key(id) == first)) {
             row["suggested"] = json!(true);
         }
@@ -1111,6 +1117,9 @@ mod tests {
         let mut accounts = [json!({"credencial": id}), json!({"credencial": "antigravity:/outra"})];
         service.mark_suggested("antigravity", "credencial", &mut accounts).await;
         assert_eq!((&accounts[0]["suggested"], &accounts[1]["suggested"]), (&json!(true), &Value::Null));
+        let mut signed_out = [json!({"credencial": id, "logado": false})];
+        service.mark_suggested("antigravity", "credencial", &mut signed_out).await;
+        assert_eq!(signed_out[0]["suggested"], Value::Null, "conta sem login não é sugerida");
         // Ordem ilegível não derruba a lista.
         std::fs::write(store.path(), "{ quebrado").unwrap();
         let rows = service.quotas(None, false, true).await.unwrap();

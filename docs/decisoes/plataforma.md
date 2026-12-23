@@ -1576,6 +1576,8 @@ vencia no dia seguinte. O dono queria gastá-la primeiro, e toda sessão aberta 
 - Arquivo próprio porque os apps regravam o `limit-switch.json` inteiro: um app antigo apagaria a ordem.
 - As linhas de `/api/cotas` e `/api/credenciais` levam `pin`; as de `/api/codex-contas` e `/api/antigravity-contas` levam
   `suggested` na conta que a ordem abriria, para a tela de criação não repetir a regra.
+- A cota do Antigravity sai de um arquivo que sobrevive ao login: a conta que o `agy` diz estar fora é pulada na sugestão e na
+  abertura. A conferência na abertura pode levar até 20 s com o resultado fora do cache de 1 min.
 - A ordem só atua com cota lida: sem leitura, a conta posicionada é pulada, e a tool `account_order` do MCP devolve o nome dela em `quota_unread`.
 - O Antigravity com terminal só abre a conta padrão; a ordem dele vale para a sessão sem terminal, e na troca por limite
   só a conta padrão é considerada.

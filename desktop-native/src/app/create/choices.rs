@@ -1199,6 +1199,7 @@ impl NewSession {
                         self.build_permission_pick(window, cx);
                     } else if let Err(error) = &result { self.error = Some(Hangar::fetch_failure(error)); }
                 }
+                self.settle_agy_account(window, cx);
                 let jev = result.map_err(|e| Hangar::fetch_failure(&e)).map(|v| Jev {
                     key: v.as_ref().and_then(|v| v.pointer("/campos/jev_api_key/definido")).and_then(Value::as_bool).unwrap_or(false),
                     default: v.as_ref().and_then(|v| v.pointer("/campos/jev_padrao/valor")).and_then(Value::as_bool).unwrap_or(false),

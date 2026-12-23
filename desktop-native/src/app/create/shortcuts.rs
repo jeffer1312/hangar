@@ -81,6 +81,7 @@ impl NewSession {
             // Direto, como a tarefa agendada: o modo vale mesmo antes de o padrão do servidor ser lido.
             self.headless = surface == "headless";
             self.headless_touched = true;
+            self.settle_agy_account(window, cx);
             self.restore_saved_permission();
             self.build_permission_pick(window, cx);
         }
@@ -168,8 +169,10 @@ impl NewSession {
                     let found = account.as_deref().and_then(|wanted| accounts.iter()
                         .find(|a| a.id == wanted || a.folder == wanted || a.credential == wanted)).map(|a| a.id.clone());
                     if account.is_some() && found.is_none() { wish.missed = true; }
-                    let id = found.or_else(|| default_agy_account(&accounts).or_else(|| accounts.first()).map(|a| a.id.clone()));
-                    if let Some(id) = id { self.choose_agy_account(id, window, cx); }
+                    match found {
+                        Some(id) => self.choose_agy_account(id, window, cx),
+                        None => { self.agy_touched = false; self.settle_agy_account(window, cx); }
+                    }
                 }
                 _ => {}
             }

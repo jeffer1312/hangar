@@ -40,12 +40,14 @@ impl Priority {
 /// A posição de uma linha de `/api/cotas` na ordem do dono (`pin`, 1 = primeira).
 pub fn row_pin(row: &Value) -> Option<u32> { row["pin"].as_u64().and_then(|position| u32::try_from(position).ok()) }
 
-/// O id da primeira conta de `provider` na ordem do dono com cota lida e abaixo do limite, fora as que `is_off` recusa.
+/// O id da primeira conta de `provider` na ordem do dono com cota lida e abaixo do limite, fora as que `is_off` recusa,
+/// conferidas na ordem e só até achar.
 pub fn first_pinned<'a>(rows: &'a [Value], provider: &str, now: f64, is_off: impl Fn(&str) -> bool) -> Option<&'a str> {
-    rows.iter().filter(|row| row["provedor"] == provider && row["estado"] == "lida")
+    let mut pinned: Vec<(u32, &str)> = rows.iter().filter(|row| row["provedor"] == provider && row["estado"] == "lida")
         .filter(|row| row["janelas"].as_array().and_then(|windows| general_usage(windows, now)).is_some_and(|usage| usage < QUOTA_LIMIT))
-        .filter_map(|row| Some((row_pin(row)?, row["id"].as_str()?)))
-        .filter(|(_, id)| !is_off(id)).min().map(|(_, id)| id)
+        .filter_map(|row| Some((row_pin(row)?, row["id"].as_str()?))).collect();
+    pinned.sort_unstable();
+    pinned.into_iter().map(|(_, id)| id).find(|id| !is_off(id))
 }
 
 /// O `plano` de uma linha de `/api/cotas` (o `subscriptionType` da credencial) é o Pro.

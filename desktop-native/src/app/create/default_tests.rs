@@ -135,6 +135,39 @@ fn home_mode_pill_applies_to_this_conversation_only(cx: &mut TestAppContext) {
     }));
 }
 
+#[::gpui::test]
+fn the_google_account_follows_the_owner_order_only_without_a_terminal(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|window, cx| view.update(cx, |dialog, cx| {
+        dialog.provider = "antigravity";
+        dialog.agy.value = Some(Ok(serde_json::from_value(json!([
+            {"id":"default", "padrao":true, "pasta":"/h/.gemini", "logado":true, "termos_aceitos":true},
+            {"id":"trabalho", "padrao":false, "pasta":"/h/.antigravity-trabalho", "logado":true, "termos_aceitos":true, "suggested":true}
+        ])).unwrap()));
+        dialog.jev.loading = true;
+        dialog.settle_agy_account(window, cx);
+        assert_eq!(dialog.agy_route(), "default", "o modo do servidor ainda não foi lido");
+
+        dialog.jev.loading = false;
+        dialog.headless_owner = Some(true);
+        dialog.choose_mode(true, window, cx);
+        assert_eq!(dialog.open_body("s", "/p", "", cx)["config_dir"], json!("/h/.antigravity-trabalho"));
+        dialog.choose_mode(false, window, cx);
+        assert_eq!((dialog.agy_route(), dialog.headless_on()), ("default", false), "o terminal volta à padrão");
+
+        dialog.choose_mode(true, window, cx);
+        dialog.choose_agy_account("default".into(), window, cx);
+        assert_eq!(dialog.open_body("s", "/p", "", cx)["config_dir"], json!("default"), "a escolhida à mão não segue a ordem");
+
+        // Tarefa salva: a padrão guardada fica, e a automática não vira fixa sozinha.
+        dialog.agy_touched = false;
+        dialog.scheduled_original = Some(json!({"config_dir": "default"}));
+        assert_eq!(dialog.agy_requested_dir().as_deref(), Some("default"));
+        dialog.scheduled_original = Some(json!({}));
+        assert_eq!(dialog.agy_requested_dir(), None);
+    }));
+}
+
 /// Conta a 95% ou mais escolhida à mão cede a vez à de mais folga; "abrir nela mesmo assim" volta para ela e o pedido
 /// leva `force_account`; desfazer troca de novo.
 #[::gpui::test]

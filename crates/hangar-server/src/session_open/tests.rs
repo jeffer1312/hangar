@@ -289,6 +289,8 @@ struct FixtureFacts {
     off: Option<Vec<String>>,
     /// Pasta de conta Codex cujo catálogo recusa a escolha do pedido.
     refused_codex_home: Option<String>,
+    /// Pasta de conta Antigravity que perdeu o login.
+    signed_out: Option<String>,
 }
 
 /// A ponte do ditado com o Rust fora.
@@ -315,6 +317,7 @@ impl FixtureFacts {
             now: 0.0,
             off: Some(Vec::new()),
             refused_codex_home: None,
+            signed_out: None,
         }
     }
 
@@ -399,6 +402,8 @@ impl resolve::OpenFacts for FixtureFacts {
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts { self.spent.clone() }
 
     fn limit_switch_off(&self) -> Option<Vec<String>> { self.off.clone() }
+
+    fn antigravity_signed_out(&self, dir: &str) -> bool { self.signed_out.as_deref() == Some(dir) }
 
     fn quota_unknown(&self, _name: &str, account: &str) { self.unknown_quota.lock().unwrap().push(account.to_owned()); }
 
@@ -3907,6 +3912,9 @@ fn an_unchosen_account_follows_the_owner_order() {
     assert_eq!(open("create_quota_switch", rows(96.0), Vec::new()).spec.account, at(".claude-c"), "a cheia cede a vez à próxima");
     let off = vec!["claude:<ROOT>/home/.claude-b".to_owned()];
     assert_eq!(open("create_quota_switch", rows(50.0), off).spec.account, at(".claude-c"), "a desligada da troca não recebe");
+    let current_off = json!([row(".claude", true, 40.0, 9.0, Some(1)), row(".claude-b", false, 50.0, 160.0, Some(2))]);
+    assert_eq!(open("create_quota_switch", current_off, vec!["claude:<ROOT>/home/.claude".into()]).spec.account, at(".claude-b"),
+        "desligada, nem a atual no topo da ordem segura a sessão");
     let chosen = open("create_quota_explicit_account_moves", rows(50.0), Vec::new());
     assert_eq!((chosen.spec.account, chosen.spec.account_source), (at(".claude"), AccountSource::Explicit));
 }
@@ -3955,6 +3963,12 @@ fn an_unchosen_antigravity_account_follows_the_owner_order_without_a_terminal() 
     for (headless, pct, pin) in [(false, 50.0, Some(1)), (true, 96.0, Some(1)), (true, 50.0, None)] {
         assert_ne!(open(headless, pct, pin).account_source, AccountSource::Quota, "headless={headless} pct={pct} pin={pin:?}");
     }
+    let mut fixture = with_saved_default("antigravity", Value::Null);
+    fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
+    fixture["scenario"]["steps"][0]["json"]["headless"] = json!(true);
+    fixture["scenario"]["fakes"]["quotas"] = json!([row(&extra, 50.0, Some(1))]);
+    let facts = FixtureFacts { signed_out: Some(extra.clone()), ..FixtureFacts::of(&fixture) };
+    assert_ne!(open_with(&fixture, &facts).unwrap().spec.account_source, AccountSource::Quota, "a cota gravada não prova o login");
 }
 
 #[test]

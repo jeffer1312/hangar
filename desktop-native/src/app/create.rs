@@ -603,6 +603,8 @@ pub(in crate::app) struct NewSession {
     agy: Remote<Vec<AgyAccount>>,
     /// A conta Google escolhida (`id` da lista); vazio = a padrão.
     agy_account: String,
+    /// Escolhida à mão: sem isso, a conta segue a ordem do dono e o modo (`settle_agy_account`).
+    agy_touched: bool,
     agy_pick: Option<Picker>,
     headless: bool,
     headless_owner: Option<bool>,
@@ -792,7 +794,7 @@ impl NewSession {
             sessions: Remote::default(), same_folder: false, name, provider: "claude", provider_touched: false, providers: Remote::default(), configs: Remote::default(),
             config: None, config_pick: None, customizations: Default::default(), customizations_search,
             customizations_focus: cx.focus_handle().tab_stop(true), codex: Remote::default(), codex_account: String::new(), codex_pick: None,
-            agy: Remote::default(), agy_account: String::new(), agy_pick: None, headless: true, headless_owner: None, headless_touched: false, headless_saving: false,
+            agy: Remote::default(), agy_account: String::new(), agy_touched: false, agy_pick: None, headless: true, headless_owner: None, headless_touched: false, headless_saving: false,
             difference: false, create_seq: 0, creating: false, offset: Point::default(), drag_start: None, started: None,
             step: String::new(), error: None, clock: None, models: Remote::default(), model: String::new(), model_choice_touched: false, account_touched: false, account_suggested: false, switched_from: None, force_account: false, effort: String::new(), service_tier: None,
             permission: String::new(), saved_default: None, defaults_ready: false, default_saving: false, default_save_seq: 0, permission_touched: false, subagent: String::new(), engine: String::new(), engine_account: String::new(), engine_account_pick: None, model_pick: None, effort_pick: None,
@@ -994,6 +996,7 @@ impl NewSession {
         self.headless = true;
         self.headless_owner = None;
         self.headless_touched = false;
+        self.agy_touched = false;
         self.headless_saving = false;
         self.branch.clear();
         (self.new_branch, self.base) = (false, String::new());
@@ -1208,7 +1211,7 @@ impl NewSession {
         let seq = self.agy.seq + 1;
         self.agy = Remote::default();
         self.agy.seq = seq;
-        (self.agy_account, self.agy_pick) = (String::new(), None);
+        (self.agy_account, self.agy_touched, self.agy_pick) = (String::new(), false, None);
     }
 
     pub(super) fn root_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1320,10 +1323,11 @@ impl NewSession {
 
     /// `save`: o dono grava a escolha como padrão do servidor; sem ele, vale só para esta conversa.
     fn set_headless(&mut self, headless: bool, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.headless_locked() || (!headless && self.agy_extra()) { return; }
+        if self.headless_locked() || (!headless && self.agy_locks_headless()) { return; }
         self.scheduled_touch(&["headless"]);
         self.headless = headless;
         self.headless_touched = true;
+        self.settle_agy_account(window, cx);
         self.restore_saved_permission();
         self.build_permission_pick(window, cx);
         cx.notify();
@@ -1377,14 +1381,47 @@ impl NewSession {
         self.chosen_agy().filter(|a| self.agy_extra() && !a.default).map(|a| a.folder.clone())
     }
 
-    /// O `config_dir` da abertura: a padrão escolhida à mão vai como `default`, para a ordem do dono não a trocar.
+    /// O `config_dir` da abertura: a padrão à vista vai como `default` quando a ordem do dono abriria outra. A tarefa já
+    /// salva só o leva se já o tinha ou se a pessoa escolheu a conta agora.
     fn agy_requested_dir(&self) -> Option<String> {
-        self.agy_extra_dir().or_else(|| (self.agy_account == "default" && self.agy.ok().is_some_and(|list| list.iter().any(|a| a.suggested && !a.default)))
-            .then(|| "default".to_owned()))
+        self.agy_extra_dir().or_else(|| {
+            let original = self.scheduled_original.as_ref();
+            let kept = original.is_some_and(|saved| saved["config_dir"] == "default");
+            let other_first = self.agy.ok().is_some_and(|list| list.iter().any(|a| a.suggested && !a.default));
+            (self.agy_route() == "default" && (kept || (other_first && (self.agy_touched || original.is_none())))).then(|| "default".to_owned())
+        })
+    }
+
+    /// A conta adicional prende o sem terminal, menos a que veio só da ordem do dono: pedir o terminal volta à padrão.
+    fn agy_locks_headless(&self) -> bool {
+        self.agy_extra() && (self.agy_touched || self.scheduled || self.agy.ok().is_none_or(|list| default_agy_account(list).is_none()))
+    }
+
+    /// Sem conta escolhida à mão: a primeira da ordem do dono na sessão sem terminal; com ele, a padrão, a única que o agy abre.
+    fn settle_agy_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.provider != "antigravity" || self.agy_touched || self.scheduled || self.creating
+            || (self.headless_unread() && !self.headless_touched) { return; }
+        let Some(accounts) = self.agy.ok() else { return };
+        let first = accounts.iter().find(|a| a.suggested && self.headless).or_else(|| default_agy_account(accounts)).or_else(|| accounts.first());
+        let Some(id) = first.map(|a| a.id.clone()).filter(|id| id != self.agy_route()) else { return };
+        self.agy_account = id;
+        self.restore_saved_permission();
+        self.build_permission_pick(window, cx);
+        self.load_models(window, cx);
+        self.build_agy_pick(window, cx);
+    }
+
+    fn build_agy_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let accounts = self.agy.ok().cloned().unwrap_or_default();
+        let at = accounts.iter().position(|a| a.id == self.agy_route());
+        let choices = accounts.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.label(), hint: a.hint() }).collect();
+        self.agy_pick = Some(picker(choices, at, false, |this, id, window, cx| { this.wish = None; this.choose_agy_account(id, window, cx) }, window, cx));
     }
 
     fn choose_agy_account(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating || id == self.agy_route() { return; }
+        if self.creating { return; }
+        self.agy_touched = true;
+        if id == self.agy_route() { return; }
         self.scheduled_touch(&["config_dir", "headless", "model", "effort", "permission_mode"]);
         (self.agy_account, self.error) = (id, None);
         // A lista de permissões segue o modo, que a adicional força.
@@ -1603,7 +1640,7 @@ impl NewSession {
             // A conta do Antigravity é a escolhida agora; a adicional leva junto o sem terminal.
             if self.provider == "antigravity" {
                 let saved = self.scheduled_original.as_ref().and_then(|value| value["config_dir"].as_str()).map(str::to_owned);
-                if saved != self.agy_extra_dir() { changed.insert("config_dir"); }
+                if saved != self.agy_requested_dir() { changed.insert("config_dir"); }
                 if self.agy_extra() { changed.insert("headless"); }
             }
             // Plugins e skills mexidos nesta tela também são escolha: a tarefa nova os guarda.
@@ -1972,9 +2009,7 @@ impl NewSession {
                 // A escolhida fica enquanto existir; a tarefa agendada volta na pasta que guardou; senão, a padrão.
                 let saved = self.config.as_deref().filter(|_| self.scheduled && self.agy_account.is_empty())
                     .and_then(|dir| accounts.iter().find(|a| a.folder == dir));
-                // Sem escolha ainda e sem terminal, a da ordem do dono; com terminal o agy só abre a padrão.
-                let first = accounts.iter().find(|a| a.suggested).filter(|_| self.agy_account.is_empty() && !self.scheduled && self.headless_on());
-                let at = saved.or(first).or_else(|| accounts.iter().find(|a| a.id == self.agy_route()))
+                let at = saved.or_else(|| accounts.iter().find(|a| a.id == self.agy_route()))
                     .or_else(|| default_agy_account(&accounts)).or_else(|| accounts.first())
                     .and_then(|chosen| accounts.iter().position(|a| a.id == chosen.id));
                 let id = at.map(|n| accounts[n].id.clone()).unwrap_or_default();
@@ -1985,8 +2020,8 @@ impl NewSession {
                     self.build_permission_pick(window, cx);
                     self.load_models(window, cx);
                 }
-                let choices = accounts.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.label(), hint: a.hint() }).collect();
-                self.agy_pick = Some(picker(choices, at, false, |this, id, window, cx| { this.wish = None; this.choose_agy_account(id, window, cx) }, window, cx));
+                self.build_agy_pick(window, cx);
+                self.settle_agy_account(window, cx);
                 self.settle_wish(window, cx);
                 // O Enviar que esperou a conta reler: logada agora, a criação segue pelo mesmo caminho. Na tela sem
                 // sessão quem envia é o app, que leva o texto do compositor.
@@ -2324,7 +2359,7 @@ impl NewSession {
             let codex = self.provider == "codex";
             let inherited = self.headless_inherited();
             let mode = |id: &'static str, on: bool, title: String, beta: bool, summary: String, headless: bool| {
-                option_card(id, on, title, beta, summary, busy || self.headless_saving || self.headless_unread() || (!headless && self.agy_extra()), cx)
+                option_card(id, on, title, beta, summary, busy || self.headless_saving || self.headless_unread() || (!headless && self.agy_locks_headless()), cx)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_headless(headless, true, window, cx)))
             };
             let help = match (self.provider, self.headless_on()) {
@@ -2964,7 +2999,7 @@ impl NewSession {
             Menu::Folder => { let full = self.pair; return self.picker.update(cx, |picker, cx| picker.render_compact(full, cx)).p_3().max_h(room).into_any_element() }
             Menu::Model => return self.render_model_menu(cx).into_any_element(),
             Menu::Mode => {
-                let (codex, current, inherited, extra) = (self.provider == "codex", self.headless_on(), self.headless_inherited(), self.agy_extra());
+                let (codex, current, inherited, extra) = (self.provider == "codex", self.headless_on(), self.headless_inherited(), self.agy_locks_headless());
                 let locked = self.headless_locked();
                 let row = |id: &'static str, headless: bool, cx: &mut Context<Self>| mode_row(id, current == headless && !inherited, headless, codex)
                     .disabled(locked || (extra && !headless)).on_click(cx.listener(move |this, _, window, cx| this.choose_mode(headless, window, cx)));

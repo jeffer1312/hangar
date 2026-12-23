@@ -456,6 +456,12 @@ impl OpenFacts for LocalFacts {
         }
     }
 
+    fn antigravity_signed_out(&self, dir: &str) -> bool {
+        let dir = Path::new(dir);
+        let account = if hangar_antigravity::paths::is_account_dir(dir) { hangar_antigravity::Account::extra(dir.to_path_buf()) } else { Default::default() };
+        crate::accounts::antigravity::probe_signed(self.env(), &account) == Some(false)
+    }
+
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts {
         // O mesmo arquivo da troca automática por limite (`limit_switch::Spent`); ilegível = nenhuma.
         let spent = crate::session_write::limit_switch::without_relogged(

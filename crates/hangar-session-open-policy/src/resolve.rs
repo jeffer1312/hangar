@@ -78,6 +78,8 @@ pub trait OpenFacts {
     /// Contas desligadas da troca automática (`disabled_accounts` de `limit-switch.json`, `<agente>:<pasta>`):
     /// a abertura também nunca as escolhe no lugar de outra. `None` = configuração ilegível.
     fn limit_switch_off(&self) -> Option<Vec<String>>;
+    /// A conta Antigravity da pasta respondeu que está sem login; login que não deu para conferir não conta.
+    fn antigravity_signed_out(&self, _dir: &str) -> bool { false }
     /// A abertura seguiu sem saber a cota da conta: vai ao log e ao diário, nunca à tela.
     fn quota_unknown(&self, name: &str, account: &str);
     /// A pasta com `~` expandido, se ela existe.
@@ -701,7 +703,9 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
 /// de prioridade maior, também abaixo deles; a do Codex, só a uma da ordem do dono.
 fn quota_verdict(provider: AgentProvider, current: Option<&str>, rows: &[Value],
                  spent: &SpentAccounts, off: &[String], facts: &dyn OpenFacts, rotate: bool) -> QuotaCheck {
-    let Some((current, others)) = quota_accounts(provider, current, rows, spent, facts) else { return QuotaCheck::Room };
+    let Some((mut current, others)) = quota_accounts(provider, current, rows, spent, facts) else { return QuotaCheck::Room };
+    // Desligada da troca automática, a atual perde o lugar na ordem: ele não segura a sessão nela.
+    if switched_off(off, &current.id) { current.priority = current.priority.map(|priority| priority.pinned_at(None)); }
     let below = current.usage.is_some_and(|usage| usage < QUOTA_LIMIT);
     if below && !rotate {
         return QuotaCheck::Room;
@@ -733,7 +737,8 @@ fn switched_off(off: &[String], id: &str) -> bool {
 /// (`Some(None)` = a padrão); `None` = nenhuma posicionada pode receber a sessão.
 fn pinned_antigravity(facts: &dyn OpenFacts) -> Option<Option<String>> {
     let (rows, off) = (facts.quotas(false), facts.limit_switch_off()?);
-    let dir = first_pinned(&rows, "antigravity", facts.now(), |id| switched_off(&off, id))?.strip_prefix("antigravity:")?;
+    let dir = first_pinned(&rows, "antigravity", facts.now(), |id| switched_off(&off, id)
+        || id.strip_prefix("antigravity:").is_some_and(|dir| facts.antigravity_signed_out(dir)))?.strip_prefix("antigravity:")?;
     Some(hangar_antigravity::paths::is_account_dir(std::path::Path::new(dir)).then(|| dir.to_owned()))
 }
 

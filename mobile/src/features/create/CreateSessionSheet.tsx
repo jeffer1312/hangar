@@ -240,8 +240,6 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // Sem escolha nem leitura, não há modo a mostrar nem pedido a montar.
   const modeUnknown = headlessPick === null && (modeRead.state === 'loading' || modeRead.state === 'error');
   const headless = headlessPick ?? serverHeadless ?? true;
-  const agyHeadless = useRef(headless);
-  agyHeadless.current = headless;
   const [providerProbe, setProviderProbe] = useState<ProviderProbe | null>(null);
   const [providersError, setProvidersError] = useState('');
   const providerTouched = useRef(false);
@@ -266,7 +264,11 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // Conta Google do Antigravity: `agyAccount` é o id da rota (`default` ou o nome da pasta). A adicional só
   // abre sem terminal. Fica vazio até a lista responder ou falhar, e segura a criação até lá.
   const [agyAccounts, setAgyAccounts] = useState<AntigravityAccount[]>([]);
-  const [agyAccount, setAgyAccount] = useState('');
+  const [agyPick, setAgyPick] = useState('');
+  const [agyListed, setAgyListed] = useState(false);
+  // Sem escolha e sem terminal, a da ordem do dono; com terminal, ou antes de saber o modo, a padrão.
+  const agyAccount = !agyListed ? '' : agyAccounts.some((account) => account.id === agyPick) ? agyPick
+    : (!modeUnknown && headless && agyAccounts.find((account) => account.suggested)?.id) || 'default';
   const [agyInstalled, setAgyInstalled] = useState(true);
   const [agyLoading, setAgyLoading] = useState(false);
   const [agyError, setAgyError] = useState('');
@@ -333,6 +335,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const agyReady = provider !== 'antigravity' || (!agyLoading && !!agyAccount && agyInstalled && contaAgy?.logado !== false);
   // Conta adicional do Antigravity: só abre sem terminal, então a escolha de terminal fica presa.
   const agyExtra = provider === 'antigravity' && contaAgy?.padrao === false;
+  // A sugerida sai se a pessoa pedir o terminal; só a escolhida à mão prende o modo.
+  const agyLocked = agyExtra && agyPick === agyAccount;
   const esforcosDoModelo = (value: string) => effortLevels('codex', modelos, value);
   const niveisEsforco = provider === 'codex' ? esforcosDoModelo(modelo)
     : provider === 'claude' && semEsforco(modelo) ? [] : (EFFORT_LEVELS[provider] ?? []);
@@ -415,7 +419,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setSwitchedFrom('');
     setForcedPath('');
     setAgyAccounts([]);
-    setAgyAccount('');
+    setAgyPick('');
+    setAgyListed(false);
     setAgyInstalled(true);
     setMotores({});
     setEngine('');
@@ -443,16 +448,13 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         if (!alive) return;
         setAgyInstalled(r.instalado);
         setAgyAccounts(r.contas);
-        // Reler a lista (login feito fora, volta ao app) não desfaz a conta escolhida.
-        // Sem escolha e sem terminal, a da ordem do dono; com terminal o agy só abre a padrão.
-        const first = agyHeadless.current ? r.contas.find((account) => account.suggested)?.id : undefined;
-        setAgyAccount((current) => r.contas.some((account) => account.id === current) ? current : first ?? 'default');
+        setAgyListed(true);
       })
       .catch((cause: unknown) => {
         if (!alive) return;
         setAgyError(loadErrorText(cause, m.mobile_antigravity_accounts_error()));
         // Sem a lista, abre na padrão do mesmo jeito.
-        setAgyAccount((current) => current || 'default');
+        setAgyListed(true);
         retry.failed(cause);
       })
       .finally(() => { if (alive) setAgyLoading(false); });
@@ -976,7 +978,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     onTouched();
     providerTouched.current = true;
     setProvidersError('');
-    setAgyAccount(value);
+    setAgyPick(value);
   };
   const chooseCodexAccount = (value: string) => {
     onTouched();
@@ -1075,7 +1077,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     icon: 'SquareTerminal',
     label: canHeadless && modeUnknown && !agyExtra ? m.comum_carregando() : sessionHeadless ? m.criar_modo_exec_headless() : m.criar_modo_exec_tmux(),
     aria: m.criar_modo_exec(),
-    menuTitle: agyExtra ? m.mobile_antigravity_extra_headless_only() : canHeadless ? m.criar_modo_exec() : terminalOnly,
+    menuTitle: agyLocked ? m.mobile_antigravity_extra_headless_only() : canHeadless ? m.criar_modo_exec() : terminalOnly,
     actions: [
       {
         id: 'headless', title: m.criar_modo_exec_headless(), state: on(agyExtra || (canHeadless && !modeUnknown && headless)), attributes: { disabled: !canHeadless },
@@ -1084,12 +1086,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       },
       {
         id: 'tmux', title: m.criar_modo_exec_tmux(), state: on(!agyExtra && (!canHeadless || (!modeUnknown && !headless))),
-        attributes: { disabled: agyExtra },
-        subtitle: agyExtra ? m.mobile_antigravity_extra_headless_only()
+        attributes: { disabled: agyLocked },
+        subtitle: agyLocked ? m.mobile_antigravity_extra_headless_only()
           : provider === 'codex' ? m.criar_modo_exec_tmux_resumo_codex() : m.criar_modo_exec_tmux_resumo(),
       },
     ],
-    onAction: (id) => { if (canHeadless && !agyExtra) chooseHeadless(id === 'headless'); },
+    onAction: (id) => { if (canHeadless && !agyLocked) chooseHeadless(id === 'headless'); },
   };
 
   const janelaCheia = provider === 'claude' ? janelaEsgotada(cotaSelecionada) : null;
