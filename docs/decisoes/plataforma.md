@@ -333,6 +333,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Grupos, filhas e orquestração
 
+- **"Esconder filhas" é uma escolha só, guardada no servidor.** `/api/hide-children`,
+  `~/.hangar/hide-children.json`, crate `hangar-hide-children`; cada servidor a repassa às outras máquinas do dono e a
+  manda aos aparelhos pelo evento `hide_children` da lista. Vale para "Esconder filhas na borda da aba" do nativo e
+  "Esconder sessões filhas" do Expo. O campo `enabled` do arquivo é contrato com o plugin pmedico.
+  [Decisão](#esconder-filhas-vale-em-todas-as-máquinas-23122026).
 - **Orquestração: um time por trabalho, editado pela tela ou pelo LLM.** Sem grupo usa
   rascunho da identidade atual; não importa time padrão/contrato anterior. Ao lançar, associa
   esse registro ao grupo por `/orq/grupo`, preservando escolhas. O vigia fecha executor e
@@ -10390,6 +10395,28 @@ usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o
   desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.
 - **Risco aceito:** pelo pacman, a versão nova entra sem ter sido testada com o Hangar.
 
+## Mãe à espera com tudo parado (23/12/2026)
+
+Uma coordenadora passou 1 h parada: a filha terminou num turno aberto pelo aviso de build de um plugin, e o retorno tomou o aviso
+por pedido de outra pessoa. A resposta ficou na filha, sem aviso nem linha no diário.
+
+- **Aviso de plugin não é pedido** (`link_return::user_request`): o turno continua sendo do pedido anterior, e a resposta volta à mãe.
+  Turno que só registra espera começa com `[coord-interno]` (linha de abertura da filha) e não volta. No limite de 3 retornos em 10 min,
+  a resposta desses turnos espera a vaga em vez de ser descartada: a última é justamente a entrega.
+- **Resposta que não volta vai ao diário** (`rust.link_return_kept`, com o motivo).
+- **Vigia da mãe parada** (`groups/idle_parent.rs`, só com a "Nova coordenação"): um `[painel: espera]` quando a última resposta dela é
+  `[coord-interno]` ou `[coord-update]` e ela e todas as filhas estão paradas há 5 min. Uma vez por parada, até chegar outra mensagem.
+- **Quem diz que nada roda é o processo ou o motor, nunca o texto da sessão.** Com terminal, os comandos vivos do agente
+  (`shells_of`); sem terminal, `park_idle_s`. Em 109 avisos de um vigia que olhava só o estado, a maioria dos conferidos era filha esperando
+  subagente ou comando em segundo plano. Sem prova, não avisa: ficam de fora filha de outra máquina, Codex, Windows e
+  quem parou antes de o servidor subir, porque a lista de subagentes e tarefas não sobrevive a ele.
+- **MR ou PR vem do provedor** (`hangar_reviews::latest`, pela branch da pasta de cada sessão): aberto, a espera é legítima; com conflito
+  ou pipeline vermelha, avisa e diz qual; mesclado, "aguardo a revisão" só vale se a frase citar outro
+  número ou outra branch. Sem revisão na branch, sem login ou build de serviço
+  que o Hangar não lê, vale o que a sessão escreveu. É a última conferência, e com espera legítima só se repete em 5 min.
+- **Não avisa** com pergunta ou pedido ao dono aberto, nem com pedido que ele dispensou no X, limite de uso ou loop em curso.
+- **Não notifica o dono.** Se a mãe concluir que depende dele, chama `notify_owner`, que só marca a lista.
+
 ## A sessão chama o dono, e o Hangar sabe qual conversa está à vista (22/12/2026)
 
 Coordenadora que pedia algo em texto comum, sem a tool de pergunta, parava por horas sem o dono notar: a marca da
@@ -10403,6 +10430,8 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   assunto não quer a pergunta velha de volta: a descrição da tool manda a sessão não reabrir o que ele deixou para trás.
 - **O Hangar não escreve na sessão para saber se ela precisa do dono.** A conferência automática fazia isso e
   [saiu no mesmo dia](superado.md#conferência-automática-da-sessão-parada-22122026).
+  A única escrita automática por parada é o [aviso à mãe que ficou esperando](#mãe-à-espera-com-tudo-parado-23122026), que não
+  pergunta pelo dono nem relê pedidos antigos.
 - **O pedido não notifica.** `needs_you` e `done` só mexem na lista e na conversa: nada de push, aviso do sistema ou aviso no app.
   Nasceu notificando, e o dono mandou tirar no primeiro dia: a notificação ficava parada na tela e repetia o que a lista já mostrava.
   Opção de ligar e desligar foi feita e descartada por ele. O "Terminou" do fim do turno e, no celular, a pergunta com cartão seguem avisando
@@ -10412,22 +10441,28 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
 - **Conversa à vista** (`POST /api/presence/viewing`): cada aparelho conta a sua, ao mudar e a cada 30 s, e some com 75 s de
   silêncio. No nativo e na web exige janela em foco e uso nos últimos 10 min, porque janela aberta não prova que há
   alguém olhando; página ou chat por cima da conversa também a tira de vista. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
-- **A pergunta aparece ao entrar na sessão.** Nativo e Expo desenham o pedido dentro da caixa de mensagem: o texto, até três respostas
-  prontas (`replies`, 60 caracteres cada) e o X. Antes, o `reason` só saía na lista e no aviso: o dono abria a sessão marcada e achava
-  mensagens internas, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
-- **Pedido sem `replies` é aceito, e o retorno traz `hint` lembrando as respostas prontas para o próximo** (23/12/2026). No primeiro dia nenhum pedido
+- **Em cima do campo aparece só a resposta sugerida, nunca o texto do pedido** (23/12/2026). Nativo e Expo desenham uma linha com a
+  última de `replies` (até 120 caracteres, inteira, em quantas linhas precisar), o Enviar e o X; o campo segue livre. Ela sai sozinha,
+  sem tocar no rascunho. No primeiro dia a caixa trazia o pedido inteiro, e ele repetia a mensagem que já estava na conversa. Por isso
+  a tool manda escrever a pergunta também na resposta: sem sugestão, o dono só tem a marca e a conversa.
+- **A sugestão só aparece com a sessão parada e sem opções em letras na última resposta:** os botões delas já respondem, e antes da
+  resposta final não se sabe se ela trará opções. Quem decide é o servidor, que esvazia `replies` na linha (`owner_ask::fill_rows`),
+  também quando há texto depois das opções. Ele guarda só a última de `replies` e descarta a que é só letra (`A`, `1A 2B`). O pedido
+  continua na linha, para as letras seguirem sem avisar.
+- **Pedido sem `replies` é aceito, e o retorno traz `hint` lembrando a resposta sugerida para o próximo** (23/12/2026). No primeiro dia nenhum pedido
   conferido nas conversas desta máquina trouxe `replies`: o `hangar-send --avisar` nem tinha como mandar, e a caixa saía sem os botões
-  do desenho aprovado. Agora há `--reply`. Não é recusa porque há pergunta aberta, sem resposta curta, e o pedido recusado se perderia.
+  do desenho. Agora há `--reply`. Não é recusa porque há pergunta aberta, sem resposta curta, e o pedido recusado se perderia.
   A dica não manda repetir: o dono pode ter acabado de responder ou dispensar, e a repetição reabriria o pedido.
 - **No desktop, dois Enter com a caixa vazia enviam a recomendada** (a última): o primeiro só a mostra no lugar do texto de exemplo.
   Um Enter só aprovaria sem querer: pedido que chegou no instante da tecla, cartão de permissão aberto, resposta contrária que ainda não
   saiu da lista. Ela não vira rascunho, que sobraria no campo depois de o pedido mudar e iria ao grupo com esse envio ligado. Digitar,
-  apertar Esc, trocar de conversa ou chegar outro pedido recomeça a conta. Quem já mandou mensagem com o pedido aberto só o responde pelo botão.
+  apertar Esc, trocar de conversa ou chegar outro pedido recomeça a conta. Quem já mandou mensagem com o pedido aberto só o responde pelo Enviar da linha.
   A tecla presa não conta; no X11, que não marca a repetição, vale o soltar da tecla.
-- **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. O `at` evita
+- **O X da sugestão dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos.
+  Sem sugestão na tela não há X, e o pedido fecha com a próxima mensagem do dono. O `at` evita
   dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora. As opções em letras da mesma resposta também deixam de marcar
   a sessão, senão a marca voltaria por baixo do pedido dispensado; a resposta seguinte volta a contar.
-- **O texto do pedido vai até 1.500 caracteres**, e não 240: o corte comia as opções, e o dono respondia sem saber o que escolhia.
+- **O texto do pedido vai até 1.500 caracteres**, e não 240: o modo noite o devolve à sessão, e o corte comia as opções.
 - **`[painel: parada]` e `[coord-interno]` não aparecem na conversa** do nativo e do Expo ("Mostrar tudo na conversa" os mostra).
   O primeiro só existe em conversa gravada por versão anterior.
 - **Só o dono fecha o pedido, também em sessão compartilhada.** A conversa gravada não diz quem escreveu, e a releitura na parada
@@ -10475,3 +10510,27 @@ conversa e a marca "Esperando você" sumiu enquanto ele respondia. Ele escolheu 
 - Falha ao gravar entrega na hora e vai ao diário: atropelar a pergunta é menos grave do que perder o recado. Entrega sem
   confirmação não repete, porque entraria em dobro; recusa que não é de mãe ocupada sai depois de 30 tentativas, para não prender os seguintes.
   Cada nova tentativa leva outro id, porque a sessão devolve ao id repetido a recusa que gravou.
+
+## Esconder filhas vale em todas as máquinas (23/12/2026)
+
+Pedido do dono: a escolha feita num PC tem de valer para a sessão que roda em outro. Antes ela ficava no aparelho
+(`row-layout.json` do nativo, preferência do Expo), e o servidor não sabia dela. O plugin pmedico precisa saber, na
+máquina onde a sessão roda: com as filhas escondidas, a coordenadora leva a descrição da tarefa no nome; sem isso,
+`<PM>-Coordenadora`.
+
+- **Uma escolha para tudo.** A borda da aba no nativo e a lista do Expo seguem o mesmo valor. As outras melhorias da
+  lista continuam por aparelho.
+- **Vence a mais recente.** Cada escolha leva `stamp` (milissegundos) e `origin` (a máquina que gravou, para
+  desempate). A feita aqui recebe um carimbo maior que o da atual e que o maior já visto pelo aparelho (`known`), mesmo
+  com o relógio atrasado; a que chega de outra máquina só entra se for mais nova.
+- **Entrega.** Quem grava ou recebe repassa às máquinas do próprio `peers.json`, na hora e a cada 60 s, também às que já
+  a têm: a reinstalada perdeu o arquivo. A resposta traz a que vale lá, e a mais nova entra aqui, porque a outra máquina
+  pode não alcançar esta. Sem ligação em nenhum dos dois sentidos, cada uma fica com a que tinha.
+- **Um envio por vez no aparelho.** Ele manda a uma máquina que já mostrou ter a rota (a que manda o evento), a ativa
+  antes, e só a última troca. Enquanto a resposta não volta, evento de servidor não mexe na tela.
+- **O que cada aparelho já tinha.** Enquanto ninguém escolheu, o aparelho com a opção ligada a envia com `if_absent`,
+  de carimbo 1: ela perde para qualquer escolha feita depois.
+- **Nenhuma máquina com a rota:** a troca fica só no aparelho e sobe para a primeira que aparecer enquanto o app estiver
+  aberto, se ninguém tiver escolhido depois dela. App fechado antes disso segue o que os servidores têm. Outra falha
+  tenta a próxima máquina; falhando todas, a chave volta ao que os servidores têm e mostra o erro.
+- **Arquivo ilegível é erro**, não "ninguém escolheu": gravar por cima apagaria a escolha.

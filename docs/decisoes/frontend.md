@@ -953,6 +953,9 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 - **Esconder não entra no "Ligar tudo"** (22/12/2026, pedido do dono): `hide_child_tags` e `hide_child_count` tiram algo
   da tela e só ligam uma a uma (`RowOption::enabled_together`). Com as duas, as filhas seguem na bandeja "Máquinas e
   convidados" e o "? N" da aba continua contando a que espera resposta.
+- **`hide_child_tags` é a única compartilhada** (23/12/2026, pedido do dono): vale em todas as máquinas e aparelhos e é a
+  mesma escolha de "Esconder sessões filhas" do Expo. O `row-layout.json` guarda a última conhecida.
+  [Decisão](plataforma.md#esconder-filhas-vale-em-todas-as-máquinas-23122026).
 - **Filha trabalhando fora da borda aparece na aba do grupo** (23/12/2026, pedido do dono): o contador troca o ícone do
   agente pela marca animada; com o contador também escondido, a marca vai para o fim da aba. Sem isso o grupo parecia
   parado até abrir a janela das filhas.

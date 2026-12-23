@@ -32,7 +32,7 @@ struct Ask {
     name: String,
     reason: String,
     at: f64,
-    /// Respostas prontas que a sessão sugeriu.
+    /// A resposta que a sessão sugeriu.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] replies: Vec<String>,
     /// A última vez que a sessão o declarou; repetir com ele aberto não muda `at`.
     #[serde(default)] declared: f64,
@@ -241,7 +241,7 @@ fn close_named(home: &Path, name: &str, until: f64) -> io::Result<bool> {
 pub(crate) fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| !j.is_empty()).map(crate::locate::session_key) }
 
 /// Põe a pendência na linha: quem espera o dono fica marcado, com o pedido no lugar da última resposta. A linha que
-/// trabalha leva só o pedido, que o app mostra na conversa.
+/// trabalha leva o pedido sem a sugestão, que só aparece na parada.
 pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag::DiagClient) {
     let current = with_store(home, |store| {
         // Renomeada fora do Hangar, a sessão ainda é a do pedido: o X e a mensagem do dono o procuram pelo nome.
@@ -267,7 +267,10 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
         let Some(sid) = sid_of(row) else { continue };
         if dismissed.get(&sid).zip(row.last_reply_at).is_some_and(|(seen, at)| same_time(*seen, at)) { row.awaiting_reply = false; }
         let Some(ask) = asks.get(&sid) else { continue };
-        row.owner_ask = Some(OwnerAsk { reason: ask.reason.clone(), at: ask.at, replies: ask.replies.clone(), behind: (row.last_reply.clone(), row.awaiting_reply) });
+        // A sugestão só entra com a resposta final escrita, e sem opções em letras nela, que já têm botões na conversa. A gravada por
+        // versão anterior ainda não passou pelo filtro.
+        let replies = if row.state == "idle" && !row.lettered_options { crate::scheduled_tasks::watch::clean_replies(&ask.replies).unwrap_or_default() } else { Vec::new() };
+        row.owner_ask = Some(OwnerAsk { reason: ask.reason.clone(), at: ask.at, replies, behind: (row.last_reply.clone(), row.awaiting_reply) });
         if row.state == "idle" {
             row.awaiting_reply = true;
             row.last_reply = Some(crate::scheduled_tasks::watch::one_line(&ask.reason));
@@ -277,6 +280,12 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
 
 /// A sessão espera o dono: opções em letras ou pedido aberto.
 pub(crate) fn waits_owner(row: &SessionRow) -> bool { row.awaiting_reply || row.owner_ask.is_some() }
+
+/// O dono dispensou o pedido que esta mesma resposta cobria. Sem conseguir ler, vale como dispensado: quem pergunta quer calar.
+pub(crate) fn dismissed(home: &Path, row: &SessionRow) -> bool {
+    let Some((sid, at)) = sid_of(row).zip(row.last_reply_at) else { return false };
+    with_store(home, |store| Ok(store.dismissed.get(&sid).is_some_and(|seen| same_time(*seen, at)))).unwrap_or(true)
+}
 
 /// A linha como o convidado a vê: o pedido é ao dono, e a resposta que ele cobria volta.
 pub(crate) fn hide(row: &mut SessionRow) {
@@ -619,6 +628,23 @@ mod tests {
         assert!(dismiss_named(home.path(), "coord", 10.0, &BTreeMap::from([(sid.clone(), 9.0)])).unwrap());
         assert!(!awaits(9.0), "as letras da resposta dispensada");
         assert!(awaits(20.0), "resposta nova volta a esperar o dono");
+    }
+
+    #[test]
+    fn the_suggestion_waits_for_the_final_reply_and_yields_to_its_letters() {
+        let home = tempfile::tempdir().unwrap();
+        let suggested = |state: &str, lettered: bool| {
+            let mut rows = [serde_json::from_value::<SessionRow>(json!({"name": "coord", "provider": "claude", "state": state, "jsonl": "/t/abc.jsonl"})).unwrap()];
+            rows[0].lettered_options = lettered;
+            fill_rows(home.path(), &mut rows, &crate::diag::DiagClient::new());
+            rows[0].owner_ask.clone().unwrap().replies
+        };
+        open(home.path(), &crate::locate::session_key("/t/abc.jsonl"), "coord", "Posso mesclar?", vec!["Pode mesclar".into()], 10.0).unwrap();
+        assert_eq!(suggested("idle", false), ["Pode mesclar"]);
+        assert!(suggested("idle", true).is_empty(), "as letras já têm botões na conversa");
+        assert!(suggested("working", false).is_empty(), "a resposta final ainda pode trazer opções");
+        open(home.path(), &crate::locate::session_key("/t/abc.jsonl"), "coord", "Mesclo?", vec!["Não".into(), "A".into()], 20.0).unwrap();
+        assert!(suggested("idle", false).is_empty(), "a letra gravada por versão anterior não chega à tela");
     }
 
     #[test]

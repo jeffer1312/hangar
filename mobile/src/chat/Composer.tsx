@@ -209,10 +209,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     return byServer?.find((x) => x.name === name)?.pair_peers ?? s.rows.find((x) => x.name === name)?.pair_peers ?? null;
   });
   const pairPeersKey = pairPeers?.join('\u0000') ?? '';
-  const ownerAsked = useSessions((s) => {
-    const ask = ownerAskOf(s, serverId, name);
-    return ask ? (ask.replies?.length ? 'replies' : 'text') : null;
-  });
+  const replySuggested = useSessions((s) => !!ownerAskOf(s, serverId, name)?.replies?.length);
   const isCodex = provider === 'codex';
   const isClaude = !provider || provider === 'claude';
   const isAgy = provider === 'antigravity';
@@ -1929,7 +1926,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       value={text}
       onChangeText={handleInputChangeText}
       placeholder={busyVoice ? m.composer_transcrevendo_audio()
-        : ownerAsked ? (ownerAsked === 'replies' ? m.owner_ask_or_write() : m.owner_ask_write())
         : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
       onKeyPress={handleKeyPress}
       selection={selection}
@@ -2120,7 +2116,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   return (
     <>
-    <ComposerBox focused={focado || !!ownerAsked} footer={actions} field={field} below={below} recording={gravando}>
+    <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando}>
         <OwnerAskBox serverId={serverId} name={name} disabled={sending || uploading || editing || readBlocked || submissionBlocksSend} onReply={answerOwnerAsk} />
         {/* Faixa de cima da caixa: o que espera a vez no Hangar e as ações por mensagem. */}
         <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)} origin={origin}

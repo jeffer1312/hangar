@@ -132,7 +132,7 @@ export interface SessionInfo {
   pending_questions?: number;
   /** A resposta final terminou com opções em letras para a pessoa; o estado segue `idle`. O servidor não manda o falso. */
   awaiting_reply?: boolean;
-  /** Pedido aberto da sessão ao dono; `at` (epoch em segundos) o identifica e `replies` são as respostas prontas. */
+  /** Pedido aberto da sessão ao dono; `at` (epoch em segundos) o identifica e `replies` são as respostas sugeridas (a tela mostra a última). */
   owner_ask?: { reason: string; at: number; replies?: string[] } | null;
   options?: string[] | null;   // awaiting_input: rótulos das opções
   // True quando "working" ha mais de CP_STALL_SECONDS sem avancar (feature #7: watchdog de travada) —

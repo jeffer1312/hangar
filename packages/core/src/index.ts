@@ -85,6 +85,7 @@ export * from './pairDrop';
 export * from './pairGroups';
 export * from './linkedChildren';
 export * from './coordination';
+export * from './hideChildren';
 export * from './rowLayout';
 export * from './rowSummary';
 export * from './externalPairs';
