@@ -54,7 +54,7 @@ describe('limite semanal', () => {
     expect(weekPace(week, now)).toEqual({ rate: 20, full: null, final: 80 });
     // A primeira leitura depois do reset já tinha uso: ele não entra no ritmo.
     expect(weekPace({ ...week, resets: [[start + 3 * DAY, 99, 15]] }, now)).toEqual({ rate: 5, full: null, final: 35 });
-    expect(weekReset(week)).toEqual({ ts: start + 3 * DAY, before: 99, after: 20 });
+    expect(weekReset(week)).toEqual({ ts: start + 3 * DAY, before: 99 });
     expect(weekReset(account())).toBeNull();
     const summed = summedWeek(week);
     expect(summed.pct).toBe(119);

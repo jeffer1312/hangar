@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
-import { DAY, weekSeries, type CostsWeekAccount, type WeekPoint } from '@hangar/core';
+import { DAY, summedWeek, weekSeries, type CostsWeekAccount, type WeekPoint } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -19,8 +19,10 @@ const AXIS = 36;
 const LABEL = 40;
 const RESET_LABEL = 100;
 
-/** A % ao longo da semana: a atual até agora, cheia, e a comparada inteira, tracejada. `account` vem somada; `resets` marca quando a cota foi zerada. */
-export function WeekLines({ account, now, other, history, label, resets }: { account: CostsWeekAccount; now: number; other: WeekPoint; history: [number, number][]; label: string; resets: number[] }) {
+/** A % ao longo da semana: a atual até agora, cheia, e a comparada inteira, tracejada. */
+export function WeekLines({ account: raw, now, other, history, label }: { account: CostsWeekAccount; now: number; other: WeekPoint; history: [number, number][]; label: string }) {
+  const account = summedWeek(raw);
+  const resets = (raw.resets ?? []).map(([ts]) => ts);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
@@ -50,7 +52,7 @@ export function WeekLines({ account, now, other, history, label, resets }: { acc
   // O rótulo do reset fica à esquerda da linha, longe do "agora"; no começo da semana só cabe à direita.
   const resetRight = resetX < RESET_LABEL;
   const nowLeft = Math.max(0, Math.min(width - LABEL, end.x - LABEL / 2));
-  const nowHidden = resetText !== null && resetRight && nowLeft < resetX + RESET_LABEL;
+  const nowHidden = resetText !== null && (resetRight ? nowLeft < resetX + RESET_LABEL : resetX + SPACE[1] > width - LABEL);
   return <View style={{ gap: SPACE[1] }}>
     <View>
       <Text style={{ marginLeft: AXIS + (resetText ? Math.min(width - LABEL, Math.max(nowLeft, resetX + SPACE[1])) : nowLeft), width: LABEL, textAlign: 'center', color: c.muted, fontSize: theme.base.text.xxxs, opacity: nowHidden ? 0 : 1 }}>{m.custos_semana_agora()}</Text>

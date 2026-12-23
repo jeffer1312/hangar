@@ -60,14 +60,13 @@ export function summedWeek(account: CostsWeekAccount): CostsWeekAccount {
 export interface WeekReset {
   /** Quando foi o último reset dado da semana. */
   ts: number;
-  /** Quanto da % somada foi antes dele e quanto foi depois. */
+  /** Quanto da % somada foi antes dele; o resto é a % de agora. */
   before: number;
-  after: number;
 }
 
 export function weekReset(account: CostsWeekAccount): WeekReset | null {
   const last = account.resets?.at(-1);
-  return last ? { ts: last[0], before: account.resets!.reduce((sum, [, pct]) => sum + pct, 0), after: account.pct } : null;
+  return last ? { ts: last[0], before: summedWeek(account).pct - account.pct } : null;
 }
 
 export interface WeekPace {

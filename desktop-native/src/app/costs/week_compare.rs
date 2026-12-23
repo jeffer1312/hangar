@@ -25,7 +25,7 @@ impl Point {
     }
     /// Quanto da % somada foi antes do último reset dado e quanto foi depois.
     fn around_reset(&self) -> Option<(f64, f64)> {
-        let before: f64 = self.resets.iter().map(|r| r.1).sum();
+        let before = before(&self.resets, f64::INFINITY);
         self.pct.filter(|_| !self.resets.is_empty()).map(|p| (before, p - before))
     }
     /// Tokens novos por 1% do limite: o quanto a cota rendeu.
@@ -41,9 +41,9 @@ fn weeks(a: &Value) -> Vec<Point> {
 }
 
 /// A soma da % de antes de cada reset dado até `ts`: com ela a % mede o mesmo trecho que o uso da semana.
-pub(super) fn before_resets(a: &Value, ts: f64) -> f64 {
-    curve(&a["resets"]).iter().filter(|r| r.0 <= ts).map(|r| r.1).sum()
-}
+pub(super) fn before_resets(a: &Value, ts: f64) -> f64 { before(&curve(&a["resets"]), ts) }
+
+fn before(resets: &[(f64, f64)], ts: f64) -> f64 { resets.iter().filter(|r| r.0 <= ts).map(|r| r.1).sum() }
 
 fn current(a: &Value, now: f64) -> Point {
     let start = a["inicio_ts"].as_f64().unwrap_or(0.);
@@ -51,10 +51,11 @@ fn current(a: &Value, now: f64) -> Point {
     let read = a["lido_ts"].as_f64().filter(|t| *t > 0.).unwrap_or(now);
     let mut points: Vec<(f64, f64)> = curve(&a["history"]).into_iter().filter(|p| p.0 >= start && p.0 < read).collect();
     points.push((read, pct));
-    for p in &mut points { p.1 += before_resets(a, p.0); }
+    let resets = curve(&a["resets"]);
+    for p in &mut points { p.1 += before(&resets, p.0); }
     let mut out = Point::of(&json!({"uso": a["comparar"]["atual"], "inicio_ts": start, "ate_ts": now}), points.last().map(|p| p.1), points);
     out.end = now;
-    out.resets = curve(&a["resets"]);
+    out.resets = resets;
     out
 }
 
@@ -340,12 +341,11 @@ impl Hangar {
         let marks: Vec<f32> = cur.resets.iter().map(|r| fx(r.0, start) as f32).collect();
         // O rótulo do reset fica à esquerda da linha, longe do "agora"; no começo da semana só cabe à direita.
         const MARK: f32 = 120.;
-        let mark = cur.resets.last().map(|r| {
-            let x = fx(r.0, start) as f32;
-            (x, x * wide < MARK, web_with("custos_reset_em", &[("quando", super::week::day_hour(r.0))]))
-        });
-        let gap = mark.as_ref().map_or(f32::MAX, |m| (x_now as f32 - m.0) * wide);
-        let now_hidden = mark.as_ref().is_some_and(|m| m.1) && gap < MARK + 14.;
+        let last = marks.last().copied();
+        let right = last.is_some_and(|x| x * wide < MARK);
+        let gap = last.map(|x| (x_now as f32 - x) * wide);
+        let now_hidden = right && gap.is_some_and(|g| g < MARK + 14.);
+        let mark = cur.resets.last().map(|r| web_with("custos_reset_em", &[("quando", super::week::day_hour(r.0))]));
         let grid = [0., 25., 50., 75., 100.];
         let hover = self.costs.wk_hover.map(|hx| {
             let ts_mine = start + hx as f64 * span;
@@ -363,11 +363,11 @@ impl Hangar {
             .children(grid.iter().map(|p| div().absolute().left_0().right_0().top(px(y(*p))).h(px(1.)).bg(theme::border())))
             .children((0..7).map(|i| div().absolute().top_0().bottom_0().left(relative(i as f32 / 7.)).border_l_1().border_dashed().border_color(theme::border())))
             .child(div().absolute().top_0().bottom_0().left(relative(x_now as f32)).border_l_1().border_dashed().border_color(theme::border_strong()))
-            .when(!now_hidden, |el| el.child(div().absolute().top(px(-18.)).left(relative(x_now as f32)).ml(px(if gap < 18. { 4. } else { -14. }))
+            .when(!now_hidden, |el| el.child(div().absolute().top(px(-18.)).left(relative(x_now as f32)).ml(px(if gap.is_some_and(|g| g < 18.) { 4. } else { -14. }))
                 .text_size(px(11.)).text_color(theme::faint()).child(web("custos_semana_agora"))))
             .child(plot)
             .children(marks.into_iter().map(|x| div().absolute().top(px(-4.)).bottom_0().left(relative(x)).w(px(1.)).bg(theme::text().alpha(0.75))))
-            .children(mark.map(|(x, right, text)| div().absolute().top(px(-20.)).map(|el| if right { el.left(relative(x)) } else { el.right(relative(1. - x)) })
+            .children(last.zip(mark).map(|(x, text)| div().absolute().top(px(-20.)).map(|el| if right { el.left(relative(x)) } else { el.right(relative(1. - x)) })
                 .flex().items_center().gap(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).whitespace_nowrap()
                 .child(chrome::small_icon(IconName::RotateCcw, 12., theme::text())).child(text)))
             .children(other_at.map(|p| dot(x_now, p, theme::muted(), theme::muted(), format!("{}%", dec(p, 0)), p <= cur_pct)))
@@ -457,10 +457,7 @@ fn side_panel(cur: &Point, other: &Point, rate: Option<f64>, motion: Option<u64>
         let (before, after) = (format!("{}%", dec(before, 0)), format!("{}%", dec(after, 0)));
         let text = web_with("custos_reset_soma", &[("antes", before.clone()), ("depois", after.clone())]);
         let strong = HighlightStyle { color: Some(theme::text()), ..Default::default() };
-        let first = text.find(&before).map(|at| at..at + before.len());
-        let last = text.rfind(&after).map(|at| at..at + after.len()).filter(|r| first.as_ref().is_none_or(|f| f.end <= r.start));
-        let marks: Vec<_> = first.into_iter().chain(last).map(|r| (r, strong)).collect();
-        div().min_w_0().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(StyledText::new(text).with_highlights(marks))
+        div().min_w_0().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(week::emphasized(text, &before, Some(&after), strong))
     });
     let beside = |delta: Option<Div>| (split.is_some() || delta.is_some())
         .then(|| div().flex_1().min_w_0().flex().flex_wrap().items_center().justify_end().gap_x(px(8.)).gap_y(px(2.)).children(split).children(delta));
