@@ -236,6 +236,8 @@ pub(super) struct Viewer {
     shown: Shown,
     /// O player do vídeo à vista; um só, solto ao trocar de item ou fechar.
     player: Option<Entity<VideoPlayer>>,
+    /// Velocidade do último vídeo tocado neste visor: o próximo abre nela.
+    video_speed: f64,
     /// Proporção do vídeo e tela cheia lidas no último quadro: o diálogo se mede antes do visor desenhar.
     video_aspect: Option<f32>,
     fullscreen: bool,
@@ -445,7 +447,8 @@ impl Viewer {
         if let Some(old) = self.fetching.take() { old.abort(); }
         self._load = Task::ready(());
         let runtime = self.runtime.handle().clone();
-        let player = cx.new(|cx| VideoPlayer::new(video, &runtime, cx));
+        let speed = self.video_speed;
+        let player = cx.new(|cx| { let mut player = VideoPlayer::new(video, &runtime, cx); player.set_speed(speed, cx); player });
         self.shown = Shown::Video(None);
         self.video_aspect = None;
         // Espaço, setas, m e f são do player assim que a página abre.
@@ -463,7 +466,10 @@ impl Viewer {
     /// Tira a imagem do atlas da GPU; sem isso cada imagem vista ficaria lá até a janela fechar. O player sai junto:
     /// trocar de item ou fechar para o vídeo e solta a libmpv.
     fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(player) = self.player.take() { player.update(cx, |player, cx| player.release(window, cx)); }
+        if let Some(player) = self.player.take() {
+            self.video_speed = player.read(cx).speed();
+            player.update(cx, |player, cx| player.release(window, cx));
+        }
         // Um vídeo ainda resolvendo o caminho não abre o player depois de fechar o visor.
         if self.is_video() { self._load = Task::ready(()); }
         if let Shown::Image(image) | Shown::Video(Some(image)) = std::mem::replace(&mut self.shown, Shown::Loading) { cx.drop_image(image, Some(window)); }
@@ -1164,7 +1170,7 @@ impl Hangar {
             }).detach();
             Viewer {
                 hangar, api, uploads, runtime, full, key, items, in_conversation, sizes: HashMap::new(), index, shown: Shown::Loading,
-                player: None, video_aspect: None, fullscreen: false, video_hint: None, seq: 0,
+                player: None, video_speed: 1., video_aspect: None, fullscreen: false, video_hint: None, seq: 0,
                 _load: Task::ready(()), fetching: None,
                 focus: cx.focus_handle(), stage: None, limit: None, held: None, view: None, drag: None,
                 pen: false, pen_color: 0, pen_width: 1, tool: Tool::Rect, marks: Vec::new(), drawing: None, editing: None,

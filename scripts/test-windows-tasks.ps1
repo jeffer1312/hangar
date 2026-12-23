@@ -88,6 +88,7 @@ function Reset-State {
     $script:taskXml = $null
     $script:registeredXml = $null
     $script:registerFails = $false
+    $script:closingReads = 0
 }
 # Processo vivo que nao e da tarefa (o executor da atualizacao sai do Job): nao a segura em Running.
 function Get-TaskLive { @($script:live.Keys | Where-Object { [int]$_ -notin $script:apart }).Count }
@@ -101,7 +102,14 @@ function Test-Path { param($LiteralPath)
     if ($LiteralPath -like '*\.hangar\current') { return $script:migrated }
     return Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
 }
-function Get-ScheduledTask { param($TaskName, $ErrorAction) return $script:task }
+# closingReads: a tarefa ainda fecha (o wscript sai logo depois do lancador) e deixa Running nesta leitura.
+function Get-ScheduledTask { param($TaskName, $ErrorAction)
+    if ($script:closingReads -gt 0) {
+        $script:closingReads--
+        if ($script:closingReads -eq 0) { $script:task.State = 'Ready' }
+    }
+    return $script:task
+}
 function Get-ScheduledTaskInfo { param($TaskName, $ErrorAction) return @{ LastRunTime = $script:lastRun; LastTaskResult = $script:lastResult } }
 function Set-ScheduledTask { param($TaskName, $Settings, $ErrorAction) $script:events += "settings:$($Settings.RestartCount)" }
 function Get-NetTCPConnection { param($State, $LocalPort, $ErrorAction)
@@ -503,6 +511,31 @@ try {
         Assert ('start' -notin $script:events) "Duplicou processo: $scenario"
         Assert ($script:task.Settings.RestartCount -eq 3) "Perdeu recuperacao automatica: $scenario"
     }
+    # Servidor grande leva segundos para sair depois do Stop-Process: nao e processo travado.
+    Reset-State
+    $script:live[11] | Add-Member ScriptMethod WaitForExit { param($timeout) return $timeout -ge 10000 } -Force
+    Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null
+    Assert (($script:events -join ',') -eq 'stop:10,stop:11,start') "Servidor que sai em 10 s tratado como travado: $($script:events -join ',')"
+    Reset-State
+    $script:live[11] | Add-Member ScriptMethod WaitForExit { param($timeout) return $false } -Force
+    $failed = $null
+    try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $failed = "$_" }
+    Assert ($failed -match 'nao encerrou' -and 'start' -notin $script:events) "Processo que nunca sai nao barrou o inicio: $failed"
+    # Lancador recem-saido: a tarefa deixa Running sozinha e nao ha processo a parar.
+    Reset-State
+    $script:live = @{}
+    $script:owner = $null
+    $script:processRows = @((Row 1 0 'System' ''))
+    $script:closingReads = 3
+    Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null
+    Assert (($script:events -join ',') -eq 'start') "Tarefa ainda fechando recusou o inicio: $($script:events -join ',')"
+    Reset-State
+    $script:live = @{}
+    $script:owner = $null
+    $script:processRows = @((Row 1 0 'System' ''))
+    $failed = $null
+    try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $failed = "$_" }
+    Assert ($failed -match 'sem processo identificado' -and 'start' -notin $script:events) "Tarefa presa em execucao sem processo foi reiniciada: $failed"
     # Trava ocupada por outro dono recusa antes de parar algo, com a linha fixa para a volta nao reiniciar.
     # O dono e outra thread: o Mutex e da thread, e evento com nome nao existe no PowerShell do Linux.
     foreach ($trava in @('HangarInstall', 'HangarRestart-hangar-backend')) {

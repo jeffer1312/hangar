@@ -1,8 +1,7 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Platform, Pressable, StatusBar, Text, View, type AccessibilityActionEvent } from 'react-native';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, StatusBar, Text, View, type AccessibilityActionEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
-import { VideoView, useVideoPlayer, type VideoPlayerStatus } from 'expo-video';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -16,8 +15,8 @@ import { toast } from '../../ui/Toast';
 import { openTextLink } from '../../chat/openTextLink';
 import { haptic } from '../../ui/haptics';
 import { SPACE } from '../../theme/scale';
-import { useVoiceAudioState } from '../voice/audioSession';
 import { LightboxActions, LightboxCaption, StripThumbFrame, THUMB_W, type LightboxAction } from './LightboxParts';
+import { VideoPage } from './VideoPage';
 
 export interface LightboxStripItem {
   key: string;
@@ -158,6 +157,9 @@ export function Lightbox({
     ? <DownloadRing pct={percentOf(dl.progress)} onCancel={dl.cancel} label={m.file_card_cancel({ nome: filename })} onDark />
     : null;
 
+  // Vale também para o próximo vídeo.
+  const [rate, setRate] = useState(1);
+
   const pinch = Gesture.Pinch()
     .onStart(() => { panUsedZoom.value = true; })
     .onUpdate((e) => {
@@ -283,9 +285,12 @@ export function Lightbox({
   if (!visible) return null;
 
   const topo = (insets.top > 0 ? insets.top : (StatusBar.currentHeight ?? 24)) + theme.base.space[2];
-  const actions: LightboxAction[] = [
+  const fileActions: LightboxAction[] = [
     { icon: 'Download', label: m.gallery_save(), a11y: m.anexos_baixar({ nome: filename }), onPress: save, slot: pending === 'save' ? ring : null },
     ...(canShareFile ? [{ icon: 'Share' as IconName, label: m.gallery_share(), a11y: m.gallery_share_named({ nome: filename }), onPress: share, slot: pending === 'share' ? ring : null }] : []),
+  ];
+  const actions: LightboxAction[] = [
+    ...fileActions,
     ...(onShowInChat ? [{ icon: 'MessageSquare' as IconName, label: m.gallery_in_chat(), a11y: m.gallery_in_chat(), onPress: onShowInChat }] : []),
   ];
   const linked: LightboxAction[] = link ? [{ icon: 'ExternalLink', label: link.label, a11y: link.label, onPress: () => openTextLink(link.url) }] : [];
@@ -319,7 +324,8 @@ export function Lightbox({
       <View style={styles.stage}>
         {kind === 'video' ? (
           <Animated.View style={[styles.videoWrap, animatedStyle]}>
-            <VideoPage key={uri} uri={uri} headers={headers} />
+            <VideoPage key={uri} uri={uri} headers={headers} title={filename} rate={rate} onRate={setRate}
+              actions={hideActions ? [] : fileActions} />
             {/* O player fica com os toques dos controles: passar e fechar moram nesta faixa, fora dele. */}
             <View style={styles.videoBar}>
               {onStep ? (
@@ -421,52 +427,6 @@ const StripThumb = memo(function StripThumb({ item, active, onPress }: { item: L
   );
 });
 
-// Só http(s): URL vinda do texto do assistente com outro esquema não chega ao player.
-function VideoPage({ uri, headers }: { uri: string; headers?: Record<string, string> }) {
-  if (!/^https?:\/\//i.test(uri)) {
-    return <Text style={styles.videoMsg} accessibilityRole="alert">{m.visor_nao_carregou()}</Text>;
-  }
-  return <VideoStream uri={uri} headers={headers} />;
-}
-
-// O player nativo pede o arquivo aos pedaços (Range) com o header do token: toca enquanto chega, sem
-// baixar antes. Sair do visor ou trocar de mídia desmonta e libera o player; a voz ao vivo pausa, como
-// no áudio.
-function VideoStream({ uri, headers }: { uri: string; headers?: Record<string, string> }) {
-  // No iOS, com URL sem extensão (`/file?path=`), o cache do expo-video mistura dois arquivos e o vídeo
-  // falha ao reabrir.
-  const source = useMemo(() => ({ uri, headers, useCaching: Platform.OS !== 'ios' }), [uri, headers]);
-  const player = useVideoPlayer(source, (p) => {
-    if (!useVoiceAudioState.getState().voiceActive) p.play();
-  });
-  const [status, setStatus] = useState<{ status: VideoPlayerStatus; error?: string }>(() => ({ status: player.status }));
-  useEffect(() => {
-    setStatus({ status: player.status });
-    const sub = player.addListener('statusChange', (e) => setStatus({ status: e.status, error: e.error?.message }));
-    const voice = useVoiceAudioState.subscribe((state, previous) => {
-      if (state.voiceActive && !previous.voiceActive) player.pause();
-    });
-    return () => { sub.remove(); voice(); };
-  }, [player]);
-
-  return (
-    <View style={styles.video}>
-      <VideoView player={player} style={styles.video} nativeControls contentFit="contain" fullscreenOptions={{ enable: true }} />
-      {status.status === 'error' ? (
-        <View style={styles.videoOverlay} pointerEvents="none">
-          <Text style={styles.videoMsg} accessibilityRole="alert">
-            {status.error ? `${m.visor_nao_carregou()}\n${status.error}` : m.visor_nao_carregou()}
-          </Text>
-        </View>
-      ) : status.status === 'loading' ? (
-        <View style={styles.videoOverlay} pointerEvents="none">
-          <ActivityIndicator color="#fff" accessibilityLabel={m.comum_carregando()} />
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
   backdrop: {
     backgroundColor: '#000',
@@ -536,20 +496,6 @@ const styles = StyleSheet.create((theme) => ({
     height: 4,
     borderRadius: theme.base.radius.full,
     backgroundColor: 'rgba(255,255,255,0.4)',
-  },
-  video: {
-    flex: 1,
-    backgroundColor: '#000',
-  },
-  videoOverlay: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: theme.base.space[4],
   },
   imageError: {
     alignItems: 'center',
