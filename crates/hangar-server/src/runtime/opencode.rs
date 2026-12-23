@@ -534,14 +534,11 @@ impl Engine {
         (self.ready,self.opening,self.behind) = (true,false,None);
         self.forget_link_problem();
         let session = &line["session"];
-        let resumed = std::mem::take(&mut self.apply_choices);
+        let resumed = self.apply_choices;
         let chosen = self.model.clone().filter(|_|resumed);
         match chosen.as_deref().and_then(|model|model_ref(model,self.effort.as_deref())).zip(chosen.clone()) {
             Some((body,model)) => self.send(None,Kind::Model { model,effort:self.effort.clone() },None,json!([{"method":"POST","path":self.path("/model"),"body":{"model":body}}]),effects),
-            None => {
-                if resumed { self.policy("session.patch_meta",json!({"apply_choices":false}),effects); }
-                self.take_model(&session["model"],effects);
-            }
+            None => self.take_model(&session["model"],effects),
         }
         self.agent = text(&session["agent"]).or(self.agent.take());
         let busy = line["busy"] == true;
@@ -568,9 +565,17 @@ impl Engine {
         let other_agent = resumed && self.contradicts(self.mode.as_deref());
         if modes::rules(self.mode.as_deref()).is_some_and(|rules|other_agent || rules.permissions != found) { self.apply_mode(None,self.mode.clone(),effects); }
         self.left_plan(effects);
+        self.choices_settled(effects);
         effects.push(Effect::RecheckInputs);
         effects.push(Effect::WakeQueue);
         effects.push(Effect::StateChanged);
+    }
+
+    /// A escolha da retomada fica no arquivo até o OpenCode decidir modelo e modo: a falha no meio a aplica de novo.
+    fn choices_settled(&mut self,effects:&mut Vec<Effect>) {
+        if !self.apply_choices || !self.ready || self.applying_model() || self.changing_mode() { return; }
+        self.apply_choices = false;
+        self.policy("session.patch_meta",json!({"apply_choices":false}),effects);
     }
 
     fn link_down(&mut self,line:&Value,effects:&mut Vec<Effect>) {
@@ -737,15 +742,21 @@ impl Engine {
             }
             Kind::Model { model,effort } => if done {
                 payload = json!({"model":model,"effort":effort});
-                if operation_id.is_none() { self.policy("session.patch_meta",json!({"apply_choices":false}),effects); }
                 self.set_model(Some(model),effort,effects);
                 effects.push(Effect::WakeQueue);
             } else if operation_id.is_none() {
-                if matches!(outcome,Outcome::Refused { .. }) {
-                    self.policy("session.patch_meta",json!({"apply_choices":false}),effects);
-                    self.policy("local_output",json!({"text":format!("O OpenCode não aceitou o modelo {model}. A conversa segue com o que ela já usava.")}),effects);
-                } else { self.apply_choices = true; }
                 (self.ready,self.opening) = (false,true);
+                match &outcome {
+                    Outcome::Refused { .. } => {
+                        self.set_model(None,None,effects);
+                        self.policy("local_output",json!({"text":format!("O OpenCode não aceitou o modelo {model}. A conversa segue com o que ela já usava.")}),effects);
+                    }
+                    Outcome::Unknown(detail) => {
+                        self.opening = false;
+                        self.put_problem("opencode_conversation_failed",Some(short(detail)));
+                    }
+                    _ => {}
+                }
                 effects.push(Effect::Write { frame:json!({"type":"resync"}),operation_id:None });
             },
             Kind::Mode(mode) => if done {
@@ -764,6 +775,7 @@ impl Engine {
             },
             Kind::Compact => {}
         }
+        self.choices_settled(effects);
         if let Some(operation_id) = operation_id { effects.push(Effect::Reply { operation_id,disposition,payload }); }
         effects.push(Effect::StateChanged);
     }
@@ -941,10 +953,12 @@ mod tests {
         let mut engine = Engine::new_checked(meta,1,at(0.0)).unwrap();
         let mut line = up(None);
         line["session"]["model"] = json!({"providerID":"fake","id":"antigo"});
-        let sent:Vec<Value> = frames(&feed(&mut engine,line.clone())).iter().flat_map(|frame|frame["calls"].as_array().cloned().unwrap()).collect();
+        let opened = frames(&feed(&mut engine,line.clone()));
+        let sent:Vec<Value> = opened.iter().flat_map(|frame|frame["calls"].as_array().cloned().unwrap()).collect();
         let body = |path:&str|sent.iter().find(|call|call["path"] == format!("/api/session/ses_a1{path}").as_str()).map(|call|call["body"].clone());
         assert_eq!(body("/model"),Some(json!({"model":{"providerID":"fake","id":"novo","variant":"high"}})));
         assert_eq!(body("/agent"),Some(json!({"agent":"plan"})));
+        for frame in &opened { accept(&mut engine,frame); }
         // Religada, vale o modelo que a conversa tiver.
         let again = frames(&feed(&mut engine,line));
         assert!(!again.iter().any(|frame|frame["calls"][0]["path"] == "/api/session/ses_a1/model"));
@@ -996,6 +1010,22 @@ mod tests {
         let calls = frames(&feed(&mut engine,line)).remove(0)["calls"].clone();
         assert_eq!((&calls[1]["path"],&calls[1]["body"]),(&json!("/api/session/ses_a1/agent"),&json!({"agent":"plan"})));
         assert_eq!(engine.view()["claude_permission_mode"],"plan");
+    }
+
+    #[test]
+    fn a_resumed_plan_that_stopped_halfway_is_applied_again_instead_of_becoming_manual() {
+        let meta = json!({"name":"oc","cwd":"/w","conversation_id":CONVERSATION,"permission_mode":"plan","apply_choices":true});
+        let mut engine = Engine::new_checked(meta,1,at(0.0)).unwrap();
+        let mut half = up(Some("plan"));
+        half["session"]["agent"] = json!("build");
+        let first = frames(&feed(&mut engine,half.clone())).remove(0);
+        feed(&mut engine,json!({"type":"opencode_reply","id":first["id"],"ok":false,"unknown":true,"error":"x"}));
+        let again = frames(&feed(&mut engine,half)).remove(0);
+        assert_eq!(again["calls"],first["calls"]);
+        assert!(!engine.deliverable());
+        accept(&mut engine,&again);
+        assert_eq!(engine.view()["claude_permission_mode"],"plan");
+        assert!(engine.deliverable());
     }
 
     #[test]
