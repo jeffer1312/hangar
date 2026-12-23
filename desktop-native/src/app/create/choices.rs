@@ -260,6 +260,8 @@ pub(in crate::app) struct QuotaLine {
     #[serde(default)] limit_switch_off: bool,
     /// O plano da credencial Claude (`pro`, `max`).
     #[serde(rename = "plano", default)] plan: Option<String>,
+    /// Lugar na ordem das contas escolhida pelo dono (1 = primeira).
+    #[serde(default)] pin: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -306,7 +308,7 @@ const QUOTA_LIMIT: f64 = hangar_quota_priority::QUOTA_LIMIT;
 /// O uso pelas janelas gerais e a ordem do servidor (`hangar_quota_priority`) sobre as janelas desta tela.
 fn quota_rank(quota: &QuotaLine, now: f64) -> Option<(f64, hangar_quota_priority::Priority)> {
     let windows = quota.priority_windows();
-    let priority = hangar_quota_priority::priority(&windows, now)?.for_plan(quota.plan.as_deref());
+    let priority = hangar_quota_priority::priority(&windows, now)?.for_plan(quota.plan.as_deref()).pinned_at(quota.pin);
     Some((hangar_quota_priority::usage(&windows, now)?, priority))
 }
 
@@ -721,6 +723,23 @@ impl NewSession {
             } else { whole = false; }
         }
         self.build_model_picks(window, cx);
+        whole
+    }
+
+    /// O modelo de subagente e a velocidade guardados, no catálogo da conta nova; `false` quando algum não existe nela.
+    pub(super) fn restore_extras(&mut self, subagent: Option<&str>, tier: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut whole = true;
+        if let Some(wanted) = subagent {
+            if self.catalog().iter().any(|m| m.value() == wanted) {
+                self.subagent = wanted.to_owned();
+                self.build_model_picks(window, cx);
+            } else { whole = false; }
+        }
+        if let Some(wanted) = tier {
+            if self.fast_available() && (wanted != controls::SPEED_TIERS[2] || self.ultrafast_available()) {
+                self.service_tier = Some(wanted.to_owned());
+            } else { whole = false; }
+        }
         whole
     }
 
@@ -1197,6 +1216,7 @@ impl NewSession {
                         self.build_permission_pick(window, cx);
                     } else if let Err(error) = &result { self.error = Some(Hangar::fetch_failure(error)); }
                 }
+                self.settle_agy_account(window, cx);
                 let jev = result.map_err(|e| Hangar::fetch_failure(&e)).map(|v| Jev {
                     key: v.as_ref().and_then(|v| v.pointer("/campos/jev_api_key/definido")).and_then(Value::as_bool).unwrap_or(false),
                     default: v.as_ref().and_then(|v| v.pointer("/campos/jev_padrao/valor")).and_then(Value::as_bool).unwrap_or(false),
@@ -1259,7 +1279,7 @@ impl NewSession {
         let seq = self.codex.seq + 1;
         self.codex = Remote::default();
         self.codex.seq = seq;
-        (self.codex_account, self.codex_pick) = (String::new(), None);
+        (self.codex_account, self.codex_pick, self.codex_touched) = (String::new(), None, false);
     }
 
     fn toggle_context(&mut self, cx: &mut Context<Self>) {

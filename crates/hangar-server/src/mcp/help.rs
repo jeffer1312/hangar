@@ -16,7 +16,7 @@ const ENTRIES: &[HelpEntry] = &[
         topic: "new_session",
         aliases: &["nova_sessao", "worktree", "filha", "delegar", "contas"],
         summary: "Herança de conta/modo, contas disponíveis (`accounts`), cota de 95%, worktree, resume, filhas ligadas e balanceamento entre máquinas.",
-        tools: &["new_session", "accounts"],
+        tools: &["new_session", "accounts", "account_order"],
         doc: r#"# new_session — guia detalhado
 
 - **Provedores:** `claude`, `codex`, `pi`, `omp`, `kimi` e `antigravity` (CLI `agy`, conta padrão `default` ou adicional pelo nome em `conta`; conta adicional do Antigravity exige `headless: true`). Consulte `accounts` para ver nomes, qual é a padrão e uso/cota de `claude`, `codex` e `antigravity` (`pi`, `omp` e `kimi` não são listados por `accounts`). `cwd` vazio abre na home da máquina.
@@ -28,6 +28,7 @@ const ENTRIES: &[HelpEntry] = &[
   - `model`, `effort` e `permissao` omitidos seguem o padrão salvo no servidor; sem padrão salvo, `permissao` herda de quem chama (`plan` herda o modo base). Passe `inherit: true` para forçar a herança do modo mesmo com padrão salvo, ou `inherit: false` para não herdar nada.
   - `conta` (claude/pi/omp; Claude escolhe a de mais folga por hora até o reset semanal, a Pro só sem outra) e `headless` (claude/codex/antigravity) herdam quando omitidos; parâmetro explícito vence (`headless: false` força terminal).
   - **Cota >= 95%:** conta herdada ou passada em `conta`/`codex_account` com >= 95% de uso troca automaticamente para outra com folga, salvo `forcar_conta: true` (que exige `conta`/`codex_account` explícitos). Confira `config_dir` e `account_source` (`inherited`, `explicit` ou `quota`) na resposta. Para preparar conta nova, use `hangar-send --new --conta <nome>`.
+  - **Ordem das contas (`account_order`):** o dono pediu para abrir numa conta ("abre só na X", "usa a X primeiro") → `account_order` com `provider` e os nomes em `accounts`, na ordem; a lista substitui a anterior. As contas fora dela seguem a escolha automática, e lista vazia volta ao automático. Vale até ele mudar, para toda sessão aberta sem conta escolhida e para a troca por limite; conta pedida pelo nome continua vencendo. A 95% ou mais, a conta cede a vez à próxima. `accounts` mostra a posição em `order`. No Antigravity só vale sem terminal. `switched_off` na resposta: conta desligada da troca automática, que não recebe sessão até o dono religá-la.
 - **Opções específicas:**
   - `jev`: ativa a chave do Jev no ambiente (exigida por `browser_goal` e `browser_check`).
   - `code_mode`: Code Mode do Claude Code (padrão do servidor quando omitido).

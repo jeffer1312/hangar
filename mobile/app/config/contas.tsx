@@ -4,8 +4,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { ACCOUNT_FILTERS, accountInFilter, accountMatches, codexCliAusente, credentialAuth, credentialGroup, deleteCodexAccountForServer,
   getCodexAccountsForServer, getCredentialsForServer, accountDeletedNotice, motivoLoginIndisponivel, parseAccountSort, sortAccounts,
-  getAntigravityAccountsForServer, deleteAntigravityAccountForServer, signOutAntigravityAccountForServer, providerName, createSessionForServer,
-  type AccountFilter, type AccountSort, type AntigravityAccount, type AntigravityAccounts, type CodexAccount, type Credencial, type Server } from '@hangar/core';
+  getAntigravityAccountsForServer, deleteAntigravityAccountForServer, signOutAntigravityAccountForServer, providerName, createSessionForServer, orderedAccounts, withAccountOrder,
+  type AccountFilter, type AccountOrderProvider, type AccountSort, type AntigravityAccount, type AntigravityAccounts, type CodexAccount, type Credencial, type Server } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { PageHeader, Pill, type PageAction } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
@@ -19,6 +19,7 @@ import { ResetFeedback } from '../../src/features/accounts/CodexReset';
 import { EngineStatus, useEngines } from '../../src/features/accounts/Engines';
 import { ProxyCard, managedVersion, useProxyUpdate } from '../../src/features/accounts/ProxyUpdate';
 import { ClaudeAccountCreate } from '../../src/features/accounts/ClaudeAccountCreate';
+import { accountOrderProvider, accountPlace, useSaveAccountOrder } from '../../src/features/accounts/AccountOrder';
 import { AccountRow, type AccountRowData, type AccountRowHandlers } from '../../src/features/accounts/AccountRow';
 import { AccountSearch, FilterChips, SortControl, type SortOption } from '../../src/features/accounts/AccountsToolbar';
 import { useServers } from '../../src/stores/servers';
@@ -104,7 +105,14 @@ function ServerAccounts({ server }: { server: Server | null }) {
     antigravitySignOut: (account) => handlersNow.current?.antigravitySignOut(account),
     antigravityRemove: (account) => handlersNow.current?.antigravityRemove(account),
     antigravityTerms: (account) => handlersNow.current?.antigravityTerms(account),
+    saveOrder: (provider, order) => handlersNow.current?.saveOrder(provider, order),
   }), []);
+  // Gravadas com uma leitura a caminho: ela pode trazer a ordem de antes.
+  const savedOrders = useRef<[AccountOrderProvider, string[]][]>([]);
+  const saveOrder = useSaveAccountOrder(server, (provider, order) => {
+    savedOrders.current.push([provider, order]);
+    if (alive.current) setCredentials((prev) => withAccountOrder(prev, provider, order));
+  }, setActionError);
 
   const agyTarget = useRef('');
   const loadAgy = useCallback(async (target: Server | null) => {
@@ -143,6 +151,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
     controller.current?.abort();
     const nextController = new AbortController();
     controller.current = nextController;
+    savedOrders.current = [];
     setError('');
     void loadAgy(target);
     if (!target) {
@@ -159,7 +168,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
       const reason = (cause: unknown) => cause instanceof Error ? cause.message : m.codex_ui_login_error();
       // Uma leitura que falha não esconde a outra: fica o que já estava na tela, com o motivo.
       if (codex.status === 'fulfilled') setAccounts(codex.value);
-      if (credential.status === 'fulfilled') setCredentials(credential.value);
+      if (credential.status === 'fulfilled') setCredentials(savedOrders.current.reduce((list, [provider, order]) => withAccountOrder(list, provider, order), credential.value));
       setError([
         credential.status === 'rejected' ? `${m.mobile_accounts_credentials_error()} ${reason(credential.reason)}` : '',
         codex.status === 'rejected' ? `${m.mobile_accounts_codex_error()} ${reason(codex.reason)}` : '',
@@ -361,6 +370,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
         credential,
         engineName,
         antigravity: google ?? null,
+        place: accountPlace(credentials, credential),
         canSignIn: google ? agyCanSignIn(google) : !!account && canSignIn(account),
         subject: { ...credential, nome: title, login: status.email ? { ...credential.login, estado: credential.login?.estado ?? 'ok', email: status.email } : credential.login },
       };
@@ -432,7 +442,16 @@ function ServerAccounts({ server }: { server: Server | null }) {
     antigravitySignOut: (account) => signOutAgy(account),
     antigravityRemove: (account) => removeAgy(account),
     antigravityTerms: (account) => setAgyTerms(account),
+    saveOrder,
   };
+  // Mesma lista enquanto a ordem não muda: a linha memorizada não redesenha.
+  const orders = useMemo(() => ({ claude: orderedAccounts(credentials, 'claude'), codex: orderedAccounts(credentials, 'codex'),
+    antigravity: orderedAccounts(credentials, 'antigravity') }), [credentials]);
+  const orderFor = (credential: Credencial | null) => {
+    const provider = server?.invite ? null : accountOrderProvider(credential);
+    return provider && credentials.filter((c) => c.tipo === provider).length > 1 ? orders[provider] : null;
+  };
+  const tourRow = visible.find((row) => orderFor(row.credential));
   // Entrada escalonada só na primeira lista pintada; quem aparece depois (filtro, busca) só surge.
   const firstPaint = !painted.current && visible.length > 0;
   useEffect(() => { if (visible.length) painted.current = true; });
@@ -474,7 +493,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
       {server && (rows.length || (!loading && !error && !engines.loading)) ? (
         <SectionCard>
           {visible.map((row, index) => (
-            <AccountRow key={row.key} row={row} term={term} enterIndex={firstPaint ? index : null} server={server}
+            <AccountRow key={row.key} row={row} term={term} enterIndex={firstPaint ? index : null} server={server} order={orderFor(row.credential)} tour={row === tourRow}
               busy={(!!row.account && deleting.has(row.account.id)) || (!!row.antigravity && deleting.has(agyBusyKey(row.antigravity)))}
               engineReady={!!row.engineName && engines.ready && !!engines.data?.motores[row.engineName]}
               engineBusy={!!row.engineName && engines.deleting.has(row.engineName)} handlers={handlers} />

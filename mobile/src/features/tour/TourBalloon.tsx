@@ -41,6 +41,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'week-limit': return { title: m.mobile_tour_tip_costs_week_title(), body: m.mobile_tour_tip_costs_week_body() };
     case 'costs-week-renewal': return { title: m.native_tour_tip_costs_renewal_title(), body: m.native_tour_tip_costs_renewal_body() };
     case 'costs-limit-compare': return { title: m.native_tour_tip_costs_limit_title(), body: m.mobile_tour_tip_costs_limit_body() };
+    case 'account-order': return { title: m.native_tour_tip_account_order_title(), body: m.mobile_tour_tip_account_order_body() };
     case 'lettered-answers': return { title: m.mobile_tour_tip_lettered_answers_title(), body: m.mobile_tour_tip_lettered_answers_body() };
     case 'agy-account': return { title: m.mobile_tour_tip_agy_account_title(), body: m.mobile_tour_tip_agy_account_body() };
     case 'health-icon': return { title: m.status_tip_health_title(), body: m.status_tip_health_body() };

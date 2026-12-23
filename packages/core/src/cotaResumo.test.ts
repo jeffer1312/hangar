@@ -58,6 +58,13 @@ describe('contaComFolga', () => {
     expect(contaComFolga('/a', contas('/a', '/p', '/b'), [cota('/a', cheia), pro, usada('/b', 80)])).toBe('/b');
     expect(contaComFolga('/a', contas('/a', '/p', '/b'), [cota('/a', cheia), pro, usada('/b', 96)])).toBe('/p');
   });
+  it('a ordem do dono vence folga e plano, menos na conta a 95% ou mais', () => {
+    const [b, c] = [{ ...usada('/b', 80), pin: 1 }, usada('/c', 10)];
+    expect(contaComFolga('/a', contas('/a', '/c', '/b'), [cota('/a', cheia), c, b])).toBe('/b');
+    expect(contaComFolga('/a', contas('/a', '/c', '/b'), [cota('/a', cheia), { ...c, pin: 2 }, b])).toBe('/b');
+    expect(contaComFolga('/a', contas('/a', '/c', '/b'), [cota('/a', cheia), c, { ...usada('/b', 96), pin: 1 }])).toBe('/c');
+    expect(contaComFolga('/a', contas('/a', '/b', '/c'), [usada('/a', 99.5), { ...usada('/b', 98), pin: 1 }, usada('/c', 96)])).toBe('/c');
+  });
   it('todas a 95% ou mais: a de mais folga, se tiver mais que a atual', () => {
     expect(contaComFolga('/a', contas('/a', '/b', '/c'), [usada('/a', 99), usada('/b', 98), usada('/c', 96)])).toBe('/c');
   });

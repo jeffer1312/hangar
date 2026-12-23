@@ -1,14 +1,16 @@
 import { memo, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown, FadeOut, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
-import { accountMatchRange, type AntigravityAccount, type CodexAccount, type Credencial, type Server } from '@hangar/core';
+import { accountMatchRange, type AccountOrderProvider, type AntigravityAccount, type CodexAccount, type Credencial, type Server } from '@hangar/core';
 import { Pill } from '../config/PageHeader';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { AccountUsage } from './AccountUsage';
 import { AccountReset } from './CodexReset';
+import { AccountOrderBadge, AccountOrderMenu, accountOrderProvider } from './AccountOrder';
 import { ClaudeAccountActions } from './ClaudeAccountActions';
+import { useTourAnchor } from '../tour/TourAnchor';
 import { MachineSheet } from '../machines/parts';
 import { TagEditor } from '../tags/TagEditor';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -26,6 +28,8 @@ export type AccountRowData = {
   engineName?: string;
   /** Conta Google do Antigravity (`/api/antigravity-contas`); `canSignIn` já diz se o agy está instalado. */
   antigravity?: AntigravityAccount | null;
+  /** Lugar na ordem do dono; 0 ou ausente = automático. */
+  place?: number;
   canSignIn: boolean;
 };
 
@@ -40,6 +44,7 @@ export type AccountRowHandlers = {
   antigravityRemove: (account: AntigravityAccount) => void;
   /** Abre uma sessão do agy na conta padrão: os Termos chegam ao chat e quem escolhe é a pessoa. */
   antigravityTerms: (account: AntigravityAccount) => void;
+  saveOrder: (provider: AccountOrderProvider, order: string[]) => void;
 };
 
 const MOVE = LinearTransition.duration(420);
@@ -73,13 +78,17 @@ type Props = {
   /** Posição na primeira pintura (entrada escalonada); `null` = linha que entrou depois (filtro, busca). */
   enterIndex: number | null;
   server: Server | null;
+  /** A ordem das contas deste agente; `null` = linha que não se ordena. */
+  order: string[] | null;
+  /** A primeira linha que se ordena: a dica do tour aponta para ela. */
+  tour?: boolean;
   busy: boolean;
   engineReady: boolean;
   engineBusy: boolean;
   handlers: AccountRowHandlers;
 };
 
-export const AccountRow = memo(function AccountRow({ row, term, enterIndex, server, busy, engineReady, engineBusy, handlers }: Props) {
+export const AccountRow = memo(function AccountRow({ row, term, enterIndex, server, order, tour, busy, engineReady, engineBusy, handlers }: Props) {
   const c = useSettingsColors();
   const reduced = useReducedMotion();
   const { credential, account } = row;
@@ -88,20 +97,29 @@ export const AccountRow = memo(function AccountRow({ row, term, enterIndex, serv
   const tagServer = credential && server && !server.invite ? server : null;
   const entering = reduced ? undefined : enterIndex == null ? FadeIn.duration(320)
     : FadeInDown.duration(500).delay(35 * Math.min(enterIndex, 12)).withInitialValues({ opacity: 0, transform: [{ translateY: 4 }] });
+  const anchor = useTourAnchor(tour ? 'account-order' : null);
+  const orderAgent = order ? accountOrderProvider(credential) : null;
+  const head = <>
+    <View><Avatar row={row} /><AccountOrderBadge place={row.place ?? 0} /></View>
+    <View style={styles.texts}>
+      <View style={styles.nameLine}>
+        <Highlight text={row.title} term={term} style={[styles.title, { color: c.text }]} markColor={c.accentDim} />
+        {row.plan ? <Text style={[styles.plan, { color: c.muted, borderColor: c.borderStrong }]}>{row.plan}</Text> : null}
+        {row.active ? <Text style={[styles.inUse, { color: c.accentText, backgroundColor: c.accentDim }]}>{m.contas_em_uso()}</Text> : null}
+      </View>
+      {row.email ? <Highlight text={row.email} term={term} style={[styles.email, { color: c.muted }]} markColor={c.accentDim} /> : null}
+      {row.description ? <Text style={[styles.desc, { color: c.muted }]}>{row.description}</Text> : null}
+    </View>
+  </>;
   return (
     <Animated.View entering={entering} exiting={reduced ? undefined : FadeOut.duration(160)} layout={reduced ? undefined : MOVE}
       style={[styles.row, { borderTopColor: c.border }, row.active && { backgroundColor: withAlpha(c.accent, 0.06) }]}>
-      <View style={styles.head}>
-        <Avatar row={row} />
-        <View style={styles.texts}>
-          <View style={styles.nameLine}>
-            <Highlight text={row.title} term={term} style={[styles.title, { color: c.text }]} markColor={c.accentDim} />
-            {row.plan ? <Text style={[styles.plan, { color: c.muted, borderColor: c.borderStrong }]}>{row.plan}</Text> : null}
-            {row.active ? <Text style={[styles.inUse, { color: c.accentText, backgroundColor: c.accentDim }]}>{m.contas_em_uso()}</Text> : null}
-          </View>
-          {row.email ? <Highlight text={row.email} term={term} style={[styles.email, { color: c.muted }]} markColor={c.accentDim} /> : null}
-          {row.description ? <Text style={[styles.desc, { color: c.muted }]}>{row.description}</Text> : null}
-        </View>
+      <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
+      {order && orderAgent && credential ? (
+        <AccountOrderMenu order={order} id={credential.id} title={row.title} onSave={(next) => handlers.saveOrder(orderAgent, next)}>
+          {(press) => <Pressable {...press} accessibilityHint={m.mobile_account_order_hint()} style={styles.head}>{head}</Pressable>}
+        </AccountOrderMenu>
+      ) : <View style={styles.head}>{head}</View>}
       </View>
       <View style={styles.body}>
         {credential && (credential.cota || credential.tipo === 'claude' || credential.tipo === 'codex')
