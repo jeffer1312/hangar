@@ -47,14 +47,12 @@ class BuildTest(unittest.TestCase):
                 self.assertTrue(target.exists() or target.with_name(target.name + ".html").exists(), f"{page}: {ref}")
 
     def test_css_and_js_have_hashed_names_covered_by_the_immutable_rule(self):
-        for page in (self.out / "index.html", self.out / "en/index.html"):
-            html = page.read_text(encoding="utf-8")
-            for kind in ("css", "js"):
-                self.assertRegex(html, rf'"/assets/site\.[0-9a-f]{{10}}\.{kind}"')
-        self.assertFalse((self.out / "assets" / "site.css").exists())
-        self.assertFalse((self.out / "assets" / "site.js").exists())
         headers = (self.out / "_headers").read_text(encoding="utf-8")
-        self.assertRegex(headers, r"/assets/site\.\*\n\s+Cache-Control: [^\n]*immutable")
+        for stem, kind in (("site", "css"), ("site", "js"), ("motion", "js")):
+            for page in (self.out / "index.html", self.out / "en/index.html"):
+                self.assertRegex(page.read_text(encoding="utf-8"), rf'"/assets/{stem}\.[0-9a-f]{{10}}\.{kind}"')
+            self.assertFalse((self.out / "assets" / f"{stem}.{kind}").exists())
+            self.assertRegex(headers, rf"/assets/{stem}\.\*\n\s+Cache-Control: [^\n]*immutable")
 
     def test_missing_address_gets_a_404_page(self):
         self.assertTrue((self.out / "404.html").exists())
@@ -140,12 +138,15 @@ class BuildTest(unittest.TestCase):
         for rel in ("index.html", "en/index.html", "privacidade.html", "privacy.html"):
             self.assertNotIn("docs/telemetria.md", (self.out / rel).read_text(encoding="utf-8"), rel)
 
-    def test_every_agent_has_a_banner(self):
+    def test_every_agent_has_a_tile_and_a_place_in_the_shared_scenes(self):
         for page in ("index.html", "en/index.html"):
             html = (self.out / page).read_text(encoding="utf-8")
-            flags = html[html.index('<ol class="flags"'):html.index("</ol>", html.index('<ol class="flags"'))]
-            for _, name in strings.AGENTS:
-                self.assertIn(f"<span>{name}</span>", flags)
+            scenes = dict(re.findall(r'<section[^>]* data-scene="([^"]+)"[^>]*>(.*?)</section>', html, re.S))
+            for key, name in strings.AGENTS:
+                self.assertEqual(html.count(f'data-tile="{key}"'), 1, f"{page}: {key}")
+                self.assertIn(f"<strong>{name}</strong>", scenes["agents"])
+                for scene in ("hero", "agents", "pain", "closing"):
+                    self.assertEqual(scenes[scene].count(f'data-slot="{key}"'), 1, f"{page}: {key} em {scene}")
 
     def test_faq_has_every_question_in_its_page_language(self):
         for i, page in enumerate(("index.html", "en/index.html")):
@@ -158,10 +159,9 @@ class BuildTest(unittest.TestCase):
     def test_pt_uses_pt_videos(self):
         pt = (self.out / "index.html").read_text(encoding="utf-8")
         en = (self.out / "en/index.html").read_text(encoding="utf-8")
-        self.assertIn('data-src="/assets/media/pt/agents.mp4"', pt)
-        self.assertIn('class="shot loop" src="/assets/media/pt/orq.mp4"', pt)
-        self.assertIn('class="shot loop" src="/assets/media/pt/pair.mp4"', pt)
-        self.assertIn('data-src="/assets/media/agents.mp4"', en)
+        for name in ("agents.mp4", "orq.mp4", "pair.mp4", "phone-ask.webp"):
+            self.assertIn(f'src="/assets/media/pt/{name}"', pt)
+            self.assertIn(f'src="/assets/media/{name}"', en)
         self.assertNotIn("/assets/media/pt/", en)
 
 

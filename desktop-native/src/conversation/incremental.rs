@@ -37,6 +37,8 @@ pub struct Incremental {
     agents_dirty: bool,
     known_children: HashSet<String>,
     children_dirty: bool,
+    turn: super::mid_turn::MidTurn,
+    turn_running: bool,
     /// Um evento comum fecha a sequência estrutural anterior, mesmo que sua linha seja deduplicada.
     frontier: usize,
     segments: Vec<usize>,
@@ -51,6 +53,11 @@ pub struct Incremental {
     task_frontier: Option<usize>,
     task_item: Option<(usize, usize)>,
     tasks: Vec<Task>,
+}
+
+/// O que aparece entre duas chamadas as separa em grupos diferentes.
+fn closes_run(event: &ChatEvent) -> bool {
+    event.is_progress_update() || !matches!(event.kind.as_str(), "tool_use" | "tool_result" | "thinking")
 }
 
 impl Incremental {
@@ -82,6 +89,19 @@ impl Incremental {
         }
     }
 
+    /// A última fala de um turno automático espera no painel enquanto ele corre; devolve se a troca muda alguma linha.
+    pub fn set_turn_running(&mut self, running: bool) -> bool {
+        let changed = self.turn_running != running && !self.turn.open().is_empty();
+        self.turn_running = running;
+        changed
+    }
+
+    /// O turno em curso foi aberto por filha, vigia ou plugin. Só com o filtro ligado.
+    pub fn automatic_turn(&self) -> bool { self.turn.automatic() }
+
+    /// Fala do meio de um turno automático: está no painel de coordenação, e não na conversa.
+    pub fn is_mid_turn(&self, event: usize) -> bool { self.turn.holds(event, self.turn_running) }
+
     pub fn cursor(&self) -> usize { self.cursor }
 
     /// Nenhuma mensagem veio depois da chamada, nem uma escondida, que também abre ou fecha o turno.
@@ -100,31 +120,45 @@ impl Incremental {
     pub fn update(&mut self, events: &[ChatEvent], stable: usize, view: View) -> Delta {
         let previous_len = self.items.len();
         let full = self.view != Some(view) || self.children_dirty || stable < self.cursor || events.len() < self.cursor;
+        let mut turned = Vec::new();
+        if !full && view.filter_child_chatter {
+            let mut said = self.turn.open().to_vec();
+            for (i, event) in events.iter().enumerate().skip(self.cursor) { self.turn.push(i, event, &self.known_children); }
+            said.extend(self.turn.open());
+            // A fala que continua aberta vem nas duas listas.
+            said.sort_unstable();
+            said.dedup();
+            said.retain(|&i| self.hidden.get(i).is_some_and(|hidden| *hidden != self.is_mid_turn(i)));
+            turned = said;
+        }
         if full {
             let states = std::mem::take(&mut self.agent_states);
             let required = self.agent_states_required;
+            let running = self.turn_running;
             let known_children = std::mem::take(&mut self.known_children);
             *self = Self::default();
             self.agent_states = states;
             self.agent_states_required = required;
             self.known_children = known_children;
+            self.turn_running = running;
+            if view.filter_child_chatter { self.turn = super::mid_turn::MidTurn::of(events, &self.known_children); }
         }
-        if !full && self.cursor == events.len() && !self.agents_dirty {
+        if !full && turned.is_empty() && self.cursor == events.len() && !self.agents_dirty {
             return Delta { from: previous_len, previous_len, stable_events: stable, full: false, activity_changed: false };
         }
-        let mut boundary = self.frontier;
+        let stable = turned.first().map_or(stable, |&first| stable.min(first));
+        let mut boundary = self.turn_over(events, view, &turned).min(self.frontier);
         let previous_task_frontier = self.task_frontier;
         let mut tasks_changed = full;
         let mut activity_changed = full || self.agents_dirty;
         self.agents_dirty = false;
         for (i, event) in events.iter().enumerate().skip(self.cursor) {
             self.segments.push(self.frontier);
-            let hidden = super::hidden_message(event, view, &self.known_children);
+            let hidden = super::hidden_message(event, view, &self.known_children) || self.is_mid_turn(i);
             self.hidden.push(hidden);
             if event.kind == "assistant_msg" || event.kind == "user_msg" && !event.queued() { self.last_spoken = Some(i); }
             // Mensagem escondida não fecha a sequência: o grupo passa por cima dela.
-            if (event.is_progress_update() || !matches!(event.kind.as_str(), "tool_use" | "tool_result" | "thinking"))
-                && !hidden {
+            if closes_run(event) && !hidden {
                 self.frontier = i + 1;
             }
             if event.kind == "tool_use" {
@@ -169,6 +203,7 @@ impl Incremental {
             self.held = self.batches.held(&pinned);
             self.pinned = pinned;
         }
+        if !turned.is_empty() { self.held = self.batches.held(&self.pinned); }
         // O resultado de um create pode validar updates antigos e mover o bloco único de tarefas.
         // Enquanto houver passos abertos, o bloco acompanha o fim absoluto do chat (abaixo das ações e pensamentos).
         let was_open = view.tasks && !self.tasks.is_empty() && has_open_tasks(&self.tasks);
@@ -202,6 +237,25 @@ impl Incremental {
         self.cursor = events.len();
         self.view = Some(view);
         Delta { from, previous_len, stable_events: if full { 0 } else { stable }, full, activity_changed }
+    }
+
+    /// Falas já lidas, em ordem, que saem da conversa ou voltam a ela: refaz os trechos dali em diante e devolve de onde as linhas mudam.
+    fn turn_over(&mut self, events: &[ChatEvent], view: View, said: &[usize]) -> usize {
+        let Some(&first) = said.first() else { return usize::MAX };
+        for &i in said { self.hidden[i] = !self.hidden[i]; }
+        let boundary = self.segments[first];
+        self.frontier = boundary;
+        self.batches = AgentBatches::default();
+        for (i, event) in events[..self.cursor].iter().enumerate() {
+            let hidden = self.hidden[i];
+            if i >= first {
+                self.segments[i] = self.frontier;
+                if closes_run(event) && !hidden { self.frontier = i + 1; }
+                if event.kind == "tool_use" && is_task_call(event.tool_name.as_deref()) { self.task_frontier = Some(self.segments[i]); }
+            }
+            self.batches.push(i, event, hidden || super::dropped_thinking(event, view), self.orphans.contains(&i));
+        }
+        boundary
     }
 
     fn build_suffix(&self, events: &[ChatEvent], start: usize, view: View) -> Vec<(usize, Item)> {
