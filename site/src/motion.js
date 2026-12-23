@@ -310,10 +310,8 @@ function initHero() {
   if (!reduced) {
     winVideo.currentTime = 6;
     phoneVideo.addEventListener('ended', () => { turn = winVideo; });
-    winVideo.addEventListener('ended', () => {
-      if (live === winVideo && turn !== winVideo) { winVideo.currentTime = 0; live = null; }
-      turn = phoneVideo;
-    });
+    // solta a vez e o próximo quadro escolhe: com a janela no centro, é ela que recomeça
+    winVideo.addEventListener('ended', () => { turn = phoneVideo; live = null; });
   }
 
   wide.addEventListener('change', () => [pin, win, phone, copy].forEach((el) => el.removeAttribute('style')));
@@ -333,7 +331,7 @@ function initHero() {
     const phoneW = phone.offsetWidth;
     const phoneH = phone.offsetHeight;
     const toastW = toast.offsetWidth;
-    progress += (pinned(r, H * 1.12) - progress) * (reduced ? 1 : follow(dt, 12));
+    progress += ((unpinned(pin) ? 0 : pinned(r, H * 1.12)) - progress) * follow(dt, 12);
     age = reduced ? 9 : age + dt;
     lookX += (reduced ? 0 : pointer.x / innerWidth - 0.5 - lookX) * follow(dt, 5);
     lookY += (reduced ? 0 : pointer.y / innerHeight - 0.5 - lookY) * follow(dt, 5);
@@ -350,6 +348,7 @@ function initHero() {
     const winScale = mix(Math.min(W * 0.58, 1060) / winW, 1, e);
     win.style.transform = `translate(${winX}px,${winY}px) perspective(1700px) rotateX(${winRx}deg) rotateY(${winRy}deg) rotateZ(${mix(6.5, 0, e)}deg) scale(${winScale})`;
     win.style.opacity = winIn;
+    win.style.inset = phone.style.inset = '0 auto auto 0';
 
     const phoneIn = easeOut(span(age, 0.45, 1.9), 4);
     const phoneX = mix(W * 0.872, Math.min(W / 2 + winW / 2 - phoneW * 0.3, W - phoneW * 0.56), e) - lookX * 62 * loose;
@@ -598,6 +597,7 @@ function initBaton(section) {
   let touched = false;
   button.addEventListener('click', () => {
     touched = true;
+    clearTimeout(timer);
     if (section.classList.contains('passed')) return;
     const from = arrow.getBoundingClientRect();
     const to = name.getBoundingClientRect();
@@ -772,7 +772,14 @@ function initDraftVideo(video) {
   video.addEventListener('timeupdate', () => { if (video.currentTime > 1.5 && video.currentTime < 2.3) video.currentTime = 2.35; });
 }
 
-const safe = (name, fn) => { try { fn(); } catch (e) { console.error(`${name} falhou`, e); } };
+// uma parte quebrada para sozinha, e a página mostra tudo em vez de esperar por ela
+const safe = (name, fn) => {
+  try { fn(); return true; } catch (e) {
+    console.error(`${name} falhou`, e);
+    document.documentElement.classList.remove('js');
+    return false;
+  }
+};
 const each = (selector, fn) => $$(selector).forEach((el) => safe(selector, () => fn(el)));
 
 document.documentElement.classList.add('js');
@@ -799,6 +806,6 @@ let last = performance.now();
 requestAnimationFrame(function tick(now) {
   const dt = clamp((now - last) / 1000, 0.001, 1 / 30);
   last = now;
-  for (const frame of frames) frame(dt, now / 1000);
+  for (const frame of [...frames]) if (!safe('cena', () => frame(dt, now / 1000))) frames.splice(frames.indexOf(frame), 1);
   requestAnimationFrame(tick);
 });

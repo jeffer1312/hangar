@@ -288,6 +288,10 @@ if (typeof document !== 'undefined') {
     safe('install', () => document.querySelectorAll('[data-install]').forEach((el) => initInstall(el, platform)));
     safe('platform', () => initPlatform(platform, deviceFor(platform, navigator.userAgent)));
     safe('loopVideos', initLoopVideos);
+    // decodificador que cai deixa o vídeo preto: recarregar devolve a capa, uma vez só para não repetir a queda
+    safe('videoErrors', () => document.querySelectorAll('video[poster]').forEach((v) => v.addEventListener('error', () => {
+      if (v.error.code === MediaError.MEDIA_ERR_DECODE) v.load();
+    }, { once: true })));
     safe('tutorials', initTutorials);
     // link de âncora dentro de popover não o fecha sozinho
     safe('menu', () => {

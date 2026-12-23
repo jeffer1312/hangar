@@ -12,6 +12,7 @@
   --pop:linear(0,.009,.035 2.1%,.141,.281 6.7%,.723 12.9%,.938 16.7%,1.017,1.077,1.121,1.149 24.3%,1.159,1.163,1.161,1.154 29.9%,1.129 32.8%,1.051 39.6%,1.017 43.1%,.991,.977 51%,.974 53.8%,.975 57.1%,.997 69.8%,1.003 76.9%,1.004 83.8%,1);
 }
 *,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
 html{background:var(--bg);scroll-padding-top:84px;-webkit-text-size-adjust:100%;scrollbar-color:var(--card-3) var(--bg)}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 18px/1.5 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:clip}
 ::selection{background:var(--hot);color:#140a00}
@@ -135,7 +136,7 @@ main>.hero{padding:0;height:168svh}
 /* parados ao lado do título até o motion.js assumir a posição deles */
 .rig-win{position:absolute;left:50%;top:22%;width:var(--ww);will-change:transform}
 .rig-phone{position:absolute;left:82%;top:17%;height:min(76svh,640px);aspect-ratio:9/18.6;will-change:transform}
-@media (min-width:900px) and (min-height:440px){.js :is(.rig-win,.rig-phone){left:0;top:0;opacity:0}}
+@media (min-width:900px) and (min-height:440px){.js :is(.rig-win,.rig-phone){opacity:0}}
 /* lugar de cada peça: x0 y0 ao lado do título, x1 y1 com a janela no centro, m0 mb em tela estreita */
 .hero .slot{position:absolute;translate:-50% -50%;width:var(--w);left:calc(var(--x0) + (var(--x1) - var(--x0))*var(--p));top:calc(var(--y0) + (var(--y1) - var(--y0))*var(--p))}
 .hero [data-slot=claude]{--w:clamp(74px,7.2vw,132px);--x0:49.5%;--y0:19%;--x1:min(9%,calc(50% - var(--ww)/2 - 26px));--y1:26%;--mw:78px;--m0:12%;--mb:24%}
@@ -378,7 +379,7 @@ main>.fleet{padding-top:0;margin-top:var(--gap)}
 .term-bar{padding:14px 22px;border-bottom:1px solid var(--line);color:var(--faint);font-size:14px;line-height:1.3}
 .term-body{padding:22px 24px 26px;min-height:23.5em}
 .term-body>div{min-height:1.9em}.term-body>.term-gap{min-height:.9em}
-.term-body [hidden]{display:block;visibility:hidden}
+.term-body [hidden]{display:block!important;visibility:hidden}
 .term-body .pop:not([hidden]){animation:swap .5s var(--pop)}
 .t-dim{color:var(--faint)}.t-ok{color:var(--ok)}.t-go{color:var(--hot)}
 .term strong{font-weight:500}
@@ -630,11 +631,11 @@ html:has(.tutorial-dialog[open]){overflow:hidden}
 @keyframes i-open{from{transform:scaleY(.1)}}
 
 @media (max-width:1320px){
-  .index{grid-template-columns:repeat(3,1fr)}.index>li:nth-child(8){grid-column:auto}
+  .index{grid-template-columns:repeat(3,1fr)}.index>li:is(:nth-child(8),:nth-child(11)){grid-column:auto}.index>li:nth-child(12){grid-column:span 2}
 }
 @media (max-width:1100px){
   .nav-links{display:none}.menu-btn{display:grid;order:3}.nav-end{margin-left:auto}
-  .index{grid-template-columns:1fr 1fr}.index>li:is(:nth-child(1),:nth-child(11)){grid-column:auto}.index>li:first-child{grid-column:1/-1}
+  .index{grid-template-columns:1fr 1fr}.index>li:nth-child(12){grid-column:auto}.index>li:first-child{grid-column:1/-1}
   .priv ul{grid-template-columns:1fr 1fr}.dl-grid{grid-template-columns:1fr 1fr}
   .row{grid-template-columns:auto 1fr 9.6em}.row-at{display:none}
 }
@@ -687,7 +688,7 @@ html:has(.tutorial-dialog[open]){overflow:hidden}
   .index{gap:0}
   .index>li,.index>li:first-child{display:grid;grid-template-columns:32px 1fr;align-items:start;gap:18px;min-height:0;padding:20px 0;border-radius:0;background:none;box-shadow:inset 0 1px 0 var(--line)}
   .index .ic{width:30px;height:30px}.index p{margin-top:5px}
-  .actions .btn{flex:1 1 100%}
+  .actions{width:100%}.actions .btn{flex:1 1 100%}
   .install-row{padding-left:16px}
 }
 /* tela baixa: a cena presa cabe inteira entre o menu e a dobra; mais baixa que isso, ela rola normal */
