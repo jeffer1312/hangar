@@ -5,20 +5,22 @@ import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Stop } from
 import { useUnistyles } from 'react-native-unistyles';
 import { DAY, weekSeries, type CostsWeekAccount, type WeekPoint } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { number } from './ReportUI';
-import { weekday } from './WeekLimit';
+import { dayAndHour, weekday } from './WeekLimit';
 
 const EASE = Easing.out(Easing.cubic);
 const AnimatedPolyline = Animated.createAnimatedComponent(Polyline);
 const HEIGHT = 140;
 const AXIS = 36;
 const LABEL = 40;
+const RESET_LABEL = 100;
 
-/** A % ao longo da semana: a atual até agora, cheia, e a comparada inteira, tracejada. */
-export function WeekLines({ account, now, other, history, label }: { account: CostsWeekAccount; now: number; other: WeekPoint; history: [number, number][]; label: string }) {
+/** A % ao longo da semana: a atual até agora, cheia, e a comparada inteira, tracejada. `account` vem somada; `resets` marca quando a cota foi zerada. */
+export function WeekLines({ account, now, other, history, label, resets }: { account: CostsWeekAccount; now: number; other: WeekPoint; history: [number, number][]; label: string; resets: number[] }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
@@ -42,9 +44,22 @@ export function WeekLines({ account, now, other, history, label }: { account: Co
   // Rótulo à direita do ponto; perto da borda ele passa para a esquerda.
   const side = end.x + SPACE[2] + LABEL <= width ? { left: end.x + SPACE[2] } : { left: Math.max(0, end.x - SPACE[2] - LABEL), textAlign: 'right' as const };
   const value = (pct: number, top: number, above: boolean, color: string) => <Text style={{ position: 'absolute', width: LABEL, top: Math.max(0, Math.min(HEIGHT - 16, above ? top - 17 : top + 2)), color, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'], ...side }}>{`${number(pct)}%`}</Text>;
+  const last = resets.at(-1);
+  const resetText = last === undefined ? null : m.custos_reset_em({ quando: dayAndHour(last) });
+  const resetX = last === undefined ? 0 : x(last, account.inicio_ts);
+  // O rótulo do reset fica à esquerda da linha, longe do "agora"; no começo da semana só cabe à direita.
+  const resetRight = resetX < RESET_LABEL;
+  const nowLeft = Math.max(0, Math.min(width - LABEL, end.x - LABEL / 2));
+  const nowHidden = resetText !== null && resetRight && nowLeft < resetX + RESET_LABEL;
   return <View style={{ gap: SPACE[1] }}>
-    <Text style={{ marginLeft: AXIS + Math.max(0, Math.min(width - LABEL, end.x - LABEL / 2)), width: LABEL, textAlign: 'center', color: c.muted, fontSize: theme.base.text.xxxs }}>{m.custos_semana_agora()}</Text>
-    <View accessible accessibilityRole="image" accessibilityLabel={[`${m.custos_semana_esta()}: ${number(account.pct)}%`, `${label}: ${other.pct === null ? m.custos_semana_sem_pct() : `${number(other.pct)}%`}`].join('. ')} style={{ flexDirection: 'row' }}>
+    <View>
+      <Text style={{ marginLeft: AXIS + (resetText ? Math.min(width - LABEL, Math.max(nowLeft, resetX + SPACE[1])) : nowLeft), width: LABEL, textAlign: 'center', color: c.muted, fontSize: theme.base.text.xxxs, opacity: nowHidden ? 0 : 1 }}>{m.custos_semana_agora()}</Text>
+      {resetText && <View style={{ position: 'absolute', bottom: 0, flexDirection: 'row', alignItems: 'center', gap: SPACE[1], ...(resetRight ? { left: AXIS + resetX } : { right: width - resetX }) }}>
+        <Icon name="RotateCcw" size={10} color={c.text} />
+        <Text numberOfLines={1} style={{ color: c.text, fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.semibold }}>{resetText}</Text>
+      </View>}
+    </View>
+    <View accessible accessibilityRole="image" accessibilityLabel={[`${m.custos_semana_esta()}: ${number(account.pct)}%`, `${label}: ${other.pct === null ? m.custos_semana_sem_pct() : `${number(other.pct)}%`}`, resetText].filter(Boolean).join('. ')} style={{ flexDirection: 'row' }}>
       <View style={{ width: AXIS, height: HEIGHT }}>{[100, 50, 0].map((pct) => <Text key={pct} style={{ position: 'absolute', top: Math.min(HEIGHT - 14, Math.max(0, y(pct) - 7)), color: c.muted, fontSize: theme.base.text.xxxs }}>{`${pct}%`}</Text>)}</View>
       <View onLayout={(event) => setWidth(Math.max(1, event.nativeEvent.layout.width))} style={{ flex: 1, height: HEIGHT }}>
         <Svg width={width} height={HEIGHT}>
@@ -54,6 +69,7 @@ export function WeekLines({ account, now, other, history, label }: { account: Co
           {theirs.length > 1 && <Polyline points={path(theirs)} fill="none" stroke={c.muted} strokeWidth={1.8} strokeDasharray="4 4" />}
           <Polygon points={`0,${HEIGHT} ${path(mine)} ${end.x},${HEIGHT}`} fill="url(#weekCompareArea)" />
           <AnimatedPolyline points={path(mine)} fill="none" stroke={c.accent} strokeWidth={2.6} strokeLinejoin="round" strokeDasharray={`${stroke} ${stroke}`} animatedProps={line} />
+          {resets.map((ts) => <Line key={ts} x1={x(ts, account.inicio_ts)} x2={x(ts, account.inicio_ts)} y1={0} y2={HEIGHT} stroke={c.text} strokeOpacity={0.75} />)}
           {otherY !== null && <Circle cx={end.x} cy={otherY} r={4} fill={c.muted} />}
           <Circle cx={end.x} cy={end.y} r={5} fill={c.accent} />
         </Svg>

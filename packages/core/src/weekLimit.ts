@@ -57,6 +57,19 @@ export function summedWeek(account: CostsWeekAccount): CostsWeekAccount {
   return { ...account, resets: [], pct: account.pct + before(Infinity), history: account.history?.map(([ts, pct]) => [ts, pct + before(ts)]) };
 }
 
+export interface WeekReset {
+  /** Quando foi o último reset dado da semana. */
+  ts: number;
+  /** Quanto da % somada foi antes dele e quanto foi depois. */
+  before: number;
+  after: number;
+}
+
+export function weekReset(account: CostsWeekAccount): WeekReset | null {
+  const last = account.resets?.at(-1);
+  return last ? { ts: last[0], before: account.resets!.reduce((sum, [, pct]) => sum + pct, 0), after: account.pct } : null;
+}
+
 export interface WeekPace {
   /** % por dia; null com menos de 1 h de semana (ou de reset dado) ou nada usado. */
   rate: number | null;

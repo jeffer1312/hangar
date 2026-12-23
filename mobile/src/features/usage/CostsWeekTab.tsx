@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { currentWeek, pastWeeks, relativeChange, signedNumber, summedWeek, tokensText, weekAt, weekPace, weekPickCount, weekPickLabel, weekPickPhrase, weekVerdict, type CostsWeekAccount, type WeekPoint } from '@hangar/core';
+import { currentWeek, pastWeeks, relativeChange, signedNumber, summedWeek, tokensText, weekAt, weekPace, weekPickCount, weekPickLabel, weekPickPhrase, weekReset, weekVerdict, type CostsWeekAccount, type WeekPoint } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -53,6 +53,7 @@ function WeekCompare() {
   if (!list.length) return <Panel title={title} icon="TrendingUp" tone={sc.accent}><Copy muted>{m.custos_semana_sem_servidor()}</Copy></Panel>;
   const now = Date.now() / 1000;
   const cur = currentWeek(account, now);
+  const reset = weekReset(account);
   const count = list.length;
   const at = weekAt(list, pick);
   const other = at.point!;
@@ -89,12 +90,12 @@ function WeekCompare() {
     <Segmented label={m.custos_metrica_diaria()} value={shown} onChange={(key) => setUnit(key as typeof shown)}
       options={[{ key: 'pct', label: m.custos_semana_unid_pct() }, { key: 'tokens', label: m.ctx_tokens() }, { key: 'cost', label: usdBrl === null ? 'US$' : 'R$' }]} />
     {shown === 'pct' ? <>
-      <WeekLines key={account.id} account={summedWeek(account)} now={now} other={other} history={account.comparar?.semanas[at.pick]?.history ?? []} label={label} />
+      <WeekLines key={account.id} account={summedWeek(account)} now={now} other={other} history={account.comparar?.semanas[at.pick]?.history ?? []} label={label} resets={(account.resets ?? []).map(([ts]) => ts)} />
       {other.pct === null && <Copy muted>{m.custos_semana_sem_pct_nota({ quando: dayMonth(account.reset_ts) })}</Copy>}
     </> : <WeekBars key={`${account.id}:${shown}`} bars={bars} mean={mean === null ? null : { value: mean, text: shown === 'cost' ? moneyShort(mean) : compactNumber(mean) }} />}
     <View>
       <Measure icon="Clock" tint={theme.tokens.status.warning} name={m.custos_semana_unid_pct()} now={cur.pct === null ? null : { value: cur.pct, text: `${number(cur.pct)}%` }} then={other.pct === null ? null : { value: other.pct, text: `${number(other.pct)}%` }}
-        delta={cur.pct === null || other.pct === null ? null : { text: `${signedNumber(cur.pct - other.pct)} ${m.custos_semana_pts_curto()}`, color: tone(cur.pct - other.pct) }} index={0} />
+        delta={cur.pct === null || other.pct === null ? null : { text: `${signedNumber(cur.pct - other.pct)} ${m.custos_semana_pts_curto()}`, color: tone(cur.pct - other.pct) }} index={0} note={reset && m.custos_reset_soma({ antes: `${number(reset.before)}%`, depois: `${number(reset.after)}%` })} />
       <Measure icon="Cpu" tint={sc.accent} name={m.custos_semana_tokens_novos()} now={{ value: cur.fresh, text: compactNumber(cur.fresh) }} then={{ value: other.fresh, text: compactNumber(other.fresh) }} delta={change(cur, other, 'fresh', tone)} index={1} />
       <Measure icon="CircleDollarSign" tint={theme.tokens.status.success} name={m.custos_semana_estimativa()} now={{ value: cur.cost, text: money(cur.cost) }} then={{ value: other.cost, text: money(other.cost) }} delta={change(cur, other, 'cost', tone)} index={2} />
       <View accessible accessibilityLabel={`${m.custos_semana_sessoes()}, ${m.custos_semana_esta()}: ${number(cur.sessions)}, ${number(cur.subagents)}, ${m.mobile_costs_compared()}: ${number(other.sessions)}, ${number(other.subagents)}`}
@@ -157,13 +158,13 @@ function change(cur: WeekPoint, other: WeekPoint, key: 'fresh' | 'cost', tone: (
 type Amount = { value: number; text: string } | null;
 
 /** Uma medida nas duas semanas: o ícone e a barra na cor do assunto, o valor desta com a variação e, embaixo, o da comparada na mesma escala. */
-function Measure({ icon, tint, name, now, then, delta, index }: { icon: IconName; tint: string; name: string; now: Amount; then: Amount; delta: { text: string; color: string } | null; index: number }) {
+function Measure({ icon, tint, name, now, then, delta, index, note = null }: { icon: IconName; tint: string; name: string; now: Amount; then: Amount; delta: { text: string; color: string } | null; index: number; note?: string | null }) {
   const sc = useSettingsColors();
   const { theme } = useUnistyles();
   const top = Math.max(now?.value ?? 0, then?.value ?? 0, 1e-9);
   const missing = m.custos_semana_sem_pct();
   const bar = (item: Amount, color: string, height: number) => <View style={{ height, borderRadius: RADIUS.xs, backgroundColor: sc.hover, overflow: 'hidden' }}><GrowFill percent={(item?.value ?? 0) / top * 100} color={color} height={height} delay={index * 80} /></View>;
-  return <View accessible accessibilityLabel={[name, `${m.custos_semana_esta()}: ${now?.text ?? missing}`, `${m.mobile_costs_compared()}: ${then?.text ?? missing}`, delta?.text].filter(Boolean).join(', ')}
+  return <View accessible accessibilityLabel={[name, `${m.custos_semana_esta()}: ${now?.text ?? missing}`, `${m.mobile_costs_compared()}: ${then?.text ?? missing}`, delta?.text, note].filter(Boolean).join(', ')}
     style={{ flexDirection: 'row', alignItems: 'flex-start', gap: SPACE[3], paddingVertical: SPACE[3], borderTopWidth: index ? 1 : 0, borderColor: sc.border }}>
     <IconChip name={icon} color={tint} />
     <View style={{ flex: 1, gap: SPACE[1.5] }}>
@@ -178,6 +179,12 @@ function Measure({ icon, tint, name, now, then, delta, index }: { icon: IconName
         </View>
         <Text numberOfLines={1} style={{ color: sc.muted, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>{then?.text ?? missing}</Text>
       </View>
+      {note && <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
+        <Icon name="RotateCcw" size={12} color={sc.text} />
+        <Text style={{ flex: 1, color: sc.muted, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>
+          {note.split(/([\d.,]+%)/).map((part, at) => at % 2 ? <Text key={at} style={{ color: sc.text, fontWeight: theme.base.weight.semibold }}>{part}</Text> : part)}
+        </Text>
+      </View>}
     </View>
   </View>;
 }
@@ -219,13 +226,15 @@ function AccountRow({ account, now, expanded, onPress }: { account: CostsWeekAcc
       : { text: m.mobile_costs_pill_slack(), color: theme.tokens.status.success };
   const source = account.provedor === 'claude' ? '' : `${account.provedor === 'codex' ? 'Codex' : account.provedor} · `;
   const renews = `${source}${m.custos_limite_renova_em({ quando: dayMonth(account.reset_ts) })}`;
-  return <Pressable accessibilityRole="button" accessibilityLabel={`${weekAccountName(account)}: ${number(account.pct)}%. ${pill.text}. ${renews}`} accessibilityState={{ expanded }}
+  const given = weekReset(account);
+  const reset = given && m.custos_reset_em({ quando: dayMonth(given.ts) });
+  return <Pressable accessibilityRole="button" accessibilityLabel={`${weekAccountName(account)}: ${number(account.pct)}%. ${pill.text}. ${renews}${reset ? `. ${reset}` : ''}`} accessibilityState={{ expanded }}
     onPress={() => { haptic.selection(); onPress(); }}
     style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[3], paddingVertical: SPACE[1] }}>
     <Ring size={44} fraction={account.pct / 100} color={tone} value={number(account.pct)} label={m.custos_limite_usado()} />
     <View style={{ flex: 1, gap: SPACE[0.5] }}>
       <Text numberOfLines={1} style={{ color: sc.text, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold }}>{weekAccountName(account)}</Text>
-      <Text numberOfLines={1} style={{ color: sc.muted, fontSize: theme.base.text.xxs }}>{renews}</Text>
+      <Text numberOfLines={reset ? 2 : 1} style={{ color: sc.muted, fontSize: theme.base.text.xxs }}>{renews}{reset && <> · <Text style={{ color: sc.text }}>{reset}</Text></>}</Text>
     </View>
     <Pill text={pill.text} color={pill.color} />
     <Icon name={expanded ? 'ChevronDown' : 'ChevronRight'} size={16} color={sc.muted} />

@@ -2401,4 +2401,6 @@ Decisão:
 - **Reset dado no meio da semana.** A semana continua desde a renovação. Quem reconhece o reset é o servidor (`resets` em
   `/api/costs/week`, regra em `hangar_quota_history::resets`, a mesma queda acima). Barra, anel e curva do limite mostram a % de agora;
   previsão e ritmo contam a partir do reset; valor de cada 1%, comparação de semanas e limite das contas usam a soma de antes e
-  depois, que passa de 100%, porque o gasto delas também é o da semana inteira.
+  depois, que passa de 100%, porque o gasto delas também é o da semana inteira. O reset fica marcado nos dois apps: linha neutra com dia
+  e hora na curva da comparação (e na do limite, no celular), "antes + depois" junto da % somada e a data no resumo ou na linha da
+  conta. Com mais de um, cada um tem a linha e só o último tem rótulo.
