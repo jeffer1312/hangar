@@ -151,7 +151,7 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 45] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 46] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
     ("settings_panels", Some("settings_panels_floating_desc")), ("settings_themes_group", Some("settings_themes_desc")),
@@ -170,7 +170,7 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 45] = [
     ("settings_composer_pills", Some("settings_composer_pills_desc")), ("settings_composer_button", Some("settings_composer_button_desc")),
     ("settings_collapsed_nav", None), ("settings_sidebar_density", Some("settings_sidebar_density_hint")), ("settings_sidebar_height", Some("settings_only_floating")),
     ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")), ("settings_row_layout", Some("settings_row_layout_hint")),
-    ("settings_session_order", Some("settings_session_order_hint")),
+    ("settings_session_order", Some("settings_session_order_hint")), ("settings_tab_width", Some("settings_tab_width_hint")),
 ];
 
 #[cfg(not(target_os = "macos"))]
@@ -492,6 +492,8 @@ pub(super) struct SettingsUi {
     /// Campo do tamanho personalizado de cada área e as áreas em que ele foi escolhido na lista.
     custom_sizes: Vec<(Area, Entity<InputState>)>,
     custom_open: Vec<Area>,
+    /// Largura digitada da aba, em px.
+    tab_width_input: Entity<InputState>,
     /// Cor livre de Destaque e de Tinta.
     accent_picker: Entity<ColorPickerState>,
     tint_picker: Entity<ColorPickerState>,
@@ -672,6 +674,19 @@ impl SettingsUi {
             type_picks.push((area, font, size));
             custom_sizes.push((area, custom));
         }
+        let tab_width_input = cx.new(|cx| InputState::new(window, cx).placeholder("px").default_value(current.tab_custom_width.to_string()));
+        subscriptions.push(cx.subscribe_in(&tab_width_input, window, |this: &mut Hangar, input, event: &InputEvent, window, cx| {
+            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) { return; }
+            let typed = input.read(cx).value().trim().trim_end_matches("px").trim().replace(',', ".").parse::<f32>();
+            let mut next = appearance::get();
+            // Fora dos limites, quem corta é a própria aparência ao gravar.
+            if let Some(width) = typed.ok().filter(|w| w.is_finite()).map(|w| w.round() as u16).filter(|w| *w != next.tab_custom_width) {
+                next.tab_custom_width = width;
+                this.apply_appearance(next, true, cx);
+            }
+            // O campo mostra o valor em vigor, também depois de um texto que não é número.
+            this.sync_tab_width(window, cx);
+        }));
         let mut picker = |which: Custom, cx: &mut Context<Hangar>| {
             let colors = *current.colors(theme::is_dark());
             let saved = match which { Custom::Accent => colors.accent, Custom::Tint => colors.tint };
@@ -710,7 +725,7 @@ impl SettingsUi {
             InputEvent::PressEnter { .. } => this.search_go(None, window, cx),
             _ => {}
         }));
-        Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
+        Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(), tab_width_input,
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
             reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, coordination_beta: None, coordination_beta_error: None, coordination_beta_saving: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
@@ -1081,6 +1096,7 @@ impl Hangar {
             state.update(cx, |slider, cx| slider.set_value(knob.read(&current) as f32, window, cx));
         }
         self.sync_type_picks(window, cx);
+        self.sync_tab_width(window, cx);
         // Os seletores de cor livre mostram a do modo na tela.
         let colors = *current.colors(theme::is_dark());
         for (state, saved) in [(self.settings_ui.accent_picker.clone(), colors.accent), (self.settings_ui.tint_picker.clone(), colors.tint)] {
@@ -1089,6 +1105,11 @@ impl Hangar {
                 Swatch::Preset(_) => picker.clear_value(window, cx),
             });
         }
+    }
+
+    fn sync_tab_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = appearance::get().tab_custom_width.to_string();
+        self.settings_ui.tab_width_input.update(cx, |input, cx| if input.value() != width.as_str() { input.set_value(width, window, cx); });
     }
 
     /// Listas de fonte e tamanho no valor gravado, com o rótulo no idioma da tela ("12,5 px" / "12.5 px").
