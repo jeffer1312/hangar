@@ -23,12 +23,16 @@ const date = (secs: number) => new Date(secs * 1000);
 export const weekday = (secs: number) => date(secs).toLocaleDateString(intlLocale(), { weekday: 'short' }).replace(/\.$/, '');
 export const dayMonth = (secs: number) => `${weekday(secs)} ${date(secs).toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' })}`;
 const clock = (secs: number) => date(secs).toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' });
+function wholeHour(secs: number): string {
+  const text = date(secs).toLocaleTimeString(intlLocale(), { hour: 'numeric' });
+  return /^\d+$/.test(text) ? `${Number(text)}h` : text;
+}
+/** "ter 18h": o rótulo curto de um instante no gráfico, com a hora sem os minutos. */
+export const dayAndHour = (secs: number) => `${weekday(secs)} ${wholeHour(secs)}`;
 export const dayAndTime = (secs: number) => m.custos_limite_dia_hora({ dia: dayMonth(secs), hora: clock(secs) });
 // Hora já decidida por quem chama: cheia vira "~22h" ("~10 PM"); fora da hora cheia, com os minutos.
 export function roughHour(secs: number): string {
-  if (secs % 3600 !== 0) return clock(secs);
-  const text = date(secs).toLocaleTimeString(intlLocale(), { hour: 'numeric' });
-  return /^\d+$/.test(text) ? `${text}h` : text;
+  return secs % 3600 === 0 ? wholeHour(secs) : clock(secs);
 }
 export function relativeDay(secs: number, now: number): string {
   const day = (value: number) => { const d = date(value); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
@@ -81,6 +85,12 @@ export function Expand({ title, children }: { title: string; children: ReactNode
 }
 
 const TODAY_LABEL = 80;
+const RESET_LABEL = 130;
+/** Até onde descem as duas linhas do rótulo do reset. */
+const RESET_BOTTOM = 50;
+const RESET_ROW = 210;
+/** O "100%" da linha de cima ocupa o canto esquerdo. */
+const TOP_LABEL = 40;
 
 function WeekChart({ account, now, color, full, final }: { account: CostsWeekAccount; now: number; color: string; full: number | null; final: number | null }) {
   const c = useSettingsColors();
@@ -98,8 +108,24 @@ function WeekChart({ account, now, color, full, final }: { account: CostsWeekAcc
   const today = { x: x(lastTs), y: y(lastPct) };
   const days = Array.from({ length: 7 }, (_, index) => account.inicio_ts + index * DAY);
   const gradient = `weekArea-${account.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
-  const label = [m.custos_limite_grafico_hoje({ pct: number(account.pct) }), full !== null ? m.custos_limite_grafico_sem_cota({ tempo: span(account.reset_ts - full) }) : null].filter(Boolean).join('. ');
+  const resets = account.resets ?? [];
+  const last = resets.at(-1);
+  const lastX = last ? x(last[0]) : 0;
+  const resetText = last ? { when: m.custos_reset_em({ quando: dayAndHour(last[0]) }), until: m.custos_reset_ate_ali({ pct: `${number(last[1])}%` }) } : null;
+  // O rótulo mora à direita da linha, onde a curva recomeça de baixo; sem espaço ou com a curva já alta ali, vai para cima do gráfico.
+  const resetEnd = Math.max(lastX + SPACE[2], TOP_LABEL) + RESET_LABEL;
+  const ahead = end && end.x > today.x && resetEnd > today.x ? today.y + (end.y - today.y) * Math.min(1, (resetEnd - today.x) / (end.x - today.x)) : RESET_BOTTOM;
+  const todayAbove = today.x + SPACE[2] + TODAY_LABEL > width;
+  const resetInside = !!last && resetEnd <= width && ahead >= RESET_BOTTOM
+    && points.every(([ts, pct]) => ts < last[0] || x(ts) > resetEnd || y(pct) >= RESET_BOTTOM)
+    && (!todayAbove || today.x - TODAY_LABEL > resetEnd || today.y - 24 >= RESET_BOTTOM);
+  const resetName = resetText && <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
+    <Icon name="RotateCcw" size={11} color={c.text} />
+    <Text style={{ color: c.text, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold }}>{resetText.when}</Text>
+  </View>;
+  const label = [m.custos_limite_grafico_hoje({ pct: number(account.pct) }), resetText && `${resetText.when}, ${resetText.until}`, full !== null ? m.custos_limite_grafico_sem_cota({ tempo: span(account.reset_ts - full) }) : null].filter(Boolean).join('. ');
   return <View style={{ gap: SPACE[1] }}>
+    {resetText && !resetInside && <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: SPACE[1.5], marginLeft: Math.max(0, Math.min(lastX, width - RESET_ROW)) }}>{resetName}<Small>{resetText.until}</Small></View>}
     <View accessible accessibilityRole="image" accessibilityLabel={label} onLayout={(event) => setWidth(Math.max(1, event.nativeEvent.layout.width))} style={{ height }}>
       <Svg width={width} height={height}>
         <Defs><LinearGradient id={gradient} x1="0" x2="0" y1="0" y2="1"><Stop offset="0" stopColor={color} stopOpacity={0.35} /><Stop offset="1" stopColor={color} stopOpacity={0} /></LinearGradient></Defs>
@@ -107,13 +133,18 @@ function WeekChart({ account, now, color, full, final }: { account: CostsWeekAcc
         <Line x1={0} x2={width} y1={y(100)} y2={y(100)} stroke={c.borderStrong} strokeDasharray="4 5" />
         <Polygon points={`${x(points[0][0])},${height - pad} ${line} ${today.x},${height - pad}`} fill={`url(#${gradient})`} />
         <Polyline points={line} fill="none" stroke={color} strokeWidth={3} strokeLinejoin="round" />
+        {resets.map(([ts]) => <Line key={ts} x1={x(ts)} x2={x(ts)} y1={0} y2={height} stroke={c.text} strokeOpacity={0.8} />)}
         {end && <Line x1={today.x} y1={today.y} x2={end.x} y2={end.y} stroke={color} strokeWidth={3} strokeDasharray="6 5" />}
         {full !== null && <Circle cx={x(full)} cy={y(100)} r={5} fill={theme.tokens.status.error} />}
         <Circle cx={today.x} cy={today.y} r={6} fill={color} stroke={c.text} strokeOpacity={0.2} strokeWidth={3} />
       </Svg>
       <View pointerEvents="none" style={{ position: 'absolute', top: y(100) + SPACE[1], left: SPACE[1] }}><Small>100%</Small></View>
+      {resetText && resetInside && <View pointerEvents="none" style={{ position: 'absolute', top: y(100) + SPACE[1], left: resetEnd - RESET_LABEL }}>
+        {resetName}
+        <Small>{resetText.until}</Small>
+      </View>}
       {/* À direita e abaixo do ponto fica livre: a curva vem da esquerda e a projeção sobe. Sem espaço, vai para cima e à esquerda. */}
-      <View pointerEvents="none" style={today.x + SPACE[2] + TODAY_LABEL <= width
+      <View pointerEvents="none" style={!todayAbove
         ? { position: 'absolute', top: Math.min(today.y + SPACE[1], height - 18), left: today.x + SPACE[2] }
         : { position: 'absolute', top: Math.max(0, today.y - SPACE[2] - 16), left: Math.max(0, today.x - TODAY_LABEL - SPACE[1]) }}>
         <Text style={{ color: c.text, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.bold }}>{m.custos_limite_grafico_hoje({ pct: number(account.pct) })}</Text>
