@@ -3,7 +3,7 @@ import { configureApi } from './apiEnv';
 import { benchReady, type BenchRunSummary } from './bench';
 import {
   agentEfforts, agentFailure, agentVariant, benchDraftConflict, benchRequestFailure, benchRequestPageDownload, continueBenchRun, getBenchRequestChat, makeBenchVariant,
-  newerBenchRequest, parseBenchDraft, parseBenchRequest, pickBenchRequest, requestAgents, requestBlock, requestCounts, requestHalt, requestLine, requestReady, requestReason,
+  parseBenchDraft, parseBenchRequest, pickBenchRequest, requestAgents, requestBlock, requestCounts, requestHalt, requestLine, requestReady, requestReason,
   requestVerdict, restartBenchRequest, saveBenchRequestDraft, splitModels, startBenchRequest, type BenchAgentAccount, type BenchAgentEntry, type BenchAgentModel,
 } from './benchRequest';
 import { overwriteGetLocale } from './paraglide/runtime';
@@ -52,17 +52,10 @@ describe('leitura', () => {
     for (const stage of ['creating', 'choosing']) {
       const request = parseBenchRequest(raw({ stage, pick: { choice: 'answer', answer: 'p1' } }));
       expect(request.pick, stage).toBeNull();
-      expect(request.answers.every((a) => a.competitor === null && a.reason === null && a.usd === null), stage).toBe(true);
+      expect(request.answers.every((a) => a.competitor === null && a.reason === null), stage).toBe(true);
       expect(JSON.stringify(request), stage).not.toContain('Agente p1');
     }
     expect(parseBenchRequest(raw({ stage: 'creating' })).answers[0]).toMatchObject({ kind: null, text: '' });
-  });
-
-  it('entre duas leituras vale a de maior revisão', () => {
-    const [old, fresh] = [parseBenchRequest(raw({ revision: 2 })), parseBenchRequest(raw({ revision: 3 }))];
-    expect(newerBenchRequest(old, fresh)).toBe(fresh);
-    expect(newerBenchRequest(fresh, old)).toBe(fresh);
-    expect(newerBenchRequest(null, old)).toBe(old);
   });
 
   it('o rascunho de antes do pedido livre não tem id para começar', () => {
@@ -182,7 +175,7 @@ describe('frases e travas', () => {
   });
 
   it('o motivo da falha aparece depois da escolha', () => {
-    expect(requestReason(revealed({ choice: 'none' }).answers[2])).toBe(m.bench_request_reason_missing());
+    expect(requestReason(revealed({ choice: 'none' }).answers[2])).toBe(m.native_bench_duel_reason_answer());
     expect(requestReason(parseBenchRequest(raw()).answers[2])).toBe('');
   });
 

@@ -1068,7 +1068,7 @@ impl Hangar {
                                 return false;
                             }
                             // A onda da Bancada mora no campo dela, dentro da página.
-                            if this.bench_dictation() { cx.notify(); } else { this.redraw(panes::Area::Dictation, cx); }
+                            if this.bench_dictation() { this.notify_areas(panes::AreaSet::NONE, cx); } else { this.redraw(panes::Area::Dictation, cx); }
                             if this.dictation.started.is_some_and(|start| start.elapsed() >= Duration::from_secs(this.dictation.max_seconds)) {
                                 this.stop_dictation(false, this.dictation.hands_free, cx);
                             }

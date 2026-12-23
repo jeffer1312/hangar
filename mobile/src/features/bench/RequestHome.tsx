@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useIsFocused, useRouter } from 'expo-router';
 import {
-  BENCH_REQUEST_MAX_FILES, BENCH_REQUEST_MAX_TEXT, agentFailure, benchRequestFailure, errorText, makeBenchVariant, requestAgents, requestBlock, requestLine,
+  BENCH_REQUEST_MAX_FILES, BENCH_REQUEST_MAX_TEXT, agentFailure, basename, benchRequestFailure, errorText, makeBenchVariant, requestAgents, requestBlock, requestLine,
   startBenchRequest, uploadAssistantFile, type BenchAgentEntry, type BenchOverview, type BenchRequestSummary, type BenchRunSummary, type BenchVariant, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -60,19 +60,24 @@ function Ask({ server, overview, requests, active, open }: {
   server: Server; overview: BenchOverview; requests: BenchRequestSummary[]; active: BenchRunSummary | null; open: Open;
 }) {
   const c = useSettingsColors();
-  const state = useRequestDraft(server);
   return <>
     <View style={styles.hero}>
       <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.native_bench_request_title()}</Text>
       <Text style={[styles.body, styles.centered, { color: c.muted }]}>{m.native_bench_request_intro()}</Text>
     </View>
-    <Status load={state.load} retry={state.retry}>{() => (state.draft?.request_id ? <Compose server={server} overview={overview} active={active} state={state} open={open} />
-      : <Notice text={m.native_bench_request_old_server()} />)}</Status>
+    <Draft server={server} overview={overview} active={active} open={open} />
     {requests.length ? <>
       <GroupTitle>{m.native_bench_request_previous()}</GroupTitle>
       <MachineGroup>{requests.map((x) => <PreviousRow key={x.run_id} request={x} onPress={() => open({ view: 'request', run: x.run_id })} />)}</MachineGroup>
     </> : null}
   </>;
+}
+
+/** Quem lê o rascunho é só esta parte: cada tecla o muda, e a lista de pedidos não redesenha junto. */
+function Draft({ server, overview, active, open }: { server: Server; overview: BenchOverview; active: BenchRunSummary | null; open: Open }) {
+  const state = useRequestDraft(server);
+  return <Status load={state.load} retry={state.retry}>{() => (state.draft?.request_id ? <Compose server={server} overview={overview} active={active} state={state} open={open} />
+    : <Notice text={m.native_bench_request_old_server()} />)}</Status>;
 }
 
 /** O pedido e, à direita, só o logo de quem ganhou ou em que pé ele está. */
@@ -135,7 +140,7 @@ function useRequestFiles(server: Server, state: RequestDraft) {
 
 function useRequestAgents(server: Server, state: RequestDraft, overview: BenchOverview) {
   const { draft, roster } = state;
-  const last = overview.runs.find((r) => !r.kind);
+  const last = overview.runs[0];
   const ids = useMemo(() => (draft ? requestAgents(draft, roster, last?.competitors.map((x) => x.id)) : []), [draft, roster, last]);
   const agents = ids.flatMap((id) => roster.find((x) => x.id === id) ?? []);
   const [busy, setBusy] = useState(false);
@@ -150,7 +155,7 @@ function useRequestAgents(server: Server, state: RequestDraft, overview: BenchOv
       await state.flush();
       const made = await makeBenchVariant(server, variant, old);
       if (made.id === old?.id) return true;
-      if (ids.includes(made.id)) { setError(m.bench_request_repeated()); haptic.error(); return false; }
+      if (ids.includes(made.id)) { setError(m.native_bench_request_agent_repeated()); haptic.error(); return false; }
       state.learn(made);
       state.edit((d) => ({ ...d, competitors: old ? d.competitors.map((id) => (id === old.id ? made.id : id)) : [...d.competitors, made.id] }));
       await state.flush();
@@ -165,8 +170,6 @@ function useRequestAgents(server: Server, state: RequestDraft, overview: BenchOv
   };
   return { ids, agents, busy, error, clear: () => setError(null), swap, remove: (id: string) => state.edit((d) => ({ ...d, competitors: ids.filter((x) => x !== id) })) };
 }
-
-const lastPart = (path: string) => path.split(/[/\\]/).filter(Boolean).pop() ?? path;
 
 function Compose({ server, overview, active, state, open }: {
   server: Server; overview: BenchOverview; active: BenchRunSummary | null; state: RequestDraft; open: Open;
@@ -224,10 +227,10 @@ function Compose({ server, overview, active, state, open }: {
         footer={<ComposerActions attach={{ onPress: () => setAttachOpen(true), disabled: sending || recording }}
           mic={{ onPress: () => void dictation.toggle(), disabled: sending || transcribing, busy: transcribing, showBusy: true, recording, styleLabel, onStyle: () => setStyleOpen(true) }}
           afterMic={<Pressable onPress={() => setProjectOpen(true)} disabled={sending || recording} hitSlop={5} accessibilityRole="button"
-            accessibilityLabel={project ? m.native_bench_request_project({ name: lastPart(project) }) : m.native_bench_request_no_project()} accessibilityState={{ disabled: sending || recording }}
+            accessibilityLabel={project ? m.native_bench_request_project({ name: basename(project) }) : m.native_bench_request_no_project()} accessibilityState={{ disabled: sending || recording }}
             style={({ pressed }) => [styles.project, pressed && { backgroundColor: c.hover }, (sending || recording) && styles.off]}>
             <Icon name="Folder" size={16} color={c.muted} />
-            <Text numberOfLines={1} style={[styles.projectName, { color: c.muted }]}>{project ? lastPart(project) : m.native_bench_request_no_project()}</Text>
+            <Text numberOfLines={1} style={[styles.projectName, { color: c.muted }]}>{project ? basename(project) : m.native_bench_request_no_project()}</Text>
             <Icon name="ChevronDown" size={13} color={c.faint} />
           </Pressable>}
           settings={null}
@@ -266,7 +269,7 @@ function Failure({ text, label, onRetry }: { text: string; label: string; onRetr
 
 function ProjectSheet({ server, project, onPick, onClose }: { server: Server; project: string | null; onPick: (path: string | null) => void; onClose: () => void }) {
   return <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.sheet}>
-    <SheetTitle>{project ? m.native_bench_request_project({ name: lastPart(project) }) : m.native_bench_request_no_project()}</SheetTitle>
+    <SheetTitle>{project ? m.native_bench_request_project({ name: basename(project) }) : m.native_bench_request_no_project()}</SheetTitle>
     <MachineHelp>{m.native_bench_request_project_hint()}</MachineHelp>
     <MachineGroup><MachineRow title={m.native_bench_request_no_project()} selected={!project} action={!!project} onPress={() => { onPick(null); onClose(); }} /></MachineGroup>
     <CwdPicker server={server} selected={project} autoSelect={false} onPick={onPick} onDone={onClose} />

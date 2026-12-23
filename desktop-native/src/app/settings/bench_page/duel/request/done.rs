@@ -52,7 +52,7 @@ pub(crate) fn marked(card: Div, won: Option<bool>) -> Div {
 impl Hangar {
     /// Baixar pergunta o destino, na pasta de downloads, e grava a página como o agente a escreveu.
     fn save_answer_page(&mut self, answer: String, letter: &str, cx: &mut Context<Self>) {
-        let (Some(api), Some(run)) = (self.api.clone(), self.settings_ui.bench.duel.request.open.clone()) else { return };
+        let (Some(api), Some(run)) = (self.api.clone(), self.settings_ui.bench.duel.request.ballot.open.clone()) else { return };
         let runtime = self.runtime.clone();
         let name = tr("bench_request_download_name").replace("{letter}", &letter.to_lowercase());
         let prompt = cx.prompt_for_new_path(&crate::app::downloads_folder(), Some(&name));
@@ -89,9 +89,12 @@ impl Hangar {
             Button::new(SharedString::from(format!("bench-request-save-{letter}"))).outline().label(tr("bench_request_download"))
                 .on_click(cx.listener(move |this, _, _, cx| this.save_answer_page(id.clone(), letter, cx)))
         } else {
-            let text = answer.text.clone().unwrap_or_default();
+            let id = answer.id.clone();
             Button::new(SharedString::from(format!("bench-request-copy-{letter}"))).outline().label(tr("copy")).on_click(cx.listener(move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                // Lido no clique: copiar a resposta inteira a cada desenho seria caro.
+                let shown = this.settings_ui.bench.duel.request.shown();
+                let text = shown.and_then(|request| request.answers.iter().find(|answer| answer.id == id)?.text.clone()).unwrap_or_default();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
                 this.settings_ui.bench.toast.show(tr("bench_request_copied"), cx);
                 cx.notify();
             }))
@@ -107,7 +110,7 @@ impl Hangar {
         self.ensure_request_panes(&request, window, cx);
         let agents = names(&request);
         let (title, sub) = verdict(&request, &agents);
-        let (busy, revision) = (self.settings_ui.bench.duel.request.action.loading, request.revision);
+        let (busy, revision) = (self.settings_ui.bench.duel.request.ballot.action.loading, request.revision);
         let again = Button::new("bench-request-again").outline().label(tr("bench_request_pick_again")).disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| this.change_request("restart", json!({"revision": revision}), cx)));
         let another = chrome::light_button("bench-request-another", true, cx).icon(IconName::Plus).label(tr("bench_request_another"))

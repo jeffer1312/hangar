@@ -232,7 +232,7 @@ impl Api {
 mod tests {
     use super::{Choice, Duel, DuelSummary, Ranking, Refusal, Stage};
     use crate::api::Failure;
-    use crate::api::bench::{Draft, Event, Overview};
+    use crate::api::bench::{Draft, Event, Kind, Overview};
     use serde_json::json;
 
     #[test]
@@ -262,7 +262,7 @@ mod tests {
         let draft: Draft = serde_json::from_value(json!({"revision": 2, "request_id": "r", "duel_request_id": "d", "new_duel": {"competitors": ["a"], "asks": ["duel-own"], "own": "agenda"}})).unwrap();
         assert_eq!((draft.duel_request_id.as_str(), draft.new_duel.unwrap().own.as_str()), ("d", "agenda"));
         let event: Event = serde_json::from_value(json!({"active": {"run_id": "r1", "kind": "duel"}, "duel": {"run_id": "r1", "revision": 9}})).unwrap();
-        assert!(event.active.unwrap().is_duel());
+        assert_eq!(event.active.unwrap().kind, Kind::Duel);
         assert_eq!(event.duel.map(|mark| mark.revision), Some(9));
     }
 

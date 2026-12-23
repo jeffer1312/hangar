@@ -81,6 +81,11 @@ impl RunState {
     pub fn active(self) -> bool { matches!(self, RunState::Running | RunState::Stopping) }
 }
 
+/// O que a rodada faz; a comparação por testes vem sem o campo.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind { Duel, Request, #[default] #[serde(other)] Run }
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Competitor {
@@ -116,8 +121,7 @@ pub struct RunningExec {
 #[serde(default)]
 pub struct RunSummary {
     #[serde(deserialize_with = "lenient")] pub run_id: String,
-    /// `duel` no duelo de layout, `request` no pedido livre; vazio na comparação por testes.
-    #[serde(deserialize_with = "lenient")] pub kind: String,
+    #[serde(deserialize_with = "lenient")] pub kind: Kind,
     #[serde(deserialize_with = "lenient")] pub created_ts: f64,
     #[serde(deserialize_with = "lenient")] pub suite_name: String,
     #[serde(deserialize_with = "lenient")] pub suite_path: String,
@@ -144,10 +148,6 @@ pub struct RunSummary {
     /// O veredito da rodada toda, para a lista de comparações.
     #[serde(deserialize_with = "lenient")] pub verdict: Option<Verdict>,
 }
-
-impl RunSummary {
-    /// Duelo de layout: sem nota nem veredito, e quem escolhe é a pessoa.
-    pub fn is_duel(&self) -> bool { self.kind == "duel" }}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -583,8 +583,7 @@ pub struct ExecDetail {
 #[serde(default)]
 pub struct Finished {
     #[serde(deserialize_with = "lenient")] pub run_id: String,
-    /// `duel` no duelo de layout, `request` no pedido livre.
-    #[serde(deserialize_with = "lenient")] pub kind: String,
+    #[serde(deserialize_with = "lenient")] pub kind: Kind,
     #[serde(deserialize_with = "lenient")] pub state: RunState,
 }
 

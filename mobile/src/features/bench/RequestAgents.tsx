@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  BENCH_HARNESSES, BENCH_REQUEST_MAX_AGENTS, BENCH_REQUEST_MIN_AGENTS, agentAccount, agentEfforts, agentName, agentVariant, benchEffortName, getBenchAgentAccounts,
+  BENCH_HARNESSES, BENCH_REQUEST_MAX_AGENTS, BENCH_REQUEST_MIN_AGENTS, agentAccount, agentEfforts, agentName, agentVariant, basename, benchEffortName, getBenchAgentAccounts,
   getBenchAgentModels, splitModels, type BenchAgentAccount, type BenchAgentChange, type BenchAgentEntry, type BenchAgentModel, type BenchVariant, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -16,6 +16,8 @@ import { GroupTitle, type Load } from './BenchParts';
 import { Notice, Status, useLoad } from './benchLoad';
 
 type Field = 'model' | 'account' | 'effort';
+/** Os modelos que a folha já leu, com o tentar de novo dela. */
+interface Known { load: Load<BenchAgentModel[]>; retry: () => void }
 type Swap = (old: BenchAgentEntry | null, variant: BenchVariant) => Promise<boolean>;
 
 /** Quem vai responder: um botão por agente, que abre a troca, e o de acrescentar outro. */
@@ -59,7 +61,7 @@ function AgentSheet({ server, agent, agents, busy, error, onSwap, onRemove, onCl
   const list = accounts.kind === 'ok' ? accounts.data : [];
   const account = agent ? agentAccount(list, agent.account) : null;
   // Sem saber como o catálogo chama a conta, a lista de níveis seria a de outra.
-  const [models] = useLoad<BenchAgentModel[]>(agent && accounts.kind === 'ok' ? () => getBenchAgentModels(server, harness, agent.account ? account : null) : null,
+  const [models, retryModels] = useLoad<BenchAgentModel[]>(agent && accounts.kind === 'ok' ? () => getBenchAgentModels(server, harness, agent.account ? account : null) : null,
     `${where}|${agent?.account ?? ''}|${accounts.kind}`);
   const model = models.kind === 'ok' ? models.data.find((x) => x.value === agent?.model) ?? null : null;
   const change = async (next: BenchAgentChange) => {
@@ -79,7 +81,8 @@ function AgentSheet({ server, agent, agents, busy, error, onSwap, onRemove, onCl
     {busy ? <View accessibilityRole="progressbar" accessibilityLabel={m.comum_carregando()}><ActivityIndicator color={c.accent} /></View> : null}
     {error ? <Notice text={error} error flush /> : null}
     <SheetScroll>
-      {field === 'model' ? <Models server={server} agent={agent} account={account} used={agents.map((x) => x.model)} busy={busy} onPick={(h, x) => void change({ kind: 'model', harness: h, model: x })} />
+      {field === 'model' ? <Models server={server} agent={agent} account={account} known={accounts.kind === 'ok' ? { load: models, retry: retryModels } : null} used={agents.map((x) => x.model)} busy={busy}
+        onPick={(h, x) => void change({ kind: 'model', harness: h, model: x })} />
         : field === 'account' ? <Status load={accounts} retry={retryAccounts}>{(all) => <MachineGroup>{all.map((x) => <MachineRow key={x.value} title={x.label} disabled={busy}
           selected={x === account} action={x !== account} onPress={() => void change({ kind: 'account', account: x })} />)}</MachineGroup>}</Status>
         : field === 'effort' ? <MachineGroup>
@@ -99,25 +102,28 @@ function AgentSheet({ server, agent, agents, busy, error, onSwap, onRemove, onCl
 
 const accountText = (load: Load<unknown>, account: BenchAgentAccount | null, agent: BenchAgentEntry) =>
   (load.kind === 'loading' ? m.comum_carregando() : load.kind === 'error' ? m.native_bench_agent_account_unread()
-    : account?.label ?? agent.account?.split(/[/\\]/).filter(Boolean).pop() ?? m.native_bench_agent_default_account());
+    : account?.label ?? (agent.account ? basename(agent.account) : m.native_bench_agent_default_account()));
 
-function Models({ server, agent, account, used, busy, onPick }: {
-  server: Server; agent: BenchAgentEntry | null; account: BenchAgentAccount | null; used: string[]; busy: boolean; onPick: (harness: string, model: BenchAgentModel) => void;
+function Models({ server, agent, account, known, used, busy, onPick }: {
+  server: Server; agent: BenchAgentEntry | null; account: BenchAgentAccount | null; known: Known | null; used: string[]; busy: boolean; onPick: (harness: string, model: BenchAgentModel) => void;
 }) {
   const [query, setQuery] = useState('');
   return <View style={styles.models}>
     <MachineGroup><MachineField label={m.native_bench_agent_search()} value={query} onChangeText={setQuery} /></MachineGroup>
     {BENCH_HARNESSES.map((harness) => <HarnessModels key={harness} server={server} harness={harness} account={agent?.harness === harness && agent.account ? account : null}
-      current={agent?.harness === harness ? agent.model : null} used={used} query={query.trim().toLowerCase()} busy={busy} onPick={(x) => onPick(harness, x)} />)}
+      known={agent?.harness === harness ? known : null} current={agent?.harness === harness ? agent.model : null} used={used} query={query.trim().toLowerCase()} busy={busy}
+      onPick={(x) => onPick(harness, x)} />)}
   </View>;
 }
 
-/** Os modelos de um dos agentes; cada um lê e falha sozinho. */
-function HarnessModels({ server, harness, account, current, used, query, busy, onPick }: {
-  server: Server; harness: string; account: BenchAgentAccount | null; current: string | null; used: string[]; query: string; busy: boolean; onPick: (model: BenchAgentModel) => void;
+/** Os modelos de um dos agentes; cada um lê e falha sozinho. `known`: os que já foram lidos não são pedidos de novo. */
+function HarnessModels({ server, harness, account, known, current, used, query, busy, onPick }: {
+  server: Server; harness: string; account: BenchAgentAccount | null; known: Known | null; current: string | null; used: string[]; query: string; busy: boolean; onPick: (model: BenchAgentModel) => void;
 }) {
   const [older, setOlder] = useState(false);
-  const [load, retry] = useLoad<BenchAgentModel[]>(() => getBenchAgentModels(server, harness, account), `${server.id}|${server.baseUrl}|${harness}|${account?.value ?? ''}`);
+  const [own, retryOwn] = useLoad<BenchAgentModel[]>(known ? null : () => getBenchAgentModels(server, harness, account),
+    `${server.id}|${server.baseUrl}|${harness}|${account?.value ?? ''}|${known ? 'known' : 'own'}`);
+  const { load, retry } = known ?? { load: own, retry: retryOwn };
   const row = (x: BenchAgentModel) => <MachineRow key={x.value} title={x.label} disabled={busy} selected={x.value === current} action={x.value !== current} onPress={() => onPick(x)} />;
   return <>
     <GroupTitle>{agentName(harness)}</GroupTitle>

@@ -2,7 +2,7 @@ import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useFocusEffect } from 'expo-router';
-import { errorText, getBenchOverview, type BenchOverview, type Server } from '@hangar/core';
+import { errorText, getBenchOverview, newerRevision, type BenchOverview, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useSettingsColors } from '../config/colors';
 import { keptGet, keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
@@ -85,6 +85,40 @@ export function useBenchAction<A extends string>(server: Server, field: string, 
     if (failed || reloadOn === 'always') reload();
   };
   return [state, run];
+}
+
+/** Uma votação às cegas aberta, que outro aparelho também pode andar: vale a mais nova entre o que a tela leu e o que as ações daqui devolveram.
+ *  `failure`: a frase e, quando a recusa a traz, a votação de agora. `refresh`: o que mais manda reler. */
+export function useBallot<T extends { revision: number }, A extends string>(server: Server, runId: string, { name, read, failure, refresh }: {
+  name: 'duel' | 'request'; read: (server: Server, runId: string) => Promise<T>; failure: (e: unknown) => { text: string; ballot: T | null }; refresh: string;
+}) {
+  const feed = useBenchFeed(server.id);
+  const stale = useBenchFeedStale(server.id);
+  const actedKey = useKeptPage('bench', serverScope(server))(`${name}:${runId}`);
+  const [acted] = useKept<T | null>(actedKey, null);
+  const adopt = (next: T) => keptSet<T | null>(actedKey, (prev: T | null) => newerRevision<T>(prev, next), null);
+  const [step, run] = useBenchAction<A>(server, `${name}-step:${runId}`, () => reload(), {
+    failure: (e) => {
+      const { text, ballot } = failure(e);
+      if (ballot) adopt(ballot);
+      return text;
+    },
+    // A resposta já é a votação depois da ação.
+    reloadOn: 'error',
+  });
+  /** `null`: a ação não devolve a votação. */
+  const act = (action: A, work: () => Promise<T | null>) => void run(action, async () => {
+    const next = await work();
+    if (next) adopt(next);
+  });
+  // A ação daqui também gera aviso: só a revisão que a resposta dela não trouxe manda reler.
+  const told = feed?.duel?.run_id === runId ? feed.duel.revision : 0;
+  const reread = useRef(0);
+  if (!step.busy && told > (acted?.revision ?? 0)) reread.current = told;
+  const ended = feed?.finished?.run_id === runId ? feed.finished.state : '';
+  const [load, reload] = useLoad<T>(() => read(server, runId), `${server.id}|${server.baseUrl}|${runId}`,
+    { refresh: `${reread.current}|${refresh}|${ended}|${stale ? 'stale' : 'live'}`, failure: (e) => failure(e).text });
+  return { ballot: newerRevision<T>(load.kind === 'ok' ? load.data : null, acted), load, reload, step, act };
 }
 
 /** `flush`: dentro de um cartão, que já tem o recuo dele. */

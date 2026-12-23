@@ -1,22 +1,19 @@
 //! A escolha às cegas: todas as respostas lado a lado, páginas e textos juntos, e um voto só. As páginas usam o painel
 //! isolado da votação em duplas. Nada aqui liga a letra a um agente.
 use super::*;
-use super::super::pane::{Changed, PAGE_HEIGHT, Pages, Pane, Source};
+use super::super::pane::{Common, PAGE_HEIGHT, Pages, Pane, PaneSet, page_devices};
 
 /// Altura da página no cartão; ampliada, a da votação em duplas.
 const CARD_PAGE: f32 = 390.;
 
 #[derive(Default)]
 pub(super) struct PanesUi {
-    /// Com ele, cada página viva ocupa uma vaga do app.
     set: Option<PaneSet>,
     phone: bool,
     /// A resposta ampliada, no lugar de todas.
     pub(super) solo: Option<String>,
     focus: Option<FocusHandle>,
 }
-
-struct PaneSet { key: String, pages: Vec<(String, Entity<Pane>)>, _changed: Vec<Subscription> }
 
 impl PanesUi {
     pub(super) fn pane(&self, answer: &str) -> Option<&Entity<Pane>> { self.set.as_ref()?.pages.iter().find(|(id, _)| id == answer).map(|(_, pane)| pane) }
@@ -40,15 +37,11 @@ pub(crate) fn like_button(letter: &'static str, locked: bool) -> Press {
 }
 
 impl Hangar {
-    /// Os motores caem, e as vagas voltam para as páginas da conversa.
     pub(in super::super) fn release_request_panes(&mut self, cx: &mut Context<Self>) {
-        #[cfg(not(target_os = "linux"))]
-        let _ = cx;
-        let Some(set) = self.settings_ui.bench.duel.request.panes.set.take() else { return };
-        self.settings_ui.bench.duel.request.panes.solo = None;
-        #[cfg(target_os = "linux")]
-        crate::browser::Engine::hold_pages_idle(cx);
-        if self.pages.live() { for _ in &set.pages { self.pages.unpin(); } }
+        let ui = &mut self.settings_ui.bench.duel.request.panes;
+        let Some(set) = ui.set.take() else { return };
+        ui.solo = None;
+        self.release_panes(set, cx);
     }
 
     /// Um painel para cada página do pedido; a escolha feita não os refaz.
@@ -57,24 +50,14 @@ impl Hangar {
         let key = panes_key(request);
         if self.settings_ui.bench.duel.request.panes.set.as_ref().is_some_and(|set| set.key == key) { return; }
         self.release_request_panes(cx);
-        let pages: Vec<(usize, String)> = request.answers.iter().enumerate().filter(|(_, answer)| request.pages().any(|page| page.id == answer.id)).map(|(ix, answer)| (ix, answer.id.clone())).collect();
+        let pages: Vec<(String, String)> = request.answers.iter().enumerate().filter(|(_, answer)| answer.is_page())
+            .map(|(ix, answer)| (answer.id.clone(), fill("bench_request_letter", &[("letter", letter(ix))]))).collect();
         if pages.is_empty() { return; }
-        let live = self.pages.live();
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if live { for _ in &pages { self.pin_page_slot(cx); } }
-        let runtime = self.runtime.clone();
         let ui = &mut self.settings_ui.bench.duel.request.panes;
-        let focus = ui.focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        let (phone, html) = (ui.phone, Pages::default());
-        let pages: Vec<(String, Entity<Pane>)> = pages.into_iter().map(|(ix, id)| {
-            let pane = Pane::new(Source {
-                api: api.clone(), runtime: runtime.clone(), window: window.window_handle(), run: request.run_id.clone(), page: id.clone(), pages: html.clone(),
-                label: fill("bench_request_letter", &[("letter", letter(ix))]), live, phone, height: CARD_PAGE, back: focus.clone(),
-            }, window, cx);
-            (id, pane)
-        }).collect();
-        let changed = pages.iter().map(|(_, pane)| cx.subscribe(pane, |_, _, _: &Changed, cx| cx.notify())).collect();
-        self.settings_ui.bench.duel.request.panes.set = Some(PaneSet { key, pages, _changed: changed });
+        let back = ui.focus.get_or_insert_with(|| cx.focus_handle()).clone();
+        let common = Common { api, run: request.run_id.clone(), pages: Pages::default(), phone: ui.phone, height: CARD_PAGE, back };
+        let set = self.open_panes(key, 0, pages, common, window, cx);
+        self.settings_ui.bench.duel.request.panes.set = Some(set);
     }
 
     /// Amplia uma página no lugar de todas, ou volta a mostrá-las. As que saem param de mandar quadros.
@@ -90,15 +73,11 @@ impl Hangar {
     }
 
     fn request_devices(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let phone = self.settings_ui.bench.duel.request.panes.phone;
-        seg([(false, "bench-request-computer", "bench_duel_computer"), (true, "bench-request-phone", "bench_duel_phone")].into_iter().map(|(value, id, key)| {
-            seg_option(SharedString::from(id), tr(key), phone == value, false, window, cx).on_click(cx.listener(move |this, _, _, cx| {
-                let ui = &mut this.settings_ui.bench.duel.request.panes;
-                ui.phone = value;
-                for (_, pane) in ui.set.iter().flat_map(|set| &set.pages) { pane.update(cx, |pane, cx| pane.set_phone(value, cx)); }
-                cx.notify();
-            })).into_any_element()
-        }).collect())
+        page_devices(["bench-request-computer", "bench-request-phone"], self.settings_ui.bench.duel.request.panes.phone, |this, phone, cx| {
+            let ui = &mut this.settings_ui.bench.duel.request.panes;
+            ui.phone = phone;
+            if let Some(set) = &ui.set { set.set_phone(phone, cx); }
+        }, window, cx)
     }
 
     /// O corpo de uma resposta pronta: a página no painel dela ou o texto.
@@ -130,7 +109,7 @@ impl Hangar {
             .child(tr(if solo { "bench_request_all" } else { "bench_duel_enlarge" }))
             .on_click(cx.listener(move |this, _, _, cx| this.enlarge_answer((!solo).then(|| id.clone()), cx))));
         let ready = ui.panes.pane(&answer.id).is_some_and(|pane| pane.read(cx).ready());
-        let locked = !can_like(answer, ready, ui.action.loading);
+        let locked = !can_like(answer, ready, ui.ballot.action.loading);
         let id = answer.id.clone();
         let like = like_button(letter, locked)
             .on_click(cx.listener(move |this, _, _, cx| this.pick_answer(PickChoice::Answer, Some(id.clone()), cx)));
@@ -141,7 +120,7 @@ impl Hangar {
         let Some(request) = self.settings_ui.bench.duel.request.shown().cloned() else { return div().into_any_element() };
         self.ensure_request_panes(&request, window, cx);
         let ui = &self.settings_ui.bench.duel.request;
-        let (busy, solo) = (ui.action.loading, ui.panes.solo.clone());
+        let (busy, solo) = (ui.ballot.action.loading, ui.panes.solo.clone());
         let waiting = ui.panes.set.iter().flat_map(|set| &set.pages).any(|(_, pane)| pane.read(cx).loading());
         let pages = request.pages().next().is_some();
         let nothing = request.ready() == 0;

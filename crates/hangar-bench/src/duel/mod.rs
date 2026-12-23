@@ -19,10 +19,8 @@ use crate::suite::{FORMAT, Suite};
 pub use ballot::Refusal;
 pub use start::DuelRequest;
 
-/// `kind` do `run.json`; ausente = rodada de testes.
+/// `kind` do `run.json`, também o do pedido livre; ausente = rodada de testes. Nas telas, [`crate::record::Kind`].
 pub(crate) const KIND: &str = "duel";
-/// O pedido livre nas telas; no `run.json` ele é um duelo.
-pub(crate) const REQUEST_KIND: &str = "request";
 pub(crate) const NAME: &str = "Duelo de layout";
 pub(crate) const REQUEST_NAME: &str = "Pedido livre";
 

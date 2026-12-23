@@ -23,7 +23,7 @@ pub(super) const PAGE_HEIGHT: f32 = 560.;
 pub(super) enum Body { Loading, Ready, Failed(String), NoImage }
 
 /// O painel mudou de estado; quadro novo da página não conta, para a tela em volta não redesenhar a cada um.
-pub(super) struct Changed;
+struct Changed;
 
 /// O HTML das páginas do pedido da vez: cada uma volta em outros duelos dele.
 pub(super) type Pages = Rc<RefCell<HashMap<String, Rc<str>>>>;
@@ -31,7 +31,7 @@ pub(super) type Pages = Rc<RefCell<HashMap<String, Rc<str>>>>;
 // No macOS não há motor: janela, HTML, aperto e volta do foco só servem à página viva.
 /// De onde vem a página e para quem o foco volta no Esc.
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
-pub(super) struct Source { pub api: Api, pub runtime: Arc<Runtime>, pub window: AnyWindowHandle, pub run: String, pub page: String, pub pages: Pages, pub label: String, pub live: bool, pub phone: bool, pub height: f32, pub back: FocusHandle }
+struct Source { pub api: Api, pub runtime: Arc<Runtime>, pub window: AnyWindowHandle, pub run: String, pub page: String, pub pages: Pages, pub label: String, pub live: bool, pub phone: bool, pub height: f32, pub back: FocusHandle }
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(super) struct Pane {
@@ -57,7 +57,7 @@ impl EventEmitter<Changed> for Pane {}
 fn fit(phone: bool, width: f32) -> f32 { if phone { (width / PHONE).min(1.) } else { width / DESKTOP } }
 
 impl Pane {
-    pub(super) fn new(source: Source, window: &mut Window, cx: &mut App) -> Entity<Self> {
+    fn new(source: Source, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let pane = cx.new(|cx| {
             // O atlas só solta textura a pedido.
             cx.on_release(|pane: &mut Self, cx| if let Some(image) = pane.shot.take() { cx.drop_image(image, None) }).detach();
@@ -281,6 +281,52 @@ impl Pane {
             #[cfg(not(any(target_os = "linux", target_os = "windows")))]
             let _ = (phone, &hitbox);
         }).absolute().inset_0()
+    }
+}
+
+/// Os painéis de uma tela, com o id da página de cada um. Cada página viva ocupa uma vaga do app até o `release_panes`.
+pub(super) struct PaneSet { pub key: String, pub pages: Vec<(String, Entity<Pane>)>, _changed: Vec<Subscription> }
+
+impl PaneSet {
+    pub(super) fn set_phone(&self, phone: bool, cx: &mut App) { for (_, pane) in &self.pages { pane.update(cx, |pane, cx| pane.set_phone(phone, cx)); } }
+}
+
+/// O que as páginas de uma tela têm em comum.
+pub(super) struct Common { pub api: Api, pub run: String, pub pages: Pages, pub phone: bool, pub height: f32, pub back: FocusHandle }
+
+/// A largura em que as páginas se desenham: a do computador ou a do celular.
+pub(super) fn page_devices(ids: [&'static str; 2], phone: bool, change: fn(&mut Hangar, bool, &mut Context<Hangar>), window: &mut Window, cx: &mut Context<Hangar>) -> Div {
+    seg([(false, ids[0], "bench_duel_computer"), (true, ids[1], "bench_duel_phone")].into_iter().map(|(value, id, key)| {
+        seg_option(SharedString::from(id), tr(key), phone == value, false, window, cx)
+            .on_click(cx.listener(move |this, _, _, cx| { change(this, value, cx); cx.notify(); })).into_any_element()
+    }).collect())
+}
+
+impl Hangar {
+    /// Um painel para cada página (o id e o nome dela). `held`: as vagas já tomadas pelos painéis que estes substituem.
+    pub(super) fn open_panes(&mut self, key: String, held: usize, pages: Vec<(String, String)>, common: Common, window: &mut Window, cx: &mut Context<Self>) -> PaneSet {
+        let live = self.pages.live();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if live { for _ in held..pages.len() { self.pin_page_slot(cx); } }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        let _ = held;
+        let pages: Vec<(String, Entity<Pane>)> = pages.into_iter().map(|(id, label)| {
+            let pane = Pane::new(Source {
+                api: common.api.clone(), runtime: self.runtime.clone(), window: window.window_handle(), run: common.run.clone(), page: id.clone(), pages: common.pages.clone(), label, live, phone: common.phone, height: common.height, back: common.back.clone(),
+            }, window, cx);
+            (id, pane)
+        }).collect();
+        let changed = pages.iter().map(|(_, pane)| cx.subscribe(pane, |_, _, _: &Changed, cx| cx.notify())).collect();
+        PaneSet { key, pages, _changed: changed }
+    }
+
+    /// Os motores caem, e as vagas voltam para as páginas da conversa.
+    pub(super) fn release_panes(&mut self, set: PaneSet, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        crate::browser::Engine::hold_pages_idle(cx);
+        #[cfg(not(target_os = "linux"))]
+        let _ = cx;
+        if self.pages.live() { for _ in &set.pages { self.pages.unpin(); } }
     }
 }
 

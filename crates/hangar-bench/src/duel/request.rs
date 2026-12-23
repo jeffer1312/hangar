@@ -9,12 +9,12 @@ use serde_json::{Value, json};
 
 use super::asks::{self, Free, PROJECT, Project};
 use super::ballot::{self, Ballot, Favorite, Refusal};
-use super::page::{self, REPLY_FILE, Wanted};
+use super::page::{self, REPLY_FILE};
+use super::start;
 use super::store::{self, CREATING, INVALID, Votes};
-use super::{REQUEST_KIND, start};
 use crate::cli::canonical;
 use crate::copy;
-use crate::record::{self, now_ts};
+use crate::record::{self, Kind, now_ts};
 use crate::runner::CHAT_FILE;
 use crate::service::{Phase, Service, ServiceError};
 use crate::start::{NewRun, Selection};
@@ -69,6 +69,10 @@ fn entry(root: &Path, loaded: &Loaded, work: &Path, exec: &Planned) -> Entry {
         if loaded.records.get(&exec.id).and_then(|record| record.artifact.as_deref()) != Some(REPLY_FILE) {
             return Entry::Done { kind: "page", text: None };
         }
+        // Antes do fim, o texto não sai: não vale ler o arquivo a cada releitura da tela.
+        if !over {
+            return Entry::Done { kind: "text", text: None };
+        }
         return match std::fs::read_to_string(dir.join(REPLY_FILE)) {
             Ok(text) => Entry::Done { kind: "text", text: Some(text) },
             Err(error) => {
@@ -79,8 +83,9 @@ fn entry(root: &Path, loaded: &Loaded, work: &Path, exec: &Planned) -> Entry {
     }
     match loaded.events.get(&exec.id).and_then(|events| events.since_ts).filter(|_| loaded.summary.state.is_active()) {
         Some(since_ts) => {
-            let step = if page::left(&work.join(&exec.id).join("agent"), Wanted::Answer) { "page" } else { "answer" };
-            Entry::Working { since_ts, step }
+            // Sem ler a página, que pode ter megabytes: é só o passo do andamento, relido a cada poucos segundos.
+            let page = std::fs::symlink_metadata(work.join(&exec.id).join("agent").join(page::ANSWER)).is_ok_and(|file| file.is_file() && file.len() > 0);
+            Entry::Working { since_ts, step: if page { "page" } else { "answer" } }
         }
         None => Entry::Queue,
     }
@@ -270,7 +275,7 @@ impl Service {
                 Some(path) => Some(project_at(path).await?),
                 None => None,
             };
-            me.reserve(request.request_id.clone(), Some(REQUEST_KIND), move |me| select(me, &request, project)).await
+            me.reserve(request.request_id.clone(), Some(Kind::Request), move |me| select(me, &request, project)).await
         })
         .await
         .map_err(|error| ServiceError::Io(error.to_string()))?
@@ -278,11 +283,11 @@ impl Service {
 
     /// `GET requests/{run_id}`. A primeira leitura sorteia as letras, ainda durante a criação.
     pub(crate) fn request(&self, run_id: &str) -> Result<Value, ServiceError> {
-        self.on_request(run_id, false, |_, _, _| Ok(false))
+        self.on_request(&self.load_kind(run_id, Kind::Request)?, |_, _, _| Ok(false))
     }
 
     pub(crate) fn request_pick(&self, run_id: &str, favorite: Favorite) -> Result<Value, ServiceError> {
-        self.on_request(run_id, true, |board, votes, _| {
+        self.on_request(&self.load_done(run_id, Kind::Request)?, |board, votes, _| {
             let ballot = votes.ballots.last_mut().ok_or(Refusal::Unknown)?;
             let valid = board.valid(ballot);
             ballot.choose(favorite, &valid, now_ts())
@@ -291,27 +296,19 @@ impl Service {
 
     /// Escolher de novo, com letras novas.
     pub(crate) fn request_restart(&self, run_id: &str, revision: u64) -> Result<Value, ServiceError> {
-        self.on_request(run_id, true, |_, votes, draw| store::restart(votes, draw, revision))
+        self.on_request(&self.load_done(run_id, Kind::Request)?, |_, votes, draw| store::restart(votes, draw, revision))
     }
 
-    /// `ready`: só com todas as respostas prontas.
-    fn on_request(
-        &self,
-        run_id: &str,
-        ready: bool,
-        change: impl FnOnce(&Board<'_>, &mut Votes, &dyn Fn() -> Ballot) -> Result<bool, Refusal>,
-    ) -> Result<Value, ServiceError> {
-        let loaded = self.load_kind(run_id, REQUEST_KIND)?;
-        if ready && loaded.summary.state != Phase::Done {
-            return Err(ServiceError::Duel { refusal: Refusal::NotReady, duel: Value::Null });
-        }
-        let board = Board::new(&self.root, &loaded)?;
-        self.revise(run_id, &|| board.draw(), |votes, draw| change(&board, votes, draw), |votes| board.body(self, votes))
+    fn on_request(&self, loaded: &Loaded, change: impl FnOnce(&Board<'_>, &mut Votes, &dyn Fn() -> Ballot) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
+        let board = Board::new(&self.root, loaded)?;
+        self.revise(&loaded.summary.run_id, &|| board.draw(), |votes, draw| change(&board, votes, draw), |votes| board.body(self, votes))
     }
 
     /// `GET requests/{run_id}/answers/{answer}/chat`: a conversa de quem respondeu, que diz quem ele é.
     pub(crate) fn request_chat(&self, run_id: &str, answer: &str) -> Result<Value, ServiceError> {
-        self.load_kind(run_id, REQUEST_KIND)?;
+        if self.kind_of(run_id)? != Kind::Request {
+            return Err(ServiceError::NotFound);
+        }
         let votes = store::load(&self.root, run_id).map_err(ServiceError::Io)?;
         let Some(ballot) = votes.as_ref().and_then(|votes| votes.ballots.last()).filter(|ballot| ballot.revealed_ts.is_some()) else {
             return Err(ServiceError::DuelBlind);
@@ -375,7 +372,7 @@ mod tests {
         let run_id = service.start_request(free("r", &["a", "b", "c", "d"])).await.unwrap();
         assert_eq!(service.start_request(free("r", &["a", "b", "c", "d"])).await, Ok(run_id.clone()), "o mesmo pedido não começa outra rodada");
         let end = finished(&service, &run_id, Phase::Done).await;
-        assert_eq!((end.kind, end.headline), (Some(REQUEST_KIND), None));
+        assert_eq!((end.kind, end.headline), (Some(Kind::Request), None));
         assert!(bed.no_copies(&run_id));
 
         let choosing = service.request(&run_id).unwrap();
@@ -443,7 +440,7 @@ mod tests {
 
         let detail = service.run(&run_id).unwrap();
         for (place, summary) in [("overview", &service.overview()["active"]), ("rodada", &detail["summary"])] {
-            assert_eq!((&summary["kind"], &summary["running"]), (&json!(REQUEST_KIND), &json!([])), "{place}: {summary}");
+            assert_eq!((&summary["kind"], &summary["running"]), (&json!(Kind::Request), &json!([])), "{place}: {summary}");
         }
         assert_eq!(detail["execs"], json!([]));
         assert_eq!(refusal(service.request_pick(&run_id, Favorite::None)), Refusal::NotReady);

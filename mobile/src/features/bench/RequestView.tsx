@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   benchElapsed, benchRequestFailure, benchRequestPageDownload, continueBenchRun, errorText, fetchBenchDuelPage, fileAuthHeader, getBenchRequest,
-  newerBenchRequest, pickBenchRequest, requestCounts, requestHalt, requestReady, requestReason, requestRun, requestVerdict, restartBenchRequest, stopBenchRun,
+  pickBenchRequest, requestCounts, requestHalt, requestReady, requestReason, requestVerdict, restartBenchRequest, stopBenchRun,
   type BenchRequest, type BenchRequestAnswer, type BenchRequestPick, type BenchRunSummary, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -18,13 +18,10 @@ import { useNow } from '../../ui/useNow';
 import { useDownload } from '../attachments/useDownload';
 import { SectionCard } from '../config/SectionCard';
 import { useSettingsColors } from '../config/colors';
-import { keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { Segmented } from '../config/Segmented';
 import { Button } from '../config/WhatsAppParts';
-import { MachineHelp } from '../machines/MachineRows';
 import { ANY_ORIENTATION } from '../tablet/orientationLock';
-import { useBenchFeedStale } from './benchFeed';
-import { Notice, Status, useBenchAction, useLoad, useOverview } from './benchLoad';
+import { Notice, Status, useBallot, useBenchAction, useOverview } from './benchLoad';
 import { PageFrame, type DuelDevice, type DuelPageLoad } from './DuelPage';
 import { DuelHeadline } from './DuelParts';
 import { AnswerCard, AnswerFoot, Letter, MadeBy, PromptBubble } from './RequestParts';
@@ -34,55 +31,40 @@ type Step = 'pick' | 'restart' | 'continue';
 const PAGE_HEIGHT = 440;
 // O passo de cada resposta não vem no evento, só na leitura.
 const REREAD_MS = 30000;
+const failure = (e: unknown) => {
+  const { text, request } = benchRequestFailure(e);
+  return { text, ballot: request };
+};
 
 /** Um pedido livre, da espera à escolha e aos nomes; a etapa é do servidor, e outro aparelho pode andar com ela. */
 export function BenchRequestView({ server, runId }: { server: Server; runId: string }) {
-  const { feed, data, active, reload: rereadOverview } = useOverview(server);
-  const stale = useBenchFeedStale(server.id);
-  const actedKey = useKeptPage('bench', serverScope(server))(`request:${runId}`);
-  const [acted] = useKept<BenchRequest | null>(actedKey, null);
-  const adopt = (next: BenchRequest) => keptSet<BenchRequest | null>(actedKey, (prev) => newerBenchRequest(prev, next), null);
-  const [step, act] = useBenchAction<Step>(server, `request-step:${runId}`, () => reload(), {
-    failure: (e) => {
-      const failure = benchRequestFailure(e);
-      if (failure.request) adopt(failure.request);
-      return failure.text;
-    },
-    // A resposta já é o pedido depois da ação.
-    reloadOn: 'error',
-  });
-  // A escolha daqui também gera aviso: só a revisão que a resposta dela não trouxe manda reler.
-  const told = feed?.duel?.run_id === runId ? feed.duel.revision : 0;
-  const reread = useRef(0);
-  if (!step.busy && told > (acted?.revision ?? 0)) reread.current = told;
-  const ended = feed?.finished?.run_id === runId ? feed.finished.state : '';
-  const run = requestRun(runId, active, data?.interrupted, ...(data?.runs ?? []));
+  const { data, active, reload: rereadOverview } = useOverview(server);
+  // A lista de comparações não traz pedido.
+  const run = [active, data?.interrupted].find((x) => x?.run_id === runId) ?? null;
   const progress = run ? `${run.state}:${run.done}/${run.total}:${run.paused.length}:${run.dropped.length}` : '';
-  const [load, reload] = useLoad<BenchRequest>(() => getBenchRequest(server, runId), `${server.id}|${server.baseUrl}|${runId}`,
-    { refresh: `${reread.current}|${progress}|${ended}|${stale ? 'stale' : 'live'}`, failure: (e) => benchRequestFailure(e).text });
-  const request = newerBenchRequest(load.kind === 'ok' ? load.data : null, acted);
-  const creating = request?.stage === 'creating';
-  useEffect(() => {
-    if (!creating) return;
+  const { ballot: request, load, reload, step, act } = useBallot<BenchRequest, Step>(server, runId, { name: 'request', read: getBenchRequest, failure, refresh: progress });
+  // Parado, não há passo novo para ler.
+  const working = request?.stage === 'creating' && !requestHalt(request, null);
+  useFocusEffect(useCallback(() => {
+    if (!working) return;
     const timer = setInterval(reload, REREAD_MS);
     return () => clearInterval(timer);
-  }, [creating, reload]);
+  }, [working, reload]));
   const pages = usePages(server, runId);
   const [device, setDevice] = useState<DuelDevice>('phone');
   if (!request) return <Status load={load} retry={reload}>{() => null}</Status>;
 
   const refreshAll = () => { reload(); rereadOverview(); };
-  const settle = (name: Step, work: () => Promise<BenchRequest>) => void act(name, async () => adopt(await work()));
   const answers = { server, request, pages, device, onDevice: setDevice, busy: step.busy !== null };
   return <>
     <PromptBubble prompt={request.prompt}
       extras={[request.project ? m.native_bench_request_project({ name: request.project }) : '', ...request.files].filter(Boolean).join(' · ')} />
     {step.error ? <Notice text={step.error} error /> : null}
     {request.stage === 'creating' ? <Creating server={server} request={request} run={run} continuing={step.busy === 'continue'} reload={refreshAll}
-      onContinue={() => void act('continue', async () => { await continueBenchRun(server, runId); refreshAll(); })} />
+      onContinue={() => act('continue', async () => { await continueBenchRun(server, runId); refreshAll(); return null; })} />
       // Outra etapa ou outras letras: a resposta à vista volta ao começo.
-      : request.stage === 'choosing' ? <Choosing key={`choosing:${request.revision}`} {...answers} onPick={(pick) => settle('pick', () => pickBenchRequest(server, runId, pick))} />
-      : <Revealed key={`revealed:${request.revision}`} {...answers} restarting={step.busy === 'restart'} onRestart={() => settle('restart', () => restartBenchRequest(server, runId, request.revision))} />}
+      : request.stage === 'choosing' ? <Choosing key={`choosing:${request.revision}`} {...answers} onPick={(pick) => act('pick', () => pickBenchRequest(server, runId, pick))} />
+      : <Revealed key={`revealed:${request.revision}`} {...answers} restarting={step.busy === 'restart'} onRestart={() => act('restart', () => restartBenchRequest(server, runId, request.revision))} />}
   </>;
 }
 

@@ -34,11 +34,6 @@ pub(super) enum AgentsFor { Run, Duel, Request }
 impl AgentsFor {
     /// Quantos cabem; no pedido livre as respostas se comparam todas de uma vez, e cabem mais.
     fn max(self) -> usize { if self == AgentsFor::Request { bench_request::MAX_AGENTS } else { MAX_AGENTS } }
-
-    /// Com quantos ainda dá para tirar um: no duelo são sempre quatro, e o pedido precisa de dois.
-    fn removable(self, n: usize) -> bool {
-        match self { AgentsFor::Run => true, AgentsFor::Duel => false, AgentsFor::Request => n > bench_request::MIN_AGENTS }
-    }
 }
 
 /// Um cartão de uma das telas; a posição seguinte à última é o "Adicionar agente".
@@ -406,7 +401,8 @@ impl Hangar {
     }
 
     /// Os agentes em fichas: o menu de cada uma troca o modelo, a conta e quanto ele pensa, e tira o agente.
-    pub(super) fn bench_agent_chips(&self, who: AgentsFor, competitors: &[String], cx: &mut Context<Self>) -> Div {
+    pub(super) fn bench_agent_chips(&self, competitors: &[String], cx: &mut Context<Self>) -> Div {
+        let who = AgentsFor::Request;
         let agents = &self.settings_ui.bench.new_run.agents;
         let (busy, adding) = (agents.busy(), agents.busy_with(None));
         let chips = competitors.iter().enumerate().map(|(at, id)| self.bench_agent_chip(Slot { who, at }, id, cx)).collect::<Vec<_>>();
@@ -571,7 +567,7 @@ impl Hangar {
             if entry.effort.is_some() || !effort_options(&entry.harness, agents.model(entry)).is_empty() { fields.push((Field::Effort, "bench-chip-effort", "bench_agent_effort", agent_effort_text(entry))); }
         }
         let count = self.bench_competitors(slot.who).map_or(0, |shown| shown.len());
-        let remove = id.filter(|_| slot.who.removable(count)).map(|id| {
+        let remove = id.filter(|_| count > bench_request::MIN_AGENTS).map(|id| {
             let gone = id.to_owned();
             menu_row_marked("bench-chip-remove", false, Some(chrome::small_icon(IconName::X, 14., theme::danger_text()).into_any_element()), tr("bench_request_remove"), String::new(), None)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -709,12 +705,10 @@ mod tests {
         assert_eq!((agy[0].default, agy[1].default, agy[1].value.as_str(), agy[1].quota.as_deref()), (true, false, "/h/.gemini-extra", Some("antigravity:/h/.gemini-extra")));
     }
 
-    /// O pedido livre aceita de dois a seis; o duelo tem sempre quatro.
+    /// O pedido livre aceita até seis; o duelo tem sempre quatro.
     #[test]
-    fn the_request_takes_from_two_to_six_agents() {
+    fn the_request_takes_up_to_six_agents() {
         assert_eq!((AgentsFor::Request.max(), AgentsFor::Duel.max()), (6, 4));
-        assert_eq!([2, 3, 6].map(|n| AgentsFor::Request.removable(n)), [false, true, true]);
-        assert!(!AgentsFor::Duel.removable(4));
     }
 
     /// "Sem saldo" vale só pela cota lida da conta em que o agente vai abrir.

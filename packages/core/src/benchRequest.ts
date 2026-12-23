@@ -5,9 +5,8 @@ import {
   benchReady, benchRunActive, readRequestChoice, readRequestStage, readRunState,
   type BenchRequestChoice, type BenchRequestStage, type BenchRequestSummary, type BenchRunState, type BenchRunSummary,
 } from './bench';
-import { benchDuelFailure, duelReason, readDuelCompetitor, type BenchDuelCompetitor } from './benchDuel';
+import { benchDuelFailure, duelPath, duelReason, readDuelCompetitor, type BenchDuelCompetitor } from './benchDuel';
 import { count, isObj, list, num, obj, oneOf, str, strs } from './benchRead';
-import { errorText } from './errosApi';
 import { baseOf } from './rota';
 import type { Server } from './servers';
 import { EFFORT_LEVELS } from './sessionOptions';
@@ -21,10 +20,10 @@ export const BENCH_REQUEST_MAX_TEXT = 8000;
 export const BENCH_REQUEST_MAX_FILES = 10;
 
 export type BenchAnswerState = 'queue' | 'working' | 'done' | 'failed';
-/** `competitor`, `reason` e o gasto só entram depois da escolha; `kind` e `text`, com todas prontas. */
+/** `competitor` e `reason` só entram depois da escolha; `kind` e `text`, com todas prontas. */
 export interface BenchRequestAnswer {
   id: string; letter: string; state: BenchAnswerState; step: 'answer' | 'page' | null; since_ts: number | null; agent_s: number | null;
-  kind: 'page' | 'text' | null; text: string; reason: string | null; competitor: BenchDuelCompetitor | null; usd: number | null; usd_partial: boolean;
+  kind: 'page' | 'text' | null; text: string; reason: string | null; competitor: BenchDuelCompetitor | null;
 }
 export interface BenchRequestPick { choice: BenchRequestChoice; answer: string | null }
 export interface BenchRequest {
@@ -55,13 +54,9 @@ export function parseBenchRequest(raw: unknown): BenchRequest {
       kind: ready && (a.kind === 'page' || a.kind === 'text') ? a.kind : null, text: ready ? str(a.text) : '',
       // Nome que chegue antes da hora não entra: a tela não tem como mostrá-lo.
       reason: revealed ? str(a.reason) || null : null, competitor: revealed && isObj(a.competitor) ? readDuelCompetitor(a.competitor) : null,
-      usd: revealed ? num(a.usd) : null, usd_partial: revealed && a.usd_partial === true,
     })),
   };
 }
-
-export const newerBenchRequest = (a: BenchRequest | null, b: BenchRequest | null): BenchRequest | null =>
-  (!a || !b ? a ?? b : b.revision > a.revision ? b : a);
 
 const SLOW_MS = 20000;
 const path = (...parts: string[]) => ['/api/bench/requests', ...parts.map(encodeURIComponent)].join('/');
@@ -82,7 +77,7 @@ export const continueBenchRun = (server: Server, runId: string): Promise<void> =
   apiFetchForServer<unknown>(server, `/api/bench/runs/${encodeURIComponent(runId)}/continue`, { method: 'POST' }, SLOW_MS).then(() => undefined);
 /** A página como o agente a escreveu; a que a tela desenha vem com a trava de rede. */
 export const benchRequestPageDownload = (server: Server, runId: string, answerId: string) =>
-  `${baseOf(server)}/api/bench/duels/${encodeURIComponent(runId)}/pages/${encodeURIComponent(answerId)}?raw=1`;
+  `${baseOf(server)}${duelPath(runId, 'pages', answerId)}?raw=1`;
 
 // ── Rascunho.
 
@@ -246,13 +241,15 @@ export function splitModels(models: readonly BenchAgentModel[], used: readonly s
 const REFUSALS = new Map<string, () => string>(Object.entries({
   bench_duel_vote_conflict: m.native_bench_request_other_device,
   bench_duel_stale: m.native_bench_request_changed,
-  bench_duel_revealed: m.native_bench_request_changed,
   bench_duel_not_revealed: m.native_bench_request_changed,
   bench_duel_not_ready: m.bench_request_not_ready,
   bench_run_not_found: m.native_bench_request_gone,
   bench_run_active: m.native_bench_new_one_at_a_time,
   bench_run_not_active: m.bench_request_ended,
 }));
+
+// Servidor de antes desta parte da bancada não conhece a rota.
+const routeMissing = (status?: number, code?: string) => status === 405 || (status === 404 && (!code || code === 'not_found'));
 
 /** A frase da recusa e, quando o servidor manda, o pedido como ele está agora. */
 export function benchRequestFailure(e: unknown): { text: string; request: BenchRequest | null } {
@@ -261,15 +258,14 @@ export function benchRequestFailure(e: unknown): { text: string; request: BenchR
   const request = isObj(held) ? parseBenchRequest(held) : null;
   const known = code ? REFUSALS.get(code)?.() : undefined;
   if (known) return { text: known, request };
-  // Servidor de antes do pedido livre não conhece a rota.
-  if (status === 405 || (status === 404 && (!code || code === 'not_found'))) return { text: m.native_bench_request_old_server(), request };
-  return { text: benchDuelFailure(e).text || errorText(e), request };
+  if (routeMissing(status, code)) return { text: m.native_bench_request_old_server(), request };
+  return { text: benchDuelFailure(e).text, request };
 }
 
 /** Servidor com a bancada, mas de antes da troca de agente. */
 export function agentFailure(e: unknown): string {
   const { status, code } = (e ?? {}) as { status?: number; code?: string };
-  if (status === 405 || (status === 404 && (!code || code === 'not_found'))) return m.native_bench_agent_old_server();
+  if (routeMissing(status, code)) return m.native_bench_agent_old_server();
   return m.native_bench_agent_failed({ erro: benchDuelFailure(e).text });
 }
 
@@ -299,13 +295,7 @@ export function requestLine(request: BenchRequestSummary): string {
 }
 
 /** Por que uma resposta não veio; antes da escolha o motivo não chega. */
-export const requestReason = (answer: Pick<BenchRequestAnswer, 'reason'>): string =>
-  (answer.reason === 'answer_missing' ? m.bench_request_reason_missing() : answer.reason ? duelReason(answer.reason) : '');
-
-/** A rodada deste pedido no evento ou na leitura da bancada: quem está pausado e por que ela parou. */
-export function requestRun(runId: string, ...runs: (BenchRunSummary | null | undefined)[]): BenchRunSummary | null {
-  return runs.find((run) => run?.run_id === runId) ?? null;
-}
+export const requestReason = (answer: Pick<BenchRequestAnswer, 'reason'>): string => (answer.reason ? duelReason(answer.reason) : '');
 
 /** O que segura a rodada, quando ela não está andando. */
 export function requestHalt(request: Pick<BenchRequest, 'phase' | 'stage'>, run: BenchRunSummary | null): { title: string; why: string } | null {

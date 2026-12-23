@@ -88,25 +88,25 @@ export function parseBenchDuelRanking(raw: unknown): BenchDuelRanking {
 const SLOW_MS = 20000;
 // O servidor desenha uma imagem por vez.
 const SHOT_MS = 60000;
-const path = (...parts: string[]) => ['/api/bench/duels', ...parts.map(encodeURIComponent)].join('/');
+export const duelPath = (...parts: string[]) => ['/api/bench/duels', ...parts.map(encodeURIComponent)].join('/');
 const call = (server: Server, url: string, init?: RequestInit) => apiFetchForServer<unknown>(server, url, init, SLOW_MS).then(parseBenchDuel);
 
-export const getBenchDuel = (server: Server, runId: string) => call(server, path(runId));
+export const getBenchDuel = (server: Server, runId: string) => call(server, duelPath(runId));
 export const voteBenchDuel = (server: Server, runId: string, matchId: string, choice: BenchDuelChoice) =>
-  call(server, path(runId, 'votes', matchId), { method: 'PUT', body: JSON.stringify({ choice }) });
+  call(server, duelPath(runId, 'votes', matchId), { method: 'PUT', body: JSON.stringify({ choice }) });
 /** O servidor só desfaz o último voto. */
-export const undoBenchDuelVote = (server: Server, runId: string, matchId: string) => call(server, path(runId, 'votes', matchId), { method: 'DELETE' });
-export const revealBenchDuel = (server: Server, runId: string) => call(server, path(runId, 'reveal'), { method: 'POST' });
+export const undoBenchDuelVote = (server: Server, runId: string, matchId: string) => call(server, duelPath(runId, 'votes', matchId), { method: 'DELETE' });
+export const revealBenchDuel = (server: Server, runId: string) => call(server, duelPath(runId, 'reveal'), { method: 'POST' });
 /** Outra votação das mesmas páginas; a revisão evita duas em dois toques. */
 export const restartBenchDuel = (server: Server, runId: string, revision: number) =>
-  call(server, path(runId, 'restart'), { method: 'POST', body: JSON.stringify({ revision }) });
-export const getBenchDuelRanking = (server: Server) => apiFetchForServer<unknown>(server, path('ranking'), undefined, SLOW_MS).then(parseBenchDuelRanking);
+  call(server, duelPath(runId, 'restart'), { method: 'POST', body: JSON.stringify({ revision }) });
+export const getBenchDuelRanking = (server: Server) => apiFetchForServer<unknown>(server, duelPath('ranking'), undefined, SLOW_MS).then(parseBenchDuelRanking);
 
 /** O HTML de uma página, buscado fora dela: o token vai no cabeçalho deste pedido e nunca chega a quem a desenha. */
 export async function fetchBenchDuelPage(server: Server, runId: string, pageId: string): Promise<string> {
   let res: Response;
   try {
-    res = await fetch(baseOf(server) + path(runId, 'pages', pageId), { headers: fileAuthHeader(server), signal: AbortSignal.timeout(SLOW_MS) });
+    res = await fetch(baseOf(server) + duelPath(runId, 'pages', pageId), { headers: fileAuthHeader(server), signal: AbortSignal.timeout(SLOW_MS) });
   } catch (cause) {
     // O texto do sistema para rede e prazo sai em inglês.
     throw new Error(m.chat_historico_sem_resposta(), { cause });
@@ -117,7 +117,7 @@ export async function fetchBenchDuelPage(server: Server, runId: string, pageId: 
 
 /** A imagem do começo da página, na largura de computador: a miniatura não mostra mais que isso. */
 export const benchDuelShot = (server: Server, runId: string, pageId: string) =>
-  ({ uri: `${baseOf(server)}${path(runId, 'pages', pageId, 'shot')}?width=1280&top=1`, headers: fileAuthHeader(server) });
+  ({ uri: `${baseOf(server)}${duelPath(runId, 'pages', pageId, 'shot')}?width=1280&top=1`, headers: fileAuthHeader(server) });
 
 /** O componente de imagem não diz por que falhou; o servidor diz. `unsupported`: lá não há como desenhar, e repetir não
  *  adianta. `ready`: agora ela sai. */
@@ -157,8 +157,8 @@ export function benchDuelFailure(e: unknown): { text: string; duel: BenchDuel | 
   return { text: said || (e instanceof Error && e.message ? e.message.replace(/^\d{3}: (?=.)/, '') : errorText(e)), duel };
 }
 
-/** Entre o que a tela leu e o que a ação devolveu, o mais novo. */
-export function newerBenchDuel(a: BenchDuel | null, b: BenchDuel | null): BenchDuel | null {
+/** Entre o que a tela leu e o que a ação devolveu, o mais novo; vale também para o pedido livre. */
+export function newerRevision<T extends { revision: number }>(a: T | null, b: T | null): T | null {
   if (!a || !b) return a ?? b;
   return b.revision > a.revision ? b : a;
 }
@@ -223,6 +223,7 @@ const REASONS = new Map<string, () => string>(Object.entries({
   session_not_closed: m.native_bench_duel_reason_not_closed,
   account_limit: m.native_bench_duel_reason_limit,
   agent_error: m.native_bench_duel_reason_agent,
+  answer_missing: m.native_bench_duel_reason_answer,
   setup_error: m.native_bench_duel_reason_setup,
   invalid: m.native_bench_duel_reason_invalid,
 }));

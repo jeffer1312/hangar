@@ -154,11 +154,11 @@ fn the_bench_push_names_the_run_for_the_app() {
     assert_eq!((Outgoing::bench("casa".into(), end(hangar_bench::Phase::Done, Some(braces), None)).body)("pt"), "Bancada terminou. A{b} venceu B por 1.0 pontos em 2 casos", "o nome não vira modelo");
     let cut = Outgoing::bench("casa".into(), end(hangar_bench::Phase::Interrupted, None, Some("teto atingido")));
     assert_eq!(((cut.body)("pt"), (cut.body)("en")), ("Bancada interrompida: teto atingido".to_owned(), "Bench interrupted: teto atingido".to_owned()));
-    let duel = |state, error| Outgoing::bench("casa".into(), hangar_bench::Finished { kind: Some("duel"), ..end(state, None, error) });
+    let duel = |state, error| Outgoing::bench("casa".into(), hangar_bench::Finished { kind: Some(hangar_bench::Kind::Duel), ..end(state, None, error) });
     let ready = duel(hangar_bench::Phase::Done, None);
     assert_eq!(((ready.body)("pt"), (ready.body)("en")), ("Duelo pronto. Já dá para votar.".to_owned(), "Your duel is ready to vote.".to_owned()));
     assert_eq!((duel(hangar_bench::Phase::Interrupted, Some("sem login")).body)("pt"), "Bancada interrompida: sem login");
-    let answers = Outgoing::bench("casa".into(), hangar_bench::Finished { kind: Some("request"), ..end(hangar_bench::Phase::Done, None, None) });
+    let answers = Outgoing::bench("casa".into(), hangar_bench::Finished { kind: Some(hangar_bench::Kind::Request), ..end(hangar_bench::Phase::Done, None, None) });
     assert_eq!(((answers.body)("pt"), (answers.body)("en")), ("As respostas ficaram prontas. Já dá para escolher.".to_owned(), "The answers are ready. Pick your favorite.".to_owned()));
 }
 

@@ -42,11 +42,8 @@ impl Hangar {
         let bench = &self.settings_ui.bench;
         let Some(request) = bench.duel.request.shown().cloned() else { return div().into_any_element() };
         let run = bench.live.get(server).filter(|run| run.run_id == request.run_id).cloned();
-        let busy = bench.action.loading;
         let stopping = run.as_ref().is_some_and(|run| run.state == RunState::Stopping) || request.phase == RunState::Stopping;
-        let id = request.run_id.clone();
-        let stop = Button::new("bench-request-stop").danger().outline().icon(IconName::CircleStop).label(tr(if stopping { "bench_live_stopping_button" } else { "bench_stop" })).disabled(busy || stopping)
-            .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(id.clone(), Kind::Request, window, cx)));
+        let stop = self.bench_stop_button("bench-request-stop", request.run_id.clone(), Kind::Request, stopping, cx);
         // A pausa tem nome porque é a pessoa quem decide; a letra dela continua sem dono.
         let paused = run.as_ref().map(|run| self.bench_paused_alerts(run, &Agents::of(run, None), cx)).unwrap_or_default();
         let errors: Vec<String> = run.as_ref().and_then(|run| run.error.clone()).into_iter().chain(bench.action.failed()).collect();
@@ -63,19 +60,9 @@ impl Hangar {
     /// O que parou antes de todas ficarem prontas: o motivo, quem não conseguiu iniciar e o Continuar, como no duelo.
     pub(super) fn render_request_halted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(request) = self.settings_ui.bench.duel.request.shown().cloned() else { return div().into_any_element() };
-        let id = request.run_id.clone();
-        self.ensure_bench_run(&id, cx);
+        let halted = self.halted_run(request.run_id.clone(), Kind::Request, "bench-retry-request-run", cx);
         let top = div().flex().flex_col().gap(px(16.)).child(self.duel_back(cx)).child(prompt_bubble(&request).mb(px(0.))).children(self.request_error(cx));
-        let Some(detail) = self.bench_detail_for(&id).cloned() else {
-            return match self.settings_ui.bench.run.failed() {
-                Some(error) => top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-request-run", cx))),
-                None => top.child(note(tr("loading"))),
-            }.into_any_element();
-        };
-        let mut run = detail.summary;
-        // A resposta de uma rodada pode vir sem o id no resumo; o Continuar precisa dele.
-        run.run_id = id;
-        run.kind = "request".into();
+        let run = match halted { Ok(detail) => detail.summary, Err(waiting) => return top.child(waiting).into_any_element() };
         let stuck = self.render_bench_interrupted(&run, &Agents::of(&run, None), window, cx);
         top.child(note(ready_count(request.ready(), request.answers.len()))).child(stuck).into_any_element()
     }

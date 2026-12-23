@@ -79,6 +79,13 @@ pub(crate) struct Plan {
     pub duel: Option<Vec<Ask>>,
 }
 
+impl Plan {
+    /// O que se espera de cada agente; nulo na rodada de testes. Os pedidos de uma rodada são todos do mesmo tipo.
+    fn wanted(&self) -> Option<Wanted> {
+        self.duel.as_ref()?.first().map(Wanted::of)
+    }
+}
+
 /// O envelope de leitura da rodada.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RunIsolation {
@@ -384,8 +391,7 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
 
 /// No duelo, a página da execução registrada antes de a sessão dela fechar.
 async fn collect_late(plan: &Plan, exec_id: &str) -> Result<Option<page::Late>, String> {
-    // Os pedidos de uma rodada são todos do mesmo tipo.
-    let Some(wanted) = plan.duel.as_ref().and_then(|asks| asks.first()).map(Wanted::of) else { return Ok(None) };
+    let Some(wanted) = plan.wanted() else { return Ok(None) };
     let (copy, exec_dir) = (plan.paths.work_dir(exec_id).join("agent"), plan.paths.exec_dir(exec_id));
     tokio::task::spawn_blocking(move || page::collect_late(&copy, &exec_dir, wanted)).await.unwrap_or_else(|error| Err(error.to_string()))
 }
@@ -1156,11 +1162,11 @@ impl<D: Driver> ExecRun<'_, D> {
         }
         let history_error = match history {
             Ok(events) => {
-                self.keep_chat(&events);
                 let reply = driver::last_reply(&events);
-                match std::fs::write(self.exec_dir.join("reply.md"), reply) {
+                self.keep_chat(events).await;
+                match std::fs::write(self.exec_dir.join(page::REPLY_FILE), reply) {
                     Ok(()) => {
-                        self.record.reply_file = Some("reply.md");
+                        self.record.reply_file = Some(page::REPLY_FILE);
                         None
                     }
                     Err(error) => Some(error.to_string()),
@@ -1176,12 +1182,16 @@ impl<D: Driver> ExecRun<'_, D> {
     }
 
     /// A conversa do pedido livre, para a pessoa ler depois da escolha: a sessão fecha no fim da execução.
-    fn keep_chat(&self, events: &[Value]) {
-        if !self.shared.plan.duel.as_ref().is_some_and(|asks| asks.iter().any(|ask| ask.request.is_some())) {
+    async fn keep_chat(&self, events: Vec<Value>) {
+        if self.shared.plan.wanted() != Some(Wanted::Answer) {
             return;
         }
         let path = self.exec_dir.join(CHAT_FILE);
-        let written = serde_json::to_vec(events).map_err(std::io::Error::other).and_then(|bytes| std::fs::write(&path, bytes));
+        let target = path.clone();
+        // Fora do laço do servidor: a conversa inteira, com as saídas de ferramenta, pode ter megabytes.
+        let written = tokio::task::spawn_blocking(move || serde_json::to_vec(&events).map_err(std::io::Error::other).and_then(|bytes| std::fs::write(&target, bytes)))
+            .await
+            .unwrap_or_else(|error| Err(std::io::Error::other(error)));
         if let Err(error) = written {
             self.emit("failed", json!({"phase": "chat", "error": format!("{}: {error}", path.display())}));
         }

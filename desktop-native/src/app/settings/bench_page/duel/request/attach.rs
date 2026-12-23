@@ -1,10 +1,11 @@
 //! O que vai junto com o pedido: os anexos, que sobem pela mesma rota dos do Assistente, e o projeto, escolhido no seletor de
 //! pasta da nova sessão.
 use super::*;
-use crate::api::{Api, MAX_BYTES};
+use crate::api::Api;
 use crate::app::folder_picker::{FolderPicker, FolderPickerEvent, PickerReply, PickerSend};
 use crate::app::machines::enter_to_focused;
-use std::path::{Path, PathBuf};
+use crate::app::read_file;
+use std::path::PathBuf;
 
 #[derive(Default)]
 pub(super) struct AttachUi {
@@ -16,14 +17,6 @@ pub(super) struct AttachUi {
 
 /// Quantos anexos ainda cabem.
 fn room(attached: usize, uploading: usize) -> usize { MAX_FILES.saturating_sub(attached + uploading) }
-
-/// Os bytes de um arquivo escolhido, ou por que ele não vai.
-fn read_file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
-    let failed = || tr("attach_read_failed").replace("{name}", name);
-    let size = std::fs::metadata(path).ok().filter(|file| file.is_file()).map(|file| file.len()).ok_or_else(failed)?;
-    if size > MAX_BYTES { return Err(tr("attach_too_big_named").replace("{name}", name)); }
-    std::fs::read(path).map_err(|_| failed())
-}
 
 async fn upload(api: Api, path: PathBuf) -> Result<FileRef, String> {
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();

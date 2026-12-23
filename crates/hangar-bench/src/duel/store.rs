@@ -11,8 +11,7 @@ use serde_json::{Value, json};
 use super::asks::Ask;
 use super::ballot::{self, Ballot, Choice, Refusal, Tally};
 use super::page::{self, PAGE_FILE, REPLY_FILE};
-use super::{KIND, REQUEST_KIND};
-use crate::record::{self, now_ts};
+use crate::record::{self, Kind, now_ts};
 use crate::report::{self, ExecCost};
 use crate::service::{self, LostCost, Phase, Service, ServiceError, locked};
 use crate::suite::FORMAT;
@@ -157,8 +156,16 @@ pub(super) fn restart(votes: &mut Votes, draw: &dyn Fn() -> Ballot, revision: u6
 }
 
 impl Service {
+    /// O tipo da rodada, sem ler os registros dela; a de testes não tem votação.
+    pub(super) fn kind_of(&self, run_id: &str) -> Result<Kind, ServiceError> {
+        if !view::safe_id(run_id) {
+            return Err(ServiceError::NotFound);
+        }
+        view::read_run(&self.root, run_id).ok().and_then(|run| record::kind_of(&run)).ok_or(ServiceError::NotFound)
+    }
+
     /// A rodada, quando é do tipo pedido.
-    pub(super) fn load_kind(&self, run_id: &str, kind: &str) -> Result<Loaded, ServiceError> {
+    pub(super) fn load_kind(&self, run_id: &str, kind: Kind) -> Result<Loaded, ServiceError> {
         if !view::safe_id(run_id) {
             return Err(ServiceError::NotFound);
         }
@@ -167,15 +174,15 @@ impl Service {
         if loaded.summary.kind == Some(kind) { Ok(loaded) } else { Err(ServiceError::NotFound) }
     }
 
-    /// O duelo que já criou as páginas.
-    fn voting_duel(&self, run_id: &str) -> Result<Loaded, ServiceError> {
-        let loaded = self.load_kind(run_id, KIND)?;
+    /// A do tipo pedido, só depois de tudo pronto.
+    pub(super) fn load_done(&self, run_id: &str, kind: Kind) -> Result<Loaded, ServiceError> {
+        let loaded = self.load_kind(run_id, kind)?;
         if loaded.summary.state == Phase::Done { Ok(loaded) } else { Err(ServiceError::Duel { refusal: Refusal::NotReady, duel: Value::Null }) }
     }
 
     /// `GET duels/{run_id}`. A primeira leitura depois do fim da rodada sorteia a cédula.
     pub(crate) fn duel(&self, run_id: &str) -> Result<Value, ServiceError> {
-        let loaded = self.load_kind(run_id, KIND)?;
+        let loaded = self.load_kind(run_id, Kind::Duel)?;
         if loaded.summary.state != Phase::Done {
             return Ok(json!({
                 "run_id": run_id, "phase": loaded.summary.state, "stage": CREATING, "revision": 0, "again": false, "voted": 0, "total": 0, "last_vote": null,
@@ -199,12 +206,12 @@ impl Service {
 
     /// Muda a cédula de agora.
     fn on_ballot(&self, run_id: &str, edit: impl FnOnce(&mut Ballot) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
-        self.change(&self.voting_duel(run_id)?, |votes, _| votes.ballots.last_mut().map_or(Err(Refusal::Unknown), edit))
+        self.change(&self.load_done(run_id, Kind::Duel)?, |votes, _| votes.ballots.last_mut().map_or(Err(Refusal::Unknown), edit))
     }
 
     /// Outra cédula, com ids, ordem e lados novos.
     pub(crate) fn duel_restart(&self, run_id: &str, revision: u64) -> Result<Value, ServiceError> {
-        self.change(&self.voting_duel(run_id)?, |votes, draw| restart(votes, draw, revision))
+        self.change(&self.load_done(run_id, Kind::Duel)?, |votes, draw| restart(votes, draw, revision))
     }
 
     fn change(&self, loaded: &Loaded, change: impl FnOnce(&mut Votes, &dyn Fn() -> Ballot) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
@@ -312,12 +319,8 @@ impl Service {
 
     /// A pasta com a página `page_id` da cédula de agora.
     pub(crate) fn duel_page_dir(&self, run_id: &str, page_id: &str) -> Result<PathBuf, ServiceError> {
-        if !view::safe_id(run_id) {
-            return Err(ServiceError::NotFound);
-        }
-        let kind = record::kind_of(&view::read_run(&self.root, run_id).map_err(|_| ServiceError::NotFound)?).ok_or(ServiceError::NotFound)?;
         // O pedido livre tem cédula desde o começo: a página que fica pronta primeiro espera as outras.
-        if kind == REQUEST_KIND && service::read_state(&self.root, run_id).is_some_and(|saved| saved.state != Phase::Done) {
+        if self.kind_of(run_id)? == Kind::Request && service::read_state(&self.root, run_id).is_some_and(|saved| saved.state != Phase::Done) {
             return Err(ServiceError::Duel { refusal: Refusal::NotReady, duel: Value::Null });
         }
         let votes = load(&self.root, run_id).map_err(ServiceError::Io)?;

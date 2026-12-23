@@ -39,14 +39,8 @@ enum RequestScreen {
 
 #[derive(Default)]
 pub(super) struct RequestUi {
-    /// O pedido aberto; sem ele, a tela de escrever um.
-    open: Option<String>,
-    request: Remote<Rc<Request>>,
-    request_for: Option<String>,
-    /// A revisão avisada pelo servidor que já motivou uma leitura.
-    read_mark: u64,
-    /// Escolher ou escolher de novo, um por vez.
-    action: Remote<()>,
+    /// O pedido aberto e a escolha dele; sem ele, a tela de escrever um.
+    ballot: Ballot<Request>,
     start: Remote<()>,
     field: Option<(Entity<TextareaState>, Subscription)>,
     files: attach::AttachUi,
@@ -57,7 +51,7 @@ pub(super) struct RequestUi {
 
 impl RequestUi {
     /// O que se leu pode ser de antes: a próxima vez na tela relê.
-    pub(super) fn stale(&mut self) { self.request_for = None; }
+    pub(super) fn stale(&mut self) { self.ballot.stale(); }
 
     /// Outro servidor na tela. O campo fica, e o texto dele passa a ser o do rascunho de lá.
     pub(super) fn switched(&mut self) {
@@ -66,13 +60,11 @@ impl RequestUi {
         self.files = Default::default();
     }
 
-    pub(super) fn is_open(&self) -> bool { self.open.is_some() }
+    pub(super) fn is_open(&self) -> bool { self.ballot.open.is_some() }
 
     /// Abre um pedido, ou volta para a tela de escrever um.
     pub(super) fn open(&mut self, run_id: Option<String>) {
-        (self.open, self.request_for, self.read_mark) = (run_id, None, 0);
-        self.request.reset();
-        self.action.reset();
+        self.ballot.open(run_id);
         self.panes.solo = None;
         self.chat.close();
         self.rest();
@@ -84,54 +76,22 @@ impl RequestUi {
     pub(super) fn rest(&mut self) { self.poll = None; }
 
     /// O pedido aberto, quando a resposta que chegou é dele.
-    fn shown(&self) -> Option<&Rc<Request>> { self.request.ok().filter(|request| Some(&request.run_id) == self.open.as_ref()) }
-
-    /// Falta ler o pedido aberto, ou outro aparelho escolheu depois da versão mostrada. A resposta de uma escolha daqui em
-    /// voo já traz o pedido inteiro.
-    fn must_read(&self, heard: Option<&DuelMark>) -> bool {
-        let Some(id) = &self.open else { return false };
-        if self.request.loading || self.action.loading { return false; }
-        if self.request_for.as_ref() != Some(id) { return true; }
-        let shown = self.shown().map_or(0, |request| request.revision);
-        heard.is_some_and(|mark| &mark.run_id == id && mark.revision > shown.max(self.read_mark))
-    }
-
-    fn start_read(&mut self, heard: Option<&DuelMark>) -> Option<(String, u64)> {
-        let id = self.open.clone()?;
-        self.request_for = Some(id.clone());
-        self.read_mark = heard.filter(|mark| mark.run_id == id).map_or(0, |mark| mark.revision);
-        Some((id, self.request.start()))
-    }
+    fn shown(&self) -> Option<&Rc<Request>> { self.ballot.shown() }
 
     /// A leitura respondeu. Uma que falha não tira o pedido já na tela: o erro aparece em cima dele.
     fn receive(&mut self, seq: u64, result: Result<Request, String>) {
-        match result {
-            Err(error) if seq == self.request.seq && self.shown().is_some() => {
-                self.request.loading = false;
-                if !self.action.loading { self.action.set(Err(error)); }
-            }
-            Ok(request) if self.shown().is_some_and(|shown| shown.revision > request.revision) => if seq == self.request.seq { self.request.loading = false; },
-            result => { self.request.finish(seq, result.map(Rc::new)); }
-        }
+        let Some(error) = self.ballot.receive(seq, result) else { return };
+        if !self.ballot.action.loading { self.ballot.action.set(Err(error)); }
     }
 
-    /// O pedido que uma escolha devolveu. Um mais velho que o mostrado não volta.
-    fn adopt(&mut self, request: Request) {
-        if Some(&request.run_id) != self.open.as_ref() || self.shown().is_some_and(|shown| shown.revision > request.revision) { return; }
-        self.request.set(Ok(Rc::new(request)));
-    }
-
-    /// Uma recusa da escolha: o pedido de agora, quando veio junto, já vale; sem ele, a próxima leitura o traz. Devolve o
-    /// aviso quando quem mudou foi outro aparelho; o resto fica como erro na tela.
+    /// Uma recusa da escolha; devolve o aviso quando quem mudou foi outro aparelho.
     fn refused(&mut self, seq: u64, refusal: Refusal<Request>) -> Option<String> {
         let notice = match refusal.failure.code.as_deref() {
             Some("bench_duel_vote_conflict") => Some(tr("bench_request_other_device")),
-            Some("bench_duel_revealed" | "bench_duel_stale" | "bench_duel_not_revealed" | "bench_duel_not_ready" | "bench_duel_blind") => Some(tr("bench_request_changed")),
+            Some("bench_duel_stale" | "bench_duel_not_revealed" | "bench_duel_not_ready") => Some(tr("bench_request_changed")),
             _ => None,
         };
-        if !self.action.finish(seq, if notice.is_some() { Ok(()) } else { Err(request_failure(&refusal.failure)) }) { return None; }
-        match refusal.duel { Some(request) => self.adopt(request), None => self.request_for = None }
-        notice
+        self.ballot.refused(seq, refusal, notice, request_failure)
     }
 }
 
@@ -191,15 +151,15 @@ fn answer_missing(why: Option<String>) -> Div {
 impl PageUi {
     fn request_screen(&self, server: &str) -> RequestScreen {
         let ui = &self.duel.request;
-        let Some(id) = &ui.open else { return RequestScreen::New };
+        let Some(id) = &ui.ballot.open else { return RequestScreen::New };
         let live = self.live.get(server).is_some_and(|run| &run.run_id == id);
-        let Some(request) = ui.shown() else { return ui.request.failed().map_or(RequestScreen::Loading, RequestScreen::Failed) };
+        let Some(request) = ui.shown() else { return ui.ballot.read.failed().map_or(RequestScreen::Loading, RequestScreen::Failed) };
         match request.stage {
             RequestStage::Choosing => RequestScreen::Choosing,
             RequestStage::Revealed => RequestScreen::Revealed,
             RequestStage::Creating | RequestStage::Unknown if live || request.phase.active() => RequestScreen::Creating,
             // Acabou de começar ou de terminar: a leitura nova ainda vai dizer.
-            RequestStage::Creating | RequestStage::Unknown if ui.request.loading => RequestScreen::Loading,
+            RequestStage::Creating | RequestStage::Unknown if ui.ballot.read.loading => RequestScreen::Loading,
             RequestStage::Creating | RequestStage::Unknown => RequestScreen::Halted,
         }
     }
@@ -236,7 +196,7 @@ impl Hangar {
     fn load_bench_request(&mut self, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let ui = &mut self.settings_ui.bench.duel;
-        let Some((id, seq)) = ui.request.start_read(ui.heard.as_ref()) else { return };
+        let Some((id, seq)) = ui.request.ballot.start_read(ui.heard.as_ref()) else { return };
         self.server_get(vec!["bench".into(), "requests".into(), id], Vec::new(), TIMEOUT, cx, move |this, result, cx| {
             let result = result.map_err(|e| request_failure(&e)).and_then(|v| serde_json::from_value::<Request>(v).map_err(|_| tr("invalid_response")));
             this.settings_ui.bench.duel.request.receive(seq, result);
@@ -249,20 +209,20 @@ impl Hangar {
     fn change_request(&mut self, verb: &'static str, body: Value, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let connection = self.connection;
-        let ui = &mut self.settings_ui.bench.duel.request;
-        let Some(id) = ui.open.clone().filter(|_| !ui.action.loading) else { return };
-        let seq = ui.action.start();
+        let ballot = &mut self.settings_ui.bench.duel.request.ballot;
+        let Some(id) = ballot.open.clone().filter(|_| !ballot.action.loading) else { return };
+        let seq = ballot.action.start();
         let asked = id.clone();
         run_no_window(&self.runtime, async move {
             Ok(api.request_send(reqwest::Method::POST, &[id.as_str(), verb], Some(body), TIMEOUT).await)
         }, cx, move |this: &mut Self, answer: Result<Result<Request, Box<Refusal<Request>>>, Failure>, cx| {
             let duel = &mut this.settings_ui.bench.duel;
             let ui = &mut duel.request;
-            if this.connection != connection || ui.open.as_ref() != Some(&asked) || ui.action.seq != seq { return; }
+            if this.connection != connection || ui.ballot.open.as_ref() != Some(&asked) || ui.ballot.action.seq != seq { return; }
             let notice = match answer.unwrap_or_else(|failure| Err(Box::new(Refusal { failure, duel: None }))) {
                 Ok(request) => {
-                    ui.action.finish(seq, Ok(()));
-                    ui.adopt(request);
+                    ui.ballot.action.finish(seq, Ok(()));
+                    ui.ballot.adopt(request);
                     // A escolha conta no ranking na hora.
                     duel.ranking_for = None;
                     None
@@ -298,7 +258,7 @@ impl Hangar {
             return (div().flex().flex_col().child(self.duel_views(window, cx)).child(old).into_any_element(), Side::None);
         }
         let duel = &self.settings_ui.bench.duel;
-        if duel.request.must_read(duel.heard.as_ref()) { self.load_bench_request(cx); }
+        if duel.request.ballot.must_read(duel.heard.as_ref()) { self.load_bench_request(cx); }
         let screen = self.settings_ui.bench.request_screen(server);
         if !matches!(screen, RequestScreen::Choosing | RequestScreen::Revealed) { self.release_request_panes(cx); }
         // Escolher de novo, aqui ou noutro aparelho, volta a esconder quem fez cada resposta.
@@ -320,11 +280,11 @@ impl Hangar {
 
     /// O pedido aberto e a falha da última ação ou releitura, com o Tentar de novo dela.
     fn request_error(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let error = self.settings_ui.bench.duel.request.action.failed()?;
+        let error = self.settings_ui.bench.duel.request.ballot.action.failed()?;
         Some(div().flex().flex_col().gap(px(10.)).mb(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error))
             .child(div().flex().child(press("bench-request-reread", Look::Plain).child(tr("retry")).on_click(cx.listener(|this, _, _, cx| {
                 let ui = &mut this.settings_ui.bench.duel.request;
-                ui.action.reset();
+                ui.ballot.action.reset();
                 ui.stale();
                 cx.notify();
             })))))
@@ -337,7 +297,7 @@ mod tests {
     use super::{LETTERS, RequestScreen, RequestUi, letter, ready_count, request_failure};
     use super::super::super::{PageUi, Tab};
     use crate::api::Failure;
-    use crate::api::bench::{Overview, RunState, RunSummary};
+    use crate::api::bench::{Kind, Overview, RunState, RunSummary};
     use crate::api::bench_duel::{DuelMark, Refusal};
     use crate::api::bench_request::{MAX_AGENTS, Request, RequestStage, RequestSummary};
 
@@ -346,7 +306,7 @@ mod tests {
     fn opened(shown: Request) -> RequestUi {
         let mut ui = RequestUi::default();
         ui.open(Some("r1".into()));
-        let (_, seq) = ui.start_read(None).unwrap();
+        let (_, seq) = ui.ballot.start_read(None).unwrap();
         ui.receive(seq, Ok(shown));
         ui
     }
@@ -355,31 +315,31 @@ mod tests {
     #[test]
     fn a_pick_from_another_device_is_adopted_with_a_notice() {
         let mut ui = opened(request(1, RequestStage::Choosing));
-        let seq = ui.action.start();
+        let seq = ui.ballot.action.start();
         let failure = Failure { status: Some(409), code: Some("bench_duel_vote_conflict".into()), ..Failure::local("x") };
         let notice = ui.refused(seq, Refusal { failure, duel: Some(request(2, RequestStage::Revealed)) });
         assert_eq!(notice, Some(crate::i18n::tr("bench_request_other_device")));
-        assert_eq!((ui.shown().unwrap().stage, ui.action.failed(), ui.action.loading), (RequestStage::Revealed, None, false));
+        assert_eq!((ui.shown().unwrap().stage, ui.ballot.action.failed(), ui.ballot.action.loading), (RequestStage::Revealed, None, false));
     }
 
     #[test]
     fn a_failed_pick_keeps_the_answers_and_reads_them_again() {
         let mut ui = opened(request(1, RequestStage::Choosing));
-        let seq = ui.action.start();
+        let seq = ui.ballot.action.start();
         assert_eq!(ui.refused(seq, Refusal { failure: Failure::local("caiu"), duel: None }), None);
-        assert!(ui.action.failed().is_some() && ui.must_read(None));
-        let (_, seq) = ui.start_read(None).unwrap();
+        assert!(ui.ballot.action.failed().is_some() && ui.ballot.must_read(None));
+        let (_, seq) = ui.ballot.start_read(None).unwrap();
         ui.receive(seq, Err("caiu".into()));
-        assert!(ui.shown().is_some() && ui.action.failed().is_some(), "o erro aparece por cima das respostas");
+        assert!(ui.shown().is_some() && ui.ballot.action.failed().is_some(), "o erro aparece por cima das respostas");
     }
 
     #[test]
     fn an_older_answer_does_not_undo_the_pick() {
         let mut ui = opened(request(5, RequestStage::Revealed));
-        ui.adopt(request(4, RequestStage::Choosing));
-        let (_, seq) = ui.start_read(None).unwrap();
+        ui.ballot.adopt(request(4, RequestStage::Choosing));
+        let (_, seq) = ui.ballot.start_read(None).unwrap();
         ui.receive(seq, Ok(request(4, RequestStage::Choosing)));
-        assert_eq!((ui.shown().map(|r| r.revision), ui.request.loading), (Some(5), false));
+        assert_eq!((ui.shown().map(|r| r.revision), ui.ballot.read.loading), (Some(5), false));
     }
 
     /// O aviso do servidor pede uma leitura só, e só quando fala deste pedido numa versão mais nova que a mostrada.
@@ -387,15 +347,15 @@ mod tests {
     fn the_event_asks_for_one_read_per_new_revision() {
         let mark = |run_id: &str, revision| DuelMark { run_id: run_id.into(), revision };
         let mut ui = opened(request(3, RequestStage::Choosing));
-        assert!(!ui.must_read(Some(&mark("r1", 3))) && !ui.must_read(Some(&mark("outro", 9))));
+        assert!(!ui.ballot.must_read(Some(&mark("r1", 3))) && !ui.ballot.must_read(Some(&mark("outro", 9))));
         let news = mark("r1", 4);
-        assert!(ui.must_read(Some(&news)));
-        let seq = ui.action.start();
-        assert!(!ui.must_read(Some(&news)), "a resposta da escolha daqui já traz o pedido");
-        ui.action.finish(seq, Ok(()));
-        let (_, seq) = ui.start_read(Some(&news)).unwrap();
+        assert!(ui.ballot.must_read(Some(&news)));
+        let seq = ui.ballot.action.start();
+        assert!(!ui.ballot.must_read(Some(&news)), "a resposta da escolha daqui já traz o pedido");
+        ui.ballot.action.finish(seq, Ok(()));
+        let (_, seq) = ui.ballot.start_read(Some(&news)).unwrap();
         ui.receive(seq, Ok(request(3, RequestStage::Choosing)));
-        assert!(!ui.must_read(Some(&news)), "um servidor que ainda responde o de antes não vira laço");
+        assert!(!ui.ballot.must_read(Some(&news)), "um servidor que ainda responde o de antes não vira laço");
     }
 
     #[test]
@@ -410,10 +370,10 @@ mod tests {
             assert_eq!(page.request_screen("pc"), screen, "{stage:?}");
         }
         page.duel.request = opened(request(1, RequestStage::Creating));
-        page.live.insert("pc".into(), RunSummary { run_id: "r1".into(), kind: "request".into(), state: RunState::Running, ..Default::default() });
+        page.live.insert("pc".into(), RunSummary { run_id: "r1".into(), kind: Kind::Request, state: RunState::Running, ..Default::default() });
         assert_eq!(page.request_screen("pc"), RequestScreen::Creating);
         page.duel.request.open(Some("r1".into()));
-        let (_, seq) = page.duel.request.start_read(None).unwrap();
+        let (_, seq) = page.duel.request.ballot.start_read(None).unwrap();
         page.duel.request.receive(seq, Err("sem rede".into()));
         assert_eq!(page.request_screen("pc"), RequestScreen::Failed("sem rede".into()));
     }
@@ -424,7 +384,7 @@ mod tests {
         let summary = |id: &str| RequestSummary { run_id: id.into(), ..Default::default() };
         let mut page = PageUi::default();
         page.overview.set(Ok(Overview { requests: Some(vec![summary("novo"), summary("r1"), summary("velho")]), ..Default::default() }));
-        page.live.insert("pc".into(), RunSummary { run_id: "r1".into(), kind: "request".into(), state: RunState::Running, ..Default::default() });
+        page.live.insert("pc".into(), RunSummary { run_id: "r1".into(), kind: Kind::Request, state: RunState::Running, ..Default::default() });
         assert_eq!(page.past_requests("pc").iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), ["novo", "velho"]);
     }
 

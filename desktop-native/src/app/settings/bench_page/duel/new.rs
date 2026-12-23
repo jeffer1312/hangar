@@ -105,22 +105,16 @@ impl Hangar {
         let Some(body) = bench.duel.asks.ok().and_then(|asks| start_body(bench.new_run.duel_request(), &choice, asks)) else { return };
         let seq = bench.duel.start.start();
         self.bench_send(reqwest::Method::POST, &["bench", "duels"], Some(body), cx, move |this: &mut Self, result, cx| {
+            let (started, result) = Started::read(result, duel_failure);
             let bench = &mut this.settings_ui.bench;
-            let running = result.as_ref().err().is_some_and(|error| error.code.as_deref() == Some("bench_run_active"));
-            let started = result.as_ref().ok().map(|run| run["run_id"].as_str().map(str::to_owned));
-            let result = if running { Ok(()) } else { result.map(|_| ()).map_err(|e| duel_failure(&e)) };
             if !bench.duel.start.finish(seq, result) { return; }
             let text = match started {
-                Some(Some(id)) => { bench.open_duel(Some(id)); "bench_duel_started" }
-                Some(None) => { bench.show_live(None); "bench_duel_started" }
-                None if running => { bench.show_live(None); "bench_new_already_running" }
-                None => { cx.notify(); return; }
+                Started::Run(Some(id)) => { bench.open_duel(Some(id)); "bench_duel_started" }
+                Started::Run(None) => { bench.show_live(None); "bench_duel_started" }
+                Started::Running => { bench.show_live(None); "bench_new_already_running" }
+                Started::Failed => { cx.notify(); return; }
             };
-            bench.toast.show(tr(text), cx);
-            // O rascunho girou o `request_id` para o próximo duelo.
-            this.load_bench_draft(cx);
-            this.load_bench_overview(cx);
-            cx.notify();
+            this.bench_started(text, cx);
         });
         cx.notify();
     }

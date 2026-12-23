@@ -604,9 +604,37 @@ pub(crate) fn is_duel(run: &Value) -> bool {
     run["kind"] == duel::KIND
 }
 
+/// O tipo da rodada sem nota, como as telas o veem; no `run.json` os dois são `duel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// O duelo de layout.
+    Duel,
+    /// O pedido livre.
+    Request,
+}
+
+impl Kind {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Duel => duel::NAME,
+            Self::Request => duel::REQUEST_NAME,
+        }
+    }
+
+    /// Se o andamento diz o agente de cada execução: no pedido livre as letras já aparecem durante a criação, e a lista
+    /// de quem trabalha diria de quem é cada uma.
+    pub(crate) const fn shows_agents(self) -> bool {
+        match self {
+            Self::Duel => true,
+            Self::Request => false,
+        }
+    }
+}
+
 /// O tipo como as telas o veem; nulo na rodada de testes.
-pub(crate) fn kind_of(run: &Value) -> Option<&'static str> {
-    is_duel(run).then(|| if run["duel"]["asks"][0]["request"].is_object() { duel::REQUEST_KIND } else { duel::KIND })
+pub(crate) fn kind_of(run: &Value) -> Option<Kind> {
+    is_duel(run).then(|| if run["duel"]["asks"][0]["request"].is_object() { Kind::Request } else { Kind::Duel })
 }
 
 /// As pastas da rodada pelo `run.json` dela; o gravado antes do campo `work_root` usa a raiz de agora.

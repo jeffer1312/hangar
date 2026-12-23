@@ -102,9 +102,11 @@ pub struct Answer {
     #[serde(deserialize_with = "lenient")] pub text: Option<String>,
     #[serde(deserialize_with = "lenient")] pub reason: Option<String>,
     #[serde(deserialize_with = "lenient")] pub competitor: Option<DuelAgent>,
-    #[serde(deserialize_with = "lenient")] pub usd: Option<f64>,
-    /// Parte do gasto não tem preço conhecido.
-    #[serde(deserialize_with = "truthy")] pub usd_partial: bool,
+}
+
+impl Answer {
+    /// Página pronta para abrir.
+    pub fn is_page(&self) -> bool { self.state == AnswerState::Done && self.kind == Some(AnswerKind::Page) }
 }
 
 /// `GET requests/{run_id}`: o pedido e as respostas. A escolha e o "Escolher de novo" respondem isto também.
@@ -130,7 +132,8 @@ impl Request {
     pub fn ready(&self) -> usize { self.answers.iter().filter(|a| a.state == AnswerState::Done).count() }
 
     /// As páginas prontas, na ordem das letras.
-    pub fn pages(&self) -> impl Iterator<Item = &Answer> { self.answers.iter().filter(|a| a.state == AnswerState::Done && a.kind == Some(AnswerKind::Page)) }}
+    pub fn pages(&self) -> impl Iterator<Item = &Answer> { self.answers.iter().filter(|a| a.is_page()) }
+}
 
 /// A conversa de quem fez a resposta, no formato do histórico de uma sessão.
 #[derive(Debug, Deserialize)]
@@ -158,7 +161,7 @@ impl Api {
 mod tests {
     use super::{Answer, AnswerKind, AnswerState, FileRef, PickChoice, Request, RequestChoice, RequestStage, RequestSummary, Step};
     use crate::api::Failure;
-    use crate::api::bench::{Draft, Event, Finished, Overview, RunState};
+    use crate::api::bench::{Draft, Event, Finished, Kind, Overview, RunState};
     use crate::api::bench_duel::Refusal;
     use serde_json::json;
 
@@ -175,7 +178,7 @@ mod tests {
     #[test]
     fn the_answers_bring_the_kind_and_after_the_pick_who_made_them() {
         let request: Request = serde_json::from_value(json!({"stage": "revealed", "pick": {"choice": "answer", "answer": "pg-2"}, "answers": [
-            {"id": "pg-1", "state": "done", "kind": "text", "text": "oi", "agent_s": 60.0, "competitor": {"id": "a", "name": "Um", "harness": "claude"}, "usd": 0.5},
+            {"id": "pg-1", "state": "done", "kind": "text", "text": "oi", "agent_s": 60.0, "competitor": {"id": "a", "name": "Um", "harness": "claude"}},
             {"id": "pg-2", "state": "done", "kind": "page"}, {"id": "pg-3", "state": "failed", "kind": "page", "reason": "answer_missing"}]})).unwrap();
         assert_eq!(request.ready(), 2, "a que falhou não está pronta");
         assert_eq!(request.pages().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["pg-2"], "a que falhou não tem página para abrir");
@@ -200,8 +203,8 @@ mod tests {
         let choice = RequestChoice { competitors: vec!["a".into()], text: "oi".into(), project: None, files: vec![FileRef { file: "f1".into(), name: "foto.png".into() }] };
         assert_eq!((draft.ask_request_id.as_str(), draft.new_request), ("q", Some(choice)));
         let event: Event = serde_json::from_value(json!({"active": {"run_id": "r1", "kind": "request"}, "finished": {"run_id": "r0", "kind": "request", "state": "done"}})).unwrap();
-        assert!(event.active.as_ref().is_some_and(|run| run.kind == "request" && !run.is_duel()));
-        assert_eq!(event.finished, Some(Finished { run_id: "r0".into(), kind: "request".into(), state: RunState::Done }));
+        assert!(event.active.as_ref().is_some_and(|run| run.kind == Kind::Request));
+        assert_eq!(event.finished, Some(Finished { run_id: "r0".into(), kind: Kind::Request, state: RunState::Done }));
     }
 
     #[test]

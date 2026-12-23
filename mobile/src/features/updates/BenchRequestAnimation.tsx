@@ -1,16 +1,14 @@
-import { useContext, useEffect, useRef, useState } from 'react';
-import { AppState, Text, View, useWindowDimensions } from 'react-native';
-import { useIsFocused } from 'expo-router';
-import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
+import { Text, View } from 'react-native';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Segmented } from '../config/Segmented';
 import { Button } from '../config/WhatsAppParts';
 import { DuelHeadline } from '../bench/DuelParts';
 import { AnswerCard, AnswerFoot, Letter, MadeBy, PromptBubble } from '../bench/RequestParts';
-import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
+import { useStageStill } from './useStageStill';
 
 type Side = 'a' | 'b';
 const CYCLE = 7;
@@ -42,22 +40,7 @@ function SampleAnswer({ side }: { side: Side }) {
 /** `fazer-um-pedido`: um pedido, uma resposta de cada agente em página ou em texto, a escolha às cegas e só então os nomes. */
 export function BenchRequestAnimation({ width }: { width: number }) {
   const { theme } = useUnistyles();
-  const reduced = useReducedMotion();
-  const paused = useContext(WorkingMarkPaused);
-  const stage = useRef<View>(null);
-  const window = useWindowDimensions();
-  const [visible, setVisible] = useState(false);
-  const focused = useIsFocused();
-  const [active, setActive] = useState(AppState.currentState === 'active');
-  useEffect(() => { const sub = AppState.addEventListener('change', (state) => setActive(state === 'active')); return () => sub.remove(); }, []);
-  useEffect(() => {
-    if (reduced || !focused || !active || paused) return;
-    const check = () => stage.current?.measureInWindow((_x, y, _w, height) => setVisible(height > 0 && y < window.height && y + height > 0));
-    check();
-    const timer = setInterval(check, 500);
-    return () => clearInterval(timer);
-  }, [reduced, focused, active, paused, window.height]);
-  const still = reduced || paused || !active || !focused || !visible;
+  const { stage, still } = useStageStill();
   const choosing = choosingAt(useScriptStep(STEPS, CYCLE, NAMES, still));
   const letter = choosing?.side.toUpperCase() ?? 'A';
   return <View ref={stage} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.stage, { width }]}>

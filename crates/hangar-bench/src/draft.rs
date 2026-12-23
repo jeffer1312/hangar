@@ -33,6 +33,17 @@ pub(crate) struct Draft {
     pub ask_request_id: String,
 }
 
+impl Draft {
+    /// O id do próximo começo de cada tipo de rodada.
+    pub(crate) fn request_ids(&self) -> [&String; 3] {
+        [&self.request_id, &self.duel_request_id, &self.ask_request_id]
+    }
+
+    fn request_ids_mut(&mut self) -> [&mut String; 3] {
+        [&mut self.request_id, &mut self.duel_request_id, &mut self.ask_request_id]
+    }
+}
+
 /// Corpo do `PUT /api/bench/draft`: a parte ausente fica como está; `null` a apaga.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,7 +131,7 @@ impl Drafts {
     pub(crate) fn get(&self) -> Result<Draft, String> {
         let _guard = self.guard();
         if let Some(mut draft) = self.read() {
-            let empty: Vec<&mut String> = [&mut draft.duel_request_id, &mut draft.ask_request_id].into_iter().filter(|id| id.is_empty()).collect();
+            let empty: Vec<&mut String> = draft.request_ids_mut().into_iter().filter(|id| id.is_empty()).collect();
             if !empty.is_empty() {
                 empty.into_iter().for_each(|id| *id = new_request_id());
                 self.write(&draft)?;
@@ -174,7 +185,7 @@ impl Drafts {
     pub(crate) fn rotate(&self, used: &str) -> Result<(), String> {
         let _guard = self.guard();
         let Some(mut draft) = self.read() else { return Ok(()) };
-        let Some(id) = [&mut draft.request_id, &mut draft.duel_request_id, &mut draft.ask_request_id].into_iter().find(|id| id.as_str() == used) else { return Ok(()) };
+        let Some(id) = draft.request_ids_mut().into_iter().find(|id| id.as_str() == used) else { return Ok(()) };
         *id = new_request_id();
         draft.revision += 1;
         self.write(&draft)

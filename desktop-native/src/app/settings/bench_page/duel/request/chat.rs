@@ -1,7 +1,7 @@
 //! A conversa de quem fez uma resposta, ao lado do pedido: só leitura, e já terminada, por isso lida uma vez só.
 use super::*;
 use super::done::{answer_name, names};
-use super::super::super::chat::{ASIDE_WIDTH, Piece, pieces, tools_line};
+use super::super::super::chat::{Piece, chat_panel, piece_view, pieces, prompt_fold};
 
 /// Trechos desenhados de início: a conversa se lê do começo, e o resto entra a pedido.
 const SHOWN: usize = 60;
@@ -41,7 +41,7 @@ impl AnswerChat {
 impl Hangar {
     pub(super) fn open_answer_chat(&mut self, answer: String, cx: &mut Context<Self>) {
         let ui = &mut self.settings_ui.bench.duel.request;
-        let (Some(api), Some(run)) = (self.api.clone(), ui.open.clone()) else { return };
+        let (Some(api), Some(run)) = (self.api.clone(), ui.ballot.open.clone()) else { return };
         let seq = ui.chat.show(answer.clone());
         run_no_window(&self.runtime, async move { api.request_chat(&run, &answer, TIMEOUT).await }, cx, move |this: &mut Self, result: Result<Vec<ChatEvent>, Failure>, cx| {
             this.settings_ui.bench.duel.request.chat.receive(seq, result.map_err(|error| request_failure(&error)));
@@ -73,35 +73,18 @@ impl Hangar {
         } else if events.is_empty() {
             body = body.child(note(tr("bench_request_chat_empty")));
         } else {
-            if let Some(prompt) = events.iter().find(|event| event.kind == "user_msg").and_then(|event| event.text.clone()) {
-                let open = chat.prompt_open;
-                body = body.child(div().flex().flex_col()
-                    .child(fold_row("bench-answer-chat-prompt", tr("bench_chat_prompt"), None, open).on_click(cx.listener(|this, _, _, cx| {
-                        let chat = &mut this.settings_ui.bench.duel.request.chat;
-                        chat.prompt_open = !chat.prompt_open;
-                        cx.notify();
-                    })))
-                    .when(open, |el| el.child(div().px(px(12.)).py(px(10.)).rounded(px(10.)).bg(theme::inset()).text_size(px(13.)).child(markdown_block("bench-answer-chat-prompt-text".into(), prompt)))));
-            }
             let shown = if chat.all { chat.pieces.len() } else { chat.pieces.len().min(SHOWN) };
-            for piece in &chat.pieces[..shown] {
-                body = body.child(match piece {
-                    Piece::Said(at) => div().text_size(px(13.5)).child(markdown_block(format!("bench-answer-chat-{}-{at}", answer.id), events[*at].text.clone().unwrap_or_default())),
-                    Piece::Tools(tools) => tools_line(events, tools),
-                });
-            }
+            let prefix = format!("bench-answer-chat-{}", answer.id);
+            body = body.children(prompt_fold("bench-answer-chat-prompt", events, None, chat.prompt_open, |this| {
+                let chat = &mut this.settings_ui.bench.duel.request.chat;
+                chat.prompt_open = !chat.prompt_open;
+            }, cx)).children(chat.pieces[..shown].iter().map(|piece| piece_view(&prefix, events, piece)));
             if shown < chat.pieces.len() {
                 body = body.child(div().flex().child(press("bench-answer-chat-more", Look::Plain).child(tr("show_more"))
                     .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.duel.request.chat.all = true; cx.notify(); }))));
             }
         }
-        let panel = div().relative().occlude().w(px(ASIDE_WIDTH)).max_w_full().flex_shrink_0().h_full().flex().flex_col().border_l_1().border_color(theme::border()).bg(theme::settings_panel())
-            .child(head)
-            .child(div().id("bench-answer-chat").flex_1().min_h_0().overflow_y_scroll().track_scroll(&chat.scroll).child(body))
-            .child(div().px(px(20.)).py(px(12.)).border_t_1().border_color(theme::border()).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("bench_request_chat_note")));
-        let dim = div().id("bench-answer-chat-dim").absolute().top_0().left_0().size_full().occlude().bg(gpui::black().opacity(0.45))
-            .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.duel.request.chat.close(); cx.notify(); }));
-        Some(div().absolute().top_0().left_0().size_full().flex().justify_end().child(dim).child(panel).into_any_element())
+        Some(chat_panel("bench-answer-chat", head, body, tr("bench_request_chat_note"), &chat.scroll, |this| { this.settings_ui.bench.duel.request.chat.close(); }, cx))
     }
 }
 

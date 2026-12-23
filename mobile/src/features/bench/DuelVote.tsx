@@ -4,18 +4,17 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useRouter } from 'expo-router';
 import {
-  benchDuelFailure, duelAskTitle, duelLastVoted, duelNext, fetchBenchDuelPage, getBenchDuel, newerBenchDuel, restartBenchDuel, revealBenchDuel,
+  benchDuelFailure, duelAskTitle, duelLastVoted, duelNext, fetchBenchDuelPage, getBenchDuel, restartBenchDuel, revealBenchDuel,
   undoBenchDuelVote, voteBenchDuel, type BenchDuel, type BenchDuelChoice, type BenchDuelMatch, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import { keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { Segmented } from '../config/Segmented';
 import { Button } from '../config/WhatsAppParts';
 import { MachineHelp } from '../machines/MachineRows';
 import { Icon } from '../../ui/Icon';
-import { useBenchFeed, useBenchFeedStale } from './benchFeed';
-import { Notice, Status, useBenchAction, useLoad } from './benchLoad';
+import { useBenchFeed } from './benchFeed';
+import { Notice, Status, useBallot } from './benchLoad';
 import { DuelPage, DuelThumb, type DuelDevice, type DuelPageLoad } from './DuelPage';
 import { DuelVoteButtons } from './DuelParts';
 import { DuelResult } from './DuelResult';
@@ -26,35 +25,19 @@ type Step = BenchDuelChoice | 'undo' | 'reveal' | 'restart';
 interface Shown { match: BenchDuelMatch; number: number; choice?: BenchDuelChoice }
 const MARK_MS = 420;
 const LETTERS = ['A', 'B', 'C', 'D'];
+const failure = (e: unknown) => {
+  const { text, duel } = benchDuelFailure(e);
+  return { text, ballot: duel };
+};
 
 /** Um duelo de layout, do primeiro voto ao resultado; a etapa é do servidor, e outro aparelho pode andar com ela. */
 export function BenchDuelView({ server, runId }: { server: Server; runId: string }) {
   const router = useRouter();
   const reduced = useReducedMotion();
   const feed = useBenchFeed(server.id);
-  const stale = useBenchFeedStale(server.id);
-  const actedKey = useKeptPage('bench', serverScope(server))(`duel:${runId}`);
-  const [acted] = useKept<BenchDuel | null>(actedKey, null);
-  const adopt = (next: BenchDuel) => keptSet<BenchDuel | null>(actedKey, (prev) => newerBenchDuel(prev, next), null);
-  const [step, act] = useBenchAction<Step>(server, `duel-step:${runId}`, () => reload(), {
-    failure: (e) => {
-      const failure = benchDuelFailure(e);
-      if (failure.duel) adopt(failure.duel);
-      return failure.text;
-    },
-    // A resposta já é o duelo depois da ação.
-    reloadOn: 'error',
-  });
-  const run = (name: Step, work: () => Promise<BenchDuel>) => void act(name, async () => adopt(await work()));
-  // O voto daqui também gera aviso: só a revisão que a resposta dele não trouxe manda reler.
-  const told = feed?.duel?.run_id === runId ? feed.duel.revision : 0;
-  const reread = useRef(0);
-  if (!step.busy && told > (acted?.revision ?? 0)) reread.current = told;
-  const ended = feed?.finished?.run_id === runId ? feed.finished.state : '';
   // Continuar no computador só muda a rodada ativa.
   const working = feed?.active?.run_id === runId ? feed.active.state : '';
-  const [load, reload] = useLoad<BenchDuel>(() => getBenchDuel(server, runId), `${server.id}|${server.baseUrl}|${runId}`,
-    { refresh: `${reread.current}|${working}|${ended}|${stale ? 'stale' : 'live'}`, failure: (e) => benchDuelFailure(e).text });
+  const { ballot: duel, load, reload, step, act: run } = useBallot<BenchDuel, Step>(server, runId, { name: 'duel', read: getBenchDuel, failure, refresh: working });
   const [marked, setMarked] = useState<Shown | null>(null);
   useEffect(() => {
     if (!marked?.choice) return;
@@ -62,7 +45,6 @@ export function BenchDuelView({ server, runId }: { server: Server; runId: string
     return () => clearTimeout(timer);
   }, [marked]);
 
-  const duel = newerBenchDuel(load.kind === 'ok' ? load.data : null, acted);
   if (!duel) return <Status load={load} retry={reload}>{() => null}</Status>;
 
   const vote = (shown: Shown, choice: BenchDuelChoice) => run(choice, async () => {

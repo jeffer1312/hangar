@@ -340,7 +340,7 @@ pub struct Finished {
     /// Por que parou, no texto do servidor.
     pub error: Option<String>,
     /// `duel` no duelo de layout, `request` no pedido livre; nulo na rodada de testes.
-    pub kind: Option<&'static str>,
+    pub kind: Option<record::Kind>,
     /// Conta os fins deste servidor: a mesma rodada interrompida duas vezes com o mesmo motivo ainda são dois avisos.
     pub serial: u64,
 }
@@ -363,7 +363,7 @@ impl Feed {
             "finished": self.finished.as_ref().map(|finished| {
                 let mut end = json!({"run_id": finished.run_id, "state": finished.state});
                 if let Some(kind) = finished.kind {
-                    end["kind"] = kind.into();
+                    end["kind"] = json!(kind);
                 }
                 end
             }),
@@ -794,7 +794,7 @@ impl Service {
 
     /// Reserva a rodada que `select` monta e a põe para andar. `select` lê o disco: roda fora do laço do servidor, e só
     /// quando nenhuma outra anda.
-    pub(crate) async fn reserve<F>(self: Arc<Self>, request_id: String, kind: Option<&'static str>, select: F) -> Result<String, ServiceError>
+    pub(crate) async fn reserve<F>(self: Arc<Self>, request_id: String, kind: Option<record::Kind>, select: F) -> Result<String, ServiceError>
     where
         F: FnOnce(&Self) -> Result<(NewRun, Selection, Estimate), ServiceError> + Send + 'static,
     {
@@ -1366,8 +1366,8 @@ impl Service {
             let saved = read_state(&self.root, run_id);
             if let Ok(loaded) = view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &pricing) {
                 match loaded.summary.kind {
-                    Some(duel::REQUEST_KIND) => requests.push(duel::request::brief(&self.root, &loaded)),
-                    Some(_) => duels.push(duel::store::brief(&self.root, &loaded)),
+                    Some(record::Kind::Request) => requests.push(duel::request::brief(&self.root, &loaded)),
+                    Some(record::Kind::Duel) => duels.push(duel::store::brief(&self.root, &loaded)),
                     None => {}
                 }
                 files.push(loaded.run);
@@ -1518,7 +1518,7 @@ impl Service {
     fn fresh_draft(&self) -> Result<draft::Draft, ServiceError> {
         let draft = self.drafts.get().map_err(ServiceError::Io)?;
         let taken: BTreeSet<String> = view::run_ids(&self.root).iter().filter_map(|run_id| read_state(&self.root, run_id)?.request_id).collect();
-        let used: Vec<String> = [draft.request_id.clone(), draft.duel_request_id.clone(), draft.ask_request_id.clone()].into_iter().filter(|id| taken.contains(id)).collect();
+        let used: Vec<String> = draft.request_ids().into_iter().filter(|id| taken.contains(*id)).cloned().collect();
         if used.is_empty() {
             return Ok(draft);
         }

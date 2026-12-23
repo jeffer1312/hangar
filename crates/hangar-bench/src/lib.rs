@@ -65,6 +65,7 @@ pub use draft::DraftUpdate;
 pub use duel::DuelRequest;
 pub use generate::write::CaseRequest;
 pub use newrun::EstimateRequest;
+pub use record::Kind;
 pub use roster::{NewCompetitor, VariantRequest};
 pub use service::{Feed, Finished, Phase, Service, ServiceError, StartRequest};
 pub use suite::Harness;

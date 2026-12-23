@@ -115,10 +115,9 @@ impl Hangar {
         let page = &self.settings_ui.bench;
         let busy = page.action.loading;
         let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
-        let (id, kind, duel) = (run.run_id.clone(), Kind::of(run), run.is_duel());
+        let duel = run.kind == Kind::Duel;
         let stopping = run.state == RunState::Stopping;
-        let stop = Button::new("bench-stop").danger().outline().icon(IconName::CircleStop).label(tr(if stopping { "bench_live_stopping_button" } else { "bench_stop" })).disabled(busy || stopping)
-            .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(id.clone(), kind, window, cx)));
+        let stop = self.bench_stop_button("bench-stop", run.run_id.clone(), run.kind, stopping, cx);
         let title = agents.0.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(" × ");
         // No duelo as páginas são às cegas e sem gasto nem prazo na tela: quem decide é o voto.
         let (suite, amount) = if duel { (String::new(), asks_count(run.cases as usize)) } else { (run.suite_name.clone(), tasks(run.cases)) };
@@ -157,6 +156,12 @@ impl Hangar {
             .child(self.bench_live_tasks(run, detail, agents, now, cx)).into_any_element()
     }
 
+    /// O Parar, com confirmação; apertado, espera a rodada parar.
+    pub(super) fn bench_stop_button(&self, id: &'static str, run_id: String, kind: Kind, stopping: bool, cx: &mut Context<Self>) -> Button {
+        Button::new(id).danger().outline().icon(IconName::CircleStop).label(tr(if stopping { "bench_live_stopping_button" } else { "bench_stop" })).disabled(self.settings_ui.bench.action.loading || stopping)
+            .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(run_id.clone(), kind, window, cx)))
+    }
+
     /// Quem não conseguiu iniciar, com as duas saídas; vale também na interrompida, quando só sobraram pausados.
     pub(super) fn bench_paused_alerts(&self, run: &RunSummary, agents: &Agents, cx: &mut Context<Self>) -> Vec<Div> {
         let busy = self.settings_ui.bench.action.loading;
@@ -174,7 +179,7 @@ impl Hangar {
                 .child(chrome::small_icon(IconName::TriangleAlert, 18., color))
                 .child(div().flex_1().min_w(px(260.)).flex().flex_col().gap(px(3.))
                     .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_paused_title").replace("{nome}", &agents.name(&paused.competitor))))
-                    .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(format!("{} {}", paused_reason(paused), Kind::of(run).text("bench_paused_note", "bench_duel_paused_note", "bench_request_paused_note")))))
+                    .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(format!("{} {}", paused_reason(paused), run.kind.text("bench_paused_note", "bench_duel_paused_note", "bench_request_paused_note")))))
                 .when(others, |el| el.child(button("drop", false, cx)))
                 // Parada pelo teto, só o Continuar com teto novo a faz andar.
                 .when(!run.capped, |el| el.child(button("retry", true, cx)))
@@ -186,7 +191,7 @@ impl Hangar {
         let paused = run.paused.iter().any(|p| p.competitor == agent.id);
         let working = run.running.iter().find(|r| r.competitor == agent.id);
         let waiting = detail.is_none_or(|d| d.execs.iter().any(|e| e.competitor == agent.id && e.state == ExecState::Queue));
-        let duel = run.is_duel();
+        let duel = run.kind == Kind::Duel;
         let sub = match working {
             _ if paused => tr("bench_live_paused"),
             Some(r) if duel => ask_title(&r.case, detail.and_then(|d| d.cases.iter().find(|info| info.case == r.case)).map_or("", |info| info.title.as_str())),
@@ -228,7 +233,7 @@ impl Hangar {
         let busy = page.action.loading;
         let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
         let cap_error = page.cap_error.clone().filter(|_| cap.is_some());
-        let (id, kind, spent) = (run.run_id.clone(), Kind::of(run), run.cost_usd);
+        let (id, kind, spent) = (run.run_id.clone(), run.kind, run.cost_usd);
         let typed = cap.clone();
         // O teto é lido no clique: digitar no campo não redesenha a página.
         let resume = Button::new("bench-continue").primary().icon(IconName::Play).label(tr("bench_continue")).disabled(busy)
@@ -280,7 +285,7 @@ impl Hangar {
     }
 
     pub(super) fn bench_live_tasks(&self, run: &RunSummary, detail: Option<&RunDetail>, agents: &Agents, now: f64, cx: &mut Context<Self>) -> Div {
-        let duel = run.is_duel();
+        let duel = run.kind == Kind::Duel;
         let part = div().flex().flex_col().gap(px(12.)).child(if duel { section(tr("bench_duel_asks"), None) } else { section(tr("bench_tab_cases"), Some(tr("bench_live_tasks_sub"))) });
         let Some(detail) = detail else {
             let run = &self.settings_ui.bench.run;

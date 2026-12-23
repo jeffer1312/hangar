@@ -367,7 +367,7 @@ it('escolher revela quem fez, com o motivo da que falhou, a conversa e o texto p
   await press(letter('B'));
   await until(() => expect(button(m.native_bench_request_download())).toBeTruthy());
   await press(letter('C'));
-  await until(() => expect(text()).toContain(m.bench_request_reason_missing()));
+  await until(() => expect(text()).toContain(m.native_bench_duel_reason_answer()));
   await press(m.native_bench_request_another());
   expect(nav.replace).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa', view: 'requests' } });
 });
@@ -388,7 +388,7 @@ it('sem nenhuma pronta, avisa e só deixa ver o que houve', async () => {
   await until(() => expect(text()).toContain(m.native_bench_request_nothing()));
   expect(button(m.native_bench_duel_tie())).toBeUndefined();
   await press(m.native_bench_request_see_why());
-  await until(() => expect(text()).toContain(m.bench_request_reason_missing()));
+  await until(() => expect(text()).toContain(m.native_bench_duel_reason_answer()));
   expect(calls('POST', `${REQUEST}/pick`).map((x) => x.body)).toEqual([{ choice: 'none' }]);
   expect(text()).toContain(m.native_bench_request_not_counts());
 });

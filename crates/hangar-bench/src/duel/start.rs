@@ -6,11 +6,12 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use super::asks::{self, Ask};
-use super::{KIND, suite_in};
+use super::suite_in;
 use crate::cli::pick_competitors;
 use crate::driver::{self, BenchEnv};
 use crate::estimate::Estimate;
 use crate::newrun;
+use crate::record::Kind;
 use crate::service::{Service, ServiceError, check_request_id};
 use crate::start::{NewRun, Selection};
 
@@ -38,7 +39,7 @@ impl Service {
         // Numa tarefa solta, pelo mesmo motivo do `start`.
         let me = self.clone();
         let request_id = request.request_id.clone();
-        tokio::spawn(async move { me.reserve(request_id, Some(KIND), move |me| select(&me.root, &request)).await })
+        tokio::spawn(async move { me.reserve(request_id, Some(Kind::Duel), move |me| select(&me.root, &request)).await })
             .await
             .map_err(|error| ServiceError::Io(error.to_string()))?
     }
@@ -191,7 +192,7 @@ pub(super) mod tests {
         let service = bed.service();
         let run_id = service.start_duel(request("r", &["duel-sales", asks::OWN])).await.unwrap();
         let end = finished(&service, &run_id, Phase::Done).await;
-        assert_eq!((end.kind, end.headline, end.error), (Some(KIND), None, None));
+        assert_eq!((end.kind, end.headline, end.error), (Some(Kind::Duel), None, None));
 
         for ask in ["duel-sales", asks::OWN] {
             let found: Vec<(Value, Value, bool)> = ["a", "b", "c", "d"]
@@ -227,7 +228,7 @@ pub(super) mod tests {
         let service = bed.service();
         let (run_id, feed) = bed.three_done(&service).await;
         for (place, summary) in [("overview", &service.overview()["active"]), ("evento", &feed.event["active"]), ("rodada", &service.run(&run_id).unwrap()["summary"])] {
-            assert_eq!((&summary["kind"], &summary["done"], &summary["total"], &summary["failed"]), (&json!(KIND), &json!(3), &json!(4), &json!(0)), "{place}: {summary}");
+            assert_eq!((&summary["kind"], &summary["done"], &summary["total"], &summary["failed"]), (&json!(Kind::Duel), &json!(3), &json!(4), &json!(0)), "{place}: {summary}");
             let running = &summary["running"][0];
             assert_eq!((&running["session"], &running["since_ts"], &summary["cost_usd"], &summary["verdict"]), (&Value::Null, &Value::Null, &Value::Null, &Value::Null), "{place}: {summary}");
             assert!(!summary.to_string().contains("bench-"), "{place}: nenhum nome de sessão: {summary}");

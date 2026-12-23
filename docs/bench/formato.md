@@ -537,7 +537,7 @@ pedido some da lista.
 - `state` da resposta: `queue`, `working`, `done` ou `failed`. `step`, só enquanto trabalha: `answer`, ou `page` quando a
   página já existe na cópia. `since_ts` e `agent_s` só saem durante a criação e depois da revelação.
 - `kind` (`page` ou `text`) e `text` só saem com todas prontas. `reason`, `competitor`, `usd` e `usd_partial` só depois da
-  escolha; os motivos são os do duelo e `answer_missing`.
+  escolha; `competitor` tem o formato do duelo, e os motivos são os dele e `answer_missing`.
 - `pick`: `{choice, answer}`.
 
 `overview.requests` lista os pedidos, do mais novo ao mais velho: `run_id`, `created_ts`, `phase`, `stage`, `title` (a primeira

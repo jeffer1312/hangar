@@ -73,6 +73,12 @@ export function Track({ value, color, label, max, now }: { value: number; color:
 
 const NO_EXECS: BenchExec[] = [];
 
+const SUBJECT: Record<NonNullable<BenchRunSummary['kind']> | 'run', (run: BenchRunSummary) => string[]> = {
+  run: (run) => [run.suite_name, benchTasks(run.cases)],
+  duel: (run) => [m.native_bench_tab_duel(), benchDuelAsks(run.cases)],
+  request: () => [m.native_bench_request_title()],
+};
+
 /** A comparação em andamento. `footer`: o Parar da página. */
 export function LiveCard({ run, execs = NO_EXECS, footer }: { run: BenchRunSummary; execs?: BenchExec[]; footer?: ReactNode }) {
   const c = useSettingsColors();
@@ -89,7 +95,7 @@ export function LiveCard({ run, execs = NO_EXECS, footer }: { run: BenchRunSumma
         <Text style={[styles.strong, { color: c.text }]}>{names(run) || run.suite_name}</Text>
         <Text style={[styles.pill, { color: tone, borderColor: withAlpha(tone, 0.5) }]}>{running ? m.bench_mobile_running() : m.bench_mobile_stopping()}</Text>
       </View>
-      <Text style={[styles.small, { color: c.muted }]}>{[...(run.kind === 'duel' ? [m.native_bench_tab_duel(), benchDuelAsks(run.cases)] : run.kind === 'request' ? [m.native_bench_request_title()] : [run.suite_name, benchTasks(run.cases)]), m.bench_mobile_started({ quando: benchWhen(run.created_ts) })].join(' · ')}</Text>
+      <Text style={[styles.small, { color: c.muted }]}>{[...SUBJECT[run.kind ?? 'run'](run), m.bench_mobile_started({ quando: benchWhen(run.created_ts) })].join(' · ')}</Text>
       <Track value={live.progress} color={tone} label={live.ready} max={live.total} now={live.done} />
       <Text style={[styles.strong, { color: c.text }]}>{live.ready}</Text>
       {numbers ? <Text style={[styles.small, { color: c.muted }]}>{numbers}</Text> : null}

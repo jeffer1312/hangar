@@ -184,7 +184,8 @@ fn resume_repos(root: &Path, suite: &Path, saved: &[(String, PathBuf)], extra: &
     resolve_repos(&given.into_iter().collect::<Vec<_>>(), cases)
 }
 
-/// Clones de `--repo`, absolutos; todo repositório dos casos precisa de um.
+/// Clones de `--repo`, absolutos; todo repositório dos casos precisa de um. O duelo e o pedido livre sem projeto não têm
+/// repositório.
 pub(crate) fn resolve_repos(given: &[(String, PathBuf)], cases: &[Case]) -> Result<Vec<(String, PathBuf)>, String> {
     let resolve = |name: &str, clone: &Path| {
         let path = canonical(clone).map_err(|_| format!("a pasta do repositório {name:?} não existe: {}", clone.display()))?;
@@ -192,7 +193,7 @@ pub(crate) fn resolve_repos(given: &[(String, PathBuf)], cases: &[Case]) -> Resu
         Ok::<_, String>(path)
     };
     let repos: Vec<(String, PathBuf)> = given.iter().map(|(name, clone)| Ok((name.clone(), resolve(name, clone)?))).collect::<Result<_, String>>()?;
-    for case in cases {
+    for case in cases.iter().filter(|case| !case.repo.is_empty()) {
         if !repos.iter().any(|(name, _)| *name == case.repo) {
             return Err(ExecError::MissingRepo { repo: case.repo.clone() }.to_string());
         }
@@ -381,13 +382,8 @@ pub(crate) async fn resume<D: Driver>(
     let paths = RunPaths { root, run_id: run_id.to_owned(), work_root };
     let (suite, cases, repos) = if let Some(asks) = &saved.duel {
         let cases: Vec<Case> = asks.iter().map(asks::case_of).collect();
-        // Só o pedido livre num projeto tem repositório.
-        let repos = if saved.repos.is_empty() {
-            Vec::new()
-        } else {
-            let (saved, wanted) = (saved.repos.clone(), cases.clone());
-            tokio::task::spawn_blocking(move || resolve_repos(&saved, &wanted)).await.map_err(|error| error.to_string())??
-        };
+        let (saved, wanted) = (saved.repos.clone(), cases.clone());
+        let repos = tokio::task::spawn_blocking(move || resolve_repos(&saved, &wanted)).await.map_err(|error| error.to_string())??;
         (duel::suite_in(paths.run_dir()), cases, repos)
     } else {
         let suite = Suite::load(&saved.suite_path).map_err(|error| error.to_string())?;

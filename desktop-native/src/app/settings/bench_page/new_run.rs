@@ -9,6 +9,7 @@ use crate::api::bench::{CompetitorEntry, CompetitorList, Draft, Estimate, Estima
 use crate::api::bench_duel::{Ask, DuelChoice};
 use crate::api::bench_request::{self, RequestChoice};
 use gpui_kit::component::checkbox::Checkbox;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -25,21 +26,28 @@ pub(super) const ASIDE_WIDTH: f32 = 312.;
 /// Quantos pedidos prontos o Novo duelo traz marcados.
 const DEFAULT_ASKS: usize = 5;
 
+/// Uma das escolhas do rascunho: a da tela (sem mudança daqui, a do servidor) e se falta gravá-la.
+#[derive(Default)]
+struct Pending<T> { value: Option<T>, dirty: bool }
+
+impl<T: Clone + Serialize> Pending<T> {
+    fn receive(&mut self, stored: &Option<T>) { if !self.dirty { self.value = stored.clone(); } }
+
+    fn set(&mut self, value: T) { *self = Self { value: Some(value), dirty: true }; }
+
+    fn write(&self, key: &str, body: &mut Value) { if self.dirty { body[key] = json!(self.value); } }
+}
+
 /// O estado da aba; o que vale está no servidor, aqui fica a cópia da tela e as esperas.
 #[derive(Default)]
 pub(in crate::app) struct NewRunUi {
     pub(super) draft: Remote<Draft>,
     draft_for: Option<u64>,
-    /// A escolha da tela; sem mudança daqui, a do rascunho.
-    choice: Option<NewRunChoice>,
-    /// Mudança ainda não gravada no servidor.
-    dirty: bool,
+    choice: Pending<NewRunChoice>,
     /// A escolha do Novo duelo mora no mesmo rascunho: uma gravação só, sem uma aba dar conflito na outra.
-    duel: Option<DuelChoice>,
-    duel_dirty: bool,
+    duel: Pending<DuelChoice>,
     /// E a do "Fazer um pedido" também.
-    request: Option<RequestChoice>,
-    request_dirty: bool,
+    request: Pending<RequestChoice>,
     save_seq: u64,
     saving: bool,
     /// A última gravação falhou; a escolha continua na tela e vai na próxima mudança.
@@ -137,15 +145,15 @@ impl NewRunUi {
         if older_draft(&mut self.draft, seq, &result) { return false; }
         if !self.draft.finish(seq, result) { return false; }
         let Some(draft) = self.draft.ok() else { return false };
-        if !self.dirty { self.choice = draft.new_run.clone(); }
-        if !self.duel_dirty { self.duel = draft.new_duel.clone(); }
-        if !self.request_dirty { self.request = draft.new_request.clone(); }
+        self.choice.receive(&draft.new_run);
+        self.duel.receive(&draft.new_duel);
+        self.request.receive(&draft.new_request);
         self.changed()
     }
 
     /// A escolha mostrada: a da tela, a do rascunho ou a padrão.
     pub(super) fn current(&self, overview: Option<&Overview>) -> Option<NewRunChoice> {
-        let base = self.choice.clone().or_else(|| default_choice(overview?))?;
+        let base = self.choice.value.clone().or_else(|| default_choice(overview?))?;
         Some(complete(base, overview))
     }
 
@@ -153,8 +161,7 @@ impl NewRunUi {
     pub(super) fn edit(&mut self, overview: Option<&Overview>, change: impl FnOnce(&mut NewRunChoice)) -> Option<u64> {
         let mut choice = self.current(overview)?;
         change(&mut choice);
-        self.choice = Some(choice);
-        self.dirty = true;
+        self.choice.set(choice);
         self.save_seq += 1;
         Some(self.save_seq)
     }
@@ -162,7 +169,7 @@ impl NewRunUi {
     /// A escolha do Novo duelo; sem rascunho dela, os agentes da Nova comparação, completados até quatro com os outros da
     /// bancada, e os primeiros pedidos.
     pub(super) fn current_duel(&self, overview: Option<&Overview>, asks: &[Ask]) -> DuelChoice {
-        if let Some(choice) = &self.duel {
+        if let Some(choice) = &self.duel.value {
             let mut choice = choice.clone();
             // O agente apagado da bancada deixa a vaga aberta: no duelo não há como tirar o cartão dele.
             choice.competitors.retain(|id| !self.gone(id));
@@ -184,7 +191,7 @@ impl NewRunUi {
 
     /// A escolha do "Fazer um pedido"; sem agentes no rascunho dela, os mesmos do Novo duelo de fábrica.
     pub(super) fn current_request(&self, overview: Option<&Overview>) -> RequestChoice {
-        let mut choice = self.request.clone().unwrap_or_default();
+        let mut choice = self.request.value.clone().unwrap_or_default();
         choice.competitors.retain(|id| !self.gone(id));
         choice.competitors.truncate(bench_request::MAX_AGENTS);
         if choice.competitors.is_empty() { choice.competitors = self.default_agents(overview); }
@@ -195,8 +202,7 @@ impl NewRunUi {
     pub(super) fn edit_request(&mut self, overview: Option<&Overview>, change: impl FnOnce(&mut RequestChoice)) -> u64 {
         let mut choice = self.current_request(overview);
         change(&mut choice);
-        self.request = Some(choice);
-        self.request_dirty = true;
+        self.request.set(choice);
         self.save_seq += 1;
         self.save_seq
     }
@@ -205,8 +211,7 @@ impl NewRunUi {
     pub(super) fn edit_duel(&mut self, overview: Option<&Overview>, asks: &[Ask], change: impl FnOnce(&mut DuelChoice)) -> u64 {
         let mut choice = self.current_duel(overview, asks);
         change(&mut choice);
-        self.duel = Some(choice);
-        self.duel_dirty = true;
+        self.duel.set(choice);
         self.save_seq += 1;
         self.save_seq
     }
@@ -229,7 +234,7 @@ impl NewRunUi {
     /// A última gravação falhou, em palavras.
     pub(super) fn save_failure(&self) -> Option<String> { self.save_error.clone().map(|e| tr("bench_new_save_failed").replace("{erro}", &e)) }
 
-    fn changed(&self) -> bool { self.dirty || self.duel_dirty || self.request_dirty }
+    fn changed(&self) -> bool { self.choice.dirty || self.duel.dirty || self.request.dirty }
 
     /// A escolha da tela ainda não está no servidor.
     pub(super) fn unsaved(&self) -> bool { self.changed() || self.saving }
@@ -238,9 +243,9 @@ impl NewRunUi {
     pub(super) fn save_body(&self) -> Option<Value> {
         let draft = self.draft.ok().filter(|_| self.changed())?;
         let mut body = json!({"expected_revision": draft.revision});
-        if self.dirty { body["new_run"] = json!(self.choice); }
-        if self.duel_dirty { body["new_duel"] = json!(self.duel); }
-        if self.request_dirty { body["new_request"] = json!(self.request); }
+        self.choice.write("new_run", &mut body);
+        self.duel.write("new_duel", &mut body);
+        self.request.write("new_request", &mut body);
         Some(body)
     }
 
@@ -248,7 +253,7 @@ impl NewRunUi {
     pub(super) fn saved(&mut self, seq: u64, draft: Draft) {
         install_draft(&mut self.draft, draft);
         self.save_error = None;
-        if seq == self.save_seq { (self.dirty, self.duel_dirty, self.request_dirty) = (false, false, false); }
+        if seq == self.save_seq { (self.choice.dirty, self.duel.dirty, self.request.dirty) = (false, false, false); }
     }
 
     /// Troca a escolha pelo que a entrada de fora pediu e marca para gravar; nunca começa nada.
@@ -259,8 +264,7 @@ impl NewRunUi {
         (choice.category, choice.repeat, choice.holdout) = ("all".into(), 1, false);
         if let Some(competitors) = fill.competitors { choice.competitors = competitors; }
         if let Some(env) = fill.env.filter(|env| ENVS.contains(&env.as_str())) { choice.env = env; }
-        self.choice = Some(complete(choice, overview));
-        self.dirty = true;
+        self.choice.set(complete(choice, overview));
         self.save_seq += 1;
         self.save_seq
     }
@@ -972,10 +976,10 @@ mod tests {
             let saving = page.edit(Some(&overview()), |c| c.repeat = 3).unwrap();
             let reread = page.draft.start();
             if save_first { page.saved(saving, draft(4, "req-1", None)); }
-            assert!(!page.receive_draft(reread, Ok(draft(5, "req-2", None))) || page.dirty);
+            assert!(!page.receive_draft(reread, Ok(draft(5, "req-2", None))) || page.choice.dirty);
             if !save_first { page.saved(saving, draft(4, "req-1", None)); }
             assert_eq!(page.draft.ok().map(|d| (d.revision, d.request_id.as_str())), Some((5, "req-2")), "gravação primeiro: {save_first}");
-            assert!(!page.dirty, "a edição gravada conta como gravada");
+            assert!(!page.choice.dirty, "a edição gravada conta como gravada");
         }
     }
 

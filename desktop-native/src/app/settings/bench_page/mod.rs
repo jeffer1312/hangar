@@ -18,7 +18,7 @@ use super::*;
 use super::super::device::Remote;
 use super::page_kit::{Look, Toast, page_head, press};
 use crate::api::dto::SessionInfo;
-use crate::api::bench::{Draft, Event, ExecDetail, Overview, RunDetail, RunSummary};
+use crate::api::bench::{Draft, Event, ExecDetail, Kind, Overview, RunDetail, RunSummary};
 use gpui_kit::base::Button as Press;
 use result::Category;
 use runs::Side;
@@ -28,21 +28,13 @@ const TIMEOUT: u64 = 20;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab { #[default] NewRun, Runs, Duel, Cases }
 
-/// O que a rodada faz: cada tipo tem a sua tela e as suas frases.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind { Run, Duel, Request }
-
 impl Kind {
-    pub(super) fn of(run: &RunSummary) -> Self { Self::named(&run.kind) }
-
-    fn named(kind: &str) -> Self { match kind { "duel" => Kind::Duel, "request" => Kind::Request, _ => Kind::Run } }
-
     /// O texto deste tipo entre os três.
     pub(super) fn text(self, run: &str, duel: &str, request: &str) -> String { tr(match self { Kind::Run => run, Kind::Duel => duel, Kind::Request => request }) }
 }
 
 /// Por que não dá para começar outra agora.
-fn one_at_a_time(run: &RunSummary) -> String { Kind::of(run).text("bench_new_one_at_a_time", "bench_duel_one_at_a_time", "bench_request_one_at_a_time") }
+fn one_at_a_time(run: &RunSummary) -> String { run.kind.text("bench_new_one_at_a_time", "bench_duel_one_at_a_time", "bench_request_one_at_a_time") }
 
 /// O que a aba Comparações mostra: a lista ou a comparação aberta.
 #[derive(Debug, PartialEq)]
@@ -134,7 +126,7 @@ impl PageUi {
         if !self.landing { return; }
         let settled = !self.overview.loading && self.overview.ok().is_some();
         let waiting = self.overview.ok().filter(|_| settled).and_then(|o| o.interrupted.as_ref());
-        match self.pill(server).or(waiting).map(|run| (run.run_id.clone(), Kind::of(run))) {
+        match self.pill(server).or(waiting).map(|run| (run.run_id.clone(), run.kind)) {
             Some((id, Kind::Request)) => self.open_request(Some(id)),
             Some((id, Kind::Duel)) => self.open_duel(Some(id)),
             Some((id, Kind::Run)) => self.open(Some(id)),
@@ -250,11 +242,11 @@ impl PageUi {
 
     pub(super) fn shown(&self, server: &str) -> Shown<'_> {
         // O duelo e o pedido têm a aba deles.
-        let active = self.live.get(server).filter(|run| Kind::of(run) == Kind::Run);
+        let active = self.live.get(server).filter(|run| run.kind == Kind::Run);
         let overview = self.overview.ok();
         if let Some(id) = &self.open_run {
             if let Some(active) = active.filter(|a| &a.run_id == id) { return Shown::Live(active); }
-            let read = overview.and_then(|o| o.runs.iter().chain(o.interrupted.as_ref()).find(|r| &r.run_id == id && Kind::of(r) == Kind::Run));
+            let read = overview.and_then(|o| o.runs.iter().chain(o.interrupted.as_ref()).find(|r| &r.run_id == id && r.kind == Kind::Run));
             if let Some(run) = read { return Shown::Done(run); }
             // Acabou de começar ou de terminar: a leitura nova ainda vai trazê-la.
             if self.overview.loading { return Shown::Loading; }
@@ -334,7 +326,7 @@ pub(crate) fn pill_view(run: &RunSummary) -> Button {
     let interrupted = run.state == crate::api::bench::RunState::Interrupted;
     // O que conta como pronto muda: tarefas numa comparação, páginas num duelo, respostas num pedido.
     let (done, total) = (run.done.to_string(), run.total.to_string());
-    let aria = Kind::of(run).text("bench_pill_aria", "bench_duel_pill_aria", "bench_request_pill_aria").replace("{feitas}", &done).replace("{n}", &done).replace("{total}", &total);
+    let aria = run.kind.text("bench_pill_aria", "bench_duel_pill_aria", "bench_request_pill_aria").replace("{feitas}", &done).replace("{n}", &done).replace("{total}", &total);
     let label = if interrupted { tr("bench_pill_interrupted") } else { tr("bench_pill_running") };
     let count = format!("{}/{}", run.done, run.total);
     let progress = if run.total == 0 { 0. } else { run.done as f32 * 100. / run.total as f32 };
@@ -498,7 +490,7 @@ impl Hangar {
         if let Some(finished) = outcome.notify {
             let title = format!("Hangar · {}", tr("settings_page_bench"));
             use crate::api::bench::RunState;
-            let kind = Kind::named(&finished.kind);
+            let kind = finished.kind;
             let body = match finished.state {
                 RunState::Stopped => kind.text("bench_notify_stopped", "bench_duel_notify_stopped", "bench_request_notify_stopped"),
                 RunState::Interrupted => kind.text("bench_notify_interrupted", "bench_duel_notify_interrupted", "bench_request_notify_interrupted"),
@@ -516,7 +508,7 @@ impl Hangar {
             page.run_for = None;
             let live = page.live.get(server);
             stale |= live.is_none();
-            if live.is_none_or(|run| Kind::of(run) != Kind::Run) { page.duel.run_moved(); }
+            if live.is_none_or(|run| run.kind != Kind::Run) { page.duel.run_moved(); }
         }
         if here && stale { self.load_bench_overview(cx); }
         // A bancada que passa a ter uso aparece na barra e na busca das Configurações.
@@ -539,7 +531,7 @@ impl Hangar {
         self.bench_state_from_env(cx);
         let tab = self.settings_ui.bench.tab;
         if tab != Tab::Duel { self.bench_page_left(cx); }
-        let running = self.settings_ui.bench.pill(&server).map(Kind::of);
+        let running = self.settings_ui.bench.pill(&server).map(|run| run.kind);
         self.bench_cases_ensure_list(cx);
         let badge = self.settings_ui.bench.cases_badge();
         let head = page_head(Page::Bench.seal(HERO_SEAL), tr("settings_page_bench"),
@@ -841,12 +833,12 @@ mod tests {
     /// O duelo que anda aparece na pílula e na aba dele, nunca na lista de comparações; o fim dele avisa como duelo.
     #[test]
     fn a_running_duel_stays_out_of_the_comparisons() {
-        let duel = |state| RunSummary { kind: "duel".into(), ..run("d1", state, 1) };
+        let duel = |state| RunSummary { kind: super::Kind::Duel, ..run("d1", state, 1) };
         let mut page = PageUi::default();
         let seq = page.overview.start();
         page.receive_overview("pc", seq, Ok(Overview { active: Some(duel(RunState::Running)), ..Default::default() }));
-        assert_eq!((page.pill("pc").map(RunSummary::is_duel), page.shown("pc")), (Some(true), Shown::Empty));
-        let finished = Finished { run_id: "d1".into(), kind: "duel".into(), state: RunState::Done };
+        assert_eq!((page.pill("pc").map(|run| run.kind), page.shown("pc")), (Some(super::Kind::Duel), Shown::Empty));
+        let finished = Finished { run_id: "d1".into(), kind: super::Kind::Duel, state: RunState::Done };
         let end = page.receive_event("pc", Event { available: true, finished: Some(finished.clone()), ..Default::default() });
         assert_eq!(end.notify, Some(finished));
         page.opened();
@@ -859,7 +851,7 @@ mod tests {
     /// O pedido livre anda na aba do duelo, fora da lista de comparações, e ao abrir a página é a ele que ela vai.
     #[test]
     fn a_running_request_opens_on_the_duel_tab_and_not_among_the_comparisons() {
-        let request = |state| RunSummary { kind: "request".into(), ..run("q1", state, 1) };
+        let request = |state| RunSummary { kind: super::Kind::Request, ..run("q1", state, 1) };
         let mut page = PageUi::default();
         page.opened();
         page.receive_event("pc", Event { available: true, active: Some(request(RunState::Running)), ..Default::default() });
@@ -868,18 +860,19 @@ mod tests {
         let seq = page.overview.start();
         page.receive_overview("pc", seq, Ok(Overview { active: Some(request(RunState::Running)), ..Default::default() }));
         assert_eq!(page.shown("pc"), Shown::Empty);
-        let end = page.receive_event("pc", Event { available: true, finished: Some(Finished { run_id: "q1".into(), kind: "request".into(), state: RunState::Done }), ..Default::default() });
-        assert_eq!(end.notify.map(|f| super::Kind::named(&f.kind)), Some(super::Kind::Request));
+        let end = page.receive_event("pc", Event { available: true, finished: Some(Finished { run_id: "q1".into(), kind: super::Kind::Request, state: RunState::Done }), ..Default::default() });
+        assert_eq!(end.notify.map(|f| f.kind), Some(super::Kind::Request));
     }
 
     /// Cada tipo de rodada fala do que faz; um que este app não conhece fala como comparação.
     #[test]
     fn each_kind_of_run_has_its_own_words() {
         use super::Kind;
-        assert_eq!(["run", "duel", "request", "novo"].map(Kind::named), [Kind::Run, Kind::Duel, Kind::Request, Kind::Run]);
-        let busy = |kind: &str| super::one_at_a_time(&RunSummary { kind: kind.into(), ..Default::default() });
-        assert_eq!(busy("request"), crate::i18n::tr("bench_request_one_at_a_time"));
-        assert_ne!(busy("request"), busy("duel"));
+        let read = |kind: &str| serde_json::from_value::<RunSummary>(serde_json::json!({"kind": kind})).unwrap().kind;
+        assert_eq!(["run", "duel", "request", "novo"].map(read), [Kind::Run, Kind::Duel, Kind::Request, Kind::Run]);
+        let busy = |kind| super::one_at_a_time(&RunSummary { kind, ..Default::default() });
+        assert_eq!(busy(Kind::Request), crate::i18n::tr("bench_request_one_at_a_time"));
+        assert_ne!(busy(Kind::Request), busy(Kind::Duel));
     }
 
     #[test]

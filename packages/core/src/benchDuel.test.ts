@@ -5,7 +5,7 @@ import * as m from './paraglide/messages';
 import type { Server } from './servers';
 import {
   benchDuelFailure, benchDuelShot, benchDuelShotState, duelAskTitle, duelCost, duelFailureLine, duelLastVoted, duelNext, duelScore, duelVerdict,
-  fetchBenchDuelPage, newerBenchDuel, parseBenchDuel, parseBenchDuelRanking, restartBenchDuel, undoBenchDuelVote, voteBenchDuel,
+  fetchBenchDuelPage, newerRevision, parseBenchDuel, parseBenchDuelRanking, restartBenchDuel, undoBenchDuelVote, voteBenchDuel,
 } from './benchDuel';
 
 const server: Server = { id: 'casa', label: 'casa', baseUrl: 'http://casa:8765', token: 'token-casa' };
@@ -92,10 +92,10 @@ describe('votação', () => {
 
   it('entre duas respostas vale a de revisão maior', () => {
     const [older, newer] = [parseBenchDuel(raw({ revision: 3 })), parseBenchDuel(raw({ revision: 4 }))];
-    expect(newerBenchDuel(older, newer)).toBe(newer);
-    expect(newerBenchDuel(newer, older)).toBe(newer);
-    expect(newerBenchDuel(null, older)).toBe(older);
-    expect(newerBenchDuel(null, null)).toBeNull();
+    expect(newerRevision(older, newer)).toBe(newer);
+    expect(newerRevision(newer, older)).toBe(newer);
+    expect(newerRevision(null, older)).toBe(older);
+    expect(newerRevision(null, null)).toBeNull();
   });
 
   it('cada falha diz o que houve; rota desconhecida é servidor antigo', () => {

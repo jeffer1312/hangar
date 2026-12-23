@@ -1,7 +1,6 @@
 //! A tela de escrever: os agentes em fichas, o pedido digitado ou ditado, os anexos, o projeto e os pedidos anteriores. As
 //! escolhas moram no mesmo rascunho do servidor das outras telas da Bancada.
 use super::*;
-use super::super::super::agents::AgentsFor;
 use super::super::super::result::{short_name, strip_effort};
 use crate::app::{composer_mic, send_button};
 use crate::composer::basename;
@@ -19,11 +18,13 @@ fn problem(choice: &RequestChoice) -> Option<String> {
     (choice.text.trim().chars().count() > MAX_CHARS).then(|| fill("bench_request_long", &[("max", &MAX_CHARS.to_string())]))
 }
 
+/// O pedido escrito dá para enviar: tem texto e nada de errado.
+fn complete(choice: &RequestChoice) -> bool { !choice.text.trim().is_empty() && problem(choice).is_none() }
+
 /// O corpo do `POST requests`. O `request_id` é o do rascunho, o mesmo a cada clique até o pedido começar.
 fn start_body(request_id: Option<&str>, choice: &RequestChoice) -> Option<Value> {
-    let text = choice.text.trim();
-    if text.is_empty() || problem(choice).is_some() { return None; }
-    let mut body = json!({"request_id": request_id?, "competitors": choice.competitors, "text": text});
+    if !complete(choice) { return None; }
+    let mut body = json!({"request_id": request_id?, "competitors": choice.competitors, "text": choice.text.trim()});
     if let Some(project) = &choice.project { body["project"] = json!(project); }
     if !choice.files.is_empty() { body["files"] = json!(choice.files); }
     Some(body)
@@ -34,8 +35,6 @@ fn wave_heights(bars: &[f32]) -> Vec<f32> {
     let recent = &bars[bars.len().saturating_sub(WAVE_BARS)..];
     std::iter::repeat_n(0., WAVE_BARS - recent.len()).chain(recent.iter().copied()).map(|level| 6. + level.clamp(0., 1.) * 30.).collect()
 }
-
-fn clock(seconds: u64) -> String { format!("{}:{:02}", seconds / 60, seconds % 60) }
 
 /// Em que pé ficou um pedido da lista.
 fn past_note(request: &RequestSummary) -> String {
@@ -76,15 +75,22 @@ impl Hangar {
         input
     }
 
-    /// O corpo do envio, só quando nada o segura: outra rodada, um anexo subindo, o ditado, uma troca de agente ou conta sem saldo.
-    fn request_body(&self, cx: &App) -> Option<Value> {
+    /// Dá para enviar: o pedido está completo e nada o segura (outra rodada, um anexo subindo, o ditado, uma troca de agente
+    /// ou conta sem saldo).
+    fn request_ready(&self, choice: &RequestChoice, cx: &App) -> bool {
         let bench = &self.settings_ui.bench;
         let ui = &bench.duel.request;
-        if ui.start.loading || ui.files.uploading > 0 || bench.new_run.agents.busy() || bench.pill(&self.active_key()).is_some() { return None; }
-        let mic = self.field_mic(&AnyInputState::Textarea(ui.field.as_ref()?.0.clone()), cx);
-        if mic.recording || mic.transcribing { return None; }
+        if ui.start.loading || ui.files.uploading > 0 || bench.new_run.agents.busy() || bench.pill(&self.active_key()).is_some() { return false; }
+        let Some((input, _)) = &ui.field else { return false };
+        let mic = self.field_mic(&AnyInputState::Textarea(input.clone()), cx);
+        if mic.recording || mic.transcribing || bench.new_run.ask_request().is_none() || !complete(choice) { return false; }
+        !bench.new_run.no_balance(&choice.competitors, chrono::Utc::now().timestamp() as f64)
+    }
+
+    fn request_body(&self, cx: &App) -> Option<Value> {
+        let bench = &self.settings_ui.bench;
         let choice = bench.new_run.current_request(bench.overview.ok());
-        if bench.new_run.no_balance(&choice.competitors, chrono::Utc::now().timestamp() as f64) { return None; }
+        if !self.request_ready(&choice, cx) { return None; }
         start_body(bench.new_run.ask_request(), &choice)
     }
 
@@ -94,26 +100,20 @@ impl Hangar {
         let Some(body) = self.request_body(cx) else { return };
         let seq = self.settings_ui.bench.duel.request.start.start();
         self.bench_send(reqwest::Method::POST, &["bench", "requests"], Some(body), cx, move |this: &mut Self, result, cx| {
+            let (started, result) = Started::read(result, request_failure);
             let bench = &mut this.settings_ui.bench;
-            let running = result.as_ref().err().is_some_and(|error| error.code.as_deref() == Some("bench_run_active"));
-            let started = result.as_ref().ok().map(|run| run["run_id"].as_str().map(str::to_owned));
-            let result = if running { Ok(()) } else { result.map(|_| ()).map_err(|e| request_failure(&e)) };
             if !bench.duel.request.start.finish(seq, result) { return; }
             let text = match started {
-                Some(id) => {
+                Started::Run(id) => {
                     match id { Some(id) => bench.open_request(Some(id)), None => bench.show_live(None) }
                     // O pedido já é do servidor: o próximo começa em branco, com os mesmos agentes e projeto.
                     this.edit_bench_request(|choice| { choice.text.clear(); choice.files.clear(); }, cx);
                     "bench_request_started"
                 }
-                None if running => { bench.show_live(None); "bench_new_already_running" }
-                None => { cx.notify(); return; }
+                Started::Running => { bench.show_live(None); "bench_new_already_running" }
+                Started::Failed => { cx.notify(); return; }
             };
-            this.settings_ui.bench.toast.show(tr(text), cx);
-            // O rascunho girou o `ask_request_id` para o próximo pedido.
-            this.load_bench_draft(cx);
-            this.load_bench_overview(cx);
-            cx.notify();
+            this.bench_started(text, cx);
         });
         cx.notify();
     }
@@ -141,7 +141,7 @@ impl Hangar {
         let hero = div().pt(px(54.)).pb(px(26.)).flex().flex_col().gap(px(8.))
             .child(div().text_size(px(29.)).line_height(relative(1.15)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(tr("bench_request_title")))
             .child(div().max_w(px(560.)).text_size(px(15.)).text_color(theme::muted()).whitespace_normal().child(tr("bench_request_intro")));
-        let chips = self.bench_agent_chips(AgentsFor::Request, &choice.competitors, cx);
+        let chips = self.bench_agent_chips(&choice.competitors, cx);
         let composer = self.request_composer(&choice, input, window, cx);
         let under = self.request_under(server, &choice, cx);
         top.child(div().w_full().max_w(px(STAGE)).mx_auto().flex().flex_col()
@@ -183,7 +183,7 @@ impl Hangar {
         let cancelled = field.clone();
         div().flex().flex_col().child(wave).child(div().mt(px(8.)).ml(px(-8.)).flex().items_center().gap(px(4.))
             .child(press("bench-request-voice-cancel", Look::Plain).child(tr("cancel")).on_click(cx.listener(move |this, _, _, cx| { this.cancel_field_dictation(&cancelled, cx); })))
-            .child(note(fill("bench_request_listening", &[("time", &clock(seconds))])).ml(px(8.)))
+            .child(note(fill("bench_request_listening", &[("time", &crate::audio::clock(seconds as f64))])).ml(px(8.)))
             .child(div().flex_1())
             .child(chrome::light_button("bench-request-voice-done", true, cx).icon(IconName::Check).label(tr("bench_request_voice_done"))
                 .on_click(cx.listener(move |this, _, window, cx| this.toggle_field_dictation(field.clone(), window, cx)))))
@@ -209,7 +209,7 @@ impl Hangar {
         let clear = name.is_some().then(|| Button::new("bench-request-project-clear").ghost().size(px(24.)).icon(chrome::small_icon(IconName::X, 13., theme::muted()))
             .accessibility_label(tr("bench_request_project_clear")).tooltip(tr("bench_request_project_clear")).disabled(sending)
             .on_click(cx.listener(|this, _, _, cx| this.edit_bench_request(|choice| choice.project = None, cx))));
-        let ready = self.request_body(cx).is_some();
+        let ready = self.request_ready(choice, cx);
         let send = send_button("bench-request-send", ready, tr("bench_request_send"), cx).size(px(38.)).tooltip(tr("bench_request_send")).loading(sending)
             .on_click(cx.listener(|this, _, _, cx| this.send_bench_request(cx)));
         div().mt(px(8.)).ml(px(-8.)).flex().items_center().gap(px(4.)).child(attach).child(microphone).child(project).children(clear).child(div().flex_1()).child(send)
@@ -261,7 +261,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
-    use super::{WAVE_BARS, clock, past_note, problem, start_body, wave_heights};
+    use super::{WAVE_BARS, past_note, problem, start_body, wave_heights};
     use crate::api::bench::RunState;
     use crate::api::bench_request::{FileRef, MAX_CHARS, PickChoice, Picked, RequestChoice, RequestStage, RequestSummary};
     use serde_json::json;
@@ -309,6 +309,5 @@ mod tests {
         let long: Vec<f32> = std::iter::repeat_n(0., 100).chain([1.]).collect();
         let heights = wave_heights(&long);
         assert_eq!((heights.len(), heights.last().copied()), (WAVE_BARS, Some(36.)));
-        assert_eq!((clock(9), clock(75)), ("0:09".to_owned(), "1:15".to_owned()));
     }
 }
