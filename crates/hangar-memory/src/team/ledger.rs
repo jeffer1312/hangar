@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use unicode_normalization::UnicodeNormalization;
 
 use hangar_core::ids::random_hex;
@@ -11,6 +11,7 @@ use super::{
     Context, Decision, Draft, Member, Preview, Request, Response, Role, digest, policy,
     preview_digest,
 };
+use crate::store::open_database;
 use crate::{Error, fingerprint};
 
 const PAGE: usize = 20;
@@ -312,10 +313,7 @@ fn database_path(ctx: &Context<'_>, create: bool) -> Result<PathBuf, Error> {
 }
 
 fn connect(file: &Path) -> Result<Connection, Error> {
-    let db = Connection::open_with_flags(
-        file,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
+    let db = open_database(file, false)?;
     db.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")?;
     Ok(db)
 }

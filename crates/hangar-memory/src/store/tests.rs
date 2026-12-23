@@ -129,6 +129,28 @@ fn private_store_rejects_redirected_file() {
     assert_eq!(std::fs::metadata(target).unwrap().len(), 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_above_the_store_works_and_a_linked_database_is_still_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let linked = dir.path().join("linked");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let store = Store::new(&linked.join("project"));
+    store.save(draft("rota", 0, "Texto do ajuste")).unwrap();
+    assert_eq!(store.search("ajuste", 10).unwrap().len(), 1);
+
+    let database = real.join("project/.hangar/index.sqlite3");
+    let alias = real.join("alias.sqlite3");
+    std::os::unix::fs::symlink(&database, &alias).unwrap();
+    super::open_database(&database, false).unwrap();
+    assert!(matches!(
+        super::open_database(&alias, false),
+        Err(Error::Unavailable)
+    ));
+}
+
 #[test]
 fn memory_scope_and_recovery_preserves_deletion_even_without_the_index() {
     let dir = tempfile::tempdir().unwrap();
