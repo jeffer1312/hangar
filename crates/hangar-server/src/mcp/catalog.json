@@ -847,7 +847,7 @@
  },
  {
   "name": "browser",
-  "description": "Executa um verbo no navegador da sessão (abra antes com `browser_open`). Principais: `snapshot` (`[\"--refs\"]`), `text`, `url`, `console`, `network`, `click`/`hover`/`fill`/`type`/`press` (`@eN`, texto ou `css=`), `goto`/`back`/`reload`, `wait --text|--url|@eN|--idle`, `shot`, `upload`, `dialog`, `tab-list`/`tab-new`/`tab-switch`/`tab-close`, `downloads`, `login`, `close`. Guia completo de verbos, abas e segurança: `hangar_help(topic=\"browser\")`.",
+  "description": "Executa um verbo no navegador da sessão (abra com `browser_open`): `snapshot` (`[\"--refs\"]`), `form` (campos e erros), `query <css>` (linhas em JSON), `text`, `url`, `console`, `network`, `click`/`fill`/`type`/`press` (`@eN`, texto ou `css=`; já dizem o que mudou, sem novo `snapshot`), `hover`, `goto`/`back`/`reload`, `wait --text|--url|@eN|--idle|--ready`, `shot`, `upload`, `dialog`, `tab-list`/`tab-new`/`tab-switch`/`tab-close`, `downloads`, `login`, `close`. Guia: `hangar_help(\"browser\")`.",
   "inputSchema": {
    "properties": {
     "verbo": {

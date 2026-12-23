@@ -130,7 +130,7 @@ fn an_app_refusal_is_printed_as_is_and_exits_one() {
     let home = home_with_app(app.port);
     let ran = cli(home.path(), &["click", "Salvar", "--sessao", "sessaoteste"], &[], "");
     assert_eq!((ran.code, ran.out.as_str()), (1, "erro: a pagina caiu\n"));
-    assert_eq!(app.bodies()[0], json!({"chave": "srv::sessaoteste", "verbo": "click", "args": ["Salvar"]}));
+    assert_eq!(app.bodies()[0], json!({"chave": "srv::sessaoteste", "verbo": "click", "args": ["Salvar"], "changes": true}));
     assert_eq!(app.seen.lock().unwrap()[0].1.as_deref(), Some("Bearer tok"));
 }
 
@@ -224,11 +224,11 @@ fn cdp_and_target_go_to_the_local_app_without_a_session() {
     std::fs::write(nav(home.path()).join("_srv.json"), json!({"pid": std::process::id(), "porta": app.port, "token": "tok"}).to_string()).unwrap();
     let ran = cli(home.path(), &["--cdp", "http://127.0.0.1:9222", "--alvo", "/agenda", "url"], &[], "");
     assert_eq!((ran.code, ran.out.as_str()), (0, "ok: \"http://app.local/agenda\"\n"), "{}", ran.err);
-    assert_eq!(app.bodies()[0], json!({"cdp": "http://127.0.0.1:9222", "alvo": "/agenda", "verbo": "url", "args": []}));
+    assert_eq!(app.bodies()[0], json!({"cdp": "http://127.0.0.1:9222", "alvo": "/agenda", "verbo": "url", "args": [], "changes": true}));
     assert_eq!(app.seen.lock().unwrap()[0].1.as_deref(), Some("Bearer tok"));
     let ran = cli(home.path(), &["snapshot"], &[("HANGAR_PREVIEW_CDP", "http://127.0.0.1:9222")], "");
     assert_eq!(ran.code, 0, "{}", ran.err);
-    assert_eq!(app.bodies()[1], json!({"cdp": "http://127.0.0.1:9222", "verbo": "snapshot", "args": []}));
+    assert_eq!(app.bodies()[1], json!({"cdp": "http://127.0.0.1:9222", "verbo": "snapshot", "args": [], "changes": true}));
 }
 
 #[test]
