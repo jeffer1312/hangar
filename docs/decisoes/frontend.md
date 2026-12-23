@@ -2419,7 +2419,9 @@ Decisão:
   Ardia, o Chromium ou o WebView2, sem chamar comando do Ardia.
 - **Pronta.** Carregada, sem requisição em voo, rede calada há 500 ms e DOM parado há 500 ms, ou só a rede parada há
   1,5 s (relógio e carrossel mudam o DOM para sempre). Requisição em voo há mais de 5 s é consulta longa: não segura e vira nota
-  (no `wait --idle`, 14 s: a comparação visual espera até 8 s por requisição lenta de verdade).
+  (no `wait --idle`, isso vale para a que já corria antes dele; a que sai durante a espera segura até 14 s, porque a comparação
+  visual espera até 8 s por requisição lenta de verdade). A rede só conta como calada desde o começo da espera, e o
+  `about:blank` do navegador recém-aberto não é página pronta.
   Teto de 10 s depois da carga no `goto` e de 12 s no `open`. O `Network` liga no nascimento do navegador, porque a espera só conta a
   requisição que viu sair, e com os tamanhos de buffer em 0, para o Chromium não guardar corpos que ninguém lê.
 - **Diferença.** Compara o que se aciona mais títulos e avisos (`alert`, `status`, `dialog`), pelo id do nó na árvore de
@@ -2428,8 +2430,9 @@ Decisão:
 - **Por pedido.** São duas leituras da árvore por ação. O Jev, o print de antes e depois e clientes antigos não pagam por elas,
   porque a diferença só sai com `changes: true`. App antigo ignora o campo, e recusa o `wait --ready` sem estragar o `open`.
 - **Senha.** `form` e `query` não tiram da página o valor de campo `password`, de campo com `autocomplete` de senha, cartão ou
-  código de uso único, nem do que o cofre preencheu. Cartão em campo de texto sem `autocomplete` é texto comum para a página,
-  e sai. O `network` esconde na URL o valor de token, código e senha, porque agora escuta desde o login.
+  código de uso único, nem do que o cofre preencheu. Campo que a árvore já mostrou como senha segue escondido
+  nela, no `form` e no `query` quando a página o revela. Cartão em campo de texto sem `autocomplete` é texto comum para a
+  página, e sai. O `network` esconde na URL o valor de token, código e senha, porque agora escuta desde o login.
 - **Sem prova ainda.** Os prazos são escolha, não medição em páginas reais.
 
 ## Player de vídeo do Expo com controles próprios (23/12/2026)

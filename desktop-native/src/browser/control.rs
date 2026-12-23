@@ -147,7 +147,7 @@ const STILL_MS: u64 = 500;
 const STILL_NET_MS: u64 = 1_500;
 /// Requisição em voo há mais que isto não segura a espera: é consulta longa, que só responde quando algo acontece.
 const LONG_POLL_MS: u64 = 5_000;
-/// O mesmo no `wait --idle`, que promete rede parada: a consulta lenta de verdade ainda segura.
+/// O mesmo no `wait --idle`, para a requisição que sai durante a espera: a consulta lenta de verdade ainda segura.
 const IDLE_LONG_MS: u64 = 14_000;
 /// Teto de cada leitura da árvore para a diferença: página enorme responde sem ela.
 const ITEMS_MS: u64 = 1_500;
@@ -227,6 +227,8 @@ struct State {
     enabled: HashSet<&'static str>,
     /// Campos (`backendNodeId`) com senha do cofre: o snapshot não mostra o valor deles. Somem na navegação.
     marked: HashSet<i64>,
+    /// Campos que a árvore já mostrou como senha: seguem escondidos quando a página troca `password` por `text`.
+    guarded: HashSet<i64>,
     /// Senhas já preenchidas, trocadas por `••••` em toda resposta enquanto o navegador viver (a página seguinte
     /// pode ecoá-las numa URL ou no console).
     secrets: Vec<Secret>,
@@ -371,13 +373,16 @@ pub(crate) fn without_query(url: &str) -> &str { url.split(['?', '#']).next().un
 fn without_credentials(url: &str) -> String {
     let credential = |name: &str| {
         let name = name.to_ascii_lowercase();
-        ["token", "secret", "password", "senha", "signature", "passwd", "ticket", "apikey", "api_key", "api-key"].iter().any(|k| name.contains(k))
-            || ["code", "key", "sig", "auth", "jwt", "pwd"].contains(&name.as_str())
+        ["token", "secret", "password", "senha", "signature", "passwd", "ticket", "apikey", "api_key", "api-key", "credential"].iter().any(|k| name.contains(k))
+            || ["code", "key", "sig", "auth", "jwt", "pwd", "otp", "sid", "session", "sessionid", "session_id", "samlresponse", "samlrequest"].contains(&name.as_str())
     };
+    // Decodificado como o servidor lê: `%74oken` é `token`, e o endereço de volta do login vai dentro de outro parâmetro.
+    let carries = |body: &str| url::form_urlencoded::parse(body.as_bytes()).next()
+        .is_some_and(|(name, value)| credential(&name) || (value.contains(['?', '#']) && without_credentials(&value) != *value));
     let base = without_query(url);
     let hide = |part: &str| {
         let (body, end) = part.split_at(part.trim_end_matches(['?', '#', '&']).len());
-        match body.split_once('=') { Some((name, value)) if !value.is_empty() && credential(name) => format!("{name}={MASK}{end}"), _ => part.to_owned() }
+        match body.split_once('=') { Some((name, value)) if !value.is_empty() && carries(body) => format!("{name}={MASK}{end}"), _ => part.to_owned() }
     };
     base.to_owned() + &url[base.len()..].split_inclusive(['?', '#', '&']).map(hide).collect::<String>()
 }
@@ -387,7 +392,7 @@ impl<P: Page> Controller<P> {
         Self { page, turn: Mutex::new(()), watching: Cell::new(false), wanted_hidden: Cell::new(hidden), paused: Cell::new(false), picking: Cell::new(false), on_activity: RefCell::new(None), on_layout: RefCell::new(None), on_page_error: RefCell::new(None), dialog_open: RefCell::new(None), strip_shown: Cell::new(false), settle: Cell::new(false), dialog_answered: Cell::new(false), dialog_signal: RefCell::new(None), on_dialog_answer: RefCell::new(None), in_flight: RefCell::new(None), pressed: RefCell::new(None), secret_sent: Cell::new(false), input_sent: Cell::new(None), failure: Cell::new(None), awaiting_chooser: Cell::new(false),
             intercept_always: Cell::new(cfg!(target_os = "linux")), intercept_left_on: Cell::new(false), accessibility_left_on: Cell::new(false), until: Cell::new(None), follow: Cell::new(false), state: RefCell::new(State { refs: HashMap::new(), last_ref: 0, console: VecDeque::new(),
             network: VecDeque::new(), inflight: HashMap::new(), requests: HashMap::new(), dialog: None, last_network: Instant::now(), noise: HashSet::new(), theme: "sistema", layout: Layout::Desktop,
-            hidden: false, scale: None, navigated: false, navs: 0, enabled: HashSet::new(), marked: HashSet::new(), secrets: Vec::new(),
+            hidden: false, scale: None, navigated: false, navs: 0, enabled: HashSet::new(), marked: HashSet::new(), guarded: HashSet::new(), secrets: Vec::new(),
             chooser: None, extension_requests: HashSet::new() }) }
     }
 
@@ -793,6 +798,7 @@ impl<P: Page> Controller<P> {
             let mut s = self.state.borrow_mut();
             s.refs.clear();
             s.marked.clear();
+            s.guarded.clear();
         }
         // O tema emulado se perde ao navegar; o tamanho não.
         if self.state.borrow().theme != "sistema" && let Err(e) = self.apply_theme().await { eprintln!("[nav] tema nao reaplicado: {e}"); }
@@ -854,10 +860,24 @@ impl<P: Page> Controller<P> {
         self.disable_accessibility().await;
         let mut tree = reply?;
         let mut nodes = tree["nodes"].take();
-        {
-            let marked = &self.state.borrow().marked;
-            for node in nodes.as_array_mut().into_iter().flatten() {
-                if node["backendDOMNodeId"].as_i64().is_some_and(|id| marked.contains(&id)) { node["value"] = Value::Null; }
+        let mut revealed: Vec<String> = Vec::new();
+        for node in nodes.as_array_mut().into_iter().flatten() {
+            let Some(id) = node["backendDOMNodeId"].as_i64() else { continue };
+            let mut s = self.state.borrow_mut();
+            if s.marked.contains(&id) { node["value"] = Value::Null; continue; }
+            let Some(value) = node["value"]["value"].as_str().filter(|v| !v.is_empty()) else { continue };
+            if value.chars().all(|c| c == '•') { s.guarded.insert(id); }
+            else if s.guarded.contains(&id) {
+                // O mesmo tamanho: mostrar a senha não vira "mudou" na diferença.
+                node["value"]["value"] = "•".repeat(value.chars().count()).into();
+                revealed.extend(node["childIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+        // O texto do campo também vem nos filhos dele.
+        while let Some(id) = revealed.pop() {
+            for node in nodes.as_array_mut().into_iter().flatten().filter(|n| n["nodeId"] == id.as_str()) {
+                node["name"] = Value::Null;
+                revealed.extend(node["childIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
             }
         }
         Ok(match nodes { Value::Array(nodes) => nodes, _ => Vec::new() })
@@ -935,7 +955,7 @@ impl<P: Page> Controller<P> {
         let (mut lines, mut shown_files) = (Vec::new(), 0);
         for (id, role, name, info) in fields.iter().take(FIELDS_MAX) {
             if info["type"] == "file" { shown_files += 1; }
-            let (r, secret) = { let mut s = self.state.borrow_mut(); (s.ref_of(*id), s.marked.contains(id)) };
+            let (r, secret) = { let mut s = self.state.borrow_mut(); (s.ref_of(*id), s.marked.contains(id) || s.guarded.contains(id)) };
             lines.push(field_line(role, name, &r, info, secret));
         }
         if lines.is_empty() { lines.push(if scope.is_empty() { "(nenhum campo na página)".into() } else { format!("(nenhum campo dentro de {scope})") }); }
@@ -966,10 +986,10 @@ impl<P: Page> Controller<P> {
         Ok(found.into_iter().zip(infos).filter(|(_, info)| !info.is_null()).map(|(((id, role, name), _), info)| (id, role, name, info)).collect())
     }
 
-    /// Os campos que o cofre preencheu, como objetos da página. A página pode ter trocado o `password` por `text`, e o
+    /// Os campos que o cofre preencheu e os que já foram senha, como objetos da página. A página pode ter trocado o `password` por `text`, e o
     /// corte do valor longo deixaria um pedaço que a máscara final não reconhece.
     async fn held_fields(&self) -> Result<Vec<String>, String> {
-        let ids: Vec<i64> = self.state.borrow().marked.iter().copied().collect();
+        let ids: Vec<i64> = { let s = self.state.borrow(); s.marked.union(&s.guarded).copied().collect() };
         if ids.is_empty() { return Ok(Vec::new()); }
         self.enable("DOM").await?;
         let mut held = Vec::new();
@@ -1532,7 +1552,7 @@ impl<P: Page> Controller<P> {
         if !valid { return Ok(self.failed("invalid_verb_args", format!("erro: wait: alvo invalido: {joined} (use @eN, --url texto, --text texto, --ready, --idle ou ms; teto com --timeout ms)"))); }
         if matches!(target, "--ready" | "--idle") { self.enable("Network").await?; }
         if target == "--ready" {
-            let note = self.ready(self.left(limit)).await;
+            let note = self.ready(self.left(limit), true).await;
             let url = self.value("location.href").await?;
             return Ok(format!("ok: wait --ready {}{note}", url.as_str().unwrap_or("")));
         }
@@ -1546,6 +1566,7 @@ impl<P: Page> Controller<P> {
         if target.starts_with('@') && awaited.is_none() { return Ok(self.no_ref(target)); }
         // Conta o tempo das checagens além das pausas: página presa num laço de JS não responde ao
         // evaluate, e sem teto o verbo seguraria a vez de todos os outros.
+        let older: HashSet<String> = self.state.borrow().inflight.keys().cloned().collect();
         let mut waited = 0;
         while waited < limit {
             let check = async {
@@ -1562,7 +1583,7 @@ impl<P: Page> Controller<P> {
                         // A rede é ouvida desde o nascimento: a consulta longa que a página abriu não pode segurar para sempre.
                         let quiet = {
                             let s = self.state.borrow();
-                            s.inflight.values().all(|at| at.elapsed().as_millis() as u64 > IDLE_LONG_MS) && s.last_network.elapsed().as_millis() > 500
+                            !s.inflight.iter().any(|(id, at)| holds_idle(at.elapsed().as_millis() as u64, older.contains(id))) && s.last_network.elapsed().as_millis() > 500
                         };
                         quiet && self.value("document.readyState").await?.as_str() == Some("complete")
                     }
@@ -1594,7 +1615,7 @@ impl<P: Page> Controller<P> {
             // Contexto destruído no meio = o documento ainda está trocando; tenta de novo.
             let ready = within(&self.page, load - waited, self.value("document.readyState")).await;
             if moved && let Some(Ok(v)) = &ready && v.as_str() == Some("complete") {
-                let note = self.ready(self.left(READY_MS).min(limit.saturating_sub(waited))).await;
+                let note = self.ready(self.left(READY_MS).min(limit.saturating_sub(waited)), false).await;
                 let url = self.value("location.href").await?;
                 return Ok(Ok((url.as_str().unwrap_or("").to_owned(), note)));
             }
@@ -1607,9 +1628,11 @@ impl<P: Page> Controller<P> {
     }
 
     /// Depois da carga: espera a rede e o DOM pararem, porque página montada por JS ainda mostra "Carregando…" ali.
-    /// Vencer `limit` não é erro, a página está aberta: a nota diz o que faltou.
-    async fn ready(&self, limit: u64) -> String {
-        let still_js = STILL.replace("ARM", QUIET_ARM);
+    /// Vencer `limit` não é erro, a página está aberta: a nota diz o que faltou. Com `opening`, o `about:blank` é o
+    /// navegador recém-aberto esperando o servidor, e não a página.
+    async fn ready(&self, limit: u64, opening: bool) -> String {
+        let mut still_js = STILL.replace("ARM", QUIET_ARM);
+        if opening { still_js = format!("/*__hangarStill*/if(location.href==='about:blank')-1;else{{{still_js}}}"); }
         self.watching.set(true);
         let mut waited = 0;
         let mut loaded = false;
@@ -1629,7 +1652,8 @@ impl<P: Page> Controller<P> {
             let (silent, ages) = {
                 let s = self.state.borrow();
                 let ms = |at: &Instant| at.elapsed().as_millis() as u64;
-                (ms(&s.last_network), s.inflight.values().map(ms).collect::<Vec<_>>())
+                // Rede calada antes da espera não diz nada do que a página ainda vai pedir.
+                (ms(&s.last_network).min(waited), s.inflight.values().map(ms).collect::<Vec<_>>())
             };
             if page_still(still, silent, &ages) {
                 break if ages.is_empty() { String::new() } else { format!(" (uma requisição da página segue sem resposta há mais de {} s)", LONG_POLL_MS / 1000) };
@@ -1776,11 +1800,15 @@ impl<P: Page> Controller<P> {
 }
 
 /// A página terminou de se montar: `still`, há quantos ms o DOM está parado (-1 = carregando); `silent`, há quantos a
-/// rede está calada; `ages`, a idade de cada requisição ainda sem resposta.
+/// rede está calada, contados de quando a espera começou; `ages`, a idade de cada requisição ainda sem resposta.
 fn page_still(still: i64, silent: u64, ages: &[u64]) -> bool {
     let Ok(still) = u64::try_from(still) else { return false };
     ages.iter().all(|age| *age > LONG_POLL_MS) && silent >= STILL_MS && (still >= STILL_MS || silent >= STILL_NET_MS)
 }
+
+/// A requisição de `age` ms ainda segura o `wait --idle`. A que já corria antes dele (`older`) costuma ser a consulta
+/// longa que a página mantém aberta, e quem espera pouco tempo não a veria passar de `IDLE_LONG_MS`.
+fn holds_idle(age: u64, older: bool) -> bool { age <= if older { LONG_POLL_MS } else { IDLE_LONG_MS } }
 
 struct QueryAsk { selector: String, fields: Value, limit: u64 }
 
@@ -1803,7 +1831,8 @@ fn query_args(args: &[String]) -> Result<QueryAsk, String> {
         flagged |= arg.starts_with("--");
     }
     let selector = selector.join(" ");
-    let selector = selector.strip_prefix("css=").unwrap_or(&selector).trim().to_owned();
+    let selector = unquoted(selector.trim());
+    let selector = selector.strip_prefix("css=").unwrap_or(selector).trim().to_owned();
     if selector.is_empty() { return Err("erro: query precisa de um seletor css: query <seletor> [--fields nome=h2,url=a@href] [--limit n]".into()); }
     Ok(QueryAsk { selector, fields, limit })
 }
@@ -2756,8 +2785,35 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     fn query_takes_quoted_fields_and_says_how_many_columns_were_cut() {
         let ask = query_args(&s(&[".item", "--fields", "\"titulo=h2 a,url=a@href\""])).ok().unwrap();
         assert_eq!(ask.fields, json!([{"name": "titulo", "selector": "h2 a", "attribute": ""}, {"name": "url", "selector": "a", "attribute": "href"}]));
+        assert_eq!(query_args(&s(&["\"table.lista", "tr\""])).ok().unwrap().selector, "table.lista tr");
         let c = query_page(json!({"rows": ["{}"], "cut": 4, "shown": 1, "hidden": 0, "matched": 1, "frames": 0}));
         assert!(text(block_on(c.run("query", &s(&["table"])))).contains("[4 colunas ficaram fora"));
+    }
+
+    /// O olho de "mostrar senha" troca o tipo do campo: nem a árvore nem a diferença passam a mostrar o valor.
+    #[test]
+    fn a_password_shown_by_the_page_stays_hidden() {
+        let shown = Cell::new(false);
+        let c = ctl(move |m, _| Ok(match m {
+            "Accessibility.getFullAXTree" => {
+                let value = if shown.replace(true) { "hunter2" } else { "•••••••" };
+                json!({"nodes": [
+                    {"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "x"}, "childIds": ["2"]},
+                    {"nodeId": "2", "role": {"value": "textbox"}, "name": {"value": "Senha"}, "value": {"type": "string", "value": value}, "backendDOMNodeId": 8, "childIds": ["3"]},
+                    {"nodeId": "3", "role": {"value": "StaticText"}, "name": {"value": value}, "childIds": []}]})
+            }
+            _ => json!({}),
+        }));
+        let before = text(block_on(c.run("snapshot", &[])));
+        assert!(before.contains("textbox \"Senha\""), "{before}");
+        assert_eq!(text(block_on(c.run("snapshot", &[]))), before);
+    }
+
+    #[test]
+    fn an_old_long_poll_does_not_hold_the_idle_wait() {
+        assert!(!holds_idle(LONG_POLL_MS + 1, true), "já corria antes da espera");
+        assert!(holds_idle(LONG_POLL_MS + 1, false), "consulta lenta que saiu durante a espera");
+        assert!(!holds_idle(IDLE_LONG_MS + 1, false));
     }
 
     /// O campo do cofre vai como objeto: a página o reconhece mesmo depois de trocar `password` por `text`.
@@ -2779,6 +2835,8 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     #[test]
     fn network_addresses_hide_credentials_and_keep_the_rest() {
         assert_eq!(without_credentials("https://a/cb?code=abc&page=2#access_token=xyz&x=1"), format!("https://a/cb?code={MASK}&page=2#access_token={MASK}&x=1"));
+        assert_eq!(without_credentials("https://a/b?%74oken=abc"), format!("https://a/b?%74oken={MASK}"));
+        assert_eq!(without_credentials("https://a/l?back=https%3A%2F%2Fa%2Fcb%3Ftoken%3Dabc&next=%2Fx%3Fpage%3D2"), format!("https://a/l?back={MASK}&next=%2Fx%3Fpage%3D2"));
         assert_eq!(without_credentials("https://a/b?postcode=1&q="), "https://a/b?postcode=1&q=");
     }
 
