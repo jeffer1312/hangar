@@ -333,6 +333,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Grupos, filhas e orquestração
 
+- **"Esconder filhas" é uma escolha só, guardada no servidor.** `/api/hide-children`,
+  `~/.hangar/hide-children.json`, crate `hangar-hide-children`; cada servidor a repassa às outras máquinas do dono e a
+  manda aos aparelhos pelo evento `hide_children` da lista. Vale para "Esconder filhas na borda da aba" do nativo e
+  "Esconder sessões filhas" do Expo. O campo `enabled` do arquivo é contrato com o plugin pmedico.
+  [Decisão](#esconder-filhas-vale-em-todas-as-máquinas-23122026).
 - **Orquestração: um time por trabalho, editado pela tela ou pelo LLM.** Sem grupo usa
   rascunho da identidade atual; não importa time padrão/contrato anterior. Ao lançar, associa
   esse registro ao grupo por `/orq/grupo`, preservando escolhas. O vigia fecha executor e
@@ -10505,3 +10510,27 @@ conversa e a marca "Esperando você" sumiu enquanto ele respondia. Ele escolheu 
 - Falha ao gravar entrega na hora e vai ao diário: atropelar a pergunta é menos grave do que perder o recado. Entrega sem
   confirmação não repete, porque entraria em dobro; recusa que não é de mãe ocupada sai depois de 30 tentativas, para não prender os seguintes.
   Cada nova tentativa leva outro id, porque a sessão devolve ao id repetido a recusa que gravou.
+
+## Esconder filhas vale em todas as máquinas (23/12/2026)
+
+Pedido do dono: a escolha feita num PC tem de valer para a sessão que roda em outro. Antes ela ficava no aparelho
+(`row-layout.json` do nativo, preferência do Expo), e o servidor não sabia dela. O plugin pmedico precisa saber, na
+máquina onde a sessão roda: com as filhas escondidas, a coordenadora leva a descrição da tarefa no nome; sem isso,
+`<PM>-Coordenadora`.
+
+- **Uma escolha para tudo.** A borda da aba no nativo e a lista do Expo seguem o mesmo valor. As outras melhorias da
+  lista continuam por aparelho.
+- **Vence a mais recente.** Cada escolha leva `stamp` (milissegundos) e `origin` (a máquina que gravou, para
+  desempate). A feita aqui recebe um carimbo maior que o da atual e que o maior já visto pelo aparelho (`known`), mesmo
+  com o relógio atrasado; a que chega de outra máquina só entra se for mais nova.
+- **Entrega.** Quem grava ou recebe repassa às máquinas do próprio `peers.json`, na hora e a cada 60 s, também às que já
+  a têm: a reinstalada perdeu o arquivo. A resposta traz a que vale lá, e a mais nova entra aqui, porque a outra máquina
+  pode não alcançar esta. Sem ligação em nenhum dos dois sentidos, cada uma fica com a que tinha.
+- **Um envio por vez no aparelho.** Ele manda a uma máquina que já mostrou ter a rota (a que manda o evento), a ativa
+  antes, e só a última troca. Enquanto a resposta não volta, evento de servidor não mexe na tela.
+- **O que cada aparelho já tinha.** Enquanto ninguém escolheu, o aparelho com a opção ligada a envia com `if_absent`,
+  de carimbo 1: ela perde para qualquer escolha feita depois.
+- **Nenhuma máquina com a rota:** a troca fica só no aparelho e sobe para a primeira que aparecer enquanto o app estiver
+  aberto, se ninguém tiver escolhido depois dela. App fechado antes disso segue o que os servidores têm. Outra falha
+  tenta a próxima máquina; falhando todas, a chave volta ao que os servidores têm e mostra o erro.
+- **Arquivo ilegível é erro**, não "ninguém escolheu": gravar por cima apagaria a escolha.

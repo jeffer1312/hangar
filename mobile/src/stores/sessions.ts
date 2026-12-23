@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
-import type { AccountSession, EventSourceLike, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent, LoginExpiringEvent } from '@hangar/core';
+import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseHideChildren, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import type { AccountSession, EventSourceLike, HideChildrenChoice, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent, LoginExpiringEvent } from '@hangar/core';
 import { RETRY_DELAYS_MS, sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
 import { useServers } from './servers';
@@ -151,6 +151,9 @@ let pairNotice: (text: string) => void = () => {};
 export function setPairNotice(fn: (text: string) => void) { pairNotice = fn; }
 let machineDiscovery: (server: Server) => void = () => {};
 export function setMachineDiscovery(fn: (server: Server) => void) { machineDiscovery = fn; }
+// A escolha de esconder as filhas mora na aparência, que também não entra nos testes do store.
+let hideChildrenChoice: (server: Server, choice: HideChildrenChoice) => void = () => {};
+export function setHideChildrenChoice(fn: (server: Server, choice: HideChildrenChoice) => void) { hideChildrenChoice = fn; }
 // A conta do Connect guardada no aparelho vem de fora: o store não carrega o cofre da tela do Connect.
 let connectAccount: () => Promise<AccountSession | null> = async () => null;
 export function setConnectAccount(fn: () => Promise<AccountSession | null>) { connectAccount = fn; }
@@ -1100,6 +1103,13 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       answered();
       const keys = parseNoticeIgnores(e.data);
       if (keys) setNoticeIgnores(s.id, keys);
+    });
+    // Escolha de esconder as filhas, a mesma em todas as máquinas: chega na conexão e a cada troca.
+    es.addEventListener('hide_children', (e) => {
+      if (!active()) return;
+      answered();
+      const choice = parseHideChildren(e.data);
+      if (choice) hideChildrenChoice(s, choice);
     });
     // Connect conferido de fora: chega na conexão e a cada troca. Host novo relê o alcance já, sem esperar a guardada.
     es.addEventListener('connect', (e) => {
