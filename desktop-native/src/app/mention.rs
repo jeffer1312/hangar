@@ -795,7 +795,8 @@ impl Hangar {
             if let Some(list) = preview {
                 (list, Vec::new(), false)
             } else {
-                let host = self.open_server();
+                // Sem sessão, a conversa ainda pode nascer em outra máquina: o alvo leva a máquina, e a criação o encurta.
+                let host = if self.selected.is_none() && self.group_machines().len() > 1 { String::new() } else { self.open_server() };
                 let exclude = self.selected.as_ref().map(|s| s.name.as_str());
                 self.collect_session_candidates(&host, exclude, cx)
             }
@@ -813,8 +814,9 @@ impl Hangar {
     }
 
     pub(super) fn refresh_mention(&mut self, cx: &mut Context<Self>) {
+        let key = self.composer_key();
         // Reconcilia chips de sessão na bandeja caso o usuário tenha apagado o `@token` do texto.
-        if let Some(key) = self.selected_key() {
+        if let Some(key) = key.clone() {
             let text = self.composer.read(cx).value().to_string();
             if self.reconcile_session_refs(&key, &text) {
                 self.redraw(panes::Area::Bottom, cx);
@@ -825,9 +827,9 @@ impl Hangar {
             let selected = input.selected_range();
             mention_query_in_rope(input.text(), &selected)
         };
-        let chosen_tokens = self.selected_key().map(|k| self.session_ref_tokens(&k)).unwrap_or_default();
+        let chosen_tokens = key.as_ref().map(|k| self.session_ref_tokens(k)).unwrap_or_default();
         let token = token.filter(|(_, q)| !chosen_tokens.iter().any(|(tok, _)| tok.strip_prefix('@') == Some(q.as_str())));
-        let has_target = token.is_some() && self.selected.is_some() && (self.open_api.is_some() || self.api.is_some());
+        let has_target = token.is_some() && key.is_some() && (self.open_api.is_some() || self.api.is_some());
         let sync = self.mention.sync_token(self.connection, self.selection, token, has_target);
         if sync.redraw {
             self.redraw(panes::Area::Bottom, cx);
@@ -903,10 +905,11 @@ impl Hangar {
     fn pick_session_mention(&mut self, candidate: SessionCandidate, window: &mut Window, cx: &mut Context<Self>) {
         if !self.mention_is_open(cx) { return; }
         let range = self.mention.range.clone().unwrap();
-        let existing = self.selected_key().map(|k| self.session_ref_tokens(&k)).unwrap_or_default();
+        let key = self.composer_key();
+        let existing = key.as_ref().map(|k| self.session_ref_tokens(k)).unwrap_or_default();
         let token = mention_token_for(&candidate, &existing);
         self.replace_composer(range, token.clone(), window, cx);
-        if let Some(key) = self.selected_key() {
+        if let Some(key) = key {
             self.add_session_ref(&key, crate::context_refs::Session {
                 target: candidate.target,
                 name: candidate.name,
@@ -974,33 +977,35 @@ impl Hangar {
                 ));
             }
         }
-        // Seção 2: Arquivos do projeto
-        list = list.child(popup::separator())
-            .child(popup::title(tr_shared("mention_files_heading", &[]), None));
-        let file_note = match &self.mention.result {
-            None if empty_query => Some(tr_shared("mention_files_hint", &[])),
-            None => Some(tr("mention_loading")),
-            Some(Err(error)) => Some(Self::fetch_failure(error)),
-            Some(Ok(paths)) if paths.is_empty() => Some(tr("mention_empty")),
-            _ => None,
-        };
-        if let Some(note) = file_note {
-            list = list.child(div().px(px(8.)).py(px(6.)).text_xs().text_color(theme::muted()).child(note));
-        } else {
-            for (ix, path) in files.iter().enumerate() {
-                let picked = path.clone();
-                let global_ix = sessions.len() + ix;
-                let key = format!("f:{path}");
-                let probe = self.mention.glide.row_probe(key);
-                list = list.child(render_file_row(
-                    SharedString::from(format!("mention-file-{ix}-{path}")),
-                    path,
-                    global_ix == active_pick,
-                    fallback_bg,
-                    probe,
-                    cx.listener(move |this, hovered: &bool, _, cx| if *hovered { this.hover_mention(global_ix, cx); }),
-                    cx.listener(move |this, _, window, cx| this.pick_mention(picked.clone(), window, cx)),
-                ));
+        // Seção 2: Arquivos do projeto; a busca é por sessão, e a conversa por nascer ainda não tem uma.
+        if self.selected.is_some() {
+            list = list.child(popup::separator())
+                .child(popup::title(tr_shared("mention_files_heading", &[]), None));
+            let file_note = match &self.mention.result {
+                None if empty_query => Some(tr_shared("mention_files_hint", &[])),
+                None => Some(tr("mention_loading")),
+                Some(Err(error)) => Some(Self::fetch_failure(error)),
+                Some(Ok(paths)) if paths.is_empty() => Some(tr("mention_empty")),
+                _ => None,
+            };
+            if let Some(note) = file_note {
+                list = list.child(div().px(px(8.)).py(px(6.)).text_xs().text_color(theme::muted()).child(note));
+            } else {
+                for (ix, path) in files.iter().enumerate() {
+                    let picked = path.clone();
+                    let global_ix = sessions.len() + ix;
+                    let key = format!("f:{path}");
+                    let probe = self.mention.glide.row_probe(key);
+                    list = list.child(render_file_row(
+                        SharedString::from(format!("mention-file-{ix}-{path}")),
+                        path,
+                        global_ix == active_pick,
+                        fallback_bg,
+                        probe,
+                        cx.listener(move |this, hovered: &bool, _, cx| if *hovered { this.hover_mention(global_ix, cx); }),
+                        cx.listener(move |this, _, window, cx| this.pick_mention(picked.clone(), window, cx)),
+                    ));
+                }
             }
         }
         let body = div().w(px(POPUP_WIDTH)).max_w_full().flex().flex_col().p(px(popup::INSET))

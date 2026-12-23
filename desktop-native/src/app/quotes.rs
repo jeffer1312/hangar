@@ -61,6 +61,11 @@ pub(super) fn compose_refs(refs: &[ContextRef], typed: &str) -> String {
     context_refs::compose(refs, typed)
 }
 
+/// O alvo da sessão visto de `machine`, onde a mensagem vai ser lida: a de lá fica só com o nome.
+pub(super) fn seen_from(r: &mut ContextRef, machine: Option<&str>) {
+    if let ContextRef::Session(s) = r && machine == Some(s.machine.as_str()) { s.target = s.name.clone(); }
+}
+
 /// O texto digitado e as referências de uma mensagem já montada (a da fila que volta ao campo para editar); o inverso
 /// de `compose_refs`.
 pub(super) fn split_refs(text: &str) -> (Vec<ContextRef>, String) {
@@ -293,6 +298,14 @@ impl Hangar {
     /// `/clear` trocou o transcript: a bandeja segue para a chave nova, como os anexos.
     pub(super) fn rekey_context_refs(&mut self, from: &SessionKey, to: &SessionKey) {
         if let Some(list) = self.quotes.context_refs.remove(from) { self.quotes.context_refs.insert(to.clone(), list); }
+    }
+
+    /// A conversa da tela sem sessão nasceu em `server`: as menções dela seguem para a chave nova, como os anexos.
+    pub(super) fn move_new_chat_refs(&mut self, key: &SessionKey, server: &str) {
+        let Some(mut list) = self.quotes.context_refs.remove(&super::create::new_chat_key()) else { return };
+        let ids = self.identities();
+        for held in &mut list { seen_from(&mut held.r, super::grouping::identity_of(server, &ids)); }
+        self.quotes.context_refs.insert(key.clone(), list);
     }
 
     // ── Editar mensagem da fila: as referências dela vão para a bandeja, e a bandeja de antes volta no fim ──
@@ -864,8 +877,23 @@ pub(crate) fn ref_chip(id: SharedString, icon: IconName, label: String, on: bool
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
-    use super::{as_shown, code_markdown, rendered_range, split_refs, summary};
-    use crate::context_refs::{self, Code, ContextRef, Quote};
+    use super::{as_shown, code_markdown, compose_refs, rendered_range, seen_from, split_refs, summary};
+    use crate::context_refs::{self, Code, ContextRef, Quote, Session};
+
+    #[test]
+    fn mention_target_is_relative_to_the_machine_where_the_chat_is_born() {
+        let target_from = |machine: Option<&str>| {
+            let mut r = ContextRef::Session(Session { target: "casa::api".into(), name: "api".into(), machine: "casa".into(),
+                machine_label: "PC Casa".into(), token: "@api".into(), comment: String::new() });
+            seen_from(&mut r, machine);
+            let (refs, typed) = split_refs(&compose_refs(&[r], "compara com @api"));
+            assert_eq!(typed, "compara com @api");
+            match refs.as_slice() { [ContextRef::Session(s)] => s.target.clone(), other => panic!("{other:?}") }
+        };
+        assert_eq!(target_from(Some("casa")), "api");
+        assert_eq!(target_from(Some("lab")), "casa::api");
+        assert_eq!(target_from(None), "casa::api");
+    }
 
     #[test]
     fn rendered_range_skips_markup_and_keeps_the_repetition() {

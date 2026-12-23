@@ -5539,7 +5539,11 @@ impl Hangar {
                 }
                 let selection = self.selection;
                 let names = attached.iter().map(|(name, ..)| name.clone()).collect();
-                view.update(cx, |view, cx| view.create(Some((selection, text.clone(), attached)), cx));
+                // Comando digitado vai sozinho, como na conversa aberta: blocos na frente o desfariam.
+                let command = composer::typed_command(self.command_list(cx), &text).is_some() || composer::side_question(&text);
+                let refs = if command { Vec::new() } else { self.context_refs_snapshot(&create::new_chat_key()) };
+                let first = create::FirstMessage { selection, text: text.clone(), refs, ids: self.identities(), files: attached };
+                view.update(cx, |view, cx| view.create(Some(first), cx));
                 if view.read(cx).creating { self.begin_opening(view, text, names, window, cx); }
                 cx.notify();
             }
