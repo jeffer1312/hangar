@@ -1,8 +1,9 @@
+use std::ffi::OsString;
 use std::io;
 use std::ptr;
 
 use hangar_port_stop::pids;
-use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::mac_layout::listening;
 use crate::{Listener, ProcessInfo, Scan, is_devtools, reachable_locally, sorted};
@@ -54,7 +55,7 @@ pub(crate) fn process_info(pid: u32) -> ProcessInfo {
     let system = launch_facts(pid);
     let Some(process) = system.process(Pid::from_u32(pid)) else { return ProcessInfo::default() };
     ProcessInfo {
-        session_key: environ_var(process, "CP_SESSION_KEY"),
+        session_key: environ_var(process.environ(), process.cmd(), "CP_SESSION_KEY"),
         devtools: is_devtools(process.cmd().iter().map(|arg| arg.to_string_lossy())),
         process: name(pid as libc::pid_t),
     }
@@ -68,8 +69,10 @@ fn launch_facts(pid: u32) -> System {
     system
 }
 
-fn environ_var(process: &Process, name: &str) -> Option<String> {
-    process.environ().iter()
+/// O `sysinfo` pula argumento vazio e completa a conta com o começo do ambiente: em quem troca o próprio título
+/// (`process.title`), que zera os argumentos, a variável aparece em `cmd`.
+fn environ_var(environ: &[OsString], cmd: &[OsString], name: &str) -> Option<String> {
+    environ.iter().chain(cmd)
         .find_map(|item| item.to_str()?.strip_prefix(name)?.strip_prefix('='))
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
@@ -99,8 +102,16 @@ mod tests {
         let system = launch_facts(pid);
         let process = system.process(Pid::from_u32(pid)).unwrap();
         assert_eq!(process.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(), std::env::args().collect::<Vec<_>>());
-        assert_eq!(environ_var(process, "PATH"), std::env::var("PATH").ok());
-        assert_eq!(environ_var(process, "PAT"), None, "só pelo nome inteiro");
+        assert_eq!(environ_var(process.environ(), &[], "PATH"), std::env::var("PATH").ok());
+        assert_eq!(environ_var(process.environ(), &[], "PAT"), None, "só pelo nome inteiro");
         assert!(!process_info(pid).devtools);
+    }
+
+    #[test]
+    fn a_variable_counted_as_an_argument_is_still_found() {
+        let list = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        let (environ, cmd) = (list(&["PATH=/bin"]), list(&["minha-api", "HOME=/h", "CP_SESSION_KEY=abc=d"]));
+        assert_eq!(environ_var(&environ, &cmd, "CP_SESSION_KEY").as_deref(), Some("abc=d"));
+        assert_eq!(environ_var(&list(&["CP_SESSION_KEY="]), &[], "CP_SESSION_KEY"), None);
     }
 }
