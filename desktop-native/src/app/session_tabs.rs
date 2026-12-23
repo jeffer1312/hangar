@@ -104,7 +104,7 @@ pub(super) fn short_names(names: &[&str]) -> Vec<String> {
     }).collect()
 }
 
-/// O máximo da aba, que mede o que tem dentro (`fit_tab`); dali em diante o nome e a linha de baixo cortam com reticências.
+/// A largura clássica da aba, que é também o máximo da automática; dali em diante o nome e a linha de baixo cortam com reticências.
 const TAB_WIDTH: f32 = 240.;
 /// Na conversa nova a aba solta leva o estado dentro dela: cresce para caber o nome inteiro ao lado.
 const BETA_TAB_WIDTH: f32 = 300.;
@@ -116,11 +116,41 @@ const OVERLAP: f32 = 12.;
 
 fn tab_width(grouped: bool) -> f32 { if appearance::conversation_beta() && !grouped { BETA_TAB_WIDTH } else { TAB_WIDTH } }
 
-/// A aba da faixa na largura do conteúdo, até `max`. A placa e a legenda ficam no fluxo com altura zero: contam na largura,
-/// senão passariam por cima da aba vizinha. Vêm depois da aba porque cobrem a borda dela.
-fn fit_tab(max: f32, tab: impl IntoElement, plate: Option<Div>, legend: Option<Div>) -> Div {
-    let plate = plate.map(|plate| div().h(px(PLATE_H)).my(px(-PLATE_H / 2.)).px(px(8.)).flex().justify_end().child(plate));
-    div().relative().flex_shrink_0().max_w(px(max)).flex().flex_col()
+/// A largura da aba na faixa, pela escolha da Aparência.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TabSize { Fixed(f32), UpTo(f32) }
+
+impl TabSize {
+    /// `classic`: a largura de sempre desta aba (grupo ou solta).
+    fn of(look: &appearance::Appearance, classic: f32) -> Self {
+        match look.tab_width {
+            appearance::TabWidth::Classic => Self::Fixed(classic),
+            appearance::TabWidth::Auto => Self::UpTo(classic),
+            appearance::TabWidth::Custom => Self::Fixed(f32::from(look.tab_custom_width)),
+        }
+    }
+}
+
+/// A rolagem dentro do limite da faixa.
+fn strip_offset(x: Pixels, max: Pixels) -> Pixels { x.min(px(0.)).max(-max) }
+
+/// Quantas abas (posições sem a rolagem) ficam fora da faixa, à esquerda e à direita.
+fn hidden_tabs(tabs: impl Iterator<Item = Bounds<Pixels>>, viewport: Bounds<Pixels>, offset: Pixels) -> (usize, usize) {
+    tabs.fold((0, 0), |(left, right), bounds| {
+        let start = bounds.left() + offset;
+        let end = start + bounds.size.width;
+        if start < viewport.left() - px(4.) { (left + 1, right) }
+        else if end > viewport.right() + px(4.) { (left, right + 1) }
+        else { (left, right) }
+    })
+}
+
+/// A aba da faixa na largura `size`. A placa e a legenda ficam no fluxo com altura zero: contam na largura
+/// automática, senão passariam por cima da aba vizinha. Vêm depois da aba porque cobrem a borda dela.
+fn fit_tab(size: TabSize, tab: impl IntoElement, plate: Option<Div>, legend: Option<Div>) -> Div {
+    let plate = plate.map(|plate| div().h(px(PLATE_H)).my(px(-PLATE_H / 2.)).px(px(8.)).flex().justify_end().child(plate.min_w_0()));
+    div().relative().flex_shrink_0().flex().flex_col()
+        .map(|el| match size { TabSize::Fixed(width) => el.w(px(width)), TabSize::UpTo(max) => el.max_w(px(max)) })
         .child(div().flex().flex_col_reverse().child(tab).children(plate))
         .children(legend.map(|legend| legend.h(px(KID_CHIP)).my(px(-KID_CHIP / 2.)).mx(px(8.)).flex().gap(px(4.))))
 }
@@ -433,11 +463,15 @@ impl Hangar {
         })
     }
 
+    /// A rolagem da faixa. A roda grava uma posição além do limite, que a faixa só corrige ao se medir: lida crua, um "+N"
+    /// falso aparecia por um quadro e empurrava as abas.
+    fn tabs_offset(&self) -> Pixels { strip_offset(self.tabs_scroll.offset().x, self.tabs_scroll.max_offset().x) }
+
     /// Onde a aba de `target` começa na janela e a faixa de cima e de baixo dela, já com a rolagem; pela mesma conta do
     /// `reveal_target_tab`. Filha escondida na mãe vale a aba da mãe.
     pub(super) fn tab_anchor(&self, target: &Target) -> Option<(Pixels, Pixels, Pixels)> {
         let viewport = self.tabs_scroll.bounds();
-        let offset = self.tabs_scroll.offset().x;
+        let offset = self.tabs_offset();
         for (index, group) in self.tab_groups().iter().enumerate() {
             let Some(member) = group.members.iter().position(|t| t == target) else { continue; };
             let bounds = self.tabs_scroll.bounds_for_item(index)?;
@@ -449,15 +483,8 @@ impl Hangar {
 
     /// Quantas abas a rolagem deixa fora da faixa, à esquerda e à direita (cortadas contam).
     pub(super) fn tabs_hidden(&self) -> (usize, usize) {
-        let viewport = self.tabs_scroll.bounds();
-        let offset = self.tabs_scroll.offset().x;
-        (0..self.tab_groups().len()).filter_map(|i| self.tabs_scroll.bounds_for_item(i)).fold((0, 0), |(left, right), bounds| {
-            let start = bounds.left() + offset;
-            let end = start + bounds.size.width;
-            if start < viewport.left() - px(4.) { (left + 1, right) }
-            else if end > viewport.right() + px(4.) { (left, right + 1) }
-            else { (left, right) }
-        })
+        hidden_tabs((0..self.tab_groups().len()).filter_map(|i| self.tabs_scroll.bounds_for_item(i)),
+            self.tabs_scroll.bounds(), self.tabs_offset())
     }
 
     /// A faixa desenhada com `shown` abas fora: se as medidas deste quadro dão outra conta, desenha de novo. A largura da
@@ -473,15 +500,14 @@ impl Hangar {
     pub(super) fn scroll_tabs(&mut self, direction: f32, cx: &mut Context<Self>) {
         let viewport = self.tabs_scroll.bounds();
         let offset = self.tabs_scroll.offset();
-        let max = self.tabs_scroll.max_offset().x;
-        let x = (offset.x - viewport.size.width * 0.8 * direction).min(px(0.)).max(-max);
+        let x = strip_offset(offset.x - viewport.size.width * 0.8 * direction, self.tabs_scroll.max_offset().x);
         self.tabs_scroll.set_offset(point(x, offset.y));
         cx.notify();
     }
 
     /// A aba sob `x` (posição na janela), pela mesma conta do `tab_anchor`; na faixa de um grupo, a da frente ganha.
     pub(super) fn tab_at(&self, x: Pixels) -> Option<Target> {
-        let offset = self.tabs_scroll.offset().x;
+        let offset = self.tabs_offset();
         for (index, group) in self.tab_groups().iter().enumerate() {
             let Some(bounds) = self.tabs_scroll.bounds_for_item(index) else { continue; };
             let left = bounds.left() + offset;
@@ -739,7 +765,9 @@ impl Hangar {
         let chip = || div().h(px(KID_CHIP)).px(px(4.)).flex().items_center().gap(px(3.)).rounded(px(KID_CHIP / 2.))
             .bg(theme::background().alpha(1.)).border_1().text_size(px(9.)).line_height(px(12.));
         let (hide_tags, hide_count) = (machines.frame.options.hide_child_tags, machines.frame.options.hide_child_count);
-        let mut chips = kids.iter().take(if hide_tags { 0 } else { KID_CHIPS }).map(|(target, kid, text)| {
+        // A filha com etiqueta na borda já anima nela; a que não aparece ali anima no contador, senão o grupo parece parado.
+        let shown_kids = if hide_tags { 0 } else { KID_CHIPS };
+        let mut chips = kids.iter().take(shown_kids).map(|(target, kid, text)| {
             let pick = target.clone();
             let kid_on = selected.as_ref() == Some(target);
             let outside = self.outside_owner(&target.server, &target.name);
@@ -776,7 +804,12 @@ impl Hangar {
                 .border_color(group_color).text_color(group_color).font_weight(FontWeight::SEMIBOLD)
                 .child(div().min_w_0().truncate().child(tag)).into_any_element());
         }
-        let count = tr_shared("tab_group_children", &[("n", &kids.len().to_string())]);
+        let runs = |target: &Target, kid: &SessionInfo| sidebar::working(kid) || self.subagents_of(target, kid).0 > 0;
+        let busy: Vec<bool> = kids.iter().map(|(t, s, _)| runs(t, s)).collect();
+        let running = busy.iter().filter(|b| **b).count();
+        let hidden_running = busy.iter().skip(shown_kids).any(|b| *b);
+        let mut count = tr_shared("tab_group_children", &[("n", &kids.len().to_string())]);
+        if running > 0 { count.push_str(&format!(" · {}", tr_shared("machines_tray_working", &[("n", &running.to_string())]))); }
         if kids.len() > KID_CHIPS && !hide_tags {
             let (key, by_key, tip) = (mother.clone(), mother.clone(), count.clone());
             let more_focus = window.use_keyed_state(SharedString::from(format!("tab-kids-more-{}-focus", mother.id())), cx, |_, cx| cx.focus_handle().tab_stop(true))
@@ -793,12 +826,13 @@ impl Hangar {
                 .child(format!("+{}", kids.len() - KID_CHIPS)).into_any_element());
         }
         // Quantas filhas de cada agente, na ordem em que aparecem.
-        let mut agents: Vec<(chrome::AvatarLook, usize)> = Vec::new();
-        for (_, kid, _) in kids.iter().filter(|_| !hide_count) {
+        let mut agents: Vec<(chrome::AvatarLook, usize, bool)> = Vec::new();
+        for (ix, (_, kid, _)) in kids.iter().enumerate().filter(|_| !hide_count) {
             let look = sidebar::session_look(kid);
-            match agents.iter_mut().find(|(seen, _)| seen.glyph() == look.glyph()) {
-                Some((_, n)) => *n += 1,
-                None => agents.push((chrome::AvatarLook::new(look.glyph(), None, "", false), 1)),
+            let busy = ix >= shown_kids && busy[ix];
+            match agents.iter_mut().find(|(seen, ..)| seen.glyph() == look.glyph()) {
+                Some((_, n, any_busy)) => { *n += 1; *any_busy |= busy; }
+                None => agents.push((chrome::AvatarLook::new(look.glyph(), None, "", false), 1, busy)),
             }
         }
         let ctx = context_pct(session);
@@ -880,6 +914,8 @@ impl Hangar {
             .children(mark)
             .children(body)
             .children(state_end)
+            // Sem o contador, a marca da filha trabalhando fica no fim da própria aba.
+            .children((hide_count && hidden_running).then(|| self.working_mark_slot(panes::Area::Nav, format!("tab-kids-working-{}", mother.id()), 14., theme::accent())))
             // A janela das filhas abre pelo contador e pelo "+N" da borda; o resto da aba abre a sessão-mãe.
             .when(!hide_count, |el| el.child(div().id(SharedString::from(format!("tab-kids-{}", mother.id()))).flex_shrink_0().h(px(22.)).px(px(5.))
                 .when(kids_anchor, |el| popup::anchor(el, crate::tour::anchors::TAB_KIDS))
@@ -891,8 +927,12 @@ impl Hangar {
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(count.clone()).build(window, cx))
                 .child(div().px(px(5.)).rounded(px(8.)).flex().items_center().gap(px(3.)).text_size(px(10.)).line_height(px(14.))
                     .bg(theme::accent_dim()).text_color(theme::accent_text())
-                    .children(agents.iter().map(|(look, n)| div().flex().items_center().gap(px(2.))
-                        .child(chrome::session_avatar(look, 11., None)).child(n.to_string()))))
+                    .children(agents.iter().map(|(look, n, busy)| div().flex().items_center().gap(px(2.))
+                        // No lugar do ícone, na mesma caixa: a aba não muda de largura quando a filha começa ou para.
+                        .child(div().size(px(14.)).flex().items_center().justify_center().child(
+                            if *busy { self.working_mark_slot(panes::Area::Nav, format!("tab-kids-working-{}-{}", mother.id(), look.glyph()), 14., theme::accent()) }
+                            else { chrome::session_avatar(look, 11., None).into_any_element() }))
+                        .child(n.to_string()))))
                 .child(chrome::small_icon(if bottom { IconName::ChevronUp } else { IconName::ChevronDown }, 10., theme::faint()))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.toggle_tab_group(&key, was_open, cx)))
                 .on_click(|_, _, cx| cx.stop_propagation())))
@@ -914,7 +954,7 @@ impl Hangar {
         let legend = (!chips.is_empty()).then(|| div().children(chips));
         let tab = popup::anchor(tab, crate::tour::anchors::session_row(&mother.server, &mother.name))
             .context_menu(sidebar::session_menu(weak, mother.server.clone(), session.clone()));
-        Some(fit_tab(TAB_WIDTH, tab, plate, legend).into_any_element())
+        Some(fit_tab(TabSize::of(&appearance::get(), TAB_WIDTH), tab, plate, legend).into_any_element())
     }
 
     /// O número do atalho por cima do começo do nome: no fluxo, segurar o atalho alargaria todas as abas e empurraria as
@@ -1023,7 +1063,7 @@ impl Hangar {
         let tab = tab_frame(on, grouped, compact, waits(session))
             .when_some(row_pieces::ask_fill(frame.options.row_ask_fill, session, on), |el, fill| el.bg(fill))
             .id(SharedString::from(format!("tab-{}", target.id()))).relative().track_focus(&focus)
-            // Na janela das filhas as abas ficam em coluna, todas da mesma largura; solta na faixa, ela mede o conteúdo.
+            // Na janela das filhas as abas ficam em coluna, todas da mesma largura; solta na faixa, quem mede é o `fit_tab`.
             .when(!in_group, |el| el.w_auto())
             // O negrito da aba aberta fica só no nome, que já reserva a largura dele (`steady_name`).
             .when(!compact, |el| el.font_weight(FontWeight::NORMAL))
@@ -1052,18 +1092,19 @@ impl Hangar {
         let tab = popup::anchor(tab, crate::tour::anchors::session_row(&target.server, &target.name))
             .context_menu(sidebar::session_menu(weak, target.server.clone(), session.clone()));
         if grouped { return Some(tab.into_any_element()); }
-        Some(fit_tab(tab_width(false), tab, plate, None).into_any_element())
+        Some(fit_tab(TabSize::of(&appearance::get(), tab_width(false)), tab, plate, None).into_any_element())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_tab, groups, reveal_offset, Target, SessionInfo, TAB_WIDTH};
+    use super::{fit_tab, groups, hidden_tabs, reveal_offset, strip_offset, TabSize, Target, SessionInfo, TAB_WIDTH};
+    use crate::appearance::{Appearance, TabWidth};
     use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, div, px};
     use std::collections::HashMap;
 
     /// Abas com a mesma composição da real (nome que cresce, estado fixo): nome curto, longo, legenda larga e espaço ao lado.
-    struct Strip;
+    struct Strip(TabSize);
 
     impl gpui::Render for Strip {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
@@ -1071,7 +1112,7 @@ mod tests {
                 let title = div().debug_selector(move || format!("{id}-name")).min_w_0().overflow_hidden().flex_auto().flex().flex_col().child(div().w(px(name)).h(px(14.)));
                 let tab = div().debug_selector(move || id.into()).h(px(40.)).px(px(8.)).flex().items_center().gap(px(6.))
                     .child(title).children(spacer.then(|| div().flex_1().min_w(px(4.)))).child(div().size(px(20.)).flex_shrink_0());
-                fit_tab(TAB_WIDTH, tab, None, legend.map(|w| div().child(div().w(px(w)).h(px(14.)))))
+                fit_tab(self.0, tab, None, legend.map(|w| div().child(div().w(px(w)).h(px(14.)))))
             };
             div().size_full().child(div().w_full().flex().items_center().overflow_hidden()
                 .child(tab("short", 60., false, None)).child(tab("long", 900., false, None)).child(tab("legend", 10., false, Some(120.)))
@@ -1081,7 +1122,7 @@ mod tests {
 
     #[::gpui::test]
     fn a_tab_is_as_wide_as_its_content_up_to_the_maximum(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Strip);
+        let (_, cx) = cx.add_window_view(|_, _| Strip(TabSize::UpTo(TAB_WIDTH)));
         cx.run_until_parked();
         cx.update(|window, cx| { let _ = window.draw(cx); });
         let [short, long, legend] = ["short", "long", "legend"].map(|id| cx.debug_bounds(id).unwrap());
@@ -1091,6 +1132,32 @@ mod tests {
         assert_eq!(cx.debug_bounds("spacer-name").unwrap().size.width, px(60.), "o espaço da linha não corta o nome");
         assert_eq!((short.size.height, legend.size.height), (px(40.), px(40.)), "a legenda não muda a altura");
         assert_eq!((long.left(), legend.left()), (short.right(), long.right()), "uma aba não passa por cima da outra");
+    }
+
+    #[::gpui::test]
+    fn a_fixed_tab_ignores_its_content(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Strip(TabSize::Fixed(100.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| { let _ = window.draw(cx); });
+        for id in ["short", "long", "legend", "spacer"] { assert_eq!(cx.debug_bounds(id).unwrap().size.width, px(100.), "{id}"); }
+    }
+
+    #[test]
+    fn classic_is_the_default_and_custom_uses_the_typed_width() {
+        let look = |tab_width| Appearance { tab_width, tab_custom_width: 150, ..Appearance::default() };
+        assert_eq!(TabSize::of(&Appearance::default(), 300.), TabSize::Fixed(300.));
+        assert_eq!(TabSize::of(&look(TabWidth::Auto), 300.), TabSize::UpTo(300.));
+        assert_eq!(TabSize::of(&look(TabWidth::Custom), 300.), TabSize::Fixed(150.));
+    }
+
+    #[test]
+    fn wheel_past_the_end_hides_no_tab() {
+        let bounds = |x: f32, w: f32| gpui::Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(w), px(40.)));
+        let tabs = [bounds(0., 100.), bounds(100., 100.), bounds(200., 100.)];
+        let hidden = |width: f32, offset: f32, max: f32| hidden_tabs(tabs.into_iter(), bounds(0., width), strip_offset(px(offset), px(max)));
+        assert_eq!(hidden(300., -80., 0.), (0, 0), "tudo cabe: a roda não esconde nada");
+        assert_eq!(hidden(200., -180., 100.), (1, 0), "além do fim conta como no fim");
+        assert_eq!(hidden(200., 0., 100.), (0, 1));
     }
 
     #[test]

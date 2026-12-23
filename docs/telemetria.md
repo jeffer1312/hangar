@@ -249,6 +249,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `hands_free` | `on`, `off` | PC, celular |
 | `navigation` | `tabs`, `bottom_tabs`, `conversations`, `sidebar` | PC |
 | `sidebar_compact`, `tabs_full` | `on`, `off` | PC |
+| `tab_width` | `classic`, `auto`, `custom` (a largura digitada não sai) | PC |
 | `sidebar_height` | `full`, `content` | PC |
 | `sidebar_group` | `none`, `project`, `machine` | PC |
 | `session_order` | `auto`, `manual`: a ordem das sessões automática ou escolhida à mão | PC, celular |
