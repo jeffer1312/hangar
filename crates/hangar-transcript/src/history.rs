@@ -201,7 +201,7 @@ fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool, no
     Ok(merged_dated(req, max_window, truncate, notices)?.into_iter().map(|(_, ev)| ev).collect())
 }
 
-/// Os eventos com a hora da linha ao lado: pedido digitado e rollout do Codex só têm essa hora.
+/// Os eventos com a hora da linha ao lado: pedido digitado só tem essa hora.
 pub fn dated_history_capped(req: &HistoryRequest, max_window: u64) -> io::Result<Vec<(f64, ChatEvent)>> {
     merged_dated(req, max_window, true, false)
 }
