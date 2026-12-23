@@ -35,8 +35,8 @@ vi.mock('../stores/servers', () => ({
     { getState: () => servers },
   ),
 }));
-const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined }));
-vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas }) }));
+const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined, tarefas: undefined as boolean | undefined }));
+vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas, tarefas: appearance.tarefas }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 // Só a casca visual é substituída; lista, notas, ação, store e API da fila são os reais.
 vi.mock('./UserBubble', () => ({ UserBubble: ({ text }: { text: string }) => createElement('span', { 'data-user': true }, text) }));
@@ -130,6 +130,7 @@ Object.assign(HTMLElement.prototype, {
 beforeEach(() => {
   onWindow.y = 700;
   appearance.ferramentas = undefined;
+  appearance.tarefas = undefined;
   list.memoRows = false;
   list.render.mockClear();
   list.data.mockClear();
@@ -851,7 +852,9 @@ it('uma linha só diz o que acontece: no trecho do fim enquanto trabalha, o resu
   expect(lines().map((line) => line.textContent)).toEqual([`${action} | vendo o erro`]);
 
   // A lista de tarefas aberta fica no fim e não tira a linha do trecho.
+  appearance.tarefas = true;
   draw([...events, { id: 't1', kind: 'tool_use', tool_use_id: 't1', tool_name: 'TodoWrite', tool_input: { todos: [{ content: 'Passo', status: 'in_progress' }] } }]);
+  expect([...container.querySelectorAll('[data-row]')].at(-1)?.getAttribute('data-row')).not.toBe('f-c1');
   expect(inRow()).toEqual(['f-c1']);
 
   // A resposta chegando encerra o trecho: o resumo volta e a linha vai para depois dela.

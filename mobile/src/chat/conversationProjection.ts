@@ -1,5 +1,5 @@
 import {
-  agruparConversa, chavesUnicas, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
+  agruparConversa, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
   isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, type ChatEvent, type PensamentoTools, type QueuePanel, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
@@ -331,20 +331,19 @@ export function projectConversation(before: ConversationProjection | null, input
       && !(ev.kind === 'tool_use' && (input.running.has(ev.tool_use_id ?? '') || next.held.some((held) => held.tool_use_id === ev.tool_use_id)))
       && !inQueuePanel(ev, input));
     const { batchOf } = batches ?? agentBatches(input);
-    const normalized: MessageRow[] = [];
-    let plain: ChatEvent[] = [];
-    const flush = () => {
-      normalized.push(...foldConversation(agruparConversa(plain, { entraNoPensamento: (name) => entraNoPensamento(input.pref, name), groupMin }), input.merge, pageOf));
-      plain = [];
-    };
-    for (const ev of visibleEvents) {
+    // Um aviso guarda o lugar de cada lote: as chaves se desempatam na conversa inteira, de uma vez.
+    const lots: MessageRow[] = [];
+    const placed = visibleEvents.flatMap((ev): ChatEvent[] => {
       const batch = batchOf(ev);
-      if (batch) { flush(); pushToBatch(normalized, batch, ev); } else plain.push(ev);
-    }
-    flush();
-    // Cada trecho desempata só as chaves dele.
-    const keys = chavesUnicas(normalized.map((r) => r.id));
-    rows.splice(0, rows.length, ...normalized.map((r, i) => ({ ...r, id: keys[i],
+      if (!batch) return [ev];
+      const known = lots.length;
+      pushToBatch(lots, batch, ev);
+      return lots.length > known ? [{ id: `a-${batch}`, kind: 'notice' }] : [];
+    });
+    const lotOf = new Map(lots.map((row) => [row.id, row]));
+    const normalized = foldConversation(agruparConversa(placed, { entraNoPensamento: (name) => entraNoPensamento(input.pref, name), groupMin }), input.merge, pageOf)
+      .map((r): MessageRow => (r.type === 'event' && r.ev.kind === 'notice' && lotOf.get(r.ev.id)) || r);
+    rows.splice(0, rows.length, ...normalized.map((r) => ({ ...r,
       ...(r.type === 'event' && r.ev.orq && { dayTs: days.get(r.ev) }),
       ...(r.type === 'fold' && { summary: appendFoldSummary(undefined, r.parts, resultOf(next.results)), resultOf: resultOf(next.results) }),
     })));
