@@ -204,7 +204,7 @@ struct Auth { #[serde(default)] status: String, email: Option<String>, #[serde(d
 struct Inherit { #[serde(default)] status: String, #[serde(default)] issues: Vec<Issue> }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct CodexAccount { pub(super) id: String, pub(super) name: String, pub(super) credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
+pub(super) struct CodexAccount { pub(super) id: String, pub(super) name: String, pub(super) credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] suggested: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
 
 impl CodexAccount {
     fn auth_text(&self) -> String {
@@ -235,6 +235,8 @@ struct AgyAccount {
     #[serde(rename = "credencial", default)] credential: String,
     #[serde(rename = "logado")] signed_in: Option<bool>,
     #[serde(rename = "termos_aceitos", default)] terms: bool,
+    /// A primeira da ordem do dono com folga.
+    #[serde(default)] suggested: bool,
 }
 
 impl AgyAccount {
@@ -256,7 +258,9 @@ fn default_agy_account(accounts: &[AgyAccount]) -> Option<&AgyAccount> { account
 fn choose_codex_account(accounts: &[CodexAccount], requested: Option<&str>) -> Option<usize> {
     match requested {
         Some(id) => accounts.iter().position(|a| a.id == id),
-        None => accounts.iter().position(|a| a.is_default && a.auth.status == "connected")
+        // `suggested`: a primeira da ordem do dono com folga.
+        None => accounts.iter().position(|a| a.suggested && a.auth.status == "connected")
+            .or_else(|| accounts.iter().position(|a| a.is_default && a.auth.status == "connected"))
             .or_else(|| accounts.iter().position(|a| a.auth.status == "connected"))
             .or_else(|| accounts.iter().position(|a| a.is_default)).or((!accounts.is_empty()).then_some(0)),
     }
@@ -390,7 +394,7 @@ pub(super) enum CreateReply {
     Sessions(u64, Result<Vec<SessionInfo>, Failure>),
     Providers(u64, Result<Value, Failure>),
     Configs(u64, Result<Value, Failure>),
-    ConfigSuggestion(u64, u64, Result<Value, Failure>),
+    ConfigSuggestion(u64, u64, u64, Result<Value, Failure>),
     Customizations(u64, customizations::CustomizationContext, Result<Value, Failure>),
     Codex(u64, Result<Value, Failure>),
     Antigravity(u64, Result<Value, Failure>),
@@ -596,9 +600,13 @@ pub(in crate::app) struct NewSession {
     codex: Remote<Vec<CodexAccount>>,
     codex_account: String,
     codex_pick: Option<Picker>,
+    /// Escolhida à mão: sem isso, a conta segue a ordem do dono.
+    codex_touched: bool,
     agy: Remote<Vec<AgyAccount>>,
     /// A conta Google escolhida (`id` da lista); vazio = a padrão.
     agy_account: String,
+    /// Escolhida à mão: sem isso, a conta segue a ordem do dono e o modo (`settle_agy_account`).
+    agy_touched: bool,
     agy_pick: Option<Picker>,
     headless: bool,
     headless_owner: Option<bool>,
@@ -713,6 +721,7 @@ pub(in crate::app) struct NewSession {
     /// Pedidos em voo que ainda podem trocar a máquina (`rule_seq`) e a conta (`configs.seq`): o Enviar guardado espera por eles.
     rule_pending: Option<u64>,
     suggestion_pending: Option<u64>,
+    suggestion_turn: u64,
     /// A máquina onde a última criação nasceu, quando foi encaminhada pela regra: a conversa abre lá.
     born_on: Option<String>,
     /// O atalho da Central aplicado e ainda à espera das listas da máquina (conta, catálogo).
@@ -788,7 +797,7 @@ impl NewSession {
             sessions: Remote::default(), same_folder: false, name, provider: "claude", provider_touched: false, providers: Remote::default(), configs: Remote::default(),
             config: None, config_pick: None, customizations: Default::default(), customizations_search,
             customizations_focus: cx.focus_handle().tab_stop(true), codex: Remote::default(), codex_account: String::new(), codex_pick: None,
-            agy: Remote::default(), agy_account: String::new(), agy_pick: None, headless: true, headless_owner: None, headless_touched: false, headless_saving: false,
+            agy: Remote::default(), agy_account: String::new(), agy_touched: false, agy_pick: None, headless: true, headless_owner: None, headless_touched: false, headless_saving: false,
             difference: false, create_seq: 0, creating: false, offset: Point::default(), drag_start: None, started: None,
             step: String::new(), error: None, clock: None, models: Remote::default(), model: String::new(), model_choice_touched: false, account_touched: false, account_suggested: false, switched_from: None, force_account: false, effort: String::new(), service_tier: None,
             permission: String::new(), saved_default: None, defaults_ready: false, default_saving: false, default_save_seq: 0, permission_touched: false, subagent: String::new(), engine: String::new(), engine_account: String::new(), engine_account_pick: None, model_pick: None, effort_pick: None,
@@ -800,7 +809,7 @@ impl NewSession {
             preview_scroll: ScrollHandle::new(), resuming: false, baton, baton_by_model: false, baton_open: false,
             baton_preview: Remote::default(), assistant: None, suggested_name: String::new(), prewarm, tags: HashMap::new(),
             room: Rc::new(Cell::new([0.; 5])), recents_fit: true, placement: None, placement_seq: 0, machine_touched: false,
-            rule_offer: None, rule_seq: 0, rule_pending: None, suggestion_pending: None, born_on: None, wish: None,
+            rule_offer: None, rule_seq: 0, rule_pending: None, suggestion_pending: None, suggestion_turn: 0, codex_touched: false, born_on: None, wish: None,
             _subscriptions: subscriptions,
         };
         dialog.start_prewarm(cx);
@@ -990,6 +999,7 @@ impl NewSession {
         self.headless = true;
         self.headless_owner = None;
         self.headless_touched = false;
+        self.agy_touched = false;
         self.headless_saving = false;
         self.branch.clear();
         (self.new_branch, self.base) = (false, String::new());
@@ -1180,12 +1190,38 @@ impl NewSession {
         self.request(cx, move |api, send| Box::pin(async move { send(CreateReply::Configs(seq, api.server_read(&["claude-configs"], &[], 15).await)).await }));
     }
 
+    fn request_suggestion(&mut self, cx: &mut Context<Self>) {
+        self.suggestion_turn += 1;
+        let (seq, models, turn) = (self.configs.seq, self.models.seq, self.suggestion_turn);
+        self.suggestion_pending = Some(seq);
+        self.request(cx, move |api, send| Box::pin(async move {
+            send(CreateReply::ConfigSuggestion(seq, models, turn, api.server_read(&["cotas", "sugestao"], &[], 15).await)).await
+        }));
+    }
+
+    /// A ordem das contas de `provider` mudou com esta tela aberta: a conta que ninguém escolheu acompanha.
+    pub(super) fn follow_account_order(&mut self, provider: &str, cx: &mut Context<Self>) {
+        // Retomar uma conversa prende a conta dela.
+        if provider != self.provider || self.creating || self.scheduled || self.is_transfer() || self.target().is_some() { return; }
+        match provider {
+            "claude" if !self.account_touched && !self.configs.loading && self.engine.is_empty() => self.request_suggestion(cx),
+            "codex" if !self.codex_touched => self.read_codex(cx),
+            "antigravity" if !self.agy_touched => self.load_agy(cx),
+            _ => return,
+        }
+        cx.notify();
+    }
+
     fn load_codex(&mut self, cx: &mut Context<Self>) {
-        // O número continua do anterior: resposta da ida passada ao Codex não passa por desta.
-        let seq = self.codex.start();
         // A tarefa agendada abre na conta que ela usa: a resposta seleciona essa, não a padrão.
         if !self.is_transfer() && !self.scheduled { self.codex_account.clear(); }
-        self.codex_pick = None;
+        (self.codex_pick, self.codex_touched) = (None, false);
+        self.read_codex(cx);
+    }
+
+    fn read_codex(&mut self, cx: &mut Context<Self>) {
+        // O número continua do anterior: resposta da ida passada ao Codex não passa por desta.
+        let seq = self.codex.start();
         self.request(cx, move |api, send| Box::pin(async move { send(CreateReply::Codex(seq, api.server_read(&["codex-contas"], &[], 30).await)).await }));
     }
 
@@ -1204,7 +1240,7 @@ impl NewSession {
         let seq = self.agy.seq + 1;
         self.agy = Remote::default();
         self.agy.seq = seq;
-        (self.agy_account, self.agy_pick) = (String::new(), None);
+        (self.agy_account, self.agy_touched, self.agy_pick) = (String::new(), false, None);
     }
 
     pub(super) fn root_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1309,6 +1345,8 @@ impl NewSession {
         if provider == "antigravity" { self.load_agy(cx); } else { self.drop_agy(); }
         self.build_engine_account_pick(window, cx);
         self.load_models(window, cx);
+        // A ordem pode ter mudado enquanto a tela estava noutro agente.
+        if provider == "claude" { self.follow_account_order(provider, cx); }
         // A tela sem sessão não retoma conversa antiga: o arquivo da pasta não serve a ela.
         if !self.compact { self.load_archive(window, cx); }
         cx.notify();
@@ -1316,10 +1354,11 @@ impl NewSession {
 
     /// `save`: o dono grava a escolha como padrão do servidor; sem ele, vale só para esta conversa.
     fn set_headless(&mut self, headless: bool, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.headless_locked() || (!headless && self.agy_extra()) { return; }
+        if self.headless_locked() || (!headless && self.agy_locks_headless()) { return; }
         self.scheduled_touch(&["headless"]);
         self.headless = headless;
         self.headless_touched = true;
+        self.settle_agy_account(window, cx);
         self.restore_saved_permission();
         self.build_permission_pick(window, cx);
         cx.notify();
@@ -1373,8 +1412,48 @@ impl NewSession {
         self.chosen_agy().filter(|a| self.agy_extra() && !a.default).map(|a| a.folder.clone())
     }
 
+    /// O `config_dir` da abertura: a padrão à vista vai como `default` quando a ordem do dono abriria outra. A escolhida
+    /// à mão vai sempre assim. A tarefa agendada sem escolha só o leva se já o tinha: a ordem vale na hora em que ela roda.
+    fn agy_requested_dir(&self) -> Option<String> {
+        if self.provider != "antigravity" { return None; }
+        self.agy_extra_dir().or_else(|| {
+            let original = self.scheduled_original.as_ref();
+            let kept = original.is_some_and(|saved| saved["config_dir"] == "default");
+            let other_first = self.agy.ok().is_some_and(|list| list.iter().any(|a| a.suggested && !a.default));
+            (self.agy_route() == "default" && (kept || self.agy_touched || (other_first && original.is_none() && !self.scheduled))).then(|| "default".to_owned())
+        })
+    }
+
+    /// A conta adicional prende o sem terminal, menos a que veio só da ordem do dono: pedir o terminal volta à padrão.
+    fn agy_locks_headless(&self) -> bool {
+        self.agy_extra() && (self.agy_touched || self.scheduled || self.agy.ok().is_none_or(|list| default_agy_account(list).is_none()))
+    }
+
+    /// Sem conta escolhida à mão: a primeira da ordem do dono na sessão sem terminal; com ele, a padrão, a única que o agy abre.
+    fn settle_agy_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.provider != "antigravity" || self.agy_touched || self.scheduled || self.creating
+            || (self.headless_unread() && !self.headless_touched) { return; }
+        let Some(accounts) = self.agy.ok() else { return };
+        let first = accounts.iter().find(|a| a.suggested && self.headless).or_else(|| default_agy_account(accounts)).or_else(|| accounts.first());
+        let Some(id) = first.map(|a| a.id.clone()).filter(|id| id != self.agy_route()) else { return };
+        self.agy_account = id;
+        self.restore_saved_permission();
+        self.build_permission_pick(window, cx);
+        self.load_models(window, cx);
+        self.build_agy_pick(window, cx);
+    }
+
+    fn build_agy_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let accounts = self.agy.ok().cloned().unwrap_or_default();
+        let at = accounts.iter().position(|a| a.id == self.agy_route());
+        let choices = accounts.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.label(), hint: a.hint() }).collect();
+        self.agy_pick = Some(picker(choices, at, false, |this, id, window, cx| { this.wish = None; this.choose_agy_account(id, window, cx) }, window, cx));
+    }
+
     fn choose_agy_account(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating || id == self.agy_route() { return; }
+        if self.creating { return; }
+        self.agy_touched = true;
+        if id == self.agy_route() { return; }
         self.scheduled_touch(&["config_dir", "headless", "model", "effort", "permission_mode"]);
         (self.agy_account, self.error) = (id, None);
         // A lista de permissões segue o modo, que a adicional força.
@@ -1556,7 +1635,7 @@ impl NewSession {
             "antigravity" | "kimi" => {
                 if !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); }
                 // A adicional vai pela pasta dela (e sem terminal, abaixo); sem `config_dir` é a padrão.
-                if let Some(dir) = self.agy_extra_dir() { body["config_dir"] = json!(dir); }
+                if let Some(dir) = self.agy_requested_dir() { body["config_dir"] = json!(dir); }
             }
             "omp" => { let profile = self.omp.read(cx).value().trim().to_owned(); if !profile.is_empty() { body["omp_profile"] = json!(profile); } }
             _ => {}
@@ -1593,7 +1672,7 @@ impl NewSession {
             // A conta do Antigravity é a escolhida agora; a adicional leva junto o sem terminal.
             if self.provider == "antigravity" {
                 let saved = self.scheduled_original.as_ref().and_then(|value| value["config_dir"].as_str()).map(str::to_owned);
-                if saved != self.agy_extra_dir() { changed.insert("config_dir"); }
+                if saved != self.agy_requested_dir() { changed.insert("config_dir"); }
                 if self.agy_extra() { changed.insert("headless"); }
             }
             // Plugins e skills mexidos nesta tela também são escolha: a tarefa nova os guarda.
@@ -1663,7 +1742,7 @@ impl NewSession {
             let claude = provider == "claude";
             let omp = self.omp.read(cx).value().trim().to_owned();
             body = json!({"name": name, "cwd": cwd, "provider": provider, "model": text(&self.model), "effort": text(&self.effort),
-                "config_dir": if claude { self.requested_config() } else { self.agy_extra_dir().map_or(Value::Null, |dir| json!(dir)) },
+                "config_dir": if claude { self.requested_config() } else { json!(self.agy_requested_dir()) },
                 "engine": if claude { text(&self.engine) } else { Value::Null },
                 "permission_mode": if claude || provider == "kimi" { text(&self.permission) } else { Value::Null },
                 "omp_profile": if provider == "omp" { text(&omp) } else { Value::Null },
@@ -1911,47 +1990,61 @@ impl NewSession {
                 // Lista que falhou também pede o catálogo: sem conta, o backend usa a padrão.
                 self.load_models(window, cx);
                 if self.provider == "claude" && self.engine.is_empty() && !self.is_transfer() {
-                    let models = self.models.seq;
-                    self.suggestion_pending = Some(seq);
-                    self.request(cx, move |api, send| Box::pin(async move {
-                        send(CreateReply::ConfigSuggestion(seq, models, api.server_read(&["cotas", "sugestao"], &[], 15).await)).await
-                    }));
+                    self.request_suggestion(cx);
                 }
                 // Depois do pedido da sugestão: a conta do atalho relê o catálogo e a sugestão velha cai.
                 self.settle_wish(window, cx);
             }
-            CreateReply::ConfigSuggestion(seq, models, result) => {
+            CreateReply::ConfigSuggestion(seq, models, turn, result) => {
+                // Duas trocas de ordem seguidas: só vale a resposta da última.
+                if turn != self.suggestion_turn { return None; }
                 if self.suggestion_pending == Some(seq) { self.suggestion_pending = None; }
                 // Trocar conta, provider ou motor relê o catálogo e invalida a sugestão inicial.
-                if seq != self.configs.seq || models != self.models.seq || self.model_choice_touched || self.creating || self.account_busy
+                if seq != self.configs.seq || models != self.models.seq || self.account_touched || (self.scheduled && self.model_choice_touched) || self.creating || self.account_busy
                     || self.force_account || self.provider != "claude" || !self.engine.is_empty() || self.target().is_some() { return None; }
                 let path = result.ok().and_then(|v| v.get("path").and_then(Value::as_str).map(str::to_owned));
                 if let Some(path) = path.filter(|p| self.accounts().any(|c| &c.path == p) && self.config.as_ref() != Some(p)) {
                     (self.config, self.account_suggested) = (Some(path), true);
                     self.build_config_pick(window, cx);
+                    let kept = self.kept_choice();
                     self.load_models(window, cx);
+                    self.wish = self.wish.take().or(kept);
                 }
             }
             CreateReply::Customizations(seq, context, result) => self.receive_customizations(seq, context, result, cx),
             CreateReply::Codex(seq, result) => {
                 let list = result.map_err(|e| Hangar::fetch_failure(&e))
                     .and_then(|v| serde_json::from_value::<Vec<CodexAccount>>(v).map_err(|_| tr("invalid_response")));
+                // Releitura que falhou com a tela pronta: a lista e a conta de antes ficam, com o erro à vista.
+                if let Err(error) = &list && seq == self.codex.seq && self.codex.ok().is_some() && !self.codex_account.is_empty()
+                    && !self.is_transfer() && !self.scheduled {
+                    self.codex.loading = false;
+                    self.error = Some(error.clone());
+                    self.settle_wish(window, cx);
+                    return None;
+                }
                 if !self.codex.finish(seq, list) { return None; }
                 let list = self.codex.ok().cloned().unwrap_or_default();
-                let at = choose_codex_account(&list, (self.is_transfer() || (self.scheduled && !self.codex_account.is_empty())).then_some(self.codex_account.as_str()));
+                let at = choose_codex_account(&list, (self.is_transfer() || self.codex_touched || (self.scheduled && !self.codex_account.is_empty())).then_some(self.codex_account.as_str()));
+                let before = self.codex_account.clone();
                 if !self.is_transfer() { self.codex_account = at.map(|n| list[n].id.clone()).unwrap_or_default(); }
                 let choices = list.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.name.clone(), hint: a.hint() }).collect();
                 self.codex_pick = Some(picker(choices, at, false, |this, id, window, cx| {
                     if this.creating { return; }
                     this.scheduled_touch(&["codex_account", "model", "effort", "service_tier", "subagent_model", "permission_mode"]);
                     this.wish = None;
-                    this.codex_account = id;
+                    (this.codex_account, this.codex_touched) = (id, true);
                     this.error = None;
                     this.load_models(window, cx);
                     if !this.is_transfer() { this.load_archive(window, cx); }
                 }, window, cx));
-                self.load_models(window, cx);
-                if !self.is_transfer() { self.load_archive(window, cx); }
+                // Relida com a mesma conta: o catálogo e o que foi escolhido nele continuam valendo.
+                if self.is_transfer() || self.scheduled || before.is_empty() || before != self.codex_account {
+                    let kept = self.kept_choice();
+                    self.load_models(window, cx);
+                    self.wish = self.wish.take().or(kept);
+                    if !self.is_transfer() { self.load_archive(window, cx); }
+                }
                 self.settle_wish(window, cx);
             }
             CreateReply::Antigravity(seq, result) => {
@@ -1966,6 +2059,7 @@ impl NewSession {
                     .or_else(|| default_agy_account(&accounts)).or_else(|| accounts.first())
                     .and_then(|chosen| accounts.iter().position(|a| a.id == chosen.id));
                 let id = at.map(|n| accounts[n].id.clone()).unwrap_or_default();
+                let (before, kept) = (self.agy_route().to_owned(), self.kept_choice());
                 // Lista que não veio não apaga a conta escolhida.
                 if self.agy.ok().is_some() && id != self.agy_route() && !(id.is_empty() && self.agy_account.is_empty()) {
                     self.agy_account = id;
@@ -1973,8 +2067,9 @@ impl NewSession {
                     self.build_permission_pick(window, cx);
                     self.load_models(window, cx);
                 }
-                let choices = accounts.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.label(), hint: a.hint() }).collect();
-                self.agy_pick = Some(picker(choices, at, false, |this, id, window, cx| { this.wish = None; this.choose_agy_account(id, window, cx) }, window, cx));
+                self.build_agy_pick(window, cx);
+                self.settle_agy_account(window, cx);
+                if before != self.agy_route() { self.wish = self.wish.take().or(kept); }
                 self.settle_wish(window, cx);
                 // O Enviar que esperou a conta reler: logada agora, a criação segue pelo mesmo caminho. Na tela sem
                 // sessão quem envia é o app, que leva o texto do compositor.
@@ -2312,7 +2407,7 @@ impl NewSession {
             let codex = self.provider == "codex";
             let inherited = self.headless_inherited();
             let mode = |id: &'static str, on: bool, title: String, beta: bool, summary: String, headless: bool| {
-                option_card(id, on, title, beta, summary, busy || self.headless_saving || self.headless_unread() || (!headless && self.agy_extra()), cx)
+                option_card(id, on, title, beta, summary, busy || self.headless_saving || self.headless_unread() || (!headless && self.agy_locks_headless()), cx)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_headless(headless, true, window, cx)))
             };
             let help = match (self.provider, self.headless_on()) {
@@ -2952,7 +3047,7 @@ impl NewSession {
             Menu::Folder => { let full = self.pair; return self.picker.update(cx, |picker, cx| picker.render_compact(full, cx)).p_3().max_h(room).into_any_element() }
             Menu::Model => return self.render_model_menu(cx).into_any_element(),
             Menu::Mode => {
-                let (codex, current, inherited, extra) = (self.provider == "codex", self.headless_on(), self.headless_inherited(), self.agy_extra());
+                let (codex, current, inherited, extra) = (self.provider == "codex", self.headless_on(), self.headless_inherited(), self.agy_locks_headless());
                 let locked = self.headless_locked();
                 let row = |id: &'static str, headless: bool, cx: &mut Context<Self>| mode_row(id, current == headless && !inherited, headless, codex)
                     .disabled(locked || (extra && !headless)).on_click(cx.listener(move |this, _, window, cx| this.choose_mode(headless, window, cx)));
@@ -3077,6 +3172,7 @@ impl NewSession {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.menu.set(None);
                             this.wish = None;
+                            this.codex_touched = true;
                             if this.codex_account != id { this.codex_account = id.clone(); this.load_models(window, cx); }
                             cx.notify();
                         }))
@@ -4153,6 +4249,13 @@ impl Hangar {
         }
     }
 
+    /// A ordem das contas de `provider` mudou na máquina `server`: as telas de criação dela releem a conta sugerida.
+    pub(super) fn follow_account_order(&mut self, server: &str, provider: &str, cx: &mut Context<Self>) {
+        for view in self.new_session_views() {
+            view.update(cx, |view, cx| if super::servers::norm(view.link.api.identity_str()) == server { view.follow_account_order(provider, cx); });
+        }
+    }
+
     pub(super) fn receive_create(&mut self, dialog: EntityId, reply: CreateReply, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entity) = self.new_session_views().into_iter().find(|d| d.entity_id() == dialog) else { return };
         let compact = entity.read(cx).compact;
@@ -4330,6 +4433,16 @@ mod tests {
         ])).unwrap();
         assert_eq!(super::choose_codex_account(&accounts, None), Some(1));
         assert_eq!(super::choose_codex_account(&accounts, Some("old")), Some(0));
+    }
+
+    #[test]
+    fn new_codex_session_starts_on_the_first_account_of_the_owner_order() {
+        let accounts: Vec<super::CodexAccount> = serde_json::from_value(json!([
+            {"id":"default", "name":"Default", "is_default":true, "auth":{"status":"connected"}},
+            {"id":"first", "name":"First", "suggested":true, "auth":{"status":"connected"}}
+        ])).unwrap();
+        assert_eq!(super::choose_codex_account(&accounts, None), Some(1));
+        assert_eq!(super::choose_codex_account(&accounts, Some("default")), Some(0));
     }
 
     fn transfer_request() -> super::TransferRequest {

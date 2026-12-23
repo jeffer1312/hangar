@@ -264,6 +264,7 @@ async fn list(state: &crate::routes::AppState, home: &Path) -> Response {
             "em_uso": in_use,
         }));
     }
+    state.accounts.mark_suggested("antigravity", "credencial", &mut rows).await;
     Json(json!({"instalado": program.is_some(), "contas": rows})).into_response()
 }
 

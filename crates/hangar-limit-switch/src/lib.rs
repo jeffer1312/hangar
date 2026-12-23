@@ -3,8 +3,10 @@
 
 mod config;
 mod decide;
+mod order;
 mod store;
 
 pub use config::{DEFAULT_ORDER, Harness, LimitSwitchConfig, LimitSwitchError, validate};
 pub use decide::{Candidate, Decision, decide};
+pub use order::{AccountOrder, AccountOrderError, AccountOrderStore};
 pub use store::Store;

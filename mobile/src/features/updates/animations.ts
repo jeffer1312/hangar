@@ -10,6 +10,7 @@ import { ReviewsAnimation } from './reviews-animation';
 import { SlackAppAnimation } from './SlackAppAnimation';
 import { GoogleAppAnimation } from './GoogleAppAnimation';
 import { RemoteIntegrationsAnimation } from './RemoteIntegrationsAnimation';
+import { AccountOrderAnimation } from './AccountOrderAnimation';
 import type { ComponentType } from 'react';
 import { AutoReportAnimation } from './AutoReportAnimation';
 import { CompanyPhotosAnimation } from './CompanyPhotosAnimation';
@@ -172,6 +173,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'troca-automatica-agentes': LimitSwitchAnimation,
   'letras-clicaveis': LetteredAnswersAnimation,
   'ordem-manual': SessionOrderAnimation,
+  'ordem-das-contas': AccountOrderAnimation,
   'empresa-connect': CompanyConnectAnimation,
   'antes-e-depois-da-tela': VisualScreensAnimation,
   'comparacao-em-pagina': VisualPageAnimation,

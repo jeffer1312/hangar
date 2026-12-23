@@ -11,7 +11,8 @@ function domProps(props: any) {
     ...(accessibilityRole ? { role: accessibilityRole } : {}),
     ...(accessibilityLabel ? { 'aria-label': accessibilityLabel } : {}),
     ...(accessibilityHint ? { 'aria-description': accessibilityHint } : {}),
-    // Como o leitor de tela recebe o `checked` do `accessibilityState` no aparelho.
+    // Como o leitor de tela recebe o `accessibilityState` no aparelho.
+    ...(accessibilityState?.disabled !== undefined ? { 'aria-disabled': String(accessibilityState.disabled) } : {}),
     ...(accessibilityState?.checked !== undefined ? { 'aria-checked': String(accessibilityState.checked) } : {}),
     ...(accessibilityState?.busy !== undefined ? { 'aria-busy': String(accessibilityState.busy) } : {}),
     ...(accessibilityState?.expanded !== undefined ? { 'aria-expanded': String(accessibilityState.expanded) } : {}),

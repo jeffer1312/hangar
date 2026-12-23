@@ -2,7 +2,7 @@ import { apiEnv, type EventSourceLike } from './apiEnv';
 import type { Server } from './servers';
 import { isOwnMachine } from './machineImport';
 import { baseOf, decidirRota, rotaDecidida, UNCONFIRMED_BASE } from './rota';
-import type { AntigravityAccounts, CodexAccount, CodexIntegracaoEstado, CodexLoginAttempt, CodexResetOutcome, Credencial } from './credenciais';
+import type { AccountOrderProvider, AntigravityAccounts, CodexAccount, CodexIntegracaoEstado, CodexLoginAttempt, CodexResetOutcome, Credencial } from './credenciais';
 import * as m from './paraglide/messages';
 import { localeAtual } from './i18n';
 import { basename } from './format';
@@ -3116,7 +3116,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 13;
+export const NEWS_APP_LEVEL = 14;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */
@@ -5547,6 +5547,13 @@ export function saveLimitSwitchConfigForServer(
     true,
     fetcher,
   );
+}
+
+/** `PUT /api/accounts/order`: a ordem das contas de um agente (vazia = automática). Devolve a que ficou gravada. */
+export async function saveAccountOrderForServer(server: Server, provider: AccountOrderProvider, accounts: string[]): Promise<string[]> {
+  const saved = await apiFetchForServer<Record<AccountOrderProvider, string[]>>(
+    server, '/api/accounts/order', { method: 'PUT', body: JSON.stringify({ provider, accounts }) }, 15_000, true);
+  return saved[provider];
 }
 
 export type TransferConversationRequest = {

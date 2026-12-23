@@ -632,8 +632,11 @@ impl Switcher {
                     let spent = self.spent.blocks(&cred_id, row, now);
                     let max_pct = row.and_then(quota_max_pct);
                     // Só a conta Claude troca pela folga por hora até o reset (a Pro por último); as outras seguem pelo uso.
-                    let priority = row.filter(|row| acc.harness == hangar_limit_switch::Harness::Claude && row["estado"] == "lida")
-                        .and_then(|row| hangar_quota_priority::claude_row_priority(row, now));
+                    // A ordem do dono vem antes, em todas.
+                    let priority = row.filter(|row| row["estado"] == "lida").and_then(|row| match acc.harness {
+                        hangar_limit_switch::Harness::Claude => hangar_quota_priority::claude_row_priority(row, now),
+                        _ => max_pct.map(|pct| hangar_quota_priority::Priority::from_usage(pct).pinned_at(hangar_quota_priority::row_pin(row))),
+                    });
                     hangar_limit_switch::Candidate {
                         credential_id: cred_id,
                         harness: acc.harness,
@@ -2698,6 +2701,41 @@ mod tests {
         Switcher::default().handle(&fake, hit("/a", 2000.0)).await;
         assert_eq!(fake.log(), vec!["release"]);
         assert_eq!(*fake.problems.lock().unwrap(), vec![LimitProblem::NoRoom { resets_at: Some(2000.0) }]);
+    }
+
+    #[tokio::test]
+    async fn the_owner_order_picks_the_target_before_the_most_room() {
+        use hangar_limit_switch::Harness;
+        let pinned = |mut row: Value, pin: u32| { row["pin"] = json!(pin); row };
+
+        let fake = Fake::new("/a", vec![quota("/a", 100.0), quota("/b", 10.0), pinned(quota("/c", 60.0), 1)]);
+        *fake.custom_accounts.lock().unwrap() = Some(vec![
+            entry("claude:/a", Harness::Claude, "a", true),
+            entry("claude:/b", Harness::Claude, "b", true),
+            entry("claude:/c", Harness::Claude, "c", true),
+        ]);
+        Switcher::default().handle(&fake, hit("/a", 2000.0)).await;
+        assert!(fake.log().contains(&"reopen /c".to_owned()), "{:?}", fake.log());
+
+        let fake = Fake::new("/codex-a", vec![
+            provider_quota("codex:/codex-a", "codex", 100.0),
+            provider_quota("codex:/codex-b", "codex", 10.0),
+            pinned(provider_quota("codex:/codex-c", "codex", 60.0), 1),
+        ]);
+        {
+            let mut spec = fake.spec.lock().unwrap();
+            spec.provider = AgentProvider::Codex;
+            spec.account = Account::Codex { account_id: "a".into() };
+        }
+        *fake.custom_accounts.lock().unwrap() = Some(vec![
+            entry("codex:/codex-a", Harness::Codex, "a", true),
+            entry("codex:/codex-b", Harness::Codex, "b", true),
+            entry("codex:/codex-c", Harness::Codex, "c", true),
+        ]);
+        let codex_hit = LimitHit { name: "s".into(), provider: "codex".into(), account: Some("a".into()),
+            limit: UsageLimit { window: "5h".into(), resets_at: Some(2000.0) } };
+        Switcher::default().handle(&fake, codex_hit).await;
+        assert!(fake.log().iter().any(|line| line.starts_with("transfer codex:/codex-c")), "{:?}", fake.log());
     }
 
     /// O login recusado se resolve com /login na mesma conta; outro agente levaria a conversa para longe da original.

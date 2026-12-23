@@ -58,9 +58,14 @@ pub(super) struct MachineDrag { key: String, label: String }
 
 impl Render for MachineDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px_3().py(px(6.)).rounded(px(8.)).border_1().border_color(theme::border_strong()).bg(theme::raised())
-            .shadow(theme::popover_shadow()).text_sm().child(self.label.clone())
+        drag_chip(self.label.clone())
     }
+}
+
+/// O nome que segue o ponteiro enquanto se arrasta.
+pub(super) fn drag_chip(label: String) -> Div {
+    div().px_3().py(px(6.)).rounded(px(8.)).border_1().border_color(theme::border_strong()).bg(theme::raised())
+        .shadow(theme::popover_shadow()).text_sm().child(label)
 }
 
 /// "Mover para cima" e "Mover para baixo" no clique direito do cabeçalho da máquina; o da ponta fica desligado. `shown`
