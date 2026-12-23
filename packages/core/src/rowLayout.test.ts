@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ROW_PIECES, addLine, addSpacer, alignTabs, belowVisible, defaultRowLayout, findPiece, moveItem, parseRowLayout, pieceHasData,
+  ROW_PIECES, ROW_PRESETS, activeRowPreset, addLine, addSpacer, alignTabs, applyRowPreset, belowVisible, defaultRowLayout, findPiece, moveItem, parseRowLayout, pieceHasData,
   removeLine, removeSpacer, resetRowView, rowLayoutLooksLike, rowLayoutTelemetry, setItemLook, slotItems, tabsCompact, tabsFull,
   visibleLines, type RowItem, type RowViewLayout,
 } from './rowLayout';
@@ -19,7 +19,7 @@ describe('padrão igual ao desenho de hoje', () => {
     expect(slotItems(l, 'line3')[2]).toEqual({ piece: 'branch', look: 'auto' });
     expect(pieces(slotItems(l, 'line4'))).toEqual(['orphan', 'limit', 'loop']);
     expect(pieces(slotItems(l, 'hidden'))).toEqual(['context', 'model', 'plan', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue']);
-    expect([l.mark, l.state, l.ring, l.height]).toEqual(['large', 'auto', true, 'fit']);
+    expect([l.mark, l.state, l.ring, l.height, l.groupLines]).toEqual(['large', 'auto', true, 'fit', 'tree']);
   });
 
   it('abas no Completo: nome e sem terminal, revisão e perguntas no fim, pasta/branch/sincronia sob o nome, máquina na plaquinha', () => {
@@ -238,6 +238,15 @@ describe('leitura do guardado', () => {
     expect(parseRowLayout(JSON.stringify(layout), true)).toEqual({ layout, bad: false });
   });
 
+  it('linhas do grupo: guardado de antes e valor desconhecido abrem no padrão, sem perder o resto', () => {
+    const custom = edited(moveItem(defaultRowLayout(true).list, ['line3', 0], ['line2', 0]));
+    const { groupLines: _absent, ...before } = custom;
+    const read = (list: unknown) => parseRowLayout(JSON.stringify({ version: 1, list }), true).layout.list;
+    expect(read(before)).toEqual(custom);
+    expect(read({ ...before, groupLines: 'zigzag' })).toEqual(custom);
+    for (const groupLines of ['strip', 'none'] as const) expect(read({ ...before, groupLines })).toEqual({ ...custom, groupLines });
+  });
+
   it('peça desconhecida sai, jeito desconhecido vira o primeiro e o resto volta a Ocultos', () => {
     const text = JSON.stringify({ list: { slots: [['line1', ['name', 'teleporte', { piece: 'time', look: 'clock' }, { piece: 'folder', look: 'x' }]], ['line2', []], ['line3', []], ['hidden', []]], mark: 'small' } });
     const l = parseRowLayout(text, true).layout.list;
@@ -272,13 +281,63 @@ describe('telemetria', () => {
     expect(Object.keys(phone).some((k) => k.startsWith('row_tabs_'))).toBe(false);
     const tablet = rowLayoutTelemetry(defaultRowLayout(false), false, true);
     expect(tablet.row_tabs_folder).toBe('hidden');
-    expect(Object.keys(tablet).length).toBe(2 + 2 * (4 + ROW_PIECES.length - 2));
+    expect(Object.keys(tablet).length).toBe(3 + 2 * (4 + ROW_PIECES.length - 2));
+  });
+
+  it('as linhas do grupo vão só pela lista e contam como escolha', () => {
+    const layout = defaultRowLayout(true);
+    const values = rowLayoutTelemetry({ ...layout, list: { ...layout.list, groupLines: 'none' } }, true, true);
+    expect(values).toMatchObject({ row_layout: 'custom', row_list_group_lines: 'none' });
+    expect(values).not.toHaveProperty('row_tabs_group_lines');
+    expect(rowLayoutTelemetry(layout, true, false).row_list_group_lines).toBe('tree');
+    expect(rowLayoutTelemetry({ ...layout, tabs: { ...layout.tabs, groupLines: 'none' } }, true, true).row_layout).toBe('default');
   });
 
   it('mudou a lista, sai custom', () => {
     const layout = defaultRowLayout(true);
     const changed = { ...layout, list: removeLine(layout.list, 'line4') };
     expect(rowLayoutTelemetry(changed, true, false)).toMatchObject({ row_layout: 'custom', row_list_lines: 'three', row_list_orphan: 'hidden' });
+  });
+});
+
+describe('modelos da lista', () => {
+  const custom = (): RowViewLayout => {
+    const base = defaultRowLayout(true).list;
+    const looked = setItemLook(base, findPiece(base, 'time')!, { piece: 'time', look: 'clock' })!;
+    return { ...setItemLook(looked, findPiece(looked, 'folder')!, { piece: 'folder', look: 'icon_only' })!, mark: 'small', height: 'same', groupLines: 'none' };
+  };
+
+  it.each(ROW_PRESETS)('%s não perde peça, nem o jeito delas, nem a aparência', (preset) => {
+    const before = custom();
+    const after = applyRowPreset(before, preset);
+    const all = after.slots.flatMap(([, items]) => items).filter((i) => i.piece !== 'spacer');
+    expect(all.map((i) => i.piece).sort()).toEqual(ROW_PIECES.filter((p) => p !== 'spacer').slice().sort());
+    expect(slotItems(after, findPiece(after, 'time')![0])).toContainEqual({ piece: 'time', look: 'clock' });
+    expect(slotItems(after, findPiece(after, 'folder')![0])).toContainEqual({ piece: 'folder', look: 'icon_only' });
+    expect([after.mark, after.state, after.ring, after.height, after.groupLines]).toEqual(['small', 'auto', true, 'same', 'none']);
+    expect(activeRowPreset(after)).toBe(preset);
+    expect(parseRowLayout(JSON.stringify({ ...defaultRowLayout(true), list: after }), true).layout.list).toEqual(after);
+    // Entrar e sair de um modelo por outro também não perde nada.
+    expect(activeRowPreset(applyRowPreset(applyRowPreset(after, 'full'), preset))).toBe(preset);
+  });
+
+  it('as linhas de cada um; o que não aparece fica em Ocultos', () => {
+    const lines = (preset: typeof ROW_PRESETS[number]) => applyRowPreset(custom(), preset).slots
+      .filter(([slot]) => slot !== 'hidden').map(([slot, items]) => [slot, pieces(items).join(' ')]);
+    expect(lines('lean')).toEqual([['line1', 'name badges spacer time'], ['line2', 'summary'], ['line3', '']]);
+    expect(lines('balanced')).toEqual([['line1', 'name badges review questions spacer time'], ['line2', 'summary'], ['line3', 'machine branch sync diff']]);
+    expect(lines('full')).toEqual([['line1', 'name no_terminal badges review questions spacer account time'], ['line2', 'summary'],
+      ['line3', 'machine folder branch sync diff dirty'], ['line4', 'model context cost plan working_time waiting queue'],
+      ['line5', 'group engine orphan children loop ports limit']]);
+    expect(slotItems(applyRowPreset(custom(), 'full'), 'hidden')).toEqual([]);
+  });
+
+  it('nenhum modelo quando a pessoa mexeu numa peça; linha vazia e jeito não contam', () => {
+    const balanced = applyRowPreset(custom(), 'balanced');
+    expect(activeRowPreset(defaultRowLayout(true).list)).toBeNull();
+    expect(activeRowPreset(addLine(balanced)!.view)).toBe('balanced');
+    expect(activeRowPreset(edited(moveItem(balanced, findPiece(balanced, 'diff')!, ['hidden', 0])))).toBeNull();
+    expect(activeRowPreset(edited(moveItem(balanced, findPiece(balanced, 'review')!, ['line1', 1])))).toBeNull();
   });
 });
 

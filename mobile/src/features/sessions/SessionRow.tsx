@@ -95,6 +95,8 @@ interface Props {
   // Linha dentro do bloco do grupo e o código do ticket dele: "Enxugar linhas do grupo" usa os dois.
   inGroup?: boolean;
   groupCode?: string | null;
+  // Código do ticket antes do nome: a linha subiu para "Esperando você" e está fora do bloco do grupo dela.
+  liftedCode?: string | null;
   // Máquina em uso no app: com "Máquina só quando é de fora", a placa some nas sessões dela.
   hereServerId?: string;
   /** Filhas ligadas a esta sessão, contadas pela lista (a peça "Filhas" do editor das linhas). */
@@ -111,7 +113,7 @@ const isDisabled = (a: { id: string; attributes?: { disabled?: boolean; destruct
 const vibrarAoAbrir =
   Platform.OS === 'android' ? () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {}) : undefined;
 
-export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onMachineMove, onWorkReview, onExcluir, onRenomear, onMove, canMoveUp = true, canMoveDown = true, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, onScheduled, scheduledAnchor = false, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash }: Props) {
+export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onMachineMove, onWorkReview, onExcluir, onRenomear, onMove, canMoveUp = true, canMoveDown = true, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, onScheduled, scheduledAnchor = false, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, liftedCode = null, hereServerId, childrenCount = 0, layout, flash }: Props) {
   const { theme } = useUnistyles();
   const chosen = useRowView('list');
   const view = layout ?? chosen;
@@ -266,7 +268,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const problemSub = openQuestion && !fallen ? null : problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));
   const sub = problemSub ?? kept?.text ?? null;
   const subKind = problemSub ? 'problem' : kept?.kind ?? null;
-  const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
+  const shownName = liftedCode ? trimGroupPrefix(s.name, liftedCode) : trim ? trimGroupPrefix(s.name, groupCode) : s.name;
+  // O nome forte é o da sessão aberta e o de quem espera você; o da parada recua para um tom mais baixo.
+  const strongName = selected || waitsForUser(s);
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
   const providerLabel = orq ? null : [providerName(s.provider), engineLabel].filter(Boolean).join(', ');
   const accountGuess = accountChip(s.conta);
@@ -303,7 +307,12 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       </View>;
   const parts: Parts = {
     ...moreParts(s, view, theme, childrenCount, styles.meta),
-    name: { node: <Text style={[styles.nome, { color: theme.tokens.text.primary }]} numberOfLines={1}>{shownName}</Text>, join: 'gap' },
+    name: {
+      node: <Text style={[styles.nome, { color: strongName || s.state === 'working' ? theme.tokens.text.primary : theme.tokens.text.secondary }, strongName && styles.nomeForte]} numberOfLines={1}>
+        {liftedCode ? <Text style={[styles.nomeCodigo, { color: muted }]}>{`${liftedCode} · `}</Text> : null}{shownName}
+      </Text>,
+      join: 'gap',
+    },
   };
   if (s.headless === true) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
   if (pendingQuestions > 0) parts.questions = { node: <Chip tone="warning">{`? ${pendingQuestions}`}</Chip>, join: 'gap', chip: true };
@@ -524,7 +533,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // estado e a pergunta sumiriam do leitor de tela.
       // Máquina e projeto entram mesmo quando a tela os esconde (lista agrupada, pasta = nome):
       // é o que distingue duas conversas de mesmo nome no leitor de tela.
-      accessibilityLabel={`${s.name}${hiddenBadge && isHiddenRow(s) ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
+      accessibilityLabel={`${s.name}${liftedCode ? `, ${liftedCode}` : ''}${hiddenBadge && isHiddenRow(s) ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
       accessibilityActions={acoesA11y}
       onAccessibilityAction={({ nativeEvent }) => {
         acao(nativeEvent.actionName);
@@ -583,7 +592,9 @@ const styles = StyleSheet.create((theme) => ({
   leadSmall: { width: 24, paddingTop: 0 },
   col: { flex: 1, gap: theme.base.space[0.5], minWidth: 0 },
   linha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minWidth: 0 },
-  nome: { fontSize: theme.base.text.base, lineHeight: 22, fontWeight: theme.base.weight.semibold, flexShrink: 1 },
+  nome: { fontSize: theme.base.text.base, lineHeight: 22, fontWeight: theme.base.weight.normal, flexShrink: 1 },
+  nomeForte: { fontWeight: theme.base.weight.medium },
+  nomeCodigo: { fontWeight: theme.base.weight.normal },
   // Quem empurra o tempo para a direita é o espaço da linha, que a pessoa pode tirar no editor.
   tempo: { paddingLeft: theme.base.space[1], flexShrink: 0, fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
   sub: { fontSize: theme.base.text.sm, lineHeight: 20 },

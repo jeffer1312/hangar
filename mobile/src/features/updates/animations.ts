@@ -72,6 +72,7 @@ import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
 import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
+import { SessionTreeAnimation } from './SessionTreeAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
 import { CostsRenewalAnimation } from './CostsRenewalAnimation';
 import { CostsLimitAnimation } from './CostsLimitAnimation';
@@ -173,6 +174,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'troca-automatica-agentes': LimitSwitchAnimation,
   'letras-clicaveis': LetteredAnswersAnimation,
   'ordem-manual': SessionOrderAnimation,
+  'arvore-das-sessoes': SessionTreeAnimation,
   'ordem-das-contas': AccountOrderAnimation,
   'empresa-connect': CompanyConnectAnimation,
   'antes-e-depois-da-tela': VisualScreensAnimation,
