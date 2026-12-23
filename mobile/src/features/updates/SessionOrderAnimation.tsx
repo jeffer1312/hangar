@@ -51,7 +51,7 @@ export function SessionOrderAnimation({ width }: { width: number }) {
     const keys = rows.map((r) => `${r.serverId}::${r.name}`);
     const [moved] = keys.splice(1, 1);
     keys.splice(1 + steps, 0, moved);
-    return buildSessionSections(rows, 'exclude', 'none', '', NO_GROUPS, undefined, [], undefined, undefined, undefined, orderRanks(keys));
+    return buildSessionSections(rows, 'exclude', 'none', '', NO_GROUPS, undefined, [], undefined, undefined, undefined, orderRanks(keys), false);
   }, [rows, steps]);
   const pressed = (t >= PRESS && t < MOVE) || (t >= PRESS2 && t < MOVE2);
   const items = useMemo(() => [
