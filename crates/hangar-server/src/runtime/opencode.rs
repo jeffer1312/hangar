@@ -573,7 +573,10 @@ impl Engine {
 
     /// A escolha da retomada fica no arquivo até o OpenCode decidir modelo e modo: a falha no meio a aplica de novo.
     fn choices_settled(&mut self,effects:&mut Vec<Effect>) {
-        if !self.apply_choices || !self.ready || self.applying_model() || self.changing_mode() { return; }
+        if self.apply_choices && self.ready && !self.applying_model() && !self.changing_mode() { self.forget_choices(effects); }
+    }
+
+    fn forget_choices(&mut self,effects:&mut Vec<Effect>) {
         self.apply_choices = false;
         self.policy("session.patch_meta",json!({"apply_choices":false}),effects);
     }
@@ -769,6 +772,11 @@ impl Engine {
                 // A troca tem dois passos e pode ter parado no meio: nada sai até a conversa ser relida e voltar ao modo gravado.
                 self.ready = false;
                 effects.push(Effect::Write { frame:json!({"type":"resync"}),operation_id:None });
+                // Insistir numa recusa prenderia a fila: a conversa diz e segue com o agente que tem.
+                if self.apply_choices && operation_id.is_none() && matches!(outcome,Outcome::Refused { .. }) {
+                    self.forget_choices(effects);
+                    self.policy("local_output",json!({"text":"O OpenCode não aceitou o modo escolhido ao retomar. Confira o modo da sessão antes de continuar."}),effects);
+                }
                 if operation_id.is_none() && !matches!(outcome,Outcome::NotWritten) {
                     self.put_problem("opencode_conversation_failed",Some("o OpenCode não aceitou as permissões desta sessão".into()));
                 } else { self.opening = true; }
@@ -1025,6 +1033,20 @@ mod tests {
         assert!(!engine.deliverable());
         accept(&mut engine,&again);
         assert_eq!(engine.view()["claude_permission_mode"],"plan");
+        assert!(engine.deliverable());
+    }
+
+    #[test]
+    fn a_resumed_mode_that_is_refused_is_said_in_the_chat_and_releases_the_queue() {
+        let meta = json!({"name":"oc","cwd":"/w","conversation_id":CONVERSATION,"permission_mode":"plan","apply_choices":true});
+        let mut engine = Engine::new_checked(meta,1,at(0.0)).unwrap();
+        let mut half = up(Some("plan"));
+        half["session"]["agent"] = json!("build");
+        let first = frames(&feed(&mut engine,half.clone())).remove(0);
+        let refused = feed(&mut engine,json!({"type":"opencode_reply","id":first["id"],"ok":false,"status":400,"error":"x"}));
+        assert!(refused.iter().any(|effect|matches!(effect,Effect::Policy { kind,.. } if kind == "local_output")));
+        for frame in frames(&feed(&mut engine,half)) { accept(&mut engine,&frame); }
+        assert_eq!(engine.view()["claude_permission_mode"],"manual");
         assert!(engine.deliverable());
     }
 
