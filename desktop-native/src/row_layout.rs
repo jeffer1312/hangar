@@ -113,13 +113,15 @@ pub enum StateShow { Auto, BadgeOnMark, IconAtEnd, Text }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Height { Fit, Same }
 
-/// Melhoria opcional da lista (`ROW_OPTIONS` do core): nasce desligada, e cada vista guarda as suas.
+/// Melhoria opcional da lista (`ROW_OPTIONS` do core): nasce desligada, e cada vista guarda as suas. As duas `HideChild*` são
+/// só do nativo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RowOption { GroupColors, MachineRemoteOnly, GroupRowsTrim, RowAskFill, CollapsedSummary, FilterChips, RowCompact, CollapseAll, CurrentTool }
+pub enum RowOption { GroupColors, MachineRemoteOnly, GroupRowsTrim, RowAskFill, CollapsedSummary, FilterChips, RowCompact, CollapseAll, CurrentTool,
+    HideChildTags, HideChildCount }
 
 impl RowOption {
-    pub const ALL: [RowOption; 9] = [Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
-        Self::CollapsedSummary, Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool];
+    pub const ALL: [RowOption; 11] = [Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
+        Self::CollapsedSummary, Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount];
 
     /// Nome no arquivo e na telemetria; o texto na tela é `row_option_<chave>` (e `_hint`), lido por `tr_shared`.
     pub fn key(self) -> &'static str {
@@ -127,15 +129,23 @@ impl RowOption {
             Self::GroupColors => "group_colors", Self::MachineRemoteOnly => "machine_remote_only", Self::GroupRowsTrim => "group_rows_trim",
             Self::RowAskFill => "row_ask_fill", Self::CollapsedSummary => "collapsed_summary", Self::FilterChips => "filter_chips",
             Self::RowCompact => "row_compact", Self::CollapseAll => "collapse_all", Self::CurrentTool => "current_tool",
+            Self::HideChildTags => "hide_child_tags", Self::HideChildCount => "hide_child_count",
         }
     }
 
-    /// As que a vista oferece: a aba não tem grupo recolhido, filtro nem compacta, e a máquina nela já é só a de fora.
+    /// As que a vista oferece: a aba não tem grupo recolhido, filtro nem compacta, e a máquina nela já é só a de fora. As
+    /// etiquetas e o contador das filhas só existem na aba.
     pub fn offered(view: View) -> &'static [RowOption] {
         match view {
-            View::Sidebar => &Self::ALL,
-            View::Tabs => &[Self::GroupColors, Self::GroupRowsTrim, Self::RowAskFill, Self::CurrentTool],
+            View::Sidebar => &[Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill, Self::CollapsedSummary,
+                Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool],
+            View::Tabs => &[Self::GroupColors, Self::GroupRowsTrim, Self::RowAskFill, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount],
         }
+    }
+
+    /// As do "Ligar tudo": as que tiram algo da tela só ligam uma a uma.
+    pub fn enabled_together(view: View) -> impl Iterator<Item = RowOption> {
+        Self::offered(view).iter().copied().filter(|o| !matches!(o, Self::HideChildTags | Self::HideChildCount))
     }
 }
 
@@ -151,6 +161,10 @@ pub struct RowOptions {
     pub row_compact: bool,
     pub collapse_all: bool,
     pub current_tool: bool,
+    /// Sem as etiquetas das filhas na borda de baixo da aba do grupo.
+    pub hide_child_tags: bool,
+    /// Sem o contador das filhas dentro da aba do grupo.
+    pub hide_child_count: bool,
 }
 
 impl RowOptions {
@@ -161,6 +175,7 @@ impl RowOptions {
             RowOption::CollapsedSummary => &mut self.collapsed_summary, RowOption::FilterChips => &mut self.filter_chips,
             RowOption::RowCompact => &mut self.row_compact, RowOption::CollapseAll => &mut self.collapse_all,
             RowOption::CurrentTool => &mut self.current_tool,
+            RowOption::HideChildTags => &mut self.hide_child_tags, RowOption::HideChildCount => &mut self.hide_child_count,
         }
     }
 
@@ -431,10 +446,10 @@ impl RowLayout {
         true
     }
 
-    /// "Ligar tudo": todas as opções que cada vista oferece.
+    /// "Ligar tudo": as melhorias de cada vista (`RowOption::enabled_together`).
     pub fn enable_all_options(&mut self) {
         for view in [View::Sidebar, View::Tabs] {
-            for option in RowOption::offered(view) { self.set_option(view, *option, true); }
+            for option in RowOption::enabled_together(view) { self.set_option(view, option, true); }
         }
     }
 
@@ -599,7 +614,7 @@ mod tests {
     #[test]
     fn conversations_keep_only_group_colors_and_machine_from_the_sidebar() {
         let every = RowOptions { group_colors: true, machine_remote_only: true, group_rows_trim: true, row_ask_fill: true, collapsed_summary: true,
-            filter_chips: true, row_compact: true, collapse_all: true, current_tool: true };
+            filter_chips: true, row_compact: true, collapse_all: true, current_tool: true, hide_child_tags: true, hide_child_count: true };
         assert_eq!(every.conversations(), RowOptions { group_colors: true, machine_remote_only: true, ..RowOptions::default() });
         assert_eq!(RowOptions::default().conversations(), RowOptions::default());
     }
@@ -737,9 +752,16 @@ mod tests {
         assert!(!layout.set_option(View::Tabs, RowOption::RowCompact, true), "a aba não oferece a compacta");
         assert!(!layout.tabs.options.get(RowOption::RowCompact));
         layout.enable_all_options();
-        assert!(RowOption::ALL.iter().all(|o| layout.sidebar.options.get(*o)));
-        for option in RowOption::ALL {
-            assert_eq!(layout.tabs.options.get(option), RowOption::offered(View::Tabs).contains(&option), "{option:?}");
+        let hides = [RowOption::HideChildTags, RowOption::HideChildCount];
+        for view in [View::Sidebar, View::Tabs] {
+            for option in RowOption::ALL {
+                let expected = RowOption::offered(view).contains(&option) && !hides.contains(&option);
+                assert_eq!(layout.view(view).options.get(option), expected, "{view:?} {option:?}");
+            }
+        }
+        for option in hides {
+            assert!(!layout.set_option(View::Sidebar, option, true), "só a aba tem etiqueta e contador de filhas");
+            assert!(layout.set_option(View::Tabs, option, true) && layout.tabs.options.get(option));
         }
         assert!(layout.set_option(View::Sidebar, RowOption::GroupColors, false));
         assert!(!layout.sidebar.options.get(RowOption::GroupColors) && layout.tabs.options.get(RowOption::GroupColors), "cada vista guarda a sua");

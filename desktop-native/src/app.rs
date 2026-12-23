@@ -10215,6 +10215,7 @@ impl Hangar {
                     });
                 }).absolute().size(px(0.))
             })
+            .child(self.tabs_hidden_check((hidden_left, hidden_right), cx))
             .child(div().w(px(4.)))
             .child(self.render_machines_tray_button(cx))
             .children(self.render_hangar_chip(hangar_live::Chip::Count, cx))

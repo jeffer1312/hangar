@@ -127,7 +127,7 @@ impl Hangar {
     /// As melhorias que a vista oferece, cada uma com o interruptor dela, e o "Ligar tudo" das duas vistas.
     fn row_options_section(&self, view: View, layout: &row_layout::RowLayout, cx: &mut Context<Self>) -> AnyElement {
         let current = layout.view(view).options;
-        let all_on = [View::Sidebar, View::Tabs].into_iter().all(|v| RowOption::offered(v).iter().all(|o| layout.view(v).options.get(*o)));
+        let all_on = [View::Sidebar, View::Tabs].into_iter().all(|v| RowOption::enabled_together(v).all(|o| layout.view(v).options.get(o)));
         let enable_all = Button::new("row-editor-options-all").outline().xsmall().label(tr_shared("row_options_enable_all", &[])).disabled(all_on)
             .on_click(cx.listener(|this, _, _, cx| {
                 let mut next = row_layout::get();

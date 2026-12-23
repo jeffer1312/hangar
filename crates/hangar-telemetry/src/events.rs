@@ -705,6 +705,8 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_group_rows_trim", ON_OFF),
     ("row_tabs_row_ask_fill", ON_OFF),
     ("row_tabs_current_tool", ON_OFF),
+    ("row_tabs_hide_child_tags", ON_OFF),
+    ("row_tabs_hide_child_count", ON_OFF),
     ("list_group_colors", ON_OFF),
     ("list_machine_remote_only", ON_OFF),
     ("list_group_rows_trim", ON_OFF),
