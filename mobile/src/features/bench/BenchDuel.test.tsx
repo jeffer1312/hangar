@@ -61,7 +61,7 @@ const duel = () => {
   const voted = Object.keys(votes).length;
   return { run_id: 'r9', phase: 'done', stage: revealed ? 'revealed' : voted < PAIRS.length ? 'voting' : 'counted', revision, again, voted, total: PAIRS.length,
     asks: [{ id: 'duel-sales', title: 'Painel', prompt: 'Faça um painel.', pages: ['p1', 'p2', 'p3'], failed: 1 }],
-    matches: PAIRS.map(([id, a, b]) => ({ id, ask: 'duel-sales', a, b, vote: votes[id] ?? null })), results };
+    matches: PAIRS.map(([id, a, b]) => ({ id, ask: 'duel-sales', a, b, vote: votes[id] ?? null })), last_vote: Object.keys(votes).at(-1) ?? null, results };
 };
 function respond(method: string, path: string, body: { choice?: string } | null): Response {
   const own = override[`${method} ${path}`];
@@ -199,6 +199,18 @@ it('página que não abre mostra o motivo, segura o voto e deixa tentar de novo'
   await press(m.bench_mobile_retry());
   await press(m.native_bench_duel_tie());
   await until(() => expect(votes).toEqual({ m1: 'tie' }));
+});
+
+it('página que cai depois de abrir segura o voto até reabrir, também vista do outro lado', async () => {
+  await openDuel();
+  await until(() => expect(button(m.native_bench_duel_tie())?.disabled).toBe(false));
+  await act(async () => (web.props.at(-1)!.onRenderProcessGone as () => void)());
+  expect(button(m.native_bench_duel_tie())?.disabled).toBe(true);
+  await press(m.bench_mobile_duel_page({ letra: 'B' }));
+  await until(() => expect(pages()).toEqual(['p2']));
+  expect(button(m.native_bench_duel_tie())?.disabled).toBe(true);
+  await press(m.bench_mobile_duel_page({ letra: 'A' }));
+  await until(() => expect(button(m.native_bench_duel_tie())?.disabled).toBe(false));
 });
 
 it('a revisão nova do evento relê o duelo sem reabrir a tela', async () => {

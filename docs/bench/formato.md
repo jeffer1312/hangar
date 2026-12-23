@@ -410,7 +410,7 @@ suíte nem nota: não entra em `overview.runs`, em placar, em veredito nem em es
 - Sem `artifact`, a página ficou fora da votação. Quem terminou normalmente e não deixou uma que sirva tem o status
   `page_error`, com o motivo em `invalid_reason`: `page_missing`, `page_not_file`, `page_too_large`, `page_not_html` ou
   `session_not_closed`. O fim anormal fica no lugar do motivo da página. `setup_error` é a bancada que não leu ou não gravou.
-- `pending_status` acompanha `session_not_closed` e a página que não deu para guardar (`setup_error`): o status que a execução teria. Some quando a página é recolhida no fim.
+- `pending_status` acompanha `session_not_closed` e a página que não deu para guardar (`setup_error`): o status que a execução teria. Some quando a página é recolhida no fim. Com ele pode vir `pending_reason`, o motivo que já invalida a execução (esforço pedido que não rodou) e que vale quando a página chega.
 
 `duel.json`, na pasta da rodada, é a votação:
 
@@ -452,7 +452,7 @@ Só do dono, como o resto de `/api/bench`. As que mudam a votação devolvem o d
 |---|---|
 | `GET duels/asks` | `{asks, own_max_chars}`. |
 | `POST duels` | `{request_id, competitors, asks, own?}`, com quatro competidores diferentes. 202 com `run_id`. |
-| `GET duels/{id}` | O duelo: `phase`, `stage` (`creating`, `voting`, `counted`, `revealed`), `revision`, `again` (já houve outra votação, com os nomes vistos), `voted`, `total`, `asks` (com `pages` e quantas `failed`), `matches` e `results`. |
+| `GET duels/{id}` | O duelo: `phase`, `stage` (`creating`, `voting`, `counted`, `revealed`), `revision`, `again` (já houve outra votação, com os nomes vistos), `voted`, `total`, `last_vote` (o duelo do último voto, o único que se desfaz), `asks` (com `pages` e quantas `failed`), `matches` e `results`. |
 | `PUT duels/{id}/votes/{match}` | `{choice: "a" \| "b" \| "tie"}`. O mesmo voto repetido é aceito. |
 | `DELETE duels/{id}/votes/{match}` | Desfaz o último voto. |
 | `POST duels/{id}/reveal` | Depois do último voto. Não tem volta. |

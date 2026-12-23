@@ -245,20 +245,15 @@ fn competitor_name(run: &Value, id: &str) -> String {
     found.and_then(|competitor| competitor["name"].as_str()).unwrap_or(id).to_owned()
 }
 
-/// As sessões que não fecharam, para o motivo da rodada; nulo sem nenhuma. O nome da sessão diz também o pedido: no duelo
-/// vai o do agente, senão o motivo contaria de quem é a página que falta.
+/// As sessões que não fecharam, para o motivo da rodada; nulo sem nenhuma. No duelo só a quantidade: o motivo aparece antes
+/// dos votos, e o nome diria de quem é a página que falta.
 fn unclosed_text(root: &Path, run_id: &str, sessions: &[String]) -> Option<String> {
     if sessions.is_empty() {
         return None;
     }
     let run = view::read_run(root, run_id).unwrap_or_default();
-    let planned = if record::is_duel(&run) { view::planned(&run) } else { Vec::new() };
-    let shown = sessions.iter().map(|session| {
-        // O servidor pode abrir com um final a mais no nome pedido; o nome de um agente pode ser o começo do de outro.
-        let exec = planned.iter().filter(|exec| session.starts_with(&exec.session)).max_by_key(|exec| exec.session.len());
-        exec.map_or_else(|| session.clone(), |exec| competitor_name(&run, &exec.competitor))
-    });
-    Some(format!("sessões que não fecharam: {}", shown.collect::<Vec<_>>().join(", ")))
+    let shown = if record::is_duel(&run) { sessions.len().to_string() } else { sessions.join(", ") };
+    Some(format!("sessões que não fecharam: {shown}"))
 }
 
 /// Por que a rodada parou com execução faltando: quem não iniciou ou bateu no limite, pelo nome, ou o que ficou sem registro.
@@ -2737,22 +2732,21 @@ mod tests {
         finished(&service, &run_id, Phase::Done).await;
     }
 
-    /// O nome da sessão diz o pedido e o agente: no duelo o motivo leva só o agente, também quando o id dele é o começo do
-    /// de outro e quando o servidor pôs um final no nome.
+    /// O nome da sessão diz o pedido e o agente: no duelo, que mostra o motivo antes dos votos, vai só a quantidade.
     #[test]
-    fn sessions_left_open_in_a_duel_are_told_by_the_agent_name() {
+    fn sessions_left_open_in_a_duel_are_only_counted() {
         let dir = tempfile::tempdir().unwrap();
         let file = view::run_dir(dir.path(), "r1").join("run.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let mut run = json!({"format": crate::suite::FORMAT, "run_id": "r1", "cases": ["TOY"], "competitors": [{"id": "cc", "name": "Curto"}, {"id": "cc-max", "name": "Longo"}]});
-        let open = [format!("{}-2", record::session_name("r1", "TOY", "cc-max", None)), record::session_name("r1", "TOY", "cc", None)];
+        let mut run = json!({"format": crate::suite::FORMAT, "run_id": "r1", "cases": ["TOY"], "competitors": [{"id": "cc", "name": "Alfa"}, {"id": "cx", "name": "Beta"}]});
+        let open = [record::session_name("r1", "TOY", "cc", None), record::session_name("r1", "TOY", "cx", None)];
         std::fs::write(&file, run.to_string()).unwrap();
         let text = unclosed_text(dir.path(), "r1", &open).unwrap();
         assert!(open.iter().all(|session| text.contains(session.as_str())), "a rodada de testes diz a sessão: {text}");
         run["kind"] = json!(crate::duel::KIND);
         std::fs::write(&file, run.to_string()).unwrap();
         let text = unclosed_text(dir.path(), "r1", &open).unwrap();
-        assert!(text.ends_with("Longo, Curto") && !text.contains("TOY"), "{text}");
+        assert!(text.ends_with(": 2") && !["TOY", "Alfa", "Beta"].iter().any(|name| text.contains(name)), "{text}");
         assert_eq!(unclosed_text(dir.path(), "r1", &[]), None);
     }
 

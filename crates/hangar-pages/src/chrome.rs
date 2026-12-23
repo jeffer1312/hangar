@@ -286,8 +286,8 @@ fn measured(eval: &Value) -> Result<u32, ChromeError> {
     }
 }
 
-/// Abre a aba, recusa o que casar com `blocked` e espera o `html` carregar; devolve o CDP e a sessão da aba.
-async fn load(url: &str, html: &str, blocked: &str, transparent: bool) -> Result<(Cdp, String), ChromeError> {
+/// Abre a aba vazia, que recusa o que casar com `blocked`; devolve o CDP e a sessão dela.
+async fn open(url: &str, blocked: &str, transparent: bool) -> Result<(Cdp, String), ChromeError> {
     // Print de página alta em escala 2 passa do limite de quadro padrão do tungstenite.
     let config = WebSocketConfig::default().max_frame_size(None).max_message_size(None);
     let (ws, _) = tokio_tungstenite::connect_async_with_config(url, Some(config), true).await
@@ -302,10 +302,15 @@ async fn load(url: &str, html: &str, blocked: &str, transparent: bool) -> Result
     if transparent {
         cdp.call(s, "Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": 0, "g": 0, "b": 0, "a": 0}})).await?;
     }
+    Ok((cdp, session))
+}
+
+/// Põe o `html` na aba e espera carregar.
+async fn load(cdp: &mut Cdp, s: Option<&str>, html: &str) -> Result<(), ChromeError> {
     let frame = cdp.call(s, "Page.getFrameTree", json!({})).await?["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned();
     cdp.call(s, "Page.setDocumentContent", json!({"frameId": frame, "html": html})).await?;
     cdp.call(s, "Runtime.evaluate", json!({"expression": LOADED, "awaitPromise": true})).await?;
-    Ok((cdp, session))
+    Ok(())
 }
 
 async fn png(cdp: &mut Cdp, s: Option<&str>, clip: Value) -> Result<Vec<u8>, ChromeError> {
@@ -316,8 +321,9 @@ async fn png(cdp: &mut Cdp, s: Option<&str>, clip: Value) -> Result<Vec<u8>, Chr
 
 async fn drive(url: &str, html: &str, jobs: &[Job], own_theme: bool) -> Result<Rendered, ChromeError> {
     // Tema próprio fica com o branco padrão do Chromium: o print mostra a página como foi desenhada.
-    let (mut cdp, session) = load(url, html, "file:*", !own_theme).await?;
+    let (mut cdp, session) = open(url, "file:*", !own_theme).await?;
     let s = Some(session.as_str());
+    load(&mut cdp, s, html).await?;
     let unpainted = own_theme && {
         let read = cdp.call(s, "Runtime.evaluate", json!({"expression": "document.documentElement.dataset.hangarFallback===\"1\"", "returnByValue": true})).await?;
         let flag = read["result"]["value"].as_bool();
@@ -351,16 +357,18 @@ async fn drive(url: &str, html: &str, jobs: &[Job], own_theme: bool) -> Result<R
 }
 
 async fn offline(url: &str, html: &str, (width, height): (u32, u32), scale: u32, theme: Theme, transparent: bool, expression: &str) -> Result<Offline, ChromeError> {
-    let (mut cdp, session) = load(url, html, "*", transparent).await?;
+    let (mut cdp, session) = open(url, "*", transparent).await?;
     let s = Some(session.as_str());
+    // Antes do `html`: a página que se mede ao abrir (um canvas do tamanho da janela) não se redesenha depois.
+    cdp.call(s, "Emulation.setEmulatedMedia", json!({"features": [{"name": "prefers-color-scheme", "value": theme.as_str()}]})).await?;
+    cdp.call(s, "Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": scale, "mobile": false})).await?;
+    load(&mut cdp, s, html).await?;
     // Rede desligada antes do script de quem pede, também para o que o `Fetch` não intercepta (WebSocket).
     // É camada extra sobre a política da página: Chrome que recusar o comando desenha do mesmo jeito.
     let offline = json!({"offline": true, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1});
     if cdp.call(s, "Network.enable", json!({})).await.is_err() || cdp.call(s, "Network.emulateNetworkConditions", offline).await.is_err() {
         tracing::debug!(code = "page_chrome_offline_refused", "emulação de rede desligada recusada pelo navegador do servidor");
     }
-    cdp.call(s, "Emulation.setEmulatedMedia", json!({"features": [{"name": "prefers-color-scheme", "value": theme.as_str()}]})).await?;
-    cdp.call(s, "Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": scale, "mobile": false})).await?;
     let eval = cdp.call(s, "Runtime.evaluate", json!({"expression": expression, "awaitPromise": true, "returnByValue": true})).await?;
     if eval.get("exceptionDetails").is_some() { return Err(ChromeError::Failed("script do desenho falhou")); }
     let value = &eval["result"]["value"];

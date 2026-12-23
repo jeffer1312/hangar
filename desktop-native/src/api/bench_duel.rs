@@ -136,14 +136,13 @@ pub struct Duel {
     #[serde(deserialize_with = "truthy")] pub again: bool,
     #[serde(deserialize_with = "list")] pub asks: Vec<DuelAsk>,
     #[serde(deserialize_with = "list")] pub matches: Vec<Match>,
+    /// O duelo do último voto, que é o único que se desfaz.
+    #[serde(deserialize_with = "lenient")] pub last_vote: Option<String>,
     #[serde(deserialize_with = "list")] pub results: Vec<DuelResult>,
 }
 
 impl Duel {
     pub fn next_match(&self) -> Option<usize> { self.matches.iter().position(|m| m.vote.is_none()) }
-
-    /// O último duelo votado: as páginas vêm na ordem do servidor e os votos também.
-    pub fn last_vote(&self) -> Option<usize> { self.matches.iter().rposition(|m| m.vote.is_some()) }
 
     pub fn ask(&self, id: &str) -> Option<&DuelAsk> { self.asks.iter().find(|ask| ask.id == id) }
 
@@ -238,11 +237,11 @@ mod tests {
 
     #[test]
     fn unknown_and_missing_fields_leave_the_duel_standing() {
-        let duel: Duel = serde_json::from_value(json!({"run_id": "r1", "stage": "voting", "revision": 3, "novo": {"x": 1}, "results": null,
+        let duel: Duel = serde_json::from_value(json!({"run_id": "r1", "stage": "voting", "revision": 3, "novo": {"x": 1}, "results": null, "last_vote": "m1",
             "asks": [{"id": "duel-sales", "title": "Painel", "failed": 1}, 7],
             "matches": [{"id": "m1", "a": "p1", "b": "p2", "vote": "tie"}, {"id": "m2", "vote": "outro"}]})).unwrap();
         assert_eq!((duel.stage, duel.asks.len(), duel.failed(), duel.results.len()), (Stage::Voting, 1, 1, 0));
-        assert_eq!((duel.matches[0].vote, duel.next_match(), duel.last_vote()), (Some(Choice::Tie), Some(1), Some(0)));
+        assert_eq!((duel.matches[0].vote, duel.next_match(), duel.last_vote.as_deref()), (Some(Choice::Tie), Some(1), Some("m1")));
         let empty: Duel = serde_json::from_value(json!({"stage": "etapa_nova"})).unwrap();
         assert_eq!((empty.stage, empty.next_match(), empty.again), (Stage::Unknown, None, false));
         assert!(serde_json::from_value::<Duel>(json!({"again": true})).unwrap().again);

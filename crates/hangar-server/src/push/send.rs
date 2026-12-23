@@ -118,8 +118,8 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
         "assistente" => if en { "Assistant" } else { "Assistente" },
         "bancada" => if en { "Agent bench" } else { "Bancada" },
         "bancada_terminou" => if en { "Bench finished." } else { "Bancada terminou." },
-        "duelo_pronto" => if en { "Your duel is ready to vote." } else { "Duelo pronto. Já dá para votar." },
-        "pedido_pronto" => if en { "The answers are ready. Pick your favorite." } else { "As respostas ficaram prontas. Já dá para escolher." },
+        "duel_ready" => if en { "Your duel is ready to vote." } else { "Duelo pronto. Já dá para votar." },
+        "request_ready" => if en { "The answers are ready. Pick your favorite." } else { "As respostas ficaram prontas. Já dá para escolher." },
         "bancada_parada" => if en { "Bench stopped." } else { "Bancada parada." },
         "bancada_interrompida" => if en { "Bench interrupted" } else { "Bancada interrompida" },
         "bancada_sem_motivo" => if en { "unknown reason" } else { "motivo desconhecido" },
@@ -140,8 +140,8 @@ fn bench_body(locale: &str, end: &hangar_bench::Finished) -> String {
     use hangar_bench::{Headline, Phase};
     match end.state {
         // O duelo não tem placar no fim da rodada: o resultado sai dos votos.
-        Phase::Done if end.kind == Some("duel") => msg(locale, "duelo_pronto").to_owned(),
-        Phase::Done if end.kind == Some("request") => msg(locale, "pedido_pronto").to_owned(),
+        Phase::Done if end.kind == Some("duel") => msg(locale, "duel_ready").to_owned(),
+        Phase::Done if end.kind == Some("request") => msg(locale, "request_ready").to_owned(),
         Phase::Done => {
             let Some(headline) = &end.headline else { return msg(locale, "bancada_terminou").to_owned() };
             let sentence = match headline {

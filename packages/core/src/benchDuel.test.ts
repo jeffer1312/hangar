@@ -16,7 +16,7 @@ const agent = (id: string, position: number, extra: object = {}) => ({
 });
 const raw = (extra: object = {}) => ({
   run_id: 'r1', phase: 'done', stage: 'voting', revision: 3, voted: 1, total: 3, asks: [{ id: 'duel-sales', title: 'Painel', prompt: 'Faça.', pages: ['p1', 'p2'], failed: 1 }],
-  matches: [pair('m1', 'tie'), pair('m2'), pair('m3')], results: null, ...extra,
+  matches: [pair('m1', 'tie'), pair('m2'), pair('m3')], last_vote: 'm1', results: null, ...extra,
 });
 const revealed = (results: object[], asks = 1) => parseBenchDuel(raw({ stage: 'revealed', results, asks: Array.from({ length: asks }, (_, i) => ({ id: `k${i}`, title: `P${i}` })) }));
 
@@ -66,10 +66,10 @@ describe('leitura', () => {
 });
 
 describe('votação', () => {
-  it('o próximo é o primeiro sem voto e só o último votado se desfaz', () => {
-    const duel = parseBenchDuel(raw({ matches: [pair('m1', 'a'), pair('m2', 'b'), pair('m3')] }));
-    expect([duelNext(duel)?.match.id, duelNext(duel)?.number, duelLastVoted(duel)?.id]).toEqual(['m3', 3, 'm2']);
-    const none = parseBenchDuel(raw({ matches: [pair('m1')] }));
+  it('o próximo é o primeiro sem voto e só o último voto a chegar se desfaz', () => {
+    const duel = parseBenchDuel(raw({ matches: [pair('m1', 'a'), pair('m2', 'b'), pair('m3')], last_vote: 'm1' }));
+    expect([duelNext(duel)?.match.id, duelNext(duel)?.number, duelLastVoted(duel)?.id]).toEqual(['m3', 3, 'm1']);
+    const none = parseBenchDuel(raw({ matches: [pair('m1')], last_vote: null }));
     expect(duelLastVoted(none)).toBeNull();
     expect(duelNext(parseBenchDuel(raw({ matches: [pair('m1', 'a')] })))).toBeNull();
   });

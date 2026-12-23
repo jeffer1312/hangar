@@ -431,6 +431,9 @@ pub(crate) struct Record {
     /// No duelo, o status que a execução teria se a sessão dela tivesse fechado: o fim da rodada ainda tenta a página.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_status: Option<&'static str>,
+    /// Por que a execução não vale, quando isso se soube antes de a página chegar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_reason: Option<&'static str>,
 }
 
 impl Record {
@@ -471,6 +474,7 @@ impl Record {
             reply_file: None,
             artifact: None,
             pending_status: None,
+            pending_reason: None,
         }
     }
 

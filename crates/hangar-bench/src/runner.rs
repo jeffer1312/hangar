@@ -166,6 +166,15 @@ impl CapStop {
 }
 
 impl Summary {
+    /// A página chegou depois do resultado, que passa a dizer o que ficou no registro. O erro do próprio agente continua.
+    fn settle(&mut self, exec_id: &str, late: page::Late) {
+        let Some(result) = self.results.iter_mut().find(|result| result.exec_id == exec_id) else { return };
+        result.status = Some(late.status);
+        if result.error == Some(PageError::Unclosed.to_string()) {
+            result.error = late.error;
+        }
+    }
+
     /// 130 no Ctrl+C; 1 com execução sem registro ou esperando, sessão que não fechou ou evento perdido; senão 0.
     pub(crate) fn exit_code(&self) -> std::process::ExitCode {
         if self.interrupted {
@@ -374,9 +383,9 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
 }
 
 /// No duelo, a página da execução registrada antes de a sessão dela fechar.
-async fn collect_late(plan: &Plan, exec_id: &str) -> Result<(), String> {
+async fn collect_late(plan: &Plan, exec_id: &str) -> Result<Option<page::Late>, String> {
     // Os pedidos de uma rodada são todos do mesmo tipo.
-    let Some(wanted) = plan.duel.as_ref().and_then(|asks| asks.first()).map(Wanted::of) else { return Ok(()) };
+    let Some(wanted) = plan.duel.as_ref().and_then(|asks| asks.first()).map(Wanted::of) else { return Ok(None) };
     let (copy, exec_dir) = (plan.paths.work_dir(exec_id).join("agent"), plan.paths.exec_dir(exec_id));
     tokio::task::spawn_blocking(move || page::collect_late(&copy, &exec_dir, wanted)).await.unwrap_or_else(|error| Err(error.to_string()))
 }
@@ -568,13 +577,16 @@ where
         // A execução tinha guardado a pasta só porque a sessão podia seguir mexendo nela.
         let returned = locked(&shared.returned).contains(&exec);
         let mut keep = plan.keep_copies;
-        if !returned
-            && let Err(error) = collect_late(&plan, &exec).await
-        {
-            eprintln!("hangar-server bench: {exec}: a página não foi guardada: {error}");
-            shared.events.emit("failed", &exec, json!({"phase": "page", "error": error}));
-            // A página só existe na cópia: retomar a rodada tenta de novo.
-            keep = true;
+        if !returned {
+            match collect_late(&plan, &exec).await {
+                Ok(late) => late.into_iter().for_each(|late| summary.settle(&exec, late)),
+                Err(error) => {
+                    eprintln!("hangar-server bench: {exec}: a página não foi guardada: {error}");
+                    shared.events.emit("failed", &exec, json!({"phase": "page", "error": error}));
+                    // A página só existe na cópia: retomar a rodada tenta de novo.
+                    keep = true;
+                }
+            }
         }
         let mut dirs = Vec::new();
         if locked(&shared.unconfirmed).contains(&name) && (returned || !keep) {
@@ -1026,7 +1038,10 @@ impl<D: Driver> ExecRun<'_, D> {
             Err(error) => {
                 // A página que só está na cópia ainda vai ser recolhida; sem página, o limite pausa.
                 let page_later = match error {
-                    PageError::Unclosed => page::left(&self.work.join("agent"), wanted),
+                    PageError::Unclosed => {
+                        let copy = self.work.join("agent");
+                        tokio::task::spawn_blocking(move || page::left(&copy, wanted)).await.unwrap_or(true)
+                    }
                     PageError::Io(_) => true,
                     _ => false,
                 };
@@ -1299,13 +1314,11 @@ impl<D: Driver> ExecRun<'_, D> {
                 let tier = usage::check_tier(self.competitor.service_tier, usage.effective.service_tier.as_deref());
                 self.record.effective.service_tier = usage.effective.service_tier;
                 // Só o Codex aplica a velocidade pedida; no Claude sem motor o servidor a descarta, e o transcript mostra a do usuário.
-                if self.competitor.harness == Harness::Codex && tier == EffortCheck::NotApplied && graded(self.record.status) {
-                    self.record.status = "invalid";
-                    self.record.invalid_reason = Some(usage::TIER_NOT_APPLIED.to_owned());
+                if self.competitor.harness == Harness::Codex && tier == EffortCheck::NotApplied {
+                    self.invalidate(usage::TIER_NOT_APPLIED);
                 }
-                if check == EffortCheck::NotApplied && graded(self.record.status) {
-                    self.record.status = "invalid";
-                    self.record.invalid_reason = Some(usage::EFFORT_NOT_APPLIED.to_owned());
+                if check == EffortCheck::NotApplied {
+                    self.invalidate(usage::EFFORT_NOT_APPLIED);
                 }
             }
             Err(error) => {
@@ -1335,6 +1348,16 @@ impl<D: Driver> ExecRun<'_, D> {
             }
             None => None,
         };
+    }
+
+    /// O pedido não foi cumprido: a execução com nota deixa de valer. A que espera a página guarda o motivo até ela chegar.
+    fn invalidate(&mut self, reason: &'static str) {
+        if self.record.pending_status.is_some_and(graded) {
+            self.record.pending_reason.get_or_insert(reason);
+        } else if graded(self.record.status) {
+            self.record.status = "invalid";
+            self.record.invalid_reason = Some(reason.to_owned());
+        }
     }
 
     /// A varredura e, quando se aplica, a conferência das instruções, com o mesmo estado.

@@ -178,7 +178,7 @@ impl Service {
         let loaded = self.load_kind(run_id, KIND)?;
         if loaded.summary.state != Phase::Done {
             return Ok(json!({
-                "run_id": run_id, "phase": loaded.summary.state, "stage": CREATING, "revision": 0, "again": false, "voted": 0, "total": 0,
+                "run_id": run_id, "phase": loaded.summary.state, "stage": CREATING, "revision": 0, "again": false, "voted": 0, "total": 0, "last_vote": null,
                 "asks": [], "matches": [], "results": null,
             }));
         }
@@ -259,7 +259,7 @@ impl Service {
             "run_id": loaded.summary.run_id, "phase": loaded.summary.state, "stage": ballot.stage(), "revision": votes.revision,
             // Só se vota de novo depois de ver os nomes.
             "again": votes.ballots.len() > 1,
-            "voted": ballot.votes.len(), "total": ballot.matches.len(), "asks": asks, "matches": matches,
+            "voted": ballot.votes.len(), "total": ballot.matches.len(), "last_vote": ballot.votes.last().map(|vote| &vote.match_id), "asks": asks, "matches": matches,
             "results": ballot.revealed_ts.map(|_| self.results(loaded, sides, ballot)),
         })
     }
@@ -468,7 +468,13 @@ mod tests {
         let (refusal, duel) = refused(service.duel_vote("r1", first, Choice::B));
         assert_eq!((refusal, &duel["matches"][0]["vote"]), (Refusal::VoteConflict, &json!("a")), "a recusa traz o que o outro aparelho votou");
         assert_blind("conflito", &duel.to_string());
+        // Dois aparelhos: o voto do terceiro par chegou antes do que o primeiro ganhou de volta.
+        let third = voting["matches"][2]["id"].as_str().unwrap();
         service.duel_undo("r1", first).unwrap();
+        service.duel_vote("r1", third, Choice::A).unwrap();
+        assert_eq!(service.duel_vote("r1", first, Choice::A).unwrap()["last_vote"], *first, "vale a ordem dos votos, e não a dos pares");
+        service.duel_undo("r1", first).unwrap();
+        assert_eq!(service.duel_undo("r1", third).unwrap()["last_vote"], Value::Null);
 
         disk.vote_all(&service, "r1", |_, _| Choice::Tie);
         let counted = service.duel("r1").unwrap();

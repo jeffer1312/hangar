@@ -98,7 +98,7 @@ impl Hangar {
         let ui = &self.settings_ui.bench.duel;
         let busy = ui.action.loading;
         let error = ui.action_error();
-        let voted = duel.last_vote().is_some();
+        let voted = duel.last_vote.is_some();
         let (title, sub) = if voted { ("bench_duel_votes_in", "bench_duel_votes_in_sub") } else { ("bench_duel_nothing", "bench_duel_no_matches") };
         div().flex().flex_col().items_center().px(px(16.)).pt(px(52.)).pb(px(60.))
             .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).text_center().whitespace_normal().child(tr(title)))

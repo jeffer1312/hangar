@@ -298,7 +298,7 @@ impl Hangar {
                 Cell::Working(since) => (Some(chrome::Spinner::new(SharedString::from(key), IconName::LoaderCircle, px(13.), theme::muted()).into_any_element()), if duel { tr("bench_duel_cell_working") } else { elapsed(now - since) }, theme::text()),
                 Cell::Ready(Some(grade)) if *grade < POOR => (None, pct(*grade), theme::danger_text()),
                 Cell::Ready(Some(grade)) => (Some(chrome::small_icon(IconName::Check, 14., theme::success_text()).into_any_element()), pct(*grade), theme::success_text()),
-                Cell::Ready(None) if duel => (Some(chrome::small_icon(IconName::Check, 14., theme::success_text()).into_any_element()), tr("bench_duel_cell_ready"), theme::success_text()),
+                Cell::Ready(None) if duel => (Some(chrome::small_icon(IconName::Check, 14., theme::muted()).into_any_element()), tr("bench_duel_cell_ready"), theme::muted()),
                 Cell::Ready(None) => (None, tr("bench_cell_no_grade"), theme::muted()),
                 Cell::Dropped => (None, tr(if duel { "bench_duel_cell_failed" } else { "bench_cell_ungraded" }), theme::warning_text()),
                 Cell::Missing => (None, "—".to_owned(), theme::faint()),

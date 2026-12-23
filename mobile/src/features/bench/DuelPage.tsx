@@ -22,13 +22,17 @@ const FRAME_HEIGHT = 470;
 const stays = ({ url }: { url: string }) => /^about:(blank(#|$)|srcdoc)/.test(url);
 
 /** Uma página do duelo na moldura dela. */
-export function DuelPage({ load, letter, device, mark }: { load: DuelPageLoad; letter: string; device: DuelDevice; mark?: 'win' | 'lose' }) {
-  return <DuelCard letter={letter} mark={mark}><PageFrame load={load} label={m.bench_mobile_duel_page({ letra: letter })} device={device} /></DuelCard>;
+export function DuelPage({ load, letter, device, mark, onCrash }: {
+  load: DuelPageLoad; letter: string; device: DuelDevice; mark?: 'win' | 'lose'; onCrash?: (crashed: boolean) => void;
+}) {
+  return <DuelCard letter={letter} mark={mark}><PageFrame load={load} label={m.bench_mobile_duel_page({ letra: letter })} device={device} onCrash={onCrash} /></DuelCard>;
 }
 
-/** A página viva e isolada: chega como texto, sem token, sem canal com o app e sem rede. No computador ela é desenhada em
- *  1280 e encolhida para caber. */
-export function PageFrame({ load, label, device, height = FRAME_HEIGHT }: { load: DuelPageLoad; label: string; device: DuelDevice; height?: number }) {
+/** A página viva e isolada: chega como texto, sem token, sem canal com o app e sem rede. No computador ela é desenhada na
+ *  largura de uma janela e encolhida para caber. */
+export function PageFrame({ load, label, device, height = FRAME_HEIGHT, onCrash }: {
+  load: DuelPageLoad; label: string; device: DuelDevice; height?: number; onCrash?: (crashed: boolean) => void;
+}) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const { width: screen } = useWindowDimensions();
@@ -37,7 +41,7 @@ export function PageFrame({ load, label, device, height = FRAME_HEIGHT }: { load
   const [opened, setOpened] = useState(0);
   const [crashed, setCrashed] = useState(false);
   const onLayout = useCallback((e: LayoutChangeEvent) => setMeasured(e.nativeEvent.layout.width), []);
-  const crash = useCallback(() => setCrashed(true), []);
+  const crash = useCallback(() => { setCrashed(true); onCrash?.(true); }, [onCrash]);
   const html = load && 'html' in load ? load.html : '';
   const source = useMemo(() => ({ html: withDeviceViewport(html) }), [html]);
   const width = measured || screen - 2 * theme.base.space[3] - 2;
@@ -49,7 +53,7 @@ export function PageFrame({ load, label, device, height = FRAME_HEIGHT }: { load
           : 'error' in load ? null
           : crashed ? <View style={styles.center} accessibilityRole="alert">
             <Text style={[styles.note, { color: c.muted }]}>{m.bench_mobile_duel_page_crashed()}</Text>
-            <Button kind="ghost" label={m.bench_mobile_duel_page_reopen()} onPress={() => { setCrashed(false); setOpened((n) => n + 1); }} />
+            <Button kind="ghost" label={m.bench_mobile_duel_page_reopen()} onPress={() => { setCrashed(false); onCrash?.(false); setOpened((n) => n + 1); }} />
           </View>
           : <View style={[styles.page, { width: pageWidth, height: height / scale, transform: [{ scale }], alignSelf: device === 'pc' ? 'flex-start' : 'center' }]}>
             <WebView
@@ -90,7 +94,8 @@ export function DuelThumb({ server, runId, page, label, onUnsupported }: {
   const [attempt, setAttempt] = useState(0);
   // Só uma repetição sozinha: imagem que o servidor entrega e o aparelho não abre giraria para sempre.
   const retried = useRef(false);
-  const again = () => { setState('image'); setAttempt((n) => n + 1); };
+  const [loaded, setLoaded] = useState(false);
+  const again = () => { setState('image'); setLoaded(false); setAttempt((n) => n + 1); };
   const failed = async () => {
     const now = await benchDuelShotState(server, runId, page);
     if (now === 'ready' && !retried.current) { retried.current = true; again(); return; }
@@ -106,7 +111,10 @@ export function DuelThumb({ server, runId, page, label, onUnsupported }: {
   </Pressable>;
   return <View style={[styles.thumb, { borderColor: c.borderStrong }]} accessible accessibilityRole="image" accessibilityLabel={label}>
     <Image key={attempt} source={benchDuelShot(server, runId, page)} style={styles.image} contentFit="cover"
-      transition={150} onError={() => void failed()} />
+      transition={150} onLoad={() => setLoaded(true)} onError={() => void failed()} />
+    {loaded ? null : <View style={[StyleSheet.absoluteFill, styles.center]} accessibilityRole="progressbar" accessibilityLabel={m.comum_carregando()}>
+      <ActivityIndicator color={c.accent} />
+    </View>}
   </View>;
 }
 
