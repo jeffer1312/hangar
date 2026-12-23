@@ -600,6 +600,8 @@ pub(in crate::app) struct NewSession {
     codex: Remote<Vec<CodexAccount>>,
     codex_account: String,
     codex_pick: Option<Picker>,
+    /// Escolhida à mão: sem isso, a conta segue a ordem do dono.
+    codex_touched: bool,
     agy: Remote<Vec<AgyAccount>>,
     /// A conta Google escolhida (`id` da lista); vazio = a padrão.
     agy_account: String,
@@ -807,7 +809,7 @@ impl NewSession {
             preview_scroll: ScrollHandle::new(), resuming: false, baton, baton_by_model: false, baton_open: false,
             baton_preview: Remote::default(), assistant: None, suggested_name: String::new(), prewarm, tags: HashMap::new(),
             room: Rc::new(Cell::new([0.; 5])), recents_fit: true, placement: None, placement_seq: 0, machine_touched: false,
-            rule_offer: None, rule_seq: 0, rule_pending: None, suggestion_pending: None, suggestion_turn: 0, born_on: None, wish: None,
+            rule_offer: None, rule_seq: 0, rule_pending: None, suggestion_pending: None, suggestion_turn: 0, codex_touched: false, born_on: None, wish: None,
             _subscriptions: subscriptions,
         };
         dialog.start_prewarm(cx);
@@ -1199,16 +1201,10 @@ impl NewSession {
 
     /// A ordem das contas de `provider` mudou com esta tela aberta: a conta que ninguém escolheu acompanha.
     pub(super) fn follow_account_order(&mut self, provider: &str, cx: &mut Context<Self>) {
-        if provider != self.provider || self.creating || self.scheduled || self.is_transfer() || self.wish.is_some() { return; }
+        if provider != self.provider || self.creating || self.scheduled || self.is_transfer() { return; }
         match provider {
-            "claude" if !self.account_touched && !self.configs.loading && self.engine.is_empty() => {
-                self.model_choice_touched = false;
-                self.request_suggestion(cx);
-            }
-            "codex" => {
-                let automatic = self.codex.ok().is_none_or(|list| choose_codex_account(list, None).is_none_or(|at| list[at].id == self.codex_account));
-                if automatic { self.load_codex(cx); }
-            }
+            "claude" if !self.account_touched && !self.configs.loading && self.engine.is_empty() => self.request_suggestion(cx),
+            "codex" if !self.codex_touched => self.read_codex(cx),
             "antigravity" if !self.agy_touched => self.load_agy(cx),
             _ => return,
         }
@@ -1216,11 +1212,15 @@ impl NewSession {
     }
 
     fn load_codex(&mut self, cx: &mut Context<Self>) {
-        // O número continua do anterior: resposta da ida passada ao Codex não passa por desta.
-        let seq = self.codex.start();
         // A tarefa agendada abre na conta que ela usa: a resposta seleciona essa, não a padrão.
         if !self.is_transfer() && !self.scheduled { self.codex_account.clear(); }
-        self.codex_pick = None;
+        (self.codex_pick, self.codex_touched) = (None, false);
+        self.read_codex(cx);
+    }
+
+    fn read_codex(&mut self, cx: &mut Context<Self>) {
+        // O número continua do anterior: resposta da ida passada ao Codex não passa por desta.
+        let seq = self.codex.start();
         self.request(cx, move |api, send| Box::pin(async move { send(CreateReply::Codex(seq, api.server_read(&["codex-contas"], &[], 30).await)).await }));
     }
 
@@ -1999,13 +1999,15 @@ impl NewSession {
                 if turn != self.suggestion_turn { return None; }
                 if self.suggestion_pending == Some(seq) { self.suggestion_pending = None; }
                 // Trocar conta, provider ou motor relê o catálogo e invalida a sugestão inicial.
-                if seq != self.configs.seq || models != self.models.seq || self.model_choice_touched || self.creating || self.account_busy
+                if seq != self.configs.seq || models != self.models.seq || self.account_touched || self.creating || self.account_busy
                     || self.force_account || self.provider != "claude" || !self.engine.is_empty() || self.target().is_some() { return None; }
                 let path = result.ok().and_then(|v| v.get("path").and_then(Value::as_str).map(str::to_owned));
                 if let Some(path) = path.filter(|p| self.accounts().any(|c| &c.path == p) && self.config.as_ref() != Some(p)) {
                     (self.config, self.account_suggested) = (Some(path), true);
                     self.build_config_pick(window, cx);
+                    let kept = self.kept_choice();
                     self.load_models(window, cx);
+                    self.wish = self.wish.take().or(kept);
                 }
             }
             CreateReply::Customizations(seq, context, result) => self.receive_customizations(seq, context, result, cx),
@@ -2014,20 +2016,26 @@ impl NewSession {
                     .and_then(|v| serde_json::from_value::<Vec<CodexAccount>>(v).map_err(|_| tr("invalid_response")));
                 if !self.codex.finish(seq, list) { return None; }
                 let list = self.codex.ok().cloned().unwrap_or_default();
-                let at = choose_codex_account(&list, (self.is_transfer() || (self.scheduled && !self.codex_account.is_empty())).then_some(self.codex_account.as_str()));
+                let at = choose_codex_account(&list, (self.is_transfer() || self.codex_touched || (self.scheduled && !self.codex_account.is_empty())).then_some(self.codex_account.as_str()));
+                let before = self.codex_account.clone();
                 if !self.is_transfer() { self.codex_account = at.map(|n| list[n].id.clone()).unwrap_or_default(); }
                 let choices = list.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.name.clone(), hint: a.hint() }).collect();
                 self.codex_pick = Some(picker(choices, at, false, |this, id, window, cx| {
                     if this.creating { return; }
                     this.scheduled_touch(&["codex_account", "model", "effort", "service_tier", "subagent_model", "permission_mode"]);
                     this.wish = None;
-                    this.codex_account = id;
+                    (this.codex_account, this.codex_touched) = (id, true);
                     this.error = None;
                     this.load_models(window, cx);
                     if !this.is_transfer() { this.load_archive(window, cx); }
                 }, window, cx));
-                self.load_models(window, cx);
-                if !self.is_transfer() { self.load_archive(window, cx); }
+                // Relida com a mesma conta: o catálogo e o que foi escolhido nele continuam valendo.
+                if self.is_transfer() || self.scheduled || before.is_empty() || before != self.codex_account {
+                    let kept = self.kept_choice();
+                    self.load_models(window, cx);
+                    self.wish = self.wish.take().or(kept);
+                    if !self.is_transfer() { self.load_archive(window, cx); }
+                }
                 self.settle_wish(window, cx);
             }
             CreateReply::Antigravity(seq, result) => {
@@ -2042,6 +2050,7 @@ impl NewSession {
                     .or_else(|| default_agy_account(&accounts)).or_else(|| accounts.first())
                     .and_then(|chosen| accounts.iter().position(|a| a.id == chosen.id));
                 let id = at.map(|n| accounts[n].id.clone()).unwrap_or_default();
+                let (before, kept) = (self.agy_route().to_owned(), self.kept_choice());
                 // Lista que não veio não apaga a conta escolhida.
                 if self.agy.ok().is_some() && id != self.agy_route() && !(id.is_empty() && self.agy_account.is_empty()) {
                     self.agy_account = id;
@@ -2051,6 +2060,7 @@ impl NewSession {
                 }
                 self.build_agy_pick(window, cx);
                 self.settle_agy_account(window, cx);
+                if before != self.agy_route() { self.wish = self.wish.take().or(kept); }
                 self.settle_wish(window, cx);
                 // O Enviar que esperou a conta reler: logada agora, a criação segue pelo mesmo caminho. Na tela sem
                 // sessão quem envia é o app, que leva o texto do compositor.
@@ -3153,6 +3163,7 @@ impl NewSession {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.menu.set(None);
                             this.wish = None;
+                            this.codex_touched = true;
                             if this.codex_account != id { this.codex_account = id.clone(); this.load_models(window, cx); }
                             cx.notify();
                         }))

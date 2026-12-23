@@ -726,6 +726,23 @@ impl NewSession {
         whole
     }
 
+    /// O modelo de subagente e a velocidade guardados, no catálogo da conta nova; `false` quando algum não existe nela.
+    pub(super) fn restore_extras(&mut self, subagent: Option<&str>, tier: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut whole = true;
+        if let Some(wanted) = subagent {
+            if self.catalog().iter().any(|m| m.value() == wanted) {
+                self.subagent = wanted.to_owned();
+                self.build_model_picks(window, cx);
+            } else { whole = false; }
+        }
+        if let Some(wanted) = tier {
+            if self.fast_available() && (wanted != controls::SPEED_TIERS[2] || self.ultrafast_available()) {
+                self.service_tier = Some(wanted.to_owned());
+            } else { whole = false; }
+        }
+        whole
+    }
+
     pub(super) fn has_transfer_models(&self) -> bool { self.models.ok().is_some_and(|c| !c.models.is_empty()) }
 
     pub(super) fn transfer_quota_pct(&self) -> Option<f64> {
@@ -1262,7 +1279,7 @@ impl NewSession {
         let seq = self.codex.seq + 1;
         self.codex = Remote::default();
         self.codex.seq = seq;
-        (self.codex_account, self.codex_pick) = (String::new(), None);
+        (self.codex_account, self.codex_pick, self.codex_touched) = (String::new(), None, false);
     }
 
     fn toggle_context(&mut self, cx: &mut Context<Self>) {

@@ -177,9 +177,10 @@ fn the_google_account_follows_the_owner_order_only_without_a_terminal(cx: &mut T
 #[::gpui::test]
 fn an_open_screen_follows_a_new_account_order_unless_the_account_was_picked(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);
-    cx.update(|_, cx| view.update(cx, |dialog, cx| {
+    cx.update(|window, cx| view.update(cx, |dialog, cx| {
+        let catalog = || Ok(json!({"models": [{"id": "opus"}, {"id": "sonnet"}]}));
         dialog.provider = "claude";
-        dialog.configs.set(Ok(serde_json::from_value(json!([{"path": "/a", "label": "A", "active": true}])).unwrap()));
+        dialog.configs.set(Ok(serde_json::from_value(json!([{"path": "/a", "label": "A", "active": true}, {"path": "/b", "label": "B"}])).unwrap()));
         dialog.suggestion_pending = None;
         dialog.follow_account_order("codex", cx);
         assert_eq!(dialog.suggestion_pending, None, "a ordem de outro agente não mexe nesta tela");
@@ -190,16 +191,34 @@ fn an_open_screen_follows_a_new_account_order_unless_the_account_was_picked(cx: 
         dialog.follow_account_order("claude", cx);
         assert_eq!(dialog.suggestion_pending, Some(dialog.configs.seq));
 
+        (dialog.config, dialog.model, dialog.model_choice_touched) = (Some("/a".into()), "opus".into(), true);
+        let suggestion = |dialog: &NewSession, turn| CreateReply::ConfigSuggestion(dialog.configs.seq, dialog.models.seq, turn, Ok(json!({"path": "/b"})));
+        let late = suggestion(dialog, dialog.suggestion_turn - 1);
+        dialog.receive(late, window, cx);
+        assert_eq!(dialog.config.as_deref(), Some("/a"), "resposta de antes da última troca não vale");
+        let current = suggestion(dialog, dialog.suggestion_turn);
+        dialog.receive(current, window, cx);
+        assert_eq!(dialog.config.as_deref(), Some("/b"));
+        dialog.receive(CreateReply::Models(dialog.models.seq, catalog(), Default::default(), Ok(None)), window, cx);
+        assert_eq!(dialog.model, "opus", "o modelo escolhido à mão continua na conta nova");
+
         dialog.provider = "codex";
         let list = json!([{"id": "a", "name": "A", "is_default": true, "auth": {"status": "connected"}},
             {"id": "b", "name": "B", "auth": {"status": "connected"}}]);
-        dialog.codex.set(Ok(serde_json::from_value(list).unwrap()));
-        dialog.codex_account = "b".into();
+        dialog.codex.set(Ok(serde_json::from_value(list.clone()).unwrap()));
+        (dialog.codex_account, dialog.codex_touched) = ("a".into(), true);
         dialog.follow_account_order("codex", cx);
-        assert!(!dialog.codex.loading && dialog.codex_account == "b", "a escolhida à mão fica");
-        dialog.codex_account = "a".into();
+        assert!(!dialog.codex.loading, "a escolhida à mão fica");
+        dialog.codex_touched = false;
         dialog.follow_account_order("codex", cx);
-        assert!(dialog.codex.loading);
+        let models = dialog.models.seq;
+        dialog.receive(CreateReply::Codex(dialog.codex.seq, Ok(list.clone())), window, cx);
+        assert_eq!((dialog.codex_account.as_str(), dialog.models.seq), ("a", models), "a mesma conta não relê o catálogo");
+        let mut first_b = list;
+        first_b[1]["suggested"] = json!(true);
+        dialog.follow_account_order("codex", cx);
+        dialog.receive(CreateReply::Codex(dialog.codex.seq, Ok(first_b)), window, cx);
+        assert_eq!(dialog.codex_account, "b");
     }));
 }
 
