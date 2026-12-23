@@ -1026,7 +1026,7 @@ async fn headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, previous_non
         meta.insert("cano".into(), cano);
     }
     enqueue_first_prompt(host, spec, initial_prompt, diary).await?;
-    if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &sidecars.join("claude-headless"), &meta) {
+    if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &host.home().join(".hangar/claude-headless"), &meta) {
         forget_first_prompt(host, spec, initial_prompt).await;
         return Err(error);
     }
