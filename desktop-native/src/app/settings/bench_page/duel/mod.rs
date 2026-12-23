@@ -127,9 +127,10 @@ impl DuelUi {
     }
 
     /// A leitura respondeu. Uma que falha com a votação já na tela é acompanhamento: ela fica, e a falha vai ao diário e ao log.
+    /// Antes da votação não há o que manter: a falha aparece, senão a tela esperaria para sempre.
     fn receive(&mut self, seq: u64, result: Result<Duel, String>) {
         match result {
-            Err(error) if seq == self.duel.seq && self.shown().is_some() => {
+            Err(error) if seq == self.duel.seq && self.shown().is_some_and(|duel| !matches!(duel.stage, Stage::Creating | Stage::Unknown)) => {
                 self.duel.loading = false;
                 let line = format!("[duelo] releitura da votação falhou: {error}");
                 eprintln!("{line}");
@@ -497,6 +498,17 @@ mod tests {
         ui.action.reset();
         ui.receive(seq, Err("caiu".into()));
         assert!(ui.shown().is_some() && ui.action_error().is_none(), "uma releitura que falha não a tira nem vira aviso");
+    }
+
+    #[test]
+    fn a_failed_read_when_the_creation_ends_shows_the_error_instead_of_waiting() {
+        let mut page = PageUi::default();
+        page.duel = opened(Duel { phase: RunState::Running, ..duel(1, Stage::Creating, &[]) });
+        assert_eq!(page.duel_screen("pc"), Screen::Loading);
+        page.duel.run_moved();
+        let (_, seq) = page.duel.start_read().unwrap();
+        page.duel.receive(seq, Err("caiu".into()));
+        assert_eq!(page.duel_screen("pc"), Screen::Failed("caiu".into()));
     }
 
     #[test]
