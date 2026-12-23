@@ -8679,7 +8679,7 @@
   "native_settings_tabs_only": "Aplica-se às abas no topo e embaixo.",
   "native_settings_tabs_full": "Completa",
   "native_settings_tab_width": "Largura das abas",
-  "native_settings_tab_width_hint": "Clássico deixa todas do mesmo tamanho. Automático acompanha o que cada aba mostra. Personalizado usa a largura que você digitar, de 80 a 600 px.",
+  "native_settings_tab_width_hint": "Clássico usa o tamanho fixo de sempre. Automático acompanha o que cada aba mostra. Personalizado usa a largura que você digitar, de 80 a 600 px.",
   "native_settings_tab_width_classic": "Clássico",
   "native_settings_tab_width_auto": "Automático",
   "native_settings_tab_width_custom": "Personalizado",

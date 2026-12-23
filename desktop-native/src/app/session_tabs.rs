@@ -131,6 +131,14 @@ impl TabSize {
     }
 }
 
+impl TabSize {
+    /// Quantas filhas cabem na borda de baixo: na aba estreita sobram menos, e as outras vão para o "+N" e o contador.
+    fn kid_chips(self) -> usize {
+        let (Self::Fixed(width) | Self::UpTo(width)) = self;
+        (((width - 16.) / 48.) as usize).clamp(1, KID_CHIPS)
+    }
+}
+
 /// A rolagem dentro do limite da faixa.
 fn strip_offset(x: Pixels, max: Pixels) -> Pixels { x.min(px(0.)).max(-max) }
 
@@ -766,7 +774,8 @@ impl Hangar {
             .bg(theme::background().alpha(1.)).border_1().text_size(px(9.)).line_height(px(12.));
         let (hide_tags, hide_count) = (machines.frame.options.hide_child_tags, machines.frame.options.hide_child_count);
         // A filha com etiqueta na borda já anima nela; a que não aparece ali anima no contador, senão o grupo parece parado.
-        let shown_kids = if hide_tags { 0 } else { KID_CHIPS };
+        let size = TabSize::of(&appearance::get(), TAB_WIDTH);
+        let shown_kids = if hide_tags { 0 } else { size.kid_chips() };
         let mut chips = kids.iter().take(shown_kids).map(|(target, kid, text)| {
             let pick = target.clone();
             let kid_on = selected.as_ref() == Some(target);
@@ -800,7 +809,7 @@ impl Hangar {
         let group_tag = look.label().map(str::to_owned);
         let group_color = look.hsla();
         if let Some(tag) = group_tag.clone() {
-            chips.insert(0, chip().id(SharedString::from(format!("tab-group-tag-{}", mother.id()))).flex_shrink_0().max_w(px(76.))
+            chips.insert(0, chip().id(SharedString::from(format!("tab-group-tag-{}", mother.id()))).min_w_0().max_w(px(76.))
                 .border_color(group_color).text_color(group_color).font_weight(FontWeight::SEMIBOLD)
                 .child(div().min_w_0().truncate().child(tag)).into_any_element());
         }
@@ -810,7 +819,7 @@ impl Hangar {
         let hidden_running = busy.iter().skip(shown_kids).any(|b| *b);
         let mut count = tr_shared("tab_group_children", &[("n", &kids.len().to_string())]);
         if running > 0 { count.push_str(&format!(" · {}", tr_shared("machines_tray_working", &[("n", &running.to_string())]))); }
-        if kids.len() > KID_CHIPS && !hide_tags {
+        if kids.len() > shown_kids && !hide_tags {
             let (key, by_key, tip) = (mother.clone(), mother.clone(), count.clone());
             let more_focus = window.use_keyed_state(SharedString::from(format!("tab-kids-more-{}-focus", mother.id())), cx, |_, cx| cx.focus_handle().tab_stop(true))
                 .read(cx).clone();
@@ -823,7 +832,7 @@ impl Hangar {
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") { this.toggle_tab_group(&by_key, was_open, cx); }
                 }))
-                .child(format!("+{}", kids.len() - KID_CHIPS)).into_any_element());
+                .child(format!("+{}", kids.len() - shown_kids)).into_any_element());
         }
         // Quantas filhas de cada agente, na ordem em que aparecem.
         let mut agents: Vec<(chrome::AvatarLook, usize, bool)> = Vec::new();
@@ -954,7 +963,7 @@ impl Hangar {
         let legend = (!chips.is_empty()).then(|| div().children(chips));
         let tab = popup::anchor(tab, crate::tour::anchors::session_row(&mother.server, &mother.name))
             .context_menu(sidebar::session_menu(weak, mother.server.clone(), session.clone()));
-        Some(fit_tab(TabSize::of(&appearance::get(), TAB_WIDTH), tab, plate, legend).into_any_element())
+        Some(fit_tab(size, tab, plate, legend).into_any_element())
     }
 
     /// O número do atalho por cima do começo do nome: no fluxo, segurar o atalho alargaria todas as abas e empurraria as
@@ -1092,7 +1101,10 @@ impl Hangar {
         let tab = popup::anchor(tab, crate::tour::anchors::session_row(&target.server, &target.name))
             .context_menu(sidebar::session_menu(weak, target.server.clone(), session.clone()));
         if grouped { return Some(tab.into_any_element()); }
-        Some(fit_tab(TabSize::of(&appearance::get(), tab_width(false)), tab, plate, None).into_any_element())
+        let classic = tab_width(false);
+        // A escolha da largura é da faixa: na janela das filhas as abas seguem a clássica.
+        let size = if in_window { TabSize::Fixed(classic) } else { TabSize::of(&appearance::get(), classic) };
+        Some(fit_tab(size, tab, plate, None).into_any_element())
     }
 }
 
@@ -1148,6 +1160,12 @@ mod tests {
         assert_eq!(TabSize::of(&Appearance::default(), 300.), TabSize::Fixed(300.));
         assert_eq!(TabSize::of(&look(TabWidth::Auto), 300.), TabSize::UpTo(300.));
         assert_eq!(TabSize::of(&look(TabWidth::Custom), 300.), TabSize::Fixed(150.));
+    }
+
+    #[test]
+    fn a_narrow_tab_shows_fewer_children_on_its_edge() {
+        assert_eq!([80., 130., TAB_WIDTH].map(|w| TabSize::Fixed(w).kid_chips()), [1, 2, 3]);
+        assert_eq!(TabSize::UpTo(TAB_WIDTH).kid_chips(), 3);
     }
 
     #[test]
