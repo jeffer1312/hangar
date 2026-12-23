@@ -1689,7 +1689,7 @@ impl Hangar {
             ActivityReply::TabDetail(id, seq, result) => {
                 if let Some(tab) = self.act.tabs.iter().find(|t| t.id == id) {
                     let changed = tab.view.update(cx, |view, cx| {
-                        let status = |v: &ActivityPanel| (v.opened.as_ref().map(|o| (o.done, o.run.failed, o.run.unreadable, o.has_older, o.loading_older)), v.notice.is_some());
+                        let status = |v: &ActivityPanel| (v.opened.as_ref().map(|o| (o.done, o.run.ended_in_failure(), o.run.unreadable, o.has_older, o.loading_older)), v.notice.is_some());
                         let before = status(view);
                         view.receive_detail(seq, result, cx);
                         before != status(view)
@@ -1873,7 +1873,7 @@ impl Hangar {
             let unavailable = view.notice.is_some() || opened.is_some_and(|o| o.run.unreadable || o.run.problem.is_some());
             let silent = opened.is_some_and(|o| sub_silent(&view.activity.agents, &view.subs, &o.run));
             let running = !unavailable && !silent && opened.is_some_and(|o| !o.done);
-            let failed = opened.is_some_and(|o| o.run.failed);
+            let failed = opened.is_some_and(|o| o.run.ended_in_failure());
             let waiting = running && opened.is_some_and(|o| sub_waiting(&view.activity.agents, &view.subs, &o.run));
             let icon = if waiting { chrome::small_icon(IconName::Hourglass, 12., theme::muted()).into_any_element() }
                 else if running { self.working_mark_slot(super::panes::Area::Side, format!("subagent-tab-{id}"), 12., theme::accent()) }
