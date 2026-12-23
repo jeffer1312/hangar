@@ -7,9 +7,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MenuView } from '@react-native-menu/menu';
 import {
-  EXTRA_LINES, addLine, addSpacer, alignTabs, belowVisible, canAddLine, countedItems, findPiece, moveItem, pieceHasData, removeLine, removeSpacer,
+  EXTRA_LINES, ROW_PRESETS, activeRowPreset, addLine, addSpacer, alignTabs, applyRowPreset, belowVisible, canAddLine, countedItems, findPiece, moveItem, pieceHasData, removeLine, removeSpacer,
   resetRowView, setItemLook, slotCapacity, slotItems,
-  type AggSession, type RowItem, type RowLook, type RowPiece, type RowSlot, type RowView, type RowViewLayout,
+  type AggSession, type RowItem, type RowLook, type RowPiece, type RowPreset, type RowSlot, type RowView, type RowViewLayout,
 } from '@hangar/core';
 import { useRowLayout, useRowLayoutNow } from '../../stores/rowLayout';
 import { useSessions } from '../../stores/sessions';
@@ -136,6 +136,27 @@ function SettingMenu<T extends string>({ label, value, options, onChange }: {
       <Icon name="ChevronRight" size={16} color={c.faint} />
     </View>
   </MenuView>;
+}
+
+const PRESET_NAME: Record<RowPreset, () => string> = { lean: m.row_preset_lean, balanced: m.row_preset_balanced, full: m.row_preset_full };
+
+/** Modelos prontos da lista. "Do meu jeito" só acende quando as linhas não são as de nenhum: não há o que aplicar nele. */
+function PresetChips({ active, onPick }: { active: RowPreset | null; onPick: (preset: RowPreset) => void }) {
+  const c = useSettingsColors();
+  const look = (on: boolean) => ({ borderColor: on ? c.accent : c.borderStrong, backgroundColor: on ? c.hover : c.inset });
+  return <View style={styles.presets} accessibilityRole="radiogroup" accessibilityLabel={m.row_preset_title()}>
+    {ROW_PRESETS.map((preset) => {
+      const on = preset === active;
+      return <Pressable key={preset} onPress={() => { if (!on) onPick(preset); }} accessibilityRole="radio" accessibilityState={{ checked: on }}
+        accessibilityLabel={PRESET_NAME[preset]()} style={[styles.chip, styles.preset, look(on)]}>
+        <Text style={[styles.chipText, { color: on ? c.accentText : c.text }]}>{PRESET_NAME[preset]()}</Text>
+      </Pressable>;
+    })}
+    <View accessible accessibilityRole="radio" accessibilityState={{ checked: active === null, disabled: true }} accessibilityLabel={m.row_preset_own()}
+      style={[styles.chip, styles.preset, styles.dashed, look(active === null)]}>
+      <Text style={[styles.chipText, { color: active === null ? c.accentText : c.muted }]}>{m.row_preset_own()}</Text>
+    </View>
+  </View>;
 }
 
 /** Editor das linhas das sessões: prévia da linha de verdade no alto, as faixas com as peças e a aparência. */
@@ -315,6 +336,8 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
   const states = [{ v: 'auto' as const, label: m.native_row_layout_state_auto() }, { v: 'badge' as const, label: m.native_row_layout_state_badge() },
     { v: 'end' as const, label: m.native_row_layout_state_end() }, { v: 'text' as const, label: m.native_row_layout_state_text() }];
   const rings = [{ v: 'on' as const, label: m.native_row_layout_ring_on() }, { v: 'off' as const, label: m.native_row_layout_ring_off() }];
+  const groupLines = [{ v: 'tree' as const, label: m.row_group_lines_tree() }, { v: 'strip' as const, label: m.row_group_lines_strip() },
+    { v: 'none' as const, label: m.row_group_lines_none() }];
   const heights = [{ v: 'fit' as const, label: m.native_row_layout_height_fit() }, { v: 'same' as const, label: m.native_row_layout_height_same() }];
 
   return <GestureHandlerRootView style={styles.flex}>
@@ -347,6 +370,10 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
           </View>}
       </View>
       <ScrollView style={styles.flex} contentContainerStyle={styles.scroll} scrollEnabled={!drag}>
+        {view === 'list' ? <>
+          <Text style={[styles.caption, { color: c.faint }]}>{m.row_preset_title()}</Text>
+          <PresetChips active={activeRowPreset(current)} onPick={(preset) => { setPieceAt(null); apply(applyRowPreset(current, preset), null); }} />
+        </> : null}
         <Text style={[styles.caption, { color: c.faint }]}>{m.mobile_row_layout_hint()}</Text>
         {lineGroups.map(group)}
         <View style={styles.adds}>
@@ -366,6 +393,7 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
           <SettingMenu label={m.native_row_layout_state()} value={current.state} options={states} onChange={(v) => apply({ ...current, state: v }, null)} />
           <SettingMenu label={m.native_row_layout_ring()} value={current.ring ? 'on' : 'off'} options={rings} onChange={(v) => apply({ ...current, ring: v === 'on' }, null)} />
           <SettingMenu label={m.native_row_layout_height()} value={current.height} options={heights} onChange={(v) => apply({ ...current, height: v }, null)} />
+          {view === 'list' ? <SettingMenu label={m.row_group_lines()} value={current.groupLines} options={groupLines} onChange={(v) => apply({ ...current, groupLines: v }, null)} /> : null}
         </View>
         {unreadable ? null : <Text style={[styles.device, { color: c.faint }]}>{m.mobile_row_layout_device()}</Text>}
       </ScrollView>
@@ -405,6 +433,8 @@ const styles = StyleSheet.create((theme) => ({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[1.5], minHeight: 36 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minHeight: 36, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.full, borderWidth: 1 },
   dashed: { borderStyle: 'dashed' },
+  presets: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3] },
+  preset: { minHeight: 44 },
   // Por cima do vão entre as peças: o marcador não ocupa lugar, e as medidas do começo do arrasto continuam valendo.
   marker: { position: 'absolute', top: 4, bottom: 4, width: 3, borderRadius: theme.base.radius.full },
   markerBefore: { left: -4.5 },

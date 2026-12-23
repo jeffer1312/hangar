@@ -371,17 +371,18 @@ pub(super) enum RecentItem {
 
 impl Hangar {
     /// Descritores leves da seção "Recentes" no modo Conversas; vazia, devolve vetor vazio.
-    pub(super) fn recent_items(&self) -> Vec<RecentItem> {
+    /// `query`: o filtro da lista em minúsculas; sem nenhuma conversa que case, a seção some.
+    pub(super) fn recent_items(&self, query: &str) -> Vec<RecentItem> {
         if !self.recents_shown() { return Vec::new(); }
         let list = &self.recents.list;
         match &list.value {
             None if list.loading => vec![RecentItem::Header, RecentItem::Loading],
             None => Vec::new(),
             Some(Err(error)) => vec![RecentItem::Header, RecentItem::Error(error.clone())],
-            Some(Ok(entries)) if entries.is_empty() => Vec::new(),
-            Some(Ok(entries)) => std::iter::once(RecentItem::Header)
-                .chain(entries.iter().cloned().map(RecentItem::Entry))
-                .collect(),
+            Some(Ok(entries)) => {
+                let kept: Vec<RecentItem> = entries.iter().filter(|e| query.is_empty() || e.heading().to_lowercase().contains(query)).cloned().map(RecentItem::Entry).collect();
+                if kept.is_empty() { kept } else { std::iter::once(RecentItem::Header).chain(kept).collect() }
+            }
         }
     }
 
@@ -403,21 +404,20 @@ impl Hangar {
                 let on = self.reopen.as_ref().is_some_and(|r| r.session_id == entry.session_id);
                 let focus = self.recents.focus.get(&entry.session_id);
                 let title = entry.heading();
-                let label = format!("{title} · {}", entry.meta());
                 let provider = if entry.provider.is_empty() { "claude" } else { entry.provider.as_str() };
+                let label = format!("{title} · {} · {}", agent_name(provider), entry.meta());
                 let (click, key) = (entry.clone(), entry.clone());
                 div().id(SharedString::from(format!("recent-row-{}", entry.session_id))).flex_shrink_0().h(px(29.))
-                    .px(px(8.)).py(px(6.)).flex().items_center().gap(px(4.)).rounded(px(8.)).text_color(theme::text()).cursor_pointer()
+                    .px(px(8.)).py(px(6.)).flex().items_center().gap(px(10.)).rounded(px(8.)).text_color(if on { theme::text() } else { theme::muted() }).cursor_pointer()
                     .when_some(focus, |el, focus| el.track_focus(focus))
                     .when(focus.is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
                     .when(on, |el| el.bg(selection))
                     .when(!on, |el| el.hover(|el| el.bg(hover)))
                     .role(Role::Button).aria_selected(on).aria_label(label.clone())
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
-                    // O balão no lugar do ponto de estado: conversa sem sessão viva não tem estado.
-                    .child(div().size(px(13.)).flex_shrink_0().flex().items_center().justify_center()
-                        .child(chrome::small_icon(IconName::MessageCircle, 12., theme::muted())))
-                    .child(badge(agent_name(provider).to_owned(), theme::muted()))
+                    // Mais apagado que nas sessões: conversa fechada não tem estado.
+                    .child(div().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().opacity(0.6)
+                        .child(chrome::agent_mark(provider, 14.)))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).child(title))
                     .child(div().flex_shrink_0().text_size(px(11.)).line_height(px(14.)).text_color(theme::muted())
                         .child(super::side::ago(chrono::Local::now().timestamp() as f64 - entry.mtime)))

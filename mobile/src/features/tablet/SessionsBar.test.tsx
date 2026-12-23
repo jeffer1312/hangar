@@ -61,6 +61,7 @@ import { clearKeptRowSummaries, trackSessionSummaries } from '../sessions/keptSu
 import { useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useRowOptions } from '../../stores/rowOptions';
+import { useRowLayout } from '../../stores/rowLayout';
 import { publishOpenSubagents, useOpenSubagents } from '../../stores/openSubagents';
 import { defaultRowLayout, findPiece, groupColor, moveItem, ROW_OPTIONS, subagentsCountLabel, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
 
@@ -73,6 +74,7 @@ beforeEach(() => {
   state.rows = [session]; state.byServer = []; state.loading = false; state.keyboardVisible = false; state.collapsed = false;
   state.tabsDetail = 'compact';
   state.tabsWorkingFirst = false; state.tabsRecentFirst = false; state.servers = []; state.activeId = 'nb';
+  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, o === 'waiting_on_top'])) as never });
   clearWorkReviewSummaries();
   clearKeptRowSummaries();
   state.retain.mockReturnValue(state.release);
@@ -105,10 +107,11 @@ describe('SessionsBar', () => {
     expect(names()[0]).toBe('pergunta');
     state.tabsWorkingFirst = true;
     render(placement);
-    expect(names()).toEqual(['ocupada', 'pergunta', 'limite', 'recente']);
+    // na barra lateral quem espera está no topo; as abas não têm essa opção e seguem a ordem escolhida
+    expect(names()).toEqual(placement === 'left' ? ['pergunta', 'ocupada', 'limite', 'recente'] : ['ocupada', 'pergunta', 'limite', 'recente']);
     state.tabsWorkingFirst = false; state.tabsRecentFirst = true;
     render(placement);
-    expect(names()).toEqual(['ocupada', 'limite', 'recente', 'pergunta']);
+    expect(names()).toEqual(placement === 'left' ? ['pergunta', 'ocupada', 'limite', 'recente'] : ['ocupada', 'limite', 'recente', 'pergunta']);
   });
 
   it('não monta a barra de baixo com o teclado visível e volta ao fechar', () => {
@@ -412,12 +415,27 @@ describe('melhorias opcionais na barra do tablet', () => {
     render(placement);
     expect(container.textContent).toContain('bulas');
     const hex = TAG_COLOR_HEX[groupColor('g7', { label: 'bulas', color: 'lime' })];
-    expect(container.querySelector('[data-testid="group-color"]')).toBeNull();
+    // na barra lateral a cor vai na árvore; nas abas, na borda
+    const colored = `[data-testid="${placement === 'left' ? 'group-tree-elbow' : 'group-color'}"]`;
+    const tint = () => { const el = container.querySelector<HTMLElement>(colored); return el && [el.style.borderColor, el.style.backgroundColor].map((c) => c && color(c)); };
+    expect(tint() ?? []).not.toContain(color(hex));
     act(() => only('group_colors'));
     render(placement);
-    const mark = container.querySelector<HTMLElement>('[data-testid="group-color"]')!;
-    expect(mark).not.toBeNull();
-    expect([mark.style.borderColor, mark.style.backgroundColor].map((c) => c && color(c))).toContain(color(hex));
+    expect(tint()).toContain(color(hex));
+  });
+
+  it('a barra lateral liga o grupo pela árvore, e a faixa volta à moldura de antes', () => {
+    state.rows = group;
+    render('left');
+    const count = (id: string) => container.querySelectorAll(`[data-testid="${id}"]`).length;
+    expect([count('group-tree-elbow'), count('group-tree-line')]).toEqual([2, 1]);
+    const saved = useRowLayout.getState().layout;
+    act(() => useRowLayout.setState({ layout: { ...saved, list: { ...saved.list, groupLines: 'strip' } } }));
+    try {
+      act(() => only('group_colors'));
+      render('left');
+      expect([count('group-tree-elbow'), count('group-tree-line'), count('group-color')]).toEqual([0, 0, 1]);
+    } finally { act(() => useRowLayout.setState({ layout: saved })); }
   });
 
   it('enxugar tira o código do nome da aba principal do grupo', () => {
