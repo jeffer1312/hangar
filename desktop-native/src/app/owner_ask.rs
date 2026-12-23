@@ -45,9 +45,9 @@ impl Hangar {
         self.owner_ask_answered.get(key) == Some(&at) && !matches!(self.delivery.outcome(key), Some(SendOutcome::Rejected(_) | SendOutcome::Uncertain))
     }
 
-    /// O pedido que o Enter responde agora, com a recomendada: só com a caixa vazia e nada em curso nela.
+    /// O pedido que o Enter responde agora, com a recomendada: só com envio possível, a caixa vazia e nada em curso nela.
     fn ask_for_enter(&self, cx: &App) -> Option<(SessionKey, f64, String)> {
-        let key = self.selected_key().filter(|_| !self.in_tab_preview)?;
+        let key = self.selected_key().filter(|_| !self.in_tab_preview && self.can_send())?;
         let ask = self.owner_ask_here(true)?;
         let reply = ask.replies.last()?;
         let dictating = self.dictation.recording() || self.dictation.processing() || self.dictation.send_pending();
@@ -69,7 +69,7 @@ impl Hangar {
         true
     }
 
-    /// A resposta que o próximo Enter envia.
+    /// Confere tudo de novo: entre os dois Enter o pedido pode mudar ou o envio deixar de ser possível.
     pub(super) fn owner_ask_armed_reply(&self, cx: &App) -> Option<String> {
         self.ask_for_enter(cx).filter(|next| self.owner_ask_armed.as_ref() == Some(next)).map(|(_, _, reply)| reply)
     }
