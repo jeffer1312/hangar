@@ -30,6 +30,7 @@ vi.mock('react-native', async (original) => {
     },
     View: ({ testID, ...props }: import('react-native').ViewProps) => createElement(native.View, { ...props, ...{ 'data-testid': testID } }) };
 });
+vi.mock('../../ui/ProviderGlyph', () => ({ ProviderGlyph: ({ provider }: { provider: string }) => createElement('i', { 'data-provider': provider }) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../../stores/sessions', () => ({
   useSessions: Object.assign((pick: (s: unknown) => unknown) => pick({ rows: state.rows, byServer: [] }), {
@@ -113,6 +114,21 @@ it('modo Conversas: a da bancada não aparece, nem viva nem pela entrada dela no
     act(() => root.unmount());
     state.rows = previous;
   }
+});
+
+it('conversa fechada mostra a marca do agente dela, e a do Claude quando o servidor antigo não diz', async () => {
+  state.loadArchive.mockResolvedValueOnce([
+    { session_id: 'c1', project: 'p', preview: 'do codex', mtime: 5, provider: 'codex' },
+    { session_id: 'k1', project: 'p', preview: 'do kimi', mtime: 4, provider: 'kimi' },
+    { session_id: 'v1', project: 'p', preview: 'antiga', mtime: 3 },
+  ] as never);
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(ConversationList, { header: createElement('div'), onClose: () => {} })));
+    const glyph = (title: string) => host.querySelector(`button[aria-label^="${title}"] [data-provider]`)?.getAttribute('data-provider');
+    expect(['do codex', 'do kimi', 'antiga'].map(glyph)).toEqual(['codex', 'kimi', 'claude']);
+  } finally { act(() => root.unmount()); }
 });
 
 it('ignora inactive -> active e só recarrega o arquivo após retorno real de background', async () => {

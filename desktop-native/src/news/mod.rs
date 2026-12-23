@@ -94,6 +94,7 @@ mod server_status;
 mod session_description;
 mod session_ports;
 mod session_order;
+mod session_tree;
 mod sleep_hidden;
 mod slack_app;
 mod google_app;
@@ -239,6 +240,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "pergunta-na-pilula" => Some(question_pill::render),
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
+        "arvore-das-sessoes" => Some(session_tree::render),
         "saude-do-hangar" => Some(health_icon::render),
         "saude-outras-maquinas" => Some(health_machines::render),
         "empresa-connect" => Some(company_connect::render),

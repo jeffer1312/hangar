@@ -163,6 +163,35 @@ describe('barRows', () => {
   });
 });
 
+describe('quem espera sobe na barra lateral', () => {
+  const pair = { pair_gid: 'g7', pair_task: 'ABC-7 tela' };
+  const rows = [session('a-solta'), session('ABC-7-front', 'nb', pair), session('ABC-7-back', 'nb', { ...pair, state: 'awaiting_input' }), session('z-solta')];
+  const shape = (waitingOnTop: boolean | undefined, list = rows, manual?: ReadonlyMap<string, number>) => barRows(list, identities, false, {}, undefined, manual, waitingOnTop)
+    .map((item) => item.kind === 'group' ? item.members.map((s) => s.name) : item.liftedCode ? `${item.liftedCode} · ${item.session.name}` : item.session.name);
+  const manual = new Map(['nb::a-solta', 'nb::ABC-7-back', 'nb::z-solta', 'nb::ABC-7-front'].map((k, i) => [k, i]));
+
+  it('sai do grupo com o código dele, e o grupo fica no lugar', () => {
+    expect(shape(true, rows, manual)).toEqual(['ABC-7 · ABC-7-back', 'a-solta', ['ABC-7-front'], 'z-solta']);
+    expect(shape(false, rows, manual)).toEqual(['a-solta', ['ABC-7-back', 'ABC-7-front'], 'z-solta']);
+  });
+
+  it('no topo, a ordem é por nome, como na lista', () => {
+    const asked = [session('z-pergunta', 'nb', { state: 'awaiting_input' }), session('b-opcoes', 'nb', { awaiting_reply: true })];
+    expect(shape(true, asked)).toEqual(['b-opcoes', 'z-pergunta']);
+  });
+
+  it('nas abas nada muda: o grupo segue inteiro', () => {
+    expect(shape(undefined, rows, manual)).toEqual(['a-solta', ['ABC-7-back', 'ABC-7-front'], 'z-solta']);
+  });
+
+  it('a de fora sobe com a sessão do par, e a mãe que sobrou sozinha perde a moldura', () => {
+    const mother = session('mae');
+    const child = session('filha', 'nb', { linked_by: 'mae', state: 'awaiting_input' });
+    const guest = session('convidada', 'fora', { outside: { alias: 'ana', owner: 'ana', localServerId: 'nb', localSession: 'filha' } });
+    expect(shape(true, [mother, child, guest])).toEqual(['filha', 'convidada', 'mae']);
+  });
+});
+
 describe('aparência do grupo na barra', () => {
   it('o grupo leva gid, etiqueta e código para cor, etiqueta e nomes enxutos', () => {
     const rows = [

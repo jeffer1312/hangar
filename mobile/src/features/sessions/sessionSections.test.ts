@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { groupGlobal, type AggSession } from '@hangar/core';
-import { buildSessionSections, groupLooks, HIDDEN_SECTION_ID, hideLinkedChildren, withoutHiddenChildren } from './sessionSections';
+import { buildSessionSections, groupLineOf, groupLooks, HIDDEN_SECTION_ID, hideLinkedChildren, sectionBlocks, WAITING_SECTION_ID, withoutHiddenChildren } from './sessionSections';
+import { orderRanks } from './manualOrder';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const nb = { serverId: 'nb', serverLabel: 'notebook', serverColor: '#000' };
@@ -70,7 +71,8 @@ describe('grupo entre máquinas na lista', () => {
     const head = [...open[0].heads.values()][0];
     const closed = buildSessionSections(asking, 'collapsed', 'server', '', new Set([head.id]), undefined, groups);
     const flat = closed.flatMap((s) => s.data.map(key));
-    expect(flat.filter((k) => /ABC-1|abc2/.test(k))).toHaveLength(1);
+    // quem espera está no topo; do bloco recolhido fica só quem carrega o cabeçalho
+    expect(flat.filter((k) => /ABC-1|abc2/.test(k))).toEqual(['vm::ABC-1-app', 'nb::ABC-1-proxy']);
     expect(closed.reduce((n, s) => n + s.total, 0)).toBe(rows.length);
     expect(flat).toEqual(expect.arrayContaining(['nb::solta', 'vm::outra']));
     const searching = buildSessionSections(asking, 'collapsed', 'server', 'abc2', new Set([head.id]), undefined, groups);
@@ -81,6 +83,77 @@ describe('grupo entre máquinas na lista', () => {
   it('a busca que acha um membro traz o bloco inteiro', () => {
     const sections = buildSessionSections(rows, 'collapsed', 'server', '1-app', new Set(), undefined, groupGlobal(rows, ids));
     expect(sections.flatMap((s) => s.data.map(key)).filter((k) => /ABC-1|abc2/.test(k))).toHaveLength(4);
+  });
+});
+
+describe('quem espera sobe para o topo', () => {
+  const manual = orderRanks(['nb::solta', 'nb::ABC-1-coord', 'vm::outra', 'nb::ABC-1-proxy', 'vm::ABC-1-app', 'vm::abc2-app']);
+  const asking = (...names: string[]) => rows.map((r) => (names.includes(r.name) ? { ...r, state: 'awaiting_input' } as AggSession : r));
+  const build = (list: AggSession[], onTop: boolean, order: ReadonlyMap<string, number> | null = manual, mode: 'none' | 'project' = 'none') =>
+    buildSessionSections(list, 'collapsed', mode, '', new Set(), undefined, groupGlobal(list, ids), undefined, ids, undefined, order, onTop);
+  const shape = (sections: ReturnType<typeof build>) => sections.map((s) => [s.id, s.data.map(key)]);
+
+  it('na ordem manual sai do bloco com o código do grupo, e ninguém mais muda de lugar', () => {
+    const inPlace = ['nb::solta', 'nb::ABC-1-coord', 'nb::ABC-1-proxy', 'vm::ABC-1-app', 'vm::abc2-app', 'vm::outra'];
+    expect(shape(build(rows, true))).toEqual([['todas', inPlace]]);
+    // o primeiro do bloco sobe: o bloco continua no lugar que era dele
+    const list = asking('ABC-1-coord');
+    const sections = build(list, true);
+    expect(shape(sections)).toEqual([[WAITING_SECTION_ID, ['nb::ABC-1-coord']], ['todas', inPlace.filter((k) => k !== 'nb::ABC-1-coord')]]);
+    expect(sections[0].liftedCodes.get('nb::ABC-1-coord')).toBe('ABC-1');
+    expect(sections[0].rowGroups.has('nb::ABC-1-coord')).toBe(false);
+    expect(sections[1].heads.get('nb::ABC-1-proxy')).toMatchObject({ size: 4, awaiting: 1 });
+    expect(shape(build(rows, true))).toEqual(shape(build(rows, false)));
+  });
+
+  it('desligada, fica no lugar nas duas ordens, também quem perguntou no meio do turno', () => {
+    expect(shape(build(asking('ABC-1-coord'), false))).toEqual(shape(build(rows, false)));
+    const list = [
+      { ...nb, name: 'a-parada', state: 'idle', last_activity: 1 }, { ...nb, name: 'b-pergunta', state: 'awaiting_input', last_activity: 1 },
+      { ...nb, name: 'c-trabalha', state: 'working', last_activity: 1 }, { ...nb, name: 'd-opcoes', state: 'idle', awaiting_reply: true, last_activity: 1 },
+    ] as AggSession[];
+    expect(shape(build(list, false, null))).toEqual([['state:working', ['nb::b-pergunta', 'nb::c-trabalha']], ['todas', ['nb::a-parada', 'nb::d-opcoes']]]);
+    expect(shape(build(list, true, null))).toEqual([[WAITING_SECTION_ID, ['nb::b-pergunta', 'nb::d-opcoes']], ['state:working', ['nb::c-trabalha']], ['todas', ['nb::a-parada']]]);
+  });
+
+  it('por projeto, subir a primeira do projeto não troca os projetos de lugar', () => {
+    const list = (state: AggSession['state']) => [
+      { ...nb, name: 'a', cwd: '/p/zeta', state: 'idle', awaiting_reply: state === 'awaiting_input', last_activity: 1 },
+      { ...nb, name: 'c', cwd: '/p/zeta', state: 'idle', last_activity: 1 }, { ...nb, name: 'b', cwd: '/p/alfa', state: 'idle', last_activity: 1 },
+    ] as AggSession[];
+    const labels = (sections: ReturnType<typeof build>) => sections.filter((s) => s.id !== WAITING_SECTION_ID).map((s) => s.label);
+    expect(labels(build(list('awaiting_input'), true, null, 'project'))).toEqual(labels(build(list('idle'), true, null, 'project')));
+  });
+
+  it('grupo inteiro esperando some do lugar dele; o total da seção não conta quem subiu', () => {
+    const all = build(asking('ABC-1-coord', 'ABC-1-proxy', 'ABC-1-app', 'abc2-app'), true);
+    expect(all.flatMap((s) => [...s.heads.values()])).toEqual([]);
+    const list = asking('ABC-1-app');
+    const id = [...build(list, true)[1].heads.values()][0].id;
+    const closed = buildSessionSections(list, 'collapsed', 'none', '', new Set([id]), undefined, groupGlobal(list, ids), undefined, ids, undefined, manual, true);
+    expect(closed.map((s) => s.total)).toEqual([1, 5]);
+  });
+
+  it('subir não é um lugar na ordem: os blocos são os mesmos com e sem quem subiu do grupo', () => {
+    const list = asking('ABC-1-coord');
+    expect(sectionBlocks(build(list, true))).toEqual(sectionBlocks(build(list, false)));
+    expect(sectionBlocks(build(asking('solta'), true)).flat(2)).not.toContain('nb::solta');
+  });
+
+  it('linha do grupo: desce por todos, fecha no último e passa ao lado da sessão de fora', () => {
+    const guest = { ...nb, serverId: 'fora', name: 'convidada', state: 'idle', last_activity: 1,
+      outside: { localServerId: 'nb', localSession: 'ABC-1-proxy', owner: 'ana', alias: 'ana' } } as unknown as AggSession;
+    const lines = (list: AggSession[]) => {
+      const section = build(list, true).at(-1)!;
+      return section.data.map((r, i) => [r.name, groupLineOf(section, i)?.line ?? null]);
+    };
+    expect(lines([...rows, guest])).toEqual([['solta', null], ['ABC-1-coord', 'member'], ['ABC-1-proxy', 'member'], ['convidada', 'through'],
+      ['ABC-1-app', 'member'], ['abc2-app', 'last'], ['outra', null]]);
+    // o último subiu: quem ficou por último fecha a linha
+    expect(lines(asking('abc2-app')).slice(1, 4)).toEqual([['ABC-1-coord', 'member'], ['ABC-1-proxy', 'member'], ['ABC-1-app', 'last']]);
+    // a de fora abaixo da última não puxa a linha
+    const below = { ...guest, outside: { ...guest.outside!, localServerId: 'vm', localSession: 'abc2-app' } } as AggSession;
+    expect(lines([...rows, below]).slice(4, 6)).toEqual([['abc2-app', 'last'], ['convidada', null]]);
   });
 });
 

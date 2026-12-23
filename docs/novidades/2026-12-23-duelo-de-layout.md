@@ -6,7 +6,7 @@ experimente: No computador, abra Configurações › Bancada de agentes › Duel
 ancora: bench-duel
 requer: bancada
 animacao: duelo-de-layout
-app: 16
+app: 17
 ---
 
 Quatro agentes criam a mesma página do zero e você escolhe a melhor, duas de cada vez, sem saber quem fez cada uma. Os nomes só aparecem depois do último voto.

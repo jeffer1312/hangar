@@ -526,6 +526,13 @@ pub(super) struct SettingsUi {
     pub(super) row_editor: Option<crate::row_layout::View>,
     /// Recusa ou aviso do editor das linhas, com a hora em que apareceu.
     row_notice: Option<(String, Instant)>,
+    /// Seções abertas do editor das linhas, e se ele mostra as faixas de arrastar.
+    row_open: HashSet<&'static str>,
+    row_arrange: bool,
+    /// O ajuste a que a prévia levou, com a hora do clique, e o pedido de rolar até ele.
+    row_hit: Option<(crate::row_layout::ItemKind, Instant)>,
+    row_scroll: ScrollHandle,
+    row_reveal: Rc<Cell<bool>>,
     /// Code Mode já ligado no settings.json do servidor (`GET /api/claude/code-mode`), por conexão; `None` antes de perguntar.
     code_mode_settings: Option<(u64, bool)>,
     /// Opções da tela Beta no servidor (`/api/session-options`), por conexão; `None` dentro = ainda lendo.
@@ -727,7 +734,8 @@ impl SettingsUi {
         }));
         Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(), tab_width_input,
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, coordination_beta: None, coordination_beta_error: None, coordination_beta_saving: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None,
+            row_open: HashSet::from(["code", "appearance"]), row_arrange: false, row_hit: None, row_scroll: ScrollHandle::new(), row_reveal: Rc::new(Cell::new(false)), code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, coordination_beta: None, coordination_beta_error: None, coordination_beta_saving: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -968,12 +976,13 @@ impl Hangar {
         if before.keep_in_tray != next.keep_in_tray { self.sync_tray(cx); }
         // O editor das linhas acompanha a navegação: mexer na vista que não está na tela não mostra nada.
         if before.navigation != next.navigation && self.settings_ui.row_editor.is_some() {
-            self.settings_ui.row_editor = Some(if next.navigation.tabs() { crate::row_layout::View::Tabs } else { crate::row_layout::View::Sidebar });
+            self.settings_ui.row_editor = Some(next.navigation.row_view());
         }
-        // Compacta/Completa (daqui, da bandeja, do Restaurar ou de outra máquina) manda na faixa sob o nome das abas.
+        // Compacta/Completa (daqui, da bandeja, do Restaurar ou de outra máquina) manda na faixa sob o nome das abas; a
+        // densidade das Conversas, na lista compacta delas.
         let mut layout = crate::row_layout::get();
-        if layout.tabs.below_visible() != next.tabs_full {
-            layout.align_tabs(next.tabs_full);
+        if layout.tabs.below_visible() != next.tabs_full || layout.conversations.options.row_compact != next.sidebar_compact {
+            layout.align(next.tabs_full, next.sidebar_compact);
             let change = crate::row_layout::set(layout, None);
             if save { self.save_row_layout(change.generation); }
         }
@@ -988,17 +997,19 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Aplica o layout das linhas na hora e grava; a Compacta/Completa da Aparência acompanha a faixa sob o nome.
+    /// Aplica o layout das linhas na hora e grava; a Compacta/Completa e a densidade da Aparência acompanham.
     pub(super) fn apply_row_layout(&mut self, next: crate::row_layout::RowLayout, piece: Option<crate::row_layout::ItemKind>, cx: &mut Context<Self>)
         -> crate::row_layout::Change {
-        let below = next.tabs.below_visible();
+        let (below, compact) = (next.tabs.below_visible(), next.conversations.options.row_compact);
         let hide_children = next.tabs.options.hide_child_tags;
         let hide_changed = hide_children != crate::row_layout::shared().tabs.options.hide_child_tags;
         let change = crate::row_layout::set(next, piece);
         self.save_row_layout(change.generation);
         if hide_changed { self.choose_hide_children(hide_children, cx); }
         let appearance = appearance::get();
-        if appearance.tabs_full != below { self.apply_appearance(Appearance { tabs_full: below, ..appearance }, true, cx); } else { cx.notify(); }
+        if (appearance.tabs_full, appearance.sidebar_compact) != (below, compact) {
+            self.apply_appearance(Appearance { tabs_full: below, sidebar_compact: compact, ..appearance }, true, cx);
+        } else { cx.notify(); }
         change
     }
 

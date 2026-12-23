@@ -368,7 +368,9 @@ fn main() {
     // Lida antes da primeira janela: o tema já nasce na escolha salva. Falha de leitura abre no padrão e aparece na tela.
     let appearance_error = match appearance::load() { Ok(value) => { appearance::set(value); None } Err(e) => Some(e) };
     i18n::set_language(appearance::get().language);
-    row_layout::set(row_layout::load(appearance::get().tabs_full), None);
+    let mut rows = row_layout::load(appearance::get().tabs_full);
+    rows.align(appearance::get().tabs_full, appearance::get().sidebar_compact);
+    row_layout::set(rows, None);
     let app = gpui_kit::application().with_assets(AppAssets);
     // macOS entrega o link por aqui; Linux e Windows, pela linha de comando (acima).
     let browser_links = AppLinks(url_tx.clone());

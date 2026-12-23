@@ -236,8 +236,11 @@ impl Hangar {
         }
     }
 
-    /// Linha recuada sob o grupo, com a faixa dele: ícone de link, "dono · sessão" e a marca de externo.
-    pub(super) fn render_external_pair_row(&self, gid: &str, owner: &str, session: &str, alias: &str, remote: Option<&str>, window: &mut Window,
+    /// Linha sob o grupo, ligada a ele por `edge` (as linhas do grupo, se é a última do bloco e a cor): ícone de link,
+    /// "dono · sessão" e a marca de externo.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_external_pair_row(&self, gid: &str, owner: &str, session: &str, alias: &str, remote: Option<&str>,
+        (lines, last, color): (crate::row_layout::GroupLines, bool, Option<Hsla>), window: &mut Window,
         cx: &mut Context<Self>) -> AnyElement {
         let own = remote.map(str::to_owned).unwrap_or_else(|| self.active_key());
         let id = SharedString::from(format!("pair-ext-{own}-{gid}-{alias}-{session}"));
@@ -250,13 +253,12 @@ impl Hangar {
             .map(|kind| tr_shared(if kind == "share" { "pair_level_full_short" } else { "pair_level_view_short" }, &[]));
         let (click, key) = ((own.clone(), alias.to_owned(), session.to_owned()), (own, alias.to_owned(), session.to_owned()));
         let row_focus = focus.clone();
-        div().id(id).relative().flex_shrink_0().ml(px(8.)).px(px(8.)).py(px(7.)).rounded(px(10.))
+        super::grouping::group_edge(div().id(id).relative().flex_shrink_0(), lines, last, color, false).px(px(8.)).py(px(7.)).rounded(px(10.))
             .track_focus(&focus)
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
             .hover(|el| el.bg(theme::hover())).cursor_pointer()
             .flex().items_center().gap(px(8.))
-            .child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(theme::accent()))
-            .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(chrome::small_icon(IconName::Link, 14., theme::accent())))
+            .child(div().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(chrome::small_icon(IconName::Link, 14., theme::accent())))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(label.clone()))
             .children(level.clone().map(|level| badge(level, theme::muted())))
             .child(badge(mark.clone(), theme::muted()))
