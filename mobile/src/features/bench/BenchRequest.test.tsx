@@ -352,8 +352,12 @@ it('interrompido, diz o motivo, continua dali e deixa decidir sobre o agente pau
 
 it('a parada que o resumo não traz diz o motivo pelo detalhe da rodada', async () => {
   request = asked({ phase: 'interrupted', stage: 'creating' });
-  override['GET /api/bench/runs/r9'] = json({ summary: run({ state: 'interrupted', error: 'passou do teto', capped: true }), execs: [] });
+  override['GET /api/bench/runs/r9'] = refusal('internal', 500, {}, 'servidor ocupado');
   await openRequest();
+  await until(() => expect(text()).toContain('servidor ocupado'));
+  expect(button(m.native_bench_continue()), 'sem o motivo, não se oferece continuar').toBeUndefined();
+  override['GET /api/bench/runs/r9'] = json({ summary: run({ state: 'interrupted', error: 'passou do teto', capped: true }), execs: [] });
+  await press(m.bench_mobile_retry());
   await until(() => expect(text()).toContain('passou do teto'));
   expect(button(m.native_bench_continue())).toBeUndefined();
 });

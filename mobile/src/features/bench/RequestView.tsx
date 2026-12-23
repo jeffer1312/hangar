@@ -22,6 +22,7 @@ import { Segmented } from '../config/Segmented';
 import { Button } from '../config/WhatsAppParts';
 import { ANY_ORIENTATION } from '../tablet/orientationLock';
 import { Notice, Status, useBallot, useBenchAction, useLoad, useOverview } from './benchLoad';
+import type { Load } from './BenchParts';
 import { PageFrame, type DuelDevice, type DuelPageLoad } from './DuelPage';
 import { DuelHeadline } from './DuelParts';
 import { AnswerCard, AnswerFoot, Letter, MadeBy, PromptBubble } from './RequestParts';
@@ -52,9 +53,10 @@ export function BenchRequestView({ server, runId }: { server: Server; runId: str
     return () => clearInterval(timer);
   }, [working, reload]));
   // O resumo só traz a última interrompida: o motivo de outra parada vem do detalhe dela.
-  const [detail] = useLoad<BenchRunDetail>(halted && data && !listed ? () => getBenchRun(server, runId) : null, `${server.id}|${server.baseUrl}|${runId}`,
+  const [detail, rereadDetail] = useLoad<BenchRunDetail>(halted && data && !listed ? () => getBenchRun(server, runId) : null, `${server.id}|${server.baseUrl}|${runId}`,
     { refresh: `${halted}|${!!data}|${!!listed}` });
   const run = listed ?? (halted && detail.kind === 'ok' ? detail.data.summary : null);
+  const reason = halted && data && !listed ? detail : null;
   const pages = usePages(server, runId);
   const [device, setDevice] = useState<DuelDevice>('phone');
   if (!request) return <Status load={load} retry={reload}>{() => null}</Status>;
@@ -65,7 +67,7 @@ export function BenchRequestView({ server, runId }: { server: Server; runId: str
     <PromptBubble prompt={request.prompt}
       extras={[request.project ? m.native_bench_request_project({ name: request.project }) : '', ...request.files].filter(Boolean).join(' · ')} />
     {step.error ? <Notice text={step.error} error /> : null}
-    {request.stage === 'creating' ? <Creating server={server} request={request} run={run} continuing={step.busy === 'continue'} reload={refreshAll}
+    {request.stage === 'creating' ? <Creating server={server} request={request} run={run} reason={reason} rereadReason={rereadDetail} continuing={step.busy === 'continue'} reload={refreshAll}
       onContinue={() => act('continue', async () => { await continueBenchRun(server, runId); refreshAll(); return null; })} />
       // Outra etapa ou outras letras: a resposta à vista volta ao começo.
       : request.stage === 'choosing' ? <Choosing key={`choosing:${request.revision}`} {...answers} onPick={(pick) => act('pick', () => pickBenchRequest(server, runId, pick))} />
@@ -91,8 +93,8 @@ function usePages(server: Server, runId: string) {
 }
 type Pages = ReturnType<typeof usePages>;
 
-function Creating({ server, request, run, continuing, reload, onContinue }: {
-  server: Server; request: BenchRequest; run: BenchRunSummary | null; continuing: boolean; reload: () => void; onContinue: () => void;
+function Creating({ server, request, run, reason, rereadReason, continuing, reload, onContinue }: {
+  server: Server; request: BenchRequest; run: BenchRunSummary | null; reason: Load<BenchRunDetail> | null; rereadReason: () => void; continuing: boolean; reload: () => void; onContinue: () => void;
 }) {
   const c = useSettingsColors();
   const [asking, setAsking] = useState(false);
@@ -107,9 +109,14 @@ function Creating({ server, request, run, continuing, reload, onContinue }: {
     </View>
     {state.error ? <Notice text={state.error} error /> : null}
     {halt ? <SectionCard icon="TriangleAlert" tone="danger" title={halt.title} subtitle={halt.why || undefined}><View style={styles.pad}>
-      <Text style={[styles.small, { color: c.muted }]}>{run?.capped ? m.bench_mobile_continue_desktop() : m.native_bench_request_halted_note()}</Text>
-      {/* Parado pelo teto de gasto, só um teto novo o faz andar, e ele se escolhe no computador. */}
-      {run?.capped ? null : <Button label={m.native_bench_continue()} loading={continuing} onPress={onContinue} />}
+      {/* Sem saber por que parou, não se oferece o Continuar: parado pelo teto de gasto, só um teto novo o faz andar, e ele se escolhe no computador. */}
+      {reason?.kind === 'error' ? <>
+        <Notice text={reason.text} error flush />
+        <Button kind="ghost" label={m.bench_mobile_retry()} onPress={rereadReason} />
+      </> : <>
+        <Text style={[styles.small, { color: c.muted }]}>{run?.capped ? m.bench_mobile_continue_desktop() : m.native_bench_request_halted_note()}</Text>
+        {run?.capped ? null : <Button label={m.native_bench_continue()} loading={continuing || reason?.kind === 'loading'} onPress={onContinue} />}
+      </>}
     </View></SectionCard>
       : <Button kind="danger" label={stopping ? m.bench_mobile_stopping() : m.bench_mobile_stop()} loading={stopping} onPress={() => setAsking(true)} />}
     {run?.paused.map((p) => <PausedCard key={p.competitor} server={server} run={run} paused={p} reload={reload} />)}
