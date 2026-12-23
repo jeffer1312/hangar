@@ -125,7 +125,11 @@ pub struct LineParser {
 
 impl LineParser {
     /// Libera a mensagem Pi sem irmã no fim do lote; o offset continua o da mensagem retida.
-    pub fn flush(&mut self) -> Vec<ChatEvent> { self.pi.flush() }
+    pub fn flush(&mut self) -> Vec<ChatEvent> {
+        let mut evs = self.pi.flush();
+        for ev in &mut evs { self.coord.apply(ev, || None); }
+        evs
+    }
     pub fn has_pending(&self) -> bool { self.pi.has_pending() }
     pub fn pending_offset(&self) -> Option<u64> { self.pi.pending_offset() }
     pub fn new(provider: Provider) -> Self {

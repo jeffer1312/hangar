@@ -1,5 +1,6 @@
 import type { AggSession } from '@hangar/core';
 import { useAparencia } from '../../stores/aparencia';
+import { useServerIdents } from '../../stores/serverIdents';
 import { useSessions } from '../../stores/sessions';
 import { listedRows } from '../bench/listedSessions';
 import { hideLinkedChildren } from './sessionSections';
@@ -10,5 +11,6 @@ const NO_ROWS: AggSession[] = [];
  *  a lista: troca de estado das sessões não redesenha quem está fechado. */
 export function useListedRows(enabled = true): AggSession[] {
   const hideChildren = useAparencia((s) => s.hideChildSessions);
-  return useSessions((s) => (enabled ? hideLinkedChildren(listedRows(s.rows), hideChildren) : NO_ROWS));
+  const idents = useServerIdents();
+  return useSessions((s) => (enabled ? hideLinkedChildren(listedRows(s.rows), hideChildren, idents) : NO_ROWS));
 }

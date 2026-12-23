@@ -1,4 +1,4 @@
-import { agruparSessoes, headerTag, isFallenSession, isOrq, shownState, sortSessions, ticketCode, type AggSession, type GlobalGroup, type GroupBy, type GroupTag, type GrupoSessoes } from '@hangar/core';
+import { agruparSessoes, headerTag, isFallenSession, isOrq, shownState, sortSessions, ticketCode, waitsForUser, type AggSession, type GlobalGroup, type GroupBy, type GroupTag, type GrupoSessoes } from '@hangar/core';
 import { placeOutside } from './outsideRows';
 import { pickKey } from '../pair/groupPairs';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -49,11 +49,12 @@ export function groupTagEditor(members: readonly AggSession[], own: ReadonlySet<
   return members.find((x) => own.has(x.serverId) && !x.outside && x.guest_kind !== 'pair') ?? null;
 }
 
+const NO_IDENTITIES: ReadonlyMap<string, string> = new Map();
 const rowKey = (r: AggSession) => pickKey(r.serverId, r.name);
 /** Linha de filha recolhida em "Ocultas" pela opção do Beta. Só deste aparelho: o servidor não sabe dela. */
 type ListRow = AggSession & { hiddenAsChild?: boolean };
 const isListed = (r: AggSession) => r.state !== 'dead' || isFallenSession(r);
-const childrenHidden = new WeakMap<readonly AggSession[], AggSession[]>();
+const childrenHidden = new WeakMap<readonly AggSession[], { idents: ReadonlyMap<string, string>; rows: AggSession[] }>();
 // Por linha: a mesma filha devolve a mesma cópia, e o `memo` da linha continua valendo entre atualizações.
 const hiddenChild = new WeakMap<AggSession, ListRow>();
 function asHiddenChild(r: AggSession): ListRow {
@@ -62,24 +63,27 @@ function asHiddenChild(r: AggSession): ListRow {
   return known;
 }
 
-/** Com a opção ligada, marca as filhas cuja mãe está na lista; sem a mãe à vista, a filha fica no lugar dela.
+/** Com a opção ligada, marca as filhas cuja mãe está na lista, desta ou de outra máquina (`linked_by` = `<máquina>::<mãe>`,
+ *  com o nome dado por `idents`). Sem a mãe à vista, ou esperando a pessoa, a filha fica no lugar dela.
  *  Memoizado: serve dentro de um seletor do store. */
-export function hideLinkedChildren(rows: AggSession[], on: boolean): AggSession[] {
+export function hideLinkedChildren(rows: AggSession[], on: boolean, idents: ReadonlyMap<string, string> = NO_IDENTITIES): AggSession[] {
   if (!on) return rows;
-  let out = childrenHidden.get(rows);
-  if (!out) {
-    const shown = new Set(rows.filter(isListed).map(rowKey));
-    const marked = rows.map((r): ListRow => (r.linked_by && shown.has(pickKey(r.serverId, r.linked_by)) ? asHiddenChild(r) : r));
-    out = marked.some((r) => r.hiddenAsChild) ? marked : rows;
-    childrenHidden.set(rows, out);
-  }
+  const known = childrenHidden.get(rows);
+  if (known?.idents === idents) return known.rows;
+  const shown = new Set(rows.filter(isListed).flatMap((r) => [rowKey(r), pickKey(idents.get(r.serverId) ?? r.serverId, r.name)]));
+  const isChild = (r: AggSession) => !!r.linked_by && !waitsForUser(r) && !r.owner_ask
+    && shown.has(r.linked_by.includes('::') ? r.linked_by : pickKey(r.serverId, r.linked_by));
+  const marked = rows.map((r) => (isChild(r) ? asHiddenChild(r) : r));
+  const out = marked.some((r, i) => r !== rows[i]) ? marked : rows;
+  childrenHidden.set(rows, { idents, rows: out });
   return out;
 }
 
+/** As linhas como o servidor as manda, sem a opção do Beta: a ordem gravada vale com ela ligada ou não. */
+export const withoutHiddenChildren = (rows: readonly AggSession[]): AggSession[] => rows.map((r: ListRow) => (r.hiddenAsChild ? { ...r, hiddenAsChild: false } as ListRow : r));
+
 export const isHiddenRow = (r: ListRow) => !!r.hidden_from_list || !!r.hiddenAsChild;
 export const shownRow = (r: ListRow): ListRow => (isHiddenRow(r) ? { ...r, hidden_from_list: false, hiddenAsChild: false } : r);
-
-const NO_IDENTITIES: ReadonlyMap<string, string> = new Map();
 
 /** Grupo de cada linha (chave `pickKey`), calculado uma vez por lista: as linhas dele em `rows` que a lista mostra
  *  (`listedRows`), gid, etiqueta e código. Grupo sem nenhuma dessas linhas não entra; as linhas de um grupo dividem o

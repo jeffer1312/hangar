@@ -96,22 +96,28 @@ static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 /// `_norm`: o pane já pintado (sem markdown, quebrado pela largura) contra o markdown cru do
 /// transcript. Marcador de lista só no começo da linha, para hífen de prosa contar. O de coordenação sai das duas
 /// pontas: a leitura do transcript o tira do fim, e o pane ainda o mostra ali.
-pub fn norm(s: &str) -> String {
+pub fn norm(s: &str) -> String { without_marker(&squash(s)).to_owned() }
+
+fn squash(s: &str) -> String {
     let s = LIST_MARK.replace_all(s, "");
     let s = MARKDOWN.replace_all(&s, "");
-    let s = SPACE.replace_all(&s, " ");
-    let mut s = s.trim();
+    SPACE.replace_all(&s, " ").trim().to_owned()
+}
+
+fn without_marker(mut s: &str) -> &str {
     for marker in [INTERNAL_PREFIX, UPDATE_PREFIX] {
         s = s.strip_prefix(marker).unwrap_or(s).trim_start();
         s = s.strip_suffix(marker).unwrap_or(s).trim_end();
     }
-    s.to_owned()
+    s
 }
 
 /// `preview_is_committed`: a prévia já é o bloco gravado, ou o gravado com chrome grudado no fim.
 pub fn is_committed(preview: &str, committed: &str) -> bool {
-    let n = norm(preview);
-    n.chars().count() >= COMMITTED_MIN && !committed.is_empty() && (committed.contains(&n) || n.starts_with(committed))
+    // O tamanho mínimo conta o marcador, que também está na tela: resposta curta marcada segue reconhecida.
+    let shown = squash(preview);
+    let n = without_marker(&shown);
+    shown.chars().count() >= COMMITTED_MIN && !n.is_empty() && !committed.is_empty() && (committed.contains(n) || n.starts_with(committed))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -457,9 +463,10 @@ mod tests {
 
     #[test]
     fn trailing_coordination_marker_does_not_keep_the_preview_alive() {
-        let body = "Ainda nada mesclado: faltam 50 PMs nesta fila.";
-        for saved in [format!("[coord-update]\n{body}"), body.to_owned()] {
-            assert!(is_committed(&format!("{body}\n\n[coord-update]"), &norm(&saved)), "{saved}");
+        for body in ["Ainda nada mesclado: faltam 50 PMs nesta fila.", "Nada ainda."] {
+            for saved in [format!("[coord-update]\n{body}"), body.to_owned()] {
+                assert!(is_committed(&format!("{body}\n\n[coord-update]"), &norm(&saved)), "{saved}");
+            }
         }
     }
 

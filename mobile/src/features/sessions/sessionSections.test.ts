@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { groupGlobal, type AggSession } from '@hangar/core';
-import { buildSessionSections, groupLooks, HIDDEN_SECTION_ID, hideLinkedChildren } from './sessionSections';
+import { buildSessionSections, groupLooks, HIDDEN_SECTION_ID, hideLinkedChildren, withoutHiddenChildren } from './sessionSections';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const nb = { serverId: 'nb', serverLabel: 'notebook', serverColor: '#000' };
@@ -231,6 +231,22 @@ describe('filhas escondidas pela opção do Beta', () => {
   it('a filha vai para Ocultas; a de mãe ausente naquela máquina fica à vista', () => {
     expect(build(hideLinkedChildren(list, true))).toEqual({ shown: ['nb::mae', 'vm::xara'], hidden: ['nb::filha'] });
     expect(build(hideLinkedChildren(list, false)).hidden).toEqual([]);
+  });
+
+  it('a filha que espera a pessoa fica à vista', () => {
+    const with_ = (extra: Partial<AggSession>) => build(hideLinkedChildren(list.map((r) => (r.name === 'filha' ? { ...r, ...extra } : r)), true)).shown;
+    expect(with_({ state: 'awaiting_input' })).toContain('nb::filha');
+    expect(with_({ pending_questions: 1 })).toContain('nb::filha');
+    expect(with_({ owner_ask: { reason: 'senha', at: 1 } })).toContain('nb::filha');
+  });
+
+  it('a filha aberta em outra máquina acha a mãe pelo nome da máquina', () => {
+    const rows = list.map((r) => (r.name === 'xara' ? { ...r, linked_by: 'notebook::mae' } : r));
+    expect(build(hideLinkedChildren(rows, true, new Map([['nb', 'notebook']]))).hidden.sort()).toEqual(['nb::filha', 'vm::xara']);
+  });
+
+  it('a ordem gravada parte das linhas sem a opção', () => {
+    expect(withoutHiddenChildren(hideLinkedChildren(list, true))).toMatchObject(list);
   });
 
   it('a busca acha a filha e a conversa aberta continua no lugar dela', () => {

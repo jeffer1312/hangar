@@ -44,7 +44,7 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { SessionRow, type PairAction } from './SessionRow';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
-import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, type SessionSection } from './sessionSections';
+import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, withoutHiddenChildren, type SessionSection } from './sessionSections';
 import { movedOrder, orderRanks, seededOrder } from './manualOrder';
 import { isMachineSection, movedMachine, orderMachineSections } from './machineOrder';
 import { haptic } from '../../ui/haptics';
@@ -506,7 +506,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     const manual = ap.sessionOrder === 'manual';
     // A ordem parte da lista inteira como ela aparece (sem busca, chip nem grupo recolhido): quem ainda não tem lugar
     // ganha o que já tem na tela. Passando para a manual, o passo vale na lista já sem as seções do topo.
-    const full = buildSessionSections(rows, 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined);
+    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined);
     const order = seededOrder(ap.manualOrder, sectionBlocks(full).flat(2));
     const view = manual ? sections
       : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));

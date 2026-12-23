@@ -166,6 +166,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const moveLine = s.handoff?.machine ? machineMoveLine(s.handoff, machineNameOf(s.handoff.machine)) : null;
   // Sem o arrasto, o menu é o único caminho visível pro Git: o orquestrador fica só com ele.
   // A sessão de fora é de outra pessoa: nem renomear, nem fechar, só sair do par.
+  // A filha escondida pela opção do Beta volta por lá: o servidor não sabe dela.
+  const hiddenByOption = isHiddenRow(s) && !s.hidden_from_list;
   const acoesMenu = useMemo(
     () => fora ? (onPair ? [{ id: 'leave', title: m.pair_leave_outside({ dono: foraNome }), attributes: { destructive: true } }] : []) : [
       ...(orq || !onRenomear ? [] : [{ id: 'rename', title: m.sessao_renomear(), image: Platform.select({ ios: 'pencil', android: 'ic_menu_edit' }) }]),
@@ -189,8 +191,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         title: Platform.OS === 'ios' ? autoContinueLabel : m.auto_continue_toggle(),
         state: (autoContinueOn ? 'on' : 'off') as 'on' | 'off',
       }] : []),
-      // A filha escondida pela opção do Beta volta por lá: o servidor não sabe dela.
-      ...(!onHidden || (isHiddenRow(s) && !s.hidden_from_list) ? [] : s.hidden_from_list
+      ...(!onHidden || hiddenByOption ? [] : s.hidden_from_list
         ? [{ id: 'show', title: m.session_show_in_list(), image: Platform.select({ ios: 'eye' }) }]
         : [{
           id: 'hide',
@@ -205,7 +206,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         attributes: { destructive: true },
       }]),
     ],
-    [s.cwd, s.serverInvite, s.hidden_from_list, waiting, orq, fora, parAtivo, canMachineMove, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown, visualShown, scheduledAction],
+    [s.cwd, s.serverInvite, s.hidden_from_list, hiddenByOption, waiting, orq, fora, parAtivo, canMachineMove, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown, visualShown, scheduledAction],
   );
   const acao = (nome: string) => {
     if (nome === 'rename') onRenomear?.(s);

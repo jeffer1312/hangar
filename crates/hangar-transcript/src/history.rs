@@ -135,12 +135,12 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
         merge_queue(queue, &mut parsed)?;
     }
     sort_items(&mut parsed.items);
+    // Antes do filtro: as ferramentas dizem se o recado chegou no meio do turno.
+    settle_coord(req, 0, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
     let mut msgs: Vec<ChatEvent> = parsed.items.into_iter().map(|(_, _, _, ev)| ev)
         .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
         .collect();
-    let cut = msgs.len().saturating_sub(n);
-    settle_coord(req, cut, msgs.iter_mut());
-    msgs.drain(..cut);
+    msgs.drain(..msgs.len().saturating_sub(n));
     Ok(msgs)
 }
 
@@ -174,13 +174,13 @@ fn sort_items(items: &mut [(f64, bool, u64, ChatEvent)]) {
     });
 }
 
-/// Até onde voltar atrás de quem abriu o turno: além disso vale o marcador do agente.
+/// Até onde voltar atrás de quem abriu o turno.
 const COORD_SCAN_MAX: u64 = 8 << 20;
 
 /// Quem abriu o turno em curso no byte `before`; provedor sem varredura ou leitura que falha: `None`.
 pub(crate) fn opened_by_owner_before(provider: Provider, jsonl: &Path, before: u64) -> Option<bool> {
     last_event_before(provider, jsonl, before.saturating_sub(COORD_SCAN_MAX), before, |ev| opened_by_owner(ev).is_some())
-        .inspect_err(|error| tracing::warn!(code = "coord_turn_read_failed", %error, "sem ler quem abriu o turno; vale o marcador do agente"))
+        .inspect_err(|error| tracing::warn!(code = "coord_turn_read_failed", %error, "sem ler quem abriu o turno; a resposta fica à vista"))
         .ok().flatten().as_ref().and_then(opened_by_owner)
 }
 
