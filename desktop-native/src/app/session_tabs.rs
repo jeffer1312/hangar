@@ -695,7 +695,7 @@ impl Hangar {
         let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
         let below = lines.iter().position(|l| l.slot == Slot::Below).map(|at| lines.remove(at))
             .map(|line| div().min_w_0().overflow_hidden().flex().items_center().gap(px(8.)).text_size(px(10.)).line_height(px(12.))
-                .text_color(theme::faint()).children(line.elements));
+                .font_weight(FontWeight::NORMAL).text_color(theme::faint()).children(line.elements));
         // A fase da mudança de máquina toma a linha de baixo, também na aba compacta.
         let below = match self.move_phase(session) {
             Some(phase) => Some(div().min_w_0().overflow_hidden().flex().items_center().line_height(px(12.)).child(self.move_phase_line(target, phase, 10., cx))),
@@ -778,12 +778,18 @@ impl Hangar {
         }
         let count = tr_shared("tab_group_children", &[("n", &kids.len().to_string())]);
         if kids.len() > KID_CHIPS && !hide_tags {
-            let (key, tip) = (mother.clone(), count.clone());
+            let (key, by_key, tip) = (mother.clone(), mother.clone(), count.clone());
+            let more_focus = window.use_keyed_state(SharedString::from(format!("tab-kids-more-{}-focus", mother.id())), cx, |_, cx| cx.focus_handle().tab_stop(true))
+                .read(cx).clone();
             // Leva às filhas que não cabem na borda, também com o contador escondido.
             chips.push(chip().id(SharedString::from(format!("tab-kids-more-{}", mother.id()))).flex_shrink_0().border_color(theme::border_strong()).text_color(theme::muted())
                 .cursor_pointer().hover(|el| el.border_color(theme::accent())).role(Role::Button).aria_label(count.clone())
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .track_focus(&more_focus).when(more_focus.is_focused(window), |el| el.focus_ring_style(window, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.toggle_tab_group(&key, was_open, cx)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") { this.toggle_tab_group(&by_key, was_open, cx); }
+                }))
                 .child(format!("+{}", kids.len() - KID_CHIPS)).into_any_element());
         }
         // Quantas filhas de cada agente, na ordem em que aparecem.
@@ -822,7 +828,7 @@ impl Hangar {
             let full = below.is_some();
             // Base pelo conteúdo: a aba mede o que tem dentro, e com base zero um espaço ou o resumo ao lado tomaria metade do nome.
             div().min_w_0().overflow_hidden().flex_auto().flex().flex_col().when(full, |el| el.gap(px(1.)))
-                .child(steady_name(name).text_size(px(12.)).line_height(px(14.)))
+                .child(steady_name(name).text_size(px(12.)).line_height(px(14.)).when(on, |el| el.font_weight(FontWeight::SEMIBOLD)))
                 .children(below).into_any_element()
         }, cx);
         let window_tabs = was_open.then(|| {
@@ -860,7 +866,7 @@ impl Hangar {
         let tooltip = aria.clone();
         let tab = div().id(SharedString::from(format!("tab-{}", mother.id()))).relative().track_focus(&focus)
             .h(px(tab_height())).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(theme::tab_radius(6., tab_height()))).border_1().cursor_pointer()
-            .map(|el| if on { el.bg(theme::tab_active_bg(theme::accent_dim())).border_color(theme::tab_active_border(theme::accent())).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
+            .map(|el| if on { el.bg(theme::tab_active_bg(theme::accent_dim())).border_color(theme::tab_active_border(theme::accent())).text_color(theme::text()) }
                 // Fundo e borda sempre à vista: a aba de grupo se distingue das soltas sem precisar do mouse.
                 else {
                     let group_bg = theme::tab_inactive_bg(if theme::legacy() { theme::text().alpha(0.07) } else { theme::raised() });
@@ -1007,7 +1013,8 @@ impl Hangar {
             let mut body = self.tab_body(target, session, frame, session.pending_questions as usize, plate_machine, false, trim, move |below| {
                 let full = below.is_some();
                 div().min_w_0().flex_auto().flex().items_center().gap(px(8.))
-                    .child(tab_title(name, group_label, grouped, full, below).when(medium, |el| el.font_weight(FontWeight::MEDIUM)))
+                    .child(tab_title(name, group_label, grouped, full, below)
+                        .font_weight(if on { FontWeight::SEMIBOLD } else if medium { FontWeight::MEDIUM } else { FontWeight::NORMAL }))
                     .children(end).into_any_element()
             }, cx);
             body.extend(after);
@@ -1018,6 +1025,8 @@ impl Hangar {
             .id(SharedString::from(format!("tab-{}", target.id()))).relative().track_focus(&focus)
             // Na janela das filhas as abas ficam em coluna, todas da mesma largura; solta na faixa, ela mede o conteúdo.
             .when(!in_group, |el| el.w_auto())
+            // O negrito da aba aberta fica só no nome, que já reserva a largura dele (`steady_name`).
+            .when(!compact, |el| el.font_weight(FontWeight::NORMAL))
             .when_some(slot, |el, (left, width)| el.absolute().top_0().left(px(left)).w(px(width)).block_mouse_except_scroll())
             .cursor_pointer().when(!on, |el| el.hover(|el| el.border_color(theme::accent())))
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
