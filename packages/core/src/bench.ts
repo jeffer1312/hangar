@@ -216,6 +216,8 @@ export function benchPoints(value: number): string {
 }
 export const benchPct = (value: number) => `${benchPoints(value)}%`;
 export const benchUsd = (value: number) => m.native_bench_usd({ valor: decimal(value, 2) });
+/** `partial`: parte do gasto não tem preço conhecido, e o valor é o mínimo. */
+export const benchCost = (usd: number, partial = false) => (partial ? m.bench_mobile_cost_at_least({ valor: benchUsd(usd) }) : benchUsd(usd));
 export const benchMinutes = (seconds: number) => m.native_bench_minutes({ n: decimal(seconds / 60, 1) });
 
 /** "12 min" ou "1 h 05 min". */
@@ -234,8 +236,8 @@ export function benchCompetitorName(run: Pick<BenchRunSummary, 'competitors'>, i
 /** "1 tarefa" ou "12 tarefas". */
 export const benchTasks = (n: number) => (n === 1 ? m.bench_mobile_task_one() : m.bench_mobile_task_many({ n: String(n) }));
 /** "1 pedido" ou "5 pedidos" do duelo. */
-export const benchDuelAsks = (n: number) => (n === 1 ? m.bench_mobile_duel_ask_one() : m.bench_mobile_duel_ask_many({ n: String(n) }));
-export const benchDuelPagesReady = (done: number, total: number) => m.bench_mobile_duel_pages_ready({ feitas: String(done), total: String(total) });
+export const benchDuelAsks = (n: number) => (n === 1 ? m.native_bench_duel_asks_one : m.native_bench_duel_asks_many)({ count: String(n) });
+export const benchDuelPagesReady = (done: number, total: number) => m.native_bench_duel_pages_ready({ n: String(done), total: String(total) });
 /** "1 de 36 pronta" ou "2 de 36 prontas". */
 export const benchReady = (done: number, total: number) => {
   const params = { feitas: String(done), total: String(total) };
@@ -412,8 +414,7 @@ export interface BenchLiveText { done: number; total: number; progress: number; 
 export function benchLiveText(run: BenchRunSummary, execs: BenchExec[], nowSeconds: number): BenchLiveText {
   const estimate = run.estimate_usd !== null && run.estimate_usd >= 0.005 ? run.estimate_usd : null;
   const left = benchTimeLeft(run, execs, nowSeconds);
-  const known = benchUsd(run.cost_usd);
-  const spent = run.cost_partial ? m.bench_mobile_cost_at_least({ valor: known }) : known;
+  const spent = benchCost(run.cost_usd, run.cost_partial);
   return {
     done: run.done, total: run.total, progress: run.total > 0 ? Math.min(1, run.done / run.total) : 0,
     ready: run.kind === 'duel' ? benchDuelPagesReady(run.done, run.total) : benchReady(run.done, run.total),

@@ -8,6 +8,7 @@ import {
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { resetKept } from '../config/keptState';
+import { useAnchors } from '../tour/anchors';
 import { clearBenchFeed, setBenchFeed } from './benchFeed';
 import { BenchRoute } from './BenchScreen';
 
@@ -49,6 +50,7 @@ const results = [card('a', 'Alfa', 1, 2, 0, { thumb: 'p1' }), card('b', 'Beta', 
 let votes: Record<string, string>;
 let revision: number;
 let revealed: boolean;
+let again: boolean;
 let sent: { method: string; path: string; body: unknown }[];
 let override: Record<string, () => Response>;
 let container: HTMLDivElement;
@@ -57,7 +59,7 @@ const json = (data: unknown, status = 200) => () => new Response(JSON.stringify(
 const refusal = (code: string, status: number, params: object = {}, msg = 'x') => json({ detail: { code, msg, params } }, status);
 const duel = () => {
   const voted = Object.keys(votes).length;
-  return { run_id: 'r9', phase: 'done', stage: revealed ? 'revealed' : voted < PAIRS.length ? 'voting' : 'counted', revision, voted, total: PAIRS.length,
+  return { run_id: 'r9', phase: 'done', stage: revealed ? 'revealed' : voted < PAIRS.length ? 'voting' : 'counted', revision, again, voted, total: PAIRS.length,
     asks: [{ id: 'duel-sales', title: 'Painel', prompt: 'Faça um painel.', pages: ['p1', 'p2', 'p3'], failed: 1 }],
     matches: PAIRS.map(([id, a, b]) => ({ id, ask: 'duel-sales', a, b, vote: votes[id] ?? null })), results };
 };
@@ -70,7 +72,7 @@ function respond(method: string, path: string, body: { choice?: string } | null)
   if (match && method === 'PUT') { votes[match] = body!.choice!; revision += 1; }
   if (match && method === 'DELETE') { delete votes[match]; revision += 1; }
   if (path === `${DUEL}/reveal`) { revealed = true; revision += 1; }
-  if (path === `${DUEL}/restart`) { votes = {}; revealed = false; revision += 1; }
+  if (path === `${DUEL}/restart`) { votes = {}; revealed = false; again = true; revision += 1; }
   return path.startsWith(DUEL) ? json(duel())() : new Response('{}', { status: 404 });
 }
 
@@ -83,7 +85,7 @@ const press = async (label: string) => {
   await act(async () => button(label)!.click());
 };
 const pages = () => [...container.querySelectorAll('[data-html]')].map((x) => /página (\w+)/.exec(x.getAttribute('data-html') ?? '')?.[1]);
-const number = (n: number) => m.bench_mobile_duel_number({ n: String(n), total: '3' });
+const number = (n: number) => m.native_bench_duel_place({ n: String(n), total: '3' });
 const calls = (method: string, path: string) => sent.filter((x) => x.method === method && x.path === path);
 const feed = (extra: Partial<BenchEvent> = {}) => act(async () => setBenchFeed('casa', { active: null, finished: null, available: true, ...extra }));
 const openDuel = async () => { nav.params = { view: 'duel', run: 'r9' }; await render(); };
@@ -94,7 +96,7 @@ beforeEach(() => {
   container = document.createElement('div'); root = createRoot(container);
   nav.params = {}; nav.push.mockClear();
   live.byServerRecord = {}; motion.reduced = true; web.props = [];
-  votes = {}; revision = 1; revealed = false; sent = []; override = {};
+  votes = {}; revision = 1; revealed = false; again = false; sent = []; override = {};
   resetKept();
   _limparEsfriamentoParaTestes();
   clearBenchFeed();
@@ -115,7 +117,8 @@ it('mostra uma página por vez, isolada e sem o token, e nenhum nome antes de re
   await until(() => expect(pages()).toEqual(['p1']));
   expect(nav.title).toBe(m.native_bench_tab_duel());
   expect(text()).toContain(number(1));
-  expect(text()).toContain(m.bench_mobile_duel_failed_one());
+  expect(text()).toContain(m.native_bench_duel_failed_one({ count: '1' }));
+  expect(text()).not.toContain(m.native_bench_duel_seen());
   await press(m.bench_mobile_duel_page({ letra: 'B' }));
   await until(() => expect(pages()).toEqual(['p2']));
   for (const name of ['Alfa', 'Beta', 'Gama', 'Delta']) expect(text()).not.toContain(name);
@@ -140,6 +143,27 @@ it('votar leva ao próximo, e voltar um voto devolve o anterior', async () => {
   await until(() => expect(text()).toContain(number(1)));
   expect(calls('DELETE', `${DUEL}/votes/m1`)).toHaveLength(1);
   expect(button(m.bench_mobile_duel_undo())).toBeUndefined();
+  // A página que volta a aparecer no mesmo pedido não é baixada de novo.
+  await until(() => expect(pages()).toEqual(['p1']));
+  expect(['p1', 'p2', 'p3'].map((page) => calls('GET', `${DUEL}/pages/${page}`).length)).toEqual([1, 1, 1]);
+});
+
+it('o aviso do próprio voto não relê o duelo que a resposta já trouxe', async () => {
+  await openDuel();
+  await press(m.native_bench_duel_a_wins());
+  await until(() => expect(text()).toContain(number(2)));
+  await feed({ duel: { run_id: 'r9', revision } });
+  expect(calls('GET', DUEL)).toHaveLength(1);
+  votes = { m1: 'a', m2: 'b' }; revision += 1;
+  await feed({ duel: { run_id: 'r9', revision } });
+  await until(() => expect(text()).toContain(number(3)));
+  expect(calls('GET', DUEL)).toHaveLength(2);
+});
+
+it('a segunda votação avisa que os nomes já apareceram, também em quem não os viu aqui', async () => {
+  again = true;
+  await openDuel();
+  await until(() => expect(text()).toContain(m.native_bench_duel_seen()));
 });
 
 it('a escolha fica marcada por um instante antes do próximo, e não aceita outro toque', async () => {
@@ -192,14 +216,14 @@ it('com tudo votado revela os nomes, mostra o placar e deixa votar de novo com o
   await until(() => expect(text()).toContain(m.native_bench_duel_votes_in()));
   expect(text()).not.toContain('Alfa');
   await press(m.native_bench_duel_reveal());
-  await until(() => expect(text()).toContain(m.bench_mobile_duel_won_one({ nome: 'Alfa' })));
+  await until(() => expect(text()).toContain(m.native_bench_duel_won_one({ name: 'Alfa' })));
   expect(text()).toContain(duelScore({ wins: 1, ties: 0, losses: 1 }));
   expect(text()).toContain(benchElapsed(240));
   expect(text()).toContain(duelFailureLine({ asks: [] }, { ask: 'duel-sales', reason: 'page_missing' }));
-  await press(m.bench_mobile_duel_see_ranking());
+  await press(m.native_bench_duel_see_ranking());
   expect(nav.push).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa', view: 'ranking' } });
   const shown = revision;
-  await press(m.bench_mobile_duel_vote_again());
+  await press(m.native_bench_duel_vote_again());
   await until(() => expect(text()).toContain(number(1)));
   expect(calls('POST', `${DUEL}/restart`).map((x) => x.body)).toEqual([{ revision: shown }]);
   expect(text()).toContain(m.native_bench_duel_seen());
@@ -218,7 +242,7 @@ it('servidor sem navegador para desenhar diz por que não há imagem', async () 
 it('duelo que não existe mais mostra o motivo', async () => {
   override[`GET ${DUEL}`] = refusal('bench_run_not_found', 404);
   await openDuel();
-  await until(() => expect(text()).toContain(m.bench_mobile_duel_gone()));
+  await until(() => expect(text()).toContain(m.native_bench_duel_gone()));
   expect(button(m.orq_panel_retry())).toBeTruthy();
 });
 
@@ -239,8 +263,8 @@ it('ranking sem voto revelado explica como ele aparece, e o duelo ilegível não
   nav.params = { view: 'ranking' };
   override[RANKING] = json({ rows: [], votes: 0, unreadable: 1 });
   await render();
-  await until(() => expect(text()).toContain(m.bench_mobile_duel_ranking_empty()));
-  expect(text()).toContain(m.bench_mobile_duel_unreadable_one());
+  await until(() => expect(text()).toContain(m.native_bench_duel_ranking_empty()));
+  expect(text()).toContain(m.native_bench_duel_unreadable_one({ count: '1' }));
 });
 
 const OVERVIEW = 'GET /api/bench/overview';
@@ -253,7 +277,8 @@ it('a Bancada lista o duelo que falta votar e leva a ele e ao ranking', async ()
   override[OVERVIEW] = json({ active: null, runs: [run({ state: 'done', done: 4 })], suites: [], duels: [brief()] });
   await render();
   await until(() => expect(text()).toContain('Painel de vendas'));
-  expect(text()).toContain(`${m.native_bench_duel_votes_left()} · ${m.bench_mobile_duel_votes({ feitos: '1', total: '6' })}`);
+  expect(useAnchors.getState().onScreen).toContain('bench-duel');
+  expect(text()).toContain(`${m.native_bench_duel_votes_left()} · ${m.native_bench_duel_votes_done({ n: '1', total: '6' })}`);
   // O duelo não é comparação: não entra na lista delas.
   expect(button('Alfa × Beta')).toBeUndefined();
   await press('Painel de vendas');
@@ -268,7 +293,7 @@ it('o duelo andando conta páginas, sem gasto, e o Parar fala do duelo', async (
   await until(() => expect(text()).toContain(benchDuelPagesReady(2, 4)));
   expect(text()).not.toContain('US$');
   await press(m.bench_mobile_stop());
-  expect(text()).toContain(m.bench_mobile_duel_stop_title());
+  expect(text()).toContain(m.native_bench_duel_stop_title());
 });
 
 it('duelo interrompido diz o motivo e não procura tarefas de conjunto nenhum', async () => {
@@ -280,8 +305,23 @@ it('duelo interrompido diz o motivo e não procura tarefas de conjunto nenhum', 
   expect(sent.some((x) => x.path.startsWith('/api/bench/suites/'))).toBe(false);
 });
 
+it('voto dado noutro aparelho relê a lista, e não as tarefas do conjunto', async () => {
+  const cases = '/api/bench/suites/cases';
+  override[OVERVIEW] = json({ active: null, runs: [run({ run_id: 'r1', kind: undefined, state: 'done', suite_path: '/suites/toy' })], suites: [], duels: [brief()] });
+  override[`GET ${cases}`] = json({ suite: { path: '/suites/toy', name: 'Loja' }, run: { run_id: 'r1' }, review: [] });
+  await render();
+  await feed({ duel: { run_id: 'r9', revision: 1 } });
+  await until(() => expect(calls('GET', cases).length).toBeGreaterThan(0));
+  const [lists, suites] = [calls('GET', '/api/bench/overview').length, calls('GET', cases).length];
+  await feed({ duel: { run_id: 'r9', revision: 2 } });
+  await until(() => expect(calls('GET', '/api/bench/overview')).toHaveLength(lists + 1));
+  expect(calls('GET', cases)).toHaveLength(suites);
+});
+
 it('servidor com bancada e sem duelo pede para atualizar', async () => {
   override[OVERVIEW] = json({ active: null, runs: [], suites: [] });
   await render();
   await until(() => expect(text()).toContain(m.bench_mobile_duel_old_server()));
+  // Sem duelo para votar, a dica não tem o que apontar.
+  expect(useAnchors.getState().onScreen).not.toContain('bench-duel');
 });

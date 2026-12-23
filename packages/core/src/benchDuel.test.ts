@@ -40,6 +40,7 @@ describe('leitura', () => {
     expect(duel).toMatchObject({ run_id: 'r', phase: 'unknown', stage: 'creating', revision: 0, voted: 0, total: 1, asks: [], results: null });
     expect(duel.matches.map((x) => [x.id, x.vote])).toEqual([['m1', null]]);
     expect(parseBenchDuel(null)).toMatchObject({ run_id: '', matches: [], results: null });
+    expect([parseBenchDuel(raw()).again, parseBenchDuel(raw({ again: true })).again]).toEqual([false, true]);
   });
 
   it('nome que chegue antes da revelação não entra', () => {
@@ -101,8 +102,8 @@ describe('votação', () => {
     const text = (status: number, code?: string, msg?: string) => benchDuelFailure(Object.assign(new Error('cru'), { status, code, envelope: { msg } })).text;
     expect(text(404, 'not_found')).toBe(m.bench_mobile_duel_old_server());
     expect(text(404)).toBe(m.bench_mobile_duel_old_server());
-    expect(text(404, 'bench_run_not_found')).toBe(m.bench_mobile_duel_gone());
-    expect(text(409, 'bench_duel_stale')).toBe(m.bench_mobile_duel_changed());
+    expect(text(404, 'bench_run_not_found')).toBe(m.native_bench_duel_gone());
+    expect(text(409, 'bench_duel_stale')).toBe(m.native_bench_duel_changed());
     expect(text(500, 'bench_io', 'disco cheio')).toBe('disco cheio');
     expect(text(500)).toBe('cru');
   });
@@ -114,7 +115,7 @@ describe('página', () => {
     expect(await fetchBenchDuelPage(server, 'r1', 'pg-1')).toBe('<p>oi</p>');
     expect(sent().url).toBe('http://casa:8765/api/bench/duels/r1/pages/pg-1');
     expect(new Headers(sent().init.headers).get('authorization')).toBe('Bearer token-casa');
-    expect(benchDuelShot(server, 'r1', 'pg-1').uri).not.toContain('token-casa');
+    expect(benchDuelShot(server, 'r1', 'pg-1').uri).toBe('http://casa:8765/api/bench/duels/r1/pages/pg-1/shot?width=1280&top=1');
     reply = json({ detail: { code: 'bench_not_found', msg: 'a página não está mais no disco', params: {} } }, 404);
     await expect(fetchBenchDuelPage(server, 'r1', 'pg-1')).rejects.toMatchObject({ status: 404, code: 'bench_not_found' });
   });
@@ -135,23 +136,23 @@ describe('página', () => {
 describe('frases', () => {
   it('quem ganhou sozinho leva o nome, no singular ou no plural dos pedidos', () => {
     const rows = [agent('a', 1), agent('b', 2)];
-    expect(duelVerdict(revealed(rows))).toBe(m.bench_mobile_duel_won_one({ nome: 'Agente a' }));
-    expect(duelVerdict(revealed(rows, 2))).toBe(m.bench_mobile_duel_won_many({ nome: 'Agente a' }));
+    expect(duelVerdict(revealed(rows))).toBe(m.native_bench_duel_won_one({ name: 'Agente a' }));
+    expect(duelVerdict(revealed(rows, 2))).toBe(m.native_bench_duel_won_many({ name: 'Agente a' }));
   });
 
   it('empate no topo diz os nomes, e empate geral diz que foi entre todos', () => {
     expect(duelVerdict(revealed([agent('a', 1), agent('b', 1), agent('c', 3)])))
-      .toBe(m.bench_mobile_duel_top_tied({ nomes: m.bench_mobile_and({ a: 'Agente a', b: 'Agente b' }) }));
-    expect(duelVerdict(revealed(['a', 'b', 'c', 'd'].map((id) => agent(id, 1))))).toBe(m.bench_mobile_duel_all_tied_four());
+      .toBe(m.native_bench_duel_top_tied({ names: m.bench_mobile_and({ a: 'Agente a', b: 'Agente b' }) }));
+    expect(duelVerdict(revealed(['a', 'b', 'c', 'd'].map((id) => agent(id, 1))))).toBe(m.native_bench_duel_all_tied_four());
   });
 
   it('sem duelo nenhum ninguém ficou na frente', () => {
-    expect(duelVerdict(revealed([agent('a', 1, { wins: 0, losses: 0 }), agent('b', 1, { wins: 0, losses: 0 })]))).toBe(m.bench_mobile_duel_undecided());
+    expect(duelVerdict(revealed([agent('a', 1, { wins: 0, losses: 0 }), agent('b', 1, { wins: 0, losses: 0 })]))).toBe(m.native_bench_duel_undecided());
   });
 
   it('o placar mostra só o que houve, com o número certo', () => {
-    expect(duelScore({ wins: 1, ties: 0, losses: 2 })).toBe(`${m.bench_mobile_duel_win_one()}, ${m.bench_mobile_duel_loss_many({ n: '2' })}`);
-    expect(duelScore({ wins: 0, ties: 0, losses: 0 })).toBe(m.bench_mobile_duel_no_duel());
+    expect(duelScore({ wins: 1, ties: 0, losses: 2 })).toBe(`${m.native_bench_duel_win_one({ count: '1' })}, ${m.native_bench_duel_loss_many({ count: '2' })}`);
+    expect(duelScore({ wins: 0, ties: 0, losses: 0 })).toBe(m.native_bench_duel_no_vote());
   });
 
   it('custo sem preço conhecido não vira zero, e o incompleto é o mínimo', () => {
@@ -164,7 +165,7 @@ describe('frases', () => {
     expect(duelAskTitle('duel-sales', 'Painel')).toBe(m.native_bench_duel_ask_sales());
     expect([duelAskTitle('own', 'Meu pedido'), duelAskTitle('own', '')]).toEqual(['Meu pedido', 'own']);
     const duel = parseBenchDuel(raw());
-    expect(duelFailureLine(duel, { ask: 'duel-sales', reason: 'page_missing' })).toBe(`${m.native_bench_duel_ask_sales()}: ${m.bench_mobile_duel_reason_missing()}`);
+    expect(duelFailureLine(duel, { ask: 'duel-sales', reason: 'page_missing' })).toBe(`${m.native_bench_duel_ask_sales()}: ${m.native_bench_duel_reason_missing()}`);
     expect(duelFailureLine(duel, { ask: 'own', reason: 'novo' })).toBe('own: novo');
   });
 });

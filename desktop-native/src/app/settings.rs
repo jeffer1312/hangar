@@ -20,7 +20,7 @@ pub(crate) mod memory_dream;
 pub(super) mod memory_page;
 mod bench_page;
 // As partes que a animação da novidade `bancada-de-agentes` desenha.
-pub(crate) use bench_page::{pill_view as bench_pill_view, verdict_card_view as bench_verdict_card_view};
+pub(crate) use bench_page::{duel_view as bench_duel_view, pill_view as bench_pill_view, verdict_card_view as bench_verdict_card_view};
 pub(super) mod page_kit;
 pub(super) mod page_seal;
 mod guide;

@@ -66,17 +66,17 @@ fn sides(root: &Path, loaded: &Loaded) -> Vec<Side> {
         .planned
         .iter()
         .filter(|exec| !summary.dropped.contains(&exec.competitor))
-        .map(|exec| Side { exec_id: exec.id.clone(), ask: exec.case.clone(), competitor: exec.competitor.clone(), failure: failure(root, &summary.run_id, &exec.id) })
+        .map(|exec| Side { exec_id: exec.id.clone(), ask: exec.case.clone(), competitor: exec.competitor.clone(), failure: failure(root, loaded, &exec.id) })
         .collect()
 }
 
-fn failure(root: &Path, run_id: &str, exec_id: &str) -> Option<&'static str> {
-    let Some(record) = view::raw_record(root, run_id, exec_id) else { return Some(INVALID) };
-    if record["artifact"]["file"] == PAGE_FILE {
-        return (!exec_dir(root, run_id, exec_id).join(PAGE_FILE).is_file()).then_some(INVALID);
+fn failure(root: &Path, loaded: &Loaded, exec_id: &str) -> Option<&'static str> {
+    let Some(record) = loaded.records.get(exec_id) else { return Some(INVALID) };
+    if record.artifact.as_deref() == Some(PAGE_FILE) {
+        return (!exec_dir(root, &loaded.summary.run_id, exec_id).join(PAGE_FILE).is_file()).then_some(INVALID);
     }
-    let reason = if record["status"] == "page_error" { &record["invalid_reason"] } else { &record["status"] };
-    Some(REASONS.into_iter().find(|known| *reason == *known).unwrap_or(INVALID))
+    let reason = if record.status == "page_error" { record.invalid_reason.as_deref() } else { Some(record.status.as_str()) };
+    Some(REASONS.into_iter().find(|known| reason == Some(*known)).unwrap_or(INVALID))
 }
 
 fn exec_dir(root: &Path, run_id: &str, exec_id: &str) -> PathBuf {
@@ -144,67 +144,72 @@ impl Service {
         let loaded = self.load_duel(run_id)?;
         if loaded.summary.state != Phase::Done {
             return Ok(json!({
-                "run_id": run_id, "phase": loaded.summary.state, "stage": CREATING, "revision": 0, "voted": 0, "total": 0,
+                "run_id": run_id, "phase": loaded.summary.state, "stage": CREATING, "revision": 0, "again": false, "voted": 0, "total": 0,
                 "asks": [], "matches": [], "results": null,
             }));
         }
-        self.change(&loaded, |_| Ok(false))
+        self.change(&loaded, |_, _| Ok(false))
     }
 
     pub(crate) fn duel_vote(&self, run_id: &str, match_id: &str, choice: Choice) -> Result<Value, ServiceError> {
-        self.change(&self.voting_duel(run_id)?, |votes| votes.ballots.last_mut().ok_or(Refusal::Unknown)?.vote(match_id, choice, now_ts()))
+        self.on_ballot(run_id, |ballot| ballot.vote(match_id, choice, now_ts()))
     }
 
     pub(crate) fn duel_undo(&self, run_id: &str, match_id: &str) -> Result<Value, ServiceError> {
-        self.change(&self.voting_duel(run_id)?, |votes| votes.ballots.last_mut().ok_or(Refusal::Unknown)?.undo(match_id))
+        self.on_ballot(run_id, |ballot| ballot.undo(match_id))
     }
 
     pub(crate) fn duel_reveal(&self, run_id: &str) -> Result<Value, ServiceError> {
-        self.change(&self.voting_duel(run_id)?, |votes| votes.ballots.last_mut().ok_or(Refusal::Unknown)?.reveal(now_ts()))
+        self.on_ballot(run_id, |ballot| ballot.reveal(now_ts()))
+    }
+
+    /// Muda a cédula de agora.
+    fn on_ballot(&self, run_id: &str, edit: impl FnOnce(&mut Ballot) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
+        self.change(&self.voting_duel(run_id)?, |votes, _| votes.ballots.last_mut().map_or(Err(Refusal::Unknown), edit))
     }
 
     /// Outra cédula, com ids, ordem e lados novos; a de antes fica guardada. `revision` é a que a tela viu: o segundo
     /// toque não abre outra.
     pub(crate) fn duel_restart(&self, run_id: &str, revision: u64) -> Result<Value, ServiceError> {
-        let loaded = self.voting_duel(run_id)?;
-        let next = new_ballot(&asks_of(&loaded.run)?, &sides(&self.root, &loaded));
-        self.change(&loaded, |votes| {
+        self.change(&self.voting_duel(run_id)?, |votes, draw| {
             if votes.revision != revision {
                 return Err(Refusal::Stale);
             }
             if votes.ballots.last().is_some_and(|ballot| ballot.revealed_ts.is_none()) {
                 return Err(Refusal::NotRevealed);
             }
-            votes.ballots.push(next);
+            votes.ballots.push(draw());
             Ok(true)
         })
     }
 
-    /// Relê, muda e grava sob a trava: dois aparelhos votando no mesmo duelo deixam um voto só. `change` diz se mudou; o
-    /// que recusa não muda nada.
-    fn change(&self, loaded: &Loaded, change: impl FnOnce(&mut Votes) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
+    /// Relê, muda e grava sob a trava: dois aparelhos votando no mesmo duelo deixam um voto só. `change` recebe a votação,
+    /// já com cédula, e como sortear outra, e diz se mudou; o que recusa não muda nada.
+    fn change(&self, loaded: &Loaded, change: impl FnOnce(&mut Votes, &dyn Fn() -> Ballot) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
         let run_id = &loaded.summary.run_id;
         let (asks, sides) = (asks_of(&loaded.run)?, sides(&self.root, loaded));
+        let draw = || new_ballot(&asks, &sides);
         let _guard = locked(&self.votes);
         let mut votes = load(&self.root, run_id).map_err(ServiceError::Io)?.unwrap_or_else(|| Votes { format: FORMAT, revision: 0, ballots: Vec::new() });
         let drawn = votes.ballots.is_empty();
         if drawn {
-            votes.ballots.push(new_ballot(&asks, &sides));
+            votes.ballots.push(draw());
         }
-        let changed = change(&mut votes);
+        let changed = change(&mut votes, &draw);
         if drawn || changed == Ok(true) {
             votes.revision += 1;
             save(&self.root, run_id, &votes).map_err(ServiceError::Io)?;
             self.note_duel(run_id, votes.revision);
         }
-        let duel = votes.ballots.last().map_or(Value::Null, |ballot| self.duel_body(loaded, &asks, &sides, votes.revision, ballot));
+        let duel = self.duel_body(loaded, &asks, &sides, &votes);
         match changed {
             Ok(_) => Ok(duel),
             Err(refusal) => Err(ServiceError::Duel { refusal, duel }),
         }
     }
 
-    fn duel_body(&self, loaded: &Loaded, asks: &[Ask], sides: &[Side], revision: u64, ballot: &Ballot) -> Value {
+    fn duel_body(&self, loaded: &Loaded, asks: &[Ask], sides: &[Side], votes: &Votes) -> Value {
+        let Some(ballot) = votes.ballots.last() else { return Value::Null };
         let page_of = |side: &Side| ballot.pages.iter().find(|page| page.exec_id == side.exec_id).map(|page| page.id.clone());
         let asks: Vec<Value> = asks
             .iter()
@@ -219,7 +224,9 @@ impl Service {
         let matches: Vec<Value> =
             ballot.matches.iter().map(|pair| json!({"id": pair.id, "ask": pair.ask, "a": pair.a, "b": pair.b, "vote": ballot.vote_on(&pair.id)})).collect();
         json!({
-            "run_id": loaded.summary.run_id, "phase": loaded.summary.state, "stage": ballot.stage(), "revision": revision,
+            "run_id": loaded.summary.run_id, "phase": loaded.summary.state, "stage": ballot.stage(), "revision": votes.revision,
+            // Só se vota de novo depois de ver os nomes.
+            "again": votes.ballots.len() > 1,
             "voted": ballot.votes.len(), "total": ballot.matches.len(), "asks": asks, "matches": matches,
             "results": ballot.revealed_ts.map(|_| self.results(loaded, sides, ballot)),
         })
@@ -227,8 +234,6 @@ impl Service {
 
     /// Quem fez cada página e quanto gastou, do mais votado ao menos; no empate, na ordem da rodada.
     fn results(&self, loaded: &Loaded, sides: &[Side], ballot: &Ballot) -> Vec<Value> {
-        let saved = service::read_state(&self.root, &loaded.summary.run_id);
-        let lost = service::with_failed_starts(saved.map(|saved| saved.lost).unwrap_or_default(), &loaded.events);
         let pricing = self.pricing();
         let mut rows: Vec<(u32, Value)> = Vec::new();
         for competitor in loaded.run["competitors"].as_array().into_iter().flatten() {
@@ -245,7 +250,7 @@ impl Service {
             }
             let records: Vec<&report::Exec> = mine.iter().filter_map(|side| loaded.records.get(&side.exec_id)).collect();
             let costs: Vec<ExecCost> = records.iter().map(|record| report::exec_cost(record, &pricing)).collect();
-            let extra: Vec<&LostCost> = lost.iter().filter(|lost| is_mine(&lost.exec_id)).collect();
+            let extra: Vec<&LostCost> = loaded.lost.iter().filter(|lost| is_mine(&lost.exec_id)).collect();
             let known: Vec<f64> = costs.iter().filter_map(|cost| cost.usd).chain(extra.iter().filter_map(|lost| lost.usd)).collect();
             let (mut pages, mut failed) = (Vec::new(), Vec::new());
             for side in &mine {
@@ -412,7 +417,7 @@ mod tests {
         }
 
         let voting = service.duel("r1").unwrap();
-        assert_eq!((&voting["stage"], &voting["voted"], &voting["total"], &voting["revision"]), (&json!("voting"), &json!(0), &json!(3 + 1), &json!(1)));
+        assert_eq!((&voting["stage"], &voting["voted"], &voting["total"], &voting["revision"], &voting["again"]), (&json!("voting"), &json!(0), &json!(3 + 1), &json!(1), &json!(false)));
         assert_eq!((&voting["asks"][0]["failed"], &voting["asks"][1]["failed"]), (&json!(1), &json!(2)));
         let pages = |ask: &Value| ask["pages"].as_array().unwrap().iter().map(|page| page.as_str().unwrap().to_owned()).collect::<Vec<_>>();
         let (sales, pricing) = (pages(&voting["asks"][0]), pages(&voting["asks"][1]));
@@ -528,6 +533,7 @@ mod tests {
         let revision = revealed["revision"].as_u64().unwrap();
         let before = load(&disk.root(), "r1").unwrap().unwrap();
         let again = service.duel_restart("r1", revision).unwrap();
+        assert_eq!((&revealed["again"], &again["again"]), (&json!(false), &json!(true)));
         assert_eq!((&again["stage"], &again["voted"], &again["results"], again["revision"].as_u64()), (&json!("voting"), &json!(0), &Value::Null, Some(revision + 1)));
         assert_eq!(refused(service.duel_restart("r1", revision)).0, Refusal::Stale, "o segundo toque não abre outra");
         let after = load(&disk.root(), "r1").unwrap().unwrap();

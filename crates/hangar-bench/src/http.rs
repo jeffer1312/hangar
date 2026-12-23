@@ -108,13 +108,17 @@ pub(crate) fn error(failure: &ServiceError) -> Response {
     }
 }
 
-/// Leitura do disco fora do laço do servidor.
+/// Trabalho de disco fora do laço do servidor.
+pub(crate) async fn on_disk<T: Send + 'static>(job: impl FnOnce() -> Result<T, ServiceError> + Send + 'static) -> Result<T, ServiceError> {
+    tokio::task::spawn_blocking(job).await.unwrap_or_else(|join| Err(ServiceError::Io(join.to_string())))
+}
+
+/// O JSON que `job` lê, ou o erro dele.
 pub(crate) async fn read(service: &Arc<Service>, job: impl FnOnce(&Service) -> Result<Value, ServiceError> + Send + 'static) -> Response {
     let service = service.clone();
-    match tokio::task::spawn_blocking(move || job(&service)).await {
-        Ok(Ok(value)) => json_response(StatusCode::OK, value),
-        Ok(Err(failure)) => error(&failure),
-        Err(join) => error(&ServiceError::Io(join.to_string())),
+    match on_disk(move || job(&service)).await {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(failure) => error(&failure),
     }
 }
 

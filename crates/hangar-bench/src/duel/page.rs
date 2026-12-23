@@ -15,8 +15,6 @@ const PAGE: &str = "index.html";
 /// O nome dela na pasta da execução.
 pub(crate) const PAGE_FILE: &str = "page.html";
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
-/// Os fins com que uma execução espera a página depois do registro.
-const ENDS: [&str; 4] = ["ok", "timeout", "asked", "agent_error"];
 
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
 
@@ -42,7 +40,7 @@ pub(crate) enum PageError {
 impl PageError {
     /// O status e o código do motivo no registro de quem terminou em `end`. O fim anormal explica mais que a página que
     /// falta, e fica no lugar dela.
-    pub(crate) fn outcome(&self, end: &'static str) -> (&'static str, Option<&'static str>) {
+    pub(crate) fn outcome<'a>(&self, end: &'a str) -> (&'a str, Option<&'static str>) {
         let reason = match self {
             Self::Unclosed => return ("page_error", Some("session_not_closed")),
             Self::Io(_) => return ("setup_error", None),
@@ -68,13 +66,13 @@ pub(crate) fn collect_late(copy: &Path, exec_dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     let mut saved = record::read_run_value(&path)?;
-    let Some(end) = ENDS.into_iter().find(|end| saved["pending_status"] == *end) else { return Ok(()) };
+    let Some(end) = saved["pending_status"].as_str().map(str::to_owned) else { return Ok(()) };
     let (status, reason, artifact) = match collect(copy, exec_dir) {
-        Ok(artifact) => (end, None, Some(artifact)),
+        Ok(artifact) => (end.as_str(), None, Some(artifact)),
         // O registro continua dizendo que a sessão não fechou: não ler a cópia não é culpa do agente.
         Err(PageError::Io(error)) => return Err(error.to_string()),
         Err(error) => {
-            let (status, reason) = error.outcome(end);
+            let (status, reason) = error.outcome(&end);
             (status, reason, None)
         }
     };

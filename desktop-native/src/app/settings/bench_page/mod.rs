@@ -11,6 +11,7 @@ mod live;
 mod new_run;
 mod result;
 mod runs;
+pub(crate) use duel::view as duel_view;
 pub(crate) use result::verdict_card_view;
 
 use super::*;
@@ -336,6 +337,12 @@ impl Hangar {
         self.load_bench_overview(cx);
     }
 
+    /// "Mostrar no app" da novidade do duelo: a aba dela, também com uma comparação andando.
+    pub(in crate::app) fn show_bench_duel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Page::Bench, window, cx);
+        self.settings_ui.bench.search_result("bench_tab_duel");
+    }
+
     fn load_bench_overview(&mut self, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let (connection, server) = (self.connection, self.active_key());
@@ -396,10 +403,9 @@ impl Hangar {
     }
 
     /// Parar ou continuar a rodada; a resposta relê o andamento.
-    fn bench_action(&mut self, run_id: String, verb: &'static str, body: serde_json::Value, cx: &mut Context<Self>) {
+    fn bench_action(&mut self, run_id: String, duel: bool, verb: &'static str, body: serde_json::Value, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let seq = self.settings_ui.bench.action.start();
-        let duel = self.settings_ui.bench.tab == Tab::Duel;
         self.bench_send(reqwest::Method::POST, &["bench", "runs", &run_id, verb], Some(body), cx, move |this: &mut Self, result, cx| {
             let ok = result.is_ok();
             let page = &mut this.settings_ui.bench;
@@ -432,20 +438,19 @@ impl Hangar {
         cx.notify();
     }
 
-    fn ask_bench_stop(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_bench_stop(&mut self, run_id: String, duel: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_ui.bench.ask_stop(run_id);
         let weak = cx.entity().downgrade();
-        let (title, body) = if self.settings_ui.bench.tab == Tab::Duel { ("bench_duel_stop_title", "bench_duel_stop_body") } else { ("bench_stop_title", "bench_stop_body") };
+        let (title, body) = if duel { ("bench_duel_stop_title", "bench_duel_stop_body") } else { ("bench_stop_title", "bench_stop_body") };
         chrome::confirm_alert(window, cx, tr(title), tr(body), tr("bench_stop_ok"), ButtonVariant::Danger, move |_, cx| {
-            let _ = weak.update(cx, |this, cx| if let Some(id) = this.settings_ui.bench.confirm_stop() { this.bench_action(id, "stop", serde_json::json!({}), cx) });
+            let _ = weak.update(cx, |this, cx| if let Some(id) = this.settings_ui.bench.confirm_stop() { this.bench_action(id, duel, "stop", serde_json::json!({}), cx) });
             true
         });
     }
 
     /// Continuar a interrompida passa por confirmação; parada pelo teto, manda o teto novo.
-    pub(super) fn ask_bench_continue(&mut self, run_id: String, max_usd: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_bench_continue(&mut self, run_id: String, duel: bool, max_usd: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_ui.bench.ask_continue(run_id, max_usd);
-        let duel = self.settings_ui.bench.tab == Tab::Duel;
         let body = match max_usd {
             None if duel => tr("bench_duel_continue_body"),
             Some(max) => tr("bench_continue_body_cap").replace("{teto}", &result::usd(max)),
@@ -455,7 +460,7 @@ impl Hangar {
         chrome::confirm_alert(window, cx, tr(if duel { "bench_duel_continue_title" } else { "bench_continue_title" }), body, tr("bench_continue"), ButtonVariant::Primary, move |_, cx| {
             let _ = weak.update(cx, |this, cx| if let Some((id, max)) = this.settings_ui.bench.confirm_continue() {
                 let body = max.map_or_else(|| serde_json::json!({}), |max| serde_json::json!({"max_usd": max}));
-                this.bench_action(id, "continue", body, cx);
+                this.bench_action(id, duel, "continue", body, cx);
             });
             true
         });
@@ -521,7 +526,7 @@ impl Hangar {
         let tabs = div().mt(px(18.)).flex().items_center().gap(px(4.)).border_b_1().border_color(theme::border())
             .child(self.bench_tab("bench-tab-new", Tab::NewRun, tr("bench_tab_new"), false, None, cx))
             .child(self.bench_tab("bench-tab-runs", Tab::Runs, tr("bench_tab_runs"), running == Some(false), None, cx))
-            .child(self.bench_tab("bench-tab-duel", Tab::Duel, tr("bench_tab_duel"), running == Some(true), None, cx))
+            .child(popup::anchor(div().flex().flex_shrink_0().child(self.bench_tab("bench-tab-duel", Tab::Duel, tr("bench_tab_duel"), running == Some(true), None, cx)), crate::tour::anchors::BENCH_DUEL))
             .child(self.bench_tab("bench-tab-cases", Tab::Cases, tr("bench_tab_cases"), false, badge, cx));
         let (body, aside) = match tab {
             Tab::NewRun => (self.render_bench_new_run(&server, window, cx), Side::None),
@@ -651,6 +656,17 @@ mod tests {
         let seq = page.overview.start();
         page.receive_overview("pc", seq, Ok(Overview::default()));
         assert_eq!(page.shown("pc"), Shown::Empty);
+    }
+
+    /// "Mostrar no app" da novidade do duelo, com uma comparação andando: a tela fica na aba do duelo, onde está a dica.
+    #[test]
+    fn asking_for_the_duel_tab_wins_over_the_run_in_progress() {
+        let mut page = PageUi::default();
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None, ..Default::default() });
+        page.opened();
+        page.search_result("bench_tab_duel");
+        page.land("pc");
+        assert_eq!((page.tab, page.open_run.as_deref()), (super::Tab::Duel, None));
     }
 
     /// As sessões da bancada saem da lista de sessões e ficam para a página, por servidor.

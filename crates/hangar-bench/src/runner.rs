@@ -21,7 +21,7 @@ use crate::junit::Results;
 use crate::leak::{self, Patterns};
 use crate::quota;
 use crate::record::{EffectiveRecord, EventLog, EventSummary, FileChange, Record, RunPaths, exec_id, graded, session_name};
-use crate::standby::{AT_LIMIT, Control, Paused};
+use crate::standby::{Control, Paused};
 use crate::suite::{Case, Competitor, Harness, Suite};
 use crate::usage::{self, EffortCheck};
 
@@ -348,7 +348,7 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
         }
         if recorded
             && all_closed
-            && let Err(error) = collect_late(plan, &exec.id)
+            && let Err(error) = collect_late(plan, &exec.id).await
         {
             emit("failed", &exec.id, json!({"phase": "page", "error": error}));
         }
@@ -366,11 +366,12 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
 }
 
 /// No duelo, a página da execução registrada antes de a sessão dela fechar.
-fn collect_late(plan: &Plan, exec_id: &str) -> Result<(), String> {
+async fn collect_late(plan: &Plan, exec_id: &str) -> Result<(), String> {
     if plan.duel.is_none() {
         return Ok(());
     }
-    page::collect_late(&plan.paths.work_dir(exec_id).join("agent"), &plan.paths.exec_dir(exec_id))
+    let (copy, exec_dir) = (plan.paths.work_dir(exec_id).join("agent"), plan.paths.exec_dir(exec_id));
+    tokio::task::spawn_blocking(move || page::collect_late(&copy, &exec_dir)).await.unwrap_or_else(|error| Err(error.to_string()))
 }
 
 /// Partidas seguidas que falharam para o competidor sair da fila: a primeira tem uma nova tentativa sozinha.
@@ -404,8 +405,15 @@ impl Streak {
 enum ExecEnd {
     Finished(ExecResult),
     /// O agente não iniciou: sem registro. `requeue` falso quando a sessão não fechou e a cópia ainda pode estar em uso.
-    /// `pause`: tentar de novo sozinho não resolve (a conta no limite).
-    NotStarted { reason: String, requeue: bool, pause: bool },
+    /// `limited`: a conta chegou ao limite, e tentar de novo sozinho não resolve.
+    NotStarted { reason: String, requeue: bool, limited: bool },
+}
+
+/// Por que a execução volta para a fila sem registro.
+struct NotStarted {
+    reason: String,
+    /// O agente iniciou e a conta dele chegou ao limite.
+    limited: bool,
 }
 
 /// Roda as execuções que não estão em `skip`. `interrupt` resolvido = Ctrl+C: as tarefas caem (os processos de
@@ -499,9 +507,9 @@ where
                             streaks[exec.competitor].restart();
                             result
                         }
-                        ExecEnd::NotStarted { reason, requeue, pause } => {
-                            if streaks[exec.competitor].failed(launched) || pause {
-                                control.pause(id_of(&exec), &reason);
+                        ExecEnd::NotStarted { reason, requeue, limited } => {
+                            if streaks[exec.competitor].failed(launched) || limited {
+                                control.pause(id_of(&exec), &reason, limited);
                             }
                             if requeue {
                                 eprintln!("hangar-server bench: {}: o agente não iniciou; a execução volta para a fila", exec.id);
@@ -553,7 +561,7 @@ where
         // A execução tinha guardado a pasta só porque a sessão podia seguir mexendo nela.
         let returned = locked(&shared.returned).contains(&exec);
         if !returned
-            && let Err(error) = collect_late(&plan, &exec)
+            && let Err(error) = collect_late(&plan, &exec).await
         {
             shared.events.emit("failed", &exec, json!({"phase": "page", "error": error}));
         }
@@ -848,10 +856,10 @@ async fn run_exec<D: Driver>(shared: Arc<Shared<D>>, exec: Exec) -> ExecEnd {
         cli_version: plan.versions.get(competitor.harness.as_str()).cloned().flatten(),
         ..EffectiveRecord::default()
     };
-    let mut run = ExecRun { shared: &shared, exec: &exec, case, competitor, exec_dir, work, record, keep_agent_copy: false, error: None, not_started: None, limited: false };
+    let mut run = ExecRun { shared: &shared, exec: &exec, case, competitor, exec_dir, work, record, keep_agent_copy: false, error: None, not_started: None };
     run.go().await;
     match run.not_started.take() {
-        Some(reason) => run.give_back(reason).await,
+        Some(why) => run.give_back(why).await,
         None => ExecEnd::Finished(run.finish()),
     }
 }
@@ -868,9 +876,7 @@ struct ExecRun<'a, D> {
     keep_agent_copy: bool,
     error: Option<String>,
     /// O agente não iniciou: a execução volta para a fila sem registro.
-    not_started: Option<String>,
-    /// O `not_started` é da conta no limite.
-    limited: bool,
+    not_started: Option<NotStarted>,
 }
 
 impl<D: Driver> ExecRun<'_, D> {
@@ -982,8 +988,7 @@ impl<D: Driver> ExecRun<'_, D> {
                 if let AgentEnd::Limited(reset) = end {
                     self.emit("failed", json!({"phase": "page", "error": error.to_string()}));
                     let reset = reset.map_or_else(String::new, |reset| format!("; renova: {reset}"));
-                    self.not_started = Some(format!("{AT_LIMIT}{reset}"));
-                    self.limited = true;
+                    self.not_started = Some(NotStarted { reason: format!("a conta chegou ao limite de uso{reset}"), limited: true });
                     return;
                 }
                 let (failed_as, reason) = error.outcome(status);
@@ -1034,7 +1039,7 @@ impl<D: Driver> ExecRun<'_, D> {
                     locked(&shared.opening).remove(&name);
                 }
                 match &error {
-                    DriverError::Refused { message, .. } => self.not_started = Some(refusal_reason(message)),
+                    DriverError::Refused { message, .. } => self.not_started = Some(NotStarted { reason: refusal_reason(message), limited: false }),
                     // Sem resposta não se sabe se o agente iniciou.
                     DriverError::Unknown(_) => self.fail("open", "agent_error", &error),
                 }
@@ -1085,7 +1090,7 @@ impl<D: Driver> ExecRun<'_, D> {
         self.record.transcript = jsonl;
         let history = shared.driver.history(&name).await;
         if let Some(halt) = &halt {
-            self.not_started = start_failure(halt, history.as_deref().ok());
+            self.not_started = start_failure(halt, history.as_deref().ok()).map(|reason| NotStarted { reason, limited: false });
         }
         let history_error = match history {
             Ok(events) => {
@@ -1309,7 +1314,7 @@ impl<D: Driver> ExecRun<'_, D> {
     }
 
     /// A execução que não iniciou não deixa registro nem pasta: a pasta vazia entraria no placar como registro ilegível.
-    async fn give_back(self, reason: String) -> ExecEnd {
+    async fn give_back(self, NotStarted { reason, limited }: NotStarted) -> ExecEnd {
         // Antes de apagar a pasta: a conversa do Codex isolado mora dentro dela.
         let StartSpend { spent, usd, partial } = self.start_spent().await;
         if self.keep_agent_copy {
@@ -1324,7 +1329,7 @@ impl<D: Driver> ExecRun<'_, D> {
         }
         // Por último: um evento depois dele abriria outra tentativa na leitura do andamento.
         self.emit("start_failed", json!({"error": reason, "spent": spent, "usd": usd, "partial": partial}));
-        ExecEnd::NotStarted { reason, requeue: !self.keep_agent_copy, pause: self.limited }
+        ExecEnd::NotStarted { reason, requeue: !self.keep_agent_copy, limited }
     }
 
     /// Grava o registro e apaga as cópias (a do agente só depois de a sessão fechar).

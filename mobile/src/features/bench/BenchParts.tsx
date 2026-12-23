@@ -37,7 +37,7 @@ export function RunRow({ run, resolvable = false, onPress }: { run: BenchRunSumm
 
 /** Um duelo: os pedidos e em que pé está, sem dizer quem fez cada página. `stopped`: o motivo de ele ter parado no meio. */
 export function DuelRow({ duel, stopped, onPress }: { duel: BenchDuelSummary; stopped?: BenchRunSummary; onPress: () => void }) {
-  const votes = m.bench_mobile_duel_votes({ feitos: String(duel.voted), total: String(duel.total) });
+  const votes = m.native_bench_duel_votes_done({ n: String(duel.voted), total: String(duel.total) });
   const pages = benchDuelPagesReady(duel.pages_done, duel.pages_total);
   const state = duel.stage === 'voting' ? `${m.native_bench_duel_votes_left()} · ${votes}`
     : duel.stage === 'counted' ? (duel.total ? m.native_bench_duel_votes_in() : m.bench_mobile_duel_no_matches())

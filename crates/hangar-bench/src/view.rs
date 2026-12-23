@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::duel;
 use crate::record::{self, graded};
 use crate::report;
-use crate::service::{Phase, RunState};
+use crate::service::{LostCost, Phase, RunState};
 use crate::standby::Paused;
 use crate::verdict::{self, Verdict};
 
@@ -257,6 +257,8 @@ pub(crate) struct Loaded {
     pub planned: Vec<Planned>,
     pub events: BTreeMap<String, ExecEvents>,
     pub records: BTreeMap<String, report::Exec>,
+    /// As tentativas que não chegaram ao registro, com as partidas que falharam com uso.
+    pub lost: Vec<LostCost>,
     /// O placar sem os casos da prova final escondida.
     pub report: report::Report,
     pub hidden: BTreeSet<String>,
@@ -319,9 +321,9 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
     let paused: Vec<Paused> = saved.map(|saved| saved.paused.iter().filter(|paused| waits(&paused.competitor)).cloned().collect()).unwrap_or_default();
     let verdict = Some(verdict::verdict(&board, None)).filter(|verdict| verdict.kind != verdict::Kind::None);
     let lost = crate::service::with_failed_starts(saved.map(|saved| saved.lost.clone()).unwrap_or_default(), &events);
-    let cost_partial = lost.iter().any(crate::service::LostCost::unpriced) || records.values().any(|record| report::exec_cost(record, pricing).unpriced());
-    let lost: f64 = lost.iter().filter_map(|lost| lost.usd).sum();
-    let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost;
+    let cost_partial = lost.iter().any(LostCost::unpriced) || records.values().any(|record| report::exec_cost(record, pricing).unpriced());
+    let lost_usd: f64 = lost.iter().filter_map(|lost| lost.usd).sum();
+    let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost_usd;
     let mut summary = RunSummary {
         run_id: run_id.to_owned(),
         kind: None,
@@ -357,13 +359,13 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         verdict,
     };
     if record::is_duel(&run) {
-        blind(&mut summary, &run);
+        blind(&mut summary);
     }
-    Ok(Loaded { run, summary, planned, events, records, report: board, hidden, holdout })
+    Ok(Loaded { run, summary, planned, events, records, lost, report: board, hidden, holdout })
 }
 
 /// O duelo antes dos votos: nada que ligue uma página a quem a fez. A sessão, o custo, o tempo e a falha contariam.
-fn blind(summary: &mut RunSummary, run: &Value) {
+fn blind(summary: &mut RunSummary) {
     summary.kind = Some(duel::KIND);
     duel::NAME.clone_into(&mut summary.suite_name);
     summary.failed = 0;
@@ -376,17 +378,6 @@ fn blind(summary: &mut RunSummary, run: &Value) {
     for competitor in &mut summary.competitors {
         competitor.mean_pct = None;
     }
-    summary.error = summary.error.take().map(|error| blind_text(&error, run));
-}
-
-/// O texto com o nome do agente no lugar do nome de cada sessão da rodada, que diz também a tarefa.
-pub(crate) fn blind_text(text: &str, run: &Value) -> String {
-    let names = run["competitors"].as_array().into_iter().flatten().filter_map(|competitor| Some((competitor["id"].as_str()?, competitor["name"].as_str()?)));
-    let names: BTreeMap<&str, &str> = names.collect();
-    let mut sessions = planned(run);
-    // O nome mais comprido primeiro: o de um agente pode ser o começo do nome de outro.
-    sessions.sort_by_key(|exec| std::cmp::Reverse(exec.session.len()));
-    sessions.iter().fold(text.to_owned(), |text, exec| text.replace(&exec.session, names.get(exec.competitor.as_str()).copied().unwrap_or(&exec.competitor)))
 }
 
 /// As rodadas em disco, a mais nova primeiro.
@@ -396,14 +387,23 @@ pub(crate) fn has_run(root: &Path) -> bool {
 }
 
 pub(crate) fn run_ids(root: &Path) -> Vec<String> {
+    ids_where(root, |_| true)
+}
+
+/// As rodadas de testes, a mais nova primeiro: o duelo não tem nota e não entra em média nenhuma.
+pub(crate) fn test_run_ids(root: &Path) -> Vec<String> {
+    ids_where(root, |run| !record::is_duel(run))
+}
+
+fn ids_where(root: &Path, keep: impl Fn(&Value) -> bool) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(root.join("runs")) else { return Vec::new() };
     let mut ids: Vec<(f64, String)> = entries
         .flatten()
         .filter(|entry| entry.path().join("run.json").is_file())
         .filter_map(|entry| {
             let id = entry.file_name().to_string_lossy().into_owned();
-            let created = record::created_ts(&record::read_run_value(&entry.path().join("run.json")).ok()?);
-            Some((created, id))
+            let run = record::read_run_value(&entry.path().join("run.json")).ok()?;
+            keep(&run).then(|| (record::created_ts(&run), id))
         })
         .collect();
     ids.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
@@ -474,7 +474,7 @@ fn token_total(tokens: &Value) -> Option<f64> {
     (!parts.is_empty()).then(|| parts.iter().sum())
 }
 
-pub(crate) fn raw_record(root: &Path, run_id: &str, exec_id: &str) -> Option<Value> {
+fn raw_record(root: &Path, run_id: &str, exec_id: &str) -> Option<Value> {
     let text = std::fs::read_to_string(run_dir(root, run_id).join("exec").join(exec_id).join("record.json")).ok()?;
     serde_json::from_str(&text).ok()
 }

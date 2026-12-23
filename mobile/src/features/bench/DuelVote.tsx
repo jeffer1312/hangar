@@ -9,20 +9,18 @@ import {
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import { keptGet, keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
+import { keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { Segmented } from '../config/Segmented';
 import { Button } from '../config/WhatsAppParts';
 import { MachineHelp } from '../machines/MachineRows';
 import { Icon } from '../../ui/Icon';
-import { haptic } from '../../ui/haptics';
 import { useBenchFeed, useBenchFeedStale } from './benchFeed';
-import { Notice, Status, useLoad } from './benchLoad';
+import { Notice, Status, useBenchAction, useLoad } from './benchLoad';
 import { DuelPage, DuelThumb, type DuelDevice, type DuelPageLoad } from './DuelPage';
+import { DuelVoteButtons } from './DuelParts';
 import { DuelResult } from './DuelResult';
 
 type Step = BenchDuelChoice | 'undo' | 'reveal' | 'restart';
-interface StepState { busy: Step | null; error: string | null }
-const IDLE: StepState = { busy: null, error: null };
 /** O duelo à vista e, por um instante depois do voto, o que foi escolhido nele. Fica preso à tela enquanto o voto vai: o
  *  aviso do servidor pode chegar antes da resposta e trocaria a página. */
 interface Shown { match: BenchDuelMatch; number: number; choice?: BenchDuelChoice }
@@ -35,17 +33,26 @@ export function BenchDuelView({ server, runId }: { server: Server; runId: string
   const reduced = useReducedMotion();
   const feed = useBenchFeed(server.id);
   const stale = useBenchFeedStale(server.id);
-  const revision = feed?.duel?.run_id === runId ? feed.duel.revision : '';
+  const actedKey = useKeptPage('bench', serverScope(server))(`duel:${runId}`);
+  const [acted] = useKept<BenchDuel | null>(actedKey, null);
+  const adopt = (next: BenchDuel) => keptSet<BenchDuel | null>(actedKey, (prev) => newerBenchDuel(prev, next), null);
+  const [step, act] = useBenchAction<Step>(server, `duel-step:${runId}`, () => reload(), {
+    failure: (e) => {
+      const failure = benchDuelFailure(e);
+      if (failure.duel) adopt(failure.duel);
+      return failure.text;
+    },
+    // A resposta já é o duelo depois da ação.
+    reloadOn: 'error',
+  });
+  const run = (name: Step, work: () => Promise<BenchDuel>) => void act(name, async () => adopt(await work()));
+  // O voto daqui também gera aviso: só a revisão que a resposta dele não trouxe manda reler.
+  const told = feed?.duel?.run_id === runId ? feed.duel.revision : 0;
+  const reread = useRef(0);
+  if (!step.busy && told > (acted?.revision ?? 0)) reread.current = told;
   const ended = feed?.finished?.run_id === runId ? feed.finished.state : '';
   const [load, reload] = useLoad<BenchDuel>(() => getBenchDuel(server, runId), `${server.id}|${server.baseUrl}|${runId}`,
-    { refresh: `${revision}|${ended}|${stale ? 'stale' : 'live'}`, failure: (e) => benchDuelFailure(e).text });
-  const key = useKeptPage('bench', serverScope(server));
-  const actedKey = key(`duel:${runId}`);
-  const stepKey = key(`duel-step:${runId}`);
-  const seenKey = key(`duel-seen:${runId}`);
-  const [acted] = useKept<BenchDuel | null>(actedKey, null);
-  const [step] = useKept<StepState>(stepKey, IDLE);
-  const [seen] = useKept(seenKey, false);
+    { refresh: `${reread.current}|${ended}|${stale ? 'stale' : 'live'}`, failure: (e) => benchDuelFailure(e).text });
   const [marked, setMarked] = useState<Shown | null>(null);
   useEffect(() => {
     if (!marked?.choice) return;
@@ -53,27 +60,10 @@ export function BenchDuelView({ server, runId }: { server: Server; runId: string
     return () => clearTimeout(timer);
   }, [marked]);
 
-  const adopt = (next: BenchDuel) => keptSet<BenchDuel | null>(actedKey, (prev) => newerBenchDuel(prev, next), null);
-  const run = async (name: Step, work: () => Promise<BenchDuel>) => {
-    if (keptGet(stepKey, IDLE).busy) return;
-    keptSet<StepState>(stepKey, { busy: name, error: null });
-    try {
-      adopt(await work());
-      keptSet(stepKey, IDLE);
-      haptic.success();
-    } catch (e) {
-      const failure = benchDuelFailure(e);
-      if (failure.duel) adopt(failure.duel);
-      keptSet<StepState>(stepKey, { busy: null, error: failure.text });
-      haptic.error();
-      reload();
-    }
-  };
-
   const duel = newerBenchDuel(load.kind === 'ok' ? load.data : null, acted);
   if (!duel) return <Status load={load} retry={reload}>{() => null}</Status>;
 
-  const vote = (shown: Shown, choice: BenchDuelChoice) => void run(choice, async () => {
+  const vote = (shown: Shown, choice: BenchDuelChoice) => run(choice, async () => {
     setMarked(shown);
     try {
       const next = await voteBenchDuel(server, runId, shown.match.id, choice);
@@ -85,28 +75,24 @@ export function BenchDuelView({ server, runId }: { server: Server; runId: string
     }
   });
   const last = duelLastVoted(duel);
-  const undo = last ? () => void run('undo', () => undoBenchDuelVote(server, runId, last.id)) : null;
+  const undo = last ? () => run('undo', () => undoBenchDuelVote(server, runId, last.id)) : null;
   const shown: Shown | null = marked ?? (duel.stage === 'voting' ? duelNext(duel) : null);
   const error = step.error ? <Notice text={step.error} error /> : null;
 
   if (shown) return <>
     {error}
-    {seen ? <MachineHelp>{m.native_bench_duel_seen()}</MachineHelp> : null}
+    {duel.again ? <MachineHelp>{m.native_bench_duel_seen()}</MachineHelp> : null}
     <Voting server={server} duel={duel} shown={shown} busy={step.busy} onVote={(choice) => vote(shown, choice)} onUndo={undo} />
   </>;
   if (duel.stage === 'revealed') return <>
     {error}
     <DuelResult server={server} duel={duel} restarting={step.busy === 'restart'}
       onRanking={() => router.push({ pathname: '/config/bench', params: { server: server.id, view: 'ranking' } } as never)}
-      onRestart={() => void run('restart', async () => {
-        const next = await restartBenchDuel(server, runId, duel.revision);
-        keptSet(seenKey, true);
-        return next;
-      })} />
+      onRestart={() => run('restart', () => restartBenchDuel(server, runId, duel.revision))} />
   </>;
   if (duel.stage === 'counted') return <>
     {error}
-    <Counted server={server} duel={duel} busy={step.busy} onReveal={() => void run('reveal', () => revealBenchDuel(server, runId))} onUndo={undo} />
+    <Counted server={server} duel={duel} busy={step.busy} onReveal={() => run('reveal', () => revealBenchDuel(server, runId))} onUndo={undo} />
   </>;
   return <>
     {error}
@@ -117,7 +103,7 @@ export function BenchDuelView({ server, runId }: { server: Server; runId: string
 function FailedPages({ duel }: { duel: BenchDuel }) {
   const failed = duel.asks.reduce((sum, a) => sum + a.failed, 0);
   if (!failed) return null;
-  return <MachineHelp>{failed === 1 ? m.bench_mobile_duel_failed_one() : m.native_bench_duel_failed({ count: String(failed) })}</MachineHelp>;
+  return <MachineHelp>{failed === 1 ? m.native_bench_duel_failed_one({ count: '1' }) : m.native_bench_duel_failed({ count: String(failed) })}</MachineHelp>;
 }
 
 function Voting({ server, duel, shown, busy, onVote, onUndo }: {
@@ -128,9 +114,12 @@ function Voting({ server, duel, shown, busy, onVote, onUndo }: {
   const [device, setDevice] = useState<DuelDevice>('phone');
   const [asking, setAsking] = useState(false);
   const ask = duel.asks.find((a) => a.id === shown.match.ask);
-  const count = m.bench_mobile_duel_number({ n: String(shown.number), total: String(duel.total) });
-  const title = m.bench_mobile_duel_ask({ titulo: duelAskTitle(shown.match.ask, ask?.title ?? '') });
+  const count = m.native_bench_duel_place({ n: String(shown.number), total: String(duel.total) });
+  const title = m.native_bench_duel_ask_line({ title: duelAskTitle(shown.match.ask, ask?.title ?? '') });
   const locked = busy !== null || shown.choice !== undefined;
+  // A mesma página entra em vários duelos do pedido: o HTML dela fica até o pedido mudar.
+  const held = useRef({ ask: shown.match.ask, html: new Map<string, string>() });
+  if (held.current.ask !== shown.match.ask) held.current = { ask: shown.match.ask, html: new Map() };
   return <>
     <View style={styles.head}>
       <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.native_bench_duel_which()}</Text>
@@ -141,7 +130,7 @@ function Voting({ server, duel, shown, busy, onVote, onUndo }: {
       </Pressable> : <Text style={[styles.body, { color: c.muted }]}>{title}</Text>}
       {asking && ask ? <Text selectable style={[styles.body, styles.prompt, { color: c.text, backgroundColor: c.inset, borderColor: c.border }]}>{ask.prompt}</Text> : null}
     </View>
-    <Pair key={shown.match.id} server={server} runId={duel.run_id} match={shown.match} choice={shown.choice} device={device} onDevice={setDevice} busy={busy} locked={locked}
+    <Pair key={shown.match.id} server={server} runId={duel.run_id} match={shown.match} held={held.current.html} choice={shown.choice} device={device} onDevice={setDevice} busy={busy} locked={locked}
       onVote={onVote} progress={<View style={[styles.steps, { gap: duel.matches.length > 20 ? 2 : 4 }]} accessible accessibilityRole="image" accessibilityLabel={count}>
         {duel.matches.map((x, i) => <View key={x.id} style={[styles.step, { backgroundColor: i === shown.number - 1 ? withAlpha(c.accent, 0.5) : x.vote ? c.accent : c.borderStrong }]} />)}
       </View>} />
@@ -156,9 +145,9 @@ function Voting({ server, duel, shown, busy, onVote, onUndo }: {
 
 type Side = 'a' | 'b';
 
-/** As duas páginas do duelo, buscadas juntas e mostradas uma por vez. */
-function Pair({ server, runId, match, choice, device, onDevice, busy, locked, onVote, progress }: {
-  server: Server; runId: string; match: BenchDuelMatch; choice?: BenchDuelChoice; device: DuelDevice; onDevice: (d: DuelDevice) => void;
+/** As duas páginas do duelo, buscadas juntas e mostradas uma por vez. `held`: o HTML das que já vieram. */
+function Pair({ server, runId, match, held, choice, device, onDevice, busy, locked, onVote, progress }: {
+  server: Server; runId: string; match: BenchDuelMatch; held: Map<string, string>; choice?: BenchDuelChoice; device: DuelDevice; onDevice: (d: DuelDevice) => void;
   busy: Step | null; locked: boolean; onVote: (choice: BenchDuelChoice) => void; progress: ReactNode;
 }) {
   const { theme } = useUnistyles();
@@ -170,9 +159,12 @@ function Pair({ server, runId, match, choice, device, onDevice, busy, locked, on
   const { a, b } = match;
   const read = useCallback((which: Side) => {
     const put = (load: DuelPageLoad) => setPages((prev) => ({ ...prev, [which]: load }));
+    const page = which === 'a' ? a : b;
+    const html = held.get(page);
+    if (html !== undefined) { put({ html }); return; }
     put(null);
-    fetchBenchDuelPage(from.current, runId, which === 'a' ? a : b).then((html) => put({ html }), (e: unknown) => put({ error: benchDuelFailure(e).text }));
-  }, [runId, a, b]);
+    fetchBenchDuelPage(from.current, runId, page).then((fresh) => { held.set(page, fresh); put({ html: fresh }); }, (e: unknown) => put({ error: benchDuelFailure(e).text }));
+  }, [runId, a, b, held]);
   useEffect(() => { read('a'); read('b'); }, [read]);
   // Votar sem ter como abrir uma das duas não compara nada.
   const ready = (['a', 'b'] as const).every((s) => { const load = pages[s]; return !!load && 'html' in load; });
@@ -184,7 +176,7 @@ function Pair({ server, runId, match, choice, device, onDevice, busy, locked, on
       <View style={styles.switch}><Segmented<Side> label={m.bench_mobile_duel_side()} value={side} onChange={setSide} minHeight={44}
         options={[{ v: 'a', label: pageLabel('a') }, { v: 'b', label: pageLabel('b') }]} /></View>
       <View style={styles.switch}><Segmented<DuelDevice> label={m.bench_mobile_duel_device()} value={device} onChange={onDevice} minHeight={44}
-        options={[{ v: 'pc', label: m.bench_mobile_duel_pc(), aria: m.bench_mobile_duel_pc_full() }, { v: 'phone', label: m.bench_mobile_duel_phone(), aria: m.bench_mobile_duel_phone_full() }]} /></View>
+        options={[{ v: 'pc', label: m.bench_mobile_duel_pc(), aria: m.native_bench_duel_computer() }, { v: 'phone', label: m.bench_mobile_duel_phone(), aria: m.native_bench_duel_phone() }]} /></View>
     </View>
     {progress}
     <DuelPage key={side} load={pages[side]} letter={side.toUpperCase()} device={device} mark={mark} />
@@ -196,13 +188,7 @@ function Pair({ server, runId, match, choice, device, onDevice, busy, locked, on
         <Button kind="ghost" label={m.bench_mobile_retry()} onPress={() => read(s)} />
       </View> : null;
     })}
-    <View style={styles.votes}>
-      <View style={styles.pair}>
-        <View style={styles.switch}><Button label={m.native_bench_duel_a_wins()} disabled={off} loading={busy === 'a'} onPress={() => onVote('a')} /></View>
-        <View style={styles.switch}><Button label={m.native_bench_duel_b_wins()} disabled={off} loading={busy === 'b'} onPress={() => onVote('b')} /></View>
-      </View>
-      <Button kind="ghost" label={m.native_bench_duel_tie()} disabled={off} loading={busy === 'tie'} onPress={() => onVote('tie')} />
-    </View>
+    <DuelVoteButtons off={off} busy={busy} onVote={onVote} />
   </>;
 }
 
@@ -215,14 +201,14 @@ function Counted({ server, duel, busy, onReveal, onUndo }: {
   return <>
     <View style={styles.done}>
       <Text accessibilityRole="header" style={[styles.big, { color: c.text }]}>{duel.total ? m.native_bench_duel_votes_in() : m.native_bench_tab_duel()}</Text>
-      <Text style={[styles.body, styles.centered, { color: c.muted }]}>{duel.total ? m.bench_mobile_duel_votes_in_sub() : m.bench_mobile_duel_no_matches()}</Text>
+      <Text style={[styles.body, styles.centered, { color: c.muted }]}>{duel.total ? m.native_bench_duel_votes_in_sub() : m.bench_mobile_duel_no_matches()}</Text>
     </View>
     {minis.length ? <View style={styles.minis}>{minis.map((page, i) => <View key={page} style={styles.mini}>
       <DuelThumb server={server} runId={duel.run_id} page={page} label={LETTERS[i]} onUnsupported={() => setUnsupported(true)} />
     </View>)}</View> : null}
     {unsupported ? <MachineHelp>{m.native_bench_duel_no_image()}</MachineHelp> : null}
     <Button label={m.native_bench_duel_reveal()} loading={busy === 'reveal'} disabled={busy === 'undo'} onPress={onReveal} />
-    {onUndo ? <Button kind="ghost" label={m.bench_mobile_duel_review_last()} loading={busy === 'undo'} disabled={busy === 'reveal'} onPress={onUndo} /> : null}
+    {onUndo ? <Button kind="ghost" label={m.native_bench_duel_review_last()} loading={busy === 'undo'} disabled={busy === 'reveal'} onPress={onUndo} /> : null}
     <FailedPages duel={duel} />
   </>;
 }
@@ -241,8 +227,6 @@ const styles = StyleSheet.create((theme) => ({
   steps: { flexDirection: 'row' },
   step: { flex: 1, height: 4, borderRadius: theme.base.radius.full },
   failure: { gap: theme.base.space[2] },
-  votes: { gap: theme.base.space[2] },
-  pair: { flexDirection: 'row', gap: theme.base.space[2] },
   foot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: theme.base.space[1], gap: theme.base.space[3] },
   undo: { minHeight: 44, justifyContent: 'center' },
   off: { opacity: 0.5 },

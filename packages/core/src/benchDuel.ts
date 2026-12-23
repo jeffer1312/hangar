@@ -1,9 +1,10 @@
 // O duelo de layout da bancada (`/api/bench/duels`) no celular: votar sem saber quem fez, ver o resultado e o ranking.
 // Começar um duelo é do desktop.
 import { apiFetchForServer, failureWithCode, fileAuthHeader } from './api';
-import { benchUsd, readDuelStage, readRunState, type BenchDuelStage, type BenchRunState } from './bench';
+import { benchCost, readDuelStage, readRunState, type BenchDuelStage, type BenchRunState } from './bench';
 import { count, isObj, list, num, obj, str, strs } from './benchRead';
 import { errorText } from './errosApi';
+import { joinList } from './format';
 import { baseOf } from './rota';
 import type { Server } from './servers';
 import * as m from './paraglide/messages';
@@ -26,6 +27,8 @@ export interface BenchDuel {
   /** Cresce a cada gravação: entre duas respostas, vale a maior. */
   revision: number;
   voted: number; total: number; asks: BenchDuelAsk[]; matches: BenchDuelMatch[];
+  /** Já houve outra votação destas páginas, com os nomes revelados no fim. */
+  again: boolean;
   /** Só depois de revelar. */
   results: BenchDuelResult[] | null;
 }
@@ -58,7 +61,7 @@ export function parseBenchDuel(raw: unknown): BenchDuel {
   const stage = readDuelStage(o.stage);
   const matches = list(o.matches, (x) => ({ id: str(x.id), ask: str(x.ask), a: str(x.a), b: str(x.b), vote: vote(x.vote) })).filter((x) => x.id && x.a && x.b);
   return {
-    run_id: str(o.run_id), phase: readRunState(o.phase), stage, revision: count(o.revision),
+    run_id: str(o.run_id), phase: readRunState(o.phase), stage, revision: count(o.revision), again: o.again === true,
     voted: num(o.voted) ?? matches.filter((x) => x.vote).length, total: num(o.total) ?? matches.length,
     asks: list(o.asks, (a) => ({ id: str(a.id), title: str(a.title), prompt: str(a.prompt), pages: strs(a.pages), failed: count(a.failed) })),
     matches,
@@ -102,9 +105,9 @@ export async function fetchBenchDuelPage(server: Server, runId: string, pageId: 
   return res.text();
 }
 
-/** A imagem da página inteira, na largura de computador. */
+/** A imagem do começo da página, na largura de computador: a miniatura não mostra mais que isso. */
 export const benchDuelShot = (server: Server, runId: string, pageId: string) =>
-  ({ uri: `${baseOf(server)}${path(runId, 'pages', pageId, 'shot')}?width=1280`, headers: fileAuthHeader(server) });
+  ({ uri: `${baseOf(server)}${path(runId, 'pages', pageId, 'shot')}?width=1280&top=1`, headers: fileAuthHeader(server) });
 
 /** O componente de imagem não diz por que falhou; o servidor diz. `unsupported`: lá não há como desenhar, e repetir não
  *  adianta. `ready`: agora ela sai. */
@@ -121,13 +124,13 @@ export async function benchDuelShotState(server: Server, runId: string, pageId: 
 
 const REFUSALS = new Map<string, () => string>(Object.entries({
   bench_duel_vote_conflict: m.native_bench_duel_other_device,
-  bench_duel_revealed: m.bench_mobile_duel_changed,
-  bench_duel_not_last_vote: m.bench_mobile_duel_changed,
-  bench_duel_votes_missing: m.bench_mobile_duel_changed,
-  bench_duel_stale: m.bench_mobile_duel_changed,
-  bench_duel_not_revealed: m.bench_mobile_duel_changed,
+  bench_duel_revealed: m.native_bench_duel_changed,
+  bench_duel_not_last_vote: m.native_bench_duel_changed,
+  bench_duel_votes_missing: m.native_bench_duel_changed,
+  bench_duel_stale: m.native_bench_duel_changed,
+  bench_duel_not_revealed: m.native_bench_duel_changed,
   bench_duel_not_ready: m.bench_mobile_duel_creating,
-  bench_run_not_found: m.bench_mobile_duel_gone,
+  bench_run_not_found: m.native_bench_duel_gone,
 }));
 
 /** A frase da recusa e, quando o servidor manda, o duelo como ele está agora. */
@@ -171,52 +174,50 @@ const ASK_TITLES = new Map<string, () => string>(Object.entries({
 /** O título do pedido no idioma do app; pedido que o app não conhece sai com o texto do servidor. */
 export const duelAskTitle = (id: string, title: string) => ASK_TITLES.get(id)?.() ?? (title || id);
 
-const plural = (n: number, one: () => string, many: (p: { n: string }) => string) => (n === 1 ? one() : many({ n: String(n) }));
-export const duelCount = (n: number) => plural(n, m.bench_mobile_duel_count_one, m.bench_mobile_duel_count_many);
+type Counted = (p: { count: string }) => string;
+const plural = (n: number, one: Counted, many: Counted) => (n === 1 ? one : many)({ count: String(n) });
+export const duelCount = (n: number) => plural(n, m.native_bench_duel_count_one, m.native_bench_duel_count_many);
 
 /** "1 vitória, 1 empate, 1 derrota": só o que houve. */
 export function duelScore(r: Pick<BenchDuelResult, 'wins' | 'ties' | 'losses'>): string {
   return [
-    r.wins ? plural(r.wins, m.bench_mobile_duel_win_one, m.bench_mobile_duel_win_many) : '',
-    r.ties ? plural(r.ties, m.bench_mobile_duel_tie_one, m.bench_mobile_duel_tie_many) : '',
-    r.losses ? plural(r.losses, m.bench_mobile_duel_loss_one, m.bench_mobile_duel_loss_many) : '',
-  ].filter(Boolean).join(', ') || m.bench_mobile_duel_no_duel();
+    r.wins ? plural(r.wins, m.native_bench_duel_win_one, m.native_bench_duel_win_many) : '',
+    r.ties ? plural(r.ties, m.native_bench_duel_tie_one, m.native_bench_duel_tie_many) : '',
+    r.losses ? plural(r.losses, m.native_bench_duel_loss_one, m.native_bench_duel_loss_many) : '',
+  ].filter(Boolean).join(', ') || m.native_bench_duel_no_vote();
 }
 
 /** O gasto do agente em todas as páginas; `null` sem preço conhecido. */
 export function duelCost(r: Pick<BenchDuelResult, 'usd' | 'usd_partial'>): string | null {
-  if (r.usd === null) return null;
-  return r.usd_partial ? m.bench_mobile_cost_at_least({ valor: benchUsd(r.usd) }) : benchUsd(r.usd);
+  return r.usd === null ? null : benchCost(r.usd, r.usd_partial);
 }
 
-const joined = (names: string[]) => (names.length < 2 ? names.join('') : m.bench_mobile_and({ a: names.slice(0, -1).join(', '), b: names[names.length - 1] }));
-
-const ALL_TIED = new Map<number, () => string>([[2, m.bench_mobile_duel_all_tied_two], [3, m.bench_mobile_duel_all_tied_three], [4, m.bench_mobile_duel_all_tied_four]]);
+const ALL_TIED = new Map<number, () => string>([[2, m.bench_mobile_duel_all_tied_two], [3, m.bench_mobile_duel_all_tied_three], [4, m.native_bench_duel_all_tied_four]]);
 
 /** Quem a pessoa preferiu, ou o empate no topo. */
 export function duelVerdict(duel: BenchDuel): string {
   const rows = duel.results ?? [];
   const played = rows.filter((r) => r.wins + r.ties + r.losses > 0);
-  if (!played.length) return m.bench_mobile_duel_undecided();
+  if (!played.length) return m.native_bench_duel_undecided();
   const top = played.filter((r) => r.position === played[0].position);
-  if (top.length === 1) return (duel.asks.length > 1 ? m.bench_mobile_duel_won_many : m.bench_mobile_duel_won_one)({ nome: top[0].competitor.name });
+  if (top.length === 1) return (duel.asks.length > 1 ? m.native_bench_duel_won_many : m.native_bench_duel_won_one)({ name: top[0].competitor.name });
   const all = top.length === rows.length ? ALL_TIED.get(top.length) : undefined;
-  return all?.() ?? m.bench_mobile_duel_top_tied({ nomes: joined(top.map((r) => r.competitor.name)) });
+  return all?.() ?? m.native_bench_duel_top_tied({ names: joinList(top.map((r) => r.competitor.name)) });
 }
 
 const REASONS = new Map<string, () => string>(Object.entries({
-  page_missing: m.bench_mobile_duel_reason_missing,
-  page_not_file: m.bench_mobile_duel_reason_not_file,
-  page_too_large: m.bench_mobile_duel_reason_too_large,
-  page_not_html: m.bench_mobile_duel_reason_not_html,
-  session_not_closed: m.bench_mobile_duel_reason_not_closed,
-  account_limit: m.bench_mobile_duel_reason_limit,
-  agent_error: m.bench_mobile_duel_reason_agent,
-  setup_error: m.bench_mobile_duel_reason_setup,
-  invalid: m.bench_mobile_duel_reason_invalid,
+  page_missing: m.native_bench_duel_reason_missing,
+  page_not_file: m.native_bench_duel_reason_not_file,
+  page_too_large: m.native_bench_duel_reason_too_large,
+  page_not_html: m.native_bench_duel_reason_not_html,
+  session_not_closed: m.native_bench_duel_reason_not_closed,
+  account_limit: m.native_bench_duel_reason_limit,
+  agent_error: m.native_bench_duel_reason_agent,
+  setup_error: m.native_bench_duel_reason_setup,
+  invalid: m.native_bench_duel_reason_invalid,
 }));
 /** "Painel de vendas: não entregou a página"; motivo que o app não conhece sai como veio. */
 export function duelFailureLine(duel: Pick<BenchDuel, 'asks'>, failure: BenchDuelFailure): string {
   const ask = duelAskTitle(failure.ask, duel.asks.find((a) => a.id === failure.ask)?.title ?? '');
-  return `${ask}: ${REASONS.get(failure.reason)?.() ?? (failure.reason || m.bench_mobile_duel_reason_invalid())}`;
+  return `${ask}: ${REASONS.get(failure.reason)?.() ?? (failure.reason || m.native_bench_duel_reason_invalid())}`;
 }

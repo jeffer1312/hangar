@@ -8,6 +8,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { useSettingsColors } from '../config/colors';
 import { Button } from '../config/WhatsAppParts';
 import { withDeviceViewport } from '../../chat/tools/pageViewport';
+import { DuelCard } from './DuelParts';
 
 export type DuelDevice = 'pc' | 'phone';
 /** O que se sabe do HTML de uma página; `null` = ainda buscando. */
@@ -38,10 +39,7 @@ export function DuelPage({ load, letter, device, mark }: { load: DuelPageLoad; l
   const pageWidth = device === 'pc' ? PC_WIDTH : Math.min(PHONE_WIDTH, width);
   const scale = device === 'pc' ? width / PC_WIDTH : 1;
   return (
-    <View style={[styles.card, { borderColor: mark === 'win' ? theme.tokens.status.success : c.borderStrong }, mark === 'lose' && styles.lost]}>
-      <View style={[styles.head, { borderBottomColor: c.border }]}>
-        <View style={[styles.letter, { backgroundColor: c.text }]}><Text style={[styles.letterText, { color: theme.tokens.text.inverse }]}>{letter}</Text></View>
-      </View>
+    <DuelCard letter={letter} mark={mark}>
       <View style={[styles.frame, { backgroundColor: c.inset }]} onLayout={onLayout} accessibilityLabel={m.bench_mobile_duel_page({ letra: letter })}>
         {!load ? <View style={styles.center} accessibilityRole="progressbar" accessibilityLabel={m.comum_carregando()}><ActivityIndicator color={c.accent} /></View>
           : 'error' in load ? null
@@ -76,7 +74,7 @@ export function DuelPage({ load, letter, device, mark }: { load: DuelPageLoad; l
             />
           </View>}
       </View>
-    </View>
+    </DuelCard>
   );
 }
 
@@ -103,19 +101,13 @@ export function DuelThumb({ server, runId, page, label, onUnsupported }: {
     style={[styles.center, styles.thumb, { borderColor: c.borderStrong, backgroundColor: c.inset }]}>
     <Text style={[styles.note, { color: c.muted }]}>{m.bench_mobile_duel_image_failed()}</Text>
   </Pressable>;
-  // A imagem é da página inteira: o cartão mostra o começo dela.
   return <View style={[styles.thumb, { borderColor: c.borderStrong }]} accessible accessibilityRole="image" accessibilityLabel={label}>
-    <Image key={attempt} source={benchDuelShot(server, runId, page)} style={styles.image} contentFit="cover" contentPosition="top"
+    <Image key={attempt} source={benchDuelShot(server, runId, page)} style={styles.image} contentFit="cover"
       transition={150} onError={() => void failed()} />
   </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
-  card: { borderWidth: 2, borderRadius: theme.base.radius.lg, borderCurve: 'continuous', overflow: 'hidden' },
-  lost: { opacity: 0.38 },
-  head: { flexDirection: 'row', alignItems: 'center', padding: theme.base.space[2], borderBottomWidth: 1 },
-  letter: { width: 30, height: 30, borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center' },
-  letterText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.bold },
   frame: { height: FRAME_HEIGHT, overflow: 'hidden' },
   // Fundo branco fixo: a página é julgada como foi feita, sem as cores do app.
   page: { transformOrigin: 'top left', backgroundColor: '#ffffff' },

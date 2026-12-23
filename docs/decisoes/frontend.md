@@ -32,6 +32,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   não tem a página da bancada, continua a mostrá-la, senão a sessão ficaria sem lugar onde ser vista. Na tela, a
   bancada fala em agente, tarefa, conjunto de tarefas e comparação, nunca em harness, caso, suíte ou rodada.
   [Motivo](#sessão-da-bancada-fica-na-página-da-bancada-21122026).
+- **No duelo de layout, a página do agente só abre isolada e sem rede, nenhum nome aparece antes da revelação e começar é
+  só no desktop.** No nativo ela abre num contexto próprio do motor de páginas, sem as cores do app e sem atender pedido
+  dela (abrir link, copiar); no celular, numa WebView anônima que não navega, sem token e sem canal com o app. Onde não há
+  motor (macOS) ela é a imagem que o servidor tira, e a tela diz. Votar pede as duas páginas à vista. No celular dá para
+  votar, revelar, votar de novo e ver o ranking. [Motivo](#duelo-de-layout-a-página-é-código-de-agente-23122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
   resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
   numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
@@ -364,6 +369,20 @@ parte. A conversa abre num painel ao lado da comparação, sem caixa de mensagem
 Terminada a tarefa, a conversa fica no Arquivo, como qualquer outra. O filtro é do cliente, na entrada da lista, e não do servidor: a página da bancada precisa das mesmas linhas para mostrar
 o que cada agente está fazendo. Na mesma leitura da tela, os termos do formato (harness, caso, suíte, rodada,
 competidor) foram o que mais confundiu: eles ficam no comando e em `docs/bench/formato.md`.
+
+## Duelo de layout: a página é código de agente (23/12/2026)
+
+A página do duelo foi escrita por um agente e ninguém a leu antes de abrir. Ela precisa rodar de verdade, porque botão e campo
+que respondem fazem parte do que se julga, mas não pode chegar ao app, à conta nem à rede. O cartão de página da conversa tem
+uma ponte (tamanho, link, cópia, tema) que aqui não existe: as cores do app mudariam o que está sendo julgado, e um pedido da
+página viraria ação do app.
+
+- **Nome só depois da revelação.** O servidor não manda os nomes antes, e as telas ainda ignoram `results` fora da etapa
+  `revealed`: ver o autor muda o voto. Depois de "Votar de novo" a pessoa já viu os nomes, e a tela avisa.
+- **As duas páginas à vista para votar.** Uma que não abriu perderia por não ter aparecido.
+- **Começar só no desktop**, como nas comparações: escolher quatro agentes com conta, modelo e esforço não cabe bem no celular, e
+  é o passo que gasta. O celular fica com o que se faz de qualquer lugar: acompanhar, votar e ver o resultado.
+- **A animação da novidade desenha as peças da votação e do resultado** com duas páginas de exemplo de cores próprias.
 
 ## Mock de tela nativa é a folha da galeria (19/12/2026)
 

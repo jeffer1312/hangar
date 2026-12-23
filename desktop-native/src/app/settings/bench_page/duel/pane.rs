@@ -1,9 +1,9 @@
 //! Uma página do duelo na tela. Onde há motor ela é viva, num contexto só dela, sem as cores do app; no macOS é a imagem
 //! que o servidor tira. Nada que a página peça ao app (abrir link, copiar) é atendido: quem a escreveu é um agente.
 use super::*;
-use std::{cell::Cell, rc::Rc};
+use std::cell::{Cell, RefCell};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-use crate::app::page_card::{Running, dialog_box, forward_key};
+use crate::app::page_card::{Running, dialog_box, forward_key, forward_pointer};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::browser::{Engine, Pointer};
 
@@ -25,10 +25,14 @@ pub(super) enum Body { Loading, Ready, Failed(String), NoImage }
 /// O painel mudou de estado; quadro novo da página não conta, para a tela em volta não redesenhar a cada um.
 pub(super) struct Changed;
 
-/// De onde vem a página e para quem o foco volta no Esc.
-pub(super) struct Source { pub api: Api, pub runtime: Arc<Runtime>, pub window: AnyWindowHandle, pub run: String, pub page: String, pub label: String, pub live: bool, pub phone: bool, pub back: FocusHandle }
+/// O HTML das páginas do pedido da vez: cada uma volta em outros duelos dele.
+pub(super) type Pages = Rc<RefCell<HashMap<String, Rc<str>>>>;
 
-// No macOS não há motor: janela, aperto e volta do foco só servem à página viva.
+// No macOS não há motor: janela, HTML, aperto e volta do foco só servem à página viva.
+/// De onde vem a página e para quem o foco volta no Esc.
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+pub(super) struct Source { pub api: Api, pub runtime: Arc<Runtime>, pub window: AnyWindowHandle, pub run: String, pub page: String, pub pages: Pages, pub label: String, pub live: bool, pub phone: bool, pub back: FocusHandle }
+
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(super) struct Pane {
     source: Source,
@@ -111,14 +115,27 @@ impl Pane {
             };
             // Sem limite: o motor manda com `try_send` e quadro perdido não volta.
             let (events, received) = async_channel::unbounded();
-            let (api, run, page, seq) = (self.source.api.clone(), self.source.run.clone(), self.source.page.clone(), self.seq);
-            let html = self.source.runtime.spawn(async move { api.duel_page(&run, &page, HTML_SECONDS).await });
+            let (api, runtime, run, page, seq) = (self.source.api.clone(), self.source.runtime.clone(), self.source.run.clone(), self.source.page.clone(), self.seq);
+            let pages = self.source.pages.clone();
+            let known = pages.borrow().get(&page).cloned();
             let width = if self.source.phone { PHONE } else { DESKTOP };
             // Fundo branco e esquema claro nas duas: o tema do app não pode mudar o que se compara.
             let style = crate::browser::PageStyle { background: Some((255, 255, 255)), dark: Some(false) };
             self._load = cx.spawn(async move |this, cx| {
-                let engine = match html.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) {
-                    Ok(html) => starter.start_page(html.into(), width, style, events).await.map(Rc::new).map_err(|error| {
+                let html = match known {
+                    Some(html) => Ok(html),
+                    None => {
+                        let asked = page.clone();
+                        let read = runtime.spawn(async move { api.duel_page(&run, &asked, HTML_SECONDS).await }).await;
+                        read.unwrap_or_else(|_| Err(Failure::local("network_error"))).map(|html| {
+                            let html: Rc<str> = html.into();
+                            pages.borrow_mut().insert(page, html.clone());
+                            html
+                        })
+                    }
+                };
+                let engine = match html {
+                    Ok(html) => starter.start_page(html, width, style, events).await.map(Rc::new).map_err(|error| {
                         eprintln!("[duelo] motor da página falhou: {error}");
                         tr("bench_duel_engine_failed")
                     }),
@@ -152,13 +169,7 @@ impl Pane {
         let Some(running) = &mut self.running else { return };
         match event {
             crate::browser::Event::Frame => {
-                running.framed = true;
-                // No Windows é aqui que o quadro vai para a textura.
-                let _ = running.engine.texture_replaced();
-                let engine = Rc::downgrade(&running.engine);
-                let _ = cx.update_window(window, move |_, window, _| {
-                    window.on_next_frame(move |_, _| if let Some(engine) = engine.upgrade() { engine.frame_seen() });
-                });
+                running.frame_arrived(window, cx);
                 self.settle(Body::Ready, cx);
             }
             crate::browser::Event::State(state) => {
@@ -196,7 +207,7 @@ impl Pane {
         let (api, run, page, seq) = (self.source.api.clone(), self.source.run.clone(), self.source.page.clone(), self.seq);
         let width = if self.source.phone { PHONE } else { DESKTOP } as u32;
         let task = self.source.runtime.spawn(async move {
-            let bytes = api.duel_shot(&run, &page, width, SHOT_SECONDS).await?;
+            let bytes = api.duel_shot(&run, &page, width, false, SHOT_SECONDS).await?;
             Ok::<_, Failure>(tokio::task::spawn_blocking(move || crate::media::decode(&bytes, 4096, 8192, None)).await.ok().flatten())
         });
         self._load = cx.spawn(async move |this, cx| {
@@ -219,13 +230,7 @@ impl Pane {
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn pointer(&mut self, kind: Pointer, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) {
-        match kind {
-            Pointer::Down => self.pressed = true,
-            // Soltura de um arrasto que não começou na página não é dela.
-            Pointer::Up if !std::mem::take(&mut self.pressed) => return,
-            _ => {}
-        }
-        if let Some(running) = &self.running { running.engine.pointer(kind, at - self.origin.get(), clicks, modifiers); }
+        forward_pointer(self.running.as_ref(), &mut self.pressed, kind, at - self.origin.get(), clicks, modifiers);
     }
 
     /// A tecla é da página; o Esc devolve o foco à votação. Com a caixa da página aberta, a tecla é dela.

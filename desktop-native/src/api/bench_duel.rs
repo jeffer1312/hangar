@@ -131,6 +131,8 @@ pub struct Duel {
     #[serde(deserialize_with = "lenient")] pub phase: RunState,
     #[serde(deserialize_with = "lenient")] pub stage: Stage,
     #[serde(deserialize_with = "lenient")] pub revision: u64,
+    /// Já houve outra votação deste duelo: os nomes dele já foram vistos.
+    #[serde(deserialize_with = "truthy")] pub again: bool,
     #[serde(deserialize_with = "list")] pub asks: Vec<DuelAsk>,
     #[serde(deserialize_with = "list")] pub matches: Vec<Match>,
     #[serde(deserialize_with = "list")] pub results: Vec<DuelResult>,
@@ -212,12 +214,12 @@ impl Api {
         String::from_utf8(bytes).map_err(|_| Failure::local("invalid_response"))
     }
 
-    /// A imagem da página inteira, na largura pedida.
-    pub async fn duel_shot(&self, run: &str, page: &str, width: u32, seconds: u64) -> Result<Vec<u8>, Failure> {
+    /// A imagem da página na largura pedida: inteira ou, com `top`, só a primeira tela, que o servidor só tira na largura
+    /// de computador.
+    pub async fn duel_shot(&self, run: &str, page: &str, width: u32, top: bool, seconds: u64) -> Result<Vec<u8>, Failure> {
         let width = width.to_string();
-        let target = self.server_target(&Method::GET, &["bench", "duels", run, "pages", page, "shot"], &[("width", width.as_str())]).await;
-        let response = self.client.get(target).timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|_| Failure::transport(false))?;
-        Self::capped_bytes(self.checked(response, false).await?).await
+        let query = [("width", width.as_str()), ("top", "1")];
+        self.server_bytes_query(&["bench", "duels", run, "pages", page, "shot"], if top { &query } else { &query[..1] }, seconds).await
     }
 }
 
@@ -236,7 +238,8 @@ mod tests {
         assert_eq!((duel.stage, duel.asks.len(), duel.failed(), duel.results.len()), (Stage::Voting, 1, 1, 0));
         assert_eq!((duel.matches[0].vote, duel.next_match(), duel.last_vote()), (Some(Choice::Tie), Some(1), Some(0)));
         let empty: Duel = serde_json::from_value(json!({"stage": "etapa_nova"})).unwrap();
-        assert_eq!((empty.stage, empty.next_match()), (Stage::Unknown, None));
+        assert_eq!((empty.stage, empty.next_match(), empty.again), (Stage::Unknown, None, false));
+        assert!(serde_json::from_value::<Duel>(json!({"again": true})).unwrap().again);
     }
 
     /// Sem a chave, o servidor não tem as rotas do duelo; com a lista vazia, tem.

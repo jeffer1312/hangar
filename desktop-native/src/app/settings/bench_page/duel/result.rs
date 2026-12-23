@@ -38,22 +38,13 @@ fn names(duel: &Duel) -> Agents {
 
 fn played(result: &DuelResult) -> bool { result.wins + result.ties + result.losses > 0 }
 
-/// "A, B e C".
-fn joined(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => fill("bench_cases_and", &[("a", &rest.join(", ")), ("b", last)]),
-    }
-}
-
 /// Quem a pessoa preferiu, ou o empate no alto. Quem não entrou em duelo nenhum não fica na frente de ninguém.
 fn headline(results: &[DuelResult], agents: &Agents, asks: usize) -> String {
     let voted: Vec<&DuelResult> = results.iter().filter(|result| played(result)).collect();
     let Some(best) = voted.iter().map(|result| result.position).min() else { return tr("bench_duel_undecided") };
     let top: Vec<String> = voted.iter().filter(|result| result.position == best).map(|result| agents.name(&result.competitor.id)).collect();
     if let [winner] = top.as_slice() { return fill(if asks == 1 { "bench_duel_won_one" } else { "bench_duel_won_many" }, &[("name", winner)]); }
-    if top.len() < results.len() { return fill("bench_duel_top_tied", &[("names", &joined(&top))]); }
+    if top.len() < results.len() { return fill("bench_duel_top_tied", &[("names", &crate::app::assistant::and_list(&top))]); }
     tr(if top.len() == SIDES { "bench_duel_all_tied_four" } else { "bench_duel_all_tied" })
 }
 
@@ -67,13 +58,34 @@ fn tally(result: &DuelResult) -> String {
     ].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| counted(n as usize, one, many)).collect::<Vec<_>>().join(", ")
 }
 
-/// O gasto do agente em todas as páginas; com parte sem preço, o que se sabe é um mínimo.
-fn spent(result: &DuelResult) -> String {
-    match result.usd {
-        Some(cost) if result.usd_partial => fill("bench_cost_at_least", &[("valor", &usd(cost))]),
-        Some(cost) => usd(cost),
-        None => "—".to_owned(),
-    }
+/// O gasto do agente em todas as páginas.
+fn spent(result: &DuelResult) -> String { result.usd.map_or_else(|| "—".to_owned(), |cost| cost_text(cost, result.usd_partial)) }
+
+/// Um agente no resultado: o lugar, a miniatura, o placar, o tempo e o custo. `missing`: o que ele não entregou.
+pub(crate) fn result_card(result: &DuelResult, name: String, thumb: Div, missing: Vec<String>) -> Div {
+    let voted = played(result);
+    let first = voted && result.position == 1;
+    let dots = [(result.wins, theme::success()), (result.ties, theme::warning()), (result.losses, theme::faint().opacity(0.5))].into_iter()
+        .flat_map(|(n, color)| (0..n).map(move |_| div().w(px(22.)).h(px(7.)).rounded(px(4.)).bg(color)));
+    let number = |label: &str, value: String| div().flex().justify_end().gap(px(4.)).child(tr(label)).child(div().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value));
+    div().flex().flex_wrap().items_center().gap_x(px(20.)).gap_y(px(12.)).px(px(18.)).py(px(14.)).rounded(px(14.)).border_1()
+        .border_color(if first { theme::accent().opacity(0.5) } else { theme::settings_card_border() })
+        .bg(theme::settings_card())
+        .when(first, |el| el.bg(theme::accent().opacity(0.08)))
+        .child(div().w(px(44.)).flex_shrink_0().text_center().text_size(px(30.)).font_weight(FontWeight::BOLD)
+            .text_color(if first { theme::accent_text() } else { theme::faint() }).child(if voted { result.position.to_string() } else { "—".to_owned() }))
+        .child(thumb)
+        .child(div().flex_1().min_w(px(220.)).flex().flex_col().gap(px(10.))
+            .child(div().flex().items_center().gap(px(10.)).child(chrome::provider_glyph(&result.competitor.harness, 30.))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(name))
+                    .child(div().truncate().text_size(px(12.5)).text_color(theme::faint()).child(harness_label(&result.competitor.harness).to_owned()))))
+            .child(div().flex().flex_wrap().items_center().gap(px(5.)).children(dots)
+                .child(div().when(voted, |el| el.ml(px(6.))).text_size(px(13.)).text_color(theme::muted()).child(tally(result))))
+            .children(missing.into_iter().map(|text| div().text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(text))))
+        .child(div().ml_auto().flex_shrink_0().flex().flex_col().gap(px(4.)).text_size(px(13.)).text_color(theme::muted())
+            .child(number("bench_duel_time", result.agent_s.map_or_else(|| "—".to_owned(), elapsed)))
+            .child(number("bench_duel_cost", spent(result))))
 }
 
 impl Hangar {
@@ -134,35 +146,13 @@ impl Hangar {
 
     fn duel_row(&mut self, duel: &Duel, result: &DuelResult, agents: &Agents, cx: &mut Context<Self>) -> Div {
         let name = agents.name(&result.competitor.id);
-        let voted = played(result);
-        let first = voted && result.position == 1;
         let thumb = self.duel_thumb(result.thumb.as_deref(), name.clone(), THUMB, cx);
-        let dots = [(result.wins, theme::success()), (result.ties, theme::warning()), (result.losses, theme::faint().opacity(0.5))].into_iter()
-            .flat_map(|(n, color)| (0..n).map(move |_| div().w(px(22.)).h(px(7.)).rounded(px(4.)).bg(color)));
         let missing = result.failed.iter().map(|page| {
             let title = ask_title(&page.ask, duel.ask(&page.ask).map_or("", |ask| ask.title.as_str()));
             let why = reason(&page.reason);
-            div().text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(if title.is_empty() { why } else { format!("{title}: {why}") })
-        });
-        let number = |label: &str, value: String| div().flex().justify_end().gap(px(4.)).child(tr(label)).child(div().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value));
-        div().flex().flex_wrap().items_center().gap_x(px(20.)).gap_y(px(12.)).px(px(18.)).py(px(14.)).rounded(px(14.)).border_1()
-            .border_color(if first { theme::accent().opacity(0.5) } else { theme::settings_card_border() })
-            .bg(theme::settings_card())
-            .when(first, |el| el.bg(theme::accent().opacity(0.08)))
-            .child(div().w(px(44.)).flex_shrink_0().text_center().text_size(px(30.)).font_weight(FontWeight::BOLD)
-                .text_color(if first { theme::accent_text() } else { theme::faint() }).child(if voted { result.position.to_string() } else { "—".to_owned() }))
-            .child(thumb)
-            .child(div().flex_1().min_w(px(220.)).flex().flex_col().gap(px(10.))
-                .child(div().flex().items_center().gap(px(10.)).child(chrome::provider_glyph(&result.competitor.harness, 30.))
-                    .child(div().flex_1().min_w_0().flex().flex_col()
-                        .child(div().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(name))
-                        .child(div().truncate().text_size(px(12.5)).text_color(theme::faint()).child(harness_label(&result.competitor.harness).to_owned()))))
-                .child(div().flex().flex_wrap().items_center().gap(px(5.)).children(dots)
-                    .child(div().when(voted, |el| el.ml(px(6.))).text_size(px(13.)).text_color(theme::muted()).child(tally(result))))
-                .children(missing))
-            .child(div().ml_auto().flex_shrink_0().flex().flex_col().gap(px(4.)).text_size(px(13.)).text_color(theme::muted())
-                .child(number("bench_duel_time", result.agent_s.map_or_else(|| "—".to_owned(), elapsed)))
-                .child(number("bench_duel_cost", spent(result))))
+            if title.is_empty() { why } else { format!("{title}: {why}") }
+        }).collect();
+        result_card(result, name, thumb, missing)
     }
 }
 
@@ -170,6 +160,7 @@ impl Hangar {
 mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
     use super::{headline, names, reason, spent, tally};
+    use super::super::super::result::usd;
     use crate::api::bench_duel::{Duel, DuelAgent, DuelResult, Stage};
 
     fn result(name: &str, position: u32, [wins, ties, losses]: [u32; 3]) -> DuelResult {
@@ -222,6 +213,6 @@ mod tests {
         assert_eq!(reason("algo_novo"), "algo_novo");
         assert_eq!(spent(&DuelResult::default()), "—");
         let partial = DuelResult { usd: Some(2.), usd_partial: true, ..Default::default() };
-        assert_eq!(spent(&partial), crate::i18n::tr("bench_cost_at_least").replace("{valor}", &super::usd(2.)));
+        assert_eq!(spent(&partial), crate::i18n::tr("bench_cost_at_least").replace("{valor}", &usd(2.)));
     }
 }

@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use crate::driver::{self, BenchEnv};
 use crate::estimate::{self, Past};
-use crate::record;
 use crate::report;
 use crate::start;
 use crate::suite::{Category, Competitor, Harness};
@@ -90,11 +89,8 @@ pub(crate) fn default_max_usd(total: f64) -> f64 {
 /// média, pelas rodadas de testes gravadas.
 fn measured_overhead(root: &Path) -> Option<f64> {
     let mut gaps = Vec::new();
-    for run_id in view::run_ids(root) {
+    for run_id in view::test_run_ids(root) {
         let dir = view::run_dir(root, &run_id);
-        if view::read_run(root, &run_id).is_ok_and(|run| record::is_duel(&run)) {
-            continue;
-        }
         let Ok(text) = std::fs::read_to_string(dir.join("events.jsonl")) else { continue };
         let mut ready: BTreeMap<String, f64> = BTreeMap::new();
         for event in text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
@@ -148,9 +144,9 @@ fn account_of(competitor: &Competitor, history: &[Past], current: &[Value]) -> O
 /// dos competidores daquela conta.
 fn points_per_usd(root: &Path, pricing: &Pricing) -> Vec<(String, f64, f64)> {
     let mut out = Vec::new();
-    for run_id in view::run_ids(root) {
+    for run_id in view::test_run_ids(root) {
         let Ok((run, execs, unreadable)) = report::load(&view::run_dir(root, &run_id)) else { continue };
-        if record::is_duel(&run) || run["quota"]["start"].is_null() || run["quota"]["end"].is_null() {
+        if run["quota"]["start"].is_null() || run["quota"]["end"].is_null() {
             continue;
         }
         let board = report::build(&run_id, &run, &execs, unreadable, pricing);
@@ -384,7 +380,7 @@ mod tests {
         history(&root, &crate::cli::canonical(&request.suite).unwrap());
         assert_ne!(estimate(&root, &request, &pricing, quotas(30.0)).unwrap(), before, "como rodada de testes, pesaria");
         let file = view::run_dir(&root, "antiga").join("run.json");
-        let mut run = record::read_run_value(&file).unwrap();
+        let mut run = crate::record::read_run_value(&file).unwrap();
         run["kind"] = json!(crate::duel::KIND);
         std::fs::write(&file, run.to_string()).unwrap();
         assert_eq!(estimate(&root, &request, &pricing, quotas(30.0)).unwrap(), before);

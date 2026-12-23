@@ -8,14 +8,22 @@ mod result;
 mod vote;
 pub(super) use new::ask_title;
 
+/// As peças da votação e do resultado com dados simples, para a animação da novidade desenhar as mesmas.
+pub(crate) mod view {
+    pub(crate) use super::{choice_button, thumb_frame};
+    pub(crate) use super::result::result_card;
+    pub(crate) use super::vote::side_card;
+}
+
 use super::*;
 use super::super::page_kit::{ICON_CHECK, glide, seg, seg_option, svg_icon};
 use super::live::elapsed;
-use super::result::{Agents, bench_card, fill, usd};
+use super::result::{Agents, bench_card, cost_text, fill};
 use crate::api::bench::{Competitor, RunState};
 use crate::api::bench_duel::{Ask, Asks, Choice, Duel, DuelChoice, DuelMark, DuelResult, DuelSummary, MATCHES_PER_ASK, OWN_ASK, Ranking, Refusal, SIDES, Stage};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use serde_json::json;
+use std::rc::Rc;
 
 /// Altura dos botões do voto.
 const CHOICE_HEIGHT: f32 = 54.;
@@ -48,7 +56,7 @@ pub(super) struct DuelUi {
     asks_for: Option<u64>,
     own: Option<(Entity<TextareaState>, Subscription)>,
     start: Remote<()>,
-    duel: Remote<Duel>,
+    duel: Remote<Rc<Duel>>,
     duel_for: Option<String>,
     /// A última gravação de votos que o servidor avisou, e a revisão dela que já motivou uma leitura.
     heard: Option<DuelMark>,
@@ -57,8 +65,6 @@ pub(super) struct DuelUi {
     action: Remote<()>,
     ranking: Remote<Ranking>,
     ranking_for: Option<u64>,
-    /// Duelos cujos nomes esta tela já mostrou: votar de novo não é mais às cegas, e a tela diz.
-    seen_names: HashSet<String>,
     vote: vote::VoteUi,
     thumbs: HashMap<String, Thumb>,
 }
@@ -75,7 +81,6 @@ impl DuelUi {
         self.asks.reset();
         self.start.reset();
         self.ranking.reset();
-        self.seen_names.clear();
     }
 
     pub(super) fn ready_asks(&self) -> &[Ask] { self.asks.ok().map_or(&[], |asks| asks.asks.as_slice()) }
@@ -91,7 +96,7 @@ impl DuelUi {
     }
 
     /// O duelo aberto, quando a resposta que chegou é dele.
-    fn shown(&self) -> Option<&Duel> { self.duel.ok().filter(|duel| Some(&duel.run_id) == self.open.as_ref()) }
+    fn shown(&self) -> Option<&Rc<Duel>> { self.duel.ok().filter(|duel| Some(&duel.run_id) == self.open.as_ref()) }
 
     /// O servidor avisou uma gravação de votos; `true` quando é notícia.
     pub(super) fn heard(&mut self, mark: DuelMark) -> bool {
@@ -129,20 +134,14 @@ impl DuelUi {
                 if !self.action.loading { self.action.set(Err(error)); }
             }
             Ok(duel) if self.shown().is_some_and(|shown| shown.revision > duel.revision) => if seq == self.duel.seq { self.duel.loading = false; },
-            result => if self.duel.finish(seq, result) { self.note_names(); },
+            result => { self.duel.finish(seq, result.map(Rc::new)); }
         }
     }
 
     /// A votação que uma gravação devolveu. Uma mais velha que a mostrada não volta.
     fn adopt(&mut self, duel: Duel) {
         if Some(&duel.run_id) != self.open.as_ref() || self.shown().is_some_and(|shown| shown.revision > duel.revision) { return; }
-        self.duel.set(Ok(duel));
-        self.note_names();
-    }
-
-    fn note_names(&mut self) {
-        let named = self.shown().filter(|duel| duel.stage == Stage::Revealed).map(|duel| duel.run_id.clone());
-        self.seen_names.extend(named);
+        self.duel.set(Ok(Rc::new(duel)));
     }
 
     /// Uma recusa da votação: a de agora, quando veio junto, já vale; sem ela, a próxima leitura a traz. Devolve o aviso
@@ -158,11 +157,8 @@ impl DuelUi {
         notice
     }
 
-    fn action_error(&self) -> Option<String> { failed(&self.action) }
+    fn action_error(&self) -> Option<String> { self.action.failed() }
 }
-
-/// O erro de um pedido que já respondeu.
-fn failed<T>(remote: &Remote<T>) -> Option<String> { remote.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !remote.loading).cloned() }
 
 /// O texto de uma falha: o duelo que sumiu do servidor não é servidor antigo.
 fn duel_failure(error: &Failure) -> String {
@@ -180,7 +176,7 @@ pub(super) fn asks_count(n: usize) -> String { counted(n, "bench_duel_asks_one",
 fn note(text: String) -> Div { div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text) }
 
 /// O botão da votação, do tamanho de um alvo que se acerta sem olhar. `strong` é o claro; o Empate fica só com a borda.
-fn choice_button(id: &'static str, strong: bool, disabled: bool) -> Press {
+pub(crate) fn choice_button(id: &'static str, strong: bool, disabled: bool) -> Press {
     let (fill, ink, line, hover) = if strong { (theme::text(), theme::settings_card(), transparent_black(), theme::text().opacity(0.9)) }
         else { (transparent_black(), theme::text(), theme::border_strong(), theme::hover()) };
     Press::new(id).disabled(disabled).h(px(CHOICE_HEIGHT)).px(px(28.)).rounded(px(13.)).flex().items_center().justify_center().gap(px(10.))
@@ -188,6 +184,11 @@ fn choice_button(id: &'static str, strong: bool, disabled: bool) -> Press {
         .when(disabled, |el| el.opacity(0.5))
         .when(!disabled, |el| el.cursor_pointer().hover(move |s| s.bg(hover)).active(|s| s.opacity(0.8)))
         .focus_visible(|s| s.border_color(theme::accent_focus()))
+}
+
+/// A moldura da miniatura, na proporção de uma janela de computador.
+pub(crate) fn thumb_frame(width: f32) -> Div {
+    div().w(px(width)).h(px((width * 0.62).round())).flex_shrink_0().overflow_hidden().rounded(px(10.)).border_1().border_color(theme::border_strong())
 }
 
 /// Uma ação discreta, sublinhada.
@@ -227,7 +228,7 @@ impl PageUi {
         let ui = &self.duel;
         let Some(id) = &ui.open else { return match ui.view { View::New => Screen::New, View::Ranking => Screen::Ranking } };
         if let Some(run) = self.live.get(server).filter(|run| &run.run_id == id) { return Screen::Creating(run.clone()); }
-        let Some(duel) = ui.shown() else { return failed(&ui.duel).map_or(Screen::Loading, Screen::Failed) };
+        let Some(duel) = ui.shown() else { return ui.duel.failed().map_or(Screen::Loading, Screen::Failed) };
         match duel.stage {
             Stage::Voting if duel.next_match().is_some() => Screen::Voting,
             Stage::Voting | Stage::Counted => Screen::Counted,
@@ -326,7 +327,7 @@ impl Hangar {
         let bench = &self.settings_ui.bench;
         let known = bench.overview.ok().map(|o| o.duels.is_some());
         if known != Some(true) {
-            let body = match (known, failed(&bench.overview)) {
+            let body = match (known, bench.overview.failed()) {
                 (Some(_), _) => settings_alert_banner(theme::Alert::Warning, tr("bench_duel_old_server")).into_any_element(),
                 (None, Some(error)) => div().flex().flex_col().gap(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error))
                     .child(div().flex().child(self.bench_retry("bench-retry-duel-overview", cx))).into_any_element(),
@@ -375,7 +376,7 @@ impl Hangar {
         self.ensure_bench_run(&id, cx);
         let top = div().flex().flex_col().gap(px(16.)).child(self.duel_back(cx));
         let Some(detail) = self.bench_detail_for(&id).cloned() else {
-            return match failed(&self.settings_ui.bench.run) {
+            return match self.settings_ui.bench.run.failed() {
                 Some(error) => top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-duel-run", cx))),
                 None => top.child(note(tr("loading"))),
             }.into_any_element();
@@ -395,8 +396,8 @@ impl Hangar {
         self.settings_ui.bench.duel.thumbs.insert(page.clone(), Thumb::Loading);
         let id = page.clone();
         run_no_window(&self.runtime, async move {
-            let bytes = api.duel_shot(&run, &id, pane::DESKTOP as u32, pane::SHOT_SECONDS).await?;
-            // A miniatura mostra só o topo: a largura dela, em tela de densidade dupla, basta.
+            let bytes = api.duel_shot(&run, &id, pane::DESKTOP as u32, true, pane::SHOT_SECONDS).await?;
+            // A largura da miniatura em tela de densidade dupla basta.
             Ok(tokio::task::spawn_blocking(move || crate::media::decode(&bytes, 480, 8192, None)).await.ok().flatten())
         }, cx, move |this: &mut Self, result: Result<Option<Arc<RenderImage>>, Failure>, cx| {
             let thumbs = &mut this.settings_ui.bench.duel.thumbs;
@@ -413,8 +414,7 @@ impl Hangar {
 
     /// A miniatura de uma página, cortada no topo; sem imagem, o cartão com o nome ou a letra.
     fn duel_thumb(&mut self, page: Option<&str>, name: String, width: f32, cx: &mut Context<Self>) -> Div {
-        let height = (width * 0.62).round();
-        let frame = div().w(px(width)).h(px(height)).flex_shrink_0().overflow_hidden().rounded(px(10.)).border_1().border_color(theme::border_strong());
+        let frame = thumb_frame(width);
         let plain = |frame: Div, name: String, why: Option<String>| frame.bg(theme::inset()).flex().flex_col().items_center().justify_center().gap(px(6.)).px(px(12.))
             .child(div().max_w_full().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(name))
             .children(why.map(|why| div().text_size(px(11.5)).text_center().text_color(theme::faint()).whitespace_normal().child(why)));

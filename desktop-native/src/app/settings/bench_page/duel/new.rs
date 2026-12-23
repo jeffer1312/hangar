@@ -135,15 +135,17 @@ impl Hangar {
             self.load_bench_competitors(suite, cx);
         }
         let top = div().flex().flex_col().child(self.duel_views(window, cx)).children(self.duels_waiting(server, cx));
-        match self.settings_ui.bench.new_run.draft_unread() {
-            Some(Some(error)) => return top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().mt(px(16.)).flex().child(self.bench_retry("bench-retry-duel-draft", cx))).into_any_element(),
-            Some(None) => return top.child(note(tr("loading"))).into_any_element(),
-            None => {}
+        let draft = &self.settings_ui.bench.new_run.draft;
+        if draft.ok().is_none() {
+            return match draft.failed() {
+                Some(error) => top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().mt(px(16.)).flex().child(self.bench_retry("bench-retry-duel-draft", cx))),
+                None => top.child(note(tr("loading"))),
+            }.into_any_element();
         }
         // A escolha padrão sai das duas listas: mexer nela antes de chegarem gravaria menos agentes ou nenhum pedido.
         let bench = &self.settings_ui.bench;
         if bench.duel.asks.ok().is_none() || bench.new_run.competitors.ok().is_none() {
-            return match failed(&bench.duel.asks).or_else(|| failed(&bench.new_run.competitors)) {
+            return match bench.duel.asks.failed().or_else(|| bench.new_run.competitors.failed()) {
                 Some(error) => top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().mt(px(16.)).flex().child(self.bench_retry("bench-retry-duel-lists", cx))),
                 None => top.child(note(tr("loading"))),
             }.into_any_element();
@@ -185,7 +187,7 @@ impl Hangar {
     fn duel_choices(&self, choice: &DuelChoice, own: Entity<TextareaState>, cx: &mut Context<Self>) -> Div {
         let bench = &self.settings_ui.bench;
         // Uma releitura que falhou não tira a lista da tela, mas aparece.
-        let stale = failed(&bench.new_run.competitors).or_else(|| failed(&bench.duel.asks));
+        let stale = bench.new_run.competitors.failed().or_else(|| bench.duel.asks.failed());
         let retry = stale.is_some().then(|| div().flex().child(self.bench_retry("bench-retry-duel-lists", cx)));
         let own_on = choice.asks.iter().any(|id| id == OWN_ASK);
         let ready = bench.duel.ready_asks().iter().map(|ask| (ask.id.clone(), ask_title(&ask.id, &ask.title), ask_brief(ask)));
@@ -242,7 +244,7 @@ impl Hangar {
             .child(div().h(px(1.)).w_full().bg(theme::border()))
             .child(div().flex().flex_col().gap(px(3.))
                 .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_duel_then_vote"))).child(note(votes)))
-            .children(failed(&bench.duel.start).map(|e| settings_alert_banner(theme::Alert::Danger, e)))
+            .children(bench.duel.start.failed().map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .child(div().flex().flex_col().gap(px(8.)).child(button.w_full().h(px(42.)))
                 .child(div().w_full().text_size(px(12.)).text_center().whitespace_normal().text_color(if warn { theme::danger_text() } else { theme::faint() }).child(hint)))
     }
@@ -252,7 +254,7 @@ impl Hangar {
 fn ask_card(id: &str, on: bool, title: String, brief: String) -> Press {
     let accent = theme::accent();
     let (line, hover) = if on { (accent, accent) } else { (theme::border_strong(), theme::faint()) };
-    Press::new(SharedString::from(format!("bench-ask-{id}"))).selected(on).accessibility_label(title.clone())
+    Press::new(SharedString::from(format!("bench-ask-{id}"))).role(Role::CheckBox).aria_toggled(if on { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False }).accessibility_label(title.clone())
         .flex_1().min_w(px(250.)).flex().items_start().gap(px(12.)).px(px(14.)).py(px(13.)).rounded(px(12.)).border_1().border_color(line)
         .bg(if on { accent.opacity(0.08) } else { theme::settings_card() }).cursor_pointer()
         .hover(move |s| s.border_color(hover)).focus_visible(|s| s.border_color(theme::accent_focus()))

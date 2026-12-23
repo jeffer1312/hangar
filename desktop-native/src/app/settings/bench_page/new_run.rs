@@ -27,7 +27,7 @@ const DEFAULT_ASKS: usize = 5;
 /// O estado da aba; o que vale está no servidor, aqui fica a cópia da tela e as esperas.
 #[derive(Default)]
 pub(in crate::app) struct NewRunUi {
-    draft: Remote<Draft>,
+    pub(super) draft: Remote<Draft>,
     draft_for: Option<u64>,
     /// A escolha da tela; sem mudança daqui, a do rascunho.
     choice: Option<NewRunChoice>,
@@ -192,12 +192,6 @@ impl NewRunUi {
 
     /// O `request_id` do próximo duelo, já lido do servidor.
     pub(super) fn duel_request(&self) -> Option<&str> { self.draft.ok().map(|draft| draft.duel_request_id.as_str()).filter(|id| !id.is_empty()) }
-
-    /// Sem rascunho na tela: o erro da leitura, ou nada enquanto ela corre.
-    pub(super) fn draft_unread(&self) -> Option<Option<String>> {
-        if self.draft.ok().is_some() { return None; }
-        Some(self.draft.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !self.draft.loading).cloned())
-    }
 
     /// A última gravação falhou, em palavras.
     pub(super) fn save_failure(&self) -> Option<String> { self.save_error.clone().map(|e| tr("bench_new_save_failed").replace("{erro}", &e)) }
@@ -549,7 +543,7 @@ impl Hangar {
         let top = div().mt(px(22.)).flex().flex_col().gap(px(16.));
         let overview = self.bench_overview().cloned();
         let page = &self.settings_ui.bench.new_run;
-        if let Some(Some(error)) = page.draft_unread() {
+        if let Some(error) = page.draft.failed() {
             return top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-draft", cx))).into_any_element();
         }
         // Antes da escolha salva: sem a visão geral, ela apareceria sem nome nem contagens.

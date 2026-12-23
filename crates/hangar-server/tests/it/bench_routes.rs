@@ -340,7 +340,7 @@ async fn a_layout_duel_is_created_voted_blind_revealed_and_ranked() {
 
     let base = format!("/api/bench/duels/{run_id}");
     let (status, duel) = f.call(Method::GET, &base, true, None).await;
-    assert_eq!((status, &duel["stage"], &duel["total"], &duel["results"]), (200, &json!("voting"), &json!(6), &Value::Null), "{duel}");
+    assert_eq!((status, &duel["stage"], &duel["total"], &duel["results"], &duel["again"]), (200, &json!("voting"), &json!(6), &Value::Null, &json!(false)), "{duel}");
     assert!(!duel.to_string().contains("demo-") && !duel.to_string().contains("demonstração"), "nada diz de quem é cada página: {duel}");
     let (status, hidden) = f.call(Method::GET, &format!("/api/bench/runs/{run_id}/execs/duel-pricing__demo-a"), true, None).await;
     assert_eq!((status, code(&hidden)), (409, &json!("bench_duel_blind")));
@@ -350,7 +350,9 @@ async fn a_layout_duel_is_created_voted_blind_revealed_and_ranked() {
     let header = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
     assert_eq!((header("content-type"), header("content-security-policy")), ("text/plain; charset=utf-8".to_owned(), "sandbox".to_owned()));
     assert!(response.text().await.unwrap().contains("<h1>Página de preços</h1>"));
-    assert_eq!(f.call(Method::GET, &format!("{base}/pages/{page}/shot?width=500"), true, None).await.0, 400);
+    for query in ["width=500", "width=390&top=1", "top=1"] {
+        assert_eq!(f.call(Method::GET, &format!("{base}/pages/{page}/shot?{query}"), true, None).await.0, 400, "{query}");
+    }
 
     let votes: Vec<String> = duel["matches"].as_array().unwrap().iter().map(|pair| format!("{base}/votes/{}", pair["id"].as_str().unwrap())).collect();
     let choice = |side: &str| json!({"choice": side});
@@ -374,6 +376,8 @@ async fn a_layout_duel_is_created_voted_blind_revealed_and_ranked() {
     assert_eq!((status, ranking["votes"].as_u64().is_some_and(|votes| votes > 0)), (200, true), "{ranking}");
     let (_, overview) = f.call(Method::GET, "/api/bench/overview", true, None).await;
     assert_eq!((&overview["runs"], &overview["duels"][0]["run_id"], &overview["duels"][0]["stage"]), (&json!([]), &json!(run_id), &json!("revealed")), "{overview}");
+    let (status, again) = f.call(Method::POST, &format!("{base}/restart"), true, Some(&json!({"revision": revealed["revision"]}))).await;
+    assert_eq!((status, &again["stage"], &again["voted"], &again["again"]), (200, &json!("voting"), &json!(0), &json!(true)), "{again}");
 }
 
 /// O Continuar aceita o teto novo; campo desconhecido é recusado antes de procurar a rodada, e sem corpo segue valendo.

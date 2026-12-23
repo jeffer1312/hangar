@@ -81,6 +81,11 @@ pub(super) fn fill(key: &str, pairs: &[(&str, &str)]) -> String {
     pairs.iter().fold(tr(key), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
 }
 
+/// Um gasto; com parte sem preço conhecido, o que se sabe é um mínimo.
+pub(super) fn cost_text(value: f64, partial: bool) -> String {
+    if partial { fill("bench_cost_at_least", &[("valor", &usd(value))]) } else { usd(value) }
+}
+
 /// "Opus 5.5 (alto)" e "Opus 5.5 (high, casa)" → "Opus 5.5": o esforço e a conta têm a linha deles no cartão.
 pub(super) fn strip_effort(name: &str) -> String {
     let Some((base, tail)) = name.trim().strip_suffix(')').and_then(|name| name.rsplit_once(" (")) else { return name.trim().to_owned() };
@@ -446,12 +451,12 @@ impl Hangar {
         let stopped = (run.state == RunState::Stopped).then(|| {
             let action = &self.settings_ui.bench.action;
             let failed = action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !action.loading).cloned();
-            let id = run.run_id.clone();
+            let (id, duel) = (run.run_id.clone(), run.is_duel());
             div().flex().flex_col().gap(px(10.))
                 .child(div().flex().flex_wrap().items_center().gap(px(12.))
                     .child(settings_alert_banner(theme::Alert::Warning, tr("bench_stopped_note").replace("{prontas}", &super::runs::ready(run.done, run.total))).flex_1().min_w(px(240.)))
                     .child(Button::new("bench-continue-stopped").outline().icon(IconName::Play).label(tr("bench_continue")).disabled(action.loading)
-                        .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_continue(id.clone(), None, window, cx)))))
+                        .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_continue(id.clone(), duel, None, window, cx)))))
                 .children(failed.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
         });
         let board = board(detail, &ids);

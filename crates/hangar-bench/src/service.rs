@@ -24,7 +24,7 @@ use crate::record::{self, RunLock};
 use crate::report;
 use crate::roster::{self, NewCompetitor, RosterError, VariantRequest};
 use crate::runner::{self, CapStop, Plan, Summary, Timing};
-use crate::standby::{AT_LIMIT, Control, Lifted, Paused};
+use crate::standby::{Control, Lifted, Paused};
 use crate::start::{self, Allocated, NewRun, Resumed, Selection, Setup};
 use crate::suite::Category;
 use crate::usage;
@@ -196,18 +196,36 @@ fn missing_count(root: &Path, run_id: &str, dropped: &[String]) -> Result<usize,
     Ok(view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).count())
 }
 
+/// O nome do competidor no `run.json`; sem ele, o id.
+fn competitor_name(run: &Value, id: &str) -> String {
+    let found = run["competitors"].as_array().into_iter().flatten().find(|competitor| competitor["id"] == id);
+    found.and_then(|competitor| competitor["name"].as_str()).unwrap_or(id).to_owned()
+}
+
+/// As sessões que não fecharam, para o motivo da rodada; nulo sem nenhuma. O nome da sessão diz também o pedido: no duelo
+/// vai o do agente, senão o motivo contaria de quem é a página que falta.
+fn unclosed_text(root: &Path, run_id: &str, sessions: &[String]) -> Option<String> {
+    if sessions.is_empty() {
+        return None;
+    }
+    let run = view::read_run(root, run_id).unwrap_or_default();
+    let planned = if record::is_duel(&run) { view::planned(&run) } else { Vec::new() };
+    let shown = sessions.iter().map(|session| {
+        // O servidor pode abrir com um final a mais no nome pedido; o nome de um agente pode ser o começo do de outro.
+        let exec = planned.iter().filter(|exec| session.starts_with(&exec.session)).max_by_key(|exec| exec.session.len());
+        exec.map_or_else(|| session.clone(), |exec| competitor_name(&run, &exec.competitor))
+    });
+    Some(format!("sessões que não fecharam: {}", shown.collect::<Vec<_>>().join(", ")))
+}
+
 /// Por que a rodada parou com execução faltando: quem não iniciou ou bateu no limite, pelo nome, ou o que ficou sem registro.
 fn unfinished_reason(root: &Path, run_id: &str, paused: &[Paused], missing: usize) -> String {
     let run = view::read_run(root, run_id).unwrap_or_default();
-    let name = |id: &str| {
-        let found = run["competitors"].as_array().into_iter().flatten().find(|competitor| competitor["id"] == id);
-        found.and_then(|competitor| competitor["name"].as_str()).unwrap_or(id).to_owned()
-    };
     let who: Vec<String> = paused
         .iter()
         .map(|paused| {
-            let name = name(&paused.competitor);
-            if paused.reason.starts_with(AT_LIMIT) { format!("{name} parou: {}", paused.reason) } else { format!("{name} não conseguiu iniciar ({})", paused.reason) }
+            let name = competitor_name(&run, &paused.competitor);
+            if paused.limited { format!("{name} parou: {}", paused.reason) } else { format!("{name} não conseguiu iniciar ({})", paused.reason) }
         })
         .collect();
     if who.is_empty() {
@@ -295,6 +313,31 @@ pub struct Finished {
 pub struct Feed {
     pub event: Value,
     pub finished: Option<Finished>,
+    /// O último duelo com votação gravada e a revisão dela.
+    pub duel: Option<(String, u64)>,
+}
+
+impl Feed {
+    /// Monta o evento de novo; `false` quando ele não muda.
+    fn compose(&mut self, active: Value, available: bool) -> bool {
+        let mut event = json!({
+            "active": active,
+            "finished": self.finished.as_ref().map(|finished| {
+                let mut end = json!({"run_id": finished.run_id, "state": finished.state});
+                if let Some(kind) = finished.kind {
+                    end["kind"] = kind.into();
+                }
+                end
+            }),
+            "available": available,
+        });
+        if let Some((run_id, revision)) = &self.duel {
+            event["duel"] = json!({"run_id": run_id, "revision": revision});
+        }
+        let changed = self.event != event;
+        self.event = event;
+        changed
+    }
 }
 
 /// Corpo do `POST /api/bench/runs`.
@@ -519,7 +562,7 @@ impl Service {
             active: Mutex::new(None),
             booted: AtomicBool::new(false),
             ends: AtomicU64::new(0),
-            feed: watch::channel(Feed { event: json!({"active": null, "finished": null, "available": false}), finished: None }).0,
+            feed: watch::channel(Feed { event: json!({"active": null, "finished": null, "available": false}), finished: None, duel: None }).0,
         };
         service.note_available();
         service
@@ -564,8 +607,8 @@ impl Service {
             if feed.event["available"] == available {
                 return false;
             }
-            feed.event["available"] = available.into();
-            true
+            let active = feed.event["active"].clone();
+            feed.compose(active, available)
         });
         available
     }
@@ -605,7 +648,11 @@ impl Service {
 
     /// A votação de um duelo mudou: o outro aparelho relê a partir da revisão.
     pub(crate) fn note_duel(&self, run_id: &str, revision: u64) {
-        self.feed.send_modify(|feed| feed.event["duel"] = json!({"run_id": run_id, "revision": revision}));
+        self.feed.send_modify(|feed| {
+            feed.duel = Some((run_id.to_owned(), revision));
+            let (active, available) = (feed.event["active"].clone(), feed.event["available"] == true);
+            feed.compose(active, available);
+        });
     }
 
     /// Publica o andamento; `finished` troca o último fim avisado.
@@ -620,25 +667,7 @@ impl Service {
             if let Some(finished) = finished {
                 feed.finished = Some(finished);
             }
-            let mut event = json!({
-                "active": active,
-                "finished": feed.finished.as_ref().map(|finished| {
-                    let mut end = json!({"run_id": finished.run_id, "state": finished.state});
-                    if let Some(kind) = finished.kind {
-                        end["kind"] = kind.into();
-                    }
-                    end
-                }),
-                "available": available,
-            });
-            if let Some(duel) = feed.event.get("duel") {
-                event["duel"] = duel.clone();
-            }
-            if feed.event == event && !changed_finish {
-                return false;
-            }
-            feed.event = event;
-            true
+            feed.compose(json!(active), available) || changed_finish
         });
     }
 
@@ -734,9 +763,9 @@ impl Service {
         }
         let me = self.clone();
         let reserved = tokio::task::spawn_blocking(move || {
-            let (run, selection, estimate) = select(&me)?;
+            let (run, mut selection, estimate) = select(&me)?;
             let work_root = me.work_root.clone().map_or_else(|| record::work_root(&me.root), Ok).map_err(ServiceError::Io)?;
-            let allocated = start::allocate(&me.root, &work_root, &run, &selection, &estimate).map_err(ServiceError::Io)?;
+            let allocated = start::allocate(&me.root, &work_root, &run, &mut selection, &estimate).map_err(ServiceError::Io)?;
             let run_id = allocated.paths.run_id.clone();
             let marked = write_state(&me.root, &run_id, &RunState { request_id: Some(request_id.clone()), ..RunState::default() })
                 .and_then(|()| write_active(&me.root, &run_id));
@@ -1036,8 +1065,10 @@ impl Service {
     async fn close_orphans(&self, run_id: &str, reason: String) -> String {
         let Some(launcher) = self.launcher.get().cloned() else { return reason };
         match launcher.close_orphans(self.root.clone(), run_id.to_owned()).await {
-            Ok(open) if open.is_empty() => reason,
-            Ok(open) => format!("{reason}; sessões que não fecharam: {}", open.join(", ")),
+            Ok(open) => match unclosed_text(&self.root, run_id, &open) {
+                Some(open) => format!("{reason}; {open}"),
+                None => reason,
+            },
             Err(error) => {
                 eprintln!("hangar-server bench: {run_id}: as sobras não fecharam: {error}");
                 reason
@@ -1046,16 +1077,14 @@ impl Service {
     }
 
     async fn ended(&self, run_id: &str, phase: Phase, error: Option<&str>) -> Finished {
-        let duel = view::read_run(&self.root, run_id).ok().filter(record::is_duel);
-        let headline = if phase == Phase::Done && duel.is_none() { self.headline(run_id).await } else { None };
-        // O nome da sessão diz a tarefa e o agente: no duelo o aviso contaria de quem é a página.
-        let error = error.map(|error| duel.as_ref().map_or_else(|| error.to_owned(), |run| view::blind_text(error, run)));
+        let duel = view::read_run(&self.root, run_id).is_ok_and(|run| record::is_duel(&run));
+        let headline = if phase == Phase::Done && !duel { self.headline(run_id).await } else { None };
         Finished {
             run_id: run_id.to_owned(),
             state: phase,
             headline,
-            error,
-            kind: duel.is_some().then_some(crate::duel::KIND),
+            error: error.map(str::to_owned),
+            kind: duel.then_some(crate::duel::KIND),
             serial: self.ends.fetch_add(1, Ordering::Relaxed) + 1,
         }
     }
@@ -1103,8 +1132,7 @@ impl Service {
             Kind::Cleanup => {
                 let error = match launcher.resume(setup, run_id.clone()).await {
                     // A que não fechou fica no motivo, como no Parar com a tarefa viva.
-                    Ok(resumed) if !resumed.leftovers.still_open.is_empty() => Some(format!("sessões que não fecharam: {}", resumed.leftovers.still_open.join(", "))),
-                    Ok(_) => None,
+                    Ok(resumed) => unclosed_text(&self.root, &run_id, &resumed.leftovers.still_open),
                     Err(message) => Some(self.close_orphans(&run_id, format!("a retomada que fecha as sobras falhou: {message}")).await),
                 };
                 return self.finish(&run_id, Phase::Stopped, error, None).await;
@@ -1148,7 +1176,7 @@ impl Service {
         let (phase, error, capped) = match outcome {
             Err(error) => (Phase::Interrupted, Some(format!("events.jsonl: {error}")), None),
             Ok(summary) => {
-                let left_open = (!summary.left_open.is_empty()).then(|| format!("sessões que não fecharam: {}", summary.left_open.join(", ")));
+                let left_open = unclosed_text(&self.root, &run_id, &summary.left_open);
                 let missing = missing_count(&self.root, &run_id, &control.board().dropped);
                 if summary.interrupted && stopped {
                     (Phase::Stopped, left_open, None)
@@ -1412,7 +1440,8 @@ impl Service {
     /// O rascunho com ids que nenhuma rodada usou: o giro que não gravou é refeito aqui.
     fn fresh_draft(&self) -> Result<draft::Draft, ServiceError> {
         let draft = self.drafts.get().map_err(ServiceError::Io)?;
-        let used: Vec<String> = [draft.request_id.clone(), draft.duel_request_id.clone()].into_iter().filter(|id| self.find_request(id).is_some()).collect();
+        let taken: BTreeSet<String> = view::run_ids(&self.root).iter().filter_map(|run_id| read_state(&self.root, run_id)?.request_id).collect();
+        let used: Vec<String> = [draft.request_id.clone(), draft.duel_request_id.clone()].into_iter().filter(|id| taken.contains(id)).collect();
         if used.is_empty() {
             return Ok(draft);
         }
@@ -2626,15 +2655,34 @@ mod tests {
         finished(&service, &run_id, Phase::Done).await;
     }
 
+    /// O nome da sessão diz o pedido e o agente: no duelo o motivo leva só o agente, também quando o id dele é o começo do
+    /// de outro e quando o servidor pôs um final no nome.
+    #[test]
+    fn sessions_left_open_in_a_duel_are_told_by_the_agent_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = view::run_dir(dir.path(), "r1").join("run.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut run = json!({"format": crate::suite::FORMAT, "run_id": "r1", "cases": ["TOY"], "competitors": [{"id": "cc", "name": "Curto"}, {"id": "cc-max", "name": "Longo"}]});
+        let open = [format!("{}-2", record::session_name("r1", "TOY", "cc-max", None)), record::session_name("r1", "TOY", "cc", None)];
+        std::fs::write(&file, run.to_string()).unwrap();
+        let text = unclosed_text(dir.path(), "r1", &open).unwrap();
+        assert!(open.iter().all(|session| text.contains(session.as_str())), "a rodada de testes diz a sessão: {text}");
+        run["kind"] = json!(crate::duel::KIND);
+        std::fs::write(&file, run.to_string()).unwrap();
+        let text = unclosed_text(dir.path(), "r1", &open).unwrap();
+        assert!(text.ends_with("Longo, Curto") && !text.contains("TOY"), "{text}");
+        assert_eq!(unclosed_text(dir.path(), "r1", &[]), None);
+    }
+
     /// A queda antes do `prepare`: a retomada completa o `run.json` com o que a conferência da máquina grava.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_resume_of_a_run_cut_before_prepare_completes_the_run_file() {
         let bed = bed(&[("a", "solve")]);
         let service = bed.service();
         let run = service.new_run(bed.request("r", &["a"])).unwrap();
-        let selection = start::select(&bed.root(), &run).unwrap();
+        let mut selection = start::select(&bed.root(), &run).unwrap();
         let estimate = start::estimate_of(&bed.root(), &selection, 1, &service.pricing());
-        let allocated = start::allocate(&bed.root(), &bed.toy.root.path().join("work"), &run, &selection, &estimate).unwrap();
+        let allocated = start::allocate(&bed.root(), &bed.toy.root.path().join("work"), &run, &mut selection, &estimate).unwrap();
         let run_id = allocated.paths.run_id.clone();
         write_state(&bed.root(), &run_id, &RunState::default()).unwrap();
         write_active(&bed.root(), &run_id).unwrap();

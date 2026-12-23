@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use super::asks::{self, OWN_MAX_CHARS};
 use super::ballot::Choice;
 use super::{DuelRequest, Refusal, ranking, shot};
-use crate::http::{body, error, query_param, read};
-use crate::service::{Service, ServiceError};
+use crate::http::{body, error, on_disk, query_param, read};
+use crate::service::Service;
 
 /// Corpo do `PUT votes/{match_id}`.
 #[derive(Deserialize)]
@@ -74,15 +74,15 @@ pub(crate) async fn reply(service: &Arc<Service>, method: Method, segments: &[&s
         }
         (Method::GET, [run_id, "pages", page_id]) => {
             let (service, run_id, page_id) = (service.clone(), (*run_id).to_owned(), (*page_id).to_owned());
-            match tokio::task::spawn_blocking(move || service.duel_html(&run_id, &page_id)).await {
-                Ok(Ok(html)) => page_reply(html),
-                Ok(Err(failure)) => error(&failure),
-                Err(join) => error(&ServiceError::Io(join.to_string())),
+            match on_disk(move || service.duel_html(&run_id, &page_id)).await {
+                Ok(html) => page_reply(html),
+                Err(failure) => error(&failure),
             }
         }
         (Method::GET, [run_id, "pages", page_id, "shot"]) => {
-            let width = query_param(request.uri().query(), "width");
-            match shot::png(service, run_id, page_id, width.as_deref(), chrome::find).await {
+            let query = request.uri().query();
+            let (width, top) = (query_param(query, "width"), query_param(query, "top"));
+            match shot::png(service, run_id, page_id, width.as_deref(), top.as_deref(), chrome::find).await {
                 Ok(png) => shot_reply(png),
                 Err(failure) => error(&failure),
             }
@@ -132,6 +132,7 @@ mod tests {
 
     use super::*;
     use crate::duel::store::fixture::{Disk, secret_agents};
+    use crate::service::ServiceError;
 
     async fn ask(service: &Arc<Service>, method: Method, segments: &[&str], body: &str) -> (StatusCode, Value) {
         let request = Request::builder().body(Body::from(body.to_owned())).unwrap();
@@ -170,7 +171,7 @@ mod tests {
         let service = disk.service();
         let refusal = |answer: (StatusCode, Value)| (answer.0.as_u16(), answer.1["detail"]["code"].as_str().unwrap_or_default().to_owned());
         let (status, duel) = ask(&service, Method::GET, &["r1"], "").await;
-        assert_eq!((status, &duel["total"]), (StatusCode::OK, &json!(3)));
+        assert_eq!((status, &duel["total"], &duel["again"]), (StatusCode::OK, &json!(3), &json!(false)));
         let ids: Vec<&str> = duel["matches"].as_array().unwrap().iter().map(|pair| pair["id"].as_str().unwrap()).collect();
         let (first, second) = (["r1", "votes", ids[0]], ["r1", "votes", ids[1]]);
 
@@ -222,7 +223,7 @@ mod tests {
         assert_eq!((status, &ranking["votes"]), (StatusCode::OK, &json!(3)));
         let restart = json!({"revision": revealed["revision"]}).to_string();
         let (status, again) = ask(&service, Method::POST, &["r1", "restart"], &restart).await;
-        assert_eq!((status, &again["stage"], &again["voted"]), (StatusCode::OK, &json!("voting"), &json!(0)));
+        assert_eq!((status, &again["stage"], &again["voted"], &again["again"]), (StatusCode::OK, &json!("voting"), &json!(0), &json!(true)));
     }
 
     /// O HTML do agente sai como texto isolado, e o print guardado sai como imagem.
@@ -232,7 +233,9 @@ mod tests {
         disk.duel("r1", 1.0, "done", &["duel-sales"], &secret_agents(), &[]);
         let service = disk.service();
         let page = service.duel("r1").unwrap()["asks"][0]["pages"][0].as_str().unwrap().to_owned();
-        std::fs::write(service.duel_page_dir("r1", &page).unwrap().join("shot-390.png"), b"imagem").unwrap();
+        let dir = service.duel_page_dir("r1", &page).unwrap();
+        std::fs::write(dir.join("shot-390.png"), b"imagem").unwrap();
+        std::fs::write(dir.join("shot-1280-top.png"), b"topo").unwrap();
         let get = async |segments: &[&str], uri: &str| {
             let response = reply(&service, Method::GET, segments, Request::builder().uri(uri).body(Body::empty()).unwrap()).await;
             let headers = [header::CONTENT_TYPE, header::CONTENT_SECURITY_POLICY, header::X_CONTENT_TYPE_OPTIONS, header::CACHE_CONTROL]
@@ -248,6 +251,8 @@ mod tests {
         let (headers, png) = get(&["r1", "pages", page, "shot"], "/?width=390").await;
         assert_eq!(headers, ["image/png", "", "nosniff", "private, max-age=31536000, immutable"]);
         assert_eq!(&png[..], b"imagem");
+        let (_, top) = get(&["r1", "pages", page, "shot"], "/?width=1280&top=1").await;
+        assert_eq!(&top[..], b"topo");
     }
 
     #[tokio::test]

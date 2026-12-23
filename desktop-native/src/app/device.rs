@@ -29,6 +29,8 @@ impl<T> Remote<T> {
         true
     }
     pub(super) fn ok(&self) -> Option<&T> { self.value.as_ref()?.as_ref().ok() }
+    /// O erro do último pedido; enquanto outro corre, nenhum.
+    pub(super) fn failed(&self) -> Option<String> { self.value.as_ref()?.as_ref().err().filter(|_| !self.loading).cloned() }
     /// Valor que chegou por outro caminho e é mais novo que qualquer pedido em voo: esse pedido passa a ser descartado.
     pub(super) fn set(&mut self, value: Result<T, String>) { self.seq += 1; (self.loading, self.value) = (false, Some(value)); }
     /// Volta ao vazio sem reusar o número: a resposta do pedido em voo passa a ser descartada.

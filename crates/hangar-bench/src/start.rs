@@ -244,20 +244,22 @@ pub(crate) struct Allocated {
 }
 
 /// Reserva a rodada sem esperar nada de fora: quem pede recebe o id na hora, e a queda logo depois já deixa um
-/// `run.json` que a retomada lê.
-pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &Selection, estimate: &Estimate) -> Result<Allocated, String> {
+/// `run.json` que a retomada lê. A suíte do duelo passa a ser a pasta da rodada, que só agora tem id.
+pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &mut Selection, estimate: &Estimate) -> Result<Allocated, String> {
     let mut run_id = record::new_run_id();
     while root.join("runs").join(&run_id).exists() {
         run_id = record::new_run_id();
     }
     let paths = RunPaths { root: root.to_owned(), run_id: run_id.clone(), work_root: work_root.to_owned() };
     let lock = RunLock::acquire(&paths.run_dir())?;
-    let suite_dir = if selection.duel.is_some() { paths.run_dir() } else { selection.suite.dir.clone() };
+    if selection.duel.is_some() {
+        selection.suite.dir = paths.run_dir();
+    }
     let run_file = RunFile {
         format: FORMAT,
         run_id,
         created_ts: record::now_ts(),
-        suite: SuiteInfo { path: suite_dir.to_string_lossy().into_owned(), commit: None, dirty: false },
+        suite: SuiteInfo { path: selection.suite.dir.to_string_lossy().into_owned(), commit: None, dirty: false },
         cases: selection.cases.iter().map(|case| case.id.clone()).collect(),
         competitors: selection.competitors.iter().map(record::competitor_snapshot).collect(),
         env: run.env.name(),
@@ -286,20 +288,19 @@ fn unprobed() -> RunIsolation {
 }
 
 /// Confere a suíte e a máquina, completa o `run.json` e monta o plano.
-pub(crate) async fn prepare(setup: &Setup, allocated: Allocated, mut selection: Selection, run: &NewRun) -> Result<(Arc<Plan>, RunLock), String> {
+pub(crate) async fn prepare(setup: &Setup, allocated: Allocated, selection: Selection, run: &NewRun) -> Result<(Arc<Plan>, RunLock), String> {
     let Allocated { paths, lock, mut run_file } = allocated;
     let (commit, dirty) = if selection.duel.is_some() {
-        selection.suite.dir = paths.run_dir();
         (None, false)
     } else {
-        runner::suite_commit(&selection.suite.dir).await
+        let (commit, dirty) = runner::suite_commit(&selection.suite.dir).await;
+        match (&commit, dirty) {
+            (None, _) => eprintln!("hangar-server bench: aviso: a suíte não está num repositório git; o run.json fica sem o commit dela"),
+            (Some(_), true) => eprintln!("hangar-server bench: aviso: a suíte tem mudança fora do commit; o run.json marca dirty"),
+            (Some(_), false) => {}
+        }
+        (commit, dirty)
     };
-    match (&commit, dirty) {
-        _ if selection.duel.is_some() => {}
-        (None, _) => eprintln!("hangar-server bench: aviso: a suíte não está num repositório git; o run.json fica sem o commit dela"),
-        (Some(_), true) => eprintln!("hangar-server bench: aviso: a suíte tem mudança fora do commit; o run.json marca dirty"),
-        _ => {}
-    }
     let (versions, isolation) = if setup.probe {
         (runner::cli_versions(&runner::harnesses(&selection.competitors)).await, runner::isolation(&paths, &selection.suite.dir, &selection.repos).await)
     } else {
@@ -355,18 +356,14 @@ pub(crate) async fn resume<D: Driver>(
     // A rodada continua na raiz em que começou; a gravada antes do campo ganha a de agora.
     let work_root = saved.work_root.clone().map_or_else(|| record::work_root(&root), Ok).map_err(|message| format!("raiz das cópias: {message}"))?;
     let paths = RunPaths { root, run_id: run_id.to_owned(), work_root };
-    let (suite, cases) = if let Some(asks) = &saved.duel {
-        (duel::suite_in(paths.run_dir()), asks.iter().map(asks::case_of).collect())
+    let (suite, cases, repos) = if let Some(asks) = &saved.duel {
+        (duel::suite_in(paths.run_dir()), asks.iter().map(asks::case_of).collect(), Vec::new())
     } else {
         let suite = Suite::load(&saved.suite_path).map_err(|error| error.to_string())?;
         let cases = load_cases(&suite, &saved.cases)?;
-        (suite, cases)
-    };
-    let repos = if saved.duel.is_some() {
-        Vec::new()
-    } else {
-        let (root, dir, saved, extra, cases) = (paths.root.clone(), suite.dir.clone(), saved.repos.clone(), extra_repos.to_vec(), cases.clone());
-        tokio::task::spawn_blocking(move || resume_repos(&root, &dir, &saved, &extra, &cases)).await.map_err(|error| error.to_string())??
+        let (root, dir, saved, extra, wanted) = (paths.root.clone(), suite.dir.clone(), saved.repos.clone(), extra_repos.to_vec(), cases.clone());
+        let repos = tokio::task::spawn_blocking(move || resume_repos(&root, &dir, &saved, &extra, &wanted)).await.map_err(|error| error.to_string())??;
+        (suite, cases, repos)
     };
     let env = driver::parse_env(&saved.env).ok_or_else(|| format!("run.json: env {:?} desconhecido", saved.env))?;
     // Antes de ler os eventos e de fechar qualquer sessão: outro processo na mesma rodada é recusado.

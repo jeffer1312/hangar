@@ -37,7 +37,7 @@ impl Hangar {
         let top = div().flex().flex_col().child(self.duel_views(window, cx)).child(section(tr("bench_duel_ranking_title"), Some(tr("bench_duel_ranking_sub"))));
         let remote = &self.settings_ui.bench.duel.ranking;
         let Some(ranking) = remote.ok() else {
-            return match failed(remote) {
+            return match remote.failed() {
                 Some(error) => top.child(div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error)))
                     .child(div().mt(px(16.)).flex().child(self.bench_retry("bench-retry-duel-ranking", cx))),
                 None => top.child(div().mt(px(16.)).child(note(tr("loading")))),

@@ -2,13 +2,15 @@ import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useFocusEffect } from 'expo-router';
-import { errorText } from '@hangar/core';
+import { errorText, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useSettingsColors } from '../config/colors';
+import { keptGet, keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
+import { haptic } from '../../ui/haptics';
 import type { Load } from './BenchParts';
 
-// Leitura e os estados dela nas telas da bancada: comparação e duelo.
+// Leitura, ação e os estados delas nas telas da bancada: comparação e duelo.
 type LoadOptions = { refresh?: string; failure?: (e: unknown) => string };
 
 /** Lê ao focar a tela e quando `key` (o que se lê) ou `refresh` (só reler) mudam; a resposta de uma leitura que já não é
@@ -33,6 +35,33 @@ export function useLoad<T>(read: (() => Promise<T>) | null, key: string, { refre
   useFocusEffect(useCallback(() => { run(); }, [key, refresh, run]));
   // Entre a troca da chave e a leitura nova, o dado da anterior não aparece.
   return [state.key === key ? state.load : { kind: 'loading' }, run];
+}
+
+export interface ActionState<A extends string> { busy: A | null; error: string | null }
+const IDLE = { busy: null, error: null };
+
+/** A ação em curso e o erro dela, guardados fora da tela. `reloadOn`: relê sempre no fim, ou só quando falhou. */
+export function useBenchAction<A extends string>(server: Server, field: string, reload: () => void,
+  { failure, reloadOn = 'always' }: { failure: (e: unknown) => string; reloadOn?: 'always' | 'error' },
+): [ActionState<A>, (name: A, work: () => Promise<void>) => Promise<void>] {
+  const key = useKeptPage('bench', serverScope(server))(field);
+  const [state] = useKept<ActionState<A>>(key, IDLE);
+  const run = async (name: A, work: () => Promise<void>) => {
+    if (keptGet<ActionState<A>>(key, IDLE).busy) return;
+    keptSet<ActionState<A>>(key, { busy: name, error: null });
+    let failed = false;
+    try {
+      await work();
+      keptSet<ActionState<A>>(key, IDLE);
+      haptic.success();
+    } catch (e) {
+      failed = true;
+      keptSet<ActionState<A>>(key, { busy: null, error: failure(e) });
+      haptic.error();
+    }
+    if (failed || reloadOn === 'always') reload();
+  };
+  return [state, run];
 }
 
 /** `flush`: dentro de um cartão, que já tem o recuo dele. */

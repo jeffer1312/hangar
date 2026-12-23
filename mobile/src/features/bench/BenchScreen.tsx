@@ -15,20 +15,19 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { Pagina } from '../config/Pagina';
 import { SectionCard } from '../config/SectionCard';
 import { useSettingsColors } from '../config/colors';
-import { keptGet, keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { Button } from '../config/WhatsAppParts';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
+import { TourAnchor } from '../tour/TourAnchor';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { readSessionSummary } from '../sessions/keptSummary';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { Sheet } from '../../ui/Sheet';
-import { haptic } from '../../ui/haptics';
 import { useNow } from '../../ui/useNow';
 import { useBenchFeed, useBenchFeedStale } from './benchFeed';
 import { AgentHead, agentDetail, DuelRow, GroupTitle, LiveCard, RunRow, Track } from './BenchParts';
-import { Notice, Status, useLoad } from './benchLoad';
+import { Notice, Status, useBenchAction, useLoad } from './benchLoad';
 import { BenchDuelView } from './DuelVote';
 import { DuelRanking } from './DuelRanking';
 
@@ -63,8 +62,6 @@ export function BenchRoute() {
 }
 
 type Action = 'stop' | 'retry' | 'drop';
-interface ActionState { busy: Action | null; error: string | null }
-const IDLE: ActionState = { busy: null, error: null };
 
 // O código do servidor que a tela sabe dizer; o resto sai com o texto que ele mandou.
 function actionFailure(e: unknown): string {
@@ -74,32 +71,12 @@ function actionFailure(e: unknown): string {
   return typeof envelope?.msg === 'string' && envelope.msg ? envelope.msg : errorText(e);
 }
 
-/** A ação em curso e o erro dela, guardados fora da tela; no fim relê, dê certo ou não. */
-function useBenchAction(server: Server, field: string, reload: () => void): [ActionState, (name: Action, work: () => Promise<void>) => Promise<void>] {
-  const key = useKeptPage('bench', serverScope(server))(field);
-  const [state] = useKept<ActionState>(key, IDLE);
-  const run = async (name: Action, work: () => Promise<void>) => {
-    if (keptGet(key, IDLE).busy) return;
-    keptSet<ActionState>(key, { busy: name, error: null });
-    try {
-      await work();
-      keptSet(key, IDLE);
-      haptic.success();
-    } catch (e) {
-      keptSet<ActionState>(key, { busy: null, error: actionFailure(e) });
-      haptic.error();
-    }
-    reload();
-  };
-  return [state, run];
-}
-
 function StopSheet({ duel, onConfirm, onClose }: { duel: boolean; onConfirm: () => void; onClose: () => void }) {
   const insets = useSafeAreaInsets();
   const c = useSettingsColors();
   return <Sheet open onDismiss={onClose}>
     <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
-      <Text accessibilityRole="header" style={[styles.strong, { color: c.text }]}>{duel ? m.bench_mobile_duel_stop_title() : m.bench_mobile_stop_title()}</Text>
+      <Text accessibilityRole="header" style={[styles.strong, { color: c.text }]}>{duel ? m.native_bench_duel_stop_title() : m.bench_mobile_stop_title()}</Text>
       <Text style={[styles.body, { color: c.muted }]}>{duel ? m.bench_mobile_duel_stop_body() : m.bench_mobile_stop_body()}</Text>
       <Button kind="danger" label={m.bench_mobile_stop()} onPress={onConfirm} />
       <Button kind="ghost" label={m.comum_cancelar()} onPress={onClose} />
@@ -109,7 +86,7 @@ function StopSheet({ duel, onConfirm, onClose }: { duel: boolean; onConfirm: () 
 
 function RunningCard({ server, run, execs, reload }: { server: Server; run: BenchRunSummary; execs?: BenchExec[]; reload: () => void }) {
   const [asking, setAsking] = useState(false);
-  const [state, act] = useBenchAction(server, `stop:${run.run_id}`, reload);
+  const [state, act] = useBenchAction<Action>(server, `stop:${run.run_id}`, reload, { failure: actionFailure });
   const stopping = run.state === 'stopping' || state.busy === 'stop';
   return <>
     <LiveCard run={run} execs={execs} footer={<>
@@ -123,13 +100,13 @@ function RunningCard({ server, run, execs, reload }: { server: Server; run: Benc
 
 function PausedCard({ server, run, paused, reload }: { server: Server; run: BenchRunSummary; paused: BenchPaused; reload: () => void }) {
   const c = useSettingsColors();
-  const [state, act] = useBenchAction(server, `paused:${run.run_id}:${paused.competitor}:${paused.since_ts ?? ''}`, reload);
+  const [state, act] = useBenchAction<Action>(server, `paused:${run.run_id}:${paused.competitor}:${paused.since_ts ?? ''}`, reload, { failure: actionFailure });
   // Sozinho não há com quem seguir.
   const others = run.competitors.length - run.dropped.length > 1;
   return <SectionCard icon="TriangleAlert" tone="danger" title={m.bench_mobile_paused_title({ nome: benchCompetitorName(run, paused.competitor) })}
     subtitle={paused.reason || undefined}>
     <View style={styles.card}>
-      <Text style={[styles.small, { color: c.muted }]}>{run.kind === 'duel' ? m.bench_mobile_duel_paused_note() : m.bench_mobile_paused_note()}</Text>
+      <Text style={[styles.small, { color: c.muted }]}>{run.kind === 'duel' ? m.native_bench_duel_paused_note() : m.bench_mobile_paused_note()}</Text>
       {state.error ? <Notice text={state.error} error flush /> : null}
       {run.capped ? <Text style={[styles.small, { color: c.muted }]}>{m.bench_mobile_continue_desktop()}</Text>
         : <Button label={m.bench_mobile_retry()} loading={state.busy === 'retry'} disabled={state.busy === 'drop'}
@@ -188,10 +165,10 @@ export function BenchHome({ server }: { server: Server }) {
   // O fim de uma comparação muda a lista e as tarefas para revisar: relê tudo.
   const finishedKey = feed?.finished ? `${feed.finished.run_id}:${feed.finished.state}` : '';
   const key = `${server.id}|${server.baseUrl}`;
-  // Voto dado noutro aparelho: a contagem do duelo na lista muda.
+  const refresh = `${finishedKey}|${feed && !feed.active ? 'idle' : 'busy'}|${stale ? 'stale' : 'live'}`;
+  // Voto dado noutro aparelho muda a contagem do duelo na lista, e mais nada desta tela.
   const votes = feed?.duel ? `${feed.duel.run_id}:${feed.duel.revision}` : '';
-  const refresh = `${finishedKey}|${feed && !feed.active ? 'idle' : 'busy'}|${stale ? 'stale' : 'live'}|${votes}`;
-  const [overview, reload] = useLoad<BenchOverview>(() => getBenchOverview(server), key, { refresh, failure: overviewFailure });
+  const [overview, reload] = useLoad<BenchOverview>(() => getBenchOverview(server), key, { refresh: `${refresh}|${votes}`, failure: overviewFailure });
   const data = overview.kind === 'ok' ? overview.data : null;
   // O evento é mais novo que a leitura: quando chegou, é ele quem diz a rodada ativa.
   const active = feed ? feed.active : data?.active ?? null;
@@ -211,11 +188,11 @@ export function BenchHome({ server }: { server: Server }) {
   const open = (params: Record<string, string>) => router.push({ pathname: '/config/bench', params: { server: server.id, ...params } } as never);
   const duelGroup = duels ? <>
     <GroupTitle>{m.native_bench_tab_duel()}</GroupTitle>
-    <MachineGroup>
+    <TourAnchor id="bench-duel"><MachineGroup>
       {duels.map((d) => <DuelRow key={d.run_id} duel={d} stopped={data?.interrupted?.run_id === d.run_id ? data.interrupted : undefined}
         onPress={() => open({ view: 'duel', run: d.run_id })} />)}
       <MachineRow title={m.native_bench_duel_ranking()} onPress={() => open({ view: 'ranking' })} />
-    </MachineGroup>
+    </MachineGroup></TourAnchor>
     <MachineHelp>{m.bench_mobile_duel_desktop_only()}</MachineHelp>
   </> : <><GroupTitle>{m.native_bench_tab_duel()}</GroupTitle><MachineHelp>{m.bench_mobile_duel_old_server()}</MachineHelp></>;
   return <Status load={overview} retry={reload}>{() => {

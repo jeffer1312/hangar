@@ -1,16 +1,17 @@
 //! A votação às cegas: duas páginas do mesmo pedido, o voto por botão ou pelas teclas A, B e E, e o próximo duelo. O voto
 //! só conta quando o servidor confirma; a escolhida fica marcada um instante antes de a próxima dupla entrar.
 use super::*;
-use super::pane::{Changed, Pane, Source};
+use super::pane::{Changed, Pages, Pane, Source};
 
 /// Quanto tempo o voto aceito fica à vista antes da próxima dupla.
 const SHOWN_FOR: Duration = Duration::from_millis(420);
 
 #[derive(Default)]
 pub(super) struct VoteUi {
+    /// Com ela à vista, duas vagas de página viva estão tomadas.
     pair: Option<Pair>,
-    /// As duas vagas de página viva já estão tomadas.
-    pinned: bool,
+    /// O pedido da vez e o HTML já lido das páginas dele.
+    pages: (String, Pages),
     phone: bool,
     /// A página ampliada, no lugar das duas.
     solo: Option<Choice>,
@@ -20,7 +21,7 @@ pub(super) struct VoteUi {
     won: Option<Won>,
 }
 
-struct Pair { key: [String; 4], panes: [Entity<Pane>; 2], _changed: Vec<Subscription> }
+struct Pair { match_id: String, panes: [Entity<Pane>; 2], _changed: Vec<Subscription> }
 
 /// O voto aceito, à vista, e a votação que veio com ele.
 struct Won { seq: u64, choice: Choice, next: Duel }
@@ -69,40 +70,60 @@ pub(super) fn failed_notice(duel: &Duel) -> Option<String> {
     (n > 0).then(|| counted(n, "bench_duel_failed_one", "bench_duel_failed"))
 }
 
+/// O cartão de um lado do duelo: a letra, a ação e a página. `mark`: escolhida (acesa) ou preterida (apagada); sem voto,
+/// nenhuma das duas. `key` separa a transição de um duelo da do seguinte.
+pub(crate) fn side_card(key: &str, letter: &'static str, mark: Option<bool>, action: Option<AnyElement>, page: impl IntoElement, window: &mut Window, cx: &App) -> Div {
+    let mut level = |what: &str, on: bool| glide(SharedString::from(format!("bench-duel-{what}-{key}-{letter}")), if on { 1. } else { 0. }, motion::PAGE_TOGGLE, window, cx);
+    let (lit, dim) = (level("win", mark == Some(true)), level("lose", mark == Some(false)));
+    div().flex_1().min_w_0().flex().flex_col().overflow_hidden().rounded(px(16.)).border_1().bg(theme::settings_card())
+        .border_color(if mark == Some(true) { theme::success() } else { theme::border_strong() })
+        .when(lit > 0., |el| el.shadow(vec![BoxShadow { color: theme::success().opacity(lit), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2. * lit), inset: false }]))
+        .opacity(1. - 0.62 * dim)
+        .child(div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(9.)).border_b_1().border_color(theme::border())
+            .child(div().size(px(30.)).flex_shrink_0().rounded(px(9.)).bg(theme::text()).flex().items_center().justify_center()
+                .text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(theme::settings_card()).child(letter))
+            .child(div().flex_1())
+            .children(action))
+        .child(page)
+}
+
 impl Hangar {
     /// Os dois motores caem, e as vagas voltam para as páginas da conversa.
     pub(super) fn release_duel_panes(&mut self, cx: &mut Context<Self>) {
-        let vote = &mut self.settings_ui.bench.duel.vote;
-        if vote.pair.is_some() {
-            #[cfg(target_os = "linux")]
-            crate::browser::Engine::hold_pages_idle(cx);
-            vote.pair = None;
-        }
-        if std::mem::take(&mut vote.pinned) { for _ in 0..2 { self.pages.unpin(); } }
         #[cfg(not(target_os = "linux"))]
         let _ = cx;
+        let vote = &mut self.settings_ui.bench.duel.vote;
+        if vote.pair.is_none() { return; }
+        #[cfg(target_os = "linux")]
+        crate::browser::Engine::hold_pages_idle(cx);
+        (vote.pair, vote.pages) = (None, Default::default());
+        if self.pages.live() { for _ in 0..2 { self.pages.unpin(); } }
     }
 
     /// As duas páginas do duelo da vez, uma em cada painel.
     fn ensure_duel_panes(&mut self, duel: &Duel, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let pair = &duel.matches[ix];
-        let key = [duel.run_id.clone(), pair.id.clone(), pair.a.clone(), pair.b.clone()];
-        if self.settings_ui.bench.duel.vote.pair.as_ref().is_some_and(|shown| shown.key == key) { return; }
+        let shown = &self.settings_ui.bench.duel.vote.pair;
+        if shown.as_ref().is_some_and(|shown| shown.match_id == pair.id) { return; }
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        let first = shown.is_none();
         let live = self.pages.live();
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if live && !std::mem::replace(&mut self.settings_ui.bench.duel.vote.pinned, true) { for _ in 0..2 { self.pin_page_slot(cx); } }
+        if live && first { for _ in 0..2 { self.pin_page_slot(cx); } }
         let runtime = self.runtime.clone();
         let vote = &mut self.settings_ui.bench.duel.vote;
         // Ampliada, a outra não desenha e nunca ficaria pronta.
         vote.solo = None;
+        if vote.pages.0 != pair.ask { vote.pages = (pair.ask.clone(), Pages::default()); }
+        let pages = vote.pages.1.clone();
         let phone = vote.phone;
         let focus = vote.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         let panes = [(&pair.a, "bench_duel_page_a"), (&pair.b, "bench_duel_page_b")].map(|(page, label)| Pane::new(Source {
-            api: api.clone(), runtime: runtime.clone(), window: window.window_handle(), run: duel.run_id.clone(), page: page.clone(), label: tr(label), live, phone, back: focus.clone(),
+            api: api.clone(), runtime: runtime.clone(), window: window.window_handle(), run: duel.run_id.clone(), page: page.clone(), pages: pages.clone(), label: tr(label), live, phone, back: focus.clone(),
         }, window, cx));
         let changed = panes.iter().map(|pane| cx.subscribe(pane, |_, _, _: &Changed, cx| cx.notify())).collect();
-        self.settings_ui.bench.duel.vote.pair = Some(Pair { key, panes, _changed: changed });
+        self.settings_ui.bench.duel.vote.pair = Some(Pair { match_id: pair.id.clone(), panes, _changed: changed });
         // As teclas valem assim que a dupla entra, menos com a pessoa escrevendo noutro lugar.
         if self.search_focused(window, cx) || window.has_active_dialog(cx) { return; }
         window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -113,7 +134,7 @@ impl Hangar {
         let (Some(duel), Some(pair)) = (ui.shown(), &ui.vote.pair) else { return };
         let ready = [0, 1].map(|side| pair.panes[side].read(cx).ready());
         let Some(id) = duel.next_match().map(|ix| duel.matches[ix].id.clone()) else { return };
-        if !can_vote(ready, ui.action.loading || ui.vote.holding()) || pair.key[1] != id { return; }
+        if !can_vote(ready, ui.action.loading || ui.vote.holding()) || pair.match_id != id { return; }
         self.send_duel(reqwest::Method::PUT, vec!["votes".into(), id], Some(json!({"choice": choice})), cx, move |this, seq, answer, cx| {
             let still = cx.reduce_motion();
             let ui = &mut this.settings_ui.bench.duel;
@@ -154,23 +175,13 @@ impl Hangar {
         let vote = &self.settings_ui.bench.duel.vote;
         let (won, solo) = (vote.won.as_ref().map(|won| won.choice), vote.solo.is_some());
         // No empate as duas ganham o contorno.
-        let win = won.is_some_and(|choice| choice == side || choice == Choice::Tie);
+        let mark = won.map(|choice| choice == side || choice == Choice::Tie);
         let (letter, button) = if side == Choice::A { ("A", "bench-duel-enlarge-a") } else { ("B", "bench-duel-enlarge-b") };
-        let mut level = |what: &str, on: bool| glide(SharedString::from(format!("bench-duel-{what}-{id}-{letter}")), if on { 1. } else { 0. }, motion::PAGE_TOGGLE, window, cx);
-        let (lit, dim) = (level("win", win), level("lose", won.is_some() && !win));
-        div().flex_1().min_w_0().flex().flex_col().overflow_hidden().rounded(px(16.)).border_1().bg(theme::settings_card())
-            .border_color(if win { theme::success() } else { theme::border_strong() })
-            .when(lit > 0., |el| el.shadow(vec![BoxShadow { color: theme::success().opacity(lit), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2. * lit), inset: false }]))
-            .opacity(1. - 0.62 * dim)
-            .child(div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(9.)).border_b_1().border_color(theme::border())
-                .child(div().size(px(30.)).flex_shrink_0().rounded(px(9.)).bg(theme::text()).flex().items_center().justify_center()
-                    .text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(theme::settings_card()).child(letter))
-                .child(div().flex_1())
-                .child(press(button, Look::Plain).disabled(waiting && !solo).when(waiting && !solo, |el| el.opacity(0.5))
-                    .accessibility_label(if solo { tr("bench_duel_both") } else { fill("bench_duel_enlarge_page", &[("page", letter)]) })
-                    .child(tr(if solo { "bench_duel_both" } else { "bench_duel_enlarge" }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.enlarge_duel_page((!solo).then_some(side), cx)))))
-            .child(pane)
+        let enlarge = press(button, Look::Plain).disabled(waiting && !solo).when(waiting && !solo, |el| el.opacity(0.5))
+            .accessibility_label(if solo { tr("bench_duel_both") } else { fill("bench_duel_enlarge_page", &[("page", letter)]) })
+            .child(tr(if solo { "bench_duel_both" } else { "bench_duel_enlarge" }))
+            .on_click(cx.listener(move |this, _, _, cx| this.enlarge_duel_page((!solo).then_some(side), cx)));
+        side_card(id, letter, mark, Some(enlarge.into_any_element()), pane, window, cx)
     }
 
     pub(super) fn render_duel_voting(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -186,7 +197,7 @@ impl Hangar {
         let waiting = panes.iter().any(|pane| pane.read(cx).loading());
         let locked = !can_vote(ready, busy);
         let live = self.pages.live();
-        let seen = ui.seen_names.contains(&duel.run_id);
+        let seen = duel.again;
         let error = ui.action_error();
         let ask = duel.ask(&duel.matches[ix].ask).cloned().unwrap_or_default();
         let place = fill("bench_duel_place", &[("n", &(ix + 1).to_string()), ("total", &duel.matches.len().to_string())]);

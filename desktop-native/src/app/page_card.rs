@@ -374,6 +374,18 @@ pub(super) fn forward_key(engine: &Engine, k: &Keystroke, cx: &App) {
     }
 }
 
+/// Ponteiro para a página viva, em pontos a partir do canto dela. `pressed`: o botão desceu nela.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) fn forward_pointer(running: Option<&Running>, pressed: &mut bool, kind: Pointer, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) {
+    match kind {
+        Pointer::Down => *pressed = true,
+        // Soltura de um arrasto que não começou nesta página não é dela.
+        Pointer::Up if !std::mem::take(pressed) => return,
+        _ => {}
+    }
+    if let Some(running) = running { running.engine.pointer(kind, at, clicks, modifiers); }
+}
+
 /// Motor vivo da página e o laço que lê os eventos dele; caem juntos.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(super) struct Running {
@@ -385,6 +397,18 @@ pub(super) struct Running {
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 impl Running {
+    /// Quadro novo: vai para a textura (no Windows é aqui) e conta como visto só quando a janela desenhar, para o que chega
+    /// antes esperar e só o último ser decodificado. Devolve se é o primeiro e se a textura mudou.
+    pub(super) fn frame_arrived(&mut self, window: AnyWindowHandle, cx: &mut App) -> (bool, bool) {
+        let first = !std::mem::replace(&mut self.framed, true);
+        let replaced = self.engine.texture_replaced();
+        let engine = Rc::downgrade(&self.engine);
+        let _ = cx.update_window(window, move |_, window, _| {
+            window.on_next_frame(move |_, _| if let Some(engine) = engine.upgrade() { engine.frame_seen() });
+        });
+        (first, replaced)
+    }
+
     /// Diálogo do estado novo da página; o campo do `prompt` nasce com o texto sugerido e recebe o foco (sem campo, a
     /// caixa), para o Esc e a digitação chegarem nela. Devolve se mudou.
     pub(super) fn set_dialog(&mut self, dialog: Option<crate::browser::model::Dialog>, window: AnyWindowHandle, cx: &mut App) -> bool {
@@ -1032,15 +1056,9 @@ impl Hangar {
         match event {
             crate::browser::Event::Frame => {
                 let Some(running) = &mut view.running else { return };
-                let first = !std::mem::replace(&mut running.framed, true);
-                let replaced = running.engine.texture_replaced();
+                let (first, replaced) = running.frame_arrived(self.pages.window, cx);
                 // A página voltou a desenhar: a capa guardada ao estacionar não serve mais.
                 if first && let Some(cover) = view.last_frame.take() { cx.drop_image(cover, None); }
-                // Visto só quando a janela desenhar: quadro que chega antes espera, e só o último é decodificado.
-                let engine = Rc::downgrade(&running.engine);
-                let _ = cx.update_window(self.pages.window, move |_, window, _| {
-                    window.on_next_frame(move |_, _| if let Some(engine) = engine.upgrade() { engine.frame_seen() });
-                });
                 // Mesma textura, com o conteúdo novo: a cópia guardada da conversa já a pinta, basta a raiz redesenhar.
                 // Textura nova (primeiro quadro, outro tamanho) ou sem relógio na raiz: a conversa redesenha.
                 if first || replaced || !crate::motion::tick_root(cx) { self.redraw(panes::Area::Conversation, cx); }
@@ -1249,14 +1267,7 @@ impl Hangar {
     /// Os modificadores vão junto: Ctrl/Cmd+clique num link da página vai ao navegador do sistema, como no chat.
     fn page_pointer(&mut self, id: &str, kind: Pointer, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) {
         let Some(view) = self.pages.views.get_mut(id) else { return };
-        match kind {
-            Pointer::Down => view.pressed = true,
-            // Soltura de um arrasto que não começou nesta página não é dela.
-            Pointer::Up if !std::mem::take(&mut view.pressed) => return,
-            _ => {}
-        }
-        let origin = view.origin.get();
-        if let Some(engine) = self.page_engine(id) { engine.pointer(kind, at - origin, clicks, modifiers); }
+        forward_pointer(view.running.as_ref(), &mut view.pressed, kind, at - view.origin.get(), clicks, modifiers);
     }
 
     /// `row` é a linha da conversa que desenha o cartão; a pendente (evento `page`) passa a vista à do transcript.

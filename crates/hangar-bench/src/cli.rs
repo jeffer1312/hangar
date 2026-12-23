@@ -528,7 +528,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
     if parsed.suite.is_none() {
         return fail("falta --suite <dir>");
     }
-    let selection = match start::select(&root, &run) {
+    let mut selection = match start::select(&root, &run) {
         Ok(selection) => selection,
         Err(refusal) => return fail(&refusal.to_string()),
     };
@@ -544,7 +544,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         Err(message) => return fail(&message),
     };
     runtime.block_on(async move {
-        let allocated = match start::allocate(&root, &work_root, &run, &selection, &estimate) {
+        let allocated = match start::allocate(&root, &work_root, &run, &mut selection, &estimate) {
             Ok(allocated) => allocated,
             Err(message) => return fail(&message),
         };

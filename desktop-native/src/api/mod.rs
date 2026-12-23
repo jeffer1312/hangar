@@ -1253,8 +1253,11 @@ impl Api {
     }
 
     /// Arquivo inteiro do servidor (o diário), com o mesmo teto dos anexos.
-    pub async fn server_bytes(&self, path: &[&str], seconds: u64) -> Result<Vec<u8>, Failure> {
-        let r = self.client.get(self.server_target(&Method::GET, path, &[]).await).timeout(Duration::from_secs(seconds)).send_by(self).await
+    pub async fn server_bytes(&self, path: &[&str], seconds: u64) -> Result<Vec<u8>, Failure> { self.server_bytes_query(path, &[], seconds).await }
+
+    /// Como `server_bytes`, com parâmetros na URL.
+    pub async fn server_bytes_query(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Vec<u8>, Failure> {
+        let r = self.client.get(self.server_target(&Method::GET, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(false))?;
         Self::capped_bytes(self.checked(r, false).await?).await
     }

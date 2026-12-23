@@ -17,8 +17,8 @@ export function DuelRanking({ server }: { server: Server }) {
     { refresh: feed?.duel ? `${feed.duel.run_id}:${feed.duel.revision}` : '', failure: (e) => benchDuelFailure(e).text });
   return <Status load={load} retry={reload}>{(d) => <>{d.rows.length ? <>
     <View style={styles.head}>
-      <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.bench_mobile_duel_ranking_title()}</Text>
-      <Text style={[styles.body, { color: c.muted }]}>{m.bench_mobile_duel_ranking_sub()}</Text>
+      <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.native_bench_duel_ranking_title()}</Text>
+      <Text style={[styles.body, { color: c.muted }]}>{m.native_bench_duel_ranking_sub()}</Text>
     </View>
     <MachineGroup>{d.rows.map((r, i) => <View key={`${r.harness}|${r.engine ?? ''}|${r.model}|${r.effort ?? ''}|${i}`} style={[styles.row, { borderTopColor: c.border }]}>
       <View style={styles.line}>
@@ -30,9 +30,9 @@ export function DuelRanking({ server }: { server: Server }) {
       <Track value={r.pct / 100} color={c.accent} />
       <Text style={[styles.small, { color: c.muted }]}>{duelCount(r.duels)}</Text>
     </View>)}</MachineGroup>
-    <MachineHelp>{m.bench_mobile_duel_ranking_note()}</MachineHelp>
-  </> : <MachineHelp>{m.bench_mobile_duel_ranking_empty()}</MachineHelp>}
-    {d.unreadable ? <MachineHelp>{d.unreadable === 1 ? m.bench_mobile_duel_unreadable_one() : m.bench_mobile_duel_unreadable_many({ n: String(d.unreadable) })}</MachineHelp> : null}
+    <MachineHelp>{m.native_bench_duel_ranking_note()}</MachineHelp>
+  </> : <MachineHelp>{m.native_bench_duel_ranking_empty()}</MachineHelp>}
+    {d.unreadable ? <MachineHelp>{d.unreadable === 1 ? m.native_bench_duel_unreadable_one({ count: '1' }) : m.native_bench_duel_unreadable_many({ count: String(d.unreadable) })}</MachineHelp> : null}
   </>}</Status>;
 }
 

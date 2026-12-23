@@ -42,7 +42,7 @@ pub struct Rendered { pub heights: BTreeMap<u32, u32>, pub shot: Option<(u32, u3
 /// Desenho sem rede: o print recortado, ou o `error` que o próprio script devolveu; `blocked` conta as
 /// requisições recusadas.
 pub struct Offline { pub drawn: Result<Drawn, String>, pub blocked: u32 }
-/// PNG em escala 2 do recorte; `width`/`height` em px CSS.
+/// PNG do recorte, na escala de quem desenhou; `width`/`height` em px CSS.
 pub struct Drawn { pub png: Vec<u8>, pub width: u32, pub height: u32 }
 /// Lado máximo do recorte em px CSS: em escala 2 fica abaixo dos 16384 px por lado do Skia.
 pub const CLIP_MAX: u32 = 8192;
@@ -108,13 +108,13 @@ pub async fn render_with(bin: Option<PathBuf>, html: &str, jobs: &[Job], own_the
 /// Página sem rede nenhuma (`Fetch` recusa tudo): carrega o `html`, avalia `expression` (promessa que
 /// devolve `{clip:{x,y,width,height}}` ou `{error}`) e tira o PNG do recorte, com fundo transparente.
 pub async fn render_offline(bin: Option<PathBuf>, html: &str, width: u32, theme: Theme, expression: &str) -> Result<Offline, ChromeError> {
-    run(bin, |url| async move { offline(&url, html, (width, super::HEIGHT_MIN), theme, true, expression).await }).await
+    run(bin, |url| async move { offline(&url, html, (width, super::HEIGHT_MIN), 2, theme, true, expression).await }).await
 }
 
 /// O mesmo desenho sem rede de uma página inteira, como numa tela `(largura, altura)`: tema claro sobre o branco do
-/// navegador, e `100vh` mede a altura da tela.
-pub async fn render_screen(bin: Option<PathBuf>, html: &str, screen: (u32, u32), expression: &str) -> Result<Offline, ChromeError> {
-    run(bin, |url| async move { offline(&url, html, screen, Theme::Light, false, expression).await }).await
+/// navegador, e `100vh` mede a altura da tela. `scale`: px do PNG por px CSS.
+pub async fn render_screen(bin: Option<PathBuf>, html: &str, screen: (u32, u32), scale: u32, expression: &str) -> Result<Offline, ChromeError> {
+    run(bin, |url| async move { offline(&url, html, screen, scale, Theme::Light, false, expression).await }).await
 }
 
 /// Vaga, lançamento, prazo e encerramento comuns aos dois caminhos; `work` recebe a URL do CDP.
@@ -350,7 +350,7 @@ async fn drive(url: &str, html: &str, jobs: &[Job], own_theme: bool) -> Result<R
     Ok(Rendered { heights, shot: taken, console: cdp.console, unpainted })
 }
 
-async fn offline(url: &str, html: &str, (width, height): (u32, u32), theme: Theme, transparent: bool, expression: &str) -> Result<Offline, ChromeError> {
+async fn offline(url: &str, html: &str, (width, height): (u32, u32), scale: u32, theme: Theme, transparent: bool, expression: &str) -> Result<Offline, ChromeError> {
     let (mut cdp, session) = load(url, html, "*", transparent).await?;
     let s = Some(session.as_str());
     // Rede desligada antes do script de quem pede, também para o que o `Fetch` não intercepta (WebSocket).
@@ -360,7 +360,7 @@ async fn offline(url: &str, html: &str, (width, height): (u32, u32), theme: Them
         tracing::debug!(code = "page_chrome_offline_refused", "emulação de rede desligada recusada pelo navegador do servidor");
     }
     cdp.call(s, "Emulation.setEmulatedMedia", json!({"features": [{"name": "prefers-color-scheme", "value": theme.as_str()}]})).await?;
-    cdp.call(s, "Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": 2, "mobile": false})).await?;
+    cdp.call(s, "Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": scale, "mobile": false})).await?;
     let eval = cdp.call(s, "Runtime.evaluate", json!({"expression": expression, "awaitPromise": true, "returnByValue": true})).await?;
     if eval.get("exceptionDetails").is_some() { return Err(ChromeError::Failed("script do desenho falhou")); }
     let value = &eval["result"]["value"];

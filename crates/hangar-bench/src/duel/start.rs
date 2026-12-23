@@ -252,7 +252,8 @@ mod tests {
         let error = end.error.unwrap();
         assert!(error.starts_with("Agente d parou: a conta chegou ao limite de uso") && !error.contains("não conseguiu iniciar") && !error.contains("bench-"), "{error}");
         assert_eq!((bed.record(&run_id, "duel-sales__d"), bed.opens("d")), (None, 1), "não tenta de novo sozinho");
-        assert_eq!(service.overview()["interrupted"]["paused"][0]["competitor"], "d");
+        let paused = service.overview()["interrupted"]["paused"][0].clone();
+        assert_eq!((&paused["competitor"], &paused["limited"]), (&json!("d"), &json!(true)));
         service.drop_competitor(&run_id, "d").await.unwrap();
         finished(&service, &run_id, Phase::Done).await;
         let summary = service.run(&run_id).unwrap()["summary"].clone();

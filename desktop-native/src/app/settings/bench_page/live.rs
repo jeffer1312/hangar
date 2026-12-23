@@ -4,7 +4,7 @@
 use super::*;
 use super::duel::{ask_title, asks_count};
 use super::new_run::span;
-use super::result::{AGENT_WIDTH, Agent, Agents, POOR, all_cases, bench_card, fill, pct, points, table_width, task_cell, task_head, tasks, usd, when_at};
+use super::result::{AGENT_WIDTH, Agent, Agents, POOR, all_cases, bench_card, cost_text, fill, pct, points, table_width, task_cell, task_head, tasks, usd, when_at};
 use super::runs::ready;
 use crate::api::bench::{Exec, ExecState, Paused, RunDetail, RunState, RunSummary};
 
@@ -30,11 +30,8 @@ pub(super) fn time_left(run: &RunSummary, detail: &RunDetail, now: f64) -> Optio
     Some((queued * mean + working) / run.running.len() as f64)
 }
 
-/// O gasto até aqui; com parte sem preço conhecido, o que se sabe é um mínimo.
-fn spent_text(run: &RunSummary) -> String {
-    let known = usd(run.cost_usd);
-    if run.cost_partial { fill("bench_cost_at_least", &[("valor", &known)]) } else { known }
-}
+/// O gasto até aqui.
+fn spent_text(run: &RunSummary) -> String { cost_text(run.cost_usd, run.cost_partial) }
 
 /// O motivo como o servidor manda ("o programa não abriu"), em frase.
 pub(super) fn paused_reason(paused: &Paused) -> String {
@@ -118,13 +115,12 @@ impl Hangar {
         let page = &self.settings_ui.bench;
         let busy = page.action.loading;
         let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
-        let id = run.run_id.clone();
+        let (id, duel) = (run.run_id.clone(), run.is_duel());
         let stopping = run.state == RunState::Stopping;
         let stop = Button::new("bench-stop").danger().outline().icon(IconName::CircleStop).label(tr(if stopping { "bench_live_stopping_button" } else { "bench_stop" })).disabled(busy || stopping)
-            .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(id.clone(), window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(id.clone(), duel, window, cx)));
         let title = agents.0.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(" × ");
         // No duelo as páginas são às cegas e sem gasto nem prazo na tela: quem decide é o voto.
-        let duel = run.is_duel();
         let (suite, amount) = if duel { (String::new(), asks_count(run.cases as usize)) } else { (run.suite_name.clone(), tasks(run.cases)) };
         let meta = [suite, amount, tr("bench_live_started").replace("{quando}", &when_at(run.created_ts))].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
         let left = detail.filter(|_| !stopping).and_then(|d| time_left(run, d, now)).map(|s| fill("bench_live_left", &[("tempo", &span(s))]));
@@ -232,7 +228,7 @@ impl Hangar {
         let busy = page.action.loading;
         let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
         let cap_error = page.cap_error.clone().filter(|_| cap.is_some());
-        let (id, spent) = (run.run_id.clone(), run.cost_usd);
+        let (id, duel, spent) = (run.run_id.clone(), run.is_duel(), run.cost_usd);
         let typed = cap.clone();
         // O teto é lido no clique: digitar no campo não redesenha a página.
         let resume = Button::new("bench-continue").primary().icon(IconName::Play).label(tr("bench_continue")).disabled(busy)
@@ -243,10 +239,9 @@ impl Hangar {
                 }
                 max => {
                     this.settings_ui.bench.cap_error = None;
-                    this.ask_bench_continue(id.clone(), max.and_then(Result::ok), window, cx);
+                    this.ask_bench_continue(id.clone(), duel, max.and_then(Result::ok), window, cx);
                 }
             }));
-        let duel = run.is_duel();
         let reason = run.error.clone().unwrap_or_else(|| tr(match run.paused.is_empty() { true if duel => "bench_duel_halted_note", true => "bench_interrupted_note", false => "bench_interrupted_paused" }));
         let paused = self.bench_paused_alerts(run, agents, cx);
         let field = cap.map(|input| div().flex().flex_col().gap(px(6.))
