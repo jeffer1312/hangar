@@ -10390,6 +10390,28 @@ usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o
   desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.
 - **Risco aceito:** pelo pacman, a versão nova entra sem ter sido testada com o Hangar.
 
+## Mãe à espera com tudo parado (23/12/2026)
+
+Uma coordenadora passou 1 h parada: a filha terminou num turno aberto pelo aviso de build de um plugin, e o retorno tomou o aviso
+por pedido de outra pessoa. A resposta ficou na filha, sem aviso nem linha no diário.
+
+- **Aviso de plugin não é pedido** (`link_return::user_request`): o turno continua sendo do pedido anterior, e a resposta volta à mãe.
+  Turno que só registra espera começa com `[coord-interno]` (linha de abertura da filha) e não volta. No limite de 3 retornos em 10 min,
+  a resposta desses turnos espera a vaga em vez de ser descartada: a última é justamente a entrega.
+- **Resposta que não volta vai ao diário** (`rust.link_return_kept`, com o motivo).
+- **Vigia da mãe parada** (`groups/idle_parent.rs`, só com a "Nova coordenação"): um `[painel: espera]` quando a última resposta dela é
+  `[coord-interno]` ou `[coord-update]` e ela e todas as filhas estão paradas há 5 min. Uma vez por parada, até chegar outra mensagem.
+- **Quem diz que nada roda é o processo ou o motor, nunca o texto da sessão.** Com terminal, os comandos vivos do agente
+  (`shells_of`); sem terminal, `park_idle_s`. Em 109 avisos de um vigia que olhava só o estado, a maioria dos conferidos era filha esperando
+  subagente ou comando em segundo plano. Sem prova, não avisa: ficam de fora filha de outra máquina, Codex, Windows e
+  quem parou antes de o servidor subir, porque a lista de subagentes e tarefas não sobrevive a ele.
+- **MR ou PR vem do provedor** (`hangar_reviews::latest`, pela branch da pasta de cada sessão): aberto, a espera é legítima; com conflito
+  ou pipeline vermelha, avisa e diz qual; mesclado, "aguardo a revisão" só vale se a frase citar outro
+  número ou outra branch. Sem revisão na branch, sem login ou build de serviço
+  que o Hangar não lê, vale o que a sessão escreveu. É a última conferência, e com espera legítima só se repete em 5 min.
+- **Não avisa** com pergunta ou pedido ao dono aberto, nem com pedido que ele dispensou no X, limite de uso ou loop em curso.
+- **Não notifica o dono.** Se a mãe concluir que depende dele, chama `notify_owner`, que só marca a lista.
+
 ## A sessão chama o dono, e o Hangar sabe qual conversa está à vista (22/12/2026)
 
 Coordenadora que pedia algo em texto comum, sem a tool de pergunta, parava por horas sem o dono notar: a marca da
@@ -10403,6 +10425,8 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   assunto não quer a pergunta velha de volta: a descrição da tool manda a sessão não reabrir o que ele deixou para trás.
 - **O Hangar não escreve na sessão para saber se ela precisa do dono.** A conferência automática fazia isso e
   [saiu no mesmo dia](superado.md#conferência-automática-da-sessão-parada-22122026).
+  A única escrita automática por parada é o [aviso à mãe que ficou esperando](#mãe-à-espera-com-tudo-parado-23122026), que não
+  pergunta pelo dono nem relê pedidos antigos.
 - **O pedido não notifica.** `needs_you` e `done` só mexem na lista e na conversa: nada de push, aviso do sistema ou aviso no app.
   Nasceu notificando, e o dono mandou tirar no primeiro dia: a notificação ficava parada na tela e repetia o que a lista já mostrava.
   Opção de ligar e desligar foi feita e descartada por ele. O "Terminou" do fim do turno e, no celular, a pergunta com cartão seguem avisando

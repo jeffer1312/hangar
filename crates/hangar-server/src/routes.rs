@@ -593,6 +593,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.clone()));
     let _group_sweep = crate::groups::sweep::spawn(state.clone()).map(crate::AbortOnDrop);
     let _link_return = crate::groups::link_return::spawn(state.clone()).map(crate::AbortOnDrop);
+    let _idle_parent = crate::AbortOnDrop(crate::groups::idle_parent::spawn(state.clone()));
     let _child_hold = crate::AbortOnDrop(crate::groups::child_hold::spawn(state.clone()));
     let _notice_fixes = crate::AbortOnDrop(crate::notice_actions::spawn(state.clone()));
     let _work_review_watch = crate::AbortOnDrop(crate::work_review_watch::spawn(state.clone()));

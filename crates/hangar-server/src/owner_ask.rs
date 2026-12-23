@@ -278,6 +278,12 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
 /// A sessão espera o dono: opções em letras ou pedido aberto.
 pub(crate) fn waits_owner(row: &SessionRow) -> bool { row.awaiting_reply || row.owner_ask.is_some() }
 
+/// O dono dispensou o pedido que esta mesma resposta cobria. Sem conseguir ler, vale como dispensado: quem pergunta quer calar.
+pub(crate) fn dismissed(home: &Path, row: &SessionRow) -> bool {
+    let Some((sid, at)) = sid_of(row).zip(row.last_reply_at) else { return false };
+    with_store(home, |store| Ok(store.dismissed.get(&sid).is_some_and(|seen| same_time(*seen, at)))).unwrap_or(true)
+}
+
 /// A linha como o convidado a vê: o pedido é ao dono, e a resposta que ele cobria volta.
 pub(crate) fn hide(row: &mut SessionRow) {
     if let Some(ask) = row.owner_ask.take() { (row.last_reply, row.awaiting_reply) = ask.behind; }
