@@ -18,16 +18,24 @@ fn memory_recall_codex_requires_beta_and_a_session_key() {
 #[test]
 fn memory_recall_codex_trusts_only_its_session_commands_in_both_transports() {
     let key = "a".repeat(32);
-    for (windows, source) in [
-        (false, "/<session-flags>/config.toml"),
-        (true, r"C:\<session-flags>\config.toml"),
+    for (windows, source, hash) in [
+        (
+            false,
+            "/<session-flags>/config.toml",
+            "sha256:bf2f6d6be8e8ce3780495f0663e14dd0149b128827541bccc59a629d51153cab",
+        ),
+        (
+            true,
+            r"C:\<session-flags>\config.toml",
+            "sha256:dc3fcf3479eb555dc0c2135ffd4e1cab472d5aea34ed45f7f5c27b8fe77e6b32",
+        ),
     ] {
         let flags = overrides("/bin/hangar", &key, windows);
         let state = &flags["hooks.state"];
         assert_eq!(state.as_table().unwrap().len(), EVENTS.len());
         assert_eq!(
             state[format!("{source}:post_tool_use:0:0")]["trusted_hash"].as_str(),
-            Some("sha256:bf2f6d6be8e8ce3780495f0663e14dd0149b128827541bccc59a629d51153cab")
+            Some(hash)
         );
         let other = overrides("/bin/hangar", &"b".repeat(32), windows);
         for (event, label) in EVENTS {
@@ -45,10 +53,28 @@ fn memory_recall_codex_trusts_only_its_session_commands_in_both_transports() {
         assert_eq!(argv.len(), (EVENTS.len() + 1) * 2);
         assert!(!argv.iter().any(|arg| arg.contains(&key)), "argv");
     }
-    let with_spaces = overrides("'/pasta com espaço/hangar'", &key, false);
-    for (_, value) in with_spaces {
-        let via_cli = value.to_string().parse::<toml::Value>().unwrap();
-        assert_eq!(json!(via_cli), json!(value));
+    for (program, windows) in [
+        ("'/pasta com espaço/hangar'", false),
+        (r#""C:\pasta com espaço\hangar.exe""#, true),
+    ] {
+        for (_, value) in overrides(program, &key, windows) {
+            let via_cli = value.to_string().parse::<toml::Value>().unwrap();
+            assert_eq!(json!(via_cli), json!(value));
+        }
+    }
+}
+
+/// O Windows PowerShell 5.1 recusa `"exe" arg` sem `&` e o operador `||`.
+#[test]
+fn memory_recall_codex_windows_commands_are_powershell_5_1() {
+    let flags = overrides(r#""C:\h\hangar.exe""#, &"a".repeat(32), true);
+    for (event, _) in EVENTS {
+        let group = json!(&flags[&format!("hooks.{event}")]);
+        let command = group[0]["hooks"][0]["command"].as_str().unwrap();
+        assert!(command.starts_with(r#"& "C:\h\hangar.exe" codex-recall-hook "#), "{command}");
+        assert!(!command.contains("||"), "{command}");
+        assert!(command.ends_with("; exit 0"), "{command}");
+        assert_eq!(command.contains("$?"), event == "UserPromptSubmit", "{command}");
     }
 }
 

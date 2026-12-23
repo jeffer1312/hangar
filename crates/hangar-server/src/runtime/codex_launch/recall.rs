@@ -8,6 +8,7 @@ use toml::Table;
 
 pub const MODE: &str = "codex-recall-hook";
 pub(crate) const MARKERS: &str = ".hangar-recall";
+const FAILURE: &str = "Hangar: falha no hook de contexto";
 const EVENTS: [(&str, &str); 5] = [
     ("SessionStart", "session_start"),
     ("UserPromptSubmit", "user_prompt_submit"),
@@ -67,7 +68,8 @@ pub(crate) fn flags(key: &str) -> Table {
         return Table::new();
     };
     let program = if cfg!(windows) {
-        if path.contains(['%', '!', '"']) {
+        // O PowerShell expande os dois primeiros entre aspas duplas; a aspa as fecharia.
+        if path.contains(['$', '`', '"']) {
             return Table::new();
         }
         format!("\"{path}\"")
@@ -123,12 +125,13 @@ fn overrides(program: &str, key: &str, windows: bool) -> Table {
     let mut flags = Table::new();
     let mut state = Table::new();
     for (event, label) in EVENTS {
-        let fallback = if event == "UserPromptSubmit" {
-            r#"echo "Hangar: falha no hook de contexto""#
-        } else {
-            "exit 0"
+        // No Windows o Codex roda o hook pelo PowerShell, e o 5.1 não tem `||`.
+        let command = match (windows, event == "UserPromptSubmit") {
+            (true, true) => format!("& {base} ; if (-not $?) {{ Write-Output \"{FAILURE}\" }} ; exit 0"),
+            (true, false) => format!("& {base} ; exit 0"),
+            (false, true) => format!("{base} || echo \"{FAILURE}\""),
+            (false, false) => format!("{base} || exit 0"),
         };
-        let command = format!("{base} || {fallback}");
         // A abertura monta as três camadas; o recall só lê o que o servidor já separou.
         let timeout = if event == "SessionStart" { 5 } else { 2 };
         // O Codex confere o JSON canônico do grupo, incluindo o padrão de async.
