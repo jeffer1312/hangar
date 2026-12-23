@@ -123,7 +123,7 @@ fn option_block(title: String, body: impl IntoElement) -> Div {
 
 fn actions_row() -> Div { div().flex().flex_wrap().justify_end().items_center().gap(px(6.)) }
 
-fn error_line(id: String, text: String) -> Stateful<Div> {
+pub(super) fn error_line(id: String, text: String) -> Stateful<Div> {
     div().id(SharedString::from(id)).role(Role::Alert).text_xs().text_color(theme::danger_text()).whitespace_normal().child(text)
 }
 
@@ -222,8 +222,8 @@ impl Hangar {
             .flex().flex_col().gap(px(2.))
             .child(div().text_size(px(13.)).text_color(theme::text()).whitespace_normal().child(quote.to_owned()))
             .when(pending.kind == PendingKind::Waiting, |el| el.child(div().text_size(px(11.)).text_color(theme::faint()).child(tr("assistant_pending_last_not_yours")))));
-        let reply = pending.reply_card.as_deref().and_then(|id| feed.card(id)).map(|card| self.render_pending_reply(card, cx));
-        let task = pending.task_card.as_deref().and_then(|id| feed.card(id)).map(|card| self.render_pending_task(card, cx));
+        let reply = pending.reply_card.as_deref().and_then(|id| feed.card(id)).map(|card| self.render_pending_reply(card, true, cx));
+        let task = pending.task_card.as_deref().and_then(|id| feed.card(id)).map(|card| self.render_pending_task("assistant-pending-task", card, cx));
         let busy_key = format!("pending:{}", pending.id);
         let busy = self.assistant.busy.contains(&busy_key);
         let id = |what: &str| SharedString::from(format!("assistant-pending-{what}-{key}"));
@@ -265,9 +265,9 @@ impl Hangar {
             .children(error)
     }
 
-    /// "Responder": o rascunho do cartão de ação, com Editar (vira campo e Salvar) e Enviar; cartão já usado mostra o
-    /// estado dele.
-    fn render_pending_reply(&self, card: &Card, cx: &mut Context<Self>) -> Div {
+    /// "Responder": o rascunho do cartão de ação, com Editar (vira campo e Salvar) e, com `send`, Enviar; cartão já usado
+    /// mostra o estado dele.
+    pub(super) fn render_pending_reply(&self, card: &Card, send: bool, cx: &mut Context<Self>) -> Div {
         let CardBody::Action { preview, arguments, .. } = &card.body else { return div() };
         let editable = editable_field(arguments).is_some();
         let busy = self.assistant.busy.contains(&card.id);
@@ -279,15 +279,15 @@ impl Hangar {
             None => div().p(px(8.)).rounded(px(8.)).bg(theme::hover()).text_size(px(13.)).text_color(theme::text()).whitespace_normal().child(preview.clone()),
         };
         let actions = if card_open(card) {
-            let (edit, send) = (card.id.clone(), card.id.clone());
+            let (edit, approve) = (card.id.clone(), card.id.clone());
             let row = match editing {
                 Some(_) => actions_row().child(pill(id("save"), tr("assistant_pending_edit_save"), true).loading(busy).disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.save_reply_edit(edit.clone(), cx)))),
                 None => actions_row()
                     .when(editable, |row| row.child(Button::new(id("edit")).xsmall().ghost().rounded(px(99.)).label(tr("assistant_pending_edit")).disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| this.start_reply_edit(edit.clone(), window, cx)))))
-                    .child(pill(id("send"), tr("assistant_pending_send"), true).loading(busy).disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(send.clone(), "approve", cx)))),
+                    .when(send, |row| row.child(pill(id("send"), tr("assistant_pending_send"), true).loading(busy).disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(approve.clone(), "approve", cx))))),
             };
             Some(row)
         } else { None };
@@ -298,9 +298,9 @@ impl Hangar {
     }
 
     /// "Fazer numa sessão": a mesma frase do cartão de sugestão, com o Iniciar (ou Mandar) direto; aberta, só leitura.
-    fn render_pending_task(&self, card: &Card, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_pending_task(&self, place: &str, card: &Card, cx: &mut Context<Self>) -> Div {
         if !matches!(card.body, CardBody::Task { .. }) || self.suggestion_gone(card) { return div() }
-        option_block(tr("assistant_pending_task_title"), self.render_suggestion_launch(&format!("assistant-pending-task-{}", card.id), card, &self.suggestion_machines(), false, false, cx))
+        option_block(tr("assistant_pending_task_title"), self.render_suggestion_launch(&format!("{place}-{}", card.id), card, &self.suggestion_machines(), false, false, cx))
     }
 
     /// "Deixei de fora …" com Ver/Esconder, que lista os títulos.
@@ -340,6 +340,7 @@ impl Hangar {
 
     /// Guarda as pendências lidas, no estado que vieram.
     pub(super) fn absorb_pendings(&mut self, list: Vec<Pending>) {
+        self.assistant.inbox.absorb(&list);
         for pending in list { self.assistant.pendings.insert(pending.id.clone(), pending); }
         // O cache da conversa guarda a pendência de cada cartão de tarefa.
         self.assistant.feed = None;
@@ -387,7 +388,7 @@ impl Hangar {
     }
 
     /// Já resolvi, Não é prioridade, Não me avise disso e Lembrar amanhã: a resposta é a pendência como ficou.
-    fn assistant_pending_action(&mut self, id: String, action: &'static str, body: Option<Value>, cx: &mut Context<Self>) {
+    pub(super) fn assistant_pending_action(&mut self, id: String, action: &'static str, body: Option<Value>, cx: &mut Context<Self>) {
         let Some(api) = self.assistant_api() else { return };
         let key = format!("pending:{id}");
         if !self.assistant.busy.insert(key.clone()) { return; }
@@ -479,7 +480,7 @@ mod tests {
     fn pending(id: &str, kind: PendingKind, state: PendingState) -> Pending {
         Pending { id: id.into(), key: format!("k-{id}"), kind, source: "slack".into(), who: None, title: id.into(), why: String::new(), quote: None,
             link: None, at: "2026-12-15T14:00:00Z".into(), state, session: None, reply_card: None, task_card: None, snooze_until: None,
-            resolved_reason: None, resolved_by_card: None, resolved_from: None, created_at: "2026-12-15T14:00:00Z".into(), updated_at: "2026-12-15T14:00:00Z".into() }
+            resolved_reason: None, resolved_by_card: None, resolved_from: None, ask: None, stale: None, created_at: "2026-12-15T14:00:00Z".into(), updated_at: "2026-12-15T14:00:00Z".into() }
     }
 
     #[test]

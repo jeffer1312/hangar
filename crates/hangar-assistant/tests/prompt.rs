@@ -197,7 +197,7 @@ fn prompt_lists_the_tracked_pendings_and_the_owner_choices() {
         id: "p1".into(), key: "slack:C1:1.2".into(), kind: PendingKind::Waiting, source: "slack".into(), who: Some("Bruno".into()),
         title: "Revisar o PR".into(), why: "DM há 5 h".into(), quote: Some("trecho longo".into()), link: None,
         at: "2026-12-15T06:00:00Z".into(), state: PendingState::Working, session: Some("barra".into()), reply_card: None,
-        task_card: None, snooze_until: None, resolved_reason: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
+        task_card: None, snooze_until: None, resolved_reason: None, ask: None, stale: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
     };
     let dismissed = Pending { id: "p2".into(), key: "slack:C9:9".into(), title: "Planilha do RH".into(), state: PendingState::Dismissed,
         ..pending.clone() };
@@ -281,7 +281,7 @@ fn prompt_marks_the_pendings_back_from_snooze_since_the_last_round() {
         id: "p1".into(), key: "gmail:t1".into(), kind: PendingKind::Waiting, source: "gmail".into(), who: None,
         title: "Contrato".into(), why: "sem resposta".into(), quote: None, link: None, at: "2026-12-08T10:00:00Z".into(),
         state: PendingState::Open, session: None, reply_card: None, task_card: None,
-        snooze_until: Some("2026-12-15T09:00:00Z".into()), resolved_reason: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
+        snooze_until: Some("2026-12-15T09:00:00Z".into()), resolved_reason: None, ask: None, stale: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
     };
     let old = Pending { id: "p2".into(), key: "gmail:t2".into(), snooze_until: Some("2026-12-10T09:00:00Z".into()), ..base.clone() };
     let pendings = [base, old];
@@ -520,7 +520,7 @@ fn owner_data_prompt(origin: &RoundOrigin) -> String {
     let pending = Pending {
         id: "p1".into(), key: "slack:C1:1.2".into(), kind: PendingKind::Waiting, source: "slack".into(), who: None,
         title: "PENDENCIA-DO-DONO".into(), why: "DM há 5 h".into(), quote: None, link: None, at: "2026-12-15T06:00:00Z".into(),
-        state: PendingState::Open, session: None, reply_card: None, task_card: None, snooze_until: None, resolved_reason: None,
+        state: PendingState::Open, session: None, reply_card: None, task_card: None, snooze_until: None, resolved_reason: None, ask: None, stale: None,
         resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
     };
     let journal = [hangar_assistant::JournalIndexItem {

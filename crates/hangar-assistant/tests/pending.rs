@@ -1,7 +1,7 @@
 //! As pendências gravadas entre as rodadas: uma por assunto, avisada uma vez, fechada só com prova.
 use chrono::{DateTime, Duration, Utc};
 use hangar_api::assistant::{
-    CardBody, CardState, DismissReason, Filtered, FilteredReason, MessageKind, Opened, PendingKind, PendingState, Settings,
+    CardBody, CardState, DismissReason, Filtered, FilteredReason, MessageKind, Opened, PendingAsk, PendingKind, PendingState, Settings,
 };
 use hangar_assistant::{Change, OwnerCallGate, Store, Track};
 
@@ -29,6 +29,8 @@ fn track(key: &str, when: &str) -> Track {
         session: None,
         reply_card: None,
         task_card: None,
+        ask: None,
+        stale: None,
         urgent: false,
     }
 }
@@ -573,4 +575,73 @@ fn pending_urgent_mark_follows_the_last_track_and_only_an_open_one_can_call() {
     store.track_pending(urgent(), now).unwrap();
     store.resolve_pending(&pending.id, now).unwrap();
     assert_eq!(store.reserve_owner_call(&pending.id, now).unwrap(), OwnerCallGate::NotOpen, "a resolvida não liga");
+}
+
+fn ask(reply: &str) -> PendingAsk {
+    PendingAsk { session: "api".into(), question: "Aprova o mock?".into(), answers: vec!["Aprovo".into()], reply: reply.into() }
+}
+
+/// A resposta pronta só vale para a pergunta em que nasceu.
+#[test]
+fn pending_ask_leaves_when_the_subject_moves_on_without_a_new_question() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let asked = Track { ask: Some(ask("10")), ..track("hangar:api", "2026-12-16T09:00:00Z") };
+    store.track_pending(asked, now).unwrap();
+    let (same, _) = store.track_pending(track("hangar:api", "2026-12-16T09:00:00Z"), now).unwrap();
+    assert_eq!(same.ask.map(|a| a.reply).as_deref(), Some("10"), "o mesmo momento sem a pergunta não a apaga");
+    let (moved, _) = store.track_pending(track("hangar:api", "2026-12-16T11:00:00Z"), now).unwrap();
+    assert_eq!(moved.ask, None);
+}
+
+/// O link de PR decide o grupo da tela: o do assunto anterior esconderia a pergunta nova.
+#[test]
+fn pending_link_leaves_with_the_subject_it_came_from() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let pr = Some("https://github.com/a/b/pull/1".to_owned());
+    let (first, _) = store.track_pending(Track { link: pr.clone(), ..track("hangar:api", "2026-12-16T09:00:00Z") }, now).unwrap();
+    assert_eq!(store.track_pending(track("hangar:api", "2026-12-16T09:00:00Z"), now).unwrap().0.link, pr);
+    store.resolve_pending(&first.id, now).unwrap();
+    let (asked, _) = store.track_pending(Track { ask: Some(ask("20")), ..track("hangar:api", "2026-12-16T11:00:00Z") }, now).unwrap();
+    assert_eq!((asked.state, asked.link), (PendingState::Open, None));
+}
+
+#[test]
+fn pending_stale_mark_is_what_the_last_round_said() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let stale = Track { stale: Some("A data passou".into()), ..track("slack:C1:1", "2026-12-16T09:00:00Z") };
+    assert_eq!(store.track_pending(stale, now).unwrap().0.stale.as_deref(), Some("A data passou"));
+    assert_eq!(store.track_pending(track("slack:C1:1", "2026-12-16T09:00:00Z"), now).unwrap().0.stale, None);
+}
+
+#[test]
+fn pending_answered_closes_once_with_what_the_owner_said() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let (pending, _) = store.track_pending(Track { ask: Some(ask("10")), ..track("hangar:api", "2026-12-16T09:00:00Z") }, now).unwrap();
+    assert_eq!(store.answered_pending(&pending.id, &ask("9"), "Aprovo", now).unwrap_err().code, "assistant_pending_closed", "a pergunta trocou durante o envio");
+    assert_eq!(store.open_pendings(now).unwrap().len(), 1, "a pergunta nova continua aberta");
+    let closed = store.answered_pending(&pending.id, &ask("10"), "Aprovo", now).unwrap();
+    assert_eq!(closed.state, PendingState::Resolved);
+    assert!(closed.resolved_reason.unwrap().contains("Aprovo"));
+    assert_eq!(store.answered_pending(&pending.id, &ask("10"), "Aprovo", now).unwrap_err().code, "assistant_pending_closed");
+}
+
+#[test]
+fn pending_linked_card_is_never_loose() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let linked = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
+    store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap();
+    let (first, _) = store.track_pending(Track { reply_card: Some(linked.clone()), ..track("slack:C1:1", "2026-12-16T09:00:00Z") }, now).unwrap();
+    let (second, _) = store.track_pending(track("slack:C1:2", "2026-12-16T10:00:00Z"), now).unwrap();
+    assert_eq!(store.loose_card_count().unwrap(), 1, "o cartão citado é a própria pendência");
+    let ids: Vec<String> = store.open_pendings(now).unwrap().into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, [second.id.clone(), first.id], "da mais nova para a mais velha");
+    assert!(store.held_cards().unwrap().is_empty(), "o da aberta aparece nela");
+    store.resolve_pending(&ids[1], now).unwrap();
+    assert_eq!(store.loose_card_count().unwrap(), 1, "o rascunho da pendência fechada não volta como cartão solto");
+    assert_eq!(store.held_cards().unwrap(), [linked]);
 }
