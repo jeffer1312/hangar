@@ -7,7 +7,9 @@ pub(super) enum Unit { #[default] Pct, Tokens, Money }
 
 /// Uma semana até o mesmo ponto: a % (só com leitura guardada) e o uso somado entre as máquinas.
 #[derive(Clone, Debug, Default)]
-struct Point { pct: Option<f64>, fresh: f64, cost: f64, sessions: f64, subagents: f64, start: f64, end: f64, curve: Vec<(f64, f64)> }
+struct Point { pct: Option<f64>, fresh: f64, cost: f64, sessions: f64, subagents: f64, start: f64, end: f64, curve: Vec<(f64, f64)>,
+    /// Quando houve cada reset dado e a % de antes dele; só a semana atual sabe.
+    resets: Vec<(f64, f64)> }
 
 impl Point {
     fn of(w: &Value, pct: Option<f64>, curve: Vec<(f64, f64)>) -> Self {
@@ -16,10 +18,15 @@ impl Point {
         Point { pct, fresh: f("input") + f("cache_write") + f("output"),
             cost: f("cost_input") + f("cost_output") + f("cost_cache_write") + f("cost_cache_read"),
             sessions: f("sessions"), subagents: f("subagents"),
-            start: w["inicio_ts"].as_f64().unwrap_or(0.), end: w["ate_ts"].as_f64().unwrap_or(0.), curve }
+            start: w["inicio_ts"].as_f64().unwrap_or(0.), end: w["ate_ts"].as_f64().unwrap_or(0.), curve, resets: Vec::new() }
     }
     fn value(&self, unit: Unit) -> Option<f64> {
         match unit { Unit::Pct => self.pct, Unit::Tokens => Some(self.fresh), Unit::Money => Some(self.cost) }
+    }
+    /// Quanto da % somada foi antes do último reset dado e quanto foi depois.
+    fn around_reset(&self) -> Option<(f64, f64)> {
+        let before = before(&self.resets, f64::INFINITY);
+        self.pct.filter(|_| !self.resets.is_empty()).map(|p| (before, p - before))
     }
     /// Tokens novos por 1% do limite: o quanto a cota rendeu.
     fn yield_per_pct(&self) -> Option<f64> { self.pct.filter(|p| *p >= 1.).map(|p| self.fresh / p) }
@@ -34,9 +41,9 @@ fn weeks(a: &Value) -> Vec<Point> {
 }
 
 /// A soma da % de antes de cada reset dado até `ts`: com ela a % mede o mesmo trecho que o uso da semana.
-pub(super) fn before_resets(a: &Value, ts: f64) -> f64 {
-    curve(&a["resets"]).iter().filter(|r| r.0 <= ts).map(|r| r.1).sum()
-}
+pub(super) fn before_resets(a: &Value, ts: f64) -> f64 { before(&curve(&a["resets"]), ts) }
+
+fn before(resets: &[(f64, f64)], ts: f64) -> f64 { resets.iter().filter(|r| r.0 <= ts).map(|r| r.1).sum() }
 
 fn current(a: &Value, now: f64) -> Point {
     let start = a["inicio_ts"].as_f64().unwrap_or(0.);
@@ -44,9 +51,11 @@ fn current(a: &Value, now: f64) -> Point {
     let read = a["lido_ts"].as_f64().filter(|t| *t > 0.).unwrap_or(now);
     let mut points: Vec<(f64, f64)> = curve(&a["history"]).into_iter().filter(|p| p.0 >= start && p.0 < read).collect();
     points.push((read, pct));
-    for p in &mut points { p.1 += before_resets(a, p.0); }
+    let resets = curve(&a["resets"]);
+    for p in &mut points { p.1 += before(&resets, p.0); }
     let mut out = Point::of(&json!({"uso": a["comparar"]["atual"], "inicio_ts": start, "ate_ts": now}), points.last().map(|p| p.1), points);
     out.end = now;
+    out.resets = resets;
     out
 }
 
@@ -60,7 +69,7 @@ fn average(list: &[Point]) -> Option<Point> {
     let mean = |f: fn(&Point) -> f64| base.iter().map(|p| f(p)).sum::<f64>() / n;
     Some(Point { pct: base[0].pct.map(|_| mean(|p| p.pct.unwrap_or(0.))),
         fresh: mean(|p| p.fresh), cost: mean(|p| p.cost), sessions: mean(|p| p.sessions), subagents: mean(|p| p.subagents),
-        start: list[0].start, end: list[0].end, curve: Vec::new() })
+        start: list[0].start, end: list[0].end, curve: Vec::new(), resets: Vec::new() })
 }
 
 /// A % na reta entre as leituras vizinhas; antes da primeira, a partir do zero da renovação. Mesma regra do servidor
@@ -326,6 +335,17 @@ impl Hangar {
             .child(div().absolute().left(px(8.)).top(px(if below { 6. } else { -18. })).text_size(px(12.)).font_weight(FontWeight::MEDIUM)
                 .text_color(ink).whitespace_nowrap().child(text));
         let cur_pct = cur.pct.unwrap_or(0.);
+        // Perto do topo o rótulo cairia sobre o "agora": desce, se a outra semana deixar espaço.
+        let cur_below = cur_pct < other_at.unwrap_or(0.) || (y(cur_pct) < 20. && other_at.is_none_or(|p| y(p) - y(cur_pct) > 18.));
+        let wide = self.costs.wk_chart.get().map_or(700., |b| f32::from(b.size.width));
+        let marks: Vec<f32> = cur.resets.iter().map(|r| fx(r.0, start) as f32).collect();
+        // O rótulo do reset fica à esquerda da linha, longe do "agora"; no começo da semana só cabe à direita.
+        const MARK: f32 = 120.;
+        let last = marks.last().copied();
+        let right = last.is_some_and(|x| x * wide < MARK);
+        let gap = last.map(|x| (x_now as f32 - x) * wide);
+        let now_hidden = right && gap.is_some_and(|g| g < MARK + 14.);
+        let mark = cur.resets.last().map(|r| web_with("custos_reset_em", &[("quando", super::week::day_hour(r.0))]));
         let grid = [0., 25., 50., 75., 100.];
         let hover = self.costs.wk_hover.map(|hx| {
             let ts_mine = start + hx as f64 * span;
@@ -343,11 +363,15 @@ impl Hangar {
             .children(grid.iter().map(|p| div().absolute().left_0().right_0().top(px(y(*p))).h(px(1.)).bg(theme::border())))
             .children((0..7).map(|i| div().absolute().top_0().bottom_0().left(relative(i as f32 / 7.)).border_l_1().border_dashed().border_color(theme::border())))
             .child(div().absolute().top_0().bottom_0().left(relative(x_now as f32)).border_l_1().border_dashed().border_color(theme::border_strong()))
-            .child(div().absolute().top(px(-18.)).left(relative(x_now as f32)).ml(px(-14.)).text_size(px(11.)).text_color(theme::faint())
-                .child(web("custos_semana_agora")))
+            .when(!now_hidden, |el| el.child(div().absolute().top(px(-18.)).left(relative(x_now as f32)).ml(px(if gap.is_some_and(|g| g < 18.) { 4. } else { -14. }))
+                .text_size(px(11.)).text_color(theme::faint()).child(web("custos_semana_agora"))))
             .child(plot)
+            .children(marks.into_iter().map(|x| div().absolute().top(px(-4.)).bottom_0().left(relative(x)).w(px(1.)).bg(theme::text().alpha(0.75))))
+            .children(last.zip(mark).map(|(x, text)| div().absolute().top(px(-20.)).map(|el| if right { el.left(relative(x)) } else { el.right(relative(1. - x)) })
+                .flex().items_center().gap(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).whitespace_nowrap()
+                .child(chrome::small_icon(IconName::RotateCcw, 12., theme::text())).child(text)))
             .children(other_at.map(|p| dot(x_now, p, theme::muted(), theme::muted(), format!("{}%", dec(p, 0)), p <= cur_pct)))
-            .child(dot(x_now, cur_pct, theme::accent(), theme::text(), format!("{}%", dec(cur_pct, 0)), cur_pct < other_at.unwrap_or(0.)))
+            .child(dot(x_now, cur_pct, theme::accent(), theme::text(), format!("{}%", dec(cur_pct, 0)), cur_below))
             .children(hover)
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 let Some(b) = this.costs.wk_chart.get() else { return };
@@ -429,10 +453,18 @@ fn side_panel(cur: &Point, other: &Point, rate: Option<f64>, motion: Option<u64>
         .child(div().min_h(px(24.)).flex().items_center().justify_between().gap(px(8.)).text_size(px(13.)).text_color(theme::body_text()).child(name).children(delta))
         .child(body);
     let name = |key: &str| div().flex().items_center().gap(px(6.)).child(web(key));
+    let split = cur.around_reset().map(|(before, after)| {
+        let (before, after) = (format!("{}%", dec(before, 0)), format!("{}%", dec(after, 0)));
+        let text = web_with("custos_reset_soma", &[("antes", before.clone()), ("depois", after.clone())]);
+        let strong = HighlightStyle { color: Some(theme::text()), ..Default::default() };
+        div().min_w_0().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(week::emphasized(text, &before, Some(&after), strong))
+    });
+    let beside = |delta: Option<Div>| (split.is_some() || delta.is_some())
+        .then(|| div().flex_1().min_w_0().flex().flex_wrap().items_center().justify_end().gap_x(px(8.)).gap_y(px(2.)).children(split).children(delta));
     let pct_row = match (cur.pct, other.pct) {
-        (Some(c), Some(o)) => row(name("custos_semana_unid_pct"), Some(badge(c - o, format!("{} {}", signed(c - o), web("custos_semana_pts")))),
+        (Some(c), Some(o)) => row(name("custos_semana_unid_pct"), beside(Some(badge(c - o, format!("{} {}", signed(c - o), web("custos_semana_pts"))))),
             pair("pct", c, o, format!("{}%", dec(c, 0)), format!("{}%", dec(o, 0)))),
-        (Some(c), None) => row(name("custos_semana_unid_pct"), None, pair("pct", c, 0., format!("{}%", dec(c, 0)), web("custos_semana_sem_pct"))),
+        (Some(c), None) => row(name("custos_semana_unid_pct"), beside(None), pair("pct", c, 0., format!("{}%", dec(c, 0)), web("custos_semana_sem_pct"))),
         _ => row(name("custos_semana_unid_pct"), None, hint_text(web("custos_semana_sem_pct"))),
     };
     let moved = |a: f64, b: f64| change(a, b).map(|d| badge(d, format!("{}%", signed(d))));
@@ -507,6 +539,8 @@ mod tests {
         let a = json!({"inicio_ts": 3. * H, "lido_ts": 9. * H, "pct": 20., "history": [[4. * H, 60.], [6. * H, 99.], [7. * H, 0.]], "resets": [[7. * H, 99., 0.]]});
         let cur = current(&a, 9. * H);
         assert_eq!(cur.pct, Some(119.));
+        assert_eq!(cur.around_reset(), Some((99., 20.)));
+        assert_eq!(current(&json!({"inicio_ts": 0., "lido_ts": H, "pct": 20.}), H).around_reset(), None);
         assert_eq!(cur.curve, vec![(4. * H, 60.), (6. * H, 99.), (7. * H, 99.), (9. * H, 119.)]);
         assert_eq!(day_shares(&a, 9. * H)["1970-01-01"], 119.);
     }
