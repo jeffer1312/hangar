@@ -339,7 +339,9 @@ impl AgyStream {
             None => "subagente".to_owned(),
         };
         if !text.is_empty() {
-            events.push(ChatEvent { ts, text: Some(format!("[de: {name}] {text}")), ..event(ChatKind::UserMsg, format!("agy:{step}")) });
+            // O pedido do principal, dentro do subagente, não é relato.
+            let head = if parent { format!("[de: {name}]") } else { format!("[de: {name}] [{}]", hangar_delegation::coord_marker::SUBAGENT_CHANNEL) };
+            events.push(ChatEvent { ts, text: Some(format!("{head} {text}")), ..event(ChatKind::UserMsg, format!("agy:{step}")) });
         }
         if !parent {
             self.clear_bg(sender);
@@ -601,7 +603,7 @@ mod tests {
         assert_eq!(shell.tool_input.as_ref().unwrap()["command"], "sleep 20; echo pronto");
         assert!(events.iter().any(|e| e.kind == ChatKind::ToolResult && e.tool_use_id == shell.tool_use_id
             && e.result.as_deref() == Some("Command running in background with ID: task-5")));
-        let report = events.iter().find(|e| e.kind == ChatKind::UserMsg && e.text.as_deref().is_some_and(|t| t.starts_with("[de: Directory Lister] "))).expect("relatório");
+        let report = events.iter().find(|e| e.kind == ChatKind::UserMsg && e.text.as_deref().is_some_and(|t| t.starts_with("[de: Directory Lister] [subagente] "))).expect("relatório");
         assert!(!report.text.as_deref().unwrap().contains("SYSTEM_MESSAGE"));
         assert!(task_end(&events, SUB) && task_end(&events, "task-5"));
         let ids: std::collections::HashSet<_> = events.iter().map(|e| e.id.clone()).collect();
