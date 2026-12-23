@@ -64,6 +64,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'whatsapp-numbers': return { title: m.mobile_tour_tip_whatsapp_numbers_title(), body: m.mobile_tour_tip_whatsapp_numbers_body() };
     case 'night': return { title: m.mobile_tour_tip_night_title(), body: m.mobile_tour_tip_night_body() };
     case 'bench': return { title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() };
+    case 'bench-request': return { title: m.native_tour_tip_bench_request_title(), body: m.native_tour_tip_bench_request_body() };
     case 'bench-duel': return { title: m.native_tour_tip_bench_duel_title(), body: m.mobile_tour_tip_bench_duel_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }

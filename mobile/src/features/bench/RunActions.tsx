@@ -23,7 +23,7 @@ export function actionFailure(e: unknown): string {
 const STOP: Record<NonNullable<BenchRunSummary['kind']> | 'run', [title: () => string, body: () => string]> = {
   run: [m.bench_mobile_stop_title, m.bench_mobile_stop_body],
   duel: [m.native_bench_duel_stop_title, m.bench_mobile_duel_stop_body],
-  request: [m.bench_request_stop_title, m.bench_request_stop_body],
+  request: [m.native_bench_request_stop_title, m.native_bench_request_stop_body],
 };
 
 export function StopSheet({ kind = 'run', onConfirm, onClose }: { kind?: keyof typeof STOP; onConfirm: () => void; onClose: () => void }) {
@@ -40,7 +40,7 @@ export function StopSheet({ kind = 'run', onConfirm, onClose }: { kind?: keyof t
   </Sheet>;
 }
 
-const PAUSED_NOTE = { run: m.bench_mobile_paused_note, duel: m.native_bench_duel_paused_note, request: m.bench_request_paused_note };
+const PAUSED_NOTE = { run: m.bench_mobile_paused_note, duel: m.native_bench_duel_paused_note, request: m.native_bench_request_paused_note };
 
 export function PausedCard({ server, run, paused, reload }: { server: Server; run: BenchRunSummary; paused: BenchPaused; reload: () => void }) {
   const c = useSettingsColors();

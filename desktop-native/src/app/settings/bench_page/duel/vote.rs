@@ -71,7 +71,7 @@ pub(super) fn failed_notice(duel: &Duel) -> Option<String> {
 }
 
 /// O quadradinho claro com a letra de uma resposta às cegas.
-pub(super) fn letter_tile(letter: &'static str) -> Div {
+pub(crate) fn letter_tile(letter: &'static str) -> Div {
     div().size(px(30.)).flex_shrink_0().rounded(px(9.)).bg(theme::text()).flex().items_center().justify_center()
         .text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(theme::settings_card()).child(letter)
 }

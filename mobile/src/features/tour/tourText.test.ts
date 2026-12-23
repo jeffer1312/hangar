@@ -139,6 +139,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('bench')).toEqual({ title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() });
   });
 
+  it('a do pedido livre aponta a caixa dele', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'bench-request', anchor: 'bench-request', need: 'none', screen: 'settings' });
+    expect(tourText('bench-request')).toEqual({ title: m.native_tour_tip_bench_request_title(), body: m.native_tour_tip_bench_request_body() });
+  });
+
   it('a do duelo aponta a lista de duelos da Bancada', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'bench-duel', anchor: 'bench-duel', need: 'none', screen: 'settings' });
     expect(tourText('bench-duel')).toEqual({ title: m.native_tour_tip_bench_duel_title(), body: m.mobile_tour_tip_bench_duel_body() });

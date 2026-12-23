@@ -127,14 +127,14 @@ const press = async (label: string) => {
   await until(() => expect(button(label)?.disabled, label).toBe(false));
   await act(async () => button(label)!.click());
 };
-const field = () => container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.bench_request_placeholder()}"]`);
+const field = () => container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.native_bench_request_placeholder()}"]`);
 const write = async (value: string) => {
   await until(() => expect(field()).toBeTruthy());
   await act(async () => { field()!.value = value; field()!.dispatchEvent(new Event('input', { bubbles: true })); });
 };
 const calls = (method: string, path: string) => sent.filter((x) => x.method === method && x.path === path);
 const pages = () => [...container.querySelectorAll('[data-html]')].map((x) => /página (\w+)/.exec(x.getAttribute('data-html') ?? '')?.[1]);
-const letter = (name: string) => m.bench_request_letter({ letter: name });
+const letter = (name: string) => m.native_bench_request_letter({ letter: name });
 const feed = (extra: Partial<BenchEvent> = {}) => act(async () => setBenchFeed('casa', { active: null, finished: null, available: true, ...extra }));
 const openAsk = async () => { nav.params = { view: 'requests' }; await render(); };
 const openRequest = async () => { nav.params = { view: 'request', run: 'r9' }; await render(); };
@@ -167,15 +167,15 @@ afterAll(() => vi.unstubAllGlobals());
 
 it('o pedido vai para quatro agentes com o id do rascunho, e a tela dele abre', async () => {
   await openAsk();
-  await until(() => expect(text()).toContain(m.bench_request_goes_to({ count: '4' })));
-  expect(button(m.bench_request_send())?.disabled).toBe(true);
+  await until(() => expect(text()).toContain(m.native_bench_request_goes_to({ count: '4' })));
+  expect(button(m.native_bench_request_send())?.disabled).toBe(true);
   await write('Escreva um aviso.');
-  await press(m.bench_request_send());
+  await press(m.native_bench_request_send());
   await until(() => expect(nav.push).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa', view: 'request', run: 'r9' } }));
   expect(calls('POST', '/api/bench/requests').map((x) => x.body)).toEqual([{ request_id: 'req-1', competitors: ['c1', 'c2', 'c3', 'c4'], text: 'Escreva um aviso.' }]);
   // Os agentes ficam para o próximo; o texto, não.
   await until(() => expect(field()?.value).toBe(''));
-  expect(button(m.bench_request_swap({ name: 'Alfa' }))).toBeTruthy();
+  expect(button(m.native_bench_request_swap({ name: 'Alfa' }))).toBeTruthy();
 });
 
 it('o que foi escrito é gravado ao sair e volta ao reabrir', async () => {
@@ -193,7 +193,7 @@ it('rascunho mudado noutro aparelho não barra o envio: vai por cima da versão 
   await openAsk();
   await write('oi');
   draft = { ...draft, revision: 8, ask_request_id: 'req-8' };
-  await press(m.bench_request_send());
+  await press(m.native_bench_request_send());
   await until(() => expect(calls('POST', '/api/bench/requests').map((x) => x.body?.request_id)).toEqual(['req-8']));
   expect(calls('PUT', '/api/bench/draft').some((x) => x.body?.expected_revision === 8)).toBe(true);
 });
@@ -201,22 +201,22 @@ it('rascunho mudado noutro aparelho não barra o envio: vai por cima da versão 
 it('com seis agentes não dá para pôr outro; tirando um, volta a dar', async () => {
   draft.new_request = { competitors: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'], text: '' };
   await openAsk();
-  await until(() => expect(text()).toContain(m.bench_request_goes_to({ count: '6' })));
+  await until(() => expect(text()).toContain(m.native_bench_request_goes_to({ count: '6' })));
   expect(button(m.native_bench_agent_add())).toBeUndefined();
-  await press(m.bench_request_swap({ name: 'Fox' }));
+  await press(m.native_bench_request_swap({ name: 'Fox' }));
   await press(m.native_bench_agent_remove({ nome: 'Fox' }));
   await until(() => expect(button(m.native_bench_agent_add())).toBeTruthy());
-  expect(text()).toContain(m.bench_request_goes_to({ count: '5' }));
+  expect(text()).toContain(m.native_bench_request_goes_to({ count: '5' }));
 });
 
 it('trocar o modelo cria o agente no servidor e põe no lugar do antigo', async () => {
   await openAsk();
-  await press(m.bench_request_swap({ name: 'Alfa' }));
+  await press(m.native_bench_request_swap({ name: 'Alfa' }));
   // Conta e modelos sem resposta não travam o resto da folha.
   await press(m.native_bench_agent_effort());
   override['POST /api/bench/competitors/variant'] = json({ id: 'c9', name: 'Alfa alto' });
   await press(benchEffortName('high'));
-  await until(() => expect(button(m.bench_request_swap({ name: 'Alfa alto' }))).toBeTruthy());
+  await until(() => expect(button(m.native_bench_request_swap({ name: 'Alfa alto' }))).toBeTruthy());
   expect(calls('POST', '/api/bench/competitors/variant').map((x) => x.body)).toEqual([expect.objectContaining({ from: 'c1', harness: 'codex', model: 'm1', effort: 'high' })]);
   // O servidor apaga o agente que rascunho nenhum cita: a troca é gravada na hora.
   await until(() => expect(draft.new_request?.competitors).toEqual(['c9', 'c2', 'c3', 'c4']));
@@ -228,8 +228,8 @@ it('a fala entra no campo depois do que já estava escrito', async () => {
   await write('Faça um painel');
   await press(m.composer_gravar_audio());
   // Gravando, o botão de enviar vira o Pronto.
-  expect(button(m.bench_request_send())).toBeUndefined();
-  await press(m.bench_request_voice_done());
+  expect(button(m.native_bench_request_send())).toBeUndefined();
+  await press(m.native_bench_request_voice_done());
   await until(() => expect(field()?.value).toBe('Faça um painel com um gráfico'));
   expect(calls('POST', '/api/bench/requests')).toEqual([]);
 });
@@ -242,11 +242,11 @@ it('o anexo sobe ao ser escolhido e vai no pedido; falhou, diz qual e deixa tent
   await press('pick-image');
   await until(() => expect(text()).toContain('foto.png'));
   await until(() => expect(button(m.bench_mobile_retry())).toBeTruthy());
-  expect(button(m.bench_request_send())?.disabled).toBe(true);
+  expect(button(m.native_bench_request_send())?.disabled).toBe(true);
   delete override[`POST ${UPLOADS}`];
   await press(m.bench_mobile_retry());
   await until(() => expect(button(m.bench_request_remove_file({ name: 'foto.png' }))).toBeTruthy());
-  await press(m.bench_request_send());
+  await press(m.native_bench_request_send());
   await until(() => expect(calls('POST', '/api/bench/requests').map((x) => x.body?.files)).toEqual([[{ file: 'u1.png', name: 'foto.png' }]]));
 });
 
@@ -255,10 +255,10 @@ it('com uma rodada andando o pedido espera; a recusa do servidor aparece e o tex
   await write('oi');
   await feed({ active: run() as unknown as BenchEvent['active'] });
   await until(() => expect(text()).toContain(m.native_bench_new_one_at_a_time()));
-  expect(button(m.bench_request_send())?.disabled).toBe(true);
+  expect(button(m.native_bench_request_send())?.disabled).toBe(true);
   await feed();
   override['POST /api/bench/requests'] = refusal('bench_bad_request', 400, {}, 'a pasta não é um repositório');
-  await press(m.bench_request_send());
+  await press(m.native_bench_request_send());
   await until(() => expect(text()).toContain('a pasta não é um repositório'));
   expect(field()?.value).toBe('oi');
   expect(nav.push).not.toHaveBeenCalled();
@@ -267,17 +267,17 @@ it('com uma rodada andando o pedido espera; a recusa do servidor aparece e o tex
 it('os pedidos anteriores dizem em que pé estão e abrem', async () => {
   overview.requests = [listed(), listed({ run_id: 'r8', title: 'Página de preços', stage: 'revealed', picked: { choice: 'answer', name: 'Gama', harness: 'codex' } })];
   await openAsk();
-  await press(`Escreva um aviso., ${m.bench_request_to_pick()}`);
+  await press(`Escreva um aviso., ${m.native_bench_request_to_pick()}`);
   expect(nav.push).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa', view: 'request', run: 'r9' } });
-  expect(button(`Página de preços, ${m.bench_request_won({ name: 'Gama' })}`)).toBeTruthy();
+  expect(button(`Página de preços, ${m.native_bench_request_won({ name: 'Gama' })}`)).toBeTruthy();
 });
 
 it('servidor sem a rota pede para atualizar, e a lista pronta continua à mão', async () => {
   delete overview.requests;
   await openAsk();
-  await until(() => expect(text()).toContain(m.bench_request_old_server()));
+  await until(() => expect(text()).toContain(m.native_bench_request_old_server()));
   expect(field()).toBeNull();
-  await press(m.bench_request_tab_list());
+  await press(m.native_bench_request_tab_list());
   await until(() => expect(text()).toContain(m.bench_mobile_duel_desktop_only()));
 });
 
@@ -286,7 +286,7 @@ it('a Bancada leva ao pedido e, com um andando, não busca o detalhe que diria d
   await render();
   await press(m.bench_request_open());
   expect(nav.push).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa', view: 'request', run: 'r9' } });
-  await press(m.bench_request_tab_ask());
+  await press(m.native_bench_request_tab_ask());
   expect(nav.push).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa', view: 'requests' } });
   expect(calls('GET', '/api/bench/runs/r9')).toEqual([]);
 });
@@ -297,11 +297,11 @@ it('enquanto criam, conta as prontas pela letra e o Parar pede confirmação', a
     answer('p2', { state: 'working', step: 'page', since_ts: NOW - 300 }), answer('p3', { state: 'queue' })] });
   await openRequest();
   await until(() => expect(text()).toContain(benchReady(1, 3)));
-  for (const line of [m.bench_request_leave(), m.bench_request_wait_ready(), m.bench_request_wait_page(), m.bench_request_wait_queue(), benchElapsed(240),
+  for (const line of [m.native_bench_request_leave(), m.native_bench_request_wait_ready(), m.native_bench_request_wait_page(), m.native_bench_request_wait_queue(), benchElapsed(240),
     m.bench_mobile_since({ tempo: benchElapsed(300) })]) expect(text()).toContain(line);
   for (const name of NAMES) expect(text()).not.toContain(name);
   await press(m.bench_mobile_stop());
-  expect(text()).toContain(m.bench_request_stop_title());
+  expect(text()).toContain(m.native_bench_request_stop_title());
   expect(calls('POST', '/api/bench/runs/r9/stop')).toEqual([]);
 });
 
@@ -311,7 +311,7 @@ it('interrompido, diz o motivo, continua dali e deixa decidir sobre o agente pau
   override['POST /api/bench/runs/r9/continue'] = json({});
   await openRequest();
   await until(() => expect(text()).toContain('a máquina reiniciou'));
-  for (const line of [m.bench_request_halted(), 'conta sem saldo', m.bench_request_paused_note()]) expect(text()).toContain(line);
+  for (const line of [m.native_bench_request_halted(), 'conta sem saldo', m.native_bench_request_paused_note()]) expect(text()).toContain(line);
   for (const label of [m.bench_mobile_retry(), m.bench_mobile_drop()]) expect(button(label), label).toBeTruthy();
   await press(m.native_bench_continue());
   await until(() => expect(calls('POST', '/api/bench/runs/r9/continue')).toHaveLength(1));
@@ -329,16 +329,16 @@ it('parado pelo teto de gasto, manda para o computador', async () => {
 it('escolhe entre texto e página no mesmo pedido, sem botão na que falhou e sem nome nenhum', async () => {
   await openRequest();
   await until(() => expect(text()).toContain('texto p1'));
-  expect(text()).toContain(m.bench_request_names_later());
-  expect(button(m.bench_request_like({ letter: 'A' }))).toBeTruthy();
+  expect(text()).toContain(m.native_bench_request_names_later());
+  expect(button(m.native_bench_request_like({ letter: 'A' }))).toBeTruthy();
   await press(letter('B'));
   await until(() => expect(pages()).toEqual(['p2']));
-  await press(m.bench_request_enlarge({ letter: 'B' }));
+  await press(m.native_bench_request_enlarge({ letter: 'B' }));
   await until(() => expect(pages()).toEqual(['p2', 'p2']));
   await press(m.native_close());
   await press(letter('C'));
-  await until(() => expect(text()).toContain(m.bench_request_failed()));
-  expect(button(m.bench_request_like({ letter: 'C' }))).toBeUndefined();
+  await until(() => expect(text()).toContain(m.native_bench_request_failed()));
+  expect(button(m.native_bench_request_like({ letter: 'C' }))).toBeUndefined();
   for (const name of NAMES) expect(text()).not.toContain(name);
 });
 
@@ -347,6 +347,7 @@ it('a página que não abre diz por quê e tenta de novo', async () => {
   await openRequest();
   await press(letter('B'));
   await until(() => expect(button(m.bench_mobile_retry())).toBeTruthy());
+  expect(button(m.native_bench_request_like({ letter: 'B' }))?.disabled, 'não se escolhe a página que não se viu').toBe(true);
   delete override['GET /api/bench/duels/r9/pages/p2'];
   await press(m.bench_mobile_retry());
   await until(() => expect(pages()).toEqual(['p2']));
@@ -354,29 +355,29 @@ it('a página que não abre diz por quê e tenta de novo', async () => {
 
 it('escolher revela quem fez, com o motivo da que falhou, a conversa e o texto para copiar', async () => {
   await openRequest();
-  await press(m.bench_request_like({ letter: 'A' }));
-  await until(() => expect(text()).toContain(m.bench_request_won({ name: 'Alfa' })));
+  await press(m.native_bench_request_like({ letter: 'A' }));
+  await until(() => expect(text()).toContain(m.native_bench_request_won({ name: 'Alfa' })));
   expect(calls('POST', `${REQUEST}/pick`).map((x) => x.body)).toEqual([{ choice: 'answer', answer: 'p1' }]);
-  expect(text()).toContain(m.bench_request_counts());
+  expect(text()).toContain(m.native_bench_request_counts());
   expect(text()).toContain(benchElapsed(240));
   await press(m.native_copy());
   expect(clipboard.setStringAsync).toHaveBeenCalledWith('texto p1');
-  await press(m.bench_request_open_chat());
+  await press(m.native_bench_request_open_chat());
   expect(nav.push).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa', view: 'request-chat', run: 'r9', answer: 'p1' } });
   await press(letter('B'));
-  await until(() => expect(button(m.bench_request_download())).toBeTruthy());
+  await until(() => expect(button(m.native_bench_request_download())).toBeTruthy());
   await press(letter('C'));
   await until(() => expect(text()).toContain(m.bench_request_reason_missing()));
-  await press(m.bench_request_another());
+  await press(m.native_bench_request_another());
   expect(nav.replace).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa', view: 'requests' } });
 });
 
 it('escolher de novo volta às letras e avisa que os nomes já foram vistos', async () => {
   request = reveal({ choice: 'tie', answer: null }, 4);
   await openRequest();
-  await until(() => expect(text()).toContain(m.bench_request_tie()));
-  await press(m.bench_request_pick_again());
-  await until(() => expect(text()).toContain(m.bench_request_seen()));
+  await until(() => expect(text()).toContain(m.native_bench_request_tie()));
+  await press(m.native_bench_request_pick_again());
+  await until(() => expect(text()).toContain(m.native_bench_request_seen()));
   expect(calls('POST', `${REQUEST}/restart`).map((x) => x.body)).toEqual([{ revision: 4 }]);
   expect(text()).not.toContain('Alfa');
 });
@@ -384,12 +385,12 @@ it('escolher de novo volta às letras e avisa que os nomes já foram vistos', as
 it('sem nenhuma pronta, avisa e só deixa ver o que houve', async () => {
   request = asked({ answers: ['p1', 'p2'].map((id) => answer(id, { state: 'failed', kind: null, text: null })) });
   await openRequest();
-  await until(() => expect(text()).toContain(m.bench_request_nothing()));
+  await until(() => expect(text()).toContain(m.native_bench_request_nothing()));
   expect(button(m.native_bench_duel_tie())).toBeUndefined();
-  await press(m.bench_request_see_why());
+  await press(m.native_bench_request_see_why());
   await until(() => expect(text()).toContain(m.bench_request_reason_missing()));
   expect(calls('POST', `${REQUEST}/pick`).map((x) => x.body)).toEqual([{ choice: 'none' }]);
-  expect(text()).toContain(m.bench_request_not_counts());
+  expect(text()).toContain(m.native_bench_request_not_counts());
 });
 
 it('outro aparelho escolheu antes: a recusa traz o pedido de agora', async () => {
@@ -398,9 +399,9 @@ it('outro aparelho escolheu antes: a recusa traz o pedido de agora', async () =>
   const now = reveal({ choice: 'answer', answer: 'p2' }, 5);
   override[`POST ${REQUEST}/pick`] = refusal('bench_duel_vote_conflict', 409, { duel: now });
   request = now;
-  await press(m.bench_request_like({ letter: 'A' }));
-  await until(() => expect(text()).toContain(m.bench_request_won({ name: 'Beta' })));
-  expect(text()).toContain(m.bench_request_other_device());
+  await press(m.native_bench_request_like({ letter: 'A' }));
+  await until(() => expect(text()).toContain(m.native_bench_request_won({ name: 'Beta' })));
+  expect(text()).toContain(m.native_bench_request_other_device());
 });
 
 it('a revisão nova que chega no evento relê o pedido aberto', async () => {
@@ -408,8 +409,8 @@ it('a revisão nova que chega no evento relê o pedido aberto', async () => {
   await until(() => expect(text()).toContain('texto p1'));
   request = reveal({ choice: 'none', answer: null }, 2);
   await feed({ duel: { run_id: 'r9', revision: 2 } });
-  await until(() => expect(text()).toContain(m.bench_request_none()));
-  expect(text()).toContain(m.bench_request_not_counts());
+  await until(() => expect(text()).toContain(m.native_bench_request_none()));
+  expect(text()).toContain(m.native_bench_request_not_counts());
 });
 
 it('sem conexão, o motivo aparece com Tentar de novo', async () => {

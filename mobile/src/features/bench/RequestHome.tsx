@@ -24,6 +24,7 @@ import { Button } from '../config/WhatsAppParts';
 import { CwdPicker } from '../create/CwdPicker';
 import { useHomeDictation } from '../create/useHomeDictation';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
+import { TourAnchor } from '../tour/TourAnchor';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { ReportSheet, SheetTitle } from '../usage/CostsVisuals';
 import { DuelRow, GroupTitle } from './BenchParts';
@@ -43,10 +44,10 @@ export function RequestHome({ server }: { server: Server }) {
   const open: Open = (params) => router.push({ pathname: '/config/bench', params: { server: server.id, ...params } } as never);
   return <>
     <Segmented<Tab> label={m.bench_request_tabs()} value={tab} onChange={setTab} minHeight={44} options={[
-      { v: 'ask', label: m.bench_request_tab_ask() }, { v: 'list', label: m.bench_request_tab_list() }, { v: 'ranking', label: m.native_bench_duel_ranking() },
+      { v: 'ask', label: m.native_bench_request_tab_ask() }, { v: 'list', label: m.native_bench_request_tab_list() }, { v: 'ranking', label: m.native_bench_duel_ranking() },
     ]} />
     {tab === 'ranking' ? <DuelRanking server={server} /> : <Status load={overview} retry={reload}>{(now) => (tab === 'ask'
-      ? now.requests ? <Ask server={server} overview={now} requests={now.requests} active={active} open={open} /> : <Notice text={m.bench_request_old_server()} />
+      ? now.requests ? <Ask server={server} overview={now} requests={now.requests} active={active} open={open} /> : <Notice text={m.native_bench_request_old_server()} />
       : now.duels ? <>
         {now.duels.length ? <MachineGroup>{now.duels.map((d) => <DuelRow key={d.run_id} duel={d} stopped={data?.interrupted?.run_id === d.run_id ? data.interrupted : undefined}
           onPress={() => open({ view: 'duel', run: d.run_id })} />)}</MachineGroup> : null}
@@ -62,13 +63,13 @@ function Ask({ server, overview, requests, active, open }: {
   const state = useRequestDraft(server);
   return <>
     <View style={styles.hero}>
-      <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.bench_request_title()}</Text>
-      <Text style={[styles.body, styles.centered, { color: c.muted }]}>{m.bench_request_intro()}</Text>
+      <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.native_bench_request_title()}</Text>
+      <Text style={[styles.body, styles.centered, { color: c.muted }]}>{m.native_bench_request_intro()}</Text>
     </View>
     <Status load={state.load} retry={state.retry}>{() => (state.draft?.request_id ? <Compose server={server} overview={overview} active={active} state={state} open={open} />
-      : <Notice text={m.bench_request_old_server()} />)}</Status>
+      : <Notice text={m.native_bench_request_old_server()} />)}</Status>
     {requests.length ? <>
-      <GroupTitle>{m.bench_request_previous()}</GroupTitle>
+      <GroupTitle>{m.native_bench_request_previous()}</GroupTitle>
       <MachineGroup>{requests.map((x) => <PreviousRow key={x.run_id} request={x} onPress={() => open({ view: 'request', run: x.run_id })} />)}</MachineGroup>
     </> : null}
   </>;
@@ -77,7 +78,7 @@ function Ask({ server, overview, requests, active, open }: {
 /** O pedido e, à direita, só o logo de quem ganhou ou em que pé ele está. */
 function PreviousRow({ request, onPress }: { request: BenchRequestSummary; onPress: () => void }) {
   const c = useSettingsColors();
-  const title = request.title || m.bench_request_untitled();
+  const title = request.title || m.native_bench_request_untitled();
   const line = requestLine(request);
   const won = request.picked?.choice === 'answer' ? request.picked.harness : null;
   return <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${title}, ${line}`}
@@ -208,12 +209,12 @@ function Compose({ server, overview, active, state, open }: {
     });
   };
   const note = block === 'long' ? m.native_bench_duel_own_long({ max: String(BENCH_REQUEST_MAX_TEXT) }) : active ? m.native_bench_new_one_at_a_time()
-    : block === 'agents' ? m.bench_request_pick_agents() : m.bench_request_goes_to({ count: String(who.ids.length) });
+    : block === 'agents' ? m.native_bench_request_pick_agents() : m.native_bench_request_goes_to({ count: String(who.ids.length) });
   return <>
     <RequestAgents server={server} agents={who.agents} busy={who.busy || sending} error={who.error} onOpen={who.clear} onSwap={who.swap} onRemove={who.remove} />
-    <ComposerDock>
+    <TourAnchor id="bench-request"><ComposerDock>
       <ComposerBox focused={focused || recording} recording={recording}
-        field={<ComposerInput value={text} onChangeText={(next) => setText(() => next)} placeholder={m.bench_request_placeholder()} accessibilityLabel={m.bench_request_placeholder()}
+        field={<ComposerInput value={text} onChangeText={(next) => setText(() => next)} placeholder={m.native_bench_request_placeholder()} accessibilityLabel={m.native_bench_request_placeholder()}
           editable={!sending} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} recording={recording} rms={dictation.rms} onCancelRecording={dictation.cancel}
           onPaste={(picked, error) => { if (!sending && !recording) files.paste(picked, error); }} />}
         below={transcribing || dictation.error ? <>
@@ -223,15 +224,15 @@ function Compose({ server, overview, active, state, open }: {
         footer={<ComposerActions attach={{ onPress: () => setAttachOpen(true), disabled: sending || recording }}
           mic={{ onPress: () => void dictation.toggle(), disabled: sending || transcribing, busy: transcribing, showBusy: true, recording, styleLabel, onStyle: () => setStyleOpen(true) }}
           afterMic={<Pressable onPress={() => setProjectOpen(true)} disabled={sending || recording} hitSlop={5} accessibilityRole="button"
-            accessibilityLabel={project ? m.bench_request_project({ name: lastPart(project) }) : m.bench_request_no_project()} accessibilityState={{ disabled: sending || recording }}
+            accessibilityLabel={project ? m.native_bench_request_project({ name: lastPart(project) }) : m.native_bench_request_no_project()} accessibilityState={{ disabled: sending || recording }}
             style={({ pressed }) => [styles.project, pressed && { backgroundColor: c.hover }, (sending || recording) && styles.off]}>
             <Icon name="Folder" size={16} color={c.muted} />
-            <Text numberOfLines={1} style={[styles.projectName, { color: c.muted }]}>{project ? lastPart(project) : m.bench_request_no_project()}</Text>
+            <Text numberOfLines={1} style={[styles.projectName, { color: c.muted }]}>{project ? lastPart(project) : m.native_bench_request_no_project()}</Text>
             <Icon name="ChevronDown" size={13} color={c.faint} />
           </Pressable>}
           settings={null}
-          send={recording ? { label: m.bench_request_voice_done(), editing: true, disabled: false, onPress: () => void dictation.toggle() }
-            : { label: m.bench_request_send(), disabled: !ready, busy: sending || rising.length > 0 || files.copying > 0, showBusy: true, onPress: () => void send() }} />}>
+          send={recording ? { label: m.native_bench_request_voice_done(), editing: true, disabled: false, onPress: () => void dictation.toggle() }
+            : { label: m.native_bench_request_send(), disabled: !ready, busy: sending || rising.length > 0 || files.copying > 0, showBusy: true, onPress: () => void send() }} />}>
         {files.files.length ? <View style={styles.files}>{files.files.map((f) => <View key={f.file} style={[styles.file, { backgroundColor: c.inset, borderColor: c.border }]}>
           <Text numberOfLines={1} style={[styles.small, styles.shrink, { color: c.text }]}>{f.name}</Text>
           <Pressable onPress={() => edit((draft) => ({ ...draft, files: draft.files.filter((x) => x.file !== f.file) }))} disabled={sending} hitSlop={15}
@@ -239,12 +240,12 @@ function Compose({ server, overview, active, state, open }: {
         </View>)}</View> : null}
         <AttachmentStrip attachments={files.attachments} onRemove={files.remove} disabled={sending} />
       </ComposerBox>
-    </ComposerDock>
+    </ComposerDock></TourAnchor>
     <Text style={[styles.small, styles.under, { color: block === 'long' ? theme.tokens.status.error : c.faint }]} accessibilityLiveRegion="polite">
-      {rising.length || files.copying ? m.bench_request_sending_files() : note}</Text>
+      {rising.length || files.copying ? m.native_bench_request_sending_files() : note}</Text>
     {sent.error ? <Notice text={sent.error} error /> : null}
     {files.error ? <Notice text={files.error} error /> : null}
-    {files.attachments.map((a) => (files.failed[a.uri] ? <Failure key={a.uri} text={m.bench_request_upload_failed({ name: a.name, error: files.failed[a.uri] })}
+    {files.attachments.map((a) => (files.failed[a.uri] ? <Failure key={a.uri} text={m.native_bench_request_upload_failed({ name: a.name, error: files.failed[a.uri] })}
       label={m.bench_mobile_retry()} onRetry={() => files.retry(a.uri)} /> : null))}
     {state.error ? <Failure text={m.bench_request_draft_failed({ error: state.error })} label={m.bench_mobile_retry()} onRetry={() => void flush().catch(() => {})} /> : null}
     <DictationStyleMenu open={styleOpen} onClose={() => setStyleOpen(false)} server={server} />
@@ -265,9 +266,9 @@ function Failure({ text, label, onRetry }: { text: string; label: string; onRetr
 
 function ProjectSheet({ server, project, onPick, onClose }: { server: Server; project: string | null; onPick: (path: string | null) => void; onClose: () => void }) {
   return <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.sheet}>
-    <SheetTitle>{project ? m.bench_request_project({ name: lastPart(project) }) : m.bench_request_no_project()}</SheetTitle>
-    <MachineHelp>{m.bench_request_project_hint()}</MachineHelp>
-    <MachineGroup><MachineRow title={m.bench_request_no_project()} selected={!project} action={!!project} onPress={() => { onPick(null); onClose(); }} /></MachineGroup>
+    <SheetTitle>{project ? m.native_bench_request_project({ name: lastPart(project) }) : m.native_bench_request_no_project()}</SheetTitle>
+    <MachineHelp>{m.native_bench_request_project_hint()}</MachineHelp>
+    <MachineGroup><MachineRow title={m.native_bench_request_no_project()} selected={!project} action={!!project} onPress={() => { onPick(null); onClose(); }} /></MachineGroup>
     <CwdPicker server={server} selected={project} autoSelect={false} onPick={onPick} onDone={onClose} />
   </KeyboardAvoidingView>;
 }

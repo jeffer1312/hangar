@@ -8,6 +8,10 @@ mod compose;
 mod creating;
 mod done;
 
+pub(crate) use choose::like_button;
+pub(crate) use creating::waiting_card;
+pub(crate) use done::{made_head, marked};
+
 use super::*;
 use super::vote::letter_tile;
 use crate::api::bench_request::{Answer, AnswerKind, AnswerState, FileRef, MAX_CHARS, MAX_FILES, MIN_AGENTS, PickChoice, Picked, Request, RequestChoice, RequestStage, RequestSummary, Step};
@@ -139,12 +143,12 @@ fn request_failure(error: &Failure) -> String {
 }
 
 /// "2 de 4 prontas".
-fn ready_count(ready: usize, total: usize) -> String {
+pub(crate) fn ready_count(ready: usize, total: usize) -> String {
     tr(if total == 1 { "bench_request_ready_one" } else { "bench_request_ready_many" }).replace("{n}", &ready.to_string()).replace("{total}", &total.to_string())
 }
 
 /// O pedido como balão de conversa, com o projeto e os anexos dele.
-fn prompt_bubble(request: &Request) -> Div {
+pub(crate) fn prompt_bubble(request: &Request) -> Div {
     let extras = request.project.iter().chain(&request.files).cloned().collect::<Vec<_>>().join(" · ");
     // Pedido comprido rola no balão, sem empurrar as respostas para fora da tela.
     div().flex().justify_end().mb(px(22.)).child(div().id("bench-request-prompt").max_w(px(720.)).max_h(px(260.)).overflow_y_scroll().px(px(17.)).py(px(13.)).rounded(px(17.)).rounded_br(px(5.)).bg(theme::raised())
@@ -153,7 +157,7 @@ fn prompt_bubble(request: &Request) -> Div {
 }
 
 /// O título de uma etapa do pedido, a frase dela e, à direita, o que dá para fazer.
-fn request_head(title: String, sub: String, actions: Vec<AnyElement>) -> Div {
+pub(crate) fn request_head(title: String, sub: String, actions: Vec<AnyElement>) -> Div {
     div().flex().flex_wrap().items_end().gap(px(14.)).mb(px(16.))
         .child(div().flex_1().min_w(px(260.)).flex().flex_col()
             .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(title))
@@ -162,17 +166,17 @@ fn request_head(title: String, sub: String, actions: Vec<AnyElement>) -> Div {
 }
 
 /// O cartão de uma resposta, com o cabeçalho que a etapa pede.
-fn answer_card(head: Div) -> Div {
+pub(crate) fn answer_card(head: Div) -> Div {
     div().min_w_0().flex().flex_col().overflow_hidden().rounded(px(16.)).border_1().border_color(theme::border_strong()).bg(theme::settings_card())
         .child(head.flex().items_center().gap(px(10.)).px(px(13.)).py(px(10.)).min_h(px(52.)).border_b_1().border_color(theme::border()))
 }
 
-fn answer_foot() -> Div { div().flex().gap(px(9.)).px(px(13.)).py(px(11.)).border_t_1().border_color(theme::border()) }
+pub(crate) fn answer_foot() -> Div { div().flex().gap(px(9.)).px(px(13.)).py(px(11.)).border_t_1().border_color(theme::border()) }
 
-fn answers_grid(columns: u16, cards: Vec<AnyElement>) -> Div { div().grid().grid_cols(columns).gap(px(18.)).children(cards) }
+pub(crate) fn answers_grid(columns: u16, cards: Vec<AnyElement>) -> Div { div().grid().grid_cols(columns).gap(px(18.)).children(cards) }
 
 /// O texto da resposta, com o mesmo desenhador das mensagens.
-fn answer_text(request: &Request, answer: &Answer) -> Div {
+pub(crate) fn answer_text(request: &Request, answer: &Answer) -> Div {
     div().flex_1().px(px(19.)).py(px(17.)).text_size(px(15.)).line_height(relative(1.55)).text_color(theme::body_text())
         .child(markdown_block(format!("bench-answer-{}-{}", request.run_id, answer.id), answer.text.clone().unwrap_or_default()))
 }
@@ -287,7 +291,7 @@ impl Hangar {
     }
 
     /// A sub-aba inteira e, com uma conversa aberta, o painel dela por cima da página.
-    pub(super) fn render_request(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Side) {
+    pub(super) fn render_bench_request(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Side) {
         if self.settings_ui.bench.overview.ok().is_some_and(|o| o.requests.is_none()) {
             self.release_request_panes(cx);
             let old = settings_alert_banner(theme::Alert::Warning, tr("bench_request_old_server"));

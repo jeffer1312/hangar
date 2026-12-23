@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -6,14 +6,13 @@ import { useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
-  agentName, benchElapsed, benchRequestFailure, benchRequestPageDownload, continueBenchRun, errorText, fetchBenchDuelPage, fileAuthHeader, getBenchRequest,
+  benchElapsed, benchRequestFailure, benchRequestPageDownload, continueBenchRun, errorText, fetchBenchDuelPage, fileAuthHeader, getBenchRequest,
   newerBenchRequest, pickBenchRequest, requestCounts, requestHalt, requestReady, requestReason, requestRun, requestVerdict, restartBenchRequest, stopBenchRun,
   type BenchRequest, type BenchRequestAnswer, type BenchRequestPick, type BenchRunSummary, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { Icon } from '../../ui/Icon';
-import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { toast } from '../../ui/Toast';
 import { useNow } from '../../ui/useNow';
 import { useDownload } from '../attachments/useDownload';
@@ -28,6 +27,7 @@ import { useBenchFeedStale } from './benchFeed';
 import { Notice, Status, useBenchAction, useLoad, useOverview } from './benchLoad';
 import { PageFrame, type DuelDevice, type DuelPageLoad } from './DuelPage';
 import { DuelHeadline } from './DuelParts';
+import { AnswerCard, AnswerFoot, Letter, MadeBy, PromptBubble } from './RequestParts';
 import { actionFailure, PausedCard, StopSheet, type Action } from './RunActions';
 
 type Step = 'pick' | 'restart' | 'continue';
@@ -75,7 +75,8 @@ export function BenchRequestView({ server, runId }: { server: Server; runId: str
   const settle = (name: Step, work: () => Promise<BenchRequest>) => void act(name, async () => adopt(await work()));
   const answers = { server, request, pages, device, onDevice: setDevice, busy: step.busy !== null };
   return <>
-    <Bubble request={request} />
+    <PromptBubble prompt={request.prompt}
+      extras={[request.project ? m.native_bench_request_project({ name: request.project }) : '', ...request.files].filter(Boolean).join(' · ')} />
     {step.error ? <Notice text={step.error} error /> : null}
     {request.stage === 'creating' ? <Creating server={server} request={request} run={run} continuing={step.busy === 'continue'} reload={refreshAll}
       onContinue={() => void act('continue', async () => { await continueBenchRun(server, runId); refreshAll(); })} />
@@ -103,31 +104,6 @@ function usePages(server: Server, runId: string) {
 }
 type Pages = ReturnType<typeof usePages>;
 
-function Bubble({ request }: { request: BenchRequest }) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  const extras = [request.project ? m.bench_request_project({ name: request.project }) : '', ...request.files].filter(Boolean);
-  return <View style={[styles.bubble, { backgroundColor: theme.tokens.bubbleUser }]}>
-    <Text selectable style={[styles.body, { color: c.text }]}>{request.prompt}</Text>
-    {extras.length ? <Text style={[styles.small, { color: c.muted }]}>{extras.join(' · ')}</Text> : null}
-  </View>;
-}
-
-function Letter({ children }: { children: string }) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  return <View style={[styles.letter, { backgroundColor: c.text }]}><Text style={[styles.letterText, { color: theme.tokens.text.inverse }]}>{children}</Text></View>;
-}
-
-function AnswerCard({ label, head, mark, children }: { label: string; head: ReactNode; mark?: 'win' | 'lose'; children: ReactNode }) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  return <View accessibilityLabel={label} style={[styles.card, { borderColor: mark === 'win' ? theme.tokens.status.success : c.borderStrong }, mark === 'lose' && styles.lost]}>
-    <View style={[styles.head, { borderBottomColor: c.border }]}>{head}</View>
-    {children}
-  </View>;
-}
-
 function Creating({ server, request, run, continuing, reload, onContinue }: {
   server: Server; request: BenchRequest; run: BenchRunSummary | null; continuing: boolean; reload: () => void; onContinue: () => void;
 }) {
@@ -140,11 +116,11 @@ function Creating({ server, request, run, continuing, reload, onContinue }: {
   return <>
     <View style={styles.title}>
       <Text accessibilityRole="header" style={[styles.big, { color: c.text }]}>{requestReady(request)}</Text>
-      {halt ? null : <Text style={[styles.body, { color: c.muted }]}>{m.bench_request_leave()}</Text>}
+      {halt ? null : <Text style={[styles.body, { color: c.muted }]}>{m.native_bench_request_leave()}</Text>}
     </View>
     {state.error ? <Notice text={state.error} error /> : null}
     {halt ? <SectionCard icon="TriangleAlert" tone="danger" title={halt.title} subtitle={halt.why || undefined}><View style={styles.pad}>
-      <Text style={[styles.small, { color: c.muted }]}>{run?.capped ? m.bench_mobile_continue_desktop() : m.bench_request_halted_note()}</Text>
+      <Text style={[styles.small, { color: c.muted }]}>{run?.capped ? m.bench_mobile_continue_desktop() : m.native_bench_request_halted_note()}</Text>
       {/* Parado pelo teto de gasto, só um teto novo o faz andar, e ele se escolhe no computador. */}
       {run?.capped ? null : <Button label={m.native_bench_continue()} loading={continuing} onPress={onContinue} />}
     </View></SectionCard>
@@ -156,7 +132,7 @@ function Creating({ server, request, run, continuing, reload, onContinue }: {
   </>;
 }
 
-const STATES = { queue: m.bench_request_queued, working: m.bench_request_working, done: m.bench_request_ready, failed: m.bench_request_failed };
+const STATES = { queue: m.native_bench_request_queued, working: m.native_bench_request_working, done: m.native_bench_request_ready, failed: m.native_bench_request_failed };
 
 function WaitingAnswer({ answer, now, halted }: { answer: BenchRequestAnswer; now: number; halted: boolean }) {
   const c = useSettingsColors();
@@ -165,9 +141,9 @@ function WaitingAnswer({ answer, now, halted }: { answer: BenchRequestAnswer; no
   const time = state === 'working' && answer.since_ts !== null ? m.bench_mobile_since({ tempo: benchElapsed(now / 1000 - answer.since_ts) })
     : state === 'done' && answer.agent_s !== null ? benchElapsed(answer.agent_s) : '';
   // Parado, a que falta não tem hora para começar: o cartão de cima diz o que fazer.
-  const waits = state === 'done' ? m.bench_request_wait_ready() : state === 'working' ? answer.step === 'page' ? m.bench_request_wait_page() : m.bench_request_wait_answer()
-    : state === 'queue' && !halted ? m.bench_request_wait_queue() : '';
-  return <AnswerCard label={m.bench_request_letter({ letter: answer.letter })} head={<>
+  const waits = state === 'done' ? m.native_bench_request_wait_ready() : state === 'working' ? answer.step === 'page' ? m.native_bench_request_wait_page() : m.native_bench_request_wait_answer()
+    : state === 'queue' && !halted ? m.native_bench_request_wait_queue() : '';
+  return <AnswerCard label={m.native_bench_request_letter({ letter: answer.letter })} head={<>
     <Letter>{answer.letter}</Letter>
     <Text style={[styles.body, styles.grow, { color: c.muted }]}>{STATES[state]()}</Text>
     {time ? <Text style={[styles.small, { color: c.faint }]}>{time}</Text> : null}
@@ -190,7 +166,7 @@ function DevicePicker({ request, device, onDevice }: Pick<AnswersProps, 'request
 
 const LetterPicker = ({ answers, current, onChange }: { answers: BenchRequestAnswer[]; current: string; onChange: (id: string) => void }) =>
   <Segmented label={m.bench_request_answer()} value={current} onChange={onChange} minHeight={44}
-    options={answers.map((a) => ({ v: a.id, label: a.letter, aria: m.bench_request_letter({ letter: a.letter }) }))} />;
+    options={answers.map((a) => ({ v: a.id, label: a.letter, aria: m.native_bench_request_letter({ letter: a.letter }) }))} />;
 
 /** O que o agente entregou. Antes da escolha, a que falhou só diz que não veio. */
 function AnswerBody({ answer, pages, device }: { answer: BenchRequestAnswer; pages: Pages; device: DuelDevice }) {
@@ -203,7 +179,7 @@ function AnswerBody({ answer, pages, device }: { answer: BenchRequestAnswer; pag
   if (answer.state !== 'done') {
     const reason = requestReason(answer);
     return <View style={styles.wait}><Text style={[styles.body, styles.centered, { color: c.muted }]}>
-      {reason ? `${m.bench_request_failed()}: ${reason}` : m.bench_request_failed()}</Text></View>;
+      {reason ? `${m.native_bench_request_failed()}: ${reason}` : m.native_bench_request_failed()}</Text></View>;
   }
   if (!page) return <View style={styles.pad}><EnrichedMarkdownText markdown={answer.text} markdownStyle={md} flavor="github" /></View>;
   const load = pages.loads[page] ?? null;
@@ -211,7 +187,7 @@ function AnswerBody({ answer, pages, device }: { answer: BenchRequestAnswer; pag
     <Notice text={m.bench_request_page_failed({ letter: answer.letter, error: load.error })} error flush />
     <Button kind="ghost" label={m.bench_mobile_retry()} onPress={() => pages.read(page)} />
   </View>;
-  return <PageFrame key={page} load={load} label={m.bench_request_letter({ letter: answer.letter })} device={device} height={PAGE_HEIGHT} />;
+  return <PageFrame key={page} load={load} label={m.native_bench_request_letter({ letter: answer.letter })} device={device} height={PAGE_HEIGHT} />;
 }
 
 /** A página na tela inteira. */
@@ -220,7 +196,7 @@ function Enlarged({ answer, load, device, onClose }: { answer: BenchRequestAnswe
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const label = m.bench_request_letter({ letter: answer.letter });
+  const label = m.native_bench_request_letter({ letter: answer.letter });
   return <Modal visible animationType="slide" supportedOrientations={ANY_ORIENTATION} onRequestClose={onClose}>
     <View style={[styles.screen, { backgroundColor: theme.tokens.bg.base, paddingTop: insets.top }]}>
       <View style={[styles.head, { borderBottomColor: c.border }]}>
@@ -239,7 +215,7 @@ function EnlargeButton({ answer, pages, device }: { answer: BenchRequestAnswer; 
   const load = pages.loads[answer.id];
   if (answer.kind !== 'page' || !load || !('html' in load)) return null;
   return <>
-    <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityLabel={m.bench_request_enlarge({ letter: answer.letter })} hitSlop={6}
+    <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityLabel={m.native_bench_request_enlarge({ letter: answer.letter })} hitSlop={6}
       style={({ pressed }) => [styles.enlarge, { borderColor: c.borderStrong }, pressed && { backgroundColor: c.hover }]}>
       <Icon name="Maximize2" size={14} color={c.muted} /><Text style={[styles.small, { color: c.text }]}>{m.native_bench_duel_enlarge()}</Text>
     </Pressable>
@@ -256,30 +232,33 @@ function Choosing({ request, pages, device, onDevice, busy, onPick }: AnswersPro
   const waits = (name: string) => busy && picked === name;
   const ready = request.answers.filter((a) => a.state === 'done').length;
   const answer = request.answers.find((a) => a.id === current) ?? request.answers[0];
+  const load = answer && pages.loads[answer.id];
+  // A página que não abriu ainda não foi vista.
+  const seen = answer?.kind !== 'page' || (!!load && 'html' in load);
   if (!ready || !answer) return <>
-    <Text accessibilityRole="header" style={[styles.big, { color: c.text }]}>{m.bench_request_nothing()}</Text>
-    <Button label={m.bench_request_see_why()} loading={busy} onPress={() => pick({ choice: 'none', answer: null })} />
+    <Text accessibilityRole="header" style={[styles.big, { color: c.text }]}>{m.native_bench_request_nothing()}</Text>
+    <Button label={m.native_bench_request_see_why()} loading={busy} onPress={() => pick({ choice: 'none', answer: null })} />
   </>;
   return <>
     <View style={styles.title}>
-      <Text accessibilityRole="header" style={[styles.big, { color: c.text }]}>{m.bench_request_which()}</Text>
-      <Text style={[styles.body, { color: c.muted }]}>{request.again ? m.bench_request_seen() : m.bench_request_names_later()}</Text>
+      <Text accessibilityRole="header" style={[styles.big, { color: c.text }]}>{m.native_bench_request_which()}</Text>
+      <Text style={[styles.body, { color: c.muted }]}>{request.again ? m.native_bench_request_seen() : m.native_bench_request_names_later()}</Text>
     </View>
     <DevicePicker request={request} device={device} onDevice={onDevice} />
     <LetterPicker answers={request.answers} current={answer.id} onChange={setCurrent} />
-    <AnswerCard key={answer.id} label={m.bench_request_letter({ letter: answer.letter })} head={<>
+    <AnswerCard key={answer.id} label={m.native_bench_request_letter({ letter: answer.letter })} head={<>
       <Letter>{answer.letter}</Letter><View style={styles.grow} /><EnlargeButton answer={answer} pages={pages} device={device} />
     </>}>
       <AnswerBody answer={answer} pages={pages} device={device} />
-      {answer.state === 'done' ? <View style={[styles.foot, { borderTopColor: c.border }]}><View style={styles.half}>
-        <Button label={m.bench_request_like({ letter: answer.letter })} disabled={busy && !waits(answer.id)} loading={waits(answer.id)} onPress={() => pick({ choice: 'answer', answer: answer.id })} />
-      </View></View> : null}
+      {answer.state === 'done' ? <AnswerFoot><View style={styles.half}>
+        <Button label={m.native_bench_request_like({ letter: answer.letter })} disabled={!seen || (busy && !waits(answer.id))} loading={waits(answer.id)} onPress={() => pick({ choice: 'answer', answer: answer.id })} />
+      </View></AnswerFoot> : null}
     </AnswerCard>
     <View style={styles.pair}>
       {/* Sozinha, a resposta pronta não empata com ninguém. */}
       {ready > 1 ? <View style={styles.half}><Button kind="ghost" label={m.native_bench_duel_tie()} disabled={busy && !waits('tie')} loading={waits('tie')}
         onPress={() => pick({ choice: 'tie', answer: null })} /></View> : null}
-      <View style={styles.half}><Button kind="ghost" label={m.bench_request_none()} disabled={busy && !waits('none')} loading={waits('none')} onPress={() => pick({ choice: 'none', answer: null })} /></View>
+      <View style={styles.half}><Button kind="ghost" label={m.native_bench_request_none()} disabled={busy && !waits('none')} loading={waits('none')} onPress={() => pick({ choice: 'none', answer: null })} /></View>
     </View>
   </>;
 }
@@ -295,29 +274,24 @@ function Revealed({ server, request, pages, device, onDevice, busy, restarting, 
   return <>
     <View style={styles.title}>
       <DuelHeadline>{requestVerdict(request)}</DuelHeadline>
-      <Text style={[styles.body, { color: c.muted }]}>{requestCounts(request) ? m.bench_request_counts() : m.bench_request_not_counts()}</Text>
+      <Text style={[styles.body, { color: c.muted }]}>{requestCounts(request) ? m.native_bench_request_counts() : m.native_bench_request_not_counts()}</Text>
     </View>
     <View style={styles.pair}>
-      {request.answers.some((a) => a.state === 'done') ? <View style={styles.half}><Button kind="ghost" label={m.bench_request_pick_again()} loading={restarting} disabled={busy && !restarting}
+      {request.answers.some((a) => a.state === 'done') ? <View style={styles.half}><Button kind="ghost" label={m.native_bench_request_pick_again()} loading={restarting} disabled={busy && !restarting}
         onPress={onRestart} /></View> : null}
-      <View style={styles.half}><Button label={m.bench_request_another()} disabled={busy} onPress={() => router.replace(go({ view: 'requests' }))} /></View>
+      <View style={styles.half}><Button label={m.native_bench_request_another()} disabled={busy} onPress={() => router.replace(go({ view: 'requests' }))} /></View>
     </View>
     <DevicePicker request={request} device={device} onDevice={onDevice} />
     {answer ? <>
       <LetterPicker answers={request.answers} current={answer.id} onChange={setCurrent} />
-      <AnswerCard key={answer.id} label={m.bench_request_letter({ letter: answer.letter })} mark={won ? (answer.id === won ? 'win' : 'lose') : undefined} head={<>
-        {agent?.harness ? <ProviderGlyph provider={agent.harness} size={30} /> : <Letter>{answer.letter}</Letter>}
-        <View style={styles.grow}>
-          <Text accessibilityRole="header" style={[styles.name, { color: c.text }]}>{agent?.name ?? m.bench_request_letter({ letter: answer.letter })}</Text>
-          {agent ? <Text style={[styles.small, { color: c.faint }]}>{m.bench_request_made_by({ agent: agent.harness ? agentName(agent.harness) : agent.name, letter: answer.letter })}</Text> : null}
-        </View>
-        {answer.agent_s === null ? null : <Text style={[styles.small, { color: c.muted }]}>{benchElapsed(answer.agent_s)}</Text>}
+      <AnswerCard key={answer.id} label={m.native_bench_request_letter({ letter: answer.letter })} mark={won ? (answer.id === won ? 'win' : 'lose') : undefined} head={<>
+        {agent ? <MadeBy harness={agent.harness} name={agent.name} letter={answer.letter} seconds={answer.agent_s} /> : <Letter>{answer.letter}</Letter>}
       </>}>
         <AnswerBody answer={answer} pages={pages} device={device} />
-        <View style={[styles.foot, { borderTopColor: c.border }]}>
-          <View style={styles.half}><Button kind="ghost" label={m.bench_request_open_chat()} onPress={() => router.push(go({ view: 'request-chat', run: request.run_id, answer: answer.id }))} /></View>
+        <AnswerFoot>
+          <View style={styles.half}><Button kind="ghost" label={m.native_bench_request_open_chat()} onPress={() => router.push(go({ view: 'request-chat', run: request.run_id, answer: answer.id }))} /></View>
           {answer.state === 'done' ? <View style={styles.half}><TakeButton server={server} runId={request.run_id} answer={answer} /></View> : null}
-        </View>
+        </AnswerFoot>
       </AnswerCard>
     </> : null}
   </>;
@@ -332,7 +306,7 @@ function TakeButton({ server, runId, answer }: { server: Server; runId: string; 
     try {
       // Só ao baixar: quem só lê a resposta não carrega o cache de arquivos.
       const done = await download.run(async (options) => (await import('../attachments/mediaCache'))
-        .deliverFile(benchRequestPageDownload(server, runId, answer.id), fileAuthHeader(server), m.bench_request_download_name({ letter: answer.letter }), options));
+        .deliverFile(benchRequestPageDownload(server, runId, answer.id), fileAuthHeader(server), m.native_bench_request_download_name({ letter: answer.letter }), options));
       if (done === 'empty') toast.aviso(m.file_card_empty());
       else if (done === 'no-app') toast.erro(m.file_card_no_app());
     } catch (e) {
@@ -340,27 +314,19 @@ function TakeButton({ server, runId, answer }: { server: Server; runId: string; 
       if ((e as Error | null)?.name !== 'AbortError') toast.erro(`${m.file_card_failed()}: ${errorText(e)}`);
     }
   };
-  return <Button kind="ghost" label={m.bench_request_download()} loading={download.busy} onPress={() => void take()} />;
+  return <Button kind="ghost" label={m.native_bench_request_download()} loading={download.busy} onPress={() => void take()} />;
 }
 
 const styles = StyleSheet.create((theme) => ({
-  bubble: { alignSelf: 'flex-end', maxWidth: '88%', paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3], gap: theme.base.space[1],
-    borderRadius: theme.base.radius.xl, borderBottomRightRadius: theme.base.radius.sm },
   body: { fontSize: theme.base.text.sm, lineHeight: 21 },
   small: { fontSize: theme.base.text.xs, lineHeight: 18 },
   centered: { textAlign: 'center' },
   grow: { flex: 1, minWidth: 0 },
   title: { paddingHorizontal: theme.base.space[1], gap: theme.base.space[1] },
   big: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold },
-  name: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
-  card: { borderWidth: 1, borderRadius: theme.base.radius.lg, borderCurve: 'continuous', overflow: 'hidden' },
-  lost: { opacity: 0.62 },
   head: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], padding: theme.base.space[2], borderBottomWidth: 1 },
-  letter: { width: 30, height: 30, borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center' },
-  letterText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.bold },
   wait: { minHeight: 200, alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2], padding: theme.base.space[4] },
   pad: { padding: theme.base.space[4], gap: theme.base.space[2] },
-  foot: { flexDirection: 'row', gap: theme.base.space[2], padding: theme.base.space[2], borderTopWidth: 1 },
   pair: { flexDirection: 'row', gap: theme.base.space[2] },
   half: { flex: 1, minWidth: 0 },
   enlarge: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[3], borderWidth: 1, borderRadius: theme.base.radius.md },

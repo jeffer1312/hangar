@@ -15,11 +15,11 @@ export function BenchRequestChat({ server, runId, answerId }: { server: Server; 
     { failure: (e) => benchRequestFailure(e).text });
   return <Screen edges={['bottom', 'left', 'right']}>
     <View style={[styles.page, { paddingTop: header }]}>
-      <View style={styles.note}><MachineHelp>{m.bench_request_chat_note()}</MachineHelp></View>
+      <View style={styles.note}><MachineHelp>{m.native_bench_request_chat_note()}</MachineHelp></View>
       <Status load={load} retry={retry}>{(events) => (events.length
         ? <View style={styles.page}><MessageList preserveToolGroupPosition alignItemsAtEnd={false} events={events} preview="" olderFailed="" onLoadOlder={() => {}} pending={[]}
           serverId={server.id} stateEvent={null} /></View>
-        : <MachineHelp>{m.bench_request_chat_empty()}</MachineHelp>)}</Status>
+        : <MachineHelp>{m.native_bench_request_chat_empty()}</MachineHelp>)}</Status>
     </View>
   </Screen>;
 }

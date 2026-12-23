@@ -21,7 +21,7 @@ fn stage_time(answer: &Answer, now: f64) -> Option<String> {
     }
 }
 
-fn waiting_card(ix: usize, answer: &Answer, now: f64) -> AnyElement {
+pub(crate) fn waiting_card(ix: usize, answer: &Answer, now: f64) -> AnyElement {
     let (state, body) = stage_texts(answer);
     let head = div().child(letter_tile(letter(ix))).child(div().flex_1().text_size(px(13.)).text_color(theme::muted()).child(tr(state)))
         .children(stage_time(answer, now).map(|time| div().text_size(px(12.5)).text_color(theme::faint()).child(time)));

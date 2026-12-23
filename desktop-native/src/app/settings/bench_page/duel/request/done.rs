@@ -33,6 +33,22 @@ fn verdict(request: &Request, agents: &Agents) -> (String, String) {
     (title, tr(if counts { "bench_request_counts" } else { "bench_request_not_counts" }))
 }
 
+/// O cabeçalho de uma resposta revelada: quem fez, a letra que ela tinha e quanto levou.
+pub(crate) fn made_head(harness: &str, name: String, letter: &str, time: Option<f64>) -> Div {
+    div().child(chrome::provider_glyph(harness, 30.))
+        .child(div().flex_1().min_w_0().flex().flex_col()
+            .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(name))
+            .child(div().truncate().text_size(px(12.)).text_color(theme::faint()).child(fill("bench_request_made_by", &[("agent", harness_label(harness)), ("letter", letter)]))))
+        .children(time.map(|time| div().flex_shrink_0().text_size(px(12.5)).text_color(theme::faint()).child(elapsed(time))))
+}
+
+/// A preferida acesa e a preterida apagada; sem escolha de uma, nenhuma das duas.
+pub(crate) fn marked(card: Div, won: Option<bool>) -> Div {
+    card.when(won == Some(true), |el| el.border_color(theme::success())
+        .shadow(vec![BoxShadow { color: theme::success(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false }]))
+        .when(won == Some(false), |el| el.opacity(0.62))
+}
+
 impl Hangar {
     /// Baixar pergunta o destino, na pasta de downloads, e grava a página como o agente a escreveu.
     fn save_answer_page(&mut self, answer: String, letter: &str, cx: &mut Context<Self>) {
@@ -63,11 +79,7 @@ impl Hangar {
     fn done_card(&self, request: &Request, ix: usize, agents: &Agents, cx: &mut Context<Self>) -> AnyElement {
         let (answer, letter) = (&request.answers[ix], letter(ix));
         let harness = answer.competitor.as_ref().map(|agent| agent.harness.as_str()).unwrap_or_default();
-        let head = div().child(chrome::provider_glyph(harness, 30.))
-            .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(answer_name(agents, answer, ix)))
-                .child(div().truncate().text_size(px(12.)).text_color(theme::faint()).child(fill("bench_request_made_by", &[("agent", harness_label(harness)), ("letter", letter)]))))
-            .children(answer.agent_s.map(|time| div().flex_shrink_0().text_size(px(12.5)).text_color(theme::faint()).child(elapsed(time))));
+        let head = made_head(harness, answer_name(agents, answer, ix), letter, answer.agent_s);
         let id = answer.id.clone();
         let chat = Button::new(SharedString::from(format!("bench-request-chat-{letter}"))).outline().icon(IconName::MessageCircle).label(tr("bench_request_open_chat"))
             .on_click(cx.listener(move |this, _, _, cx| this.open_answer_chat(id.clone(), cx)));
@@ -84,12 +96,8 @@ impl Hangar {
                 cx.notify();
             }))
         });
-        let body = if done { self.answer_body(request, answer) } else { answer_missing(Some(crate::app::controls::capitalized(&reason(answer.reason.as_deref().unwrap_or_default())))).into_any_element() };
-        let first = winner(request);
-        answer_card(head).child(body).child(answer_foot().child(chat).children(keep))
-            .when(first == Some(ix), |el| el.border_color(theme::success())
-                .shadow(vec![BoxShadow { color: theme::success(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false }]))
-            .when(first.is_some_and(|first| first != ix), |el| el.opacity(0.62)).into_any_element()
+        let body = if done { self.request_answer_body(request, answer) } else { answer_missing(Some(crate::app::controls::capitalized(&reason(answer.reason.as_deref().unwrap_or_default())))).into_any_element() };
+        marked(answer_card(head).child(body).child(answer_foot().child(chat).children(keep)), winner(request).map(|first| first == ix)).into_any_element()
     }
 
     pub(super) fn render_request_done(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

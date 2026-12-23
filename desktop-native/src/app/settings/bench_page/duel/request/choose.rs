@@ -30,6 +30,15 @@ fn panes_key(request: &Request) -> String { std::iter::once(request.run_id.as_st
 /// Dá para gostar mais desta: pronta, com a página já na tela, e nenhuma escolha a caminho.
 fn can_like(answer: &Answer, page_ready: bool, busy: bool) -> bool { !busy && answer.state == AnswerState::Done && (answer.kind != Some(AnswerKind::Page) || page_ready) }
 
+/// O voto numa resposta.
+pub(crate) fn like_button(letter: &'static str, locked: bool) -> Press {
+    Press::new(SharedString::from(format!("bench-request-like-{letter}"))).disabled(locked).flex_1().h(px(42.)).rounded(px(11.)).flex().items_center().justify_center()
+        .bg(theme::text()).border(px(2.)).border_color(transparent_black()).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::settings_card())
+        .when(locked, |el| el.opacity(0.5))
+        .when(!locked, |el| el.cursor_pointer().hover(|s| s.bg(theme::text().opacity(0.9))).active(|s| s.opacity(0.8)))
+        .focus_visible(|s| s.border_color(theme::accent_focus())).child(fill("bench_request_like", &[("letter", letter)]))
+}
+
 impl Hangar {
     /// Os motores caem, e as vagas voltam para as páginas da conversa.
     pub(in super::super) fn release_request_panes(&mut self, cx: &mut Context<Self>) {
@@ -93,7 +102,7 @@ impl Hangar {
     }
 
     /// O corpo de uma resposta pronta: a página no painel dela ou o texto.
-    pub(super) fn answer_body(&self, request: &Request, answer: &Answer) -> AnyElement {
+    pub(super) fn request_answer_body(&self, request: &Request, answer: &Answer) -> AnyElement {
         if answer.kind != Some(AnswerKind::Page) { return answer_text(request, answer).into_any_element(); }
         match self.settings_ui.bench.duel.request.panes.pane(&answer.id) {
             Some(pane) => pane.clone().into_any_element(),
@@ -123,13 +132,9 @@ impl Hangar {
         let ready = ui.panes.pane(&answer.id).is_some_and(|pane| pane.read(cx).ready());
         let locked = !can_like(answer, ready, ui.action.loading);
         let id = answer.id.clone();
-        let like = Press::new(SharedString::from(format!("bench-request-like-{letter}"))).disabled(locked).flex_1().h(px(42.)).rounded(px(11.)).flex().items_center().justify_center()
-            .bg(theme::text()).border(px(2.)).border_color(transparent_black()).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::settings_card())
-            .when(locked, |el| el.opacity(0.5))
-            .when(!locked, |el| el.cursor_pointer().hover(|s| s.bg(theme::text().opacity(0.9))).active(|s| s.opacity(0.8)))
-            .focus_visible(|s| s.border_color(theme::accent_focus())).child(fill("bench_request_like", &[("letter", letter)]))
+        let like = like_button(letter, locked)
             .on_click(cx.listener(move |this, _, _, cx| this.pick_answer(PickChoice::Answer, Some(id.clone()), cx)));
-        answer_card(head.child(div().flex_1()).children(enlarge)).child(self.answer_body(request, answer)).child(answer_foot().child(like)).into_any_element()
+        answer_card(head.child(div().flex_1()).children(enlarge)).child(self.request_answer_body(request, answer)).child(answer_foot().child(like)).into_any_element()
     }
 
     pub(super) fn render_request_choosing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

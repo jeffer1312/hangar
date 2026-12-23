@@ -28,7 +28,7 @@ export function RequestAgents({ server, agents, busy, error, onOpen, onSwap, onR
   const open = (index: number) => { haptic.selection(); onOpen(); setAt(index); };
   return <>
     <View style={styles.chips}>
-      {agents.map((agent, i) => <Pressable key={agent.id} onPress={() => open(i)} disabled={busy} accessibilityRole="button" accessibilityLabel={m.bench_request_swap({ name: agent.name })}
+      {agents.map((agent, i) => <Pressable key={agent.id} onPress={() => open(i)} disabled={busy} accessibilityRole="button" accessibilityLabel={m.native_bench_request_swap({ name: agent.name })}
         accessibilityState={{ disabled: busy }} hitSlop={2} style={({ pressed }) => [styles.chip, { borderColor: c.borderStrong, backgroundColor: pressed ? c.hover : c.inset }, busy && styles.off]}>
         <ProviderGlyph provider={agent.harness} size={22} />
         <Text numberOfLines={1} style={[styles.name, { color: c.text }]}>{agent.name}</Text>
@@ -37,7 +37,7 @@ export function RequestAgents({ server, agents, busy, error, onOpen, onSwap, onR
       {agents.length < BENCH_REQUEST_MAX_AGENTS ? <Pressable onPress={() => open(agents.length)} disabled={busy} accessibilityRole="button" accessibilityLabel={m.native_bench_agent_add()}
         accessibilityState={{ disabled: busy, busy }} hitSlop={2} style={({ pressed }) => [styles.chip, styles.add, { borderColor: c.borderStrong }, pressed && { backgroundColor: c.hover }, busy && styles.off]}>
         {busy ? <ActivityIndicator size="small" color={c.muted} /> : <Icon name="Plus" size={15} color={c.muted} />}
-        <Text style={[styles.name, { color: c.muted }]}>{m.bench_request_agent()}</Text>
+        <Text style={[styles.name, { color: c.muted }]}>{m.native_bench_request_agent()}</Text>
       </Pressable> : null}
     </View>
     <ReportSheet open={at !== null} onDismiss={() => setAt(null)}>

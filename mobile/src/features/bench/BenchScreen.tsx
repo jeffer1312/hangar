@@ -49,7 +49,7 @@ export function BenchRoute() {
   useEffect(() => useSessions.getState().retain(), []);
   const view = param(p.view);
   const title = view === 'result' ? m.bench_mobile_result() : view === 'review' ? m.bench_mobile_review_title()
-    : view === 'requests' ? m.bench_request_tab() : view === 'request' ? m.bench_request_tab_ask() : view === 'request-chat' ? m.bench_request_chat()
+    : view === 'requests' ? m.native_bench_tab_duel() : view === 'request' ? m.native_bench_request_tab_ask() : view === 'request-chat' ? m.native_bench_request_chat()
     : view === 'case' ? param(p.case) ?? '' : view === 'duel' ? m.native_bench_tab_duel() : view === 'ranking' ? m.native_bench_duel_ranking()
     : m.native_settings_page_bench();
   // A conversa tem a própria rolagem.
@@ -149,7 +149,7 @@ export function BenchHome({ server }: { server: Server }) {
   const duelGroup = duels ? <>
     <GroupTitle>{m.native_bench_tab_duel()}</GroupTitle>
     <TourAnchor id="bench-duel"><MachineGroup>
-      <MachineRow title={m.bench_request_tab_ask()} description={m.bench_request_ask_line()} value={toPick ? m.bench_request_to_pick() : undefined}
+      <MachineRow title={m.native_bench_request_tab_ask()} description={m.bench_request_ask_line()} value={toPick ? m.native_bench_request_to_pick() : undefined}
         onPress={() => open({ view: 'requests' })} />
       {duels.map((d) => <DuelRow key={d.run_id} duel={d} stopped={data?.interrupted?.run_id === d.run_id ? data.interrupted : undefined}
         onPress={() => open({ view: 'duel', run: d.run_id })} />)}

@@ -1,4 +1,4 @@
-//! Aba Duelo de layout: quatro agentes criam as mesmas páginas, a pessoa vota em duplas sem saber de quem é cada uma e só
+//! Aba Duelo: quatro agentes criam as mesmas páginas, a pessoa vota em duplas sem saber de quem é cada uma e só
 //! depois do último voto vê os nomes. A votação é do servidor: outro aparelho pode votar no mesmo duelo, e a versão que
 //! ele manda vale sobre a da tela. Na mesma aba, "Fazer um pedido" (`request`) compara uma resposta de cada agente.
 mod new;
@@ -13,7 +13,8 @@ pub(super) use new::ask_title;
 pub(crate) mod view {
     pub(crate) use super::{choice_button, thumb_frame};
     pub(crate) use super::result::result_card;
-    pub(crate) use super::vote::side_card;
+    pub(crate) use super::request::{answer_card, answer_foot, answer_text, answers_grid, like_button, made_head, marked, prompt_bubble, ready_count, request_head, waiting_card};
+    pub(crate) use super::vote::{letter_tile, side_card};
 }
 
 use super::*;
@@ -385,7 +386,7 @@ impl Hangar {
         let mut side = Side::None;
         let body = match screen {
             Screen::Request => {
-                let (body, chat) = self.render_request(server, window, cx);
+                let (body, chat) = self.render_bench_request(server, window, cx);
                 side = chat;
                 body
             }

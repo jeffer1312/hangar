@@ -163,9 +163,9 @@ describe('frases e travas', () => {
 
   it('conta as prontas e diz quem ganhou, o empate e o nenhuma', () => {
     expect(requestReady(parseBenchRequest(raw()))).toBe(benchReady(2, 3));
-    expect(requestVerdict(revealed({ choice: 'answer', answer: 'p2' }))).toBe(m.bench_request_won({ name: 'Agente p2' }));
-    expect(requestVerdict(revealed({ choice: 'tie' }))).toBe(m.bench_request_tie());
-    expect(requestVerdict(revealed({ choice: 'none' }))).toBe(m.bench_request_none());
+    expect(requestVerdict(revealed({ choice: 'answer', answer: 'p2' }))).toBe(m.native_bench_request_won({ name: 'Agente p2' }));
+    expect(requestVerdict(revealed({ choice: 'tie' }))).toBe(m.native_bench_request_tie());
+    expect(requestVerdict(revealed({ choice: 'none' }))).toBe(m.native_bench_request_none());
   });
 
   it('entra no ranking só quando havia com quem comparar', () => {
@@ -177,8 +177,8 @@ describe('frases e travas', () => {
     const line = (extra: object) => requestLine({ run_id: 'r', created_ts: 0, phase: 'running', stage: 'creating', title: 't', agents: 4, answers_done: 1, picked: null, ...extra });
     expect(line({})).toBe(benchReady(1, 4));
     expect(line({ phase: 'interrupted' })).toBe(m.bench_mobile_interrupted());
-    expect(line({ phase: 'done', stage: 'choosing' })).toBe(m.bench_request_to_pick());
-    expect(line({ phase: 'done', stage: 'revealed', picked: { choice: 'answer', name: 'Alfa', harness: 'codex' } })).toBe(m.bench_request_won({ name: 'Alfa' }));
+    expect(line({ phase: 'done', stage: 'choosing' })).toBe(m.native_bench_request_to_pick());
+    expect(line({ phase: 'done', stage: 'revealed', picked: { choice: 'answer', name: 'Alfa', harness: 'codex' } })).toBe(m.native_bench_request_won({ name: 'Alfa' }));
   });
 
   it('o motivo da falha aparece depois da escolha', () => {
@@ -189,16 +189,16 @@ describe('frases e travas', () => {
   it('parado no meio diz por quê; andando ou pronto, nada', () => {
     const at = (phase: string, stage = 'creating') => parseBenchRequest(raw({ phase, stage }));
     const run = { run_id: 'r1', error: 'a máquina reiniciou' } as BenchRunSummary;
-    expect(requestHalt(at('interrupted'), run)).toEqual({ title: m.bench_request_halted(), why: 'a máquina reiniciou' });
-    expect(requestHalt(at('stopped'), null)).toEqual({ title: m.bench_request_stopped(), why: '' });
+    expect(requestHalt(at('interrupted'), run)).toEqual({ title: m.native_bench_request_halted(), why: 'a máquina reiniciou' });
+    expect(requestHalt(at('stopped'), null)).toEqual({ title: m.native_bench_request_stopped(), why: '' });
     expect([requestHalt(at('running'), run), requestHalt(at('done', 'choosing'), run)]).toEqual([null, null]);
   });
 
   it('a recusa traz o pedido de agora, e a rota que falta pede para atualizar', () => {
     const conflict = benchRequestFailure(refused('bench_duel_vote_conflict', { duel: raw({ stage: 'revealed', revision: 5, pick: { choice: 'tie' } }) }));
-    expect(conflict).toMatchObject({ text: m.bench_request_other_device(), request: { revision: 5, pick: { choice: 'tie' } } });
-    expect(benchRequestFailure(refused('not_found', {}, 404))).toEqual({ text: m.bench_request_old_server(), request: null });
-    expect(benchRequestFailure(refused('bench_run_not_found', {}, 404)).text).toBe(m.bench_request_gone());
+    expect(conflict).toMatchObject({ text: m.native_bench_request_other_device(), request: { revision: 5, pick: { choice: 'tie' } } });
+    expect(benchRequestFailure(refused('not_found', {}, 404))).toEqual({ text: m.native_bench_request_old_server(), request: null });
+    expect(benchRequestFailure(refused('bench_run_not_found', {}, 404)).text).toBe(m.native_bench_request_gone());
     expect(agentFailure(refused('not_found', {}, 404))).toBe(m.native_bench_agent_old_server());
   });
 });

@@ -145,7 +145,7 @@ impl Hangar {
         let composer = self.request_composer(&choice, input, window, cx);
         let under = self.request_under(server, &choice, cx);
         top.child(div().w_full().max_w(px(STAGE)).mx_auto().flex().flex_col()
-            .child(hero).child(div().mb(px(12.)).child(chips)).child(composer).child(under).children(self.requests_past(server, cx))).into_any_element()
+            .child(hero).child(div().mb(px(12.)).child(chips)).child(popup::anchor(div(), crate::tour::anchors::BENCH_REQUEST).child(composer)).child(under).children(self.requests_past(server, cx))).into_any_element()
     }
 
     /// A caixa do pedido: o texto, os anexos e os botões ou, gravando, a onda da voz.
@@ -238,7 +238,7 @@ impl Hangar {
             .child(div().mt(px(10.)).mx(px(4.)).flex().flex_wrap().gap(px(16.)).text_size(px(12.5)).text_color(theme::faint())
                 .child(div().flex_1().min_w(px(240.)).flex().flex_wrap().gap(px(8.)).when(warn, |el| el.text_color(theme::danger_text())).child(text).children(see))
                 .child(div().child(tr("bench_request_keys"))))
-            .when(!problems.is_empty(), |el| el.child(div().mt(px(14.)).flex().flex_col().gap(px(8.)).role(Role::Alert)
+            .when(!problems.is_empty(), |el| el.child(div().id("bench-request-problems").mt(px(14.)).flex().flex_col().gap(px(8.)).role(Role::Alert)
                 .children(problems.into_iter().map(|text| settings_alert_banner(theme::Alert::Danger, text))).children(retry)))
     }
 

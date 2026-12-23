@@ -361,6 +361,11 @@ impl Hangar {
         self.settings_ui.bench.search_result("bench_tab_duel");
     }
 
+    pub(in crate::app) fn show_bench_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_bench_duel(window, cx);
+        self.settings_ui.bench.open_request(None);
+    }
+
     fn load_bench_overview(&mut self, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let (connection, server) = (self.connection, self.active_key());

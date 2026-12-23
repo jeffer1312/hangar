@@ -244,12 +244,12 @@ export function splitModels(models: readonly BenchAgentModel[], used: readonly s
 // ── Frases.
 
 const REFUSALS = new Map<string, () => string>(Object.entries({
-  bench_duel_vote_conflict: m.bench_request_other_device,
-  bench_duel_stale: m.bench_request_changed,
-  bench_duel_revealed: m.bench_request_changed,
-  bench_duel_not_revealed: m.bench_request_changed,
+  bench_duel_vote_conflict: m.native_bench_request_other_device,
+  bench_duel_stale: m.native_bench_request_changed,
+  bench_duel_revealed: m.native_bench_request_changed,
+  bench_duel_not_revealed: m.native_bench_request_changed,
   bench_duel_not_ready: m.bench_request_not_ready,
-  bench_run_not_found: m.bench_request_gone,
+  bench_run_not_found: m.native_bench_request_gone,
   bench_run_active: m.native_bench_new_one_at_a_time,
   bench_run_not_active: m.bench_request_ended,
 }));
@@ -262,7 +262,7 @@ export function benchRequestFailure(e: unknown): { text: string; request: BenchR
   const known = code ? REFUSALS.get(code)?.() : undefined;
   if (known) return { text: known, request };
   // Servidor de antes do pedido livre não conhece a rota.
-  if (status === 405 || (status === 404 && (!code || code === 'not_found'))) return { text: m.bench_request_old_server(), request };
+  if (status === 405 || (status === 404 && (!code || code === 'not_found'))) return { text: m.native_bench_request_old_server(), request };
   return { text: benchDuelFailure(e).text || errorText(e), request };
 }
 
@@ -279,10 +279,10 @@ export function requestReady(request: Pick<BenchRequest, 'answers'>): string {
 
 /** "Você preferiu o X", "Deu empate" ou "Nenhuma serviu". */
 export function requestVerdict(request: BenchRequest): string {
-  if (request.pick?.choice === 'tie') return m.bench_request_tie();
-  if (request.pick?.choice !== 'answer') return m.bench_request_none();
+  if (request.pick?.choice === 'tie') return m.native_bench_request_tie();
+  if (request.pick?.choice !== 'answer') return m.native_bench_request_none();
   const won = request.answers.find((a) => a.id === request.pick?.answer);
-  return m.bench_request_won({ name: won?.competitor?.name || (won ? m.bench_request_letter({ letter: won.letter }) : '') });
+  return m.native_bench_request_won({ name: won?.competitor?.name || (won ? m.native_bench_request_letter({ letter: won.letter }) : '') });
 }
 
 /** Se a escolha entra no ranking: "nenhuma serviu" não entra, e uma resposta sozinha não venceu ninguém. */
@@ -291,9 +291,9 @@ export const requestCounts = (request: BenchRequest): boolean =>
 
 /** Em que pé está um pedido na lista. */
 export function requestLine(request: BenchRequestSummary): string {
-  if (request.picked) return request.picked.choice === 'tie' ? m.bench_request_tie() : request.picked.choice === 'none' ? m.bench_request_none()
-    : m.bench_request_won({ name: request.picked.name });
-  if (request.stage !== 'creating') return m.bench_request_to_pick();
+  if (request.picked) return request.picked.choice === 'tie' ? m.native_bench_request_tie() : request.picked.choice === 'none' ? m.native_bench_request_none()
+    : m.native_bench_request_won({ name: request.picked.name });
+  if (request.stage !== 'creating') return m.native_bench_request_to_pick();
   if (request.phase === 'stopped') return m.bench_mobile_stopped();
   return request.phase === 'interrupted' ? m.bench_mobile_interrupted() : benchReady(request.answers_done, request.agents);
 }
@@ -310,5 +310,5 @@ export function requestRun(runId: string, ...runs: (BenchRunSummary | null | und
 /** O que segura a rodada, quando ela não está andando. */
 export function requestHalt(request: Pick<BenchRequest, 'phase' | 'stage'>, run: BenchRunSummary | null): { title: string; why: string } | null {
   if (request.stage !== 'creating' || benchRunActive(request.phase) || request.phase === 'done' || request.phase === 'unknown') return null;
-  return { title: request.phase === 'stopped' ? m.bench_request_stopped() : m.bench_request_halted(), why: run?.error ?? '' };
+  return { title: request.phase === 'stopped' ? m.native_bench_request_stopped() : m.native_bench_request_halted(), why: run?.error ?? '' };
 }
