@@ -101,12 +101,15 @@ pub(crate) fn error(failure: &ServiceError) -> Response {
         ServiceError::DuelBlind => {
             detail(StatusCode::CONFLICT, "bench_duel_blind", "os lados do duelo só se abrem depois dos votos", json!({}))
         }
+        ServiceError::Duel { refusal, duel } => crate::duel::http::refused(*refusal, duel),
+        ServiceError::NoImage => detail(StatusCode::NOT_FOUND, "bench_duel_no_image", "este servidor não tem navegador para gerar a imagem da página", json!({})),
+        ServiceError::ImageFailed(message) => detail(StatusCode::SERVICE_UNAVAILABLE, "bench_duel_image_failed", message, json!({})),
         ServiceError::Io(message) => detail(StatusCode::INTERNAL_SERVER_ERROR, "bench_io_error", message, json!({})),
     }
 }
 
 /// Leitura do disco fora do laço do servidor.
-async fn read(service: &Arc<Service>, job: impl FnOnce(&Service) -> Result<Value, ServiceError> + Send + 'static) -> Response {
+pub(crate) async fn read(service: &Arc<Service>, job: impl FnOnce(&Service) -> Result<Value, ServiceError> + Send + 'static) -> Response {
     let service = service.clone();
     match tokio::task::spawn_blocking(move || job(&service)).await {
         Ok(Ok(value)) => json_response(StatusCode::OK, value),
@@ -140,7 +143,7 @@ fn continue_body(bytes: &[u8]) -> Result<ContinueRequest, String> {
 }
 
 /// Um parâmetro da query, decodificado.
-fn query_param(query: Option<&str>, name: &str) -> Option<String> {
+pub(crate) fn query_param(query: Option<&str>, name: &str) -> Option<String> {
     query?.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| {
         percent_encoding::percent_decode_str(&value.replace('+', " ")).decode_utf8_lossy().into_owned()
     })

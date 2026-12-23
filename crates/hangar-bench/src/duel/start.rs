@@ -249,7 +249,8 @@ mod tests {
         let service = bed.service();
         let run_id = service.start_duel(request("r", &["duel-sales"])).await.unwrap();
         let end = finished(&service, &run_id, Phase::Interrupted).await;
-        assert!(end.error.is_some_and(|error| error.contains("Agente d") && error.contains("limite de uso") && !error.contains("bench-")));
+        let error = end.error.unwrap();
+        assert!(error.starts_with("Agente d parou: a conta chegou ao limite de uso") && !error.contains("não conseguiu iniciar") && !error.contains("bench-"), "{error}");
         assert_eq!((bed.record(&run_id, "duel-sales__d"), bed.opens("d")), (None, 1), "não tenta de novo sozinho");
         assert_eq!(service.overview()["interrupted"]["paused"][0]["competitor"], "d");
         service.drop_competitor(&run_id, "d").await.unwrap();

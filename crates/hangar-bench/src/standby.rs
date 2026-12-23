@@ -7,6 +7,9 @@ use tokio::sync::watch;
 
 use crate::record::now_ts;
 
+/// Começo do motivo de quem parou com a conta no limite, para a mensagem da rodada não dizer que ele não iniciou.
+pub(crate) const AT_LIMIT: &str = "a conta chegou ao limite de uso";
+
 /// Um competidor que não iniciou: as tarefas dele esperam, e as dos outros seguem.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Paused {

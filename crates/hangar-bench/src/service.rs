@@ -17,13 +17,14 @@ use crate::cases::{self, ReviewError, ReviewRequest, Reviews};
 use crate::draft::{self, DraftUpdate, Drafts, PutError};
 use crate::generate::write::{self as authoring, CaseRequest, CheckPhase, SaveError};
 use crate::driver::{self, Driver, HttpDriver};
+use crate::duel::{self, Refusal};
 use crate::estimate::{self, Estimate};
 use crate::newrun::{self, EstimateRequest};
 use crate::record::{self, RunLock};
 use crate::report;
 use crate::roster::{self, NewCompetitor, RosterError, VariantRequest};
 use crate::runner::{self, CapStop, Plan, Summary, Timing};
-use crate::standby::{Control, Lifted, Paused};
+use crate::standby::{AT_LIMIT, Control, Lifted, Paused};
 use crate::start::{self, Allocated, NewRun, Resumed, Selection, Setup};
 use crate::suite::Category;
 use crate::usage;
@@ -195,14 +196,20 @@ fn missing_count(root: &Path, run_id: &str, dropped: &[String]) -> Result<usize,
     Ok(view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).count())
 }
 
-/// Por que a rodada parou com execução faltando: quem não iniciou, pelo nome, ou o que ficou sem registro.
+/// Por que a rodada parou com execução faltando: quem não iniciou ou bateu no limite, pelo nome, ou o que ficou sem registro.
 fn unfinished_reason(root: &Path, run_id: &str, paused: &[Paused], missing: usize) -> String {
     let run = view::read_run(root, run_id).unwrap_or_default();
     let name = |id: &str| {
         let found = run["competitors"].as_array().into_iter().flatten().find(|competitor| competitor["id"] == id);
         found.and_then(|competitor| competitor["name"].as_str()).unwrap_or(id).to_owned()
     };
-    let who: Vec<String> = paused.iter().map(|paused| format!("{} não conseguiu iniciar ({})", name(&paused.competitor), paused.reason)).collect();
+    let who: Vec<String> = paused
+        .iter()
+        .map(|paused| {
+            let name = name(&paused.competitor);
+            if paused.reason.starts_with(AT_LIMIT) { format!("{name} parou: {}", paused.reason) } else { format!("{name} não conseguiu iniciar ({})", paused.reason) }
+        })
+        .collect();
     if who.is_empty() {
         format!("{missing} execução(ões) ficaram sem registro; Continuar refaz só elas")
     } else {
@@ -282,7 +289,8 @@ pub struct Finished {
     pub serial: u64,
 }
 
-/// O evento `bench` da lista: `{active, finished}`.
+/// O evento `bench` da lista: `{active, finished, available}` e, depois da primeira gravação numa votação,
+/// `duel: {run_id, revision}`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Feed {
     pub event: Value,
@@ -365,6 +373,12 @@ pub enum ServiceError {
     RequestTaken { run_id: String },
     /// Um lado do duelo antes dos votos: a sessão, o custo e o tempo diriam de quem é a página.
     DuelBlind,
+    /// A votação recusou; `duel` é como ela está, ou nulo sem cédula.
+    Duel { refusal: Refusal, duel: Value },
+    /// Este servidor não tem navegador para desenhar a página.
+    NoImage,
+    /// O desenho falhou agora; tentar de novo pode dar certo.
+    ImageFailed(String),
     Io(String),
 }
 
@@ -449,9 +463,13 @@ pub struct Service {
     /// Novo e tirar competidor mexem no mesmo arquivo: um de cada vez. Guarda os que a tela pediu
     /// ([`roster::Asked`]).
     roster: Mutex<roster::Asked>,
+    /// Votos de todos os duelos, um pedido de cada vez.
+    pub(crate) votes: Mutex<()>,
+    /// Um print de página de duelo por vez.
+    pub(crate) shots: tokio::sync::Mutex<()>,
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -487,6 +505,8 @@ impl Service {
             checking: Mutex::new(None),
             check_ended: watch::channel(None).0,
             roster: Mutex::default(),
+            votes: Mutex::new(()),
+            shots: tokio::sync::Mutex::new(()),
             root,
             work_root,
             timing,
@@ -555,7 +575,7 @@ impl Service {
         self.feed.subscribe()
     }
 
-    fn pricing(&self) -> Arc<Pricing> {
+    pub(crate) fn pricing(&self) -> Arc<Pricing> {
         self.pricing.get_or_init(|| Arc::new(Pricing::load(&self.pricing_dir.clone().unwrap_or_else(default_dir)))).clone()
     }
 
@@ -567,7 +587,7 @@ impl Service {
         locked(&self.active).as_ref().map(|active| active.run_id.clone())
     }
 
-    fn live(&self, run_id: &str) -> Live {
+    pub(crate) fn live(&self, run_id: &str) -> Live {
         Live { running_here: self.active_id().as_deref() == Some(run_id), booted: self.booted.load(Ordering::Acquire) }
     }
 
@@ -583,6 +603,11 @@ impl Service {
         .flatten()
     }
 
+    /// A votação de um duelo mudou: o outro aparelho relê a partir da revisão.
+    pub(crate) fn note_duel(&self, run_id: &str, revision: u64) {
+        self.feed.send_modify(|feed| feed.event["duel"] = json!({"run_id": run_id, "revision": revision}));
+    }
+
     /// Publica o andamento; `finished` troca o último fim avisado.
     async fn publish(&self, finished: Option<Finished>) {
         let active = match self.active_id() {
@@ -595,7 +620,7 @@ impl Service {
             if let Some(finished) = finished {
                 feed.finished = Some(finished);
             }
-            let event = json!({
+            let mut event = json!({
                 "active": active,
                 "finished": feed.finished.as_ref().map(|finished| {
                     let mut end = json!({"run_id": finished.run_id, "state": finished.state});
@@ -606,6 +631,9 @@ impl Service {
                 }),
                 "available": available,
             });
+            if let Some(duel) = feed.event.get("duel") {
+                event["duel"] = duel.clone();
+            }
             if feed.event == event && !changed_finish {
                 return false;
             }
@@ -1229,10 +1257,14 @@ impl Service {
         let pricing = self.pricing();
         let ids = view::run_ids(&self.root);
         let mut runs = Vec::new();
+        let mut duels = Vec::new();
         let mut files = Vec::new();
         for run_id in &ids {
             let saved = read_state(&self.root, run_id);
             if let Ok(loaded) = view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &pricing) {
+                if loaded.summary.kind.is_some() {
+                    duels.push(duel::store::brief(&self.root, &loaded));
+                }
                 files.push(loaded.run);
                 runs.push(loaded.summary);
             }
@@ -1244,7 +1276,7 @@ impl Service {
         let interrupted = runs.first().filter(|run| active.is_none() && run.state == Phase::Interrupted).cloned();
         // O duelo tem lista e placar próprios.
         runs.retain(|run| run.kind.is_none());
-        json!({"active": active, "interrupted": interrupted, "runs": runs, "suites": suites, "available": self.note_available()})
+        json!({"active": active, "interrupted": interrupted, "runs": runs, "duels": duels, "suites": suites, "available": self.note_available()})
     }
 
     /// `GET runs/{id}`.

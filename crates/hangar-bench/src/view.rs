@@ -474,7 +474,7 @@ fn token_total(tokens: &Value) -> Option<f64> {
     (!parts.is_empty()).then(|| parts.iter().sum())
 }
 
-fn raw_record(root: &Path, run_id: &str, exec_id: &str) -> Option<Value> {
+pub(crate) fn raw_record(root: &Path, run_id: &str, exec_id: &str) -> Option<Value> {
     let text = std::fs::read_to_string(run_dir(root, run_id).join("exec").join(exec_id).join("record.json")).ok()?;
     serde_json::from_str(&text).ok()
 }

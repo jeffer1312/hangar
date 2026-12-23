@@ -57,9 +57,13 @@ impl Fixture {
     }
 
     async fn stopped(&self, run_id: &str) {
+        self.ended(run_id, hangar_bench::Phase::Stopped).await;
+    }
+
+    async fn ended(&self, run_id: &str, phase: hangar_bench::Phase) {
         let mut feed = self.service.subscribe();
-        let done = |feed: &hangar_bench::Feed| feed.finished.as_ref().is_some_and(|end| end.run_id == run_id && end.state == hangar_bench::Phase::Stopped);
-        tokio::time::timeout(Duration::from_secs(60), feed.wait_for(done)).await.expect("a rodada parou").unwrap();
+        let ended = |feed: &hangar_bench::Feed| feed.finished.as_ref().is_some_and(|end| end.run_id == run_id && end.state == phase);
+        tokio::time::timeout(Duration::from_secs(60), feed.wait_for(ended)).await.expect("a rodada terminou").unwrap();
     }
 }
 
@@ -315,6 +319,61 @@ async fn dropping_a_test_is_refused_while_the_suite_run_is_unfinished() {
 
 fn percent(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
+/// O duelo de layout pelas rotas, do começo ao ranking, com os quatro agentes simulados e um pedido: seis duelos.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_layout_duel_is_created_voted_blind_revealed_and_ranked() {
+    let f = Fixture::start().await;
+    use reqwest::Method;
+    let (demo, root) = (f._dir.path().join("demo"), f._dir.path().join("bench"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(demo.join("duel-competitors.toml"), root.join("competitors.toml")).unwrap();
+    let start = json!({"request_id": "duelo-1", "competitors": ["demo-a", "demo-b", "demo-c", "demo-d"], "asks": ["duel-pricing"]});
+    for (method, path, body) in [(Method::POST, "/api/bench/duels", Some(&start)), (Method::GET, "/api/bench/duels/ranking", None), (Method::GET, "/api/bench/duels/x/pages/y", None)] {
+        assert!(matches!(f.call(method, path, false, body).await.0, 401 | 403), "{path}: só o dono");
+    }
+    let (status, started) = f.call(Method::POST, "/api/bench/duels", true, Some(&start)).await;
+    assert_eq!(status, 202, "{started}");
+    let run_id = started["run_id"].as_str().unwrap().to_owned();
+    f.ended(&run_id, hangar_bench::Phase::Done).await;
+
+    let base = format!("/api/bench/duels/{run_id}");
+    let (status, duel) = f.call(Method::GET, &base, true, None).await;
+    assert_eq!((status, &duel["stage"], &duel["total"], &duel["results"]), (200, &json!("voting"), &json!(6), &Value::Null), "{duel}");
+    assert!(!duel.to_string().contains("demo-") && !duel.to_string().contains("demonstração"), "nada diz de quem é cada página: {duel}");
+    let (status, hidden) = f.call(Method::GET, &format!("/api/bench/runs/{run_id}/execs/duel-pricing__demo-a"), true, None).await;
+    assert_eq!((status, code(&hidden)), (409, &json!("bench_duel_blind")));
+
+    let page = duel["asks"][0]["pages"][0].as_str().unwrap();
+    let response = reqwest::Client::new().get(format!("{}{base}/pages/{page}", f.base)).bearer_auth(OWNER).send().await.unwrap();
+    let header = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
+    assert_eq!((header("content-type"), header("content-security-policy")), ("text/plain; charset=utf-8".to_owned(), "sandbox".to_owned()));
+    assert!(response.text().await.unwrap().contains("<h1>Página de preços</h1>"));
+    assert_eq!(f.call(Method::GET, &format!("{base}/pages/{page}/shot?width=500"), true, None).await.0, 400);
+
+    let votes: Vec<String> = duel["matches"].as_array().unwrap().iter().map(|pair| format!("{base}/votes/{}", pair["id"].as_str().unwrap())).collect();
+    let choice = |side: &str| json!({"choice": side});
+    let (status, voted) = f.call(Method::PUT, &votes[0], true, Some(&choice("a"))).await;
+    assert_eq!((status, &voted["voted"]), (200, &json!(1)));
+    let (status, conflict) = f.call(Method::PUT, &votes[0], true, Some(&choice("b"))).await;
+    assert_eq!((status, code(&conflict), &conflict["detail"]["params"]["duel"]), (409, &json!("bench_duel_vote_conflict"), &voted));
+    let (status, undone) = f.call(Method::DELETE, &votes[0], true, None).await;
+    assert_eq!((status, &undone["voted"]), (200, &json!(0)));
+    let (status, missing) = f.call(Method::POST, &format!("{base}/reveal"), true, None).await;
+    assert_eq!((status, code(&missing), &missing["detail"]["params"]["missing"]), (409, &json!("bench_duel_votes_missing"), &json!(6)));
+    for vote in &votes {
+        assert_eq!(f.call(Method::PUT, vote, true, Some(&choice("tie"))).await.0, 200);
+    }
+    let (status, revealed) = f.call(Method::POST, &format!("{base}/reveal"), true, None).await;
+    assert_eq!((status, &revealed["stage"], revealed["results"].as_array().map(Vec::len)), (200, &json!("revealed"), Some(4)), "{revealed}");
+    let (status, stale) = f.call(Method::POST, &format!("{base}/restart"), true, Some(&json!({"revision": 1}))).await;
+    assert_eq!((status, code(&stale)), (409, &json!("bench_duel_stale")));
+
+    let (status, ranking) = f.call(Method::GET, "/api/bench/duels/ranking", true, None).await;
+    assert_eq!((status, ranking["votes"].as_u64().is_some_and(|votes| votes > 0)), (200, true), "{ranking}");
+    let (_, overview) = f.call(Method::GET, "/api/bench/overview", true, None).await;
+    assert_eq!((&overview["runs"], &overview["duels"][0]["run_id"], &overview["duels"][0]["stage"]), (&json!([]), &json!(run_id), &json!("revealed")), "{overview}");
 }
 
 /// O Continuar aceita o teto novo; campo desconhecido é recusado antes de procurar a rodada, e sem corpo segue valendo.

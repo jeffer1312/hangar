@@ -1,15 +1,20 @@
 //! O duelo de layout: quatro agentes criam a mesma página do zero e a pessoa vota sem saber quem fez cada uma. É uma
 //! rodada como as outras (fila, pausa, Parar, retomada), sem suíte nem nota.
 pub(crate) mod asks;
+mod ballot;
 pub(crate) mod http;
 pub(crate) mod page;
+mod ranking;
+mod shot;
 mod start;
+pub(crate) mod store;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::suite::{FORMAT, Suite};
 
+pub use ballot::Refusal;
 pub use start::DuelRequest;
 
 /// `kind` do `run.json`; ausente = rodada de testes.

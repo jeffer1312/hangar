@@ -21,7 +21,7 @@ use crate::junit::Results;
 use crate::leak::{self, Patterns};
 use crate::quota;
 use crate::record::{EffectiveRecord, EventLog, EventSummary, FileChange, Record, RunPaths, exec_id, graded, session_name};
-use crate::standby::{Control, Paused};
+use crate::standby::{AT_LIMIT, Control, Paused};
 use crate::suite::{Case, Competitor, Harness, Suite};
 use crate::usage::{self, EffortCheck};
 
@@ -982,7 +982,7 @@ impl<D: Driver> ExecRun<'_, D> {
                 if let AgentEnd::Limited(reset) = end {
                     self.emit("failed", json!({"phase": "page", "error": error.to_string()}));
                     let reset = reset.map_or_else(String::new, |reset| format!("; renova: {reset}"));
-                    self.not_started = Some(format!("a conta chegou ao limite de uso{reset}"));
+                    self.not_started = Some(format!("{AT_LIMIT}{reset}"));
                     self.limited = true;
                     return;
                 }

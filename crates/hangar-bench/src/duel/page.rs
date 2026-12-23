@@ -149,7 +149,6 @@ fn looks_like_html(text: &str) -> bool {
 /// A página como a votação a abre: a trava de rede e a memória no lugar do armazenamento, que a origem isolada recusa,
 /// vêm antes de tudo o que é do agente. O doctype vai na frente porque só o primeiro vale: depois da trava, a página
 /// abriria no modo de compatibilidade.
-#[allow(dead_code, reason = "a rota que entrega a página entra com a votação")]
 pub(crate) fn served(html: &str) -> String {
     // O BOM no meio do texto abriria o corpo antes da cabeça da página.
     let html = html.trim_start_matches('\u{feff}');
