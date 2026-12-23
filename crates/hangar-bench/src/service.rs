@@ -2718,22 +2718,21 @@ mod tests {
         finished(&service, &run_id, Phase::Done).await;
     }
 
-    /// O nome da sessão diz o pedido e o agente: no duelo o motivo leva só o agente, também quando o id dele é o começo do
-    /// de outro e quando o servidor pôs um final no nome.
+    /// O nome da sessão diz o pedido e o agente: no duelo, que mostra o motivo antes dos votos, vai só a quantidade.
     #[test]
-    fn sessions_left_open_in_a_duel_are_told_by_the_agent_name() {
+    fn sessions_left_open_in_a_duel_are_only_counted() {
         let dir = tempfile::tempdir().unwrap();
         let file = view::run_dir(dir.path(), "r1").join("run.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let mut run = json!({"format": crate::suite::FORMAT, "run_id": "r1", "cases": ["TOY"], "competitors": [{"id": "cc", "name": "Curto"}, {"id": "cc-max", "name": "Longo"}]});
-        let open = [format!("{}-2", record::session_name("r1", "TOY", "cc-max", None)), record::session_name("r1", "TOY", "cc", None)];
+        let mut run = json!({"format": crate::suite::FORMAT, "run_id": "r1", "cases": ["TOY"], "competitors": [{"id": "cc", "name": "Alfa"}, {"id": "cx", "name": "Beta"}]});
+        let open = [record::session_name("r1", "TOY", "cc", None), record::session_name("r1", "TOY", "cx", None)];
         std::fs::write(&file, run.to_string()).unwrap();
         let text = unclosed_text(dir.path(), "r1", &open).unwrap();
         assert!(open.iter().all(|session| text.contains(session.as_str())), "a rodada de testes diz a sessão: {text}");
         run["kind"] = json!(crate::duel::KIND);
         std::fs::write(&file, run.to_string()).unwrap();
         let text = unclosed_text(dir.path(), "r1", &open).unwrap();
-        assert!(text.ends_with("Longo, Curto") && !text.contains("TOY"), "{text}");
+        assert!(text.ends_with(": 2") && !["TOY", "Alfa", "Beta"].iter().any(|name| text.contains(name)), "{text}");
         assert_eq!(unclosed_text(dir.path(), "r1", &[]), None);
     }
 
