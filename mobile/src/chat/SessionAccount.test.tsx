@@ -43,7 +43,7 @@ vi.mock('react-native', async original => {
     const viewProps = { ...props, 'aria-valuenow': accessibilityValue?.now, 'data-collapsable': collapsable };
     return createElement(actual.View, viewProps);
   }, Alert: { alert: boundary.alert },
-    Pressable: ({ accessibilityState, accessibilityValue, ...props }: Record<string, any>) => createElement(actual.Pressable, { ...props, 'aria-valuetext': accessibilityValue?.text }),
+    Pressable: ({ accessibilityValue, ...props }: Record<string, any>) => createElement(actual.Pressable, { ...props, 'aria-valuetext': accessibilityValue?.text }),
     ScrollView: ({ contentInsetAdjustmentBehavior, contentContainerStyle, ...props }: Record<string, any>) => {
       const viewProps = { ...props, style: props.style, 'data-inset-adjustment': contentInsetAdjustmentBehavior };
       return createElement(actual.View, viewProps);
@@ -195,7 +195,7 @@ describe('Contas com identificação e cota completa', () => {
     credentialsReply = async () => json([claudeCredential('/home/u/.claude-full', 'full')]);
     const { container } = await mount();
     expect(button(container, 'beta')).not.toBeNull();
-    expect(button(container, 'beta')!.disabled).toBe(false);
+    expect(blocked(container, 'beta')).toBe(false);
     expect(container.textContent!.indexOf('.claude-full')).toBeLessThan(container.textContent!.indexOf('.claude-beta'));
     await click(container, 'beta');
     expect(boundary.alert).toHaveBeenCalledTimes(1);
@@ -236,7 +236,7 @@ describe('Contas com identificação e cota completa', () => {
     expect(button(container, 'backup')).toBeNull();
     expect(container.textContent).toContain('.claude-uncertain');
     expect(container.textContent).toContain(m.cota_causa_limite());
-    expect(button(container, 'uncertain')!.disabled).toBe(false);
+    expect(blocked(container, 'uncertain')).toBe(false);
   });
   it('marca a atual no topo com nome amigável e suas duas janelas', async () => {
     credentialsReply = async () => json([credential('.claude-alpha', 90, { nome: 'Conta atual' })]);
@@ -783,7 +783,7 @@ describe('F1 leitura', () => {
     credentialsReply = async () => json({ detail: 'credentials-offline' }, 503);
     const { container } = await mount();
     expect(container.textContent).toContain('credentials-offline');
-    expect(button(container, 'beta')!.disabled).toBe(false);
+    expect(blocked(container, 'beta')).toBe(false);
     // A cota da própria listagem continua valendo.
     expect(blocked(container, 'full')).toBe(true);
     await click(container, 'beta');

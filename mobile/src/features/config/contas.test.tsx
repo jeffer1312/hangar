@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
+import type { AccessibilityActionEvent } from 'react-native';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -119,6 +120,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async original => ({
 
 import { motivoLoginIndisponivel, type Credencial } from '@hangar/core';
 import Contas from '../../../app/config/contas';
+import { AccountOrderMenu, type AccountOrderPress } from '../accounts/AccountOrder';
 import { keptGet, keptKey, keptSet, serverScope } from './keptState';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -292,6 +294,17 @@ describe('contas Codex', () => {
     await act(async () => first()[0].click());
     expect(calls.saveOrder).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain(m.native_usage_card_order_failed({ reason: m.mobile_account_order_saving() }));
+    root.unmount();
+  });
+  it('o leitor de tela recebe só as opções que mudam a ordem, e a escolhida grava', async () => {
+    const save = vi.fn();
+    let press: AccountOrderPress = {};
+    const root = createRoot(document.createElement('div'));
+    await act(async () => root.render(createElement(AccountOrderMenu, { order: ['claude:/a', 'claude:/b'], id: 'claude:/b', title: 'Alfa', onSave: save,
+      children: (given: AccountOrderPress) => { press = given; return createElement('div'); } })));
+    expect(press.accessibilityActions?.map((action) => action.name)).toEqual(['first', 'up', 'remove']);
+    press.onAccessibilityAction?.({ nativeEvent: { actionName: 'remove' } } as AccessibilityActionEvent);
+    expect(save).toHaveBeenCalledWith(['claude:/a']);
     root.unmount();
   });
   it('filtra por agente, busca por email e guarda a ordem escolhida', async () => {
