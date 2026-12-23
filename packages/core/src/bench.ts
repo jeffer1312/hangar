@@ -3,11 +3,14 @@
 import { apiFetchForServer } from './api';
 import { intlLocale, localeAtual } from './i18n';
 import type { Server } from './servers';
+import { count, isObj, list, num, obj, oneOf, str, strs, textOrJson, type Obj } from './benchRead';
 import * as m from './paraglide/messages';
 
 export type BenchRunState = 'running' | 'stopping' | 'interrupted' | 'stopped' | 'done' | 'unknown';
 export type BenchVerdictKind = 'tie' | 'exact' | 'win' | 'none';
 export type BenchExecState = 'queue' | 'running' | 'done' | 'failed' | 'unknown';
+/** `counted`: tudo votado e os nomes ainda escondidos. */
+export type BenchDuelStage = 'creating' | 'voting' | 'counted' | 'revealed';
 
 /** `harness`, `effort` e `mean_pct` faltam em rodada ou servidor antigo. */
 export interface BenchCompetitor { id: string; name: string; harness: string | null; effort: string | null; mean_pct?: number | null }
@@ -17,6 +20,8 @@ export interface BenchRunning { exec_id: string; case: string; competitor: strin
 export interface BenchPaused { competitor: string; reason: string; since_ts: number | null }
 export interface BenchRunSummary {
   run_id: string; created_ts: number; suite_name: string; suite_path: string; state: BenchRunState;
+  /** Duelo de layout: sem nota, custo nem conjunto de tarefas. Ausente na comparação. */
+  kind?: 'duel';
   /** `done` conta tudo que terminou, com ou sem nota; `failed` é a parte dele sem nota. */
   total: number; done: number; failed: number; running: BenchRunning[]; cost_usd: number; estimate_usd: number | null;
   /** Parte do gasto não tem preço conhecido: `cost_usd` é o mínimo. */
@@ -30,12 +35,19 @@ export interface BenchRunSummary {
   /** `undefined`: o servidor não manda o veredito no resumo; `null`: ainda sem base para comparar. */
   verdict?: BenchVerdict | null;
 }
+/** Um duelo na lista: `asks` são os títulos dos pedidos. Não diz quem fez o quê. */
+export interface BenchDuelSummary {
+  run_id: string; created_ts: number; phase: BenchRunState; stage: BenchDuelStage; asks: string[]; agents: number;
+  pages_done: number; pages_total: number; voted: number; total: number;
+}
 export interface BenchSuite { path: string; name: string; cases: number; front: number; back: number }
 export interface BenchOverview {
   active: BenchRunSummary | null;
   /** A interrompida que nenhuma rodada seguiu, com o motivo; o Continuar é do desktop, menos quando ela só espera um agente pausado. */
   interrupted: BenchRunSummary | null;
   runs: BenchRunSummary[]; suites: BenchSuite[];
+  /** Ausente: servidor de antes do duelo. */
+  duels?: BenchDuelSummary[];
 }
 export interface BenchVerdict {
   kind: BenchVerdictKind; a: string; b: string; mean_a: number; mean_b: number; diff: number; margin: number;
@@ -61,24 +73,18 @@ export interface BenchHiddenFile { path: string; text: string; truncated: boolea
 export interface BenchCaseDetail { id: string; prompt: string; interface: string | null; hidden: BenchHiddenFile[] }
 /** O evento `bench` da lista do dono: a rodada ativa e o último fim desde que o servidor subiu. */
 /** `available`: a bancada já tem uso no servidor; só então a página, a busca e a dica dela aparecem. */
-export interface BenchEvent { active: BenchRunSummary | null; finished: { run_id: string; state: BenchRunState } | null; available: boolean }
-
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
-const obj = (v: unknown): Obj => (isObj(v) ? v : {});
-const str = (v: unknown) => (typeof v === 'string' ? v : '');
-const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-/** Número ou lista: a lista conta pelo tamanho. */
-const count = (v: unknown) => (Array.isArray(v) ? v.length : Math.max(0, Math.round(num(v) ?? 0)));
-const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-/** Item que não é objeto fica de fora; campo ausente ou de outro tipo vira o padrão. */
-const list = <T>(v: unknown, read: (o: Obj) => T): T[] => (Array.isArray(v) ? v.filter(isObj).map(read) : []);
-/** Texto, ou o objeto em JSON: o motivo de uma falha não some por vir num formato inesperado. */
-const textOrJson = (v: unknown) => (v == null ? null : typeof v === 'string' ? v || null : JSON.stringify(v));
-const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T): T => (options.includes(v as T) ? (v as T) : fallback);
+/** `duel`: a última gravação de votos; revisão nova manda reler aquele duelo. */
+export interface BenchEvent {
+  active: BenchRunSummary | null; finished: { run_id: string; state: BenchRunState } | null; available: boolean;
+  duel?: { run_id: string; revision: number };
+}
 
 const RUN_STATES = ['running', 'stopping', 'interrupted', 'stopped', 'done'] as const;
+const DUEL_STAGES = ['creating', 'voting', 'counted', 'revealed'] as const;
 const EXEC_STATES = ['queue', 'running', 'done', 'failed'] as const;
+
+export const readRunState = (v: unknown): BenchRunState => oneOf(v, RUN_STATES, 'unknown');
+export const readDuelStage = (v: unknown): BenchDuelStage => oneOf(v, DUEL_STAGES, 'creating');
 
 /** Ainda é a rodada ativa do servidor: andando ou parando. A interrompida espera o dono. */
 export const benchRunActive = (state: BenchRunState) => state === 'running' || state === 'stopping';
@@ -86,7 +92,8 @@ export const benchRunActive = (state: BenchRunState) => state === 'running' || s
 function summary(o: Obj): BenchRunSummary {
   return {
     run_id: str(o.run_id), created_ts: num(o.created_ts) ?? 0, suite_name: str(o.suite_name), suite_path: str(o.suite_path),
-    state: oneOf(o.state, RUN_STATES, 'unknown'), total: count(o.total), done: count(o.done), failed: count(o.failed),
+    ...(o.kind === 'duel' ? { kind: 'duel' as const } : {}),
+    state: readRunState(o.state), total: count(o.total), done: count(o.done), failed: count(o.failed),
     running: list(o.running, (r) => ({ exec_id: str(r.exec_id), case: str(r.case), competitor: str(r.competitor), since_ts: num(r.since_ts), session: str(r.session) || null })),
     cost_usd: num(o.cost_usd) ?? 0, cost_partial: o.cost_partial === true, estimate_usd: num(o.estimate_usd),
     competitors: list(o.competitors, (c) => ({ id: str(c.id), name: str(c.name), harness: str(c.harness) || null, effort: str(c.effort) || null, ...('mean_pct' in c ? { mean_pct: num(c.mean_pct) } : {}) })),
@@ -115,6 +122,10 @@ export function parseBenchOverview(raw: unknown): BenchOverview {
   return {
     active: activeSummary(o.active), interrupted: optionalSummary(o.interrupted), runs: list(o.runs, summary),
     suites: list(o.suites, (s) => ({ path: str(s.path), name: str(s.name), cases: count(s.cases), front: count(s.front), back: count(s.back) })),
+    ...(Array.isArray(o.duels) ? { duels: list(o.duels, (d) => ({
+      run_id: str(d.run_id), created_ts: num(d.created_ts) ?? 0, phase: readRunState(d.phase), stage: readDuelStage(d.stage), asks: strs(d.asks),
+      agents: count(d.agents), pages_done: count(d.pages_done), pages_total: count(d.pages_total), voted: count(d.voted), total: count(d.total),
+    })).filter((d) => d.run_id) } : {}),
   };
 }
 
@@ -164,9 +175,10 @@ export function parseBenchEvent(data: string): BenchEvent | null {
   try { raw = JSON.parse(data); } catch { return null; }
   if (!isObj(raw)) return null;
   const finished = isObj(raw.finished) && str(raw.finished.run_id)
-    ? { run_id: str(raw.finished.run_id), state: oneOf(raw.finished.state, RUN_STATES, 'unknown') } : null;
+    ? { run_id: str(raw.finished.run_id), state: readRunState(raw.finished.state) } : null;
+  const duel = isObj(raw.duel) && str(raw.duel.run_id) ? { duel: { run_id: str(raw.duel.run_id), revision: count(raw.duel.revision) } } : {};
   // Servidor sem o campo não tem a bancada.
-  return { active: activeSummary(raw.active), finished, available: raw.available === true };
+  return { active: activeSummary(raw.active), finished, available: raw.available === true, ...duel };
 }
 
 const BASE = '/api/bench';
@@ -221,6 +233,9 @@ export function benchCompetitorName(run: Pick<BenchRunSummary, 'competitors'>, i
 
 /** "1 tarefa" ou "12 tarefas". */
 export const benchTasks = (n: number) => (n === 1 ? m.bench_mobile_task_one() : m.bench_mobile_task_many({ n: String(n) }));
+/** "1 pedido" ou "5 pedidos" do duelo. */
+export const benchDuelAsks = (n: number) => (n === 1 ? m.bench_mobile_duel_ask_one() : m.bench_mobile_duel_ask_many({ n: String(n) }));
+export const benchDuelPagesReady = (done: number, total: number) => m.bench_mobile_duel_pages_ready({ feitas: String(done), total: String(total) });
 /** "1 de 36 pronta" ou "2 de 36 prontas". */
 export const benchReady = (done: number, total: number) => {
   const params = { feitas: String(done), total: String(total) };
@@ -401,9 +416,10 @@ export function benchLiveText(run: BenchRunSummary, execs: BenchExec[], nowSecon
   const spent = run.cost_partial ? m.bench_mobile_cost_at_least({ valor: known }) : known;
   return {
     done: run.done, total: run.total, progress: run.total > 0 ? Math.min(1, run.done / run.total) : 0,
-    ready: benchReady(run.done, run.total),
+    ready: run.kind === 'duel' ? benchDuelPagesReady(run.done, run.total) : benchReady(run.done, run.total),
     left: left === null ? null : left < 60 ? m.bench_mobile_left_under_min() : m.bench_mobile_left({ tempo: benchElapsed(left) }),
-    spent: estimate === null ? m.bench_mobile_spent_only({ gasto: spent })
+    // O servidor não diz o gasto do duelo antes dos votos: "US$ 0,00" seria mentira.
+    spent: run.kind === 'duel' ? '' : estimate === null ? m.bench_mobile_spent_only({ gasto: spent })
       : m.bench_mobile_spent({ gasto: spent, previsto: benchUsd(estimate) }),
     failed: run.failed === 0 ? null : run.failed === 1 ? m.bench_mobile_failed_one() : m.bench_mobile_failed_many({ n: String(run.failed) }),
   };

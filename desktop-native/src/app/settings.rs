@@ -248,7 +248,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Shortcuts, &[("shortcuts_add", Some("shortcuts_lead")), ("shortcuts_restore", Some("shortcuts_restore_help")),
         ("keyboard_title", Some("keyboard_lead")), ("keyboard_hold_title", Some("keyboard_hold_help"))]),
     (Page::Harnesses, &[("agents_subtitle", None)]),
-    (Page::Bench, &[("bench_tab_new", Some("bench_subtitle")), ("bench_tab_runs", None), ("bench_tab_cases", None)]),
+    (Page::Bench, &[("bench_tab_new", Some("bench_subtitle")), ("bench_tab_runs", None), ("bench_tab_duel", None), ("bench_tab_cases", None)]),
     // Cada bloco da Status: a busca rola até ele, pela mesma marca do pulo da lista de atenção.
     (Page::Status, &[("status_memory", None), ("status_cpu", None), ("status_days_title", Some("status_legend_crash")),
         ("status_machines_title", Some("status_machines_hint")), ("status_sessions_title", None), ("status_slow_title", Some("status_slow_legend")),
@@ -829,6 +829,7 @@ impl Hangar {
         if left(Page::Webhooks) { self.webhooks_page_left(); }
         if left(Page::Status) { self.status_left(); }
         if left(Page::WhatsApp) { self.whatsapp_page_left(); }
+        if left(Page::Bench) { self.bench_page_left(cx); }
     }
 
     /// A página guardada, se ela é da conexão (ou da chave) atual: sair das Configurações não a descarta, trocar de

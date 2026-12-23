@@ -566,6 +566,9 @@ impl Pages {
         }
     }
 
+    /// Este computador desenha a página viva; sem motor, só a imagem que o servidor tira.
+    pub fn live(&self) -> bool { self.live }
+
     /// Tela cheia fechou: a vaga dela volta para os cartões.
     pub fn unpin(&mut self) {
         self.budget.unpin();
@@ -1209,6 +1212,12 @@ impl Hangar {
         });
     }
 
+    /// Reserva uma vaga do orçamento para uma página fora da conversa; quem reserva devolve com `Pages::unpin`.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub(super) fn pin_page_slot(&mut self, cx: &mut Context<Self>) {
+        for old in self.pages.budget.pin() { self.park_page(&old, cx); }
+    }
+
     /// Abre a página em tela cheia. Viva: motor próprio, que toma uma vaga do orçamento até o diálogo fechar.
     fn open_page_fullscreen(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return };
@@ -1220,7 +1229,7 @@ impl Hangar {
         let start = None;
         let source = page_fullscreen::Source { page: view.page.clone(), html: view.html.clone(), live: view.live, start, plain: false };
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if source.live { for old in self.pages.budget.pin() { self.park_page(&old, cx); } }
+        if source.live { self.pin_page_slot(cx); }
         let host = page_fullscreen::Host { hangar: cx.entity().downgrade(), api, name: key.name.clone(), runtime: self.runtime.clone(),
             window: self.pages.window };
         page_fullscreen::open(host, source, window, cx);

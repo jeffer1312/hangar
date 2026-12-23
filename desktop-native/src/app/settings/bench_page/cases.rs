@@ -875,7 +875,7 @@ mod tests {
     use crate::api::bench::{CaseCheck, CaseDetail, CaseForm, CheckPhase, CheckRequest, CompetitorEntry, Draft, Estimate, EstimateCompetitor, ReviewItem, SuiteCases, SuiteRef};
     use serde_json::json;
 
-    fn draft(revision: u64, case: Option<CaseForm>) -> Draft { Draft { revision, request_id: "req-1".into(), new_run: None, case } }
+    fn draft(revision: u64, case: Option<CaseForm>) -> Draft { Draft { revision, request_id: "req-1".into(), case, ..Default::default() } }
 
     fn form() -> CaseForm {
         CaseForm { suite: "/s/loja".into(), repo: "loja".into(), base_commit: "abc1234".into(), category: "front".into(),

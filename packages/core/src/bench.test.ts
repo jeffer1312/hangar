@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { overwriteGetLocale } from './paraglide/runtime';
 import * as m from './paraglide/messages';
 import {
-  benchCaseGroups, benchCompetitorCards, benchEffort, benchElapsed, benchLiveText, benchPoints, benchRunActive, benchRunLine, benchTimeLeft, benchUsd, benchVerdictText, benchWhen,
+  benchCaseGroups, benchCompetitorCards, benchDuelPagesReady, benchEffort, benchElapsed, benchLiveText, benchPoints, benchRunActive, benchRunLine, benchTimeLeft, benchUsd, benchVerdictText, benchWhen,
   parseBenchCaseDetail, parseBenchEvent, parseBenchOverview, parseBenchRunDetail, parseBenchSuiteCases, type BenchVerdict,
 } from './bench';
 
@@ -43,6 +43,21 @@ describe('leitura tolerante', () => {
     expect(run.competitors[0]).toEqual({ id: 'a', name: 'Alfa', harness: 'codex', effort: 'high', mean_pct: 81.5 });
     expect(run.running[0].session).toBe('bench-x');
     expect([run.paused, run.dropped, run.verdict]).toEqual([[{ competitor: 'b', reason: 'sem login', since_ts: 7 }], ['c'], null]);
+  });
+
+  it('o duelo vem marcado na rodada, com a lista dele à parte; servidor sem duelo não manda a lista', () => {
+    const overview = parseBenchOverview({ runs: [{ run_id: 'r1', state: 'done' }, { run_id: 'r9', state: 'done', kind: 'duel' }, { run_id: 'r8', kind: 'future' }],
+      duels: [{ run_id: 'r9', created_ts: 5, phase: 'done', stage: 'voting', asks: ['Painel', 3], agents: 4, pages_done: 4, pages_total: 4, voted: 1, total: 6 }, { stage: 'voting' }, null] });
+    expect(overview.runs.map((r) => r.kind)).toEqual([undefined, 'duel', undefined]);
+    expect(overview.duels).toEqual([{ run_id: 'r9', created_ts: 5, phase: 'done', stage: 'voting', asks: ['Painel'], agents: 4, pages_done: 4, pages_total: 4, voted: 1, total: 6 }]);
+    expect(parseBenchOverview({ duels: [] }).duels).toEqual([]);
+    expect(parseBenchOverview({}).duels).toBeUndefined();
+  });
+
+  it('o evento diz qual duelo mudou e em que revisão', () => {
+    const event = (duel: unknown) => parseBenchEvent(JSON.stringify({ active: null, finished: null, available: true, duel }))?.duel;
+    expect(event({ run_id: 'r9', revision: 7 })).toEqual({ run_id: 'r9', revision: 7 });
+    expect([event(null), event({ revision: 7 })]).toEqual([undefined, undefined]);
   });
 
   it('a rodada traz os casos suspeitos só com teste, e o veredito ausente fica nulo', () => {
@@ -225,6 +240,11 @@ describe('andamento', () => {
     expect(benchLiveText(run({ estimate_usd: null }), [], 1000).spent).toBe(m.bench_mobile_spent_only({ gasto: 'US$ 17,78' }));
     expect(benchLiveText(run({ estimate_usd: null, cost_partial: true }), [], 1000).spent)
       .toBe(m.bench_mobile_spent_only({ gasto: m.bench_mobile_cost_at_least({ valor: 'US$ 17,78' }) }));
+  });
+
+  it('o duelo andando conta páginas e não fala em gasto', () => {
+    const live = benchLiveText(run({ kind: 'duel', cost_usd: 0, estimate_usd: null }), [], 1000);
+    expect([live.ready, live.spent]).toEqual([benchDuelPagesReady(12, 24), '']);
   });
 
   it('o tempo que falta só aparece depois da primeira pronta e com a comparação andando', () => {

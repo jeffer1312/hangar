@@ -125,7 +125,8 @@ impl Hangar {
 
     fn bench_runs_list(&self, server: &str, cx: &mut Context<Self>) -> Div {
         let page = &self.settings_ui.bench;
-        let active = page.live.get(server);
+        // O duelo que anda tem a aba dele.
+        let active = page.live.get(server).filter(|run| !run.is_duel());
         let runs = page.overview.ok().map(|o| o.runs.as_slice()).unwrap_or_default();
         // A que anda vem do evento, mais novo que a lista lida.
         let rows = active.into_iter().chain(runs.iter().filter(|r| active.is_none_or(|a| a.run_id != r.run_id)));

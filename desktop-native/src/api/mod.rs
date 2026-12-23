@@ -1,5 +1,6 @@
 pub mod dto;
 pub mod bench;
+pub mod bench_duel;
 pub mod download;
 pub mod diary;
 pub mod orgs;

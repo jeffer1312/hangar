@@ -1,0 +1,556 @@
+//! Aba Duelo de layout: quatro agentes criam as mesmas páginas, a pessoa vota em duplas sem saber de quem é cada uma e só
+//! depois do último voto vê os nomes. A votação é do servidor: outro aparelho pode votar no mesmo duelo, e a versão que
+//! ele manda vale sobre a da tela.
+mod new;
+mod pane;
+mod ranking;
+mod result;
+mod vote;
+pub(super) use new::ask_title;
+
+use super::*;
+use super::super::page_kit::{ICON_CHECK, glide, seg, seg_option, svg_icon};
+use super::live::elapsed;
+use super::result::{Agents, bench_card, fill, usd};
+use crate::api::bench::{Competitor, RunState};
+use crate::api::bench_duel::{Ask, Asks, Choice, Duel, DuelChoice, DuelMark, DuelResult, DuelSummary, MATCHES_PER_ASK, OWN_ASK, Ranking, Refusal, SIDES, Stage};
+use gpui_kit::component::input::{Textarea, TextareaState};
+use serde_json::json;
+
+/// Altura dos botões do voto.
+const CHOICE_HEIGHT: f32 = 54.;
+/// O servidor não tem navegador para tirar a imagem das páginas: tentar de novo não resolve.
+const NO_IMAGE: &str = "bench_duel_no_image";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum View { #[default] New, Ranking }
+
+/// O que a aba mostra agora.
+#[derive(Debug, PartialEq)]
+pub(super) enum Screen {
+    New, Ranking, Loading, Failed(String),
+    /// Os agentes estão criando as páginas.
+    Creating(RunSummary),
+    /// Parou antes de todas ficarem prontas: o Continuar segue de onde estava.
+    Halted,
+    Voting, Counted, Revealed,
+}
+
+/// A imagem de uma página pronta, para as telas em que ela só ilustra.
+enum Thumb { Loading, Ready(Arc<RenderImage>), NoImage, Failed }
+
+#[derive(Default)]
+pub(super) struct DuelUi {
+    view: View,
+    /// O duelo aberto; sem ele, o Novo duelo ou o ranking.
+    open: Option<String>,
+    asks: Remote<Asks>,
+    asks_for: Option<u64>,
+    own: Option<(Entity<TextareaState>, Subscription)>,
+    start: Remote<()>,
+    duel: Remote<Duel>,
+    duel_for: Option<String>,
+    /// A última gravação de votos que o servidor avisou, e a revisão dela que já motivou uma leitura.
+    heard: Option<DuelMark>,
+    read_mark: u64,
+    /// Voto, desfazer, revelar ou votar de novo, um por vez.
+    action: Remote<()>,
+    ranking: Remote<Ranking>,
+    ranking_for: Option<u64>,
+    /// Duelos cujos nomes esta tela já mostrou: votar de novo não é mais às cegas, e a tela diz.
+    seen_names: HashSet<String>,
+    vote: vote::VoteUi,
+    thumbs: HashMap<String, Thumb>,
+}
+
+impl DuelUi {
+    /// Voltar à página relê os pedidos, o duelo aberto e o ranking.
+    pub(super) fn opened(&mut self) { (self.asks_for, self.duel_for, self.ranking_for) = (None, None, None); }
+
+    /// Outro servidor na tela. Os pedidos em voo eram do anterior: `reset` os descarta. Os painéis já foram soltos.
+    pub(super) fn switched(&mut self) {
+        self.opened();
+        self.open(None);
+        (self.view, self.heard) = (View::New, None);
+        self.asks.reset();
+        self.start.reset();
+        self.ranking.reset();
+        self.seen_names.clear();
+    }
+
+    pub(super) fn ready_asks(&self) -> &[Ask] { self.asks.ok().map_or(&[], |asks| asks.asks.as_slice()) }
+
+    pub(super) fn is_open(&self) -> bool { self.open.is_some() }
+
+    /// Abre um duelo, ou volta para o Novo duelo.
+    pub(super) fn open(&mut self, run_id: Option<String>) {
+        (self.view, self.open, self.duel_for, self.read_mark) = (View::New, run_id, None, 0);
+        self.vote.reset();
+        self.duel.reset();
+        self.action.reset();
+    }
+
+    /// O duelo aberto, quando a resposta que chegou é dele.
+    fn shown(&self) -> Option<&Duel> { self.duel.ok().filter(|duel| Some(&duel.run_id) == self.open.as_ref()) }
+
+    /// O servidor avisou uma gravação de votos; `true` quando é notícia.
+    pub(super) fn heard(&mut self, mark: DuelMark) -> bool {
+        if self.heard.as_ref() == Some(&mark) { return false; }
+        // Revelado noutro aparelho, o duelo já conta no ranking.
+        (self.heard, self.ranking_for) = (Some(mark), None);
+        true
+    }
+
+    /// A rodada andou ou terminou: o que se leu do duelo pode ser de antes.
+    pub(super) fn run_moved(&mut self) { self.duel_for = None; }
+
+    /// Falta ler o duelo aberto, ou outro aparelho votou nele depois da versão mostrada. Com um voto daqui em voo, a
+    /// resposta dele já traz a votação inteira.
+    fn must_read(&self) -> bool {
+        let Some(id) = &self.open else { return false };
+        if self.duel.loading || self.action.loading || self.vote.holding() { return false; }
+        if self.duel_for.as_ref() != Some(id) { return true; }
+        let shown = self.shown().map_or(0, |duel| duel.revision);
+        self.heard.as_ref().is_some_and(|mark| &mark.run_id == id && mark.revision > shown.max(self.read_mark))
+    }
+
+    fn start_read(&mut self) -> Option<(String, u64)> {
+        let id = self.open.clone()?;
+        self.duel_for = Some(id.clone());
+        self.read_mark = self.heard.as_ref().filter(|mark| mark.run_id == id).map_or(0, |mark| mark.revision);
+        Some((id, self.duel.start()))
+    }
+
+    /// A leitura respondeu. Uma que falha não derruba a votação já na tela: o erro aparece em cima dela.
+    fn receive(&mut self, seq: u64, result: Result<Duel, String>) {
+        match result {
+            Err(error) if seq == self.duel.seq && self.shown().is_some() => {
+                self.duel.loading = false;
+                if !self.action.loading { self.action.set(Err(error)); }
+            }
+            Ok(duel) if self.shown().is_some_and(|shown| shown.revision > duel.revision) => if seq == self.duel.seq { self.duel.loading = false; },
+            result => if self.duel.finish(seq, result) { self.note_names(); },
+        }
+    }
+
+    /// A votação que uma gravação devolveu. Uma mais velha que a mostrada não volta.
+    fn adopt(&mut self, duel: Duel) {
+        if Some(&duel.run_id) != self.open.as_ref() || self.shown().is_some_and(|shown| shown.revision > duel.revision) { return; }
+        self.duel.set(Ok(duel));
+        self.note_names();
+    }
+
+    fn note_names(&mut self) {
+        let named = self.shown().filter(|duel| duel.stage == Stage::Revealed).map(|duel| duel.run_id.clone());
+        self.seen_names.extend(named);
+    }
+
+    /// Uma recusa da votação: a de agora, quando veio junto, já vale; sem ela, a próxima leitura a traz. Devolve o aviso
+    /// quando quem mudou foi outro aparelho; o resto fica como erro na tela.
+    fn refused(&mut self, seq: u64, refusal: Refusal) -> Option<String> {
+        let notice = match refusal.failure.code.as_deref() {
+            Some("bench_duel_vote_conflict" | "bench_duel_not_last_vote") => Some(tr("bench_duel_other_device")),
+            Some("bench_duel_revealed" | "bench_duel_stale" | "bench_duel_votes_missing" | "bench_duel_not_revealed" | "bench_duel_not_ready") => Some(tr("bench_duel_changed")),
+            _ => None,
+        };
+        if !self.action.finish(seq, if notice.is_some() { Ok(()) } else { Err(duel_failure(&refusal.failure)) }) { return None; }
+        match refusal.duel { Some(duel) => self.adopt(duel), None => self.duel_for = None }
+        notice
+    }
+
+    fn action_error(&self) -> Option<String> { failed(&self.action) }
+}
+
+/// O erro de um pedido que já respondeu.
+fn failed<T>(remote: &Remote<T>) -> Option<String> { remote.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !remote.loading).cloned() }
+
+/// O texto de uma falha: o duelo que sumiu do servidor não é servidor antigo.
+fn duel_failure(error: &Failure) -> String {
+    if matches!(error.code.as_deref(), Some("bench_run_not_found" | "bench_not_found")) { return tr("bench_duel_gone"); }
+    if crate::api::route_missing(error) || error.code.as_deref() == Some("not_found") { return tr("bench_duel_old_server"); }
+    Hangar::fetch_failure(error)
+}
+
+/// Singular ou plural pela quantidade.
+fn counted(n: usize, one: &str, many: &str) -> String { tr(if n == 1 { one } else { many }).replace("{count}", &n.to_string()) }
+
+/// "1 pedido" ou "3 pedidos".
+pub(super) fn asks_count(n: usize) -> String { counted(n, "bench_duel_asks_one", "bench_duel_asks_many") }
+
+fn note(text: String) -> Div { div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text) }
+
+/// O botão da votação, do tamanho de um alvo que se acerta sem olhar. `strong` é o claro; o Empate fica só com a borda.
+fn choice_button(id: &'static str, strong: bool, disabled: bool) -> Press {
+    let (fill, ink, line, hover) = if strong { (theme::text(), theme::settings_card(), transparent_black(), theme::text().opacity(0.9)) }
+        else { (transparent_black(), theme::text(), theme::border_strong(), theme::hover()) };
+    Press::new(id).disabled(disabled).h(px(CHOICE_HEIGHT)).px(px(28.)).rounded(px(13.)).flex().items_center().justify_center().gap(px(10.))
+        .bg(fill).border(px(if strong { 2. } else { 1. })).border_color(line).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(ink)
+        .when(disabled, |el| el.opacity(0.5))
+        .when(!disabled, |el| el.cursor_pointer().hover(move |s| s.bg(hover)).active(|s| s.opacity(0.8)))
+        .focus_visible(|s| s.border_color(theme::accent_focus()))
+}
+
+/// Uma ação discreta, sublinhada.
+fn quiet_link(id: &'static str, text: String, disabled: bool) -> Press {
+    Press::new(id).disabled(disabled).text_color(theme::muted()).underline()
+        .when(!disabled, |el| el.cursor_pointer().hover(|s| s.text_color(theme::text()))).focus_visible(|s| s.text_color(theme::accent_text()))
+        .child(text)
+}
+
+impl PageUi {
+    /// A escolha do Novo duelo que está na tela.
+    pub(super) fn duel_choice(&self) -> DuelChoice { self.new_run.current_duel(self.overview.ok(), self.duel.ready_asks()) }
+
+    /// A aba no duelo pedido; sem ele, no Novo duelo.
+    pub(super) fn open_duel(&mut self, run_id: Option<String>) {
+        (self.tab, self.landing) = (Tab::Duel, false);
+        self.duel.open(run_id);
+    }
+
+    /// O ranking, relido: o duelo que acabou de ser revelado já conta nele.
+    pub(super) fn show_ranking(&mut self) {
+        self.open_duel(None);
+        (self.duel.view, self.duel.ranking_for) = (View::Ranking, None);
+    }
+
+    /// Os duelos que esperam a pessoa: por votar, por revelar ou parados no meio.
+    pub(super) fn waiting_duels(&self, server: &str) -> Vec<&DuelSummary> {
+        let live = self.live.get(server).map(|run| run.run_id.as_str());
+        self.overview.ok().and_then(|o| o.duels.as_ref()).into_iter().flatten().filter(|duel| live != Some(duel.run_id.as_str())).filter(|duel| match duel.stage {
+            Stage::Voting | Stage::Counted => true,
+            Stage::Creating => matches!(duel.phase, RunState::Interrupted | RunState::Stopped),
+            Stage::Revealed | Stage::Unknown => false,
+        }).collect()
+    }
+
+    pub(super) fn duel_screen(&self, server: &str) -> Screen {
+        let ui = &self.duel;
+        let Some(id) = &ui.open else { return match ui.view { View::New => Screen::New, View::Ranking => Screen::Ranking } };
+        if let Some(run) = self.live.get(server).filter(|run| &run.run_id == id) { return Screen::Creating(run.clone()); }
+        let Some(duel) = ui.shown() else { return failed(&ui.duel).map_or(Screen::Loading, Screen::Failed) };
+        match duel.stage {
+            Stage::Voting if duel.next_match().is_some() => Screen::Voting,
+            Stage::Voting | Stage::Counted => Screen::Counted,
+            Stage::Revealed => Screen::Revealed,
+            // Acabou de começar ou de terminar: o evento ou a leitura nova ainda vão dizer.
+            Stage::Creating | Stage::Unknown if ui.duel.loading || duel.phase.active() => Screen::Loading,
+            Stage::Creating | Stage::Unknown => Screen::Halted,
+        }
+    }
+}
+
+impl Hangar {
+    fn load_bench_duel(&mut self, cx: &mut Context<Self>) {
+        if self.api.is_none() { return; }
+        let Some((id, seq)) = self.settings_ui.bench.duel.start_read() else { return };
+        self.server_get(vec!["bench".into(), "duels".into(), id], Vec::new(), TIMEOUT, cx, move |this, result, cx| {
+            let result = result.map_err(|e| duel_failure(&e)).and_then(|v| serde_json::from_value::<Duel>(v).map_err(|_| tr("invalid_response")));
+            this.settings_ui.bench.duel.receive(seq, result);
+            cx.notify();
+        });
+    }
+
+    /// Um pedido que muda a votação do duelo aberto, um por vez. A resposta que chega com outro duelo na tela não a toca.
+    fn send_duel(&mut self, method: reqwest::Method, tail: Vec<String>, body: Option<serde_json::Value>, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, u64, Result<Duel, Box<Refusal>>, &mut Context<Self>) + 'static) {
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        let ui = &mut self.settings_ui.bench.duel;
+        let Some(id) = ui.open.clone() else { return };
+        if ui.action.loading || ui.vote.holding() { return; }
+        let seq = ui.action.start();
+        let asked = id.clone();
+        run_no_window(&self.runtime, async move {
+            let path: Vec<&str> = std::iter::once(id.as_str()).chain(tail.iter().map(String::as_str)).collect();
+            Ok(api.duel_send(method, &path, body, TIMEOUT).await)
+        }, cx, move |this: &mut Self, answer: Result<Result<Duel, Box<Refusal>>, Failure>, cx| {
+            let ui = &this.settings_ui.bench.duel;
+            if this.connection != connection || ui.open.as_ref() != Some(&asked) || ui.action.seq != seq { return; }
+            done(this, seq, answer.unwrap_or_else(|failure| Err(Box::new(Refusal { failure, duel: None }))), cx);
+        });
+        cx.notify();
+    }
+
+    /// Desfazer, revelar e votar de novo: a resposta já é a votação inteira.
+    fn change_duel(&mut self, method: reqwest::Method, tail: Vec<String>, body: Option<serde_json::Value>, cx: &mut Context<Self>) {
+        self.send_duel(method, tail, body, cx, |this, seq, answer, cx| {
+            let ui = &mut this.settings_ui.bench.duel;
+            let notice = match answer {
+                Ok(duel) => { ui.action.finish(seq, Ok(())); ui.adopt(duel); None }
+                Err(refusal) => ui.refused(seq, *refusal),
+            };
+            if let Some(text) = notice { this.settings_ui.bench.toast.show(text, cx); }
+            cx.notify();
+        });
+    }
+
+    fn undo_duel_vote(&mut self, cx: &mut Context<Self>) {
+        let duel = self.settings_ui.bench.duel.shown();
+        let Some(id) = duel.and_then(|duel| Some(duel.matches[duel.last_vote()?].id.clone())) else { return };
+        self.change_duel(reqwest::Method::DELETE, vec!["votes".into(), id], None, cx);
+    }
+
+    /// Volta ao Novo duelo e relê a lista: os votos dados mudam o que falta.
+    pub(super) fn leave_bench_duel(&mut self, cx: &mut Context<Self>) {
+        self.settings_ui.bench.open_duel(None);
+        self.load_bench_overview(cx);
+        cx.notify();
+    }
+
+    /// A página saiu da tela: o voto aceito que ainda era mostrado entra, e os motores e as imagens das páginas caem.
+    pub(in crate::app) fn bench_page_left(&mut self, cx: &mut Context<Self>) {
+        self.settings_ui.bench.duel.settle(None);
+        self.release_duel_panes(cx);
+        self.release_duel_thumbs(cx);
+    }
+
+    fn release_duel_thumbs(&mut self, cx: &mut Context<Self>) {
+        let images: Vec<Arc<RenderImage>> = self.settings_ui.bench.duel.thumbs.drain().filter_map(|(_, thumb)| match thumb { Thumb::Ready(image) => Some(image), _ => None }).collect();
+        if !images.is_empty() { cx.defer(move |cx| for image in images { cx.drop_image(image, None); }); }
+    }
+
+    fn duel_views(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let view = self.settings_ui.bench.duel.view;
+        div().flex().mb(px(22.)).child(seg([(View::New, "bench-duel-view-new", "bench_duel_new"), (View::Ranking, "bench-duel-view-ranking", "bench_duel_ranking")].into_iter().map(|(value, id, key)| {
+            seg_option(SharedString::from(id), tr(key), view == value, false, window, cx).on_click(cx.listener(move |this, _, _, cx| {
+                let ui = &mut this.settings_ui.bench.duel;
+                if value == View::Ranking && ui.view != value { ui.ranking_for = None; }
+                ui.view = value;
+                cx.notify();
+            })).into_any_element()
+        }).collect()))
+    }
+
+    pub(super) fn render_bench_duel(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let top = div().mt(px(22.)).flex().flex_col();
+        let bench = &self.settings_ui.bench;
+        let known = bench.overview.ok().map(|o| o.duels.is_some());
+        if known != Some(true) {
+            let body = match (known, failed(&bench.overview)) {
+                (Some(_), _) => settings_alert_banner(theme::Alert::Warning, tr("bench_duel_old_server")).into_any_element(),
+                (None, Some(error)) => div().flex().flex_col().gap(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error))
+                    .child(div().flex().child(self.bench_retry("bench-retry-duel-overview", cx))).into_any_element(),
+                (None, None) => note(tr("loading")).into_any_element(),
+            };
+            return top.child(body).into_any_element();
+        }
+        let live = bench.live.get(server).is_some_and(|run| Some(&run.run_id) == bench.duel.open.as_ref());
+        if !live && bench.duel.must_read() { self.load_bench_duel(cx); }
+        let screen = self.settings_ui.bench.duel_screen(server);
+        if screen != Screen::Voting { self.release_duel_panes(cx); }
+        if !matches!(screen, Screen::Counted | Screen::Revealed) { self.release_duel_thumbs(cx); }
+        let body = match screen {
+            Screen::New => self.render_duel_new(server, window, cx),
+            Screen::Ranking => self.render_duel_ranking(window, cx),
+            Screen::Loading => note(tr("loading")).into_any_element(),
+            Screen::Failed(error) => div().flex().flex_col().gap(px(16.)).child(self.duel_back(cx)).child(settings_alert_banner(theme::Alert::Danger, error))
+                .child(div().flex().child(self.bench_retry("bench-retry-duel", cx))).into_any_element(),
+            Screen::Creating(run) => self.render_duel_creating(server, &run, cx),
+            Screen::Halted => self.render_duel_halted(window, cx),
+            Screen::Voting => self.render_duel_voting(window, cx),
+            Screen::Counted => self.render_duel_counted(window, cx),
+            Screen::Revealed => self.render_duel_result(window, cx),
+        };
+        top.child(body).into_any_element()
+    }
+
+    fn duel_back(&self, cx: &mut Context<Self>) -> Div {
+        div().flex().child(Press::new("bench-duel-back").flex().items_center().gap(px(5.)).text_size(px(13.)).text_color(theme::muted()).cursor_pointer()
+            .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()))
+            .child(chrome::small_icon(IconName::ChevronLeft, 15., theme::muted())).child(tr("bench_duel_new"))
+            .on_click(cx.listener(|this, _, _, cx| this.leave_bench_duel(cx))))
+    }
+
+    /// A criação das páginas, na mesma tela da comparação que roda. Quando ela termina, a aba vai sozinha para a votação.
+    fn render_duel_creating(&mut self, server: &str, run: &RunSummary, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_bench_run(&run.run_id, cx);
+        let detail = self.bench_detail_for(&run.run_id).cloned();
+        let agents = Agents::of(run, detail.as_ref());
+        let live = self.render_bench_live(server, run, detail.as_ref(), &agents, cx);
+        div().flex().flex_col().gap(px(16.)).child(self.duel_back(cx)).child(live).into_any_element()
+    }
+
+    fn render_duel_halted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(id) = self.settings_ui.bench.duel.open.clone() else { return div().into_any_element() };
+        self.ensure_bench_run(&id, cx);
+        let top = div().flex().flex_col().gap(px(16.)).child(self.duel_back(cx));
+        let Some(detail) = self.bench_detail_for(&id).cloned() else {
+            return match failed(&self.settings_ui.bench.run) {
+                Some(error) => top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-duel-run", cx))),
+                None => top.child(note(tr("loading"))),
+            }.into_any_element();
+        };
+        let mut run = detail.summary.clone();
+        // A resposta de uma rodada pode vir sem o id no resumo; o Continuar precisa dele.
+        run.run_id = id;
+        run.kind = "duel".into();
+        let agents = Agents::of(&run, Some(&detail));
+        let stuck = self.render_bench_interrupted(&run, &agents, window, cx);
+        let now = chrono::Utc::now().timestamp() as f64;
+        top.child(stuck).child(self.bench_live_tasks(&run, Some(&detail), &agents, now, cx)).into_any_element()
+    }
+
+    fn load_duel_thumb(&mut self, page: String, cx: &mut Context<Self>) {
+        let (Some(api), Some(run)) = (self.api.clone(), self.settings_ui.bench.duel.open.clone()) else { return };
+        self.settings_ui.bench.duel.thumbs.insert(page.clone(), Thumb::Loading);
+        let id = page.clone();
+        run_no_window(&self.runtime, async move {
+            let bytes = api.duel_shot(&run, &id, pane::DESKTOP as u32, pane::SHOT_SECONDS).await?;
+            // A miniatura mostra só o topo: a largura dela, em tela de densidade dupla, basta.
+            Ok(tokio::task::spawn_blocking(move || crate::media::decode(&bytes, 480, 8192, None)).await.ok().flatten())
+        }, cx, move |this: &mut Self, result: Result<Option<Arc<RenderImage>>, Failure>, cx| {
+            let thumbs = &mut this.settings_ui.bench.duel.thumbs;
+            // Saiu da tela no meio: ninguém mais a desenharia nem soltaria.
+            if !matches!(thumbs.get(&page), Some(Thumb::Loading)) { return; }
+            thumbs.insert(page, match result {
+                Ok(Some(image)) => Thumb::Ready(image),
+                Err(error) if error.code.as_deref() == Some(NO_IMAGE) => Thumb::NoImage,
+                _ => Thumb::Failed,
+            });
+            cx.notify();
+        });
+    }
+
+    /// A miniatura de uma página, cortada no topo; sem imagem, o cartão com o nome ou a letra.
+    fn duel_thumb(&mut self, page: Option<&str>, name: String, width: f32, cx: &mut Context<Self>) -> Div {
+        let height = (width * 0.62).round();
+        let frame = div().w(px(width)).h(px(height)).flex_shrink_0().overflow_hidden().rounded(px(10.)).border_1().border_color(theme::border_strong());
+        let plain = |frame: Div, name: String, why: Option<String>| frame.bg(theme::inset()).flex().flex_col().items_center().justify_center().gap(px(6.)).px(px(12.))
+            .child(div().max_w_full().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(name))
+            .children(why.map(|why| div().text_size(px(11.5)).text_center().text_color(theme::faint()).whitespace_normal().child(why)));
+        let Some(page) = page else { return plain(frame, name, Some(tr("bench_duel_no_page"))) };
+        if !self.settings_ui.bench.duel.thumbs.contains_key(page) { self.load_duel_thumb(page.to_owned(), cx); }
+        match self.settings_ui.bench.duel.thumbs.get(page) {
+            Some(Thumb::Ready(image)) => {
+                let natural = image.size(0);
+                let ratio = natural.height.0 as f32 / natural.width.0.max(1) as f32;
+                frame.bg(gpui_kit::white()).child(img(image.clone()).w(px(width)).h(px(width * ratio)))
+            }
+            Some(Thumb::NoImage) => plain(frame, name, Some(tr("bench_duel_no_image"))),
+            Some(Thumb::Failed) => {
+                let again = page.to_owned();
+                plain(frame, name, Some(tr("bench_duel_image_failed"))).child(press(SharedString::from(format!("bench-duel-thumb-{page}")), Look::Ghost).child(tr("retry"))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.load_duel_thumb(again.clone(), cx); cx.notify(); })))
+            }
+            _ => plain(frame, name, Some(tr("loading"))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
+    use super::{DuelUi, Screen, duel_failure};
+    use super::super::{PageUi, Tab};
+    use crate::api::Failure;
+    use crate::api::bench::{Overview, RunState, RunSummary};
+    use crate::api::bench_duel::{Choice, Duel, DuelMark, DuelSummary, Match, Refusal, Stage};
+
+    fn duel(revision: u64, stage: Stage, votes: &[Option<Choice>]) -> Duel {
+        let matches = votes.iter().enumerate().map(|(ix, vote)| Match { id: format!("m{ix}"), vote: *vote, ..Default::default() }).collect();
+        Duel { run_id: "r1".into(), phase: RunState::Done, stage, revision, matches, ..Default::default() }
+    }
+
+    fn opened(shown: Duel) -> DuelUi {
+        let mut ui = DuelUi::default();
+        ui.open(Some("r1".into()));
+        let (_, seq) = ui.start_read().unwrap();
+        ui.receive(seq, Ok(shown));
+        ui
+    }
+
+    /// O 409 traz a votação de agora: a tela a adota, avisa e segue no próximo sem voto.
+    #[test]
+    fn a_vote_from_another_device_is_adopted_with_a_notice() {
+        crate::i18n::english_in_this_thread(false);
+        let mut ui = opened(duel(1, Stage::Voting, &[None, None]));
+        let seq = ui.action.start();
+        let failure = Failure { status: Some(409), code: Some("bench_duel_vote_conflict".into()), ..Failure::local("x") };
+        let notice = ui.refused(seq, Refusal { failure, duel: Some(duel(2, Stage::Voting, &[Some(Choice::B), None])) });
+        assert_eq!(notice, Some(crate::i18n::tr("bench_duel_other_device")));
+        assert_eq!((ui.shown().unwrap().next_match(), ui.action_error(), ui.action.loading), (Some(1), None, false));
+    }
+
+    #[test]
+    fn a_failed_vote_shows_the_error_and_reads_the_ballot_again() {
+        let mut ui = opened(duel(1, Stage::Voting, &[None]));
+        let seq = ui.action.start();
+        assert_eq!(ui.refused(seq, Refusal { failure: Failure::local("caiu"), duel: None }), None);
+        assert!(ui.action_error().is_some() && ui.must_read());
+        assert!(ui.shown().is_some(), "a votação continua na tela");
+        let (_, seq) = ui.start_read().unwrap();
+        ui.receive(seq, Err("caiu".into()));
+        assert!(ui.shown().is_some(), "uma leitura que falha também não a tira");
+    }
+
+    #[test]
+    fn an_older_answer_does_not_undo_a_newer_ballot() {
+        let mut ui = opened(duel(5, Stage::Voting, &[Some(Choice::A), None]));
+        ui.adopt(duel(4, Stage::Voting, &[None, None]));
+        assert_eq!(ui.shown().map(|d| d.revision), Some(5));
+        let (_, seq) = ui.start_read().unwrap();
+        ui.receive(seq, Ok(duel(4, Stage::Voting, &[None, None])));
+        assert_eq!((ui.shown().map(|d| d.revision), ui.duel.loading), (Some(5), false));
+    }
+
+    /// O aviso do servidor pede uma leitura só quando fala de uma versão mais nova que a mostrada, e uma vez por versão.
+    #[test]
+    fn the_event_asks_for_one_read_per_new_revision() {
+        let mark = |revision| DuelMark { run_id: "r1".into(), revision };
+        let mut ui = opened(duel(3, Stage::Voting, &[None]));
+        assert!(ui.heard(mark(3)) && !ui.must_read());
+        assert!(!ui.heard(mark(3)), "repetido na reconexão");
+        assert!(ui.heard(mark(4)) && ui.must_read());
+        let seq = ui.action.start();
+        assert!(!ui.must_read(), "a resposta do voto daqui já traz a votação");
+        ui.action.finish(seq, Ok(()));
+        let (_, seq) = ui.start_read().unwrap();
+        ui.receive(seq, Ok(duel(3, Stage::Voting, &[None])));
+        assert!(!ui.must_read(), "um servidor que ainda responde a de antes não vira laço");
+        ui.heard(DuelMark { run_id: "outro".into(), revision: 9 });
+        assert!(!ui.must_read());
+    }
+
+    #[test]
+    fn the_screen_follows_the_duel_from_creation_to_the_names() {
+        let mut page = PageUi::default();
+        page.open_duel(Some("r1".into()));
+        assert_eq!(page.duel_screen("pc"), Screen::Loading);
+        let run = RunSummary { run_id: "r1".into(), kind: "duel".into(), state: RunState::Running, ..Default::default() };
+        page.live.insert("pc".into(), run.clone());
+        assert_eq!(page.duel_screen("pc"), Screen::Creating(run));
+        page.live.clear();
+        for (stage, votes, screen) in [(Stage::Voting, vec![None], Screen::Voting), (Stage::Counted, vec![Some(Choice::A)], Screen::Counted),
+            (Stage::Counted, Vec::new(), Screen::Counted), (Stage::Revealed, vec![Some(Choice::A)], Screen::Revealed), (Stage::Creating, Vec::new(), Screen::Halted)] {
+            page.duel = opened(duel(1, stage, &votes));
+            assert_eq!(page.duel_screen("pc"), screen, "{stage:?}");
+        }
+        page.open_duel(None);
+        assert_eq!(page.duel_screen("pc"), Screen::New);
+    }
+
+    /// Ao abrir a página, a rodada que anda leva à aba dela, e o duelo por votar aparece no Novo duelo.
+    #[test]
+    fn opening_the_page_goes_to_the_duel_that_runs_and_lists_what_waits() {
+        let duels = vec![
+            DuelSummary { run_id: "voto".into(), phase: RunState::Done, stage: Stage::Voting, ..Default::default() },
+            DuelSummary { run_id: "visto".into(), phase: RunState::Done, stage: Stage::Revealed, ..Default::default() },
+            DuelSummary { run_id: "parou".into(), phase: RunState::Interrupted, stage: Stage::Creating, ..Default::default() },
+        ];
+        let mut page = PageUi::default();
+        page.opened();
+        let active = RunSummary { run_id: "r1".into(), kind: "duel".into(), state: RunState::Running, ..Default::default() };
+        let seq = page.overview.start();
+        page.receive_overview("pc", seq, Ok(Overview { active: Some(active), duels: Some(duels), ..Default::default() }));
+        page.land("pc");
+        assert_eq!((page.tab, page.duel.open.as_deref()), (Tab::Duel, Some("r1")));
+        assert_eq!(page.waiting_duels("pc").iter().map(|d| d.run_id.as_str()).collect::<Vec<_>>(), ["voto", "parou"]);
+    }
+
+    #[test]
+    fn a_missing_duel_is_not_an_old_server() {
+        let refused = |code: &str| Failure { status: Some(404), code: Some(code.into()), ..Failure::local("x") };
+        assert_eq!(duel_failure(&refused("bench_run_not_found")), crate::i18n::tr("bench_duel_gone"));
+        assert_eq!(duel_failure(&refused("not_found")), crate::i18n::tr("bench_duel_old_server"));
+    }
+}

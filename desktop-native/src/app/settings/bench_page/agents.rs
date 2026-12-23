@@ -1,10 +1,10 @@
-//! Os agentes da Nova comparação: um cartão por competidor, com modelo, conta e quanto ele pensa. Trocar um deles pede ao
+//! Os agentes da Nova comparação e do Novo duelo: um cartão por competidor, com modelo, conta e quanto ele pensa. Trocar um deles pede ao
 //! servidor o competidor daquela combinação (`competitors/variant`), que acha o que já existe ou cria: ninguém escreve
 //! nome nem id. As contas, os modelos e o saldo vêm das mesmas leituras da criação de sessão.
 use super::*;
 use super::new_run::{effort_label, short_date};
 use super::result::{fill, short_name, strip_effort};
-use crate::api::bench::{CompetitorEntry, NewRunChoice};
+use crate::api::bench::CompetitorEntry;
 use crate::app::controls::capitalized;
 use crate::app::create::{menu_row_marked, wanted};
 use crate::app::create::choices::{CLAUDE_EFFORTS, QuotaLine, catalog_models, exhausted, fixed_levels, quota_of};
@@ -26,6 +26,10 @@ pub(super) struct AccountChoice { pub value: String, pub label: String, pub defa
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ModelChoice { pub value: String, pub label: String, pub efforts: Vec<String> }
+
+/// De qual escolha são os cartões: cada tela tem os seus agentes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AgentsFor { Run, Duel }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field { Model, Account, Effort }
@@ -100,7 +104,7 @@ pub(in crate::app) struct AgentsUi {
     models_asked: HashSet<(String, Option<String>)>,
     quotas: Remote<Vec<QuotaLine>>,
     /// O menu aberto: a posição do cartão (a seguinte à última é o "Adicionar agente") e o campo.
-    menu: Option<(usize, Field)>,
+    menu: Option<(AgentsFor, usize, Field)>,
     older_open: bool,
     search: Option<(Entity<InputState>, Subscription)>,
     query: String,
@@ -109,7 +113,7 @@ pub(in crate::app) struct AgentsUi {
     saving_for: Option<String>,
     /// A mudança pedida com a escolha de antes ainda por gravar: o servidor apaga o competidor novo que o rascunho não
     /// cita, então ela só vai depois da gravação.
-    pub(super) waiting: Option<(Option<String>, Change)>,
+    pub(super) waiting: Option<(AgentsFor, Option<String>, Change)>,
 }
 
 impl AgentsUi {
@@ -120,7 +124,7 @@ impl AgentsUi {
     pub(super) fn busy(&self) -> bool { self.saving.loading || self.waiting.is_some() }
 
     fn busy_with(&self, id: Option<&str>) -> bool {
-        self.busy() && self.waiting.as_ref().map_or(self.saving_for.as_deref(), |(who, _)| who.as_deref()) == id
+        self.busy() && self.waiting.as_ref().map_or(self.saving_for.as_deref(), |(_, old, _)| old.as_deref()) == id
     }
 
     pub(super) fn account(&self, harness: &str, value: Option<&str>) -> Option<&AccountChoice> {
@@ -212,7 +216,7 @@ fn menu_note(text: String) -> Div { div().px(px(8.)).py(px(6.)).text_size(px(12.
 impl Hangar {
     fn bench_agents(&mut self) -> &mut AgentsUi { &mut self.settings_ui.bench.new_run.agents }
 
-    pub(super) fn ensure_bench_agents(&mut self, choice: &NewRunChoice, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ensure_bench_agents(&mut self, competitors: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let connection = self.connection;
         if self.bench_agents().search.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("bench_agent_search")));
@@ -232,7 +236,7 @@ impl Hangar {
             self.load_agent_quotas(cx);
         }
         let page = &self.settings_ui.bench.new_run;
-        let missing: Vec<(String, AccountChoice)> = choice.competitors.iter().filter_map(|id| page.entry(id)).filter_map(|entry| {
+        let missing: Vec<(String, AccountChoice)> = competitors.iter().filter_map(|id| page.entry(id)).filter_map(|entry| {
             let account = page.agents.account(&entry.harness, Some(entry.account.as_deref()?))?;
             (!page.agents.models_asked.contains(&(entry.harness.clone(), entry.account.clone()))).then(|| (entry.harness.clone(), AccountChoice {
                 value: entry.account.clone().unwrap_or_default(), ..account.clone() }))
@@ -276,10 +280,10 @@ impl Hangar {
         });
     }
 
-    fn toggle_agent_menu(&mut self, slot: usize, field: Field, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_agent_menu(&mut self, who: AgentsFor, slot: usize, field: Field, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         let agents = self.bench_agents();
-        if !open && agents.menu != Some((slot, field)) { return; }
-        agents.menu = open.then_some((slot, field));
+        if !open && agents.menu != Some((who, slot, field)) { return; }
+        agents.menu = open.then_some((who, slot, field));
         (agents.older_open, agents.query) = (false, String::new());
         if open && field == Field::Model && let Some((input, _)) = &agents.search {
             let input = input.clone();
@@ -288,31 +292,45 @@ impl Hangar {
         cx.notify();
     }
 
-    fn change_bench_agent(&mut self, slot: usize, change: Change, cx: &mut Context<Self>) {
+    /// Os agentes na tela de uma das duas escolhas.
+    fn bench_competitors(&self, who: AgentsFor) -> Option<Vec<String>> {
+        let bench = &self.settings_ui.bench;
+        match who {
+            AgentsFor::Run => bench.new_run.current(bench.overview.ok()).map(|choice| choice.competitors),
+            AgentsFor::Duel => Some(bench.duel_choice().competitors),
+        }
+    }
+
+    fn edit_bench_agents(&mut self, who: AgentsFor, change: impl FnOnce(&mut Vec<String>), cx: &mut Context<Self>) {
+        let bench = &mut self.settings_ui.bench;
+        let Some(seq) = bench.new_run.edit_agents(who, bench.overview.ok(), bench.duel.ready_asks(), change) else { return };
+        self.save_bench_choice_later(seq, cx);
+    }
+
+    fn change_bench_agent(&mut self, who: AgentsFor, slot: usize, change: Change, cx: &mut Context<Self>) {
         let page = &mut self.settings_ui.bench.new_run;
         page.agents.menu = None;
         cx.notify();
         if page.agents.busy() { return; }
-        let Some(choice) = page.current(self.settings_ui.bench.overview.ok()) else { return };
-        self.swap_bench_agent(choice.competitors.get(slot).cloned(), change, cx);
+        let Some(competitors) = self.bench_competitors(who) else { return };
+        self.swap_bench_agent(who, competitors.get(slot).cloned(), change, cx);
     }
 
     /// Troca o competidor `old` pelo que a mudança pede; sem ele, acrescenta um agente.
-    pub(super) fn swap_bench_agent(&mut self, old: Option<String>, change: Change, cx: &mut Context<Self>) {
+    pub(super) fn swap_bench_agent(&mut self, who: AgentsFor, old: Option<String>, change: Change, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         if self.settings_ui.bench.new_run.unsaved() {
-            self.bench_agents().waiting = Some((old, change));
+            self.bench_agents().waiting = Some((who, old, change));
             self.save_bench_draft(cx);
             cx.notify();
             return;
         }
-        let overview = self.settings_ui.bench.overview.ok().cloned();
+        let Some(competitors) = self.bench_competitors(who) else { return };
+        // Saiu da tela enquanto a gravação corria (outro aparelho ou a entrada de fora).
+        if old.as_ref().is_some_and(|id| !competitors.contains(id)) { return; }
         let page = &mut self.settings_ui.bench.new_run;
-        let Some(choice) = page.current(overview.as_ref()) else { return };
-        // Saiu da comparação enquanto a gravação corria (outro aparelho ou a entrada de fora).
-        if old.as_ref().is_some_and(|id| !choice.competitors.contains(id)) { return; }
         let entry = old.as_ref().and_then(|id| page.entry(id)).cloned();
-        let hint = choice.competitors.iter().filter_map(|id| page.entry(id)).find_map(|e| e.effort.clone());
+        let hint = competitors.iter().filter_map(|id| page.entry(id)).find_map(|e| e.effort.clone());
         let Some(body) = page.agents.variant_body(entry.as_ref(), &change, hint.as_deref()) else { return };
         let seq = page.agents.saving.start();
         page.agents.saving_for = old.clone();
@@ -328,13 +346,13 @@ impl Hangar {
                 let page = &mut this.settings_ui.bench.new_run;
                 page.learn(entry_from(&asked, entry.as_ref(), id.clone(), name));
                 page.competitors_for = None;
-                let taken = page.current(this.settings_ui.bench.overview.ok()).is_some_and(|c| c.competitors.contains(&id));
-                if taken {
-                    if old.as_ref() != Some(&id) { this.settings_ui.bench.toast.show(tr("bench_agent_repeated"), cx); }
+                if this.bench_competitors(who).is_some_and(|shown| shown.contains(&id)) {
+                    let text = match who { AgentsFor::Run => "bench_agent_repeated", AgentsFor::Duel => "bench_duel_agent_repeated" };
+                    if old.as_ref() != Some(&id) { this.settings_ui.bench.toast.show(tr(text), cx); }
                 } else {
-                    this.edit_bench_choice(move |c| match old {
-                        Some(old) => if let Some(known) = c.competitors.iter_mut().find(|known| **known == old) { *known = id },
-                        None => if c.competitors.len() < MAX_AGENTS { c.competitors.push(id) },
+                    this.edit_bench_agents(who, move |shown| match old {
+                        Some(old) => if let Some(known) = shown.iter_mut().find(|known| **known == old) { *known = id },
+                        None => if shown.len() < MAX_AGENTS { shown.push(id) },
                     }, cx);
                 }
             }
@@ -342,19 +360,19 @@ impl Hangar {
         });
     }
 
-    /// Os cartões e o "Adicionar agente".
-    pub(super) fn bench_agent_cards(&self, choice: &NewRunChoice, cx: &mut Context<Self>) -> Div {
+    /// Os cartões e, com menos de quatro, o "Adicionar agente". `env`: o ambiente da comparação, que nem todo agente aceita.
+    pub(super) fn bench_agent_cards(&self, who: AgentsFor, competitors: &[String], env: Option<&str>, cx: &mut Context<Self>) -> Div {
         let page = &self.settings_ui.bench.new_run;
         let busy = page.agents.busy();
         let failed = page.agents.saving.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
         let quotas = page.agents.quotas.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.agents.quotas.loading).cloned();
         let mut unread: Vec<String> = HARNESSES.iter()
-            .filter(|(harness, _)| choice.competitors.iter().filter_map(|id| page.entry(id)).any(|entry| entry.harness == *harness))
+            .filter(|(harness, _)| competitors.iter().filter_map(|id| page.entry(id)).any(|entry| entry.harness == *harness))
             .filter_map(|(harness, _)| page.agents.accounts_unread(harness).flatten())
             .map(|e| tr("bench_agent_accounts_failed").replace("{erro}", e)).collect();
         unread.extend(quotas.map(|e| tr("bench_agent_quotas_failed").replace("{erro}", &e)));
-        let cards = choice.competitors.iter().enumerate().map(|(slot, id)| self.bench_agent_card(slot, id, choice, cx)).collect::<Vec<_>>();
-        let slot = choice.competitors.len();
+        let cards = competitors.iter().enumerate().map(|(slot, id)| self.bench_agent_card(who, slot, id, env, cx)).collect::<Vec<_>>();
+        let slot = competitors.len();
         let adding = page.agents.busy_with(None);
         let add = (slot < MAX_AGENTS).then(|| {
             let trigger = Button::new("bench-agent-add").ghost().w_full().h(px(254.)).rounded(px(14.)).border_1().border_dashed()
@@ -363,7 +381,7 @@ impl Hangar {
                     .child(if adding { chrome::Spinner::new("bench-agent-adding", IconName::LoaderCircle, px(20.), theme::muted()).into_any_element() }
                         else { chrome::small_icon(IconName::Plus, 20., theme::muted()).into_any_element() })
                     .child(tr("bench_agent_add")));
-            card_box().child(self.agent_popover("bench-agent-add-menu".into(), slot, Field::Model, trigger, cx))
+            card_box().child(self.agent_popover("bench-agent-add-menu".into(), who, slot, Field::Model, trigger, cx))
         });
         let retry = (!unread.is_empty()).then(|| div().flex().child(self.bench_retry("bench-retry-agents", cx)).into_any_element());
         div().flex().flex_col().gap(px(10.))
@@ -373,16 +391,17 @@ impl Hangar {
             .children(retry)
     }
 
-    fn agent_popover(&self, id: SharedString, slot: usize, field: Field, trigger: Button, cx: &mut Context<Self>) -> Popover {
+    fn agent_popover(&self, id: SharedString, who: AgentsFor, slot: usize, field: Field, trigger: Button, cx: &mut Context<Self>) -> Popover {
         let view = cx.entity();
-        Popover::new(id).anchor(Anchor::TopLeft).open(self.settings_ui.bench.new_run.agents.menu == Some((slot, field)))
+        Popover::new(id).anchor(Anchor::TopLeft).open(self.settings_ui.bench.new_run.agents.menu == Some((who, slot, field)))
             .bg(transparent_black()).shadow(Vec::new()).p_0()
-            .on_open_change({ let view = view.clone(); move |open, window, cx| view.update(cx, |this, cx| this.toggle_agent_menu(slot, field, *open, window, cx)) })
+            .on_open_change({ let view = view.clone(); move |open, window, cx| view.update(cx, |this, cx| this.toggle_agent_menu(who, slot, field, *open, window, cx)) })
             .trigger(trigger)
-            .content(move |_, _, cx| view.update(cx, |this, cx| this.render_agent_menu(slot, field, cx)))
+            .content(move |_, _, cx| view.update(cx, |this, cx| this.render_agent_menu(who, slot, field, cx)))
     }
 
-    fn agent_box(&self, slot: usize, field: Field, title: String, value: String, side: Option<(String, Hsla)>, disabled: bool, cx: &mut Context<Self>) -> Popover {
+    #[allow(clippy::too_many_arguments)]
+    fn agent_box(&self, who: AgentsFor, slot: usize, field: Field, title: String, value: String, side: Option<(String, Hsla)>, disabled: bool, cx: &mut Context<Self>) -> Popover {
         let key = match field { Field::Model => "model", Field::Account => "account", Field::Effort => "effort" };
         let trigger = Button::new(SharedString::from(format!("bench-agent-{slot}-{key}"))).ghost().border_1().border_color(theme::border_strong()).bg(theme::inset()).w_full().h_auto().px(px(11.)).py(px(8.)).rounded(px(10.))
             .disabled(disabled).accessibility_label(format!("{title}: {value}"))
@@ -392,10 +411,10 @@ impl Hangar {
                     .child(div().w_full().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value)))
                 .children(side.map(|(text, color)| div().flex_shrink_0().text_size(px(12.)).text_color(color).child(text)))
                 .child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())));
-        self.agent_popover(SharedString::from(format!("bench-agent-{slot}-{key}-menu")), slot, field, trigger, cx)
+        self.agent_popover(SharedString::from(format!("bench-agent-{slot}-{key}-menu")), who, slot, field, trigger, cx)
     }
 
-    fn bench_agent_card(&self, slot: usize, id: &str, choice: &NewRunChoice, cx: &mut Context<Self>) -> Div {
+    fn bench_agent_card(&self, who: AgentsFor, slot: usize, id: &str, env: Option<&str>, cx: &mut Context<Self>) -> Div {
         let page = &self.settings_ui.bench.new_run;
         let agents = &page.agents;
         let busy = agents.busy();
@@ -413,12 +432,13 @@ impl Hangar {
                 .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title.clone()))
                 .child(div().truncate().text_size(px(12.)).text_color(theme::muted()).child(sub)))
             .when(own, |el| el.child(chrome::Spinner::new(SharedString::from(format!("bench-agent-{slot}-saving")), IconName::LoaderCircle, px(15.), theme::muted())))
-            .child(Button::new(SharedString::from(format!("bench-agent-{slot}-remove"))).ghost().size(px(26.)).disabled(busy)
+            // No duelo são sempre quatro: o agente se troca, não sai.
+            .when(who == AgentsFor::Run, |el| el.child(Button::new(SharedString::from(format!("bench-agent-{slot}-remove"))).ghost().size(px(26.)).disabled(busy)
                 .icon(chrome::small_icon(IconName::X, 14., theme::muted())).accessibility_label(tr("bench_agent_remove").replace("{nome}", &title))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let gone = gone.clone();
-                    this.edit_bench_choice(move |c| c.competitors.retain(|known| *known != gone), cx);
-                })));
+                    this.edit_bench_agents(who, move |shown| shown.retain(|known| *known != gone), cx);
+                }))));
         let card = card_box().gap(px(8.)).p(px(14.)).rounded(px(14.)).border_1().border_color(theme::settings_card_border())
             .bg(theme::settings_card()).child(head.mb(px(4.)));
         let Some(entry) = entry else { return card };
@@ -436,28 +456,28 @@ impl Hangar {
         };
         let levels = effort_options(&entry.harness, agents.model(&entry));
         let effort = entry.effort.as_deref().map_or_else(|| tr("bench_agent_effort_default"), |e| capitalized(&effort_label(e)));
-        let fits = entry.envs.is_empty() || entry.envs.contains(&choice.env);
-        card.child(self.agent_box(slot, Field::Model, tr("bench_agent_model"), agents.model_label(&entry), None, busy, cx))
-            .child(self.agent_box(slot, Field::Account, tr("bench_agent_account"), account_label, side, busy, cx))
-            .when(!levels.is_empty() || entry.effort.is_some(), |el| el.child(self.agent_box(slot, Field::Effort, tr("bench_agent_effort"), effort, None, busy, cx)))
+        let fits = entry.envs.is_empty() || env.is_none_or(|env| entry.envs.iter().any(|known| known == env));
+        card.child(self.agent_box(who, slot, Field::Model, tr("bench_agent_model"), agents.model_label(&entry), None, busy, cx))
+            .child(self.agent_box(who, slot, Field::Account, tr("bench_agent_account"), account_label, side, busy, cx))
+            .when(!levels.is_empty() || entry.effort.is_some(), |el| el.child(self.agent_box(who, slot, Field::Effort, tr("bench_agent_effort"), effort, None, busy, cx)))
             .when(empty, |el| el.child(div().text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(tr("bench_agent_empty"))))
             .when(!fits, |el| el.child(div().text_size(px(12.)).text_color(theme::warning_text()).whitespace_normal().child(tr("bench_agent_env"))))
     }
 
-    fn render_agent_menu(&mut self, slot: usize, field: Field, cx: &mut Context<Self>) -> AnyElement {
-        let id = self.settings_ui.bench.new_run.current(self.settings_ui.bench.overview.ok()).and_then(|c| c.competitors.get(slot).cloned());
+    fn render_agent_menu(&mut self, who: AgentsFor, slot: usize, field: Field, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.bench_competitors(who).and_then(|shown| shown.get(slot).cloned());
         let entry = id.and_then(|id| self.settings_ui.bench.new_run.entry(&id).cloned());
         let list = div().id("bench-agent-menu").w(px(MENU_WIDTH)).max_h(px(380.)).overflow_y_scroll().p(px(6.)).flex().flex_col().gap(px(1.));
         let list = match (field, entry) {
-            (Field::Model, entry) => self.agent_model_rows(list, slot, entry.as_ref(), cx),
-            (Field::Account, Some(entry)) => self.agent_account_rows(list, slot, &entry, cx),
-            (Field::Effort, Some(entry)) => self.agent_effort_rows(list, slot, &entry, cx),
+            (Field::Model, entry) => self.agent_model_rows(list, who, slot, entry.as_ref(), cx),
+            (Field::Account, Some(entry)) => self.agent_account_rows(list, who, slot, &entry, cx),
+            (Field::Effort, Some(entry)) => self.agent_effort_rows(list, who, slot, &entry, cx),
             _ => list,
         };
         chrome::popover(list.into_any_element(), false)
     }
 
-    fn agent_model_rows(&self, mut list: Stateful<Div>, slot: usize, entry: Option<&CompetitorEntry>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn agent_model_rows(&self, mut list: Stateful<Div>, who: AgentsFor, slot: usize, entry: Option<&CompetitorEntry>, cx: &mut Context<Self>) -> Stateful<Div> {
         let page = &self.settings_ui.bench.new_run;
         let agents = &page.agents;
         list = list.children(agents.search.as_ref().map(|(input, _)| div().pb(px(4.)).child(Input::new(input).aria_label(tr("bench_agent_search")))));
@@ -487,7 +507,7 @@ impl Hangar {
                 let on = entry.is_some_and(|e| e.harness == harness && e.model == model.value);
                 menu_row_marked(SharedString::from(format!("bench-model-{harness}-{}", model.value)), on, Some(chrome::provider_glyph(harness, 20.).into_any_element()),
                     model.label.clone(), String::new(), None)
-                    .on_click(cx.listener(move |this, _, _, cx| this.change_bench_agent(slot, Change::Model(harness.to_owned(), model.clone()), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.change_bench_agent(who, slot, Change::Model(harness.to_owned(), model.clone()), cx)))
             };
             for model in now { list = list.child(row(model, cx)); }
             if before.is_empty() { continue; }
@@ -503,7 +523,7 @@ impl Hangar {
             .when(!found && !told && agents.query.is_empty(), |el| el.child(menu_note(tr("claude_provider_no_models"))))
     }
 
-    fn agent_account_rows(&self, list: Stateful<Div>, slot: usize, entry: &CompetitorEntry, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn agent_account_rows(&self, list: Stateful<Div>, who: AgentsFor, slot: usize, entry: &CompetitorEntry, cx: &mut Context<Self>) -> Stateful<Div> {
         let agents = &self.settings_ui.bench.new_run.agents;
         let now = chrono::Utc::now().timestamp() as f64;
         let list = list.child(group_title(tr("bench_agent_accounts_of").replace("{nome}", harness_label(&entry.harness))));
@@ -533,18 +553,18 @@ impl Hangar {
             let chosen = account.clone();
             menu_row_marked(SharedString::from(format!("bench-account-{}", account.value)), current.as_ref() == Some(&account.value),
                 Some(chrome::provider_glyph(&entry.harness, 20.).into_any_element()), account.label.clone(), String::new(), Some(below.into_any_element()))
-                .on_click(cx.listener(move |this, _, _, cx| this.change_bench_agent(slot, Change::Account(chosen.clone()), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.change_bench_agent(who, slot, Change::Account(chosen.clone()), cx)))
         }))
     }
 
-    fn agent_effort_rows(&self, list: Stateful<Div>, slot: usize, entry: &CompetitorEntry, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn agent_effort_rows(&self, list: Stateful<Div>, who: AgentsFor, slot: usize, entry: &CompetitorEntry, cx: &mut Context<Self>) -> Stateful<Div> {
         let levels = effort_options(&entry.harness, self.settings_ui.bench.new_run.agents.model(entry));
         let options = std::iter::once(None).chain(levels.into_iter().map(Some));
         list.children(options.map(|level| {
             let label = level.as_deref().map_or_else(|| tr("bench_agent_effort_default"), |l| capitalized(&effort_label(l)));
             let hint = level.as_deref().map(|l| div().text_size(px(11.5)).text_color(theme::muted()).child(tr(&format!("bench_effort_hint_{l}"))).into_any_element());
             menu_row_marked(SharedString::from(format!("bench-effort-{}", level.as_deref().unwrap_or("default"))), entry.effort == level, None, label, String::new(), hint)
-                .on_click(cx.listener(move |this, _, _, cx| this.change_bench_agent(slot, Change::Effort(level.clone()), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.change_bench_agent(who, slot, Change::Effort(level.clone()), cx)))
         }))
     }
 }
