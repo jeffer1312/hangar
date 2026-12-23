@@ -11,6 +11,9 @@ pub const CHILD_CHANNEL: &str = "filha";
 /// Etiqueta de canal gravada nos recados diretos enviados via `send` por uma filha ligada ao próprio pai.
 pub const CHILD_DIRECT_CHANNEL: &str = "filha-recado";
 
+/// Etiqueta do relato de um subagente do próprio agente (Antigravity, equipe do Claude). O texto da etiqueta é lido pelos clientes.
+pub const SUBAGENT_CHANNEL: &str = "subagente";
+
 /// Prefixo das respostas internas da coordenadora enquanto confere, corrige ou aguarda irmãs.
 pub const INTERNAL_PREFIX: &str = "[coord-interno]";
 
@@ -57,8 +60,11 @@ static PLUGIN_NOTICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*The \S
 /// Aviso de plugin: abre um turno, mas não é pedido de ninguém. O plugin do Hangar fica fora: ele leva o que uma pessoa pediu.
 pub fn is_plugin_notice(text: &str) -> bool { PLUGIN_NOTICE.is_match(text) && !text.trim_start().starts_with("The hangar plugin ") }
 
+/// Relato de subagente: o nome aceita espaço e acento, e o Codex usa envelope próprio.
+static SUBAGENT_REPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)^\s*(?:\[de: [^\]]+\] \[subagente\]|<subagent_notification>.*</subagent_notification>\s*$)").unwrap());
+
 /// Mensagem que abre o turno sem ser do dono.
-pub fn is_automatic_message(text: &str) -> bool { RELAY.is_match(text) || PLUGIN_NOTICE.is_match(text) }
+pub fn is_automatic_message(text: &str) -> bool { RELAY.is_match(text) || PLUGIN_NOTICE.is_match(text) || SUBAGENT_REPORT.is_match(text) }
 
 fn strip_prefix_body<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let mut rest = text.trim_start().strip_prefix(prefix)?;

@@ -1,4 +1,6 @@
-import type { AssistantCard, AssistantFiltered, AssistantFilteredReason, AssistantPending, AssistantPendingKind } from './assistant';
+import type { AssistantCard, AssistantFiltered, AssistantFilteredReason, AssistantPending, AssistantPendingKind, OpenAssistantCard } from './assistant';
+import { errorText } from './errosApi';
+import type { ReviewTarget } from './reviews';
 import * as m from './paraglide/messages';
 
 /** A ordem dos grupos no resumo da manhã. */
@@ -43,6 +45,46 @@ export function assistantPendingStatus(p: AssistantPending, when: (at: string) =
     default: return null;
   }
 }
+
+const GITHUB_PR = /^https?:\/\/(github\.com)\/([^/]+\/[^/]+)\/pull\/(\d+)(?:[/?#]|$)/i;
+const GITLAB_MR = /^https?:\/\/([^/]+)\/(.+?)\/-\/merge_requests\/(\d+)(?:[/?#]|$)/i;
+/** O PR do GitHub ou o MR do GitLab que o link da pendência aponta. */
+export function assistantPendingPr(p: Pick<AssistantPending, 'link'>): ReviewTarget | null {
+  const found = p.link ? GITHUB_PR.exec(p.link) ?? GITLAB_MR.exec(p.link) : null;
+  return found ? { host: found[1].toLowerCase(), repo: found[2], number: Number(found[3]) } : null;
+}
+
+/** Os grupos de "Esperando você", pela ação que o dono precisa fazer; `singles` é "Decidir um por um". */
+export type AssistantInboxGroup = 'asks' | 'replies' | 'prs' | 'stale' | 'singles';
+export type AssistantInbox = Record<AssistantInboxGroup, AssistantPending[]> & {
+  /** Os cartões abertos que nenhuma pendência cita, aberta ou não. */
+  loose: OpenAssistantCard[];
+};
+
+function inboxGroup(p: AssistantPending, reply: AssistantCard | undefined, task: AssistantCard | undefined): AssistantInboxGroup {
+  if (p.stale) return 'stale';
+  if (assistantPendingPr(p)) return 'prs';
+  // A sessão parada espera a resposta dela, não um rascunho: com escolha ou sem sugestão, o dono decide.
+  if (p.ask) return p.ask.answers.length === 1 ? 'asks' : 'singles';
+  // A promessa que também pode virar tarefa é escolha do dono, não um envio de lote.
+  if (openCard(reply, 'action') && !(p.kind === 'promised' && openCard(task, 'task'))) return 'replies';
+  return 'singles';
+}
+
+/** Cada pendência aberta em um grupo só, na ordem recebida. A mesma regra do desktop. `held`: o `held_cards` da lista. */
+export function assistantInbox(pendings: readonly AssistantPending[], cards: readonly OpenAssistantCard[], held: readonly string[] = []): AssistantInbox {
+  const byId = new Map(cards.map((x) => [x.card.id, x.card]));
+  const card = (id: string | null) => (id ? byId.get(id) : undefined);
+  const inbox: AssistantInbox = { asks: [], replies: [], prs: [], stale: [], singles: [], loose: [] };
+  for (const p of pendings) inbox[inboxGroup(p, card(p.reply_card), card(p.task_card))].push(p);
+  const cited = new Set([...held, ...pendings.flatMap((p) => [p.reply_card, p.task_card])]);
+  inbox.loose = cards.filter((x) => !cited.has(x.card.id));
+  return inbox;
+}
+
+/** O erro de uma ação da lista. `uncertain`: a frase para o pedido sem resposta, que pode ter chegado. */
+export const assistantInboxErrorText = (e: unknown, uncertain?: string): string =>
+  (uncertain && typeof (e as { status?: unknown } | null)?.status !== 'number' ? uncertain : errorText(e));
 
 const FILTERED: Record<AssistantFilteredReason, (p: { n: number }) => string> = {
   bot: m.assistant_pending_filtered_bot, fyi: m.assistant_pending_filtered_fyi, dismissed: m.assistant_pending_filtered_dismissed,

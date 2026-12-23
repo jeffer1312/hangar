@@ -1,5 +1,5 @@
 // Contrato do Assistente: espelha `crates/hangar-api/src/assistant.rs` (nomes e valores do serde).
-import { apiFetchForServer, postUpload, uploadUrlNativeAt } from './api';
+import { apiFetchForServer, personMessageHeaders, postUpload, uploadUrlNativeAt } from './api';
 import { validDreamHour } from './dream';
 import type { Server } from './servers';
 import { ownUpdatableServers } from './updateAll';
@@ -110,12 +110,17 @@ export interface AssistantDoneAction {
 }
 export type AssistantPendingKind = 'waiting' | 'promised' | 'hangar';
 export type AssistantPendingState = 'open' | 'working' | 'snoozed' | 'resolved' | 'dismissed';
+/** O que uma sessão parada perguntou ao dono (`hangar_api::assistant::PendingAsk`). `session`: `nome` ou `servidor::nome`; uma
+ * resposta em `answers` é só um sim, mais de uma é escolha do dono. */
+export interface AssistantPendingAsk { session: string; question: string; answers: string[]; reply: string }
 /** Espelha `hangar_api::assistant::Pending`. `why`, `title`, `quote` e `resolved_reason` são texto do modelo. */
 export interface AssistantPending {
   id: string; key: string; kind: AssistantPendingKind; source: string; who: string | null; title: string; why: string;
   quote: string | null; link: string | null; at: string; state: AssistantPendingState; session: string | null;
   reply_card: string | null; task_card: string | null; snooze_until: string | null; resolved_reason: string | null;
   created_at: string; updated_at: string;
+  /** Servidor anterior a `ASSISTANT_PENDING_INBOX_API` não manda os dois. `stale`: por que ela parece não precisar mais do dono. */
+  ask?: AssistantPendingAsk; stale?: string;
 }
 export type AssistantFilteredReason = 'bot' | 'fyi' | 'dismissed' | 'other';
 export interface AssistantFiltered { title: string; reason: AssistantFilteredReason }
@@ -200,6 +205,11 @@ export const ASSISTANT_EFFORT_API = 60;
 /** A API em que o Assistente ganhou badge de novidades (`unseen_cards`), lista/ignorar em lote de cartões,
  * substituição por assunto e vencimento de cartões de ação (`hangar_api::assistant::CARDS_INBOX_API`). */
 export const ASSISTANT_CARDS_INBOX_API = 59;
+/** A API em que as pendências ganharam a lista das abertas, `ask`, `stale` e a resposta à sessão
+ * (`hangar_api::assistant::PENDING_INBOX_API`). */
+export const ASSISTANT_PENDING_INBOX_API = 68;
+/** Teto da resposta à sessão (`hangar_api::assistant::PENDING_ANSWER_MAX`). */
+export const ASSISTANT_ANSWER_MAX = 2000;
 /** A API em que `POST /api/assistant/messages` ganhou `mentions` (`hangar_api::assistant::MENTIONS_API`). */
 export const ASSISTANT_MENTIONS_API = 58;
 /** Teto de menções por mensagem (`hangar_api::assistant::MAX_MENTIONS`). */
@@ -252,6 +262,9 @@ export interface AssistantListEvent {
   /** Cartões e pendências abertos ainda não vistos desde a última abertura do Assistente; ausente em servidor anterior a `ASSISTANT_CARDS_INBOX_API`. */
   unseen_cards?: number;
   running: boolean; open_pendings?: number; pendings_rev?: number; reading?: string | null;
+  /** O que espera o dono: pendências abertas mais os cartões abertos que nenhuma delas cita; ausente em servidor anterior a
+   * `ASSISTANT_PENDING_INBOX_API`. */
+  inbox?: number;
 }
 
 const root = '/api/assistant';
@@ -280,7 +293,16 @@ export async function getAssistantPendings(server: Server, ids?: readonly string
   return { pendings: (await Promise.all(parts.map(read))).flatMap((r) => r.pendings) };
 }
 export const PENDINGS_PER_READ = 200;
+/** Todas as abertas, da mais nova para a mais velha (`ASSISTANT_PENDING_INBOX_API`). `held_cards`: os cartões abertos citados
+ * por pendência que não está mais aberta; ausente = nenhum. */
+export interface OpenAssistantPendings { pendings: AssistantPending[]; held_cards?: string[] }
+export const getOpenAssistantPendings = (server: Server) =>
+  apiFetchForServer<OpenAssistantPendings>(server, `${root}/pendings?state=open`);
 const pendingPath = (id: string, action: string) => `${root}/pendings/${encodeURIComponent(id)}/${action}`;
+/** Responde à sessão de `ask` como o dono e fecha a pendência. `reply`: o `ask.reply` da pergunta que o dono viu, para a resposta
+ * não cair em outra. O prazo é maior que o padrão: a sessão pode estar noutra máquina. */
+export const answerAssistantPending = (server: Server, id: string, text: string, reply: string) =>
+  apiFetchForServer<AssistantPending>(server, pendingPath(id, 'answer'), { ...json('POST', { text, reply }), headers: personMessageHeaders(server) }, 30_000);
 /** "Já resolvi". */
 export const resolveAssistantPending = (server: Server, id: string) =>
   apiFetchForServer<AssistantPending>(server, pendingPath(id, 'resolve'), { method: 'POST' });

@@ -2,14 +2,19 @@
 use super::*;
 
 /// Pull request do GitHub ou merge request do GitLab (de qualquer servidor): abre no painel de navegador da sessão.
-pub fn change_request(url: &str) -> bool {
-    let Ok(url) = url::Url::parse(url) else { return false };
-    if !matches!(url.scheme(), "http" | "https") { return false; }
+pub fn change_request(url: &str) -> bool { change_request_parts(url).is_some() }
+
+/// O servidor, o repositório e o número do PR ou MR, como `/api/reviews` pede.
+pub(super) fn change_request_parts(url: &str) -> Option<(String, String, u64)> {
+    let url = url::Url::parse(url).ok()?;
+    if !matches!(url.scheme(), "http" | "https") { return None; }
     let parts: Vec<&str> = url.path_segments().map(|s| s.filter(|p| !p.is_empty()).collect()).unwrap_or_default();
-    let number = |p: Option<&&str>| p.is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()));
-    let github = url.host_str() == Some("github.com") && parts.get(2) == Some(&"pull") && number(parts.get(3));
-    let gitlab = parts.windows(2).position(|w| w == ["-", "merge_requests"]).is_some_and(|at| at >= 2 && number(parts.get(at + 2)));
-    github || gitlab
+    let number = |at: usize| parts.get(at).filter(|p| p.bytes().all(|b| b.is_ascii_digit())).and_then(|p| p.parse().ok());
+    let host = url.host_str()?;
+    let (repo, number) = if host == "github.com" && parts.get(2) == Some(&"pull") { (2, number(3)?) }
+        else { parts.windows(2).position(|w| w == ["-", "merge_requests"]).filter(|at| *at >= 2).and_then(|at| Some((at, number(at + 2)?)))? };
+    let host = url.port().map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+    Some((host, parts[..repo].join("/"), number))
 }
 
 /// Ctrl/Cmd+clique vai ao navegador do sistema; PR ou MR, ao painel de navegador da sessão (só Linux e Windows têm).
@@ -45,7 +50,7 @@ pub fn open_link_later(window: AnyWindowHandle, url: String, external: bool, lea
 
 #[cfg(test)]
 mod tests {
-    use super::change_request;
+    use super::{change_request, change_request_parts};
 
     #[test]
     fn pull_and_merge_requests_are_recognized() {
@@ -59,5 +64,12 @@ mod tests {
             "javascript:alert(1)", "não é url"] {
             assert!(!change_request(no), "{no}");
         }
+    }
+
+    #[test]
+    fn change_requests_say_host_repository_and_number() {
+        let parts = |url: &str| change_request_parts(url).unwrap();
+        assert_eq!(parts("https://github.com/jeffer1312/hangar/pull/181/files"), ("github.com".into(), "jeffer1312/hangar".into(), 181));
+        assert_eq!(parts("https://git.local/prom/web/app/-/merge_requests/12#note_5"), ("git.local".into(), "prom/web/app".into(), 12));
     }
 }

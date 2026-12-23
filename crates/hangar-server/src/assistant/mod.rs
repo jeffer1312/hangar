@@ -87,6 +87,8 @@ struct RoundGuards {
     followed: OnceLock<followup::Followed>,
     /// O recado direto da rodada de acompanhamento já saiu ou está saindo.
     resumed: AtomicBool,
+    /// A última resposta de cada sessão quando a rodada a leu: a resposta pronta (`PendingAsk`) só vale para a que ela leu.
+    read_replies: Mutex<HashMap<String, String>>,
 }
 
 impl ActiveRound {
@@ -109,6 +111,14 @@ impl ActiveRound {
     /// Leu texto de terceiros além da sessão que acompanha: o recado a ela vira cartão.
     pub(crate) fn read_outside(&self) -> bool {
         self.guards.third_party_read.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn note_reply(&self, session: String, reply: String) {
+        lock(&self.guards.read_replies).insert(session, reply);
+    }
+
+    pub(crate) fn reply_read(&self, session: &str) -> Option<String> {
+        lock(&self.guards.read_replies).get(session).cloned()
     }
 
     /// Reserva o único recado direto da rodada; `false` se ela já o tentou.

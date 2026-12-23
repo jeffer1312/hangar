@@ -40,10 +40,15 @@ pub(crate) fn event_id(line: &Value) -> String {
     sha1_smol::Sha1::from(pyjson::dumps(line, true)).digest().to_string()
 }
 
-/// `parse_rollout_obj` (rollout.py:222), já com o `scrub_surrogates` do `ChatEvent`.
+/// `parse_rollout_obj` (rollout.py:222), já com o `scrub_surrogates` do `ChatEvent` e com a hora da linha.
 pub(crate) fn parse_rollout_obj(line: &Value) -> Vec<ChatEvent> {
     let mut out = parse_raw(line);
-    out.iter_mut().for_each(finish);
+    if out.is_empty() { return out; }
+    let ts = line.get("timestamp").and_then(Value::as_str).and_then(py::ts_of_iso);
+    for ev in &mut out {
+        ev.ts = ev.ts.or(ts);
+        finish(ev);
+    }
     out
 }
 
@@ -388,6 +393,21 @@ mod tests {
         assert_eq!(evs[0].text.as_deref(), Some("**Primeiro**\n\nSegundo"));
         let encrypted = json!({"type":"response_item","payload":{"type":"reasoning","summary":[],"encrypted_content":"x"}});
         assert!(parse_rollout_obj(&encrypted).is_empty());
+    }
+
+    #[test]
+    fn every_event_carries_the_time_of_its_line() {
+        let say = |role: &str, kind: &str| json!({"timestamp":"2026-10-22T20:32:58.000Z","type":"response_item",
+            "payload":{"type":"message","role":role,"content":[{"type":kind,"text":"oi"}]}});
+        for line in [say("user", "input_text"), say("assistant", "output_text"),
+            page_call(json!({"title":"C","html":"x"}), json!({"content":[]}), "failed")] {
+            let evs = parse_rollout_obj(&line);
+            assert!(!evs.is_empty(), "{line}");
+            assert!(evs.iter().all(|ev| ev.ts.is_some_and(|ts| ts.rem_euclid(60.) == 58.)), "{evs:?}");
+        }
+        let mut undated = say("assistant", "output_text");
+        undated["timestamp"] = json!("ontem");
+        assert_eq!(parse_rollout_obj(&undated)[0].ts, None);
     }
 
     fn page_call(arguments: Value, result: Value, status: &str) -> Value {
