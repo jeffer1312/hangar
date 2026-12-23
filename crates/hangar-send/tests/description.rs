@@ -2,17 +2,8 @@
 
 mod common;
 
-use common::{FakeServer, Home, Outcome, Route, plain_host};
+use common::{FakeServer, Home, Route, as_session, plain_host};
 use serde_json::{Value, json};
-
-/// Uma sessão sem terminal chamada `eu`, achada pelo sidecar.
-fn as_session(home: &Home, args: &[&str]) -> Outcome {
-    let dir = home.dir.path().join("headless");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("eu.json"), "{\n  \"name\": \"eu\",\n  \"key\": \"k1\"\n}\n").unwrap();
-    let dir = dir.to_string_lossy().into_owned();
-    home.run(args, &[("HANGAR_HEADLESS_DIR", dir.as_str()), ("CP_SESSION_KEY", "k1")], &plain_host())
-}
 
 #[test]
 fn without_a_session_the_text_goes_to_this_one() {

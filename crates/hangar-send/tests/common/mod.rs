@@ -329,3 +329,12 @@ pub fn plain_host() -> FakeHost {
     let tmux = BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() })]);
     FakeHost::new(Some(BTreeMap::new()), tmux)
 }
+
+/// Uma sessão sem terminal chamada `eu`, achada pelo sidecar.
+pub fn as_session(home: &Home, args: &[&str]) -> Outcome {
+    let dir = home.dir.path().join("headless");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("eu.json"), "{\n  \"name\": \"eu\",\n  \"key\": \"k1\"\n}\n").unwrap();
+    let dir = dir.to_string_lossy().into_owned();
+    home.run(args, &[("HANGAR_HEADLESS_DIR", dir.as_str()), ("CP_SESSION_KEY", "k1")], &plain_host())
+}

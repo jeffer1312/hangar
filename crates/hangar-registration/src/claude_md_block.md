@@ -9,7 +9,7 @@
 | `pair`, `unpair`, `contract` | `hangar-send --pair <sessao> "tarefa"`, `--unpair`, `--contrato` |
 | `new_session`, `close_session` | `hangar-send --new <nome> <cwd>`, `--close <sessao>` |
 | `child_answer` | `hangar-send --responder <filha> <interaction_id> <resposta>` |
-| `notify_owner` | parou dependendo do usuário, ou vai mostrar algo ao vivo com ele fora da conversa: `hangar-send --avisar --kind needs_you "<pedido>"`; tudo entregue: `--kind done "<resultado>"` |
+| `notify_owner` | parou dependendo do usuário, ou vai mostrar algo ao vivo com ele fora da conversa: `hangar-send --avisar --kind needs_you --reply "<outra resposta>" --reply "<recomendada>" "<pedido>"` (as respostas viram botões); tudo entregue: `--kind done "<resultado>"` |
 | `scheduled_tasks`, `continue_on_machine` | pedido numa hora marcada: `hangar-send --tasks`; continuar noutra máquina: `--continuar-em <máquina>` |
 | `browser*` | `hangar-preview <verbo>`; mockup: `hangar-preview open <arquivo.html>` |
 | `visual_check` | `hangar-preview shot` antes de editar e depois, comparando as duas imagens |

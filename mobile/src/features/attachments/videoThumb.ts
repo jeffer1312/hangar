@@ -88,10 +88,15 @@ async function pump() {
   }
 }
 
+/** Quadro que a conversa já tirou deste vídeo; não pede um novo. */
+export function readyThumb(uri: string): VideoThumbnail | null {
+  return slots.get(uri)?.value ?? null;
+}
+
 /** Primeiro quadro do vídeo para a miniatura da conversa; null enquanto não há (ou se não deu). */
 export function useVideoThumb(uri: string, headers?: Record<string, string>): VideoThumbnail | null {
   // O quadro guarda o vídeo de onde veio: trocar de vídeo não mostra o quadro do anterior.
-  const [thumb, setThumb] = useState<{ uri: string; value: VideoThumbnail | null }>(() => ({ uri, value: slots.get(uri)?.value ?? null }));
+  const [thumb, setThumb] = useState<{ uri: string; value: VideoThumbnail | null }>(() => ({ uri, value: readyThumb(uri) }));
   useEffect(() => {
     let slot = slots.get(uri);
     if (slot?.done) {

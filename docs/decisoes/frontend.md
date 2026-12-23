@@ -2404,3 +2404,17 @@ Decisão:
   depois, que passa de 100%, porque o gasto delas também é o da semana inteira. O reset fica marcado nos dois apps: linha neutra com dia
   e hora na curva da comparação (e na do limite, no celular), "antes + depois" junto da % somada e a data no resumo ou na linha da
   conta. Com mais de um, cada um tem a linha e só o último tem rótulo.
+
+## Player de vídeo do Expo com controles próprios (23/12/2026)
+
+- O visor do celular (`mobile/src/features/attachments/VideoPage.tsx`) desenha os controles dele sobre o `expo-video`, com
+  `nativeControls` desligado: os do sistema escondem a velocidade e não deitam a tela.
+- **Tela cheia deita o vídeo largo mesmo com a rotação travada.** Enquanto `lockLandscape` vale, `applyOrientationLock`
+  não age, porque virar a tela muda as dimensões e o layout reaplicaria o retrato. Vídeo em pé continua em pé; a proporção
+  vem do quadro, já que o tamanho da faixa ignora a rotação gravada.
+- **Velocidade só se aplica tocando.** No iOS, mudar `playbackRate` de um vídeo parado o põe para tocar. No Android,
+  `preservesPitch` vem falso e precisa ser ligado, ou a voz muda de tom.
+- **Área tocável sobre o vídeo tem fundo, ainda que quase transparente.** Sem fundo, o RNGH no Android entrega o toque
+  também aos gestos do vídeo atrás dela.
+- **Os botões centrais ficam durante o carregamento.** Cada pulo carrega por um instante; sem eles, o toque seguinte cai
+  no vídeo e esconde os controles.
