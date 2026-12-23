@@ -1780,14 +1780,6 @@ async fn sleep_until(watcher:&Watcher,registry:&RuntimeRegistry,name:&str) -> bo
     }
 }
 
-/// Processo que saiu (ou só espera ser colhido): sem `cmdline` no Linux; fora dele não há `/proc`, e quem diz é o `ps`.
-fn exited_pid(pid:u64) -> bool {
-    if cfg!(target_os = "linux") { return std::fs::read(format!("/proc/{pid}/cmdline")).map_or(true,|argv|argv.is_empty()); }
-    let shown = std::process::Command::new("ps").args(["-o","stat=","-p",&pid.to_string()]).output().expect("ps");
-    let state = String::from_utf8_lossy(&shown.stdout);
-    state.trim().is_empty() || state.trim().starts_with('Z')
-}
-
 #[tokio::test]
 async fn codex_headless_sleeps_and_open_parked_wakes() {
     use hangar_server::runtime::gateway::ASLEEP_WAKING;
@@ -1820,8 +1812,8 @@ async fn codex_headless_sleeps_and_open_parked_wakes() {
     assert!(asleep.get("cano").is_none(),"sem cano: {asleep}");
     assert_eq!(asleep["key"],"k-sleep","a mesma fila");
     assert!(!registry.owns_codex_headless("cx-h").await,"a entrada saiu");
-    let gone_until = Instant::now() + Duration::from_secs(5);
-    while !exited_pid(cano) { assert!(Instant::now() < gone_until,"o cano morreu"); tokio::time::sleep(Duration::from_millis(50)).await; }
+    let cano = cano.to_string();
+    tokio::time::timeout(Duration::from_secs(30),async { while !crate::gone(&cano) { tokio::task::yield_now().await; } }).await.expect("o cano morreu");
     assert!(registry.ingress().enter("cx-h",Duration::ZERO).await.is_ok(),"a porta reabriu");
     assert!(!registry.sleep_codex("cx-h",Duration::ZERO).await.unwrap(),"já adormecida: nada a fazer");
 

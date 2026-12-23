@@ -185,8 +185,7 @@ fn by_key(home: &Path, key: &str) -> Option<String> {
 
 /// `~/.hangar/session-specs/<chave>.json`, que o Rust grava ao abrir (32 hex).
 fn record_exists(home: &Path, key: &str) -> bool {
-    // Disco que não distingue maiúsculas (macOS, Windows) acharia o registro de outra chave.
-    !key.bytes().any(|b| b.is_ascii_uppercase()) && crate::session_open::record::path(home, key).is_ok_and(|path| path.is_file())
+    crate::session_open::record::path(home, key).is_ok_and(|path| path.is_file())
 }
 
 fn sidecar_exists(home: &Path, name: &str) -> bool {

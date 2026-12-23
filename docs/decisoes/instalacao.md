@@ -179,8 +179,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   mais novo entre as fontes, para o Mac atrasado não voltá-los. O Package escuta só Server, Server Windows e CI. Outras
   branches não testam macOS. Antes, o run inteiro esperava o Mac (cerca de 1 h a 1,5 h contra 20 min do
   Linux) e o Package e as publicações de Linux e Windows ficavam presas nele.
-- **A rodada do servidor no Mac tem prazo próprio e não é cancelada por merge novo.** Os testes têm 180 min no job e 120
-  no passo, e a rodada nova espera a que está em curso (`concurrency` do `server-macos.yml`; só a mais nova da fila fica).
+- **A rodada do servidor no Mac tem prazo próprio e não é cancelada por merge novo.** Os testes e o build têm 180 min no job, os
+  testes 120 no passo, e a rodada nova espera a que está em curso (`concurrency` do `server-macos.yml`; só a mais nova da fila fica).
   A fila é da rodada inteira: com uma para o build e outra para os testes, um commit podia testar sem ter binário.
   Entre 30/10 e 23/12/2026 nenhum binário de Mac saiu: a compilação levava 45 min, os testes outros 41, o Intel era
   cortado aos 90 em toda rodada e cada merge cancelava a anterior. Os testes rodam com o `TMPDIR` do runner, porque o do macOS passa por um atalho

@@ -232,6 +232,8 @@ jobs:
   build:
     if: inputs.branch == 'main' || inputs.branch == 'beta' || github.event_name == 'workflow_dispatch'
     name: build (${{ matrix.os }}, ${{ matrix.platform }})
+    # O `dist` leva até uns 90 min no Mac, e lá a rodada seguinte espera esta: travado, seguraria a publicação por 6 h.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -366,6 +368,7 @@ jobs:
     needs: [testes, build]
     if: ${{ !cancelled() && (inputs.branch == 'main' || inputs.branch == 'beta') }}
     name: publicar (${{ matrix.platform }})
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -591,6 +594,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.cache_release) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     continue-on-error: true
     concurrency:
       group: server-cache-release-${{ inputs.branch }}-${{ matrix.os }}
