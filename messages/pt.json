@@ -8469,6 +8469,7 @@
   "coord_panel_status_notices": "Avisos do Hangar e de plugins, que o agente também recebe",
   "coord_panel_notice_plugin": "Plugin {name}",
   "coord_panel_notice_watch": "Vigia {name}",
+  "coord_panel_notice_subagent": "Subagente {name}",
   "coord_panel_resize": "Ajustar o tamanho do painel",
   "coord_panel_status_closed_all": "Sessões encerradas",
   "coord_panel_status_ready_one": "1 filha pronta",

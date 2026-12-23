@@ -11,7 +11,7 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
     uploadFileForServer, transcribeFileForServer,
   } from '@hangar/core';
   import { ditadoEstilo } from '../lib/ditadoEstilo.svelte';
-  import { relativeTime, bubblesFromTail, contextRefsPlainText, pairColor, parsePeerMessage, parseRealtimeDelegation, providerTag, isOrq, shownState } from '@hangar/core';
+  import { relativeTime, bubblesFromTail, contextRefsPlainText, pairColor, parsePeerMessage, parseRealtimeDelegation, providerTag, isOrq, shownState, withoutSubagentTag } from '@hangar/core';
   import { parseStatusLine } from '@hangar/core';
   import { lerSubagenteCodex, rotuloSubagente } from '../lib/subagenteCodex';
   import { loopBadge, LOOP_TONE_COLOR, type ChatEvent } from '@hangar/core';
@@ -546,7 +546,7 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
               <span class="bc-peer-chip">{peer.scope === 'group' ? m.board_peer_grupo({ n: peer.from }) : peer.scope === 'panel' ? m.board_peer_painel({ n: peer.from }) : peer.scope === 'external' ? m.board_peer_fora({ n: peer.from }) : m.board_peer_de({ n: peer.from })}</span>
               <!-- Em <p> próprio (padrão do UserBubble): {peer.text} solto como irmão do span
                    herdava o whitespace do template como espaço inicial (pre-wrap o exibe). -->
-              <p class="bc-peer-text">{@render linkedText(peer.text)}</p>
+              <p class="bc-peer-text">{@render linkedText(withoutSubagentTag(peer.text))}</p>
             </div>
           {:else}
             <p class="bc-user">{@render linkedText(contextRefsPlainText(e.text ?? ''), true)}</p>

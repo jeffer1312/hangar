@@ -16,6 +16,7 @@ import {
   stripUpdateCoordPrefix,
 } from './coordination';
 import type { ChatEvent } from './types';
+import * as m from './paraglide/messages';
 
 describe('coordination markers and O(1) filter', () => {
   it('detects and strips [coord-interno] and [coord-update] and buffers partial prefixes during streaming', () => {
@@ -281,5 +282,23 @@ describe('coordination markers and O(1) filter', () => {
       ['direct_from_child', 'filha-1', 'parte 1 pronta'],
     ]);
     expect([feed.hiddenCount, feed.noticeCount, feed.directCount]).toEqual([3, 2, 1]);
+  });
+
+  it('moves the reports of the agent own subagents to the notices', () => {
+    const user = (id: string, text: string): ChatEvent => ({ id, kind: 'user_msg', text });
+    const codex = (status: unknown) => `<subagent_notification>${JSON.stringify({ agent_path: '/root/revisor', status })}</subagent_notification>`;
+    const events = [
+      user('1', '[de: Juiz de Testes] [subagente] Veredito: aprovado'),
+      user('2', codex({ completed: 'Sem achados' })),
+      user('5', codex({ errored: 'Sem cota' })),
+      user('3', '[de: outra] oi'),
+      user('4', '<subagent_notification>quebrado</subagent_notification>'),
+    ];
+    expect(events.map((ev) => isHiddenCoordinationEvent(ev, new Set()))).toEqual([true, true, true, false, false]);
+    expect(buildCoordinationFeed(events, new Set()).items.map((i) => [i.kind, i.source, i.text])).toEqual([
+      ['notice', 'subagente Juiz de Testes', 'Veredito: aprovado'],
+      ['notice', 'subagente revisor', 'Sem achados'],
+      ['notice', 'subagente revisor', `${m.subagente_card_falhou()}\n\nSem cota`],
+    ]);
   });
 });

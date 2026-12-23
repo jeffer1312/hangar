@@ -301,6 +301,8 @@ if (( ${#auth[@]} )); then
 fi
 if [[ "${1:-}" == test ]] && (( ! isolado )); then
     echo "cargo-pinned: target dividido sem o wrapper das worktrees; os testes rodam dentro da trava" >&2
+    # Quem segura a trava é este script. O processo que um teste deixa vivo a herdaria e pararia a fila da máquina.
+    runner=(--config "target.'cfg(all())'.runner=[\"bash\",\"-c\",\"exec 9>&-; exec \\\"\$@\\\"\",\"_\"]")
 elif [[ "${1:-}" == test ]]; then
     # O cargo roda cada executável de teste por este runner, que só anota pasta, ambiente e argumentos;
     # eles rodam de verdade depois de soltar a trava.

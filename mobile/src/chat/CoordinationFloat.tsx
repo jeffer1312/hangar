@@ -12,6 +12,7 @@ import {
   needsCoordPrefixBuffer,
   stripInternalCoordPrefix,
   stripUpdateCoordPrefix,
+  SUBAGENT_CHANNEL,
   waitsForUser,
   type AggSession,
   type ChatEvent,
@@ -48,6 +49,7 @@ function updateChipLabel(ts: number | null | undefined, body: string, ordinal: n
 function noticeSource(from: string): string {
   if (from.startsWith('plugin ')) return m.coord_panel_notice_plugin({ name: from.slice(7) });
   if (from.startsWith('vigia ')) return m.coord_panel_notice_watch({ name: from.slice(6) });
+  if (from.startsWith(`${SUBAGENT_CHANNEL} `)) return m.coord_panel_notice_subagent({ name: from.slice(SUBAGENT_CHANNEL.length + 1) });
   return `Hangar · ${from}`;
 }
 

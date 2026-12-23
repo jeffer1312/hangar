@@ -420,7 +420,7 @@
   {
    "kind": "user_msg",
    "id": "u-011",
-   "text": "[de: ana] oi l\u00edder",
+   "text": "[de: ana] [subagente] oi l\u00edder",
    "tool_name": null,
    "tool_input": null,
    "tool_use_id": null,
@@ -1364,7 +1364,7 @@
   {
    "kind": "user_msg",
    "id": "u-011",
-   "text": "[de: ana] oi l\u00edder",
+   "text": "[de: ana] [subagente] oi l\u00edder",
    "tool_name": null,
    "tool_input": null,
    "tool_use_id": null,
@@ -2384,7 +2384,7 @@
   {
    "kind": "user_msg",
    "id": "u-011",
-   "text": "[de: ana] oi l\u00edder",
+   "text": "[de: ana] [subagente] oi l\u00edder",
    "tool_name": null,
    "tool_input": null,
    "tool_use_id": null,
@@ -3328,7 +3328,7 @@
   {
    "kind": "user_msg",
    "id": "u-011",
-   "text": "[de: ana] oi l\u00edder",
+   "text": "[de: ana] [subagente] oi l\u00edder",
    "tool_name": null,
    "tool_input": null,
    "tool_use_id": null,
@@ -4826,7 +4826,7 @@
   {
    "kind": "user_msg",
    "id": "u-011",
-   "text": "[de: ana] oi l\u00edder",
+   "text": "[de: ana] [subagente] oi l\u00edder",
    "tool_name": null,
    "tool_input": null,
    "tool_use_id": null,
@@ -5770,7 +5770,7 @@
   {
    "kind": "user_msg",
    "id": "u-011",
-   "text": "[de: ana] oi l\u00edder",
+   "text": "[de: ana] [subagente] oi l\u00edder",
    "tool_name": null,
    "tool_input": null,
    "tool_use_id": null,
