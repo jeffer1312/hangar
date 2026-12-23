@@ -14,7 +14,7 @@ pub fn file(home: &Path, conversation: &str) -> PathBuf { dir(home).join(format!
 
 /// O que a reabertura usa da linha; o resto traz saídas e imagens.
 #[derive(serde::Deserialize)]
-struct Head { uuid: Option<String>, #[serde(rename = "type")] kind: Option<String>, timestamp: Option<String> }
+struct Head { uuid: Option<String>, timestamp: Option<String>, anchor: Option<String> }
 
 struct Row { uuid: String, ms: i64, role: &'static str, message: Value, mark: Option<&'static str> }
 
@@ -37,8 +37,6 @@ impl Mirror {
             Err(error) => return Err(error),
         };
         let (mut reader, mut raw, mut whole) = (io::BufReader::new(file), Vec::new(), 0u64);
-        // Resposta ainda sem fecho e a âncora de antes dela: o que falta dela só vem se a busca voltar até ali.
-        let mut open: Vec<(String, Option<String>)> = Vec::new();
         loop {
             raw.clear();
             let read = reader.read_until(b'\n', &mut raw)?;
@@ -48,29 +46,25 @@ impl Mirror {
                 break;
             }
             whole += read as u64;
-            let Ok(Head { uuid: Some(uuid), kind, timestamp }) = serde_json::from_slice(&raw) else { continue };
-            match (kind.as_deref(), uuid.split_once(':')) {
-                (Some("user"), None) => mirror.anchor = Some(uuid.clone()),
-                (Some("assistant"), Some((id, "end"))) => open.retain(|(one, _)| one != id),
-                (Some("assistant"), Some((id, part))) if part.parse::<usize>().is_ok() && open.iter().all(|(one, _)| one != id) =>
-                    open.push((id.to_owned(), mirror.anchor.clone())),
-                _ => {}
-            }
+            let Ok(Head { uuid: Some(uuid), timestamp, anchor }) = serde_json::from_slice(&raw) else { continue };
+            mirror.anchor = anchor;
             if let Some(ms) = timestamp.and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok()) {
                 mirror.last_ms = mirror.last_ms.max(ms.timestamp_millis());
             }
             mirror.seen.insert(uuid);
         }
-        if let Some((_, before)) = open.into_iter().next() { mirror.anchor = before; }
         Ok(mirror)
     }
 
     /// Mensagem a partir da qual a conversa ainda pode mudar: a busca paginada para nela.
     pub fn anchor(&self) -> Option<&str> { self.anchor.as_deref() }
 
+    /// Nada desta conversa foi gravado: ela pode ainda não existir no OpenCode.
+    pub fn is_empty(&self) -> bool { self.seen.is_empty() }
+
     /// `messages` em ordem de conversa, da que segue a âncora (ou de antes dela) em diante. Devolve quantas linhas entraram.
     pub fn append(&mut self, messages: &[Value]) -> io::Result<usize> {
-        let (mut out, mut added, mut settled, mut anchor) = (Vec::new(), HashSet::new(), true, None);
+        let (mut out, mut added, mut settled, mut anchor) = (Vec::new(), HashSet::new(), true, None::<String>);
         let mut last_ms = self.last_ms;
         for (at, message) in messages.iter().enumerate() {
             let closed = is_closed(message, &messages[at + 1..]);
@@ -85,6 +79,8 @@ impl Mirror {
                 line.insert("sessionId".into(), json!(self.session));
                 line.insert("cwd".into(), json!(self.cwd.to_string_lossy()));
                 if let Some(mark) = row.mark { line.insert(mark.into(), json!(true)); }
+                // De onde a reabertura busca: a resposta ainda aberta pode não ter linha nenhuma que a denuncie.
+                if let Some(anchor) = anchor.as_ref().or(self.anchor.as_ref()) { line.insert("anchor".into(), json!(anchor)); }
                 line.insert("message".into(), row.message);
                 serde_json::to_writer(&mut out, &line)?;
                 out.push(b'\n');
@@ -151,16 +147,15 @@ fn rows(message: &Value, closed: bool, cwd: &Path) -> Vec<Row> {
             let call = tool_id(id, "shell");
             let failed = message["status"] != "exited" || message["exit"].as_i64().is_some_and(|code| code != 0);
             vec![
-                // Sem número: só a resposta do modelo, que leva `:end`, é numerada.
-                assistant(format!("{id}:shell"), id, created, json!([{"type":"tool_use","id":call,"name":"Bash","input":{"command":message["command"]}}])),
-                tool_result(format!("{id}:shell:r"), &call, message["time"]["completed"].as_i64().unwrap_or(created),
+                assistant(format!("{id}:0"), id, created, json!([{"type":"tool_use","id":call,"name":"Bash","input":{"command":message["command"]}}])),
+                tool_result(format!("{id}:0:r"), &call, message["time"]["completed"].as_i64().unwrap_or(created),
                     json!(message["output"]["output"].as_str().unwrap_or("")), failed),
             ]
         }
         Some("idle") if message["outcome"] == "interrupted" => vec![user(format!("{id}:0"), json!("[Request interrupted by user]"), None)],
         Some("idle") if message["outcome"] == "failed" => {
             let text = message["error"]["message"].as_str().unwrap_or("O OpenCode encerrou o turno com erro.");
-            let mut row = assistant(format!("{id}:failed"), id, created, json!([{"type":"text","text":text}]));
+            let mut row = assistant(format!("{id}:0"), id, created, json!([{"type":"text","text":text}]));
             row.mark = Some("isApiErrorMessage");
             vec![row]
         }
@@ -360,18 +355,19 @@ mod tests {
 
     #[test]
     fn reopening_goes_back_to_the_answer_still_open_before_the_last_message() {
-        let (_dir, path) = fixture();
+        // Ferramenta rodando já tem linha gravada; o texto só ganha a dele no fim. Os dois ganham duas linhas ao fechar.
         let running = tool(json!({"status":"running","input":{"command":"ls"}}));
         let done = tool(json!({"status":"completed","input":{"command":"ls"},"content":[{"type":"text","text":"a.txt"}]}));
-        let failed = json!({"id":"msg_i","time":{"created":1_500},"type":"idle","outcome":"failed","error":{"message":"limite"}});
-        let before = [user("msg_1", "um"), failed, user("msg_2", "dois")];
-        let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        mirror.append(&[&before[..], &[reply("msg_a", json!([running]), false), user("msg_3", "três")]].concat()).unwrap();
-        let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        assert_eq!(again.anchor(), Some("msg_2"));
-        // Resultado e fecho da resposta que o arquivo tinha pela metade.
-        assert_eq!(again.append(&[reply("msg_a", json!([done]), true), user("msg_3", "três")]).unwrap(), 2);
-        assert_eq!(Mirror::open(&path, "ses_a", Path::new("/w")).unwrap().anchor(), Some("msg_3"));
+        let text = json!({"type":"text","text":"oi"});
+        for (open, closed) in [(running, done), (text.clone(), text)] {
+            let (_dir, path) = fixture();
+            let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+            assert!(mirror.is_empty());
+            mirror.append(&[user("msg_1", "um"), user("msg_2", "dois"), reply("msg_a", json!([open]), false), user("msg_3", "três")]).unwrap();
+            let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+            assert_eq!((again.anchor(), again.is_empty()), (Some("msg_2"), false));
+            assert_eq!(again.append(&[reply("msg_a", json!([closed]), true), user("msg_3", "três")]).unwrap(), 2);
+        }
     }
 
     #[test]

@@ -101,7 +101,7 @@ impl Link {
         let session = match client.call("GET",&self.path(""),None).await {
             Ok(found)=>found,
             Err(error) if error.status() == Some(404) => {
-                if mirror.anchor().is_some() { return Err(Trouble::Gone); }
+                if !mirror.is_empty() { return Err(Trouble::Gone); }
                 client.call("POST","/api/session",Some(&self.setup.create)).await?
             }
             Err(error)=>return Err(error.into()),
@@ -316,6 +316,7 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
                 link.set_client(None);
                 emit(&lines,down(&link,&trouble)).await?;
                 if trouble.passes() { retry_at = Some(Instant::now() + retry_wait); retry_wait = (retry_wait * 2).min(RETRY_LAST); }
+                else { owed = false; }
             }
         }
     }

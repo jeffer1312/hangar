@@ -23,10 +23,20 @@ const SESSION_VARS: [&str; 2] = ["CP_SESSION_KEY", "HANGAR_CANO_KEY"];
 pub struct Launch { pub env: BTreeMap<String, String>, pub home: PathBuf, pub prefix: Vec<OsString>, pub log: PathBuf }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Failure { pub code: &'static str, pub detail: String }
+pub struct Failure {
+    pub code: &'static str,
+    pub detail: String,
+    /// O detalhe para o registro, sem o texto que veio do OpenCode.
+    pub cause: String,
+}
 
 impl Failure {
-    fn new(code: &'static str, detail: impl Into<String>) -> Self { Self { code, detail: detail.into() } }
+    pub(crate) fn new(code: &'static str, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        Self { code, cause: detail.clone(), detail }
+    }
+
+    pub(crate) fn because(self, cause: impl Into<String>) -> Self { Self { cause: cause.into(), ..self } }
 }
 
 /// O serviço no ar, subindo-o quando `start`. `None`: parado, e ninguém pediu para subir.
@@ -83,7 +93,7 @@ async fn spawn(launch: &Launch, program: &Path) -> Result<(), Failure> {
     let text = std::fs::read(&launch.log).unwrap_or_default();
     let reason = String::from_utf8_lossy(&text).lines().map(str::trim).find(|line| !line.is_empty())
         .map_or_else(|| status.to_string(), |line| line.chars().take(200).collect());
-    Err(failed(format!("o serviço do OpenCode não subiu: {reason}")))
+    Err(failed(format!("o serviço do OpenCode não subiu: {reason}")).because(format!("o comando de subida saiu com {status}")))
 }
 
 struct Descriptor { url: String, pid: u32, password: String }
@@ -97,7 +107,7 @@ async fn running(launch: &Launch) -> Result<Option<Client>, Failure> {
         Ok(info) => info,
         Err(CallError::NotSent(_)) => return Ok(None),
         // É o serviço que o Hangar usa: um turno daqui pode estar rodando nele.
-        Err(error) => return Err(Failure::new("opencode_service_failed", format!("o serviço do OpenCode não respondeu: {error}"))),
+        Err(error) => return Err(Failure::new("opencode_service_failed", format!("o serviço do OpenCode não respondeu: {error}")).because(error.cause())),
     };
     let info = if info["data"].is_object() { &info["data"] } else { &info };
     if info["pid"].as_u64() != Some(found.pid.into()) { return Err(refused("o serviço do OpenCode que respondeu não é o que ele anunciou".into())); }

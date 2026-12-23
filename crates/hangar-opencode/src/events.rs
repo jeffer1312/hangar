@@ -180,7 +180,7 @@ impl Inner {
     async fn launch(self: &Arc<Self>) -> Result<Launch, Failure> {
         let inner = self.clone();
         tokio::task::spawn_blocking(move || (inner.launch)()).await
-            .map_err(|error| Failure { code: "opencode_service_failed", detail: format!("preparo do OpenCode: {error}") })
+            .map_err(|error| Failure::new("opencode_service_failed", format!("preparo do OpenCode: {error}")))
     }
 
     async fn connect(self: &Arc<Self>, start: bool) -> Result<Option<Client>, Failure> {
@@ -190,11 +190,11 @@ impl Inner {
     }
 
     async fn open(self: &Arc<Self>, start: bool) -> Result<Option<(Client, Events)>, Failure> {
-        let failed = |detail: String| Failure { code: "opencode_service_failed", detail };
+        let failed = |error: CallError| Failure::new("opencode_service_failed", error.to_string()).because(error.cause());
         let Some(client) = self.connect(start).await? else { return Ok(None) };
-        let mut events = client.events().await.map_err(|error| failed(error.to_string()))?;
+        let mut events = client.events().await.map_err(failed)?;
         // O retrato só vale depois do primeiro evento: antes dele, o que acontecer ainda não chega por aqui.
-        while events.next().await.map_err(|error| failed(error.to_string()))?.is_empty() {}
+        while events.next().await.map_err(failed)?.is_empty() {}
         Ok(Some((client, events)))
     }
 
@@ -263,8 +263,7 @@ async fn work(inner: Arc<Inner>) {
             }
             Ok(None) => {}
             Err(failure) => {
-                // O detalhe pode trazer a saída do processo dele: vai à tela, nunca ao registro.
-                tracing::warn!(code = failure.code, wanted, "OpenCode fora do ar");
+                tracing::warn!(code = failure.code, cause = failure.cause, wanted, "OpenCode fora do ar");
                 if wanted { inner.state().broadcast(|| Signal::Failed(failure.clone())); }
             }
         }
