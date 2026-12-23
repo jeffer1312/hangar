@@ -305,7 +305,7 @@ pub struct StartRequest {
     #[serde(default)]
     pub max_usd: Option<f64>,
     pub request_id: String,
-    /// Clone de cada repositório da suíte; o que faltar vem da última rodada da mesma suíte.
+    /// Clone de cada repositório da suíte; o que faltar vem da rodada mais nova da mesma suíte cuja pasta ainda serve.
     #[serde(default)]
     pub repos: BTreeMap<String, PathBuf>,
     #[serde(default)]
@@ -326,6 +326,8 @@ pub enum ServiceError {
     /// O servidor ainda não ligou o driver.
     Unavailable,
     Invalid(String),
+    /// Repositório dos casos sem pasta que sirva: quem pede diz onde ela está.
+    CloneMissing(String),
     /// A estimativa passa do teto pedido.
     Refused(String),
     Active { run_id: String },
@@ -358,6 +360,15 @@ pub enum ServiceError {
     /// Tentar de novo ou seguir sem um competidor que não está pausado.
     NotPaused,
     Io(String),
+}
+
+impl From<start::Refusal> for ServiceError {
+    fn from(refusal: start::Refusal) -> Self {
+        match refusal {
+            start::Refusal::Clone(message) => Self::CloneMissing(message),
+            start::Refusal::Other(message) => Self::Invalid(message),
+        }
+    }
 }
 
 impl From<RosterError> for ServiceError {
@@ -588,17 +599,6 @@ impl Service {
         view::run_ids(&self.root).into_iter().find(|run_id| read_state(&self.root, run_id).is_some_and(|state| state.request_id.as_deref() == Some(request_id)))
     }
 
-    /// O clone de cada repositório que a última rodada da mesma suíte usou.
-    fn remembered_repos(&self, suite: &Path) -> BTreeMap<String, PathBuf> {
-        let wanted = start_canonical(suite);
-        view::run_ids(&self.root)
-            .into_iter()
-            .filter_map(|run_id| view::read_run(&self.root, &run_id).ok())
-            .find(|run| run["suite"]["path"].as_str().is_some_and(|path| Some(PathBuf::from(path)) == wanted))
-            .and_then(|run| run["repos"].as_object().map(|repos| repos.iter().filter_map(|(name, clone)| Some((name.clone(), PathBuf::from(clone.as_str()?)))).collect()))
-            .unwrap_or_default()
-    }
-
     fn new_run(&self, request: StartRequest) -> Result<NewRun, ServiceError> {
         let invalid = |text: &str| ServiceError::Invalid(text.to_owned());
         if request.request_id.trim().is_empty() || request.request_id.len() > 200 {
@@ -621,8 +621,6 @@ impl Service {
         if request.competitors.is_empty() {
             return Err(invalid("escolha ao menos um competidor"));
         }
-        let mut repos = self.remembered_repos(&request.suite);
-        repos.extend(request.repos);
         Ok(NewRun {
             suite: request.suite,
             cases: request.cases,
@@ -630,7 +628,7 @@ impl Service {
             competitors: request.competitors,
             competitors_file: request.competitors_file,
             env,
-            repos: repos.into_iter().collect(),
+            repos: request.repos.into_iter().collect(),
             parallel: request.parallel.unwrap_or(1),
             repeat: request.repeat,
             max_usd: request.max_usd,
@@ -668,7 +666,7 @@ impl Service {
         let run = self.new_run(request)?;
         let me = self.clone();
         let reserved = tokio::task::spawn_blocking(move || {
-            let selection = start::select(&me.root, &run).map_err(ServiceError::Invalid)?;
+            let selection = start::select(&me.root, &run)?;
             if run.holdout && selection.cases.len() < crate::holdout::MIN_CASES {
                 return Err(ServiceError::Invalid(format!("a prova final escondida precisa de ao menos {} casos", crate::holdout::MIN_CASES)));
             }
@@ -1382,11 +1380,8 @@ impl Service {
     }
 
     /// As rodadas da suíte, a mais nova primeiro.
-    fn run_ids_of<'a>(&'a self, suite: &crate::suite::Suite) -> impl Iterator<Item = String> + 'a {
-        let wanted = suite.dir.to_string_lossy().into_owned();
-        view::run_ids(&self.root).into_iter().filter(move |run_id| {
-            view::read_run(&self.root, run_id).is_ok_and(|run| run["suite"]["path"].as_str().is_some_and(|path| start_canonical(Path::new(path)).is_some_and(|path| path.to_string_lossy() == wanted)))
-        })
+    fn run_ids_of(&self, suite: &crate::suite::Suite) -> impl Iterator<Item = String> + use<> {
+        start::runs_of(&self.root, &suite.dir).into_iter().map(|(run_id, _)| run_id)
     }
 
     fn loaded(&self, run_id: &str) -> Option<view::Loaded> {
@@ -1402,7 +1397,7 @@ impl Service {
     pub fn suite_cases(&self, suite: &Path) -> Result<Value, ServiceError> {
         let suite = Self::suite_at(suite)?;
         let latest = self.latest_of(&suite);
-        Ok(cases::listing(&suite, latest.as_ref(), &self.reviews, &self.remembered_repos(&suite.dir)))
+        Ok(cases::listing(&suite, latest.as_ref(), &self.reviews, &start::remembered_repos(&self.root, &suite.dir, None)))
     }
 
     /// `GET suites/case`: pedido e testes escondidos de um caso.
@@ -1478,7 +1473,7 @@ impl Service {
         let me = self.clone();
         let id = check_id.clone();
         let planned = tokio::task::spawn_blocking(move || {
-            let remembered = me.remembered_repos(&request.suite).remove(&request.repo);
+            let remembered = start::remembered_repos(&me.root, &request.suite, None).remove(&request.repo);
             let state = authoring::plan(id, request, remembered).map_err(ServiceError::Invalid)?;
             let work_root = me.work_root.clone().map_or_else(|| record::work_root(&me.root), Ok).map_err(ServiceError::Io)?;
             authoring::write_state(&me.root, &state).map_err(ServiceError::Io)?;
@@ -1541,10 +1536,6 @@ impl Service {
         })?;
         serde_json::to_value(state).map_err(|error| ServiceError::Io(error.to_string()))
     }
-}
-
-fn start_canonical(path: &Path) -> Option<PathBuf> {
-    crate::cli::canonical(path).ok()
 }
 
 fn same_attempt(a: &LostCost, b: &LostCost) -> bool {
@@ -2530,6 +2521,22 @@ mod tests {
         cli.wait().unwrap();
         assert_eq!(refused, Err(ServiceError::Active { run_id: run_id.clone() }));
         assert!(read_state(&bed.root(), &run_id).is_none(), "nada gravado por cima da rodada do terminal");
+    }
+
+    /// Sem pasta que sirva, o começo recusa pelo clone e nada fica reservado; dizendo a pasta, ele anda.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_without_a_usable_clone_asks_for_the_folder() {
+        let bed = bed(&[("a", "solve")]);
+        let service = bed.service();
+        let gone = StartRequest { repos: BTreeMap::from([("toy".to_owned(), bed.toy.root.path().join("gone"))]), ..bed.request("r", &["a"]) };
+        let unknown = StartRequest { repos: BTreeMap::new(), ..bed.request("r", &["a"]) };
+        for request in [gone, unknown] {
+            let refused = service.start(request).await;
+            assert!(matches!(refused, Err(ServiceError::CloneMissing(_))), "{refused:?}");
+        }
+        assert!(view::run_ids(&bed.root()).is_empty());
+        let run_id = service.start(bed.request("r", &["a"])).await.unwrap();
+        finished(&service, &run_id, Phase::Done).await;
     }
 
     /// A queda antes do `prepare`: a retomada completa o `run.json` com o que a conferência da máquina grava.

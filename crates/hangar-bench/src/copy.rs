@@ -311,6 +311,26 @@ where
     captured(command, &step).await
 }
 
+/// O git lê a pasta e ela tem todos os `commits`; sem nenhum, basta ser um repositório. Bloqueia.
+pub(crate) fn has_commits(clone: &Path, commits: &[&str]) -> bool {
+    let mut command = std::process::Command::new("git");
+    for key in PRIVATE_ENV_KEYS.iter().chain(GIT_LOCATION_KEYS.iter()) {
+        command.env_remove(key);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command.current_dir(clone).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0");
+    if commits.is_empty() {
+        command.args(["rev-parse", "--git-dir"]);
+    } else {
+        command.args(["rev-list", "--no-walk", "--quiet"]).args(commits);
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+}
+
 fn plain_command(program: &str, dir: &Path) -> Command {
     let mut command = Command::new(program);
     command.current_dir(dir);

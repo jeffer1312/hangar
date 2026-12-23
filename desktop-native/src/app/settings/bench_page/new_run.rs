@@ -8,6 +8,7 @@ use super::result::{bench_card, fill, tasks, usd};
 use crate::api::bench::{CompetitorEntry, CompetitorList, Draft, Estimate, EstimateAccount, EstimateCompetitor, NewRunChoice, Overview, Suite};
 use gpui_kit::component::checkbox::Checkbox;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 const SAVE_AFTER: Duration = Duration::from_millis(600);
@@ -46,6 +47,9 @@ pub(in crate::app) struct NewRunUi {
     learned: Vec<CompetitorEntry>,
     more_open: bool,
     cost_open: bool,
+    /// A pasta escrita para cada repositório que o servidor não achou, e o campo dela.
+    clones: BTreeMap<String, String>,
+    clone_inputs: BTreeMap<String, (Entity<InputState>, Subscription)>,
 }
 
 /// A última rodada da suíte, a mais nova primeiro na lista.
@@ -74,6 +78,11 @@ fn complete(mut choice: NewRunChoice, overview: Option<&Overview>) -> NewRunChoi
 }
 
 fn parallel(choice: &NewRunChoice) -> usize { choice.competitors.len().clamp(1, MAX_PARALLEL) }
+
+/// A recusa do Começar; a do clone vira frase daqui, sem o erro do sistema.
+fn start_failure(error: &crate::api::Failure) -> String {
+    if error.code.as_deref() == Some("bench_clone_missing") { tr("bench_new_clone_refused") } else { failure(error) }
+}
 
 /// O corpo da estimativa; o do começo é ele mais o `request_id`, o teto e a licença para o que não tem base.
 pub(super) fn estimate_body(choice: &NewRunChoice) -> Option<Value> {
@@ -196,7 +205,30 @@ impl NewRunUi {
         body["request_id"] = json!(draft.request_id);
         body["max_usd"] = json!(estimate.max_usd);
         body["allow_unestimated"] = json!(estimate.unestimated > 0);
+        let clones = self.typed_clones(estimate)?;
+        if !clones.is_empty() { body["repos"] = clones.into(); }
         Some(body)
+    }
+
+    /// A pasta escrita para cada repositório que o servidor não achou; `None` enquanto falta alguma.
+    fn typed_clones(&self, estimate: &Estimate) -> Option<serde_json::Map<String, Value>> {
+        estimate.missing_repos.iter().map(|repo| {
+            let path = self.clones.get(repo).map(|path| path.trim()).filter(|path| !path.is_empty())?;
+            Some((repo.clone(), json!(path)))
+        }).collect()
+    }
+
+    /// Se a linha do saldo diz "sem saldo". A cota lida da conta em que o agente vai abrir manda; a da estimativa pode
+    /// ser de outra conta ou de antes da renovação.
+    fn account_empty(&self, account: &EstimateAccount, now: f64) -> bool {
+        account.competitors.iter().filter_map(|id| self.entry(id)).filter_map(|entry| self.agents.known_empty(entry, now)).reduce(|a, b| a || b)
+            .unwrap_or_else(|| account.pct_now.is_some_and(|pct| pct >= 100.) && account.reset_ts.is_none_or(|ts| ts > now))
+    }
+
+    /// Conta escolhida sem saldo: pelo cartão do agente ou pela linha do saldo ao lado.
+    fn no_balance(&self, choice: &NewRunChoice, now: f64) -> bool {
+        choice.competitors.iter().filter_map(|id| self.entry(id)).any(|entry| self.agents.entry_empty(entry, now))
+            || self.estimate.ok().is_some_and(|e| e.accounts.iter().any(|account| self.account_empty(account, now)))
     }
 }
 
@@ -294,7 +326,7 @@ pub(super) fn cost_line(c: &EstimateCompetitor) -> String {
 pub(super) enum Balance { Empty, Tight, Fits, Unread }
 
 pub(super) fn balance(account: &EstimateAccount, empty: bool) -> Balance {
-    if empty || account.pct_now.is_some_and(|pct| pct >= 100.) { return Balance::Empty; }
+    if empty { return Balance::Empty; }
     match (account.pct_now, account.pct_after) {
         (_, Some(after)) if after >= TIGHT => Balance::Tight,
         (Some(now), None) if now >= TIGHT => Balance::Tight,
@@ -446,7 +478,9 @@ impl Hangar {
             let code = result.as_ref().err().and_then(|error| error.code.clone());
             let id = result.as_ref().ok().and_then(|run| run["run_id"].as_str().map(str::to_owned));
             let ok = result.is_ok();
-            if !page.new_run.start.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
+            if !page.new_run.start.finish(seq, result.map(|_| ()).map_err(|e| start_failure(&e))) { return; }
+            // A pasta sumiu depois da estimativa: a próxima diz qual falta e a tela pede.
+            if code.as_deref() == Some("bench_clone_missing") { page.new_run.estimate_for = None; }
             if let Some(text) = page.start_answered(if ok { Ok(id) } else { Err(code.as_deref()) }) {
                 page.toast.show(text, cx);
                 // O rascunho girou o `request_id` para a próxima rodada.
@@ -481,6 +515,7 @@ impl Hangar {
         if let Some(body) = estimate_body(&choice) && self.settings_ui.bench.new_run.estimate_for != Some((connection, body.clone())) {
             self.schedule_bench_estimate(body, cx);
         }
+        self.ensure_bench_clone_inputs(window, cx);
         let left = self.bench_new_choices(&choice, overview.as_ref(), window, cx);
         let right = self.bench_new_summary(server, &choice, cx);
         top.child(div().flex().flex_wrap().items_start().gap(px(32.))
@@ -499,8 +534,37 @@ impl Hangar {
                 .children(list_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
                 .children(list_retry)
                 .child(self.bench_agent_cards(choice, cx)))
-            .child(self.bench_new_tasks(choice, overview, window, cx))
+            .child(div().flex().flex_col().gap(px(12.)).child(self.bench_new_tasks(choice, overview, window, cx)).children(self.bench_new_clones()))
             .child(self.bench_new_more(choice, window, cx))
+    }
+
+    fn ensure_bench_clone_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = &self.settings_ui.bench.new_run;
+        let new = page.estimate.ok().map(|e| e.missing_repos.clone()).unwrap_or_default().into_iter().filter(|repo| !page.clone_inputs.contains_key(repo)).collect::<Vec<_>>();
+        for repo in new {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("bench_write_clone_placeholder")));
+            let name = repo.clone();
+            let changed = cx.subscribe_in(&input, window, move |this: &mut Self, input, event: &InputEvent, _, cx| if matches!(event, InputEvent::Change) {
+                let path = input.read(cx).value().to_string();
+                this.settings_ui.bench.new_run.clones.insert(name.clone(), path);
+                cx.notify();
+            });
+            self.settings_ui.bench.new_run.clone_inputs.insert(repo, (input, changed));
+        }
+    }
+
+    /// Um campo por repositório cuja pasta o servidor não achou.
+    fn bench_new_clones(&self) -> Option<Div> {
+        let page = &self.settings_ui.bench.new_run;
+        let missing = page.estimate.ok().map(|e| e.missing_repos.as_slice()).filter(|repos| !repos.is_empty())?;
+        Some(div().flex().flex_col().gap(px(12.)).children(missing.iter().filter_map(|repo| {
+            let (input, _) = page.clone_inputs.get(repo)?;
+            let title = tr("bench_new_clone_missing").replace("{repo}", repo);
+            Some(div().flex().flex_col().gap(px(8.))
+                .child(settings_alert_banner(theme::Alert::Warning, title.clone()))
+                .child(Input::new(input).aria_label(title))
+                .child(hint(tr("bench_write_clone_hint"))))
+        })))
     }
 
     /// O conjunto de tarefas, com o menu dos outros, e o recorte.
@@ -587,7 +651,8 @@ impl Hangar {
         let asked = estimate_body(choice).is_some();
         let estimate = page.estimate.ok().filter(|_| asked);
         let failed = page.estimate.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| asked && !page.estimate.loading).cloned();
-        let no_balance = choice.competitors.iter().filter_map(|id| page.entry(id)).any(|entry| page.agents.entry_empty(entry, now));
+        let no_balance = page.no_balance(choice, now);
+        let no_clone = estimate.is_some_and(|e| page.typed_clones(e).is_none());
         let line = || div().h(px(1.)).w_full().bg(theme::border());
         let mut card = bench_card().px(px(18.)).py(px(18.)).gap(px(14.));
         if !asked {
@@ -622,7 +687,7 @@ impl Hangar {
             Button::new("bench-new-start").primary().icon(IconName::Play).label(tr("bench_new_start")).w_full().disabled(!ready || page.start.loading)
                 .on_click(cx.listener(|this, _, _, cx| this.start_bench_run(cx)))
         };
-        let (note, warn) = if active { (tr("bench_new_one_at_a_time"), false) } else if no_balance { (tr("bench_new_no_balance"), true) } else { (tr("bench_new_isolated"), false) };
+        let (note, warn) = if active { (tr("bench_new_one_at_a_time"), false) } else if no_balance { (tr("bench_new_no_balance"), true) } else if no_clone { (tr("bench_new_no_clone"), true) } else { (tr("bench_new_isolated"), false) };
         card.children(start_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .child(div().flex().flex_col().gap(px(8.)).child(button)
                 .child(div().w_full().text_size(px(12.)).text_center().whitespace_normal().text_color(if warn { theme::danger_text() } else { theme::faint() }).child(note)))
@@ -634,7 +699,7 @@ impl Hangar {
         let entry = account.competitors.iter().find_map(|id| page.entry(id));
         let known = entry.and_then(|entry| page.agents.account(&entry.harness, entry.account.as_deref())).map(|a| a.label.clone());
         let name = known.or_else(|| account.label.clone()).unwrap_or_else(|| if account.default { tr("bench_agent_default_account") } else { short_account(&account.account) });
-        let state = balance(account, entry.is_some_and(|entry| page.agents.entry_empty(entry, now)));
+        let state = balance(account, page.account_empty(account, now));
         let (text, color) = match state {
             Balance::Empty => (tr("bench_balance_empty"), theme::danger_text()),
             Balance::Tight => (tr("bench_balance_tight"), theme::warning_text()),
@@ -676,7 +741,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
-    use super::{Balance, NewRunUi, Prefill, balance, chosen_cases, cost_line, estimate_body, short_date, time_ahead};
+    use super::{Balance, NewRunUi, Prefill, balance, chosen_cases, cost_line, estimate_body, short_date, start_failure, time_ahead};
     use super::super::{PageUi, Tab};
     use super::super::detail::retry_one;
     use super::super::result::{Category, case_rows, differing};
@@ -905,8 +970,41 @@ mod tests {
         assert_eq!(balance(&account(Some(49.), Some(58.)), false), Balance::Fits);
         assert_eq!(balance(&account(Some(80.), Some(97.)), false), Balance::Tight);
         assert_eq!(balance(&account(Some(49.), Some(58.)), true), Balance::Empty, "a janela de agora acabou, mesmo com semana sobrando");
-        assert_eq!(balance(&account(Some(100.), None), false), Balance::Empty);
         assert_eq!(balance(&account(Some(49.), None), false), Balance::Unread, "sem medida anterior não promete que cabe");
+    }
+
+    /// A linha do saldo diz "sem saldo" sem a cota do agente lida: o Começar fica preso do mesmo jeito.
+    #[test]
+    fn an_account_shown_without_balance_holds_the_start() {
+        let mut page = NewRunUi::default();
+        let choice = page.current(Some(&overview())).unwrap_or_default();
+        assert!(!page.no_balance(&choice, 0.));
+        let with = |pct: f64| Estimate { accounts: vec![EstimateAccount { pct_now: Some(pct), reset_ts: Some(500.), ..Default::default() }], ..Default::default() };
+        page.estimate.set(Ok(with(60.)));
+        assert!(!page.no_balance(&choice, 0.));
+        page.estimate.set(Ok(with(100.)));
+        assert!(page.no_balance(&choice, 0.));
+        assert!(!page.no_balance(&choice, 600.), "a semana já renovou");
+    }
+
+    /// Sem a pasta do repositório o Começar espera por ela, e a escrita vai no pedido; a recusa não mostra o erro do sistema.
+    #[test]
+    fn a_missing_clone_waits_for_the_folder_and_sends_it() {
+        let mut page = NewRunUi::default();
+        let seq = page.draft.start();
+        page.receive_draft(seq, Ok(draft(2, "req-7", None)));
+        page.edit(Some(&overview()), |c| c.repeat = 1);
+        let choice = page.current(Some(&overview())).unwrap();
+        page.estimate_scheduled();
+        let seq = page.estimate.start();
+        page.receive_estimate(seq, estimate_body(&choice).unwrap(), Ok(Estimate { missing_repos: vec!["loja".into()], ..estimate() }));
+        assert_eq!(page.start_body(&choice), None);
+        page.clones.insert("loja".into(), "  ".into());
+        assert_eq!(page.start_body(&choice), None);
+        page.clones.insert("loja".into(), " /clones/loja ".into());
+        assert_eq!(page.start_body(&choice).unwrap()["repos"], json!({"loja": "/clones/loja"}));
+        let refused = crate::api::Failure { status: Some(409), code: Some("bench_clone_missing".into()), ..crate::api::Failure::local("/x: No such file or directory") };
+        assert_eq!(start_failure(&refused), crate::i18n::tr("bench_new_clone_refused"));
     }
 
     /// O competidor que o servidor acabou de criar aparece antes de a lista ser relida; o que saiu dela é dito.

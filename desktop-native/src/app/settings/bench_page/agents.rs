@@ -160,9 +160,13 @@ impl AgentsUi {
     /// Conta sem saldo agora: `Some` com a volta, quando ela é conhecida.
     fn empty(&self, account: &AccountChoice, now: f64) -> Option<Option<f64>> { exhausted(self.quota(account)?, now) }
 
-    pub(super) fn entry_empty(&self, entry: &CompetitorEntry, now: f64) -> bool {
-        entry.engine.is_none() && self.account(&entry.harness, entry.account.as_deref()).is_some_and(|a| self.empty(a, now).is_some())
+    /// Se a conta em que o agente vai abrir está sem saldo agora; `None` sem a cota dela lida.
+    pub(super) fn known_empty(&self, entry: &CompetitorEntry, now: f64) -> Option<bool> {
+        let account = self.account(&entry.harness, entry.account.as_deref()).filter(|_| entry.engine.is_none())?;
+        Some(exhausted(self.quota(account)?, now).is_some())
     }
+
+    pub(super) fn entry_empty(&self, entry: &CompetitorEntry, now: f64) -> bool { self.known_empty(entry, now) == Some(true) }
 
     /// O corpo do `competitors/variant`; `hint` é quanto os outros cartões pensam, para o agente novo nascer igual.
     pub(super) fn variant_body(&self, entry: Option<&CompetitorEntry>, change: &Change, hint: Option<&str>) -> Option<Value> {
@@ -198,6 +202,11 @@ fn entry_from(body: &Value, old: Option<&CompetitorEntry>, id: String, name: Str
     let (harness, model) = (text("harness").unwrap_or_default(), text("model").unwrap_or_default());
     let engine = old.filter(|e| body["from"] == e.id.as_str() && e.harness == harness && e.model == model).and_then(|e| e.engine.clone());
     CompetitorEntry { id, name, harness, model, effort: text("effort"), account: text("account"), engine, ..Default::default() }
+}
+
+/// O servidor anterior à troca pelo cartão tem a bancada, mas recusa esta rota. O `bench_not_found` dele é outra coisa.
+fn swap_failure(error: &crate::api::Failure) -> String {
+    if crate::api::route_missing(error) || error.code.as_deref() == Some("not_found") { tr("bench_agent_old_server") } else { failure(error) }
 }
 
 fn group_title(text: String) -> Div { div().px(px(8.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).text_color(theme::faint()).child(text) }
@@ -313,7 +322,7 @@ impl Hangar {
         page.agents.saving_for = old.clone();
         let asked = body.clone();
         self.bench_send(reqwest::Method::POST, &["bench", "competitors", "variant"], Some(body), cx, move |this: &mut Self, result, cx| {
-            let made = result.map_err(|e| failure(&e)).and_then(|v| match v["id"].as_str() {
+            let made = result.map_err(|e| swap_failure(&e)).and_then(|v| match v["id"].as_str() {
                 Some(id) => Ok((id.to_owned(), v["name"].as_str().unwrap_or_default().to_owned())),
                 None => Err(tr("invalid_response")),
             });
@@ -549,7 +558,7 @@ fn card_box() -> Div { div().flex_1().min_w(px(220.)).max_w(px(CARD_WIDTH)).flex
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountChoice, AgentsUi, Change, ModelChoice, accounts_from, effort_options, entry_from, split_models};
+    use super::{AccountChoice, AgentsUi, Change, ModelChoice, accounts_from, effort_options, entry_from, split_models, swap_failure};
     use crate::api::bench::CompetitorEntry;
     use serde_json::json;
 
@@ -567,6 +576,14 @@ mod tests {
         let agy = accounts_from("antigravity", &json!({"instalado": true, "contas": [{"id": "default", "padrao": true, "pasta": "/h/.gemini", "credencial": "antigravity:/h/.gemini"},
             {"id": "extra", "padrao": false, "pasta": "/h/.gemini-extra", "credencial": "antigravity:/h/.gemini-extra"}]}));
         assert_eq!((agy[0].default, agy[1].default, agy[1].value.as_str(), agy[1].quota.as_deref()), (true, false, "/h/.gemini-extra", Some("antigravity:/h/.gemini-extra")));
+    }
+
+    #[test]
+    fn a_server_without_the_swap_route_asks_for_the_update() {
+        let refused = |status: u16, code: &str| crate::api::Failure { status: Some(status), code: Some(code.into()), ..crate::api::Failure::local("método não aceito nesta rota") };
+        let old = crate::i18n::tr("bench_agent_old_server");
+        assert_eq!((swap_failure(&refused(405, "method_not_allowed")), swap_failure(&refused(404, "not_found"))), (old.clone(), old.clone()));
+        assert_ne!(swap_failure(&refused(409, "bench_competitor_exists")), old);
     }
 
     #[test]

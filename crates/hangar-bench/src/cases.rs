@@ -237,7 +237,7 @@ fn scores(loaded: Option<&Loaded>, case: &str) -> BTreeMap<String, Option<f64>> 
         .collect()
 }
 
-/// `GET suites/cases`: `latest` é a rodada mais nova da suíte; `clones`, o clone de cada repositório que ela usou.
+/// `GET suites/cases`: `latest` é a rodada mais nova da suíte; `clones`, a pasta lembrada de cada repositório.
 pub(crate) fn listing(suite: &Suite, latest: Option<&Loaded>, reviews: &Reviews, clones: &BTreeMap<String, PathBuf>) -> Value {
     let rows = rows(suite);
     let in_run = |case: &str| latest.is_some_and(|loaded| loaded.summary.cases.iter().any(|known| known == case));
