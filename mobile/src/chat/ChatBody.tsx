@@ -585,8 +585,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     setRecarregando(true);
     void recarregarSessao(name, target).catch((e) => mostrarAviso(e)).finally(() => setRecarregando(false));
   };
-  // Terminal ⇄ sem terminal na mesma conversa, como no nativo: reinicia o processo, então pergunta antes. No OpenCode o
-  // terminal é só mais uma janela da conversa: abre e fecha na hora, também no meio do turno.
+  // A troca reinicia o processo, então pergunta antes; a do OpenCode só abre ou fecha o terminal.
   const modoTrocavel = canChooseSurface(currentSession?.provider ?? '');
   const [trocandoModo, setTrocandoModo] = useState(false);
   const trocandoModoRef = useRef(false);

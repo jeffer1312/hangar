@@ -350,8 +350,7 @@ impl SessionInfo {
         self.provider == "claude" && self.engine_account.as_deref().is_some_and(|a| !a.is_empty())
     }
     pub fn readable(&self) -> bool { self.tracked != Some(false) && self.jsonl.is_some() }
-    /// O chat fala com o agente pelo servidor, sem passar por terminal. No OpenCode o terminal é só mais um cliente da
-    /// mesma conversa: aberto ou fechado, fila, orientar, interromper e cartões são os de quem não tem terminal.
+    /// No OpenCode o terminal é só mais um cliente da conversa: aberto ou não, o chat é direto.
     pub fn direct_chat(&self) -> bool { self.headless || self.provider == "opencode" }
     /// O Kimi e o Antigravity criam o histórico no primeiro envio. A vida gerenciada já identifica o destino.
     pub fn waiting_for_first_input(&self) -> bool {
