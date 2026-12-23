@@ -322,7 +322,8 @@ pub(crate) fn has_commits(clone: &Path, commits: &[&str]) -> bool {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    command.current_dir(clone).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0");
+    // Clone parcial buscaria no remoto o commit que falta.
+    command.current_dir(clone).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_LAZY_FETCH", "1");
     if commits.is_empty() {
         command.args(["rev-parse", "--git-dir"]);
     } else {

@@ -163,7 +163,8 @@ impl AgentsUi {
     /// Se a conta em que o agente vai abrir está sem saldo agora; `None` sem a cota dela lida.
     pub(super) fn known_empty(&self, entry: &CompetitorEntry, now: f64) -> Option<bool> {
         let account = self.account(&entry.harness, entry.account.as_deref()).filter(|_| entry.engine.is_none())?;
-        Some(exhausted(self.quota(account)?, now).is_some())
+        let quota = self.quota(account).filter(|quota| quota.is_read())?;
+        Some(exhausted(quota, now).is_some())
     }
 
     pub(super) fn entry_empty(&self, entry: &CompetitorEntry, now: f64) -> bool { self.known_empty(entry, now) == Some(true) }
@@ -576,6 +577,19 @@ mod tests {
         let agy = accounts_from("antigravity", &json!({"instalado": true, "contas": [{"id": "default", "padrao": true, "pasta": "/h/.gemini", "credencial": "antigravity:/h/.gemini"},
             {"id": "extra", "padrao": false, "pasta": "/h/.gemini-extra", "credencial": "antigravity:/h/.gemini-extra"}]}));
         assert_eq!((agy[0].default, agy[1].default, agy[1].value.as_str(), agy[1].quota.as_deref()), (true, false, "/h/.gemini-extra", Some("antigravity:/h/.gemini-extra")));
+    }
+
+    /// A cota expirada não responde pela conta: quem decide é a estimativa, que confere a renovação.
+    #[test]
+    fn only_a_read_quota_says_whether_the_account_is_empty() {
+        let mut agents = AgentsUi::default();
+        let entry = CompetitorEntry { harness: "claude".into(), account: Some("/h/.claude-b".into()), ..Default::default() };
+        assert_eq!(agents.known_empty(&entry, 0.), None);
+        agents.accounts.entry("claude".into()).or_default().set(Ok(accounts_from("claude", &json!([{"path": "/h/.claude-b", "label": "b"}]))));
+        for (state, pct, known) in [("lida", 100., Some(true)), ("lida", 40., Some(false)), ("expirada", 100., None)] {
+            agents.quotas.set(Ok(serde_json::from_value(json!([{"id": "claude:/h/.claude-b", "estado": state, "janelas": [{"rotulo": "7d", "pct": pct, "reset_ts": 900.}]}])).unwrap()));
+            assert_eq!(agents.known_empty(&entry, 0.), known, "{state} {pct}");
+        }
     }
 
     #[test]
