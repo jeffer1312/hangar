@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::sync::LazyLock;
 
 use hangar_api::preview::PreviewEvent;
+use hangar_delegation::coord_marker::{INTERNAL_PREFIX, UPDATE_PREFIX};
 use regex::Regex;
 use serde_json::Value;
 use unicode_width::UnicodeWidthChar;
@@ -93,11 +94,18 @@ static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[`*_~#>]").unwr
 static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 /// `_norm`: o pane já pintado (sem markdown, quebrado pela largura) contra o markdown cru do
-/// transcript. Marcador de lista só no começo da linha, para hífen de prosa contar.
+/// transcript. Marcador de lista só no começo da linha, para hífen de prosa contar. O de coordenação sai das duas
+/// pontas: a leitura do transcript o tira do fim, e o pane ainda o mostra ali.
 pub fn norm(s: &str) -> String {
     let s = LIST_MARK.replace_all(s, "");
     let s = MARKDOWN.replace_all(&s, "");
-    SPACE.replace_all(&s, " ").trim().to_owned()
+    let s = SPACE.replace_all(&s, " ");
+    let mut s = s.trim();
+    for marker in [INTERNAL_PREFIX, UPDATE_PREFIX] {
+        s = s.strip_prefix(marker).unwrap_or(s).trim_start();
+        s = s.strip_suffix(marker).unwrap_or(s).trim_end();
+    }
+    s.to_owned()
 }
 
 /// `preview_is_committed`: a prévia já é o bloco gravado, ou o gravado com chrome grudado no fim.
@@ -445,6 +453,14 @@ mod tests {
         let gravado: Arc<str> = norm("Texto já gravado aqui completo").into();
         assert_eq!(slot.offer("Texto já gravado aqui completo".into(), false, false, Some(gravado)), None,
             "já no transcript: sai vazio, igual ao que estava");
+    }
+
+    #[test]
+    fn trailing_coordination_marker_does_not_keep_the_preview_alive() {
+        let body = "Ainda nada mesclado: faltam 50 PMs nesta fila.";
+        for saved in [format!("[coord-update]\n{body}"), body.to_owned()] {
+            assert!(is_committed(&format!("{body}\n\n[coord-update]"), &norm(&saved)), "{saved}");
+        }
     }
 
     #[test]

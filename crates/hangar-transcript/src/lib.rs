@@ -5,6 +5,7 @@
 mod claude;
 mod code_mode;
 mod codex;
+mod coord_turn;
 mod agents;
 mod antigravity;
 pub use agents::{parse_pi_object, parse_kimi_object, PiStream};
@@ -119,6 +120,7 @@ pub struct LineParser {
     pi: PiStream,
     agy: AgyStream,
     repl: code_mode::ReplLinks,
+    coord: coord_turn::CoordTurn,
 }
 
 impl LineParser {
@@ -127,7 +129,7 @@ impl LineParser {
     pub fn has_pending(&self) -> bool { self.pi.has_pending() }
     pub fn pending_offset(&self) -> Option<u64> { self.pi.pending_offset() }
     pub fn new(provider: Provider) -> Self {
-        Self { provider, rewrite: claude::RewriteFilter::default(), peer_resolver: peer::name_of_pid, run_dir: None, path: None, notices: None, pi: PiStream::default(), agy: AgyStream::for_transcript(None), repl: code_mode::ReplLinks::default() }
+        Self { provider, rewrite: claude::RewriteFilter::default(), peer_resolver: peer::name_of_pid, run_dir: None, path: None, notices: None, pi: PiStream::default(), agy: AgyStream::for_transcript(None), repl: code_mode::ReplLinks::default(), coord: coord_turn::CoordTurn::default() }
     }
 
     /// Com as notas dos avisos da CLI (hook que falha, nova tentativa, recusa). Só o chat as pede: quem procura
@@ -215,6 +217,7 @@ impl LineParser {
         };
         for ev in &mut evs {
             if ev.offset.is_none() { ev.offset = Some(offset); }
+            self.coord.apply(ev, || history::opened_by_owner_before(self.provider, self.path.as_deref()?, offset));
         }
         evs
     }
