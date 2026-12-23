@@ -585,7 +585,8 @@ pub(crate) fn native_owner(procs: &dyn ProcessView, config: &Path, pid: i64) -> 
     procs.children(std::time::Duration::ZERO).map_or(pid, |children| reexec_leaf(procs, pid, &children))
 }
 
-fn reexec_leaf(procs: &dyn ProcessView, mut pid: i64, children: &ChildrenMap) -> i64 {
+/// O último da cadeia de relançamentos de `pid`: é dele que os comandos da sessão são filhos.
+pub(crate) fn reexec_leaf(procs: &dyn ProcessView, mut pid: i64, children: &ChildrenMap) -> i64 {
     let mut seen = HashSet::new();
     while seen.insert(pid) {
         let argv = procs.argv(pid);
