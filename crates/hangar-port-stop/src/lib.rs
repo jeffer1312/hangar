@@ -222,7 +222,7 @@ pub fn start_of(pid: u32) -> io::Result<Option<u64>> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn start_of(pid: u32) -> io::Result<Option<u64>> { macos::start_of(pid) }
+pub use macos::{pids, start_of};
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn start_of(_pid: u32) -> io::Result<Option<u64>> { Err(io::ErrorKind::Unsupported.into()) }

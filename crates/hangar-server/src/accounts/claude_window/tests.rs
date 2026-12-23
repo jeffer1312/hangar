@@ -131,6 +131,18 @@ async fn read_returns_the_whole_link_from_the_psmux_window() {
 }
 
 #[tokio::test]
+async fn the_login_is_finished_only_when_the_cli_says_so_in_its_own_window() {
+    let (_root, fake, windows, key) = setup(false, "work");
+    windows.open(&key, OP).await.unwrap();
+    fake.0.lock().unwrap().screen = "visit: https://claude.com/cai/oauth/authorize?code=true\nPaste code here if prompted > ".into();
+    assert!(!windows.finished(&key, OP).await);
+    fake.0.lock().unwrap().screen = "Paste code here if prompted > \nLogin successful.\n$ ".into();
+    assert!(windows.finished(&key, OP).await);
+    windows.close(&key, OP).await.unwrap();
+    assert!(!windows.finished(&key, OP).await, "operação encerrada");
+}
+
+#[tokio::test]
 async fn login_window_on_tmux_is_scoped_hidden_owned_and_typed() {
     let (root, fake, windows, key) = setup(false, "work");
     windows.open(&key, OP).await.unwrap();

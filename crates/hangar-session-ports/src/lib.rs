@@ -99,14 +99,6 @@ pub fn alive(pid: u32) -> bool {
     { let _ = pid; true }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-fn environ_var(environ: &[u8], name: &[u8]) -> Option<String> {
-    environ.split(|b| *b == 0)
-        .find_map(|item| item.strip_prefix(name)?.strip_prefix(b"="))
-        .filter(|value| !value.is_empty())
-        .map(|value| String::from_utf8_lossy(value).into_owned())
-}
-
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn is_devtools(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     const FLAG: &str = "--remote-debugging-port";
@@ -151,14 +143,6 @@ mod tests {
         let l = |port, pid| at(port, pid, "127.0.0.1");
         assert_eq!(sorted([l(5432, 8), l(3000, 9), l(5432, 7), l(5432, 8)]), vec![l(3000, 9), l(5432, 7), l(5432, 8)]);
         assert_eq!(sorted([at(3000, 9, "::"), l(3000, 9)]), vec![l(3000, 9), at(3000, 9, "::")], "o endereço de cada família sobrevive");
-    }
-
-    #[test]
-    fn the_session_key_is_read_whole_and_only_by_its_exact_name() {
-        let environ = b"HOME=/h\0CP_SESSION_KEY_OLD=x\0CP_SESSION_KEY=abc=d\0PATH=/bin\0";
-        assert_eq!(environ_var(environ, b"CP_SESSION_KEY").as_deref(), Some("abc=d"));
-        assert_eq!(environ_var(b"CP_SESSION_KEY=\0", b"CP_SESSION_KEY"), None);
-        assert_eq!(environ_var(b"", b"CP_SESSION_KEY"), None);
     }
 
     #[test]

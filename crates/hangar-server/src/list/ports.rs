@@ -137,12 +137,8 @@ pub(crate) fn fill(rows: &mut [SessionRow], panes: &[Pane], agent_pids: &HashMap
     let sockets = owners::resolve(&mut cache, &scan, &hangar_session_ports::alive,
         &mut |wanted| hangar_session_ports::holders(wanted, FD_BUDGET), &mut hangar_session_ports::process_info);
     let mut by_session = owners::assign(&owned, &keys, &excluded, &sockets, cache.procs());
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut dial = owners::dial_first(&owned, &keys, &excluded, &sockets, cache.procs());
+    let dial = owners::dial_first(owners::DIAL, &owned, &keys, &excluded, &sockets, cache.procs());
     drop(cache);
-    // No macOS só o 127.0.0.1 do 127/8 responde: discar outro deixaria o túnel esperando.
-    #[cfg(target_os = "macos")]
-    for (port, _) in dial.first.extract_if(|_, ip| ip.is_ipv4()) { dial.unreached.insert(port); }
     set_dial_first(dial.first);
     note_unreached(dial.unreached);
     for row in rows.iter_mut() { row.ports = by_session.remove(&row.name).unwrap_or_default(); }

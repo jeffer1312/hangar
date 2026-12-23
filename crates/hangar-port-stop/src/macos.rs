@@ -9,7 +9,7 @@ pub(crate) fn read_table() -> io::Result<Table> {
 }
 
 /// `None` = já saiu.
-pub(crate) fn start_of(pid: u32) -> io::Result<Option<u64>> {
+pub fn start_of(pid: u32) -> io::Result<Option<u64>> {
     let pid = libc::pid_t::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     match info::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO) {
         Ok(p) => Ok(Some(start(&p))),
@@ -48,7 +48,8 @@ fn info<T: Plain>(pid: libc::pid_t, flavor: libc::c_int) -> io::Result<T> {
     Ok(unsafe { out.assume_init() })
 }
 
-fn pids() -> io::Result<Vec<libc::pid_t>> {
+/// Todos os processos da máquina.
+pub fn pids() -> io::Result<Vec<libc::pid_t>> {
     // SAFETY: buffer nulo com tamanho zero só pergunta a quantidade.
     let mut room = unsafe { libc::proc_listallpids(ptr::null_mut(), 0) }.max(0) as usize + 64;
     loop {

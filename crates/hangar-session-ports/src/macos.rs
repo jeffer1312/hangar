@@ -1,8 +1,11 @@
 use std::io;
 use std::ptr;
 
-use crate::mac_layout::{listening, procargs};
-use crate::{Listener, ProcessInfo, Scan, environ_var, is_devtools, reachable_locally, sorted};
+use hangar_port_stop::pids;
+use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+use crate::mac_layout::listening;
+use crate::{Listener, ProcessInfo, Scan, is_devtools, reachable_locally, sorted};
 
 /// `PROC_PIDFDSOCKETINFO` do `sys/proc_info.h`, que o `libc` não traz.
 const SOCKET_INFO: libc::c_int = 3;
@@ -20,24 +23,6 @@ pub(crate) fn scan() -> io::Result<Scan> {
         found.extend(ports.into_iter().map(|(port, addr)| Listener { port, pid: pid.unsigned_abs(), process: process.clone(), addr }));
     }
     Ok(Scan { listeners: sorted(found), outside: Vec::new() })
-}
-
-fn pids() -> io::Result<Vec<libc::pid_t>> {
-    // SAFETY: buffer nulo com tamanho zero só pergunta a quantidade.
-    let mut room = unsafe { libc::proc_listallpids(ptr::null_mut(), 0) }.max(0) as usize + 64;
-    loop {
-        let mut pids: Vec<libc::pid_t> = vec![0; room];
-        // SAFETY: o tamanho em bytes é o do próprio vetor.
-        let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size_of_val(&pids[..]) as libc::c_int) };
-        if got <= 0 { return Err(io::Error::last_os_error()); }
-        // Lista cheia pode ter sido cortada.
-        if (got as usize) < room {
-            pids.truncate(got as usize);
-            pids.retain(|pid| *pid > 0);
-            return Ok(pids);
-        }
-        room *= 2;
-    }
 }
 
 /// Processo de outro usuário não se deixa ler e sai sem sockets.
@@ -66,34 +51,28 @@ fn name(pid: libc::pid_t) -> String {
 
 /// O kernel esconde o ambiente dos executáveis do próprio sistema: eles ficam sem chave.
 pub(crate) fn process_info(pid: u32) -> ProcessInfo {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return ProcessInfo::default() };
-    let raw = raw_procargs(pid).unwrap_or_else(|e| {
-        tracing::debug!(pid, kind = ?e.kind(), "session ports: process info unreadable");
-        Vec::new()
-    });
-    let (args, environ) = procargs(&raw).unwrap_or_default();
+    let system = launch_facts(pid);
+    let Some(process) = system.process(Pid::from_u32(pid)) else { return ProcessInfo::default() };
     ProcessInfo {
-        session_key: environ_var(environ, b"CP_SESSION_KEY"),
-        devtools: is_devtools(args.into_iter().map(String::from_utf8_lossy)),
-        process: name(pid),
+        session_key: environ_var(process, "CP_SESSION_KEY"),
+        devtools: is_devtools(process.cmd().iter().map(|arg| arg.to_string_lossy())),
+        process: name(pid as libc::pid_t),
     }
 }
 
-fn raw_procargs(pid: libc::pid_t) -> io::Result<Vec<u8>> {
-    let mut max: libc::c_int = 0;
-    let mut size = size_of::<libc::c_int>();
-    // SAFETY: `max` e `size` descrevem o mesmo `c_int`; nada é gravado no kernel.
-    if unsafe { libc::sysctl([libc::CTL_KERN, libc::KERN_ARGMAX].as_mut_ptr(), 2, (&raw mut max).cast(), &mut size, ptr::null_mut(), 0) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut raw = vec![0u8; max.max(0) as usize];
-    let mut size = raw.len();
-    // SAFETY: `size` entra com o tamanho do buffer e volta com o que foi escrito.
-    if unsafe { libc::sysctl([libc::CTL_KERN, libc::KERN_PROCARGS2, pid].as_mut_ptr(), 3, raw.as_mut_ptr().cast(), &mut size, ptr::null_mut(), 0) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    raw.truncate(size);
-    Ok(raw)
+/// Só este processo, com os argumentos e o ambiente.
+fn launch_facts(pid: u32) -> System {
+    let facts = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always).with_environ(UpdateKind::Always);
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true, facts);
+    system
+}
+
+fn environ_var(process: &Process, name: &str) -> Option<String> {
+    process.environ().iter()
+        .find_map(|item| item.to_str()?.strip_prefix(name)?.strip_prefix('='))
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -116,10 +95,12 @@ mod tests {
 
     #[test]
     fn this_process_arguments_and_environment_are_read() {
-        let raw = raw_procargs(std::process::id() as libc::pid_t).unwrap();
-        let (args, environ) = procargs(&raw).unwrap();
-        assert_eq!(args.into_iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>(), std::env::args().collect::<Vec<_>>());
-        assert_eq!(environ_var(environ, b"PATH"), std::env::var("PATH").ok());
-        assert!(!process_info(std::process::id()).devtools);
+        let pid = std::process::id();
+        let system = launch_facts(pid);
+        let process = system.process(Pid::from_u32(pid)).unwrap();
+        assert_eq!(process.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(), std::env::args().collect::<Vec<_>>());
+        assert_eq!(environ_var(process, "PATH"), std::env::var("PATH").ok());
+        assert_eq!(environ_var(process, "PAT"), None, "só pelo nome inteiro");
+        assert!(!process_info(pid).devtools);
     }
 }

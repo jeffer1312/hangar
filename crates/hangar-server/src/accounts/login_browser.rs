@@ -222,13 +222,14 @@ pub fn browser_command(host: &BrowserHost, target: &Target, url: &str) -> Option
             list_chrome_profiles(host.local_state.as_deref()?).iter().find(|profile| profile.dir == dir)?;
             let chrome = host.chrome.clone()?;
             // Janela própria: é ela que a transmissão acompanha e que o fim do login fecha.
-            let args = vec![format!("--profile-directory={dir}"), "--new-window".to_owned(), url.to_owned()];
+            let mut args = vec![format!("--profile-directory={dir}"), "--new-window".to_owned(), url.to_owned()];
+            let mut program = chrome;
             if host.platform == Platform::Macos {
                 // Pelo `open`, o Chrome não nasce filho do serviço. Sem `-n`, o que já está aberto ignora os argumentos.
-                let app = ["-na".to_owned(), chrome.to_str()?.to_owned(), "--args".to_owned()];
-                return Some(BrowserCommand { program: host.default_opener.clone()?, args: app.into_iter().chain(args).collect() });
+                args.splice(0..0, ["-na".to_owned(), program.to_str()?.to_owned(), "--args".to_owned()]);
+                program = host.default_opener.clone()?;
             }
-            Some(BrowserCommand { program: chrome, args })
+            Some(BrowserCommand { program, args })
         }
         (Platform::Linux | Platform::Macos, TargetKind::DefaultBrowser) => Some(BrowserCommand {
             program: host.default_opener.clone()?,

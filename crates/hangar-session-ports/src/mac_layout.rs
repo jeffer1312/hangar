@@ -1,5 +1,5 @@
-//! Os bytes que o `libproc` e o `KERN_PROCARGS2` do macOS devolvem, lidos por posição: o `libc` não traz
-//! a `socket_fdinfo` do `sys/proc_info.h`. Compilado também nos testes dos outros sistemas.
+//! Os bytes da `socket_fdinfo` do `libproc`, lidos por posição: o `libc` não traz a struct. Compilado também
+//! nos testes dos outros sistemas.
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Posições dentro de `socket_fdinfo`.
@@ -32,22 +32,6 @@ pub(crate) fn listening(raw: &[u8]) -> Option<(u16, IpAddr)> {
     Some((port, addr))
 }
 
-/// (argumentos, ambiente) de um `KERN_PROCARGS2`: `argc`, o executável, zeros de alinhamento, os
-/// argumentos e as variáveis, cada texto terminado em zero.
-pub(crate) fn procargs(raw: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
-    let argc = usize::try_from(int(raw, 0)?).ok()?;
-    let rest = &raw[4..];
-    let rest = &rest[rest.iter().position(|b| *b == 0)?..];
-    let mut rest = &rest[rest.iter().position(|b| *b != 0)?..];
-    let mut args = Vec::new();
-    for _ in 0..argc {
-        let end = rest.iter().position(|b| *b == 0)?;
-        args.push(&rest[..end]);
-        rest = &rest[end + 1..];
-    }
-    Some((args, rest))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,16 +55,5 @@ mod tests {
         assert_eq!(listening(&socket(2, 4, 1, 3000, v4)), None, "conexão aberta");
         assert_eq!(listening(&socket(1, 1, 1, 3000, v4)), None, "UDP");
         assert_eq!(listening(&socket(2, 1, 1, 3000, v4)[..300]), None, "resposta curta");
-    }
-
-    #[test]
-    fn arguments_end_where_the_environment_begins() {
-        let mut raw = 2i32.to_ne_bytes().to_vec();
-        raw.extend(b"/opt/node\0\0\0\0node\0server.js\0HOME=/h\0CP_SESSION_KEY=k\0\0");
-        let (args, environ) = procargs(&raw).unwrap();
-        assert_eq!(args, [&b"node"[..], b"server.js"]);
-        assert_eq!(crate::environ_var(environ, b"CP_SESSION_KEY").as_deref(), Some("k"));
-        assert_eq!(procargs(&raw[..12]), None);
-        assert_eq!(procargs(b""), None);
     }
 }
