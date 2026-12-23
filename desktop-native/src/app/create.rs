@@ -2015,12 +2015,19 @@ impl NewSession {
             CreateReply::Codex(seq, result) => {
                 let list = result.map_err(|e| Hangar::fetch_failure(&e))
                     .and_then(|v| serde_json::from_value::<Vec<CodexAccount>>(v).map_err(|_| tr("invalid_response")));
+                // Releitura que falhou com a tela pronta: a lista e a conta de antes ficam, com o erro à vista.
+                if let Err(error) = &list && seq == self.codex.seq && self.codex.ok().is_some() && !self.codex_account.is_empty()
+                    && !self.is_transfer() && !self.scheduled {
+                    self.codex.loading = false;
+                    self.error = Some(error.clone());
+                    self.settle_wish(window, cx);
+                    return None;
+                }
                 if !self.codex.finish(seq, list) { return None; }
                 let list = self.codex.ok().cloned().unwrap_or_default();
                 let at = choose_codex_account(&list, (self.is_transfer() || self.codex_touched || (self.scheduled && !self.codex_account.is_empty())).then_some(self.codex_account.as_str()));
                 let before = self.codex_account.clone();
-                // Releitura que falhou não apaga a conta que estava valendo.
-                if !self.is_transfer() && (before.is_empty() || self.codex.ok().is_some()) { self.codex_account = at.map(|n| list[n].id.clone()).unwrap_or_default(); }
+                if !self.is_transfer() { self.codex_account = at.map(|n| list[n].id.clone()).unwrap_or_default(); }
                 let choices = list.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.name.clone(), hint: a.hint() }).collect();
                 self.codex_pick = Some(picker(choices, at, false, |this, id, window, cx| {
                     if this.creating { return; }

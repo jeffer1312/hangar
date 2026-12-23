@@ -226,6 +226,7 @@ fn an_open_screen_follows_a_new_account_order_unless_the_account_was_picked(cx: 
         dialog.follow_account_order("codex", cx);
         dialog.receive(CreateReply::Codex(dialog.codex.seq, Ok(json!("inválida"))), window, cx);
         assert_eq!((dialog.codex_account.as_str(), dialog.model.as_str()), ("b", "opus"), "a releitura que falhou não apaga a escolha");
+        assert!(dialog.codex_ready() && dialog.error.is_some(), "o envio continua, com a falha à vista");
     }));
 }
 
