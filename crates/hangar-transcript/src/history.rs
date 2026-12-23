@@ -14,6 +14,7 @@ use hangar_api::chat::{ChatEvent, ChatKind};
 use regex::Regex;
 use serde_json::{Map, Value};
 
+use super::coord_turn::{CoordTurn, opened_by_owner};
 use super::py::{self, py_re, strip};
 use super::{claude, codex, event, finish, peer, pyjson, Provider, SKIPPED_LINES};
 
@@ -134,6 +135,8 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
         merge_queue(queue, &mut parsed)?;
     }
     sort_items(&mut parsed.items);
+    // Antes do filtro: as ferramentas dizem se o recado chegou no meio do turno.
+    settle_coord(req, 0, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
     let mut msgs: Vec<ChatEvent> = parsed.items.into_iter().map(|(_, _, _, ev)| ev)
         .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
         .collect();
@@ -171,6 +174,29 @@ fn sort_items(items: &mut [(f64, bool, u64, ChatEvent)]) {
     });
 }
 
+/// Até onde voltar atrás de quem abriu o turno.
+const COORD_SCAN_MAX: u64 = 8 << 20;
+
+/// Quem abriu o turno em curso no byte `before`; provedor sem varredura ou leitura que falha: `None`.
+pub(crate) fn opened_by_owner_before(provider: Provider, jsonl: &Path, before: u64) -> Option<bool> {
+    last_event_before(provider, jsonl, before.saturating_sub(COORD_SCAN_MAX), before, |ev| opened_by_owner(ev).is_some())
+        .inspect_err(|error| tracing::warn!(code = "coord_turn_read_failed", %error, "sem ler quem abriu o turno; a resposta fica à vista"))
+        .ok().flatten().as_ref().and_then(opened_by_owner)
+}
+
+/// Acerta os eventos a partir de `cut`; os de antes serão descartados e só dizem quem abriu o turno.
+fn settle_coord<'a>(req: &HistoryRequest, cut: usize, evs: impl Iterator<Item = &'a mut ChatEvent>) {
+    let mut turn = CoordTurn::default();
+    for (i, ev) in evs.enumerate() {
+        if i < cut {
+            turn.see(ev);
+            continue;
+        }
+        let offset = ev.offset;
+        turn.apply(ev, || opened_by_owner_before(req.provider, &req.jsonl, offset?));
+    }
+}
+
 fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<ChatEvent>> {
     Ok(merged_dated(req, max_window, truncate, notices)?.into_iter().map(|(_, ev)| ev).collect())
 }
@@ -191,11 +217,9 @@ fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: 
     let mut items = parsed.items;
     sort_items(&mut items);
     let mut evs: Vec<(f64, ChatEvent)> = items.into_iter().map(|(ts, _, _, ev)| (ts, ev)).collect();
-    if let Some(limit) = req.limit.filter(|_| truncate) {
-        if evs.len() > limit {
-            evs.drain(..evs.len() - limit);
-        }
-    }
+    let cut = req.limit.filter(|_| truncate).map_or(0, |limit| evs.len().saturating_sub(limit));
+    settle_coord(req, cut, evs.iter_mut().map(|(_, ev)| ev));
+    evs.drain(..cut);
     Ok(evs)
 }
 
@@ -1205,6 +1229,37 @@ mod tests {
         std::fs::write(&queue, format!("{row}\n")).unwrap();
         let panel = super::queue_panel_entries(&queue, 0.0).unwrap();
         assert_eq!(panel.entries[0]["text"], "Nada");
+    }
+
+    #[test]
+    fn trailing_coordination_marker_follows_who_opened_the_turn() {
+        use crate::{LineParser, Provider};
+        let user = |id: &str, text: &str| serde_json::json!({"type":"user","uuid":id,"timestamp":"2026-12-22T23:00:00Z","message":{"role":"user","content":text}});
+        let reply = |id: &str| serde_json::json!({"type":"assistant","uuid":id,"timestamp":"2026-12-22T23:00:01Z",
+            "message":{"id":id,"role":"assistant","content":[{"type":"text","text":"Nada mesclado.\n\n[coord-update]"}]}});
+        let dir = tempfile::tempdir().unwrap();
+        for (opener, expected) in [("[de: filha] [filha] PRONTO", "[coord-update]\nNada mesclado."), ("The acme plugin sent a message: build verde", "[coord-update]\nNada mesclado."), ("como está?", "Nada mesclado.")] {
+            let (ask, answer) = (format!("{}\n", user("u1", opener)), format!("{}\n", reply("a1")));
+            let jsonl = dir.path().join("s.jsonl");
+            // O "continue" automático não muda quem abriu o turno.
+            let resumed = format!("{ask}{}\n{answer}", user("u2", hangar_api::auto_continue::REBOOT));
+            std::fs::write(&jsonl, resumed).unwrap();
+            let req = super::HistoryRequest { provider: Provider::Claude, jsonl: jsonl.clone(), queue: None, limit: None, tail_window: 1 };
+            assert_eq!(super::merged_history(&req).unwrap().last().unwrap().text.as_deref(), Some(expected), "{opener}");
+            std::fs::write(&jsonl, format!("{ask}{answer}")).unwrap();
+            // Com 1 evento a janela não traz quem abriu o turno.
+            for limit in [None, Some(1)] {
+                let req = super::HistoryRequest { provider: Provider::Claude, jsonl: jsonl.clone(), queue: None, limit, tail_window: 1 };
+                assert_eq!(super::merged_history(&req).unwrap().last().unwrap().text.as_deref(), Some(expected), "{opener} {limit:?}");
+            }
+            // Ao vivo, lendo tudo e começando já na resposta.
+            let mut whole = LineParser::new(Provider::Claude).with_path(&jsonl);
+            whole.feed(ask.as_bytes(), 0);
+            let mut late = LineParser::new(Provider::Claude).with_path(&jsonl);
+            for parser in [&mut whole, &mut late] {
+                assert_eq!(parser.feed(answer.as_bytes(), ask.len() as u64)[0].text.as_deref(), Some(expected), "{opener}");
+            }
+        }
     }
 
     #[test]

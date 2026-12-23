@@ -1,6 +1,10 @@
 //! Marcadores e textos canônicos da coordenação verificadora (canais `[filha]`/`[filha-recado]` e prefixos `[coord-interno]`/`[coord-update]`).
 //! Fonte única para servidor, hooks de `Stop` e contratos de teste compartilhados com o frontend/mobile.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 /// Etiqueta de canal gravada nos retornos automáticos de filha ligada (`[de: <filha>] [filha] ...`).
 pub const CHILD_CHANNEL: &str = "filha";
 
@@ -27,6 +31,31 @@ pub fn is_update_reply(text: &str) -> bool {
 pub fn is_coord_only_reply(text: &str) -> bool {
     is_internal_reply(text) || is_update_reply(text)
 }
+
+/// Marcador sozinho na última linha, onde o agente às vezes o põe, com o corpo que veio antes dele.
+fn trailing_marker(text: &str) -> Option<(&'static str, &str)> {
+    if is_coord_only_reply(text) {
+        return None;
+    }
+    let (body, last) = text.trim_end().rsplit_once('\n')?;
+    let marker = [INTERNAL_PREFIX, UPDATE_PREFIX].into_iter().find(|marker| last.trim() == *marker)?;
+    Some((marker, body.trim_end()))
+}
+
+/// Põe no começo o marcador que veio no fim, onde todos os leitores o procuram. Na resposta a uma mensagem do dono ele
+/// só sai: esconder a resposta deixaria o dono sem ela. `None`: nada a acertar.
+pub fn settle_trailing_marker(text: &str, answers_owner: impl FnOnce() -> bool) -> Option<String> {
+    let (marker, body) = trailing_marker(text)?;
+    Some(if answers_owner() { body.to_owned() } else { format!("{marker}\n{body}") })
+}
+
+/// Recado de outra sessão ou aviso do app (`[de: …]`, `[grupo: …]`, `[de fora: …]`, `[painel: …]`).
+pub static RELAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\[(de|grupo|de fora|painel):\s*([A-Za-z0-9._:-]{1,64})").unwrap());
+/// Aviso que um plugin do Claude Code manda à sessão; os clientes o reconhecem pelo mesmo começo.
+static PLUGIN_NOTICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*The \S+ plugin sent a message:").unwrap());
+
+/// Mensagem que abre o turno sem ser do dono.
+pub fn is_automatic_message(text: &str) -> bool { RELAY.is_match(text) || PLUGIN_NOTICE.is_match(text) }
 
 fn strip_prefix_body<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let mut rest = text.trim_start().strip_prefix(prefix)?;
@@ -178,7 +207,7 @@ pub fn coordinator_rules_text() -> &'static str {
     "[regras de coordenação]\n\
 - Verifique afirmações técnicas da filha em fonte real (Read/Grep/Bash/testes/git) antes de repassar ao dono; não ecoe sem conferir.\n\
 - Se a filha errou, faltou evidência ou abriu dúvida que seu contexto resolve, corrija/responda direto a ela (`send` ou `child_answer`, até 2 rodadas). Só abra `AskUserQuestion` ao dono para decisão real de produto, escopo ou segredo.\n\
-- Comece respostas internas (enquanto verifica, corrige ou aguarda irmãs) com `[coord-interno]` e boletins periódicos de andamento/status para o dono com `[coord-update]`: ambos ficam no painel de coordenação e não disparam push de término. Responda normalmente (sem prefixo) só na entrega final verificada ou ao escalar decisão/dúvida ao dono."
+- Comece respostas internas (enquanto verifica, corrige ou aguarda irmãs) com `[coord-interno]` e boletins periódicos de andamento/status para o dono com `[coord-update]`: ambos ficam no painel de coordenação e não disparam push de término. O marcador é a primeira coisa da mensagem, nunca a última, e não entra na resposta a uma mensagem do dono. Responda normalmente (sem prefixo) só na entrega final verificada ou ao escalar decisão/dúvida ao dono."
 }
 
 /// Remove o bloco injetado pelo servidor (`[regras de coordenação]` e `[coord: ...]`) ao ler o corpo do retorno.
@@ -208,6 +237,19 @@ pub fn siblings_footer(active_local: &[String], has_remote_peers: bool) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailing_marker_moves_to_the_start_unless_it_answers_the_owner() {
+        let text = "Ainda 0 de 50.\n\n[coord-update]\n";
+        let moved = settle_trailing_marker(text, || false).unwrap();
+        assert!(is_update_reply(&moved));
+        assert_eq!(strip_update_prefix(&moved), Some("Ainda 0 de 50."));
+        assert_eq!(settle_trailing_marker(text, || true).as_deref(), Some("Ainda 0 de 50."));
+        assert!(is_internal_reply(&settle_trailing_marker("Conferido.\n[coord-interno]", || false).unwrap()));
+        for kept in ["[coord-update] pronto", "O marcador é [coord-update]", "[coord-update]", "Resposta comum"] {
+            assert_eq!(settle_trailing_marker(kept, || false), None, "{kept}");
+        }
+    }
 
     #[test]
     fn detects_internal_and_update_prefixes_and_strips_cleanly() {

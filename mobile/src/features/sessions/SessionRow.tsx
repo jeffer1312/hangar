@@ -28,6 +28,7 @@ import { useRowOptions } from '../../stores/rowOptions';
 import { useSessionSubagents } from '../../stores/openSubagents';
 import { AskFill } from '../../ui/AskFill';
 import { accountChip } from './accountChip';
+import { isHiddenRow } from './sessionSections';
 import { useRowView, type RowFlash } from '../../stores/rowLayout';
 import { lookOf, moreParts, RowLines, type Parts } from './rowParts';
 import { readSessionSummary, useCoordinationSummary } from './keptSummary';
@@ -165,6 +166,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const moveLine = s.handoff?.machine ? machineMoveLine(s.handoff, machineNameOf(s.handoff.machine)) : null;
   // Sem o arrasto, o menu é o único caminho visível pro Git: o orquestrador fica só com ele.
   // A sessão de fora é de outra pessoa: nem renomear, nem fechar, só sair do par.
+  // A filha escondida pela opção do Beta volta por lá: o servidor não sabe dela.
+  const hiddenByOption = isHiddenRow(s) && !s.hidden_from_list;
   const acoesMenu = useMemo(
     () => fora ? (onPair ? [{ id: 'leave', title: m.pair_leave_outside({ dono: foraNome }), attributes: { destructive: true } }] : []) : [
       ...(orq || !onRenomear ? [] : [{ id: 'rename', title: m.sessao_renomear(), image: Platform.select({ ios: 'pencil', android: 'ic_menu_edit' }) }]),
@@ -188,7 +191,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         title: Platform.OS === 'ios' ? autoContinueLabel : m.auto_continue_toggle(),
         state: (autoContinueOn ? 'on' : 'off') as 'on' | 'off',
       }] : []),
-      ...(!onHidden ? [] : s.hidden_from_list
+      ...(!onHidden || hiddenByOption ? [] : s.hidden_from_list
         ? [{ id: 'show', title: m.session_show_in_list(), image: Platform.select({ ios: 'eye' }) }]
         : [{
           id: 'hide',
@@ -203,7 +206,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         attributes: { destructive: true },
       }]),
     ],
-    [s.cwd, s.serverInvite, s.hidden_from_list, waiting, orq, fora, parAtivo, canMachineMove, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown, visualShown, scheduledAction],
+    [s.cwd, s.serverInvite, s.hidden_from_list, hiddenByOption, waiting, orq, fora, parAtivo, canMachineMove, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown, visualShown, scheduledAction],
   );
   const acao = (nome: string) => {
     if (nome === 'rename') onRenomear?.(s);
@@ -306,7 +309,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   if (pendingQuestions > 0) parts.questions = { node: <Chip tone="warning">{`? ${pendingQuestions}`}</Chip>, join: 'gap', chip: true };
   const badgeChips = [
     orq ? <Chip key="orq">{m.orq_row_badge()}</Chip> : null,
-    hiddenBadge && s.hidden_from_list ? <Chip key="hidden" icon="EyeOff">{m.session_hidden_badge()}</Chip> : null,
+    hiddenBadge && isHiddenRow(s) ? <Chip key="hidden" icon="EyeOff">{m.session_hidden_badge()}</Chip> : null,
     s.asleep ? <Chip key="asleep" icon="Moon">{m.session_asleep_badge()}</Chip> : null,
     scheduled ? <TourAnchor key="scheduled" id={scheduledAnchor ? 'scheduled-badge' : null}><Chip icon="Clock">{scheduledTime ?? undefined}</Chip></TourAnchor> : null,
     untracked ? <Chip key="untracked" tone="warning">{m.sessao_sem_id()}</Chip> : null,
@@ -521,7 +524,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // estado e a pergunta sumiriam do leitor de tela.
       // Máquina e projeto entram mesmo quando a tela os esconde (lista agrupada, pasta = nome):
       // é o que distingue duas conversas de mesmo nome no leitor de tela.
-      accessibilityLabel={`${s.name}${hiddenBadge && s.hidden_from_list ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
+      accessibilityLabel={`${s.name}${hiddenBadge && isHiddenRow(s) ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
       accessibilityActions={acoesA11y}
       onAccessibilityAction={({ nativeEvent }) => {
         acao(nativeEvent.actionName);

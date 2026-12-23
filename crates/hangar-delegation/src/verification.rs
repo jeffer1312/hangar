@@ -289,7 +289,9 @@ pub fn decide_turn(events: &[TurnEvent]) -> Option<&'static str> {
     let Some(last_assistant) = last_assistant else {
         return None;
     };
-    if coord_marker::is_internal_reply(last_assistant) {
+    // A filha abriu este turno: o marcador no fim vale como no começo.
+    let settled = coord_marker::settle_trailing_marker(last_assistant, || false);
+    if coord_marker::is_internal_reply(settled.as_deref().unwrap_or(last_assistant)) {
         return None;
     }
 

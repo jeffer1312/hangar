@@ -47,6 +47,7 @@ const K_AGRUPAR = 'lista.agrupar';
 const K_ORGANIZAR = 'lista.organizar';
 const K_SESSION_ORDER = 'lista.sessionOrder';
 const K_MANUAL_ORDER = 'lista.manualOrder';
+const K_HIDE_CHILDREN = 'lista.hideChildSessions';
 const K_MACHINE_ORDER = 'lista.machineOrder';
 const SESSION_ORDERS: SessionOrder[] = ['auto', 'manual'];
 const K_FUNDO = 'aparencia.fundo';
@@ -255,6 +256,9 @@ interface Aparencia {
   setDestaquePergunta: (v: DestaquePergunta) => void;
   answerButtons: AnswerButtons;
   setAnswerButtons: (v: AnswerButtons) => void;
+  /** Beta: filhas ligadas ficam em "Ocultas" na lista deste aparelho. */
+  hideChildSessions: boolean;
+  setHideChildSessions: (v: boolean) => void;
   /** "Estilo: Compacto": texto, entrelinha, código, coluna e ferramentas em Árvore. */
   aplicarCompacto: () => void;
   /** "Voltar ao padrão" do Rust: não mexe em tema, paleta, fundo nem no jeito da conversa. */
@@ -440,6 +444,8 @@ export const useAparencia = create<Aparencia>((set, get) => {
     },
     ferramentas: lerOpcao(K_FERRAMENTAS, FERRAMENTAS, 'tree'),
     setFerramentas: (v) => { prefs.set(K_FERRAMENTAS, v); set({ ferramentas: v }); },
+    hideChildSessions: lerBool(K_HIDE_CHILDREN, false),
+    setHideChildSessions: (v) => { prefs.set(K_HIDE_CHILDREN, v); set({ hideChildSessions: v }); },
     tarefas: lerBool(K_TAREFAS, false),
     setTarefas: (v) => { prefs.set(K_TAREFAS, v); set({ tarefas: v }); },
     graficoTabela: lerBool(K_GRAFICO, true),

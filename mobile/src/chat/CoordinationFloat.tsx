@@ -3,7 +3,6 @@ import { Modal, Pressable, ScrollView, Switch, Text, View, useWindowDimensions }
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useShallow } from 'zustand/shallow';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   buildCoordinationFeed,
@@ -17,7 +16,7 @@ import {
   type ChatEvent,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { useServers } from '../stores/servers';
+import { useServerIdents } from '../stores/serverIdents';
 import { useSessions } from '../stores/sessions';
 import { useCoordinationBeta } from '../stores/coordinationBeta';
 import { Icon } from '../ui/Icon';
@@ -103,21 +102,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   const showAll = useCoordinationBeta((s) => Boolean(s.showAllBySession[sessionKey]));
   const toggleShowAll = useCoordinationBeta((s) => s.toggleShowAll);
 
-  const serverIdentEntries = useServers(
-    useShallow((s) =>
-      s.servers.map(
-        (srv) => `${srv.id}\0${srv.lan?.id || srv.remote?.id || srv.connect?.id || srv.label || srv.id}`,
-      ),
-    ),
-  );
-  const identByServer = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const entry of serverIdentEntries) {
-      const [id, ident] = entry.split('\0');
-      if (id) map.set(id, ident || id);
-    }
-    return map;
-  }, [serverIdentEntries]);
+  const identByServer = useServerIdents();
 
   const rows = useSessions((s) => s.rows);
   const liveChildren = useMemo(

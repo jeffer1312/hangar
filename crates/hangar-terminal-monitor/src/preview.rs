@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::sync::LazyLock;
 
 use hangar_api::preview::PreviewEvent;
+use hangar_delegation::coord_marker::{INTERNAL_PREFIX, UPDATE_PREFIX};
 use regex::Regex;
 use serde_json::Value;
 use unicode_width::UnicodeWidthChar;
@@ -93,17 +94,30 @@ static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[`*_~#>]").unwr
 static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 /// `_norm`: o pane já pintado (sem markdown, quebrado pela largura) contra o markdown cru do
-/// transcript. Marcador de lista só no começo da linha, para hífen de prosa contar.
-pub fn norm(s: &str) -> String {
+/// transcript. Marcador de lista só no começo da linha, para hífen de prosa contar. O de coordenação sai das duas
+/// pontas: a leitura do transcript o tira do fim, e o pane ainda o mostra ali.
+pub fn norm(s: &str) -> String { without_marker(&squash(s)).to_owned() }
+
+fn squash(s: &str) -> String {
     let s = LIST_MARK.replace_all(s, "");
     let s = MARKDOWN.replace_all(&s, "");
     SPACE.replace_all(&s, " ").trim().to_owned()
 }
 
+fn without_marker(mut s: &str) -> &str {
+    for marker in [INTERNAL_PREFIX, UPDATE_PREFIX] {
+        s = s.strip_prefix(marker).unwrap_or(s).trim_start();
+        s = s.strip_suffix(marker).unwrap_or(s).trim_end();
+    }
+    s
+}
+
 /// `preview_is_committed`: a prévia já é o bloco gravado, ou o gravado com chrome grudado no fim.
 pub fn is_committed(preview: &str, committed: &str) -> bool {
-    let n = norm(preview);
-    n.chars().count() >= COMMITTED_MIN && !committed.is_empty() && (committed.contains(&n) || n.starts_with(committed))
+    // O tamanho mínimo conta o marcador, que também está na tela: resposta curta marcada segue reconhecida.
+    let shown = squash(preview);
+    let n = without_marker(&shown);
+    shown.chars().count() >= COMMITTED_MIN && !n.is_empty() && !committed.is_empty() && (committed.contains(n) || n.starts_with(committed))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -445,6 +459,15 @@ mod tests {
         let gravado: Arc<str> = norm("Texto já gravado aqui completo").into();
         assert_eq!(slot.offer("Texto já gravado aqui completo".into(), false, false, Some(gravado)), None,
             "já no transcript: sai vazio, igual ao que estava");
+    }
+
+    #[test]
+    fn trailing_coordination_marker_does_not_keep_the_preview_alive() {
+        for body in ["Ainda nada mesclado: faltam 50 PMs nesta fila.", "Nada ainda."] {
+            for saved in [format!("[coord-update]\n{body}"), body.to_owned()] {
+                assert!(is_committed(&format!("{body}\n\n[coord-update]"), &norm(&saved)), "{saved}");
+            }
+        }
     }
 
     #[test]

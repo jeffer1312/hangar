@@ -13312,6 +13312,8 @@
   "native_sidebar_show_group_skipped": "Não mostradas: {names}",
   "native_settings_page_sessions": "Sessões",
   "native_settings_page_beta": "Beta",
+  "mobile_beta_hide_children": "Esconder sessões filhas",
+  "mobile_beta_hide_children_hint": "Neste aparelho, as sessões abertas por outra sessão ficam em Ocultas, no fim da lista. A busca continua achando todas.",
   "native_settings_beta_lead": "Recursos em teste. Cada um começa desligado e volta ao de sempre quando você desliga.",
   "native_settings_page_updates": "Atualizações",
   "native_settings_page_manual": "Tutoriais",

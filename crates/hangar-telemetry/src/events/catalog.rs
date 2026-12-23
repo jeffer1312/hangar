@@ -447,7 +447,7 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_owner_request_already_used", "assistant_owner_request_consume_failed", "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain", "assistant_slack_channel_unreadable", "assistant_watched_rename_failed",
     "assistant_round_failed", "assistant_round_panicked", "assistant_snooze_wake_failed", "assistant_card_expiry_wake_failed", "assistant_supersede_failed", "assistant_journal_write_failed", "assistant_pending_notify_twice", "assistant_snooze_unreadable", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable",
-    "coordination_beta_unavailable", "coordination_beta_join_failed", "coord_parent_rows_unavailable", "coord_parent_sidecar_read_failed",
+    "coordination_beta_unavailable", "coordination_beta_join_failed", "coord_parent_rows_unavailable", "coord_turn_read_failed", "coord_parent_sidecar_read_failed",
     "assistant_call_transcript_missing", "assistant_call_voice_unsaved", "assistant_call_replaced", "assistant_call_fallback_unsent",
     "assistant_call_voice_read_panicked", "assistant_call_voice_unreadable", "assistant_zap_finish_later", "assistant_zap_hold_lost",
     "assistant_call_transcript_unsaved", "assistant_messages_refused", "assistant_zap_ask_uncertain", "assistant_zap_ask_failed",

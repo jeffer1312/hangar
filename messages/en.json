@@ -13312,6 +13312,8 @@
   "native_sidebar_show_group_skipped": "Not shown: {names}",
   "native_settings_page_sessions": "Sessions",
   "native_settings_page_beta": "Beta",
+  "mobile_beta_hide_children": "Hide child sessions",
+  "mobile_beta_hide_children_hint": "On this device, sessions opened by another session go to Hidden, at the end of the list. Search still finds all of them.",
   "native_settings_beta_lead": "Features being tested. Each one starts off and goes back to the usual when you turn it off.",
   "native_settings_page_updates": "Updates",
   "native_settings_page_manual": "Tutorials",

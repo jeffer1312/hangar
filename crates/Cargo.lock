@@ -1718,6 +1718,7 @@ name = "hangar-delegation"
 version = "0.1.0"
 dependencies = [
  "hangar-core",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -2903,6 +2904,7 @@ version = "0.1.0"
 dependencies = [
  "hangar-api",
  "hangar-core",
+ "hangar-delegation",
  "hangar-interactions",
  "regex",
  "serde",
@@ -2965,6 +2967,8 @@ dependencies = [
  "hangar-antigravity",
  "hangar-api",
  "hangar-core",
+ "hangar-delegation",
+ "hangar-night",
  "hangar-notice-actions",
  "memchr",
  "proptest",
