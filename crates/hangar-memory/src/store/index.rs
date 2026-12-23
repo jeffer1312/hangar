@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use hangar_core::fs::atomic_write;
 
@@ -12,7 +12,9 @@ use super::query::{
     CandidateScore, ParsedQuery, QueryTerm, damerau_levenshtein, fts_clause, is_confident,
     parse_query, prefix_upper_bound, score_candidate,
 };
-use super::{ABSENT, Fault, Note, Reading, Relation, Store, Unreadable, Validity, valid_id};
+use super::{
+    ABSENT, Fault, Note, Reading, Relation, Store, Unreadable, Validity, open_database, valid_id,
+};
 use crate::Error;
 
 pub(super) const FILE: &str = "index.sqlite3";
@@ -74,7 +76,7 @@ pub(super) fn rebuild(store: &Store) -> Result<Connection, Error> {
         }
     }
     atomic_write(&path, &[])?;
-    let mut db = connect(&path)?;
+    let mut db = open_database(&path, false)?;
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
     for id in store.active_ids()? {
@@ -483,15 +485,8 @@ fn collect_candidates(
     Ok(())
 }
 
-fn connect(path: &Path) -> Result<Connection, Error> {
-    Ok(Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?)
-}
-
 fn recover(store: &Store, path: &Path) -> Result<Connection, Error> {
-    let mut db = connect(path)?;
+    let mut db = open_database(path, false)?;
     if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))? != SCHEMA_VERSION {
         return Err(Error::Unavailable);
     }

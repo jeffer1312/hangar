@@ -12,6 +12,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 use hangar_core::fs::{atomic_write, lock_file};
@@ -1706,6 +1707,20 @@ fn mismatch_stamp(file: &str, revision: u64) -> String {
 
 fn is_dream_note_id(id: &str) -> bool {
     id.starts_with("dream-") || id.starts_with("sessions/dream-")
+}
+
+pub(crate) fn open_database(path: &Path, create: bool) -> Result<Connection, Error> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    flags.set(OpenFlags::SQLITE_OPEN_CREATE, create);
+    // No Unix, NOFOLLOW recusa atalho em qualquer pasta do caminho. As de cima podem ser um (/var no macOS);
+    // o arquivo e as duas pastas da memória que o guardam seguem sem resolver, para a recusa valer neles.
+    #[cfg(unix)]
+    let path = &{
+        let above = path.ancestors().nth(3).ok_or(Error::Invalid)?;
+        let own = path.strip_prefix(above).map_err(|_| Error::Invalid)?;
+        above.canonicalize()?.join(own)
+    };
+    Ok(Connection::open_with_flags(path, flags)?)
 }
 
 pub(crate) fn reject_symlink(path: &Path) -> Result<(), Error> {
