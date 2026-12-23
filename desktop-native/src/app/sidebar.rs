@@ -3199,8 +3199,8 @@ mod tests {
         let p = layout(&all, "", true, &HashSet::new(), None, true);
         // Sem pasta é o grupo "sem projeto", não some.
         let groups: Vec<(&str, Vec<String>)> = p.groups.iter().map(|g| (g.key.as_str(), names(&g.sessions))).collect();
-        assert_eq!(groups, [("/p/a", vec!["alfa".to_owned(), "zeta".into()]), (super::NO_CWD, vec!["ação".into(), "api".into()])],
-            "/p/a e /p/a/ são o mesmo projeto; Beta fica só em Aguardando");
+        assert_eq!(groups, [("/p/a", vec!["alfa".to_owned(), "zeta".into()]), ("/p/b", vec![]), (super::NO_CWD, vec!["ação".into(), "api".into()])],
+            "/p/a e /p/a/ são o mesmo projeto; Beta fica só em Aguardando, e o projeto dela guarda o lugar");
         assert_eq!(p.groups[0].label, "a");
     }
 

@@ -8624,7 +8624,7 @@
   "native_row_layout_item_children": "Filhas ligadas",
   "native_row_layout_item_ports": "Portas abertas",
   "native_row_layout_item_cost": "Custo da sessão",
-  "native_row_layout_item_waiting": "Esperando você há",
+  "native_row_layout_item_waiting": "Tempo esperando você",
   "native_row_layout_item_queue": "Mensagens na fila",
   "native_row_layout_children_n": "{n} filhas",
   "native_row_layout_slot_line4": "Linha 4",

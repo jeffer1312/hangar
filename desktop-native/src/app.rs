@@ -9715,7 +9715,7 @@ impl Hangar {
                 session.cwd.hash(&mut h);
                 session.orphaned_from.is_some().hash(&mut h);
                 session.question.hash(&mut h);
-                session.last_reply.as_deref().map(str::len).hash(&mut h);
+                session.last_reply.hash(&mut h);
                 session.worktree_gone.hash(&mut h);
                 session.pending_questions.hash(&mut h);
                 session.queue_waiting.hash(&mut h);
@@ -9955,6 +9955,8 @@ impl Hangar {
                     push_rows(list, None, at, &mut items);
                     waiting_shown = true;
                 }
+                // Todas as sessões dele subiram: o título ficaria sozinho.
+                sidebar::Head::Group(_, group) if group.sessions.is_empty() && list.is_empty() => {}
                 sidebar::Head::Group(i, group) => {
                     if machines[i].layout.by_project {
                         let awaiting = list.iter().filter(|r| matches!(r, grouping::ListRow::Session { row, .. } if row.session.shown_state() == "awaiting_input")).count();

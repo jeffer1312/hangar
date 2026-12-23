@@ -8624,7 +8624,7 @@
   "native_row_layout_item_children": "Linked children",
   "native_row_layout_item_ports": "Open ports",
   "native_row_layout_item_cost": "Session cost",
-  "native_row_layout_item_waiting": "Waiting for you for",
+  "native_row_layout_item_waiting": "Time waiting for you",
   "native_row_layout_item_queue": "Queued messages",
   "native_row_layout_children_n": "{n} children",
   "native_row_layout_slot_line4": "Line 4",

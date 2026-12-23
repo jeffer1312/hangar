@@ -34,6 +34,8 @@ pub(super) fn avatar(look: &AvatarLook, calm: Calm, side: f32, motion: Option<(f
                     None => paint_ring_on(bounds, d, 1.5, theme::accent(), &[], window),
                 }
             }
+            // O robô toma o canto do ponto: quem espera ganha o anel.
+            if waiting && subagents && ring.is_none() { paint_ring_on(bounds, d, 1.5, theme::waiting(), &[], window); }
             if limited || subagents { return; }
             let disc = |center: Point<Pixels>, d: f32, color: Hsla, window: &mut Window|
                 window.paint_quad(fill(Bounds::centered_at(center, size(px(d), px(d))), color).corner_radii(px(d / 2.)));
