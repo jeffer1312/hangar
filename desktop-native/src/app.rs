@@ -12370,7 +12370,7 @@ impl Hangar {
         // O cartão abre de todo jeito; com uma conta só de cada agente não há ordem para apontar.
         if note.anchor == crate::tour::anchors::ACCOUNT_ORDER {
             if !self.accounts.card || self.accounts.card_top { self.toggle_usage_card(cx); }
-            if !self.can_order_accounts() { return; }
+            if !self.session_accounts().loading && !self.can_order_accounts() { return; }
         }
         // "Nova pasta" mora no diálogo da Nova sessão.
         if note.anchor == crate::tour::anchors::NEW_FOLDER && self.new_session.is_none() { self.open_new_session(None, window, cx); }

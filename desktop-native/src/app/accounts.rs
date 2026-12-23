@@ -1280,6 +1280,8 @@ impl Hangar {
             AccountsReply::Cliproxy(reply) => self.receive_cliproxy(reply, window, cx),
             AccountsReply::ProxyUpdate(reply) => self.receive_proxy_update(reply, window, cx),
         }
+        // A lista chegou sem ordem para apontar: o destaque pedido antes dela não fica esperando a peça.
+        if !self.session_accounts().loading && !self.can_order_accounts() { self.tour.dismiss_news_for(crate::tour::anchors::ACCOUNT_ORDER); }
         self.rebuild_accounts();
         cx.notify();
     }
