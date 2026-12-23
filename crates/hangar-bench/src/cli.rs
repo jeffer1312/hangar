@@ -43,7 +43,7 @@ hangar-server bench report <run_id> [--json]\n\
   estimate: o custo previsto pelas rodadas anteriores, sem rodar\n\
   report: placar da rodada (média, regressões, custo, tempo, sem nota, testes que todos erram, vazamento)\n\
   --competitors-file: padrão ~/.hangar/bench/competitors.toml\n\
-  --repo: clone local do repositório do caso, só lido";
+  --repo: clone local do repositório do caso, só lido; sem ele, o da última rodada da suíte que ainda serve";
 
 /// `server`: endereço e senha do servidor desta máquina, resolvidos só pelo `run`; conferir um caso, dar
 /// nota e estimar não precisam do servidor no ar.
@@ -527,7 +527,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
     }
     let selection = match start::select(&root, &run) {
         Ok(selection) => selection,
-        Err(message) => return fail(&message),
+        Err(refusal) => return fail(&refusal.to_string()),
     };
     let setup = Setup { root: root.clone(), timing: Timing::REAL, pricing: Arc::new(Pricing::load(&default_dir())), probe: true };
     let estimate = start::estimate_of(&root, &selection, run.repeat, &setup.pricing);

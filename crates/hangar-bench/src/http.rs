@@ -52,6 +52,7 @@ fn error(failure: &ServiceError) -> Response {
     match failure {
         ServiceError::Unavailable => detail(StatusCode::SERVICE_UNAVAILABLE, "bench_unavailable", "a bancada ainda não está pronta neste servidor", json!({})),
         ServiceError::Invalid(message) => detail(StatusCode::BAD_REQUEST, "bench_invalid_request", message, json!({})),
+        ServiceError::CloneMissing(message) => detail(StatusCode::CONFLICT, "bench_clone_missing", message, json!({})),
         ServiceError::Refused(message) => detail(StatusCode::CONFLICT, "bench_estimate_refused", message, json!({})),
         ServiceError::Active { run_id } => {
             detail(StatusCode::CONFLICT, "bench_run_active", "já há uma rodada em andamento neste servidor", json!({"run_id": run_id}))
