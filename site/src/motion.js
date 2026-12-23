@@ -100,11 +100,12 @@ function initTiles() {
     held: false, looseUntil: 0, grabX: 0, grabY: 0,
   }));
   let current = null;
+  let size = {};
 
   const slotOf = (tile) => tile.scene?.slots[tile.key];
   const measure = (slot, bounds) => {
     const r = slot.getBoundingClientRect();
-    return { tx: r.left + r.width / 2 - bounds.left, ty: r.top + r.height / 2 - bounds.top, size: r.width / TILE };
+    return { tx: r.left + r.width / 2 - bounds.left, ty: r.top + r.height / 2 - bounds.top, scale: r.width / TILE };
   };
   const setLanded = (tile, landed) => {
     tile.landed = landed;
@@ -118,23 +119,23 @@ function initTiles() {
     tile.el.classList.add('live');
     const slot = slotOf(tile);
     if (!slot) return;
-    const { tx, ty, size } = measure(slot, bounds);
+    const { tx, ty, scale } = measure(slot, bounds);
     const top = -bounds.top;
     // a rolagem pulou longe: entra pela borda da tela em vez de cruzar a página
     const far = innerHeight * 1.5;
-    if (first) Object.assign(tile, { x: tx + (Math.random() - 0.3) * 420, y: top - 180 - tile.order * 40, vy: 500, r: (Math.random() - 0.5) * 90, s: size });
+    if (first) Object.assign(tile, { x: tx + (Math.random() - 0.3) * 420, y: top - 180 - tile.order * 40, vy: 500, r: (Math.random() - 0.5) * 90, s: scale });
     else if (tile.y < ty - far) Object.assign(tile, { x: tx + (Math.random() - 0.5) * 300, y: top - 200 - tile.order * 60, vy: 300 });
     else if (tile.y > ty + far) Object.assign(tile, { x: tx + (Math.random() - 0.5) * 300, y: top + innerHeight + 200, vy: -300 });
   }
 
-  function aim(tile, bounds) {
+  function aim(tile, bounds, resized) {
     const slot = slotOf(tile);
     if (!slot) { tile.ts = 0; return; }
-    const { tx, ty, size } = measure(slot, bounds);
-    // encaixada, anda junto com o cartão; a mola fica só para a chegada
-    if (tile.scene.mode.docked && tile.slot === slot) { tile.x += tx - tile.tx; tile.y += ty - tile.ty; }
+    const { tx, ty, scale } = measure(slot, bounds);
+    // encaixada ou com a página mudando de tamanho, anda junto com o lugar; a mola fica só para a chegada
+    if ((resized || tile.scene.mode.docked) && tile.slot === slot) { tile.x += tx - tile.tx; tile.y += ty - tile.ty; }
     const waiting = slot.closest('[data-in]:not(.in)');
-    Object.assign(tile, { slot, tx, ty, tr: Number(slot.dataset.r) || 0, ts: waiting ? 0 : size });
+    Object.assign(tile, { slot, tx, ty, tr: Number(slot.dataset.r) || 0, ts: waiting ? 0 : scale });
   }
 
   function settle(tile) {
@@ -262,14 +263,16 @@ function initTiles() {
       tiles.forEach((tile) => { tile.due = t + (current ? tile.order * 0.055 : 0.55 + tile.order * 0.11); });
       current = scene;
     }
-    // cena fora da tela e peças paradas nela: nada a medir nem pintar
-    if (!near(scene.el) && tiles.every(still)) return;
     const bounds = main.getBoundingClientRect();
+    const resized = bounds.width !== size.width || bounds.height !== size.height;
+    size = bounds;
+    // cena fora da tela e peças paradas nela: nada a medir nem pintar
+    if (!resized && !near(scene.el) && tiles.every(still)) return;
     const mx = pointer.x - bounds.left;
     const my = pointer.y - bounds.top;
     for (const tile of tiles) {
       if (t >= tile.due) { enter(tile, scene, bounds); tile.due = Infinity; }
-      aim(tile, bounds);
+      aim(tile, bounds, resized);
     }
     if (reduced) tiles.forEach(settle);
     else {
@@ -316,7 +319,8 @@ function initHero() {
 
   wide.addEventListener('change', () => [pin, win, phone, copy].forEach((el) => el.removeAttribute('style')));
   let progress = 0;
-  let age = 0;
+  // sem a classe js a página já apareceu inteira: a janela não some para entrar de novo
+  let age = document.documentElement.classList.contains('js') ? 0 : 9;
   let lookX = 0;
   let lookY = 0;
   frames.push((dt) => {
@@ -452,7 +456,7 @@ function initFan(section) {
     if (!reduced) timer = setTimeout(answer, 9000);
   };
   phone.addEventListener('timeupdate', () => { if (state === 'intro' && phone.currentTime >= ASKED) wait(); });
-  phone.addEventListener('ended', () => { state = 'idle'; timer = setTimeout(begin, 3200); });
+  phone.addEventListener('ended', () => { state = 'idle'; if (!reduced) timer = setTimeout(begin, 3200); });
   $('[data-answer]', section).addEventListener('click', answer);
   if (reduced) {
     videos.forEach((video) => { video.currentTime = ASKED; });
@@ -514,9 +518,10 @@ function initStack(section) {
   const cards = $$('.card', section);
   frames.push(() => {
     if (!near(section)) return;
+    const loose = unpinned(cards[0]);
     const tops = cards.map((card) => card.getBoundingClientRect().top);
     cards.forEach((card, i) => {
-      const covered = i + 1 < cards.length ? span(tops[i + 1] / innerHeight, 0.92, 0.18) : 0;
+      const covered = !loose && i + 1 < cards.length ? span(tops[i + 1] / innerHeight, 0.92, 0.18) : 0;
       card.style.setProperty('--s', covered.toFixed(3));
     });
   });
@@ -595,17 +600,18 @@ function initBaton(section) {
   const name = $('.track-free .track-name', section);
   let timer;
   let touched = false;
-  button.addEventListener('click', () => {
-    touched = true;
-    clearTimeout(timer);
-    if (section.classList.contains('passed')) return;
-    const from = arrow.getBoundingClientRect();
-    const to = name.getBoundingClientRect();
-    setVars(section, {
-      '--ax': `${to.left + 14 - from.left - from.width / 2}px`,
-      '--ay': `${to.top + to.height / 2 - from.top - from.height / 2 - 8}px`,
-    });
-  }, { capture: true });
+  // medido pelo layout: depois da troca a caixa na tela já vem deslocada
+  const place = (el) => {
+    let [x, y] = [el.offsetWidth / 2, el.offsetHeight / 2];
+    for (let at = el; at; at = at.offsetParent) { x += at.offsetLeft; y += at.offsetTop; }
+    return { x, y };
+  };
+  new ResizeObserver(() => {
+    const from = place(arrow);
+    const to = place(name);
+    setVars(section, { '--ax': `${to.x - name.offsetWidth / 2 + 14 - from.x}px`, '--ay': `${to.y - from.y - 8}px` });
+  }).observe(button);
+  button.addEventListener('click', () => { touched = true; clearTimeout(timer); });
   if (reduced) return;
   whenSeen(button, (visible) => {
     clearTimeout(timer);
@@ -721,6 +727,7 @@ function initNavPill() {
   let here;
   links.forEach((link) => link.addEventListener('pointerenter', () => moveTo(link)));
   box.addEventListener('pointerleave', () => moveTo(here));
+  new ResizeObserver(() => moveTo(here)).observe(box);
   addEventListener('scroll', () => {
     const line = innerHeight * 0.4;
     const at = sections.findLastIndex((section) => {
@@ -782,7 +789,6 @@ const safe = (name, fn) => {
 };
 const each = (selector, fn) => $$(selector).forEach((el) => safe(selector, () => fn(el)));
 
-document.documentElement.classList.add('js');
 window.motionReady = true;
 safe('tiles', initTiles);
 safe('hero', initHero);

@@ -107,6 +107,8 @@ export function mostCentral(boxes, viewport) {
   return winner;
 }
 
+const play = (v) => { if (v.paused) v.play().catch((err) => { if (err.name !== 'AbortError') v.controls = true; }); };
+
 function initLoopVideos() {
   const vids = [...document.querySelectorAll('video.loop')];
   if (reducedMotion()) { vids.forEach((v) => { v.controls = true; }); return; }
@@ -114,7 +116,6 @@ function initLoopVideos() {
   const groups = [...document.querySelectorAll('[data-solo]')];
   const alone = (v) => !v.closest('[data-solo]');
   const visible = new Set();
-  const play = (v) => { if (v.paused) v.play().catch((err) => { if (err.name !== 'AbortError') v.controls = true; }); };
   const measure = (v) => {
     const { top, height } = v.getBoundingClientRect();
     const card = v.closest('.card,.clip');
@@ -288,10 +289,20 @@ if (typeof document !== 'undefined') {
     safe('install', () => document.querySelectorAll('[data-install]').forEach((el) => initInstall(el, platform)));
     safe('platform', () => initPlatform(platform, deviceFor(platform, navigator.userAgent)));
     safe('loopVideos', initLoopVideos);
-    // decodificador que cai deixa o vídeo preto: recarregar devolve a capa, uma vez só para não repetir a queda
-    safe('videoErrors', () => document.querySelectorAll('video[poster]').forEach((v) => v.addEventListener('error', () => {
-      if (v.error.code === MediaError.MEDIA_ERR_DECODE) v.load();
-    }, { once: true })));
+    // decodificador que cai deixa o vídeo preto: a primeira queda recarrega e segue, a segunda fica só com a capa
+    safe('videoErrors', () => document.querySelectorAll('video[poster]').forEach((v) => {
+      let falls = 0;
+      // no Chrome o vídeo já consta pausado quando o erro chega
+      let playing = false;
+      ['playing', 'pause'].forEach((type) => v.addEventListener(type, () => { playing = type === 'playing'; }));
+      v.addEventListener('error', () => {
+        console.error(`vídeo falhou: ${v.currentSrc}`, v.error?.code, v.error?.message);
+        if (v.error?.code !== MediaError.MEDIA_ERR_DECODE) return;
+        if (++falls > 1) v.removeAttribute('src');
+        v.load();
+        if (playing && falls === 1) play(v);
+      });
+    }));
     safe('tutorials', initTutorials);
     // link de âncora dentro de popover não o fecha sozinho
     safe('menu', () => {
