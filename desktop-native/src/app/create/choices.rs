@@ -280,8 +280,6 @@ impl QuotaLine {
         if self.state != "lida" { return None; }
         self.windows().find(|(w, _)| w.label == "7d").map(|(w, pct)| if w.reset_ts.is_some_and(|r| r <= now) { (0., None) } else { (pct, w.reset_ts) })
     }
-    /// A cota foi lida agora; expirada ou com erro, as janelas guardadas são de antes.
-    pub(in crate::app) fn is_read(&self) -> bool { self.state == "lida" }
     /// "5h 42% · 7d 18%", vazio sem leitura (`resumoCota`).
     fn summary(&self) -> String {
         if self.state != "lida" { return String::new(); }

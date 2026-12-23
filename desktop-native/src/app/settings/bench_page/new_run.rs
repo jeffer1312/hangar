@@ -213,17 +213,10 @@ impl NewRunUi {
         }).collect()
     }
 
-    /// Se a linha do saldo diz "sem saldo". A cota lida da conta em que o agente vai abrir manda; a da estimativa pode
-    /// ser de outra conta ou de antes da renovação.
-    fn account_empty(&self, account: &EstimateAccount, now: f64) -> bool {
-        account.competitors.iter().filter_map(|id| self.entry(id)).filter_map(|entry| self.agents.known_empty(entry, now)).reduce(|a, b| a || b)
-            .unwrap_or_else(|| account.pct_now.is_some_and(|pct| pct >= 100.) && account.reset_ts.is_none_or(|ts| ts > now))
-    }
-
-    /// Conta escolhida sem saldo: pelo cartão do agente ou pela linha do saldo ao lado.
-    fn no_balance(&self, choice: &NewRunChoice, now: f64) -> bool {
-        choice.competitors.iter().filter_map(|id| self.entry(id)).any(|entry| self.agents.entry_empty(entry, now))
-            || self.estimate.ok().is_some_and(|e| e.accounts.iter().any(|account| self.account_empty(account, now)))
+    /// Algum desses agentes abre numa conta sem saldo: vale para prender o Começar e para a linha do saldo dizer "sem
+    /// saldo". O uso da estimativa não entra: pode ser de outra conta ou de antes da renovação.
+    fn no_balance(&self, competitors: &[String], now: f64) -> bool {
+        competitors.iter().filter_map(|id| self.entry(id)).any(|entry| self.agents.entry_empty(entry, now))
     }
 }
 
@@ -646,7 +639,7 @@ impl Hangar {
         let asked = estimate_body(choice).is_some();
         let estimate = page.estimate.ok().filter(|_| asked);
         let failed = page.estimate.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| asked && !page.estimate.loading).cloned();
-        let no_balance = page.no_balance(choice, now);
+        let no_balance = page.no_balance(&choice.competitors, now);
         let no_clone = estimate.is_some_and(|e| page.typed_clones(e).is_none());
         let line = || div().h(px(1.)).w_full().bg(theme::border());
         let mut card = bench_card().px(px(18.)).py(px(18.)).gap(px(14.));
@@ -694,7 +687,7 @@ impl Hangar {
         let entry = account.competitors.iter().find_map(|id| page.entry(id));
         let known = entry.and_then(|entry| page.agents.account(&entry.harness, entry.account.as_deref())).map(|a| a.label.clone());
         let name = known.or_else(|| account.label.clone()).unwrap_or_else(|| if account.default { tr("bench_agent_default_account") } else { short_account(&account.account) });
-        let state = balance(account, page.account_empty(account, now));
+        let state = balance(account, page.no_balance(&account.competitors, now));
         let (text, color) = match state {
             Balance::Empty => (tr("bench_balance_empty"), theme::danger_text()),
             Balance::Tight => (tr("bench_balance_tight"), theme::warning_text()),
@@ -966,20 +959,7 @@ mod tests {
         assert_eq!(balance(&account(Some(80.), Some(97.)), false), Balance::Tight);
         assert_eq!(balance(&account(Some(49.), Some(58.)), true), Balance::Empty, "a janela de agora acabou, mesmo com semana sobrando");
         assert_eq!(balance(&account(Some(49.), None), false), Balance::Unread, "sem medida anterior não promete que cabe");
-    }
-
-    /// A linha do saldo diz "sem saldo" sem a cota do agente lida: o Começar fica preso do mesmo jeito.
-    #[test]
-    fn an_account_shown_without_balance_holds_the_start() {
-        let mut page = NewRunUi::default();
-        let choice = page.current(Some(&overview())).unwrap_or_default();
-        assert!(!page.no_balance(&choice, 0.));
-        let with = |pct: f64| Estimate { accounts: vec![EstimateAccount { pct_now: Some(pct), reset_ts: Some(500.), ..Default::default() }], ..Default::default() };
-        page.estimate.set(Ok(with(60.)));
-        assert!(!page.no_balance(&choice, 0.));
-        page.estimate.set(Ok(with(100.)));
-        assert!(page.no_balance(&choice, 0.));
-        assert!(!page.no_balance(&choice, 600.), "a semana já renovou");
+        assert_eq!(balance(&account(Some(100.), None), false), Balance::Tight, "uso que não é o da conta do agente avisa, sem prender");
     }
 
     /// Sem a pasta do repositório o Começar espera por ela, e a escrita vai no pedido; a recusa não mostra o erro do sistema.

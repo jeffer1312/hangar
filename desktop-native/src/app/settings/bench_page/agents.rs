@@ -160,14 +160,9 @@ impl AgentsUi {
     /// Conta sem saldo agora: `Some` com a volta, quando ela é conhecida.
     fn empty(&self, account: &AccountChoice, now: f64) -> Option<Option<f64>> { exhausted(self.quota(account)?, now) }
 
-    /// Se a conta em que o agente vai abrir está sem saldo agora; `None` sem a cota dela lida.
-    pub(super) fn known_empty(&self, entry: &CompetitorEntry, now: f64) -> Option<bool> {
-        let account = self.account(&entry.harness, entry.account.as_deref()).filter(|_| entry.engine.is_none())?;
-        let quota = self.quota(account).filter(|quota| quota.is_read())?;
-        Some(exhausted(quota, now).is_some())
+    pub(super) fn entry_empty(&self, entry: &CompetitorEntry, now: f64) -> bool {
+        entry.engine.is_none() && self.account(&entry.harness, entry.account.as_deref()).is_some_and(|a| self.empty(a, now).is_some())
     }
-
-    pub(super) fn entry_empty(&self, entry: &CompetitorEntry, now: f64) -> bool { self.known_empty(entry, now) == Some(true) }
 
     /// O corpo do `competitors/variant`; `hint` é quanto os outros cartões pensam, para o agente novo nascer igual.
     pub(super) fn variant_body(&self, entry: Option<&CompetitorEntry>, change: &Change, hint: Option<&str>) -> Option<Value> {
@@ -579,16 +574,16 @@ mod tests {
         assert_eq!((agy[0].default, agy[1].default, agy[1].value.as_str(), agy[1].quota.as_deref()), (true, false, "/h/.gemini-extra", Some("antigravity:/h/.gemini-extra")));
     }
 
-    /// A cota expirada não responde pela conta: quem decide é a estimativa, que confere a renovação.
+    /// "Sem saldo" vale só pela cota lida da conta em que o agente vai abrir.
     #[test]
-    fn only_a_read_quota_says_whether_the_account_is_empty() {
+    fn only_a_read_quota_says_the_account_is_empty() {
         let mut agents = AgentsUi::default();
         let entry = CompetitorEntry { harness: "claude".into(), account: Some("/h/.claude-b".into()), ..Default::default() };
-        assert_eq!(agents.known_empty(&entry, 0.), None);
+        assert!(!agents.entry_empty(&entry, 0.));
         agents.accounts.entry("claude".into()).or_default().set(Ok(accounts_from("claude", &json!([{"path": "/h/.claude-b", "label": "b"}]))));
-        for (state, pct, known) in [("lida", 100., Some(true)), ("lida", 40., Some(false)), ("expirada", 100., None)] {
+        for (state, pct, empty) in [("lida", 100., true), ("lida", 40., false), ("expirada", 100., false)] {
             agents.quotas.set(Ok(serde_json::from_value(json!([{"id": "claude:/h/.claude-b", "estado": state, "janelas": [{"rotulo": "7d", "pct": pct, "reset_ts": 900.}]}])).unwrap()));
-            assert_eq!(agents.known_empty(&entry, 0.), known, "{state} {pct}");
+            assert_eq!(agents.entry_empty(&entry, 0.), empty, "{state} {pct}");
         }
     }
 
