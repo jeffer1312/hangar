@@ -81,7 +81,9 @@ fn antigravity(rows: &[Value], account: &str, server: &str) -> Result<String, St
     let stripped = trimmed.strip_prefix(hangar_antigravity::paths::ACCOUNT_PREFIX).unwrap_or(trimmed);
     for row in rows {
         let (id, folder) = (row["id"].as_str().unwrap_or_default(), row["pasta"].as_str().unwrap_or_default());
-        if (default && row["padrao"] == true) || id.eq_ignore_ascii_case(trimmed) || id.eq_ignore_ascii_case(stripped) || (!folder.is_empty() && folder == trimmed) {
+        let named = id.eq_ignore_ascii_case(trimmed) || id.eq_ignore_ascii_case(stripped) || (!folder.is_empty() && folder == trimmed);
+        let wanted = if default { row["padrao"] == true } else { named };
+        if wanted {
             return Ok(if row["padrao"] == true { DEFAULT_ID } else { folder }.to_owned());
         }
     }
@@ -132,6 +134,8 @@ mod tests {
             assert_eq!(find(account).as_deref(), Ok("/r/.antigravity-trabalho"), "{account}");
         }
         assert!(pick(&json!({"contas": []}), AgentProvider::Antigravity, "default", "casa").is_err(), "sem a padrão lá, recusa antes do clone");
+        let homonym = json!({"contas": [{"id": "padrao", "padrao": false, "pasta": "/r/.antigravity-padrao"}]});
+        assert!(pick(&homonym, AgentProvider::Antigravity, "padrao", "casa").is_err(), "`padrao` é sempre a conta padrão, nunca a adicional com esse nome");
         let error = find("inexistente").unwrap_err();
         assert!(error.contains("default") && error.contains("trabalho"), "{error}");
     }
