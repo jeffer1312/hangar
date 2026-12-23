@@ -6,6 +6,7 @@ import {
   isHiddenCoordinationEvent,
   isHiddenInternalMessage,
   isInternalCoordReply,
+  midTurn,
   isUpdateCoordReply,
   linkedChildrenForParent,
   needsCoordPrefixBuffer,
@@ -82,6 +83,35 @@ describe('coordination markers and O(1) filter', () => {
     expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: par] oi' }, known)).toBe(false);
     expect(isHiddenCoordinationEvent({ kind: 'assistant_msg', text: 'Entrega final' }, known)).toBe(false);
     expect(isHiddenCoordinationEvent({ kind: 'tool_use', text: 'Read' }, known)).toBe(false);
+  });
+
+  it('takes the text in the middle of an automatic turn out of the conversation', () => {
+    const said = (id: string, kind: 'user_msg' | 'assistant_msg', text: string): ChatEvent => ({ id, kind, text });
+    const ran = (id: string, tool_name: string): ChatEvent => ({ id, kind: 'tool_use', tool_name, tool_use_id: id });
+    const inner = (rest: ChatEvent[], running = false) =>
+      [...midTurn([said('u', 'user_msg', 'Começar'), said('a', 'assistant_msg', 'Abri a filha.'), ...rest], new Set(['f']), running).texts].map((ev) => ev.id);
+    const notice = said('n', 'user_msg', '[de: f] [filha] pronto');
+    const text = said('m', 'assistant_msg', 'Vou conferir.');
+    for (const opener of ['[de: f] [filha] pronto', '[painel: espera] Aviso', 'The acme plugin sent a message: build verde']) {
+      expect(inner([said('n', 'user_msg', opener), text, ran('b', 'Bash'), said('z', 'assistant_msg', 'Tudo certo.')])).toEqual(['m']);
+    }
+    expect(inner([notice, text], true)).toEqual(['m']);
+    expect(inner([notice, text])).toEqual([]);
+    const end = said('z', 'assistant_msg', '[coord-interno] conferido');
+    expect(inner([notice, text, ran('b', 'mcp__hangar__close_session')])).toEqual([]);
+    for (const call of ['mcp__hangar__notify_owner', 'AskUserQuestion', 'ask', 'question']) {
+      expect(inner([notice, text, ran('s', 'ToolSearch'), ran('b', call), end])).toEqual([]);
+    }
+    expect(inner([notice, text, ran('b', 'Bash'), notice, end])).toEqual([text.id]);
+    expect(inner([notice, ran('q', 'AskUserQuestion'), text, ran('b', 'Bash'), end])).toEqual([]);
+    expect(inner([notice, said('p', 'user_msg', 'e aí?'), text, ran('b', 'Bash'), end])).toEqual([]);
+    expect(inner([said('p', 'user_msg', 'confere'), ran('c', 'Read'), notice, text, ran('b', 'Bash'), end])).toEqual([]);
+    expect(inner([notice, said('local-1', 'assistant_msg', 'saída'), ran('b', 'Bash'), end])).toEqual([]);
+
+    const events = [said('a', 'assistant_msg', 'Abri.'), notice, text, ran('b', 'Bash'), end];
+    const internal = (running?: boolean) => buildCoordinationFeed(events, new Set(['f']), running).items.filter((i) => i.kind === 'internal').map((i) => i.text);
+    expect(internal(false)).toEqual(['Vou conferir.', 'conferido']);
+    expect(internal()).toEqual(['conferido']);
   });
 
   it('hides only [coord-interno] when the new coordination is off', () => {

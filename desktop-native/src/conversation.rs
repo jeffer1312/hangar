@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 use crate::{api::dto::ChatEvent, appearance::{ThinkingTools, ToolLook}};
 
 pub mod incremental;
+mod mid_turn;
 
 /// One visible row. Holds indices into `Chat::events`, never the row's own position in the list.
 #[derive(Clone, Debug, PartialEq)]
@@ -343,7 +344,8 @@ impl AgentBatches {
 /// Variante de `build` que também oculta recados diretos sem etiqueta (`[de: <filha>] ...`) de filhas conhecidas.
 pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<usize>, known_children: &HashSet<String>) -> Vec<Item> {
     let (paired, orphans) = pair_results(events);
-    let hidden: Vec<bool> = events.iter().map(|event| hidden_message(event, view, known_children)).collect();
+    let turn = if view.filter_child_chatter { mid_turn::MidTurn::of(events, known_children) } else { Default::default() };
+    let hidden: Vec<bool> = events.iter().enumerate().map(|(i, event)| hidden_message(event, view, known_children) || turn.holds(i, false)).collect();
     let mut batches = AgentBatches::default();
     for (i, event) in events.iter().enumerate() { batches.push(i, event, hidden[i] || dropped_thinking(event, view), orphans.contains(&i)); }
     let held = batches.held(pinned);

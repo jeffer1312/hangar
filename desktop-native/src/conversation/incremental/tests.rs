@@ -459,6 +459,77 @@ fn hidden_messages_keep_the_run_whole_in_every_batch() {
     }
 }
 
+/// Os ids que ficam na conversa com o turno parado. A cada evento, com o turno correndo ou não, a lista é a da montagem inteira.
+fn shown(events: &[ChatEvent]) -> Vec<String> {
+    let children = HashSet::from(["f".to_owned()]);
+    let mut out = Vec::new();
+    for view in views().into_iter().map(|view| view.with_child_filter(true)).chain([View::default().with_child_filter(true)]) {
+        let mut fold = Incremental::default();
+        fold.set_known_children(children.clone());
+        for len in 1..=events.len() {
+            for (stable, running) in [(len - 1, true), (len, false), (len, true)] {
+                fold.set_turn_running(running);
+                let old = fold.items.clone();
+                let delta = fold.update(&events[..len], stable, view);
+                assert_eq!(&old[..delta.from], &fold.items[..delta.from], "prefixo declarado intacto mudou");
+                let mut whole = Incremental::default();
+                whole.set_known_children(children.clone());
+                whole.set_turn_running(running);
+                whole.update(&events[..len], 0, view);
+                assert_eq!(fold.items, whole.items, "{view:?} até {len}, correndo: {running}");
+                if !running { assert_eq!(fold.items, conversation::build_with_children(&events[..len], view, &fold.pinned, &children), "{view:?} até {len}"); }
+            }
+        }
+        fold.set_turn_running(false);
+        fold.update(events, events.len(), view);
+        out = fold.items.iter().map(|item| item.id(events)).collect();
+    }
+    out
+}
+
+fn said(id: &str, kind: &str, text: &str) -> ChatEvent { event(json!({"id":id,"kind":kind,"text":text})) }
+
+fn ran(id: &str, name: &str) -> ChatEvent { event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":name})) }
+
+#[test]
+fn text_in_the_middle_of_an_automatic_turn_leaves_the_conversation() {
+    let start = [said("u", "user_msg", "Começar"), said("a", "assistant_msg", "Abri a filha.")];
+    let with = |rest: Vec<ChatEvent>| shown(&[start.to_vec(), rest].concat()).split_off(2);
+    let text = || said("m", "assistant_msg", "Vou conferir.");
+    let end = || said("z", "assistant_msg", "Tudo certo.");
+    for opener in ["[de: f] [filha] pronto", "[painel: espera] Aviso", "The acme plugin sent a message: build verde"] {
+        assert_eq!(with(vec![said("n", "user_msg", opener), text(), ran("b", "Bash"), end()]), ["b", "z"], "{opener}");
+    }
+    let notice = || said("n", "user_msg", "[de: f] [filha] pronto");
+    let internal = || said("i", "assistant_msg", "[coord-interno] conferido");
+    assert_eq!(with(vec![notice(), ran("c", "Read"), text(), ran("b", "TaskUpdate"), ran("d", "Agent"), internal()]), ["c", "b", "d"]);
+    assert_eq!(with(vec![notice(), text(), ran("b", "mcp__hangar__close_session")]), ["m", "b"], "a última fala do turno nunca some");
+    assert_eq!(with(vec![notice(), text(), ran("b", "Bash"), notice()]), ["m", "b"]);
+    assert_eq!(with(vec![notice(), text(), ran("b", "Bash"), notice(), end()]), ["b", "z"], "outro recado no meio do turno");
+    for call in ["mcp__hangar__notify_owner", "AskUserQuestion", "ask", "question"] {
+        assert_eq!(with(vec![notice(), text(), ran("s", "ToolSearch"), ran("b", call), end()]), ["m", "s", "b", "z"], "{call}: é o contexto do pedido ao dono");
+    }
+    let answered = vec![notice(), ran("q", "AskUserQuestion"), text(), ran("b", "Bash"), end()];
+    assert_eq!(with(answered), ["q", "m", "b", "z"], "depois da pergunta o turno é do dono");
+    assert_eq!(with(vec![notice(), said("p", "user_msg", "e aí?"), text(), ran("b", "Bash"), end()]), ["p", "m", "b", "z"], "o dono escreveu no meio");
+    assert_eq!(with(vec![said("p", "user_msg", "confere"), ran("c", "Read"), notice(), text(), ran("b", "Bash"), end()]), ["p", "c", "m", "b", "z"], "o recado entrou no turno do dono");
+    assert_eq!(with(vec![notice(), said("local-1", "assistant_msg", "saída"), ran("b", "Bash"), end()]), ["local-1", "b", "z"], "comando local do dono");
+}
+
+#[test]
+fn the_last_text_of_an_automatic_turn_waits_until_the_turn_ends() {
+    let events = [said("u", "user_msg", "Começar"), said("a", "assistant_msg", "Abri."), said("n", "user_msg", "[de: f] [filha] pronto"),
+        said("m", "assistant_msg", "Pronto para você."), said("p", "user_msg", "ok")];
+    let view = View::default().with_child_filter(true);
+    let mut fold = Incremental::default();
+    fold.set_turn_running(true);
+    fold.update(&events[..4], 0, view);
+    assert!(fold.is_mid_turn(3) && fold.items.len() == 2);
+    // O recado seguinte chega antes de o estado mudar: a resposta volta assim mesmo.
+    fold.update(&events, 4, view);
+    assert!(!fold.is_mid_turn(3) && fold.items.len() == 4);
+}
+
 #[test]
 fn orphan_never_binds_forward_and_duplicate_row_ids_stay_deduplicated() {
     exercise(vec![
