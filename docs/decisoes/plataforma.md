@@ -83,6 +83,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   evento `bench` ou no `GET runs/{id}` passa por `view.rs::blind`. O HTML do agente sai como texto, com política sem
   rede na frente. Contrato: [formato da bancada](../bench/formato.md#duelo-de-layout-apibenchduels).
   [Motivo](#duelo-de-layout-é-rodada-às-cegas-e-sem-nota-23122026).
+- **O pedido livre é um duelo de um pedido só, e a resposta dele também não diz de quem é.** O resumo sai com
+  `kind: "request"`, sem `running` nem `execs`, e a resposta só chega com todas prontas. O projeto escolhido entra por uma
+  cópia do último commit: nada do que o agente muda volta para a pasta original. Contrato:
+  [formato da bancada](../bench/formato.md#pedido-livre-apibenchrequests).
+  [Motivo](#pedido-livre-é-um-duelo-de-um-pedido-só-23122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -1599,6 +1604,22 @@ quatro agentes criam a mesma página e ele vota em duplas, sem saber quem fez ca
   enquanto cria a dele. O `run.json` grava `isolation: "none"`, como na rodada de testes.
 - **Conta no limite pausa o agente na primeira vez.** Na rodada de testes o limite vira execução sem nota; aqui tiraria a página
   de um dos quatro e metade dos duelos dele, e tentar de novo sozinho na mesma conta não resolve.
+
+## Pedido livre é um duelo de um pedido só (23/12/2026)
+
+O dono pediu para escrever um pedido qualquer, como numa conversa, e receber a resposta de vários agentes, uma vez de cada,
+para escolher por gosto.
+
+- **Reusa o duelo**, e não uma terceira fila: cegueira, pausa, Parar, retomada, política da página e ranking são os mesmos.
+  Muda o que é a resposta (texto ou página) e a escolha (uma entre todas, em vez de duplas).
+- **A escolha vira uma vitória sobre cada uma das outras** no Meu ranking, que já conta por dupla. "Nenhuma serviu" não conta:
+  ela não diz quem foi melhor.
+- **A lista de quem ainda trabalha some do resumo.** No duelo há várias páginas por agente; aqui é uma só, e o nome que sai da
+  lista no instante em que uma letra fica pronta entrega o autor.
+- **A última mensagem só vale de quem terminou.** A de quem parou no limite ou no prazo é o aviso do próprio agente, que
+  apareceria como resposta e ainda diria qual agente é.
+- **Cópia do último commit, e não da pasta como está:** é o que a rodada de testes já sabe copiar e o que isola o projeto. A
+  tela diz que mudança não commitada fica de fora.
 
 ## Ordem de contas escolhida pelo dono (23/12/2026)
 

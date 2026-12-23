@@ -17,7 +17,7 @@ use crate::cases::{self, ReviewError, ReviewRequest, Reviews};
 use crate::draft::{self, DraftUpdate, Drafts, PutError};
 use crate::generate::write::{self as authoring, CaseRequest, CheckPhase, SaveError};
 use crate::driver::{self, Driver, HttpDriver};
-use crate::duel::{self, Refusal};
+use crate::duel::{self, Refusal, request::Uploads};
 use crate::estimate::{self, Estimate};
 use crate::newrun::{self, EstimateRequest};
 use crate::record::{self, RunLock};
@@ -218,8 +218,7 @@ fn forget_copies(root: &Path, run_id: &str, dropped: &[String]) -> Result<(), St
     if dropped.is_empty() || !record::is_duel(&run) {
         return Ok(());
     }
-    let work_root = run["work_root"].as_str().filter(|path| !path.is_empty()).map(PathBuf::from).map_or_else(|| record::work_root(root), Ok)?;
-    let paths = record::RunPaths { root: root.to_owned(), run_id: run_id.to_owned(), work_root };
+    let paths = record::paths_of(root, run_id, &run)?;
     let events = record::read_events(&paths.events_file()).map_err(|error| format!("events.jsonl: {error}"))?;
     for exec in view::planned(&run).iter().filter(|exec| dropped.contains(&exec.competitor) && !events.unclosed.contains_key(&exec.id)) {
         crate::copy::remove_entry(&paths.work_dir(&exec.id)).map_err(|error| error.to_string())?;
@@ -345,7 +344,7 @@ pub struct Finished {
     pub headline: Option<verdict::Headline>,
     /// Por que parou, no texto do servidor.
     pub error: Option<String>,
-    /// `duel` no duelo de layout; nulo na rodada de testes.
+    /// `duel` no duelo de layout, `request` no pedido livre; nulo na rodada de testes.
     pub kind: Option<&'static str>,
     /// Conta os fins deste servidor: a mesma rodada interrompida duas vezes com o mesmo motivo ainda são dois avisos.
     pub serial: u64,
@@ -534,6 +533,8 @@ pub struct Service {
     pricing: OnceLock<Arc<Pricing>>,
     progress_every: Duration,
     launcher: OnceLock<Arc<dyn Launch>>,
+    /// Os arquivos que a pessoa envia ao servidor; sem ligação, o pedido livre não os aceita.
+    uploads: OnceLock<Uploads>,
     /// Começar, continuar, parar, fechar e a subida decidem um de cada vez.
     gate: tokio::sync::Mutex<()>,
     active: Mutex<Option<Active>>,
@@ -602,6 +603,7 @@ impl Service {
             pricing: OnceLock::new(),
             progress_every,
             launcher: OnceLock::new(),
+            uploads: OnceLock::new(),
             gate: tokio::sync::Mutex::new(()),
             active: Mutex::new(None),
             booted: AtomicBool::new(false),
@@ -620,6 +622,16 @@ impl Service {
     pub fn bind_http(&self, base: &str, token: String) -> Result<(), String> {
         self.bind(Arc::new(HttpDriver::new(base, token)?));
         Ok(())
+    }
+
+    /// Liga os arquivos enviados ao servidor, que o pedido livre leva para a cópia.
+    pub fn bind_uploads(&self, open: Uploads) {
+        // Só a primeira ligação vale, como a do driver.
+        let _ = self.uploads.set(open);
+    }
+
+    pub(crate) fn upload(&self, name: &str) -> Result<std::io::Result<std::fs::File>, ServiceError> {
+        self.uploads.get().map(|open| open(name)).ok_or(ServiceError::Unavailable)
     }
 
     /// Sessões simuladas sobre a suíte de `hangar-server bench demo-suite`, sem abrir agente nenhum.
@@ -770,7 +782,7 @@ impl Service {
 
     async fn start_inner(self: Arc<Self>, request: StartRequest) -> Result<String, ServiceError> {
         let request_id = request.request_id.clone();
-        self.reserve(request_id, false, move |me| {
+        self.reserve(request_id, None, move |me| {
             let run = me.new_run(request)?;
             let selection = start::select(&me.root, &run)?;
             if run.holdout && selection.cases.len() < crate::holdout::MIN_CASES {
@@ -787,7 +799,7 @@ impl Service {
 
     /// Reserva a rodada que `select` monta e a põe para andar. `select` lê o disco: roda fora do laço do servidor, e só
     /// quando nenhuma outra anda.
-    pub(crate) async fn reserve<F>(self: Arc<Self>, request_id: String, duel: bool, select: F) -> Result<String, ServiceError>
+    pub(crate) async fn reserve<F>(self: Arc<Self>, request_id: String, kind: Option<&'static str>, select: F) -> Result<String, ServiceError>
     where
         F: FnOnce(&Self) -> Result<(NewRun, Selection, Estimate), ServiceError> + Send + 'static,
     {
@@ -796,7 +808,7 @@ impl Service {
         }
         let _gate = self.gate.lock().await;
         if let Some(run_id) = self.find_request(&request_id) {
-            if view::read_run(&self.root, &run_id).is_ok_and(|run| record::is_duel(&run) != duel) {
+            if view::read_run(&self.root, &run_id).is_ok_and(|run| record::kind_of(&run) != kind) {
                 return Err(ServiceError::RequestTaken { run_id });
             }
             self.rotate_draft(&request_id);
@@ -1122,14 +1134,14 @@ impl Service {
     }
 
     async fn ended(&self, run_id: &str, phase: Phase, error: Option<&str>) -> Finished {
-        let duel = view::read_run(&self.root, run_id).is_ok_and(|run| record::is_duel(&run));
-        let headline = if phase == Phase::Done && !duel { self.headline(run_id).await } else { None };
+        let kind = view::read_run(&self.root, run_id).ok().and_then(|run| record::kind_of(&run));
+        let headline = if phase == Phase::Done && kind.is_none() { self.headline(run_id).await } else { None };
         Finished {
             run_id: run_id.to_owned(),
             state: phase,
             headline,
             error: error.map(str::to_owned),
-            kind: duel.then_some(crate::duel::KIND),
+            kind,
             serial: self.ends.fetch_add(1, Ordering::Relaxed) + 1,
         }
     }
@@ -1353,13 +1365,15 @@ impl Service {
         let pricing = self.pricing();
         let ids = view::run_ids(&self.root);
         let mut runs = Vec::new();
-        let mut duels = Vec::new();
+        let (mut duels, mut requests) = (Vec::new(), Vec::new());
         let mut files = Vec::new();
         for run_id in &ids {
             let saved = read_state(&self.root, run_id);
             if let Ok(loaded) = view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &pricing) {
-                if loaded.summary.kind.is_some() {
-                    duels.push(duel::store::brief(&self.root, &loaded));
+                match loaded.summary.kind {
+                    Some(duel::REQUEST_KIND) => requests.push(duel::request::brief(&self.root, &loaded)),
+                    Some(_) => duels.push(duel::store::brief(&self.root, &loaded)),
+                    None => {}
                 }
                 files.push(loaded.run);
                 runs.push(loaded.summary);
@@ -1372,7 +1386,7 @@ impl Service {
         let interrupted = runs.first().filter(|run| active.is_none() && run.state == Phase::Interrupted).cloned();
         // O duelo tem lista e placar próprios.
         runs.retain(|run| run.kind.is_none());
-        json!({"active": active, "interrupted": interrupted, "runs": runs, "duels": duels, "suites": suites, "available": self.note_available()})
+        json!({"active": active, "interrupted": interrupted, "runs": runs, "duels": duels, "requests": requests, "suites": suites, "available": self.note_available()})
     }
 
     /// `GET runs/{id}`.
@@ -1509,7 +1523,7 @@ impl Service {
     fn fresh_draft(&self) -> Result<draft::Draft, ServiceError> {
         let draft = self.drafts.get().map_err(ServiceError::Io)?;
         let taken: BTreeSet<String> = view::run_ids(&self.root).iter().filter_map(|run_id| read_state(&self.root, run_id)?.request_id).collect();
-        let used: Vec<String> = [draft.request_id.clone(), draft.duel_request_id.clone()].into_iter().filter(|id| taken.contains(id)).collect();
+        let used: Vec<String> = [draft.request_id.clone(), draft.duel_request_id.clone(), draft.ask_request_id.clone()].into_iter().filter(|id| taken.contains(id)).collect();
         if used.is_empty() {
             return Ok(draft);
         }
@@ -2813,9 +2827,9 @@ mod tests {
         let draft = service.draft().unwrap();
         assert!(!service.available(), "abrir a Nova rodada grava o rascunho, mas ainda não é uso");
         let revision = draft["revision"].as_u64().unwrap();
-        service.put_draft(DraftUpdate { expected_revision: revision, new_run: Some(json!({"suite": ""})), case: None, new_duel: None }).unwrap();
+        service.put_draft(DraftUpdate { expected_revision: revision, new_run: Some(json!({"suite": ""})), case: None, new_duel: None, new_request: None }).unwrap();
         assert!(!feed.has_changed().unwrap(), "suíte vazia não conta");
-        service.put_draft(DraftUpdate { expected_revision: revision + 1, new_run: None, case: Some(json!({"suite": "/suites/demo"})), new_duel: None }).unwrap();
+        service.put_draft(DraftUpdate { expected_revision: revision + 1, new_run: None, case: Some(json!({"suite": "/suites/demo"})), new_duel: None, new_request: None }).unwrap();
         assert!(feed.has_changed().unwrap(), "o rascunho com suíte republica o evento");
         assert_eq!(feed.borrow_and_update().event["available"], true);
         assert_eq!(fresh().overview()["available"], true, "outro servidor na mesma pasta lê o mesmo");

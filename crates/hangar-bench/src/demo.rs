@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::driver::{Closed, Driver, DriverError, Opened, Row};
-use crate::duel::asks;
+use crate::duel::{asks, page};
 
 /// Casos da suíte: id, categoria, título e quantos dos quatro testes novos cada competidor resolve (`None`: a sessão
 /// cai sem nota).
@@ -57,12 +57,20 @@ struct Session {
     done: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Page,
+    Text,
+}
+
 pub(crate) struct DemoDriver {
     sessions: Mutex<BTreeMap<String, Session>>,
     transcripts: PathBuf,
     pace: Duration,
     /// Aberturas que ainda vão ser recusadas.
     refusals: Mutex<u32>,
+    /// Como cada sessão de pedido livre responde.
+    answers: Mutex<BTreeMap<String, Answer>>,
 }
 
 impl DemoDriver {
@@ -73,7 +81,11 @@ impl DemoDriver {
     }
 
     pub(crate) fn with_pace(transcripts: PathBuf, pace: Duration) -> Self {
-        Self { sessions: Mutex::new(BTreeMap::new()), transcripts, pace, refusals: Mutex::new(REFUSALS) }
+        Self { sessions: Mutex::new(BTreeMap::new()), transcripts, pace, refusals: Mutex::new(REFUSALS), answers: Mutex::default() }
+    }
+
+    fn answers(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Answer>> {
+        self.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn sessions(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Session>> {
@@ -98,6 +110,12 @@ fn exec_of(case: &str, competitor: &str) -> (usize, usize) {
 fn duel_side(competitor: &str) -> usize {
     let known = DUEL_COMPETITORS.iter().position(|entry| entry.0 == competitor);
     known.unwrap_or_else(|| competitor.bytes().map(usize::from).sum::<usize>() % LOOKS.len())
+}
+
+/// A resposta em texto da demonstração, uma por agente.
+fn told(side: usize) -> String {
+    let tone = ["direto", "acolhedor", "detalhado", "bem-humorado"][side % 4];
+    format!("## Uma sugestão em tom {tone}\n\nResposta inventada da demonstração, para comparar com as outras.\n\n- Primeiro ponto\n- Segundo ponto\n- **Terceiro ponto**, com destaque\n")
 }
 
 /// O `index.html` que a sessão entrega no fim; nulo na rodada de testes e no lado que não entrega.
@@ -180,6 +198,10 @@ impl Driver for DemoDriver {
         let jsonl = self.transcripts.join(format!("{name}.jsonl"));
         transcript(&jsonl, model, solved.unwrap_or(1)).map_err(|error| DriverError::Unknown(error.to_string()))?;
         let jsonl = jsonl.to_string_lossy().into_owned();
+        // Só o enunciado do pedido livre fala do arquivo da resposta; os agentes alternam entre página e texto.
+        if body["initial_prompt"].as_str().is_some_and(|prompt| prompt.contains(page::ANSWER)) {
+            self.answers().insert(name.clone(), if duel_side(&competitor) % 2 == 0 { Answer::Page } else { Answer::Text });
+        }
         self.sessions().insert(
             name.clone(),
             Session { cwd, opened: Instant::now(), delay: self.pace * steps, solved, case_index, jsonl: jsonl.clone(), done: false },
@@ -203,8 +225,10 @@ impl Driver for DemoDriver {
                         for test in 1..=solved {
                             let _ = std::fs::write(session.cwd.join(format!("pedido_{case}_{test}.txt")), "ok\n");
                         }
-                        if let Some(page) = delivered(&session.cwd) {
-                            let _ = std::fs::write(session.cwd.join("index.html"), page);
+                        let answer = self.answers().get(name).copied();
+                        let file = if answer.is_some() { page::ANSWER } else { page::PAGE };
+                        if let Some(page) = delivered(&session.cwd).filter(|_| answer != Some(Answer::Text)) {
+                            let _ = std::fs::write(session.cwd.join(file), page);
                         }
                         session.done = true;
                     }
@@ -217,8 +241,11 @@ impl Driver for DemoDriver {
         Ok(rows)
     }
 
-    async fn history(&self, _name: &str) -> Result<Vec<Value>, DriverError> {
-        Ok(vec![json!({"kind": "user_msg", "text": "faça o caso"}), json!({"kind": "assistant_msg", "text": "Pronto: gravei os arquivos do pedido."})])
+    async fn history(&self, name: &str) -> Result<Vec<Value>, DriverError> {
+        let texts = self.answers().get(name) == Some(&Answer::Text);
+        let side = self.sessions().get(name).filter(|_| texts).map(|session| duel_side(&names_of(&session.cwd).1));
+        let reply = side.map_or_else(|| "Pronto: gravei os arquivos do pedido.".to_owned(), told);
+        Ok(vec![json!({"kind": "user_msg", "text": "faça o caso"}), json!({"kind": "assistant_msg", "text": reply})])
     }
 
     async fn close(&self, name: &str) -> Closed {

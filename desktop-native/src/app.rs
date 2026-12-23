@@ -13070,7 +13070,7 @@ impl Render for Hangar {
                 this.apply_appearance(next, true, cx);
                 this.recents_sessions_changed(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| match this.assistant_dictation_field() {
+            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| match this.assistant_dictation_field().or_else(|| this.bench_ask_field()) {
                 Some(field) => this.toggle_field_dictation(field, window, cx),
                 None => this.toggle_dictation(window, cx),
             }))

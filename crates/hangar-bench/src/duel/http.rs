@@ -1,4 +1,4 @@
-//! As rotas do duelo (`/api/bench/duels`), chamadas pelo `http.rs` da bancada depois de conferir o dono.
+//! As rotas do duelo (`/api/bench/duels`) e do pedido livre (`/api/bench/requests`), chamadas pelo `http.rs` da bancada depois de conferir o dono.
 use std::sync::Arc;
 
 use axum::extract::Request;
@@ -10,7 +10,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::asks::{self, OWN_MAX_CHARS};
-use super::ballot::Choice;
+use super::ballot::{Choice, Favorite};
+use super::request::FreeRequest;
 use super::{DuelRequest, Refusal, ranking, shot};
 use crate::http::{body, error, on_disk, query_param, read};
 use crate::service::Service;
@@ -73,8 +74,9 @@ pub(crate) async fn reply(service: &Arc<Service>, method: Method, segments: &[&s
             read(service, move |service| service.duel_restart(&run_id, restart.revision)).await
         }
         (Method::GET, [run_id, "pages", page_id]) => {
+            let raw = query_param(request.uri().query(), "raw").as_deref() == Some("1");
             let (service, run_id, page_id) = (service.clone(), (*run_id).to_owned(), (*page_id).to_owned());
-            match on_disk(move || service.duel_html(&run_id, &page_id)).await {
+            match on_disk(move || service.duel_html(&run_id, &page_id, raw)).await {
                 Ok(html) => page_reply(html),
                 Err(failure) => error(&failure),
             }
@@ -88,6 +90,50 @@ pub(crate) async fn reply(service: &Arc<Service>, method: Method, segments: &[&s
             }
         }
         (_, [] | [_] | [_, "votes" | "pages", _] | [_, "reveal" | "restart"] | [_, "pages", _, "shot"]) => {
+            detail(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "método não aceito nesta rota", json!({}))
+        }
+        _ => detail(StatusCode::NOT_FOUND, "not_found", "rota desconhecida", json!({})),
+    }
+}
+
+/// `segments`: o caminho depois de `requests`. As páginas saem pelas rotas do duelo.
+pub(crate) async fn requests(service: &Arc<Service>, method: Method, segments: &[&str], request: Request) -> Response {
+    match (method, segments) {
+        (Method::POST, []) => {
+            let body: FreeRequest = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            match service.start_request(body).await {
+                Ok(run_id) => json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
+                Err(failure) => error(&failure),
+            }
+        }
+        (Method::GET, [run_id]) => {
+            let run_id = (*run_id).to_owned();
+            read(service, move |service| service.request(&run_id)).await
+        }
+        (Method::POST, [run_id, "pick"]) => {
+            let favorite: Favorite = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let run_id = (*run_id).to_owned();
+            read(service, move |service| service.request_pick(&run_id, favorite)).await
+        }
+        (Method::POST, [run_id, "restart"]) => {
+            let restart: RestartRequest = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let run_id = (*run_id).to_owned();
+            read(service, move |service| service.request_restart(&run_id, restart.revision)).await
+        }
+        (Method::GET, [run_id, "answers", answer, "chat"]) => {
+            let (run_id, answer) = ((*run_id).to_owned(), (*answer).to_owned());
+            read(service, move |service| service.request_chat(&run_id, &answer)).await
+        }
+        (_, [] | [_] | [_, "pick" | "restart"] | [_, "answers", _, "chat"]) => {
             detail(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "método não aceito nesta rota", json!({}))
         }
         _ => detail(StatusCode::NOT_FOUND, "not_found", "rota desconhecida", json!({})),
@@ -224,6 +270,29 @@ mod tests {
         let restart = json!({"revision": revealed["revision"]}).to_string();
         let (status, again) = ask(&service, Method::POST, &["r1", "restart"], &restart).await;
         assert_eq!((status, &again["stage"], &again["voted"], &again["again"]), (StatusCode::OK, &json!("voting"), &json!(0), &json!(true)));
+    }
+
+    #[tokio::test]
+    async fn the_request_routes_refuse_what_they_do_not_know() {
+        let disk = Disk::new();
+        disk.duel("r1", 1.0, "done", &["duel-sales"], &secret_agents(), &[]);
+        let service = disk.service();
+        let cases: [(Method, &[&str], &str, u16, &str); 8] = [
+            (Method::POST, &[], r#"{"request_id": "r", "competitors": ["a", "b"], "text": "oi"}"#, 503, "bench_unavailable"),
+            (Method::POST, &[], r#"{"request_id": "r"}"#, 400, "bench_invalid_request"),
+            (Method::GET, &["r1"], "", 404, "bench_run_not_found"),
+            (Method::POST, &["r1", "pick"], r#"{"choice": "tie"}"#, 404, "bench_run_not_found"),
+            (Method::POST, &["r1", "pick"], r#"{"choice": "answer"}"#, 400, "bench_invalid_request"),
+            (Method::POST, &["r1", "restart"], "{}", 400, "bench_invalid_request"),
+            (Method::GET, &["r1", "pick"], "", 405, "method_not_allowed"),
+            (Method::GET, &["r1", "answers", "pg", "nada"], "", 404, "not_found"),
+        ];
+        for (method, segments, text, status, code) in cases {
+            let response = requests(&service, method, segments, Request::builder().body(Body::from(text.to_owned())).unwrap()).await;
+            assert_eq!(response.status().as_u16(), status, "{segments:?} {text}");
+            let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+            assert_eq!(body["detail"]["code"], code, "{segments:?} {text}");
+        }
     }
 
     /// O HTML do agente sai como texto isolado, e o print guardado sai como imagem.

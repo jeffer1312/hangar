@@ -1,6 +1,7 @@
 //! Começo e retomada de uma rodada sem runtime próprio nem sinal do processo: a CLI e o servidor passam
 //! pelo mesmo caminho, cada um com o driver e o cancelamento dele.
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -47,6 +48,8 @@ pub(crate) struct Selection {
     pub repos: Vec<(String, PathBuf)>,
     /// Os pedidos do duelo de layout; `None` na rodada de testes. Com eles, a pasta da suíte é a da própria rodada.
     pub duel: Option<Vec<Ask>>,
+    /// Os arquivos do pedido livre, já abertos, com o nome que ganham na rodada.
+    pub files: Vec<(String, Arc<File>)>,
 }
 
 /// Como a rodada roda: ritmo da espera, tabela de preços e se a máquina é conferida (versões dos CLIs e envelope
@@ -228,7 +231,7 @@ pub(crate) fn select(root: &Path, run: &NewRun) -> Result<Selection, Refusal> {
             Refusal::Clone(format!("a pasta do repositório {name:?} não tem o commit de alguma tarefa (falta um git fetch?): {} ({reason})", clone.display()))
         })?;
     }
-    Ok(Selection { suite, cases, competitors, repos, duel: None })
+    Ok(Selection { suite, cases, competitors, repos, duel: None, files: Vec::new() })
 }
 
 /// O custo previsto pela história da bancada.
@@ -255,6 +258,13 @@ pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &
     if selection.duel.is_some() {
         selection.suite.dir = paths.run_dir();
     }
+    if let Err(error) = keep_files(&paths.files_dir(), &selection.files) {
+        drop(lock);
+        if let Err(removed) = std::fs::remove_dir_all(paths.run_dir()) {
+            eprintln!("hangar-server bench: {}: {removed}", paths.run_dir().display());
+        }
+        return Err(error);
+    }
     let run_file = RunFile {
         format: FORMAT,
         run_id,
@@ -280,6 +290,19 @@ pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &
     };
     run_file.write(&paths.run_file()).map_err(|error| format!("{}: {error}", paths.run_file().display()))?;
     Ok(Allocated { paths, lock, run_file })
+}
+
+/// A rodada guarda os arquivos dela: o original do envio some com o tempo, e a retomada ainda precisa deles.
+fn keep_files(dir: &Path, files: &[(String, Arc<File>)]) -> Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for (name, file) in files {
+        let path = dir.join(name);
+        File::create(&path).and_then(|mut kept| std::io::copy(&mut &**file, &mut kept)).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// O envelope quando a máquina não é conferida.
@@ -357,7 +380,15 @@ pub(crate) async fn resume<D: Driver>(
     let work_root = saved.work_root.clone().map_or_else(|| record::work_root(&root), Ok).map_err(|message| format!("raiz das cópias: {message}"))?;
     let paths = RunPaths { root, run_id: run_id.to_owned(), work_root };
     let (suite, cases, repos) = if let Some(asks) = &saved.duel {
-        (duel::suite_in(paths.run_dir()), asks.iter().map(asks::case_of).collect(), Vec::new())
+        let cases: Vec<Case> = asks.iter().map(asks::case_of).collect();
+        // Só o pedido livre num projeto tem repositório.
+        let repos = if saved.repos.is_empty() {
+            Vec::new()
+        } else {
+            let (saved, wanted) = (saved.repos.clone(), cases.clone());
+            tokio::task::spawn_blocking(move || resolve_repos(&saved, &wanted)).await.map_err(|error| error.to_string())??
+        };
+        (duel::suite_in(paths.run_dir()), cases, repos)
     } else {
         let suite = Suite::load(&saved.suite_path).map_err(|error| error.to_string())?;
         let cases = load_cases(&suite, &saved.cases)?;

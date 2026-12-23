@@ -1,4 +1,5 @@
-//! A página que o agente deixou na cópia: conferida e guardada com o registro, porque a cópia sai no fim da execução.
+//! A página que o agente deixou na cópia: conferida e guardada com o registro, porque a cópia sai no fim da execução. No
+//! pedido livre, sem página, vale a última mensagem.
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::Path;
@@ -6,29 +7,60 @@ use std::path::Path;
 use hangar_pages::theme::MEMORY_STORAGE;
 use serde_json::json;
 
+use super::asks::Ask;
 use crate::copy::io_error;
 use crate::error::ExecError;
 use crate::record::{self, Artifact, graded};
 
 /// O arquivo pedido ao agente, na raiz da cópia.
-const PAGE: &str = "index.html";
+pub(crate) const PAGE: &str = "index.html";
+/// A página que o pedido livre pode ter no lugar do texto.
+pub(crate) const ANSWER: &str = "resposta.html";
 /// O nome dela na pasta da execução.
 pub(crate) const PAGE_FILE: &str = "page.html";
+/// A última mensagem, na pasta da execução.
+pub(crate) const REPLY_FILE: &str = "reply.md";
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
+
+/// O que se espera do agente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    Page,
+    /// Uma página ou, sem ela, texto.
+    Answer,
+}
+
+impl Wanted {
+    pub(crate) fn of(ask: &Ask) -> Self {
+        if ask.request.is_some() { Self::Answer } else { Self::Page }
+    }
+
+    const fn page(self) -> &'static str {
+        match self {
+            Self::Page => PAGE,
+            Self::Answer => ANSWER,
+        }
+    }
+}
 
 /// Por que a página não entra na votação.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PageError {
     #[error("o agente não deixou um {} na raiz da pasta", PAGE)]
     Missing,
-    #[error("{} não é um arquivo comum (é uma pasta ou um atalho)", PAGE)]
+    #[error("a página não é um arquivo comum (é uma pasta ou um atalho)")]
     NotFile,
-    #[error("{} passa de {} MiB", PAGE, MAX_BYTES / 1024 / 1024)]
+    #[error("a página passa de {} MiB", MAX_BYTES / 1024 / 1024)]
     TooLarge,
-    #[error("{} não é uma página HTML em UTF-8", PAGE)]
+    #[error("a página não é HTML em UTF-8")]
     NotHtml,
+    #[error("o agente terminou sem resposta")]
+    NoAnswer,
+    /// O histórico da sessão não se leu, e a sessão já fechou: tentar de novo não traria a mensagem.
+    #[error("a última mensagem do agente não se leu")]
+    Unread,
     /// O agente ainda pode escrever na cópia: a página lida agora não seria a final.
     #[error("a sessão não fechou com certeza; a página espera o fim da rodada")]
     Unclosed,
@@ -43,19 +75,20 @@ impl PageError {
     pub(crate) fn outcome<'a>(&self, end: &'a str) -> (&'a str, Option<&'static str>) {
         let reason = match self {
             Self::Unclosed => return ("page_error", Some("session_not_closed")),
-            Self::Io(_) => return ("setup_error", None),
+            Self::Io(_) | Self::Unread => return ("setup_error", None),
             Self::Missing => "page_missing",
             Self::NotFile => "page_not_file",
             Self::TooLarge => "page_too_large",
             Self::NotHtml => "page_not_html",
+            Self::NoAnswer => "answer_missing",
         };
         if graded(end) { ("page_error", Some(reason)) } else { (end, None) }
     }
 }
 
 /// Se o agente deixou algo no lugar da página; se serve, quem diz é [`collect`].
-pub(crate) fn left(copy: &Path) -> bool {
-    std::fs::symlink_metadata(copy.join(PAGE)).is_ok()
+pub(crate) fn left(copy: &Path, wanted: Wanted) -> bool {
+    std::fs::symlink_metadata(copy.join(wanted.page())).is_ok()
 }
 
 /// Se o registro ainda espera a página, que só existe na cópia. Bloqueia.
@@ -69,7 +102,7 @@ pub(crate) fn waits(exec_dir: &Path) -> bool {
 /// # Errors
 ///
 /// `record.json` que não lê ou não grava, ou a cópia que não lê.
-pub(crate) fn collect_late(copy: &Path, exec_dir: &Path) -> Result<(), String> {
+pub(crate) fn collect_late(copy: &Path, exec_dir: &Path, wanted: Wanted) -> Result<(), String> {
     let path = exec_dir.join("record.json");
     // A rodada interrompida antes do registro: a retomada refaz a execução.
     if !path.is_file() {
@@ -77,7 +110,7 @@ pub(crate) fn collect_late(copy: &Path, exec_dir: &Path) -> Result<(), String> {
     }
     let mut saved = record::read_run_value(&path)?;
     let Some(end) = saved["pending_status"].as_str().map(str::to_owned) else { return Ok(()) };
-    let (status, reason, artifact) = match collect(copy, exec_dir) {
+    let (status, reason, artifact) = match collect(copy, exec_dir, wanted, &end) {
         Ok(artifact) => (end.as_str(), None, Some(artifact)),
         // O registro continua dizendo que a sessão não fechou: não ler a cópia não é culpa do agente.
         Err(PageError::Io(error)) => return Err(error.to_string()),
@@ -98,15 +131,47 @@ pub(crate) fn collect_late(copy: &Path, exec_dir: &Path) -> Result<(), String> {
     hangar_core::fs::atomic_write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Copia o `index.html` de `copy` para `exec_dir`. Bloqueia; a sessão do agente já precisa ter fechado.
+/// Guarda em `exec_dir` o que o agente entregou em `copy`. `end`: o status de como ele terminou. Bloqueia; a sessão do
+/// agente já precisa ter fechado.
 ///
 /// # Errors
 ///
-/// O motivo de a página não servir, ou a leitura ou gravação que falhou.
-pub(crate) fn collect(copy: &Path, exec_dir: &Path) -> Result<Artifact, PageError> {
+/// O motivo de a entrega não servir, ou a leitura ou gravação que falhou.
+pub(crate) fn collect(copy: &Path, exec_dir: &Path, wanted: Wanted, end: &str) -> Result<Artifact, PageError> {
+    match collect_page(copy, exec_dir, wanted.page()) {
+        // Quem parou no meio deixou uma mensagem de andamento ou o aviso do limite, não a resposta.
+        Err(PageError::Missing) if wanted == Wanted::Answer => if end == "ok" { collect_reply(copy, exec_dir) } else { Err(PageError::NoAnswer) },
+        collected => collected,
+    }
+}
+
+/// A última mensagem, que a execução já gravou, sem o caminho da cópia: a pasta leva o nome do agente.
+fn collect_reply(copy: &Path, exec_dir: &Path) -> Result<Artifact, PageError> {
+    let path = exec_dir.join(REPLY_FILE);
+    let mut text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(PageError::Unread),
+        Err(source) => return Err(io_error(&path, source).into()),
+    };
+    for dir in [Some(copy.to_owned()), std::fs::canonicalize(copy).ok().map(hangar_core::fs::without_verbatim)].into_iter().flatten() {
+        let dir = dir.to_string_lossy();
+        for separator in ['/', '\\'] {
+            text = text.replace(&format!("{dir}{separator}"), "");
+        }
+        text = text.replace(&*dir, ".");
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(PageError::NoAnswer);
+    }
+    hangar_core::fs::atomic_write(&path, text.as_bytes()).map_err(|source| io_error(&path, source))?;
+    Ok(Artifact { kind: "text", file: REPLY_FILE, bytes: text.len() as u64 })
+}
+
+fn collect_page(copy: &Path, exec_dir: &Path, name: &str) -> Result<Artifact, PageError> {
     // Disco desmontado ou cópia apagada por fora: não é o agente que deixou de entregar.
     std::fs::metadata(copy).map_err(|source| io_error(copy, source))?;
-    let path = copy.join(PAGE);
+    let path = copy.join(name);
     let mut bytes = Vec::new();
     open_regular(&path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|source| io_error(&path, source))?;
     let size = bytes.len() as u64;
@@ -170,7 +235,7 @@ mod tests {
     use super::*;
 
     fn reason(copy: &Path, exec_dir: &Path) -> &'static str {
-        let error = collect(copy, exec_dir).unwrap_err();
+        let error = collect(copy, exec_dir, Wanted::Page, "ok").unwrap_err();
         assert!(!exec_dir.join(PAGE_FILE).exists(), "nada fica guardado");
         assert_eq!(error.outcome("agent_error"), ("agent_error", None), "o fim anormal vence o motivo da página");
         let (status, reason) = error.outcome("ok");
@@ -206,9 +271,37 @@ mod tests {
 
         large.pop();
         std::fs::write(&page, &large).unwrap();
-        let artifact = collect(&copy, &exec_dir).unwrap();
+        let artifact = collect(&copy, &exec_dir, Wanted::Page, "ok").unwrap();
         assert_eq!((artifact.file, artifact.bytes), (PAGE_FILE, MAX_BYTES), "o tamanho do limite ainda entra");
         assert_eq!(std::fs::read(exec_dir.join(PAGE_FILE)).unwrap(), large);
+    }
+
+    /// A página vence o texto; sem ela, vale a mensagem de quem terminou, sem dizer de que pasta veio.
+    #[test]
+    fn a_free_answer_is_the_page_or_the_last_message_of_who_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let (copy, exec_dir) = (dir.path().join("duel-own__segredo").join("agent"), dir.path().join("exec"));
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        let answer = |end: &str| collect(&copy, &exec_dir, Wanted::Answer, end);
+        let outcome = |end: &str| answer(end).unwrap_err().outcome(end).1;
+        assert_eq!(answer("ok").unwrap_err().outcome("ok"), ("setup_error", None), "a mensagem que não se leu não é culpa do agente");
+        std::fs::write(copy.join(PAGE), "<!doctype html>").unwrap();
+        std::fs::write(exec_dir.join(REPLY_FILE), " \n").unwrap();
+        assert_eq!((outcome("ok"), outcome("timeout")), (Some("answer_missing"), Some("answer_missing")), "outro arquivo não é a resposta");
+
+        let told = format!("Criei {}/notas.md em {}.\n", copy.display(), copy.display());
+        std::fs::write(exec_dir.join(REPLY_FILE), told).unwrap();
+        assert_eq!(outcome("timeout"), Some("answer_missing"));
+        let kept = answer("ok").unwrap();
+        assert_eq!((kept.kind, kept.file), ("text", REPLY_FILE));
+        assert_eq!(std::fs::read_to_string(exec_dir.join(REPLY_FILE)).unwrap(), "Criei notas.md em ..");
+        assert!(!left(&copy, Wanted::Answer));
+
+        std::fs::write(copy.join(ANSWER), "<!doctype html><p>oi</p>").unwrap();
+        assert!(left(&copy, Wanted::Answer));
+        let kept = answer("timeout").unwrap();
+        assert_eq!((kept.kind, kept.file), ("page", PAGE_FILE));
     }
 
     #[test]
@@ -233,24 +326,24 @@ mod tests {
         let path = exec_dir.join("record.json");
         let pending = json!({"status": "page_error", "invalid_reason": "session_not_closed", "pending_status": "timeout"});
         std::fs::write(&path, pending.to_string()).unwrap();
-        assert!(collect_late(&dir.path().join("sumiu"), &exec_dir).is_err());
+        assert!(collect_late(&dir.path().join("sumiu"), &exec_dir, Wanted::Page).is_err());
         assert!(waits(&exec_dir), "a cópia que não está lá não vira página que o agente não fez");
-        collect_late(&copy, &exec_dir).unwrap();
+        collect_late(&copy, &exec_dir, Wanted::Page).unwrap();
         assert_eq!(record::read_run_value(&path).unwrap(), json!({"status": "page_error", "invalid_reason": "page_missing"}));
 
         std::fs::write(&path, pending.to_string()).unwrap();
         std::fs::write(copy.join(PAGE), "<!doctype html><p>oi</p>").unwrap();
         // Uma pasta no lugar do arquivo faz a gravação falhar em qualquer sistema.
         std::fs::create_dir_all(exec_dir.join(PAGE_FILE).join("ocupada")).unwrap();
-        assert!(collect_late(&copy, &exec_dir).is_err());
+        assert!(collect_late(&copy, &exec_dir, Wanted::Page).is_err());
         assert!(waits(&exec_dir), "a falha ao guardar não tira a página da espera");
         std::fs::remove_dir_all(exec_dir.join(PAGE_FILE)).unwrap();
-        collect_late(&copy, &exec_dir).unwrap();
+        collect_late(&copy, &exec_dir, Wanted::Page).unwrap();
         assert!(!waits(&exec_dir));
         let saved = record::read_run_value(&path).unwrap();
         assert_eq!((&saved["status"], &saved["invalid_reason"], &saved["artifact"]["file"]), (&json!("timeout"), &json!(null), &json!(PAGE_FILE)));
         std::fs::remove_file(copy.join(PAGE)).unwrap();
-        collect_late(&copy, &exec_dir).unwrap();
+        collect_late(&copy, &exec_dir, Wanted::Page).unwrap();
         assert_eq!(record::read_run_value(&path).unwrap(), saved, "a segunda passada não mexe");
     }
 }

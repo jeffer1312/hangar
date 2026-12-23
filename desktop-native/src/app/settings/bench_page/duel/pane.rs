@@ -16,7 +16,7 @@ const RING: f32 = 2.;
 const HTML_SECONDS: u64 = 60;
 /// O servidor pode ter uma fila de imagens na frente.
 pub(super) const SHOT_SECONDS: u64 = 90;
-/// Altura da área da página.
+/// Altura da área da página na votação em duplas.
 pub(super) const PAGE_HEIGHT: f32 = 560.;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,7 +31,7 @@ pub(super) type Pages = Rc<RefCell<HashMap<String, Rc<str>>>>;
 // No macOS não há motor: janela, HTML, aperto e volta do foco só servem à página viva.
 /// De onde vem a página e para quem o foco volta no Esc.
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
-pub(super) struct Source { pub api: Api, pub runtime: Arc<Runtime>, pub window: AnyWindowHandle, pub run: String, pub page: String, pub pages: Pages, pub label: String, pub live: bool, pub phone: bool, pub back: FocusHandle }
+pub(super) struct Source { pub api: Api, pub runtime: Arc<Runtime>, pub window: AnyWindowHandle, pub run: String, pub page: String, pub pages: Pages, pub label: String, pub live: bool, pub phone: bool, pub height: f32, pub back: FocusHandle }
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(super) struct Pane {
@@ -95,6 +95,12 @@ impl Pane {
         self.source.phone = phone;
         // A viva só muda de largura; a imagem é tirada de novo na outra.
         if !self.source.live { self.fetch_shot(cx); }
+        cx.notify();
+    }
+
+    pub(super) fn set_height(&mut self, height: f32, cx: &mut Context<Self>) {
+        if self.source.height == height { return; }
+        self.source.height = height;
         cx.notify();
     }
 
@@ -318,7 +324,7 @@ impl Render for Pane {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, _| this.pointer(Pointer::Up, event.position, 0, &event.modifiers)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, _| this.pointer(Pointer::Up, event.position, 0, &event.modifiers)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| this.pointer(Pointer::Move, event.position, 0, &event.modifiers)));
-        div().relative().w_full().h(px(PAGE_HEIGHT)).flex().justify_center().bg(theme::page_backdrop()).child(page)
+        div().relative().w_full().h(px(self.source.height)).flex().justify_center().bg(theme::page_backdrop()).child(page)
     }
 }
 

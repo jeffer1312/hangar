@@ -11,7 +11,7 @@ const POLL: Duration = Duration::from_secs(3);
 const EVENTS: usize = 300;
 /// Mensagens e grupos de ferramentas desenhados: os mais novos.
 const SHOWN: usize = 60;
-const ASIDE_WIDTH: f32 = 520.;
+pub(super) const ASIDE_WIDTH: f32 = 520.;
 
 #[derive(Default)]
 pub(in crate::app) struct ChatUi {
@@ -89,8 +89,9 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Esc com a conversa ou a tarefa aberta ao lado: fecha só ela, a página fica.
+    /// Esc ditando o pedido cancela a gravação; com a conversa ou a tarefa aberta ao lado, fecha só ela. A página fica.
     pub(in crate::app) fn bench_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(field) = self.bench_ask_field() && self.cancel_field_dictation(&field, cx) { return true; }
         let server = self.active_key();
         if !self.bench_page_open() || !self.settings_ui.bench.close_side(&server) { return false; }
         cx.notify();
@@ -218,7 +219,7 @@ impl Hangar {
 }
 
 /// "Leu 2 arquivos · rodou 1 comando", com o que ainda corre ou falhou.
-fn tools_line(events: &[ChatEvent], tools: &[Tool]) -> Div {
+pub(super) fn tools_line(events: &[ChatEvent], tools: &[Tool]) -> Div {
     let running = tools.iter().any(|t| t.result.is_none());
     let failed = tools.iter().filter(|t| t.result.is_some_and(|ix| events[ix].is_error == Some(true))).count();
     let icon = if running { chrome::Spinner::new(SharedString::from(format!("bench-chat-tools-{}", tools[0].call)), IconName::LoaderCircle, px(13.), theme::muted()).into_any_element() }

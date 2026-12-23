@@ -6,7 +6,8 @@ use super::vote::failed_notice;
 const THUMB: f32 = 236.;
 
 /// Por que uma página não saiu, em palavras; motivo que este app não conhece sai como veio.
-const REASONS: [(&str, &str); 9] = [
+const REASONS: [(&str, &str); 10] = [
+    ("answer_missing", "bench_duel_reason_answer"),
     ("page_missing", "bench_duel_reason_missing"),
     ("page_not_file", "bench_duel_reason_not_file"),
     ("page_too_large", "bench_duel_reason_too_large"),
@@ -18,7 +19,7 @@ const REASONS: [(&str, &str); 9] = [
     ("invalid", "bench_duel_reason_invalid"),
 ];
 
-fn reason(code: &str) -> String {
+pub(super) fn reason(code: &str) -> String {
     match REASONS.iter().find(|(known, _)| *known == code) {
         Some((_, key)) => tr(key),
         None if code.trim().is_empty() => tr("bench_duel_reason_invalid"),

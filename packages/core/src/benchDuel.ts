@@ -44,11 +44,15 @@ export interface BenchDuelRanking { rows: BenchDuelRankingRow[]; votes: number; 
 const CHOICES = ['a', 'b', 'tie'] as const;
 const vote = (v: unknown): BenchDuelChoice | null => (CHOICES.includes(v as BenchDuelChoice) ? (v as BenchDuelChoice) : null);
 
+export function readDuelCompetitor(v: unknown): BenchDuelCompetitor {
+  const c = obj(v);
+  return { id: str(c.id), name: str(c.name) || str(c.id), harness: str(c.harness), engine: str(c.engine) || null, model: str(c.model), effort: str(c.effort) || null };
+}
+
 function result(o: Record<string, unknown>): BenchDuelResult {
-  const c = obj(o.competitor);
   const pages = list(o.pages, (p) => ({ ask: str(p.ask), page: str(p.page) })).filter((p) => p.page);
   return {
-    competitor: { id: str(c.id), name: str(c.name) || str(c.id), harness: str(c.harness), engine: str(c.engine) || null, model: str(c.model), effort: str(c.effort) || null },
+    competitor: readDuelCompetitor(o.competitor),
     position: Math.max(1, count(o.position)), wins: count(o.wins), ties: count(o.ties), losses: count(o.losses), points: num(o.points) ?? 0,
     // Zero é a soma de nada medido.
     agent_s: num(o.agent_s) || null, usd: num(o.usd), usd_partial: o.usd_partial === true, pages,
@@ -222,8 +226,10 @@ const REASONS = new Map<string, () => string>(Object.entries({
   setup_error: m.native_bench_duel_reason_setup,
   invalid: m.native_bench_duel_reason_invalid,
 }));
-/** "Painel de vendas: não entregou a página"; motivo que o app não conhece sai como veio. */
+/** Por que um agente ficou sem entregar; motivo que o app não conhece sai como veio. */
+export const duelReason = (reason: string) => REASONS.get(reason)?.() ?? (reason || m.native_bench_duel_reason_invalid());
+/** "Painel de vendas: não entregou a página". */
 export function duelFailureLine(duel: Pick<BenchDuel, 'asks'>, failure: BenchDuelFailure): string {
   const ask = duelAskTitle(failure.ask, duel.asks.find((a) => a.id === failure.ask)?.title ?? '');
-  return `${ask}: ${REASONS.get(failure.reason)?.() ?? (failure.reason || m.native_bench_duel_reason_invalid())}`;
+  return `${ask}: ${duelReason(failure.reason)}`;
 }

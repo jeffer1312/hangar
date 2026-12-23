@@ -158,6 +158,8 @@ fn the_bench_push_names_the_run_for_the_app() {
     let ready = duel(hangar_bench::Phase::Done, None);
     assert_eq!(((ready.body)("pt"), (ready.body)("en")), ("Duelo pronto. Já dá para votar.".to_owned(), "Your duel is ready to vote.".to_owned()));
     assert_eq!((duel(hangar_bench::Phase::Interrupted, Some("sem login")).body)("pt"), "Bancada interrompida: sem login");
+    let answers = Outgoing::bench("casa".into(), hangar_bench::Finished { kind: Some("request"), ..end(hangar_bench::Phase::Done, None, None) });
+    assert_eq!(((answers.body)("pt"), (answers.body)("en")), ("As respostas ficaram prontas. Já dá para escolher.".to_owned(), "The answers are ready. Pick your favorite.".to_owned()));
 }
 
 #[test]

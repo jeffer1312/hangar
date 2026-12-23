@@ -2,6 +2,7 @@
 //! campo ausente, nulo ou de outro tipo vira o padrão, e item de lista que não se lê fica de fora, para a página
 //! seguir de pé enquanto o contrato do servidor se ajusta.
 use super::bench_duel::{DuelChoice, DuelMark, DuelSummary, duel_list};
+use super::bench_request::{RequestChoice, RequestSummary, request_list};
 use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -115,7 +116,7 @@ pub struct RunningExec {
 #[serde(default)]
 pub struct RunSummary {
     #[serde(deserialize_with = "lenient")] pub run_id: String,
-    /// `duel` no duelo de layout; vazio na comparação por testes.
+    /// `duel` no duelo de layout, `request` no pedido livre; vazio na comparação por testes.
     #[serde(deserialize_with = "lenient")] pub kind: String,
     #[serde(deserialize_with = "lenient")] pub created_ts: f64,
     #[serde(deserialize_with = "lenient")] pub suite_name: String,
@@ -146,8 +147,7 @@ pub struct RunSummary {
 
 impl RunSummary {
     /// Duelo de layout: sem nota nem veredito, e quem escolhe é a pessoa.
-    pub fn is_duel(&self) -> bool { self.kind == "duel" }
-}
+    pub fn is_duel(&self) -> bool { self.kind == "duel" }}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -169,6 +169,8 @@ pub struct Overview {
     #[serde(deserialize_with = "list")] pub suites: Vec<Suite>,
     /// Os duelos de layout; nulo quando o servidor é de antes deles, que não tem as rotas.
     #[serde(deserialize_with = "duel_list")] pub duels: Option<Vec<DuelSummary>>,
+    /// Os pedidos livres; nulo quando o servidor é de antes deles.
+    #[serde(deserialize_with = "request_list")] pub requests: Option<Vec<RequestSummary>>,
     /// A bancada já tem uso no servidor: a página, a busca e a dica aparecem.
     #[serde(deserialize_with = "lenient")] pub available: bool,
 }
@@ -430,6 +432,9 @@ pub struct Draft {
     #[serde(deserialize_with = "lenient")] pub new_duel: Option<DuelChoice>,
     /// O `request_id` do próximo duelo: o da comparação é outro.
     #[serde(deserialize_with = "lenient")] pub duel_request_id: String,
+    #[serde(deserialize_with = "lenient")] pub new_request: Option<RequestChoice>,
+    /// O `request_id` do próximo pedido livre.
+    #[serde(deserialize_with = "lenient")] pub ask_request_id: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -578,7 +583,7 @@ pub struct ExecDetail {
 #[serde(default)]
 pub struct Finished {
     #[serde(deserialize_with = "lenient")] pub run_id: String,
-    /// `duel` no duelo de layout.
+    /// `duel` no duelo de layout, `request` no pedido livre.
     #[serde(deserialize_with = "lenient")] pub kind: String,
     #[serde(deserialize_with = "lenient")] pub state: RunState,
 }

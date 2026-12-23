@@ -402,7 +402,7 @@ async fn captured(mut command: Command, step: &str) -> Result<Vec<u8>, ExecError
 }
 
 /// Pastas de `relative` sob `root`, trocando link ou arquivo no caminho por pasta.
-fn real_dirs(root: &Path, relative: &Path) -> Result<(), ExecError> {
+pub(crate) fn real_dirs(root: &Path, relative: &Path) -> Result<(), ExecError> {
     let mut current = root.to_owned();
     for part in relative.components() {
         current.push(part);

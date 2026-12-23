@@ -2,12 +2,13 @@ import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useFocusEffect } from 'expo-router';
-import { errorText, type Server } from '@hangar/core';
+import { errorText, getBenchOverview, type BenchOverview, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useSettingsColors } from '../config/colors';
 import { keptGet, keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { haptic } from '../../ui/haptics';
+import { useBenchFeed, useBenchFeedStale } from './benchFeed';
 import type { Load } from './BenchParts';
 
 // Leitura, ação e os estados delas nas telas da bancada: comparação e duelo.
@@ -35,6 +36,28 @@ export function useLoad<T>(read: (() => Promise<T>) | null, key: string, { refre
   useFocusEffect(useCallback(() => { run(); }, [key, refresh, run]));
   // Entre a troca da chave e a leitura nova, o dado da anterior não aparece.
   return [state.key === key ? state.load : { kind: 'loading' }, run];
+}
+
+// Servidor de antes da bancada não tem a rota do overview: o texto diz para atualizar, não "falhou". Nas outras leituras
+// o 404 é da rodada ou do caso que não existe.
+const overviewFailure = (e: unknown) => ((e as { status?: number } | null)?.status === 404 ? m.native_bench_old_server() : errorText(e));
+
+/** O que a bancada tem agora, relido quando o evento diz que algo mudou. `progress`: também a cada execução que termina. */
+export function useOverview(server: Server, { progress = false } = {}) {
+  const feed = useBenchFeed(server.id);
+  // A queda do stream relê: o andamento volta a vir da leitura, não do último evento.
+  const stale = useBenchFeedStale(server.id);
+  // O fim de uma comparação muda a lista e as tarefas para revisar: relê tudo.
+  const finishedKey = feed?.finished ? `${feed.finished.run_id}:${feed.finished.state}` : '';
+  const key = `${server.id}|${server.baseUrl}`;
+  const refresh = `${finishedKey}|${feed && !feed.active ? 'idle' : 'busy'}|${stale ? 'stale' : 'live'}`;
+  // Voto dado noutro aparelho muda a contagem do duelo na lista, e mais nada desta leitura.
+  const votes = feed?.duel ? `${feed.duel.run_id}:${feed.duel.revision}` : '';
+  const done = progress && feed?.active ? `${feed.active.run_id}:${feed.active.state}:${feed.active.done}` : '';
+  const [overview, reload] = useLoad<BenchOverview>(() => getBenchOverview(server), key, { refresh: `${refresh}|${votes}|${done}`, failure: overviewFailure });
+  const data = overview.kind === 'ok' ? overview.data : null;
+  // O evento é mais novo que a leitura: quando chegou, é ele quem diz a rodada ativa.
+  return { feed, overview, reload, refresh, key, data, active: feed ? feed.active : data?.active ?? null };
 }
 
 export interface ActionState<A extends string> { busy: A | null; error: string | null }

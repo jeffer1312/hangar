@@ -70,6 +70,12 @@ pub(super) fn failed_notice(duel: &Duel) -> Option<String> {
     (n > 0).then(|| counted(n, "bench_duel_failed_one", "bench_duel_failed"))
 }
 
+/// O quadradinho claro com a letra de uma resposta às cegas.
+pub(super) fn letter_tile(letter: &'static str) -> Div {
+    div().size(px(30.)).flex_shrink_0().rounded(px(9.)).bg(theme::text()).flex().items_center().justify_center()
+        .text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(theme::settings_card()).child(letter)
+}
+
 /// O cartão de um lado do duelo: a letra, a ação e a página. `mark`: escolhida (acesa) ou preterida (apagada); sem voto,
 /// nenhuma das duas. `key` separa a transição de um duelo da do seguinte.
 pub(crate) fn side_card(key: &str, letter: &'static str, mark: Option<bool>, action: Option<AnyElement>, page: impl IntoElement, window: &mut Window, cx: &App) -> Div {
@@ -80,8 +86,7 @@ pub(crate) fn side_card(key: &str, letter: &'static str, mark: Option<bool>, act
         .when(lit > 0., |el| el.shadow(vec![BoxShadow { color: theme::success().opacity(lit), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2. * lit), inset: false }]))
         .opacity(1. - 0.62 * dim)
         .child(div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(9.)).border_b_1().border_color(theme::border())
-            .child(div().size(px(30.)).flex_shrink_0().rounded(px(9.)).bg(theme::text()).flex().items_center().justify_center()
-                .text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(theme::settings_card()).child(letter))
+            .child(letter_tile(letter))
             .child(div().flex_1())
             .children(action))
         .child(page)
@@ -120,7 +125,7 @@ impl Hangar {
         let phone = vote.phone;
         let focus = vote.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         let panes = [(&pair.a, "bench_duel_page_a"), (&pair.b, "bench_duel_page_b")].map(|(page, label)| Pane::new(Source {
-            api: api.clone(), runtime: runtime.clone(), window: window.window_handle(), run: duel.run_id.clone(), page: page.clone(), pages: pages.clone(), label: tr(label), live, phone, back: focus.clone(),
+            api: api.clone(), runtime: runtime.clone(), window: window.window_handle(), run: duel.run_id.clone(), page: page.clone(), pages: pages.clone(), label: tr(label), live, phone, height: pane::PAGE_HEIGHT, back: focus.clone(),
         }, window, cx));
         let changed = panes.iter().map(|pane| cx.subscribe(pane, |_, _, _: &Changed, cx| cx.notify())).collect();
         self.settings_ui.bench.duel.vote.pair = Some(Pair { match_id: pair.id.clone(), panes, _changed: changed });

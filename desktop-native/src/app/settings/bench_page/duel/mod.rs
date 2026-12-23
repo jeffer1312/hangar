@@ -1,9 +1,10 @@
 //! Aba Duelo de layout: quatro agentes criam as mesmas páginas, a pessoa vota em duplas sem saber de quem é cada uma e só
 //! depois do último voto vê os nomes. A votação é do servidor: outro aparelho pode votar no mesmo duelo, e a versão que
-//! ele manda vale sobre a da tela.
+//! ele manda vale sobre a da tela. Na mesma aba, "Fazer um pedido" (`request`) compara uma resposta de cada agente.
 mod new;
 mod pane;
 mod ranking;
+mod request;
 mod result;
 mod vote;
 pub(super) use new::ask_title;
@@ -31,11 +32,13 @@ const CHOICE_HEIGHT: f32 = 54.;
 const NO_IMAGE: &str = "bench_duel_no_image";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum View { #[default] New, Ranking }
+pub(super) enum View { #[default] Request, New, Ranking }
 
 /// O que a aba mostra agora.
 #[derive(Debug, PartialEq)]
 pub(super) enum Screen {
+    /// O pedido livre, com as telas dele.
+    Request,
     New, Ranking, Loading, Failed(String),
     /// Os agentes estão criando as páginas.
     Creating(RunSummary),
@@ -50,7 +53,7 @@ enum Thumb { Loading, Ready(Arc<RenderImage>), NoImage, Failed }
 #[derive(Default)]
 pub(super) struct DuelUi {
     view: View,
-    /// O duelo aberto; sem ele, o Novo duelo ou o ranking.
+    /// O duelo aberto; sem ele, uma das três sub-abas.
     open: Option<String>,
     asks: Remote<Asks>,
     asks_for: Option<u64>,
@@ -67,17 +70,22 @@ pub(super) struct DuelUi {
     ranking_for: Option<u64>,
     vote: vote::VoteUi,
     thumbs: HashMap<String, Thumb>,
+    request: request::RequestUi,
 }
 
 impl DuelUi {
-    /// Voltar à página relê os pedidos, o duelo aberto e o ranking.
-    pub(super) fn opened(&mut self) { (self.asks_for, self.duel_for, self.ranking_for) = (None, None, None); }
+    /// Voltar à página relê os pedidos, o que estiver aberto e o ranking.
+    pub(super) fn opened(&mut self) {
+        (self.asks_for, self.duel_for, self.ranking_for) = (None, None, None);
+        self.request.stale();
+    }
 
     /// Outro servidor na tela. Os pedidos em voo eram do anterior: `reset` os descarta. Os painéis já foram soltos.
     pub(super) fn switched(&mut self) {
         self.opened();
         self.open(None);
-        (self.view, self.heard) = (View::New, None);
+        (self.view, self.heard) = (View::default(), None);
+        self.request.switched();
         self.asks.reset();
         self.start.reset();
         self.ranking.reset();
@@ -85,7 +93,11 @@ impl DuelUi {
 
     pub(super) fn ready_asks(&self) -> &[Ask] { self.asks.ok().map_or(&[], |asks| asks.asks.as_slice()) }
 
-    pub(super) fn is_open(&self) -> bool { self.open.is_some() }
+    /// Um duelo ou um pedido está aberto.
+    pub(super) fn is_open(&self) -> bool { self.open.is_some() || self.request.is_open() }
+
+    /// Fecha a conversa de quem fez uma resposta; falso sem nenhuma na tela.
+    pub(super) fn close_chat(&mut self) -> bool { self.request.close_chat() }
 
     /// Abre um duelo, ou volta para o Novo duelo.
     pub(super) fn open(&mut self, run_id: Option<String>) {
@@ -93,6 +105,7 @@ impl DuelUi {
         self.vote.reset();
         self.duel.reset();
         self.action.reset();
+        self.request.open(None);
     }
 
     /// O duelo aberto, quando a resposta que chegou é dele.
@@ -106,8 +119,11 @@ impl DuelUi {
         true
     }
 
-    /// A rodada andou ou terminou: o que se leu do duelo pode ser de antes.
-    pub(super) fn run_moved(&mut self) { self.duel_for = None; }
+    /// A rodada andou ou terminou: o que se leu do duelo ou do pedido pode ser de antes.
+    pub(super) fn run_moved(&mut self) {
+        self.duel_for = None;
+        self.request.stale();
+    }
 
     /// Falta ler o duelo aberto, ou outro aparelho votou nele depois da versão mostrada. Com um voto daqui em voo, a
     /// resposta dele já traz a votação inteira.
@@ -208,6 +224,13 @@ impl PageUi {
         self.duel.open(run_id);
     }
 
+    /// A aba no pedido livre pedido; sem ele, na tela de escrever um.
+    pub(super) fn open_request(&mut self, run_id: Option<String>) {
+        self.open_duel(None);
+        self.duel.view = View::Request;
+        self.duel.request.open(run_id);
+    }
+
     /// O ranking, relido: o duelo que acabou de ser revelado já conta nele.
     pub(super) fn show_ranking(&mut self) {
         self.open_duel(None);
@@ -239,7 +262,7 @@ impl PageUi {
 
     pub(super) fn duel_screen(&self, server: &str) -> Screen {
         let ui = &self.duel;
-        let Some(id) = &ui.open else { return match ui.view { View::New => Screen::New, View::Ranking => Screen::Ranking } };
+        let Some(id) = &ui.open else { return match ui.view { View::Request => Screen::Request, View::New => Screen::New, View::Ranking => Screen::Ranking } };
         if let Some(run) = self.live.get(server).filter(|run| &run.run_id == id) { return Screen::Creating(run.clone()); }
         let Some(duel) = ui.shown() else { return ui.duel.failed().map_or(Screen::Loading, Screen::Failed) };
         match duel.stage {
@@ -304,9 +327,10 @@ impl Hangar {
         self.change_duel(reqwest::Method::DELETE, vec!["votes".into(), id], None, cx);
     }
 
-    /// Volta ao Novo duelo e relê a lista: os votos dados mudam o que falta.
+    /// Do duelo aberto, volta ao Novo duelo; do resto, ao "Fazer um pedido". Relê as listas: votar e escolher mudam o que falta.
     pub(super) fn leave_bench_duel(&mut self, cx: &mut Context<Self>) {
-        self.settings_ui.bench.open_duel(None);
+        let bench = &mut self.settings_ui.bench;
+        if bench.duel.open.is_some() { bench.open_duel(None); } else { bench.open_request(None); }
         self.load_bench_overview(cx);
         cx.notify();
     }
@@ -316,6 +340,8 @@ impl Hangar {
         self.settings_ui.bench.duel.settle(None);
         self.release_duel_panes(cx);
         self.release_duel_thumbs(cx);
+        self.release_request_panes(cx);
+        self.settings_ui.bench.duel.request.rest();
     }
 
     fn release_duel_thumbs(&mut self, cx: &mut Context<Self>) {
@@ -325,7 +351,7 @@ impl Hangar {
 
     fn duel_views(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let view = self.settings_ui.bench.duel.view;
-        div().flex().mb(px(22.)).child(seg([(View::New, "bench-duel-view-new", "bench_duel_new"), (View::Ranking, "bench-duel-view-ranking", "bench_duel_ranking")].into_iter().map(|(value, id, key)| {
+        div().flex().mb(px(22.)).child(seg([(View::Request, "bench-duel-view-request", "bench_request_tab_ask"), (View::New, "bench-duel-view-new", "bench_request_tab_list"), (View::Ranking, "bench-duel-view-ranking", "bench_duel_ranking")].into_iter().map(|(value, id, key)| {
             seg_option(SharedString::from(id), tr(key), view == value, false, window, cx).on_click(cx.listener(move |this, _, _, cx| {
                 let ui = &mut this.settings_ui.bench.duel;
                 if value == View::Ranking && ui.view != value { ui.ranking_for = None; }
@@ -335,7 +361,7 @@ impl Hangar {
         }).collect()))
     }
 
-    pub(super) fn render_bench_duel(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_bench_duel(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Side) {
         let top = div().mt(px(22.)).flex().flex_col();
         let bench = &self.settings_ui.bench;
         let known = bench.overview.ok().map(|o| o.duels.is_some());
@@ -346,14 +372,21 @@ impl Hangar {
                     .child(div().flex().child(self.bench_retry("bench-retry-duel-overview", cx))).into_any_element(),
                 (None, None) => note(tr("loading")).into_any_element(),
             };
-            return top.child(body).into_any_element();
+            return (top.child(body).into_any_element(), Side::None);
         }
         let live = bench.live.get(server).is_some_and(|run| Some(&run.run_id) == bench.duel.open.as_ref());
         if !live && bench.duel.must_read() { self.load_bench_duel(cx); }
         let screen = self.settings_ui.bench.duel_screen(server);
         if screen != Screen::Voting { self.release_duel_panes(cx); }
         if !matches!(screen, Screen::Counted | Screen::Revealed) { self.release_duel_thumbs(cx); }
+        if screen != Screen::Request { self.release_request_panes(cx); }
+        let mut side = Side::None;
         let body = match screen {
+            Screen::Request => {
+                let (body, chat) = self.render_request(server, window, cx);
+                side = chat;
+                body
+            }
             Screen::New => self.render_duel_new(server, window, cx),
             Screen::Ranking => self.render_duel_ranking(window, cx),
             Screen::Loading => note(tr("loading")).into_any_element(),
@@ -365,13 +398,15 @@ impl Hangar {
             Screen::Counted => self.render_duel_counted(window, cx),
             Screen::Revealed => self.render_duel_result(window, cx),
         };
-        top.child(body).into_any_element()
+        (top.child(body).into_any_element(), side)
     }
 
+    /// O caminho de volta à sub-aba de onde o que está aberto veio.
     fn duel_back(&self, cx: &mut Context<Self>) -> Div {
+        let to = if self.settings_ui.bench.duel.open.is_some() { "bench_request_tab_list" } else { "bench_request_tab_ask" };
         div().flex().child(Press::new("bench-duel-back").flex().items_center().gap(px(5.)).text_size(px(13.)).text_color(theme::muted()).cursor_pointer()
             .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()))
-            .child(chrome::small_icon(IconName::ChevronLeft, 15., theme::muted())).child(tr("bench_duel_new"))
+            .child(chrome::small_icon(IconName::ChevronLeft, 15., theme::muted())).child(tr(to))
             .on_click(cx.listener(|this, _, _, cx| this.leave_bench_duel(cx))))
     }
 
@@ -540,6 +575,7 @@ mod tests {
         }
         page.open_duel(None);
         assert_eq!(page.duel_screen("pc"), Screen::New);
+        assert_eq!(PageUi::default().duel_screen("pc"), Screen::Request, "a aba abre no Fazer um pedido");
     }
 
     /// Ao abrir a página, a rodada que anda leva à aba dela, e o duelo por votar aparece no Novo duelo.

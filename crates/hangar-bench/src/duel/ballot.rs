@@ -13,6 +13,9 @@ pub(crate) struct Ballot {
     /// Na ordem em que foram dados: só o último se desfaz.
     #[serde(default)]
     pub votes: Vec<Vote>,
+    /// A escolha do pedido livre, no lugar dos votos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<Pick>,
     #[serde(default)]
     pub revealed_ts: Option<f64>,
 }
@@ -57,6 +60,25 @@ impl Choice {
             Self::Tie => [None, None],
         }
     }
+}
+
+/// A resposta preferida entre todas, com os nomes que o pedido usa.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "choice", rename_all = "lowercase")]
+pub(crate) enum Favorite {
+    Answer { answer: String },
+    Tie,
+    /// Nenhuma serviu.
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Pick {
+    #[serde(flatten)]
+    pub favorite: Favorite,
+    /// As respostas que perderam para a escolhida ou, no empate, todas as que valiam.
+    pub over: Vec<String>,
+    pub ts: f64,
 }
 
 /// Por que a votação recusou o pedido.
@@ -126,7 +148,12 @@ pub(crate) fn draw(valid: &[(String, Vec<String>)], seed: &str) -> Ballot {
         matches.extend(pairs.into_iter().map(|(_, pair)| pair));
         pages.append(&mut own);
     }
-    Ballot { seed: seed.to_owned(), pages, matches, votes: Vec::new(), revealed_ts: None }
+    Ballot { seed: seed.to_owned(), pages, matches, votes: Vec::new(), pick: None, revealed_ts: None }
+}
+
+/// A cédula do pedido livre: todas as respostas de uma vez, na ordem dos ids, que é a das letras.
+pub(crate) fn lineup(execs: Vec<String>, seed: &str) -> Ballot {
+    Ballot { matches: Vec::new(), ..draw(&[(String::new(), execs)], seed) }
 }
 
 impl Ballot {
@@ -194,12 +221,40 @@ impl Ballot {
         Ok(true)
     }
 
-    /// Cada voto com as execuções dos lados A e B.
-    pub(crate) fn outcomes(&self) -> impl Iterator<Item = (&str, &str, Choice)> {
-        self.votes.iter().filter_map(move |vote| {
-            let pair = self.matches.iter().find(|pair| pair.id == vote.match_id)?;
-            Some((self.exec_of(&pair.a)?, self.exec_of(&pair.b)?, vote.choice))
-        })
+    /// Escolhe entre as respostas que valem (`valid`, por id) e revela; `Ok(false)`: a mesma escolha já estava feita.
+    pub(crate) fn choose(&mut self, favorite: Favorite, valid: &[String], ts: f64) -> Result<bool, Refusal> {
+        if let Some(pick) = &self.pick {
+            return if pick.favorite == favorite { Ok(false) } else { Err(Refusal::VoteConflict) };
+        }
+        let over = match &favorite {
+            Favorite::Answer { answer } if !valid.contains(answer) => return Err(Refusal::Unknown),
+            Favorite::Answer { answer } => valid.iter().filter(|id| *id != answer).cloned().collect(),
+            Favorite::Tie => valid.to_vec(),
+            Favorite::None => Vec::new(),
+        };
+        self.pick = Some(Pick { favorite, over, ts });
+        self.revealed_ts = Some(ts);
+        Ok(true)
+    }
+
+    /// Cada voto com as execuções dos lados A e B; a escolha do pedido livre vale um por resposta que ela venceu.
+    pub(crate) fn outcomes(&self) -> Vec<(&str, &str, Choice)> {
+        let pairs: Vec<(&str, &str, Choice)> = match &self.pick {
+            None => self
+                .votes
+                .iter()
+                .filter_map(|vote| {
+                    let pair = self.matches.iter().find(|pair| pair.id == vote.match_id)?;
+                    Some((pair.a.as_str(), pair.b.as_str(), vote.choice))
+                })
+                .collect(),
+            Some(Pick { favorite: Favorite::Answer { answer }, over, .. }) => over.iter().map(|other| (answer.as_str(), other.as_str(), Choice::A)).collect(),
+            Some(Pick { favorite: Favorite::Tie, over, .. }) => {
+                over.iter().enumerate().flat_map(|(at, first)| over[at + 1..].iter().map(|second| (first.as_str(), second.as_str(), Choice::Tie))).collect()
+            }
+            Some(Pick { favorite: Favorite::None, .. }) => Vec::new(),
+        };
+        pairs.into_iter().filter_map(|(a, b, choice)| Some((self.exec_of(a)?, self.exec_of(b)?, choice))).collect()
     }
 }
 
@@ -265,6 +320,31 @@ mod tests {
         assert_eq!(ballot.stage(), "revealed");
         assert_eq!((ballot.vote(&ids[0], Choice::B, 8.0), ballot.undo(&ids[2])), (Err(Refusal::Revealed), Err(Refusal::Revealed)));
         assert_eq!(ballot.vote(&ids[0], Choice::A, 8.0), Ok(false), "o pedido repetido depois da revelação não muda nada");
+    }
+
+    #[test]
+    fn the_pick_reveals_repeats_and_counts_against_every_other_answer() {
+        let execs: Vec<String> = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+        let ballot = lineup(execs, "s");
+        assert!(ballot.matches.is_empty() && ballot.pages.windows(2).all(|pair| pair[0].id < pair[1].id), "a ordem é a dos ids sorteados");
+        let ids: Vec<String> = ballot.pages.iter().map(|page| page.id.clone()).collect();
+        let valid = &ids[..3];
+        let chosen = Favorite::Answer { answer: ids[0].clone() };
+
+        let mut won = ballot.clone();
+        assert_eq!(won.choose(Favorite::Answer { answer: ids[3].clone() }, valid, 1.0), Err(Refusal::Unknown), "a que falhou não se escolhe");
+        assert_eq!((won.choose(chosen.clone(), valid, 1.0), won.choose(chosen, valid, 2.0), won.revealed_ts), (Ok(true), Ok(false), Some(1.0)));
+        assert_eq!(won.choose(Favorite::None, valid, 2.0), Err(Refusal::VoteConflict));
+        let winner = won.exec_of(&ids[0]).unwrap();
+        assert_eq!(won.outcomes(), [(winner, won.exec_of(&ids[1]).unwrap(), Choice::A), (winner, won.exec_of(&ids[2]).unwrap(), Choice::A)]);
+        let saved: Ballot = serde_json::from_str(&serde_json::to_string(&won).unwrap()).unwrap();
+        assert_eq!(saved, won);
+
+        for (favorite, pairs) in [(Favorite::Tie, 3), (Favorite::None, 0)] {
+            let mut other = ballot.clone();
+            other.choose(favorite, valid, 1.0).unwrap();
+            assert!(other.outcomes().len() == pairs && other.outcomes().iter().all(|pair| pair.2 == Choice::Tie));
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Os pedidos do duelo de layout: os prontos, o da pessoa e o texto que o agente recebe.
+//! Os pedidos do duelo de layout: os prontos, o da pessoa e o texto que o agente recebe. O pedido livre é um só, com
+//! [`Free`].
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -9,10 +10,18 @@ use crate::suite::{Case, FORMAT, Grade, Tests};
 /// O pedido escrito pela pessoa.
 pub(crate) const OWN: &str = "duel-own";
 pub(crate) const OWN_MAX_CHARS: usize = 4000;
+pub(crate) const FREE_MAX_CHARS: usize = 8000;
 const OWN_BRIEF_CHARS: usize = 80;
 const AGENT_TIMEOUT_S: u64 = 30 * 60;
+/// O projeto do pedido livre entre os repositórios da rodada.
+pub(crate) const PROJECT: &str = "project";
+/// Onde os arquivos da pessoa entram na cópia do agente.
+pub(crate) const FILES_DIR: &str = "anexos";
 
 const PREAMBLE: &str = r#"Crie uma página web completa, do zero, para o pedido abaixo. Entregue um único arquivo chamado `index.html` na raiz desta pasta, com todo o CSS e o JavaScript dentro dele. A página abre sem internet: não use CDN, fonte, imagem ou biblioteca de fora; desenhe ícones e ilustrações com SVG ou CSS. Ela precisa funcionar bem em tela de 390 px (celular) e de 1280 px (computador). Escreva os textos em português do Brasil, com dados inventados e plausíveis, sem texto de enchimento. Botões e campos principais precisam responder de verdade. Não cite na página, no título nem no código qual modelo, ferramenta ou empresa a fez. Não faça perguntas: decida o que faltar e termine com o arquivo pronto."#;
+
+const FREE_PREAMBLE: &str = r#"Atenda ao pedido abaixo. Quem pediu vai comparar a sua resposta com a de outros agentes e escolher a melhor. Se a resposta for algo para ver ou usar (uma página, uma tela, um desenho, um gráfico), entregue um único arquivo chamado `resposta.html` na raiz desta pasta, com todo o CSS e o JavaScript dentro dele: ele abre sem internet, então não use CDN, fonte, imagem ou biblioteca de fora, e precisa funcionar em tela de 390 px (celular) e de 1280 px (computador). Senão, não crie esse arquivo: responda com texto, em Markdown. Vale só a sua última mensagem, que precisa trazer a resposta inteira. Não cite, nem no texto nem no arquivo, qual modelo, ferramenta ou empresa respondeu. Não faça perguntas: decida o que faltar e termine com a resposta pronta."#;
+const PROJECT_NOTE: &str = "Esta pasta é uma cópia do projeto da pessoa. Leia e mude o que precisar; nada volta para o original, então o que importa precisa estar na resposta.";
 
 /// Um pedido do duelo, como vai no `run.json` e na tela.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,10 +30,30 @@ pub(crate) struct Ask {
     pub title: String,
     pub brief: String,
     pub prompt: String,
+    /// Só no pedido livre, em que a resposta pode ser texto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Free>,
+}
+
+/// O que o pedido livre leva além do texto.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Free {
+    #[serde(default)]
+    pub project: Option<Project>,
+    /// Os nomes dos arquivos, como ficam em `files/` da rodada e em `anexos/` da cópia.
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+/// De onde a cópia parte; a pasta fica nos `repos` do `run.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Project {
+    pub name: String,
+    pub commit: String,
 }
 
 static READY: LazyLock<[Ask; 6]> = LazyLock::new(|| {
-    let ask = |id: &str, title: &str, brief: &str, prompt: &str| Ask { id: id.to_owned(), title: title.to_owned(), brief: brief.to_owned(), prompt: prompt.to_owned() };
+    let ask = |id: &str, title: &str, brief: &str, prompt: &str| Ask { id: id.to_owned(), title: title.to_owned(), brief: brief.to_owned(), prompt: prompt.to_owned(), request: None };
     [
         ask(
             "duel-pricing",
@@ -88,27 +117,54 @@ pub(crate) fn chosen(ids: &[String], own: Option<&str>) -> Result<Vec<Ask>, Stri
     Ok(asks)
 }
 
-fn own_ask(text: Option<&str>) -> Result<Ask, String> {
-    let text = text.map(str::trim).filter(|text| !text.is_empty()).ok_or("escreva o seu pedido")?;
-    if text.chars().count() > OWN_MAX_CHARS {
-        return Err(format!("o seu pedido passa de {OWN_MAX_CHARS} caracteres"));
+/// O texto da pessoa sem espaço em volta, com a primeira linha dele.
+fn written(text: &str, max_chars: usize) -> Result<(&str, String), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("escreva o seu pedido".to_owned());
     }
-    let brief = text.lines().next().unwrap_or_default().chars().take(OWN_BRIEF_CHARS).collect();
-    Ok(Ask { id: OWN.to_owned(), title: "Pedido escrito por você".to_owned(), brief, prompt: text.to_owned() })
+    if text.chars().count() > max_chars {
+        return Err(format!("o seu pedido passa de {max_chars} caracteres"));
+    }
+    Ok((text, text.lines().next().unwrap_or_default().chars().take(OWN_BRIEF_CHARS).collect()))
+}
+
+fn own_ask(text: Option<&str>) -> Result<Ask, String> {
+    let (text, brief) = written(text.unwrap_or_default(), OWN_MAX_CHARS)?;
+    Ok(Ask { id: OWN.to_owned(), title: "Pedido escrito por você".to_owned(), brief, prompt: text.to_owned(), request: None })
+}
+
+/// O pedido livre, com a primeira linha no título.
+///
+/// # Errors
+///
+/// Texto vazio ou longo demais.
+pub(crate) fn free(text: &str, request: Free) -> Result<Ask, String> {
+    let (text, title) = written(text, FREE_MAX_CHARS)?;
+    Ok(Ask { id: OWN.to_owned(), title, brief: String::new(), prompt: text.to_owned(), request: Some(request) })
 }
 
 /// O texto que o agente recebe.
 pub(crate) fn compose(ask: &Ask) -> String {
-    format!("{PREAMBLE}\n\n{}\n", ask.prompt.trim())
+    let mut parts = vec![if ask.request.is_some() { FREE_PREAMBLE.to_owned() } else { PREAMBLE.to_owned() }];
+    if let Some(request) = &ask.request {
+        parts.extend(request.project.as_ref().map(|_| PROJECT_NOTE.to_owned()));
+        if !request.files.is_empty() {
+            parts.push(format!("Os arquivos que a pessoa mandou estão na pasta `{FILES_DIR}`: {}.", request.files.join(", ")));
+        }
+    }
+    parts.push(ask.prompt.trim().to_owned());
+    format!("{}\n", parts.join("\n\n"))
 }
 
 /// O pedido como caso, para a fila, a retomada e os nomes das sessões serem os mesmos da rodada de testes.
 pub(crate) fn case_of(ask: &Ask) -> Case {
+    let project = ask.request.as_ref().and_then(|request| request.project.as_ref());
     Case {
         format: FORMAT,
         id: ask.id.clone(),
-        repo: String::new(),
-        commit: String::new(),
+        repo: project.map(|_| PROJECT.to_owned()).unwrap_or_default(),
+        commit: project.map(|project| project.commit.clone()).unwrap_or_default(),
         solution_commit: None,
         setup: Vec::new(),
         agent_timeout_s: AGENT_TIMEOUT_S,
@@ -146,5 +202,23 @@ mod tests {
         let ask = &ready()[0];
         let text = compose(ask);
         assert!(text.starts_with(PREAMBLE) && text.trim_end().ends_with(&ask.prompt), "{text}");
+    }
+
+    #[test]
+    fn a_free_request_says_what_came_with_it_and_its_copy_starts_from_the_project() {
+        let plain = free("  Escreva um convite\npara a festa ", Free::default()).unwrap();
+        assert_eq!((plain.title.as_str(), plain.prompt.as_str()), ("Escreva um convite", "Escreva um convite\npara a festa"));
+        let text = compose(&plain);
+        assert!(!text.contains(PREAMBLE) && !text.contains(PROJECT_NOTE) && !text.contains(FILES_DIR), "{text}");
+        assert_eq!((case_of(&plain).repo, case_of(&plain).commit), (String::new(), String::new()));
+
+        let project = Project { name: "loja".into(), commit: "c".repeat(40) };
+        let full = free("Explique o projeto", Free { project: Some(project), files: vec!["foto.png".into(), "nota.txt".into()] }).unwrap();
+        let text = compose(&full);
+        assert!(text.contains(PROJECT_NOTE) && text.contains("foto.png, nota.txt") && text.trim_end().ends_with("Explique o projeto"), "{text}");
+        assert_eq!((case_of(&full).repo.as_str(), case_of(&full).commit), (PROJECT, "c".repeat(40)));
+        for wrong in [" \n".to_owned(), "é".repeat(FREE_MAX_CHARS + 1)] {
+            assert!(free(&wrong, Free::default()).is_err());
+        }
     }
 }

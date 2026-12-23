@@ -233,7 +233,7 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, _, cx| this.start_bench_duel(cx)))
         };
         let (hint, warn) = match active {
-            Some(run) => (tr(if run.is_duel() { "bench_duel_one_at_a_time" } else { "bench_new_one_at_a_time" }), false),
+            Some(run) => (one_at_a_time(run), false),
             None if no_balance => (tr("bench_new_no_balance"), true),
             None => (asks.and_then(|asks| missing(choice, asks)).unwrap_or_else(|| tr("bench_duel_uses_balance")), false),
         };

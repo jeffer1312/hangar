@@ -51,6 +51,11 @@ impl RunPaths {
         self.run_dir().join("events.jsonl")
     }
 
+    /// Os arquivos que a pessoa mandou com o pedido livre.
+    pub(crate) fn files_dir(&self) -> PathBuf {
+        self.run_dir().join("files")
+    }
+
     pub(crate) fn exec_dir(&self, exec_id: &str) -> PathBuf {
         self.run_dir().join("exec").join(exec_id)
     }
@@ -590,9 +595,24 @@ pub(crate) struct SavedRun {
     pub duel: Option<Vec<Ask>>,
 }
 
-/// Se o `run.json` é de um duelo de layout.
+/// Se o `run.json` é de uma rodada sem nota: o duelo de layout ou o pedido livre.
 pub(crate) fn is_duel(run: &Value) -> bool {
     run["kind"] == duel::KIND
+}
+
+/// O tipo como as telas o veem; nulo na rodada de testes.
+pub(crate) fn kind_of(run: &Value) -> Option<&'static str> {
+    is_duel(run).then(|| if run["duel"]["asks"][0]["request"].is_object() { duel::REQUEST_KIND } else { duel::KIND })
+}
+
+/// As pastas da rodada pelo `run.json` dela; o gravado antes do campo `work_root` usa a raiz de agora.
+///
+/// # Errors
+///
+/// Raiz das cópias que não se cria.
+pub(crate) fn paths_of(root: &Path, run_id: &str, run: &Value) -> Result<RunPaths, String> {
+    let work_root = run["work_root"].as_str().filter(|path| !path.is_empty()).map(PathBuf::from).map_or_else(|| work_root(root), Ok)?;
+    Ok(RunPaths { root: root.to_owned(), run_id: run_id.to_owned(), work_root })
 }
 
 /// O `run.json` inteiro, como está no disco.
