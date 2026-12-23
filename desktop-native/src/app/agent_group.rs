@@ -194,19 +194,22 @@ impl Hangar {
         let refused = result.filter(|result| result.is_error == Some(true));
         let failed = refused.is_some() || !preview && self.agent_failed(call);
         let note = (!preview && !failed).then(|| self.codex_agent_state_note(call)).flatten();
+        let work = if preview { None } else { self.agent_work(call) };
+        // De fundo, o resultado da chamada só confirma o lançamento: sem a lista não dá para dizer que acabou bem.
+        let unknown = work.is_none() && self.subagents_unread() && result.is_some_and(|result| result.bg_agent_id.is_some());
         let phase = match (&run, note) {
             _ if failed => AgentPhase::Failed,
             (Some(run), _) if run.waiting => AgentPhase::Waiting,
             (_, Some(note)) => AgentPhase::Unsure(note),
             (Some(run), None) if run.running => AgentPhase::Running,
             (None, None) if result.is_none() => AgentPhase::Unsure(tr("tool_no_result")),
+            _ if !preview && unknown => AgentPhase::Unsure(super::activity::web("atividade_estado_indisponivel")),
             _ => AgentPhase::Done,
         };
         let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
         let elapsed = run.as_ref().filter(|run| match phase {
             AgentPhase::Running | AgentPhase::Done => true, AgentPhase::Failed => !run.running, _ => false,
         }).and_then(|run| run.elapsed(now));
-        let work = if preview { None } else { self.agent_work(call) };
         let steps = work.map(|(calls, recent, _)| {
             // Uma além das que ficam: é a que sai de cena quando chega outra.
             let from = recent.len().saturating_sub(STEPS + 1);
@@ -244,7 +247,13 @@ impl Hangar {
             let closes = open.as_ref().filter(|(row, _)| *row == at).map(|(_, key)| key.clone());
             rows.push(self.render_agent_line(area, line, closes, task_w, window, cx));
         }
-        div().w_full().flex().flex_col().gap(px(1.)).children(rows)
+        let unread = lines.first().filter(|_| !self.in_tab_preview && self.subagents_unread()).map(|line| {
+            div().w_full().flex().items_center().gap(px(8.)).px(px(PAD)).py(px(4.)).text_size(px(12.5)).text_color(theme::warning())
+                .child(div().min_w_0().truncate().child(super::activity::web("atividade_erro_subagentes")))
+                .child(Button::new(SharedString::from(format!("{}-retry", line.row_key()))).ghost().small().label(tr("retry"))
+                    .on_click(cx.listener(|this, _, _, _| this.count_subagents())))
+        });
+        div().w_full().flex().flex_col().gap(px(1.)).children(rows).children(unread)
     }
 
     /// `closes`: a chave que fecha a linha, quando ela está aberta.

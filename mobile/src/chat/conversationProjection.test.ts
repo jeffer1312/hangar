@@ -78,6 +78,9 @@ describe('subagentes lançados juntos', () => {
     const repeated = [message('same'), ...agents, message('same')];
     const state = projectConversation(null, input(repeated));
     expect(shape(state)).toEqual(['same', ['a1', 'a2'], 'same#2']);
+    const live = projectConversation(null, input(repeated, { running: new Set(['a2']) }));
+    expect(shape(live)).toEqual(['same', 'same#2']);
+    expect(live.held.map((call) => call.id)).toEqual(['a1', 'a2']);
     expect(shape(projectConversation(state, input([...repeated, message('same')])))).toEqual(['same', ['a1', 'a2'], 'same#2', 'same#3']);
   });
 

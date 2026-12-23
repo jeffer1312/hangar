@@ -598,6 +598,7 @@ impl Hangar {
             }
         }
         for agent in self.drawer_agents() { agent.fingerprint(&mut h); }
+        self.subagents_unread().hash(&mut h);
         h.finish()
     }
 

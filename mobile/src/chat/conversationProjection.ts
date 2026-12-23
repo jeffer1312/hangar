@@ -327,7 +327,7 @@ export function projectConversation(before: ConversationProjection | null, input
   }
   if (normalizeKeys) {
     const days = new Map(rows.flatMap((r) => r.type === 'event' ? [[r.ev, r.dayTs] as const] : []));
-    const visibleEvents = input.events.filter((ev) => visible(ev) && !(input.tasksEnabled && isTask(ev))
+    const visibleEvents = input.events.filter((ev) => ev.kind !== 'tool_result' && visible(ev) && !(input.tasksEnabled && isTask(ev))
       && !(ev.kind === 'tool_use' && (input.running.has(ev.tool_use_id ?? '') || next.held.some((held) => held.tool_use_id === ev.tool_use_id)))
       && !inQueuePanel(ev, input));
     const { batchOf } = batches ?? agentBatches(input);

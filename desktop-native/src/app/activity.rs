@@ -148,6 +148,11 @@ fn wall_seconds(at: &str) -> Option<f64> {
     chrono::DateTime::parse_from_rfc3339(at).ok().map(|at| at.timestamp_millis() as f64 / 1000.)
 }
 
+impl SubRun {
+    /// `failed` só diz o erro de API; o interrompido e o de sessão morta chegam só em `state`.
+    fn ended_in_failure(&self) -> bool { self.failed || self.state.as_deref() == Some("failed") }
+}
+
 fn parse_sub(item: &Value) -> Option<SubRun> {
     let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
     let prompt = text(item, "prompt");
@@ -339,12 +344,12 @@ fn parent_of<'a>(agents: &'a [AgentRun], subs: &[SubRun], run: &SubRun) -> Optio
 /// pelo prompt, só quando um subagente sem dono e este Agent casam um com o outro e mais ninguém.
 fn agent_failed(agents: &[AgentRun], subs: &[SubRun], call: usize) -> bool {
     let Some(agent) = agents.iter().find(|a| a.call == call) else { return false };
-    if agent.agent_id.is_some() || agent.agent_path.is_some() { return match_agent(subs, agent).is_some_and(|sub| sub.failed); }
+    if agent.agent_id.is_some() || agent.agent_path.is_some() { return match_agent(subs, agent).is_some_and(SubRun::ended_in_failure); }
     let owned = |s: &SubRun| agents.iter().any(|a| (a.agent_id.is_some() || a.agent_path.is_some()) && match_agent(std::slice::from_ref(s), a).is_some());
     let mut candidates = subs.iter().filter(|s| !owned(s) && match_agent(std::slice::from_ref(*s), agent).is_some());
     let (Some(sub), None) = (candidates.next(), candidates.next()) else { return false };
     let claimants = agents.iter().filter(|a| a.agent_id.is_none() && a.agent_path.is_none() && match_agent(std::slice::from_ref(sub), a).is_some()).count();
-    claimants == 1 && sub.failed
+    claimants == 1 && sub.ended_in_failure()
 }
 
 /// Primeira linha útil do prompt (pula o cabeçalho de skill e títulos), até 90 caracteres.
@@ -1370,6 +1375,8 @@ pub(super) struct ActivityState {
     count_seq: u64,
     count_busy: bool,
     count_loaded: bool,
+    /// A última leitura da lista falhou.
+    count_failed: bool,
     count_again: bool,
     native_ids: HashSet<String>,
     /// A lista da mesma leitura da conta: o cartão Agent do pai sabe da falha do seu subagente sem a aba aberta.
@@ -1394,7 +1401,7 @@ fn tab_after_close(active: Option<u64>, closed: u64, previous: Option<u64>, rema
 
 impl ActivityState {
     pub fn new(cx: &mut App) -> Self {
-        Self { view: cx.new(ActivityPanel::new), count: 0, count_seq: 0, count_busy: false, count_loaded: false, count_again: false, native_ids: HashSet::new(), subs: Vec::new(), count_timer: None, drawer_watched: false,
+        Self { view: cx.new(ActivityPanel::new), count: 0, count_seq: 0, count_busy: false, count_loaded: false, count_failed: false, count_again: false, native_ids: HashSet::new(), subs: Vec::new(), count_timer: None, drawer_watched: false,
             tabs: Vec::new(), active_tab: None, tab_seq: 0, pending_tab: None, tab_error: None,
             tab_scroll: ScrollHandle::new() }
     }
@@ -1571,6 +1578,7 @@ impl Hangar {
         self.act.count_seq += 1;
         self.act.count_busy = false;
         self.act.count_loaded = false;
+        self.act.count_failed = false;
         self.act.count_again = false;
         self.act.native_ids.clear();
         self.act.count_timer = None;
@@ -1618,7 +1626,7 @@ impl Hangar {
     }
 
     /// Um pedido por vez: com um em voo, a batida seguinte não pede outro.
-    fn count_subagents(&mut self) {
+    pub(super) fn count_subagents(&mut self) {
         if self.window_tray.hidden || self.act.count_busy { return; }
         let (Some(link), Some(key)) = (self.activity_link(), self.selected_key()) else { return };
         self.act.count_busy = true;
@@ -1635,6 +1643,7 @@ impl Hangar {
                 if seq != self.act.count_seq || self.selected_key().as_ref() != Some(&key) { return; }
                 self.act.count_busy = false;
                 let Ok(mut subs) = result else {
+                    if !std::mem::replace(&mut self.act.count_failed, true) { self.refresh_agent_groups(cx); }
                     if self.act.pending_tab.take().is_some() { self.act.tab_error = Some(web("atividade_erro_vivo")); cx.notify(); }
                     if self.provider().0 == "codex" {
                         self.act.count_timer = Some(cx.spawn(async move |this, cx| {
@@ -1646,6 +1655,7 @@ impl Hangar {
                 };
                 if self.provider().0 == "codex" { self.act.count_timer = None; }
                 let first = !self.act.count_loaded;
+                let recovered = std::mem::take(&mut self.act.count_failed);
                 self.act.count_loaded = true;
                 project_native_subs(&mut subs, self.chat.state.codex_subagents.as_ref());
                 let before = self.has_activity();
@@ -1661,6 +1671,7 @@ impl Hangar {
                 for tab in &self.act.tabs { tab.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx)); }
                 if let Some(request) = self.act.pending_tab.take() { self.resolve_agent_tab(request, cx); }
                 if first || changed { self.sync_rows(cx); self.sync_activity(cx); self.notify_areas(panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE, cx); }
+                if first || changed || recovered { self.refresh_agent_groups(cx); }
                 // Só a presença da aba e do botão depende da conta: o número dela não aparece.
                 if self.has_activity() != before { self.sync_activity(cx); self.notify_areas(panes::AreaSet::SIDE, cx); }
                 self.sync_open_subagents(cx);
@@ -1758,8 +1769,20 @@ impl Hangar {
         states.into_iter().map(|(id, (running, ended))| (id, running, ended)).collect()
     }
 
+    /// A lista de subagentes não pôde ser lida: o que as linhas mostram pode estar velho ou faltando.
+    pub(super) fn subagents_unread(&self) -> bool { self.act.count_failed }
+
+    /// O grupo aberto na conversa muda de altura com a lista: ações, conclusão e o aviso de leitura.
+    fn refresh_agent_groups(&mut self, cx: &mut Context<Self>) {
+        for (row, item) in self.conversation.items.iter().enumerate() {
+            if matches!(item, conversation::Item::Agents { id, .. } if self.expanded.contains(id)) { self.list_state.remeasure_items(row..row + 1); }
+        }
+        self.notify_areas(panes::AreaSet::CONVERSATION, cx);
+        self.sync_footer_dock(cx);
+    }
+
     pub(super) fn agent_failed(&self, call: usize) -> bool {
-        self.act.subs.iter().any(|s| s.failed) && agent_failed(&self.conversation.activity.agents, &self.act.subs, call)
+        self.act.subs.iter().any(SubRun::ended_in_failure) && agent_failed(&self.conversation.activity.agents, &self.act.subs, call)
     }
 
     /// A marca da aba Atividade, pintada fora dela e do painel.
@@ -2472,6 +2495,9 @@ mod tests {
         let at = |call, prompt: &str, id: Option<&str>| AgentRun { call, ..parent("t", prompt, id, false) };
         assert!(agent_failed(&[at(1, "rode a suíte", None)], &failed, 1));
         assert!(agent_failed(&[at(1, "outra coisa", Some("f"))], &failed, 1));
+        // O interrompido chega só pelo `state`, sem o erro de API.
+        let stopped = vec![SubRun { state: Some("failed".into()), ..sub("f", "rode a suíte") }];
+        assert!(agent_failed(&[at(1, "rode a suíte", None)], &stopped, 1) && agent_failed(&[at(1, "outra coisa", Some("f"))], &stopped, 1));
         // O agentId de outro subagente vence o prompt igual.
         assert!(!agent_failed(&[at(1, "rode a suíte", Some("g"))], &failed, 1));
         // Prompt repetido em dois Agent: nenhum dos dois afirma a falha.
