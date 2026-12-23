@@ -389,6 +389,15 @@ pub(super) fn tokens(n: f64) -> String {
     else { format!("{}", n.round()) }
 }
 
+/// Onde o Claude compacta sozinho e quanto falta; `None` sem ponto de compactação.
+pub(super) fn compact_line(status: Option<&StatusFields>) -> Option<String> {
+    let status = status?;
+    let at = status.ctx_compact_at?;
+    let left = at - status.ctx_used?;
+    Some(if left > 0. { tr_shared("ctx_compacts_at", &[("at", &tokens(at)), ("left", &tokens(left))]) }
+        else { tr_shared("ctx_compacts_soon", &[("at", &tokens(at))]) })
+}
+
 fn trim_zero(s: String) -> String { s.strip_suffix(".0").map(str::to_owned).unwrap_or(s) }
 
 fn duration(ms: f64) -> String {
@@ -906,7 +915,9 @@ impl Hangar {
             (None, Some(t)) => t,
             _ => String::new(),
         };
-        let pct_color = match pct { Some(p) if p >= 90. => theme::danger(), Some(p) if p >= 70. => theme::warning(), Some(_) => theme::text(), None => theme::faint() };
+        let level = status.and_then(chrome::ContextLevel::of);
+        let pct_color = chrome::level_text(level, theme::text());
+        let compacts = compact_line(status);
         let cost = if provider == "codex" {
             let owned = self.selected_key().and_then(|key| self.side.cost.as_ref().filter(|(owner, ..)| owner == &key));
             match owned {
@@ -934,14 +945,18 @@ impl Hangar {
             let number = div().flex_shrink_0().whitespace_nowrap().text_size(px(30.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).text_color(pct_color)
                 .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into()));
             let before = theme::before_themes();
-            let bar = div().mt(px(14.)).h(px(6.)).w_full().rounded(px(3.))
+            // Sem ponto de compactação a barra fica sempre no destaque: o aviso é só do número.
+            let marked = level.filter(|l| l.compact.is_some());
+            let bar = div().relative().mt(px(14.)).h(px(6.)).w_full().rounded(px(3.))
                 .map(|el| if before { el.bg(theme::border_strong()) } else { el.bg(theme::inset()).border_1().border_color(theme::border()) })
-                .child(div().h_full().rounded(px(if before { 3. } else { 2. })).bg(theme::accent()).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)));
+                .child(div().h_full().rounded(px(if before { 3. } else { 2. })).bg(marked.map_or_else(theme::accent, |l| l.color())).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)))
+                .children(marked.and_then(|l| l.compact).map(chrome::compact_tick));
             let _ = (cost, width, cx);
             return div().flex().flex_col().child(beta_title(tr("beta_side_context")))
                 .child(div().flex().items_baseline().gap(px(10.)).min_w_0().child(number)
                     .children(caption.map(|c| c.min_w_0().text_size(px(13.5)).text_color(theme::muted()))))
                 .child(bar)
+                .children(compacts.map(|text| div().mt(px(8.)).text_size(px(12.5)).text_color(theme::muted()).child(text)))
                 .children(self.limited_line().map(|line| line.mt(px(10.)).text_size(px(12.5))))
                 .into_any_element();
         }
@@ -977,8 +992,9 @@ impl Hangar {
                 .children(cost)
         };
         let mut body = div().flex().flex_col().child(top);
-        body = match pct {
-            Some(p) => body.child(div().mt_3().child(chrome::meter(p))),
+        body = match level {
+            Some(level) => body.child(div().mt_3().child(chrome::context_meter(level)))
+                .children(compacts.map(|text| div().mt_2().text_size(px(11.)).text_color(theme::faint()).child(text))),
             None => body.child(div().mt(px(3.)).text_xs().text_color(theme::faint()).child(tr("side_ctx_unknown"))),
         };
         if !line.is_empty() {

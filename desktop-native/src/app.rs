@@ -8579,7 +8579,7 @@ impl Hangar {
             .collect();
         let status = self.status();
         let repo = status.as_ref().and_then(|s| s.repo.clone()).filter(|_| readable);
-        let ctx_pct = status.as_ref().and_then(|s| s.ctx_pct).filter(|_| readable);
+        let ctx_level = status.as_ref().and_then(chrome::ContextLevel::of).filter(|_| readable);
         let queue_chip = (steer && queued > 0).then(|| Button::new("steer").ghost().xsmall().disabled(busy)
             .accessibility_label(tr("queue_send_now").replace("{n}", &queued.to_string()))
             .child(div().flex().items_center().gap_1().text_xs().text_color(theme::accent())
@@ -8596,7 +8596,7 @@ impl Hangar {
         let review_chip = if session.is_some() { self.review_chip(cx) } else { None };
         let cache = crate::chat::last_cache(&self.chat.events).filter(|_| readable);
         let beta = appearance::conversation_beta() && !self.new_chat_screen();
-        let footer = (repo.is_some() || ctx_pct.is_some() || session.is_some() || cache.is_some()).then(|| {
+        let footer = (repo.is_some() || ctx_level.is_some() || session.is_some() || cache.is_some()).then(|| {
             let branch = status.as_ref().and_then(|s| s.branch.clone()).or_else(|| session.as_ref().and_then(|s| s.branch.clone())).unwrap_or_default();
             let dirty = status.as_ref().and_then(|s| s.dirty) == Some(true);
             let (added, removed) = session.as_ref().map(|s| (s.git_added.filter(|n| *n > 0), s.git_removed.filter(|n| *n > 0))).unwrap_or((None, None));
@@ -8605,7 +8605,7 @@ impl Hangar {
             let folder = repo.clone().or_else(|| session.as_ref().and_then(folder_name));
             let cost = status.as_ref().and_then(|s| s.cost_usd).map(|usd| self.money(usd));
             // Anéis de contexto e de uso da conta; sem dado dizem isso, nunca 0%.
-            let percent = |pct: Option<f64>| pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| tr("no_data"));
+            let percent = |level: Option<chrome::ContextLevel>| level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| tr("no_data"));
             // O anel mostra a janela de 5 h; conta que só publica a semanal (Codex, alguns planos) mostra a semanal.
             let account = if self.has_proxy_session() {
                 self.focused_proxy_pct()
@@ -8615,14 +8615,14 @@ impl Hangar {
                     .or_else(|| self.focused_account().filter(|_| readable).and_then(|(_, _, window)| window.map(|(_, pct)| pct)))
             };
             // Anel, nome curto e número com a mesma geometria nos dois; o detalhe de cada um abre num cartão, não numa dica.
-            let ring = |id: &'static str, name: String, pct: Option<f64>, open: bool| Button::new(id)
+            let ring = |id: &'static str, name: String, level: Option<chrome::ContextLevel>, open: bool| Button::new(id)
                 .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::faint()).hover(theme::hover()).active(theme::hover()))
                 .when(open, |el| el.bg(theme::hover())).flex_shrink_0().h(px(22.)).px(px(6.)).rounded(px(6.))
-                .accessibility_label(format!("{name}: {}", percent(pct)))
+                .accessibility_label(format!("{name}: {}", percent(level)))
                 .child(div().flex().items_center().gap(px(5.)).text_xs()
-                    .child(chrome::ring(pct))
+                    .child(chrome::ring(level))
                     .child(div().max_w(px(160.)).truncate().text_color(theme::faint()).child(name))
-                    .child(div().font_weight(FontWeight::MEDIUM).text_color(chrome::ring_text(pct)).child(percent(pct))));
+                    .child(div().font_weight(FontWeight::MEDIUM).text_color(chrome::level_text(level, theme::muted())).child(percent(level))));
             let has_git = !branch.is_empty();
             // Conversa nova: o lado esquerdo do rodapé em 13 px, branch e contagens em mono, com mais ar entre as partes.
             let ink = if beta { theme::muted() } else { theme::faint() };
@@ -8648,9 +8648,9 @@ impl Hangar {
             // O recuo negativo põe o texto do último item na mesma borda da faixa da pasta, do outro lado.
             let usage = div().flex_shrink_0().ml_auto().mr(px(-6.)).flex().items_center().gap(px(2.))
                 .when_some(cache, |el, cache| el.child(cache_chip(cache)))
-                .child(popup::anchor(div(), "composer-ctx").child(ring("composer-ctx", tr("ring_context"), ctx_pct, self.context_card)
+                .child(popup::anchor(div(), "composer-ctx").child(ring("composer-ctx", tr("ring_context"), ctx_level, self.context_card)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_context_card(cx)))))
-                .child(popup::anchor(div(), crate::tour::anchors::COMPOSER_ACCOUNT).child(ring("composer-account", self.focused_account().map(|(_, name, _)| name).unwrap_or_else(|| tr("ring_account")), account, self.accounts.card)
+                .child(popup::anchor(div(), crate::tour::anchors::COMPOSER_ACCOUNT).child(ring("composer-account", self.focused_account().map(|(_, name, _)| name).unwrap_or_else(|| tr("ring_account")), account.map(chrome::ContextLevel::plain), self.accounts.card)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_usage_card(cx)))))
                 .when_some(cost, |el, cost| el.child(div().text_color(theme::faint()).opacity(0.6).child("·"))
                     .child(div().h(px(22.)).px(px(6.)).flex().items_center().text_color(theme::muted()).child(cost)));
@@ -10514,7 +10514,7 @@ impl Hangar {
         let (subagents, _) = self.subagents_of(&target, &session);
         let avatar = mark_size.map(|size| {
             let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session).subagents(subagents > 0), size);
-            if layout.ring { session_tabs::with_context_ring(mark, session_tabs::context_pct(&session), size) } else { mark }
+            if layout.ring { session_tabs::with_context_ring(mark, session_tabs::context_level(&session), size) } else { mark }
         });
         let state_label = tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() }));
         // Parada com opções em letras: a segunda linha segue sendo a resposta, que traz as opções.

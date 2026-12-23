@@ -34,6 +34,8 @@ pub struct ReadingInputs<'a> {
     /// Pasta da conta da sessão (`config_dir_of`), senão a padrão do servidor: `CLAUDE_CONFIG_DIR`
     /// ou `~/.claude`, como `_account_model`.
     pub account_dir: &'a Path,
+    /// Pasta da sessão: o `.claude` dela vence a conta no limite do autocompact.
+    pub cwd: Option<&'a Path>,
     /// Modelo que a statusline recebeu (`/model` no meio da sessão); vence o da abertura.
     pub chosen: Option<&'a str>,
     /// `--model` do processo ou `model` do sidecar da sessão sem terminal.
@@ -108,7 +110,7 @@ fn assemble(scan: &Scan, jsonl: &Path, account_dir: &Path, model: Option<&str>, 
     });
     match found {
         Some((used, answered)) => {
-            let ctx = ContextUse { used: *used, window: measured.map_or_else(|| window(*used, account_dir, model, window_tokens, learned), |c| c.window) };
+            let ctx = ContextUse { used: *used, window: measured.map_or_else(|| window(*used, account_dir, model, window_tokens, learned), |c| c.window), compact_at: None };
             (Some(ctx), answered.clone())
         }
         None => (measured, None),
@@ -161,7 +163,7 @@ fn measured(jsonl: &Path) -> Option<ContextUse> {
     let value: Value = serde_json::from_slice(&raw).ok()?;
     let used = value.get("used")?.as_u64().filter(|n| *n > 0)?;
     let window = value.get("window")?.as_u64().filter(|n| *n > 0)?;
-    Some(ContextUse { used, window })
+    Some(ContextUse { used, window, compact_at: None })
 }
 
 /// Id do modelo em uso: o da última resposta, senão o da abertura e por fim o `model` da conta.
@@ -282,7 +284,15 @@ impl ContextCache {
         }
         if !self.unsaved.is_empty() { self.save_windows(); }
         let learned = key.and_then(|k| self.windows.get(&k).map(|l| l.window));
-        reading_with(inputs, scan, learned)
+        let (mut ctx, model) = reading_with(inputs, scan, learned);
+        // Motor não obedece ao limite do autocompact: compacta na janela declarada. Com a janela só presumida, o
+        // ponto sairia cedo demais numa sessão de janela maior.
+        let known = |window: u64| window != WINDOW_DEFAULT || learned.is_some() || inputs.declared.is_some() || measured(inputs.jsonl).is_some();
+        if let Some(ctx) = ctx.as_mut().filter(|ctx| !inputs.engine && known(ctx.window)) {
+            let settings = session_settings(inputs.account_dir, inputs.cwd);
+            ctx.compact_at = crate::config_sync::runtime::auto_compact_at(&settings, model.as_deref(), ctx.window);
+        }
+        (ctx, model)
     }
 
     /// Arquivo da janela aprendida; lido na primeira vez, e o informe mais novo vence entre o lido e a memória.
@@ -386,29 +396,62 @@ fn read_tail(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 fn account_model(account_dir: &Path) -> Option<String> {
-    // Conta sem settings.json é normal.
-    let raw = std::fs::read(account_dir.join("settings.json")).ok()?;
+    account_settings(account_dir)?.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_owned)
+}
+
+type Settings = serde_json::Map<String, Value>;
+
+/// Os da conta com os do projeto por cima, na ordem do Claude: o local do projeto vence.
+fn session_settings(account_dir: &Path, cwd: Option<&Path>) -> Settings {
+    let mut merged = account_settings(account_dir).unwrap_or_default();
+    if let Some(cwd) = cwd {
+        for name in ["settings.json", "settings.local.json"] {
+            let owner = format!("{}/.claude/{name}", dir_name(cwd));
+            if let Some(over) = read_settings(&cwd.join(".claude").join(name), &owner) { overlay(&mut merged, over); }
+        }
+    }
+    merged
+}
+
+fn overlay(base: &mut Settings, over: Settings) {
+    for (key, value) in over {
+        match (base.entry(key).or_insert(Value::Null), value) {
+            (Value::Object(inner), Value::Object(value)) => overlay(inner, value),
+            (slot, value) => *slot = value,
+        }
+    }
+}
+
+fn account_settings(account_dir: &Path) -> Option<Settings> {
+    read_settings(&account_dir.join("settings.json"), &dir_name(account_dir))
+}
+
+fn dir_name(dir: &Path) -> String { dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
+
+/// `owner` identifica o arquivo no diário, que não leva caminho inteiro.
+fn read_settings(path: &Path, owner: &str) -> Option<Settings> {
+    // Pasta sem o arquivo é normal.
+    let raw = std::fs::read(path).ok()?;
     match serde_json::from_slice::<Value>(&raw) {
-        Ok(Value::Object(obj)) => obj.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_owned),
+        Ok(Value::Object(obj)) => Some(obj),
         // settings.json quebrado deixaria a pílula do modelo em branco sem rastro.
         Ok(_) => {
-            settings_rejected(account_dir, "object".into());
+            settings_rejected(path, owner, "object".into());
             None
         }
         Err(e) => {
-            settings_rejected(account_dir, format!("{:?}", e.classify()));
+            settings_rejected(path, owner, format!("{:?}", e.classify()));
             None
         }
     }
 }
 
 /// Lido a cada rodada por sessão: aviso com o teto do `warn_limit`, no log e no diário.
-fn settings_rejected(account_dir: &Path, field: String) {
-    let account = account_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if crate::warn_limit::allow(Some(&account), "list_settings_invalid") {
-        tracing::warn!(dir = %account_dir.display(), field, "settings.json da conta ilegível");
+fn settings_rejected(path: &Path, owner: &str, field: String) {
+    if crate::warn_limit::allow(Some(owner), "list_settings_invalid") {
+        tracing::warn!(path = %path.display(), field, "settings.json do Claude ilegível");
     }
-    super::facts::note("rust.list_file_rejected", &account, format!("list_settings_invalid:{field}"), "settings.json da conta ilegível");
+    super::facts::note("rust.list_file_rejected", owner, format!("list_settings_invalid:{field}"), "settings.json do Claude ilegível");
 }
 
 fn family(model: &str) -> Option<String> {
@@ -496,7 +539,7 @@ mod tests {
         };
         let (old, new, other) = (answer("old.jsonl", "claude-opus-5-5", 50_000), answer("new.jsonl", "claude-opus-5-5", 186_979),
             answer("other.jsonl", "claude-sonnet-5-5", 1_000));
-        let inputs = |jsonl, declared| ReadingInputs { jsonl, account_dir: tmp.path(), chosen: None, opened: None, declared, engine: false };
+        let inputs = |jsonl, declared| ReadingInputs { jsonl, account_dir: tmp.path(), cwd: None, chosen: None, opened: None, declared, engine: false };
         let file = tmp.path().join("hangar/context-windows.json");
         let mut cache = ContextCache::default();
         cache.keep_windows_at(file.clone());
@@ -525,7 +568,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let jsonl = tmp.path().join("a.jsonl");
         std::fs::write(&jsonl, r#"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":1000}}}"#).unwrap();
-        let inputs = |declared| ReadingInputs { jsonl: &jsonl, account_dir: tmp.path(), chosen: None, opened: None, declared, engine: false };
+        let inputs = |declared| ReadingInputs { jsonl: &jsonl, account_dir: tmp.path(), cwd: None, chosen: None, opened: None, declared, engine: false };
         let file = tmp.path().join("context-windows.json");
         // Pasta no lugar do arquivo: ler falha, e não por falta dele.
         std::fs::create_dir(&file).unwrap();
@@ -551,7 +594,7 @@ mod tests {
             path
         };
         let (opus, sonnet) = (answer("opus.jsonl", "claude-opus-5-5"), answer("sonnet.jsonl", "claude-sonnet-5-5"));
-        let inputs = |jsonl, declared| ReadingInputs { jsonl, account_dir: tmp.path(), chosen: None, opened: None, declared, engine: false };
+        let inputs = |jsonl, declared| ReadingInputs { jsonl, account_dir: tmp.path(), cwd: None, chosen: None, opened: None, declared, engine: false };
         let file = tmp.path().join("hangar/context-windows.json");
         let (mut old, mut new) = (ContextCache::default(), ContextCache::default());
         old.keep_windows_at(file.clone());
@@ -578,7 +621,7 @@ mod tests {
             path
         };
         let (limited, fresh) = (answer("limited.jsonl", 50_000), answer("fresh.jsonl", 60_000));
-        let inputs = |jsonl, declared| ReadingInputs { jsonl, account_dir: tmp.path(), chosen: None, opened: None, declared, engine: false };
+        let inputs = |jsonl, declared| ReadingInputs { jsonl, account_dir: tmp.path(), cwd: None, chosen: None, opened: None, declared, engine: false };
         let mut cache = ContextCache::default();
         let (ctx, _) = cache.reading(&inputs(&limited, Some(500_000)), &scan_tail(&limited), false);
         assert_eq!(ctx.map(|c| c.window), Some(500_000), "a própria sessão segue o que declarou");
@@ -589,6 +632,42 @@ mod tests {
         cache.reading(&inputs(&limited, Some(500_000)), &scan_tail(&limited), false);
         let (ctx, _) = cache.reading(&inputs(&fresh, None), &scan_tail(&fresh), false);
         assert_eq!(ctx.map(|c| c.window), Some(WINDOW_DEFAULT), "nem pela medida");
+    }
+
+    #[test]
+    fn compact_point_follows_the_configured_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jsonl = tmp.path().join("a.jsonl");
+        std::fs::write(&jsonl, r#"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":1000}}}"#).unwrap();
+        let point = |settings: &str, window: u64, engine: bool| {
+            std::fs::write(tmp.path().join("settings.json"), settings).unwrap();
+            let inputs = ReadingInputs { jsonl: &jsonl, account_dir: tmp.path(), cwd: None, chosen: None, opened: None, declared: Some(window), engine };
+            ContextCache::default().reading(&inputs, &scan_tail(&jsonl), true).0.unwrap().compact_at
+        };
+        let limit = r#"{"model":"opus[1m]","env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"550000"}}"#;
+        assert_eq!(point(limit, WINDOW_1M, false), Some(517_000));
+        assert_eq!(point(limit, WINDOW_DEFAULT, false), Some(167_000), "o limite não passa da janela");
+        assert_eq!(point(limit, WINDOW_1M, true), None, "motor");
+        std::fs::write(tmp.path().join("settings.json"), r#"{"model":"opus","autoCompactWindow":550000}"#).unwrap();
+        let presumed = ReadingInputs { jsonl: &jsonl, account_dir: tmp.path(), cwd: None, chosen: None, opened: None, declared: None, engine: false };
+        assert_eq!(ContextCache::default().reading(&presumed, &scan_tail(&jsonl), true).0.unwrap().compact_at, None, "janela só presumida");
+        assert_eq!(point(r#"{"model":"opus[1m]"}"#, WINDOW_1M, false), None, "sem limite configurado");
+        assert_eq!(point(r#"{"autoCompactEnabled":false,"autoCompactWindow":550000}"#, WINDOW_1M, false), None, "desligado");
+        assert_eq!(point(r#"{"model":"opus[1m]","modelSettings":{"claude-opus-5-5":{"autoCompactWindow":700000}}}"#, WINDOW_1M, false), Some(667_000));
+    }
+
+    #[test]
+    fn project_settings_win_over_the_account_in_the_compact_point() {
+        let (account, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir(project.path().join(".claude")).unwrap();
+        std::fs::write(account.path().join("settings.json"), r#"{"env":{"OUTRA":"1","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"550000"}}"#).unwrap();
+        let point = |name: &str, text: &str| {
+            std::fs::write(project.path().join(".claude").join(name), text).unwrap();
+            crate::config_sync::runtime::auto_compact_at(&session_settings(account.path(), Some(project.path())), None, WINDOW_1M)
+        };
+        assert_eq!(point("settings.json", r#"{"env":{"X":"1"}}"#), Some(517_000));
+        assert_eq!(point("settings.json", r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000"}}"#), Some(367_000));
+        assert_eq!(point("settings.local.json", r#"{"autoCompactEnabled":false}"#), None);
     }
 
     /// Sessão parada de antes de uma troca de plano segue informando a janela velha: não desfaz a da conversa nova.
@@ -603,7 +682,7 @@ mod tests {
             path
         };
         let (stale, fresh) = (answer("stale.jsonl", 3_600), answer("fresh.jsonl", 0));
-        let inputs = |jsonl, declared| ReadingInputs { jsonl, account_dir: tmp.path(), chosen: None, opened: None, declared, engine: false };
+        let inputs = |jsonl, declared| ReadingInputs { jsonl, account_dir: tmp.path(), cwd: None, chosen: None, opened: None, declared, engine: false };
         let file = tmp.path().join("context-windows.json");
         let mut cache = ContextCache::default();
         cache.keep_windows_at(file.clone());

@@ -17,6 +17,7 @@ export interface StatusFields {
   ctxUsed?: number;      // tokens in context
   ctxTotal?: number;     // janela do modelo
   ctxPct?: number;       // 0..100, clamped
+  ctxCompactAt?: number; // tokens em que o Claude compacta sozinho
   turnIn?: number;       // tokens do TURNO: entrada (1º par do 💬)
   turnOut?: number;      // tokens do TURNO: saída
   costUsd?: number;
@@ -78,6 +79,23 @@ export function sessionContextPct(s: Pick<SessionInfo, 'status_line' | 'context'
   if (ctx && ctx['window'] > 0) return clampPct((ctx.used / ctx['window']) * 100);
   const fromLine = parseStatusLine(s.status_line)?.ctxPct;
   return typeof fromLine === 'number' && isFinite(fromLine) ? fromLine : null;
+}
+
+/** Ponto em que o Claude compacta sozinho, em % da janela; `null` sem limite configurado. */
+export function sessionCompactPct(s: Pick<SessionInfo, 'context'>): number | null {
+  return compactPct(s.context?.compact_at, s.context?.['window']);
+}
+
+export function compactPct(at: number | null | undefined, total: number | null | undefined): number | null {
+  return at != null && total ? clampPct((at / total) * 100) : null;
+}
+
+export type ContextTone = 'calm' | 'near' | 'full';
+
+/** Com ponto de compactação o aviso é chegar perto dele; sem, valem as faixas da janela inteira. */
+export function contextTone(pct: number, compact?: number | null): ContextTone {
+  if (compact != null) return pct >= compact * 0.9 ? 'near' : 'calm';
+  return pct >= 90 ? 'full' : pct >= 70 ? 'near' : 'calm';
 }
 
 export function parseStatusLine(raw: string | null | undefined, session?: SessionInfo | null): StatusFields | null {
@@ -155,6 +173,8 @@ export function parseStatusLine(raw: string | null | undefined, session?: Sessio
     out.ctxTotal = listedCtx['window'];
     out.ctxPct = clampPct((listedCtx.used / listedCtx['window']) * 100);
   }
+
+  if (listedCtx?.compact_at != null) out.ctxCompactAt = listedCtx.compact_at;
 
   const cost = raw.match(/💵\s*\$?\s*([\d.,]+)/u);
   if (cost) {

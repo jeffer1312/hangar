@@ -3367,6 +3367,8 @@
   "codex_limite_uso": "Uso: {pct}{reset}",
   "codex_plano": "Plano: {plano}",
   "ctx_uso_contexto": "Uso de contexto",
+  "ctx_compacts_at": "Compacta sozinho em ~{at} · faltam {left}",
+  "ctx_compacts_soon": "Compacta sozinho em ~{at}, a qualquer momento",
   "editdiff_sem_mudanca": "sem mudança de linhas",
   "editdiff_edicao": "Edição {n}/{total}",
   "anexos_nao_carregou": "{nome} — não carregou",
