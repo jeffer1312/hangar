@@ -1,14 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectPlatform, deviceFor, heroRise, installFor, INSTALL, nextIndex, prevIndex } from '../src/site.js';
+import { detectPlatform, deviceFor, installFor, INSTALL, mostCentral, nextIndex, prevIndex } from '../src/site.js';
 
-test('hangar sai do lugar devagar e termina na velocidade da página', () => {
-  const travel = 584;
-  const rise = 280;
-  assert.equal(heroRise(0, travel, rise), 0);
-  assert.equal(heroRise(1, travel, rise), rise);
-  const speed = (heroRise(1, travel, rise) - heroRise(0.999, travel, rise)) / 0.001;
-  assert.ok(Math.abs(speed - travel) < 2);
+test('num grupo toca o vídeo mais perto do meio da tela', () => {
+  assert.equal(mostCentral([{ top: -300, height: 500 }, { top: 200, height: 500 }, { top: 760, height: 500 }], 900), 1);
+});
+
+test('vídeo coberto perde a vez e o que está sob o mouse ganha', () => {
+  const middle = { top: 200, height: 500 };
+  const below = { top: 760, height: 500 };
+  assert.equal(mostCentral([{ ...middle, covered: 1 }, below], 900), 1);
+  assert.equal(mostCentral([middle, { ...below, hovered: true }], 900), 1);
+});
+
+test('nenhum vídeo toca com todos longe do meio', () => {
+  assert.equal(mostCentral([{ top: 1200, height: 500 }], 900), -1);
+  assert.equal(mostCentral([], 900), -1);
 });
 
 test('celular escolhe o cartão certo', () => {
