@@ -9,7 +9,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
 import { superficie } from '../../theme/superficie';
 import { useSessions } from '../../stores/sessions';
-import { listedRows } from '../bench/listedSessions';
+import { useListedRows } from './useListedRows';
 import { useServers } from '../../stores/servers';
 import { useLiveVoice } from '../voice/liveVoiceStore';
 import { useConnect } from '../connect/connectStore';
@@ -24,7 +24,6 @@ import { SessionAvatar } from './SessionAvatar';
 const RECENT = 5;
 // Uma leitura do e-mail por vez: abrir e fechar a gaveta rápido não repete o pedido.
 let emailReading = false;
-const NO_ROWS: AggSession[] = [];
 const NO_BUCKETS: ServerBucket[] = [];
 
 // Gaveta em tela cheia no padrão dos apps de chat: Nova sessão no alto, destinos, recentes e quem
@@ -35,7 +34,7 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
   const router = useRouter();
   const insets = useSafeAreaInsets();
   // Fechada, a gaveta continua montada: sem assinar a lista, troca de estado das sessões não a redesenha.
-  const rows = useSessions((s) => (open ? listedRows(s.rows) : NO_ROWS));
+  const rows = useListedRows(open);
   const buckets = useSessions((s) => (open ? s.byServer : NO_BUCKETS));
   const recent = useMemo(() => recentSessions(rows, RECENT), [rows]);
   const count = useMemo(() => rows.filter((row) => row.state !== 'dead' || isFallenSession(row)).length, [rows]);

@@ -50,6 +50,35 @@ export function groupTagEditor(members: readonly AggSession[], own: ReadonlySet<
 }
 
 const rowKey = (r: AggSession) => pickKey(r.serverId, r.name);
+/** Linha de filha recolhida em "Ocultas" pela opção do Beta. Só deste aparelho: o servidor não sabe dela. */
+type ListRow = AggSession & { hiddenAsChild?: boolean };
+const isListed = (r: AggSession) => r.state !== 'dead' || isFallenSession(r);
+const childrenHidden = new WeakMap<readonly AggSession[], AggSession[]>();
+// Por linha: a mesma filha devolve a mesma cópia, e o `memo` da linha continua valendo entre atualizações.
+const hiddenChild = new WeakMap<AggSession, ListRow>();
+function asHiddenChild(r: AggSession): ListRow {
+  const known = hiddenChild.get(r) ?? { ...r, hiddenAsChild: true };
+  hiddenChild.set(r, known);
+  return known;
+}
+
+/** Com a opção ligada, marca as filhas cuja mãe está na lista; sem a mãe à vista, a filha fica no lugar dela.
+ *  Memoizado: serve dentro de um seletor do store. */
+export function hideLinkedChildren(rows: AggSession[], on: boolean): AggSession[] {
+  if (!on) return rows;
+  let out = childrenHidden.get(rows);
+  if (!out) {
+    const shown = new Set(rows.filter(isListed).map(rowKey));
+    const marked = rows.map((r): ListRow => (r.linked_by && shown.has(pickKey(r.serverId, r.linked_by)) ? asHiddenChild(r) : r));
+    out = marked.some((r) => r.hiddenAsChild) ? marked : rows;
+    childrenHidden.set(rows, out);
+  }
+  return out;
+}
+
+export const isHiddenRow = (r: ListRow) => !!r.hidden_from_list || !!r.hiddenAsChild;
+export const shownRow = (r: ListRow): ListRow => (isHiddenRow(r) ? { ...r, hidden_from_list: false, hiddenAsChild: false } : r);
+
 const NO_IDENTITIES: ReadonlyMap<string, string> = new Map();
 
 /** Grupo de cada linha (chave `pickKey`), calculado uma vez por lista: as linhas dele em `rows` que a lista mostra
@@ -67,7 +96,7 @@ export function groupLooks(rows: readonly AggSession[], groups: readonly GlobalG
   return out;
 }
 
-/** O que fazer com as linhas `hidden_from_list`: cada tela escolhe, nenhuma herda sem querer.
+/** O que fazer com as linhas ocultas (`isHiddenRow`): cada tela escolhe, nenhuma herda sem querer.
  *  `collapsed`/`expanded`: seção "Ocultas (N)" no fim (lista, seletor); `exclude`: fora (barra do tablet). */
 export type HiddenRows = 'collapsed' | 'expanded' | 'exclude';
 export const HIDDEN_SECTION_ID = 'hidden';
@@ -108,10 +137,10 @@ function gatherGroups(sections: GrupoSessoes[], groupOf: ReadonlyMap<string, Glo
 /** Linhas que a lista mostra fora de "Ocultas" (`liveRows`), as vivas (`allLive`) e quem fica oculta. */
 function listedRows(rows: readonly AggSession[], keep?: string) {
   // A que o sistema derrubou fica, com Reabrir e Dispensar; as outras mortas saem.
-  const allLive = rows.filter((r) => r.state !== 'dead' || isFallenSession(r));
+  const allLive = rows.filter(isListed);
   // A sessão de fora acompanha a do par: some e volta junto com ela. `keep` (a aberta) fica no lugar,
   // e sendo de fora leva a do par, onde ela se encaixa; as outras de fora do mesmo par ficam com ela.
-  const hiddenKeys = new Set(allLive.filter((r) => r.hidden_from_list).map(rowKey));
+  const hiddenKeys = new Set(allLive.filter(isHiddenRow).map(rowKey));
   const anchorKey = (r?: AggSession) => r?.outside && pickKey(r.outside.localServerId, r.outside.localSession);
   const kept = new Set([keep, anchorKey(allLive.find((r) => rowKey(r) === keep))]);
   const isHidden = (r: AggSession) => {

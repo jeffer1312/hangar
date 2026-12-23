@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { groupGlobal, type AggSession } from '@hangar/core';
-import { buildSessionSections, groupLooks, HIDDEN_SECTION_ID } from './sessionSections';
+import { buildSessionSections, groupLooks, HIDDEN_SECTION_ID, hideLinkedChildren } from './sessionSections';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const nb = { serverId: 'nb', serverLabel: 'notebook', serverColor: '#000' };
@@ -213,5 +213,32 @@ describe('aparência do bloco do grupo', () => {
     expect(group?.members.map(key)).toEqual(['vm::ABC-1-app', 'vm::abc2-app']);
     expect(looks.has('nb::ABC-1-coord')).toBe(false);
     expect(looks.has('nb::ABC-1-proxy')).toBe(false);
+  });
+});
+
+describe('filhas escondidas pela opção do Beta', () => {
+  const list = [
+    { ...nb, name: 'mae', state: 'idle', last_activity: 3 },
+    { ...nb, name: 'filha', state: 'working', linked_by: 'mae', last_activity: 2 },
+    { ...vm, name: 'xara', state: 'idle', linked_by: 'mae', last_activity: 1 },
+  ] as AggSession[];
+  const build = (rows: AggSession[], search = '', keep?: string) => {
+    const sections = buildSessionSections(rows, 'expanded', 'none', search, new Set(), undefined, [], keep);
+    const names = (hidden: boolean) => sections.filter((s) => (s.id === HIDDEN_SECTION_ID) === hidden).flatMap((s) => s.data.map(key));
+    return { shown: names(false), hidden: names(true) };
+  };
+
+  it('a filha vai para Ocultas; a de mãe ausente naquela máquina fica à vista', () => {
+    expect(build(hideLinkedChildren(list, true))).toEqual({ shown: ['nb::mae', 'vm::xara'], hidden: ['nb::filha'] });
+    expect(build(hideLinkedChildren(list, false)).hidden).toEqual([]);
+  });
+
+  it('a busca acha a filha e a conversa aberta continua no lugar dela', () => {
+    expect(build(hideLinkedChildren(list, true), 'filha').hidden).toEqual(['nb::filha']);
+    expect(build(hideLinkedChildren(list, true), '', 'nb::filha').shown).toContain('nb::filha');
+  });
+
+  it('devolve a mesma lista para as mesmas linhas, como o seletor do store exige', () => {
+    expect(hideLinkedChildren(list, true)).toBe(hideLinkedChildren(list, true));
   });
 });

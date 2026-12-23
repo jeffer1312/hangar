@@ -33,6 +33,7 @@ import {
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { listedRows } from '../bench/listedSessions';
+import { useListedRows } from './useListedRows';
 import { useCoordinationBeta } from '../../stores/coordinationBeta';
 import { useAparencia } from '../../stores/aparencia';
 import { beginVisualRename } from '../visual/entries';
@@ -101,7 +102,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const router = useRouter();
   const savedTodos = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
-  const rows = useSessions((s) => listedRows(s.rows));
+  const rows = useListedRows();
   const loading = useSessions((s) => s.loading);
   const byServer = useSessions((s) => s.byServer);
   const loginExpiring = useSessions((s) => s.loginExpiring);

@@ -1,5 +1,5 @@
 import { groupGlobal, isOrq, type AggSession } from '@hangar/core';
-import { buildSessionSections, groupLookOf, type GroupHead } from '../sessions/sessionSections';
+import { buildSessionSections, groupLookOf, shownRow, type GroupHead } from '../sessions/sessionSections';
 
 export type GroupLook = Pick<GroupHead, 'gid' | 'tag' | 'code'>;
 export type BarItem = { kind: 'single'; session: AggSession } | { kind: 'group'; key: string; label: string | null; members: AggSession[]; look: GroupLook };
@@ -12,7 +12,7 @@ type TabOrder = { tabsWorkingFirst?: boolean; tabsRecentFirst?: boolean };
 export function barRows(rows: AggSession[], identities: ReadonlyMap<string, string>, groupsFirst = true, order: TabOrder = {}, current?: { serverId: string; name: string }, manual?: ReadonlyMap<string, number> | null): BarItem[] {
   // Como as abas do nativo: a oculta sai da barra, menos a aberta, que fica até a pessoa trocar de sessão.
   const isCurrent = (s: AggSession) => s.serverId === current?.serverId && s.name === current?.name;
-  const visible = current ? rows.map(s => s.hidden_from_list && isCurrent(s) ? { ...s, hidden_from_list: false } : s) : rows;
+  const visible = current ? rows.map(s => isCurrent(s) ? shownRow(s) : s) : rows;
   const ordered = buildSessionSections(visible, 'exclude', 'none', '', new Set(), undefined, [], undefined, undefined, undefined, manual).flatMap(s => s.data);
   const byKey = new Map(ordered.map(s => [keyOf(s), s]));
   type Group = { key: string | null; members: Set<AggSession> };
