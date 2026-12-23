@@ -51,6 +51,9 @@ impl State {
         for one in self.subscribers.values_mut().flatten().filter(|one| !one.lagged) { one.lagged = one.tx.try_send(signal()).is_err(); }
     }
 
+    /// Evento sem dono conhecido: pode ser o pedido de um subagente de qualquer uma, e ele não chega de novo.
+    fn lose(&mut self) { for one in self.subscribers.values_mut().flatten() { one.lagged = true; } }
+
     /// Quem perdeu evento recebe a situação atual assim que couber.
     fn refresh(&mut self) {
         let client = self.client.clone();
@@ -232,7 +235,8 @@ impl Inner {
             };
             if !valid_id("ses_", &asked) { return; }
             if let Err(error) = self.parent(client, &asked).await {
-                tracing::warn!(%error, kind, "dona de uma sessão do OpenCode não encontrada; evento descartado");
+                tracing::warn!(%error, kind, "dona de uma sessão do OpenCode não encontrada; as sessões refazem o retrato");
+                self.state().lose();
                 return;
             }
         }
@@ -307,5 +311,8 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Signal::Up(_))));
         state.deliver("ses_root", || Signal::Event(event.clone()));
         assert!(matches!(rx.try_recv(), Ok(Signal::Event(_))));
+        state.lose();
+        state.refresh();
+        assert!(matches!(rx.try_recv(), Ok(Signal::Up(_))), "evento sem dono também refaz o retrato");
     }
 }

@@ -164,13 +164,16 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   não toca na conversa, e o `headless` da linha só diz se há pane. O pane roda `opencode --session <id>` e só abre
   depois da conversa pronta: com id desconhecido o OpenCode criaria outra.
   O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos),
-  fora do cgroup do servidor e sem variável de sessão; o que nasceu dentro de uma sessão é recusado
+  fora do cgroup do servidor, sem variável de sessão e sem os segredos do servidor, que chegariam às ferramentas; o que nasceu dentro de uma sessão é recusado
   (`opencode_service_in_session`). O chat lê um espelho no formato do Claude
   (`~/.hangar/opencode-transcripts/<ses_…>.jsonl`), que também alimenta o Arquivo e a busca, nunca o banco do OpenCode.
   O id da mensagem sai do id da linha da fila, então repetir o envio devolve a mesma mensagem, e o recibo confere o id,
   não o texto.
   Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: sem escolha ficam as regras do próprio
-  OpenCode; o modo gravado volta a valer se alguém mudar a regra por fora; o convidado abre no modo que pergunta, e o que
+  OpenCode; o modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
+  sessão que fechou. Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
+  antes. Os modos que perguntam cobrem também as ferramentas de servidor MCP (`*_*`), que o OpenCode libera; o que a
+  pessoa proíbe na configuração dela para leitura continua valendo, porque o Hangar não escreve regra de leitura. O convidado abre no modo que pergunta, e o que
   pede aprovação fica só no chat, porque a TUI responderia por ele. "Permitir sempre" grava a regra no projeto inteiro
   do OpenCode, e o cartão diz isso. `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome
   e variantes. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
@@ -1675,6 +1678,10 @@ banco dele.
 - **Permissão.** Pedido de subagente chega com o id dele, e as regras da conversa principal valem para as filhas.
   Responder "sempre" grava em `/api/permission/saved` para o projeto inteiro. No agente `plan` a configuração final
   devolve `edit` a `ask`: o plano do Hangar nega a edição pela regra da conversa.
+- **Ferramenta de MCP roda dentro de `execute`.** A permissão pedida é `<servidor>_<ferramenta>`, e o padrão `* allow` a
+  libera: com regra só para `shell`, `edit`, `webfetch`, `websearch` e `external_directory`, a ferramenta de teste gravou sem
+  perguntar; com `*_*` em `ask`, perguntou. `* ask` cobriria também a ferramenta própria do projeto sem `_` no nome, mas
+  obrigaria a liberar `read` por cima do que a pessoa proibiu ler, então ela segue a regra do OpenCode.
 - **Modelos.** Numa pasta que o serviço ainda não abriu, `GET /api/model` responde lista vazia e só depois a lista
   (10 modelos no laboratório); por isso a leitura repete por até 10 s. Cada item traz `settings.apiKey`.
 - **Fica de fora:** custo, cota, troca por limite, transferência entre agentes e entre máquinas, bancada, orquestração,

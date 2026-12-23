@@ -34,7 +34,7 @@ pub struct Setup {
 
 pub struct OpenCodeConnection { hub:Arc<Hub>, setup:Setup }
 
-struct Link { hub:Arc<Hub>, setup:Setup, client:Mutex<Option<Client>>, asked:AtomicBool, retry:Notify }
+struct Link { hub:Arc<Hub>, setup:Setup, client:Mutex<Option<Client>>, asked:AtomicBool, again:AtomicBool, retry:Notify }
 
 enum Trouble { Gone, Mirror(String), Call(CallError) }
 
@@ -62,7 +62,7 @@ impl OpenCodeConnection {
         let (lines,events) = mpsc::channel(capacity);
         let (stop,stopped) = watch::channel(false);
         let asked = AtomicBool::new(self.setup.start);
-        let link = Arc::new(Link { hub:self.hub,setup:self.setup,client:Mutex::default(),asked,retry:Notify::new() });
+        let link = Arc::new(Link { hub:self.hub,setup:self.setup,client:Mutex::default(),asked,again:AtomicBool::new(false),retry:Notify::new() });
         let reader_task = {
             let (link,lines,mut stopped) = (link.clone(),lines.clone(),stopped.clone());
             tokio::spawn(async move { tokio::select! { _ = read(link,lines) => {}, _ = stopped.changed() => {} } })
@@ -83,6 +83,12 @@ impl Link {
     fn wake(&self) {
         self.asked.store(true,Ordering::Release);
         self.hub.wake();
+        self.retry.notify_one();
+    }
+
+    /// A conversa pode ter ficado diferente do que o motor sabe: relê o retrato inteiro.
+    fn resync(&self) {
+        self.again.store(true,Ordering::Release);
         self.retry.notify_one();
     }
 
@@ -131,7 +137,7 @@ impl Link {
         let mut found = Vec::new();
         let mut path = self.path("/message?order=desc&limit=4");
         'pages: loop {
-            let mut page = client.call("GET",&path,None).await?;
+            let mut page = client.call("GET",&path,None).await.map_err(|error|if error.status() == Some(404) { Trouble::Gone } else { error.into() })?;
             let Some(Value::Array(list)) = page.get_mut("data").map(Value::take) else { break };
             if list.is_empty() { break; }
             for message in list {
@@ -149,7 +155,9 @@ impl Link {
     /// Executa os pedidos do quadro em ordem, parando no primeiro que falhar.
     async fn execute(&self,frame:&Value) -> (WriteOutcome,Value) {
         let line = |rest:Value| { let mut line = json!({"type":"opencode_reply","id":frame["id"]}); for (key,value) in rest.as_object().into_iter().flatten() { line[key] = value.clone(); } line };
-        let Some(client) = self.client() else { return (WriteOutcome::NotWritten,Value::Null) };
+        // A resposta vai mesmo sem envio: pedido do próprio motor não tem quem mais o encerre.
+        let not_sent = || (WriteOutcome::NotWritten,line(json!({"ok":false,"not_sent":true})));
+        let Some(client) = self.client() else { return not_sent() };
         for (at,call) in frame["calls"].as_array().into_iter().flatten().enumerate() {
             let (method,path) = (call["method"].as_str().unwrap_or_default(),call["path"].as_str().unwrap_or_default());
             let mut result = client.call(method,path,call.get("body")).await;
@@ -159,7 +167,7 @@ impl Link {
             }
             match result {
                 Ok(_)=>{}
-                Err(CallError::NotSent(_)) if at == 0 => return (WriteOutcome::NotWritten,Value::Null),
+                Err(CallError::NotSent(_)) if at == 0 => return not_sent(),
                 Err(error @ CallError::Refused { .. }) => return (WriteOutcome::Written,line(json!({"ok":false,"status":error.status(),"error":error.to_string()}))),
                 Err(error)=>return (WriteOutcome::Unknown,line(json!({"ok":false,"unknown":true,"error":error.to_string()}))),
             }
@@ -172,16 +180,17 @@ impl Link {
 fn writes_nothing(kind:&str) -> bool {
     kind.ends_with(".delta") || matches!(kind,"session.usage.updated" | "session.usage.recorded" | "session.text.ended" | "session.reasoning.ended"
         | "session.tool.input.ended" | "session.tool.progress" | "session.step.first-token" | "session.step.streamed" | "session.execution.started"
-        | "session.inbox.enqueued" | "session.retry.scheduled" | "session.model.selected" | "session.agent.selected")
+        | "session.inbox.enqueued" | "session.retry.scheduled" | "session.model.selected" | "session.agent.selected"
+        | "session.deleted")
 }
 
 fn ends_turn(kind:&str) -> bool { matches!(kind,"session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted") }
 
-/// Põe o espelho em dia; na falha, devolve quando tentar de novo.
+/// Põe o espelho em dia; na falha que passa, devolve quando tentar de novo.
 async fn catch_up(link:&Link,client:&Client,mirror:&mut Mirror) -> Option<Instant> {
     let trouble = link.sync(client,mirror).await.err()?;
     stale(link,&trouble);
-    Some(Instant::now() + RETRY_FIRST)
+    trouble.passes().then(||Instant::now() + RETRY_FIRST)
 }
 
 /// O medidor de contexto chega depois: a rota é opcional e não segura a conversa.
@@ -236,7 +245,7 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
                     let kind = event["type"].as_str().unwrap_or_default();
                     let own = event["data"]["sessionID"] == link.setup.conversation.as_str();
                     if own && kind == "session.execution.started" { busy = true; }
-                    let ended = own && ends_turn(kind);
+                    let (ended,gone) = (own && ends_turn(kind),own && kind == "session.deleted");
                     if ended { busy = false; }
                     if own && !writes_nothing(kind) {
                         // O fim do bloco limpa a prévia: o texto definitivo tem de estar no espelho antes.
@@ -250,6 +259,8 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
                     line["event"] = Arc::unwrap_or_clone(event);
                     emit(&lines,line).await?;
                     if ended { measure(&link,client,&lines); }
+                    // Só outro pedido da pessoa volta a procurá-la.
+                    else if gone { link.set_client(None); (waiting,dirty) = (Some(client),None); }
                 }
             },
             () = sleep_until(dirty) => {
@@ -260,8 +271,13 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
                 }
             }
             () = link.retry.notified() => {
-                if waiting.is_none() && link.client().is_none() { emit(&lines,opening.clone()).await?; }
-                attempt = waiting.is_some();
+                if link.again.swap(false,Ordering::AcqRel) && waiting.is_none() && let Some(client) = link.client() {
+                    (waiting,retry_at) = (Some(client),Some(Instant::now() + retry_wait));
+                    retry_wait = (retry_wait * 2).min(RETRY_LAST);
+                } else {
+                    if waiting.is_none() && link.client().is_none() { emit(&lines,opening.clone()).await?; }
+                    attempt = waiting.is_some();
+                }
             }
             () = sleep_until(retry_at) => attempt = true,
         }
@@ -301,7 +317,11 @@ async fn write(link:Arc<Link>,mut commands:mpsc::Receiver<WireFrame>,mut ui_comm
             if lines.send(IoEvent::WriteGuardAck { operation_id,outcome:WriteOutcome::NotWritten,error }).await.is_err() { return; }
             continue;
         }
-        let (outcome,line) = if frame["type"] == "wake" { link.wake(); (WriteOutcome::Written,Value::Null) } else { link.execute(&frame).await };
+        let (outcome,line) = match frame["type"].as_str() {
+            Some("wake")=>{ link.wake(); (WriteOutcome::Written,Value::Null) }
+            Some("resync")=>{ link.resync(); (WriteOutcome::Written,Value::Null) }
+            _=>link.execute(&frame).await,
+        };
         if lines.send(IoEvent::WriteAck { operation_id,outcome }).await.is_err() { return; }
         if !line.is_null() && lines.send(IoEvent::Line(line)).await.is_err() { return; }
     }
@@ -317,7 +337,16 @@ async fn interrupt(client:&Client,session:&str) -> Result<(),CallError> {
 /// Para a conversa e os subagentes dela antes de a sessão ser fechada. Serviço parado não tem o que parar.
 pub async fn interrupt_all(hub:&Hub,conversation:&str) -> Result<(),RuntimeError> {
     let failed = |detail:String|RuntimeError::new("opencode_stop_failed",&format!("o OpenCode não confirmou a parada da conversa: {detail}"));
-    let Some(client) = hub.client(false).await.map_err(|failure|failed(failure.detail))? else { return Ok(()) };
+    let client = match hub.client(false).await {
+        Ok(Some(client))=>client,
+        Ok(None)=>return Ok(()),
+        // O Hangar não usa esse serviço, então nenhum turno daqui roda nele.
+        Err(failure) if matches!(failure.code,"opencode_service_in_session" | "opencode_service_old")=>{
+            tracing::warn!(conversation,code=failure.code,"sessão do OpenCode fechada sem falar com o serviço no ar");
+            return Ok(());
+        }
+        Err(failure)=>return Err(failed(failure.detail)),
+    };
     match interrupt(&client,conversation).await {
         Err(CallError::NotSent(_))=>return Ok(()),
         other=>other.map_err(|error|failed(error.to_string()))?,

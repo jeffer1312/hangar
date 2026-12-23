@@ -3,8 +3,9 @@
 
 use serde_json::{Value, json};
 
-/// O que sai da máquina ou a altera; leitura dentro da pasta segue a regra do próprio OpenCode.
-const GUARDED: [&str; 5] = ["shell", "edit", "webfetch", "websearch", "external_directory"];
+/// O que sai da máquina ou a altera, mais as ferramentas de servidor MCP (`servidor_ferramenta`), que o OpenCode libera
+/// por padrão. Leitura dentro da pasta segue a regra do próprio OpenCode.
+const GUARDED: [&str; 6] = ["*_*", "shell", "edit", "webfetch", "websearch", "external_directory"];
 
 pub struct Rules { pub agent: &'static str, pub permissions: Value }
 
@@ -37,7 +38,8 @@ mod tests {
     fn every_mode_but_bypass_asks_before_running_a_command() {
         for mode in ["manual", "acceptEdits", "plan", "bypassPermissions"] {
             let found = rules(Some(mode)).unwrap().permissions;
-            assert_eq!(effect(&found, "shell").as_deref(), Some(if mode == "bypassPermissions" { "allow" } else { "ask" }), "{mode}");
+            let expected = if mode == "bypassPermissions" { "allow" } else { "ask" };
+            for action in ["shell", "*_*"] { assert_eq!(effect(&found, action).as_deref(), Some(expected), "{mode} {action}"); }
         }
         assert_eq!(effect(&rules(Some("plan")).unwrap().permissions, "edit").as_deref(), Some("deny"));
         assert_eq!(effect(&rules(Some("acceptEdits")).unwrap().permissions, "edit").as_deref(), Some("allow"));

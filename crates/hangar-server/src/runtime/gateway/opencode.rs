@@ -7,6 +7,11 @@ use hangar_opencode::{client::Client,events::Hub};
 /// Prazo da abertura da conversa: cobre o serviço que ainda vai subir.
 const READY_WAIT:Duration = Duration::from_secs(45);
 
+/// Pelo ator, e não direto no hub: só a sessão que pediu recebe o motivo de não abrir.
+async fn reconnect(handle:&RuntimeHandle) -> Result<(),RuntimeError> {
+    handle.command(RuntimeCommand { operation_id:crate::mods::state::random_hex(16),kind:OperationKind::Restart,payload:json!({}) }).await.map(drop)
+}
+
 impl RuntimeRegistry {
     /// A ligação única com o serviço do OpenCode, dividida por todas as sessões dele.
     pub fn opencode_hub(&self) -> Arc<Hub> {
@@ -49,8 +54,8 @@ impl RuntimeRegistry {
         let key = meta["key"].as_str().filter(|key|!key.is_empty()).ok_or_else(||RuntimeError::new("launch_meta","sidecar sem `key`"))?.to_owned();
         let barrier = self.barrier(&key).await;
         let _guard = barrier.lock().await;
-        if self.opencode_session(name).await.is_some() {
-            if start { self.opencode_hub().wake(); }
+        if let Some((_,_,handle)) = self.opencode_session(name).await {
+            if start { reconnect(&handle).await?; }
             return Ok(());
         }
         if self.has_entry(Some(&key),name).await {
@@ -124,7 +129,8 @@ impl RuntimeRegistry {
 
     /// Para uma troca pedida com o serviço parado: sobe-o e espera a conversa voltar.
     pub async fn opencode_awake(&self,name:&str) -> Result<(),RuntimeError> {
-        self.opencode_hub().wake();
+        let Some((_,_,handle)) = self.opencode_session(name).await else { return Err(failure("runtime_binding")) };
+        reconnect(&handle).await?;
         self.opencode_ready(name).await
     }
 

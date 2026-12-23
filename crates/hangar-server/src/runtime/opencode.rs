@@ -165,7 +165,10 @@ impl Engine {
 
     fn in_progress(&self) -> bool { self.running || self.starting.is_some() }
 
-    pub(super) fn deliverable(&self) -> bool { self.ready && !self.in_progress() && self.requests.is_empty() }
+    fn changing_mode(&self) -> bool { self.calls.values().any(|call|matches!(call.kind,Kind::Mode(_))) }
+
+    /// Com a troca de modo no ar, a mensagem rodaria com as regras de antes.
+    pub(super) fn deliverable(&self) -> bool { self.ready && !self.in_progress() && self.requests.is_empty() && !self.changing_mode() }
 
     pub fn next_deadline(&self) -> Option<f64> {
         self.preview.deadline().into_iter().chain(self.thinking.deadline()).chain(self.start_due).min_by(f64::total_cmp)
@@ -340,7 +343,17 @@ impl Engine {
         effects.push(Effect::Write { frame:json!({"id":id,"repeatable":repeatable,"calls":calls}),operation_id });
     }
 
-    fn wake(effects:&mut Vec<Effect>) { effects.push(Effect::Write { frame:json!({"type":"wake"}),operation_id:None }); }
+    /// O motivo anterior sai junto: o que valer agora vem da nova tentativa.
+    fn wake(&mut self,effects:&mut Vec<Effect>) {
+        self.forget_link_problem();
+        self.opening = true;
+        effects.push(Effect::Write { frame:json!({"type":"wake"}),operation_id:None });
+        effects.push(Effect::StateChanged);
+    }
+
+    fn forget_link_problem(&mut self) {
+        if self.state.problema.as_deref().is_some_and(|code|code.starts_with("opencode_")) { (self.state.problema,self.state.problema_detalhe) = (None,None); }
+    }
 
     /// A conversa abre quando o serviço responder; a sessão parada não o sobe só por existir.
     pub fn bootstrap(&mut self,operation_id:String) -> Result<Vec<Effect>,RuntimeError> {
@@ -358,7 +371,7 @@ impl Engine {
     /// Sair do plano no terminal deixaria a edição negada pela regra do modo gravado.
     fn left_plan(&mut self,effects:&mut Vec<Effect>) {
         let left = self.mode.as_deref() == Some("plan") && self.agent.as_deref().is_some_and(|agent|agent != "plan");
-        if left && !self.calls.values().any(|call|matches!(call.kind,Kind::Mode(_))) { self.apply_mode(None,Some("manual".into()),effects); }
+        if left && !self.changing_mode() { self.apply_mode(None,Some("manual".into()),effects); }
     }
 
     pub fn command(&mut self,command:RuntimeCommand,clock:ClockSample) -> Result<Vec<Effect>,RuntimeError> {
@@ -369,7 +382,7 @@ impl Engine {
         type K = OperationKind;
         let talks = matches!(kind,K::Interrupt | K::Select | K::AnswerQuestions | K::SetModel | K::SetPermissionMode | K::Compact);
         if talks && !self.ready {
-            Self::wake(&mut effects);
+            self.wake(&mut effects);
             effects.push(reply(Disposition::Rejected,json!({"code":"opencode_offline","error":"O OpenCode não está respondendo; o Hangar está abrindo de novo. Tente em instantes."})));
             return Ok(effects);
         }
@@ -378,7 +391,7 @@ impl Engine {
                 let steer = kind == K::Steer;
                 if steer && !(self.ready && self.in_progress()) { return Err(error("steer_no_turn","não há turno em andamento para orientar")); }
                 if !steer && !self.deliverable() {
-                    if !self.ready { Self::wake(&mut effects); }
+                    if !self.ready { self.wake(&mut effects); }
                     effects.push(reply(Disposition::Deferred,json!({})));
                     return Ok(effects);
                 }
@@ -428,6 +441,10 @@ impl Engine {
                 self.apply_mode(Some(operation_id.clone()),Some(mode),&mut effects);
             }
             K::Compact => self.send(Some(operation_id.clone()),Kind::Compact,None,json!([{"method":"POST","path":self.path("/compact"),"body":{}}]),&mut effects),
+            K::Restart => {
+                if !self.ready { self.wake(&mut effects); }
+                effects.push(reply(Disposition::Accepted,json!({})));
+            }
             K::Clear => return Err(error("opencode_unsupported","O OpenCode não limpa a conversa por aqui. Abra outra sessão para começar do zero.")),
             K::ReadSettings => effects.push(reply(Disposition::Accepted,json!({"model":self.model,"effort":self.effort,"mode":self.agent,"permission_mode":self.shown_mode()}))),
             _ => return Err(unsupported()),
@@ -451,7 +468,7 @@ impl Engine {
                 Some("opencode_event") => self.event(&line["event"],&mut effects),
                 Some("opencode_usage") => { self.token_usage = line["usage"].clone(); effects.push(Effect::StateChanged); }
                 Some("opencode_reply") => {
-                    let outcome = if line["ok"] == true { Outcome::Done } else {
+                    let outcome = if line["ok"] == true { Outcome::Done } else if line["not_sent"] == true { Outcome::NotWritten } else {
                         let detail = line["error"].as_str().unwrap_or("o OpenCode recusou").to_owned();
                         if line["unknown"] == true { Outcome::Unknown(detail) } else { Outcome::Refused { status:line["status"].as_u64(),detail } }
                     };
@@ -491,7 +508,7 @@ impl Engine {
 
     fn link_up(&mut self,line:&Value,effects:&mut Vec<Effect>) {
         (self.ready,self.opening) = (true,false);
-        if self.state.problema.as_deref().is_some_and(|code|code.starts_with("opencode_")) { (self.state.problema,self.state.problema_detalhe) = (None,None); }
+        self.forget_link_problem();
         let session = &line["session"];
         self.take_model(&session["model"],effects);
         self.agent = text(&session["agent"]).or(self.agent.take());
@@ -513,9 +530,10 @@ impl Engine {
                 }
             }
         }
-        // O modo gravado é o combinado com a pessoa: regra diferente na conversa volta para ele antes da próxima mensagem.
-        let rules = modes::rules(self.mode.as_deref()).map(|rules|rules.permissions);
-        if self.mode.is_some() && rules.as_ref() != Some(&session["permissions"]) { self.apply_mode(None,self.mode.clone(),effects); }
+        // O modo mostrado é o combinado com a pessoa: regra diferente na conversa volta para ele antes da próxima mensagem.
+        // Sem modo gravado também: a conversa retomada pode trazer a permissão de uma sessão que já fechou.
+        let found = if session["permissions"].is_null() { json!([]) } else { session["permissions"].clone() };
+        if modes::rules(self.mode.as_deref()).is_some_and(|rules|rules.permissions != found) { self.apply_mode(None,self.mode.clone(),effects); }
         self.left_plan(effects);
         effects.push(Effect::RecheckInputs);
         effects.push(Effect::WakeQueue);
@@ -673,7 +691,7 @@ impl Engine {
                         if !matches!(outcome,Outcome::Unknown(_)) { self.sent.retain(|_,op|Some(&*op) != operation_id.as_ref()); }
                     }
                 }
-                if matches!(outcome,Outcome::NotWritten) && !steer { disposition = Disposition::Deferred; Self::wake(effects); }
+                if matches!(outcome,Outcome::NotWritten) && !steer { disposition = Disposition::Deferred; self.wake(effects); }
                 if let Outcome::Refused { detail,.. } = &outcome { self.put_problem("headless_turno_erro",Some(short(detail))); }
             }
             Kind::Interrupt => payload["interrupted"] = json!(done),
@@ -691,10 +709,14 @@ impl Engine {
                 if operation_id.is_some() { self.agent = modes::rules(mode.as_deref()).map(|rules|rules.agent.to_owned()); }
                 payload = json!({"mode":mode});
                 self.mode = mode;
-            } else if operation_id.is_none() {
-                // Ninguém pediu esta troca, então ninguém veria a recusa: com a regra errada, a sessão não recebe mensagem.
+                effects.push(Effect::WakeQueue);
+            } else {
+                // A troca tem dois passos e pode ter parado no meio: nada sai até a conversa ser relida e voltar ao modo gravado.
                 self.ready = false;
-                self.put_problem("opencode_conversation_failed",Some("o OpenCode não aceitou as permissões desta sessão".into()));
+                effects.push(Effect::Write { frame:json!({"type":"resync"}),operation_id:None });
+                if operation_id.is_none() && !matches!(outcome,Outcome::NotWritten) {
+                    self.put_problem("opencode_conversation_failed",Some("o OpenCode não aceitou as permissões desta sessão".into()));
+                } else { self.opening = true; }
             },
             Kind::Compact => {}
         }
@@ -836,6 +858,48 @@ mod tests {
         assert_eq!((&calls[0]["method"],&calls[0]["path"]),(&json!("PATCH"),&json!("/api/session/ses_a1")));
         assert_eq!(calls[0]["body"]["permissions"],modes::rules(Some("manual")).unwrap().permissions);
         assert!(frames(&feed(&mut opened(Some("manual")),up(Some("manual")))).is_empty(),"regra igual não é regravada");
+    }
+
+    #[test]
+    fn a_resumed_conversation_without_a_mode_drops_the_rules_of_the_closed_session() {
+        let mut engine = engine(None);
+        let effects = feed(&mut engine,up(Some("bypassPermissions")));
+        let frame = frames(&effects).remove(0);
+        assert_eq!(frame["calls"],json!([{"method":"PATCH","path":"/api/session/ses_a1","body":{"permissions":[]}}]));
+        // A mensagem espera a regra valer.
+        assert_eq!(replies(&command(&mut engine,"m1",OperationKind::Input,json!({"entry_id":"q1","text":"oi"}))),[("m1".to_owned(),Disposition::Deferred)]);
+        assert!(accept(&mut engine,&frame).contains(&Effect::WakeQueue));
+        assert!(engine.deliverable());
+    }
+
+    #[test]
+    fn a_mode_change_that_fails_holds_messages_until_the_conversation_is_read_again() {
+        for failure in [json!({"status":500,"error":"x"}),json!({"unknown":true,"error":"x"}),json!({"not_sent":true})] {
+            let mut engine = opened(Some("plan"));
+            let frame = frames(&command(&mut engine,"t1",OperationKind::SetPermissionMode,json!({"mode":"bypassPermissions"}))).remove(0);
+            let mut line = json!({"type":"opencode_reply","id":frame["id"],"ok":false});
+            for (key,value) in failure.as_object().unwrap() { line[key] = value.clone(); }
+            let effects = feed(&mut engine,line);
+            assert_eq!(frames(&effects),[json!({"type":"resync"})]);
+            assert!(!effects.contains(&Effect::WakeQueue) && !engine.deliverable());
+            // Relida com metade da troca, a conversa volta ao modo que a pessoa vê.
+            let mut half = up(Some("bypassPermissions"));
+            half["session"]["agent"] = json!("plan");
+            let calls = frames(&feed(&mut engine,half)).remove(0)["calls"].clone();
+            assert_eq!(calls[0]["body"]["permissions"],modes::rules(Some("plan")).unwrap().permissions);
+            assert_eq!(engine.view()["claude_permission_mode"],"plan");
+        }
+    }
+
+    #[test]
+    fn a_new_attempt_forgets_the_reason_the_last_one_failed() {
+        let mut engine = engine(None);
+        feed(&mut engine,json!({"type":"opencode_link","up":false,"code":"opencode_service_in_session","detail":"x"}));
+        assert_eq!(engine.problem(),Some("opencode_service_in_session"));
+        assert_eq!(frames(&command(&mut engine,"w1",OperationKind::Restart,json!({}))),[json!({"type":"wake"})]);
+        assert_eq!(engine.problem(),None);
+        feed(&mut engine,up(None));
+        assert!(frames(&command(&mut engine,"w2",OperationKind::Restart,json!({}))).is_empty(),"no ar, não há o que acordar");
     }
 
     #[test]
