@@ -63,8 +63,9 @@ function foldedModel(model: AgentModel, provider: string): { key: string; hay: s
   return known;
 }
 
-/** As linhas do `@`, agrupadas pelo nome do modelo; o nome que começa pelo que foi digitado vem antes. */
-export function modelMentionGroups(agents: readonly AgentAccount[], query: string): ModelMentionGroup[] {
+/** As linhas do `@`, agrupadas pelo nome do modelo; o nome que começa pelo que foi digitado vem antes. `unread` são as
+ *  contas ainda sem lista: contam para saber se o agente tem uma conta só. */
+export function modelMentionGroups(agents: readonly AgentAccount[], query: string, unread: readonly AgentPending[] = []): ModelMentionGroup[] {
   // O texto de busca casa por pedaços: `opus 5` e `gpt-6` acham o nome com espaço ou hífen.
   const needle = fold(query.trim()).split(/[\s-]+/).filter(Boolean);
   if (needle.join('').length < MODEL_QUERY_MIN) return [];
@@ -83,6 +84,9 @@ export function modelMentionGroups(agents: readonly AgentAccount[], query: strin
       group.choices.set(choice, rows);
       rows.push({ provider, model: model.id, name: model.name, account, accountLabel: label, usedPct: used_pct ?? null, auto: false });
     }
+  }
+  for (const { provider, label } of unread) {
+    if (!agents.some((agent) => agent.provider === provider && agent.label === label)) accounts.set(provider, (accounts.get(provider) ?? 0) + 1);
   }
   const rank = (key: string) => (key.startsWith(needle[0]) ? 0 : 1);
   return [...groups]

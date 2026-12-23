@@ -5,7 +5,7 @@ use super::mention::{fold_text, mention_kbd};
 use super::orchestration::provider_name;
 use crate::context_refs::{Model, model_spans};
 use gpui_kit::component::input::{InlineToken, InputContent};
-use hangar_api::agent_models::{AgentAccount, AgentModel, AgentModels, AgentPending};
+use hangar_api::agent_models::{AgentModel, AgentModels, AgentPending};
 use std::rc::Rc;
 
 /// Letras digitadas antes de a lista de modelos abrir: só `@` continua sendo das sessões e dos arquivos.
@@ -72,12 +72,18 @@ fn needle_of(query: &str) -> Vec<String> {
     if parts.iter().map(|part| part.chars().count()).sum::<usize>() < QUERY_MIN { Vec::new() } else { parts }
 }
 
+/// Quantas contas o agente tem, com as que ainda não têm lista.
+fn accounts_of(data: &AgentModels, provider: &str) -> usize {
+    let read = |label: Option<&str>| data.agents.iter().filter(|agent| agent.provider == provider && label.is_none_or(|label| agent.label == label)).count();
+    read(None) + data.loading.iter().chain(&data.failed).filter(|unread| unread.provider == provider && read(Some(&unread.label)) == 0).count()
+}
+
 /// As linhas do `@`, agrupadas pelo nome do modelo; o nome que começa pelo que foi digitado vem antes.
-fn groups(agents: &[AgentAccount], query: &str) -> Vec<Group> {
+fn groups(data: &AgentModels, query: &str) -> Vec<Group> {
     let needle = needle_of(query);
     let Some(first) = needle.first() else { return Vec::new() };
     let mut found: Vec<(String, String, Vec<Vec<Choice>>)> = Vec::new();
-    for agent in agents {
+    for agent in &data.agents {
         for model in agent.models.iter().filter(|model| matches_query(&needle, model, &agent.provider)) {
             let key = fold_text(&model.name);
             let at = found.iter().position(|(name, ..)| *name == key).unwrap_or_else(|| {
@@ -95,15 +101,15 @@ fn groups(agents: &[AgentAccount], query: &str) -> Vec<Group> {
     }
     found.sort_by_key(|(name, ..)| !name.starts_with(first.as_str()));
     found.truncate(GROUPS_MAX);
-    found.into_iter().map(|(_, name, parts)| Group { name, rows: parts.into_iter().flat_map(|rows| account_rows(rows, agents)).collect() }).collect()
+    found.into_iter().map(|(_, name, parts)| Group { name, rows: parts.into_iter().flat_map(|rows| account_rows(rows, data)).collect() }).collect()
 }
 
 /// As linhas de um agente com o modelo: várias contas ganham a "Automática" na frente. A conta única do agente não mostra o
 /// nome, e a escolha fica com o servidor; a única que tem o modelo mostra, porque o servidor poderia escolher outra.
-fn account_rows(mut rows: Vec<Choice>, agents: &[AgentAccount]) -> Vec<Choice> {
+fn account_rows(mut rows: Vec<Choice>, data: &AgentModels) -> Vec<Choice> {
     if rows.iter().all(|row| row.account.is_none()) { return rows; }
     let any = Choice { account: None, account_label: String::new(), ..rows[0].clone() };
-    if rows.len() == 1 { return if agents.iter().filter(|agent| agent.provider == any.provider).count() == 1 { vec![any] } else { rows }; }
+    if rows.len() == 1 { return if accounts_of(data, &any.provider) == 1 { vec![any] } else { rows }; }
     rows.insert(0, Choice { used_pct: None, auto: true, ..any });
     rows
 }
@@ -305,7 +311,7 @@ impl Hangar {
         let Some(held) = self.agent_models.get(&server) else { return Rc::default() };
         let mut hasher = DefaultHasher::new();
         (server, held.rev, query).hash(&mut hasher);
-        super::grouping::memo(&self.mention.groups, hasher.finish(), || held.data.as_ref().map(|data| groups(&data.agents, query)).unwrap_or_default())
+        super::grouping::memo(&self.mention.groups, hasher.finish(), || held.data.as_ref().map(|data| groups(data, query)).unwrap_or_default())
     }
 
     /// O servidor da conversa atende a lista de modelos.
@@ -390,20 +396,20 @@ mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
     use super::{Choice, groups, model_from, model_link, tagged_markdown};
     use crate::context_refs::Model;
-    use hangar_api::agent_models::{AgentAccount, AgentModel};
+    use hangar_api::agent_models::{AgentAccount, AgentModel, AgentModels, AgentPending};
 
     fn account(provider: &str, account: Option<&str>, label: &str, models: &[(&str, &str)]) -> AgentAccount {
         AgentAccount { provider: provider.into(), account: account.map(str::to_owned), label: label.into(), used_pct: Some(11.),
             models: models.iter().map(|(id, name)| AgentModel { id: (*id).into(), name: (*name).into(), efforts: Vec::new() }).collect(), ..Default::default() }
     }
 
-    fn agents() -> Vec<AgentAccount> {
-        vec![
+    fn agents() -> AgentModels {
+        AgentModels { agents: vec![
             account("claude", Some("a"), "Conta A", &[("opus", "Opus 5.6"), ("sonnet", "Sonnet 5.6")]),
             account("claude", Some("b"), "Conta B", &[("opus", "Opus 5.6")]),
             account("antigravity", Some("g"), "Conta G", &[("claude-opus", "Opus 5.6"), ("mini", "Claude Mini")]),
             account("codex", Some("c"), "Conta C", &[("gpt-6-luna", "GPT-6-Luna")]),
-        ]
+        ], ..Default::default() }
     }
 
     #[test]
@@ -423,6 +429,16 @@ mod tests {
         let row = &list[0].rows[0];
         assert_eq!((row.account.as_deref(), row.account_label.as_str(), row.auto), (Some("a"), "Conta A", false));
         assert_eq!(model_from(row, &[]).account, "a", "o bloco leva a conta");
+    }
+
+    #[test]
+    fn an_account_still_without_a_list_keeps_the_name_of_the_other() {
+        let shown = |unread: &[(&str, &str)]| {
+            let failed = unread.iter().map(|(provider, label)| AgentPending { provider: (*provider).into(), label: (*label).into(), code: None }).collect();
+            groups(&AgentModels { failed, ..agents() }, "gpt-6")[0].rows[0].account_label.clone()
+        };
+        assert_eq!(shown(&[("codex", "Conta D")]), "Conta C");
+        assert_eq!(shown(&[("codex", "Conta C"), ("claude", "Conta D")]), "", "a que falhou com a lista de antes é a mesma conta");
     }
 
     #[test]

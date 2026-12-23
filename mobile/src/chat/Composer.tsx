@@ -1656,7 +1656,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   // ── Modelos: escolher um chama um subagente nele ──
   const agentModels = useAgentModels(hostServer, mentionQuery !== null);
-  const modelGroups = useMemo(() => modelMentionGroups(agentModels?.data?.agents ?? [], mentionQuery ?? ''), [agentModels?.data, mentionQuery]);
+  const modelGroups = useMemo(() => {
+    const { agents = [], loading = [], failed = [] } = agentModels?.data ?? {};
+    return modelMentionGroups(agents, mentionQuery ?? '', [...loading, ...failed]);
+  }, [agentModels?.data, mentionQuery]);
   const pickModelMention = useCallback((choice: ModelMention) => {
     if (!mentionMatch) return;
     const ref = modelRefFrom(choice, contextRefsSnapshot(refsKey));

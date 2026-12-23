@@ -29,6 +29,13 @@ describe('modelMentionGroups', () => {
     expect(modelRefFrom(rows[0], [])).toMatchObject({ account: '/h/.claude', accountLabel: 'Casa', token: 'Haiku 5.5' });
   });
 
+  it('a conta que ainda não foi lida conta: a outra continua com o nome dela', () => {
+    const shown = (unread: { provider: string; label: string }[]) => modelMentionGroups(agents.slice(0, 1), 'haiku', unread)[0].rows[0].accountLabel;
+    expect(shown([{ provider: 'claude', label: 'Trabalho' }])).toBe('Casa');
+    // A que falhou mas tem a lista de antes é a mesma conta, e a de outro agente não conta.
+    expect(shown([{ provider: 'claude', label: 'Casa' }, { provider: 'codex', label: 'Trabalho' }])).toBe('');
+  });
+
   it('não abre com menos de duas letras e casa por pedaços', () => {
     expect(modelMentionGroups(agents, 'o')).toEqual([]);
     expect(modelMentionGroups(agents, 'opus 5.6').map((g) => g.name)).toEqual(['Opus 5.6']);

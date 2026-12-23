@@ -320,16 +320,19 @@ impl Hangar {
     /// "Subagentes" e "Anteriores" da aba Contexto; nada em conversa que não abriu nenhum.
     pub(super) fn render_linked_section(&self, beta: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let parent = self.selected.as_ref()?.name.as_str();
-        // Do mais novo ao mais antigo; aberto de novo com o mesmo nome, vale o último.
-        let mut seen = HashSet::new();
+        // Do mais novo ao mais antigo; no nome usado de novo, cada chamada sabe quantas mais novas o têm.
+        let mut newer = HashMap::<String, usize>::new();
         let mut calls = self.conversation.linked_calls(&self.chat.events);
         calls.reverse();
-        calls.retain(|call| seen.insert(call.name.clone()));
-        let called: Vec<_> = calls.iter().map(|call| (call, self.linked_row(&call.name, 0))).collect();
-        let shown: HashSet<&str> = called.iter().filter_map(|(_, row)| row.map(|row| row.name.as_str())).collect();
+        let called: Vec<_> = calls.iter().map(|call| {
+            let count = newer.entry(call.name.clone()).or_default();
+            let later = std::mem::replace(count, *count + 1);
+            (call, self.linked_row(&call.name, later), later)
+        }).collect();
+        let shown: HashSet<&str> = called.iter().filter_map(|(_, row, _)| row.map(|row| row.name.as_str())).collect();
         let older = self.linked.of(&self.open_server()).iter().filter(|row| row.linked_by.as_deref() == Some(parent) && !shown.contains(row.name.as_str()))
             .map(|row| Line { key: format!("older-{}", row.name), ..self.linked_line(&unseen_call(&row.name), Some(row)) });
-        let lines: Vec<Line> = called.iter().map(|(call, row)| self.linked_line(call, *row)).chain(older).collect();
+        let lines: Vec<Line> = called.iter().map(|(call, row, later)| Line { key: format!("{}-{later}", call.name), ..self.linked_line(call, *row) }).chain(older).collect();
         if lines.is_empty() { return None; }
         let (past, now): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|line| matches!(line.phase, Phase::Done | Phase::Failed | Phase::Closed));
         let mut body = div().flex().flex_col();

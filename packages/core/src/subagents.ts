@@ -41,9 +41,9 @@ function jsonName(answer: string): string | null {
 function shellCommands(line: string): string[][] {
   const commands: string[][] = [[]];
   // Separador, comentário ou palavra, que junta pedaços entre aspas, escapes e caracteres soltos.
-  const tokens = line.replace(/\\\r?\n/g, '').matchAll(/&&|\|\|?|[;\n]|#[^\n]*|(?:'[^']*'?|"(?:\\[^]|[^"\\])*"?|\\[^]|&(?!&)|[^\s;|&'"\\])+/g);
+  const tokens = line.replace(/\\\r?\n/g, '').matchAll(/&&|\|\|?|[;\n()]|#[^\n]*|(?:'[^']*'?|"(?:\\[^]|[^"\\])*"?|\\[^]|&(?!&)|[^\s;|&()'"\\])+/g);
   for (const [token] of tokens) {
-    if (/^(?:&&|\|\|?|[;\n])$/.test(token)) commands.push([]);
+    if (/^(?:&&|\|\|?|[;\n()])$/.test(token)) commands.push([]);
     else if (token[0] !== '#') {
       commands[commands.length - 1].push(token.replace(/'([^']*)'?|"((?:\\[^]|[^"\\])*)"?|\\([^])/g,
         (_, plain?: string, quoted?: string, char?: string) => plain ?? quoted?.replace(/\\(["\\$`])/g, '$1') ?? char ?? ''));
@@ -51,6 +51,11 @@ function shellCommands(line: string): string[][] {
   }
   return commands;
 }
+
+// O que vem antes do programa no mesmo comando: variável, palavra do shell e `timeout 900`.
+const BEFORE_PROGRAM = /^(?:\w+=|(?:do|then|env|nohup|timeout|\d+[smh]?)$)/;
+// O comando foi para o segundo plano: a saída dele chega noutra chamada.
+const STILL_RUNNING = ['running in background with ID', 'running with session ID', 'session_id'];
 
 /** O pedido de subagente, pela ferramenta ou pelo `hangar-send --como-subagente`; null em qualquer outra chamada, também
  *  na que só cita o comando. O nativo segue a mesma regra (`linked_request`): mudou aqui, muda lá. */
@@ -66,7 +71,7 @@ function subagentAsk(ev: ChatEvent): SubagentAsk | null {
   const line = text(input.command ?? input.cmd);
   if (!line?.includes('--como-subagente') || !line.includes('hangar-send')) return null;
   const opens = shellCommands(line).flatMap((all) => {
-    const words = all.slice(all.findIndex((word) => !/^\w+=/.test(word)));
+    const words = all.slice(all.findIndex((word) => !BEFORE_PROGRAM.test(word)));
     if (!/(?:^|\/)hangar-send$/.test(words[0] ?? '')) return [];
     const after = (flag: string) => {
       const at = words.indexOf(flag);
@@ -105,8 +110,10 @@ export function subagentCalls(events: readonly ChatEvent[]): SubagentCall[] {
   const calls = asks.flatMap(({ ev, ask }) => {
     const result = ev.tool_use_id ? results.get(ev.tool_use_id) : undefined;
     if (result?.is_error) return [];
-    const name = result ? ask.openedName((typeof result.result === 'string' ? result.result : result.text) ?? '') : ask.wanted.name;
-    return name === null ? [] : [{ ...ask.wanted, eventId: ev.id, name, ts: ev.ts ?? null, opened: !!result }];
+    const answer = (typeof result?.result === 'string' ? result.result : result?.text) ?? '';
+    const opened = result ? ask.openedName(answer) : null;
+    if (opened === null && result && !STILL_RUNNING.some((mark) => answer.includes(mark))) return [];
+    return [{ ...ask.wanted, eventId: ev.id, name: opened ?? ask.wanted.name, ts: ev.ts ?? null, opened: opened !== null }];
   });
   return calls.map((call, i) => ({ ...call, later: calls.slice(i + 1).filter((next) => next.name === call.name && next.eventId !== call.eventId).length }));
 }

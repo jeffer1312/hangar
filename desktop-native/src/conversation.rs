@@ -261,7 +261,7 @@ fn shell_commands(line: &str) -> Vec<Vec<String>> {
             word.get_or_insert_default().push(escaped.unwrap_or(c));
             continue;
         }
-        let ends = matches!(c, ';' | '|' | '\n') || c == '&' && chars.next_if_eq(&'&').is_some();
+        let ends = matches!(c, ';' | '|' | '\n' | '(' | ')') || c == '&' && chars.next_if_eq(&'&').is_some();
         if ends || c.is_whitespace() {
             words.extend(word.take());
             if ends { commands.push(std::mem::take(&mut words)); }
@@ -285,11 +285,22 @@ fn shell_line(event: &ChatEvent) -> Option<&str> {
     input.get("command").or_else(|| input.get("cmd")).and_then(Value::as_str).filter(|line| line.contains("--como-subagente") && line.contains("hangar-send"))
 }
 
+/// O que vem antes do programa no mesmo comando: variável, palavra do shell e `timeout 900` (`BEFORE_PROGRAM` do core).
+fn before_program(word: &str) -> bool {
+    let number = word.strip_suffix(['s', 'm', 'h']).unwrap_or(word);
+    matches!(word, "do" | "then" | "env" | "nohup" | "timeout") || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        || word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// O comando foi para o segundo plano: a saída dele chega noutra chamada (`STILL_RUNNING` do core).
+fn still_running(answer: &str) -> bool {
+    ["running in background with ID", "running with session ID", "session_id"].iter().any(|mark| answer.contains(mark))
+}
+
 /// As sessões que a linha manda o `hangar-send` abrir, na ordem, e se cada uma é subagente. Citar o comando não é rodá-lo.
 fn shell_requests(line: &str) -> Vec<(bool, LinkedCall)> {
-    let assigns = |word: &String| word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
     shell_commands(line).into_iter().filter_map(|command| {
-        let words: Vec<String> = command.into_iter().skip_while(assigns).collect();
+        let words: Vec<String> = command.into_iter().skip_while(|word| before_program(word)).collect();
         if words.first()?.rsplit('/').next() != Some("hangar-send") { return None; }
         let after = |flag: &str| words.iter().position(|word| word == flag).and_then(|at| words.get(at + 1)).map(|value| value.trim())
             .filter(|value| !value.is_empty() && !value.starts_with("--")).map(str::to_owned);
@@ -338,7 +349,11 @@ pub fn linked_call(events: &[ChatEvent], tool: Tool) -> Option<LinkedCall> {
     call.opened = true;
     let answer = result.result.as_deref().or(result.text.as_deref()).unwrap_or_default();
     match shell_line(event) {
-        Some(line) => call.name = created_name(answer, line)?,
+        Some(line) => match created_name(answer, line) {
+            Some(name) => call.name = name,
+            None if still_running(answer) => call.opened = false,
+            None => return None,
+        },
         None => if let Some(name) = opened_name(answer) { call.name = name; },
     }
     Some(call)
@@ -1240,6 +1255,17 @@ mod tests {
     }
 
     #[test]
+    fn a_command_sent_to_the_background_is_still_opening_the_subagent() {
+        let after = |answer: &str| {
+            let events = [with_input(call("a", "a", "Bash"), json!({"command": "hangar-send --new x --como-subagente"})), answered("ar", "a", answer)];
+            super::linked_call(&events, Tool { call: 0, result: Some(1) }).map(|call| (call.name, call.opened))
+        };
+        assert_eq!(after("Command running in background with ID: b1. Output is being written to: /tmp/o"), Some(("x".into(), false)));
+        assert_eq!(after("Process running with session ID 7\nOutput:\n"), Some(("x".into(), false)));
+        assert_eq!(after("Process running with session ID 7\nOutput:\nsessão criada: x-2 (/tmp)"), Some(("x-2".into(), true)));
+    }
+
+    #[test]
     fn only_a_command_that_runs_hangar_send_opens_a_subagent() {
         let opens = |command: &str, output: Option<&str>| {
             let mut events = vec![with_input(call("a", "a", "Bash"), json!({"command": command}))];
@@ -1258,6 +1284,10 @@ mod tests {
         assert_eq!(opens(piped, None), named("x"));
         for refused in ["erro: conta não encontrada", r#"{"name": "x"}"#, ""] { assert_eq!(opens(piped, Some(refused)), None, "{refused}"); }
         assert_eq!(opens(piped, Some("sessão criada: x-2 (/tmp) — fala com ela")), named("x-2"));
+        for command in ["(cd /repo && hangar-send --new x --como-subagente)", "id=$(hangar-send --new x --como-subagente)",
+            "timeout 900 hangar-send --new x --como-subagente", "for n in 1; do hangar-send --new x --como-subagente; done"] {
+            assert_eq!(opens(command, None), named("x"), "{command}");
+        }
         let both = "hangar-send --new a && hangar-send --new b --como-subagente";
         assert_eq!(opens(both, None), named("b"));
         assert_eq!(opens(both, Some("sessão criada: a (/tmp)\nsessão criada: b (/tmp)")), named("b"));

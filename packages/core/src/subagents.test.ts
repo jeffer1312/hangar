@@ -39,6 +39,23 @@ describe('subagentCalls', () => {
     for (const answer of ['erro: já existe uma sessão com esse nome', '{"name": "x"}', '']) expect(subagentCalls([asked, result('a', answer)]), answer).toEqual([]);
   });
 
+  it('o comando que foi para o segundo plano segue abrindo, com o nome pedido até a saída dizer outro', () => {
+    const asked = shell('a', 'hangar-send --new x --como-subagente');
+    const after = (answer: string) => subagentCalls([asked, result('a', answer)]).map((c) => [c.name, c.opened]);
+    expect(after('Command running in background with ID: b1. Output is being written to: /tmp/o')).toEqual([['x', false]]);
+    expect(after('Process running with session ID 7\nOutput:\n')).toEqual([['x', false]]);
+    expect(after('Process running with session ID 7\nOutput:\nsessão criada: x-2 (/tmp)')).toEqual([['x-2', true]]);
+  });
+
+  it.each([
+    '(cd /repo && hangar-send --new x --como-subagente)',
+    'id=$(hangar-send --new x --como-subagente)',
+    'timeout 900 hangar-send --new x --como-subagente',
+    'for n in 1; do hangar-send --new x --como-subagente; done',
+  ])('é pedido: %s', (command) => {
+    expect(subagentCalls([shell('a', command)]).map((c) => c.name)).toEqual(['x']);
+  });
+
   it('com mais de uma sessão no comando, só a do subagente', () => {
     const asked = shell('a', 'hangar-send --new a && hangar-send --new b --como-subagente');
     const both = 'sessão criada: a (/tmp) — fala com ela\nsessão criada: b (/tmp) — fala com ela';

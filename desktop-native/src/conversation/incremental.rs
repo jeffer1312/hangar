@@ -109,9 +109,10 @@ impl Incremental {
     /// Nenhuma mensagem veio depois da chamada, nem uma escondida, que também abre ou fecha o turno.
     pub fn nothing_said_after(&self, call: usize) -> bool { self.last_spoken.is_none_or(|last| call > last) }
 
-    /// Os subagentes do Hangar abertos nesta conversa, na ordem.
+    /// Os subagentes do Hangar abertos nesta conversa, na ordem; a chamada repetida no histórico conta uma vez.
     pub fn linked_calls(&self, events: &[ChatEvent]) -> Vec<super::LinkedCall> {
-        self.linked.iter().filter_map(|&call| super::linked_call(events, Tool { call, result: self.paired.get(&call).copied() })).collect()
+        let mut ids = HashSet::new();
+        self.linked.iter().filter(|&&call| ids.insert(&events[call].id)).filter_map(|&call| super::linked_call(events, Tool { call, result: self.paired.get(&call).copied() })).collect()
     }
 
     /// Os subagentes abertos com o nome `name`, do mais novo ao mais antigo, com o lugar da chamada em `events`.
