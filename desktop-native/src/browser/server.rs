@@ -47,8 +47,9 @@ impl Drop for PipeLease {
 pub enum Request {
     /// Verbo do `/cmd`, o do hangar-preview.
     /// `secret`: o `valor` do corpo (senha do cofre do `fill-secret`), fora dos `args`. `deadline`: o `deadline_ms` do
-    /// corpo contado da chegada do pedido, até quando quem pediu espera; o controlador desiste antes.
-    Command { key: String, verb: String, args: Vec<String>, tab: Option<i64>, secret: Option<Secret>, deadline: Option<std::time::Instant>, reply: oneshot::Sender<Reply> },
+    /// corpo contado da chegada do pedido, até quando quem pediu espera; o controlador desiste antes. `changes`: quem
+    /// pediu quer na resposta o que a ação mudou na página.
+    Command { key: String, verb: String, args: Vec<String>, tab: Option<i64>, secret: Option<Secret>, deadline: Option<std::time::Instant>, changes: bool, reply: oneshot::Sender<Reply> },
     /// Comando CDP do `/cdp`, já conferido contra `relay::RELAYED`.
     Cdp { key: String, method: String, params: Value, reply: oneshot::Sender<Result<Value, String>> },
     /// Espectador novo da tela remota; tira o anterior daquele navegador.
@@ -74,7 +75,7 @@ struct Head {
 enum Route { Cmd, Cdp(String), Browser(String), Local(String) }
 
 /// `cdp`: a página é de fora do app (`hangar-preview --cdp`), e `alvo` escolhe qual; aí a chave de sessão não entra.
-struct Body { key: String, verb: String, args: Vec<String>, tab: Option<i64>, cdp: Option<String>, alvo: Option<String>, secret: Option<Secret>, deadline: Option<u64> }
+struct Body { key: String, verb: String, args: Vec<String>, tab: Option<i64>, cdp: Option<String>, alvo: Option<String>, secret: Option<Secret>, deadline: Option<u64>, changes: bool }
 
 fn nav_dir() -> Option<PathBuf> { std::env::home_dir().map(|h| h.join(".hangar").join("nav")) }
 
@@ -308,7 +309,7 @@ fn parse_body(bytes: &[u8]) -> Result<Body, String> {
     let args = v["args"].as_array().into_iter().flatten().map(|a| a.as_str().map_or_else(|| a.to_string(), str::to_owned)).collect();
     // shortcut: o corpo lido e o `Value` não são zerados; só o valor que fica vivo no controlador é.
     let secret = v["valor"].as_str().map(|s| Secret::new(s.to_owned()));
-    Ok(Body { key, verb, args, tab: v["aba"].as_i64(), cdp, alvo: v["alvo"].as_str().map(str::to_owned), secret, deadline: v["deadline_ms"].as_u64() })
+    Ok(Body { key, verb, args, tab: v["aba"].as_i64(), cdp, alvo: v["alvo"].as_str().map(str::to_owned), secret, deadline: v["deadline_ms"].as_u64(), changes: v["changes"] == true })
 }
 
 /// Grava a hora em que a sessão desta máquina apareceu na janela ativa (`_focus.json`, sessão → ms). O CLI e o MCP
@@ -523,12 +524,12 @@ async fn answer_at(bytes: &[u8], requests: &async_channel::Sender<Request>, arri
     let rx = if let Some(cdp) = body.cdp {
         if body.verb == "upload" { return (Some("bad_request"), "erro: upload só no navegador da sessão: a página de fora (--cdp) não tem sessão que confira o arquivo".into()); }
         if body.tab.is_some() { return (Some("bad_request"), "erro: --cdp nao tem abas: escolha a pagina com --alvo <trecho da url>".into()); }
-        match super::external::submit(&cdp, body.alvo, body.verb, body.args) { Ok(rx) => rx, Err((code, e)) => return (Some(code), e) }
+        match super::external::submit(&cdp, body.alvo, body.verb, body.args, body.changes) { Ok(rx) => rx, Err((code, e)) => return (Some(code), e) }
     } else {
         let (tx, rx) = oneshot::channel();
         // Sem prazo no pedido (o CLI), vale o que este servidor espera pelo app: o verbo nunca roda depois da resposta.
         let wait_ms = body.deadline.unwrap_or(if verb_is_login { LOGIN_SECS } else { REPLY_SECS } * 1000);
-        if requests.send(Request::Command { key: body.key, verb: body.verb, args: body.args, tab: body.tab, secret: body.secret, deadline: Some(arrived + Duration::from_millis(wait_ms)), reply: tx }).await.is_err() {
+        if requests.send(Request::Command { key: body.key, verb: body.verb, args: body.args, tab: body.tab, secret: body.secret, deadline: Some(arrived + Duration::from_millis(wait_ms)), changes: body.changes, reply: tx }).await.is_err() {
             return (Some("app_closing"), "erro: o app nativo esta fechando".into());
         }
         rx
@@ -971,6 +972,8 @@ mod tests {
         let with_tab = parse_body(br#"{"chave":"k","verbo":"url","aba":2}"#).unwrap();
         assert_eq!((with_tab.tab, with_tab.args.len(), with_tab.deadline), (Some(2), 0, None));
         assert_eq!(parse_body(br#"{"chave":"k","verbo":"click","deadline_ms":8000}"#).unwrap().deadline, Some(8000), "o prazo chega ao controlador");
+        assert!(!parse_body(br#"{"chave":"k","verbo":"click"}"#).unwrap().changes, "quem não pede a diferença não a recebe");
+        assert!(parse_body(br#"{"chave":"k","verbo":"click","changes":true}"#).unwrap().changes);
         let external = parse_body(br#"{"cdp":"http://127.0.0.1:9222","alvo":"/agenda","verbo":"url"}"#).unwrap();
         assert_eq!((external.key.as_str(), external.cdp.as_deref(), external.alvo.as_deref()), ("", Some("http://127.0.0.1:9222"), Some("/agenda")));
     }

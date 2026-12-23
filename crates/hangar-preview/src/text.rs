@@ -44,17 +44,17 @@ pub(crate) fn tab_verb(args: &[String]) -> (String, Vec<String>) {
 pub(crate) fn parse_batch(text: &str) -> Vec<Line> {
     text.split('\n').map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(|line| {
         let mut fields: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-        // `--aba N` vale por linha, em qualquer posição: sai daqui e vira campo do pedido.
-        let tab = fields.iter().position(|f| f == "--aba").map(|i| {
-            let value = js_integer(fields.get(i + 1).map(String::as_str));
-            fields.drain(i..(i + 2).min(fields.len()));
-            value
-        });
+        let mut tab = take_tab(&mut fields);
+        if fields.first().is_some_and(|verb| verb == "query") {
+            fields = quoted_fields(line);
+            tab = take_tab(&mut fields);
+        }
         let verb = if fields.is_empty() { String::new() } else { fields.remove(0) };
         if verb == "tab" {
             let (verb, args) = tab_verb(&fields);
             return Line { verb, args, tab };
         }
+        if verb == "query" { return Line { verb, args: query_args(fields), tab }; }
         if !WITH_TEXT.contains(&verb.as_str()) || fields.len() < 2 {
             return Line { verb, args: fields, tab };
         }
@@ -64,6 +64,43 @@ pub(crate) fn parse_batch(text: &str) -> Vec<Line> {
         args.push(fields[cut..].join(" "));
         Line { verb, args, tab }
     }).collect()
+}
+
+/// `--aba N` vale por linha, em qualquer posição: sai dos campos e vira campo do pedido.
+fn take_tab(fields: &mut Vec<String>) -> Option<Option<i64>> {
+    fields.iter().position(|f| f == "--aba").map(|i| {
+        let value = js_integer(fields.get(i + 1).map(String::as_str));
+        fields.drain(i..(i + 2).min(fields.len()));
+        value
+    })
+}
+
+/// Separa por espaço, menos dentro de aspas: em `[title="A  B"]` o espaço é do seletor. As aspas ficam.
+fn quoted_fields(line: &str) -> Vec<String> {
+    let (mut fields, mut quote) = (vec![String::new()], None);
+    for c in line.chars() {
+        match quote {
+            Some(q) => if c == q { quote = None; },
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c.is_whitespace() => { fields.push(String::new()); continue; }
+            None => {}
+        }
+        if let Some(field) = fields.last_mut() { field.push(c); }
+    }
+    fields.retain(|f| !f.is_empty());
+    fields
+}
+
+/// O seletor de um campo do `--fields` pode ter espaço: vai tudo até a próxima opção.
+fn query_args(fields: Vec<String>) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    for field in fields {
+        match args.as_mut_slice() {
+            [.., flag, value] if flag == "--fields" && !field.starts_with("--") => { value.push(' '); value.push_str(&field); }
+            _ => args.push(field),
+        }
+    }
+    args
 }
 
 /// `Number(x)` seguido de `Number.isInteger`: ausente é NaN, vazio é 0.
@@ -122,6 +159,14 @@ mod tests {
         assert_eq!(parse_batch("wait --text Encerrar esta conversa\nwait --url conversa\nwait @e3\nwait --idle\nwait 300"), [
             line("wait", &["--text", "Encerrar esta conversa"], None), line("wait", &["--url", "conversa"], None),
             line("wait", &["@e3"], None), line("wait", &["--idle"], None), line("wait", &["300"], None)]);
+    }
+
+    #[test]
+    fn batch_keeps_the_query_fields_together() {
+        assert_eq!(parse_batch("query .lista .item --fields titulo=h2 a,url=a@href --limit 3"),
+            [line("query", &[".lista", ".item", "--fields", "titulo=h2 a,url=a@href", "--limit", "3"], None)]);
+        assert_eq!(parse_batch(r#"query [title="A  B"] li --fields "t=h2  a" --aba 2"#),
+            [line("query", &[r#"[title="A  B"]"#, "li", "--fields", r#""t=h2  a""#], Some(Some(2)))]);
     }
 
     #[test]

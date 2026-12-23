@@ -885,7 +885,7 @@ pub const PSMUX_MISMATCHES: &[&str] = &[
 ];
 /// Verbos fechados do navegador embutido que podem aparecer no retrato de uma falha MCP (`browser_verb`).
 pub const BROWSER_VERBS: &[&str] = &[
-    "snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
+    "snapshot", "form", "query", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
     "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list",
     "tab-new", "tab-switch", "tab-close", "downloads", "open", "fill-secret",
 ];

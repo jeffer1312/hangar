@@ -141,6 +141,7 @@ pub(crate) async fn call(cx: &Cx<'_>, key: Option<&str>, verb: &str, args: &[Str
     body["verbo"] = json!(verb);
     body["args"] = json!(args);
     if let Some(tab) = tab { body["aba"] = json!(tab); }
+    body["changes"] = json!(true);
     let sent = cx.http.post(format!("http://127.0.0.1:{port}/cmd")).bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, "application/json").body(body.to_string()).send().await;
     let reply = match sent {

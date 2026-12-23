@@ -48,14 +48,14 @@ pub fn pick_target(list: &Value, alvo: Option<&str>) -> Result<String, String> {
     }
 }
 
-struct Job { cdp: url::Url, alvo: Option<String>, verb: String, args: Vec<String>, reply: oneshot::Sender<Reply> }
+struct Job { cdp: url::Url, alvo: Option<String>, verb: String, args: Vec<String>, changes: bool, reply: oneshot::Sender<Reply> }
 
 /// Endereço conferido aqui, antes da fila: o recusado nunca chega a abrir conexão. A recusa leva a causa: endereço
 /// inválido é `bad_request`; a fila das páginas de fora parada, `cdp_error`.
-pub fn submit(cdp: &str, alvo: Option<String>, verb: String, args: Vec<String>) -> Result<oneshot::Receiver<Reply>, (&'static str, String)> {
+pub fn submit(cdp: &str, alvo: Option<String>, verb: String, args: Vec<String>, changes: bool) -> Result<oneshot::Receiver<Reply>, (&'static str, String)> {
     let cdp = endpoint(cdp).map_err(|e| ("bad_request", e))?;
     let (reply, rx) = oneshot::channel();
-    jobs().try_send(Job { cdp, alvo, verb, args, reply })
+    jobs().try_send(Job { cdp, alvo, verb, args, changes, reply })
         .map_err(|_| ("cdp_error", "erro: --cdp: a fila das paginas de fora parou (veja o log do app)".to_string()))?;
     Ok(rx)
 }
@@ -89,7 +89,7 @@ async fn serve(jobs: async_channel::Receiver<Job>) {
 }
 
 async fn handle(job: Job, pages: Rc<Pages>) {
-    let Job { cdp, alvo, verb, args, reply } = job;
+    let Job { cdp, alvo, verb, args, changes, reply } = job;
     // A página escolhida fica presa à chave: o `objetivo` navega e a URL deixa de ter o `--alvo`.
     let key = format!("{cdp}|{}", alvo.as_deref().unwrap_or(""));
     if verb == "close" {
@@ -108,7 +108,7 @@ async fn handle(job: Job, pages: Rc<Pages>) {
             },
         }
     };
-    let _ = reply.send(ctl.run(&verb, &args).await);
+    let _ = reply.send(ctl.run_showing(&verb, &args, None, None::<std::time::Instant>, changes).await);
 }
 
 async fn connect(cdp: &url::Url, alvo: Option<&str>, pages: &Rc<Pages>, key: String) -> Result<Rc<Controller<WsPage>>, String> {
@@ -218,7 +218,7 @@ mod tests {
             assert!(endpoint(bad).unwrap_err().starts_with("erro: --cdp"), "{bad}");
         }
         // Endereço recusado na entrada sai com a causa, sem abrir a fila.
-        let refused = submit("http://example.com:9222", None, "url".into(), Vec::new()).map(|_| ()).unwrap_err();
+        let refused = submit("http://example.com:9222", None, "url".into(), Vec::new(), false).map(|_| ()).unwrap_err();
         assert_eq!(refused.0, "bad_request");
         assert!(refused.1.starts_with("erro: --cdp"), "{}", refused.1);
     }
@@ -285,12 +285,12 @@ mod tests {
     async fn verbs_run_on_the_external_page_with_the_session_formats() {
         let addr = fake_cdp().await;
         let run = |verb: &str| {
-            let rx = submit(&format!("http://{addr}"), None, verb.into(), vec![]).unwrap();
+            let rx = submit(&format!("http://{addr}"), None, verb.into(), vec![], false).unwrap();
             async move { match tokio::time::timeout(Duration::from_secs(10), rx).await.unwrap().unwrap() { Reply::Text(t) | Reply::Error(_, t) => t, Reply::Png(_) => "png".into() } }
         };
         assert_eq!(run("snapshot").await, "- RootWebArea \"x\"\n  - button \"Ok\" [ref=@e1]");
         assert_eq!(run("url").await, "ok: \"http://app.local/agenda\"");
         assert_eq!(run("close").await, "ok: close");
-        assert!(submit("http://10.0.0.1:9222", None, "url".into(), vec![]).unwrap_err().1.starts_with("erro: --cdp"));
+        assert!(submit("http://10.0.0.1:9222", None, "url".into(), vec![], false).unwrap_err().1.starts_with("erro: --cdp"));
     }
 }
