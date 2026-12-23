@@ -599,7 +599,7 @@ where
 
 /// A pasta das cópias da rodada sai quando não sobrou cópia nela; a que ainda tem uma (sessão sem fechar,
 /// `--keep-copies`) fica.
-fn remove_if_empty(dir: &Path) {
+pub(crate) fn remove_if_empty(dir: &Path) {
     match std::fs::remove_dir(dir) {
         Err(error) if !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) => {
             eprintln!("hangar-server bench: a pasta {} não saiu: {error}", dir.display());
@@ -994,9 +994,14 @@ impl<D: Driver> ExecRun<'_, D> {
                 self.record.artifact = Some(artifact);
             }
             Err(error) => {
-                // Com a sessão sem fechar ainda não se sabe se há página: o fim da rodada olha a cópia.
+                // A página que só está na cópia ainda vai ser recolhida; sem página, o limite pausa.
+                let page_later = match error {
+                    PageError::Unclosed => page::left(&self.work.join("agent")),
+                    PageError::Io(_) => true,
+                    _ => false,
+                };
                 if let AgentEnd::Limited(reset) = end
-                    && !matches!(error, PageError::Unclosed)
+                    && !page_later
                 {
                     self.emit("failed", json!({"phase": "page", "error": error.to_string()}));
                     let reset = reset.map_or_else(String::new, |reset| format!("; renova: {reset}"));
@@ -1011,7 +1016,7 @@ impl<D: Driver> ExecRun<'_, D> {
                     self.error = agent_error;
                 }
                 self.record.invalid_reason = reason.map(str::to_owned);
-                if matches!(error, PageError::Unclosed) {
+                if matches!(error, PageError::Unclosed | PageError::Io(_)) {
                     self.record.pending_status = Some(status);
                 }
             }
@@ -1359,7 +1364,9 @@ impl<D: Driver> ExecRun<'_, D> {
             }
         };
         if !self.shared.plan.keep_copies {
-            let target = if self.keep_agent_copy { self.work.join("grade") } else { self.work.clone() };
+            // A página que não deu para guardar só existe na cópia.
+            let keep = self.keep_agent_copy || self.record.pending_status.is_some();
+            let target = if keep { self.work.join("grade") } else { self.work.clone() };
             if let Err(error) = copy::remove_entry(&target) {
                 eprintln!("hangar-server bench: {}: a cópia {} não saiu: {error}", self.exec.id, target.display());
                 self.emit("failed", json!({"phase": "cleanup", "error": error.to_string()}));
@@ -1588,6 +1595,9 @@ pub(crate) mod tests {
                 // Os modelos `page…` criam a página do duelo e terminam de jeitos diferentes.
                 if session.model.starts_with("page") && session.polls == 2 {
                     std::fs::write(session.cwd.join("index.html"), "<!doctype html><title>pronta</title>").unwrap();
+                }
+                if session.model == "gone" && session.polls == 2 {
+                    std::fs::remove_dir_all(&session.cwd).unwrap();
                 }
                 match (session.model.as_str(), session.polls) {
                     ("vanish", _) => continue,

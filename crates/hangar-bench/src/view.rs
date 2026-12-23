@@ -317,7 +317,9 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         })
         .collect();
     let failed = planned.iter().filter(|exec| records.get(&exec.id).is_some_and(|record| !graded(&record.status))).count();
-    let waits = |competitor: &str| planned.iter().any(|exec| exec.competitor == competitor && !recorded(&exec.id));
+    // Registrada e com a página só na cópia também espera a pessoa.
+    let owes = |id: &str| !recorded(id) || crate::duel::page::waits(&dir.join("exec").join(id));
+    let waits = |competitor: &str| planned.iter().any(|exec| exec.competitor == competitor && owes(&exec.id));
     let paused: Vec<Paused> = saved.map(|saved| saved.paused.iter().filter(|paused| waits(&paused.competitor)).cloned().collect()).unwrap_or_default();
     let verdict = Some(verdict::verdict(&board, None)).filter(|verdict| verdict.kind != verdict::Kind::None);
     let lost = crate::service::with_failed_starts(saved.map(|saved| saved.lost.clone()).unwrap_or_default(), &events);

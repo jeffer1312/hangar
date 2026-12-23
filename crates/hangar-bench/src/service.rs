@@ -188,35 +188,56 @@ fn recorded_count(root: &Path, run_id: &str) -> usize {
     view::planned(&run).iter().filter(|exec| events.get(&exec.id).is_some_and(|events| events.recorded)).count()
 }
 
-/// Execuções que ainda faltam; as de quem saiu da comparação não faltam. Sem o `run.json` não se sabe, e zero fecharia
-/// a rodada como pronta.
-fn missing_count(root: &Path, run_id: &str, dropped: &[String]) -> Result<usize, String> {
+/// O competidor de cada execução que ainda falta; as de quem saiu da comparação não faltam. Sem o `run.json` não se sabe,
+/// e nenhuma fecharia a rodada como pronta.
+fn missing(root: &Path, run_id: &str, dropped: &[String]) -> Result<Vec<String>, String> {
     let run = view::read_run(root, run_id)?;
     let events = view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl"));
-    Ok(view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).count())
+    Ok(view::planned(&run).into_iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).map(|exec| exec.competitor).collect())
 }
 
-/// Páginas prontas que só existem na cópia: a sessão já fechou e a gravação falhou. A de sessão ainda aberta não conta,
-/// porque Continuar não a fecharia.
-fn unsaved_pages(root: &Path, run_id: &str, dropped: &[String]) -> Result<usize, String> {
+/// O motivo da pausa de quem tem uma página que o disco recusou.
+const UNSAVED_PAGE: &str = "a página dele ainda não foi guardada no disco";
+
+/// Quem tem página só na cópia: a sessão já fechou e a gravação falhou. A de sessão ainda aberta não conta, porque
+/// Continuar não a fecharia.
+fn unsaved_pages(root: &Path, run_id: &str, dropped: &[String]) -> Result<BTreeSet<String>, String> {
     let run = view::read_run(root, run_id)?;
     if !record::is_duel(&run) {
-        return Ok(0);
+        return Ok(BTreeSet::new());
     }
     let dir = view::run_dir(root, run_id);
     let events = record::read_events(&dir.join("events.jsonl")).map_err(|error| format!("events.jsonl: {error}"))?;
     let waits = |id: &str| events.recorded.contains(id) && !events.unclosed.contains_key(id) && crate::duel::page::waits(&dir.join("exec").join(id));
-    Ok(view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && waits(&exec.id)).count())
+    Ok(view::planned(&run).into_iter().filter(|exec| !dropped.contains(&exec.competitor) && waits(&exec.id)).map(|exec| exec.competitor).collect())
+}
+
+/// Apaga a cópia guardada de quem saiu: a rodada terminou, e nada mais a recolheria. A de sessão ainda aberta fica.
+fn forget_copies(root: &Path, run_id: &str, dropped: &[String]) -> Result<(), String> {
+    let run = view::read_run(root, run_id)?;
+    if dropped.is_empty() || !record::is_duel(&run) {
+        return Ok(());
+    }
+    let work_root = run["work_root"].as_str().filter(|path| !path.is_empty()).map(PathBuf::from).map_or_else(|| record::work_root(root), Ok)?;
+    let paths = record::RunPaths { root: root.to_owned(), run_id: run_id.to_owned(), work_root };
+    let events = record::read_events(&paths.events_file()).map_err(|error| format!("events.jsonl: {error}"))?;
+    for exec in view::planned(&run).iter().filter(|exec| dropped.contains(&exec.competitor) && !events.unclosed.contains_key(&exec.id)) {
+        crate::copy::remove_entry(&paths.work_dir(&exec.id)).map_err(|error| error.to_string())?;
+    }
+    runner::remove_if_empty(&paths.run_work_dir());
+    Ok(())
 }
 
 /// Por que a rodada ainda não terminou; nulo quando não falta nada.
 fn left_to_do(root: &Path, run_id: &str, paused: &[Paused], dropped: &[String]) -> Result<Option<String>, String> {
-    let missing = missing_count(root, run_id, dropped)?;
-    if missing > 0 {
-        return Ok(Some(unfinished_reason(root, run_id, paused, missing)));
+    let missing = missing(root, run_id, dropped)?.len();
+    if missing == 0 && unsaved_pages(root, run_id, dropped)?.is_empty() {
+        return Ok(None);
     }
-    let pages = unsaved_pages(root, run_id, dropped)?;
-    Ok((pages > 0).then(|| format!("{pages} página(s) pronta(s) não puderam ser guardadas no disco; Continuar tenta de novo")))
+    if missing == 0 && paused.is_empty() {
+        return Ok(Some("há página que ainda não foi guardada no disco; Continuar tenta de novo".to_owned()));
+    }
+    Ok(Some(unfinished_reason(root, run_id, paused, missing)))
 }
 
 /// O nome do competidor no `run.json`; sem ele, o id.
@@ -248,7 +269,7 @@ fn unfinished_reason(root: &Path, run_id: &str, paused: &[Paused], missing: usiz
         .iter()
         .map(|paused| {
             let name = competitor_name(&run, &paused.competitor);
-            if paused.limited { format!("{name} parou: {}", paused.reason) } else { format!("{name} não conseguiu iniciar ({})", paused.reason) }
+            if paused.started { format!("{name} parou: {}", paused.reason) } else { format!("{name} não conseguiu iniciar ({})", paused.reason) }
         })
         .collect();
     if who.is_empty() {
@@ -981,6 +1002,7 @@ impl Service {
             let Some(reason) = left else {
                 (state.state, state.error, state.capped) = (Phase::Done, None, false);
                 save(&state)?;
+                self.clear_dropped(run_id);
                 let end = self.ended(run_id, Phase::Done, None).await;
                 self.publish(Some(end)).await;
                 return Ok(());
@@ -1200,7 +1222,6 @@ impl Service {
             Err(error) => (Phase::Interrupted, Some(format!("events.jsonl: {error}")), None),
             Ok(summary) => {
                 let left_open = unclosed_text(&self.root, &run_id, &summary.left_open);
-                let left = left_to_do(&self.root, &run_id, &summary.paused, &control.board().dropped);
                 if summary.interrupted && stopped {
                     (Phase::Stopped, left_open, None)
                 } else if summary.interrupted {
@@ -1210,7 +1231,7 @@ impl Service {
                     let stop = cap_of(plan.clone(), self.pricing(), Vec::new())().await.unwrap_or(stop);
                     (Phase::Interrupted, Some([Some(stop.reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), stop.accepts)
                 } else {
-                    match left {
+                    match self.pause_unsaved(&run_id, &control) {
                         Ok(None) => (Phase::Done, left_open, None),
                         Ok(Some(reason)) | Err(reason) => (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), None),
                     }
@@ -1218,6 +1239,27 @@ impl Service {
             }
         };
         self.finish(&run_id, phase, error, capped).await;
+    }
+
+    /// Por que a passada que acabou não terminou a rodada. Quem tem página que o disco recusou fica pausado: a pessoa tenta
+    /// de novo ou segue sem ele, e uma página que nunca grave não prende as outras.
+    fn pause_unsaved(&self, run_id: &str, control: &Control) -> Result<Option<String>, String> {
+        let dropped = control.board().dropped;
+        let mut owing = unsaved_pages(&self.root, run_id, &dropped)?;
+        for competitor in &owing {
+            control.pause(competitor, UNSAVED_PAGE, true);
+        }
+        owing.extend(missing(&self.root, run_id, &dropped)?);
+        let paused: Vec<Paused> = control.board().paused.into_iter().filter(|paused| owing.contains(&paused.competitor)).collect();
+        left_to_do(&self.root, run_id, &paused, &dropped)
+    }
+
+    /// O fim já está gravado: a pasta que sobrou só vai para o log.
+    fn clear_dropped(&self, run_id: &str) {
+        let dropped = read_state(&self.root, run_id).map(|state| state.dropped).unwrap_or_default();
+        if let Err(error) = forget_copies(&self.root, run_id, &dropped) {
+            eprintln!("hangar-server bench: {run_id}: a cópia de quem saiu ficou no disco: {error}");
+        }
     }
 
     /// Antes de retomar: o gasto das tentativas cortadas no meio entra na conta, e a rodada que já passou do teto (ou
@@ -1275,6 +1317,9 @@ impl Service {
                 (Phase::Interrupted, Some(format!("{error}; o fim da rodada não gravou")))
             }
         };
+        if phase == Phase::Done {
+            self.clear_dropped(run_id);
+        }
         if read_active(&self.root).as_deref() == Some(run_id) {
             clear_active(&self.root);
         }

@@ -387,8 +387,8 @@ suíte nem nota: não entra em `overview.runs`, em placar, em veredito nem em es
 - A página vale também de quem parou no meio (`timeout`, `asked`, `agent_error`, `account_limit`). Ela é copiada para
   `exec/<exec>/page.html` depois de a sessão fechar: arquivo comum (atalho e pasta não servem), até 5 MiB, em UTF-8 e
   com cara de HTML. Sessão que não fechou com certeza fica para o fim da rodada, que tenta a página de novo. Se
-  o disco recusar a gravação, a cópia fica, o duelo para como `interrupted` e o Continuar tenta outra vez.
-- Conta no limite com a sessão sem fechar grava o registro com `pending_status: "account_limit"`, e o fim da rodada procura a página.
+  o disco recusar a gravação, a cópia fica e o agente dela pausa: tentar de novo a recolhe, e seguir sem ele termina o duelo.
+- Conta no limite com a sessão sem fechar e uma página na cópia grava o registro com `pending_status: "account_limit"`, e o fim da rodada procura a página.
 - Conta no limite **sem** página: a execução volta para a fila sem registro e o agente pausa já na primeira vez (não na
   segunda falha, como na rodada de testes); o dono tenta de novo ou segue sem ele.
 
@@ -410,7 +410,7 @@ suíte nem nota: não entra em `overview.runs`, em placar, em veredito nem em es
 - Sem `artifact`, a página ficou fora da votação. Quem terminou normalmente e não deixou uma que sirva tem o status
   `page_error`, com o motivo em `invalid_reason`: `page_missing`, `page_not_file`, `page_too_large`, `page_not_html` ou
   `session_not_closed`. O fim anormal fica no lugar do motivo da página. `setup_error` é a bancada que não leu ou não gravou.
-- `pending_status` acompanha `session_not_closed`: o status que a execução teria. Some quando a página é recolhida no fim.
+- `pending_status` acompanha `session_not_closed` e a página que não deu para guardar (`setup_error`): o status que a execução teria. Some quando a página é recolhida no fim.
 
 `duel.json`, na pasta da rodada, é a votação:
 

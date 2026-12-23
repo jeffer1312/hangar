@@ -271,7 +271,8 @@ mod tests {
     use super::{ASK_TEXTS, ask_title, chosen_asks, missing, sizes, start_body};
     use super::super::super::PageUi;
     use super::super::super::agents::AgentsFor;
-    use crate::api::bench::{CompetitorEntry, CompetitorList, NewRunChoice};
+    use super::super::super::new_run::Prefill;
+    use crate::api::bench::{CompetitorEntry, CompetitorList};
     use crate::api::bench_duel::{Ask, Asks, DuelChoice};
     use serde_json::json;
 
@@ -317,7 +318,7 @@ mod tests {
         let mut page = PageUi::default();
         let entry = |id: &str| CompetitorEntry { id: id.into(), ..Default::default() };
         page.new_run.competitors.set(Ok(CompetitorList { competitors: ["a", "b", "c", "d", "e"].map(entry).to_vec(), ..Default::default() }));
-        page.new_run.edit(None, |choice| *choice = NewRunChoice { suite: "s".into(), competitors: vec!["e".into(), "a".into()], ..Default::default() });
+        page.new_run.prefill(None, Prefill { suite: "s".into(), competitors: Some(vec!["e".into(), "a".into()]), ..Default::default() });
         page.duel.asks.set(Ok(asks()));
         assert_eq!(page.duel_choice().competitors, ["e", "a", "b", "c"]);
         assert_eq!(page.duel_choice().asks.len(), 5);

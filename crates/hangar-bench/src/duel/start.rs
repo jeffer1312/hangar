@@ -253,7 +253,7 @@ mod tests {
         assert!(error.starts_with("Agente d parou: a conta chegou ao limite de uso") && !error.contains("não conseguiu iniciar") && !error.contains("bench-"), "{error}");
         assert_eq!((bed.record(&run_id, "duel-sales__d"), bed.opens("d")), (None, 1), "não tenta de novo sozinho");
         let paused = service.overview()["interrupted"]["paused"][0].clone();
-        assert_eq!((&paused["competitor"], &paused["limited"]), (&json!("d"), &json!(true)));
+        assert_eq!((&paused["competitor"], &paused["started"]), (&json!("d"), &json!(true)));
         service.drop_competitor(&run_id, "d").await.unwrap();
         finished(&service, &run_id, Phase::Done).await;
         let summary = service.run(&run_id).unwrap()["summary"].clone();
@@ -289,39 +289,43 @@ mod tests {
         assert_eq!((&limited["invalid_reason"], &limited["pending_status"]), (&json!("session_not_closed"), &json!("account_limit")), "o limite não descarta a página");
     }
 
-    /// A página que o disco recusou segura o fim do duelo, e Continuar a recolhe da cópia.
+    /// Sem página, o limite pausa o agente também com a sessão sem fechar.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_page_the_disk_refused_keeps_the_duel_open_until_continue_saves_it() {
+    async fn an_unclosed_session_does_not_hide_a_limit_without_a_page() {
         let bed = bed(["page", "page", "page", "limit"]);
+        bed.driver.kill_unconfirmed.store(true, Ordering::SeqCst);
         let service = bed.service();
         let run_id = service.start_duel(request("r", &["duel-sales"])).await.unwrap();
-        let first = finished(&service, &run_id, Phase::Interrupted).await;
+        let end = finished(&service, &run_id, Phase::Interrupted).await;
+        assert!(end.error.is_some_and(|error| error.starts_with("Agente d parou: a conta chegou ao limite de uso")));
+        assert!(bed.record(&run_id, "duel-sales__d").is_none());
+    }
 
-        let exec = view::run_dir(&bed.root(), &run_id).join("exec").join("duel-sales__a");
-        let mut record = bed.record(&run_id, "duel-sales__a").unwrap();
-        record.as_object_mut().unwrap().remove("artifact");
-        (record["status"], record["invalid_reason"], record["pending_status"]) = (json!("page_error"), json!("session_not_closed"), json!("ok"));
-        std::fs::write(exec.join("record.json"), record.to_string()).unwrap();
-        let copy = bed.dir.path().join("work").join(&run_id).join("duel-sales__a").join("agent");
-        std::fs::create_dir_all(&copy).unwrap();
-        std::fs::rename(exec.join(PAGE_FILE), copy.join("index.html")).unwrap();
-        std::fs::create_dir_all(exec.join(PAGE_FILE).join("ocupada")).unwrap();
+    /// A página que não deu para guardar pausa o agente dela: tentar de novo a recolhe da cópia, e seguir sem ele termina.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_that_could_not_be_saved_pauses_its_agent_until_it_is_saved_or_left_out() {
+        for retry in [true, false] {
+            let bed = bed(["gone", "page", "page", "page"]);
+            let service = bed.service();
+            let run_id = service.start_duel(request("r", &["duel-sales"])).await.unwrap();
+            let end = finished(&service, &run_id, Phase::Interrupted).await;
+            assert!(end.error.is_some_and(|error| error.starts_with("Agente a parou: a página")));
+            let paused = service.overview()["interrupted"]["paused"][0].clone();
+            assert_eq!((&paused["competitor"], &paused["started"]), (&json!("a"), &json!(true)));
+            assert_eq!(bed.record(&run_id, "duel-sales__a").unwrap()["pending_status"], "ok", "a cópia que sumiu não é página que o agente não fez");
 
-        service.drop_competitor(&run_id, "d").await.unwrap();
-        let waiting = service.overview()["interrupted"].clone();
-        assert!(waiting["error"].as_str().is_some_and(|error| error.contains("1 página") && !error.contains("Agente")), "{waiting}");
-
-        service.resume(&run_id, None).await.unwrap();
-        let mut feed = service.subscribe();
-        let again = |feed: &Feed| feed.finished.as_ref().is_some_and(|end| end.run_id == run_id && end.serial > first.serial);
-        let end = tokio::time::timeout(LIMIT, feed.wait_for(again)).await.expect("a retomada terminou").unwrap().finished.clone().unwrap();
-        assert_eq!(end.state, Phase::Interrupted, "o disco ainda recusa");
-
-        std::fs::remove_dir_all(exec.join(PAGE_FILE)).unwrap();
-        service.resume(&run_id, None).await.unwrap();
-        finished(&service, &run_id, Phase::Done).await;
-        assert!(bed.page(&run_id, "duel-sales__a") && bed.no_copies(&run_id));
-        assert_eq!(bed.opens("a"), 1, "a página não é refeita");
+            let copy = bed.dir.path().join("work").join(&run_id).join("duel-sales__a").join("agent");
+            std::fs::create_dir_all(&copy).unwrap();
+            std::fs::write(copy.join("index.html"), "<!doctype html><title>voltou</title>").unwrap();
+            if retry {
+                service.retry_competitor(&run_id, "a").await.unwrap();
+            } else {
+                service.drop_competitor(&run_id, "a").await.unwrap();
+            }
+            finished(&service, &run_id, Phase::Done).await;
+            assert_eq!((bed.page(&run_id, "duel-sales__a"), bed.opens("a")), (retry, 1), "a página não é refeita");
+            assert!(bed.no_copies(&run_id));
+        }
     }
 
     /// O `request_id` é de um tipo de rodada só, e a rodada gravada antes do campo `kind` continua sendo de testes.

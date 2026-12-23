@@ -23,7 +23,7 @@ const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'un
 pub(crate) enum PageError {
     #[error("o agente não deixou um {} na raiz da pasta", PAGE)]
     Missing,
-    #[error("{} não é um arquivo comum que se possa ler", PAGE)]
+    #[error("{} não é um arquivo comum (é uma pasta ou um atalho)", PAGE)]
     NotFile,
     #[error("{} passa de {} MiB", PAGE, MAX_BYTES / 1024 / 1024)]
     TooLarge,
@@ -51,6 +51,11 @@ impl PageError {
         };
         if graded(end) { ("page_error", Some(reason)) } else { (end, None) }
     }
+}
+
+/// Se o agente deixou algo no lugar da página; se serve, quem diz é [`collect`].
+pub(crate) fn left(copy: &Path) -> bool {
+    std::fs::symlink_metadata(copy.join(PAGE)).is_ok()
 }
 
 /// Se o registro ainda espera a página, que só existe na cópia. Bloqueia.
@@ -99,6 +104,8 @@ pub(crate) fn collect_late(copy: &Path, exec_dir: &Path) -> Result<(), String> {
 ///
 /// O motivo de a página não servir, ou a leitura ou gravação que falhou.
 pub(crate) fn collect(copy: &Path, exec_dir: &Path) -> Result<Artifact, PageError> {
+    // Disco desmontado ou cópia apagada por fora: não é o agente que deixou de entregar.
+    std::fs::metadata(copy).map_err(|source| io_error(copy, source))?;
     let path = copy.join(PAGE);
     let mut bytes = Vec::new();
     open_regular(&path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|source| io_error(&path, source))?;
@@ -125,12 +132,7 @@ fn open_regular(path: &Path) -> Result<File, PageError> {
     if !listed.is_file() {
         return Err(PageError::NotFile);
     }
-    let file = match File::open(path) {
-        Ok(file) => file,
-        // Foi o agente que tirou a leitura: tentar de novo daria no mesmo e prenderia o duelo.
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Err(PageError::NotFile),
-        Err(source) => return Err(io_error(path, source).into()),
-    };
+    let file = hangar_core::fs::retry_while_held(|| File::open(path)).map_err(|source| io_error(path, source))?;
     let opened = file.metadata().map_err(|source| io_error(path, source))?;
     if !opened.is_file() || !same_entry(&listed, &opened) {
         return Err(PageError::NotFile);
@@ -231,6 +233,8 @@ mod tests {
         let path = exec_dir.join("record.json");
         let pending = json!({"status": "page_error", "invalid_reason": "session_not_closed", "pending_status": "timeout"});
         std::fs::write(&path, pending.to_string()).unwrap();
+        assert!(collect_late(&dir.path().join("sumiu"), &exec_dir).is_err());
+        assert!(waits(&exec_dir), "a cópia que não está lá não vira página que o agente não fez");
         collect_late(&copy, &exec_dir).unwrap();
         assert_eq!(record::read_run_value(&path).unwrap(), json!({"status": "page_error", "invalid_reason": "page_missing"}));
 

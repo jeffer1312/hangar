@@ -13,9 +13,9 @@ pub(crate) struct Paused {
     pub competitor: String,
     pub reason: String,
     pub since_ts: f64,
-    /// Parou com a conta no limite de uso: ele iniciou, e a tela não diz o contrário.
+    /// Ele iniciou e parou depois (conta no limite, página sem guardar): o motivo não diz que ele não iniciou.
     #[serde(default)]
-    pub limited: bool,
+    pub started: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -67,13 +67,13 @@ impl Control {
         self.board.subscribe()
     }
 
-    pub(crate) fn pause(&self, competitor: &str, reason: &str, limited: bool) {
+    pub(crate) fn pause(&self, competitor: &str, reason: &str, started: bool) {
         let since_ts = (self.clock)();
         self.board.send_if_modified(|board| {
             if board.is_paused(competitor) || board.is_dropped(competitor) {
                 return false;
             }
-            board.paused.push(Paused { competitor: competitor.to_owned(), reason: reason.to_owned(), since_ts, limited });
+            board.paused.push(Paused { competitor: competitor.to_owned(), reason: reason.to_owned(), since_ts, started });
             true
         });
     }
@@ -124,9 +124,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pause_saved_before_the_limit_field_is_a_start_failure() {
+    fn a_pause_saved_before_the_started_field_is_a_start_failure() {
         let paused: Paused = serde_json::from_str(r#"{"competitor": "a", "reason": "sem login", "since_ts": 1.0}"#).unwrap();
-        assert!(!paused.limited);
+        assert!(!paused.started);
     }
 
     #[test]
@@ -134,7 +134,7 @@ mod tests {
         let control = Control::with_clock(Vec::new(), Vec::new(), || 42.0);
         control.pause("a", "sem login", false);
         control.pause("a", "outro motivo", true);
-        assert_eq!(control.board().paused, [Paused { competitor: "a".into(), reason: "sem login".into(), since_ts: 42.0, limited: false }]);
+        assert_eq!(control.board().paused, [Paused { competitor: "a".into(), reason: "sem login".into(), since_ts: 42.0, started: false }]);
         assert_eq!(control.retry("b"), Lifted::NotPaused);
         assert_eq!(control.retry("a"), Lifted::Done);
         assert_eq!(control.retry("a"), Lifted::NotPaused);
