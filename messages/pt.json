@@ -17343,7 +17343,6 @@
   "native_bench_new_no_balance": "Troque a conta sem saldo para começar.",
   "native_bench_new_no_clone": "Diga onde está a pasta do repositório para começar.",
   "native_bench_new_clone_missing": "Não achei a pasta do repositório {repo} no servidor. Onde ela está?",
-  "native_bench_new_clone_refused": "Não deu para usar a pasta do repositório: ela não existe no servidor, não é um clone do git ou não tem os commits das tarefas (falta um git fetch).",
   "native_bench_new_cost": "Quanto custaria por fora da assinatura",
   "native_bench_new_cost_total": "Total",
   "native_bench_new_cost_unknown": "sem base ainda",

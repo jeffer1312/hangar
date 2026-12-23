@@ -79,11 +79,6 @@ fn complete(mut choice: NewRunChoice, overview: Option<&Overview>) -> NewRunChoi
 
 fn parallel(choice: &NewRunChoice) -> usize { choice.competitors.len().clamp(1, MAX_PARALLEL) }
 
-/// A recusa do Começar; a do clone vira frase daqui, sem o erro do sistema.
-fn start_failure(error: &crate::api::Failure) -> String {
-    if error.code.as_deref() == Some("bench_clone_missing") { tr("bench_new_clone_refused") } else { failure(error) }
-}
-
 /// O corpo da estimativa; o do começo é ele mais o `request_id`, o teto e a licença para o que não tem base.
 pub(super) fn estimate_body(choice: &NewRunChoice) -> Option<Value> {
     if choice.suite.is_empty() || choice.competitors.is_empty() { return None; }
@@ -478,7 +473,7 @@ impl Hangar {
             let code = result.as_ref().err().and_then(|error| error.code.clone());
             let id = result.as_ref().ok().and_then(|run| run["run_id"].as_str().map(str::to_owned));
             let ok = result.is_ok();
-            if !page.new_run.start.finish(seq, result.map(|_| ()).map_err(|e| start_failure(&e))) { return; }
+            if !page.new_run.start.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
             // A pasta sumiu depois da estimativa: a próxima diz qual falta e a tela pede.
             if code.as_deref() == Some("bench_clone_missing") { page.new_run.estimate_for = None; }
             if let Some(text) = page.start_answered(if ok { Ok(id) } else { Err(code.as_deref()) }) {
@@ -741,7 +736,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
-    use super::{Balance, NewRunUi, Prefill, balance, chosen_cases, cost_line, estimate_body, short_date, start_failure, time_ahead};
+    use super::{Balance, NewRunUi, Prefill, balance, chosen_cases, cost_line, estimate_body, short_date, time_ahead};
     use super::super::{PageUi, Tab};
     use super::super::detail::retry_one;
     use super::super::result::{Category, case_rows, differing};
@@ -1003,8 +998,6 @@ mod tests {
         assert_eq!(page.start_body(&choice), None);
         page.clones.insert("loja".into(), " /clones/loja ".into());
         assert_eq!(page.start_body(&choice).unwrap()["repos"], json!({"loja": "/clones/loja"}));
-        let refused = crate::api::Failure { status: Some(409), code: Some("bench_clone_missing".into()), ..crate::api::Failure::local("/x: No such file or directory") };
-        assert_eq!(start_failure(&refused), crate::i18n::tr("bench_new_clone_refused"));
     }
 
     /// O competidor que o servidor acabou de criar aparece antes de a lista ser relida; o que saiu dela é dito.

@@ -147,10 +147,14 @@ pub(crate) fn remembered_repos(root: &Path, suite: &Path, cases: Option<&[Case]>
             if found.contains_key(name) || commits.as_ref().is_some_and(Vec::is_empty) || refused.contains(&(name.clone(), clone.clone())) {
                 continue;
             }
-            if has_commits(&clone, &commits.unwrap_or_default()) {
-                found.insert(name.clone(), clone);
-            } else {
-                refused.insert((name.clone(), clone));
+            match has_commits(&clone, &commits.unwrap_or_default()) {
+                Ok(()) => {
+                    found.insert(name.clone(), clone);
+                }
+                Err(reason) => {
+                    eprintln!("hangar-server bench: a pasta lembrada do repositório {name:?} não serve: {} ({reason})", clone.display());
+                    refused.insert((name.clone(), clone));
+                }
             }
         }
     }
@@ -161,10 +165,11 @@ pub(crate) fn remembered_repos(root: &Path, suite: &Path, cases: Option<&[Case]>
 /// commits. Sem outro, o gravado fica e a recusa diz qual sumiu.
 fn resume_repos(root: &Path, suite: &Path, saved: &[(String, PathBuf)], extra: &[(String, PathBuf)], cases: &[Case]) -> Result<Vec<(String, PathBuf)>, String> {
     let mut given: BTreeMap<String, PathBuf> = saved.iter().cloned().collect();
-    if given.values().any(|clone| !has_commits(clone, &[])) {
+    if given.values().any(|clone| has_commits(clone, &[]).is_err()) {
         let remembered = remembered_repos(root, suite, Some(cases));
         for (name, clone) in &mut given {
-            if let Some(other) = remembered.get(name).filter(|_| !has_commits(clone, &[])) {
+            if let Some(other) = remembered.get(name).filter(|_| has_commits(clone, &[]).is_err()) {
+                eprintln!("hangar-server bench: a retomada usa outra pasta do repositório {name:?}: {} no lugar de {}", other.display(), clone.display());
                 clone.clone_from(other);
             }
         }
@@ -176,10 +181,9 @@ fn resume_repos(root: &Path, suite: &Path, saved: &[(String, PathBuf)], extra: &
 /// Clones de `--repo`, absolutos; todo repositório dos casos precisa de um.
 pub(crate) fn resolve_repos(given: &[(String, PathBuf)], cases: &[Case]) -> Result<Vec<(String, PathBuf)>, String> {
     let resolve = |name: &str, clone: &Path| {
-        canonical(clone)
-            .ok()
-            .filter(|path| has_commits(path, &[]))
-            .ok_or_else(|| format!("a pasta do repositório {name:?} não existe ou não é um clone do git: {}", clone.display()))
+        let path = canonical(clone).map_err(|_| format!("a pasta do repositório {name:?} não existe: {}", clone.display()))?;
+        has_commits(&path, &[]).map_err(|reason| format!("o git não leu a pasta do repositório {name:?}: {} ({reason})", clone.display()))?;
+        Ok::<_, String>(path)
     };
     let repos: Vec<(String, PathBuf)> = given.iter().map(|(name, clone)| Ok((name.clone(), resolve(name, clone)?))).collect::<Result<_, String>>()?;
     for case in cases {
@@ -216,8 +220,10 @@ pub(crate) fn select(root: &Path, run: &NewRun) -> Result<Selection, Refusal> {
     let mut repos = remembered_repos(root, &suite.dir, Some(&cases));
     repos.extend(run.repos.iter().cloned());
     let repos = resolve_repos(&repos.into_iter().collect::<Vec<_>>(), &cases).map_err(Refusal::Clone)?;
-    if let Some((name, clone)) = repos.iter().find(|(name, clone)| !has_commits(clone, &commits_of(&cases, name))) {
-        return Err(Refusal::Clone(format!("o clone do repositório {name:?} não tem o commit de alguma tarefa (falta um git fetch?): {}", clone.display())));
+    for (name, clone) in &repos {
+        has_commits(clone, &commits_of(&cases, name)).map_err(|reason| {
+            Refusal::Clone(format!("a pasta do repositório {name:?} não tem o commit de alguma tarefa (falta um git fetch?): {} ({reason})", clone.display()))
+        })?;
     }
     Ok(Selection { suite, cases, competitors, repos })
 }

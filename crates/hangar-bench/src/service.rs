@@ -2530,9 +2530,12 @@ mod tests {
         let service = bed.service();
         let gone = StartRequest { repos: BTreeMap::from([("toy".to_owned(), bed.toy.root.path().join("gone"))]), ..bed.request("r", &["a"]) };
         let unknown = StartRequest { repos: BTreeMap::new(), ..bed.request("r", &["a"]) };
-        for request in [gone, unknown] {
+        let unread = StartRequest { repos: BTreeMap::from([("toy".to_owned(), bed.root())]), ..bed.request("r", &["a"]) };
+        std::fs::create_dir_all(bed.root()).unwrap();
+        for (request, folder) in [(gone, Some("gone".to_owned())), (unread, Some(bed.root().display().to_string())), (unknown, None)] {
             let refused = service.start(request).await;
-            assert!(matches!(refused, Err(ServiceError::CloneMissing(_))), "{refused:?}");
+            let Err(ServiceError::CloneMissing(message)) = refused else { panic!("{refused:?}") };
+            assert!(message.contains("toy") && folder.is_none_or(|folder| message.contains(&folder)), "{message}");
         }
         assert!(view::run_ids(&bed.root()).is_empty());
         let run_id = service.start(bed.request("r", &["a"])).await.unwrap();
