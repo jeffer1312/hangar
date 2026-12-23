@@ -261,6 +261,8 @@ function initTiles() {
     const scene = scenes.findLast(({ el }) => el.getBoundingClientRect().top < innerHeight * 0.6) ?? scenes[0];
     if (scene !== current) {
       tiles.forEach((tile) => { tile.due = t + (current ? tile.order * 0.055 : 0.55 + tile.order * 0.11); });
+      // os nomes ficam à vista na cena que as peças deixaram e nas que a rolagem pulou
+      [current, ...scenes.slice(0, scenes.indexOf(scene))].forEach((left) => left?.el.classList.add('seen'));
       current = scene;
     }
     const bounds = main.getBoundingClientRect();
@@ -774,8 +776,9 @@ function initClosing(section) {
 
 // o vídeo abre no rascunho pronto e encurta o trecho em que a conversa fica vazia
 function initDraftVideo(video) {
-  const open = () => { video.currentTime = 3.3; };
-  if (video.readyState) open(); else video.addEventListener('loadedmetadata', open, { once: true });
+  const open = () => { video.currentTime = 4; };
+  // parado, a capa já mostra o rascunho
+  if (!reduced) { if (video.readyState) open(); else video.addEventListener('loadedmetadata', open, { once: true }); }
   video.addEventListener('timeupdate', () => { if (video.currentTime > 1.5 && video.currentTime < 2.3) video.currentTime = 2.35; });
 }
 
