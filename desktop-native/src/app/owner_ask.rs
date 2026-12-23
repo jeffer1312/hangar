@@ -52,8 +52,9 @@ impl Hangar {
         let reply = ask.replies.last()?;
         let dictating = self.dictation.recording() || self.dictation.processing() || self.dictation.send_pending();
         let busy = dictating || self.confirm.is_some() || self.queue_edit_active() || self.uploading.contains_key(&key) || self.has_context_refs(&key)
-            || self.attachments.get(&key).is_some_and(|list| !list.is_empty()) || self.delivery.pending(&key);
-        let free = !busy && !self.owner_ask_answered(&key, ask.at) && self.composer.read(cx).value().is_empty();
+            || self.attachments.get(&key).is_some_and(|list| !list.is_empty()) || self.delivery.pending(&key)
+            || self.stopping.contains(&key) || self.send_over_field();
+        let free = !busy && !self.owner_ask_answered(&key, ask.at) && self.owner_ask_typed.get(&key) != Some(&ask.at) && self.composer.read(cx).value().is_empty();
         free.then(|| (key, ask.at, reply.clone()))
     }
 

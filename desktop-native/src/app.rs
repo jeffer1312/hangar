@@ -1267,6 +1267,8 @@ pub struct Hangar {
     owner_ask_answered: HashMap<SessionKey, f64>,
     /// A resposta que o próximo Enter vazio envia e o pedido dela, pela hora.
     owner_ask_armed: Option<(SessionKey, f64, String)>,
+    /// O pedido aberto quando o dono mandou mensagem digitada: a lista ainda o traz, e o Enter não pode responder por cima.
+    owner_ask_typed: HashMap<SessionKey, f64>,
     /// O último Enter veio da tecla presa: o `PressEnter` do campo não diz, e o X11 não marca a repetição.
     enter_repeat: bool,
     enter_down: bool,
@@ -1975,7 +1977,11 @@ impl Hangar {
             let Some(event) = window.current_key_down_event().cloned() else { return; };
             if event.keystroke != stroke.keystroke { return; }
             let _ = weak.update(cx, |this, cx| {
-                if event.keystroke.key == "enter" { this.enter_repeat = event.is_held || std::mem::replace(&mut this.enter_down, true); }
+                let enter = event.keystroke.key == "enter";
+                // Só o Enter do compositor conta: o soltar da tecla num diálogo não chega aqui, e a marca ficaria presa.
+                let down = enter && cx.compositor_name() == "X11" && this.composer.focus_handle(cx).is_focused(window);
+                let was_down = std::mem::replace(&mut this.enter_down, down);
+                if enter { this.enter_repeat = event.is_held || down && was_down; }
                 // Com o assistente aberto, os atalhos da conversa (Ctrl+número, Esc da sessão) não valem.
                 if this.setup.is_some() { return; }
                 let root_key = this.new_session.clone().is_some_and(|dialog| dialog.update(cx, |dialog, cx| dialog.root_key_down(&event, window, cx)));
@@ -1992,7 +1998,7 @@ impl Hangar {
             connection_dialog: true, list_online: false, chat_online: false, loading: false, history_started: false,
             history_installed: false, replace_on_history: false, replace_retry: 0, stream_caught_up: false, hold_expired: false, held_history: None, pending_chat: Vec::new(),
             history_limit: 400, has_older: false, history_fallback: None, revalidate_after_online: false, etag: None, tail_etag: None, history_req_id: 0, cached_bytes: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
-            delivery: DeliveryTracker::default(), owner_ask_answered: HashMap::new(), owner_ask_armed: None, enter_repeat: false, enter_down: false, stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
+            delivery: DeliveryTracker::default(), owner_ask_answered: HashMap::new(), owner_ask_armed: None, owner_ask_typed: HashMap::new(), enter_repeat: false, enter_down: false, stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
@@ -2077,6 +2083,7 @@ impl Hangar {
                 if this.settings.is_some() { cx.notify(); }
             }
             if !active {
+                this.enter_down = false;
                 this.cancel_session_numbers(cx);
                 let editing = this.keyboard.is_editing();
                 this.keyboard.cancel_edit();
@@ -2651,6 +2658,7 @@ impl Hangar {
         self.group_anchors = key.as_ref().and_then(|key| self.kept_group_anchors.get(key).cloned()).unwrap_or_default();
         self.composer.update(cx, |input, cx| input.set_value(draft, window, cx));
         self.confirm = None;
+        self.owner_ask_armed = None;
         self.terminal_suggestion.clear();
         self.plugin_expanded = None;
         self.plugin_pane_trees.clear();
@@ -5559,6 +5567,7 @@ impl Hangar {
             }
         }
         self.confirm = None;
+        if let Some(at) = self.owner_ask_here(true).map(|ask| ask.at) { self.owner_ask_typed.insert(key.clone(), at); }
         self.action_feedback.remove(&key);
         // O grupo é o da hora do Enter: o texto pode sair depois, com outra conversa aberta ou o grupo mudado.
         let group = if steer { None } else { self.group_targets(&key, &text) };
@@ -8792,6 +8801,7 @@ impl Hangar {
         else if self.close_popups() {}
         else if self.side_menu_escape(cx) {}
         else if self.escape_dictation() {}
+        else if self.owner_ask_armed_reply(cx).is_some() { self.owner_ask_armed = None; }
         else if self.can_interrupt() {
             if appearance::get().skip_chat_confirmations { self.interrupt(window, cx); }
             else { self.confirm = Some(Confirm::Stop); self.confirm_no_ask = false; }
