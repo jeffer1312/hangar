@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
-import { agyUsageWindows, composerStatus, fitComposerItems, linhaStats, settingsLabel, spacedModel, usageWindows } from './usage';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { agyUsageWindows, compactLine, composerStatus, fitComposerItems, linhaStats, settingsLabel, spacedModel, usageWindows } from './usage';
 
 // O baseLocale do projeto é `en`; os rótulos esperados aqui são os de pt-BR.
 beforeAll(() => overwriteGetLocale(() => 'pt'));
@@ -95,7 +96,22 @@ describe('fitComposerItems', () => {
   });
 });
 
+describe('compactLine', () => {
+  it('diz o ponto e quanto falta, e some sem ponto ou sem uso lido', () => {
+    expect(compactLine({ raw: '', ctxUsed: 198_000, ctxTotal: 1_000_000, ctxCompactAt: 517_000 })).toBe(m.ctx_compacts_at({ at: '517k', left: '319k' }));
+    expect(compactLine({ raw: '', ctxUsed: 520_000, ctxTotal: 1_000_000, ctxCompactAt: 517_000 })).toBe(m.ctx_compacts_soon({ at: '517k' }));
+    expect(compactLine({ raw: '', ctxUsed: 198_000, ctxTotal: 1_000_000 })).toBeNull();
+    expect(compactLine({ raw: '', ctxCompactAt: 517_000 })).toBeNull();
+    expect(compactLine(null)).toBeNull();
+  });
+});
+
 describe('composerStatus', () => {
+  it('leva o ponto do autocompact em % da janela', () => {
+    expect(composerStatus({ raw: '', ctxPct: 20, ctxTotal: 1_000_000, ctxCompactAt: 517_000 }, null).compactPct).toBeCloseTo(51.7);
+    expect(composerStatus({ raw: '', ctxPct: 20, ctxTotal: 1_000_000 }, null)).not.toHaveProperty('compactPct');
+  });
+
   it('junta statusline e lista: pasta e branch caem para a sessão, diff zerado some', () => {
     expect(composerStatus(null, null)).toEqual({});
     const s = composerStatus(

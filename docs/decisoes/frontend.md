@@ -89,8 +89,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mora em `crates/hangar-api/src/current_tool.rs` e `packages/core/src/currentTool.ts`, presas pelos mesmos casos
   (`currentTool.fixtures.json`). [Motivo](#uma-linha-só-no-fim-da-conversa-23122026).
 
+- **Com limite de autocompact configurado, o anel e a barra de contexto mostram o ponto em que o Claude compacta sozinho.**
+  O servidor manda `context.compact_at` (limite da conta menos a reserva do Claude); os clientes desenham um risco nele,
+  avisam em âmbar a partir de 90% dele e nunca chegam ao vermelho. Sem limite, com motor ou com o autocompact desligado o
+  campo não vem, e valem as faixas de 70% e 90% da janela.
+  [Medição](#ponto-do-autocompact-no-anel-de-contexto-23122026).
+
 ### Desktop nativo
 
+- **Na barra de abas, "Esperando você" fica na placa de cima, antes da conta, e o agendamento na linha de baixo: nada disso
+  divide a linha com o nome.** Vale para o estado "Automático" na conversa nova e "Ícone no fim"; aba com menos de 200 px
+  mostra só o ícone. No Automático, só o avatar mostra que a sessão trabalha; sem avatar, o ícone fica no fim da linha.
+  [Motivo](#o-nome-da-aba-não-divide-a-linha-com-o-estado-23122026).
 - **Configurações do nativo: o conteúdo é um painel irmão da navegação, em três faixas.** A página
   devolve `SettingsPage` (cabeçalho fixo `PageHeader`, corpo que rola, rodapé fixo do Salvar) e o
   `render_settings` (`desktop-native/src/app/settings.rs`) monta o painel; página não põe título no
@@ -2511,3 +2521,33 @@ Decisão:
   também aos gestos do vídeo atrás dela.
 - **Os botões centrais ficam durante o carregamento.** Cada pulo carrega por um instante; sem eles, o toque seguinte cai
   no vídeo e esconde os controles.
+
+## Ponto do autocompact no anel de contexto (23/12/2026)
+
+- **O Claude compacta 33 mil tokens antes do limite configurado.** Medido com o limite em 400 mil: a compactação saiu com
+  367 mil. Com 550 mil o ponto esperado é 517 mil, ainda não observado.
+- **De onde sai o limite**, nesta ordem, no `settings.json` da conta com o `.claude/settings.json` e o
+  `.claude/settings.local.json` da pasta da sessão por cima: `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+  `modelSettings.<modelo>.autoCompactWindow`, `autoCompactWindow`. Desligam: `autoCompactEnabled: false`,
+  `DISABLE_AUTO_COMPACT` e `DISABLE_COMPACT`.
+- **Sem limite configurado não há risco.** A documentação do Claude Code só diz que os modelos de 1 milhão compactam perto de
+  400 mil ou depois; um risco nesse ponto seria chute.
+- **O que o servidor não lê:** a opção `--autocompact` e a variável definida só no shell que abriu a sessão. Limite
+  `auto` e `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` também ficam sem risco. Um `autoCompactWindow` do projeto não vence o
+  `modelSettings` da conta, embora no Claude a precedência entre os dois valha só dentro do mesmo arquivo.
+- **Janela só presumida não ganha risco:** sem janela declarada, medida ou aprendida o servidor supõe 200 mil, e numa sessão
+  de 1 milhão o ponto cairia cedo demais.
+- **Por que nunca vermelho:** chegar ao ponto só faz o Claude resumir a conversa. Vermelho dizia que a janela ia acabar.
+- A web não mostra o risco: ela só recebe conserto.
+
+## O nome da aba não divide a linha com o estado (23/12/2026)
+
+- "Esperando você" e a data do agendamento ficavam na linha do nome e não encolhiam. Juntos, deixavam o nome em poucas
+  letras ou sem nenhuma, no Linux e no Windows.
+- A placa de cima já existia para máquina e conta. A espera vai antes delas e não encolhe; quem corta é o nome da conta. A
+  placa aparece mesmo na aba sem máquina nem conta.
+- O agendamento só desce quando o layout tem linha de baixo e os selos estão na linha do nome. Sem linha de baixo ele fica
+  onde estava.
+- **Pendente:** as duas posições são fixas no desenho da aba. O editor de layout não mostra nem move o agendamento sozinho,
+  porque ele ainda faz parte dos selos.
+- No Automático a aba mostrava dois sinais de trabalho, um no avatar e outro no fim da linha. Ficou o do avatar.

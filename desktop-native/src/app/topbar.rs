@@ -178,7 +178,7 @@ impl Hangar {
                 .h(px(26.)).px(px(8.)).rounded_full().max_w(px(if beta { 360. } else { 280. })).min_w_0()
                 .child(div().min_w_0().flex().items_center().gap(px(6.)).text_size(px(12.5))
                     .child(chrome::provider_glyph(&kind, 14.))
-                    .child(chrome::ring(window.as_ref().map(|w| w.1)))
+                    .child(chrome::ring(window.as_ref().map(|w| chrome::ContextLevel::plain(w.1))))
                     .when(proxy, |el| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(name))
                         .child(div().flex_shrink_0().text_color(theme::muted()).child(quota)))
                     .when(beta, |el| el.child(div().min_w_0().truncate().font_family(theme::MONO).text_color(theme::text()).child(beta_name.clone()))

@@ -1270,22 +1270,68 @@ impl RenderOnce for AgoTick {
     }
 }
 
-pub fn meter(pct: f64) -> AnyElement {
-    let color = meter_color(pct);
-    div().h(px(4.)).w_full().rounded_full().bg(theme::raised())
-        .child(div().h_full().rounded_full().bg(color).w(relative((pct.clamp(0., 100.) / 100.) as f32)))
+/// Uso do contexto e o ponto em que o Claude compacta sozinho, os dois em % da janela.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextLevel { pub pct: f64, pub compact: Option<f64> }
+
+impl ContextLevel {
+    pub fn plain(pct: f64) -> Self { Self { pct, compact: None } }
+
+    pub fn new(pct: f64, window: Option<f64>, compact_at: Option<f64>) -> Self {
+        Self { pct, compact: window.filter(|w| *w > 0.).zip(compact_at).map(|(window, at)| (at / window * 100.).clamp(0., 100.)) }
+    }
+
+    pub fn of(status: &crate::status::StatusFields) -> Option<Self> {
+        status.ctx_pct.map(|pct| Self::new(pct, status.ctx_total, status.ctx_compact_at))
+    }
+
+    /// A cor de aviso; `None` longe dele. Com ponto de compactação o aviso é chegar perto dele, não encher a janela.
+    pub fn alert(self) -> Option<Hsla> {
+        match self.compact {
+            Some(at) => (self.pct >= at * 0.9).then(theme::warning),
+            None if self.pct >= 90. => Some(theme::danger()),
+            None => (self.pct >= 70.).then(theme::warning),
+        }
+    }
+
+    pub fn color(self) -> Hsla { self.alert().unwrap_or_else(theme::accent) }
+}
+
+pub fn meter(pct: f64) -> AnyElement { context_meter(ContextLevel::plain(pct)) }
+
+/// O `meter` com o risco de onde o Claude compacta sozinho.
+pub fn context_meter(level: ContextLevel) -> AnyElement {
+    div().relative().h(px(4.)).w_full().rounded_full().bg(theme::raised())
+        .child(div().h_full().rounded_full().bg(level.color()).w(relative((level.pct.clamp(0., 100.) / 100.) as f32)))
+        .children(level.compact.map(compact_tick))
         .into_any_element()
+}
+
+/// O risco sobre uma barra de contexto, `at` em %; a barra precisa ser `relative` e não cortar o que passa dela.
+pub fn compact_tick(at: f64) -> Div {
+    div().absolute().left(relative((at / 100.) as f32)).top(px(-2.)).bottom(px(-2.)).ml(px(-1.)).w(px(2.)).rounded_full().bg(theme::text())
 }
 
 /// Anel de uso do rodapé (caixa de 16 px, anel de 14, traço 2), com a cor do `meter`. O trilho é um quad SDF só de
 /// borda na tinta do texto; o arco usa `PathBuilder::stroke` com ponta redonda (ou quad SDF quando fecha a volta)
 /// para antialiasing contínuo sem serrilhado. Sem dado, só o trilho.
-pub fn ring(pct: Option<f64>) -> AnyElement { ring_sized(pct, 16., 14., 2.) }
+pub fn ring(level: Option<ContextLevel>) -> AnyElement { context_ring(level, 16., 14., 2.) }
 
 /// O mesmo anel em outra medida: `side` é a caixa, `diameter` o anel e `stroke` o traço.
-pub fn ring_sized(pct: Option<f64>, side: f32, diameter: f32, stroke: f32) -> AnyElement {
-    let arc = pct.map(|pct| (0., pct.clamp(0., 100.) as f32 / 100., meter_color(pct)));
-    ring_canvas(side, diameter, stroke, arc).into_any_element()
+pub fn context_ring(level: Option<ContextLevel>, side: f32, diameter: f32, stroke: f32) -> AnyElement {
+    let arc = level.map(|l| (0., l.pct.clamp(0., 100.) as f32 / 100., l.color()));
+    let compact = level.and_then(|l| l.compact);
+    div().size(px(side)).flex_shrink_0().child(canvas(|_, _, _| (), move |bounds, _, window, _| {
+        paint_ring(bounds, diameter, stroke, arc.as_slice(), window);
+        let Some(at) = compact else { return };
+        let angle = std::f32::consts::TAU * (at / 100.) as f32 - std::f32::consts::FRAC_PI_2;
+        let center = bounds.center();
+        let on = |radius: f32| point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
+        let mut path = PathBuilder::stroke(px(1.5));
+        path.move_to(on(diameter / 2. - stroke - 1.));
+        path.line_to(on(diameter / 2. + 1.));
+        if let Ok(path) = path.build() { window.paint_path(path, theme::text()); }
+    }).size_full()).into_any_element()
 }
 
 /// Anel de progresso de uma transferência, no acento: `share` de 0 a 1. Sem tamanho conhecido, um quarto de arco que
@@ -1372,14 +1418,8 @@ pub(crate) fn paint_drawn_check(origin: Point<Pixels>, unit: f32, [a, b, c]: [(f
     if let Ok(path) = path.build() { window.paint_path(path, color); }
 }
 
-fn meter_color(pct: f64) -> Hsla {
-    if pct >= 90. { theme::danger() } else if pct >= 70. { theme::warning() } else { theme::accent() }
-}
-
-/// Número ao lado do anel: as faixas do bloco de contexto do painel; sem dado, apagado.
-pub fn ring_text(pct: Option<f64>) -> Hsla {
-    match pct { Some(p) if p >= 90. => theme::danger(), Some(p) if p >= 70. => theme::warning(), Some(_) => theme::muted(), None => theme::faint() }
-}
+/// Cor do número do uso, com o mesmo aviso do anel; `calm` longe do aviso e apagado sem dado.
+pub fn level_text(level: Option<ContextLevel>, calm: Hsla) -> Hsla { level.map_or_else(theme::faint, |l| l.alert().unwrap_or(calm)) }
 
 /// Marca do Hangar (dois arcos), tingida pela cor do estado.
 pub fn hangar_mark(size: f32, color: Hsla) -> Svg {
@@ -1412,6 +1452,18 @@ mod tests {
         assert!((antenna_angle(0.25) - 15.).abs() < 1e-3);
         assert!(antenna_angle(0.5).abs() < 1e-3);
         assert!((antenna_angle(0.75) + 15.).abs() < 1e-3);
+    }
+
+    #[test]
+    fn context_warns_near_the_compact_point_instead_of_the_full_window() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../packages/core/src/contextTone.fixtures.json")).unwrap();
+        for case in cases {
+            let level = ContextLevel { pct: case["pct"].as_f64().unwrap(), compact: case["compact"].as_f64() };
+            let tone = match case["tone"].as_str().unwrap() { "calm" => None, "near" => Some(theme::warning()), _ => Some(theme::danger()) };
+            assert_eq!(level.alert(), tone, "{case}");
+        }
+        assert!(ContextLevel::new(20., Some(1_000_000.), Some(517_000.)).compact.is_some_and(|at| (at - 51.7).abs() < 1e-9));
+        assert_eq!(ContextLevel::new(20., None, Some(517_000.)).compact, None);
     }
 
     #[test]

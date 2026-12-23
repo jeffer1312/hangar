@@ -181,6 +181,12 @@ pub struct Pending {
     /// Por que fechou, escrito pelo modelo ("Você respondeu na DM às 11:20"); fechada pelo dono ou pelo envio, vazio.
     #[serde(default)]
     pub resolved_reason: Option<String>,
+    /// A sessão parada que espera a resposta do dono, com as respostas prontas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<PendingAsk>,
+    /// Por que ela parece não precisar mais do dono, sem prova para fechar: a tela junta estas para ele tirar de uma vez.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
     /// O cartão cujo "Já resolvi" a fechou: só o Desfazer dele a reabre, e um envio depois disso tira esse direito.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_by_card: Option<String>,
@@ -189,6 +195,27 @@ pub struct Pending {
     pub resolved_from: Option<PendingBefore>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// Teto de `PendingAsk::answers`.
+pub const PENDING_ANSWERS_MAX: usize = 3;
+/// Teto, em caracteres, do texto que o `POST /pendings/{id}/answer` manda à sessão.
+pub const PENDING_ANSWER_MAX: usize = 2000;
+
+/// O que uma sessão parada perguntou ao dono (`Pending::ask`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingAsk {
+    /// Quem perguntou: o nome local ou `servidor::nome`.
+    pub session: String,
+    /// A pergunta em uma linha.
+    pub question: String,
+    /// As respostas prontas. Uma só: basta um sim, e ela entra no "Responder todas"; mais de uma é escolha do dono.
+    #[serde(default)]
+    pub answers: Vec<String>,
+    /// A resposta da sessão que fez a pergunta, posta pelo servidor: outra no lugar dela, a sessão já andou e a resposta
+    /// pronta não vale mais.
+    #[serde(default)]
+    pub reply: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -785,6 +812,9 @@ impl EngineProvider {
     }
 }
 
+/// A API do servidor em que as pendências ganharam a lista (`GET /pendings?state=open`), `ask`, `stale` e o
+/// `POST /pendings/{id}/answer`.
+pub const PENDING_INBOX_API: u32 = 68;
 /// A API do servidor em que a configuração ganhou `effort` (esforço de raciocínio do Assistente).
 pub const EFFORT_API: u32 = 60;
 /// Níveis válidos para `Settings::effort` (`None` = padrão do motor).
@@ -1000,6 +1030,10 @@ pub struct ListEvent {
     /// Pendências abertas (`Open`, ou `Snoozed` vencida). Mudou sem mensagem nova: a tela relê as pendências que mostra.
     #[serde(default)]
     pub open_pendings: usize,
+    /// O que espera o dono: as pendências abertas mais os cartões abertos que nenhuma delas cita. `None` em servidor
+    /// anterior a `PENDING_INBOX_API`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<usize>,
     /// Sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra (a contagem sozinha não vê troca de estado).
     #[serde(default)]
     pub pendings_rev: u64,

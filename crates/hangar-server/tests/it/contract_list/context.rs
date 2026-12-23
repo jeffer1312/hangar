@@ -156,7 +156,7 @@ fn run_context_cases(file: &str) -> usize {
                     let version = context::source_version(&jsonl);
                     let reading = context::claude_reading(&ReadingInputs {
                         jsonl: Path::new(&jsonl),
-                        account_dir: &account_dir,
+                        account_dir: &account_dir, cwd: None,
                         chosen: chosen.as_deref(),
                         opened: opened.as_deref(),
                         declared,
@@ -206,7 +206,7 @@ fn context_session_model_rules() {
     // Escolha vazia da statusline cai na abertura.
     let reading = context::claude_reading(&ReadingInputs {
         jsonl: &account.join("ausente.jsonl"),
-        account_dir: account,
+        account_dir: account, cwd: None,
         chosen: Some(""),
         opened: Some("claude-haiku-4-5"),
         declared: None,
@@ -293,7 +293,7 @@ fn context_cache_does_not_stamp_new_files_on_an_old_reading() {
 #[test]
 fn context_cache_keeps_previous_only_for_same_transcript() {
     let mut cache = ContextCache::default();
-    let ctx = hangar_api::session::ContextUse { used: 5, window: 200_000 };
+    let ctx = hangar_api::session::ContextUse { used: 5, window: 200_000, compact_at: None };
     assert!(cache.stale("s", "/a.jsonl", 0.0));
     let first = cache.store("s", "/a.jsonl", 0.0, (Some(ctx), Some("m".into())), context::source_version("/a.jsonl"));
     assert_eq!(first, (Some(ctx), Some("m".into())));

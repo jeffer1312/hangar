@@ -274,7 +274,7 @@ impl Hangar {
         let mark = current.mark.side(if view.is_list() { 20. } else { 22. }, 14.).map(|size| {
             let look = row_pieces::look_for(current.state, &sample).calm(theme::inset(), 1., current.state == StateShow::BadgeOnMark);
             let mark = chrome::session_avatar(&look, size, Some((0., 0.))).into_any_element();
-            if current.ring { session_tabs::with_context_ring(ring_seat(mark, size + 4.), Some(20.), size + 4.) } else { mark }
+            if current.ring { session_tabs::with_context_ring(ring_seat(mark, size + 4.), Some(chrome::ContextLevel::plain(20.)), size + 4.) } else { mark }
         });
         let spinner = chrome::ring_canvas(14., 11., 1.5, [(0., 0.25, theme::accent())]).into_any_element();
         let end = row_pieces::state_end(current.state, &sample, false, Some(spinner));
