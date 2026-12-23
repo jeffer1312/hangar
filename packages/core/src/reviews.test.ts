@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi } from './apiEnv';
-import { canMergeReview, getReviewForServer, getReviewsForServer, mergeReviewLocations, readReviewSources, reviewActionForServer, reviewActivityText, reviewNeedsAttention, type ReviewDetail, type ReviewSource } from './reviews';
+import { canMergeReview, getReviewForServer, getReviewsForServer, mergeReviewLocations, readReviewSources, reviewActionErrorText, reviewActionForServer, reviewActivityText, reviewBlockedText, reviewNeedsAttention, type ReviewDetail, type ReviewSource } from './reviews';
 import type { Server } from './servers';
 import { getLocale, overwriteGetLocale } from './paraglide/runtime';
+import * as m from './paraglide/messages';
 const originalLocale = getLocale;
 
 const server: Server = { id: 'server-a', label: 'Servidor A', baseUrl: 'http://machine.test', token: 'machine-token' };
@@ -61,6 +62,22 @@ describe('Revisões pela API pública', () => {
     }));
     await expect(reviewActionForServer(server, target, 'merge')).rejects.toMatchObject({ status: 409 });
     expect(writes).toEqual([]);
+  });
+
+  it('o bloqueio junta os motivos do provedor e o do CI, sem repetir', () => {
+    const text = (over: Partial<ReviewDetail>, blockers: string[] = []) => reviewBlockedText({ ...detail, ...over, merge: { ...detail.merge, blockers } });
+    const said = (...reasons: string[]) => m.native_review_blocked({ motivos: reasons.join(', ') });
+    expect(text({ pipeline: 'running' }, ['draft', 'pipeline_running'])).toBe(said(m.native_review_block_draft(), m.native_review_block_pipeline_running()));
+    expect(text({ pipeline: 'pending' })).toBe(said(m.native_review_block_pipeline_running()));
+    expect(text({ pipeline: 'canceled' })).toBe(said(m.native_review_block_pipeline_failed()));
+    expect(text({ pipeline: 'unknown' })).toBe(said(m.native_review_block_checking()));
+    expect(text({}, ['regra_nova'])).toBe(said(m.native_review_block_blocked()));
+  });
+
+  it('só a recusa 4xx mostra o motivo; sem resposta clara a ação pode ter acontecido', () => {
+    expect(reviewActionErrorText(Object.assign(new Error('sem permissão'), { status: 403 }))).toBe('sem permissão');
+    expect(reviewActionErrorText(Object.assign(new Error('caiu'), { status: 502 }))).toBe(m.mobile_review_action_uncertain());
+    expect(reviewActionErrorText(new Error('rede'))).toBe(m.mobile_review_action_uncertain());
   });
 
   it('uma revisão em duas máquinas aparece uma vez, na origem com sessão na branch', () => {

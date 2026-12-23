@@ -93,6 +93,13 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_report_opens_an_automatic_turn() {
+        for report in ["[de: Área de Testes] [subagente] aprovado", "<subagent_notification>{\"agent_path\":\"/root/a\",\"status\":{\"completed\":\"ok\"}}</subagent_notification>"] {
+            assert_eq!(last_text(Provider::Claude, &[user(report), reply()]), BULLETIN, "{report}");
+        }
+    }
+
+    #[test]
     fn unknown_opener_keeps_the_reply_in_sight() {
         assert_eq!(last_text(Provider::Claude, &[reply()]), ANSWER);
     }

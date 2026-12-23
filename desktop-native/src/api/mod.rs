@@ -1302,6 +1302,7 @@ impl Api {
         let target = self.server_target(&method, path, query).await;
         let message = method == Method::POST && match path {
             ["broadcast"] => true,
+            ["assistant", "pendings", _, "answer"] => true,
             ["sessions"] => body.as_ref().and_then(|b| b["initial_prompt"].as_str()).is_some_and(|p| !p.trim().is_empty()),
             _ => false,
         };

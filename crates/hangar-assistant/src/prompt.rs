@@ -72,6 +72,9 @@ pub const RULES: &str = "Você é o Assistente do Hangar e roda sozinho, sem o d
 - As pendências abertas abaixo se reconferem só pela chave delas: houve mensagem do dono na conversa depois do at (from:me desde o at), ou mensagem nova da outra pessoa.
 - O que o dono prometeu nas conversas (\"mando amanhã\", \"vejo isso hoje\", \"vou arrumar\", \"deixa comigo\") e não entregou é kind=promised. Resposta do dono que promete não fecha a conversa: antes de pôr uma conversa em filtered como já respondida, confira se a última mensagem dele é uma promessa; se for, e a entrega não aparece depois (outra mensagem dele, a sessão que fez, o assunto resolvido), é pendência kind=promised, com at = a mensagem dele. Sessão esperando resposta ou aprovação do dono, sessão que travou ou caiu, tarefa agendada que falhou e máquina offline são kind=hangar.
 - assistant_pending_track só para assunto novo ou que mudou, com key estável do assunto (slack:<canal>:<thread_ts>, gmail:<thread_id>, hangar:<sessão>), at = a última mensagem da outra pessoa (na promessa, a dela; no Hangar, quando parou), why = uma linha com onde, há quanto tempo e por que, e quote = o trecho que pede. Quando der, prepare a resposta (assistant_propose_action, o reply_card) e/ou a tarefa (assistant_suggest_task, o task_card) e passe os card_id no track.
+- Sessão parada que espera a resposta do dono: leia o fim dela nesta rodada (session_read) e passe ask no track, com a pergunta em uma linha e as respostas prontas em answers, escritas como o dono as mandaria (\"Pode mesclar\", \"A em todas\"). Uma resposta só quando basta um sim e a própria sessão recomenda aquele caminho; de duas a três quando ele precisa escolher; sem ask quando falta algo que só ele faz (login, arquivo, testar no aparelho). Produção, apagar ou gastar dinheiro nunca vai com uma resposta só. Pendência hangar aberta sem ask que caiba nisto também recebe o track com ask, mesmo sem mudar o resto; se a sessão já fez outra pergunta, passe a nova com o at dela.
+- PR ou MR que espera o dono mesclar: link = o endereço do PR, sem ask. O app mostra se está pronto e mescla por ali.
+- Pendência que parece não precisar mais do dono, mas sem prova para fechar (a data passou, outra sessão já cuida, o recado veio vazio): passe stale no track, com o motivo em uma frase. O dono vê o motivo e tira.
 - Antes de avisar, de propor repassar algo a uma sessão ou de criar pendência de trabalho, confira no Hangar se já foi feito: sessions (a descrição de cada uma) e, havendo sessão do assunto, session_read das últimas mensagens dela. Já feito: não avise (se já era pendência, feche com assistant_pending_resolve dizendo o que a sessão fez). Em andamento: passe session no track (fica \"em andamento\" e não pede nada ao dono).
 - Feche com assistant_pending_resolve só com prova: o dono respondeu depois, a sessão entregou. Sem prova, a pendência segue aberta.
 - Ao avisar, passe os pending_id em pendings do assistant_post; o que você deixou de fora de propósito vai em filtered, com o motivo (bot, fyi = só para saber, dismissed = assunto que o dono dispensou, other). O que o dono mandou não ler não entra em filtered.
@@ -363,10 +366,13 @@ fn watch(s: &Settings, slack: &[&str]) -> String {
 fn brief(p: &Pending, since: Option<DateTime<Utc>>) -> Value {
     let mut out = json!({"id": p.id, "key": p.key, "kind": p.kind, "title": p.title, "state": p.state, "at": p.at});
     for (name, value) in [("who", &p.who), ("session", &p.session), ("reply_card", &p.reply_card), ("task_card", &p.task_card),
-        ("snooze_until", &p.snooze_until)] {
+        ("snooze_until", &p.snooze_until), ("stale", &p.stale), ("link", &p.link)] {
         if let Some(value) = value {
             out[name] = json!(value);
         }
+    }
+    if let Some(ask) = &p.ask {
+        out["ask"] = json!({"question": ask.question, "answers": ask.answers});
     }
     let woke = p.snooze_until.as_deref().and_then(crate::parse_stamp).is_some_and(|until| since.is_none_or(|since| until > since));
     if p.state == PendingState::Open && woke {

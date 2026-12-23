@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InlineText } from './InlineText';
 import type { MediaItem } from './ImageThumb';
 import { AttachmentGallery, uploadedMedia } from './AttachmentGallery';
-import { fileKind, hasContextRefs, parseImageMessage, parsePeerMessage, parseRealtimeDelegation, transcriptImageUrlNative, uploadUrlNative, userMessageFiles, fileAuthHeader, type QuoteRef } from '@hangar/core';
+import { fileKind, hasContextRefs, parseImageMessage, parsePeerMessage, parseRealtimeDelegation, transcriptImageUrlNative, uploadUrlNative, userMessageFiles, fileAuthHeader, withoutSubagentTag, type QuoteRef } from '@hangar/core';
 import { ContextRefView } from './ContextRefView';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { BubbleActions } from './BubbleActions';
@@ -47,7 +47,7 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
     : peer.scope === 'panel' ? m.peer_message_panel_sender({ name: peer.from })
       : peer.scope === 'external' ? m.peer_message_external_sender({ name: peer.from }) : m.peer_message_sender({ name: peer.from })) : undefined;
   const emptyPeer = !!peer && !peer.text.trim();
-  const body = peer ? (emptyPeer ? m.peer_message_empty() : peer.text) : text;
+  const body = peer ? (emptyPeer ? m.peer_message_empty() : withoutSubagentTag(peer.text)) : text;
   const doTerminal = imageCount > 0 && !!sessionName && !!eventId;
   const hasImages = (!!parsed && !!sessionName) || doTerminal;
   const caption = peer ? body : (parsed ? parsed.caption : doTerminal ? text : '');
