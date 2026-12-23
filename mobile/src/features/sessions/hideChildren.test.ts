@@ -62,13 +62,13 @@ it('sends one change at a time and ends on the last one', async () => {
   receiveHideChildren(pc, chosen(false, 200));
   let answer!: (choice: ReturnType<typeof chosen>) => void;
   put.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
-  put.mockResolvedValueOnce(chosen(false, 202));
+  put.mockResolvedValueOnce(chosen(false, 301));
   const first = chooseHideChildren(true, 'pc');
   const last = chooseHideChildren(false, 'pc');
   expect(put).toHaveBeenCalledTimes(1);
-  answer(chosen(true, 201));
+  answer(chosen(true, 300));
   await Promise.all([first, last]);
-  expect(put.mock.calls[1]).toEqual([pc, false, { known: 201 }]);
+  expect(put.mock.calls[1]).toEqual([pc, false, { known: 300 }]);
   expect(hidden()).toBe(false);
 });
 
@@ -88,6 +88,19 @@ it('drops a waiting change when another device chose after it', async () => {
   put.mockRejectedValueOnce(failure(404));
   await chooseHideChildren(true, 'pc');
   receiveHideChildren(vps, chosen(false, 300));
+  expect(put).toHaveBeenCalledTimes(1);
+  expect(hidden()).toBe(false);
+});
+
+it('never retries over what another device chose meanwhile', async () => {
+  receiveHideChildren(vps, chosen(false, 200));
+  receiveHideChildren(pc, chosen(false, 200));
+  let fail!: (err: Error) => void;
+  put.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  const change = chooseHideChildren(true, 'pc');
+  receiveHideChildren(vps, chosen(false, 300));
+  fail(failure(503));
+  await change;
   expect(put).toHaveBeenCalledTimes(1);
   expect(hidden()).toBe(false);
 });

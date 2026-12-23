@@ -24,6 +24,7 @@ import { iniciarDiag } from './diag';
 import { deviceIdentity, deviceReady, loadDeviceId } from './deviceIdentity';
 import { secureRandom } from './secureRandom';
 import { toast } from '../ui/Toast';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function configureCore() {
   definirArmazem({
@@ -65,7 +66,9 @@ export function configureCore() {
   });
   void loadDeviceId();
   setPairNotice((text) => toast.aviso(text));
-  setHideChildrenChoice(receiveHideChildren);
+  setHideChildrenChoice((server, choice) => receiveHideChildren(server, choice, (err) => {
+    toast.aviso(`${m.mobile_beta_hide_children()}: ${err instanceof Error ? err.message : String(err)}`);
+  }));
   // A conta guardada vale para a lista mesmo sem a tela do Connect ter aberto.
   setConnectAccount(async () => {
     await useConnect.getState().load();

@@ -27,8 +27,9 @@ enum Answer {
     Refused { another: bool },
 }
 
+/// `seen`: o maior carimbo conhecido, sem o que esta própria tela gravou antes, que pode vir de um relógio adiantado.
 #[derive(Clone, Copy)]
-struct Change { enabled: bool, at: i64 }
+struct Change { enabled: bool, at: i64, seen: i64 }
 
 /// Um envio por vez: enquanto ele não volta, o que chega dos servidores fica anotado, sem desfazer a troca na tela.
 #[derive(Default)]
@@ -46,8 +47,10 @@ pub(super) struct HideChildren {
 }
 
 impl HideChildren {
-    fn next(&self) -> Step {
+    fn next(&mut self) -> Step {
         if self.sending { return Step::Rest; }
+        // A troca ainda não gravada perde para a escolha feita depois dela em outro aparelho.
+        self.wanted = self.wanted.filter(|change| self.stamp <= change.at.max(change.seen));
         if let Some(change) = self.wanted { return Step::Send { enabled: change.enabled, offer: false }; }
         self.confirmed.map_or(Step::Rest, Step::Show)
     }
@@ -60,8 +63,6 @@ impl HideChildren {
     fn received(&mut self, machine: &str, choice: Choice, shown: bool) -> Step {
         self.routes.insert(machine.to_owned());
         self.failed.remove(machine);
-        // A troca que esperava uma máquina perde para a escolha feita depois dela em outro aparelho.
-        if !self.sending && self.wanted.is_some_and(|change| choice.stamp > self.stamp.max(change.at)) { self.wanted = None; }
         self.accept(choice);
         if self.stamp == 0 && self.wanted.is_none() && !self.sending && shown { return Step::Send { enabled: true, offer: true }; }
         self.next()
@@ -69,7 +70,7 @@ impl HideChildren {
 
     fn chosen(&mut self, enabled: bool, at: i64) -> Step {
         self.confirmed.get_or_insert(!enabled);
-        self.wanted = Some(Change { enabled, at });
+        self.wanted = Some(Change { enabled, at, seen: self.stamp });
         self.failed.clear();
         self.next()
     }
@@ -79,7 +80,12 @@ impl HideChildren {
         self.sending = false;
         let current = !offer && self.wanted.is_some_and(|change| change.enabled == enabled);
         let waits = match answer {
-            Answer::Kept(choice) => { self.accept(choice); self.failed.clear(); false }
+            Answer::Kept(choice) => {
+                self.accept(choice);
+                self.failed.clear();
+                if let Some(change) = &mut self.wanted { change.seen = self.stamp; }
+                false
+            }
             Answer::NoRoute => { self.routes.remove(machine); true }
             Answer::Refused { another } => {
                 if current && another { self.failed.insert(machine.to_owned()); } else { self.failed.clear(); }
@@ -215,9 +221,18 @@ mod tests {
         sending(&mut state, step, true);
         state.chosen(false, NOW);
         assert_eq!(state.received("vps", sent(true, 150), false), Step::Rest);
-        let (step, _) = state.answered("pc", true, false, Answer::Kept(sent(true, 200)));
+        let (step, _) = state.answered("pc", true, false, Answer::Kept(sent(true, 300)));
         sending(&mut state, step, false);
-        assert_eq!(state.answered("pc", false, false, Answer::Kept(sent(false, 201))), (Step::Show(false), false));
+        assert_eq!(state.answered("pc", false, false, Answer::Kept(sent(false, 301))), (Step::Show(false), false));
+    }
+
+    #[test]
+    fn a_retry_never_undoes_what_another_device_chose_meanwhile() {
+        let mut state = HideChildren::default();
+        let step = state.chosen(true, NOW);
+        sending(&mut state, step, true);
+        assert_eq!(state.received("vps", sent(false, 300), true), Step::Rest);
+        assert_eq!(state.answered("pc", true, false, Answer::Refused { another: true }), (Step::Show(false), false));
     }
 
     #[test]

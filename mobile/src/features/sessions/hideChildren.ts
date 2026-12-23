@@ -4,11 +4,14 @@ import { ownServers, useServers } from '../../stores/servers';
 
 // Um envio por vez: enquanto ele não volta, o que chega dos servidores fica anotado, sem desfazer a troca na tela.
 
+/** `seen`: o maior carimbo conhecido, sem o que esta própria tela gravou antes, que pode vir de um relógio adiantado. */
+interface Change { enabled: boolean; at: number; seen: number }
+
 /** O que vale nos servidores; antes de algum responder, o que a tela mostrava antes da primeira troca. */
 let confirmed: boolean | null = null;
 let stamp = 0;
 /** Troca feita aqui que nenhum servidor guardou ainda. */
-let wanted: { enabled: boolean; at: number } | null = null;
+let wanted: Change | null = null;
 let sending: Promise<void> | null = null;
 /** Máquinas que mandaram o evento: a que não manda é antiga e não tem a rota. */
 const routes = new Set<string>();
@@ -39,13 +42,19 @@ async function drain(preferred?: string, offerTo?: Server): Promise<void> {
   }
   const failed = new Set<string>();
   while (wanted) {
-    const change = wanted;
+    const change: Change = wanted;
+    // A troca ainda não gravada perde para a escolha feita depois dela em outro aparelho.
+    if (stamp > Math.max(change.at, change.seen)) {
+      wanted = null;
+      break;
+    }
     const server = pick(preferred, failed);
     // Sem máquina com a rota, a troca vale só neste aparelho e espera a primeira que aparecer.
     if (!server) return;
     try {
       accept(await putHideChildren(server, change.enabled, { known: stamp }));
       if (wanted === change) wanted = null;
+      else if (wanted) wanted.seen = stamp;
     } catch (err) {
       if (isMissingRoute(err)) {
         routes.delete(server.id);
@@ -71,23 +80,25 @@ function send(preferred?: string, offerTo?: Server): Promise<void> {
   return sending;
 }
 
-/** Escolha que veio de `server`. Sem escolha em lugar nenhum, a deste aparelho sobe. */
-export function receiveHideChildren(server: Server, choice: HideChildrenChoice): void {
+/** Escolha que veio de `server`. Sem escolha em lugar nenhum, a deste aparelho sobe. `refused`: a troca que esperava uma
+ *  máquina não foi gravada, e a chave voltou. */
+export function receiveHideChildren(server: Server, choice: HideChildrenChoice, refused?: (err: unknown) => void): void {
   routes.add(server.id);
-  // A troca que esperava uma máquina perde para a escolha feita depois dela em outro aparelho.
-  if (!sending && wanted && choice.stamp > Math.max(stamp, wanted.at)) wanted = null;
   accept(choice);
   if (sending) return;
   const offer = stamp === 0 && !wanted && hidden();
   if (offer || wanted) {
-    void send(server.id, offer ? server : undefined).catch((err) => console.warn('[hideChildren] save failed', server.id, err));
+    void send(server.id, offer ? server : undefined).catch((err) => {
+      console.warn('[hideChildren] save failed', server.id, err);
+      refused?.(err);
+    });
   } else settle();
 }
 
 /** Troca feita nesta tela: uma máquina a guarda (`preferred` antes) e repassa às outras. Recusada, a chave volta ao que era. */
 export function chooseHideChildren(enabled: boolean, preferred?: string): Promise<void> {
   confirmed ??= hidden();
-  wanted = { enabled, at: Date.now() };
+  wanted = { enabled, at: Date.now(), seen: stamp };
   useAparencia.getState().setHideChildSessions(enabled);
   return send(preferred);
 }

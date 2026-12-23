@@ -39,7 +39,7 @@ fn failure(status: StatusCode, code: &str, message: &str) -> Response {
     json_response(status, detail_body(code, message, json!({})))
 }
 
-/// Fonte do evento da lista. Só a rota escreve no arquivo, e publica aqui o que gravou.
+/// Fonte do evento da lista. A rota e a entrega gravam no arquivo só por `save`, que publica aqui.
 #[derive(Default)]
 pub struct Feed {
     home: OnceLock<PathBuf>,
@@ -178,10 +178,13 @@ async fn push(st: &Arc<AppState>, delivery: &mut Delivery) -> std::io::Result<()
                 delivery.reported.retain(|(peer, _)| *peer != id);
                 if let Ok(theirs) = serde_json::from_value::<Choice>(reply) && theirs != choice {
                     let st = st.clone();
-                    tokio::task::spawn_blocking(move || {
+                    let saved = tokio::task::spawn_blocking(move || {
                         let home = st.accounts.env.home.to_path_buf();
                         st.list.hide_children.save(|| hangar_hide_children::receive(&home, theirs))
-                    }).await.map_err(std::io::Error::other)??;
+                    }).await;
+                    if !matches!(saved, Ok(Ok(_))) {
+                        tracing::warn!(code = "hide_children_unavailable", ?saved, "falha ao gravar a escolha de esconder as filhas vinda de outra máquina");
+                    }
                 }
             }
             Err(error) => delivery.failed(&id, &error),
