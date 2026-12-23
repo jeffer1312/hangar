@@ -54,6 +54,9 @@ pub static RELAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\[(de|grup
 /// Aviso que um plugin do Claude Code manda à sessão; os clientes o reconhecem pelo mesmo começo.
 static PLUGIN_NOTICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*The \S+ plugin sent a message:").unwrap());
 
+/// Aviso de plugin: abre um turno, mas não é pedido de ninguém. O plugin do Hangar fica fora: ele leva o que uma pessoa pediu.
+pub fn is_plugin_notice(text: &str) -> bool { PLUGIN_NOTICE.is_match(text) && !text.trim_start().starts_with("The hangar plugin ") }
+
 /// Mensagem que abre o turno sem ser do dono.
 pub fn is_automatic_message(text: &str) -> bool { RELAY.is_match(text) || PLUGIN_NOTICE.is_match(text) }
 

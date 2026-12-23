@@ -373,6 +373,11 @@ impl Hangar {
                         if stored == Some(true) { self.notice_ignores_changed(&key, cx); }
                         stored.is_some()
                     }
+                    "hide_children" => {
+                        let read = self.hide_children_event(&key, &frame.data, cx);
+                        changed = read == Some(true);
+                        read.is_some()
+                    }
                     // O chip das linhas dessa máquina e a seção da sessão aberta nela.
                     "work_reviews" => {
                         let stored = super::work_review::store(&mut self.work_reviews, &key, &frame.data);

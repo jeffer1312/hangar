@@ -1,46 +1,40 @@
-//! O pedido da sessão ao dono (`notify_owner`), dentro da moldura do compositor: a pergunta, as respostas prontas e o X que o
+//! O pedido da sessão ao dono (`notify_owner`), dentro da moldura do compositor: a resposta sugerida, o Enviar e o X que o
 //! dispensa. Vem pela linha da lista e sai dela quando o dono responde, dispensa ou a sessão o fecha.
 use super::*;
 use super::sidebar::{Target, Write};
 use crate::api::dto::OwnerAsk;
 
-const TEXT_MAX_HEIGHT: f32 = 180.;
-
 impl Hangar {
-    pub(super) fn owner_ask_here(&self, readable: bool) -> Option<&OwnerAsk> {
-        self.selected.as_ref().filter(|session| readable && !session.read_only())?.owner_ask.as_ref()
+    pub(super) fn owner_ask_here(&self) -> Option<&OwnerAsk> {
+        self.selected.as_ref().filter(|session| !session.read_only())?.owner_ask.as_ref()
     }
 
-    /// Na prévia da aba o clique agiria na conversa principal: lá aparece só o texto.
+    /// A resposta sugerida, pronta para enviar. A pergunta já está na conversa: sem sugestão, o pedido fica só na marca da lista.
     pub(super) fn render_owner_ask(&self, readable: bool, blocked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ask = self.owner_ask_here(readable)?;
-        let (acts, at) = (!self.in_tab_preview, ask.at);
+        // Na prévia da aba o clique agiria na conversa principal.
+        if !readable || self.in_tab_preview { return None; }
+        let ask = self.owner_ask_here()?;
+        let (reply, at) = (ask.replies.last()?.clone(), ask.at);
         let blocked = blocked || self.selected_key().is_some_and(|key| self.delivery.pending(&key) || self.owner_ask_answered(&key, at));
-        let last = ask.replies.len().saturating_sub(1);
-        let replies: Vec<_> = ask.replies.iter().filter(|_| acts).enumerate().map(|(i, reply)| {
-            let text = reply.clone();
-            Button::new(("owner-ask-reply", i)).map(|el| if i == last { el.primary() } else { el.outline() })
-                .h(px(30.)).px(px(13.)).rounded(px(9.)).text_size(px(13.)).label(reply.clone()).disabled(blocked)
-                .on_click(cx.listener(move |this, _, window, cx| this.answer_owner_ask(text.clone(), at, window, cx)))
-        }).collect();
-        let header = div().flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
-            .child(chrome::halo_dot(theme::accent()))
-            .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::accent()).child(tr_shared("owner_ask_title", &[])))
-            .child(side::ago(side::now_seconds() - ask.at))
-            .child(div().flex_1())
-            .when(acts, |el| el.child(chrome::icon_button("owner-ask-dismiss", IconName::Close, tr_shared("owner_ask_dismiss", &[]), cx)
-                .on_click(cx.listener(move |this, _, _, cx| if let Some(key) = this.selected_key() {
-                    this.owner_ask_armed = None;
-                    this.write(Target::new(&key.server, &key.name), Write::DismissAsk(at), cx);
-                }))));
-        let body = div().flex().flex_wrap().items_center().gap(px(8.))
-            .child(div().id("owner-ask-text").flex_1().min_w(px(240.)).max_h(px(TEXT_MAX_HEIGHT)).overflow_y_scroll()
-                .text_size(px(16.)).text_color(theme::text()).child(questions::linked_text(&ask.reason, "owner-ask")))
-            .children(replies);
-        Some(div().flex().flex_col().gap(px(6.)).pb(px(10.)).border_b_1().border_color(theme::border()).child(header).child(body).into_any_element())
+        let text = reply.clone();
+        let dismiss = chrome::icon_button("owner-ask-dismiss", IconName::Close, tr_shared("owner_ask_dismiss", &[]), cx).h(px(30.)).flex_shrink_0()
+            .on_click(cx.listener(move |this, _, _, cx| if let Some(key) = this.selected_key() {
+                this.owner_ask_armed = None;
+                this.write(Target::new(&key.server, &key.name), Write::DismissAsk(at), cx);
+            }));
+        let send = Button::new("owner-ask-send").primary().icon(IconName::ArrowUp).label(tr("send"))
+            .h(px(30.)).px(px(11.)).rounded(px(9.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).flex_shrink_0().disabled(blocked)
+            .accessibility_label(format!("{}: {reply}", tr("send")))
+            .on_click(cx.listener(move |this, _, window, cx| this.answer_owner_ask(text.clone(), at, window, cx)));
+        // Os recuos levam a linha para perto da borda do cartão, que tem folga para o campo.
+        Some(div().mt(px(-5.)).ml(px(-9.)).mr(px(-5.)).pl(px(16.)).pr(px(7.)).py(px(7.)).rounded(px(11.)).bg(theme::hover())
+            .flex().items_start().gap(px(4.))
+            // Sem corte: a pessoa não envia texto que não leu.
+            .child(div().flex_1().min_w_0().py(px(4.5)).whitespace_normal().text_size(px(15.)).line_height(px(21.)).text_color(theme::text()).child(reply))
+            .child(dismiss).child(send).into_any_element())
     }
 
-    /// A resposta que não saiu libera os botões.
+    /// A resposta que não saiu libera o Enviar.
     fn owner_ask_answered(&self, key: &SessionKey, at: f64) -> bool {
         self.owner_ask_answered.get(key) == Some(&at) && !matches!(self.delivery.outcome(key), Some(SendOutcome::Rejected(_) | SendOutcome::Uncertain))
     }
@@ -48,7 +42,7 @@ impl Hangar {
     /// O pedido que o Enter responde agora, com a recomendada: só com envio possível, a caixa vazia e nada em curso nela.
     fn ask_for_enter(&self, cx: &App) -> Option<(SessionKey, f64, String)> {
         let key = self.selected_key().filter(|_| !self.in_tab_preview && self.can_send())?;
-        let ask = self.owner_ask_here(true)?;
+        let ask = self.owner_ask_here()?;
         let reply = ask.replies.last()?;
         let dictating = self.dictation.recording() || self.dictation.processing() || self.dictation.send_pending();
         let busy = dictating || self.confirm.is_some() || self.queue_edit_active() || self.uploading.contains_key(&key) || self.has_context_refs(&key)

@@ -132,7 +132,7 @@ impl AutoHidePage {
 
 impl Hangar {
     /// As máquinas da pessoa (sem convite, desligada nem par externo), a da tela primeiro; num servidor só sem lista, a ativa.
-    fn auto_hide_machines(&self, cx: &App) -> Vec<(String, String, Result<Api, Failure>)> {
+    pub(super) fn auto_hide_machines(&self, cx: &App) -> Vec<(String, String, Result<Api, Failure>)> {
         let mut own: Vec<&servers::ServerEntry> = self.servers.iter().filter(|s| !s.invite && !s.disabled && !s.ephemeral).collect();
         if own.is_empty() {
             return self.api.clone().filter(|_| !self.active_invite()).map(|api| vec![(self.active_key(), self.server_label(cx), Ok(api))]).unwrap_or_default();

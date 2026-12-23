@@ -1851,6 +1851,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-hide-children"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-history-cli"
 version = "0.1.0"
 dependencies = [
@@ -2615,6 +2625,7 @@ dependencies = [
  "hangar-guest-accounts",
  "hangar-guest-schema",
  "hangar-harness-hooks",
+ "hangar-hide-children",
  "hangar-history-cli",
  "hangar-http-file",
  "hangar-install-setup",

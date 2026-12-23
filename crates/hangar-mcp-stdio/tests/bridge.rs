@@ -119,8 +119,10 @@ async fn a_server_restart_opens_a_new_mcp_session_and_repeats_the_call() {
 
 #[tokio::test]
 async fn a_request_without_a_server_gets_an_error_instead_of_silence() {
-    let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
-    let mut agent = start(port);
+    // Presa e sem escutar: solta, o servidor de outro teste pegaria a porta.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let mut agent = start(closed.local_addr().unwrap().port());
     agent.send(initialize(7)).await;
     let answer = agent.read().await;
     assert_eq!(answer["id"], 7);

@@ -4,8 +4,9 @@ import { getLocales } from 'expo-localization';
 import { Dimensions } from 'react-native';
 import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
-import { configureBootSnapshotStorage, connectAccountChanged, setConnectAccount, setPairNotice } from '../stores/sessions';
+import { configureBootSnapshotStorage, connectAccountChanged, setConnectAccount, setHideChildrenChoice, setPairNotice } from '../stores/sessions';
 import { useConnect } from '../features/connect/connectStore';
+import { receiveHideChildren } from '../features/sessions/hideChildren';
 import { useAparencia } from '../stores/aparencia';
 import { useRowOptions } from '../stores/rowOptions';
 import { useTabletPrefs } from '../stores/tabletPrefs';
@@ -23,6 +24,7 @@ import { iniciarDiag } from './diag';
 import { deviceIdentity, deviceReady, loadDeviceId } from './deviceIdentity';
 import { secureRandom } from './secureRandom';
 import { toast } from '../ui/Toast';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function configureCore() {
   definirArmazem({
@@ -64,6 +66,9 @@ export function configureCore() {
   });
   void loadDeviceId();
   setPairNotice((text) => toast.aviso(text));
+  setHideChildrenChoice((server, choice) => receiveHideChildren(server, choice, (err) => {
+    toast.aviso(`${m.mobile_beta_hide_children()}: ${err instanceof Error ? err.message : String(err)}`);
+  }));
   // A conta guardada vale para a lista mesmo sem a tela do Connect ter aberto.
   setConnectAccount(async () => {
     await useConnect.getState().load();

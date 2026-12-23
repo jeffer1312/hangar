@@ -86,6 +86,9 @@ struct Published {
     /// Avisos da CLI ignorados nesta máquina; só o dono recebe.
     notice_ignores: Option<Bytes>,
     notice_ignores_seq: u64,
+    /// Escolha de esconder as filhas; só o dono recebe.
+    hide_children: Option<Bytes>,
+    hide_children_seq: u64,
     /// Janelas flutuantes dos clientes do canal IPC externo; só o dono recebe.
     floats: Option<Bytes>,
     floats_seq: u64,
@@ -277,7 +280,7 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     /// Já saiu um `assistant`; com a última leitura em falha, quando tentar de novo.
     assistant_published: bool, assistant_retry: Option<tokio::time::Instant>,
     bench: Option<Value>,
-    notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, work_reviews: Option<Value>, floats: Option<Arc<str>>,
+    notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, hide_children: Option<Arc<str>>, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
     work_reviews_read: Option<(u64, Arc<Vec<SessionRow>>, Arc<crate::list::facts::ListFacts>)> }
 
@@ -381,6 +384,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 });
             }
             publish_notice_ignores(&hub.tx, &mut last, list.notice_ignores.read().await, &diag);
+            publish_hide_children(&hub.tx, &mut last, list.hide_children.read().await);
             publish_floats(&hub.tx, &mut last, floats.borrow_and_update().clone());
             publish_engine_reviews(&hub.tx, &mut last, review.as_deref());
             // Aparelho novo acorda pelo `changed`; aqui a primeira publicação e o aviso lido com a trava ocupada (o
@@ -437,6 +441,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 () = list.notice_ignores.changed.notified(), if clients > 0 => {
                     publish_notice_ignores(&hub.tx, &mut last, list.notice_ignores.read().await, &diag);
+                    continue;
+                }
+                () = list.hide_children.changed.notified(), if clients > 0 => {
+                    publish_hide_children(&hub.tx, &mut last, list.hide_children.read().await);
                     continue;
                 }
                 Ok(()) = floats.changed(), if clients > 0 => {
@@ -830,6 +838,11 @@ fn publish_notice_ignores(tx: &watch::Sender<Arc<Published>>, last: &mut Last, r
     }
 }
 
+/// Fora da rodada, como `tags`: sai quando a rota grava. Sem leitura, vale a última publicada.
+fn publish_hide_children(tx: &watch::Sender<Arc<Published>>, last: &mut Last, read: Option<Arc<str>>) {
+    if let Some(json) = read { publish_snapshot(tx, &mut last.hide_children, json, "hide_children", |p| (&mut p.hide_children, &mut p.hide_children_seq)); }
+}
+
 /// Fora da rodada, como `tags`: sai quando o quadro das janelas flutuantes muda (o retrato troca o `Arc`).
 fn publish_floats(tx: &watch::Sender<Arc<Published>>, last: &mut Last, json: Arc<str>) {
     publish_snapshot(tx, &mut last.floats, json, "floats", |p| (&mut p.floats, &mut p.floats_seq));
@@ -1050,7 +1063,7 @@ fn nav_entries(nav: &[(String, crate::nav_requests::Marker)]) -> Vec<(String, f6
 
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, bench: u64, nav: HashMap<String, f64> }
+struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, hide_children: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, bench: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -1083,6 +1096,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
     if let Some(n) = p.notice_ignores.as_ref().filter(|_| sent.notice_ignores != p.notice_ignores_seq) {
         sent.notice_ignores = p.notice_ignores_seq;
         out.push(n.clone());
+    }
+    if let Some(h) = p.hide_children.as_ref().filter(|_| sent.hide_children != p.hide_children_seq) {
+        sent.hide_children = p.hide_children_seq;
+        out.push(h.clone());
     }
     if let Some(f) = p.floats.as_ref().filter(|_| sent.floats != p.floats_seq) {
         sent.floats = p.floats_seq;
@@ -1528,6 +1545,25 @@ mod tests {
         tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
         assert!(work_reviews_body(&drain(owner_rx).await).is_some());
         assert!(work_reviews_body(&drain(guest_rx).await).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_hide_children_event_reaches_the_owner_list_and_never_a_guest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
+            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
+            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
+        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
+        let hub = Arc::new(ListHub::default());
+        publish_hide_children(&hub.tx, &mut Last::default(), Some(r#"{"enabled":true,"stamp":5}"#.into()));
+        let (owner_tx, owner_rx) = mpsc::channel(16);
+        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
+        let (guest_tx, guest_rx) = mpsc::channel(16);
+        let rx = hub.tx.subscribe();
+        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let sent = |frames: Vec<Bytes>| frames.iter().any(|f| f.starts_with(b"event: hide_children\r\n"));
+        assert!(sent(drain(owner_rx).await));
+        assert!(!sent(drain(guest_rx).await));
     }
 
     #[test]
