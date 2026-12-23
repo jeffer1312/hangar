@@ -35,6 +35,8 @@ pub(super) struct Quotes {
     flash_seq: u64,
     /// A bandeja de antes de editar uma mensagem da fila; volta quando a edição acaba.
     saved: Option<(SessionKey, Vec<Held>)>,
+    /// As referências do Enviar da tela sem sessão, fora da bandeja até a criação responder.
+    first: Vec<Held>,
 }
 
 /// O elemento sem o comentário: o mesmo elemento escolhido de novo é igual a ele mesmo comentado.
@@ -300,12 +302,24 @@ impl Hangar {
         if let Some(list) = self.quotes.context_refs.remove(from) { self.quotes.context_refs.insert(to.clone(), list); }
     }
 
-    /// A conversa da tela sem sessão nasceu em `server`: as menções dela seguem para a chave nova, como os anexos.
-    pub(super) fn move_new_chat_refs(&mut self, key: &SessionKey, server: &str) {
-        let Some(mut list) = self.quotes.context_refs.remove(&super::create::new_chat_key()) else { return };
+    /// O Enviar da tela sem sessão saiu: a bandeja dela fica livre para outro rascunho enquanto a conversa nasce.
+    pub(super) fn hold_first_refs(&mut self) {
+        self.quotes.first = self.quotes.context_refs.remove(&super::create::new_chat_key()).unwrap_or_default();
+    }
+
+    /// A criação falhou e o texto voltou ao campo: as referências voltam com ele.
+    pub(super) fn restore_first_refs(&mut self) {
+        let list = std::mem::take(&mut self.quotes.first);
+        if !list.is_empty() { self.quotes.context_refs.insert(super::create::new_chat_key(), list); }
+    }
+
+    /// A conversa nasceu em `server`: o que a mensagem entregue (`sent`) não levou segue para o campo dela.
+    pub(super) fn settle_first_refs(&mut self, key: SessionKey, server: &str, sent: Option<&str>) {
+        let mut list = std::mem::take(&mut self.quotes.first);
         let ids = self.identities();
         for held in &mut list { seen_from(&mut held.r, super::grouping::identity_of(server, &ids)); }
-        self.quotes.context_refs.insert(key.clone(), list);
+        list.retain(|h| sent.is_none_or(|text| !text.contains(&h.r.serialize())));
+        if !list.is_empty() { self.quotes.context_refs.insert(key, list); }
     }
 
     // ── Editar mensagem da fila: as referências dela vão para a bandeja, e a bandeja de antes volta no fim ──

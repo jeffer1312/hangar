@@ -4312,6 +4312,11 @@ impl Hangar {
         if let Some((_, text, _, result)) = first.as_ref() && result.is_ok() {
             self.record_input_history(&server, &session.name, text);
         }
+        // A sessão sem transcript também tem campo: a chave é a que o compositor dela usa.
+        if let Some((_, _, message, result)) = first.as_ref() {
+            let key = SessionKey::for_open_chat(&server, &session).unwrap_or_else(new_chat_key);
+            self.settle_first_refs(key, &target, result.is_ok().then_some(message.as_str()));
+        }
         // Sessão ainda sem transcript não tem chave: a primeira mensagem que falhou não tem onde esperar.
         let unkeyed = first.as_ref().filter(|_| SessionKey::new(&server, &session).is_none())
             .and_then(|(_, text, _, result)| result.as_ref().err().map(|error| (text.clone(), Self::failure(error))));
@@ -4322,7 +4327,6 @@ impl Hangar {
             if result.is_err() && self.selected_key().as_ref() == Some(&key) && self.composer.read(cx).value().is_empty() {
                 self.composer.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
             }
-            self.move_new_chat_refs(&key, &target);
             self.delivery.begin(key.clone(), message.clone(), HashSet::new());
             if result.is_err() { self.delivery.mark_history(&key, text.clone()); }
             self.receive_sent(key.clone(), message.clone(), text.clone(), result.clone(), window, cx);

@@ -5544,7 +5544,10 @@ impl Hangar {
                 let refs = if command { Vec::new() } else { self.context_refs_snapshot(&create::new_chat_key()) };
                 let first = create::FirstMessage { selection, text: text.clone(), refs, ids: self.identities(), files: attached };
                 view.update(cx, |view, cx| view.create(Some(first), cx));
-                if view.read(cx).creating { self.begin_opening(view, text, names, window, cx); }
+                if view.read(cx).creating {
+                    self.hold_first_refs();
+                    self.begin_opening(view, text, names, window, cx);
+                }
                 cx.notify();
             }
             return;

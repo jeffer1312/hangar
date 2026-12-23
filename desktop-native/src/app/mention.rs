@@ -694,6 +694,12 @@ fn render_file_row(
         .into_any_element()
 }
 
+/// Máquina cujas sessões entram só pelo nome na tela sem sessão. A conversa ainda pode nascer em outra: com várias, o alvo
+/// leva a máquina e a criação o encurta. Sem identificador não há outro alvo, e a sessão sumiria da lista.
+fn new_chat_host(born: String, machines: usize, ids: &HashMap<String, String>) -> String {
+    if machines > 1 && identity_of(&born, ids).is_some() { String::new() } else { born }
+}
+
 #[derive(serde::Deserialize)]
 struct Search { hits: Vec<Hit> }
 #[derive(serde::Deserialize)]
@@ -795,8 +801,10 @@ impl Hangar {
             if let Some(list) = preview {
                 (list, Vec::new(), false)
             } else {
-                // Sem sessão, a conversa ainda pode nascer em outra máquina: o alvo leva a máquina, e a criação o encurta.
-                let host = if self.selected.is_none() && self.group_machines().len() > 1 { String::new() } else { self.open_server() };
+                let host = if self.selected.is_some() { self.open_server() } else {
+                    let born = self.new_chat_api(cx).map_or_else(|| self.active_key(), |api| super::servers::norm(api.identity_str()));
+                    new_chat_host(born, self.group_machines().len(), &self.identities())
+                };
                 let exclude = self.selected.as_ref().map(|s| s.name.as_str());
                 self.collect_session_candidates(&host, exclude, cx)
             }
@@ -1478,6 +1486,14 @@ mod tests {
     use super::*;
     // O glob de `super::*` traz o `#[test]` da gpui; o nome explícito restaura o atributo padrão.
     use core::prelude::v1::test;
+
+    #[test]
+    fn new_chat_sessions_keep_the_machine_only_when_it_can_be_named() {
+        let ids: HashMap<String, String> = [("http://a".to_owned(), "casa".to_owned())].into();
+        assert_eq!(new_chat_host("http://a".into(), 2, &ids), "");
+        assert_eq!(new_chat_host("http://a".into(), 1, &ids), "http://a");
+        assert_eq!(new_chat_host("http://b".into(), 2, &ids), "http://b");
+    }
 
     fn cand(name: &str, target: &str, machine: Option<&str>, label: &str, desc: &str, at: f64) -> SessionCandidate {
         SessionCandidate {
