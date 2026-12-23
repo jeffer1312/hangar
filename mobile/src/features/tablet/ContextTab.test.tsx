@@ -2,14 +2,14 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AggSession, Server, StateEvent } from '@hangar/core';
+import type { AggSession, ChatEvent, Server, StateEvent } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ContextTab } from './ContextTab';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
 import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
-const state = vi.hoisted(() => ({ statusLine: null as string | null, stateEvent: null as StateEvent | null, rows: [] as AggSession[] }));
+const state = vi.hoisted(() => ({ statusLine: null as string | null, stateEvent: null as StateEvent | null, rows: [] as AggSession[], events: [] as ChatEvent[] }));
 const servers = vi.hoisted(() => ({ ready: true, servers: [
   { id: 'srv', label: 'Casa', baseUrl: 'https://casa.test', token: 'test' },
 ] as Server[] }));
@@ -66,6 +66,7 @@ beforeEach(() => {
   state.statusLine = null;
   state.stateEvent = null;
   state.rows = [];
+  state.events = [];
   servers.ready = true;
   servers.servers = [{ id: 'srv', label: 'Casa', baseUrl: 'https://casa.test', token: 'test' }];
   groupHooks.servers.mockClear();
@@ -280,6 +281,23 @@ describe('ContextTab', () => {
     render();
     expect(container.textContent).toContain(m.native_group_panel_title({ count: 2 }));
     expect(container.querySelector(`[aria-label="${m.group_tag_menu()}"]`)).toBeNull();
+  });
+
+  it('os subagentes que trabalham ficam numa seção e os parados em Anteriores; o toque abre pela navegação do painel', () => {
+    onPick.mockClear();
+    const sub = { subagent: true, linked_by: 'sess', pair_gid: 'g' };
+    state.events = [{ id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'mcp__hangar__new_session', tool_input: { nome: 'rever', subagent: true }, ts: 1 },
+      { id: 'r1', kind: 'tool_result', tool_use_id: 'c1', result: '{"name":"rever"}' }];
+    state.rows = [session('sess', { pair_gid: 'g', pair_peers: ['rever', 'antigo'] }), session('rever', { ...sub, state: 'working' }), session('antigo', sub)];
+    render();
+    const headers = [...container.querySelectorAll('[role="header"]')].map((h) => h.textContent);
+    expect(headers).toEqual(expect.arrayContaining([m.subagent_section(), m.subagent_section_previous()]));
+    // Fora do cartão de grupo: os pares são só os subagentes.
+    expect(container.querySelector('[aria-label="' + m.group_tag_menu() + '"]')).toBeNull();
+    const open = (name: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="${m.subagent_open({ name })}"]`)!;
+    expect(open('Rever').compareDocumentPosition(open('Antigo')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => open('Rever').click());
+    expect(onPick).toHaveBeenCalledWith(state.rows[1]);
   });
 
   it('só assina servidores e identidades enquanto o cartão de grupo está montado', () => {

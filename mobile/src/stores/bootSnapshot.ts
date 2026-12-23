@@ -61,6 +61,7 @@ function sanitizeSession(session: SessionInfo): SessionInfo {
   if (session.pair_owner !== undefined) out.pair_owner = session.pair_owner;
   if (session.pair_lead !== undefined) out.pair_lead = session.pair_lead;
   if (session.linked_by !== undefined) out.linked_by = session.linked_by;
+  if (session.subagent) out.subagent = true;
   if (session.model !== undefined) out.model = session.model;
   if (session.effort !== undefined) out.effort = session.effort;
   if (session.cost_usd !== undefined) out.cost_usd = session.cost_usd;

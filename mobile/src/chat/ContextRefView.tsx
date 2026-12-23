@@ -2,11 +2,12 @@ import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown';
-import { codeLabel, contextRefLabel, parseContextRefs, serverColor, sessionRefLabel, type ContextRef, type QuoteRef } from '@hangar/core';
+import { codeLabel, contextRefLabel, modelRefSpans, parseContextRefs, serverColor, sessionRefLabel, type ContextRef, type ModelRef, type QuoteRef } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { InlineText } from './InlineText';
 import { onMarkdownLinkPress } from './openTextLink';
 import { Icon } from '../ui/Icon';
+import { ModelChip } from '../ui/ModelChip';
 import { haptic } from '../ui/haptics';
 import { SessionMentionPeekCard } from './SessionMentionSuggest';
 import { mkMutedMarkdownStyle } from './AssistantBubble';
@@ -17,7 +18,7 @@ import { sessionTarget } from '../features/assistant/suggestion';
 
 // Mensagem do usuário com blocos <hangar-ref>: a citação em destaque (barra à esquerda) com o
 // comentário fora dela, o elemento como cartão compacto, as linhas de arquivo com o nome, as linhas e o
-// código em fonte monoespaçada, e o texto digitado como sempre.
+// código em fonte monoespaçada, o modelo citado como etiqueta dentro da frase, e o texto digitado como sempre.
 interface ContextActions {
   serverId?: string;
   onQuoteClick?: (ref: QuoteRef) => void;
@@ -27,6 +28,15 @@ interface ContextActions {
 export function ContextRefView({ text, serverId, onQuoteClick, onLinkLongPress }: ContextActions & { text: string }) {
   const { theme } = useUnistyles();
   const segments = useMemo(() => parseContextRefs(text), [text]);
+  // Cada trecho digitado com os lugares em que um modelo citado aparece nele.
+  const typed = useMemo(() => {
+    const refs = segments.flatMap((s) => ('ref' in s ? [s.ref] : []));
+    return segments.map((s) => {
+      const body = 'text' in s ? s.text.trim() : '';
+      return { body, spans: modelRefSpans(body, refs) };
+    });
+  }, [segments]);
+  const inText = useMemo(() => new Set<ContextRef>(typed.flatMap((t) => t.spans.map((s) => s.ref))), [typed]);
   const hasSession = useMemo(() => segments.some((s) => 'ref' in s && s.ref.kind === 'session'), [segments]);
   const servers = useServers((s) => s.servers);
   const { identities } = useIdentities(hasSession ? servers : []);
@@ -40,15 +50,40 @@ export function ContextRefView({ text, serverId, onQuoteClick, onLinkLongPress }
   const md = useMemo(() => mkMutedMarkdownStyle(theme), [theme]);
   return (
     <View style={styles.col}>
-      {segments.map((seg, i) => ('ref' in seg
-        ? <RefItem key={i} refItem={seg.ref} md={md} serverId={serverId} identities={identities} onQuoteClick={onQuoteClick} onOpenSession={openTarget} onLinkLongPress={onLinkLongPress} />
-        : seg.text.trim() ? <InlineText plain selectable={false} onLinkLongPress={onLinkLongPress} key={i} style={styles.txt}>{seg.text.trim()}</InlineText> : null))}
+      {segments.map((seg, i) => {
+        if ('ref' in seg) {
+          if (seg.ref.kind === 'model') return inText.has(seg.ref) ? null : <ModelChip key={i} model={seg.ref} />;
+          return <RefItem key={i} refItem={seg.ref} md={md} serverId={serverId} identities={identities} onQuoteClick={onQuoteClick} onOpenSession={openTarget} onLinkLongPress={onLinkLongPress} />;
+        }
+        const { body, spans } = typed[i];
+        if (!body) return null;
+        if (!spans.length) return <InlineText plain selectable={false} onLinkLongPress={onLinkLongPress} key={i} style={styles.txt}>{body}</InlineText>;
+        return <TaggedText key={i} body={body} spans={spans} onLinkLongPress={onLinkLongPress} />;
+      })}
     </View>
   );
 }
 
+/** A frase com cada modelo citado no lugar do nome dele. */
+function TaggedText({ body, spans, onLinkLongPress }: {
+  body: string; spans: ReturnType<typeof modelRefSpans>; onLinkLongPress?: () => void;
+}) {
+  const plain = (from: number, to: number) => (to > from
+    ? <InlineText plain selectable={false} onLinkLongPress={onLinkLongPress} key={from}>{body.slice(from, to)}</InlineText> : null);
+  return (
+    // O leitor de tela não lê a etiqueta dentro do texto: a frase inteira vai no rótulo.
+    <Text style={styles.txt} accessibilityLabel={body}>
+      {spans.flatMap(({ start, end, ref }, i) => [
+        plain(i ? spans[i - 1].end : 0, start),
+        <ModelChip key={`m${start}-${end}`} model={ref} style={styles.inlineModel} />,
+      ])}
+      {plain(spans[spans.length - 1].end, body.length)}
+    </Text>
+  );
+}
+
 function RefItem({ refItem, md, serverId, identities, onQuoteClick, onOpenSession, onLinkLongPress }: ContextActions & {
-  refItem: ContextRef; md: MarkdownStyle; identities: ReadonlyMap<string, string>; onOpenSession?: (target: string) => void;
+  refItem: Exclude<ContextRef, ModelRef>; md: MarkdownStyle; identities: ReadonlyMap<string, string>; onOpenSession?: (target: string) => void;
 }) {
   const { theme } = useUnistyles();
   const [html, setHtml] = useState(false);
@@ -146,6 +181,8 @@ function RefItem({ refItem, md, serverId, identities, onQuoteClick, onOpenSessio
 const styles = StyleSheet.create((theme) => ({
   col: { gap: theme.base.space[2] },
   txt: { fontSize: theme.base.text.base * theme.conversa.texto, color: theme.tokens.text.primary },
+  // A etiqueta apoia o pé na linha do texto: desce para o nome dela ficar na altura das outras palavras.
+  inlineModel: { transform: [{ translateY: 5 }] },
   quote: { borderLeftWidth: 3, paddingLeft: theme.base.space[2], gap: theme.base.space[0.5] },
   head: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minHeight: 28 },
   headTxt: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },

@@ -17,7 +17,8 @@ const C = 2 * Math.PI * R;
 // showValue=false: anel pequeno da linha de status, com a % escrita ao lado — o número de 9 unidades
 // dentro de um anel de 12 pt não se lê.
 // stroke (pt): só o arco, por cima da borda de quem chama (o avatar), sem trilho.
-export function ContextRing({ pct, size = 24, showValue = true, stroke }: { pct?: number | null; size?: number; showValue?: boolean; stroke?: number }) {
+// tint: cor do arco abaixo do aviso, no anel que faz parte de uma linha clicável.
+export function ContextRing({ pct, size = 24, showValue = true, stroke, tint }: { pct?: number | null; size?: number; showValue?: boolean; stroke?: number; tint?: string }) {
   const { theme } = useUnistyles();
   if (typeof pct !== 'number' || !isFinite(pct)) return null;
   const value = Math.min(100, Math.max(0, pct));
@@ -29,7 +30,7 @@ export function ContextRing({ pct, size = 24, showValue = true, stroke }: { pct?
       ? theme.tokens.status.error
       : value >= 70
         ? theme.tokens.status.warning
-        : theme.tokens.text.secondary;
+        : tint ?? theme.tokens.text.secondary;
   return (
     <View
       style={styles.wrap}

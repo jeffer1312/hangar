@@ -4,7 +4,7 @@ import { Stack, useNavigation } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { fetchSessionsForServer, getCodexAccountsForServer, getProvidersForServer, listClaudeConfigsForServer,
-  getSessionDefaultsForServer, modelOptionsForServer, providerName, CREATE_SESSION_PROVIDERS, taskDateParts, taskDateToInstant, validateScheduledTask,
+  getSessionDefaultsForServer, isSubagent, modelOptionsForServer, providerName, CREATE_SESSION_PROVIDERS, taskDateParts, taskDateToInstant, validateScheduledTask,
   type ConfigDirInfo, type CodexAccount, type ModelOption, type Provider, type ScheduledTask, type ScheduledTaskInput,
   type Server, type SessionInfo, type TaskLaunch, type TaskTarget, type TaskValidation, type TaskVisibility } from '@hangar/core';
 import { Pagina } from '../config/Pagina';
@@ -80,7 +80,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     const load = async () => {
       if (target.kind === 'session') {
         const list = await read(m.scheduled_session(), fetchSessionsForServer(server));
-        if (alive && list) setSessions(list.filter((s) => s.state !== 'dead' && !s.bench_env));
+        if (alive && list) setSessions(list.filter((s) => s.state !== 'dead' && !s.bench_env && !isSubagent(s)));
       } else {
         const providers = await read(m.scheduled_agent(), getProvidersForServer(server));
         if (!alive) return;

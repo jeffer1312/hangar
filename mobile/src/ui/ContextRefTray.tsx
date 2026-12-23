@@ -1,22 +1,26 @@
 import { useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { contextRefLabel } from '@hangar/core';
+import { contextRefLabel, modelRefLabel } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from './Icon';
+import { ModelChip } from './ModelChip';
 import { superficie } from '../theme/superficie';
 import { removeContextRef, setContextRefComment, type DraftContextRef } from '../stores/contextRefs';
 
 // Bandeja de citações acima do campo de mensagem: mesmo cartão da prévia do anexo, uma linha por
 // citação. O lápis abre o comentário; o X tira da bandeja.
-export function ContextRefTray({ refs, draftKey, disabled, onRemoveSessionToken }: {
+export function ContextRefTray({ refs, draftKey, disabled, onRemoveSessionToken, onRemoveModel }: {
   refs: DraftContextRef[]; draftKey: string; disabled?: boolean; onRemoveSessionToken?: (token: string) => void;
+  onRemoveModel?: (ref: DraftContextRef) => void;
 }) {
   const { theme } = useUnistyles();
   const [editing, setEditing] = useState<string | null>(null);
+  const models = refs.flatMap((ref, index) => (ref.kind === 'model' ? [{ ref, index }] : []));
   return (
     <View style={styles.tray} accessibilityLabel={m.cite_tray_aria()}>
       {refs.map((ref, i) => {
+        if (ref.kind === 'model') return null;
         const label = contextRefLabel(ref);
         return (
           <View key={ref.draftId} style={[styles.item, { backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.subtle }]}>
@@ -72,6 +76,25 @@ export function ContextRefTray({ refs, draftKey, disabled, onRemoveSessionToken 
           </View>
         );
       })}
+      {models.length ? (
+        <View style={styles.models}>
+          {models.map(({ ref, index }) => (
+            <ModelChip key={ref.draftId} model={ref} style={styles.model}>
+              <Pressable
+                onPress={() => { onRemoveModel?.(ref); removeContextRef(draftKey, index); }}
+                disabled={disabled}
+                hitSlop={{ top: 8, bottom: 8, right: 8 }}
+                style={[styles.modelRemove, disabled && styles.disabled]}
+                accessibilityRole="button"
+                accessibilityLabel={m.mention_model_remove({ name: modelRefLabel(ref) })}
+                accessibilityState={{ disabled: !!disabled }}
+              >
+                <Icon name="X" size={13} color={theme.tokens.text.secondary} />
+              </Pressable>
+            </ModelChip>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -90,6 +113,10 @@ const styles = StyleSheet.create((theme) => ({
   label: { flex: 1, fontSize: theme.base.text.sm },
   btn: { width: 40, height: 40, borderRadius: theme.base.radius.full, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   disabled: { opacity: 0.5 },
+  // O espaço entre as linhas não deixa a área de toque de um X cobrir o outro.
+  models: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[2], rowGap: theme.base.space[4] },
+  model: { minHeight: 28, paddingRight: 0 },
+  modelRemove: { width: 36, height: 28, alignItems: 'center', justifyContent: 'center' },
   input: {
     borderWidth: 1,
     borderRadius: theme.base.radius.sm,

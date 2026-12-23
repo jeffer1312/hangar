@@ -89,6 +89,32 @@ describe('subagentes lançados juntos', () => {
   });
 });
 
+describe('subagentes com sessão própria', () => {
+  const opens = (id: string) => tool(id, 'mcp__hangar__new_session', { nome: id, subagent: true });
+  const opened = (id: string, name = id) => result(id, JSON.stringify({ name }));
+  const shape = (state: ConversationProjection) => state.data.map((row) =>
+    (row.type === 'agents' ? { calls: row.calls?.map((call) => [call.name, call.opened]) } : row.id));
+
+  it('a sequência de chamadas vira um cartão desde a primeira, e a volta troca o nome sem perder o lugar', () => {
+    let state = projectConversation(null, input([message('m'), opens('s1')]));
+    expect(shape(state)).toEqual(['m', { calls: [['s1', false]] }]);
+    const id = state.data[1].id;
+    state = projectConversation(state, input([message('m'), opens('s1'), opened('s1', 's1-2'), opens('s2')]));
+    expect(shape(state)).toEqual(['m', { calls: [['s1-2', true], ['s2', false]] }]);
+    expect(state.data[1].id).toBe(id);
+    const next = projectConversation(state, input([message('m'), opens('s1'), opened('s1', 's1-2'), opens('s2'), message('fim')]));
+    expect(next.data[1]).toBe(state.data[1]);
+  });
+
+  it('não se mistura com os do próprio agente; filha comum e chamada recusada seguem no grupo comum', () => {
+    const events = [opens('s1'), opened('s1'), tool('a1', 'Agent'), tool('a2', 'Agent'), result('a1'), result('a2'),
+      message('m'), tool('child', 'mcp__hangar__new_session', { nome: 'filha' }), message('n'), opens('s2')];
+    const state = projectConversation(null, input(events));
+    expect(shape(state)).toEqual([{ calls: [['s1', true]] }, { calls: undefined }, 'm', 'f-child', 'n', { calls: [['s2', false]] }]);
+    expect(shape(projectConversation(state, input([...events, result('s2', 'recusada', true)]))).at(-1)).toBe('f-s2');
+  });
+});
+
 it('a frase de andamento do Claude fica aberta, fora do trecho recolhido', () => {
   const events: ChatEvent[] = [
     { id: 'thought', kind: 'thinking', text: 'reason' }, { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('one'),

@@ -42,6 +42,19 @@ async function render(text: string) {
   return { container, root };
 }
 
+it('o primeiro pedido do subagente mostra quem pediu e esconde as instruções da filha', async () => {
+  const line = "Você é filha ligada de 'pai': sua resposta final volta sozinha ao pai; não a mande. Dúvida vira pergunta, que chega ao pai.";
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const show = (text: string) => act(async () => root.render(createElement(UserBubble, { text, serverId: 'route', sessionName: 'sess', requestFrom: 'pai' })));
+  await show(`${line} procure furos`);
+  expect(container.textContent).toBe(`${m.subagent_request_from({ name: 'pai' })}procure furos`);
+  // O que o dono escreve depois é dele.
+  await show('continue');
+  expect(container.textContent).toBe('continue');
+  act(() => root.unmount());
+});
+
 describe('recados na bolha', () => {
   it('toque longo no link junto da citação mantém o menu de cópia', async () => {
     const text = composeWithContextRefs([{ kind: 'quote', source: 'ref', text: 'trecho', before: '', after: '', comment: '' }], 'https://example.test/copy');

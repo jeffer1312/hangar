@@ -1,12 +1,14 @@
-import { useCallback, useContext, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useNavigation, useRoute, useRouter } from 'expo-router';
+import { isSubagent } from '@hangar/core';
 import { ChatBody } from '../../../../src/chat/ChatBody';
 import { useViewing } from '../../../../src/chat/useViewing';
 import { SessionsDrawer } from '../../../../src/features/sessions/SessionsDrawer';
 import { ServerSheet } from '../../../../src/features/sessions/ServerSheet';
 import { Screen } from '../../../../src/ui/Screen';
 import { useTabletLandscape } from '../../../../src/features/tablet/layout';
+import { useSessions } from '../../../../src/stores/sessions';
 import { useTabletPrefs } from '../../../../src/stores/tabletPrefs';
 import { READING_MAX } from '../../../../src/chat/conversationColumn';
 import { WorkingMarkPaused } from '../../../../src/ui/WorkingMark';
@@ -27,10 +29,27 @@ export default function ChatScreen() {
   const panelOpen = useTabletPrefs(s => s.panelOpen);
   const togglePanel = useTabletPrefs(s => s.togglePanel);
   const deepStack = useStackPosition() >= 2;
+  const navigation = useNavigation();
+  const { key } = useRoute();
+  const parentNow = useSessions((s) => {
+    const row = s.rows.find((r) => r.serverId === serverId && r.name === name);
+    return row && (isSubagent(row) ? row.linked_by ?? null : null);
+  });
+  // Fechado com a conversa aberta, o subagente sai da lista e o voltar continua levando a quem o abriu.
+  const opener = useRef<{ serverId: string; name: string; parent: string } | null>(null);
+  if (parentNow !== undefined) opener.current = parentNow ? { serverId, name, parent: parentNow } : null;
   const onBack = useCallback(() => {
+    const opened = opener.current;
+    const parent = opened && opened.serverId === serverId && opened.name === name ? opened.parent : null;
+    if (parent) {
+      const routes = navigation.getState()?.routes ?? [];
+      const below = routes[routes.findIndex((r) => r.key === key) - 1]?.params as { server?: string; name?: string } | undefined;
+      // Aberto por aviso ou pela barra do tablet, a tela de baixo não é a conversa do pai.
+      if (!below || below.server !== serverId || below.name !== parent) return router.replace(`/s/${serverId}/${encodeURIComponent(parent)}` as never);
+    }
     if (router.canGoBack()) router.back();
     else router.replace('/');
-  }, [router]);
+  }, [router, navigation, key, serverId, name]);
 
   return (
     <WorkingMarkPaused.Provider value={parentPaused || !focused}>

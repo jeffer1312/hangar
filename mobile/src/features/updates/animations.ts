@@ -92,6 +92,7 @@ import { NightModeAnimation } from './NightModeAnimation';
 import { AssistantAnimation } from './AssistantAnimation';
 import { AgentCallAnimation, AgentNumberAnimation } from './AgentNumberAnimation';
 import { BenchAnimation } from './BenchAnimation';
+import { ModelMentionAnimation } from './ModelMentionAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -193,6 +194,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'bancada-de-agentes': BenchAnimation,
   'nova-coordenacao': NewCoordinationAnimation,
   'modo-noite': NightModeAnimation,
+  'modelo-com-arroba': ModelMentionAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

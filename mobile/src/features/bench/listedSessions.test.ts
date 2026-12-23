@@ -32,3 +32,19 @@ it('a mesma lista devolve sempre o mesmo valor: o seletor do store não redesenh
   expect(listedRows(mixed)).toBe(listedRows(mixed));
   expect(listedRows(undefined)).toBeUndefined();
 });
+
+it('o subagente sai da lista e dos pares de quem o abriu; sem pai ele volta', () => {
+  const pair = (name: string, extra: Partial<AggSession>) => ({ ...row(name), pair_gid: 'g', ...extra }) as AggSession;
+  const sub = { subagent: true, linked_by: 'pai' };
+  const alone = listedRows([pair('pai', { pair_peers: ['sub'] }), pair('sub', { ...sub, pair_peers: ['pai'] })]);
+  expect(alone.map((r) => [r.name, r.pair_gid, r.pair_peers])).toEqual([['pai', null, null]]);
+  const grouped = listedRows([pair('pai', { pair_peers: ['sub', 'irma'] }), pair('irma', { pair_peers: ['pai'] }), pair('sub', sub)]);
+  expect(grouped.map((r) => [r.name, r.pair_gid, r.pair_peers])).toEqual([['pai', 'g', ['irma']], ['irma', 'g', ['pai']]]);
+  expect(listedRows([pair('sub', { subagent: true, linked_by: null })])).toHaveLength(1);
+});
+
+it('a linha de quem abriu um subagente não muda de objeto a cada publicação da lista', () => {
+  const parent = { ...row('pai'), pair_gid: 'g', pair_peers: ['sub'] } as AggSession;
+  const sub = { ...row('sub'), subagent: true, linked_by: 'pai' } as AggSession;
+  expect(listedRows([parent, sub])[0]).toBe(listedRows([parent, { ...sub, state: 'working' }])[0]);
+});

@@ -3,7 +3,7 @@ import * as Haptics from 'expo-haptics';
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { broadcast, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, relimparDitado, estilosDitado, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, searchFiles, mentionQueryAt, insertSessionMention, removeSessionMention, type RankedSessionMention } from '@hangar/core';
+import { broadcast, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, relimparDitado, estilosDitado, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, searchFiles, mentionQueryAt, insertSessionMention, removeSessionMention, isSubagent, modelMentionGroups, modelRefFrom, modelRefSpans, type ModelMention, type RankedSessionMention } from '@hangar/core';
 import type { CommandInfo, MotivoFim, Provider, QueueEdit, QueuePanel as QueuePanelModel, Server } from '@hangar/core';
 import { ComposerActions, ComposerBox, ComposerInput } from './ComposerField';
 import { DraftSaveError, uploadAttachment, type UploadedFields } from '../stores/attachmentUpload';
@@ -15,8 +15,10 @@ import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessa
 import { useSessions } from '../stores/sessions';
 import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, joinDrafts, keepRecoverable, mergeAttachments, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { useServers } from '../stores/servers';
+import { useAgentModels } from '../stores/agentModels';
 import { useHandsFree } from '../stores/handsFree';
 import { revealOnSend } from '../features/sessions/revealOnSend';
+import { listedRows } from '../features/bench/listedSessions';
 import { removeDraftAttachment, retainDraftAttachment } from './draftAttachments';
 import { useNavigation, useRouter } from 'expo-router';
 import { DictationStyleMenu, useDictationStyleLabel } from '../features/ditado/EstiloPill';
@@ -49,7 +51,7 @@ import { OwnerAskBox, ownerAskOf } from './OwnerAskBox';
 import { useComposerSend } from './composerSend';
 import { ensureAiConsent, hasAiConsent, subscribeAiConsent } from '../features/aiConsent/aiConsent';
 import { composeWithContextRefs, refsForMessage, splitContextRefs } from '@hangar/core';
-import { addSessionContextRef, contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
+import { addModelContextRef, addSessionContextRef, contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
 
 interface Props {
@@ -204,9 +206,14 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     return (s.rows.find((x) => x.serverId === serverId && x.name === name)?.provider ?? null) as string | null;
   });
   const provider = sessionProvider ?? detectedProvider;
+  // O subagente está no grupo de quem o abriu, mas não é destino de "mandar também".
   const pairPeers = useSessions((s) => {
-    const byServer = s.byServerRecord?.[serverId];
-    return byServer?.find((x) => x.name === name)?.pair_peers ?? s.rows.find((x) => x.name === name)?.pair_peers ?? null;
+    const byServer = listedRows(s.byServerRecord?.[serverId]);
+    return byServer?.find((x) => x.name === name)?.pair_peers ?? listedRows(s.rows).find((x) => x.name === name)?.pair_peers ?? null;
+  });
+  const subagent = useSessions((s) => {
+    const row = s.byServerRecord?.[serverId]?.find((x) => x.name === name) ?? s.rows.find((x) => x.serverId === serverId && x.name === name);
+    return !!row && isSubagent(row);
   });
   const pairPeersKey = pairPeers?.join('\u0000') ?? '';
   const replySuggested = useSessions((s) => !!ownerAskOf(s, serverId, name)?.replies?.length);
@@ -1646,6 +1653,28 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     return () => { cancelled = true; clearTimeout(timer); };
   }, [mentionQuery, hostServer, name]);
 
+  // ── Modelos: escolher um chama um subagente nele ──
+  const agentModels = useAgentModels(hostServer, mentionQuery !== null);
+  const modelGroups = useMemo(() => modelMentionGroups(agentModels?.data?.agents ?? [], mentionQuery ?? ''), [agentModels?.data, mentionQuery]);
+  const pickModelMention = useCallback((choice: ModelMention) => {
+    if (!mentionMatch) return;
+    const ref = modelRefFrom(choice, contextRefsSnapshot(refsKey));
+    const current = textRef.current;
+    const after = current.slice(mentionMatch.end);
+    const insert = after.startsWith(' ') ? ref.token : `${ref.token} `;
+    replaceText(`${current.slice(0, mentionMatch.start)}${insert}${after}`, mentionMatch.start + ref.token.length + 1);
+    addModelContextRef(refsKey, ref);
+  }, [mentionMatch, refsKey, replaceText]);
+  const removeModel = useCallback((ref: DraftContextRef) => {
+    let next = textRef.current;
+    // De trás para a frente: tirar um trecho não desloca os de antes.
+    for (const span of modelRefSpans(next, contextRefsSnapshot(refsKey)).reverse()) {
+      if (span.ref.draftId !== ref.draftId) continue;
+      next = next.slice(0, span.start) + next.slice(next[span.end] === ' ' ? span.end + 1 : span.end);
+    }
+    if (next !== textRef.current) replaceText(next);
+  }, [refsKey, replaceText]);
+
   const pickSessionMention = useCallback((candidate: RankedSessionMention) => {
     if (!mentionMatch) return;
     const existing = contextRefsSnapshot(refsKey)
@@ -1926,6 +1955,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       value={text}
       onChangeText={handleInputChangeText}
       placeholder={busyVoice ? m.composer_transcrevendo_audio()
+        : subagent ? m.subagent_composer()
         : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
       onKeyPress={handleKeyPress}
       selection={selection}
@@ -2186,7 +2216,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         ) : null}
 
         {refs.length && !editing ? (
-          <ContextRefTray refs={refs} draftKey={refsKey} disabled={sending} onRemoveSessionToken={removeSessionToken} />
+          <ContextRefTray refs={refs} draftKey={refsKey} disabled={sending} onRemoveSessionToken={removeSessionToken} onRemoveModel={removeModel} />
         ) : null}
         {/* "Finalizar" leva ao campo depois que o modal sai da tela: focado antes, o iOS ignora. No
             Android o teclado só abre quando a janela do modal já devolveu o foco; antes disso o campo
@@ -2214,8 +2244,11 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
           loading={mentionSessionsLoading}
           offlineMachines={mentionOffline}
           files={fileMentions}
+          models={agentModels}
+          modelGroups={modelGroups}
           onPickSession={pickSessionMention}
           onPickFile={pickFileMention}
+          onPickModel={pickModelMention}
         />
         <SlashSuggest matches={suggestions} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
