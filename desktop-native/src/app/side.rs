@@ -389,7 +389,7 @@ pub(super) fn tokens(n: f64) -> String {
     else { format!("{}", n.round()) }
 }
 
-/// "Compacta sozinho em ~517k · faltam 319k"; `None` sem ponto de compactação.
+/// Onde o Claude compacta sozinho e quanto falta; `None` sem ponto de compactação.
 pub(super) fn compact_line(status: Option<&StatusFields>) -> Option<String> {
     let status = status?;
     let at = status.ctx_compact_at?;

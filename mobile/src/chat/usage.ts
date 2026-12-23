@@ -61,7 +61,7 @@ export function spacedModel(model: string): string {
   return model.replace(/([A-Za-z]{2})(\d)/g, '$1 $2').replace(/\s*·\s*/g, ' · ').trim();
 }
 
-// "Compacta sozinho em ~517k · faltam 319k"; sem ponto de compactação, nada.
+// Sem ponto de compactação não há linha.
 export function compactLine(f: StatusFields | null): string | null {
   if (!known(f?.ctxCompactAt) || !known(f.ctxUsed)) return null;
   const at = ctxWindow(f.ctxCompactAt);
