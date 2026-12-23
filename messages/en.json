@@ -16449,7 +16449,7 @@
   "assistant_inbox_err_long": "The answer is over {max} characters.",
   "assistant_inbox_err_refused": "The session did not accept the message right now.",
   "assistant_inbox_err_unreadable": "Could not check the session right now. Try again.",
-  "assistant_inbox_err_uncertain": "The other machine did not confirm. Check the session before trying again.",
+  "assistant_inbox_err_uncertain": "The session did not confirm receipt. Check it before trying again.",
   "assistant_inbox_err_unsaved": "The answer was sent, but the item was not closed. Check the session before sending again.",
   "assistant_inbox_err_closed": "This item is already closed.",
   "assistant_card_stale": "The integration changed after this was proposed. Ask the Assistant again.",

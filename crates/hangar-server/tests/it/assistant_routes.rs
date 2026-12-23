@@ -793,7 +793,7 @@ async fn assistant_whatsapp_routes_keep_each_number_s_watched_contacts() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_routes_serve_and_change_pendings() {
-    let scene = Scene::new().await;
+    let scene = Scene::with_sessions().await;
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
     let gh = scene.register("gh", &scene.upstream_url);
     let draft = |text: &str| json!({"title": "Corrigir login", "text": text});

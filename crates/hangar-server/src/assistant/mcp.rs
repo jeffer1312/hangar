@@ -1079,12 +1079,13 @@ impl Handler {
             return Err("help_unavailable: o ppc não está instalado nesta máquina; o Help não está ao alcance".into());
         }
         // Antes da leitura: se a sessão andar no meio, a chave fica velha e o ask é recusado.
+        let mut seen = None;
         if name == "session_read"
             && let Some(target) = raw.get("alvo").and_then(Value::as_str)
             && let Ok(target) = super::suggest::session_target(&self.st, target).await
             && let Ok(reply) = super::followup::asking(&self.st, &target).await
         {
-            round.note_reply(target, reply);
+            seen = Some((target, reply));
         }
         match kind {
             Kind::Read => {}
@@ -1231,7 +1232,13 @@ impl Handler {
                 return Ok(result);
             }
         }
-        Ok(self.run_hangar(name, raw).await)
+        let result = self.run_hangar(name, raw).await;
+        if result.is_error != Some(true)
+            && let Some((target, reply)) = seen
+        {
+            round.note_reply(target, reply);
+        }
+        Ok(result)
     }
 
     /// A sessão que a rodada acompanha, quando é ela o `alvo` da chamada.

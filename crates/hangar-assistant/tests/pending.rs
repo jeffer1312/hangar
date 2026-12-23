@@ -621,10 +621,12 @@ fn pending_answered_closes_once_with_what_the_owner_said() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");
     let (pending, _) = store.track_pending(Track { ask: Some(ask("10")), ..track("hangar:api", "2026-12-16T09:00:00Z") }, now).unwrap();
-    let closed = store.answered_pending(&pending.id, "Aprovo", now).unwrap();
+    assert_eq!(store.answered_pending(&pending.id, &ask("9"), "Aprovo", now).unwrap_err().code, "assistant_pending_closed", "a pergunta trocou durante o envio");
+    assert_eq!(store.open_pendings(now).unwrap().len(), 1, "a pergunta nova continua aberta");
+    let closed = store.answered_pending(&pending.id, &ask("10"), "Aprovo", now).unwrap();
     assert_eq!(closed.state, PendingState::Resolved);
     assert!(closed.resolved_reason.unwrap().contains("Aprovo"));
-    assert_eq!(store.answered_pending(&pending.id, "Aprovo", now).unwrap_err().code, "assistant_pending_closed");
+    assert_eq!(store.answered_pending(&pending.id, &ask("10"), "Aprovo", now).unwrap_err().code, "assistant_pending_closed");
 }
 
 #[test]

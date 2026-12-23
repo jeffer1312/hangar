@@ -63,9 +63,6 @@ function reviewBlockerCodes(review: ReviewDetail): string[] {
 /** Por que a revisão ainda não pode ser mesclada. */
 export const reviewBlockedText = (review: ReviewDetail): string =>
   m.native_review_blocked({ motivos: reviewBlockerCodes(review).map((code) => REVIEW_BLOCKERS[code]()).join(', ') });
-/** O CI roda ou o provedor confere: o motivo sai sozinho, e vale ler de novo. */
-export const reviewWaitsOnChecks = (review: ReviewDetail): boolean => review.state === 'open' && !canMergeReview(review)
-  && reviewBlockerCodes(review).some((code) => code === 'pipeline_running' || code === 'checking');
 /** Só a recusa clara (4xx) diz que a ação não aconteceu. */
 export function reviewActionErrorText(e: unknown): string {
   const status = Number((e as { status?: unknown } | null)?.status);

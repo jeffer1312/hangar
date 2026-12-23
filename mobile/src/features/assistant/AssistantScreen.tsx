@@ -43,7 +43,7 @@ import { SuggestionIdentities, SuggestionIdentitiesLoading, type SuggestionHandl
 import { SuggestionSheets } from './SuggestionSheet';
 import type { BatchDismissResult, DismissUndo } from './OpenCardsList';
 import { OpenCardsSheet } from './OpenCardsSheet';
-import type { InboxHandlers } from './PendingInbox';
+import { InboxToasts, useWaitingBatches, type InboxHandlers } from './PendingInbox';
 import { UndoToast } from './UndoToast';
 import { turnOnAssistant, unreachableMachines } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -698,6 +698,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
     const to = sessionTarget(ref, server.id, server.id, identitiesRef.current);
     if (to) openSession(to.serverId, to.name);
   }, [server.id]);
+  const waitingBatches = useWaitingBatches(server.id).length;
   // O que espera a folha sair da tela para rodar.
   const afterInbox = useRef<(() => void) | null>(null);
   const inboxHandlers = useMemo<InboxHandlers>(() => ({
@@ -711,7 +712,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
     setBatchUndos((all) => (pendingInbox ? [...all, next] : [next]));
     if (result.partialError) setNotice(result.partialError);
     // Fecha a folha para deixar o UndoToast acessível imediatamente na conversa. A "Esperando você" mostra o dela e fica
-    // aberta: fechar enviaria na hora o que ainda dá para desfazer.
+    // aberta: há mais a decidir nela.
     if (!pendingInbox) onCloseCardsInbox();
   }, [applyCard, onCloseCardsInbox, pendingInbox]);
   const dismissUndos = useMemo(() => batchUndos.map((current): DismissUndo => {
@@ -893,8 +894,11 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
         {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
         {undo ? <UndoToast key={undo.id} restartAt={undo.at} text={undoText(undo)} onUndo={() => void restore()} onDone={() => setUndo(null)} /> : null}
         {/* Com a "Esperando você" aberta o Desfazer é dela: aqui ele ficaria atrás da folha. */}
-        {cardsInboxOpen && pendingInbox ? null : dismissUndos.map((u, i) => <UndoToast key={u.dismissal} restartAt={u.at} text={u.text} level={i}
-          onUndo={() => void u.onUndo()} onDone={u.onDone} />)}
+        {cardsInboxOpen && pendingInbox ? null : <>
+          <InboxToasts serverId={server.id} />
+          {dismissUndos.map((u, i) => <UndoToast key={u.dismissal} restartAt={u.at} text={u.text} level={waitingBatches + i}
+            onUndo={() => void u.onUndo()} onDone={u.onDone} />)}
+        </>}
         <AssistantComposer server={server} sending={sending} onSend={send} />
         <SuggestionSheets handlers={suggestion} onDismiss={dismiss} />
         <OpenCardsSheet

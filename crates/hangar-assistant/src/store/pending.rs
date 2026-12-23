@@ -240,15 +240,16 @@ impl Store {
         })
     }
 
-    /// A resposta do dono à pergunta da sessão (`Pending::ask`) foi entregue: fecha, com o que ele respondeu.
+    /// A resposta do dono à pergunta `asked` da sessão foi entregue: fecha, com o que ele respondeu.
     ///
     /// # Errors
     ///
-    /// `assistant_not_found`; `assistant_pending_closed` (409) para pendência fechada.
-    pub fn answered_pending(&self, id: &str, answer: &str, now: DateTime<Utc>) -> Result<Pending, Error> {
+    /// `assistant_not_found`; `assistant_pending_closed` (409) para pendência fechada, ou que já está em outra pergunta.
+    pub fn answered_pending(&self, id: &str, asked: &PendingAsk, answer: &str, now: DateTime<Utc>) -> Result<Pending, Error> {
         let answer: String = answer.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
         self.change_pending(id, |pending| {
-            if matches!(pending.state, PendingState::Resolved | PendingState::Dismissed) {
+            let same = pending.ask.as_ref().is_some_and(|ask| ask.session == asked.session && ask.reply == asked.reply);
+            if !same || matches!(pending.state, PendingState::Resolved | PendingState::Dismissed) {
                 return Err(closed());
             }
             close(pending, PendingState::Resolved, Some(format!("Você respondeu: {answer}")), now);

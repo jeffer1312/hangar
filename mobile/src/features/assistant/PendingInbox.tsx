@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   assistantInbox, assistantPendingPr, canMergeReview, errorText, getOpenAssistantPendings, getReviewForServer, listOpenAssistantCards, providerName,
-  reviewBlockedText, reviewWaitsOnChecks, ASSISTANT_ANSWER_MAX,
+  reviewBlockedText, ASSISTANT_ANSWER_MAX,
   type AssistantCard, type AssistantInboxGroup, type AssistantPending, type AssistantTaskSuggestion, type OpenAssistantPendings, type Provider, type ReviewDetail, type Server,
 } from '@hangar/core';
 import { mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
@@ -21,7 +21,7 @@ import { withAlpha } from '../config/colors';
 import { PendingOrigin } from './AssistantMessage';
 import { Button, Collapse, Spinner, usePalette } from './AssistantPageParts';
 import {
-  answerItem, clearItem, flushInbox, forgetMergeError, forgetRows, goneRows, mergeFailed, mergeInboxPr, queueInbox, refreshInbox, replyItem, sendWritten, snoozeItem,
+  answerItem, clearItem, forgetMergeError, forgetRows, goneRows, mergeFailed, mergeInboxPr, queueInbox, refreshInbox, replyItem, sendWritten, snoozeItem,
   undoInbox, useInbox, writeAnswer, writtenKey,
   type InboxKind, type InboxRow,
 } from './inbox';
@@ -44,7 +44,7 @@ export interface InboxHandlers {
 const NO_ROWS: Readonly<Record<string, InboxRow>> = {};
 // Resposta mais longa que isto vai embaixo do texto, inteira: o rótulo é o que será enviado.
 const SHORT_ANSWER = 18;
-/** De quanto em quanto tempo o PR com o CI rodando é lido de novo. */
+/** De quanto em quanto tempo o PR que ainda não dá para mesclar é lido de novo. */
 const PR_RECHECK_MS = 60_000;
 
 const SENDING: Record<InboxKind, (count: number) => string> = {
@@ -56,6 +56,13 @@ const SENDING: Record<InboxKind, (count: number) => string> = {
 
 /** A tirada e a adiada somem na hora; a resposta fica na linha até sair. */
 const hidden = (row: InboxRow | undefined) => row?.phase === 'gone' || (!!row && 'kind' in row && (row.kind === 'clear' || row.kind === 'snooze'));
+
+export const useWaitingBatches = (serverId: string) => useInbox(useShallow((s) => s.batches.filter((b) => b.serverId === serverId)));
+/** O Desfazer de cada leva no prazo: na folha e, com ela fechada, na conversa. */
+export function InboxToasts({ serverId }: { serverId: string }) {
+  return useWaitingBatches(serverId).map((b, i) =>
+    <UndoToast key={b.id} level={i} text={SENDING[b.kind](b.items.length)} restartAt={b.at} onUndo={() => undoInbox(b.id)} onDone={() => {}} />);
+}
 
 /** "Esperando você": todas as pendências abertas, pela ação que o dono precisa fazer, e os cartões que nenhuma cita. */
 export const PendingInbox = memo(function PendingInbox({ server, handlers, dismissUndos, onBatchDismissed }: {
@@ -85,17 +92,11 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
 
   useEffect(() => {
     useInbox.setState({ shown: serverId });
-    // Em segundo plano o relógio do app para: o que esperava o prazo sai antes.
-    const sub = AppState.addEventListener('change', (next) => { if (next === 'background') flushInbox(serverId); });
-    return () => {
-      sub.remove();
-      useInbox.setState({ shown: null });
-      flushInbox(serverId);
-    };
+    return () => useInbox.setState({ shown: null });
   }, [serverId]);
 
   const rows = useInbox((s) => s.rows[serverId]) ?? NO_ROWS;
-  const batches = useInbox((s) => s.batches).filter((b) => b.serverId === serverId);
+  const waiting = useWaitingBatches(serverId).length;
   // Só quais têm texto: a folha não redesenha a cada letra.
   const written = useInbox(useShallow((s) => Object.keys(s.written).filter((key) => s.written[key].text.trim())));
   const [undoError, setUndoError] = useState('');
@@ -141,7 +142,7 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
       <Icon name="Check" size={22} color={theme.tokens.text.muted} />
       <Text style={styles.muted}>{m.assistant_inbox_empty()}</Text>
     </View> : <ScrollView keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[styles.list, { paddingBottom: theme.base.space[4] + (batches.length + dismissUndos.length) * TOAST_STEP }]}>
+      contentContainerStyle={[styles.list, { paddingBottom: theme.base.space[4] + (waiting + dismissUndos.length) * TOAST_STEP }]}>
       {asks.length ? <Group {...group('asks')} icon="MessageCircle" tint={theme.tokens.status.warning} hint={m.assistant_inbox_asks_hint()}
         title={counted(asks.length, m.assistant_inbox_asks_one, m.assistant_inbox_asks_many)}
         action={asksIdle.length ? <Button kind="primary"
@@ -180,8 +181,8 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
         <OpenCardRows state={cards} items={loose} />
       </> : null}
     </ScrollView>}
-    {batches.map((b, i) => <UndoToast key={b.id} level={i} text={SENDING[b.kind](b.items.length)} restartAt={b.at} onUndo={() => undoInbox(b.id)} onDone={() => {}} />)}
-    {dismissUndos.map((u, i) => <UndoToast key={u.dismissal} level={batches.length + i} text={u.text} restartAt={u.at} onDone={u.onDone}
+    <InboxToasts serverId={serverId} />
+    {dismissUndos.map((u, i) => <UndoToast key={u.dismissal} level={waiting + i} text={u.text} restartAt={u.at} onDone={u.onDone}
       onUndo={() => void u.onUndo().then((problem) => { setUndoError(problem ?? ''); refreshInbox(serverId); })} />)}
     <View style={{ height: insets.bottom }} />
   </KeyboardAvoidingView>;
@@ -386,12 +387,12 @@ function PrGroup({ server, prs, rowOf, linked, handlers, onClear, open, onToggle
     } catch (e) { put({ error: errorText(e) }); }
   }, [server]);
   useEffect(() => { for (const p of prs) if (!reads[p.link!]) void read(p); }, [prs, reads, read]);
-  // O botão de mesclar aparece sozinho quando o CI fica verde. A leitura que falhou também entra, senão uma queda de rede a pararia.
+  // O botão de mesclar aparece sozinho quando o PR se resolve, também depois de um CI refeito. A leitura que falhou entra junto.
   const pending = prs.filter((p) => {
     if (mergeFailed(rowOf(p))) return true;
     const state = readOf(p);
     const detail = detailOf(state);
-    return detail ? reviewWaitsOnChecks(detail) : !!state && state !== 'loading';
+    return detail ? detail.state === 'open' && !canMergeReview(detail) : !!state && state !== 'loading';
   });
   const pendingRef = useRef(pending);
   pendingRef.current = pending;

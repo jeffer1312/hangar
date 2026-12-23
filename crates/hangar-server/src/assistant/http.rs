@@ -485,7 +485,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
 /// As sessões com resposta a caminho: duas telas não respondem à mesma pergunta, e uma máquina lenta não segura as outras.
 static ANSWERING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 /// A última resposta já respondida de cada sessão: a lista demora a ver o turno novo, e duas pendências da mesma resposta
-/// mandariam dois textos. Junto, a pendência que pode repetir: a que ficou sem confirmação da outra máquina.
+/// mandariam dois textos. Junto, a pendência que pode repetir: a que ficou sem confirmação.
 static ANSWERED: std::sync::Mutex<std::collections::BTreeMap<String, (String, Option<String>)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 struct Answering(String);
@@ -530,26 +530,29 @@ async fn answer_pending(st: &Arc<AppState>, id: String, text: &str, seen: &str, 
         Err(NotAsking::Unreadable) => return Err(Error::new(503, "assistant_ask_unreadable", "Não deu para conferir a sessão agora. Tente de novo.")),
     }
     let refused = |code: &str| Error::new(409, "assistant_ask_refused", format!("A sessão não aceitou a mensagem agora ({code})."));
+    let uncertain = || {
+        answered().insert(ask.session.clone(), (ask.reply.clone(), Some(id.clone())));
+        Error::new(503, "assistant_ask_uncertain", "A sessão não confirmou. Confira nela antes de repetir.")
+    };
     match ask.session.split_once("::") {
         None => {
-            crate::session_write::input::send_as_owner(st, &ask.session, text, &from.0, from.1).await.map_err(|code| refused(&code))?;
+            use crate::session_write::input::OwnerSend;
+            crate::session_write::input::send_as_owner(st, &ask.session, text, &from.0, from.1).await.map_err(|error| match error {
+                OwnerSend::Refused(code) => refused(&code),
+                OwnerSend::Uncertain => uncertain(),
+            })?;
         }
         Some((server, name)) => {
             let path = format!("/api/sessions/{}/input", crate::groups::exit::segment(name));
             st.peers.call(server, reqwest::Method::POST, &path, Some(&json!({"text": text}))).await.map_err(|error| {
-                if error.is_transport() {
-                    answered().insert(ask.session.clone(), (ask.reply.clone(), Some(id.clone())));
-                    Error::new(503, "assistant_ask_uncertain", "A outra máquina não confirmou. Confira na sessão antes de repetir.")
-                } else {
-                    refused(error.code())
-                }
+                if error.is_transport() { uncertain() } else { refused(error.code()) }
             })?;
         }
     }
-    answered().insert(ask.session, (ask.reply, None));
+    answered().insert(ask.session.clone(), (ask.reply.clone(), None));
     let answer = text.to_owned();
-    let saved = with_store(st, move |store| match store.answered_pending(&id, &answer, Utc::now()) {
-        // Fechada por outra tela enquanto a resposta saía: ela saiu, e é isso que a tela precisa saber.
+    let saved = with_store(st, move |store| match store.answered_pending(&id, &ask, &answer, Utc::now()) {
+        // Fechada por outra tela, ou já com outra pergunta, enquanto a resposta saía: ela saiu, e a pergunta nova segue aberta.
         Err(error) if error.code == "assistant_pending_closed" => store.pendings(&[id], Utc::now())?.pop().ok_or_else(|| Error::missing("A pendência")),
         saved => saved,
     })

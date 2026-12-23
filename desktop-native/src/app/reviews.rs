@@ -125,8 +125,6 @@ pub(super) struct MergeState {
     pub target: String,
     /// Os bloqueios em texto; vazio quando dá para mesclar.
     pub why: String,
-    /// O provedor ainda confere (CI rodando, conflito em cálculo): vale perguntar de novo.
-    pub settling: bool,
 }
 
 impl MergeState {
@@ -145,9 +143,7 @@ impl MergeState {
         codes.retain(|code| seen.insert(code.clone()));
         Some(Self {
             open: summary.state == "open", ready, target: summary.target,
-            why: codes.iter().map(|code| blocker_text(code)).collect::<Vec<_>>().join(" · "),
-            settling: codes.iter().any(|code| matches!(code.as_str(), "pipeline_running" | "checking")),
-        })
+            why: codes.iter().map(|code| blocker_text(code)).collect::<Vec<_>>().join(" · "),        })
     }
 }
 
@@ -1280,7 +1276,7 @@ mod tests {
         assert_eq!(d.approvals.need, Some(1));
         let mut value: Value = serde_json::from_str(value).unwrap();
         let state = MergeState::read(value.clone()).unwrap();
-        assert!(state.open && !state.ready && state.settling);
+        assert!(state.open && !state.ready && !state.why.is_empty());
         assert_eq!(state.target, "main");
         value["merge"] = json!({"can_merge": true, "blockers": []});
         assert!(!MergeState::read(value.clone()).unwrap().ready, "o provedor aceita com o CI rodando, a lista não");

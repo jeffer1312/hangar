@@ -40,9 +40,11 @@ export function UndoToast({ text, restartAt, level = 0, onUndo, onDone }: { text
   done.current = onDone;
   useEffect(() => {
     // A barra é informação (o tempo que falta), não enfeite: corre também com movimento reduzido, que por padrão a zeraria na hora.
-    left.value = 1;
-    left.value = withTiming(0, { duration: UNDO_MS, easing: Easing.linear, reduceMotion: ReduceMotion.Never });
-    const t = setTimeout(() => done.current(), UNDO_MS);
+    // O aviso que muda de lugar (da folha para a conversa) segue do ponto em que estava.
+    const remaining = Math.max(0, restartAt + UNDO_MS - Date.now());
+    left.value = remaining / UNDO_MS;
+    left.value = withTiming(0, { duration: remaining, easing: Easing.linear, reduceMotion: ReduceMotion.Never });
+    const t = setTimeout(() => done.current(), remaining);
     return () => clearTimeout(t);
   }, [restartAt, left]);
   const bar = useAnimatedStyle(() => ({ transform: [{ scaleX: left.value }] }));

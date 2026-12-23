@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi } from './apiEnv';
-import { canMergeReview, getReviewForServer, getReviewsForServer, mergeReviewLocations, readReviewSources, reviewActionErrorText, reviewActionForServer, reviewActivityText, reviewBlockedText, reviewNeedsAttention, reviewWaitsOnChecks, type ReviewDetail, type ReviewSource } from './reviews';
+import { canMergeReview, getReviewForServer, getReviewsForServer, mergeReviewLocations, readReviewSources, reviewActionErrorText, reviewActionForServer, reviewActivityText, reviewBlockedText, reviewNeedsAttention, type ReviewDetail, type ReviewSource } from './reviews';
 import type { Server } from './servers';
 import { getLocale, overwriteGetLocale } from './paraglide/runtime';
 import * as m from './paraglide/messages';
@@ -72,15 +72,6 @@ describe('Revisões pela API pública', () => {
     expect(text({ pipeline: 'canceled' })).toBe(said(m.native_review_block_pipeline_failed()));
     expect(text({ pipeline: 'unknown' })).toBe(said(m.native_review_block_checking()));
     expect(text({}, ['regra_nova'])).toBe(said(m.native_review_block_blocked()));
-  });
-
-  it('só vale reler quem espera o CI ou a conferência do provedor', () => {
-    const waits = (over: Partial<ReviewDetail>, blockers: string[] = []) => reviewWaitsOnChecks({ ...detail, ...over, merge: { ...detail.merge, blockers } });
-    expect(waits({ pipeline: 'running' })).toBe(true);
-    expect(waits({ pipeline: 'unknown' })).toBe(true);
-    expect(waits({})).toBe(false);
-    expect(waits({ pipeline: 'failed' })).toBe(false);
-    expect(waits({ state: 'merged', pipeline: 'running' })).toBe(false);
   });
 
   it('só a recusa 4xx mostra o motivo; sem resposta clara a ação pode ter acontecido', () => {

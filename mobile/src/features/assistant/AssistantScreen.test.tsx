@@ -1276,15 +1276,20 @@ it('as respostas saem uma por uma; a que falha fica com o erro na linha e as out
   expect(inSheet('Pode seguir b sessao-b')).toBeTruthy();
 });
 
-it('fechar a folha com a resposta no prazo envia na hora, e a falha vira aviso do app', async () => {
+it('fechar a folha com a resposta no prazo mantém o Desfazer na conversa, e a falha vira aviso do app', async () => {
   routes['POST /api/assistant/pendings/a/answer'] = () => json({ detail: { code: 'assistant_ask_moved', msg: 'x' } }, 409);
   await openInbox([asking('a'), asking('b')]);
+  vi.useFakeTimers();
   await tap(inSheet('Pode seguir a sessao-a'));
   expect(posts()).toEqual([]);
   await tap(toggle('sessao-b'));
   expect(host.textContent).toContain('Citação b');
   await tap(inSheet(`${m.assistant_inbox_open_session()} sessao-b`));
   expect(h.push).toHaveBeenCalledWith('/s/casa/sessao-b');
+  await pass(3000);
+  expect(posts()).toEqual([]);
+  expect(button(m.assistant_suggest_undo())).toBeTruthy();
+  await pass(2000);
   await until(() => expect(posts()).toEqual(['/api/assistant/pendings/a/answer']));
   await until(() => expect(toast.erro).toHaveBeenCalledWith(`Título a: ${m.assistant_inbox_err_moved()}`));
 });
@@ -1309,6 +1314,18 @@ const review = (number: number, over: Record<string, unknown>) => ({ provider: '
   sessions: [], behind: 0, approvals: { state: 'none', need: null, by: [], requested: [], can_approve: false },
   merge: { can_merge: true, can_auto: false, auto_enabled: false, blockers: [] }, jobs: [], threads: [], files: [], activity: [], ...over });
 const runningCi = { pipeline: 'running', merge: { can_merge: false, can_auto: true, auto_enabled: false, blockers: ['pipeline_running'] } };
+
+it('o PR com o CI falho volta a ser lido, e o botão aparece quando o CI refeito passa', async () => {
+  const failed = { pipeline: 'failed', merge: { can_merge: false, can_auto: false, auto_enabled: false, blockers: ['pipeline_failed'] } };
+  let fixed = false;
+  routes['GET /api/reviews/detail'] = () => json(review(1, fixed ? {} : failed));
+  vi.useFakeTimers();
+  await openInbox([plain('pr1', { link: 'https://github.com/dono/repo/pull/1' })]);
+  await until(() => expect(host.textContent).toContain(m.assistant_inbox_prs_none()));
+  fixed = true;
+  await pass(60_000);
+  await until(() => expect(host.textContent).toContain(m.assistant_inbox_prs_ready_one()));
+});
 
 it('o PR só mescla depois de confirmar na linha; o que não pode diz o motivo', async () => {
   routes['GET /api/reviews/detail'] = (_init, url) => json(url!.searchParams.get('number') === '1' ? review(1, {})

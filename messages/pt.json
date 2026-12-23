@@ -16449,7 +16449,7 @@
   "assistant_inbox_err_long": "A resposta passa de {max} caracteres.",
   "assistant_inbox_err_refused": "A sessão não aceitou a mensagem agora.",
   "assistant_inbox_err_unreadable": "Não deu para conferir a sessão agora. Tente de novo.",
-  "assistant_inbox_err_uncertain": "A outra máquina não confirmou. Confira na sessão antes de repetir.",
+  "assistant_inbox_err_uncertain": "A sessão não confirmou o recebimento. Confira nela antes de repetir.",
   "assistant_inbox_err_unsaved": "A resposta foi enviada, mas a pendência não fechou. Confira na sessão antes de repetir.",
   "assistant_inbox_err_closed": "Esta pendência já foi fechada.",
   "assistant_card_stale": "A integração mudou depois da proposta. Peça de novo ao Assistente.",

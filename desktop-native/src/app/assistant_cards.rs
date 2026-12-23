@@ -787,7 +787,7 @@ impl Hangar {
         };
         let ask = |session: &str, question: &str, answers: &[&str]| json!({"ask": {"session": session, "question": question, "answers": answers, "reply": "1"}});
         let pr = |n: u32| json!({"link": format!("https://github.com/jeffer1312/hangar/pull/{n}")});
-        let state = |ready: bool| super::super::reviews::MergeState { open: true, ready, target: "main".into(), why: if ready { String::new() } else { tr("review_block_pipeline_running") }, settling: false };
+        let state = |ready: bool| super::super::reviews::MergeState { open: true, ready, target: "main".into(), why: if ready { String::new() } else { tr("review_block_pipeline_running") } };
         super::inbox::Inbox::preview(vec![
             pending("s1", "video-da-tela", "", ask("video-da-tela", "O vídeo está pronto. Aprova o mock e as 4 perguntas?", &["A em todas"])),
             pending("s2", "hangar", "", ask("hangar", "Aprova o mock do anel do autocompact?", &["Aprovo"])),

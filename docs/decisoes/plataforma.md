@@ -1278,15 +1278,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     `POST /pendings/{id}/answer` leva o `reply` que a tela mostrava e só entrega, como mensagem do dono, se ele é o gravado e
     ela ainda está parada nessa mesma resposta. Andou: 409
     `assistant_ask_moved`, porque a resposta pronta autorizaria outra coisa. O assunto que anda sem pergunta nova perde o `ask` e o link
-    do PR. A rodada só grava `ask` da sessão que leu nela mesma (`session_read`) e que não andou desde então.
+    do PR. A rodada só grava `ask` da sessão que leu nela mesma (`session_read` que deu certo) e que não andou desde então.
   - `stale` é suspeita da rodada, sem prova para fechar: quem tira é o dono, e sai na rodada que não a repete.
   - A resposta entra pelo `send_as_owner`: o pedido que esperava o dono se encerra como se ele escrevesse na sessão. Cada
     resposta da sessão se responde uma vez só, mesmo citada por duas pendências, e sessão da bancada não aceita `ask`.
   - Responder, enviar e tirar esperam 5 s no cliente, com Desfazer, e saem um por um; a que falha volta com o erro e
-    fica fora do botão do grupo, porque pode ter chegado. Fechar a tela não cancela.
+    fica fora do botão do grupo, porque pode ter chegado. Fechar a tela não cancela nem adianta: o Desfazer segue na conversa.
+    Só a saída do app (e o segundo plano do celular, que para o relógio) manda na hora o que esperava.
+  - A entrega fecha só a pergunta respondida: se a rodada já gravou outra na mesma pendência, ela segue aberta. Entre a conferência
+    e a escrita na sessão não há trava; o caso é o de qualquer mensagem que cruza com a sessão andando.
   - O cartão de pendência adiada ou fechada não volta como solto (`held_cards`), nem conta no botão.
-  - PR não tem botão de grupo nem Desfazer: confirma na linha e só mescla com o CI verde, mesmo quando o provedor aceita
-    antes. [Motivo](#esperando-você-uma-lista-só-do-que-está-aberto-no-assistente-23122026).
+  - PR não tem botão de grupo nem Desfazer: confirma na linha, para o PR que a pergunta mostra, e não mescla com o CI rodando ou falho, mesmo
+    quando o provedor aceita (sem CI, ou com ele pulado, mescla). [Motivo](#esperando-você-uma-lista-só-do-que-está-aberto-no-assistente-23122026).
 - **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
   pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
   `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe só quando é esta

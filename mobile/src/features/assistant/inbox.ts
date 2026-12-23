@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import { create } from 'zustand';
 import {
   answerAssistantPending, approveAssistantCard, assistantInboxErrorText, resolveAssistantPending, reviewActionErrorText, reviewActionForServer, snoozeAssistantPending,
@@ -95,10 +96,21 @@ export const snoozeItem = (server: Server, pending: AssistantPending): InboxItem
 
 const free = (serverId: string, id: string) => (useInbox.getState().rows[serverId]?.[id]?.phase ?? 'error') === 'error';
 
-/** Segura a leva por `UNDO_MS`, o tempo do Desfazer, e então envia. */
+let watching = false;
+/** Em segundo plano o relógio do app para: o que esperava o prazo sai antes. */
+function sendBeforeSleep(): void {
+  if (watching) return;
+  watching = true;
+  AppState.addEventListener('change', (next) => {
+    if (next === 'background') for (const batch of useInbox.getState().batches) void sendBatch(batch.id);
+  });
+}
+
+/** Segura a leva por `UNDO_MS`, o tempo do Desfazer, e então envia; fechar a folha não muda o prazo. */
 export function queueInbox(serverId: string, kind: InboxKind, wanted: readonly InboxItem[]): void {
   const items = wanted.filter((x) => free(serverId, x.pending.id));
   if (!items.length) return;
+  sendBeforeSleep();
   haptic.selection();
   const id = ++lastBatch;
   setRows(serverId, items.map((x) => x.pending.id), { phase: 'waiting', kind });
@@ -118,11 +130,6 @@ function takeBatch(id: number): InboxBatch | null {
 export function undoInbox(id: number): void {
   const batch = takeBatch(id);
   if (batch) setRows(batch.serverId, batch.items.map((x) => x.pending.id), null);
-}
-
-/** Fechar a folha não é desfazer: o que esperava sai agora. */
-export function flushInbox(serverId: string): void {
-  for (const batch of useInbox.getState().batches) if (batch.serverId === serverId) void sendBatch(batch.id);
 }
 
 function fail(serverId: string, pending: AssistantPending, text: string, merge = false): void {
