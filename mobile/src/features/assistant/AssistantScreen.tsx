@@ -892,11 +892,11 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
           </Pressable> : null}
         </View>
         {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
-        {undo ? <UndoToast key={undo.id} restartAt={undo.at} text={undoText(undo)} onUndo={() => void restore()} onDone={() => setUndo(null)} /> : null}
+        {undo ? <UndoToast key={undo.id} level={waitingBatches} restartAt={undo.at} text={undoText(undo)} onUndo={() => void restore()} onDone={() => setUndo(null)} /> : null}
         {/* Com a "Esperando você" aberta o Desfazer é dela: aqui ele ficaria atrás da folha. */}
         {cardsInboxOpen && pendingInbox ? null : <>
           <InboxToasts serverId={server.id} />
-          {dismissUndos.map((u, i) => <UndoToast key={u.dismissal} restartAt={u.at} text={u.text} level={waitingBatches + i}
+          {dismissUndos.map((u, i) => <UndoToast key={u.dismissal} restartAt={u.at} text={u.text} level={waitingBatches + (undo ? 1 : 0) + i}
             onUndo={() => void u.onUndo()} onDone={u.onDone} />)}
         </>}
         <AssistantComposer server={server} sending={sending} onSend={send} />

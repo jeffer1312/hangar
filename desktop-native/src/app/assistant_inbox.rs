@@ -749,7 +749,7 @@ impl Hangar {
         }
         if let Some(card) = send {
             let target = pending.id.clone();
-            actions = actions.child(ghost("send-draft", tr_shared("assistant_inbox_send_one", &[])).on_click(cx.listener(move |this, _, _, cx|
+            actions = actions.child(ghost("send-draft", tr_shared("assistant_inbox_send_one", &[])).disabled(held || self.assistant.busy.contains(&card)).on_click(cx.listener(move |this, _, _, cx|
                 this.queue_inbox(BatchKind::Messages, vec![(target.clone(), Outgoing::Approve(card.clone()))], cx))));
         }
         let (snooze, done) = (pending.id.clone(), pending.id.clone());
