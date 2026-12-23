@@ -8,6 +8,7 @@
 // that is not present just stays undefined; the ring/metrics then render an indeterminate state.
 
 import { basename } from './format';
+import { directChat } from './sessionOptions';
 import type { SessionInfo } from './types';
 
 export interface StatusFields {
@@ -80,10 +81,10 @@ export function sessionContextPct(s: Pick<SessionInfo, 'status_line' | 'context'
 }
 
 export function parseStatusLine(raw: string | null | undefined, session?: SessionInfo | null): StatusFields | null {
-  // Codex e Claude sem terminal não publicam Git na statusline, e com o agente numa worktree ela fala
+  // Codex, OpenCode e Claude sem terminal não publicam Git na statusline, e com o agente numa worktree ela fala
   // da pasta de abertura: nos dois casos vale a lista.
   const dir = session?.git_cwd || session?.cwd;
-  const git = (session?.provider === 'codex' || session?.headless === true || !!session?.git_cwd) && dir && session.branch
+  const git = (session?.provider === 'codex' || directChat(session?.provider, session?.headless) || !!session?.git_cwd) && dir && session.branch
     ? { repo: basename(dir), branch: session.branch,
         dirty: session.git_dirty == null ? undefined : session.git_dirty > 0 }
     : null;

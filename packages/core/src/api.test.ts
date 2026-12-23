@@ -26,6 +26,7 @@ import { createShare, exportShortcuts, sendSubagentMessage } from './api';
 import { deleteSession, deleteSessionForServer } from './api';
 import { cancelQueuedMessage, editQueuedMessage, reorderQueuedMessage, steerQueuedMessage, terminateCodexCommand } from './api';
 import { broadcast, sendInput, steerSession } from './api';
+import { getOpenCodeModels, setOpenCodeModel } from './api';
 import { fileUrl, uploadUrl, uploadUrlNative } from './api';
 import { relimparDitado, transcribePiece } from './api';
 import { editTranscriptionProviderKey, editTranscriptionProviderTarget, moveTranscriptionProvider, parseTranscriptionProviders, transcriptionProviderKeepsKey, transcriptionProviderLabel, transcriptionProvidersMissingKey, testTranscriptionProvider } from './api';
@@ -743,6 +744,7 @@ describe('contratos de conversa com servidor explícito', () => {
     expect(isInputRefusal({ status: 502, code: 'runtime_unhealthy' })).toBe(false);
     expect(isInputRefusal({ status: 408 })).toBe(false);
     expect(isInputRefusal({ status: 409 })).toBe(true);
+    expect(isInputRefusal({ status: 503, code: 'opencode_sidecar_unreadable' })).toBe(true);
     expect(isInputRefusal(new TypeError('Network request failed'))).toBe(false);
     expect(isInputRefusal(null)).toBe(false);
   });
@@ -952,6 +954,32 @@ describe('createSession', () => {
 
     const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
     expect(body).toMatchObject({ provider: 'codex', headless: true });
+  });
+
+  it('manda headless e o modelo com provedor ao criar uma sessão OpenCode com terminal', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ name: 'x', state: 'idle' }), { status: 200 }),
+    );
+
+    await createSession('x', '/home/eu/proj', null, 'opencode', null, 'openai/gpt-x', 'high', 'plan', null, null, false);
+
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+    expect(body).toMatchObject({ provider: 'opencode', model: 'openai/gpt-x', effort: 'high', permission_mode: 'plan', headless: false,
+      config_dir: null, engine: null });
+  });
+});
+
+describe('modelo de uma sessão OpenCode', () => {
+  it('relê a lista a cada pedido e troca só o que veio', async () => {
+    const catalog = { models: [{ id: 'openai/gpt-x', name: 'GPT X', efforts: ['low', 'high'] }], current: 'openai/gpt-x', effort: null };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) =>
+      new Response(JSON.stringify((init as RequestInit)?.method === 'POST' ? { ok: true, current: 'openai/gpt-x', effort: 'high' } : catalog)));
+    await expect(getOpenCodeModels('sessão', server)).resolves.toEqual(catalog);
+    await getOpenCodeModels('sessão', server);
+    await expect(setOpenCodeModel('sessão', { effort: 'high' }, server)).resolves.toEqual({ ok: true, current: 'openai/gpt-x', effort: 'high' });
+    const base = `https://a.test/api/sessions/${encodeURIComponent('sessão')}/opencode`;
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([`${base}/models`, `${base}/models`, `${base}/model`]);
+    expect(JSON.parse((fetchMock.mock.calls[2][1] as RequestInit).body as string)).toEqual({ effort: 'high' });
   });
 });
 

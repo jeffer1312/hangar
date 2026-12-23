@@ -73,7 +73,7 @@ export function buildQuickCreateBody(card: AssistantTaskCard, choice: AssistantL
     ...(clean(choice.cwd) ? { cwd: clean(choice.cwd) } : {}),
     ...(provider ? { provider } : {}),
     ...(model ? { model } : {}),
-    ...(effort && (agent === 'codex' || agent === 'antigravity' || EFFORT_LEVELS[agent]) ? { effort } : {}),
+    ...(effort && (agent === 'codex' || agent === 'antigravity' || agent === 'opencode' || EFFORT_LEVELS[agent]) ? { effort } : {}),
     ...(account && agent === 'claude' ? { config_dir: account } : {}),
     ...(account && agent === 'codex' ? { codex_account: account } : {}),
     ...(account && agent === 'antigravity' && account !== 'default' ? { config_dir: account } : {}),

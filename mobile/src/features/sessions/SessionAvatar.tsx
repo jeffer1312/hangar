@@ -31,7 +31,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const ready = state === 'idle';
   const warning = waiting || (ready && limited);
   const glyph = provider === 'claude' && engine && /gpt|openai|codex/i.test(engine) ? 'codex' : provider;
-  const known = glyph && ['claude', 'codex', 'kimi', 'pi', 'omp', 'antigravity'].includes(glyph);
+  const known = glyph && ['claude', 'codex', 'kimi', 'pi', 'omp', 'antigravity', 'opencode'].includes(glyph);
   const accent = theme.tokens.accent.base;
   const subagents = !!subagentsRunning(session);
   // O limite fica no selo, como no desktop: o robô só entra sem a ampulheta.

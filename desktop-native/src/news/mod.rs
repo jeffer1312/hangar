@@ -219,6 +219,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "aparelhos-do-connect" => Some(connect_devices::render),
         "portas-da-sessao" => Some(session_ports::render),
         "antigravity" => Some(antigravity::render),
+        "opencode" => Some(antigravity::opencode),
         "termos-antigravity" => Some(agy_terms::render),
         "antigravity-outra-conta" => Some(agy_account::render),
         "contagens-anonimas" => Some(telemetry_consent::render),

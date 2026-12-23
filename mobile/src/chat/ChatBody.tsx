@@ -41,7 +41,7 @@ import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
-import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
 import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from '../features/activity/agentModel';
 import { publishOpenSubagents } from '../stores/openSubagents';
 import { useNow } from '../ui/useNow';
@@ -560,7 +560,10 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rota, name, chat, serverId]);
-  const semTerminal = !!(stateEvent?.headless ?? currentSession?.headless);
+  const isOpenCode = currentSession?.provider === 'opencode';
+  // O chat do OpenCode é sempre pelo servidor, e o estado dele diz `headless` mesmo com o terminal aberto: quem sabe do
+  // terminal é a linha da lista.
+  const semTerminal = !!(isOpenCode ? listSession?.headless ?? currentSession?.headless : stateEvent?.headless ?? currentSession?.headless);
   // Codex com terminal fica fora: o servidor recusa o reinício dele.
   const recarregavel = !soLeitura && (currentSession?.provider === 'claude' || (currentSession?.provider === 'codex' && semTerminal));
   // Só o stream da sessão diz `dead`: aí não há para quem escrever, o composer vira o aviso.
@@ -582,32 +585,38 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     setRecarregando(true);
     void recarregarSessao(name, target).catch((e) => mostrarAviso(e)).finally(() => setRecarregando(false));
   };
-  // Terminal ⇄ sem terminal na mesma conversa, como no nativo: reinicia o processo, então pergunta antes.
+  // Terminal ⇄ sem terminal na mesma conversa, como no nativo: reinicia o processo, então pergunta antes. No OpenCode o
+  // terminal é só mais uma janela da conversa: abre e fecha na hora, também no meio do turno.
   const modoTrocavel = canChooseSurface(currentSession?.provider ?? '');
   const [trocandoModo, setTrocandoModo] = useState(false);
   const trocandoModoRef = useRef(false);
-  const modoBloqueado = stateEvent?.state !== 'idle' || trocandoModo;
+  const modoBloqueado = (!isOpenCode && stateEvent?.state !== 'idle') || trocandoModo;
   const trocarModo = () => {
     if (modoBloqueado) return;
     const paraTerminal = semTerminal;
     const label = paraTerminal ? m.modo_abrir_no_terminal() : m.modo_continuar_sem_terminal();
     const msg = paraTerminal ? m.modo_confirmar_terminal_msg() : m.modo_confirmar_sem_terminal_msg();
+    const trocar = () => {
+      if (trocandoModoRef.current) return;
+      const target = destino();
+      if (!target) return mostrarAviso(m.chat_servidor_removido());
+      trocandoModoRef.current = true;
+      setTrocandoModo(true);
+      const progresso = toast.progress(m.modo_trocando());
+      void setModoExecucao(name, paraTerminal, target)
+        // Diz o modo que ficou: Codex adormecido acorda no terminal mesmo pedindo o contrário.
+        .then((r) => { toast.ok(r.terminal ? m.modo_trocado_terminal() : m.modo_trocado_sem_terminal()); })
+        .catch((e) => { haptic.error(); mostrarAviso(e); })
+        .finally(() => { toast.dismiss(progresso); trocandoModoRef.current = false; setTrocandoModo(false); });
+    };
+    if (isOpenCode) return trocar();
     Alert.alert(label, msg, [
       { text: m.comum_cancelar(), style: 'cancel' },
       { text: label, onPress: () => {
         // O estado pode ter mudado com a confirmação aberta.
         if (trocandoModoRef.current) return;
         if (chat.use.getState().stateEvent?.state !== 'idle') return mostrarAviso(m.modo_so_ociosa());
-        const target = destino();
-        if (!target) return mostrarAviso(m.chat_servidor_removido());
-        trocandoModoRef.current = true;
-        setTrocandoModo(true);
-        const progresso = toast.progress(m.modo_trocando());
-        void setModoExecucao(name, paraTerminal, target)
-          // Diz o modo que ficou: Codex adormecido acorda no terminal mesmo pedindo o contrário.
-          .then((r) => { toast.ok(r.terminal ? m.modo_trocado_terminal() : m.modo_trocado_sem_terminal()); })
-          .catch((e) => { haptic.error(); mostrarAviso(e); })
-          .finally(() => { toast.dismiss(progresso); trocandoModoRef.current = false; setTrocandoModo(false); });
+        trocar();
       } },
     ]);
   };
@@ -625,7 +634,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       }
     } catch (e) { optionError(e); }
   };
-  const headless = !!(stateEvent?.headless ?? currentSession?.headless);
+  const headless = stateEvent?.headless ?? directChat(currentSession?.provider, currentSession?.headless);
   // Plano à espera de decisão: o do Codex vem marcado na resposta; no Claude sem terminal em modo
   // plano ninguém pergunta "implementar?", então a última resposta do turno é o plano.
   const decidablePlan = useMemo(() => {

@@ -27,9 +27,10 @@ export interface LoopState {
 // isto pra esconder controles Claude-only (picker de /model, slash-commands) e pra rotular a
 // sessao (lib/format.providerName). "orq" é a linha do orquestrador sem LLM (skill orquestrar-auto): só leitura, sem pane.
 // "antigravity" é o Antigravity CLI do Google (`agy`), no tmux como o Pi e o Kimi.
+// "opencode" conversa pelo servidor do Hangar sempre; o `headless` da linha só diz se há um terminal aberto nela.
 // Tipo nomeado porque a mesma uniao viaja pela cadeia de criacao (CreateSessionSheet -> handleCreate
 // das duas views -> api.createSession): quando o Pi entrou, as copias literais ficaram pra tras.
-export type Provider = 'claude' | 'codex' | 'pi' | 'kimi' | 'omp' | 'antigravity' | 'orq';
+export type Provider = 'claude' | 'codex' | 'pi' | 'kimi' | 'omp' | 'antigravity' | 'opencode' | 'orq';
 
 /** Um servidor da sessão: a porta e quem escuta nela (`process` = nome curto do executável). */
 export interface PortEntry {
@@ -602,7 +603,7 @@ export interface AskQuestionPayload {
   more_after?: number;
   provider?: Provider;
   request_id?: string | number;
-  /** Antigravity sem terminal: a resposta volta pelo formulário do ACP, que aceita texto livre na múltipla escolha. */
+  /** Antigravity sem terminal e OpenCode: a resposta volta por um formulário, que aceita texto livre na múltipla escolha. */
   form?: boolean;
 }
 export type AnswerItem = { question_id?: string } & (

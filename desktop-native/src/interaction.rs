@@ -110,14 +110,15 @@ impl Ask {
     }
     pub fn codex(&self) -> bool { self.payload.provider.as_deref() == Some("codex") }
     pub fn antigravity(&self) -> bool { self.payload.provider.as_deref() == Some("antigravity") }
+    pub fn opencode(&self) -> bool { self.payload.provider.as_deref() == Some("opencode") }
     pub fn allows_text(&self, item: &AskItem) -> bool {
-        if self.codex() { item.is_other || item.options.is_empty() }
+        if self.codex() || self.opencode() { item.is_other || item.options.is_empty() }
         // Na TUI do agy, Enter na linha "Other" de uma múltipla escolha envia o menu inteiro: não há campo para
         // digitar. O formulário do ACP (sem terminal) aceita o texto também ali.
         else if self.antigravity() { (item.is_other && (!item.multi_select || self.payload.form)) || item.options.is_empty() }
         else { true }
     }
-    pub fn allows_chat(&self) -> bool { !self.codex() && !self.antigravity() }
+    pub fn allows_chat(&self) -> bool { !self.codex() && !self.antigravity() && !self.opencode() }
 }
 
 /// Pi, omp e Kimi não mandam `ask_question`: a pergunta pendente é o último `tool_use` da ferramenta
@@ -675,6 +676,14 @@ mod tests {
             let state = crate::api::dto::SessionState { question: Some(other.into()), ..state.clone() };
             assert!(plan_review(&events, &state, "antigravity").is_none(), "{other}");
         }
+    }
+
+    #[test]
+    fn opencode_ask_takes_text_only_where_the_question_allows_it() {
+        let closed = ask(Some("opencode"), None, vec![item(true, false, &["A", "B"])]);
+        assert!(!closed.allows_text(&closed.payload.questions[0]) && !closed.allows_chat());
+        let open = ask(Some("opencode"), None, vec![item(true, true, &["A", "B"])]);
+        assert!(open.allows_text(&open.payload.questions[0]));
     }
 
     #[test]

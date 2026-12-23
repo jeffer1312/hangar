@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { parseStatusLine, getPiModels, getKimiModels, getCodexModels, setModelEffort, setPiModel, setKimiModel, setCodexModel } from '@hangar/core';
+import { parseStatusLine, getPiModels, getKimiModels, getCodexModels, getOpenCodeModels, setModelEffort, setPiModel, setKimiModel, setCodexModel, setOpenCodeModel } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
@@ -31,7 +31,8 @@ export function useEffortControl({ serverId, name, provider, model, chosen, onCh
   const isKimi = provider === 'kimi';
   // O esforço do Antigravity vem no id do modelo (`gemini-4-neon-high`): não há escolha separada.
   const isAntigravity = provider === 'antigravity';
-  const isClaude = !isCodex && !isPi && !isKimi && !isAntigravity;
+  const isOpenCode = provider === 'opencode';
+  const isClaude = !isCodex && !isPi && !isKimi && !isAntigravity && !isOpenCode;
 
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -78,6 +79,12 @@ export function useEffortControl({ serverId, name, provider, model, chosen, onCh
         const line = res.models.find((mo) => mo.model === codexModel.current);
         const active = chosen.effort ?? res.current.effort ?? line?.defaultEffort ?? null;
         setItems((line?.efforts ?? []).map((e) => ({ label: e.value, hint: e.description ?? undefined, selected: e.value === active })));
+      } else if (isOpenCode) {
+        // Os níveis também são do modelo atual; vazio é modelo sem esforço.
+        const res = await getOpenCodeModels(name, server);
+        if (read !== readSequence.current) return;
+        const active = chosen.effort ?? res.effort;
+        setItems((res.models.find((mo) => mo.id === res.current)?.efforts ?? []).map((lv) => ({ label: lv, selected: lv === active })));
       } else {
         setItems(claudeEfforts(currentModel).map(mark));
       }
@@ -86,7 +93,7 @@ export function useEffortControl({ serverId, name, provider, model, chosen, onCh
     } finally {
       if (read === readSequence.current) setLoading(false);
     }
-  }, [hidden, name, server, isPi, isKimi, isCodex, labels.effort, currentModel, chosen.effort]);
+  }, [hidden, name, server, isPi, isKimi, isCodex, isOpenCode, labels.effort, currentModel, chosen.effort]);
 
   const select = useCallback(
     async (level: string) => {
@@ -110,6 +117,10 @@ export function useEffortControl({ serverId, name, provider, model, chosen, onCh
           await setCodexModel(name, codexModel.current, level, server);
           onChosen({ ...chosen, effort: level });
           mark(level);
+        } else if (isOpenCode) {
+          const res = await setOpenCodeModel(name, { effort: level }, server);
+          onChosen({ ...chosen, effort: res.effort ?? level });
+          mark(res.effort ?? level);
         } else {
           const res = await setModelEffort(name, { effort: level, scope: 'session' }, server);
           // Confirmação aberta no terminal: o nível só vale se a pessoa aceitar lá.
@@ -128,7 +139,7 @@ export function useEffortControl({ serverId, name, provider, model, chosen, onCh
         setApplying(false);
       }
     },
-    [applying, name, server, isPi, isKimi, isCodex, chosen, onChosen, close],
+    [applying, name, server, isPi, isKimi, isCodex, isOpenCode, chosen, onChosen, close],
   );
 
   return { hidden, value: labels.effort, items, loading, applying, error, notice, load, select };

@@ -137,9 +137,9 @@ pub fn model_label(id: &str) -> String {
 }
 
 pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusFields> {
-    // Codex e Claude sem terminal não publicam Git na linha, e com o agente numa worktree a linha fala
+    // Codex e quem conversa sem terminal não publicam Git na linha, e com o agente numa worktree a linha fala
     // da pasta de abertura: nos dois casos vale a lista.
-    let git = session.filter(|s| s.provider == "codex" || s.headless || s.git_cwd.is_some()).and_then(|s| {
+    let git = session.filter(|s| s.provider == "codex" || s.direct_chat() || s.git_cwd.is_some()).and_then(|s| {
         Some((basename(s.git_dir()?).to_owned(), s.branch.clone()?, s.git_dirty.map(|n| n > 0)))
     });
     let raw = raw.unwrap_or("");

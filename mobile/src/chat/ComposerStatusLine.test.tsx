@@ -210,6 +210,7 @@ describe('ações do rodapé', () => {
     ['codex', 'bypassPermissions', null, 'Modo'], ['codex', 'bypassPermissions', 'plan', 'Planejar'],
     ['codex', 'plan', 'default', 'Normal'],
     ['antigravity', 'auto', null, 'Automático'], ['antigravity', null, null, 'Modo'],
+    ['opencode', 'acceptEdits', null, 'Aceitar edições'], ['opencode', null, null, 'Modo'],
   ] as const)('provider %s usa só seu estado de modo (%s, %s)', async (provider, claude, codex, label) => {
     state.sessions.rows[0].provider = provider;
     state.chat.stateEvent = { session: 'sess', state: 'idle', claude_permission_mode: claude,

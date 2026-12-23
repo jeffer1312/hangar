@@ -425,6 +425,12 @@ fn failure_detail(body: Option<Value>, status: u16) -> String {
                 if let Some(message) = crate::i18n::tr_web(code, &params) { return Some(message); }
             }
             if let Some(message) = group_text(detail) { return Some(message); }
+            // OpenCode: a frase do código e, na falha do serviço dele, o motivo que ele deu atrás dela.
+            if let Some(code) = fields.get("code").and_then(Value::as_str).filter(|code| code.starts_with("opencode_") || *code == "erro_rota_so_opencode")
+                && let Some(message) = crate::i18n::tr_web(code, &std::collections::HashMap::new()) {
+                let reason = msg.filter(|_| matches!(code, "opencode_service_failed" | "opencode_service_refused" | "opencode_conversation_failed"));
+                return Some(match reason { Some(reason) => format!("{message} — {reason}"), None => message });
+            }
             // Par externo, botões dos mods, modo noite, abertura de sessão e conta presa: a frase do web pelo código; o `detalhe`
             // de uma recusa e o rótulo do botão vêm nos parâmetros.
             if let Some(code) = fields.get("code").and_then(Value::as_str)
@@ -1686,7 +1692,7 @@ fn input_not_sent(error: &reqwest::Error) -> bool { error.is_connect() || error.
 /// depois pode falhar com o código do ator (`other_terminal_life_changed`, `queue_io`), e isso fica incerto.
 const INPUT_REFUSED_BEFORE_WRITE: &[&str] = &["runtime_unhealthy", "runtime_unavailable", "runtime_watcher",
     "orq_runs_unavailable", "codex_terminal_unadopted", "codex_sidecar_invalid", "claude_sidecar_invalid",
-    "antigravity_sidecar_invalid", "erro_lista_indisponivel", "erro_mux_indisponivel"];
+    "antigravity_sidecar_invalid", "opencode_sidecar_unreadable", "erro_lista_indisponivel", "erro_mux_indisponivel"];
 
 /// A regra "não saiu" do `/input`, a mesma do `isInputRefusal` do core: só o 503 de código que vem antes de gravar
 /// é recusa; o resto (`runtime_reply_lost` incluído) fica incerto. 408 é prazo de quem estava no meio: incerto.
@@ -2064,6 +2070,19 @@ mod tests {
         assert!(text != "x" && text.contains("xhigh"), "{text}");
         let text = failure_detail(Some(json!({"detail": {"code": "erro_cwd_inexistente", "params": {"cwd": "/sumiu"}, "msg": "x"}})), 400);
         assert!(text != "x" && text.contains("/sumiu"), "{text}");
+    }
+
+    #[test]
+    fn opencode_refusals_use_the_web_sentence_and_keep_the_reason_of_the_service() {
+        let detail = |code: &str| failure_detail(Some(json!({"detail": {"code": code, "params": {}, "msg": "texto-do-servidor"}})), 409);
+        for code in ["opencode_missing", "opencode_old_version", "opencode_service_old", "opencode_service_in_session", "opencode_conversation_gone",
+            "opencode_stop_failed", "opencode_offline", "opencode_answer_invalid", "opencode_model_invalid", "opencode_unsupported",
+            "opencode_sidecar_unreadable", "opencode_entry_conflict", "opencode_not_ready", "erro_rota_so_opencode"] {
+            assert!(!detail(code).contains("texto-do-servidor") && detail(code) != code, "{code}");
+        }
+        for code in ["opencode_service_failed", "opencode_service_refused", "opencode_conversation_failed"] {
+            assert!(detail(code).ends_with("texto-do-servidor") && detail(code) != "texto-do-servidor", "{code}");
+        }
     }
 
     #[test]

@@ -36,14 +36,14 @@ const caption = (value: string) => {
 
 /** Quem entra no turno em andamento por mensagem: os modos de entrega valem para ele. */
 export const deliveryProvider = (provider: string | null | undefined) =>
-  provider === 'claude' || provider === 'codex' || provider === 'kimi' || provider === 'antigravity';
+  provider === 'claude' || provider === 'codex' || provider === 'kimi' || provider === 'antigravity' || provider === 'opencode';
 
 export function queueSendMode(mode: DeliveryMode, ready: boolean, state: string, provider: string | null | undefined,
   headless: boolean, message: string, events: ChatEvent[], ask: AskQuestionPayload | null): QueueSendMode | undefined {
   if (state !== 'working' || !deliveryProvider(provider) || isSlashCommand(message)) return;
-  // O Ctrl+S do Kimi, o Alt+M do Antigravity com terminal e o prompt do ACP sem terminal entram no turno sem cortá-lo:
-  // neles "Na conversa" é o mesmo envio direto.
-  const effective = (provider === 'kimi' || provider === 'antigravity') && mode === 'conversation' ? 'direct' : mode;
+  // O Ctrl+S do Kimi, o Alt+M do Antigravity com terminal, o prompt do ACP sem terminal e o do OpenCode entram no turno
+  // sem cortá-lo: neles "Na conversa" é o mesmo envio direto.
+  const effective = (provider === 'kimi' || provider === 'antigravity' || provider === 'opencode') && mode === 'conversation' ? 'direct' : mode;
   // `terminalClaude`: vai pelo `/input` com `steer`. O `/steer` do Claude com terminal ignora o texto, e o do Kimi e do
   // Antigravity com terminal só aperta a tecla da fila da TUI.
   if (effective === 'direct') return { kind: 'direct',

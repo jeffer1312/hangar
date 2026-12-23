@@ -56,6 +56,14 @@ const problemLabels: Record<string, () => string> = {
   list_facts_unavailable: m.problema_list_facts_unavailable,
   interacao_indisponivel: m.problema_interacao_indisponivel,
   transfer_record_unreadable: m.problema_transfer_record_unreadable,
+  opencode_missing: m.opencode_missing,
+  opencode_old_version: m.opencode_old_version,
+  opencode_service_failed: m.opencode_service_failed,
+  opencode_service_refused: m.opencode_service_refused,
+  opencode_service_old: m.opencode_service_old,
+  opencode_service_in_session: m.opencode_service_in_session,
+  opencode_conversation_gone: m.opencode_conversation_gone,
+  opencode_conversation_failed: m.opencode_conversation_failed,
 };
 
 // Os tetos do continuar sozinho com frase própria; o `chain` e o desconhecido ficam com a geral.
@@ -98,7 +106,8 @@ export function SessionProblem({ problem, detail }: Props) {
   const capped = problem === 'limit_switch_failed' ? autoContinueCappedLabel(detail) : null;
   const label = capped ?? (problem && Object.hasOwn(problemLabels, problem) ? problemLabels[problem]() : m.session_problem_unknown());
   // Runtime e observação mandam código e frase fixa do Rust, sem texto da conversa: pode ir à tela.
-  const runtimeDetail = problem === 'runtime_falhou' || problem === 'terminal_observacao_falhou' || problem === 'terminal_input_stalled' ? detail?.split('\n')[0] : null;
+  const runtimeDetail = problem === 'runtime_falhou' || problem === 'terminal_observacao_falhou' || problem === 'terminal_input_stalled'
+    || problem === 'opencode_service_failed' || problem === 'opencode_service_refused' || problem === 'opencode_conversation_failed' ? detail?.split('\n')[0] : null;
 
   if (!problem) return null;
 

@@ -70,7 +70,7 @@ fn card_levels(provider: &str) -> Option<&'static [&'static str]> {
     if provider == "antigravity" { Some(&CLAUDE_EFFORTS) } else { fixed_levels(provider) }
 }
 
-/// O esforço que o agente aceita: o da lista fechada dele; no Codex, qualquer um, que o modelo decide.
+/// O esforço que o agente aceita: o da lista fechada dele; no Codex e no OpenCode, qualquer um, que o modelo decide.
 fn effort_fits(provider: &str, effort: &str) -> bool { card_levels(provider).is_none_or(|levels| levels.contains(&effort)) }
 
 /// O esforço que segue com o modelo escolhido: só o que o menu do modelo oferece; senão, o padrão.
@@ -429,12 +429,13 @@ fn folder_on_machine(cwd: Option<String>, known: &[String]) -> Option<String> {
     cwd.filter(|cwd| known.iter().any(|k| create::recents::same_path(k, cwd)))
 }
 
-/// Os esforços do menu de agente: a lista fechada do agente; no Codex, os do modelo ou, sem eles, os comuns do Codex.
+/// Os esforços do menu de agente: a lista fechada do agente; no Codex, os do modelo ou, sem eles, os comuns do Codex; no
+/// OpenCode, só os do modelo.
 fn menu_efforts(provider: &str, model_efforts: Option<&[String]>) -> Vec<String> {
     match card_levels(provider) {
         Some(levels) => levels.iter().map(|e| (*e).to_owned()).collect(),
         None if provider == "codex" => model_efforts.filter(|e| !e.is_empty()).map_or_else(|| CODEX_EFFORTS.map(String::from).to_vec(), <[String]>::to_vec),
-        None => Vec::new(),
+        None => model_efforts.unwrap_or_default().to_vec(),
     }
 }
 
@@ -1170,9 +1171,11 @@ impl Hangar {
         let seq = remote.start();
         let key = key.to_owned();
         let query = model_query(provider, account.as_deref());
+        // A primeira leitura do OpenCode sobe o serviço dele antes de listar.
+        let seconds = if provider == "opencode" { 60 } else { TIMEOUT * 2 };
         run_no_window(&self.runtime, async move {
             let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            api.server_read(&["model-options"], &query, TIMEOUT * 2).await
+            api.server_read(&["model-options"], &query, seconds).await
         }, cx, move |this: &mut Self, result, cx| {
             let parsed = result.map_err(|e| Self::fetch_failure(&e)).and_then(|v| catalog_models(&v));
             this.assistant.suggest.lists.entry(key).or_default().models.entry(entry).or_default().finish(seq, parsed);
@@ -2306,6 +2309,8 @@ mod tests {
         assert_eq!(menu_efforts("codex", None), ["low", "medium", "high", "xhigh"]);
         assert_eq!(menu_efforts("codex", Some(&["high".to_owned()])), ["high"], "o modelo diz os dele");
         assert!(menu_efforts("kimi", None).is_empty());
+        assert!(menu_efforts("opencode", None).is_empty(), "sem o modelo não há nível a oferecer");
+        assert_eq!(menu_efforts("opencode", Some(&["high".to_owned()])), ["high"]);
         assert_eq!(menu_efforts("claude", None), ["low", "medium", "high", "xhigh", "max"]);
     }
 

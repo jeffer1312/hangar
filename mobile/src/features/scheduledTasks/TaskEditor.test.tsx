@@ -184,6 +184,19 @@ it('oferece o Antigravity como agente da conversa nova, com o catálogo dele', a
   expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'antigravity' } } });
 });
 
+it('oferece o OpenCode como agente da conversa nova, com o catálogo dele', async () => {
+  providers = { ...providers, opencode: { disponivel: true } };
+  await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
+  const row = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith(`${m.scheduled_agent()}:`))!;
+  await act(async () => row.click());
+  const openCode = [...host.querySelectorAll<HTMLElement>('button, [role="button"], [role="menuitem"]')].find((b) => b.getAttribute('aria-label') === 'OpenCode' || b.textContent === 'OpenCode')!;
+  await act(async () => openCode.click());
+  for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+  expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain('https://example.test/api/model-options?provider=opencode');
+  await act(async () => save().click());
+  expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'opencode' } } });
+});
+
 it('edita o nome de Once encerrado preservando o offset e os segundos originais', async () => {
   const fixedNow = Date.parse('2026-06-15T12:00:00Z');
   vi.useFakeTimers();
