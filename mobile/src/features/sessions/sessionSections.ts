@@ -54,8 +54,7 @@ const rowKey = (r: AggSession) => pickKey(r.serverId, r.name);
 /** Linha de filha recolhida em "Ocultas" pela opção do Beta. Só deste aparelho: o servidor não sabe dela. */
 type ListRow = AggSession & { hiddenAsChild?: boolean };
 const isListed = (r: AggSession) => r.state !== 'dead' || isFallenSession(r);
-// Por lista e por mapa de nomes: cada tela montada (a lista, a gaveta) tem o seu mapa, e um resultado guardado só para o
-// último faria uma refazer o da outra sem fim.
+// Por mapa também: cada tela montada tem o seu, e com um só elas se refazem sem fim.
 const childrenHidden = new WeakMap<readonly AggSession[], WeakMap<ReadonlyMap<string, string>, AggSession[]>>();
 // Por linha: a mesma filha devolve a mesma cópia, e o `memo` da linha continua valendo entre atualizações.
 const hiddenChild = new WeakMap<AggSession, ListRow>();

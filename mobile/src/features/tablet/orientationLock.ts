@@ -11,8 +11,7 @@ export function orientationFor({ width, height }: { width: number; height: numbe
 // é a trava daqui.
 export const ANY_ORIENTATION: ModalProps['supportedOrientations'] = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'];
 
-// Vídeo deitado na tela cheia: enquanto estiver, a trava do app não volta ao retrato. Virar a tela muda as dimensões, e o
-// layout reaplica a trava a cada mudança.
+// Virar a tela faz o layout reaplicar o retrato.
 let landscape = false;
 
 /** Deita a tela do celular até `unlockLandscape`, mesmo com a rotação do sistema travada. No tablet a tela já gira

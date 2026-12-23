@@ -157,7 +157,7 @@ export function Lightbox({
     ? <DownloadRing pct={percentOf(dl.progress)} onCancel={dl.cancel} label={m.file_card_cancel({ nome: filename })} onDark />
     : null;
 
-  // Mora aqui, e não no player: passar para o próximo vídeo mantém a velocidade.
+  // Vale também para o próximo vídeo.
   const [rate, setRate] = useState(1);
 
   const pinch = Gesture.Pinch()

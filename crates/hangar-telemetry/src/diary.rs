@@ -15,7 +15,7 @@ use crate::wire::{MAX_COUNT, MAX_RECORD_FIELDS, MAX_RECORD_TRAIL, MAX_RECORDS, M
 /// Nomes fixos que os apps gravam (`registrarDiag`, `telemetry_batch`); nome novo sai `other` até entrar aqui.
 const SCREEN_EVENTS: &[&str] = &[
     "acao", "activity.subagents_failed", "ai_consent.host_missing", "ai_consent.present_timeout", "ai_consent.save_failed",
-    "anexos.cache_falhou", "anexos.entrega_falhou", "anexos.miniatura_falhou", "anexos.video_proporcao_falhou",
+    "anexos.cache_falhou", "anexos.entrega_falhou", "anexos.miniatura_falhou", "anexos.video_aspect_failed",
     "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.crash_report_failed", "app.oculto", "app.pronto",
     "app.visivel", "atualizacao.pronto", "atualizacao.sw_timeout", "atualizacao.tique", "atualizacao.tique.erro",
     "atualizar.reabrir_falhou", "auto_report.read_failed", "busca.arquivo_conta", "chat.opened", "chat.replay_dropped", "chat.reset", "chat.sincronia_falhou",

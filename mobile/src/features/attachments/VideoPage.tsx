@@ -40,18 +40,16 @@ export function VideoPage(props: VideoPageProps) {
   return <VideoStream {...props} />;
 }
 
-/** Largura sobre altura como o vídeo aparece. O tamanho da faixa não serve: vídeo gravado com o celular em pé vem como
- *  1920x1080 mais uma rotação que o expo-video não informa. O quadro já sai virado. */
+/** Largura sobre altura, lida do quadro: a faixa ignora a rotação do vídeo gravado em pé. */
 async function readAspect(player: VideoPlayer, alive: () => boolean): Promise<number | null> {
   try {
     const [frame] = await player.generateThumbnailsAsync(0, { maxWidth: 160, maxHeight: 160 });
-    const size = frame?.width && frame.height ? frame : alive() ? player.videoTrack?.size : null;
-    return size?.width && size.height ? size.width / size.height : null;
+    return frame?.width && frame.height ? frame.width / frame.height : null;
   } catch (e) {
     // Fechar o visor antes do quadro libera o player no meio do pedido: não é falha.
     if (!alive()) return null;
-    const detalhe = e instanceof Error ? e.message : String(e);
-    registrarDiag({ evento: 'anexos.video_proporcao_falhou', nivel: 'aviso', tela: 'anexos', codigo: 'video_aspect_failed', detalhe: detalhe.slice(0, 300) });
+    const message = e instanceof Error ? e.message : String(e);
+    registrarDiag({ evento: 'anexos.video_aspect_failed', nivel: 'aviso', tela: 'anexos', codigo: 'video_aspect_failed', detalhe: message.slice(0, 300) });
     return null;
   }
 }
@@ -98,7 +96,7 @@ function VideoStream({ uri, headers, title, rate, onRate, actions }: VideoPagePr
     const sub = player.addListener('playingChange', (e) => apply(e.isPlaying));
     return () => sub.remove();
   }, [player, rate]);
-  // Aqui, e não no palco: entrar e sair da tela cheia remonta o palco, e o vídeo terminado tem de continuar terminado.
+  // Fora do palco, que a tela cheia remonta.
   const playback = usePlayback(player);
 
   const { full, toggle } = useFullscreen(aspect !== null && aspect > 1);
@@ -173,9 +171,9 @@ function usePlayback(player: VideoPlayer) {
   const [playing, setPlaying] = useState(() => player.playing);
   const [muted, setMuted] = useState(() => player.muted);
   const [ended, setEnded] = useState(false);
-  // Ponto pedido até o player chegar nele: a barra anda já, e dois toques seguidos somam 20 s.
+  // Ponto pedido, até o player chegar nele.
   const [sought, setSought] = useState<number | null>(null);
-  // O mesmo ponto para a conta do próximo toque, que pode chegar antes de a tela redesenhar.
+  // O próximo toque pode vir antes de redesenhar.
   const target = useRef<number | null>(null);
   useEffect(() => {
     const arrived = () => { target.current = null; setSought(null); };
@@ -429,7 +427,7 @@ function SeekBar({ position, buffered, duration, onScrub, onSeek }: {
   );
 }
 
-// No Android, área sem fundo deixa o toque passar também para os gestos do vídeo, atrás dela.
+// Sem fundo, no Android o toque vaza para o vídeo.
 const TOUCHABLE = 'rgba(0,0,0,0.01)';
 
 const styles = StyleSheet.create((theme) => ({
