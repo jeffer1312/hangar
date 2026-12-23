@@ -7,7 +7,7 @@ use hangar_core::{
     account_env::{resolve_account_path, valid_omp_profile},
     fs::without_verbatim,
 };
-use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_row_priority, row_pin};
+use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_row_priority, first_pinned, row_pin};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -732,14 +732,8 @@ fn switched_off(off: &[String], id: &str) -> bool {
 /// A primeira conta Antigravity da ordem do dono com cota lida e abaixo do limite, no valor do `config_dir`
 /// (`Some(None)` = a padrão); `None` = nenhuma posicionada pode receber a sessão.
 fn pinned_antigravity(facts: &dyn OpenFacts) -> Option<Option<String>> {
-    let (rows, now) = (facts.quotas(false), facts.now());
-    let pinned: Vec<(u32, &str)> = rows.iter().filter(|row| row["provedor"] == "antigravity" && row["estado"] == "lida")
-        .filter(|row| quota_usage(Some(row), None, now).is_some_and(|usage| usage < QUOTA_LIMIT))
-        .filter_map(|row| Some((row_pin(row)?, row["id"].as_str()?))).collect();
-    if pinned.is_empty() { return None; }
-    let off = facts.limit_switch_off()?;
-    let (_, id) = pinned.into_iter().filter(|(_, id)| !switched_off(&off, id)).min()?;
-    let dir = id.strip_prefix("antigravity:")?;
+    let (rows, off) = (facts.quotas(false), facts.limit_switch_off()?);
+    let dir = first_pinned(&rows, "antigravity", facts.now(), |id| switched_off(&off, id))?.strip_prefix("antigravity:")?;
     Some(hangar_antigravity::paths::is_account_dir(std::path::Path::new(dir)).then(|| dir.to_owned()))
 }
 

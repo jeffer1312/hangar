@@ -90,15 +90,13 @@ impl AccountOrderStore {
         accounts: Vec<String>,
     ) -> Result<AccountOrder, AccountOrderError> {
         static WRITE: Mutex<()> = Mutex::new(());
-        let prefix = match harness {
-            Harness::Claude => "claude:",
-            Harness::Codex => "codex:",
-            Harness::Antigravity => "antigravity:",
-            Harness::Kimi => return Err(AccountOrderError::Unsupported),
-        };
+        if harness == Harness::Kimi {
+            return Err(AccountOrderError::Unsupported);
+        }
+        let prefix = format!("{harness}:");
         let mut seen = BTreeSet::new();
         for id in &accounts {
-            if id.strip_prefix(prefix).is_none_or(str::is_empty) {
+            if id.strip_prefix(&prefix).is_none_or(str::is_empty) {
                 return Err(AccountOrderError::WrongProvider(id.clone()));
             }
             if !seen.insert(id) {

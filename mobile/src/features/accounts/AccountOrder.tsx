@@ -1,9 +1,9 @@
 import { useRef, useState, type ReactElement } from 'react';
 import { ActionSheetIOS, Platform, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import * as Haptics from 'expo-haptics';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { accountOrderMoves, orderedAccounts, saveAccountOrderForServer, type AccountOrderMove, type AccountOrderProvider, type Credencial, type Server } from '@hangar/core';
+import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const MOVES: AccountOrderMove[] = ['first', 'up', 'down', 'remove'];
@@ -47,7 +47,7 @@ export function AccountOrderMenu({ order, id, title, onSave, children }: {
   const run = (move: AccountOrderMove | undefined, from: typeof moves) => { const next = move && from[move]; if (next) onSave(next); };
   if (Platform.OS === 'ios') {
     return children(() => {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      haptic.light();
       ActionSheetIOS.showActionSheetWithOptions({
         title, options: [...MOVES.map((move) => label[move]), m.comum_cancelar()], cancelButtonIndex: MOVES.length,
         disabledButtonIndices: MOVES.flatMap((move, i) => moves[move] ? [] : [i]),

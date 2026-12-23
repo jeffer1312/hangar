@@ -40,6 +40,14 @@ impl Priority {
 /// A posição de uma linha de `/api/cotas` na ordem do dono (`pin`, 1 = primeira).
 pub fn row_pin(row: &Value) -> Option<u32> { row["pin"].as_u64().and_then(|position| u32::try_from(position).ok()) }
 
+/// O id da primeira conta de `provider` na ordem do dono com cota lida e abaixo do limite, fora as que `is_off` recusa.
+pub fn first_pinned<'a>(rows: &'a [Value], provider: &str, now: f64, is_off: impl Fn(&str) -> bool) -> Option<&'a str> {
+    rows.iter().filter(|row| row["provedor"] == provider && row["estado"] == "lida")
+        .filter(|row| row["janelas"].as_array().and_then(|windows| general_usage(windows, now)).is_some_and(|usage| usage < QUOTA_LIMIT))
+        .filter_map(|row| Some((row_pin(row)?, row["id"].as_str()?)))
+        .filter(|(_, id)| !is_off(id)).min().map(|(_, id)| id)
+}
+
 /// O `plano` de uma linha de `/api/cotas` (o `subscriptionType` da credencial) é o Pro.
 pub fn is_small_plan(plan: Option<&str>) -> bool { plan == Some("pro") }
 
@@ -161,6 +169,19 @@ mod tests {
         let full = row(96.0, 2.0, "max", json!(1));
         assert!(!full.is_pinned() && automatic > full, "a 95% ou mais a conta cede a vez");
         assert_eq!(Priority::from_usage(10.0).pinned_at(None), Priority::from_usage(10.0));
+    }
+
+    #[test]
+    fn the_first_pinned_account_skips_the_full_the_unread_and_the_switched_off() {
+        let row = |id: &str, provider: &str, state: &str, pct: f64, pin: Value| {
+            json!({"id": id, "provedor": provider, "estado": state, "janelas": reading(10.0, pct, Some(24.0)), "pin": pin})
+        };
+        let rows = [row("codex:/x", "codex", "lida", 10.0, json!(1)), row("claude:/full", "claude", "lida", 96.0, json!(1)),
+            row("claude:/unread", "claude", "expirada", 10.0, json!(2)), row("claude:/off", "claude", "lida", 10.0, json!(3)),
+            row("claude:/last", "claude", "lida", 10.0, json!(5)), row("claude:/next", "claude", "lida", 90.0, json!(4)),
+            row("claude:/free", "claude", "lida", 0.0, Value::Null)];
+        assert_eq!(first_pinned(&rows, "claude", NOW, |id| id == "claude:/off"), Some("claude:/next"));
+        assert_eq!(first_pinned(&rows[6..], "claude", NOW, |_| false), None);
     }
 
     #[test]

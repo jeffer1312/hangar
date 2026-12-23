@@ -619,7 +619,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   conta escolhida, inclusive a das sessões abertas por agentes, na sugestão da nova conversa e na troca ao bater o limite. Conta sem lugar
   segue a escolha automática; a de 95% ou mais cede a vez; a pedida pelo nome vence a ordem; a desligada da troca automática nunca é destino,
   nem na abertura do Codex. Mora em arquivo próprio, fora do `limit-switch.json`, e muda por
-  `/api/accounts/order` ou pelo `accounts` do MCP. As telas mandam `config_dir: "default"` quando a pessoa escolhe a conta padrão do Antigravity e a ordem abriria outra.
+  `/api/accounts/order` ou pela tool `account_order` do MCP. As telas mandam `config_dir: "default"` quando a pessoa escolhe a conta padrão do Antigravity e a ordem abriria outra.
   [Decisão](#ordem-de-contas-escolhida-pelo-dono-23122026).
 - **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%, salvo com lugar na ordem do dono.** O plano sai do
   `subscriptionType` da credencial (ou do `organizationRateLimitTier` do `.claude.json`), no campo `plano` de `/api/cotas`, e vale na mesma ordem
@@ -1576,7 +1576,7 @@ vencia no dia seguinte. O dono queria gastá-la primeiro, e toda sessão aberta 
 - Arquivo próprio porque os apps regravam o `limit-switch.json` inteiro: um app antigo apagaria a ordem.
 - As linhas de `/api/cotas` e `/api/credenciais` levam `pin`; as de `/api/codex-contas` e `/api/antigravity-contas` levam
   `suggested` na conta que a ordem abriria, para a tela de criação não repetir a regra.
-- A ordem só atua com cota lida: sem leitura, a conta posicionada é pulada, e o `accounts` do MCP devolve o nome dela em `quota_unread`.
+- A ordem só atua com cota lida: sem leitura, a conta posicionada é pulada, e a tool `account_order` do MCP devolve o nome dela em `quota_unread`.
 - O Antigravity com terminal só abre a conta padrão; a ordem dele vale para a sessão sem terminal, e na troca por limite
   só a conta padrão é considerada.
 - Mudança de comportamento: a conta Codex desligada da troca automática deixou de ser destino na abertura, mesmo com a atual esgotada.

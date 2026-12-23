@@ -1404,17 +1404,7 @@ impl Tools {
             }
         };
         let machine_id = self.account_machine(peer.as_deref());
-        let get = |path: &'static str| {
-            let peer = peer.clone();
-            async move {
-                match peer {
-                    Some(srv) => self.st.peers.call(&srv, Method::GET, path, None).await
-                        .map(|v| v.unwrap_or(Value::Null))
-                        .map_err(|e| peer_failed(&e, &srv)),
-                    None => self.ok(Method::GET, path, None).await,
-                }
-            }
-        };
+        let get = |path: &'static str| self.ok_at(peer.as_deref(), Method::GET, path, None);
         let quotas = get("/api/cotas").await.ok();
         let mut usage_by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
         if let Some(rows) = quotas.as_ref().and_then(Value::as_array) {
@@ -1505,6 +1495,15 @@ impl Tools {
         Ok(dict(out))
     }
 
+    /// `ok` nesta máquina ou em outra do dono.
+    async fn ok_at(&self, peer: Option<&str>, method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+        match peer {
+            Some(srv) => self.st.peers.call(srv, method, path, body.as_ref()).await
+                .map(|v| v.unwrap_or(Value::Null)).map_err(|e| peer_failed(&e, srv)),
+            None => self.ok(method, path, body).await,
+        }
+    }
+
     /// O id da máquina de quem são as contas, na resposta.
     fn account_machine(&self, peer: Option<&str>) -> String {
         match peer {
@@ -1524,18 +1523,9 @@ impl Tools {
             None => None,
             Some(raw) => self.resolve_peer_or_local(raw).await?,
         };
-        let call = |method: Method, path: &'static str, body: Option<Value>| {
-            let peer = peer.clone();
-            async move {
-                match peer {
-                    Some(srv) => self.st.peers.call(&srv, method, path, body.as_ref()).await
-                        .map(|v| v.unwrap_or(Value::Null))
-                        .map_err(|e| peer_failed(&e, &srv)),
-                    None => self.ok(method, path, body).await,
-                }
-            }
-        };
-        let credentials = call(Method::GET, "/api/credenciais", None).await?;
+        let call = |method: Method, path: &'static str, body: Option<Value>| self.ok_at(peer.as_deref(), method, path, body);
+        // Voltar ao automático não depende da lista de contas.
+        let credentials = if a.accounts.is_empty() { Value::Null } else { call(Method::GET, "/api/credenciais", None).await? };
         let prefix = format!("{provider}:");
         let rows: Vec<&Value> = credentials.as_array().into_iter().flatten()
             .filter(|row| row["id"].as_str().is_some_and(|id| id.starts_with(&prefix))).collect();
@@ -1549,6 +1539,7 @@ impl Tools {
             "order": chosen.iter().map(|row| &row["nome"]).collect::<Vec<_>>(),
             "automatic": chosen.is_empty(),
         });
+        if chosen.is_empty() { return Ok(dict(out)); }
         // Sem cota lida a abertura não sabe se há folga e passa para a próxima.
         let unread: Vec<&Value> = chosen.iter().filter(|row| row["cota"]["estado"] != "lida").map(|row| &row["nome"]).collect();
         if !unread.is_empty() { out["quota_unread"] = json!(unread); }

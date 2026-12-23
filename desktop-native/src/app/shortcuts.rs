@@ -243,8 +243,7 @@ struct Dragged { id: String, label: String }
 
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px_3().py(px(6.)).rounded(px(8.)).border_1().border_color(theme::border_strong()).bg(theme::raised())
-            .shadow(theme::popover_shadow()).text_sm().child(self.label.clone())
+        super::machine_order::drag_chip(self.label.clone())
     }
 }
 

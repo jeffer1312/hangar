@@ -56,22 +56,9 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         state.diag.report_with("rust.quota_sources_partial", "cotas", "quota_deadline",
             "cotas passaram do prazo; a resposta sai com o cache e a leitura segue", state.accounts.quotas_late_fields(CLIENT_DEADLINE));
     }
-    let home = state.accounts.env.home.clone();
     // Contas desligadas da troca automática: a sugestão as pula e a lista as marca (`limit_switch_off`), para as
     // telas não as escolherem no lugar de uma conta cheia. Configuração ilegível: sem sugestão e nada marcado.
-    let off: Option<Vec<String>> = match tokio::task::spawn_blocking(move || hangar_limit_switch::Store::for_home(&home).load()).await {
-        Ok(Ok(config)) => Some(config.disabled_accounts.iter().map(|id| crate::session_write::limit_switch::spent_key(id)).collect()),
-        Ok(Err(error)) => {
-            tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
-                "configuração da troca automática ilegível; sem sugestão de conta");
-            None
-        }
-        Err(error) => {
-            tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
-                "leitura da configuração da troca automática interrompida; sem sugestão de conta");
-            None
-        }
-    };
+    let off = state.accounts.switched_off_accounts().await;
     let is_off = |row: &Value, off: &[String]| row["id"].as_str().is_some_and(|id| off.contains(&crate::session_write::limit_switch::spent_key(id)));
     if suggestion_only {
         let Some(off) = off else {
@@ -592,6 +579,8 @@ impl AccountService {
                 readings.push((reading, now()));
             }
         }
+        // Antes da trava: lê o disco, e as outras leituras esperariam.
+        let pins = self.account_pins();
         let mut held = self.quotas.cache.lock().await;
         let cache = held.get_or_insert_with(|| cache::QuotaCache::load(&self.quota_path()));
         for ((id, value, signature, login_needed, contact), at) in readings {
@@ -645,7 +634,6 @@ impl AccountService {
                 "cache de cotas não gravado"
             );
         }
-        let pins = self.account_pins();
         let mut output = vec![];
         let management_paused = !cache.needs_refresh("cliproxy-management", now(), true);
         for (source, origin) in sources {
@@ -684,7 +672,7 @@ impl AccountService {
             if let Some(plan) = plan {
                 value["plano"] = json!(plan);
             }
-            if let Some(pin) = pins.get(&crate::session_write::limit_switch::spent_key(id)) {
+            if !pins.is_empty() && let Some(pin) = pins.get(&crate::session_write::limit_switch::spent_key(id)) {
                 value["pin"] = json!(pin);
             }
             output.push(value);
@@ -715,20 +703,31 @@ impl AccountService {
         }
     }
 
+    /// As contas desligadas da troca automática, pela chave de `spent_key`; `None` com a configuração ilegível.
+    async fn switched_off_accounts(&self) -> Option<Vec<String>> {
+        let home = self.env.home.clone();
+        match tokio::task::spawn_blocking(move || hangar_limit_switch::Store::for_home(&home).load()).await {
+            Ok(Ok(config)) => Some(config.disabled_accounts.iter().map(|id| crate::session_write::limit_switch::spent_key(id)).collect()),
+            Ok(Err(error)) => {
+                tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "configuração da troca automática ilegível; sem sugestão de conta");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "leitura da configuração da troca automática interrompida; sem sugestão de conta");
+                None
+            }
+        }
+    }
+
     /// Marca com `suggested` a linha (id em `id_field`) da conta que a abertura escolheria pela ordem do dono, para a
     /// tela de criar já mostrá-la. Só o cache de cota; sem conta posicionada nada muda.
     pub(crate) async fn mark_suggested(&self, provider: &str, id_field: &str, rows: &mut [Value]) {
         use crate::session_write::limit_switch::spent_key;
         let prefix = format!("{provider}:");
         if !self.account_pins().keys().any(|id| id.starts_with(&prefix)) { return; }
-        let off: Vec<String> = match hangar_limit_switch::Store::for_home(&self.env.home).load() {
-            Ok(config) => config.disabled_accounts.iter().map(|id| spent_key(id)).collect(),
-            Err(error) => {
-                tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
-                    "configuração da troca automática ilegível; sem sugestão de conta");
-                return;
-            }
-        };
+        let Some(off) = self.switched_off_accounts().await else { return };
         let quotas = match self.quotas(None, false, true).await {
             Ok(quotas) => quotas,
             Err(error) => {
@@ -736,14 +735,8 @@ impl AccountService {
                 return;
             }
         };
-        let now = now();
-        let first = quotas.as_array().into_iter().flatten()
-            .filter(|row| row["provedor"] == provider && row["estado"] == "lida")
-            .filter(|row| row["janelas"].as_array().and_then(|windows| hangar_quota_priority::general_usage(windows, now))
-                .is_some_and(|usage| usage < hangar_quota_priority::QUOTA_LIMIT))
-            .filter_map(|row| Some((hangar_quota_priority::row_pin(row)?, spent_key(row["id"].as_str()?))))
-            .filter(|(_, id)| !off.contains(id)).min();
-        let Some((_, first)) = first else { return };
+        let quotas = quotas.as_array().map(Vec::as_slice).unwrap_or_default();
+        let Some(first) = hangar_quota_priority::first_pinned(quotas, provider, now(), |id| off.contains(&spent_key(id))).map(spent_key) else { return };
         for row in rows.iter_mut().filter(|row| row[id_field].as_str().is_some_and(|id| spent_key(id) == first)) {
             row["suggested"] = json!(true);
         }

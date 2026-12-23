@@ -1,6 +1,7 @@
 //! Ordem das contas de um agente escolhida pelo dono, no cartão de contas: arrastar a linha, o menu dela e "Automático".
 //! Quem abre a sessão por ela é o servidor; daqui só sai a lista nova.
 use super::*;
+use std::rc::Rc;
 use gpui_kit::component::menu::PopupMenu;
 
 /// As contas com lugar depois de `key` ir para a posição `to` de `shown` (a lista da tela, com as `pinned` primeiras já
@@ -16,7 +17,6 @@ fn placed(shown: &[String], pinned: usize, key: &str, to: usize) -> Option<Vec<S
 }
 
 /// As contas de um agente como estão na tela: as `pinned` primeiras são as posicionadas.
-#[derive(Clone)]
 pub(super) struct AccountOrder { pub provider: &'static str, pub shown: Vec<String>, pub pinned: usize }
 
 #[derive(Clone)]
@@ -28,7 +28,7 @@ impl Render for AccountDrag {
     }
 }
 
-fn order_menu(hangar: WeakEntity<Hangar>, id: String, at: usize, order: AccountOrder) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+fn order_menu(hangar: WeakEntity<Hangar>, id: String, at: usize, order: Rc<AccountOrder>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, _, _| {
         let item = |label: &str, icon: IconName, next: Option<Vec<String>>| {
             let (hangar, provider) = (hangar.clone(), order.provider);
@@ -69,7 +69,7 @@ impl Hangar {
     }
 
     /// Linha que se arrasta sobre outra do mesmo agente, com o menu da ordem no clique direito.
-    pub(super) fn orderable_account(&self, row: AnyElement, id: &str, label: &str, at: usize, order: &AccountOrder, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn orderable_account(&self, row: AnyElement, id: &str, label: &str, at: usize, order: &Rc<AccountOrder>, cx: &mut Context<Self>) -> AnyElement {
         let group = SharedString::from(format!("usage-order-{id}"));
         let drag = AccountDrag { provider: order.provider, id: id.to_owned(), label: label.to_owned(), from: at };
         let (provider, target) = (order.provider, order.clone());

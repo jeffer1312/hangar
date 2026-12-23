@@ -308,7 +308,6 @@ impl Hangar {
             return Button::new(SharedString::from(format!("usage-proxy-{}", c.id))).ghost().w_full().h_auto().p_0().rounded(px(9.))
                 .disabled(!available).accessibility_label(aria).child(row)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if cx.has_active_drag() { return; }
                     if let (Some(owner), Some(account)) = (this.selected_target(), account.as_ref()) {
                         this.close_popups();
                         this.confirm_engine_account(owner, account.clone(), label.clone(), warn, window, cx);
@@ -415,10 +414,10 @@ impl Hangar {
                         }
 
                         let icon = usage_group_icon(group_key);
-                        let order = matches!(group_key, "claude" | "codex" | "antigravity").then(|| super::order::AccountOrder {
+                        let order = matches!(group_key, "claude" | "codex" | "antigravity").then(|| std::rc::Rc::new(super::order::AccountOrder {
                             provider: group_key, shown: items.iter().map(|c| c.id.clone()).collect(),
                             pinned: items.iter().filter(|c| c.pin.is_some()).count(),
-                        });
+                        }));
                         let rows = items.into_iter().zip(pcts).enumerate().map(|(at, (c, pct))| {
                             let proxy_credential;
                             let effective = if proxy && c.kind == "codex" {
