@@ -224,6 +224,19 @@ impl PageUi {
         }).collect()
     }
 
+    /// Os duelos já revelados, o mais novo em cima: é por aqui que o resultado reabre.
+    fn revealed_duels(&self) -> Vec<&DuelSummary> {
+        let mut duels: Vec<&DuelSummary> = self.overview.ok().and_then(|o| o.duels.as_ref()).into_iter().flatten().filter(|duel| duel.stage == Stage::Revealed).collect();
+        duels.sort_by(|a, b| b.created_ts.total_cmp(&a.created_ts));
+        duels
+    }
+
+    /// Os pedidos de um duelo numa linha, no idioma da tela quando são dos prontos.
+    fn duel_titles(&self, duel: &DuelSummary) -> String {
+        let asks = self.duel.ready_asks();
+        duel.asks.iter().map(|title| asks.iter().find(|ask| &ask.title == title).map_or_else(|| title.clone(), |ask| new::ask_title(&ask.id, &ask.title))).collect::<Vec<_>>().join(", ")
+    }
+
     pub(super) fn duel_screen(&self, server: &str) -> Screen {
         let ui = &self.duel;
         let Some(id) = &ui.open else { return match ui.view { View::New => Screen::New, View::Ranking => Screen::Ranking } };
@@ -534,7 +547,8 @@ mod tests {
     fn opening_the_page_goes_to_the_duel_that_runs_and_lists_what_waits() {
         let duels = vec![
             DuelSummary { run_id: "voto".into(), phase: RunState::Done, stage: Stage::Voting, ..Default::default() },
-            DuelSummary { run_id: "visto".into(), phase: RunState::Done, stage: Stage::Revealed, ..Default::default() },
+            DuelSummary { run_id: "visto".into(), created_ts: 1., phase: RunState::Done, stage: Stage::Revealed, ..Default::default() },
+            DuelSummary { run_id: "novo".into(), created_ts: 2., phase: RunState::Done, stage: Stage::Revealed, ..Default::default() },
             DuelSummary { run_id: "parou".into(), phase: RunState::Interrupted, stage: Stage::Creating, ..Default::default() },
         ];
         let mut page = PageUi::default();
@@ -545,6 +559,7 @@ mod tests {
         page.land("pc");
         assert_eq!((page.tab, page.duel.open.as_deref()), (Tab::Duel, Some("r1")));
         assert_eq!(page.waiting_duels("pc").iter().map(|d| d.run_id.as_str()).collect::<Vec<_>>(), ["voto", "parou"]);
+        assert_eq!(page.revealed_duels().iter().map(|d| d.run_id.as_str()).collect::<Vec<_>>(), ["novo", "visto"], "o revelado reabre pelo ranking");
     }
 
     #[test]

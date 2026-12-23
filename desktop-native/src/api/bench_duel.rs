@@ -53,6 +53,7 @@ pub enum Stage { Creating, Voting, Counted, Revealed, #[default] #[serde(other)]
 #[serde(default)]
 pub struct DuelSummary {
     #[serde(deserialize_with = "lenient")] pub run_id: String,
+    #[serde(deserialize_with = "lenient")] pub created_ts: f64,
     #[serde(deserialize_with = "lenient")] pub phase: RunState,
     #[serde(deserialize_with = "lenient")] pub stage: Stage,
     /// Os títulos dos pedidos.
@@ -248,8 +249,8 @@ mod tests {
         let read = |value| serde_json::from_value::<Overview>(value).unwrap().duels;
         assert_eq!(read(json!({"runs": []})), None);
         assert_eq!(read(json!({"runs": [], "duels": []})), Some(Vec::new()));
-        let duels = read(json!({"duels": [{"run_id": "r1", "phase": "done", "stage": "voting", "asks": ["Painel"], "voted": 2, "total": 6}, "lixo"]})).unwrap();
-        assert_eq!(duels, [DuelSummary { run_id: "r1".into(), phase: super::RunState::Done, stage: Stage::Voting, asks: vec!["Painel".into()], voted: 2, total: 6 }]);
+        let duels = read(json!({"duels": [{"run_id": "r1", "created_ts": 5, "phase": "done", "stage": "voting", "asks": ["Painel"], "voted": 2, "total": 6}, "lixo"]})).unwrap();
+        assert_eq!(duels, [DuelSummary { run_id: "r1".into(), created_ts: 5., phase: super::RunState::Done, stage: Stage::Voting, asks: vec!["Painel".into()], voted: 2, total: 6 }]);
     }
 
     #[test]

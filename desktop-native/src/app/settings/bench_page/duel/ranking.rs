@@ -2,7 +2,7 @@
 use super::*;
 use super::super::agents::harness_label;
 use super::super::new_run::effort_label;
-use super::super::result::short_name;
+use super::super::result::{short_name, when_at};
 use crate::api::bench_duel::RankRow;
 
 /// O nome na linha: o esforço só vem do servidor quando é ele que separa duas linhas do mesmo modelo.
@@ -44,7 +44,7 @@ impl Hangar {
             }.into_any_element();
         };
         let warning = left_out(ranking).map(|text| div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Warning, text)));
-        if ranking.rows.is_empty() { return top.children(warning).child(div().mt(px(16.)).child(note(tr("bench_duel_ranking_empty")))).into_any_element(); }
+        if ranking.rows.is_empty() { return top.children(warning).child(div().mt(px(16.)).child(note(tr("bench_duel_ranking_empty")))).children(self.duels_revealed(cx)).into_any_element(); }
         let rows = ranking.rows.iter().enumerate().map(|(ix, row)| {
             let first = row.position == 1;
             div().flex().items_center().gap(px(16.)).px(px(18.)).py(px(14.)).when(ix > 0, |el| el.border_t_1().border_color(theme::border()))
@@ -58,7 +58,22 @@ impl Hangar {
                     .child(div().min_w_0().truncate().text_size(px(13.)).text_color(theme::muted()).child(format!("· {}", counted(row.duels as usize, "bench_duel_count_one", "bench_duel_count_many")))))
         }).collect::<Vec<_>>();
         top.children(warning).child(bench_card().mt(px(12.)).overflow_hidden().children(rows))
-            .child(div().mt(px(8.)).text_size(px(12.5)).text_color(theme::faint()).whitespace_normal().child(tr("bench_duel_ranking_note"))).into_any_element()
+            .child(div().mt(px(8.)).text_size(px(12.5)).text_color(theme::faint()).whitespace_normal().child(tr("bench_duel_ranking_note")))
+            .children(self.duels_revealed(cx)).into_any_element()
+    }
+
+    /// Os duelos que entram na conta, para rever o resultado ou votar de novo.
+    fn duels_revealed(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let bench = &self.settings_ui.bench;
+        let rows: Vec<Div> = bench.revealed_duels().into_iter().enumerate().map(|(ix, duel)| {
+            let id = duel.run_id.clone();
+            div().flex().items_center().gap(px(16.)).px(px(18.)).py(px(12.)).when(ix > 0, |el| el.border_t_1().border_color(theme::border()))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(theme::text()).child(bench.duel_titles(duel)))
+                .child(div().flex_shrink_0().text_size(px(13.)).text_color(theme::muted()).child(when_at(duel.created_ts)))
+                .child(Button::new(SharedString::from(format!("bench-duel-reopen-{id}"))).label(tr("bench_duel_open"))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.settings_ui.bench.open_duel(Some(id.clone())); cx.notify(); })))
+        }).collect();
+        (!rows.is_empty()).then(|| div().mt(px(28.)).flex().flex_col().gap(px(12.)).child(section(tr("bench_duel_past"), None)).child(bench_card().overflow_hidden().children(rows)))
     }
 }
 

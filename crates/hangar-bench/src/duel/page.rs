@@ -53,6 +53,11 @@ impl PageError {
     }
 }
 
+/// Se o registro ainda espera a página, que só existe na cópia. Bloqueia.
+pub(crate) fn waits(exec_dir: &Path) -> bool {
+    record::read_run_value(&exec_dir.join("record.json")).is_ok_and(|saved| saved["pending_status"].is_string())
+}
+
 /// A página de quem foi registrado com a sessão sem fechar: ela fechou, e a cópia não muda mais. Registro que não espera
 /// página fica como está. Bloqueia.
 ///
@@ -226,7 +231,13 @@ mod tests {
 
         std::fs::write(&path, pending.to_string()).unwrap();
         std::fs::write(copy.join(PAGE), "<!doctype html><p>oi</p>").unwrap();
+        // Uma pasta no lugar do arquivo faz a gravação falhar em qualquer sistema.
+        std::fs::create_dir_all(exec_dir.join(PAGE_FILE).join("ocupada")).unwrap();
+        assert!(collect_late(&copy, &exec_dir).is_err());
+        assert!(waits(&exec_dir), "a falha ao guardar não tira a página da espera");
+        std::fs::remove_dir_all(exec_dir.join(PAGE_FILE)).unwrap();
         collect_late(&copy, &exec_dir).unwrap();
+        assert!(!waits(&exec_dir));
         let saved = record::read_run_value(&path).unwrap();
         assert_eq!((&saved["status"], &saved["invalid_reason"], &saved["artifact"]["file"]), (&json!("timeout"), &json!(null), &json!(PAGE_FILE)));
         std::fs::remove_file(copy.join(PAGE)).unwrap();

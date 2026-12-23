@@ -317,7 +317,9 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
     for exec in plan_execs(plan) {
         let recorded = summary.recorded.contains(&exec.id);
         let unclosed = summary.unclosed.get(&exec.id);
-        if recorded && unclosed.is_none() {
+        // A página que não deu para guardar com a sessão já fechada ficou na cópia, à espera de outra tentativa.
+        let page_waits = recorded && plan.duel.is_some() && page::waits(&plan.paths.exec_dir(&exec.id));
+        if recorded && unclosed.is_none() && !page_waits {
             continue;
         }
         let mut names = BTreeSet::new();
@@ -346,14 +348,16 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
         if !recorded && !all_closed {
             out.blocked.insert(exec.id.clone());
         }
+        let mut keep = plan.keep_copies;
         if recorded
             && all_closed
             && let Err(error) = collect_late(plan, &exec.id).await
         {
             emit("failed", &exec.id, json!({"phase": "page", "error": error}));
+            keep = true;
         }
         // A execução registrada tinha guardado a cópia só porque a sessão podia seguir mexendo nela.
-        if recorded && all_closed && !plan.keep_copies {
+        if recorded && all_closed && !keep {
             let work = plan.paths.work_dir(&exec.id);
             if let Err(error) = copy::remove_entry(&work) {
                 eprintln!("hangar-server bench: {}: a cópia {} não saiu: {error}", exec.id, work.display());
@@ -560,13 +564,16 @@ where
         shared.live().remove(&name);
         // A execução tinha guardado a pasta só porque a sessão podia seguir mexendo nela.
         let returned = locked(&shared.returned).contains(&exec);
+        let mut keep = plan.keep_copies;
         if !returned
             && let Err(error) = collect_late(&plan, &exec).await
         {
             shared.events.emit("failed", &exec, json!({"phase": "page", "error": error}));
+            // A página só existe na cópia: retomar a rodada tenta de novo.
+            keep = true;
         }
         let mut dirs = Vec::new();
-        if locked(&shared.unconfirmed).contains(&name) && (returned || !plan.keep_copies) {
+        if locked(&shared.unconfirmed).contains(&name) && (returned || !keep) {
             dirs.push(plan.paths.work_dir(&exec));
         }
         if returned {

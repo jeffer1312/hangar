@@ -17665,6 +17665,7 @@
   "native_bench_duel_ranking_sub": "Adds up the votes from all your duels. It does not count toward comparison scores, which come from the tests.",
   "native_bench_duel_ranking_note": "The percentage is how often you preferred its page; a tie counts as half.",
   "native_bench_duel_ranking_empty": "The ranking shows up after you vote on a duel and reveal the names.",
+  "native_bench_duel_past": "Duels you have voted on",
   "native_bench_duel_unreadable_one": "{count} duel was left out: the server could not read its votes.",
   "native_bench_duel_unreadable_many": "{count} duels were left out: the server could not read their votes.",
   "native_bench_duel_count_one": "{count} duel",

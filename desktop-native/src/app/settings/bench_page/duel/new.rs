@@ -162,9 +162,8 @@ impl Hangar {
     /// Os duelos que esperam a pessoa, no alto da tela: votar no resto ou retomar o que parou.
     fn duels_waiting(&self, server: &str, cx: &mut Context<Self>) -> Option<Div> {
         let bench = &self.settings_ui.bench;
-        let asks = bench.duel.ready_asks();
         let cards: Vec<Div> = bench.waiting_duels(server).into_iter().map(|duel| {
-            let titles = duel.asks.iter().map(|title| asks.iter().find(|ask| &ask.title == title).map_or_else(|| title.clone(), |ask| ask_title(&ask.id, &ask.title))).collect::<Vec<_>>().join(", ");
+            let titles = bench.duel_titles(duel);
             let (title, text, button) = match duel.stage {
                 Stage::Voting => ("bench_duel_votes_left", Some("bench_duel_names_later"), if duel.voted == 0 { "bench_duel_vote_now" } else { "bench_duel_vote_more" }),
                 Stage::Counted => ("bench_duel_votes_in", Some("bench_duel_votes_in_sub"), "bench_duel_see"),

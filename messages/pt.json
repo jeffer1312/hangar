@@ -17665,6 +17665,7 @@
   "native_bench_duel_ranking_sub": "Soma os votos de todos os seus duelos. Não entra na nota das comparações, que vem dos testes.",
   "native_bench_duel_ranking_note": "A porcentagem é quantas vezes você preferiu a página dele; empate vale meio.",
   "native_bench_duel_ranking_empty": "O ranking aparece depois que você votar em um duelo e revelar os nomes.",
+  "native_bench_duel_past": "Duelos que você já votou",
   "native_bench_duel_unreadable_one": "{count} duelo ficou de fora: o servidor não conseguiu ler os votos dele.",
   "native_bench_duel_unreadable_many": "{count} duelos ficaram de fora: o servidor não conseguiu ler os votos deles.",
   "native_bench_duel_count_one": "{count} duelo",
