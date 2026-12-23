@@ -134,7 +134,7 @@ function initTiles() {
     const { tx, ty, scale } = measure(slot, bounds);
     // encaixada ou com a página mudando de tamanho, anda junto com o lugar; a mola fica só para a chegada
     if ((resized || tile.scene.mode.docked) && tile.slot === slot) { tile.x += tx - tile.tx; tile.y += ty - tile.ty; }
-    const waiting = slot.closest('[data-in]:not(.in)');
+    const waiting = slot.closest('.js [data-in]:not(.in)');
     Object.assign(tile, { slot, tx, ty, tr: Number(slot.dataset.r) || 0, ts: waiting ? 0 : scale });
   }
 

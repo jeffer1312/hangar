@@ -281,6 +281,7 @@ main>.stack{padding-top:clamp(60px,8vw,120px)}
 .b-half{grid-column:auto}
 .b-live{display:flex;align-items:center;padding:0 14px;box-shadow:inset 0 0 0 2px #5968ee;font-size:clamp(12px,1.15vw,17px)}
 .b-type{overflow:hidden;white-space:nowrap;width:calc(var(--n)*1ch);font-family:var(--mono);border-right:2px solid #5968ee}
+@media (prefers-reduced-motion:no-preference){.js .b-type{width:0}}
 .in-view .b-type{animation:type 5s steps(var(--n)) infinite}
 @keyframes type{0%,14%{width:0}48%,92%{width:calc(var(--n)*1ch)}100%{width:0}}
 .b-btn{height:clamp(28px,3.4vw,50px);width:44%;background:#15161a}
