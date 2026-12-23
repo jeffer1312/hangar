@@ -171,7 +171,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Answer, Choice, HideChildren, Step};
 
     const EMPTY: Choice = Choice { enabled: false, stamp: 0 };
     const NOW: i64 = 250;
