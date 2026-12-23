@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use std::os::unix::fs::MetadataExt;
 
-use crate::{Listener, Outside, ProcessInfo, Scan, is_devtools, reachable_locally, sorted};
+use crate::{Listener, Outside, ProcessInfo, Scan, environ_var, is_devtools, reachable_locally, sorted};
 
 const LISTEN: u8 = 0x0A;
 
@@ -79,13 +79,6 @@ pub(crate) fn process_info(pid: u32) -> ProcessInfo {
         devtools: is_devtools(cmdline.split(|b| *b == 0).map(String::from_utf8_lossy)),
         process: comm(pid),
     }
-}
-
-fn environ_var(environ: &[u8], name: &[u8]) -> Option<String> {
-    environ.split(|b| *b == 0)
-        .find_map(|item| item.strip_prefix(name)?.strip_prefix(b"="))
-        .filter(|value| !value.is_empty())
-        .map(|value| String::from_utf8_lossy(value).into_owned())
 }
 
 fn socket_inode(fd: &std::path::Path) -> Option<u64> {
@@ -251,14 +244,6 @@ mod tests {
         assert_eq!(found.outside.iter().map(|o| (o.port, o.inode, o.addr)).collect::<Vec<_>>(),
             vec![(5432, Some(26903), IpAddr::from(Ipv6Addr::UNSPECIFIED)), (7331, Some(18355), IpAddr::from(Ipv6Addr::LOCALHOST)),
                 (8317, Some(10673), IpAddr::from(Ipv4Addr::LOCALHOST))]);
-    }
-
-    #[test]
-    fn the_session_key_is_read_whole_and_only_by_its_exact_name() {
-        let environ = b"HOME=/h\0CP_SESSION_KEY_OLD=x\0CP_SESSION_KEY=abc=d\0PATH=/bin\0";
-        assert_eq!(environ_var(environ, b"CP_SESSION_KEY").as_deref(), Some("abc=d"));
-        assert_eq!(environ_var(b"CP_SESSION_KEY=\0", b"CP_SESSION_KEY"), None);
-        assert_eq!(environ_var(b"", b"CP_SESSION_KEY"), None);
     }
 
     #[test]

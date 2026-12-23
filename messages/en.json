@@ -7890,7 +7890,7 @@
   "ports_stop_server_desc": "The process and its group are asked to exit; whatever is still running after 3 seconds is killed.",
   "ports_stop_err_not_found": "This port no longer belongs to the session.",
   "ports_stop_err_shared": "What listens on this port is the agent itself, the session's terminal or Hangar; stop it there.",
-  "ports_stop_err_unsupported": "Stopping a server only works when the session's machine runs Linux.",
+  "ports_stop_err_unsupported": "Stopping a server only works when the session's machine runs Linux or macOS.",
   "ports_stop_err_failed": "Couldn't stop the server: {error}",
   "native_settings_page_accounts": "Accounts and providers",
   "native_settings_page_vault": "Vault",

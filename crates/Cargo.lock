@@ -2767,6 +2767,7 @@ name = "hangar-session-ports"
 version = "0.1.0"
 dependencies = [
  "hangar-api",
+ "libc",
  "serde_json",
  "tracing",
  "windows-sys 0.61.2",
