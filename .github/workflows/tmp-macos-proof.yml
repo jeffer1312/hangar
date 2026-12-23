@@ -1,0 +1,22 @@
+name: Prova macOS (temporário)
+on:
+  push:
+    branches: [fix/macos-server-tests]
+jobs:
+  server:
+    uses: ./.github/workflows/server-jobs.yml
+    secrets: inherit
+    permissions:
+      contents: write
+      actions: write
+    with:
+      branch: ${{ github.ref_name }}
+      ref: ${{ github.sha }}
+      sistemas: >-
+        [
+          {"os": "macos-latest", "platform": "macos-aarch64", "exe": "", "target": "", "zigbuild": false,
+           "dir": "target", "experimental": false},
+          {"os": "macos-15-intel", "platform": "macos-x86_64", "exe": "", "target": "", "zigbuild": false,
+           "dir": "target", "experimental": false}
+        ]
+      cache_release: "[]"
