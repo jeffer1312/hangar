@@ -386,8 +386,9 @@ suíte nem nota: não entra em `overview.runs`, em placar, em veredito nem em es
 - A cópia nasce vazia: só o repositório novo com o commit base.
 - A página vale também de quem parou no meio (`timeout`, `asked`, `agent_error`, `account_limit`). Ela é copiada para
   `exec/<exec>/page.html` depois de a sessão fechar: arquivo comum (atalho e pasta não servem), até 5 MiB, em UTF-8 e
-  com cara de HTML. Sessão que não fechou com certeza fica para o fim da rodada, que tenta a página de novo; se
-  o disco recusar, a cópia fica e o Continuar tenta outra vez.
+  com cara de HTML. Sessão que não fechou com certeza fica para o fim da rodada, que tenta a página de novo. Se
+  o disco recusar a gravação, a cópia fica, o duelo para como `interrupted` e o Continuar tenta outra vez.
+- Conta no limite com a sessão sem fechar grava o registro com `pending_status: "account_limit"`, e o fim da rodada procura a página.
 - Conta no limite **sem** página: a execução volta para a fila sem registro e o agente pausa já na primeira vez (não na
   segunda falha, como na rodada de testes); o dono tenta de novo ou segue sem ele.
 

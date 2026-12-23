@@ -196,6 +196,29 @@ fn missing_count(root: &Path, run_id: &str, dropped: &[String]) -> Result<usize,
     Ok(view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).count())
 }
 
+/// Páginas prontas que só existem na cópia: a sessão já fechou e a gravação falhou. A de sessão ainda aberta não conta,
+/// porque Continuar não a fecharia.
+fn unsaved_pages(root: &Path, run_id: &str, dropped: &[String]) -> Result<usize, String> {
+    let run = view::read_run(root, run_id)?;
+    if !record::is_duel(&run) {
+        return Ok(0);
+    }
+    let dir = view::run_dir(root, run_id);
+    let events = record::read_events(&dir.join("events.jsonl")).map_err(|error| format!("events.jsonl: {error}"))?;
+    let waits = |id: &str| events.recorded.contains(id) && !events.unclosed.contains_key(id) && crate::duel::page::waits(&dir.join("exec").join(id));
+    Ok(view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && waits(&exec.id)).count())
+}
+
+/// Por que a rodada ainda não terminou; nulo quando não falta nada.
+fn left_to_do(root: &Path, run_id: &str, paused: &[Paused], dropped: &[String]) -> Result<Option<String>, String> {
+    let missing = missing_count(root, run_id, dropped)?;
+    if missing > 0 {
+        return Ok(Some(unfinished_reason(root, run_id, paused, missing)));
+    }
+    let pages = unsaved_pages(root, run_id, dropped)?;
+    Ok((pages > 0).then(|| format!("{pages} página(s) pronta(s) não puderam ser guardadas no disco; Continuar tenta de novo")))
+}
+
 /// O nome do competidor no `run.json`; sem ele, o id.
 fn competitor_name(run: &Value, id: &str) -> String {
     let found = run["competitors"].as_array().into_iter().flatten().find(|competitor| competitor["id"] == id);
@@ -954,16 +977,16 @@ impl Service {
             if boots {
                 return save(&state);
             }
-            let missing = missing_count(&self.root, run_id, &state.dropped).map_err(ServiceError::Io)?;
-            if missing == 0 {
+            let left = left_to_do(&self.root, run_id, &state.paused, &state.dropped).map_err(ServiceError::Io)?;
+            let Some(reason) = left else {
                 (state.state, state.error, state.capped) = (Phase::Done, None, false);
                 save(&state)?;
                 let end = self.ended(run_id, Phase::Done, None).await;
                 self.publish(Some(end)).await;
                 return Ok(());
-            }
+            };
             if state.state == Phase::Interrupted && !state.capped {
-                state.error = Some(unfinished_reason(&self.root, run_id, &state.paused, missing));
+                state.error = Some(reason);
             }
             save(&state)?;
             self.publish(None).await;
@@ -1177,7 +1200,7 @@ impl Service {
             Err(error) => (Phase::Interrupted, Some(format!("events.jsonl: {error}")), None),
             Ok(summary) => {
                 let left_open = unclosed_text(&self.root, &run_id, &summary.left_open);
-                let missing = missing_count(&self.root, &run_id, &control.board().dropped);
+                let left = left_to_do(&self.root, &run_id, &summary.paused, &control.board().dropped);
                 if summary.interrupted && stopped {
                     (Phase::Stopped, left_open, None)
                 } else if summary.interrupted {
@@ -1186,11 +1209,11 @@ impl Service {
                     // As que estavam abertas na parada terminaram depois dela, e o gasto delas também entra no que Continuar aceita.
                     let stop = cap_of(plan.clone(), self.pricing(), Vec::new())().await.unwrap_or(stop);
                     (Phase::Interrupted, Some([Some(stop.reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), stop.accepts)
-                } else if missing == Ok(0) {
-                    (Phase::Done, left_open, None)
                 } else {
-                    let reason = missing.map_or_else(|error| error, |missing| unfinished_reason(&self.root, &run_id, &summary.paused, missing));
-                    (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), None)
+                    match left {
+                        Ok(None) => (Phase::Done, left_open, None),
+                        Ok(Some(reason)) | Err(reason) => (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), None),
+                    }
                 }
             }
         };

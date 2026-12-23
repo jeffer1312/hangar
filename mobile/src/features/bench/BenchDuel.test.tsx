@@ -305,6 +305,16 @@ it('duelo interrompido diz o motivo e não procura tarefas de conjunto nenhum', 
   expect(sent.some((x) => x.path.startsWith('/api/bench/suites/'))).toBe(false);
 });
 
+it('duelo continuado no computador deixa de dizer que parou', async () => {
+  const at = (phase: string) => json({ ...duel(), phase, stage: 'creating', matches: [] });
+  override[`GET ${DUEL}`] = at('interrupted');
+  await openDuel();
+  await until(() => expect(text()).toContain(m.bench_mobile_duel_halted()));
+  override[`GET ${DUEL}`] = at('running');
+  await feed({ active: run() as unknown as BenchEvent['active'] });
+  await until(() => expect(text()).not.toContain(m.bench_mobile_duel_halted()));
+});
+
 it('voto dado noutro aparelho relê a lista, e não as tarefas do conjunto', async () => {
   const cases = '/api/bench/suites/cases';
   override[OVERVIEW] = json({ active: null, runs: [run({ run_id: 'r1', kind: undefined, state: 'done', suite_path: '/suites/toy' })], suites: [], duels: [brief()] });

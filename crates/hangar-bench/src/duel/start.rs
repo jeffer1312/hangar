@@ -276,7 +276,7 @@ mod tests {
         }
         assert!(late.no_copies(&run_id));
 
-        let stuck = bed(["page"; 4]);
+        let stuck = bed(["page", "page", "page", "page_limit"]);
         stuck.driver.kill_unconfirmed.store(true, Ordering::SeqCst);
         let service = stuck.service();
         let run_id = service.start_duel(request("r", &["duel-sales"])).await.unwrap();
@@ -285,6 +285,43 @@ mod tests {
         let record = stuck.record(&run_id, "duel-sales__a").unwrap();
         assert_eq!((&record["status"], &record["invalid_reason"]), (&json!("page_error"), &json!("session_not_closed")));
         assert!(!stuck.page(&run_id, "duel-sales__a"));
+        let limited = stuck.record(&run_id, "duel-sales__d").unwrap();
+        assert_eq!((&limited["invalid_reason"], &limited["pending_status"]), (&json!("session_not_closed"), &json!("account_limit")), "o limite não descarta a página");
+    }
+
+    /// A página que o disco recusou segura o fim do duelo, e Continuar a recolhe da cópia.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_the_disk_refused_keeps_the_duel_open_until_continue_saves_it() {
+        let bed = bed(["page", "page", "page", "limit"]);
+        let service = bed.service();
+        let run_id = service.start_duel(request("r", &["duel-sales"])).await.unwrap();
+        let first = finished(&service, &run_id, Phase::Interrupted).await;
+
+        let exec = view::run_dir(&bed.root(), &run_id).join("exec").join("duel-sales__a");
+        let mut record = bed.record(&run_id, "duel-sales__a").unwrap();
+        record.as_object_mut().unwrap().remove("artifact");
+        (record["status"], record["invalid_reason"], record["pending_status"]) = (json!("page_error"), json!("session_not_closed"), json!("ok"));
+        std::fs::write(exec.join("record.json"), record.to_string()).unwrap();
+        let copy = bed.dir.path().join("work").join(&run_id).join("duel-sales__a").join("agent");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::rename(exec.join(PAGE_FILE), copy.join("index.html")).unwrap();
+        std::fs::create_dir_all(exec.join(PAGE_FILE).join("ocupada")).unwrap();
+
+        service.drop_competitor(&run_id, "d").await.unwrap();
+        let waiting = service.overview()["interrupted"].clone();
+        assert!(waiting["error"].as_str().is_some_and(|error| error.contains("1 página") && !error.contains("Agente")), "{waiting}");
+
+        service.resume(&run_id, None).await.unwrap();
+        let mut feed = service.subscribe();
+        let again = |feed: &Feed| feed.finished.as_ref().is_some_and(|end| end.run_id == run_id && end.serial > first.serial);
+        let end = tokio::time::timeout(LIMIT, feed.wait_for(again)).await.expect("a retomada terminou").unwrap().finished.clone().unwrap();
+        assert_eq!(end.state, Phase::Interrupted, "o disco ainda recusa");
+
+        std::fs::remove_dir_all(exec.join(PAGE_FILE)).unwrap();
+        service.resume(&run_id, None).await.unwrap();
+        finished(&service, &run_id, Phase::Done).await;
+        assert!(bed.page(&run_id, "duel-sales__a") && bed.no_copies(&run_id));
+        assert_eq!(bed.opens("a"), 1, "a página não é refeita");
     }
 
     /// O `request_id` é de um tipo de rodada só, e a rodada gravada antes do campo `kind` continua sendo de testes.

@@ -51,8 +51,10 @@ export function BenchDuelView({ server, runId }: { server: Server; runId: string
   const reread = useRef(0);
   if (!step.busy && told > (acted?.revision ?? 0)) reread.current = told;
   const ended = feed?.finished?.run_id === runId ? feed.finished.state : '';
+  // Continuar no computador só muda a rodada ativa.
+  const working = feed?.active?.run_id === runId ? feed.active.state : '';
   const [load, reload] = useLoad<BenchDuel>(() => getBenchDuel(server, runId), `${server.id}|${server.baseUrl}|${runId}`,
-    { refresh: `${reread.current}|${ended}|${stale ? 'stale' : 'live'}`, failure: (e) => benchDuelFailure(e).text });
+    { refresh: `${reread.current}|${working}|${ended}|${stale ? 'stale' : 'live'}`, failure: (e) => benchDuelFailure(e).text });
   const [marked, setMarked] = useState<Shown | null>(null);
   useEffect(() => {
     if (!marked?.choice) return;

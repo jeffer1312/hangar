@@ -353,6 +353,7 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
             && all_closed
             && let Err(error) = collect_late(plan, &exec.id).await
         {
+            eprintln!("hangar-server bench: {}: a página não foi guardada: {error}", exec.id);
             emit("failed", &exec.id, json!({"phase": "page", "error": error}));
             keep = true;
         }
@@ -568,6 +569,7 @@ where
         if !returned
             && let Err(error) = collect_late(&plan, &exec).await
         {
+            eprintln!("hangar-server bench: {exec}: a página não foi guardada: {error}");
             shared.events.emit("failed", &exec, json!({"phase": "page", "error": error}));
             // A página só existe na cópia: retomar a rodada tenta de novo.
             keep = true;
@@ -992,7 +994,10 @@ impl<D: Driver> ExecRun<'_, D> {
                 self.record.artifact = Some(artifact);
             }
             Err(error) => {
-                if let AgentEnd::Limited(reset) = end {
+                // Com a sessão sem fechar ainda não se sabe se há página: o fim da rodada olha a cópia.
+                if let AgentEnd::Limited(reset) = end
+                    && !matches!(error, PageError::Unclosed)
+                {
                     self.emit("failed", json!({"phase": "page", "error": error.to_string()}));
                     let reset = reset.map_or_else(String::new, |reset| format!("; renova: {reset}"));
                     self.not_started = Some(NotStarted { reason: format!("a conta chegou ao limite de uso{reset}"), limited: true });

@@ -23,7 +23,7 @@ const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'un
 pub(crate) enum PageError {
     #[error("o agente não deixou um {} na raiz da pasta", PAGE)]
     Missing,
-    #[error("{} não é um arquivo comum (é uma pasta ou um atalho)", PAGE)]
+    #[error("{} não é um arquivo comum que se possa ler", PAGE)]
     NotFile,
     #[error("{} passa de {} MiB", PAGE, MAX_BYTES / 1024 / 1024)]
     TooLarge,
@@ -125,7 +125,12 @@ fn open_regular(path: &Path) -> Result<File, PageError> {
     if !listed.is_file() {
         return Err(PageError::NotFile);
     }
-    let file = File::open(path).map_err(|source| io_error(path, source))?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        // Foi o agente que tirou a leitura: tentar de novo daria no mesmo e prenderia o duelo.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Err(PageError::NotFile),
+        Err(source) => return Err(io_error(path, source).into()),
+    };
     let opened = file.metadata().map_err(|source| io_error(path, source))?;
     if !opened.is_file() || !same_entry(&listed, &opened) {
         return Err(PageError::NotFile);

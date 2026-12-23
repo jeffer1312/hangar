@@ -118,6 +118,8 @@ describe('página', () => {
     expect(benchDuelShot(server, 'r1', 'pg-1').uri).toBe('http://casa:8765/api/bench/duels/r1/pages/pg-1/shot?width=1280&top=1');
     reply = json({ detail: { code: 'bench_not_found', msg: 'a página não está mais no disco', params: {} } }, 404);
     await expect(fetchBenchDuelPage(server, 'r1', 'pg-1')).rejects.toMatchObject({ status: 404, code: 'bench_not_found' });
+    reply = () => { throw new TypeError('Network request failed'); };
+    await expect(fetchBenchDuelPage(server, 'r1', 'pg-1')).rejects.toThrow(m.chat_historico_sem_resposta());
   });
 
   it('a imagem que falhou diz se adianta tentar de novo', async () => {

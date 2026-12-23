@@ -100,7 +100,13 @@ export const getBenchDuelRanking = (server: Server) => apiFetchForServer<unknown
 
 /** O HTML de uma página, buscado fora dela: o token vai no cabeçalho deste pedido e nunca chega a quem a desenha. */
 export async function fetchBenchDuelPage(server: Server, runId: string, pageId: string): Promise<string> {
-  const res = await fetch(baseOf(server) + path(runId, 'pages', pageId), { headers: fileAuthHeader(server), signal: AbortSignal.timeout(SLOW_MS) });
+  let res: Response;
+  try {
+    res = await fetch(baseOf(server) + path(runId, 'pages', pageId), { headers: fileAuthHeader(server), signal: AbortSignal.timeout(SLOW_MS) });
+  } catch (cause) {
+    // O texto do sistema para rede e prazo sai em inglês.
+    throw new Error(m.chat_historico_sem_resposta(), { cause });
+  }
   if (!res.ok) throw await failureWithCode(res);
   return res.text();
 }
