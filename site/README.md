@@ -44,10 +44,26 @@ Não troque o `deploy.sh` por wrangler na raiz: ela é workspace npm e o wrangle
 Tudo em `/assets/media/` (vídeos, capas, imagens, `og.png`) sai `immutable` por um ano
 (`site/static/_headers`). Arquivo trocado precisa de nome novo.
 
-`site.css` e `site.js` ganham o hash do conteúdo no nome no build (`asset_name`, em `build.py`) e saem
-`immutable` pela regra `/assets/site.*`; o HTML é revalidado a cada visita. Arquivo novo em `/assets/` fora
-de `media/` precisa do mesmo tratamento. Endereço que não existe cai no `static/404.html` (sem ele o Pages
+`site.css`, `site.js` e `motion.js` ganham o hash do conteúdo no nome no build (`asset_name`, em `build.py`) e saem
+`immutable` pelas regras `/assets/site.*` e `/assets/motion.*`; o HTML é revalidado a cada visita. Arquivo novo em
+`/assets/` fora de `media/` precisa do mesmo tratamento. Endereço que não existe cai no `static/404.html` (sem ele o Pages
 responderia com o `index.html` e status 200, e um CSS apagado viraria HTML guardado como imutável).
+
+## Movimento
+
+`src/motion.js` cuida das cenas e do que reage ao mouse; `src/site.js`, do que a página precisa para funcionar (sistema do
+visitante, instalação, vídeos, tutoriais). Se o `motion.js` não chegar em 4 s, o `<script>` do `<head>` tira a classe `js`
+e tudo aparece parado.
+
+- **Peças:** há uma por agente (`data-tiles`) e ela atravessa a página. Cada `[data-scene]` marca com
+  `<i class="slot" data-slot="<agente>">` onde a peça fica, e o `data-mode` diz como ela chega: `float` flutua (o padrão),
+  `drop` cai e quica, `dock` encaixa. Agente novo entra em `AGENTS` e `COMMANDS` (`src/strings.py`), no topo e no fecho de
+  `src/page.html` e na lista de lugares do topo em `src/site.css` (`.hero [data-slot=…]`).
+- **Cenas presas** (topo, dez sessões e máquinas): precisam caber inteiras na tela. Ao mexer nelas, confira em 1339x528,
+  390x664 e 375x553. Abaixo de 440 px de altura (520 px em tela estreita) o `site.css` solta as duas últimas, que rolam como
+  texto.
+- **Vídeos em `[data-solo]`:** toca um por vez, e nenhum durante a rolagem. Vídeo inclinado em 3D derruba os quadros.
+- **Reduzir movimento:** nada prende nem se mexe, e tudo já nasce visível.
 
 ## Tutoriais que os apps abrem
 
@@ -88,6 +104,9 @@ site/tools/record/enc.sh <cena> <lang>
   `HANGAR_RECORD_SIZE`, `HANGAR_RECORD_POS`, `HANGAR_NATIVE_BIN` (padrão: `hangar-native` no
   `PATH`) e `HANGAR_RECORD_OUT` mudam tamanho, posição, binário e pasta de saída.
 
+Os tempos de `agents`, `ask`, do vídeo do celular e de `news-whatsapp` estão escritos no `src/motion.js` (`initHero`, `initFan` e
+`initDraftVideo`): regravou um deles, confira lá.
+
 Animações das novidades (`media/news-*.mp4`): build de debug do nativo, aberto com
 `HANGAR_NATIVE_PREVIEW=<nome da animação>` na mesma configuração isolada do `launch.sh`, gravando só o quadro
 da animação com o `wf-recorder` e cortando um ciclo dela (o `CYCLE` de `desktop-native/src/news/<módulo>.rs`).
@@ -95,7 +114,11 @@ da animação com o `wf-recorder` e cortando um ciclo dela (o `CYCLE` de `deskto
 Cena do celular (`media/phone-approve-v2.mp4`, cena `phone` do `live.py`, que manda a pergunta como `ask_question` para abrir a folha "Precisa de você"): APK no emulador sem janela, entrando por "Endereço e token" em
 `http://127.0.0.1:47123` (com `adb reverse tcp:47123 tcp:47123`) e o token do fixture,
 gravada com `adb shell screenrecord`. Dados do app limpos (`pm clear`) e `live.py` reiniciado antes de cada
-gravação, senão a conversa sai com as respostas da gravação anterior.
+gravação, senão a conversa sai com as respostas da gravação anterior. `phone-ask.webp` e `phone-done.webp` são quadros
+desse vídeo, um par por idioma: regravou, tire de novo.
+
+`media/hangar-night.webp` é a foto do hangar sem os estandartes e com o céu transparente; o original
+(`hero-hangar-v2.webp`) está no histórico do git.
 
 ## Relatórios de falha (`worker/`)
 

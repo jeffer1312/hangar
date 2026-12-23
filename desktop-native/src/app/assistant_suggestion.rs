@@ -129,9 +129,11 @@ pub(super) fn quick_body(prompt: &str, launch: &Launch, name: &str, own: Option<
         "codex" => put("codex_account", &launch.account),
         _ => {}
     }
-    if launch.machine.as_deref().is_some_and(|m| Some(m) != own) { put("machine", &launch.machine); }
+    let elsewhere = launch.machine.as_deref().is_some_and(|m| Some(m) != own);
+    if elsewhere { put("machine", &launch.machine); }
+    // Noutra máquina a padrão vai escrita: omitida, lá abriria a primeira da ordem do dono.
     if launch.provider.as_deref() == Some("antigravity")
-        && let Some(dir) = launch.account.as_deref().filter(|a| *a != "default")
+        && let Some(dir) = launch.account.as_deref().filter(|a| elsewhere || *a != "default")
     {
         body["config_dir"] = json!(dir);
     }
@@ -2143,6 +2145,10 @@ mod tests {
         assert!(body.get("machine").is_none(), "a própria dona não manda machine");
         assert_eq!(body["codex_account"], "/c");
         assert!(body.get("config_dir").is_none());
+        let google = |machine: &str| quick_body("x", &Launch { machine: Some(machine.into()), account: Some("default".into()), provider: Some("antigravity".into()),
+            ..Launch::default() }, "p", Some("notebook"));
+        assert_eq!(google("casa")["config_dir"], "default", "a padrão escolhida noutra máquina vai escrita");
+        assert!(google("notebook").get("config_dir").is_none());
     }
 
     #[test]

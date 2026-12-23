@@ -51,6 +51,8 @@ pub(super) struct CoordinationFloatUi {
     pub selected_update_id: Option<String>,
     /// Sessões em que a pessoa ligou "Mostrar tudo na conversa" (desligado por padrão = filtro ativo).
     pub show_all: HashSet<Target>,
+    /// Mensagens longas que a pessoa abriu inteiras, pelo id do evento.
+    opened: HashSet<String>,
     pub scroll: ScrollHandle,
     /// A conversa já guarda no fim o espaço da pílula.
     pub reserved: bool,
@@ -78,6 +80,7 @@ impl CoordinationFloatUi {
         self.tab = CoordTab::All;
         self.tab_touched = false;
         self.selected_update_id = None;
+        self.opened.clear();
         self.resize = None;
         self.reset_scroll();
     }
@@ -109,6 +112,8 @@ enum AlertKind {
 }
 
 struct FeedItem {
+    /// Id do evento; vazio quando a mensagem não tem.
+    id: String,
     kind: FeedKind,
     child: Option<String>,
     /// Quem mandou o aviso automático.
@@ -173,6 +178,9 @@ fn notice_source(from: &str) -> String {
     }
     if let Some(what) = from.strip_prefix("vigia ") {
         return tr_shared("coord_panel_notice_watch", &[("name", what)]);
+    }
+    if let Some(name) = from.strip_prefix(conversation::COORD_SUBAGENT_CHANNEL).and_then(|rest| rest.strip_prefix(' ')) {
+        return tr_shared("coord_panel_notice_subagent", &[("name", name)]);
     }
     format!("Hangar · {from}")
 }
@@ -516,7 +524,8 @@ impl Hangar {
         !self.coord_float.show_all.contains(&key)
     }
 
-    /// Oculta a prévia ao vivo enquanto começa com `[coord-interno]` / `[coord-update]` ou prefixo incompleto.
+    /// Oculta a prévia ao vivo enquanto começa com `[coord-interno]` / `[coord-update]` ou prefixo incompleto, e a de um
+    /// turno aberto por aviso automático, que pode ser do meio dele.
     pub(super) fn preview_hidden_by_coord(&self) -> bool {
         if self.shows_internal_replies() {
             return false;
@@ -524,7 +533,8 @@ impl Hangar {
         let text = &self.visible_preview.text;
         is_internal_coord_reply(text)
             || needs_coord_prefix_buffer(text)
-            || (self.should_filter_child_chatter() && is_coord_only_reply(text))
+            || (self.should_filter_child_chatter()
+                && (is_coord_only_reply(text) || self.chat.state.state == "working" && self.conversation.automatic_turn()))
     }
 
     /// Fecha o painel flutuante pelo Esc; devolve `true` se estava aberto.
@@ -661,7 +671,7 @@ impl Hangar {
         for (ev_idx, ev) in self.chat.events.iter().enumerate() {
             if ev.kind == "user_msg"
                 && let Some(text) = ev.text.as_deref()
-                && let Some(peer) = crate::cards::peer_message(text)
+                && let Some(peer) = conversation::coord_message(text)
             {
                 let kind = match conversation::coord_peer(&peer, &known_names) {
                     Some(CoordPeer::Notice) => {
@@ -669,6 +679,7 @@ impl Hangar {
                         notices_count += 1;
                         if need_items {
                             items.push(FeedItem {
+                                id: ev.id.clone(),
                                 kind: FeedKind::Notice,
                                 child: None,
                                 source: Some(notice_source(&peer.from)),
@@ -700,6 +711,7 @@ impl Hangar {
                     });
                     if need_items {
                         items.push(FeedItem {
+                            id: ev.id.clone(),
                             kind,
                             child: Some(sender),
                             source: None,
@@ -734,10 +746,11 @@ impl Hangar {
                     }
                     continue;
                 }
-                if let Some(clean) = strip_internal_coord_prefix(text) {
+                if let Some(clean) = strip_internal_coord_prefix(text).or_else(|| self.conversation.is_mid_turn(ev_idx).then_some(text)) {
                     hidden_count += 1;
                     if need_items {
                         items.push(FeedItem {
+                            id: ev.id.clone(),
                             kind: FeedKind::Internal,
                             child: None,
                             source: None,
@@ -761,6 +774,7 @@ impl Hangar {
                     has_error: false,
                 });
                 items.push(FeedItem {
+                    id: ev.id.clone(),
                     kind: FeedKind::ToChild(kind),
                     child: Some(child),
                     source: None,
@@ -1030,9 +1044,11 @@ impl Hangar {
         let preview_text = &self.chat.preview.text;
         let streaming_internal = active_tab == CoordTab::All
             && self.preview_hidden_by_coord()
-            && is_internal_coord_reply(preview_text);
+            && !preview_text.trim().is_empty()
+            && !is_update_coord_reply(preview_text)
+            && !needs_coord_prefix_buffer(preview_text);
         let streaming_body = streaming_internal
-            .then(|| strip_internal_coord_prefix(preview_text).unwrap_or("").to_owned());
+            .then(|| strip_internal_coord_prefix(preview_text).unwrap_or(preview_text).to_owned());
 
         let streaming_update = active_tab == CoordTab::Updates
             && self.preview_hidden_by_coord()
@@ -1459,6 +1475,8 @@ impl Hangar {
                 })
                 .children(visible_items.into_iter().enumerate().map(|(idx, item)| {
                     let is_last = idx + 1 == total_rows;
+                    let long = !item.id.is_empty() && item.text.trim().chars().nth(FEED_BODY_MAX_CHARS).is_some();
+                    let opened = long && self.coord_float.opened.contains(&item.id);
                     let (sym_icon, sym_fg, sym_bg, sym_border) = match item.kind {
                         FeedKind::ToChild(OutboundKind::NewSession) => {
                             (IconName::Plus, theme::accent_text(), Some(theme::accent_dim()), None)
@@ -1633,8 +1651,15 @@ impl Hangar {
                                         .text_size(px(13.))
                                         .line_height(px(19.5))
                                         .text_color(if is_note { theme::muted() } else { theme::text() })
-                                        .child(truncate_body(&item.text, FEED_BODY_MAX_CHARS)),
-                                ),
+                                        .child(if opened { item.text.trim().to_owned() } else { truncate_body(&item.text, FEED_BODY_MAX_CHARS) }),
+                                )
+                                .when(long, |el| {
+                                    let id = item.id.clone();
+                                    el.child(div().flex().child(super::more_button(("coord-feed-more", idx), opened).on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.coord_float.opened.remove(&id) { this.coord_float.opened.insert(id.clone()); }
+                                        cx.notify();
+                                    }))))
+                                }),
                         )
                 }))
                 .children(streaming_body.map(|body| {

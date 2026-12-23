@@ -199,9 +199,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
   cria na máquina marcada; MCP e `hangar-send` sem máquina mandam `auto`. Não balanceia convidado,
-  reserva, campo só daqui nem orquestração (criadora em grupo `orq` ou que conduz execução viva).
+  reserva, conta, motor ou perfil daqui nem orquestração (criadora em grupo `orq` ou que conduz execução viva).
   Mesma raiz git de sessão aberta e trabalho não publicado ficam; regras do dono vencem a carga;
-  limite, não pontuação. O id da máquina é o `CP_SERVER_ID` que ela informa nos fatos. O pedido
+  limite, não pontuação. Com a máquina pedida pelo nome, a conta do pedido é a de lá, conferida na lista
+  dela antes de clonar; motor e perfil seguem recusados. O id da máquina é o `CP_SERVER_ID` que ela informa nos fatos. O pedido
   encaminhado vai com `machine` fixada e a herança só da criadora, lida aqui sem a resolução da abertura.
   Prazos: fatos 10 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
   `~/.hangar/placement.json`, gravadas pela tela em todas as máquinas.
@@ -2446,6 +2447,13 @@ Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   já vem marcada, sem clique, e a abertura vai pelo servidor daqui com `machine` (pasta traduzida,
   clone se faltar); máquina trocada à mão só recebe a oferta. A regra de projeto continua esperando o
   clique. Pasta sem git, mesma worktree e trabalho não publicado seguem presos aqui.
+- **Emenda de 23/12/2026: com a máquina pedida, a conta é a de lá.** O cartão de tarefa do Assistente
+  confere a conta na lista da máquina sugerida e o Iniciar manda `machine` com `config_dir`; a abertura
+  recusava com `placement_not_here`, porque lia toda conta como desta máquina. Com `machine` diferente de
+  `auto`, `config_dir` é procurado nas contas de lá (`accounts/on_peer.rs`: caminho, nome da pasta ou rótulo, os dois
+  últimos só quando são de uma conta só) e `codex_account` nas do Codex, antes do clone; a que não existe recusa com
+  `placement_account_unknown`. Sem agente no pedido, a conta decide o agente antes da criadora. No `auto`, a conta continua prendendo a abertura aqui (`local_field`). O `hangar-send --machine`
+  manda o nome da conta em vez da pasta daqui, e recusa `--conta auto`, que leria a cota desta máquina.
 
 ## Portas da sessão, túnel e navegador emprestado (23/11/2026)
 

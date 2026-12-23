@@ -6,6 +6,7 @@ import {
   isHiddenCoordinationEvent,
   isHiddenInternalMessage,
   isInternalCoordReply,
+  midTurn,
   isUpdateCoordReply,
   linkedChildrenForParent,
   needsCoordPrefixBuffer,
@@ -15,6 +16,7 @@ import {
   stripUpdateCoordPrefix,
 } from './coordination';
 import type { ChatEvent } from './types';
+import * as m from './paraglide/messages';
 
 describe('coordination markers and O(1) filter', () => {
   it('detects and strips [coord-interno] and [coord-update] and buffers partial prefixes during streaming', () => {
@@ -82,6 +84,36 @@ describe('coordination markers and O(1) filter', () => {
     expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: par] oi' }, known)).toBe(false);
     expect(isHiddenCoordinationEvent({ kind: 'assistant_msg', text: 'Entrega final' }, known)).toBe(false);
     expect(isHiddenCoordinationEvent({ kind: 'tool_use', text: 'Read' }, known)).toBe(false);
+  });
+
+  it('takes the text in the middle of an automatic turn out of the conversation', () => {
+    const said = (id: string, kind: 'user_msg' | 'assistant_msg', text: string): ChatEvent => ({ id, kind, text });
+    const ran = (id: string, tool_name: string): ChatEvent => ({ id, kind: 'tool_use', tool_name, tool_use_id: id });
+    const inner = (rest: ChatEvent[], running = false) =>
+      [...midTurn([said('u', 'user_msg', 'Começar'), said('a', 'assistant_msg', 'Abri a filha.'), ...rest], new Set(['f']), running).texts].map((ev) => ev.id);
+    const notice = said('n', 'user_msg', '[de: f] [filha] pronto');
+    const text = said('m', 'assistant_msg', 'Vou conferir.');
+    for (const opener of ['[de: f] [filha] pronto', '[painel: espera] Aviso', 'The acme plugin sent a message: build verde']) {
+      expect(inner([said('n', 'user_msg', opener), text, ran('b', 'Bash'), said('z', 'assistant_msg', 'Tudo certo.')])).toEqual(['m']);
+    }
+    expect(inner([notice, text], true)).toEqual(['m']);
+    expect(inner([notice, text])).toEqual([]);
+    const end = said('z', 'assistant_msg', '[coord-interno] conferido');
+    expect(inner([notice, text, ran('b', 'mcp__hangar__close_session')])).toEqual([]);
+    expect(inner([notice, text, ran('b', 'Bash'), { ...said('r', 'assistant_msg', 'Nova tentativa'), notice_meta: { kind: 'retry' } }])).toEqual([]);
+    for (const call of ['mcp__hangar__notify_owner', 'AskUserQuestion', 'ask', 'question']) {
+      expect(inner([notice, text, ran('s', 'ToolSearch'), ran('b', call), end])).toEqual([]);
+    }
+    expect(inner([notice, text, ran('b', 'Bash'), notice, end])).toEqual([text.id]);
+    expect(inner([notice, ran('q', 'AskUserQuestion'), text, ran('b', 'Bash'), end])).toEqual([]);
+    expect(inner([notice, said('p', 'user_msg', 'e aí?'), text, ran('b', 'Bash'), end])).toEqual([]);
+    expect(inner([said('p', 'user_msg', 'confere'), ran('c', 'Read'), notice, text, ran('b', 'Bash'), end])).toEqual([]);
+    expect(inner([notice, said('local-1', 'assistant_msg', 'saída'), ran('b', 'Bash'), end])).toEqual([]);
+
+    const events = [said('a', 'assistant_msg', 'Abri.'), notice, text, ran('b', 'Bash'), end];
+    const internal = (running?: boolean) => buildCoordinationFeed(events, new Set(['f']), running).items.filter((i) => i.kind === 'internal').map((i) => i.text);
+    expect(internal(false)).toEqual(['Vou conferir.', 'conferido']);
+    expect(internal()).toEqual(['conferido']);
   });
 
   it('hides only [coord-interno] when the new coordination is off', () => {
@@ -250,5 +282,23 @@ describe('coordination markers and O(1) filter', () => {
       ['direct_from_child', 'filha-1', 'parte 1 pronta'],
     ]);
     expect([feed.hiddenCount, feed.noticeCount, feed.directCount]).toEqual([3, 2, 1]);
+  });
+
+  it('moves the reports of the agent own subagents to the notices', () => {
+    const user = (id: string, text: string): ChatEvent => ({ id, kind: 'user_msg', text });
+    const codex = (status: unknown) => `<subagent_notification>${JSON.stringify({ agent_path: '/root/revisor', status })}</subagent_notification>`;
+    const events = [
+      user('1', '[de: Juiz de Testes] [subagente] Veredito: aprovado'),
+      user('2', codex({ completed: 'Sem achados' })),
+      user('5', codex({ errored: 'Sem cota' })),
+      user('3', '[de: outra] oi'),
+      user('4', '<subagent_notification>quebrado</subagent_notification>'),
+    ];
+    expect(events.map((ev) => isHiddenCoordinationEvent(ev, new Set()))).toEqual([true, true, true, false, false]);
+    expect(buildCoordinationFeed(events, new Set()).items.map((i) => [i.kind, i.source, i.text])).toEqual([
+      ['notice', 'subagente Juiz de Testes', 'Veredito: aprovado'],
+      ['notice', 'subagente revisor', 'Sem achados'],
+      ['notice', 'subagente revisor', `${m.subagente_card_falhou()}\n\nSem cota`],
+    ]);
   });
 });

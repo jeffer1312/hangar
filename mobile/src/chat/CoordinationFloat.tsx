@@ -9,8 +9,10 @@ import {
   isInternalCoordReply,
   isUpdateCoordReply,
   linkedChildrenForParent,
+  needsCoordPrefixBuffer,
   stripInternalCoordPrefix,
   stripUpdateCoordPrefix,
+  SUBAGENT_CHANNEL,
   waitsForUser,
   type AggSession,
   type ChatEvent,
@@ -47,6 +49,7 @@ function updateChipLabel(ts: number | null | undefined, body: string, ordinal: n
 function noticeSource(from: string): string {
   if (from.startsWith('plugin ')) return m.coord_panel_notice_plugin({ name: from.slice(7) });
   if (from.startsWith('vigia ')) return m.coord_panel_notice_watch({ name: from.slice(6) });
+  if (from.startsWith(`${SUBAGENT_CHANNEL} `)) return m.coord_panel_notice_subagent({ name: from.slice(SUBAGENT_CHANNEL.length + 1) });
   return `Hangar · ${from}`;
 }
 
@@ -68,6 +71,8 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   sessionName,
   events,
   preview,
+  running,
+  automaticTurn,
   bottomInset,
   onHeight,
   hasRightFloating = false,
@@ -76,6 +81,9 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   sessionName: string;
   events: readonly ChatEvent[];
   preview?: string;
+  running: boolean;
+  /** O turno em curso foi aberto por aviso automático: a prévia dele aparece aqui, e não na conversa. */
+  automaticTurn: boolean;
   bottomInset: number;
   /** Altura da pílula: a lista reserva o espaço dela no fim, para não cobrir a última linha. */
   onHeight: (height: number) => void;
@@ -121,8 +129,8 @@ export const CoordinationFloat = memo(function CoordinationFloat({
     [liveNamesKey],
   );
   const { items, updates, hiddenCount, directCount, noticeCount } = useMemo(
-    () => buildCoordinationFeed(events, knownSet),
-    [events, knownSet],
+    () => buildCoordinationFeed(events, knownSet, showAll ? undefined : running),
+    [events, knownSet, showAll, running],
   );
 
   const childNames = useMemo(() => {
@@ -211,7 +219,8 @@ export const CoordinationFloat = memo(function CoordinationFloat({
         ? items
         : [];
   const selectedLive = activeTab.kind === 'child' ? liveByName.get(activeTab.name) : undefined;
-  const streamingInternal = activeTab.kind === 'all' && Boolean(preview && isInternalCoordReply(preview));
+  const streamingInternal = activeTab.kind === 'all' && Boolean(preview
+    && (isInternalCoordReply(preview) || (automaticTurn && !isUpdateCoordReply(preview) && !needsCoordPrefixBuffer(preview))));
   const streamingUpdate = activeTab.kind === 'updates' && streamingUpdateLive;
 
   const subTarget = selectedLive ?? (activeTab.kind === 'all' ? (errorChild?.row ?? questionChild?.row) : undefined);
