@@ -1625,7 +1625,7 @@ mod tests {
         use crate::row_layout::{RowLayout, RowOptions, View};
         let mut layout = RowLayout::default_for(false);
         let every = RowOptions { group_colors: true, machine_remote_only: true, group_rows_trim: true, row_ask_fill: true, collapsed_summary: true,
-            filter_chips: true, row_compact: true, collapse_all: true, current_tool: true };
+            filter_chips: true, row_compact: true, collapse_all: true, current_tool: true, ..RowOptions::default() };
         layout.sidebar.options = every;
         layout.tabs.options = RowOptions { row_ask_fill: true, ..RowOptions::default() };
         assert_eq!(super::list_options(Navigation::Sidebar, &layout), (View::Sidebar, every));

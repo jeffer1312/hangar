@@ -16,7 +16,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
 - **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas.** As nove opções
   (`group_colors` … `current_tool`) moram em `row_layout::ViewLayout.options` no nativo (barra lateral
-  todas, abas quatro; o modo Conversas segue a barra lateral) e em `stores/rowOptions.ts` no Expo; opção
+  todas, abas quatro mais `hide_child_tags` e `hide_child_count`, só delas; o modo Conversas segue a barra lateral) e em `stores/rowOptions.ts` no Expo; opção
   nova entra desligada, com chave própria e na telemetria.
   [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026).
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
@@ -915,6 +915,8 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 | `row_compact` | uma linha por sessão; detalhes só na selecionada | sim | — | — | sim |
 | `collapse_all` | botão que recolhe ou abre todos os grupos | sim | — | — | sim |
 | `current_tool` | "Editando app.rs" (o `current_tool` da linha) no lugar do texto de trabalho | sim | sim | — | sim |
+| `hide_child_tags` | aba do grupo sem os nomes das filhas na borda de baixo | — | sim | — | — |
+| `hide_child_count` | aba do grupo sem o contador de filhas; o "+N" da borda também abre a janela delas | — | sim | — | — |
 
 - **Onde mora.** Nativo: `row_layout::ViewLayout.options`, por vista (`View::Sidebar`, `View::Tabs`; abas em
   cima e embaixo dividem a mesma), no `row-layout.json` local, com leitura tolerante: chave ausente vale
@@ -924,7 +926,13 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
   barra do tablet e no seletor de sessões.
 - **Nomes próprios.** As chaves não reaproveitam `sidebar_compact` nem `ask_highlight`, que já existem e a
   telemetria conta. `row_compact` vale na barra lateral e `sidebar_compact` no modo Conversas, cada um no
-  seu modo. As nove entram no retrato de preferências da telemetria (`list_<chave>` no Expo).
+  seu modo. Todas entram no retrato de preferências da telemetria (`list_<chave>` no Expo).
+- **Esconder não entra no "Ligar tudo"** (22/12/2026, pedido do dono): `hide_child_tags` e `hide_child_count` tiram algo
+  da tela e só ligam uma a uma (`RowOption::enabled_together`). Com as duas, as filhas seguem na bandeja "Máquinas e
+  convidados" e o "? N" da aba continua contando a que espera resposta.
+- **A aba do nativo mede o conteúdo** (22/12/2026, pedido do dono), até 240 px (300 na solta da conversa nova): largura fixa
+  deixava sobra ao lado de nome curto. A placa e as etiquetas da borda contam na largura (`fit_tab`), senão cobririam a
+  aba vizinha; na janela das filhas, em coluna, a largura continua fixa.
 - **O que não é opção.** A máquina na linha usa sempre nome, ícone e cor da etiqueta de `/api/tags` (era
   conserto); a etiqueta do grupo gravada aparece sempre no cabeçalho, e o clique direito (toque longo no
   Expo) a edita. "Recolher todos" mexe só em bloco de grupo e grupo de projeto, nunca em "Ocultas", máquina
