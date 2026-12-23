@@ -18,7 +18,7 @@ Uso: desktop-native/tools/galeria.sh <tela> [opções]
 
 Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
-  assistant-cards  Painel de cartões abertos do Assistente (lista, seleção, Desfazer e vazio)
+  assistant-cards  Painel "Esperando você" do Assistente (grupos, cartões, seleção, Desfazer e vazio)
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
 
@@ -492,6 +492,7 @@ run_instalador() {
 run_assistant_cards() {
     # Formato: "estado_app:preview_name:settle_ms"
     local specs=(
+        "waiting:assistant-cards-waiting:3600"
         "open:assistant-cards:3600"
         "selected:assistant-cards-selected:3600"
         "undo:assistant-cards-undo:3600"
