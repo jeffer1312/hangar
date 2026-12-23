@@ -27,7 +27,7 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
   grupo e opções do `<select>` (senha só diz `[preenchido]` ou `[vazio]`). Antes de preencher e para saber por
   que o envio foi barrado.
 - **`query <seletor> [--fields nome=h2,url=a@href] [--limit n]`** — lista ou tabela em JSON, uma linha por item:
-  tabela com os nomes das colunas, o resto com `texto` e `href`. Só o que está à vista; 50 linhas, até 500. Use no
+  tabela com os nomes das colunas, o resto com `text` e `href`. Só o que está à vista; 50 linhas, até 500. Use no
   lugar de `eval` com `querySelectorAll`.
 - **`snapshot [--max <chars>]`** — árvore completa (corta em 24k caracteres com aviso).
 - **`shot [arq.png]`** — layout/cor/alinhamento (padrão `~/.hangar/nav/shots/<sessao>/<ms>.png`;

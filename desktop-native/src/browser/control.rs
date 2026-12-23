@@ -5,7 +5,7 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}, futu
 use futures::{future::{Either, select}, lock::Mutex};
 use serde_json::{Value, json};
 
-use super::preview_fmt::{Item, Layout, SNAPSHOT_MAX, capped, capped_with, change_lines, compact_ax, field_line, field_nodes, item_line, items, key_event, mask, mask_forms, parse_layout, query_fields};
+use super::preview_fmt::{Item, Layout, MASK, SNAPSHOT_MAX, capped, capped_with, change_lines, compact_ax, field_line, field_nodes, item_line, items, key_event, mask, mask_forms, parse_layout, query_fields};
 
 pub trait Page {
     fn call(&self, method: &str, params: Value) -> impl Future<Output = Result<Value, String>>;
@@ -118,10 +118,10 @@ const FORM_PAGE: &str = "/*__hangarForm*/((q)=>{let found=true;if(q){try{found=!
 const SECRET_FIELD: &str = r"e=>e.type==='password'||/(^|\s)(cc-|one-time-code|current-password|new-password)/.test(String(e.getAttribute('autocomplete')||'').toLowerCase())";
 /// O que o elemento de um campo diz de si; `null` = não é campo, ou está fora do recorte. O valor de senha, cartão e
 /// código de uso único nunca sai da página: só se há algo nele.
-const FIELD: &str = r#"function(role,scope){const host=n=>{const r=n.getRootNode&&n.getRootNode();return r&&r.host};const near=(e,s)=>{for(let n=e;n;n=host(n)){const c=n.closest(s);if(c)return c}return null};const text=(t,n)=>{t=String(t??'').replace(/\s+/g,' ').trim();return t.length>n?t.slice(0,n)+'…':t};const tag=this.tagName;const h=host(this);if(h&&/^(INPUT|TEXTAREA|SELECT)$/.test(h.tagName))return null;if(scope&&!near(this,scope))return null;const input=tag==='INPUT',select=tag==='SELECT',native=input||select||tag==='TEXTAREA';const type=input?this.type:select?(this.multiple?'select-multiple':'select'):tag==='TEXTAREA'?'textarea':this.isContentEditable?'editor':'';if(role==='button'&&type!=='file')return null;if(role==='listbox'&&!select&&!this.hasAttribute('tabindex'))return null;const o={type,secret:(SECRET_FIELD)(this),required:!!this.required||this.getAttribute('aria-required')==='true',disabled:!!this.disabled||this.getAttribute('aria-disabled')==='true',readonly:!!this.readOnly||this.getAttribute('aria-readonly')==='true'};const aria=this.getAttribute('aria-invalid');if(native&&this.willValidate&&!this.validity.valid)o.invalid=text(this.validationMessage,120)||'true';else if(aria&&aria!=='false'){const by=this.getAttribute('aria-errormessage')||this.getAttribute('aria-describedby')||'';o.invalid=text(by.split(/\s+/).filter(Boolean).map(i=>{const e=this.getRootNode().getElementById&&this.getRootNode().getElementById(i);return e?e.innerText:''}).join(' '),120)||'true'}const tick=/^(checkbox|radio|switch)$/.test(role);if(tick){const c=this.getAttribute('aria-checked');o.checked=input?this.checked:c==='true'}else{const v=select?[...this.selectedOptions].map(e=>text(e.text,80)).join(', '):type==='file'?[...this.files].map(f=>f.name).join(', '):native?this.value:this.isContentEditable||role==='combobox'?this.innerText:this.getAttribute('aria-valuetext')||this.getAttribute('aria-valuenow')||'';o.filled=!!v;if(!o.secret)o.value=text(v,200)}const g=near(this,'fieldset,[role=radiogroup],[role=group]');if(g){const l=g.tagName==='FIELDSET'?g.querySelector('legend'):null;const by=g.getAttribute('aria-labelledby');const e=by&&g.getRootNode().getElementById&&g.getRootNode().getElementById(by.split(/\s+/)[0]);o.group=text(l?l.innerText:g.getAttribute('aria-label')||(e?e.innerText:''),80)}if(select){const all=[...this.options];o.options=all.slice(0,15).map(e=>text(e.text,60));o.more=Math.max(0,all.length-15)}return o}"#;
+const FIELD: &str = r#"function(role,scope){const host=n=>{const r=n.getRootNode&&n.getRootNode();return r&&r.host};const near=(e,s)=>{for(let n=e;n;n=host(n)){const c=n.closest(s);if(c)return c}return null};const text=(t,n)=>{t=String(t??'').replace(/\s+/g,' ').trim();return t.length>n?t.slice(0,n)+'…':t};const tag=this.tagName;const h=host(this);if(h&&/^(INPUT|TEXTAREA|SELECT)$/.test(h.tagName))return null;if(scope&&!near(this,scope))return null;const input=tag==='INPUT',select=tag==='SELECT',native=input||select||tag==='TEXTAREA';const type=input?this.type:select?(this.multiple?'select-multiple':'select'):tag==='TEXTAREA'?'textarea':this.isContentEditable?'editor':'';if(role==='button'&&type!=='file')return null;if(role==='listbox'&&!select&&!this.hasAttribute('tabindex'))return null;const o={type,secret:(SECRET_FIELD)(this),required:!!this.required||this.getAttribute('aria-required')==='true',disabled:!!this.disabled||this.getAttribute('aria-disabled')==='true',readonly:!!this.readOnly||this.getAttribute('aria-readonly')==='true'};const aria=this.getAttribute('aria-invalid');if(native&&this.willValidate&&!this.validity.valid)o.invalid=text(this.validationMessage,120)||'true';else if(aria&&aria!=='false'){const by=this.getAttribute('aria-errormessage')||this.getAttribute('aria-describedby')||'';o.invalid=text(by.split(/\s+/).filter(Boolean).map(i=>{const e=this.getRootNode().getElementById&&this.getRootNode().getElementById(i);return e?e.innerText:''}).join(' '),120)||'true'}const tick=/^(checkbox|radio|switch)$/.test(role);if(tick){const c=this.getAttribute('aria-checked');o.checked=input?this.checked:c==='true'}else{const v=select?[...this.selectedOptions].map(e=>text(e.text,80)).join(', '):type==='file'?[...this.files].map(f=>f.name).join(', '):native?this.value:this.isContentEditable||role==='combobox'?this.innerText:this.getAttribute('aria-valuetext')||this.getAttribute('aria-valuenow')||'';o.filled=!!v;if(!o.secret)o.value=text(v,200)}const g=near(this,'fieldset,[role=radiogroup],[role=group]');if(g){const l=g.tagName==='FIELDSET'?g.querySelector('legend'):null;const by=g.getAttribute('aria-labelledby');const e=by&&g.getRootNode().getElementById&&g.getRootNode().getElementById(by.split(/\s+/)[0]);o.group=text(l?l.innerText:g.getAttribute('aria-label')||(e?e.innerText:''),80)}if(select&&!o.secret){const all=[...this.options];o.options=all.slice(0,15).map(e=>text(e.text,60));o.more=Math.max(0,all.length-15)}return o}"#;
 /// `query`: cada linha volta como JSON já montado, para as colunas saírem na ordem da página. A grade segue `rowspan` e
 /// `colspan`: contar células daria o valor de uma coluna com o nome de outra.
-const QUERY: &str = r#"/*__hangarQuery*/((q,fields,limit)=>{const text=t=>{t=String(t??'').replace(/\s+/g,' ').trim();return t.length>300?t.slice(0,300)+'…':t};const vis=e=>{if(e.closest('[inert],[aria-hidden=true]'))return false;return e.checkVisibility?e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}):e.getClientRects().length>0};const secret=SECRET_FIELD;const control=e=>/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName);const own=e=>{if(!control(e))return '';if(e.type==='checkbox'||e.type==='radio')return e.checked?'[x]':'[ ]';if(secret(e))return e.value?'••••':'';return e.tagName==='SELECT'?[...e.selectedOptions].map(o=>o.text).join(', '):e.value};const read=e=>{if(control(e))return text(own(e));const t=text(e.innerText);if(t)return t;const c=e.querySelector('input,textarea,select');if(c)return text(own(c));const i=e.querySelector('[aria-label],img[alt],[title]');return text(e.getAttribute('aria-label')||(i&&(i.getAttribute('aria-label')||i.getAttribute('alt')||i.getAttribute('title'))))};const attr=(e,a)=>{const k=a.toLowerCase();if(k==='value')return control(e)?text(own(e)):text(e.getAttribute(a));if((k==='href'||k==='src')&&typeof e[k]==='string')return e[k]||null;const v=e.getAttribute(a);return v===null?null:text(v)};let found;try{found=[...document.querySelectorAll(q)];for(const f of fields)if(f.selector)document.createDocumentFragment().querySelector(f.selector)}catch(e){return {error:'seletor css invalido: '+text(e.message)}}const matched=found.length;const TABLE='table,[role=table],[role=grid],[role=treegrid]',LIST='ul,ol,[role=list],[role=listbox]',ROW='tr,[role=row]',CELL='td,th,[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]';const mine=(box,sel,kind)=>[...box.querySelectorAll(sel)].filter(e=>e.parentElement.closest(kind)===box);let rows=found.flatMap(e=>e.matches(TABLE)?mine(e,ROW,TABLE):e.matches(LIST)?mine(e,'li,[role=listitem],[role=option]',LIST):[e]);const cells=r=>[...r.querySelectorAll(CELL)].filter(c=>c.parentElement.closest(ROW)===r);const isHead=r=>{const c=cells(r);return !!r.closest('thead')||(c.length>0&&c.every(x=>x.tagName==='TH'?x.scope!=='row':x.getAttribute('role')==='columnheader'))};const grids=new Map();const grid=t=>{if(grids.has(t))return grids.get(t);const g={names:[],rows:new Map()};grids.set(t,g);let over=[],body=false,group=null;for(const r of mine(t,ROW,TABLE)){if(r.parentElement!==group){over=[];group=r.parentElement}const line=[],next=[];let c=0;const held=()=>{const o=over[c];if(!o)return false;line.push([c,o.cell]);if(o.n>1)next[c]={n:o.n-1,cell:o.cell};return true};for(const cell of cells(r)){while(held())c++;const w=Math.min(30,Math.max(1,cell.colSpan||1)),h=cell.rowSpan===0?1e4:cell.rowSpan||1;for(let i=0;i<w;i++,c++){line.push([c,cell]);if(h>1)next[c]={n:h-1,cell}}}for(;c<over.length;c++)held();over=next;if(!isHead(r))body=true;else if(!body)for(const [i,cell] of line)g.names[i]=text(cell.innerText||cell.getAttribute('aria-label'))||g.names[i]||'';g.rows.set(r,line)}return g};rows=rows.filter(r=>!(r.matches(ROW)&&isHead(r)));const shown=rows.filter(vis);let cut=0;const out=shown.slice(0,limit).map(r=>{const o={};if(fields.length){for(const f of fields){const e=f.selector?r.querySelector(f.selector):r;o[f.name]=e?(f.attribute?attr(e,f.attribute):read(e)):null}return JSON.stringify(o)}const link=r.matches('a[href]')?r:r.querySelector('a[href]');if(r.matches(ROW)){const t=r.closest(TABLE),g=t&&grid(t),names=g?g.names:[],seen=new Set(),line=g?g.rows.get(r):cells(r).map((c,i)=>[i,c]);cut=Math.max(cut,line.length-30);line.slice(0,30).forEach(([i,c])=>{if(seen.has(c))return;seen.add(c);let k=names[i]||'col'+(i+1);for(let n=2;k in o;n++)k=(names[i]||'col'+(i+1))+' '+n;o[k]=read(c)})}else o.texto=read(r);if(link&&!('href' in o))o.href=link.href;return JSON.stringify(o)});return {rows:out,cut,shown:shown.length,hidden:rows.length-shown.length,matched,frames:document.querySelectorAll('iframe,frame').length}})"#;
+const QUERY: &str = r#"/*__hangarQuery*/((q,fields,limit,held=[])=>{const text=t=>{t=String(t??'').replace(/\s+/g,' ').trim();return t.length>300?t.slice(0,300)+'…':t};const vis=e=>{if(e.closest('[inert],[aria-hidden=true]'))return false;return e.checkVisibility?e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}):e.getClientRects().length>0};const secret=e=>held.includes(e)||(SECRET_FIELD)(e);const control=e=>/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName);const own=e=>{if(!control(e))return '';if(e.type==='checkbox'||e.type==='radio')return e.checked?'[x]':'[ ]';if(secret(e))return e.value?'••••':'';return e.tagName==='SELECT'?[...e.selectedOptions].map(o=>o.text).join(', '):e.value};const read=e=>{if(control(e))return text(own(e));if(held.includes(e))return '••••';const t=text(e.innerText);if(t)return t;const c=e.querySelector('input:not([type=hidden]),textarea,select');if(c)return text(own(c));const i=e.querySelector('[aria-label],img[alt],[title]');return text(e.getAttribute('aria-label')||(i&&(i.getAttribute('aria-label')||i.getAttribute('alt')||i.getAttribute('title'))))};const attr=(e,a)=>{const k=a.toLowerCase();if(k==='value')return control(e)?text(own(e)):text(e.getAttribute(a));if(secret(e)&&!/^(id|name|type|class|role|title|placeholder|autocomplete|required|disabled|readonly|aria-(label|labelledby|describedby|invalid|required|disabled))$/.test(k))return e.hasAttribute(a)?'••••':null;if((k==='href'||k==='src')&&typeof e[k]==='string')return e[k]||null;const v=e.getAttribute(a);return v===null?null:text(v)};let found;try{found=[...document.querySelectorAll(q)];for(const f of fields)if(f.selector)document.createDocumentFragment().querySelector(f.selector)}catch(e){return {error:'seletor css invalido: '+text(e.message)}}const matched=found.length;const TABLE='table,[role=table],[role=grid],[role=treegrid]',LIST='ul,ol,[role=list],[role=listbox]',ROW='tr,[role=row]',CELL='td,th,[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]';const mine=(box,sel,kind)=>[...box.querySelectorAll(sel)].filter(e=>e.parentElement.closest(kind)===box);let rows=found.flatMap(e=>e.matches(TABLE)?mine(e,ROW,TABLE):e.matches(LIST)?mine(e,'li,[role=listitem],[role=option]',LIST):[e]);const cells=r=>[...r.querySelectorAll(CELL)].filter(c=>c.parentElement.closest(ROW)===r);const isHead=r=>{const c=cells(r);return !!r.closest('thead')||(c.length>0&&c.every(x=>x.tagName==='TH'?x.scope!=='row':x.getAttribute('role')==='columnheader'))};const grids=new Map();const grid=t=>{if(grids.has(t))return grids.get(t);const g={names:[],rows:new Map()};grids.set(t,g);let over=[],body=false,group=null;for(const r of mine(t,ROW,TABLE)){if(r.parentElement!==group){over=[];group=r.parentElement}const line=[],next=[];let c=0;const held=()=>{const o=over[c];if(!o)return false;line.push([c,o.cell]);if(o.n>1)next[c]={n:o.n-1,cell:o.cell};return true};for(const cell of cells(r)){while(held())c++;const w=Math.min(30,Math.max(1,cell.colSpan||1)),h=cell.rowSpan===0?1e4:cell.rowSpan||1;for(let i=0;i<w;i++,c++){line.push([c,cell]);if(h>1)next[c]={n:h-1,cell}}}for(;c<over.length;c++)held();over=next;if(!isHead(r))body=true;else if(!body)for(const [i,cell] of line)g.names[i]=text(cell.innerText||cell.getAttribute('aria-label'))||g.names[i]||'';g.rows.set(r,line)}return g};rows=rows.filter(r=>!(r.matches(ROW)&&isHead(r)));const shown=rows.filter(vis);let cut=0;const out=shown.slice(0,limit).map(r=>{const o={};if(fields.length){for(const f of fields){const e=f.selector?r.querySelector(f.selector):r;o[f.name]=e?(f.attribute?attr(e,f.attribute):read(e)):null}return JSON.stringify(o)}const link=r.matches('a[href]')?r:r.querySelector('a[href]');if(r.matches(ROW)){const t=r.closest(TABLE),g=t&&grid(t),names=g?g.names:[],seen=new Set(),line=g?g.rows.get(r):cells(r).map((c,i)=>[i,c]);line.slice(0,30).forEach(([i,c])=>{if(seen.has(c))return;seen.add(c);let k=names[i]||'col'+(i+1);for(let n=2;k in o;n++)k=(names[i]||'col'+(i+1))+' '+n;o[k]=read(c)});cut=Math.max(cut,new Set(line.slice(30).map(p=>p[1]).filter(c=>!seen.has(c))).size)}else o.text=read(r);if(link&&!('href' in o))o.href=link.href;return JSON.stringify(o)});return {rows:out,cut,shown:shown.length,hidden:rows.length-shown.length,matched,frames:document.querySelectorAll('iframe,frame').length}})"#;
 /// Verbos que mudam a página: pausado, só estes são recusados; ler continua livre.
 const ACTING: [&str; 14] = ["click", "fill", "fill-secret", "type", "press", "hover", "eval", "layout", "tema", "goto", "back", "reload", "dialog", "upload"];
 /// Com diálogo aberto a página não roda script: só estes respondem sem ele.
@@ -153,9 +153,9 @@ const IDLE_LONG_MS: u64 = 14_000;
 const ITEMS_MS: u64 = 1_500;
 /// O que se guarda do teto do verbo para a resposta sair antes dele.
 const REPLY_MS: u64 = 500;
-/// `fill` e `type`: tempo para a lista de sugestões, que a página costuma segurar uns 300 ms, começar a aparecer.
+/// `fill` e `type`: a página costuma segurar a lista de sugestões até a pessoa parar de digitar.
 const SUGGEST_MS: u64 = 450;
-const FORM_GROUP: &str = "hangar-form";
+const READ_GROUP: &str = "hangar-read";
 const FIELDS_MAX: usize = 200;
 const QUERY_ROWS: u64 = 50;
 const QUERY_ROWS_MAX: u64 = 500;
@@ -367,6 +367,21 @@ const NOISE_MAX: usize = 64;
 /// O endereço sem query nem fragmento: o que vai ao agente quando a query pode levar assinatura ou token.
 pub(crate) fn without_query(url: &str) -> &str { url.split(['?', '#']).next().unwrap_or(url) }
 
+/// O endereço sem o valor dos parâmetros que carregam credencial: a rede é ouvida desde o nascimento, login incluído.
+fn without_credentials(url: &str) -> String {
+    let credential = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        ["token", "secret", "password", "senha", "signature", "ticket", "apikey", "api_key"].iter().any(|k| name.contains(k))
+            || ["code", "key", "sig", "auth", "jwt"].contains(&name.as_str())
+    };
+    let base = without_query(url);
+    let hide = |part: &str| {
+        let (body, end) = part.split_at(part.trim_end_matches(['?', '#', '&']).len());
+        match body.split_once('=') { Some((name, value)) if !value.is_empty() && credential(name) => format!("{name}={MASK}{end}"), _ => part.to_owned() }
+    };
+    base.to_owned() + &url[base.len()..].split_inclusive(['?', '#', '&']).map(hide).collect::<String>()
+}
+
 impl<P: Page> Controller<P> {
     pub fn new(page: P, hidden: bool) -> Self {
         Self { page, turn: Mutex::new(()), watching: Cell::new(false), wanted_hidden: Cell::new(hidden), paused: Cell::new(false), picking: Cell::new(false), on_activity: RefCell::new(None), on_layout: RefCell::new(None), on_page_error: RefCell::new(None), dialog_open: RefCell::new(None), strip_shown: Cell::new(false), settle: Cell::new(false), dialog_answered: Cell::new(false), dialog_signal: RefCell::new(None), on_dialog_answer: RefCell::new(None), in_flight: RefCell::new(None), pressed: RefCell::new(None), secret_sent: Cell::new(false), input_sent: Cell::new(None), failure: Cell::new(None), awaiting_chooser: Cell::new(false),
@@ -570,7 +585,7 @@ impl<P: Page> Controller<P> {
                 let revived = s.noise.remove(without_query(url));
                 if !revived && !s.ignored(url) { s.last_network = Instant::now(); }
                 let method = p["requestId"].as_str().and_then(|id| s.requests.get(id)).map_or("GET".to_owned(), |(m, _)| m.clone());
-                push(&mut s.network, format!("{method} {} {}", p["response"]["status"], p["response"]["url"].as_str().unwrap_or("")));
+                push(&mut s.network, format!("{method} {} {}", p["response"]["status"], without_credentials(p["response"]["url"].as_str().unwrap_or(""))));
             }
             "Network.loadingFinished" | "Network.loadingFailed" if p["requestId"].as_str().is_some_and(|id| s.extension_requests.remove(id)) => {}
             "Network.loadingFinished" => {
@@ -593,7 +608,7 @@ impl<P: Page> Controller<P> {
                 let reason = p["blockedReason"].as_str().map(|r| format!("bloqueada: {r}"))
                     .unwrap_or_else(|| p["errorText"].as_str().unwrap_or("").to_owned());
                 let canceled = if p["canceled"] == true { " (cancelada)" } else { "" };
-                push(&mut s.network, format!("{method} FALHOU {url}: {reason}{canceled}"));
+                push(&mut s.network, format!("{method} FALHOU {}: {reason}{canceled}", without_credentials(&url)));
             }
             "Page.javascriptDialogOpening" => {
                 let message: String = p["message"].as_str().unwrap_or("").chars().take(200).collect();
@@ -911,10 +926,10 @@ impl<P: Page> Controller<P> {
         self.enable("DOM").await?;
         let nodes = field_nodes(&self.ax_nodes().await?, files > 0);
         let resolved = futures::future::join_all(nodes.iter()
-            .map(|(id, ..)| self.call("DOM.resolveNode", json!({"backendNodeId": id, "objectGroup": FORM_GROUP})))).await;
+            .map(|(id, ..)| self.call("DOM.resolveNode", json!({"backendNodeId": id, "objectGroup": READ_GROUP})))).await;
         let read = self.read_fields(nodes, resolved, scope).await;
         // Sem soltar, a página guardaria os elementos até navegar.
-        drop(self.page.call("Runtime.releaseObjectGroup", json!({"objectGroup": FORM_GROUP})));
+        drop(self.page.call("Runtime.releaseObjectGroup", json!({"objectGroup": READ_GROUP})));
         let fields = read?;
         let more = fields.len() > FIELDS_MAX;
         let (mut lines, mut shown_files) = (Vec::new(), 0);
@@ -951,11 +966,39 @@ impl<P: Page> Controller<P> {
         Ok(found.into_iter().zip(infos).filter(|(_, info)| !info.is_null()).map(|(((id, role, name), _), info)| (id, role, name, info)).collect())
     }
 
+    /// Os campos que o cofre preencheu, como objetos da página. A página pode ter trocado o `password` por `text`, e o
+    /// corte do valor longo deixaria um pedaço que a máscara final não reconhece.
+    async fn held_fields(&self) -> Result<Vec<String>, String> {
+        let ids: Vec<i64> = self.state.borrow().marked.iter().copied().collect();
+        if ids.is_empty() { return Ok(Vec::new()); }
+        self.enable("DOM").await?;
+        let mut held = Vec::new();
+        for id in ids {
+            match self.call("DOM.resolveNode", json!({"backendNodeId": id, "objectGroup": READ_GROUP})).await {
+                Ok(r) => held.extend(r["object"]["objectId"].as_str().map(str::to_owned)),
+                Err(e) if e.contains("No node") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(held)
+    }
+
     /// `query <seletor> [--fields nome=sel@attr,…] [--limit n]`: uma linha JSON por item.
     async fn query(&self, args: &[String]) -> Result<String, String> {
         let ask = match query_args(args) { Ok(ask) => ask, Err(e) => return Ok(self.failed("invalid_verb_args", e)) };
-        let expression = format!("{}({},{},{})", QUERY.replace("SECRET_FIELD", SECRET_FIELD), Value::from(ask.selector.as_str()), ask.fields, ask.limit);
-        let r = self.call("Runtime.evaluate", json!({"expression": expression, "returnByValue": true})).await?;
+        let script = QUERY.replace("SECRET_FIELD", SECRET_FIELD);
+        let held = self.held_fields().await?;
+        let r = if let Some(first) = held.first() {
+            let mut arguments = vec![json!({"value": ask.selector}), json!({"value": ask.fields}), json!({"value": ask.limit})];
+            arguments.extend(held.iter().map(|object| json!({"objectId": object})));
+            let function = format!("function(q,fields,limit,...held){{return ({script})(q,fields,limit,held)}}");
+            let r = self.call("Runtime.callFunctionOn", json!({"objectId": first, "functionDeclaration": function, "returnByValue": true, "arguments": arguments})).await;
+            drop(self.page.call("Runtime.releaseObjectGroup", json!({"objectGroup": READ_GROUP})));
+            r?
+        } else {
+            let expression = format!("{script}({},{},{})", Value::from(ask.selector.as_str()), ask.fields, ask.limit);
+            self.call("Runtime.evaluate", json!({"expression": expression, "returnByValue": true})).await?
+        };
         let said = returned(&r)?;
         if let Some(e) = said["error"].as_str() { return Ok(self.failed("invalid_verb_args", format!("erro: query: {e}"))); }
         let count = |k: &str| said[k].as_u64().unwrap_or(0);
@@ -967,6 +1010,7 @@ impl<P: Page> Controller<P> {
         let mut lines: Vec<String> = said["rows"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         if shown == 0 { lines.push(format!("(nenhuma linha à vista; {hidden} escondidas)")); }
         else if shown > ask.limit { lines.push(format!("[{} de {shown} linhas: peça mais com --limit, até {QUERY_ROWS_MAX}]", ask.limit)); }
+        lines.extend(frames);
         if count("cut") > 0 { lines.push(format!("[{} colunas ficaram fora: peça as que quer com --fields]", count("cut"))); }
         Ok(capped_with(&lines, SNAPSHOT_MAX, "Peça menos com `--fields` ou `--limit`."))
     }
@@ -1555,8 +1599,9 @@ impl<P: Page> Controller<P> {
                 return Ok(Ok((url.as_str().unwrap_or("").to_owned(), note)));
             }
             if ready.is_none() { break; }
+            let spent = t0.elapsed().as_millis() as u64;
             self.page.sleep(POLL_MS).await;
-            waited += POLL_MS + t0.elapsed().as_millis() as u64;
+            waited += POLL_MS + spent;
         }
         Ok(Err(self.failed("wait_timeout", format!("erro: {verb}: a pagina nao terminou de carregar em {load}ms"))))
     }
@@ -1589,8 +1634,9 @@ impl<P: Page> Controller<P> {
             if page_still(still, silent, &ages) {
                 break if ages.is_empty() { String::new() } else { format!(" (uma requisição da página segue sem resposta há mais de {} s)", LONG_POLL_MS / 1000) };
             }
+            let spent = t0.elapsed().as_millis() as u64;
             self.page.sleep(POLL_MS).await;
-            waited += POLL_MS + t0.elapsed().as_millis() as u64;
+            waited += POLL_MS + spent;
         };
         self.drop_quiet().await;
         note
@@ -1739,7 +1785,9 @@ fn page_still(still: i64, silent: u64, ages: &[u64]) -> bool {
 struct QueryAsk { selector: String, fields: Value, limit: u64 }
 
 /// O `batch` não passa por shell: as aspas em volta do valor chegam inteiras.
-fn unquoted(value: &str) -> &str { value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value) }
+fn unquoted(value: &str) -> &str {
+    ['"', '\''].iter().find_map(|q| value.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(value)
+}
 
 fn query_args(args: &[String]) -> Result<QueryAsk, String> {
     let (mut selector, mut fields, mut limit, mut flagged) = (Vec::new(), json!([]), QUERY_ROWS, false);
@@ -2710,6 +2758,28 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         assert_eq!(ask.fields, json!([{"name": "titulo", "selector": "h2 a", "attribute": ""}, {"name": "url", "selector": "a", "attribute": "href"}]));
         let c = query_page(json!({"rows": ["{}"], "cut": 4, "shown": 1, "hidden": 0, "matched": 1, "frames": 0}));
         assert!(text(block_on(c.run("query", &s(&["table"])))).contains("[4 colunas ficaram fora"));
+    }
+
+    /// O campo do cofre vai como objeto: a página o reconhece mesmo depois de trocar `password` por `text`.
+    #[test]
+    fn query_tells_the_page_which_fields_the_vault_filled() {
+        let c = ctl(|m, _| Ok(match m {
+            "DOM.resolveNode" => json!({"object": {"objectId": "o8"}}),
+            "Runtime.callFunctionOn" => json!({"result": {"value": {"rows": [r#"{"text":"••••"}"#], "shown": 1, "hidden": 0, "matched": 1, "frames": 1}}}),
+            _ => json!({}),
+        }));
+        c.state.borrow_mut().marked.insert(8);
+        let said = text(block_on(c.run("query", &s(&["input"]))));
+        assert!(said.starts_with("{\"text\":\"••••\"}") && said.contains("iframe"), "{said}");
+        let calls = c.page.calls.borrow();
+        let asked = &calls.iter().find(|(m, _)| m == "Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(asked["arguments"][3], json!({"objectId": "o8"}));
+    }
+
+    #[test]
+    fn network_addresses_hide_credentials_and_keep_the_rest() {
+        assert_eq!(without_credentials("https://a/cb?code=abc&page=2#access_token=xyz&x=1"), format!("https://a/cb?code={MASK}&page=2#access_token={MASK}&x=1"));
+        assert_eq!(without_credentials("https://a/b?postcode=1&q="), "https://a/b?postcode=1&q=");
     }
 
     #[test]

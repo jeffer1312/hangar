@@ -139,7 +139,7 @@ pub struct Item {
     pub name: String,
     /// Os marcadores e o valor como a linha os mostra, sem `[focused]`: clicar sempre muda o foco.
     pub state: String,
-    /// Valor inteiro, só para comparar: a linha mostra 80 caracteres, e a senha nem o tamanho.
+    /// Valor inteiro, só para comparar: a linha mostra um trecho, e a senha nem o tamanho.
     value: String,
     pub focused: bool,
 }
@@ -338,7 +338,7 @@ pub fn field_line(role: &str, name: &str, r: &str, info: &Value, secret: bool) -
     if secret { line += if info["filled"] == true { " [preenchido]" } else { " [vazio]" }; }
     else if let Some(v) = info["value"].as_str() { line += &format!(" value={}", Value::from(v)); }
     if let Some(g) = text("group") { line += &format!(" grupo={}", Value::from(g)); }
-    if let Some(options) = info["options"].as_array().filter(|o| !o.is_empty()) {
+    if let Some(options) = info["options"].as_array().filter(|o| !secret && !o.is_empty()) {
         line += &format!(" opcoes={}", Value::from(options.clone()));
         if let Some(more) = info["more"].as_u64().filter(|n| *n > 0) { line += &format!(" (+{more})"); }
     }
@@ -349,13 +349,30 @@ pub fn field_line(role: &str, name: &str, r: &str, info: &Value, secret: bool) -
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct QueryField { pub name: String, pub selector: String, pub attribute: String }
 
-/// `nome=h2,url=a@href`. Só `h2` vale como `h2=h2`. A vírgula separa campos: seletor com vírgula não cabe aqui.
+/// Onde `mark` aparece fora de aspas, colchetes e parênteses: dentro deles é parte do seletor.
+fn outside(text: &str, mark: char) -> Vec<usize> {
+    let (mut depth, mut quote, mut found) = (0usize, None, Vec::new());
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(q) => if c == q { quote = None; },
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '[' || c == '(' => depth += 1,
+            None if c == ']' || c == ')' => depth = depth.saturating_sub(1),
+            None => if c == mark && depth == 0 { found.push(i); },
+        }
+    }
+    found
+}
+
+/// `nome=h2,url=a@href`. Só `h2` vale como `h2=h2`.
 pub fn query_fields(spec: &str) -> Result<Vec<QueryField>, String> {
-    let fields: Vec<QueryField> = spec.split(',').map(str::trim).filter(|f| !f.is_empty()).map(|field| {
+    let mut start = 0;
+    let parts: Vec<&str> = outside(spec, ',').into_iter().chain([spec.len()]).map(|end| { let part = &spec[start..end]; start = end + 1; part }).collect();
+    let fields: Vec<QueryField> = parts.into_iter().map(str::trim).filter(|f| !f.is_empty()).map(|field| {
         // O `=` de `[data-x=1]` é do seletor, não do nome.
         let named = field.split_once('=').filter(|(n, _)| !n.trim().is_empty() && n.trim().chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' ')));
         let (name, rest) = named.map_or((field, field), |(n, s)| (n.trim(), s.trim()));
-        let (selector, attribute) = rest.rsplit_once('@').unwrap_or((rest, ""));
+        let (selector, attribute) = outside(rest, '@').last().map_or((rest, ""), |&i| (&rest[..i], &rest[i + 1..]));
         QueryField { name: name.to_owned(), selector: selector.trim().to_owned(), attribute: attribute.trim().to_owned() }
     }).collect();
     if fields.is_empty() { Err("erro: query --fields precisa de campos: --fields nome=h2,url=a@href".into()) } else { Ok(fields) }
@@ -573,6 +590,8 @@ mod tests {
     fn a_secret_field_only_says_whether_it_is_filled() {
         let info = json!({"type": "password", "secret": true, "filled": true, "invalid": "s3nha é curta"});
         assert_eq!(field_line("textbox", "Senha", "@e1", &info, false), r#"- textbox "Senha" [ref=@e1] type=password [invalid] [preenchido]"#);
+        let card = json!({"type": "select", "secret": true, "filled": true, "options": ["4111 1111"], "more": 0});
+        assert_eq!(field_line("combobox", "Cartão", "@e3", &card, false), r#"- combobox "Cartão" [ref=@e3] type=select [preenchido]"#);
         let marked = json!({"type": "text", "filled": true, "value": "s3nha"});
         assert_eq!(field_line("textbox", "Token", "@e2", &marked, true), r#"- textbox "Token" [ref=@e2] type=text [preenchido]"#);
     }
@@ -582,6 +601,8 @@ mod tests {
         let field = |name: &str, selector: &str, attribute: &str| QueryField { name: name.into(), selector: selector.into(), attribute: attribute.into() };
         assert_eq!(query_fields("nome=h2, url=a@href").unwrap(), [field("nome", "h2", ""), field("url", "a", "href")]);
         assert_eq!(query_fields("id=@data-id,[data-x=1]").unwrap(), [field("id", "", "data-id"), field("[data-x=1]", "[data-x=1]", "")]);
+        assert_eq!(query_fields(r#"mail=a[href^="mailto:ana@x.com"]@href,t=:is(h2,h3)"#).unwrap(),
+            [field("mail", r#"a[href^="mailto:ana@x.com"]"#, "href"), field("t", ":is(h2,h3)", "")]);
         assert!(query_fields(" , ").is_err());
     }
 

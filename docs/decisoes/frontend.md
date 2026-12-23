@@ -2427,8 +2427,9 @@ Decisão:
   com a ref antiga quando o par é único: com dois "Excluir" iguais, dizer qual virou qual poderia apagar a linha errada.
 - **Por pedido.** São duas leituras da árvore por ação. O Jev, o print de antes e depois e clientes antigos não pagam por elas,
   porque a diferença só sai com `changes: true`. App antigo ignora o campo, e recusa o `wait --ready` sem estragar o `open`.
-- **Senha.** `form` e `query` não tiram da página valor de senha, cartão ou código de uso único; o campo que o cofre preencheu
-  também sai só como preenchido.
+- **Senha.** `form` e `query` não tiram da página o valor de campo `password`, de campo com `autocomplete` de senha, cartão ou
+  código de uso único, nem do que o cofre preencheu. Cartão em campo de texto sem `autocomplete` é texto comum para a página,
+  e sai. O `network` esconde na URL o valor de token, código e senha, porque agora escuta desde o login.
 - **Sem prova ainda.** Os prazos são escolha, não medição em páginas reais.
 
 ## Player de vídeo do Expo com controles próprios (23/12/2026)
