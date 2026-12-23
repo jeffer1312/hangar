@@ -121,7 +121,7 @@ const SECRET_FIELD: &str = r"e=>e.type==='password'||/(^|\s)(cc-|one-time-code|c
 const FIELD: &str = r#"function(role,scope){const host=n=>{const r=n.getRootNode&&n.getRootNode();return r&&r.host};const near=(e,s)=>{for(let n=e;n;n=host(n)){const c=n.closest(s);if(c)return c}return null};const text=(t,n)=>{t=String(t??'').replace(/\s+/g,' ').trim();return t.length>n?t.slice(0,n)+'…':t};const tag=this.tagName;const h=host(this);if(h&&/^(INPUT|TEXTAREA|SELECT)$/.test(h.tagName))return null;if(scope&&!near(this,scope))return null;const input=tag==='INPUT',select=tag==='SELECT',native=input||select||tag==='TEXTAREA';const type=input?this.type:select?(this.multiple?'select-multiple':'select'):tag==='TEXTAREA'?'textarea':this.isContentEditable?'editor':'';if(role==='button'&&type!=='file')return null;if(role==='listbox'&&!select&&!this.hasAttribute('tabindex'))return null;const o={type,secret:(SECRET_FIELD)(this),required:!!this.required||this.getAttribute('aria-required')==='true',disabled:!!this.disabled||this.getAttribute('aria-disabled')==='true',readonly:!!this.readOnly||this.getAttribute('aria-readonly')==='true'};const aria=this.getAttribute('aria-invalid');if(native&&this.willValidate&&!this.validity.valid)o.invalid=text(this.validationMessage,120)||'true';else if(aria&&aria!=='false'){const by=this.getAttribute('aria-errormessage')||this.getAttribute('aria-describedby')||'';o.invalid=text(by.split(/\s+/).filter(Boolean).map(i=>{const e=this.getRootNode().getElementById&&this.getRootNode().getElementById(i);return e?e.innerText:''}).join(' '),120)||'true'}const tick=/^(checkbox|radio|switch)$/.test(role);if(tick){const c=this.getAttribute('aria-checked');o.checked=input?this.checked:c==='true'}else{const v=select?[...this.selectedOptions].map(e=>text(e.text,80)).join(', '):type==='file'?[...this.files].map(f=>f.name).join(', '):native?this.value:this.isContentEditable||role==='combobox'?this.innerText:this.getAttribute('aria-valuetext')||this.getAttribute('aria-valuenow')||'';o.filled=!!v;if(!o.secret)o.value=text(v,200)}const g=near(this,'fieldset,[role=radiogroup],[role=group]');if(g){const l=g.tagName==='FIELDSET'?g.querySelector('legend'):null;const by=g.getAttribute('aria-labelledby');const e=by&&g.getRootNode().getElementById&&g.getRootNode().getElementById(by.split(/\s+/)[0]);o.group=text(l?l.innerText:g.getAttribute('aria-label')||(e?e.innerText:''),80)}if(select){const all=[...this.options];o.options=all.slice(0,15).map(e=>text(e.text,60));o.more=Math.max(0,all.length-15)}return o}"#;
 /// `query`: cada linha volta como JSON já montado, para as colunas saírem na ordem da página. A grade segue `rowspan` e
 /// `colspan`: contar células daria o valor de uma coluna com o nome de outra.
-const QUERY: &str = r#"/*__hangarQuery*/((q,fields,limit)=>{const text=t=>{t=String(t??'').replace(/\s+/g,' ').trim();return t.length>300?t.slice(0,300)+'…':t};const vis=e=>{if(e.closest('[inert],[aria-hidden=true]'))return false;return e.checkVisibility?e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}):e.getClientRects().length>0};const secret=SECRET_FIELD;const control=e=>/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName);const own=e=>{if(!control(e))return '';if(e.type==='checkbox'||e.type==='radio')return e.checked?'[x]':'[ ]';if(secret(e))return e.value?'••••':'';return e.tagName==='SELECT'?[...e.selectedOptions].map(o=>o.text).join(', '):e.value};const read=e=>{if(control(e))return text(own(e));const t=text(e.innerText);if(t)return t;const c=e.querySelector('input,textarea,select');if(c)return text(own(c));const i=e.querySelector('[aria-label],img[alt],[title]');return text(e.getAttribute('aria-label')||(i&&(i.getAttribute('aria-label')||i.getAttribute('alt')||i.getAttribute('title'))))};const attr=(e,a)=>{if(a==='value')return control(e)?text(own(e)):text(e.getAttribute(a));if((a==='href'||a==='src')&&typeof e[a]==='string')return e[a]||null;const v=e.getAttribute(a);return v===null?null:text(v)};let found;try{found=[...document.querySelectorAll(q)];for(const f of fields)if(f.selector)document.createDocumentFragment().querySelector(f.selector)}catch(e){return {error:'seletor css invalido: '+text(e.message)}}const matched=found.length;const TABLE='table,[role=table],[role=grid],[role=treegrid]',LIST='ul,ol,[role=list],[role=listbox]',ROW='tr,[role=row]',CELL='td,th,[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]';const mine=(box,sel,kind)=>[...box.querySelectorAll(sel)].filter(e=>e.parentElement.closest(kind)===box);let rows=found.flatMap(e=>e.matches(TABLE)?mine(e,ROW,TABLE):e.matches(LIST)?mine(e,'li,[role=listitem],[role=option]',LIST):[e]);const cells=r=>[...r.querySelectorAll(CELL)].filter(c=>c.parentElement.closest(ROW)===r);const isHead=r=>{const c=cells(r);return !!r.closest('thead')||(c.length>0&&c.every(x=>x.tagName==='TH'?x.scope!=='row':x.getAttribute('role')==='columnheader'))};const grids=new Map();const grid=t=>{if(grids.has(t))return grids.get(t);const g={names:[],rows:new Map()};grids.set(t,g);let over=[],body=false;for(const r of mine(t,ROW,TABLE)){const line=[],next=[];let c=0;const held=()=>{const o=over[c];if(!o)return false;line.push([c,o.cell]);if(o.n>1)next[c]={n:o.n-1,cell:o.cell};return true};for(const cell of cells(r)){while(held())c++;const w=Math.min(30,Math.max(1,cell.colSpan||1)),h=cell.rowSpan===0?1e4:cell.rowSpan||1;for(let i=0;i<w;i++,c++){line.push([c,cell]);if(h>1)next[c]={n:h-1,cell}}}for(;c<over.length;c++)held();over=next;if(!isHead(r))body=true;else if(!body)for(const [i,cell] of line)g.names[i]=text(cell.innerText||cell.getAttribute('aria-label'))||g.names[i]||'';g.rows.set(r,line)}return g};rows=rows.filter(r=>!(r.matches(ROW)&&isHead(r)));const shown=rows.filter(vis);const out=shown.slice(0,limit).map(r=>{const o={};if(fields.length){for(const f of fields){const e=f.selector?r.querySelector(f.selector):r;o[f.name]=e?(f.attribute?attr(e,f.attribute):read(e)):null}return JSON.stringify(o)}const link=r.matches('a[href]')?r:r.querySelector('a[href]');if(r.matches(ROW)){const t=r.closest(TABLE),g=t&&grid(t),names=g?g.names:[],seen=new Set();(g?g.rows.get(r):cells(r).map((c,i)=>[i,c])).slice(0,30).forEach(([i,c])=>{if(seen.has(c))return;seen.add(c);let k=names[i]||'col'+(i+1);for(let n=2;k in o;n++)k=(names[i]||'col'+(i+1))+' '+n;o[k]=read(c)})}else o.texto=read(r);if(link&&!('href' in o))o.href=link.href;return JSON.stringify(o)});return {rows:out,shown:shown.length,hidden:rows.length-shown.length,matched,frames:document.querySelectorAll('iframe,frame').length}})"#;
+const QUERY: &str = r#"/*__hangarQuery*/((q,fields,limit)=>{const text=t=>{t=String(t??'').replace(/\s+/g,' ').trim();return t.length>300?t.slice(0,300)+'…':t};const vis=e=>{if(e.closest('[inert],[aria-hidden=true]'))return false;return e.checkVisibility?e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}):e.getClientRects().length>0};const secret=SECRET_FIELD;const control=e=>/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName);const own=e=>{if(!control(e))return '';if(e.type==='checkbox'||e.type==='radio')return e.checked?'[x]':'[ ]';if(secret(e))return e.value?'••••':'';return e.tagName==='SELECT'?[...e.selectedOptions].map(o=>o.text).join(', '):e.value};const read=e=>{if(control(e))return text(own(e));const t=text(e.innerText);if(t)return t;const c=e.querySelector('input,textarea,select');if(c)return text(own(c));const i=e.querySelector('[aria-label],img[alt],[title]');return text(e.getAttribute('aria-label')||(i&&(i.getAttribute('aria-label')||i.getAttribute('alt')||i.getAttribute('title'))))};const attr=(e,a)=>{const k=a.toLowerCase();if(k==='value')return control(e)?text(own(e)):text(e.getAttribute(a));if((k==='href'||k==='src')&&typeof e[k]==='string')return e[k]||null;const v=e.getAttribute(a);return v===null?null:text(v)};let found;try{found=[...document.querySelectorAll(q)];for(const f of fields)if(f.selector)document.createDocumentFragment().querySelector(f.selector)}catch(e){return {error:'seletor css invalido: '+text(e.message)}}const matched=found.length;const TABLE='table,[role=table],[role=grid],[role=treegrid]',LIST='ul,ol,[role=list],[role=listbox]',ROW='tr,[role=row]',CELL='td,th,[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]';const mine=(box,sel,kind)=>[...box.querySelectorAll(sel)].filter(e=>e.parentElement.closest(kind)===box);let rows=found.flatMap(e=>e.matches(TABLE)?mine(e,ROW,TABLE):e.matches(LIST)?mine(e,'li,[role=listitem],[role=option]',LIST):[e]);const cells=r=>[...r.querySelectorAll(CELL)].filter(c=>c.parentElement.closest(ROW)===r);const isHead=r=>{const c=cells(r);return !!r.closest('thead')||(c.length>0&&c.every(x=>x.tagName==='TH'?x.scope!=='row':x.getAttribute('role')==='columnheader'))};const grids=new Map();const grid=t=>{if(grids.has(t))return grids.get(t);const g={names:[],rows:new Map()};grids.set(t,g);let over=[],body=false,group=null;for(const r of mine(t,ROW,TABLE)){if(r.parentElement!==group){over=[];group=r.parentElement}const line=[],next=[];let c=0;const held=()=>{const o=over[c];if(!o)return false;line.push([c,o.cell]);if(o.n>1)next[c]={n:o.n-1,cell:o.cell};return true};for(const cell of cells(r)){while(held())c++;const w=Math.min(30,Math.max(1,cell.colSpan||1)),h=cell.rowSpan===0?1e4:cell.rowSpan||1;for(let i=0;i<w;i++,c++){line.push([c,cell]);if(h>1)next[c]={n:h-1,cell}}}for(;c<over.length;c++)held();over=next;if(!isHead(r))body=true;else if(!body)for(const [i,cell] of line)g.names[i]=text(cell.innerText||cell.getAttribute('aria-label'))||g.names[i]||'';g.rows.set(r,line)}return g};rows=rows.filter(r=>!(r.matches(ROW)&&isHead(r)));const shown=rows.filter(vis);let cut=0;const out=shown.slice(0,limit).map(r=>{const o={};if(fields.length){for(const f of fields){const e=f.selector?r.querySelector(f.selector):r;o[f.name]=e?(f.attribute?attr(e,f.attribute):read(e)):null}return JSON.stringify(o)}const link=r.matches('a[href]')?r:r.querySelector('a[href]');if(r.matches(ROW)){const t=r.closest(TABLE),g=t&&grid(t),names=g?g.names:[],seen=new Set(),line=g?g.rows.get(r):cells(r).map((c,i)=>[i,c]);cut=Math.max(cut,line.length-30);line.slice(0,30).forEach(([i,c])=>{if(seen.has(c))return;seen.add(c);let k=names[i]||'col'+(i+1);for(let n=2;k in o;n++)k=(names[i]||'col'+(i+1))+' '+n;o[k]=read(c)})}else o.texto=read(r);if(link&&!('href' in o))o.href=link.href;return JSON.stringify(o)});return {rows:out,cut,shown:shown.length,hidden:rows.length-shown.length,matched,frames:document.querySelectorAll('iframe,frame').length}})"#;
 /// Verbos que mudam a página: pausado, só estes são recusados; ler continua livre.
 const ACTING: [&str; 14] = ["click", "fill", "fill-secret", "type", "press", "hover", "eval", "layout", "tema", "goto", "back", "reload", "dialog", "upload"];
 /// Com diálogo aberto a página não roda script: só estes respondem sem ele.
@@ -803,7 +803,6 @@ impl<P: Page> Controller<P> {
         Ok(r["result"]["value"].clone())
     }
 
-    /// Árvore inteira (`wait @eN` usa só as refs).
     async fn current_url(&self) -> Result<String, String> {
         let h = self.call("Page.getNavigationHistory", json!({})).await?;
         let index = h["currentIndex"].as_u64().unwrap_or(0) as usize;
@@ -831,8 +830,6 @@ impl<P: Page> Controller<P> {
         }
     }
 
-    async fn snapshot(&self) -> Result<Vec<String>, String> { self.tree(false).await }
-
     /// Quanto uma espera de até `ms` pode levar sem o teto do verbo cortar a resposta.
     fn left(&self, ms: u64) -> u64 { self.until.get().map_or(ms, |until| ms.min(until.left_ms().saturating_sub(REPLY_MS))) }
 
@@ -859,11 +856,16 @@ impl<P: Page> Controller<P> {
         Ok(out.lines)
     }
 
-    /// Os itens da página para a diferença; `None` quando a árvore não veio a tempo.
-    async fn items(&self) -> Option<Vec<Item>> {
-        let nodes = within(&self.page, self.left(ITEMS_MS), self.ax_nodes()).await;
-        if nodes.is_none() { let _ = within(&self.page, REPLY_MS, self.disable_accessibility()).await; }
-        nodes?.inspect_err(|e| eprintln!("[nav] arvore da diferenca nao lida: {e}")).ok().map(|nodes| items(&nodes))
+    /// Os itens da página para a diferença, ou por que a árvore não veio.
+    async fn items(&self) -> Result<Vec<Item>, String> {
+        match within(&self.page, self.left(ITEMS_MS), self.ax_nodes()).await {
+            Some(Ok(nodes)) => Ok(items(&nodes)),
+            Some(Err(e)) => Err(format!("a árvore da página não pôde ser lida: {e}")),
+            None => {
+                let _ = within(&self.page, REPLY_MS, self.disable_accessibility()).await;
+                Err("a árvore da página não respondeu a tempo".into())
+            }
+        }
     }
 
     /// Roda `act` e, com `changes`, acrescenta à resposta o que mudou nos itens da página.
@@ -876,11 +878,10 @@ impl<P: Page> Controller<P> {
         let new_page = self.state.borrow().navigated;
         self.after_navigation().await;
         // Página nova: tudo nela apareceu agora.
-        let Some(before) = (if new_page { Some(Vec::new()) } else { before }) else {
-            return Ok(format!("{said}\n(a árvore da página não respondeu a tempo antes da ação: sem comparação, veja com snapshot)"));
-        };
-        let Some(after) = self.items().await else {
-            return Ok(format!("{said}\n(a árvore da página não respondeu a tempo de comparar: veja com snapshot)"));
+        let before = if new_page { Ok(Vec::new()) } else { before };
+        let (before, after) = match (before, self.items().await) {
+            (Ok(before), Ok(after)) => (before, after),
+            (Err(why), _) | (_, Err(why)) => return Ok(format!("{said}\n(sem comparação, veja com snapshot: {why})")),
         };
         let known: HashMap<i64, String> = self.state.borrow().refs.iter().filter(|(r, _)| is_ref(r)).map(|(r, id)| (*id, r.clone())).collect();
         let fresh = |item: &Item| item.actionable().then(|| self.state.borrow_mut().ref_of(item.id));
@@ -966,6 +967,7 @@ impl<P: Page> Controller<P> {
         let mut lines: Vec<String> = said["rows"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         if shown == 0 { lines.push(format!("(nenhuma linha à vista; {hidden} escondidas)")); }
         else if shown > ask.limit { lines.push(format!("[{} de {shown} linhas: peça mais com --limit, até {QUERY_ROWS_MAX}]", ask.limit)); }
+        if count("cut") > 0 { lines.push(format!("[{} colunas ficaram fora: peça as que quer com --fields]", count("cut"))); }
         Ok(capped_with(&lines, SNAPSHOT_MAX, "Peça menos com `--fields` ou `--limit`."))
     }
 
@@ -1172,6 +1174,11 @@ impl<P: Page> Controller<P> {
         let base = |t: &str| json!({"type": t, "x": x, "y": y, "button": "left", "clickCount": 1});
         // O `fill` digita logo depois: esperar a página só no clique de verdade.
         let quiet = if verb == "click" { Some(self.arm_quiet(true).await) } else { None };
+        if quiet.is_some() && let Some((code, why)) = self.blocked() {
+            self.drop_quiet().await;
+            self.unmark().await;
+            return Ok(self.failed(code, why.into()));
+        }
         if verb == "click" { self.state.borrow_mut().chooser = None; }
         let ok = self.arrived(&["pointerdown", "mousedown"], async || {
             // Antes de apertar: o pedido pode chegar à página mesmo sem a resposta voltar.
@@ -1490,18 +1497,16 @@ impl<P: Page> Controller<P> {
         let text_js = format!("(()=>{{const n={};const out=[];let cross=0;const shown=e=>!e.checkVisibility||e.checkVisibility({{checkOpacity:true,checkVisibilityCSS:true}});const walk=d=>{{if(!d.body||!shown(d.body))return;out.push(d.body.innerText);out.push([...d.querySelectorAll('input[type=submit],input[type=button],input[type=reset]')].filter(shown).map(e=>e.value).join('\\n'));for(const f of d.querySelectorAll('iframe,frame')){{if(!shown(f))continue;let c=null;try{{c=f.contentDocument}}catch(e){{}}if(c&&c.body)walk(c);else if(!c)cross++}}}};walk(document);return {{hit:out.join('\\n').toLowerCase().includes(n.toLowerCase()),cross}}}})()",
             serde_json::to_string(&needle).unwrap_or_default());
         let cross = Cell::new(0u64);
-        // Ref que o agente já tem: espera o próprio nó, sem renumerar as outras.
+        // Espera o próprio nó: um snapshot aqui daria o número pedido a outro elemento.
         let awaited = self.state.borrow().refs.get(target).copied();
+        if target.starts_with('@') && awaited.is_none() { return Ok(self.no_ref(target)); }
         // Conta o tempo das checagens além das pausas: página presa num laço de JS não responde ao
         // evaluate, e sem teto o verbo seguraria a vez de todos os outros.
         let mut waited = 0;
         while waited < limit {
             let check = async {
                 Ok::<_, String>(match target {
-                    t if t.starts_with('@') => match awaited {
-                        Some(id) => self.ax_nodes().await?.iter().any(|n| n["backendDOMNodeId"].as_i64() == Some(id) && n["ignored"] != true),
-                        None => { self.snapshot().await?; self.state.borrow().refs.contains_key(t) }
-                    },
+                    t if t.starts_with('@') => self.ax_nodes().await?.iter().any(|n| n["backendDOMNodeId"].as_i64() == awaited && n["ignored"] != true),
                     "--url" => self.value("location.href").await?.as_str().is_some_and(|u| u.contains(needle.as_str())),
                     "--text" => {
                         let v = self.value(&text_js).await?;
@@ -1733,12 +1738,15 @@ fn page_still(still: i64, silent: u64, ages: &[u64]) -> bool {
 
 struct QueryAsk { selector: String, fields: Value, limit: u64 }
 
+/// O `batch` não passa por shell: as aspas em volta do valor chegam inteiras.
+fn unquoted(value: &str) -> &str { value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value) }
+
 fn query_args(args: &[String]) -> Result<QueryAsk, String> {
     let (mut selector, mut fields, mut limit, mut flagged) = (Vec::new(), json!([]), QUERY_ROWS, false);
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
-            "--fields" => fields = json!(query_fields(rest.next().map_or("", String::as_str))?),
+            "--fields" => fields = json!(query_fields(unquoted(rest.next().map_or("", String::as_str)))?),
             "--limit" => limit = rest.next().and_then(|n| n.parse::<u64>().ok()).filter(|n| (1..=QUERY_ROWS_MAX).contains(n))
                 .ok_or_else(|| format!("erro: query --limit precisa de um numero entre 1 e {QUERY_ROWS_MAX}"))?,
             part if flagged => return Err(format!("erro: query: sobrou {part} depois das opções: o seletor vem antes delas, e valor com espaço vai entre aspas")),
@@ -2694,6 +2702,23 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         let asked = c.page.calls.borrow().iter().find_map(|(_, p)| p["expression"].as_str().filter(|e| e.starts_with("/*__hangarQuery*/")).map(str::to_owned)).unwrap();
         let args: Value = serde_json::from_str(&format!("[{}]", asked.rsplit_once("})(").unwrap().1.trim_end_matches(')'))).unwrap();
         assert_eq!(args, json!(["#t", [{"name": "Nome", "selector": "td", "attribute": ""}], 1]));
+    }
+
+    #[test]
+    fn query_takes_quoted_fields_and_says_how_many_columns_were_cut() {
+        let ask = query_args(&s(&[".item", "--fields", "\"titulo=h2 a,url=a@href\""])).ok().unwrap();
+        assert_eq!(ask.fields, json!([{"name": "titulo", "selector": "h2 a", "attribute": ""}, {"name": "url", "selector": "a", "attribute": "href"}]));
+        let c = query_page(json!({"rows": ["{}"], "cut": 4, "shown": 1, "hidden": 0, "matched": 1, "frames": 0}));
+        assert!(text(block_on(c.run("query", &s(&["table"])))).contains("[4 colunas ficaram fora"));
+    }
+
+    #[test]
+    fn waiting_for_an_unknown_ref_is_refused_and_keeps_the_others() {
+        let c = changing_page(false);
+        block_on(c.run("snapshot", &[]));
+        assert_eq!(code(&block_on(c.run("wait", &s(&["@e9"])))), Some("ref_invalid"));
+        assert_eq!(c.state.borrow().known_ref(7).as_deref(), Some("@e1"));
+        assert_eq!(text(block_on(c.run("wait", &s(&["@e1"])))), "ok: wait @e1");
     }
 
     #[test]
