@@ -442,7 +442,7 @@ impl OpenFacts for LocalFacts {
             Value::Null
         });
         rows.as_array().into_iter().flatten()
-            .filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex"))).cloned().collect()
+            .filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex" | "antigravity"))).cloned().collect()
     }
 
     fn limit_switch_off(&self) -> Option<Vec<String>> {
@@ -454,6 +454,12 @@ impl OpenFacts for LocalFacts {
                 None
             }
         }
+    }
+
+    fn antigravity_signed_out(&self, dir: &str) -> bool {
+        let dir = Path::new(dir);
+        let account = if hangar_antigravity::paths::is_account_dir(dir) { hangar_antigravity::Account::extra(dir.to_path_buf()) } else { Default::default() };
+        crate::accounts::antigravity::probe_signed(self.env(), &account) == Some(false)
     }
 
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts {

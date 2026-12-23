@@ -2323,6 +2323,48 @@
   }
  },
  {
+  "name": "account_order",
+  "description": "Define a ordem das contas de um agente (`provider`): as de `accounts` recebem primeiro toda sessão aberta sem conta escolhida e a troca por limite; as outras seguem a escolha automática. A lista substitui a ordem inteira: uma conta só = \"abre só nesta\"; vazia = volta ao automático. Conta a 95% ou mais cede a vez à próxima. O Antigravity com terminal abre sempre a conta padrão. Use só a pedido do dono; nomes na tool `accounts`.",
+  "inputSchema": {
+   "properties": {
+    "accounts": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Accounts",
+     "type": "array"
+    },
+    "machine": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Machine"
+    },
+    "provider": {
+     "title": "Provider",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provider",
+    "accounts"
+   ],
+   "title": "account_orderArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "account_orderDictOutput",
+   "type": "object"
+  }
+ },
+ {
   "name": "machines",
   "description": "Lista máquinas do dono (local e peers: SO, carga, `repos`, `services`/portas, `providers`, `profile`). Consulte antes de perguntar em qual PC um projeto ou serviço está (`query` filtra; `refresh: true` ignora cache de 60 s).",
   "inputSchema": {
