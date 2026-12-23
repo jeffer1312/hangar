@@ -123,12 +123,12 @@ fn clean(s: &str, max: usize) -> Option<String> {
 
 /// A última chamada do turno atual (depois da última mensagem do usuário) sem o resultado dela. A de antes é de
 /// outra vida: a sessão morta no meio e reaberta com `--resume` deixa a chamada sem resultado para sempre.
-/// Chamada sem id não se pareia e fica de fora; a mensagem na fila ainda não começou turno nenhum.
+/// Chamada sem id não se pareia e fica de fora; a mensagem na fila e a que um hook barrou não começaram turno nenhum.
 pub fn pending(events: &[ChatEvent]) -> Option<CurrentTool> {
     let mut answered: HashSet<&str> = HashSet::new();
     for event in events.iter().rev() {
         match event.kind {
-            ChatKind::UserMsg if !event.id.starts_with("queued-") => return None,
+            ChatKind::UserMsg if !event.id.starts_with("queued-") && !event.id.starts_with("held:") => return None,
             ChatKind::ToolResult => answered.extend(event.tool_use_id.as_deref()),
             ChatKind::ToolUse if event.tool_use_id.as_deref().is_some_and(|id| !answered.contains(id)) => {
                 // Só os campos que o rótulo lê: o resto pode ser um arquivo inteiro, e o app chama isto a cada desenho.
@@ -202,7 +202,9 @@ mod tests {
         assert_eq!(pending(&events), None, "órfã de antes da mensagem nova");
         let events = vec![call("a", "Bash", json!({"command": "cargo build"})), user, call("b", "Read", json!({"file_path": "/x/app.rs"}))];
         assert_eq!(pending(&events), Some(tool(ToolFamily::Read, "Read", Some("app.rs"))));
-        let queued = event(ChatKind::UserMsg, "queued-1".into());
-        assert_eq!(pending(&[events, vec![queued]].concat()), Some(tool(ToolFamily::Read, "Read", Some("app.rs"))), "a da fila não abre turno");
+        for id in ["queued-1", "held:abc"] {
+            let waiting = event(ChatKind::UserMsg, id.into());
+            assert_eq!(pending(&[events.clone(), vec![waiting]].concat()), Some(tool(ToolFamily::Read, "Read", Some("app.rs"))), "{id} não abre turno");
+        }
     }
 }

@@ -63,9 +63,10 @@ export function agentLine({ id, call, run, sub, running, resultOf }: {
   const onlyLaunched = !!launch?.bg_agent_id || isCodexAgentSpawn(call?.tool_name ?? '');
   const end = (agentId && resultOf(`task:${agentId}`)) || (onlyLaunched && !launch?.is_error ? undefined : launch);
   const refused = [launch, end].find((result) => result?.is_error);
-  const failed = !!refused || sub?.state === 'failed' || !!sub?.failed;
-  const phase: AgentPhase = running ? (run?.waiting ? 'waiting' : 'running')
-    : failed ? 'failed'
+  // Retomado depois de falhar: o aviso da falha anterior não vale para quem voltou a rodar.
+  const failed = !!(running ? launch?.is_error : refused) || sub?.state === 'failed' || !!sub?.failed;
+  const phase: AgentPhase = failed ? 'failed'
+    : running ? (run?.waiting ? 'waiting' : 'running')
     : end || sub?.state === 'finished' || sub?.finished ? 'done' : 'unsure';
   const recent = sub?.recent ?? [];
   const from = Math.max(0, recent.length - STEPS);
@@ -78,7 +79,7 @@ export function agentLine({ id, call, run, sub, running, resultOf }: {
     model: run ? agentModel(run, sub) : sub?.model,
     phase,
     startedAt: run?.ts ?? call?.ts ?? seconds(sub?.startedAt),
-    endedAt: running ? null : end?.ts ?? seconds(sub?.endedAt),
+    endedAt: running && !failed ? null : end?.ts ?? seconds(sub?.endedAt),
     calls: sub && !sub.ilegivel ? sub.toolCalls : null,
     steps: recent.slice(from).map((step, i) => ({ n: (sub?.toolCalls ?? 0) - recent.length + from + i, text: stepText(step.name, step.target) })),
     ending: phase === 'done' ? said || m.native_agent_done() : phase === 'failed' ? reason || said || m.formato_tool_falhou() : '',

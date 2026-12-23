@@ -424,6 +424,21 @@ fn what_shows_between_two_agents_splits_the_batch_and_a_hidden_message_does_not(
 }
 
 #[test]
+fn an_empty_thought_the_capsule_drops_and_a_repeated_call_keep_the_batch_whole() {
+    let empty = event(json!({"id":"t","kind":"thinking","text":" "}));
+    let run = |events: Vec<ChatEvent>, capsule: bool| {
+        exercise(events.clone());
+        let mut state = Incremental::default();
+        state.update(&events, 0, View::for_look_with_capsule(ToolLook::Classic, ThinkingTools::None, false, capsule));
+        batches(&state)
+    };
+    let around = vec![agent("a"), empty, agent("b"), answer("a"), answer("b")];
+    assert_eq!(run(around.clone(), true), [vec![0, 2]]);
+    assert_eq!(run(around, false), [vec![0], vec![2]], "sem a cápsula ele aparece entre os dois");
+    assert_eq!(run(vec![agent("a"), agent("a"), agent("b"), answer("a"), answer("a"), answer("b")], true), [vec![0, 2]]);
+}
+
+#[test]
 fn hidden_messages_keep_the_run_whole_in_every_batch() {
     let said = |id: &str, kind: &str, text: &str| event(json!({"id":id,"kind":kind,"text":text}));
     let call = |id: &str| event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":"Bash","tool_input":{"command":"ls"}}));

@@ -56,16 +56,21 @@ function readableAgentPrompt(value: unknown): string | undefined {
   return typeof value === 'string' && !/^gAAAA[A-Za-z0-9_-]{40,}={0,2}$/.test(value) ? value : undefined;
 }
 
-/** A identidade explícita vence o prompt; caminhos Codex nunca são tratados como UUIDs. */
-export function matchAgentSubagent(subs: readonly SubagentRun[], agent: Pick<AgentRun, 'id' | 'prompt' | 'agentId' | 'agentPath'>, ids?: Map<string, string>): SubagentRun | undefined {
+/** Folga entre a hora da chamada e a do registro do subagente dela. */
+const LAUNCH_SLACK_S = 30;
+
+/** A identidade explícita vence o prompt; caminhos Codex nunca são tratados como UUIDs. Pelo prompt, o subagente que já
+ *  existia na hora da chamada é de outra execução. */
+export function matchAgentSubagent(subs: readonly SubagentRun[], agent: Pick<AgentRun, 'id' | 'prompt' | 'agentId' | 'agentPath' | 'ts'>, ids?: Map<string, string>): SubagentRun | undefined {
   const id = agent.agentId ?? ids?.get(agent.id);
   if (id) return subs.find(sub => sub.agentId === id);
   if (agent.agentPath) return subs.find(sub => sub.agentPath === agent.agentPath);
   const normalize = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
   const full = normalize(agent.prompt ?? '');
   if (!full) return undefined;
+  const earlier = (sub: SubagentRun) => agent.ts !== undefined && Date.parse(sub.startedAt) / 1000 < agent.ts - LAUNCH_SLACK_S;
   const only = (test: (prompt: string) => boolean) => {
-    const found = subs.filter(sub => sub.prompt && test(normalize(sub.prompt)));
+    const found = subs.filter(sub => sub.prompt && test(normalize(sub.prompt)) && !earlier(sub));
     return found.length === 1 ? found[0] : undefined;
   };
   return only(prompt => prompt === full) ?? only(prompt => prompt.startsWith(full.slice(0, 400)));

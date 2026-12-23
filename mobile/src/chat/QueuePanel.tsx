@@ -11,6 +11,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { QueuePanel as Panel } from '@hangar/core';
 import { contextRefsPlainText, fileAuthHeader, formataErro, parseImageMessage, recarregarSessao, uploadUrlNative } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { useRouteBase } from '../net/routeBase';
 import { useServers } from '../stores/servers';
 import { Icon } from '../ui/Icon';
 import { haptic } from '../ui/haptics';
@@ -73,6 +74,8 @@ function rowLabel(text: string): { label: string; images: string[] } {
 
 function RowImages({ images, origin }: { images: string[]; origin?: { serverId: string; name: string } }) {
   const server = useServers.getState().servers.find((s) => s.id === origin?.serverId);
+  // Recalcula as URLs quando a rota do servidor muda.
+  useRouteBase(server);
   if (!origin || !server) return null;
   return images.slice(0, ROW_IMAGES).map((name) => (
     <Image key={name} source={{ uri: uploadUrlNative(origin.name, name, server, thumbWidthFor(name, 24)), headers: fileAuthHeader(server) }}

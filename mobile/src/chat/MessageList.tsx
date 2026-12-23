@@ -331,13 +331,18 @@ export function MessageList({
   const route = sessionName && serverId ? flightRoute(serverId, sessionName) : null;
   const results = projection.results;
   const resultDe = useCallback((t: ChatEvent) => results.get(t.tool_use_id ?? '') ?? null, [results]);
-  // Lidos na hora por referência: resultado novo de outra chamada não redesenha os grupos de subagentes.
+  // Lidos na hora por referência: só o resultado de um subagente redesenha os grupos deles, não o de outra chamada.
   const latestResults = useRef(results);
   latestResults.current = results;
+  const agentResults = useMemo(() => [...agentRuns.map((run) => run.id), ...[...agentRuns, ...agentSubagents.subs].map((item) => `task:${item.agentId}`)]
+    .map((id) => results.get(id)), [agentRuns, agentSubagents, results]);
+  const shownResults = useRef(agentResults);
+  if (agentResults.length !== shownResults.current.length || agentResults.some((result, i) => result !== shownResults.current[i])) shownResults.current = agentResults;
+  const ownResults = shownResults.current;
   const agentData = useMemo<AgentRuns>(() => ({
     runs: agentRuns, subs: agentSubagents.subs, error: agentSubagents.error, retry: agentSubagents.retry,
     resultOf: (id) => latestResults.current.get(id), onOpen: onOpenAgent,
-  }), [agentRuns, agentSubagents, onOpenAgent]);
+  }), [agentRuns, agentSubagents, onOpenAgent, ownResults]);
   const abrirDetalhe = useCallback((ev: ChatEvent) => detail.current?.abrir(ev), []);
   // Toque numa citação: rola até a resposta de origem pelo índice da linha (a lista é virtualizada,
   // então não há nó para procurar). Origem fora do histórico carregado: nada acontece.

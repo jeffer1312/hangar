@@ -96,12 +96,12 @@ export function currentTool(name: string, input: Input | null | undefined): Curr
 }
 
 /** A última chamada do turno atual sem o resultado dela. A de antes da última mensagem é de outra vida (sessão morta no
- *  meio e reaberta), e a mensagem na fila ainda não começou turno nenhum. */
+ *  meio e reaberta), e a mensagem na fila ou barrada por um hook não começou turno nenhum. */
 export function pendingTool(events: readonly ChatEvent[]): CurrentTool | null {
   const answered = new Set<string>();
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i];
-    if (ev.kind === 'user_msg' && !ev.id.startsWith('queued-')) return null;
+    if (ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:')) return null;
     if (!ev.tool_use_id) continue;
     if (ev.kind === 'tool_result') answered.add(ev.tool_use_id);
     else if (ev.kind === 'tool_use' && !answered.has(ev.tool_use_id)) return ev.tool_name ? currentTool(ev.tool_name, ev.tool_input) : null;

@@ -29,6 +29,12 @@ describe('fase', () => {
     expect(line({ run: run({ waiting: true }), running: true }).phase).toBe('waiting');
   });
 
+  it('a falha vence o rodando da conversa, menos o aviso de falha de antes de ele ser retomado', () => {
+    expect(line({ run: run(), sub: sub({ state: 'failed' }), running: true }).phase).toBe('failed');
+    const launched = result('c', { ts: 11, bg_agent_id: 's' });
+    expect(line({ run: run({ agentId: 's' }), sub: sub({ state: 'running' }), running: true, results: [launched, result('task:s', { is_error: true })] }).phase).toBe('running');
+  });
+
   it('de fundo, o lançamento não é o fim: vale o aviso de término', () => {
     const launched = result('c', { ts: 11, bg_agent_id: 's', result: 'Async agent launched.' });
     const background = run({ running: false, agentId: 's' });

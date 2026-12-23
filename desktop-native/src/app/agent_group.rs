@@ -197,12 +197,13 @@ impl Hangar {
         let work = if preview { None } else { self.agent_work(call) };
         // De fundo, o resultado da chamada só confirma o lançamento: sem a lista não dá para dizer que acabou bem.
         let unknown = work.is_none() && self.subagents_unread() && result.is_some_and(|result| result.bg_agent_id.is_some());
+        let ended = !preview && self.agent_ended(call);
         let phase = match (&run, note) {
             _ if failed => AgentPhase::Failed,
             (Some(run), _) if run.waiting => AgentPhase::Waiting,
             (_, Some(note)) => AgentPhase::Unsure(note),
             (Some(run), None) if run.running => AgentPhase::Running,
-            (None, None) if result.is_none() => AgentPhase::Unsure(tr("tool_no_result")),
+            _ if result.is_none() && !ended => AgentPhase::Unsure(tr("tool_no_result")),
             _ if !preview && unknown => AgentPhase::Unsure(super::activity::web("atividade_estado_indisponivel")),
             _ => AgentPhase::Done,
         };

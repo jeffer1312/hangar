@@ -149,6 +149,13 @@ pub(super) fn summarize_capsule(
     CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, failed, memories, duration, first_ts }
 }
 
+/// O que o grupo já fez, para a linha ao vivo: a chamada em curso já aparece nela como a ação de agora.
+fn done_so_far(events: &[ChatEvent], parts: &[Tool], failed_call: impl Fn(usize) -> bool, saved_memory: impl Fn(Tool) -> bool) -> Vec<String> {
+    let answered: Vec<Tool> = parts.iter().copied().filter(|tool| tool.result.is_some()).collect();
+    let summary = summarize_capsule(events, &answered, failed_call, saved_memory);
+    capsule_meta_items(&summary).into_iter().chain(capsule_memory_item(&summary)).collect()
+}
+
 /// O tempo entre a resposta de um turno e a mensagem que abriu o seguinte, dentro do grupo.
 fn idle_between_turns(events: &[ChatEvent], parts: &[Tool]) -> f64 {
     let (Some(first), Some(last)) = (parts.first(), parts.last()) else { return 0. };
@@ -617,7 +624,7 @@ impl Hangar {
         let headline = capsule_headline(&summary);
         let meta_items = capsule_meta_items(&summary);
         let memory_item = capsule_memory_item(&summary);
-        let done: Vec<String> = meta_items.iter().chain(&memory_item).cloned().collect();
+        let done = if hosts_work_line { done_so_far(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool)) } else { Vec::new() };
         let skip_first_meta = summary.thoughts == 0 && !meta_items.is_empty();
         let shown_meta: Vec<String> = meta_items.into_iter().skip(usize::from(skip_first_meta)).collect();
 
@@ -1211,6 +1218,9 @@ mod tests {
         assert_eq!((s.actions, s.failed), (4, 1), "ToolSearch com sucesso fica oculto; pendente e com falha entram");
         assert!(super::is_hidden_tool(&events, parts[2], |_| false));
         assert!(!super::is_hidden_tool(&events, parts[3], |_| false));
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!(super::done_so_far(&events, &parts[..1], |_| false, |_| false), vec!["1 arquivo"]);
+        assert!(super::done_so_far(&events, &[Tool { call: 0, result: None }], |_| false, |_| false).is_empty(), "a chamada em curso não conta como feita");
         let s = summarize_capsule(&events, &parts, |_| false, |_| true);
         assert_eq!(s.memories, 3, "só a gravação sem falha conta: a busca oculta e a que falhou ficam de fora");
         assert!(!super::is_hidden_tool(&events, parts[4], |_| false));

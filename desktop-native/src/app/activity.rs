@@ -242,14 +242,19 @@ fn agent_model(subs: &[SubRun], agent: &AgentRun, asked: Option<String>) -> Opti
 }
 
 fn match_sub<'a>(subs: &'a [SubRun], prompt: Option<&str>) -> Option<&'a SubRun> {
-    match_key(subs, &prompt_key(prompt?))
+    match_key(subs, &prompt_key(prompt?), None)
 }
 
-/// Como `match_sub`, com o prompt já em `prompt_key`.
-fn match_key<'a>(subs: &'a [SubRun], full: &str) -> Option<&'a SubRun> {
+/// Folga entre a hora da chamada e a do registro do subagente dela.
+const LAUNCH_SLACK_SECS: f64 = 30.;
+
+/// Como `match_sub`, com o prompt já em `prompt_key`. Subagente que já existia na hora da chamada (`launched`) é de
+/// outra execução com o mesmo prompt.
+fn match_key<'a>(subs: &'a [SubRun], full: &str, launched: Option<f64>) -> Option<&'a SubRun> {
     if full.is_empty() { return None; }
     let only = |test: &dyn Fn(&str) -> bool| {
-        let mut found = subs.iter().filter(|s| s.prompt_key.as_deref().is_some_and(test));
+        let mut found = subs.iter().filter(|s| s.prompt_key.as_deref().is_some_and(test)
+            && !s.started.zip(launched).is_some_and(|(started, launched)| started < launched - LAUNCH_SLACK_SECS));
         match (found.next(), found.next()) { (Some(sub), None) => Some(sub), _ => None }
     };
     only(&|key| key == full).or_else(|| {
@@ -261,7 +266,7 @@ fn match_key<'a>(subs: &'a [SubRun], full: &str) -> Option<&'a SubRun> {
 fn match_agent<'a>(subs: &'a [SubRun], agent: &AgentRun) -> Option<&'a SubRun> {
     if let Some(id) = &agent.agent_id { return subs.iter().find(|sub| &sub.agent_id == id); }
     if let Some(path) = &agent.agent_path { return subs.iter().find(|sub| sub.agent_path.as_ref() == Some(path)); }
-    agent.prompt_key.as_deref().and_then(|key| match_key(subs, key))
+    agent.prompt_key.as_deref().and_then(|key| match_key(subs, key, agent.started_at))
 }
 
 fn agent_running(agent: &AgentRun, agents: &[AgentRun], subs: &[SubRun], now: f64) -> bool {
@@ -1725,6 +1730,12 @@ impl Hangar {
         match_agent(&self.act.subs, agent).filter(|sub| !sub.unreadable).map(|sub| (sub.calls, sub.recent.as_slice(), sub.last_text.as_str()))
     }
 
+    /// A lista diz que o subagente desta chamada terminou, mesmo sem resultado na conversa.
+    pub(super) fn agent_ended(&self, call: usize) -> bool {
+        self.conversation.activity.agents.iter().find(|agent| agent.call == call).and_then(|agent| match_agent(&self.act.subs, agent))
+            .is_some_and(|sub| sub.finished || sub.state.as_deref() == Some("finished"))
+    }
+
     /// Começo do subagente lido por referência: o da conversa ou, sem ele, o da lista de subagentes.
     pub(super) fn agent_started_at(&self, agent: &AgentRun) -> Option<f64> {
         agent.started_at.or_else(|| match_agent(&self.act.subs, agent).and_then(|sub| sub.started))
@@ -2617,6 +2628,11 @@ mod tests {
         let subs = vec![sub("a", "Pesquise  na web\nfontes"), sub("b", &format!("{long} fim")), sub("c", "outro")];
         assert_eq!(match_sub(&subs, Some("pesquise na web fontes")).map(|s| s.agent_id.as_str()), Some("a"));
         assert_eq!(match_sub(&subs, Some(&format!("{long} diferente"))).map(|s| s.agent_id.as_str()), Some("b"));
+        // O subagente que já existia na hora da chamada é de outra execução com o mesmo prompt.
+        let old = [SubRun { started: Some(100.), ..sub("a", "tarefa um") }];
+        let launched = |at: f64| AgentRun { started_at: Some(at), ..parent("t1", "tarefa um", None, true) };
+        assert!(super::match_agent(&old, &launched(99.)).is_some());
+        assert_eq!(super::match_agent(&old, &launched(500.)), None);
         assert_eq!(match_sub(&subs, Some("nada")), None);
         assert_eq!(match_sub(&subs, None), None);
     }

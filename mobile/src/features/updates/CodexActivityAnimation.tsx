@@ -30,35 +30,38 @@ function nextStep(t: number): number {
   return Math.min(CYCLE, ...[TEXT_AT, ...AGENTS.flatMap((a) => [a.starts, a.ends]), ...ticks].filter((s) => s > t));
 }
 
+/** O instante do roteiro e a hora em que o ciclo dele começou, em segundos: o relógio de quem roda sai daí. */
+const stepAt = (t: number) => ({ t, cycleAt: Date.now() / 1000 - t });
+
 /** Instante do roteiro em degraus: só re-renderiza quando o quadro muda, a transição corre na thread de UI. */
-function useStep(reduced: boolean): number {
-  const [t, setT] = useState(reduced ? STILL : 0);
+function useStep(reduced: boolean): { t: number; cycleAt: number } {
+  const [step, setStep] = useState(() => stepAt(reduced ? STILL : 0));
   useEffect(() => {
-    if (reduced) { setT(STILL); return; }
+    if (reduced) { setStep(stepAt(STILL)); return; }
     const started = Date.now();
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
       const now = ((Date.now() - started) / 1000) % CYCLE;
-      setT(now);
+      setStep(stepAt(now));
       timer = setTimeout(tick, (nextStep(now) - now) * 1000 + 5);
     };
     tick();
     return () => clearTimeout(timer);
   }, [reduced]);
-  return t;
+  return step;
 }
 
 const call = (agent: Agent): ChatEvent => ({ kind: 'tool_use', id: `news-${agent.id}`, tool_name: 'Agent', tool_use_id: `news-${agent.id}`,
   tool_input: { description: agent.task(), subagent_type: agent.name } });
 const done = (agent: Agent): ChatEvent => ({ kind: 'tool_result', id: `news-${agent.id}-r`, tool_use_id: `news-${agent.id}`, is_error: false, result: '' });
-const line = (agent: Agent, t: number): AgentLine => ({ id: agent.id, task: agent.task(), kind: agent.name, phase: 'running',
-  startedAt: Date.now() / 1000 - Math.floor(t - agent.starts), endedAt: null, calls: null, steps: [], ending: '', activity: 'think' });
+const line = (agent: Agent, cycleAt: number): AgentLine => ({ id: agent.id, task: agent.task(), kind: agent.name, phase: 'running',
+  startedAt: cycleAt + agent.starts, endedAt: null, calls: null, steps: [], ending: '', activity: 'think' });
 const noop = () => {};
 
 export function CodexActivityAnimation({ width }: { width: number }) {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
-  const t = useStep(reduced);
+  const { t, cycleAt } = useStep(reduced);
   const md = useMemo(() => mkMarkdownStyle(theme), [theme]);
   const enter = reduced ? undefined : FadeIn.duration(220);
   const exit = reduced ? undefined : FadeOut.duration(220);
@@ -73,7 +76,7 @@ export function CodexActivityAnimation({ width }: { width: number }) {
       <ToolCard use={call(agent)} result={done(agent)} onPress={noop} />
     </Animated.View>)}
     {running.map((agent) => <Animated.View key={`card-${agent.id}`} entering={enter} exiting={exit} layout={layout}>
-      <AgentLineHead line={line(agent, t)} />
+      <AgentLineHead line={line(agent, cycleAt)} />
     </Animated.View>)}
   </View>;
 }

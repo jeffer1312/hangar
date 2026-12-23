@@ -287,12 +287,16 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
     build_with_children(events, view, pinned, &HashSet::new())
 }
 
+/// Com a cápsula ligada, o pensamento vazio não aparece em estilo nenhum.
+fn dropped_thinking(event: &ChatEvent, view: View) -> bool {
+    view.thinking_capsule && event.kind == "thinking" && !event.is_progress_update() && !is_visible_thinking(event)
+}
+
 /// O que separa dois subagentes em lotes diferentes: qualquer coisa que aparece entre eles.
 fn breaks_batch(event: &ChatEvent, hidden: bool, orphan: bool) -> bool {
     match event.kind.as_str() {
         "tool_use" => true,
         "tool_result" => orphan && !tool_key(event).is_some_and(|key| key.starts_with("task:")),
-        "thinking" if !event.is_progress_update() => true,
         _ => !hidden,
     }
 }
@@ -326,7 +330,8 @@ impl AgentBatches {
             Some(item) => {
                 let Item::Tool(other) = item else { return false };
                 let other = *other;
-                if !same(&other) || events[other.call].id == events[tool.call].id { return false; }
+                if !same(&other) { return false; }
+                if events[other.call].id == events[tool.call].id { return true; }
                 *item = Item::Agents { id: format!("a-{}", events[other.call].id), tools: vec![other, tool] };
                 true
             }
@@ -340,7 +345,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
     let (paired, orphans) = pair_results(events);
     let hidden: Vec<bool> = events.iter().map(|event| hidden_message(event, view, known_children)).collect();
     let mut batches = AgentBatches::default();
-    for (i, event) in events.iter().enumerate() { batches.push(i, event, hidden[i], orphans.contains(&i)); }
+    for (i, event) in events.iter().enumerate() { batches.push(i, event, hidden[i] || dropped_thinking(event, view), orphans.contains(&i)); }
     let held = batches.held(pinned);
     let mut items = Vec::new();
     let mut run: Vec<Tool> = Vec::new();

@@ -18,9 +18,9 @@ describe('a ferramenta em uso', () => {
     expect(pendingTool(events.slice(0, 3))).toBeNull();
   });
 
-  it('ignora a chamada órfã de antes da última mensagem, e a mensagem na fila não abre turno', () => {
+  it('ignora a chamada órfã de antes da última mensagem, e a mensagem na fila ou barrada não abre turno', () => {
     const orphan = [use('a', 'Bash', { command: 'cargo build' }), user('u')];
     expect(pendingTool(orphan)).toBeNull();
-    expect(pendingTool([...orphan, use('b', 'Read', { file_path: '/x/app.rs' }), user('queued-1')])?.target).toBe('app.rs');
+    for (const id of ['queued-1', 'held:abc']) expect(pendingTool([...orphan, use('b', 'Read', { file_path: '/x/app.rs' }), user(id)])?.target, id).toBe('app.rs');
   });
 });

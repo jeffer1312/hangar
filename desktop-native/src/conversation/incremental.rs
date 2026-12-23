@@ -142,7 +142,7 @@ impl Incremental {
                     tasks_changed |= is_task_call(events[call].tool_name.as_deref());
                 } else { self.orphans.insert(i); }
             }
-            self.batches.push(i, event, hidden, self.orphans.contains(&i));
+            self.batches.push(i, event, hidden || super::dropped_thinking(event, view), self.orphans.contains(&i));
             activity_changed |= self.activity_fold.push(i, event);
         }
         if activity_changed {

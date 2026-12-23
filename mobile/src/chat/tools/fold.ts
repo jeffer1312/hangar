@@ -123,10 +123,12 @@ export function summaryTitle(summary: FoldSummary): string {
   return thought && counts ? `${thought} · ${counts.charAt(0).toLowerCase()}${counts.slice(1)}` : thought || counts;
 }
 
-/** O que o trecho já fez, para a linha ao vivo: "1 arquivo", "2 edições", "1 falhou". O pensamento fica de fora, como no
- *  app de PC: durante o trabalho a linha já diz que pensa. */
+/** O que o trecho já fez, para a linha ao vivo: "1 arquivo", "2 edições", "1 falhou". O pensamento e a
+ *  chamada em curso ficam de fora, como no app de PC: a linha já diz os dois. */
 export function doneSoFar(summary: FoldSummary): string[] {
-  const [read, searched, edited, created, ran, other] = summary.counts;
+  const counts = summary.counts.slice();
+  for (const ev of summary.live) counts[family(ev.tool_name)]--;
+  const [read, searched, edited, created, ran, other] = counts;
   const edits = edited + created;
   return [
     read ? (read === 1 ? m.native_capsule_files_1() : m.native_capsule_files({ n: read })) : '',
