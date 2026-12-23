@@ -24,6 +24,6 @@ jobs:
           persist-credentials: false
       - run: cargo test --locked -p hangar-session-ports -p hangar-port-stop
       - if: matrix.os == 'macos-latest'
-        run: cargo test --locked -p hangar-server --lib accounts::
+        run: "cargo test --locked -p hangar-server --lib accounts::"
       - if: always() && matrix.os == 'macos-latest'
         run: cargo test --locked -p hangar-server --test it port_stop
