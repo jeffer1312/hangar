@@ -14,6 +14,7 @@ function domProps(props: any) {
     // Como o leitor de tela recebe o `checked` do `accessibilityState` no aparelho.
     ...(accessibilityState?.checked !== undefined ? { 'aria-checked': String(accessibilityState.checked) } : {}),
     ...(accessibilityState?.busy !== undefined ? { 'aria-busy': String(accessibilityState.busy) } : {}),
+    ...(accessibilityState?.expanded !== undefined ? { 'aria-expanded': String(accessibilityState.expanded) } : {}),
     // O valor falado do controle: é onde fica o que o desenho mostra só como ícone.
     ...(props.accessibilityValue?.text ? { 'aria-valuetext': props.accessibilityValue.text } : {}),
     ...(onPress ? { onClick: onPress } : {}),

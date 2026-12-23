@@ -26,6 +26,7 @@ import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
 import { WorkingOrbAnimation } from './WorkingOrbAnimation';
+import { LiveLineAnimation } from './LiveLineAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
 import { DrawerRedoAnimation } from './DrawerRedoAnimation';
@@ -126,6 +127,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'codex-atividade': CodexActivityAnimation,
   'compactar-parada': CompactIdleAnimation,
   'bolinha-do-trabalho': WorkingOrbAnimation,
+  'linha-ao-vivo': LiveLineAnimation,
   'estilo-claude-desktop': DesktopToolLookAnimation,
   'etiquetas-maquina-conta': TagsPlateAnimation,
   'galeria-da-conversa': ConversationGalleryAnimation,

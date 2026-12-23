@@ -2579,12 +2579,18 @@ describe('bloco trabalhando no fim da lista', () => {
       stateEvent: { session: 'sess', state: 'working', label: 'Pensando… (3s · esc to interrupt)' },
       agentesRodando: [{ id: 'tu1', kind: 'agent', description: 'Revisar diff', running: true, subagentType: 'Explore' }],
     } as never));
-    expect(container.textContent).toContain('Pensando…');
+    // A chamada em curso diz mais que o verbo do terminal.
+    expect(container.textContent).toContain('Delegando');
+    expect(container.textContent).not.toContain('Pensando…');
     expect(container.textContent).not.toContain('esc to interrupt');
     // O tempo do terminal vence o contado no app: vale mesmo com o envio fora da janela carregada.
     expect(container.textContent).toContain('3s');
     expect(container.textContent).not.toContain('12 s');
+    expect(container.textContent).not.toContain('Revisar diff');
+    const toggle = (at: number) => act(() => container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')[at].click());
+    toggle(0);
     expect(container.textContent).toContain('Revisar diff');
+    toggle(1);
     expect(container.textContent).toContain('Explore');
     act(() => root.unmount());
   });

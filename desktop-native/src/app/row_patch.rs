@@ -89,6 +89,7 @@ impl RowAssets {
             Item::Event(i) => assets.prepared.push(events[*i].id.clone()),
             Item::Orphan(i) => assets.prepared.push(format!("{}:result", events[*i].id)),
             Item::Tool(tool) => tools.push(*tool),
+            Item::Agents { tools: batch, .. } => tools.extend(batch),
             Item::Group { tools: group, .. } => {
                 assets.parts.extend(group.iter().map(|tool| events[tool.call].id.clone()));
                 tools.extend(group.iter().copied().filter(|tool| events[tool.call].kind != "thinking"));

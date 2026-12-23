@@ -1,23 +1,16 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
-import Reanimated, { Easing, useAnimatedStyle } from 'react-native-reanimated';
-import { LinearGradient } from 'expo-linear-gradient';
+import { useEffect, useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { formatElapsed, type AgentRun, type ChatEvent, type CodexCommand } from '@hangar/core';
+import { formatElapsed, type ChatEvent, type CodexCommand } from '@hangar/core';
+import { DisclosureChevron } from '../ui/DisclosureChevron';
 import { Icon } from '../ui/Icon';
-import { ShimmerText } from '../ui/ShimmerText';
 import { ORB, type OrbActivity } from '../ui/orbFrame';
-import { useLoop } from '../ui/useLoop';
-import { superficie } from '../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { workingLabel } from './liveWork';
 import { WorkingLabel } from './WorkingLabel';
-import { SubagentsButton } from './SubagentsButton';
-import { agentIdentities, agentModel, matchAgentSubagent } from '../features/activity/agentModel';
-import { useAgentSubagents, type AgentSubagents } from '../features/activity/useAgentSubagents';
 
 // Bloco "trabalhando" do fim da conversa (porte do fim do MessageList.svelte): linha de spinner com
-// o verbo do terminal e os segundos, o raciocínio chegando e os subagentes que ainda rodam.
+// o que acontece agora, os segundos e o raciocínio chegando. Os subagentes que ainda rodam: AgentGroup.tsx.
 
 export function CodexCommandsChip({ commands, onPress }: { commands: CodexCommand[]; onPress: () => void }) {
   const { theme } = useUnistyles();
@@ -41,153 +34,57 @@ function useAgora(): number {
   return agora;
 }
 
-/** "Pensando… 12s": texto e tempo do rótulo do terminal; sem tempo nele, conta do começo do turno. */
-export function WorkingLine({ label, since, activity = 'think' }: { label?: string | null; since: number | null; activity?: OrbActivity }) {
+/** O que a sessão faz agora, para a linha que o mostra. `doing` é a ferramenta em uso ("Editando app.rs"), que diz mais que
+ *  o verbo do terminal; `thinking`, o raciocínio chegando; `writing`, a chamada que o modelo ainda escreve. */
+export interface Work {
+  label?: string | null;
+  doing?: string | null;
+  since: number | null;
+  activity?: OrbActivity;
+  thinking?: string;
+  writing?: ChatEvent | null;
+}
+
+/** "Editando app.rs 12s", e o raciocínio chegando embaixo. O tempo é o do terminal; sem ele, conta do começo do turno.
+ *  Com `done` (o que o trecho já fez) a linha é o cabeçalho dele, e o toque abre os passos. */
+export function WorkingLine({ label, doing, since, activity = 'think', thinking = '', done, open = false, onPress }: Omit<Work, 'writing'> & {
+  done?: string[]; open?: boolean; onPress?: () => void;
+}) {
   const { theme } = useUnistyles();
   const agora = useAgora();
   const lido = workingLabel(label);
-  const verbo = lido.text ?? m.native_working_line();
+  const verbo = doing ?? (thinking ? m.pensamento_vivo() : lido.text) ?? m.native_working_line();
   const tempo = lido.elapsed ?? (since !== null ? formatElapsed(Math.max(0, agora - since) / 1000) : '');
-  return (
-    <View style={styles.linha} accessibilityRole="text" accessibilityLiveRegion="polite"
-      accessibilityLabel={[verbo, tempo, lido.detail].filter(Boolean).join(', ')}>
+  // Os tokens cedem o lugar às contagens: as duas não cabem na largura do celular.
+  const tokens = done ? null : lido.detail;
+  const feito = done?.join(' · ') ?? '';
+  const aria = [verbo, tempo, tokens, feito].filter(Boolean).join(', ');
+  const linha = (
+    <View style={styles.linha}>
       <WorkingLabel text={verbo} activity={activity} />
       {tempo ? <Text style={[styles.tempo, { color: theme.tokens.text.muted }]}>{tempo}</Text> : null}
-      {/* Os tokens cedem a linha antes do verbo e do tempo. */}
-      {lido.detail ? <Text style={[styles.detalhe, { color: theme.tokens.text.muted }]} numberOfLines={1}>{lido.detail}</Text> : null}
+      {tokens ? <Text style={[styles.detalhe, { color: theme.tokens.text.muted }]} numberOfLines={1}>{tokens}</Text> : null}
+      {onPress ? <DisclosureChevron open={open} size={14} color={theme.tokens.text.muted} /> : null}
     </View>
   );
-}
-
-/** Raciocínio chegando (Claude sem terminal). Some quando o bloco cai no transcript, então o tempo
- *  conta da montagem. Só a cauda: o texto inteiro a cada pedaço é trabalho à toa. */
-export function PensamentoVivo({ texto }: { texto: string }) {
-  const { theme } = useUnistyles();
-  const inicio = useRef(Date.now()).current;
-  const agora = useAgora();
-  const cauda = texto.length > 280 ? '…' + texto.slice(-280) : texto;
   return (
-    <View style={styles.pensamento} accessibilityLiveRegion="none">
-      <View style={styles.linha}>
-        <WorkingLabel text={m.pensamento_vivo()} activity="think" />
-        <Text style={[styles.tempo, { color: theme.tokens.text.muted }]}>
-          {formatElapsed(Math.max(0, agora - inicio) / 1000)}
-        </Text>
-      </View>
-      <Text style={[styles.cauda, { color: theme.tokens.text.muted }]} numberOfLines={4}>{cauda}</Text>
-    </View>
-  );
-}
-
-/** Subagentes ainda rodando, grudados no fim até acabarem de verdade: um Agent em background
- *  devolve resultado na hora e o cartão dele subia com a conversa, com a sessão parecendo parada. */
-export const AgentesRodando = memo(function AgentesRodando({ agentes, inicio, onAbrir, serverId, sessionName, events = EMPTY_EVENTS, eventsRevision, subagentSnapshot }: {
-  agentes: AgentRun[];
-  inicio: (id: string) => number | null;
-  onAbrir?: () => void;
-  serverId?: string;
-  sessionName?: string;
-  events?: ChatEvent[];
-  eventsRevision?: number;
-  subagentSnapshot?: AgentSubagents;
-}) {
-  const { theme } = useUnistyles();
-  const agora = useAgora();
-  const conversation = events.find(event => event.kind !== 'notice' && !event.id.startsWith('queued-'))?.id;
-  const localSubagents = useAgentSubagents(serverId, sessionName, subagentSnapshot === undefined && agentes.length > 0, conversation,
-    agentes.some(agent => !!agent.agentPath));
-  const { subs, error, retry } = subagentSnapshot ?? localSubagents;
-  const ids = useMemo(() => agentIdentities(events), [events, eventsRevision]);
-  return (
-    // Sem região viva: o rótulo de cada agente leva o relógio, e o leitor de tela anunciaria a cada segundo.
-    <View style={styles.agentes}>
-      {agentes.map((a) => {
-        const model = agentModel(a, matchAgentSubagent(subs, a, ids));
-        const t0 = inicio(a.id);
-        const tempo = a.waiting ? m.tool_agente_esperando() : t0 !== null ? m.tool_executando_ha({ tempo: formatElapsed(Math.max(0, agora - t0) / 1000) }) : m.estado_em_execucao();
-        return <AgentCard key={a.id} description={a.description} tag={a.subagentType} model={model} tempo={tempo} waiting={!!a.waiting} onPress={onAbrir} />;
-      })}
-      {error ? <View>
-        <Text style={[styles.model, { color: theme.tokens.status.warning }]} accessibilityRole="alert">{error}</Text>
-        <Pressable onPress={retry} style={styles.retry} accessibilityRole="button">
-          <Text style={[styles.model, { color: theme.tokens.accent.base }]}>{m.sync_retry()}</Text>
+    <View style={styles.trabalho}>
+      {onPress ? (
+        <Pressable onPress={onPress} style={({ pressed }) => [styles.toque, pressed && { backgroundColor: theme.tokens.bg.hover }]}
+          accessibilityRole="button" accessibilityLabel={aria} accessibilityState={{ expanded: open }}>
+          {linha}
+          {feito ? <Text style={[styles.feito, { color: theme.tokens.text.muted }]} numberOfLines={1}>{feito}</Text> : null}
         </Pressable>
-      </View> : null}
-    </View>
-  );
-});
-
-/** Subagentes rodando, em cima dos cartões deles: com a sessão parada diz que seguem em segundo plano e
- *  corre uma linha na base, porque a sessão parece pronta; trabalhando, fica curto e sem a linha. */
-export const SubagentsBar = memo(function SubagentsBar({ count, since, working, onPress }: {
-  count: number; since: number | null; working: boolean; onPress?: () => void;
-}) {
-  const { theme } = useUnistyles();
-  return (
-    <View style={styles.subagents}>
-      <SubagentsButton count={count} since={since} variant="filled" background={!working} onPress={onPress} />
-      {working ? null : <RunningLine color={theme.tokens.accent.base} track={theme.tokens.accent.dim} />}
-    </View>
-  );
-});
-
-// Fora do componente: um easing novo a cada render reiniciaria o laço.
-const RUNNING_EASING = Easing.inOut(Easing.quad);
-
-// Linha fina indeterminada: um brilho atravessa a base de tempos em tempos; parada com movimento reduzido.
-// As pontas do brilho são a própria cor sem alfa: `transparent` puxa para o preto no meio do degradê do iOS.
-function RunningLine({ color, track }: { color: string; track: string }) {
-  const [width, setWidth] = useState(0);
-  const { value: x, running } = useLoop(width > 0, 2400, { easing: RUNNING_EASING });
-  const glow = width * 0.3;
-  const slide = useAnimatedStyle(() => ({ transform: [{ translateX: -glow + x.value * (width + glow) }] }));
-  return (
-    <View testID="subagents-running-line" style={[styles.runningLine, { backgroundColor: track }]} pointerEvents="none"
-      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-      {running ? (
-        <Reanimated.View style={[styles.runningGlow, { width: glow }, slide]}>
-          <LinearGradient colors={[`${color}00`, color, `${color}00`]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.fill} />
-        </Reanimated.View>
-      ) : null}
+      ) : (
+        <View accessibilityRole="text" accessibilityLiveRegion="polite" accessibilityLabel={aria}>{linha}</View>
+      )}
+      {/* Só a cauda: o texto inteiro a cada pedaço é trabalho à toa. */}
+      {thinking ? <Text style={[styles.cauda, { color: theme.tokens.text.muted }]} numberOfLines={4}>
+        {thinking.length > 280 ? '…' + thinking.slice(-280) : thinking}
+      </Text> : null}
     </View>
   );
 }
-
-/** Cartão de um subagente rodando, sem estado: a conversa e a animação da novidade desenham com ele. */
-export function AgentCard({ description, tag, model, tempo, waiting = false, onPress }: {
-  description?: string | null; tag?: string | null; model?: string | null; tempo: string; waiting?: boolean; onPress?: () => void;
-}) {
-  const { theme } = useUnistyles();
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={!onPress}
-      style={({ pressed }) => [styles.agente, { borderColor: theme.tokens.border.subtle }, pressed && { backgroundColor: theme.tokens.bg.hover }]}
-      accessibilityRole={onPress ? 'button' : undefined}
-      accessibilityLabel={[description, tag, model, tempo].filter(Boolean).join(', ')}
-      accessibilityHint={onPress ? m.tool_abrir_agente() : undefined}
-    >
-      {waiting ? <Icon name="Hourglass" size={16} color={theme.tokens.text.muted} /> : <ActivityIndicator size="small" color={theme.tokens.accent.base} />}
-      <View style={styles.agenteCorpo}>
-        <View style={styles.agenteCab}>
-          {/* Rodando, o brilho passa pelas letras; esperando o próprio trabalho de fundo, texto normal. */}
-          <ShimmerText text={description || m.atividade_subagente()} style={styles.agenteDesc}
-            color={theme.tokens.text.muted} litColor={theme.tokens.text.primary} active={!waiting} />
-          {tag ? (
-            <Text style={[styles.tag, { color: theme.tokens.text.secondary, backgroundColor: superficie(theme, 0.8) }]} numberOfLines={1}>
-              {tag}
-            </Text>
-          ) : null}
-        </View>
-        {model ? <Text style={[styles.model, { color: theme.tokens.text.muted }]} numberOfLines={1}>{model}</Text> : null}
-        <Text style={[styles.tempo, { color: waiting ? theme.tokens.text.muted : theme.tokens.accent.base }]} numberOfLines={1}>{tempo}</Text>
-      </View>
-      {onPress ? <Icon name="ChevronRight" size={16} color={theme.tokens.text.muted} /> : null}
-    </Pressable>
-  );
-}
-
-const EMPTY_EVENTS: ChatEvent[] = [];
 
 const styles = StyleSheet.create((theme) => ({
   linha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 32 },
@@ -195,28 +92,9 @@ const styles = StyleSheet.create((theme) => ({
   tempo: { flexShrink: 0, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] },
   // O encolhimento pesa pelo tamanho do texto: o peso alto faz os tokens cederem antes do verbo.
   detalhe: { flexShrink: 100, minWidth: 0, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] },
-  pensamento: { gap: theme.base.space[0.5] },
-  // A cauda do pensamento começa na coluna do texto: depois da bolinha e do vão da linha.
+  trabalho: { gap: theme.base.space[0.5] },
+  toque: { minHeight: 44, justifyContent: 'center', borderRadius: theme.base.radius.sm },
+  // As contagens e a cauda do pensamento começam na coluna do texto: depois da bolinha e do vão da linha.
+  feito: { fontSize: theme.base.text.xxs, paddingLeft: ORB + theme.base.space[2] },
   cauda: { fontSize: theme.base.text.xs, fontStyle: 'italic', paddingLeft: ORB + theme.base.space[2] },
-  agentes: { gap: theme.base.space[1] },
-  agente: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.base.space[2],
-    minHeight: 44,
-    paddingHorizontal: theme.base.space[3],
-    paddingVertical: theme.base.space[2],
-    borderWidth: 1,
-    borderRadius: theme.base.radius.sm,
-  },
-  agenteCorpo: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
-  agenteCab: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minWidth: 0 },
-  agenteDesc: { flexShrink: 1, fontSize: theme.base.text.sm },
-  model: { ...theme.type.caption, fontFamily: theme.base.fontMono },
-  retry: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignSelf: 'flex-start' },
-  tag: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxxs, paddingHorizontal: theme.base.space[1.5], paddingVertical: 1, borderRadius: theme.base.radius.full, overflow: 'hidden' },
-  subagents: { gap: theme.base.space[1.5], paddingVertical: theme.base.space[1] },
-  runningLine: { height: 2, borderRadius: 1, overflow: 'hidden' },
-  runningGlow: { position: 'absolute', top: 0, bottom: 0, left: 0 },
-  fill: { flex: 1 },
 }));

@@ -114,6 +114,10 @@ pub(super) enum ActivityReply {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SubRun {
     agent_id: String, agent_type: Option<String>, prompt: Option<String>, calls: u64, last_tool: Option<String>,
+    /// As últimas ações: ferramenta e alvo, da mais velha para a mais nova.
+    recent: Vec<(String, String)>,
+    /// O último texto que ele escreveu.
+    last_text: String,
     /// `prompt_key` do prompt, feito na leitura: o desenho casa subagentes e Agents várias vezes por quadro.
     prompt_key: Option<String>,
     agent_path: Option<String>,
@@ -163,6 +167,9 @@ fn parse_sub(item: &Value) -> Option<SubRun> {
         prompt,
         calls: item.get("toolCalls").and_then(Value::as_u64).unwrap_or(0),
         last_tool: item.get("recent").and_then(Value::as_array).and_then(|recent| recent.last()).and_then(|last| text(last, "name")),
+        recent: item.get("recent").and_then(Value::as_array).map(|recent| recent.iter()
+            .filter_map(|call| Some((text(call, "name")?, text(call, "target").unwrap_or_default()))).collect()).unwrap_or_default(),
+        last_text: text(item, "lastText").unwrap_or_default(),
         finished: item.get("finished").and_then(Value::as_bool).unwrap_or(false),
         unreadable: item.get("ilegivel").and_then(Value::as_bool).unwrap_or(false),
         tools: item.get("tools").and_then(Value::as_array).map(|tools| tools.iter()
@@ -1368,6 +1375,8 @@ pub(super) struct ActivityState {
     /// A lista da mesma leitura da conta: o cartão Agent do pai sabe da falha do seu subagente sem a aba aberta.
     subs: Vec<SubRun>,
     count_timer: Option<Task<()>>,
+    /// O laço da gaveta Agentes aberta está de pé.
+    drawer_watched: bool,
     tabs: Vec<SubagentTab>,
     active_tab: Option<u64>,
     tab_seq: u64,
@@ -1385,7 +1394,7 @@ fn tab_after_close(active: Option<u64>, closed: u64, previous: Option<u64>, rema
 
 impl ActivityState {
     pub fn new(cx: &mut App) -> Self {
-        Self { view: cx.new(ActivityPanel::new), count: 0, count_seq: 0, count_busy: false, count_loaded: false, count_again: false, native_ids: HashSet::new(), subs: Vec::new(), count_timer: None,
+        Self { view: cx.new(ActivityPanel::new), count: 0, count_seq: 0, count_busy: false, count_loaded: false, count_again: false, native_ids: HashSet::new(), subs: Vec::new(), count_timer: None, drawer_watched: false,
             tabs: Vec::new(), active_tab: None, tab_seq: 0, pending_tab: None, tab_error: None,
             tab_scroll: ScrollHandle::new() }
     }
@@ -1592,6 +1601,22 @@ impl Hangar {
         !self.window_tray.hidden && self.provider().0 != "codex" && self.chat.state.state == "working"
     }
 
+    /// Com a gaveta Agentes aberta, pede a lista na batida do detalhe, também com a sessão parada e no Codex: é dela que vêm as
+    /// ações de cada linha. O laço acaba sozinho quando a gaveta fecha ou ninguém mais roda.
+    pub(super) fn watch_agents_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.act.drawer_watched || !self.agents_drawer_live() { return; }
+        self.act.drawer_watched = true;
+        self.count_subagents();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(DETAIL_EVERY).await;
+            if this.update(cx, |this, _| {
+                this.act.drawer_watched = this.agents_drawer_live();
+                if this.act.drawer_watched { this.count_subagents(); }
+                this.act.drawer_watched
+            }).ok() != Some(true) { break; }
+        }).detach();
+    }
+
     /// Um pedido por vez: com um em voo, a batida seguinte não pede outro.
     fn count_subagents(&mut self) {
         if self.window_tray.hidden || self.act.count_busy { return; }
@@ -1625,8 +1650,10 @@ impl Hangar {
                 project_native_subs(&mut subs, self.chat.state.codex_subagents.as_ref());
                 let before = self.has_activity();
                 self.act.count = subs.len();
-                // Redesenha só quando muda quem falhou ou o modelo de alguém: a batida de 5 s não refaz a conversa a cada chamada contada.
-                let shown = |subs: &[SubRun]| subs.iter().map(|s| (s.agent_id.clone(), s.failed, s.model.clone(), s.state.clone(), s.finished, s.ended)).collect::<Vec<_>>();
+                // Redesenha só quando muda quem falhou, o modelo de alguém ou o que o terminado deixou: a batida não refaz a conversa a
+                // cada chamada contada.
+                let shown = |subs: &[SubRun]| subs.iter().map(|s| (s.agent_id.clone(), s.failed, s.model.clone(), s.state.clone(), s.finished, s.ended,
+                    (s.state.as_deref() != Some("running")).then(|| (s.calls, s.last_text.clone())))).collect::<Vec<_>>();
                 let changed = shown(&subs) != shown(&self.act.subs);
                 self.act.subs = subs;
                 self.act.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx));
@@ -1636,6 +1663,7 @@ impl Hangar {
                 // Só a presença da aba e do botão depende da conta: o número dela não aparece.
                 if self.has_activity() != before { self.sync_activity(cx); self.notify_areas(panes::AreaSet::SIDE, cx); }
                 self.sync_open_subagents(cx);
+                self.sync_footer_dock(cx);
                 if std::mem::take(&mut self.act.count_again) { self.count_subagents(); }
             }
             ActivityReply::List(seq, result) => self.act.view.update(cx, |view, cx| view.receive(seq, result, cx)),
@@ -1677,6 +1705,12 @@ impl Hangar {
     pub(super) fn agent_card_model(&self, call: usize, asked: Option<String>) -> Option<String> {
         let Some(agent) = self.conversation.activity.agents.iter().find(|a| a.call == call) else { return asked };
         agent_model(&self.act.subs, agent, asked)
+    }
+
+    /// O que o subagente desta chamada fez, quando ele já está na lista: chamadas, as últimas ações e o último texto.
+    pub(super) fn agent_work(&self, call: usize) -> Option<(u64, &[(String, String)], &str)> {
+        let agent = self.conversation.activity.agents.iter().find(|agent| agent.call == call)?;
+        match_agent(&self.act.subs, agent).filter(|sub| !sub.unreadable).map(|sub| (sub.calls, sub.recent.as_slice(), sub.last_text.as_str()))
     }
 
     /// Começo do subagente lido por referência: o da conversa ou, sem ele, o da lista de subagentes.
@@ -2452,7 +2486,7 @@ mod tests {
     }
 
     fn sub(id: &str, prompt: &str) -> SubRun {
-        SubRun { agent_id: id.into(), agent_path: None, nickname: None, agent_type: None, prompt: Some(prompt.into()), prompt_key: Some(prompt_key(prompt)), calls: 0, last_tool: None, finished: false, unreadable: false, tools: Vec::new(), failed: false, started: None,
+        SubRun { agent_id: id.into(), agent_path: None, nickname: None, agent_type: None, prompt: Some(prompt.into()), prompt_key: Some(prompt_key(prompt)), calls: 0, last_tool: None, recent: Vec::new(), last_text: String::new(), finished: false, unreadable: false, tools: Vec::new(), failed: false, started: None,
             state: None, ended: None, updated: None, can_message: false, message_blocked: None, problem: None, model: None }
     }
 

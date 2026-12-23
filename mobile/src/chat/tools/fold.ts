@@ -121,6 +121,22 @@ export function summaryTitle(summary: FoldSummary): string {
   return thought && counts ? `${thought} · ${counts.charAt(0).toLowerCase()}${counts.slice(1)}` : thought || counts;
 }
 
+/** O que o trecho já fez, para a linha ao vivo: "1 arquivo", "2 edições", "1 falhou". O pensamento fica de fora, como no
+ *  app de PC: durante o trabalho a linha já diz que pensa. */
+export function doneSoFar(summary: FoldSummary): string[] {
+  const [read, searched, edited, created, ran, other] = summary.counts;
+  const edits = edited + created;
+  return [
+    read ? (read === 1 ? m.native_capsule_files_1() : m.native_capsule_files({ n: read })) : '',
+    searched ? (searched === 1 ? m.native_capsule_searches_1() : m.native_capsule_searches({ n: searched })) : '',
+    edits ? (edits === 1 ? m.native_capsule_edits_1() : m.native_capsule_edits({ n: edits })) : '',
+    ran ? (ran === 1 ? m.native_capsule_commands_1() : m.native_capsule_commands({ n: ran })) : '',
+    other ? (other === 1 ? m.native_capsule_actions_1() : m.native_capsule_actions({ n: other })) : '',
+    memoriesLabel(summary.memories),
+    failedLabel(summary.failures),
+  ].filter(Boolean);
+}
+
 /** Chamadas do trecho, sem o carregador de ferramentas: "select:WebSearch" é encanamento, não ação. */
 export function foldCalls(parts: ChatEvent[]): ChatEvent[] {
   return parts.filter((p) => p.kind === 'tool_use' && p.tool_name !== 'ToolSearch');

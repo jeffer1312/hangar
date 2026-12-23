@@ -3,17 +3,18 @@ import { View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import { formatElapsed, type ChatEvent } from '@hangar/core';
-import { AgentCard } from '../../chat/LiveWork';
+import type { ChatEvent } from '@hangar/core';
+import { AgentLineHead } from '../../chat/AgentGroup';
+import type { AgentLine } from '../../chat/agentLines';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { ToolCard } from '../../chat/tools/ToolCard';
 import { superficie } from '../../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-// Roteiro do `codex-atividade` nativo: o Codex abre dois subagentes; rodando, cada um é o cartão do fim da
-// conversa; ao terminar, o cartão sai e fica a linha da chamada, como no chat de verdade.
+// Roteiro do `codex-atividade` nativo: o Codex abre dois subagentes; rodando, cada um é uma linha do fim da
+// conversa; ao terminar, ela sai e fica a linha da chamada, como no chat de verdade.
 const CYCLE = 8.5;
-// Movimento reduzido: os dois cartões rodando.
+// Movimento reduzido: os dois rodando.
 const STILL = 3.5;
 const TEXT_AT = 0.2;
 
@@ -50,6 +51,8 @@ function useStep(reduced: boolean): number {
 const call = (agent: Agent): ChatEvent => ({ kind: 'tool_use', id: `news-${agent.id}`, tool_name: 'Agent', tool_use_id: `news-${agent.id}`,
   tool_input: { description: agent.task(), subagent_type: agent.name } });
 const done = (agent: Agent): ChatEvent => ({ kind: 'tool_result', id: `news-${agent.id}-r`, tool_use_id: `news-${agent.id}`, is_error: false, result: '' });
+const line = (agent: Agent, t: number): AgentLine => ({ id: agent.id, task: agent.task(), kind: agent.name, phase: 'running',
+  startedAt: Date.now() / 1000 - Math.floor(t - agent.starts), endedAt: null, calls: null, steps: [], ending: '', activity: 'think' });
 const noop = () => {};
 
 export function CodexActivityAnimation({ width }: { width: number }) {
@@ -70,7 +73,7 @@ export function CodexActivityAnimation({ width }: { width: number }) {
       <ToolCard use={call(agent)} result={done(agent)} onPress={noop} />
     </Animated.View>)}
     {running.map((agent) => <Animated.View key={`card-${agent.id}`} entering={enter} exiting={exit} layout={layout}>
-      <AgentCard description={agent.task()} tag={agent.name} tempo={m.tool_executando_ha({ tempo: formatElapsed(Math.floor(t - agent.starts)) })} />
+      <AgentLineHead line={line(agent, t)} />
     </Animated.View>)}
   </View>;
 }

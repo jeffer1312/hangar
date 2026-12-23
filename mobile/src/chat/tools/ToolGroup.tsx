@@ -8,7 +8,9 @@ import { ToolCard } from './ToolCard';
 import { TerminalToolGroup } from './TerminalToolGroup';
 import { DesktopToolGroup } from './DesktopToolGroup';
 import { ThinkingBlock } from '../ThinkingBlock';
-import { appendFoldSummary, failedLabel, memoriesLabel, summaryTitle, type FoldSummary } from './fold';
+import { WorkingLine, type Work } from '../LiveWork';
+import { PauseOffScreen } from '../../ui/onScreen';
+import { appendFoldSummary, doneSoFar, failedLabel, memoriesLabel, summaryTitle, type FoldSummary } from './fold';
 import type { Ferramentas } from '../../stores/aparencia';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -23,6 +25,8 @@ const CHIPS_ABERTO_ATE = 5;
 // a marca de trabalho no cabeçalho diz que algo roda, como no nativo: uma linha por chamada em voo
 // surgia e sumia a cada comando (no Code Mode, a cada chamada do script) e fazia a conversa pular.
 // Trecho de uma linha só não ganha cabeçalho: dobrar uma linha numa linha não resume nada.
+// Com `work` (o trecho do fim da conversa, com a sessão trabalhando) o cabeçalho é a linha ao vivo: uma linha só diz o que
+// acontece, e ao terminar ela volta a ser o resumo, no mesmo lugar.
 export const ToolGroup = memo(function ToolGroup({
   parts,
   summary,
@@ -31,6 +35,7 @@ export const ToolGroup = memo(function ToolGroup({
   onExpand,
   look = 'tree',
   pluginServers,
+  work,
 }: {
   parts: ChatEvent[];
   summary?: FoldSummary;
@@ -39,6 +44,7 @@ export const ToolGroup = memo(function ToolGroup({
   onExpand?: () => void;
   look?: Ferramentas;
   pluginServers?: readonly string[];
+  work?: Work;
 }) {
   const { theme } = useUnistyles();
   const folded = summary ?? appendFoldSummary(undefined, parts, resultOf);
@@ -70,19 +76,20 @@ export const ToolGroup = memo(function ToolGroup({
     </View>
   );
 
-  if (linhas.length === 0) return null;
-  if (linhas.length === 1) return chips && linhas[0].kind === 'tool_use' ? tabela(linhas) : linha(linhas[0]);
+  if (linhas.length === 0 && !work) return null;
+  if (linhas.length === 1 && !work) return chips && linhas[0].kind === 'tool_use' ? tabela(linhas) : linha(linhas[0]);
 
   const titulo = summaryTitle(folded);
   const chamadas = chips && calls ? ` · ${calls === 1 ? m.native_chip_calls_1() : m.native_chip_calls({ n: calls })}` : '';
   const visiveis = aberto ? (tudo ? linhas : linhas.slice(0, TETO)) : [];
+  const virar = () => {
+    if (!aberto) onExpand?.();
+    setVirado((v) => !v);
+  };
   return (
     <View style={styles.wrap}>
-      <Pressable
-        onPress={() => {
-          if (!aberto) onExpand?.();
-          setVirado((v) => !v);
-        }}
+      {work ? <PauseOffScreen><WorkingLine {...work} done={doneSoFar(folded)} open={aberto} onPress={virar} /></PauseOffScreen> : <Pressable
+        onPress={virar}
         hitSlop={6}
         style={({ pressed }) => [styles.head, pressed && { backgroundColor: theme.tokens.bg.hover }]}
         accessibilityRole="button"
@@ -97,10 +104,11 @@ export const ToolGroup = memo(function ToolGroup({
           {falhas ? <Text style={{ color: theme.tokens.status.warning }}>{` · ${falhas}`}</Text> : null}
         </Text>
         {folded.live.size ? <WorkingMark size={12} color={theme.tokens.accent.base} /> : null}
-      </Pressable>
+      </Pressable>}
       {aberto ? (
         <View style={chips ? undefined : [styles.fio, { borderLeftColor: theme.tokens.border.default }]}>
           {chips ? tabela(visiveis) : visiveis.map(linha)}
+          {work?.writing ? <ToolCard use={work.writing} result={null} onPress={onAbrir} look={cardLook} escrevendo /> : null}
           {!tudo && linhas.length > TETO ? (
             <Pressable onPress={() => { onExpand?.(); setTudo(true); }} style={({ pressed }) => [styles.mais, pressed && { backgroundColor: theme.tokens.bg.hover }]} accessibilityRole="button">
               <Text style={[styles.maisTxt, { color: theme.tokens.text.secondary }]}>{m.tool_mostrar_todas({ n: linhas.length })}</Text>

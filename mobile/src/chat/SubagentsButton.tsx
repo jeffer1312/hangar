@@ -3,13 +3,16 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { subagentsAge, subagentsBackgroundLabel, subagentsCountLabel } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { BotMark } from '../ui/BotMark';
+import { DisclosureChevron } from '../ui/DisclosureChevron';
 import { Icon } from '../ui/Icon';
 import { useNow } from '../ui/useNow';
 
 /** Robô, quantos subagentes rodam e há quanto tempo o mais antigo roda; o toque abre os agentes. `outlined` é a
- *  pílula do cabeçalho; `filled`, a barra sobre os cartões, com seta quando abre algo. O relógio é só dele. */
-export function SubagentsButton({ count, since, variant, background = false, onPress, testID }: {
-  count: number; since: number | null; variant: 'outlined' | 'filled'; background?: boolean; onPress?: () => void; testID?: string;
+ *  pílula do cabeçalho; `filled`, a do grupo no fim da conversa, com seta quando abre algo: `open` diz que é o grupo
+ *  logo abaixo que abre. `done` e `failed` contam quem já terminou. O relógio é só dele. */
+export function SubagentsButton({ count, since, variant, background = false, open, done = 0, failed = 0, onPress, testID }: {
+  count: number; since: number | null; variant: 'outlined' | 'filled'; background?: boolean; open?: boolean; done?: number; failed?: number;
+  onPress?: () => void; testID?: string;
 }) {
   const { theme } = useUnistyles();
   const now = useNow(since !== null);
@@ -18,6 +21,8 @@ export function SubagentsButton({ count, since, variant, background = false, onP
   const label = background ? subagentsBackgroundLabel(count) : subagentsCountLabel(count);
   const age = subagentsAge(since, now);
   const outlined = variant === 'outlined';
+  const doneText = done ? doneLabel(done) : '';
+  const failedText = failed ? failedLabel(failed) : '';
   return (
     <Pressable
       testID={testID}
@@ -28,8 +33,9 @@ export function SubagentsButton({ count, since, variant, background = false, onP
         ? [styles.outlined, { borderColor: `${accent}73`, backgroundColor: pressed ? theme.tokens.bg.hover : `${accent}1a` }]
         : [styles.filled, { backgroundColor: pressed ? theme.tokens.bg.hover : theme.tokens.accent.dim }]}
       accessibilityRole={onPress ? 'button' : undefined}
-      accessibilityLabel={[label, age].filter(Boolean).join(', ')}
-      accessibilityHint={onPress ? m.subagents_open_hint() : undefined}
+      accessibilityLabel={[label, age, doneText, failedText].filter(Boolean).join(', ')}
+      accessibilityHint={onPress && open === undefined ? m.subagents_open_hint() : undefined}
+      accessibilityState={open === undefined ? undefined : { expanded: open }}
     >
       <BotMark size={outlined ? 13 : 14} color={accent} />
       {outlined ? (
@@ -41,12 +47,18 @@ export function SubagentsButton({ count, since, variant, background = false, onP
         <>
           <Text style={[styles.filledLabel, { color: accent }]} numberOfLines={1}>{label}</Text>
           {age ? <Text style={[styles.filledAge, { color: muted }]}>{age}</Text> : null}
-          {onPress ? <Icon name="ChevronRight" size={12} color={accent} /> : null}
+          {doneText ? <Text style={[styles.outcome, { color: theme.tokens.status.success }]}>{doneText}</Text> : null}
+          {failedText ? <Text style={[styles.outcome, { color: theme.tokens.status.error }]}>{failedText}</Text> : null}
+          {!onPress ? null : open === undefined ? <Icon name="ChevronRight" size={12} color={accent} />
+            : <DisclosureChevron open={open} size={12} color={accent} />}
         </>
       )}
     </Pressable>
   );
 }
+
+export const doneLabel = (n: number) => (n === 1 ? m.native_agents_done_1() : m.native_agents_done({ n }));
+export const failedLabel = (n: number) => (n === 1 ? m.native_tools_failed_1() : m.native_tools_failed({ n }));
 
 // A folga amplia o toque sem empurrar a linha, mas só dentro do pai: no cabeçalho, sem espaço em cima, ela vale
 // quase só para baixo.
@@ -71,5 +83,6 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 26, paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm,
   },
   filledLabel: { flexShrink: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
+  outcome: { flexShrink: 0, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.medium },
   filledAge: { flexShrink: 0, fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] },
 }));

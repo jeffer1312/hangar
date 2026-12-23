@@ -321,7 +321,7 @@ fn row_content(items: &[Item], events: &[ChatEvent]) -> Vec<Vec<ChatEvent>> {
         let calls: Vec<_> = match item {
             Item::Event(i) | Item::Orphan(i) => vec![*i],
             Item::Tool(tool) => vec![tool.call],
-            Item::Group { tools, .. } => tools.iter().map(|tool| tool.call).collect(),
+            Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().map(|tool| tool.call).collect(),
             Item::Thinking { parts, .. } => parts.clone(),
             Item::Tasks { .. } => Vec::new(),
         };
@@ -375,6 +375,52 @@ fn published_page_stays_out_of_groups_like_the_full_build() {
         event(json!({"id":"pr","kind":"tool_result","tool_use_id":"p","result":"{\"hangar_page\":{\"id\":\"a\",\"title\":\"T\"}}"})),
         event(json!({"id":"r2","kind":"tool_use","tool_use_id":"r2","tool_name":"Read"})),
     ]);
+}
+
+fn agent(id: &str) -> ChatEvent {
+    event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":"Agent","tool_input":{"description":id,"prompt":id}}))
+}
+
+fn answer(id: &str) -> ChatEvent { event(json!({"id":format!("{id}-r"),"kind":"tool_result","tool_use_id":id,"result":"ok"})) }
+
+fn batches(state: &Incremental) -> Vec<Vec<usize>> {
+    state.items.iter().filter_map(|item| match item {
+        Item::Agents { tools, .. } => Some(tools.iter().map(|tool| tool.call).collect()),
+        Item::Tool(tool) => Some(vec![tool.call]),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn agents_launched_together_enter_the_conversation_as_one_row_when_the_last_ends() {
+    let events = vec![
+        event(json!({"id":"u","kind":"user_msg","text":"Começar"})), agent("a"), agent("b"), agent("c"), answer("b"), answer("a"), answer("c"),
+        event(json!({"id":"m","kind":"assistant_msg","text":"Prontos"})), agent("d"), answer("d"),
+    ];
+    exercise(events.clone());
+    let mut state = Incremental::default();
+    for len in 1..=events.len() {
+        state.update(&events[..len], len - 1, View::default());
+        let expected: Vec<Vec<usize>> = match len { ..=6 => vec![], 7..=9 => vec![vec![1, 2, 3]], _ => vec![vec![1, 2, 3], vec![8]] };
+        assert_eq!(batches(&state), expected, "até {len}");
+        if len == 6 { assert_eq!(state.agents_beside([3].into_iter()), [(1, 1), (2, 1), (3, 1)], "a gaveta segue com quem já terminou"); }
+    }
+    assert!(state.items.iter().any(|item| item.id(&events) == "a-a"));
+}
+
+#[test]
+fn what_shows_between_two_agents_splits_the_batch_and_a_hidden_message_does_not() {
+    let thought = event(json!({"id":"t","kind":"thinking","text":"Mais um"}));
+    let hidden = event(json!({"id":"n","kind":"user_msg","text":"The pmedico plugin sent a message: [pmedico] build verde"}));
+    let run = |middle: ChatEvent| {
+        let events = vec![agent("a"), middle, agent("b"), answer("a"), answer("b"), event(json!({"id":"m","kind":"assistant_msg","text":"Fim"}))];
+        exercise(events.clone());
+        let mut state = Incremental::default();
+        state.update(&events, 0, View::default());
+        batches(&state)
+    };
+    assert_eq!(run(thought), [vec![0], vec![2]]);
+    assert_eq!(run(hidden), [vec![0, 2]]);
 }
 
 #[test]

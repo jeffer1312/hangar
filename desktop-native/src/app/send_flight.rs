@@ -95,10 +95,10 @@ impl Phase {
     }
 }
 
-/// Texto simples e curto viaja; vazio, longo ou de muitas linhas entra com o fade.
+/// Texto simples e curto viaja; vazio, longo, de muitas linhas ou com anexo (o voo escreveria o caminho) entra com o fade.
 pub(super) fn flies(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty() && text.chars().count() <= 400 && text.lines().count() <= 6
+    !text.is_empty() && text.chars().count() <= 400 && text.lines().count() <= 6 && crate::composer::parse_marked(text).is_none()
 }
 
 /// Em que ponto a viagem está: `left` desde a saída, `target` desde que o destino apareceu, `measured` se ele já tem
@@ -808,6 +808,7 @@ mod tests {
         assert!(!flies("   "));
         assert!(!flies(&"a".repeat(401)));
         assert!(!flies("1\n2\n3\n4\n5\n6\n7"));
+        assert!(!flies("olha — 📎 imagem: /u/1.png"));
     }
 
     #[test]

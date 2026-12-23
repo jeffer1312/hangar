@@ -119,6 +119,7 @@ mod costs_renewal;
 mod costs_limit;
 mod night_mode;
 mod working_orb;
+mod live_line;
 
 use std::{cell::Cell, time::{Duration, Instant}};
 use gpui_kit::*;
@@ -268,6 +269,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "nova-coordenacao" => Some(new_coordination::render),
         "modo-noite" => Some(night_mode::render),
         "bolinha-do-trabalho" => Some(working_orb::render),
+        "linha-ao-vivo" => Some(live_line::render),
         _ => None,
     }
 }

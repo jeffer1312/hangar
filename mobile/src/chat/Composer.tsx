@@ -2123,7 +2123,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     <ComposerBox focused={focado || !!ownerAsked} footer={actions} field={field} below={below} recording={gravando}>
         <OwnerAskBox serverId={serverId} name={name} disabled={sending || uploading || editing || readBlocked || submissionBlocksSend} onReply={answerOwnerAsk} />
         {/* Faixa de cima da caixa: o que espera a vez no Hangar e as ações por mensagem. */}
-        <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)}
+        <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)} origin={origin}
           editingId={queueEdit?.entryId ?? null} busy={queueBusy}
           onEdit={handleQueueEdit} onCancelEdit={chat.cancelQueueEdit}
           onSteer={chat.steerQueued} onRemove={chat.removeQueued} onMove={chat.moveQueued}

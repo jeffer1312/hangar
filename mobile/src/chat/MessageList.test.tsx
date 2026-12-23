@@ -53,9 +53,11 @@ const pill = vi.hoisted(() => ({ onHeight: (_height: number) => {} }));
 vi.mock('./CoordinationFloat', () => ({ CoordinationFloat: ({ onHeight }: { onHeight: (height: number) => void }) => { pill.onHeight = onHeight; return null; } }));
 vi.mock('./LiveWork', async () => {
   const { WorkingMarkPaused } = await import('../ui/WorkingMark');
-  return { AgentesRodando: () => null, PensamentoVivo: () => null,
-    WorkingLine: () => createElement('u', { 'data-work-paused': String(useContext(WorkingMarkPaused)) }) };
+  return { WorkingLine: ({ doing, done, thinking, open, onPress }: { doing?: string | null; done?: string[]; thinking?: string; open?: boolean; onPress?: () => void }) =>
+    createElement('u', { 'data-work-paused': String(useContext(WorkingMarkPaused)), 'data-done': done?.join(' · '), 'data-open': String(!!open), onClick: onPress },
+      [doing, thinking].filter(Boolean).join(' | ')) };
 });
+vi.mock('./AgentGroup', async () => ({ AgentRunsContext: (await import('react')).createContext(null), AgentGroup: () => null, RunningAgents: () => null }));
 vi.mock('./TaskList', () => ({ TaskList: () => null }));
 vi.mock('./tools/ToolCard', () => ({ ToolCard: () => null }));
 vi.mock('./tools/ToolDetailSheet', () => ({ ToolDetailSheet: () => null }));
@@ -824,4 +826,35 @@ it('aviso da fila acompanha o problema da sessão com a linha já desenhada', ()
   expect(container.textContent).not.toContain('native_no_safe_delivery');
   act(() => root.render(createElement(MessageList, working('terminal_input_no_safe_delivery'))));
   expect(container.textContent).toContain('native_no_safe_delivery');
+});
+
+it('uma linha só diz o que acontece: no trecho do fim enquanto trabalha, o resumo depois', () => {
+  list.memoRows = true;
+  appearance.ferramentas = 'tree';
+  const read: ChatEvent = { id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'Read', tool_input: { file_path: '/src/app.ts' } };
+  const run: ChatEvent = { id: 'c2', kind: 'tool_use', tool_use_id: 'c2', tool_name: 'Bash', tool_input: { command: 'cargo check -p x' } };
+  const events: ChatEvent[] = [{ id: 'u1', kind: 'user_msg', text: 'vai' }, read, { id: 'r1', kind: 'tool_result', tool_use_id: 'c1', result: 'ok' }, run];
+  const { container, root } = mount(createElement(MessageList, props(events)));
+  const draw = (rows: ChatEvent[], extra: Partial<Props> = {}) => act(() => root.render(createElement(MessageList, props(rows, extra))));
+  const lines = () => [...container.querySelectorAll<HTMLElement>('u[data-done], u')];
+  const inRow = () => lines().map((line) => line.closest('[data-row]')?.getAttribute('data-row') ?? null);
+  const action = m.current_tool_run({ target: 'cargo check' });
+
+  expect(lines().map((line) => line.textContent)).toEqual([action]);
+  expect(inRow()).toEqual(['f-c1']);
+  expect(lines()[0].dataset.done).toBe([m.native_capsule_files_1(), m.native_capsule_commands_1()].join(' · '));
+  act(() => lines()[0].click());
+  expect(lines()[0].dataset.open).toBe('true');
+
+  // O pensamento chega na mesma linha, sem abrir outra.
+  draw(events, { pensamento: 'vendo o erro' });
+  expect(lines().map((line) => line.textContent)).toEqual([`${action} | vendo o erro`]);
+
+  // A resposta chegando encerra o trecho: o resumo volta e a linha vai para depois dela.
+  draw(events, { preview: 'Pronto' });
+  expect(inRow()).toEqual([null]);
+
+  draw(events, { stateEvent: { session: 'sess', state: 'idle' } });
+  expect(lines()).toHaveLength(0);
+  expect(container.querySelector('[data-row="f-c1"]')?.textContent).toContain(m.tool_titulo_leu_1().slice(1));
 });
