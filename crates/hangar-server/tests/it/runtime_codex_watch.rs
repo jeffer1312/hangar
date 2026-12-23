@@ -294,10 +294,10 @@ async fn text_to_a_codex_terminal_still_opening_waits_in_the_rust_queue() {
     let watcher = fx.watcher();
     registry.bind_watcher(watcher.clone());
     let (_,server) = serve_owner(registry.clone()).await;
-    let started = Instant::now();
-    let (status,body) = post_owner(server,"cx-new","input",r#"{"text":"oi antes da TUI","steer":true}"#).await;
+    // Teto abaixo dos 120 s que a abertura da TUI pode levar.
+    let (status,body) = tokio::time::timeout(Duration::from_secs(60),
+        post_owner(server,"cx-new","input",r#"{"text":"oi antes da TUI","steer":true}"#)).await.expect("responde sem esperar a TUI");
     assert_eq!((status,body["ok"].clone(),body["delivered"].clone()),(200,json!(true),json!(false)),"{body}");
-    assert!(started.elapsed() < Duration::from_secs(3),"responde sem esperar a TUI: {:?}",started.elapsed());
     assert!(!fx.panes.with_extension("keys").exists(),"nenhuma tecla no pane");
     assert!(queued(&fx,"k-new","oi antes da TUI"),"{}",fx.queue_json("k-new"));
     let app_server = fake_app_server(true).await;

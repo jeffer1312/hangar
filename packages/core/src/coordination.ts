@@ -6,9 +6,12 @@ import type { ChatEvent } from './types';
 import { isAgentSpeech, isProgressUpdate } from './agentSpeech';
 import { parseCanal, parsePeerMessage } from './format';
 import { hangarToolName } from './toolSheet';
+import * as m from './paraglide/messages';
 
 export const CHILD_CHANNEL = 'filha';
 export const CHILD_DIRECT_CHANNEL = 'filha-recado';
+/** Relato de um subagente do próprio agente (Antigravity, equipe do Claude). */
+export const SUBAGENT_CHANNEL = 'subagente';
 export const INTERNAL_PREFIX = '[coord-interno]';
 export const UPDATE_PREFIX = '[coord-update]';
 
@@ -158,16 +161,46 @@ export type CoordinationPeer =
   | { kind: 'notice'; source: string; body: string }
   | ({ kind: 'child' } & ParsedChildPeerMessage);
 
+/** Corpo do recado sem a etiqueta de subagente, para a bolha que só mostra o remetente. */
+export function withoutSubagentTag(text: string): string {
+  const channel = parseCanal(text);
+  return channel?.canal === SUBAGENT_CHANNEL ? channel.text : text;
+}
+
+/** O relato que o Codex grava como mensagem de usuário; corpo que não é texto vai como JSON. */
+function parseCodexSubagent(text: string): { name: string; body: string } | null {
+  const inner = text.trim().match(/^<subagent_notification>([\s\S]*)<\/subagent_notification>$/)?.[1];
+  if (!inner) return null;
+  try {
+    const { agent_path: path, status } = JSON.parse(inner) as { agent_path?: unknown; status?: unknown };
+    if (!status || typeof status !== 'object') return null;
+    const [outcome, report] = (Object.entries(status)[0] ?? []) as [string?, unknown?];
+    if (report === undefined) return null;
+    const name = typeof path === 'string' ? [...(path.split('/').pop() ?? '')].slice(0, 24).join('') : '';
+    // O aviso não tem a cor do cartão: a falha vai escrita.
+    const failed = outcome === 'errored' || outcome === 'failed' ? `${m.subagente_card_falhou()}\n\n` : '';
+    return { name: name || 'Codex', body: failed + (typeof report === 'string' ? report : `\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\``) };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * O recado que mora no painel de coordenação, e não na conversa: aviso automático (`[painel: …]`, plugin), mensagem de
- * filha ou marco `[grupo: <filha conhecida>]`. O filtro e o painel decidem por aqui: o que some de um aparece no outro.
+ * O recado que mora no painel de coordenação, e não na conversa: aviso automático (`[painel: …]`, plugin), relato de
+ * subagente (Antigravity, equipe do Claude, Codex), mensagem de filha ou marco `[grupo: <filha conhecida>]`. O filtro e o painel decidem por aqui: o que some de um aparece no outro.
  */
 export function classifyCoordinationPeer(text: string, knownChildren?: ReadonlySet<string>): CoordinationPeer | null {
   const child = parseChildPeerMessage(text, knownChildren);
   if (child) return { kind: 'child', ...child };
+  const codex = parseCodexSubagent(text);
+  if (codex) return { kind: 'notice', source: `${SUBAGENT_CHANNEL} ${codex.name}`, body: codex.body.trim() };
   const msg = parsePeerMessage(text);
   if (!msg) return null;
-  const body = parseCanal(msg.text)?.text ?? msg.text;
+  const channel = parseCanal(msg.text);
+  const body = channel?.text ?? msg.text;
+  if (msg.scope === 'peer' && channel?.canal === SUBAGENT_CHANNEL) {
+    return { kind: 'notice', source: `${SUBAGENT_CHANNEL} ${msg.from}`, body: body.trim() };
+  }
   if (msg.scope === 'panel') return { kind: 'notice', source: msg.from, body: body.trim() };
   if (msg.scope === 'group' && knownChildren?.has(msg.from)) {
     return { kind: 'child', sender: msg.from, body: stripCoordMetadata(body), direct: true };
