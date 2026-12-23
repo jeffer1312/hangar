@@ -64,6 +64,7 @@ const problemLabels: Record<string, () => string> = {
   opencode_service_in_session: m.opencode_service_in_session,
   opencode_conversation_gone: m.opencode_conversation_gone,
   opencode_conversation_failed: m.opencode_conversation_failed,
+  opencode_chat_behind: m.opencode_chat_behind,
 };
 
 // Os tetos do continuar sozinho com frase própria; o `chain` e o desconhecido ficam com a geral.
@@ -107,7 +108,8 @@ export function SessionProblem({ problem, detail }: Props) {
   const label = capped ?? (problem && Object.hasOwn(problemLabels, problem) ? problemLabels[problem]() : m.session_problem_unknown());
   // Runtime e observação mandam código e frase fixa do Rust, sem texto da conversa: pode ir à tela.
   const runtimeDetail = problem === 'runtime_falhou' || problem === 'terminal_observacao_falhou' || problem === 'terminal_input_stalled'
-    || problem === 'opencode_service_failed' || problem === 'opencode_service_refused' || problem === 'opencode_conversation_failed' ? detail?.split('\n')[0] : null;
+    || problem === 'opencode_service_failed' || problem === 'opencode_service_refused' || problem === 'opencode_conversation_failed'
+    || problem === 'opencode_chat_behind' ? detail?.split('\n')[0] : null;
 
   if (!problem) return null;
 

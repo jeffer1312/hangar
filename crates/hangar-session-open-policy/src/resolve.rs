@@ -989,6 +989,11 @@ fn validate_choice(provider: AgentProvider, model: Option<&str>, effort: Option<
     if let Some(effort) = effort {
         check_effort(provider, effort)?;
     }
+    // Fora desta forma a conversa abriria no modelo padrão, sem avisar.
+    let named = |model: &str| model.split_once('/').is_some_and(|(owner, id)| !owner.is_empty() && !id.is_empty());
+    if provider == AgentProvider::OpenCode && (model.is_some() || effort.is_some()) && !model.is_some_and(named) {
+        return Err(OpenError::new(400, "opencode_model_invalid", "model: no OpenCode use provedor/modelo; o esforço exige o modelo junto"));
+    }
     let (known, modes): (fn(&str) -> Option<PermissionMode>, &[PermissionMode]) = if provider == AgentProvider::Antigravity {
         (PermissionMode::antigravity, &PermissionMode::ANTIGRAVITY)
     } else if provider == AgentProvider::Kimi {

@@ -12,6 +12,9 @@ use serde_json::{Value,json};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::Arc;
 
+/// O OpenCode responde, mas a cópia da conversa que o chat lê parou.
+const BEHIND:&str = "opencode_chat_behind";
+
 /// Mensagem aceita que não abre turno neste prazo: a fila volta a andar.
 const START_LIMIT:f64 = 30.0;
 
@@ -126,6 +129,8 @@ pub struct Engine {
     cwd:std::path::PathBuf,
     model:Option<String>,
     effort:Option<String>,
+    /// Conversa retomada com outro modelo escolhido: a primeira ligação o troca.
+    choose_model:bool,
     agent:Option<String>,
     mode:Option<String>,
     token_usage:Value,
@@ -153,7 +158,7 @@ impl Engine {
             .ok_or_else(||error("launch_meta","conversa do OpenCode fora do formato no sidecar"))?.to_owned();
         Ok(Self { interactions:None,generation,clock,counter:metadata["runtime_counter"].as_u64().unwrap_or(0),initialized:false,ready:false,opening:false,
             conversation,transcript:metadata["rollout_path"].as_str().unwrap_or("").into(),cwd:metadata["cwd"].as_str().unwrap_or("").into(),
-            model:text(&metadata["model"]),effort:text(&metadata["effort"]),agent:None,mode,token_usage:Value::Null,
+            model:text(&metadata["model"]),effort:text(&metadata["effort"]),choose_model:metadata["choose_model"] == true,agent:None,mode,token_usage:Value::Null,
             running:false,starting:None,start_due:None,turn_id:None,retrying:None,
             state:StateEvent { session:metadata["name"].as_str().unwrap_or("").into(),state:"idle".into(),headless:true,..StateEvent::default() },
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tools:Vec::new(),calls:BTreeMap::new(),requests:Vec::new(),
@@ -364,7 +369,9 @@ impl Engine {
     fn apply_mode(&mut self,operation_id:Option<String>,mode:Option<String>,effects:&mut Vec<Effect>) {
         let Some(rules) = modes::rules(mode.as_deref()) else { return };
         let mut calls = vec![json!({"method":"PATCH","path":self.path(""),"body":{"permissions":rules.permissions}})];
-        if mode.is_some() && (operation_id.is_some() || self.agent.is_none()) { calls.push(json!({"method":"POST","path":self.path("/agent"),"body":{"agent":rules.agent}})); }
+        // Fora de uma troca pedida, o agente que a pessoa escolheu no terminal fica, menos quando contradiz o plano.
+        let differs = (rules.agent == "plan") != (self.agent.as_deref() == Some("plan"));
+        if mode.is_some() && (operation_id.is_some() || self.agent.is_none() || differs) { calls.push(json!({"method":"POST","path":self.path("/agent"),"body":{"agent":rules.agent}})); }
         self.send(operation_id,Kind::Mode(mode),None,json!(calls),effects);
     }
 
@@ -467,6 +474,10 @@ impl Engine {
                 Some("opencode_link") => self.link_down(&line,&mut effects),
                 Some("opencode_event") => self.event(&line["event"],&mut effects),
                 Some("opencode_usage") => { self.token_usage = line["usage"].clone(); effects.push(Effect::StateChanged); }
+                Some("opencode_behind") => match line["detail"].as_str() {
+                    Some(detail) => effects.extend(self.set_problem(BEHIND,Some(detail.to_owned()))),
+                    None => effects.extend(self.clear_problem(BEHIND)),
+                },
                 Some("opencode_reply") => {
                     let outcome = if line["ok"] == true { Outcome::Done } else if line["not_sent"] == true { Outcome::NotWritten } else {
                         let detail = line["error"].as_str().unwrap_or("o OpenCode recusou").to_owned();
@@ -510,7 +521,14 @@ impl Engine {
         (self.ready,self.opening) = (true,false);
         self.forget_link_problem();
         let session = &line["session"];
-        self.take_model(&session["model"],effects);
+        let chosen = self.model.clone().filter(|_|std::mem::take(&mut self.choose_model));
+        match chosen.as_deref().and_then(|model|model_ref(model,self.effort.as_deref())).zip(chosen.clone()) {
+            Some((body,model)) => {
+                self.policy("session.patch_meta",json!({"choose_model":false}),effects);
+                self.send(None,Kind::Model { model,effort:self.effort.clone() },None,json!([{"method":"POST","path":self.path("/model"),"body":{"model":body}}]),effects);
+            }
+            None => self.take_model(&session["model"],effects),
+        }
         self.agent = text(&session["agent"]).or(self.agent.take());
         let busy = line["busy"] == true;
         if busy && !self.running { self.open_turn(); }
@@ -631,7 +649,9 @@ impl Engine {
                 self.policy("local_output",json!({"text":format!("O OpenCode não resumiu a conversa: {}",short(reason))}),effects);
             }
             "session.deleted" => {
-                self.ready = false;
+                (self.ready,self.running,self.starting,self.turn_id) = (false,false,None,None);
+                self.requests.clear();
+                self.clear_live(effects);
                 self.put_problem("opencode_conversation_gone",Some("a conversa foi apagada no OpenCode".into()));
                 effects.push(Effect::StateChanged);
             }
@@ -703,6 +723,9 @@ impl Engine {
             Kind::Model { model,effort } => if done {
                 payload = json!({"model":model,"effort":effort});
                 self.set_model(Some(model),effort,effects);
+            } else if operation_id.is_none() {
+                self.put_problem("headless_turno_erro",Some(format!("o OpenCode não aceitou o modelo {model}, e a conversa segue com o que ela já usava")));
+                effects.push(Effect::Write { frame:json!({"type":"resync"}),operation_id:None });
             },
             Kind::Mode(mode) => if done {
                 if mode != self.mode { self.policy("session.patch_meta",json!({"permission_mode":mode}),effects); }
@@ -889,6 +912,32 @@ mod tests {
             assert_eq!(calls[0]["body"]["permissions"],modes::rules(Some("plan")).unwrap().permissions);
             assert_eq!(engine.view()["claude_permission_mode"],"plan");
         }
+    }
+
+    #[test]
+    fn a_resumed_conversation_takes_the_model_and_the_plan_chosen_now_only_once() {
+        let meta = json!({"name":"oc","cwd":"/w","conversation_id":CONVERSATION,"permission_mode":"plan","model":"fake/novo","effort":"high","choose_model":true});
+        let mut engine = Engine::new_checked(meta,1,at(0.0)).unwrap();
+        let mut line = up(None);
+        line["session"]["model"] = json!({"providerID":"fake","id":"antigo"});
+        let sent:Vec<Value> = frames(&feed(&mut engine,line.clone())).iter().flat_map(|frame|frame["calls"].as_array().cloned().unwrap()).collect();
+        let body = |path:&str|sent.iter().find(|call|call["path"] == format!("/api/session/ses_a1{path}").as_str()).map(|call|call["body"].clone());
+        assert_eq!(body("/model"),Some(json!({"model":{"providerID":"fake","id":"novo","variant":"high"}})));
+        assert_eq!(body("/agent"),Some(json!({"agent":"plan"})));
+        // Religada, vale o modelo que a conversa tiver.
+        let again = frames(&feed(&mut engine,line));
+        assert!(!again.iter().any(|frame|frame["calls"][0]["path"] == "/api/session/ses_a1/model"));
+        assert_eq!(engine.control_view()["current_model"],"fake/antigo");
+    }
+
+    #[test]
+    fn a_chat_that_stopped_following_the_conversation_says_so_until_it_catches_up() {
+        let mut engine = opened(None);
+        feed(&mut engine,json!({"type":"opencode_behind","detail":"disco cheio"}));
+        assert_eq!((engine.problem(),engine.view()["problema_detalhe"].as_str()),(Some("opencode_chat_behind"),Some("disco cheio")));
+        assert!(engine.deliverable());
+        feed(&mut engine,json!({"type":"opencode_behind"}));
+        assert_eq!(engine.problem(),None);
     }
 
     #[test]

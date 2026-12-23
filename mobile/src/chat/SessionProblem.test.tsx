@@ -49,6 +49,7 @@ describe('SessionProblem', () => {
     ['opencode_service_failed', m.opencode_service_failed], ['opencode_service_refused', m.opencode_service_refused],
     ['opencode_service_old', m.opencode_service_old], ['opencode_service_in_session', m.opencode_service_in_session],
     ['opencode_conversation_gone', m.opencode_conversation_gone], ['opencode_conversation_failed', m.opencode_conversation_failed],
+    ['opencode_chat_behind', m.opencode_chat_behind],
   ])('OpenCode fora do ar diz o motivo: %s', async (code, phrase) => {
     expect(await texto(code)).toBe(phrase());
   });

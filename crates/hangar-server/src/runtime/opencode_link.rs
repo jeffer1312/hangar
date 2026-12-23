@@ -186,11 +186,18 @@ fn writes_nothing(kind:&str) -> bool {
 
 fn ends_turn(kind:&str) -> bool { matches!(kind,"session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted") }
 
-/// Põe o espelho em dia; na falha que passa, devolve quando tentar de novo.
-async fn catch_up(link:&Link,client:&Client,mirror:&mut Mirror) -> Option<Instant> {
-    let trouble = link.sync(client,mirror).await.err()?;
+/// Põe o espelho em dia; na falha que passa, devolve quando tentar de novo. `behind` é a espera da última falha: a primeira
+/// e a volta vão ao motor, porque sem o espelho o chat para sem dizer por quê.
+async fn catch_up(link:&Link,client:&Client,mirror:&mut Mirror,behind:&mut Option<Duration>,lines:&mpsc::Sender<IoEvent>) -> Option<Instant> {
+    let Err(trouble) = link.sync(client,mirror).await else {
+        if behind.take().is_some() { emit(lines,json!({"type":"opencode_behind"})).await; }
+        return None;
+    };
     stale(link,&trouble);
-    trouble.passes().then(||Instant::now() + RETRY_FIRST)
+    if !trouble.passes() { return None; }
+    let wait = behind.map_or(RETRY_FIRST,|wait|(wait * 2).min(RETRY_LAST));
+    if behind.replace(wait).is_none() { emit(lines,json!({"type":"opencode_behind","detail":trouble.detail()})).await; }
+    Some(Instant::now() + wait)
 }
 
 /// O medidor de contexto chega depois: a rota é opcional e não segura a conversa.
@@ -208,14 +215,13 @@ async fn emit(lines:&mpsc::Sender<IoEvent>,line:Value) -> Option<()> { lines.sen
 async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
     let opening = json!({"type":"opencode_link","up":false,"opening":true});
     let (path,session,cwd) = (link.setup.mirror.clone(),link.setup.conversation.clone(),link.setup.cwd.clone());
-    let opened = tokio::task::spawn_blocking(move||Mirror::open(&path,&session,&cwd)).await.map_err(std::io::Error::other).and_then(|found|found);
-    let mut mirror = match opened {
-        Ok(mirror)=>mirror,
-        Err(error)=>{
-            let trouble = Trouble::Mirror(error.to_string());
-            emit(&lines,json!({"type":"opencode_link","up":false,"code":trouble.code(),"detail":trouble.detail()})).await?;
-            return std::future::pending().await;
-        }
+    let mut mirror = loop {
+        let (path,session,cwd) = (path.clone(),session.clone(),cwd.clone());
+        let opened = tokio::task::spawn_blocking(move||Mirror::open(&path,&session,&cwd)).await.map_err(std::io::Error::other).and_then(|found|found);
+        let trouble = match opened { Ok(mirror)=>break mirror, Err(error)=>Trouble::Mirror(error.to_string()) };
+        stale(&link,&trouble);
+        emit(&lines,json!({"type":"opencode_link","up":false,"code":trouble.code(),"detail":trouble.detail()})).await?;
+        link.retry.notified().await;
     };
     let mut subscription = link.hub.subscribe(&link.setup.conversation);
     if link.asked.load(Ordering::Acquire) { link.hub.wake(); emit(&lines,opening.clone()).await?; }
@@ -224,6 +230,8 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
     let (mut retry_at,mut retry_wait) = (None::<Instant>,RETRY_FIRST);
     let (mut dirty,mut synced) = (None::<Instant>,Instant::now());
     let mut busy = false;
+    let mut behind = None::<Duration>;
+    let mut resynced = None::<Instant>;
     loop {
         let sleep_until = |at:Option<Instant>| async move { match at { Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await } };
         let mut attempt = false;
@@ -249,9 +257,9 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
                     if ended { busy = false; }
                     if own && !writes_nothing(kind) {
                         // O fim do bloco limpa a prévia: o texto definitivo tem de estar no espelho antes.
-                        if ended || synced.elapsed() >= SYNC_EVERY {
+                        if ended || (behind.is_none() && synced.elapsed() >= SYNC_EVERY) {
                             dirty = ended.then(||Instant::now() + SYNC_EVERY);
-                            if let Some(again) = catch_up(&link,&client,&mut mirror).await { dirty = Some(again); }
+                            if let Some(again) = catch_up(&link,&client,&mut mirror,&mut behind,&lines).await { dirty = Some(again); }
                             synced = Instant::now();
                         } else if dirty.is_none() { dirty = Some(synced + SYNC_EVERY); }
                     }
@@ -266,12 +274,13 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
             () = sleep_until(dirty) => {
                 dirty = None;
                 if let Some(client) = link.client() {
-                    dirty = catch_up(&link,&client,&mut mirror).await;
+                    dirty = catch_up(&link,&client,&mut mirror,&mut behind,&lines).await;
                     synced = Instant::now();
                 }
             }
             () = link.retry.notified() => {
                 if link.again.swap(false,Ordering::AcqRel) && waiting.is_none() && let Some(client) = link.client() {
+                    if resynced.replace(Instant::now()).is_none_or(|last|last.elapsed() > 2 * RETRY_LAST) { retry_wait = RETRY_FIRST; }
                     (waiting,retry_at) = (Some(client),Some(Instant::now() + retry_wait));
                     retry_wait = (retry_wait * 2).min(RETRY_LAST);
                 } else {
@@ -286,7 +295,7 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
         let Some(client) = waiting.clone() else { continue };
         match link.prepare(&client,&mut mirror).await {
             Ok(line)=>{
-                (waiting,dirty,synced) = (None,None,Instant::now());
+                (waiting,dirty,synced,behind) = (None,None,Instant::now(),None);
                 busy = line["busy"] == true;
                 link.asked.store(false,Ordering::Release);
                 link.set_client(Some(client.clone()));

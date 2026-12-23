@@ -969,6 +969,11 @@ fn opencode_opens_with_its_own_rules_and_the_guest_with_the_mode_that_asks() {
     assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), None));
     assert_eq!(open(&OWNER, json!({"permission_mode": "plan"})).unwrap().spec.permission_mode, Some(PermissionMode::Plan));
     assert!(open(&OWNER, json!({"permission_mode": "dontAsk"})).is_err(), "modo que o OpenCode não tem");
+    // Sem o provedor, ou só com o esforço, a conversa abriria no modelo padrão sem avisar.
+    for choice in [json!({"model": "sonnet"}), json!({"model": "fake/"}), json!({"effort": "high"})] {
+        assert_eq!(open(&OWNER, choice.clone()).err().map(|e| e.code), Some(Some("opencode_model_invalid")), "{choice}");
+    }
+    assert!(open(&OWNER, json!({"model": "fake/x", "effort": "high"})).is_ok());
     let guest = |asks_approval| resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval };
     assert_eq!(open(&guest(false), json!({})).unwrap().spec.permission_mode, Some(PermissionMode::Manual));
     assert_eq!(open(&guest(true), json!({"headless": false})).unwrap().spec.surface, Surface::Headless);

@@ -167,6 +167,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   fora do cgroup do servidor, sem variável de sessão e sem os segredos do servidor, que chegariam às ferramentas; o que nasceu dentro de uma sessão é recusado
   (`opencode_service_in_session`). O chat lê um espelho no formato do Claude
   (`~/.hangar/opencode-transcripts/<ses_…>.jsonl`), que também alimenta o Arquivo e a busca, nunca o banco do OpenCode.
+  Sem hook dele, é o ator que grava o marcador `.hangar-state` de turno começado, esperando e parado, de onde saem os
+  avisos no celular; antes do primeiro retrato não grava, porque "parado" avisaria um fim que não houve.
   O id da mensagem sai do id da linha da fila, então repetir o envio devolve a mesma mensagem, e o recibo confere o id,
   não o texto.
   Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: sem escolha ficam as regras do próprio

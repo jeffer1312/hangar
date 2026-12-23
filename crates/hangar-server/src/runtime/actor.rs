@@ -2596,9 +2596,12 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 // Sem pane não há hook `Notification`: o marcador do state_hook põe a espera na mesma
                                 // esteira do push de "aguardando" e da pausa do loop das sessões com terminal.
                                 // A queda grava `dead` (push de "caiu", como no tmux); a saída limpa só desfaz a espera.
-                                if target.provider == "claude" {
+                                // O OpenCode não tem hook nenhum: começo e fim do turno também saem daqui. Antes do primeiro
+                                // retrato o ator não sabe se há turno, e "parado" avisaria um fim que não houve.
+                                let opencode = target.provider == "opencode" && view["ready"] == true;
+                                if target.provider == "claude" || opencode {
                                     let (marker,write) = state_marker(&last_marker,&view);
-                                    if write { write_state_marker(&target,&view,marker); }
+                                    if write || (opencode && marker != last_marker) { write_state_marker(&target,&view,marker); }
                                     last_marker = marker.to_owned();
                                 }
                                 if matches!(target.provider.as_str(),"codex" | "antigravity" | "opencode") && state == "idle" && last_state != "idle" && confirming { confirm_again = true; }

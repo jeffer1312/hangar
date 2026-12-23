@@ -428,7 +428,7 @@ fn failure_detail(body: Option<Value>, status: u16) -> String {
             // OpenCode: a frase do código e, na falha do serviço dele, o motivo que ele deu atrás dela.
             if let Some(code) = fields.get("code").and_then(Value::as_str).filter(|code| code.starts_with("opencode_") || *code == "erro_rota_so_opencode")
                 && let Some(message) = crate::i18n::tr_web(code, &std::collections::HashMap::new()) {
-                let reason = msg.filter(|_| matches!(code, "opencode_service_failed" | "opencode_service_refused" | "opencode_conversation_failed"));
+                let reason = msg.filter(|_| matches!(code, "opencode_service_failed" | "opencode_service_refused" | "opencode_conversation_failed" | "opencode_chat_behind"));
                 return Some(match reason { Some(reason) => format!("{message} — {reason}"), None => message });
             }
             // Par externo, botões dos mods, modo noite, abertura de sessão e conta presa: a frase do web pelo código; o `detalhe`
@@ -2080,7 +2080,7 @@ mod tests {
             "opencode_sidecar_unreadable", "opencode_entry_conflict", "opencode_not_ready", "erro_rota_so_opencode"] {
             assert!(!detail(code).contains("texto-do-servidor") && detail(code) != code, "{code}");
         }
-        for code in ["opencode_service_failed", "opencode_service_refused", "opencode_conversation_failed"] {
+        for code in ["opencode_service_failed", "opencode_service_refused", "opencode_conversation_failed", "opencode_chat_behind"] {
             assert!(detail(code).ends_with("texto-do-servidor") && detail(code) != "texto-do-servidor", "{code}");
         }
     }
