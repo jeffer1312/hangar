@@ -176,7 +176,8 @@ async fn push(st: &Arc<AppState>, delivery: &mut Delivery) -> std::io::Result<()
         match reply {
             Ok(reply) => {
                 delivery.reported.retain(|(peer, _)| *peer != id);
-                if let Ok(theirs) = serde_json::from_value::<Choice>(reply) && theirs != choice {
+                let theirs = reply.and_then(|reply| serde_json::from_value::<Choice>(reply).ok());
+                if let Some(theirs) = theirs.filter(|theirs| *theirs != choice) {
                     let st = st.clone();
                     let saved = tokio::task::spawn_blocking(move || {
                         let home = st.accounts.env.home.to_path_buf();
