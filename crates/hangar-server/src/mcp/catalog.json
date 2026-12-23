@@ -509,6 +509,12 @@
      "description": "Sessão da bancada (só sem terminal, nesta máquina): para no limite sem trocar de conta e não continua sozinha. clean (claude ou codex): sem MCP, plugins, skills, hooks e memória do usuário. user_no_memory (claude ou codex): o ambiente do usuário sem a memória de conversas antigas.",
      "title": "Bench Env"
     },
+    "subagent": {
+     "default": false,
+     "description": "Filha que não entra na lista de sessões do dono: ele a vê e fala com ela de dentro desta conversa. Use quando a mensagem dele citar um modelo com `@` ou pedir um subagente de outro modelo ou agente. Só nesta máquina.",
+     "title": "Subagent",
+     "type": "boolean"
+    },
     "resume": {
      "anyOf": [
       {
@@ -2285,7 +2291,7 @@
  },
  {
   "name": "accounts",
-  "description": "Lista as contas cadastradas do dono (Claude, Codex e Antigravity) com nome, qual é a padrão e uso/cota atual. Use antes de passar `conta` ou `codex_account` em `new_session` (`provider` filtra; `machine` consulta outra máquina).",
+  "description": "Lista as contas cadastradas do dono (Claude, Codex e Antigravity) com nome, qual é a padrão e uso/cota atual. Use antes de passar `conta` ou `codex_account` em `new_session` (`provider` filtra; `machine` consulta outra máquina). Com `model`, diz também quem tem o modelo e o id para `new_session`, inclusive em Kimi, Pi e omp.",
   "inputSchema": {
    "properties": {
     "machine": {
@@ -2299,6 +2305,19 @@
      ],
      "default": null,
      "title": "Machine"
+    },
+    "model": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Parte do nome ou do id (`opus`); `*` = todos.",
+     "title": "Model"
     },
     "provider": {
      "anyOf": [

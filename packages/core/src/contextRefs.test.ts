@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fixtures from './contextRefs.fixtures.json';
 import {
-  ELEMENT_NOTE, QUOTE_NOTE, SESSION_NOTE, buildQuoteRef, composeWithContextRefs, contextRefLabel, contextRefsPlainText,
-  hasContextRefs, locateInMarkdown, locateQuote, parseContextRefs, quoteAffixesInMarkdown, quoteAffixes, quoteTooLong, refsForMessage, serializeContextRef,
-  splitContextRefs, withContextRefComment, type ContextRef, type QuoteRef, type SessionRef,
+  ELEMENT_NOTE, MODEL_NOTE, QUOTE_NOTE, SESSION_NOTE, buildQuoteRef, composeWithContextRefs, contextRefLabel, contextRefsPlainText,
+  hasContextRefs, locateInMarkdown, locateQuote, parseContextRefs, quoteAffixesInMarkdown, quoteAffixes, quoteTooLong, refsForMessage, modelRefSpans, serializeContextRef,
+  splitContextRefs, withContextRefComment, type ContextRef, type ModelRef, type QuoteRef, type SessionRef,
 } from './contextRefs';
 import { parseContextRefs as parsePluginContextRefs } from '../../../plugins/hangar/hooks/contextRefs';
 
@@ -14,6 +14,7 @@ describe('contextRefs: casos compartilhados', () => {
     expect(QUOTE_NOTE).toBe(fixtures.quoteNote);
     expect(ELEMENT_NOTE).toBe(fixtures.elementNote);
     expect(SESSION_NOTE).toBe(fixtures.sessionNote);
+    expect(MODEL_NOTE).toBe(fixtures.modelNote);
   });
 
   for (const c of fixtures.serialize) {
@@ -99,6 +100,27 @@ describe('contextRefs: montagem', () => {
   it('withContextRefComment troca só o comentário', () => {
     const r = withContextRefComment(quote(), 'novo');
     expect(r).toEqual(quote({ comment: 'novo' }));
+  });
+});
+
+describe('contextRefs: modelo citado', () => {
+  const model = (token: string, account = ''): ModelRef =>
+    ({ kind: 'model', provider: 'claude', model: 'opus', label: token, account, accountLabel: account, token, comment: '' });
+
+  it('acha o nome inteiro, e o mais longo vence', () => {
+    const refs = [model('Opus 5'), model('Opus 5.6'), model('Opus 5 (casa)', 'casa')];
+    const text = 'Opus 5.6 e Opus 5 (casa), depois Opus 5. MeuOpus 5 e Opus 5-mini não';
+    expect(modelRefSpans(text, refs).map((s) => text.slice(s.start, s.end))).toEqual(['Opus 5.6', 'Opus 5 (casa)', 'Opus 5']);
+  });
+
+  it('vai com a mensagem só enquanto o nome está nela', () => {
+    const refs: ContextRef[] = [model('Opus 5'), quote()];
+    expect(refsForMessage(refs, 'peça ao Opus 5 isso')).toEqual(refs);
+    expect(refsForMessage(refs, 'peça ao Opus isso')).toEqual([quote()]);
+  });
+
+  it('não se repete no texto de uma linha', () => {
+    expect(contextRefsPlainText(composeWithContextRefs([model('Opus 5')], 'peça ao Opus 5 isso'))).toBe('peça ao Opus 5 isso');
   });
 });
 

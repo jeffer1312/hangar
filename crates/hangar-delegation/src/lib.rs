@@ -10,4 +10,5 @@ pub mod coord_beta;
 pub mod coord_marker;
 pub mod guidance;
 pub mod orphans;
+pub mod subagents;
 pub mod verification;

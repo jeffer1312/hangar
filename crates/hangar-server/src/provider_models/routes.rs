@@ -206,7 +206,7 @@ async fn global_catalog(
 
 /// Os modelos que a conta Google pode usar, pelo `agy models` dela. `conta` é o id de
 /// `/api/antigravity-contas` (`default` ou o nome da pasta adicional).
-async fn antigravity_catalog(st: &Arc<AppState>, conta: Option<&str>) -> Result<Value, ModelError> {
+pub(crate) async fn antigravity_catalog(st: &Arc<AppState>, conta: Option<&str>) -> Result<Value, ModelError> {
     let env = st.accounts.env.clone();
     let id = conta.filter(|c| !c.is_empty()).unwrap_or(crate::accounts::antigravity::DEFAULT_ID).to_owned();
     let account = crate::accounts::antigravity::account(&env.home, &id)

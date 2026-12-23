@@ -505,6 +505,7 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
             Err(error) => return Decision::Refused(error),
         };
         let (link, line_parent) = settle_link(&st, link).await;
+        let subagent = request.subagent;
         let opening = claim.as_ref().map(|g| g.id.clone());
         let decision = match (decide(&st, &host, request, caller, line_parent.as_deref(), opening.as_deref()).await, claim) {
             (Decision::Opened(opened), Some(guest)) => {
@@ -518,7 +519,10 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
         match decision {
             Decision::Opened(mut opened) => {
                 let child = opened.body["name"].as_str().unwrap_or_default().to_owned();
+                // Antes da ligação: marcada depois, a filha apareceria na lista por um instante.
+                if subagent { crate::groups::link_orphans::mark_subagent(&st, &child).await; }
                 if let Some(failure) = link_child(&st, link, &child).await {
+                    if subagent && !failure.uncertain { crate::groups::link_orphans::clear_subagent(&st, &child).await; }
                     // A filha que leu que a resposta volta sozinha recebe o recado de mandá-la à mão; a que não leu a
                     // linha (sem prompt, Pi/omp/Kimi) não espera retorno nenhum.
                     if let Some(parent) = line_parent.as_deref().filter(|_| opened.child_line) {

@@ -494,6 +494,8 @@ fn leads(rows: &[Value], name: &str) -> bool {
 fn kept_by_request(request: &SessionOpenRequest, caller: &OpenCaller) -> Option<&'static str> {
     if !matches!(caller, OpenCaller::Owner) { return Some("guest") }
     if request.prewarm.is_some() { return Some("prewarm") }
+    // A marca de subagente mora ao lado da criadora.
+    if request.subagent { return Some("local_field") }
     let named = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
     // Com a máquina escolhida a conta é a de lá (`account_there`); no `auto`, e o motor e o perfil sempre, são desta máquina.
     let elsewhere = request.machine.as_deref().is_some_and(|machine| machine != AUTO);

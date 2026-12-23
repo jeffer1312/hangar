@@ -1,0 +1,314 @@
+//! `GET /api/agent-models`: os modelos que cada conta dos agentes oferece. A resposta sai da memória; o que falta ou
+//! venceu é lido por trás, uma leitura por conta. Somente do dono (`gate` + `not_owner`), nunca na porta 8766.
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use hangar_api::agent_models::{AgentAccount, AgentModel, AgentModels, AgentPending};
+use serde_json::{Value, json};
+use tokio::sync::{Semaphore, watch};
+
+use crate::accounts::credentials::{Listed, Origin, listed_ids};
+use crate::accounts::{AccountService, antigravity, quotas};
+use crate::provider_models::ModelError;
+use crate::routes::{AppState, gate};
+use crate::session_write::{detail_body, json_response, not_owner};
+
+/// Os catálogos do Claude, Codex, Pi e omp já têm cache próprio: reler aqui quase sempre só confere o deles.
+const FRESH: Duration = Duration::from_secs(60);
+/// O `agy models` sobe um processo a cada leitura.
+const FRESH_AGY: Duration = Duration::from_secs(600);
+const RETRY: Duration = Duration::from_secs(60);
+const MAX_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+enum Reader {
+    Cli(&'static str, PathBuf),
+    Catalog(&'static str),
+    Antigravity(String),
+}
+
+impl Reader {
+    fn fresh_for(&self) -> Duration {
+        if matches!(self, Self::Antigravity(_)) { FRESH_AGY } else { FRESH }
+    }
+
+    async fn read(self, st: &Arc<AppState>) -> Result<Vec<Value>, String> {
+        match self {
+            // A vaga é da própria leitura: o catálogo recusa em vez de esperar, e quem limita aqui é `Store::slots`.
+            Self::Cli(provider, home) => st.dictation_models.get(&st.accounts, &Semaphore::new(1), provider, &home, false).await
+                .map(|(models, _)| models).map_err(str::to_owned),
+            Self::Catalog(provider) => crate::provider_models::catalog(provider).await.map_err(|error| code_of(&error)),
+            Self::Antigravity(id) => crate::provider_models::antigravity_catalog(st, Some(&id)).await
+                .map(|catalog| catalog["models"].as_array().cloned().unwrap_or_default()).map_err(|error| code_of(&error)),
+        }
+    }
+}
+
+fn code_of(error: &ModelError) -> String {
+    error.detail["code"].as_str().unwrap_or("agent_models_failed").to_owned()
+}
+
+struct Cell {
+    at: Instant,
+    models: Vec<Value>,
+    error: Option<String>,
+}
+
+pub struct Store {
+    cells: Mutex<HashMap<String, Cell>>,
+    reading: Mutex<HashSet<String>>,
+    done: watch::Sender<()>,
+    slots: Semaphore,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self { cells: Mutex::default(), reading: Mutex::default(), done: watch::Sender::new(()), slots: Semaphore::new(3) }
+    }
+}
+
+/// A leitura em voo de uma conta; largada (fim, erro ou pânico), libera a próxima e avisa quem espera.
+struct Claim { store: Arc<Store>, key: String }
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.store.reading.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        self.store.done.send_replace(());
+    }
+}
+
+impl Store {
+    fn cells(&self) -> MutexGuard<'_, HashMap<String, Cell>> { self.cells.lock().unwrap_or_else(|e| e.into_inner()) }
+
+    fn due(&self, key: &str, fresh_for: Duration) -> bool {
+        self.cells().get(key).is_none_or(|cell| cell.at.elapsed() >= if cell.error.is_some() { RETRY } else { fresh_for })
+    }
+
+    fn claim(self: &Arc<Self>, key: &str) -> Option<Claim> {
+        self.reading.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_owned())
+            .then(|| Claim { store: self.clone(), key: key.to_owned() })
+    }
+
+    /// Falha conserva a última lista que veio.
+    fn publish(&self, key: &str, read: Result<Vec<Value>, String>) {
+        let mut cells = self.cells();
+        let cell = cells.entry(key.to_owned()).or_insert_with(|| Cell { at: Instant::now(), models: vec![], error: None });
+        cell.at = Instant::now();
+        match read {
+            Ok(models) => (cell.models, cell.error) = (models, None),
+            Err(code) => cell.error = Some(code),
+        }
+    }
+
+    fn renew(self: &Arc<Self>, st: &Arc<AppState>, key: &str, reader: &Reader) {
+        if !self.due(key, reader.fresh_for()) { return; }
+        let Some(claim) = self.claim(key) else { return };
+        let (st, reader) = (st.clone(), reader.clone());
+        tokio::spawn(async move {
+            let _slot = claim.store.slots.acquire().await;
+            let read = reader.read(&st).await;
+            if let Err(code) = &read { tracing::warn!(code, account = claim.key, "modelos da conta não lidos; vale a última lista"); }
+            claim.store.publish(&claim.key, read);
+        });
+    }
+}
+
+/// Uma conta da máquina e de onde vêm os modelos dela.
+struct Source {
+    row: AgentAccount,
+    /// `None`: `row.models` já veio pronto do arquivo do agente.
+    read: Option<(String, Reader)>,
+}
+
+/// As contas dos agentes instalados, e o que não deu para listar.
+fn sources(service: &AccountService) -> (Vec<Source>, Vec<AgentPending>) {
+    let installed = |cli: &str| crate::cli_probe::resolve_program(cli, &service.env).is_some();
+    let config = quotas::other::load(&service.env);
+    let (listed, problems) = listed_ids(service, &config);
+    let mut failed: Vec<AgentPending> = problems.into_iter()
+        .map(|(provider, code)| AgentPending { provider: provider.as_str().into(), label: provider.as_str().into(), code: Some(code.into()) }).collect();
+    let (claude, codex, agy) = (installed("claude"), installed("codex"), installed("agy"));
+    let name = |id: &str, natural: &Value| config.aliases.get(id).unwrap_or(natural).as_str().unwrap_or_default().to_owned();
+    let mut out: Vec<Source> = listed.into_iter().filter_map(|Listed { id, natural, origin }| {
+        let label = name(&id, &natural);
+        let (provider, account, default, reader) = match origin {
+            Origin::Claude(row, account) if claude =>
+                ("claude", row["path"].as_str()?.to_owned(), account.is_default, Reader::Cli("claude", account.home)),
+            Origin::Codex(account) if codex => ("codex", account.id, account.is_default, Reader::Cli("codex", account.home)),
+            Origin::Antigravity(account) if agy => {
+                let conta = antigravity::id_of(&account);
+                ("antigravity", conta.clone(), account.is_default(), Reader::Antigravity(conta))
+            }
+            _ => return None,
+        };
+        Some(Source {
+            row: AgentAccount { provider: provider.into(), account: Some(account), label, default, credential: Some(id.clone()), ..Default::default() },
+            read: Some((id, reader)),
+        })
+    }).collect();
+    if installed("kimi") {
+        match crate::provider_models::kimi_catalog(&service.env.home) {
+            Some(catalog) => out.extend(by_provider("kimi", catalog["models"].as_array().map(Vec::as_slice).unwrap_or_default()).into_iter().map(|mut row| {
+                let id = format!("kimi:{}", row.label);
+                row.label = name(&id, &json!(row.label));
+                row.credential = Some(id);
+                Source { row, read: None }
+            })),
+            None => failed.push(AgentPending { provider: "kimi".into(), label: "kimi".into(), code: Some("kimi_config_invalid".into()) }),
+        }
+    }
+    for provider in ["pi", "omp"].into_iter().filter(|cli| installed(cli)) {
+        out.push(Source {
+            row: AgentAccount { provider: provider.into(), label: provider.into(), default: true, ..Default::default() },
+            read: Some((provider.into(), Reader::Catalog(provider))),
+        });
+    }
+    (out, failed)
+}
+
+/// Kimi, Pi e omp não têm conta: cada provedor configurado neles é uma linha.
+fn by_provider(agent: &str, models: &[Value]) -> Vec<AgentAccount> {
+    let mut out: Vec<AgentAccount> = vec![];
+    for model in models {
+        let provider = model["provider"].as_str().unwrap_or_default();
+        let at = out.iter().position(|row| row.label == provider).unwrap_or_else(|| {
+            out.push(AgentAccount { provider: agent.into(), label: provider.into(), default: true, ..Default::default() });
+            out.len() - 1
+        });
+        out[at].models.push(model_row(agent, model));
+    }
+    out
+}
+
+fn model_row(agent: &str, model: &Value) -> AgentModel {
+    let own = model["id"].as_str().unwrap_or_default();
+    let id = match agent {
+        "kimi" => model["alias"].as_str().unwrap_or(own).to_owned(),
+        // O mesmo id se repete entre provedores do Pi e do omp.
+        "pi" | "omp" => format!("{}/{own}", model["provider"].as_str().unwrap_or_default()),
+        _ => own.to_owned(),
+    };
+    AgentModel {
+        name: model["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(own).to_owned(),
+        efforts: model["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        id,
+    }
+}
+
+/// As linhas de uma conta a partir do que o catálogo dela devolveu.
+fn rows(row: &AgentAccount, models: &[Value]) -> Vec<AgentAccount> {
+    if matches!(row.provider.as_str(), "pi" | "omp") { return by_provider(&row.provider, models); }
+    // O seletor do Claude repete o id nas versões antigas: escolher a segunda abriria a primeira.
+    let mut seen = HashSet::new();
+    let models: Vec<AgentModel> = models.iter().map(|model| model_row(&row.provider, model))
+        .filter(|model| !model.id.is_empty() && model.id != "default" && seen.insert(model.id.clone())).collect();
+    if models.is_empty() { vec![] } else { vec![AgentAccount { models, ..row.clone() }] }
+}
+
+/// Os modelos de todas as contas. `wait` espera só a primeira leitura de cada uma; lista vencida sai como está.
+pub async fn collect(st: &Arc<AppState>, wait: Duration) -> Result<AgentModels, tokio::task::JoinError> {
+    let service = st.accounts.clone();
+    let (sources, failed) = tokio::task::spawn_blocking(move || sources(&service)).await?;
+    let store = &st.agent_models;
+    let keys: Vec<&(String, Reader)> = sources.iter().filter_map(|source| source.read.as_ref()).collect();
+    store.cells().retain(|key, _| keys.iter().any(|(known, _)| known == key));
+    let mut done = store.done.subscribe();
+    for (key, reader) in &keys { store.renew(st, key, reader); }
+    let ready = || { let cells = store.cells(); keys.iter().all(|(key, _)| cells.contains_key(key)) };
+    // Prazo estourado não é erro: quem falta sai em `loading`.
+    let _in_time = tokio::time::timeout(wait.min(MAX_WAIT), async { while !ready() && done.changed().await.is_ok() {} }).await.is_ok();
+
+    let mut out = AgentModels { failed, ..Default::default() };
+    {
+        let cells = store.cells();
+        for source in &sources {
+            let Some((key, _)) = &source.read else { out.agents.push(source.row.clone()); continue };
+            let pending = |code| AgentPending { provider: source.row.provider.clone(), label: source.row.label.clone(), code };
+            let Some(cell) = cells.get(key) else { out.loading.push(pending(None)); continue };
+            if let Some(code) = &cell.error { out.failed.push(pending(Some(code.clone()))); }
+            out.agents.extend(rows(&source.row, &cell.models));
+        }
+    }
+    match st.accounts.quotas_with(None, false, true, None).await {
+        Ok(quotas) => for row in &mut out.agents {
+            row.used_pct = quotas.as_array().into_iter().flatten().find(|quota| row.credential.as_deref().is_some_and(|id| quota["id"] == id))
+                .and_then(|quota| hangar_quota_priority::general_usage(quota["janelas"].as_array()?, quotas::now()));
+        },
+        Err(error) => tracing::warn!(code = error.code, "uso das contas indisponível; os modelos saem sem ele"),
+    }
+    Ok(out)
+}
+
+/// Handler de `GET /api/agent-models?wait_ms=N`.
+pub async fn list(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
+    match gate(&state, peer, &request).await {
+        Ok((_, true)) => {}
+        Ok((_, false)) => return not_owner(&state, peer, request).await,
+        Err(error) => return crate::auth::unavailable(error),
+    }
+    let wait = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+        .find(|(key, _)| key == "wait_ms").and_then(|(_, value)| value.parse().ok()).unwrap_or(0);
+    match collect(&state, Duration::from_millis(wait)).await {
+        Ok(models) => json_response(StatusCode::OK, json!(models)),
+        Err(error) => {
+            tracing::warn!(code = "agent_models_unavailable", error = &error as &dyn std::error::Error, "leitura das contas dos agentes interrompida");
+            json_response(StatusCode::SERVICE_UNAVAILABLE, detail_body("agent_models_unavailable", "não foi possível listar os modelos dos agentes", json!({})))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(provider: &str) -> AgentAccount {
+        AgentAccount { provider: provider.into(), account: Some("casa".into()), label: "casa".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn claude_keeps_the_first_of_each_id_and_drops_the_default_entry() {
+        let models = [json!({"id": "default", "name": "Padrão"}), json!({"id": "opus", "name": "Opus novo"}), json!({"id": "opus", "name": "Opus antigo"})];
+        let rows = rows(&account("claude"), &models);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].account.as_deref(), Some("casa"));
+        assert_eq!(rows[0].models.iter().map(|m| (m.id.as_str(), m.name.as_str())).collect::<Vec<_>>(), [("opus", "Opus novo")]);
+    }
+
+    #[test]
+    fn pi_has_one_row_per_provider_and_the_id_names_it() {
+        let models = [json!({"provider": "a", "id": "m"}), json!({"provider": "b", "id": "m"}), json!({"provider": "a", "id": "n"})];
+        let rows = rows(&account("pi"), &models);
+        let ids: Vec<Vec<&str>> = rows.iter().map(|row| row.models.iter().map(|m| m.id.as_str()).collect()).collect();
+        assert_eq!(ids, [vec!["a/m", "a/n"], vec!["b/m"]]);
+        assert!(rows.iter().all(|row| row.account.is_none()));
+    }
+
+    #[test]
+    fn kimi_opens_by_the_alias() {
+        let rows = by_provider("kimi", &[json!({"alias": "casa/k", "provider": "casa", "id": "k-longo", "name": "K", "efforts": ["high"]})]);
+        assert_eq!((rows[0].models[0].id.as_str(), rows[0].models[0].name.as_str(), rows[0].models[0].efforts.len()), ("casa/k", "K", 1));
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_last_list_and_a_second_reader_waits_its_turn() {
+        let store = Arc::new(Store::default());
+        assert!(store.due("claude:/a", FRESH));
+        store.publish("claude:/a", Ok(vec![json!({"id": "opus"})]));
+        assert!(!store.due("claude:/a", FRESH));
+        store.publish("claude:/a", Err("dictation_catalog_unavailable".into()));
+        let cells = store.cells();
+        assert_eq!((cells["claude:/a"].models.len(), cells["claude:/a"].error.as_deref()), (1, Some("dictation_catalog_unavailable")));
+        drop(cells);
+
+        let claim = store.claim("claude:/a").expect("livre");
+        assert!(store.claim("claude:/a").is_none());
+        drop(claim);
+        assert!(store.claim("claude:/a").is_some());
+    }
+}

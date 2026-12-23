@@ -8,7 +8,7 @@ use super::model::Sidecar;
 use super::service::GroupService;
 use super::store::file_stem;
 use crate::routes::AppState;
-use hangar_delegation::orphans;
+use hangar_delegation::{orphans, subagents};
 
 const FAILED_EVENT: &str = "rust.link_orphan_failed";
 
@@ -68,6 +68,23 @@ fn unlinked(links: &BTreeMap<String, String>, Leaving { parent, children }: Leav
 /// A filha que fechou não é mais órfã de ninguém. Falha só vai ao diário: o fechamento já valeu.
 pub(crate) async fn closed(st: &AppState, name: &str) {
     if clear(st, vec![name.to_owned()]).await.is_err() { failed(st, name, "link_orphans_clear_failed", "a marca de filha sem pai não saiu no fechamento"); }
+    clear_subagent(st, name).await;
+}
+
+/// A sessão recém-aberta é subagente de quem a abriu: some da lista enquanto tiver pai. Sem a marca ela só aparece na
+/// lista como as outras filhas, e a falha vai ao diário.
+pub(crate) async fn mark_subagent(st: &AppState, name: &str) {
+    let (dir, child) = (st.hangar_dir.clone(), name.to_owned());
+    if blocking(move || subagents::record(&dir, &child)).await.is_err() {
+        failed(st, name, "link_subagents_record_failed", "a marca de subagente não foi gravada");
+    }
+}
+
+pub(crate) async fn clear_subagent(st: &AppState, name: &str) {
+    let (dir, child) = (st.hangar_dir.clone(), name.to_owned());
+    if blocking(move || subagents::clear(&dir, &child)).await.is_err() {
+        failed(st, name, "link_subagents_clear_failed", "a marca de subagente não saiu");
+    }
 }
 
 /// Nome reusado por uma sessão nova: a marca da vida que acabou não passa para ela. Falha só vai ao
@@ -76,6 +93,7 @@ pub async fn reused(st: &AppState, name: &str) {
     if clear(st, vec![name.to_owned()]).await.is_err() {
         st.diag.report(FAILED_EVENT, name, "link_orphans_clear_failed", "a marca de filha sem pai do nome reusado não saiu");
     }
+    clear_subagent(st, name).await;
 }
 
 /// Religadas a um pai novo: a marca antiga sai. Falha só vai ao diário: a ligação já valeu.
@@ -90,6 +108,10 @@ pub(crate) async fn renamed(st: &AppState, old: &str, new: &str) {
     let (dir, from, to) = (st.hangar_dir.clone(), old.to_owned(), new.to_owned());
     if blocking(move || orphans::rename(&dir, &from, &to)).await.is_err() {
         st.diag.report(FAILED_EVENT, new, "link_orphans_rename_failed", "a marca de filha sem pai não seguiu o nome novo");
+    }
+    let (dir, from, to) = (st.hangar_dir.clone(), old.to_owned(), new.to_owned());
+    if blocking(move || subagents::rename(&dir, &from, &to)).await.is_err() {
+        st.diag.report(FAILED_EVENT, new, "link_subagents_rename_failed", "a marca de subagente não seguiu o nome novo");
     }
 }
 

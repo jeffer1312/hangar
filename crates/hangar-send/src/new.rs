@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::http::Endpoint;
 use crate::{Ctx, identity, msys_drive_path, parse, text, truthy};
 
-const USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link|--no-link] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]";
+const USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link|--no-link] [--como-subagente] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]";
 /// Preparar conta e worktree passa dos 30 s; desistir antes dizia "inacessível" com a sessão nascendo.
 const CREATE_TIMEOUT: f64 = 120.0;
 /// Acima do pior caminho do servidor ao abrir noutra máquina: fatos, clone lá e abertura.
@@ -52,6 +52,8 @@ struct Options {
     link: bool,
     /// `--no-link`: nunca liga. Sem nenhum dos dois, a sessão aberta de dentro de outra nasce filha dela quando cabe.
     no_link: bool,
+    /// `--como-subagente`: filha ligada fora da lista de sessões.
+    as_subagent: bool,
     force_account: bool,
     /// Id da máquina onde abrir, ou `auto`; vazio = `auto` quando a criadora foi identificada, senão abre aqui.
     machine: String,
@@ -113,11 +115,12 @@ fn parse_options(args: &[String], err: &mut dyn Write) -> Result<Options, u8> {
                 }
                 *slot = found;
             }
-            "--new-branch" | "--link" | "--no-link" | "--remember-provider" | "--read-only" | "--forcar-conta" => {
+            "--new-branch" | "--link" | "--no-link" | "--como-subagente" | "--remember-provider" | "--read-only" | "--forcar-conta" => {
                 let slot = match arg {
                     "--new-branch" => &mut options.new_branch,
                     "--link" => &mut options.link,
                     "--no-link" => &mut options.no_link,
+                    "--como-subagente" => &mut options.as_subagent,
                     "--forcar-conta" => &mut options.force_account,
                     "--remember-provider" => &mut options.remember_provider,
                     _ => &mut options.read_only,
@@ -183,6 +186,13 @@ fn parse_options(args: &[String], err: &mut dyn Write) -> Result<Options, u8> {
     }
     if options.link && options.no_link {
         return Err(fail(err, "erro: use só um entre --link e --no-link", 2));
+    }
+    if options.as_subagent {
+        if options.no_link {
+            return Err(fail(err, "erro: --como-subagente não combina com --no-link", 2));
+        }
+        // Sem a ligação ele não teria onde aparecer.
+        options.link = true;
     }
     Ok(options)
 }
@@ -481,6 +491,7 @@ fn resume(cx: &Ctx, endpoint: &Endpoint, remote: &str, name: &str, options: &Opt
         ("--customizations", !options.customizations.is_empty()),
         ("--prompt", !options.prompt.is_empty()),
         ("--remember-provider", options.remember_provider),
+        ("--como-subagente", options.as_subagent),
         ("--link", options.link),
         ("--no-link", options.no_link),
         ("--forcar-conta", options.force_account),
@@ -594,6 +605,9 @@ fn creation_body(name: &str, options: &Options, creator: &str, customizations: O
     // Ausente sem --link nem --no-link: o servidor liga pelo padrão quando há criadora.
     if options.link || options.no_link {
         put("link", options.link.into());
+    }
+    if options.as_subagent {
+        put("subagent", true.into());
     }
     if !options.machine.is_empty() {
         put("machine", options.machine.as_str().into());

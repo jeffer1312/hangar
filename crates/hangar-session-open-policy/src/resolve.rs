@@ -915,7 +915,7 @@ fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headles
         Some("code_mode")
     } else if request.jev == Some(true) {
         Some("jev")
-    } else if request.link == Some(true) {
+    } else if request.link == Some(true) || request.subagent {
         Some("link")
     } else {
         None

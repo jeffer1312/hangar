@@ -203,6 +203,20 @@ pub fn fill_links(row: &mut SessionRow, dirs: &Dirs, problems: &mut Problems) {
     }
     // Religada, o pai novo vale: a marca antiga só não tinha saído ainda.
     row.orphaned_from = if row.linked_by.is_some() { None } else { orphan_parent(&row.name, dirs, problems) };
+    row.subagent = row.linked_by.is_some() && is_subagent(&row.name, dirs, problems);
+}
+
+static SUBAGENTS: TailCache<hangar_delegation::subagents::Subagents> = LazyLock::new(Default::default);
+
+fn is_subagent(name: &str, dirs: &Dirs, problems: &mut Problems) -> bool {
+    let hangar = dirs.home.join(".hangar");
+    cached(&SUBAGENTS, &hangar_delegation::subagents::path(&hangar), || match hangar_delegation::subagents::read(&hangar) {
+        Ok(all) => Some(all),
+        Err(_) => {
+            problems.note("list_link_subagents_unreadable", name, "marcas de subagente ilegíveis; a filha aparece na lista");
+            None
+        }
+    }).is_some_and(|all| all.contains(name))
 }
 
 static ORPHANS: TailCache<hangar_delegation::orphans::Orphans> = LazyLock::new(Default::default);
@@ -499,7 +513,8 @@ const TAIL_RECHECK: std::time::Duration = std::time::Duration::from_secs(10);
 struct TailScan {
     /// O que as linhas leem, montado uma vez por leitura.
     value: Arc<ClaudeTail>,
-    checked: std::time::Instant,
+    /// Tempo desde a subida do servidor.
+    checked: std::time::Duration,
     key: (i128, u64),
     /// Fim lido quando o arquivo terminava em `\n`; sem isso, a próxima relê do fim para trás.
     consumed: Option<u64>,
@@ -508,7 +523,7 @@ struct TailScan {
 }
 
 impl TailScan {
-    fn new(checked: std::time::Instant, key: (i128, u64), consumed: Option<u64>, last: Option<String>, lines: Vec<Vec<Hit>>) -> Self {
+    fn new(checked: std::time::Duration, key: (i128, u64), consumed: Option<u64>, last: Option<String>, lines: Vec<Vec<Hit>>) -> Self {
         let value = Arc::new((last.clone(), lines.iter().flatten().cloned().collect()));
         Self { value, checked, key, consumed, last, lines }
     }
@@ -556,7 +571,7 @@ fn ends_line(fh: &mut std::fs::File, end: u64) -> std::io::Result<Option<u64>> {
 }
 
 /// Do zero: de trás para a frente até `DEEP_TAIL`.
-fn scan_full(jsonl: &Path, key: (i128, u64), now: std::time::Instant) -> std::io::Result<TailScan> {
+fn scan_full(jsonl: &Path, key: (i128, u64), now: std::time::Duration) -> std::io::Result<TailScan> {
     let (mut last, mut lines, mut count) = (None, Vec::new(), 0);
     reversed_lines(jsonl, key.1, |raw| scan_line(raw, &mut last, &mut lines, &mut count))?;
     let mut fh = std::fs::File::open(jsonl)?;
@@ -567,7 +582,7 @@ fn scan_full(jsonl: &Path, key: (i128, u64), now: std::time::Instant) -> std::io
 /// Só o que cresceu desde `from`; os achados antigos completam os novos, na mesma regra de parada.
 // ponytail: um achado antigo pode estar além dos 8 MB do fim novo, onde a leitura do zero não
 // chegaria; continua sendo um sinal da mesma conversa.
-fn scan_growth(jsonl: &Path, old: &TailScan, from: u64, key: (i128, u64), now: std::time::Instant) -> std::io::Result<TailScan> {
+fn scan_growth(jsonl: &Path, old: &TailScan, from: u64, key: (i128, u64), now: std::time::Duration) -> std::io::Result<TailScan> {
     let mut fh = std::fs::File::open(jsonl)?;
     // Arquivo trocado por outro maior: onde a leitura parou já não é fim de linha.
     if ends_line(&mut fh, from)? != Some(from) {
@@ -595,13 +610,13 @@ fn scan_growth(jsonl: &Path, old: &TailScan, from: u64, key: (i128, u64), now: s
 
 /// (último `cwd`, caminhos citados pelas ferramentas com o `cwd` da linha), do mais recente para o
 /// mais antigo.
-fn claude_tail(jsonl: &Path, problems: &mut Problems) -> Option<Arc<ClaudeTail>> { claude_tail_at(jsonl, std::time::Instant::now(), problems) }
+fn claude_tail(jsonl: &Path, problems: &mut Problems) -> Option<Arc<ClaudeTail>> { claude_tail_at(jsonl, crate::telemetry_hooks::uptime(), problems) }
 
-fn claude_tail_at(jsonl: &Path, now: std::time::Instant, problems: &mut Problems) -> Option<Arc<ClaudeTail>> {
+fn claude_tail_at(jsonl: &Path, now: std::time::Duration, problems: &mut Problems) -> Option<Arc<ClaudeTail>> {
     {
         let mut tails = CLAUDE_TAILS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = tails.get(jsonl)
-            && now.saturating_duration_since(old.checked) < TAIL_RECHECK
+            && now.saturating_sub(old.checked) < TAIL_RECHECK
         {
             return Some(old.value.clone());
         }
@@ -648,20 +663,22 @@ static CALL: LazyLock<memchr::memmem::Finder<'static>> = LazyLock::new(|| memchr
 /// Curto também porque o `git worktree add` cria a pasta antes de escrever o `gitdir` nela.
 const WORKTREES_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(5);
 
-type WorktreeList = (Option<std::time::SystemTime>, std::time::Instant, Arc<Vec<String>>);
+type WorktreeList = (Option<std::time::SystemTime>, std::time::Duration, Arc<Vec<String>>);
 static WORKTREES: LazyLock<Mutex<Capped<String, WorktreeList>>> = LazyLock::new(Default::default);
 
 /// `worktree_paths` do repositório principal, relido só quando a pasta de administração muda.
-fn worktrees_of(main: &str) -> Arc<Vec<String>> {
+fn worktrees_of(main: &str) -> Arc<Vec<String>> { worktrees_at(main, crate::telemetry_hooks::uptime()) }
+
+fn worktrees_at(main: &str, now: std::time::Duration) -> Arc<Vec<String>> {
     let stamp = std::fs::metadata(Path::new(main).join(".git").join("worktrees")).and_then(|m| m.modified()).ok();
     if let Some((s, at, paths)) = WORKTREES.lock().unwrap_or_else(|e| e.into_inner()).get(main)
         && *s == stamp
-        && at.elapsed() < WORKTREES_MAX_AGE
+        && now.saturating_sub(*at) < WORKTREES_MAX_AGE
     {
         return paths.clone();
     }
     let paths = Arc::new(worktree_paths(main));
-    WORKTREES.lock().unwrap_or_else(|e| e.into_inner()).insert(main.to_owned(), (stamp, std::time::Instant::now(), paths.clone()));
+    WORKTREES.lock().unwrap_or_else(|e| e.into_inner()).insert(main.to_owned(), (stamp, now, paths.clone()));
     paths
 }
 
@@ -898,6 +915,21 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_is_one_only_while_it_has_a_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = dirs_at(tmp.path());
+        let pair = dirs.claude.join(".hangar-pair");
+        std::fs::create_dir_all(&pair).unwrap();
+        std::fs::write(pair.join("filha.json"), r#"{"peers": ["pai"], "linked_by": "pai"}"#).unwrap();
+        let fill = || { let mut row = blank_row("filha"); fill_links(&mut row, &dirs, &mut Problems::default()); row.subagent };
+        assert!(!fill(), "filha comum");
+        hangar_delegation::subagents::record(&tmp.path().join(".hangar"), "filha").unwrap();
+        assert!(fill());
+        std::fs::remove_file(pair.join("filha.json")).unwrap();
+        assert!(!fill(), "sem pai, volta à lista");
+    }
+
+    #[test]
     fn orphaned_from_comes_from_the_orphan_marks_and_yields_to_a_new_parent() {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = dirs_at(tmp.path());
@@ -1012,7 +1044,7 @@ mod tests {
             r#"{{"cwd":"{cwd}","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"cd {to}"}}}}]}}}}"#) + "\n";
         let first = line("/a", "/x1");
         std::fs::write(&path, &first).unwrap();
-        let t0 = std::time::Instant::now();
+        let t0 = std::time::Duration::from_secs(100);
         let paths = |v: Arc<ClaudeTail>| (v.0.clone(), v.1.iter().map(|h| h.0.clone()).collect::<Vec<_>>());
         assert_eq!(paths(claude_tail_at(&path, t0, &mut Problems::default()).unwrap()), (Some("/a".into()), vec!["/x1".into()]));
         // O começo muda sem mudar de tamanho (prova de que não é relido) e uma linha nova chega.
@@ -1044,13 +1076,17 @@ mod tests {
         add("a");
         let main_s = main.to_str().unwrap();
         let wt = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
-        assert_eq!(*worktrees_of(main_s), [wt("a")]);
+        let now = std::time::Duration::from_secs(100);
+        assert_eq!(*worktrees_at(main_s, now), [wt("a")]);
         // `gitdir` reescrito sem a pasta de administração mudar: a lista guardada vale.
         std::fs::write(admin.join("a/gitdir"), format!("{}/z/.git\n", dir.path().display())).unwrap();
-        assert_eq!(*worktrees_of(main_s), [wt("a")], "pasta de administração igual, nada relido");
+        assert_eq!(*worktrees_at(main_s, now), [wt("a")], "pasta de administração igual, nada relido");
         add("b");
-        set_mtime(&admin, std::time::SystemTime::now() + std::time::Duration::from_secs(5));
-        assert_eq!(*worktrees_of(main_s), [wt("z"), wt("b")]);
+        set_mtime(&admin, std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5));
+        assert_eq!(*worktrees_at(main_s, now), [wt("z"), wt("b")]);
+        // Pasta igual, mas a lista venceu: relida.
+        std::fs::write(admin.join("a/gitdir"), format!("{}/w/.git\n", dir.path().display())).unwrap();
+        assert_eq!(*worktrees_at(main_s, now + WORKTREES_MAX_AGE), [wt("w"), wt("b")]);
     }
 
     #[test]

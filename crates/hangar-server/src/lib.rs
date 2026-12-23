@@ -11,6 +11,7 @@ pub mod central;
 pub mod archive_history;
 pub mod assistant;
 pub mod agent_call;
+pub mod agent_models;
 pub mod archive_list;
 pub mod artifacts;
 pub use hangar_core::auth;

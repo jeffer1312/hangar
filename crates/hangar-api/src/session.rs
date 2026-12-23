@@ -334,6 +334,9 @@ pub struct SessionRow {
     /// Pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta. Só sem `linked_by`. Só existe no Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orphaned_from: Option<String>,
+    /// Filha ligada aberta como subagente: fora da lista de sessões, só dentro da conversa de quem a abriu. Só com `linked_by`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagent: bool,
     /// Sessão que formou o grupo (`lead` do sidecar), a principal da aba no app; só vale se é esta
     /// ou se ainda está em `pair_peers`. Só existe no Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
