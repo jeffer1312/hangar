@@ -536,7 +536,7 @@ fn from_creator(request: &SessionOpenRequest, creator: &CreatorFacts) -> forward
         None => Some(implied.unwrap_or(creator.provider)),
     };
     let agy_extra = provider == Some(AgentProvider::Antigravity)
-        && request.config_dir.as_deref().is_some_and(|dir| !dir.is_empty() && !dir.trim().eq_ignore_ascii_case("default"));
+        && request.config_dir.as_deref().is_some_and(|dir| !on_peer::is_antigravity_default(dir));
     let surfaces = matches!(provider, Some(AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity));
     let headless = (request.headless.is_none() && surfaces && !agy_extra && !request.read_only).then_some(creator.headless);
     // Com `inherit: true` o modo da criadora vem antes do padrão salvo; sem ele vale o padrão de lá.
@@ -647,7 +647,9 @@ mod tests {
         assert_eq!(from_creator(&asked(None, None, None), &codex).provider.as_deref(), Some("codex"));
         // A conta adicional do Antigravity só abre sem terminal: a superfície da criadora não vai.
         assert_eq!(from_creator(&asked(Some("work"), None, Some("antigravity")), &claude).headless, None);
-        assert_eq!(from_creator(&asked(Some("default"), None, Some("antigravity")), &claude).headless, Some(false));
+        for default in ["default", "padrão"] {
+            assert_eq!(from_creator(&asked(Some(default), None, Some("antigravity")), &claude).headless, Some(false), "{default}");
+        }
     }
 
     #[test]

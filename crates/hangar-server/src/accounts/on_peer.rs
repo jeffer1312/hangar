@@ -56,10 +56,14 @@ fn by_id_or_name(rows: &[Value], (id, label): (&str, &str), account: &str, serve
     }
 }
 
+pub(crate) fn is_antigravity_default(account: &str) -> bool {
+    ["", DEFAULT_ID, "padrao", "padrão"].iter().any(|name| account.trim().eq_ignore_ascii_case(name))
+}
+
 /// Antigravity pelo nome (`id`), `default`, `.antigravity-<nome>` ou pasta.
 fn antigravity(rows: &[Value], account: &str, server: &str) -> Result<String, String> {
     let trimmed = account.trim();
-    if ["", DEFAULT_ID, "padrao", "padrão"].iter().any(|name| trimmed.eq_ignore_ascii_case(name)) { return Ok(DEFAULT_ID.to_owned()); }
+    if is_antigravity_default(trimmed) { return Ok(DEFAULT_ID.to_owned()); }
     let stripped = trimmed.strip_prefix(hangar_antigravity::paths::ACCOUNT_PREFIX).unwrap_or(trimmed);
     for row in rows {
         let (id, folder) = (row["id"].as_str().unwrap_or_default(), row["pasta"].as_str().unwrap_or_default());
