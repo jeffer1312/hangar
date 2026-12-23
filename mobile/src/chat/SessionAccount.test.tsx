@@ -114,6 +114,8 @@ async function mount() {
   return { container, root };
 }
 const rerender = (root: Root) => act(async () => root.render(createElement(AccountRoute)));
+/** A conta que se ordena segue tocável: quem a dá como desligada é o estado lido pelo leitor de tela. */
+const blocked = (container: HTMLElement, label: string) => button(container, label)!.getAttribute('aria-disabled') === 'true';
 const click = (container: HTMLElement, label: string) => act(async () => { button(container, label)!.click(); });
 const confirm = () => {
   expect(boundary.alert.mock.calls.length, 'confirmação nativa antes da escrita').toBeGreaterThan(0);
@@ -436,7 +438,7 @@ describe('F4 identidade e proteção', () => {
     await act(async () => { accept(); accept(); });
     expect(posts()).toHaveLength(1);
     expect(JSON.parse(posts()[0][1].body)).toEqual({ config_dir: '/home/u/.claude-beta' });
-    expect(button(container, 'unknown')!.disabled).toBe(true);
+    expect(blocked(container, 'unknown')).toBe(true);
     await act(async () => pending.resolve(json({ ok: true, config_dir: targets[0].path })));
     expect(container.textContent).toContain(m.mobile_session_account_success({ conta: 'beta' }));
   });
@@ -702,7 +704,7 @@ describe('F2 troca Anthropic', () => {
   it('conta esgotada é bloqueada e conta quase cheia avisa na confirmação', async () => {
     listReply = async () => json([...targets, { path: '/home/u/.claude-low', label: 'low', pct: 96, low: true, full: false }]);
     const { container } = await mount();
-    expect(button(container, 'full')!.disabled).toBe(true);
+    expect(blocked(container, 'full')).toBe(true);
     await click(container, 'full');
     expect(boundary.alert).not.toHaveBeenCalled();
     await click(container, 'low');
@@ -715,7 +717,7 @@ describe('F2 troca Anthropic', () => {
     setSession({ ...source, state: state as SessionInfo['state'] });
     const { container } = await mount();
     expect(container.textContent).toContain(m.native_usage_card_move_busy());
-    expect(button(container, 'beta')!.disabled).toBe(true);
+    expect(blocked(container, 'beta')).toBe(true);
     await click(container, 'beta');
     expect(boundary.alert).not.toHaveBeenCalled();
     expect(posts()).toHaveLength(0);
@@ -724,7 +726,7 @@ describe('F2 troca Anthropic', () => {
   it('estado do chat tem prioridade sobre idle da lista', async () => {
     chatStore(own.id, source.name).use.setState({ stateEvent: { state: 'working' } as StateEvent });
     const { container } = await mount();
-    expect(button(container, 'beta')!.disabled).toBe(true);
+    expect(blocked(container, 'beta')).toBe(true);
     expect(container.textContent).toContain(m.native_usage_card_move_busy());
   });
 
@@ -783,7 +785,7 @@ describe('F1 leitura', () => {
     expect(container.textContent).toContain('credentials-offline');
     expect(button(container, 'beta')!.disabled).toBe(false);
     // A cota da própria listagem continua valendo.
-    expect(button(container, 'full')!.disabled).toBe(true);
+    expect(blocked(container, 'full')).toBe(true);
     await click(container, 'beta');
     await act(async () => confirm()());
     expect(posts()).toHaveLength(1);

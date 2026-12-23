@@ -26,7 +26,7 @@ const HANDLERS: AccountRowHandlers = { signIn: noop, remove: noop, editEngine: n
 function sampleRow(key: string, title: string, pct: number): AccountRowData {
   const credential: Credencial = { id: `claude:${key}`, tipo: 'claude', auth_method: 'oauth', nome: title, nome_natural: title, ativa: false, usos: [],
     cota: { estado: 'lida', janelas: [{ rotulo: '7d', pct }] } };
-  return { key, provider: 'claude', title, plan: 'Max', email: '', description: '', active: false, account: null, credential, canSignIn: false };
+  return { key, provider: 'claude', title, plan: '', email: '', description: '', active: false, account: null, credential, canSignIn: false };
 }
 
 export function AccountOrderAnimation({ width }: { width: number }) {

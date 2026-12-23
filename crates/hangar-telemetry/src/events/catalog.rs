@@ -410,7 +410,7 @@ pub const WARN_CODES: &[&str] = &[
     "status_funnel_unread", "status_own_user_unread", "status_peer_version_unread", "status_sample_missed", "status_spec_unreadable",
     "steer_receipt", "stop_intent_life_unreadable", "stop_intent_not_removed", "stop_intent_unwritable",
     "stop_intent_update_seen_unwritable", "stop_intent_without_server", "stop_signal_unavailable",
-    "submit_enter_repeated", "suggestion_limit_switch_config_unreadable", "systemd_notify_failed", "systemd_scope_refused", "systemd_watchdog_diary_busy",
+    "submit_enter_repeated", "suggestion_limit_switch_config_unreadable", "suggestion_quota_read_failed", "systemd_notify_failed", "systemd_scope_refused", "systemd_watchdog_diary_busy",
     "systemd_watchdog_diary_failed", "systemd_watchdog_late", "systemd_watchdog_send_failed",
     "systemd_watchdog_withheld", "telemetry_diary_write_failed", "telemetry_disk_failed", "telemetry_owner_unsaved",
     "telemetry_save_failed", "telemetry_spec_unreadable", "telemetry_task_failed", "telemetry_turn_facts_failed",
