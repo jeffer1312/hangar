@@ -1,0 +1,29 @@
+name: Prova macOS (temporário)
+on:
+  push:
+    branches: [feat/macos-login-portas]
+permissions:
+  contents: read
+jobs:
+  prova:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p hangar-session-ports -p hangar-port-stop
+      - if: matrix.os == 'macos-latest'
+        run: cargo test --locked -p hangar-server --lib accounts::
+      - if: always() && matrix.os == 'macos-latest'
+        run: cargo test --locked -p hangar-server --test it port_stop
