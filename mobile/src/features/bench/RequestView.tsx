@@ -54,7 +54,7 @@ export function BenchRequestView({ server, runId }: { server: Server; runId: str
   }, [working, reload]));
   // O resumo só traz a última interrompida: o motivo de outra parada vem do detalhe dela.
   const [detail, rereadDetail] = useLoad<BenchRunDetail>(halted && data && !listed ? () => getBenchRun(server, runId) : null, `${server.id}|${server.baseUrl}|${runId}`,
-    { refresh: `${halted}|${!!data}|${!!listed}` });
+    { refresh: `${halted}|${!!data}|${!!listed}`, failure: (e) => failure(e).text });
   const run = listed ?? (halted && detail.kind === 'ok' ? detail.data.summary : null);
   const reason = halted && data && !listed ? detail : null;
   const pages = usePages(server, runId);
