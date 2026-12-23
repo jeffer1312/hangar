@@ -15,7 +15,8 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, MAX_MENTIONS, Round, RoundStatus,
+    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, MAX_MENTIONS, PENDING_ANSWER_MAX, PendingState, Round,
+    RoundStatus,
     RoundTrigger, SessionMention, Settings, Status, WatchMode, WatchedContact, WhatsappNumber,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
@@ -330,6 +331,27 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             Ok(json!(card))
         }
         ("GET", ["pendings"]) => with_store(st, move |store| pendings(store, &query)).await,
+        ("POST", ["pendings", id, "answer"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Answer {
+                text: String,
+            }
+            let Answer { text } = body(req).await?;
+            let text = text.trim().to_owned();
+            if text.is_empty() || text.chars().count() > PENDING_ANSWER_MAX {
+                return Err(Error::invalid(format!("A resposta precisa ter de 1 a {PENDING_ANSWER_MAX} caracteres.")));
+            }
+            let (st, id) = (st.clone(), (*id).to_owned());
+            // Tarefa própria: a tela que desiste no meio não deixa a resposta entregue com a pendência aberta.
+            match tokio::spawn(async move { answer_pending(&st, id, &text).await }).await {
+                Ok(answer) => answer,
+                Err(error) => {
+                    tracing::error!(code = "assistant_answer_failed", reason = %join_failure(error), "a resposta à sessão caiu no meio");
+                    Err(Error::unavailable())
+                }
+            }
+        }
         ("POST", ["pendings", id, action @ ("resolve" | "snooze" | "mute")]) => {
             let (id, action) = ((*id).to_owned(), (*action).to_owned());
             let until = if action == "snooze" {
@@ -455,6 +477,49 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
         }
         _ => Err(Error::new(404, "not_found", "rota do Assistente desconhecida")),
     }
+}
+
+/// Uma resposta por vez: a segunda tela que responde à mesma pergunta encontra a pendência fechada.
+static ANSWERING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A resposta do dono à sessão de `Pending::ask`, como mensagem dele. Só sai se ela ainda está parada na mesma pergunta: a
+/// resposta pronta de uma pergunta antiga autorizaria outra coisa.
+async fn answer_pending(st: &Arc<AppState>, id: String, text: &str) -> Result<Value, Error> {
+    use super::followup::NotAsking;
+    let moved = || Error::new(409, "assistant_ask_moved", "A sessão já andou depois dessa pergunta. Abra a conversa antes de responder.");
+    let _one = ANSWERING.lock().await;
+    let wanted = id.clone();
+    let pending = with_store(st, move |store| store.pendings(&[wanted], Utc::now())).await?.pop().ok_or_else(|| Error::missing("A pendência"))?;
+    if pending.state != PendingState::Open {
+        return Err(Error::new(409, "assistant_pending_closed", "Esta pendência já foi fechada."));
+    }
+    let ask = pending.ask.ok_or_else(moved)?;
+    match super::followup::asking(st, &ask.session).await {
+        Ok(reply) if reply == ask.reply => {}
+        Ok(_) | Err(NotAsking::Busy) => return Err(moved()),
+        Err(NotAsking::Gone) => return Err(Error::new(409, "assistant_ask_gone", "A sessão foi fechada.")),
+        Err(NotAsking::Unreadable) => return Err(Error::new(503, "assistant_ask_unreadable", "Não deu para conferir a sessão agora. Tente de novo.")),
+    }
+    let refused = |code: &str| Error::new(409, "assistant_ask_refused", format!("A sessão não aceitou a mensagem agora ({code})."));
+    match ask.session.split_once("::") {
+        None => {
+            crate::session_write::input::send_text(st, &ask.session, text).await.map_err(|code| refused(&code))?;
+        }
+        Some((server, name)) => {
+            let path = format!("/api/sessions/{}/input", crate::groups::exit::segment(name));
+            st.peers.call(server, reqwest::Method::POST, &path, Some(&json!({"text": text}))).await.map_err(|error| {
+                if error.is_transport() {
+                    Error::new(503, "assistant_ask_uncertain", "A outra máquina não confirmou. Confira na sessão antes de repetir.")
+                } else {
+                    refused(error.code())
+                }
+            })?;
+        }
+    }
+    let answer = text.to_owned();
+    let pending = with_store(st, move |store| store.answered_pending(&id, &answer, Utc::now())).await?;
+    st.assistant.mark_pendings_changed();
+    Ok(json!(pending))
 }
 
 /// O Descartar de um cartão: o da tela e o "2 <código>" do dono no WhatsApp do agente.
@@ -727,8 +792,15 @@ fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::
     Ok((json!({"messages": messages, "pendings": pendings}), expired))
 }
 
-/// `GET /pendings?ids=a,b`: as destes ids, no estado de agora (o id que não existe fica de fora).
+/// `GET /pendings?ids=a,b`: as destes ids, no estado de agora (o id que não existe fica de fora). `?state=open`: todas as
+/// abertas.
 fn pendings(store: &Store, query: &str) -> Result<Value, Error> {
+    if let Some((_, state)) = form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "state") {
+        if state != "open" {
+            return Err(Error::invalid(format!("filtro state='{state}' inválido; use state=open")));
+        }
+        return Ok(json!({"pendings": store.open_pendings(Utc::now())?}));
+    }
     let ids: Vec<String> = form_urlencoded::parse(query.as_bytes())
         .find(|(key, _)| key == "ids")
         .map(|(_, ids)| ids.split(',').map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect())

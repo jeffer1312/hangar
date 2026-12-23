@@ -965,12 +965,12 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     let read = tokio::task::spawn_blocking(move || {
         // Sem banco o Assistente nunca rodou aqui: a lista não o cria só para contar zero.
         if !hangar_assistant::store_path(&dir).exists() {
-            return Ok((0, 0, false, 0, 0, 0));
+            return Ok((0, 0, false, 0, 0, 0, 0));
         }
         assistant.store(&dir).and_then(|store| assistant_counts(&store))
     })
     .await;
-    let (open_cards, unseen_cards, running, open_pendings, pendings_rev, expired_cards) = match read {
+    let (open_cards, unseen_cards, running, open_pendings, inbox, pendings_rev, expired_cards) = match read {
         Ok(Ok(read)) => read,
         failed => {
             let code = match failed { Ok(Err(error)) => error.code, _ => "assistant_task_failed" };
@@ -989,6 +989,7 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
         unseen_cards: Some(unseen_cards),
         running,
         open_pendings,
+        inbox: Some(inbox),
         pendings_rev,
         reading,
     };
@@ -998,9 +999,9 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     tx.send_replace(Arc::new(next));
 }
 
-/// Os cartões abertos, os cartões e pendências ainda não vistos pelo dono, a rodada em curso, as pendências abertas, o contador das gravações
-/// delas e quantos cartões venceram nesta leitura. Fora de `Settings::active` as telas escondem o Assistente.
-fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bool, usize, u64, usize), hangar_assistant::Error> {
+/// Os cartões abertos, os cartões e pendências ainda não vistos pelo dono, a rodada em curso, as pendências abertas, o que espera o
+/// dono (`Store::inbox_count`), o contador das gravações delas e quantos cartões venceram nesta leitura. Fora de `Settings::active` as telas escondem o Assistente.
+fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bool, usize, usize, u64, usize), hangar_assistant::Error> {
     let now = chrono::Utc::now();
     let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
     // Antes do contador: adiamentos e cartões de ação vencidos já saem neste evento.
@@ -1008,9 +1009,9 @@ fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bo
     let expired_cards = store.expire_due_cards(now)?;
     let rev = store.pendings_rev()?;
     if !store.settings()?.active() {
-        return Ok((0, 0, running, 0, rev, expired_cards));
+        return Ok((0, 0, running, 0, 0, rev, expired_cards));
     }
-    Ok((store.open_card_count()?, store.unseen_count()?, running, store.open_pending_count(now)?, rev, expired_cards))
+    Ok((store.open_card_count()?, store.unseen_count()?, running, store.open_pending_count(now)?, store.inbox_count(now)?, rev, expired_cards))
 }
 
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o

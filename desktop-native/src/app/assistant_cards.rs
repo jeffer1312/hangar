@@ -117,7 +117,7 @@ impl Hangar {
         }
         self.assistant.cards_inbox.open = true;
         self.assistant.cards_inbox.error = None;
-        self.load_assistant_open_cards(false, cx);
+        self.reload_inbox(false, cx);
         cx.notify();
     }
 
@@ -196,12 +196,10 @@ impl Hangar {
 
     fn toggle_select_all_cards(&mut self, cx: &mut Context<Self>) {
         let all: Vec<String> = self
-            .assistant
-            .cards_inbox
-            .items
-            .ok()
-            .map(|list| list.iter().map(|item| item.card.id.clone()).collect())
-            .unwrap_or_default();
+            .loose_cards()
+            .iter()
+            .map(|item| item.card.id.clone())
+            .collect();
         if all.is_empty() {
             return;
         }
@@ -213,7 +211,7 @@ impl Hangar {
         cx.notify();
     }
 
-    fn dismiss_open_cards_batch(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_open_cards_batch(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         if ids.is_empty() || self.assistant.cards_inbox.busy {
             return;
         }
@@ -468,16 +466,169 @@ impl Hangar {
         )
     }
 
+    /// Selecionar todos e Ignorar selecionados, para os `total` cartões à vista.
+    pub(super) fn render_cards_toolbar(&self, total: usize, cx: &mut Context<Self>) -> Div {
+        let inbox = &self.assistant.cards_inbox;
+        let selected_count = inbox.selected.len();
+        let all_selected = selected_count >= total;
+        let busy = inbox.busy;
+        let selected_ids: Vec<String> = inbox.selected.iter().cloned().collect();
+        div()
+            .px(px(12.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(theme::border())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                Button::new("assistant-cards-select-all")
+                    .small()
+                    .ghost()
+                    .label(tr_shared(
+                        if all_selected { "assistant_cards_inbox_clear_selection" } else { "assistant_cards_inbox_select_all" },
+                        &[],
+                    ))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_select_all_cards(cx))),
+            )
+            .child(div().flex_1())
+            .when(selected_count > 0, |el| {
+                el.child(
+                    Button::new("assistant-cards-ignore-selected")
+                        .small()
+                        .primary()
+                        .label(tr_shared("assistant_cards_inbox_ignore_selected", &[("count", &selected_count.to_string())]))
+                        .loading(busy)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.dismiss_open_cards_batch(selected_ids.clone(), cx))),
+                )
+            })
+    }
+
+    pub(super) fn render_cards_error(&self) -> Option<Div> {
+        self.assistant.cards_inbox.error.as_ref().map(|msg| {
+            div()
+                .mx(px(12.))
+                .mt(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(theme::danger_text().opacity(0.12))
+                .text_xs()
+                .text_color(theme::danger_text())
+                .whitespace_normal()
+                .child(msg.clone())
+        })
+    }
+
+    /// A linha de um cartão aberto: seleção, tipo, texto e Ignorar.
+    pub(super) fn render_open_card(&self, item: &OpenCardItem, now: DateTime<Utc>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let card_id = item.card.id.clone();
+        let checked = self.assistant.cards_inbox.selected.contains(&card_id);
+        let (is_action, title, detail) = card_summary(&item.card);
+        let kind_label = tr_shared(
+            if is_action { "assistant_cards_inbox_type_action" } else { "assistant_cards_inbox_type_task" },
+            &[],
+        );
+        let exp = expires_hint(item.card.expires_at.as_deref(), now);
+        let toggle_id = card_id.clone();
+        let ignore_id = card_id.clone();
+
+        div()
+            .id(SharedString::from(format!("inbox-card-{card_id}")))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(10.))
+            .bg(if checked { theme::accent_dim() } else { theme::boxed() })
+            .border_1()
+            .border_color(if checked { theme::accent().opacity(0.45) } else { theme::border() })
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("inbox-check-{card_id}")))
+                    .mt(px(2.))
+                    .w(px(18.))
+                    .h(px(18.))
+                    .rounded(px(5.))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if checked { theme::accent() } else { theme::border_strong() })
+                    .bg(if checked { theme::accent() } else { transparent_black() })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |el| el.child(chrome::small_icon(IconName::Check, 12., theme::on_accent())))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_card_selection(toggle_id.clone(), cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(if is_action { theme::warning().opacity(0.14) } else { theme::inset() })
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_action { theme::warning() } else { theme::muted() })
+                                    .child(kind_label),
+                            )
+                            .child(div().text_size(px(11.)).text_color(theme::faint()).child(when(&item.at)))
+                            .children(exp.map(|text| {
+                                div().text_size(px(10.5)).text_color(theme::faint()).child(format!("· {text}"))
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .whitespace_normal()
+                            .child(title),
+                    )
+                    .children(detail.map(|line| {
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .truncate()
+                            .child(line)
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("inbox-ignore-{card_id}")))
+                    .small()
+                    .ghost()
+                    .label(tr_shared("assistant_cards_inbox_ignore_one", &[]))
+                    .disabled(self.assistant.cards_inbox.busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.dismiss_open_cards_batch(vec![ignore_id.clone()], cx))),
+            )
+    }
+
     /// Painel lateral direito de cartões abertos (4 estados: carregando, erro, vazio e lista com seleção + lote).
-    pub(super) fn render_assistant_cards_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_assistant_cards_drawer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.assistant.cards_inbox.open {
             return None;
         }
+        if self.assistant_supports_inbox() {
+            return Some(self.render_inbox_drawer(window, cx));
+        }
         let inbox = &self.assistant.cards_inbox;
         let open_count = inbox.items.ok().map(|l| l.len()).unwrap_or_else(|| self.assistant_open_cards());
-        let selected_count = inbox.selected.len();
         let all_ids: Vec<String> = inbox.items.ok().map(|l| l.iter().map(|i| i.card.id.clone()).collect()).unwrap_or_default();
-        let all_selected = !all_ids.is_empty() && selected_count >= all_ids.len();
         let busy = inbox.busy;
         let now = Utc::now();
 
@@ -521,54 +672,9 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_assistant_cards_inbox(cx))),
             );
 
-        let toolbar = (!all_ids.is_empty()).then(|| {
-            let selected_ids: Vec<String> = inbox.selected.iter().cloned().collect();
-            div()
-                .px(px(12.))
-                .py(px(8.))
-                .border_b_1()
-                .border_color(theme::border())
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    Button::new("assistant-cards-select-all")
-                        .small()
-                        .ghost()
-                        .label(tr_shared(
-                            if all_selected { "assistant_cards_inbox_clear_selection" } else { "assistant_cards_inbox_select_all" },
-                            &[],
-                        ))
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_select_all_cards(cx))),
-                )
-                .child(div().flex_1())
-                .when(selected_count > 0, |el| {
-                    el.child(
-                        Button::new("assistant-cards-ignore-selected")
-                            .small()
-                            .primary()
-                            .label(tr_shared("assistant_cards_inbox_ignore_selected", &[("count", &selected_count.to_string())]))
-                            .loading(busy)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.dismiss_open_cards_batch(selected_ids.clone(), cx))),
-                    )
-                })
-        });
+        let toolbar = (!all_ids.is_empty()).then(|| self.render_cards_toolbar(all_ids.len(), cx));
 
-        let err_banner = inbox.error.as_ref().map(|msg| {
-            div()
-                .mx(px(12.))
-                .mt(px(8.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .bg(theme::danger_text().opacity(0.12))
-                .text_xs()
-                .text_color(theme::danger_text())
-                .whitespace_normal()
-                .child(msg.clone())
-        });
+        let err_banner = self.render_cards_error();
 
         let body: AnyElement = match &inbox.items.value {
             None => div()
@@ -610,100 +716,7 @@ impl Hangar {
                 .child(div().text_sm().text_color(theme::muted()).text_center().child(tr_shared("assistant_cards_inbox_empty", &[])))
                 .into_any_element(),
             Some(Ok(list)) => {
-                let rows = list.iter().map(|item| {
-                    let card_id = item.card.id.clone();
-                    let checked = inbox.selected.contains(&card_id);
-                    let (is_action, title, detail) = card_summary(&item.card);
-                    let kind_label = tr_shared(
-                        if is_action { "assistant_cards_inbox_type_action" } else { "assistant_cards_inbox_type_task" },
-                        &[],
-                    );
-                    let exp = expires_hint(item.card.expires_at.as_deref(), now);
-                    let toggle_id = card_id.clone();
-                    let ignore_id = card_id.clone();
-
-                    div()
-                        .id(SharedString::from(format!("inbox-card-{card_id}")))
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded(px(10.))
-                        .bg(if checked { theme::accent_dim() } else { theme::boxed() })
-                        .border_1()
-                        .border_color(if checked { theme::accent().opacity(0.45) } else { theme::border() })
-                        .flex()
-                        .items_start()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("inbox-check-{card_id}")))
-                                .mt(px(2.))
-                                .w(px(18.))
-                                .h(px(18.))
-                                .rounded(px(5.))
-                                .flex_shrink_0()
-                                .cursor_pointer()
-                                .border_1()
-                                .border_color(if checked { theme::accent() } else { theme::border_strong() })
-                                .bg(if checked { theme::accent() } else { transparent_black() })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(checked, |el| el.child(chrome::small_icon(IconName::Check, 12., theme::on_accent())))
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_card_selection(toggle_id.clone(), cx))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .px(px(5.))
-                                                .py(px(1.))
-                                                .rounded(px(4.))
-                                                .bg(if is_action { theme::warning().opacity(0.14) } else { theme::inset() })
-                                                .text_size(px(10.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(if is_action { theme::warning() } else { theme::muted() })
-                                                .child(kind_label),
-                                        )
-                                        .child(div().text_size(px(11.)).text_color(theme::faint()).child(when(&item.at)))
-                                        .children(exp.map(|text| {
-                                            div().text_size(px(10.5)).text_color(theme::faint()).child(format!("· {text}"))
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::text())
-                                        .whitespace_normal()
-                                        .child(title),
-                                )
-                                .children(detail.map(|line| {
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::muted())
-                                        .truncate()
-                                        .child(line)
-                                })),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("inbox-ignore-{card_id}")))
-                                .small()
-                                .ghost()
-                                .label(tr_shared("assistant_cards_inbox_ignore_one", &[]))
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, _, cx| this.dismiss_open_cards_batch(vec![ignore_id.clone()], cx))),
-                        )
-                });
+                let rows = list.iter().map(|item| self.render_open_card(item, now, cx)).collect::<Vec<_>>();
 
                 div()
                     .id("assistant-cards-list")
@@ -743,7 +756,7 @@ impl Hangar {
 
 #[cfg(debug_assertions)]
 impl Hangar {
-    /// `HANGAR_NATIVE_PREVIEW=assistant-cards|assistant-cards-selected|assistant-cards-undo|assistant-cards-empty`:
+    /// `HANGAR_NATIVE_PREVIEW=assistant-cards|assistant-cards-waiting|assistant-cards-selected|assistant-cards-undo|assistant-cards-empty`:
     /// amostra local da conversa com cartões vencido/substituído e painel lateral de cartões abertos, para a galeria.
     pub(in crate::app) fn assistant_cards_preview(&mut self, variant: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Evita o modal de boas-vindas sobre o painel na captura da galeria (XDG_CONFIG_HOME limpo).
@@ -852,7 +865,8 @@ impl Hangar {
             },
         ];
 
-        let open_items = if variant == "assistant-cards-empty" {
+        let waiting = if variant == "assistant-cards-waiting" { Self::inbox_preview(&at_now) } else { super::inbox::Inbox::preview(Vec::new(), Vec::new()) };
+        let open_items = if matches!(variant, "assistant-cards-empty" | "assistant-cards-waiting") {
             Vec::new()
         } else {
             vec![
@@ -885,6 +899,7 @@ impl Hangar {
         a.unseen_cards.insert("Notebook".into(), Some(0));
         a.cards_inbox.open = true;
         a.cards_inbox.items.value = Some(Ok(open_items));
+        a.inbox = waiting;
         a.cards_inbox.selected.clear();
         a.cards_inbox.undo = None;
         if variant == "assistant-cards-selected" {
@@ -900,5 +915,27 @@ impl Hangar {
             });
         }
         cx.notify();
+    }
+
+    fn inbox_preview(at: &str) -> super::inbox::Inbox {
+        let pending = |id: &str, title: &str, why: &str, more: Value| {
+            let mut body = json!({"id": id, "key": id, "kind": "hangar", "source": "hangar", "title": title, "why": why, "at": at, "state": "open", "created_at": at, "updated_at": at});
+            body.as_object_mut().expect("objeto").extend(more.as_object().expect("objeto").clone());
+            serde_json::from_value::<super::Pending>(body).expect("pendência de amostra")
+        };
+        let ask = |session: &str, question: &str, answers: &[&str]| json!({"ask": {"session": session, "question": question, "answers": answers, "reply": "1"}});
+        let pr = |n: u32| json!({"link": format!("https://github.com/jeffer1312/hangar/pull/{n}")});
+        let state = |ready: bool| super::super::reviews::MergeState { open: true, ready, target: "main".into(), why: if ready { String::new() } else { tr("review_block_pipeline_running") }, settling: false };
+        super::inbox::Inbox::preview(vec![
+            pending("s1", "video-da-tela", "", ask("video-da-tela", "O vídeo está pronto. Aprova o mock e as 4 perguntas?", &["A em todas"])),
+            pending("s2", "hangar", "", ask("hangar", "Aprova o mock do anel do autocompact?", &["Aprovo"])),
+            pending("s3", "instalador-windows", "", ask("instalador-windows", "Gero o instalador e abro num Windows de teste?", &["Pode testar"])),
+            pending("p1", "#1199 Pedir a pasta quando o clone some", "CI verde, sem conflito.", pr(1199)),
+            pending("p2", "#1197 Abrir a tarefa na máquina sugerida", "", pr(1197)),
+            pending("o1", "Merge do PR #1194", "", json!({"stale": "Já foi mesclado hoje às 14:55."})),
+            pending("o2", "Não deixar PM aberta no sábado", "", json!({"stale": "A data passou."})),
+            pending("d1", "Ajuste das pílulas", "", ask("ajuste-pilulas", "Manter só o ícone centrado ou desfazer tudo?", &["Só o ícone", "Desfazer"])),
+            pending("d2", "Filtros do e-mail", "Falta você entrar na conta.", json!({"session": "filtros"})),
+        ], vec![("p1", state(true)), ("p2", state(false))])
     }
 }

@@ -68,6 +68,8 @@ fn track(key: &str, title: &str, urgent: bool) -> Track {
         session: None,
         reply_card: None,
         task_card: None,
+        ask: None,
+        stale: None,
         urgent,
     }
 }

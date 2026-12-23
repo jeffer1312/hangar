@@ -8,7 +8,7 @@ import {
   approveAssistantCard, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, countOpenSuggestions,
   createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, expandMentionsForLegacyServer, getAssistant,
   isAssistantCardExpired, isAssistantCardSuperseded, markAssistantSeen, openCountKind, ownUpdatableServers,
-  restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_CARDS_INBOX_API, ASSISTANT_MENTIONS_API,
+  restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_CARDS_INBOX_API, ASSISTANT_MENTIONS_API, ASSISTANT_PENDING_INBOX_API,
   type AssistantDismissReason, type AssistantSessionMention, type AssistantTaskSuggestion,
   assistantTakesOpened, getClientApiForServer,
   getAssistantMessages, getAssistantPendings, getAssistantRound, hasCardLinks, hideAssistantCard, muteAssistantPending, postAssistantMessage,
@@ -41,7 +41,9 @@ import { useIdentities } from '../pair/identities';
 import { dismissalReread, launchSuggestion, serverForMachine, sessionTarget } from './suggestion';
 import { SuggestionIdentities, SuggestionIdentitiesLoading, type SuggestionHandlers } from './SuggestionCard';
 import { SuggestionSheets } from './SuggestionSheet';
-import { OpenCardsSheet, type BatchDismissResult } from './OpenCardsSheet';
+import type { BatchDismissResult } from './OpenCardsList';
+import { OpenCardsSheet } from './OpenCardsSheet';
+import type { InboxHandlers } from './PendingInbox';
 import { UndoToast } from './UndoToast';
 import { turnOnAssistant, unreachableMachines } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -187,20 +189,22 @@ export function AssistantScreen() {
   const ownerId = on?.server.id ?? null;
   // Vincula a capacidade e a abertura da caixa à máquina dona atual: trocar de dona fecha e revalida antes de consultar.
   const [inboxServer, setInboxServer] = useState<string | null>(null);
-  const [inboxCapableServer, setInboxCapableServer] = useState<string | null>(null);
+  const [inboxApi, setInboxApi] = useState<{ server: string; api: number } | null>(null);
   useEffect(() => {
-    setInboxCapableServer(null);
+    setInboxApi(null);
     if (!on) return;
     const server = on.server;
     let live = true;
     void getClientApiForServer(server)
       .then((api) => {
-        if (live && typeof api === 'number' && api >= ASSISTANT_CARDS_INBOX_API) setInboxCapableServer(server.id);
+        if (live && typeof api === 'number') setInboxApi({ server: server.id, api });
       })
       .catch(() => { /* servidor antigo ou indisponível: mantém sem caixa */ });
     return () => { live = false; };
   }, [ownerId]);
-  const supportsInbox = !!ownerId && inboxCapableServer === ownerId;
+  const inboxLevel = ownerId && inboxApi?.server === ownerId ? inboxApi.api : 0;
+  const supportsInbox = inboxLevel >= ASSISTANT_CARDS_INBOX_API;
+  const pendingInbox = inboxLevel >= ASSISTANT_PENDING_INBOX_API;
   const cardsInboxOpen = supportsInbox && inboxServer === ownerId;
   const place = on ?? off;
   const onStatus = on?.status;
@@ -208,14 +212,14 @@ export function AssistantScreen() {
   return (
     <Screen>
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
-        <Header phase={phase} names={names} supportsInbox={supportsInbox} onBack={close}
+        <Header phase={phase} names={names} supportsInbox={supportsInbox} pendingInbox={pendingInbox} onBack={close}
           onOpenCards={() => { if (supportsInbox && ownerId) setInboxServer(ownerId); }}
           onSettings={() => router.push('/config/assistant' as never)} onStatus={(status) => on && setPhase({ ...on, status })} />
         {phase.kind === 'loading' ? <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
           : <Chat key={phase.server.id} server={phase.server} status={phase.status}
-            focused={focused} cardsInboxOpen={cardsInboxOpen} onCloseCardsInbox={() => setInboxServer(null)}
+            focused={focused} cardsInboxOpen={cardsInboxOpen} pendingInbox={pendingInbox} onCloseCardsInbox={() => setInboxServer(null)}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
       {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
@@ -226,8 +230,8 @@ export function AssistantScreen() {
   );
 }
 
-function Header({ phase, names, supportsInbox, onBack, onOpenCards, onSettings, onStatus }: {
-  phase: Phase; names: readonly string[]; supportsInbox: boolean; onBack: () => void; onOpenCards: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
+function Header({ phase, names, supportsInbox, pendingInbox, onBack, onOpenCards, onSettings, onStatus }: {
+  phase: Phase; names: readonly string[]; supportsInbox: boolean; pendingInbox: boolean; onBack: () => void; onOpenCards: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const { theme } = useUnistyles();
   const focused = useIsFocused();
@@ -235,6 +239,7 @@ function Header({ phase, names, supportsInbox, onBack, onOpenCards, onSettings, 
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
   const openCards = useAssistantLive((s) => (on ? s.byServer[on.server.id]?.openCards ?? 0 : 0));
+  const inbox = useAssistantLive((s) => (on && pendingInbox ? s.byServer[on.server.id]?.inbox : undefined));
   const unseenCards = useAssistantLive((s) => {
     if (!on) return 0;
     const live = s.byServer[on.server.id];
@@ -274,7 +279,7 @@ function Header({ phase, names, supportsInbox, onBack, onOpenCards, onSettings, 
         </View>
       </View>
       {on ? <View style={styles.headerActions}>
-        {openCards > 0 && supportsInbox ? <Pill label={cardsCountText(openCards)} icon="Lightbulb" onPress={onOpenCards} /> : null}
+        {(inbox ?? openCards) > 0 && supportsInbox ? <Pill label={inbox === undefined ? cardsCountText(openCards) : inboxCountText(inbox)} icon="Lightbulb" onPress={onOpenCards} /> : null}
         <Pill label={m.assistant_run_now()} icon="RotateCw" onPress={() => void run()} disabled={running || on.status.running} />
         <Pill label={m.assistant_settings()} icon="Settings" onPress={onSettings} />
       </View> : null}
@@ -287,6 +292,7 @@ const suggestionCountText = (n: number) => {
   const kind = openCountKind(n);
   return kind === 'none' ? m.assistant_suggest_count_none() : kind === 'one' ? m.assistant_suggest_count_one() : m.assistant_suggest_count_many({ n });
 };
+const inboxCountText = (n: number) => (n === 1 ? m.assistant_inbox_chip_one() : m.assistant_inbox_chip_many({ count: n }));
 const cardsCountText = (n: number) => (n === 1 ? m.assistant_open_cards_one() : m.assistant_open_cards({ count: n }));
 
 function Off({ server, status, onDone }: { server: Server; status: AssistantStatus; onDone: () => void }) {
@@ -310,8 +316,8 @@ function Off({ server, status, onDone }: { server: Server; status: AssistantStat
   );
 }
 
-export function Chat({ server, status, focused, cardsInboxOpen, onCloseCardsInbox, onDisabled, onStatus }: {
-  server: Server; status: AssistantStatus; focused: boolean; cardsInboxOpen: boolean; onCloseCardsInbox: () => void; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
+export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, onCloseCardsInbox, onDisabled, onStatus }: {
+  server: Server; status: AssistantStatus; focused: boolean; cardsInboxOpen: boolean; pendingInbox: boolean; onCloseCardsInbox: () => void; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const router = useRouter();
   const { theme } = useUnistyles();
@@ -691,6 +697,13 @@ export function Chat({ server, status, focused, cardsInboxOpen, onCloseCardsInbo
     const to = sessionTarget(ref, server.id, server.id, identitiesRef.current);
     if (to) openSession(to.serverId, to.name);
   }, [server.id]);
+  // O que espera a folha sair da tela para rodar.
+  const afterInbox = useRef<(() => void) | null>(null);
+  const inboxHandlers: InboxHandlers = {
+    suggestion,
+    onOpenSession: (ref) => { onCloseCardsInbox(); openRef(ref); },
+    onLeave: (then) => { afterInbox.current = then; onCloseCardsInbox(); },
+  };
   const handlers = useMemo<CardHandlers>(() => ({
     busy: busyCards,
     onHide: (c) => void cardAction(c, hideAssistantCard),
@@ -876,7 +889,13 @@ export function Chat({ server, status, focused, cardsInboxOpen, onCloseCardsInbo
         <OpenCardsSheet
           open={cardsInboxOpen}
           server={server}
-          onDismiss={onCloseCardsInbox}
+          inbox={pendingInbox ? inboxHandlers : null}
+          onDismiss={() => {
+            onCloseCardsInbox();
+            const then = afterInbox.current;
+            afterInbox.current = null;
+            then?.();
+          }}
           onBatchDismissed={(result: BatchDismissResult) => {
             for (const c of result.cards) applyCard(c);
             setBatchUndo({ id: Date.now(), at: Date.now(), dismissal: result.dismissal, ids: result.ids });

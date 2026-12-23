@@ -1,0 +1,143 @@
+import { create } from 'zustand';
+import {
+  answerAssistantPending, approveAssistantCard, assistantInboxErrorText, resolveAssistantPending, reviewActionForServer,
+  type AssistantPending, type ReviewTarget, type Server,
+} from '@hangar/core';
+import { haptic } from '../../ui/haptics';
+import { toast } from '../../ui/Toast';
+import { mergeAssistantPendings } from './model';
+import { UNDO_MS } from './UndoToast';
+import * as m from '@hangar/core/src/paraglide/messages';
+
+export type InboxKind = 'answers' | 'messages' | 'clear';
+/** O que esta tela fez com a pendência. O erro vale para a versão dela que o recebeu: a pendência que mudou volta limpa. */
+export type InboxRow =
+  | { phase: 'waiting' | 'sending'; kind: InboxKind }
+  | { phase: 'merging' | 'merged' | 'gone' }
+  | { phase: 'error'; text: string; updatedAt: string };
+/** `run` devolve o motivo quando o servidor respondeu que não saiu, e lança quando o pedido falhou. `uncertain`: a frase
+ * para o pedido sem resposta. */
+interface InboxItem { pending: AssistantPending; run: () => Promise<string | null>; uncertain?: string }
+export interface InboxBatch { id: number; at: number; serverId: string; kind: InboxKind; items: InboxItem[] }
+type Rows = Record<string, InboxRow>;
+
+/** Fora da folha, por servidor: fechar no meio do envio não perde o andamento nem o erro. */
+export const useInbox = create<{
+  rows: Record<string, Rows>;
+  /** As levas que ainda dá para desfazer. */
+  batches: InboxBatch[];
+  /** Sobe a cada leva terminada: a lista aberta relê. */
+  settled: Record<string, number>;
+  /** O servidor da lista na tela; sem ela, a falha vira aviso do app. */
+  shown: string | null;
+}>(() => ({ rows: {}, batches: [], settled: {}, shown: null }));
+
+const timers = new Map<number, ReturnType<typeof setTimeout>>();
+let lastBatch = 0;
+
+function setRows(serverId: string, ids: readonly string[], row: InboxRow | null): void {
+  useInbox.setState((s) => {
+    const rows = { ...s.rows[serverId] };
+    for (const id of ids) if (row) rows[id] = row; else delete rows[id];
+    return { rows: { ...s.rows, [serverId]: rows } };
+  });
+}
+
+export const refreshInbox = (serverId: string) =>
+  useInbox.setState((s) => ({ settled: { ...s.settled, [serverId]: (s.settled[serverId] ?? 0) + 1 } }));
+
+/** As que saíram e a lista ainda pode trazer: lidas antes de reler e esquecidas depois, para a reaberta voltar a aparecer. */
+export const goneRows = (serverId: string) =>
+  Object.entries(useInbox.getState().rows[serverId] ?? {}).filter(([, row]) => row.phase === 'gone').map(([id]) => id);
+export const forgetRows = (serverId: string, ids: readonly string[]) => { if (ids.length) setRows(serverId, ids, null); };
+
+export const answerItem = (server: Server, pending: AssistantPending, text: string): InboxItem => ({
+  pending, uncertain: m.assistant_inbox_err_uncertain(),
+  run: async () => { mergeAssistantPendings(server.id, [await answerAssistantPending(server, pending.id, text)]); return null; },
+});
+export const replyItem = (server: Server, pending: AssistantPending, cardId: string): InboxItem => ({
+  pending, uncertain: m.assistant_send_uncertain(),
+  run: async () => {
+    const card = await approveAssistantCard(server, cardId);
+    return card.state === 'sent' ? null
+      : card.state === 'uncertain' ? card.error ?? m.assistant_state_uncertain() : m.assistant_state_failed({ error: card.error ?? '' });
+  },
+});
+export const clearItem = (server: Server, pending: AssistantPending): InboxItem => ({
+  pending, run: async () => { mergeAssistantPendings(server.id, [await resolveAssistantPending(server, pending.id)]); return null; },
+});
+
+const free = (serverId: string, id: string) => (useInbox.getState().rows[serverId]?.[id]?.phase ?? 'error') === 'error';
+
+/** Segura a leva por `UNDO_MS`, o tempo do Desfazer, e então envia. */
+export function queueInbox(serverId: string, kind: InboxKind, wanted: readonly InboxItem[]): void {
+  const items = wanted.filter((x) => free(serverId, x.pending.id));
+  if (!items.length) return;
+  haptic.selection();
+  const id = ++lastBatch;
+  setRows(serverId, items.map((x) => x.pending.id), { phase: 'waiting', kind });
+  useInbox.setState((s) => ({ batches: [...s.batches, { id, at: Date.now(), serverId, kind, items }] }));
+  timers.set(id, setTimeout(() => void sendBatch(id), UNDO_MS));
+}
+
+function takeBatch(id: number): InboxBatch | null {
+  const batch = useInbox.getState().batches.find((b) => b.id === id);
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  if (!batch) return null;
+  useInbox.setState((s) => ({ batches: s.batches.filter((b) => b.id !== id) }));
+  return batch;
+}
+
+export function undoInbox(id: number): void {
+  const batch = takeBatch(id);
+  if (batch) setRows(batch.serverId, batch.items.map((x) => x.pending.id), null);
+}
+
+/** Fechar a folha não é desfazer: o que esperava sai agora. */
+export function flushInbox(serverId: string): void {
+  for (const batch of useInbox.getState().batches) if (batch.serverId === serverId) void sendBatch(batch.id);
+}
+
+function fail(serverId: string, pending: AssistantPending, text: string): void {
+  setRows(serverId, [pending.id], { phase: 'error', text, updatedAt: pending.updated_at });
+  if (useInbox.getState().shown === serverId) haptic.error();
+  else toast.erro(`${pending.title}: ${text}`);
+}
+
+async function sendBatch(id: number): Promise<void> {
+  const batch = takeBatch(id);
+  if (!batch) return;
+  const { serverId, kind, items } = batch;
+  setRows(serverId, items.map((x) => x.pending.id), { phase: 'sending', kind });
+  let sent = 0;
+  // Uma por uma: a que falha volta com o motivo dela e as outras seguem.
+  for (const { pending, run, uncertain } of items) {
+    const problem = await run().catch((e: unknown) => assistantInboxErrorText(e, uncertain));
+    if (problem === null) { sent++; setRows(serverId, [pending.id], { phase: 'gone' }); }
+    else fail(serverId, pending, problem);
+  }
+  if (sent === items.length) haptic.success();
+  refreshInbox(serverId);
+}
+
+/** Mescla o PR, já confirmado na linha, e fecha a pendência dele. */
+export async function mergeInboxPr(server: Server, pending: AssistantPending, target: ReviewTarget): Promise<void> {
+  if (!free(server.id, pending.id)) return;
+  setRows(server.id, [pending.id], { phase: 'merging' });
+  try {
+    await reviewActionForServer(server, target, 'merge');
+    setRows(server.id, [pending.id], { phase: 'merged' });
+    haptic.success();
+  } catch (e) {
+    const status = Number((e as { status?: unknown } | null)?.status);
+    // Só a recusa clara diz que não mesclou.
+    const refused = status >= 400 && status < 500 && e instanceof Error;
+    fail(server.id, pending, refused ? e.message : m.mobile_review_action_uncertain());
+    return;
+  }
+  const problem = await clearItem(server, pending).run().catch((e: unknown) => assistantInboxErrorText(e));
+  if (problem === null) setRows(server.id, [pending.id], { phase: 'gone' });
+  else fail(server.id, pending, problem);
+  refreshInbox(server.id);
+}

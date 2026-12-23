@@ -6,17 +6,18 @@ import {
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
 
-/** Evento `assistant` da lista de cada servidor: cartões abertos, cartões e pendências ainda não vistos (`unseenCards`),
- * quantas vezes a conversa mudou, se a rodada roda, a revisão das pendências e o que a rodada lê agora. */
-export interface AssistantLive { openCards: number; unseenCards?: number; changes: number; running: boolean; pendingsRev: number; reading?: string | null }
+/** Evento `assistant` da lista de cada servidor: cartões abertos, cartões e pendências ainda não vistos (`unseenCards`), o que
+ * espera o dono (`inbox`; ausente em servidor antigo), quantas vezes a conversa mudou, se a rodada roda, a revisão das pendências e o que a rodada lê agora. */
+export interface AssistantLive { openCards: number; unseenCards?: number; inbox?: number; changes: number; running: boolean; pendingsRev: number; reading?: string | null }
 export const useAssistantLive = create<{ byServer: Record<string, AssistantLive> }>(() => ({ byServer: {} }));
 
 /** Frame torto ou repetido mantém o último. */
 export function applyAssistantEvent(serverId: string, data: string): void {
   let raw: unknown;
   try { raw = JSON.parse(data); } catch { return; }
-  const { open_cards: open, unseen_cards: unseen, messages_changed: changed, running, pendings_rev: rev, reading } = (raw ?? {}) as {
+  const { open_cards: open, unseen_cards: unseen, messages_changed: changed, running, pendings_rev: rev, reading, inbox } = (raw ?? {}) as {
     open_cards?: unknown; unseen_cards?: unknown; messages_changed?: unknown; running?: unknown; pendings_rev?: unknown; reading?: unknown;
+    inbox?: unknown;
   };
   if (typeof open !== 'number' || !Number.isFinite(open)) return;
   const prev = useAssistantLive.getState().byServer[serverId];
@@ -24,12 +25,13 @@ export function applyAssistantEvent(serverId: string, data: string): void {
   const next: AssistantLive = {
     openCards: Math.max(0, open),
     unseenCards,
+    inbox: typeof inbox === 'number' && Number.isFinite(inbox) ? Math.max(0, inbox) : undefined,
     changes: (prev?.changes ?? 0) + (changed === true ? 1 : 0),
     running: running === true,
     pendingsRev: typeof rev === 'number' && Number.isFinite(rev) ? rev : 0,
     reading: typeof reading === 'string' && reading ? reading : null,
   };
-  if (prev && prev.openCards === next.openCards && prev.unseenCards === next.unseenCards && prev.changes === next.changes
+  if (prev && prev.openCards === next.openCards && prev.unseenCards === next.unseenCards && prev.inbox === next.inbox && prev.changes === next.changes
     && prev.running === next.running && prev.pendingsRev === next.pendingsRev && (prev.reading ?? null) === next.reading) return;
   useAssistantLive.setState((s) => ({ byServer: { ...s.byServer, [serverId]: next } }));
 }
@@ -44,6 +46,7 @@ export function setAssistantCounts(serverId: string, openCards: number, unseenCa
         [serverId]: {
           openCards: Math.max(0, openCards),
           unseenCards: Math.max(0, unseenCards),
+          inbox: prev?.inbox,
           changes: prev?.changes ?? 0,
           running: prev?.running ?? false,
           pendingsRev: prev?.pendingsRev ?? 0,

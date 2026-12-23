@@ -1268,6 +1268,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   servidor; `Settings::ignored` só entra no pedido, como exclusão das buscas. O dono fecha, adia (amanhã 09:00 no fuso
   da máquina, ou 7 dias) e dispensa por `/api/assistant/pendings/{id}/*`. O Editar do rascunho só troca o campo de texto
   (`editable_field`) do cartão de ação aberto, com a mesma conferência do Aprovar e o schema da ferramenta.
+- **"Esperando você" lista tudo o que está aberto no Assistente, agrupado pelo que o dono faz** (`GET
+  /pendings?state=open` e `/cards`; `PENDING_INBOX_API = 68`). Cada pendência mora num grupo só, pela mesma regra em
+  `assistant_inbox.rs::slot` e no `assistantPending.ts` do core: `stale`, link de PR ou MR, `ask` de uma resposta, rascunho pronto
+  e o resto, um por um. O cartão aberto que nenhuma pendência cita fica embaixo, com seleção e Ignorar. O número do
+  botão é `ListEvent::inbox`, que não conta duas vezes o cartão citado.
+  - `ask` é a sessão parada numa resposta que um recado responde; o servidor preenche `reply` (a última resposta dela) e
+    `POST /pendings/{id}/answer` só entrega, como mensagem do dono, se ela ainda está parada nessa mesma resposta. Andou: 409
+    `assistant_ask_moved`, porque a resposta pronta autorizaria outra coisa. O assunto que anda sem pergunta nova perde o `ask`.
+  - `stale` é suspeita da rodada, sem prova para fechar: quem tira é o dono, e sai na rodada que não a repete.
+  - Responder, enviar e tirar esperam 5 s no cliente, com Desfazer, e saem um por um; a que falha volta com o erro e
+    fica fora do botão do grupo, porque pode ter chegado. Fechar a tela não cancela.
+  - PR não tem botão de grupo nem Desfazer: confirma na linha e só mescla com o CI verde, mesmo quando o provedor aceita
+    antes. [Motivo](#esperando-você-uma-lista-só-do-que-está-aberto-no-assistente-23122026).
 - **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
   pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
   `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe só quando é esta
@@ -10338,6 +10351,18 @@ geraram aviso em uns 25 s; reiniciado o servidor com a pergunta aberta, o acompa
 avisou de novo e a queda da sessão gerou aviso e cartão; o cartão aprovado voltou a acompanhar com a ordem original; e,
 quando o dono escreveu direto na sessão, o acompanhamento parou sem mandar o segundo passo. Outra máquina não foi provada
 em uso real.
+
+## "Esperando você": uma lista só do que está aberto no Assistente (23/12/2026)
+
+As pendências só apareciam na mensagem do dia em que chegaram: a de dias atrás sumia para cima e continuava aberta. No
+banco do dono havia 21 abertas, e o botão do topo dizia "3 cartões abertos". O dono aprovou o mock com os grupos no
+desktop primeiro e depois no celular.
+
+O risco é a resposta pronta cair na pergunta errada: no mesmo dia uma sessão com pendência aberta já tinha feito outra
+pergunta. Por isso a pendência guarda qual resposta da sessão estava na tela (`PendingAsk::reply`) e o servidor confere antes
+de entregar. O merge ficou fora do lote e do Desfazer porque não volta.
+
+O cartão das sessões filhas em raias, proposto junto, foi descartado pelo dono: sem uso para ele.
 
 ## Selo do Assistente conta também a pendência nova (22/12/2026)
 

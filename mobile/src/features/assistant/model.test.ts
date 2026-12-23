@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import type { AssistantPending } from '@hangar/core';
-import { applyAssistantEvent, mergeAssistantPendings, ownerOpenCards, useAssistantLive, useAssistantSnapshot } from './model';
+import { applyAssistantEvent, mergeAssistantPendings, ownerOpenCards, setAssistantCounts, useAssistantLive, useAssistantSnapshot } from './model';
 
 beforeEach(() => useAssistantLive.setState({ byServer: {} }));
 
@@ -42,4 +42,12 @@ it('a leitura atrasada não desfaz a pendência gravada depois; a igual mantém 
   const reopened = { ...resolved, state: 'open', updated_at: '2026-12-16T11:00:00Z' } as AssistantPending;
   mergeAssistantPendings('casa', [reopened]);
   expect(useAssistantSnapshot.getState().pendings.casa.p1).toBe(reopened);
+});
+
+it('o que espera o dono vem do evento e sobrevive à contagem de cartões; servidor antigo fica sem', () => {
+  applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 2 }));
+  expect(useAssistantLive.getState().byServer.casa?.inbox).toBeUndefined();
+  applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 2, inbox: 7 }));
+  setAssistantCounts('casa', 1, 0);
+  expect(useAssistantLive.getState().byServer.casa).toMatchObject({ openCards: 1, inbox: 7 });
 });

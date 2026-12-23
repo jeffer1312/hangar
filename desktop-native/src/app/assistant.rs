@@ -13,6 +13,8 @@ mod done;
 mod feed;
 #[path = "assistant_help.rs"]
 mod help;
+#[path = "assistant_inbox.rs"]
+mod inbox;
 #[path = "assistant_mark.rs"]
 mod mark;
 #[path = "assistant_onboarding.rs"]
@@ -258,6 +260,10 @@ pub(super) struct Assistant {
     seen_retry_armed: bool,
     /// Painel lateral de cartões abertos (lista, seleção, ignorar em lote e Desfazer).
     pub(super) cards_inbox: cards::CardsInbox,
+    /// "Esperando você": as pendências abertas da dona e os envios que ainda dá para desfazer.
+    pub(super) inbox: inbox::Inbox,
+    /// O que espera o dono por máquina, do evento (`None` em servidor antigo → vale `open_cards`).
+    inbox_counts: HashMap<String, Option<usize>>,
     /// O estado da página Configurações › Assistente.
     page: page::PageUi,
     /// Cartão novo chegou: o número dele (a animação do botão recomeça a cada um) e quando.
@@ -640,7 +646,8 @@ impl Hangar {
         let unseen_before = self.assistant_unseen_cards();
         let before_open = self.assistant.open_cards.insert(server.to_owned(), event.open_cards);
         let before_unseen = self.assistant.unseen_cards.insert(server.to_owned(), event.unseen_cards);
-        let changed = before_open != Some(event.open_cards) || before_unseen != Some(event.unseen_cards);
+        let before_waiting = self.assistant.inbox_counts.insert(server.to_owned(), event.inbox);
+        let changed = before_open != Some(event.open_cards) || before_unseen != Some(event.unseen_cards) || before_waiting != Some(event.inbox);
         if self.assistant.owner.as_deref() == Some(server) {
             self.assistant.cards_event_gen = self.assistant.cards_event_gen.wrapping_add(1);
         }
@@ -660,6 +667,7 @@ impl Hangar {
         let is_owner = self.assistant.owner.as_deref() == Some(server);
         // A pendência muda de estado sem mensagem nova (resolvida, iniciada): as mostradas são relidas. A mensagem nova já
         // traz as dela no GET de mensagens.
+        let list_moved = is_owner && (self.assistant.pendings_rev != Some(event.pendings_rev) || before_open != Some(event.open_cards));
         if is_owner { self.assistant.pendings_rev = Some(event.pendings_rev); }
         if is_owner && self.assistant.reading != event.reading {
             self.assistant.reading = event.reading.clone();
@@ -669,11 +677,9 @@ impl Hangar {
         if is_owner && self.assistant.open && event.unseen_cards.is_some_and(|n| n > 0) {
             self.mark_assistant_seen(cx);
         }
+        if self.assistant.open && self.assistant.cards_inbox.open && is_owner && (list_moved || event.messages_changed) { self.reload_inbox(true, cx); }
         if event.messages_changed && watching && is_owner {
-            if self.assistant.open {
-                self.load_assistant_news(cx);
-                if self.assistant.cards_inbox.open { self.load_assistant_open_cards(true, cx); }
-            }
+            if self.assistant.open { self.load_assistant_news(cx); }
             // O evento não diz se a rodada começou ou acabou (o "lendo…"): o estado é relido a cada um.
             self.reload_assistant_owner(cx);
         }
@@ -714,9 +720,7 @@ impl Hangar {
         if self.assistant.owner.is_some() {
             self.load_assistant_news(cx);
             self.mark_assistant_seen(cx);
-            if self.assistant.cards_inbox.open {
-                self.load_assistant_open_cards(true, cx);
-            }
+            if self.assistant.cards_inbox.open { self.reload_inbox(true, cx); }
         }
         self.sync_assistant_pendings(cx);
         cx.notify();
@@ -824,6 +828,7 @@ impl Hangar {
             a.cursor = None;
             a.rounds.clear();
             a.cards_inbox.reset();
+            a.inbox.reset();
             a.mention.retarget_for_owner(old_owner.as_deref(), new_owner.as_deref(), &ids);
             (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
         }
@@ -1203,6 +1208,12 @@ impl Hangar {
             Some("assistant_card_expired") => crate::i18n::tr_shared("assistant_error_card_expired", &[]),
             Some("assistant_card_superseded") => crate::i18n::tr_shared("assistant_error_card_superseded", &[]),
             Some("assistant_unavailable") => tr("assistant_err_unavailable"),
+            Some("assistant_ask_moved") => crate::i18n::tr_shared("assistant_inbox_err_moved", &[]),
+            Some("assistant_ask_gone") => crate::i18n::tr_shared("assistant_inbox_err_gone", &[]),
+            Some("assistant_ask_refused") => crate::i18n::tr_shared("assistant_inbox_err_refused", &[]),
+            Some("assistant_ask_unreadable") => crate::i18n::tr_shared("assistant_inbox_err_unreadable", &[]),
+            Some("assistant_ask_uncertain") => crate::i18n::tr_shared("assistant_inbox_err_uncertain", &[]),
+            Some("assistant_pending_closed") => crate::i18n::tr_shared("assistant_inbox_err_closed", &[]),
             _ if error.uncertain => tr("assistant_err_uncertain"),
             _ => Self::failure(error),
         }
@@ -1259,14 +1270,20 @@ impl Hangar {
     }
 
     fn assistant_replace_card(&mut self, updated: Card) {
+        // O cartão da gaveta pode ser de uma mensagem que a conversa ainda não carregou.
+        if let Some(Ok(items)) = self.assistant.cards_inbox.items.value.as_mut() {
+            for item in items.iter_mut().filter(|item| item.card.id == updated.id) { item.card = updated.clone(); }
+            items.retain(|item| card_open(&item.card));
+        }
         let Some(Ok(list)) = self.assistant.messages.value.as_mut() else { return };
         if !list.iter().any(|m| m.card.as_ref().is_some_and(|c| c.id == updated.id)) { return; }
         for card in Rc::make_mut(list).iter_mut().filter_map(|m| m.card.as_mut()).filter(|c| c.id == updated.id) { *card = updated.clone(); }
     }
 
-    /// O cartão `id` na conversa, achado na hora do clique.
+    /// O cartão `id` na conversa ou na gaveta, achado na hora do clique.
     fn assistant_card(&self, id: &str) -> Option<&Card> {
-        self.assistant.messages.ok()?.iter().rev().find_map(|m| m.card.as_ref().filter(|c| c.id == id))
+        self.assistant.messages.ok().and_then(|list| list.iter().rev().find_map(|m| m.card.as_ref().filter(|c| c.id == id)))
+            .or_else(|| self.assistant.cards_inbox.items.ok()?.iter().map(|item| &item.card).find(|c| c.id == id))
     }
 
     /// A ação principal do cartão: Iniciar na tarefa, Aprovar na ação.
@@ -1413,7 +1430,7 @@ impl Hangar {
             (None, Some((apps, typing, composer))) => (self.render_assistant_feed(apps, typing, window, cx), Some(composer)),
             (None, None) => (div().into_any_element(), None),
         };
-        let drawer = view_ready.then(|| self.render_assistant_cards_drawer(cx)).flatten();
+        let drawer = if view_ready { self.render_assistant_cards_drawer(window, cx) } else { None };
         let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(header)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(bottom);
@@ -1446,12 +1463,10 @@ impl Hangar {
             .text_xs().text_color(if stale { theme::warning() } else { theme::muted() }).child(div().min_w_0().truncate().child(description));
         let chip = ready.map(|_| if beta { chrome::beta_state_chip(state, tr(&format!("beta_chip_{state}")), None) }
             else { chrome::state_chip(state, tr(&format!("chip_{state}")), true) });
-        let open_count = self.assistant_open_cards();
+        let waiting = self.assistant_waiting_text();
         let inbox_open = self.assistant.cards_inbox.open;
-        let inbox_btn = (ready.is_some() && self.assistant_supports_cards_inbox() && (open_count > 0 || inbox_open)).then(|| {
-            let label = if open_count == 1 { tr("assistant_open_cards_1") }
-                else if open_count > 1 { tr("assistant_open_cards").replace("{n}", &open_count.to_string()) }
-                else { crate::i18n::tr_shared("assistant_cards_inbox_title", &[]) };
+        let inbox_btn = (ready.is_some() && self.assistant_supports_cards_inbox() && (waiting.is_some() || inbox_open)).then(|| {
+            let label = waiting.unwrap_or_else(|| crate::i18n::tr_shared(if self.assistant_supports_inbox() { "assistant_inbox_title" } else { "assistant_cards_inbox_title" }, &[]));
             Button::new("assistant-open-cards-btn").ghost().small().selected(inbox_open)
                 .icon(IconName::Lightbulb).label(label)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_assistant_cards_inbox(cx)))
@@ -1543,13 +1558,16 @@ impl Hangar {
         rows.extend(typing);
         let news = self.render_assistant_news(cx);
         let undo = self.render_suggestion_undo(cx);
-        let batch_undo = (!self.assistant.cards_inbox.open).then(|| self.render_cards_inbox_undo(cx)).flatten();
+        let drawer_closed = !self.assistant.cards_inbox.open;
+        let batch_undo = drawer_closed.then(|| self.render_cards_inbox_undo(cx)).flatten();
+        let toasts = if drawer_closed { self.render_inbox_toasts(window, cx) } else { Vec::new() };
         div().relative().flex_1().min_h_0().flex().flex_col()
             .child(div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
                 .child(div().w_full().pt(px(8.)).pb(px(16.)).flex().flex_col().children(rows)))
             .children(news)
             .children(undo)
             .children(batch_undo)
+            .children(toasts)
             .into_any_element()
     }
 
@@ -1836,10 +1854,9 @@ impl Hangar {
         let quota = self.assistant_owner().is_some_and(Machine::supports_quota)
             .then(|| tr("assistant_quota_round").replace("{n}", &settings.quota_ceiling_pct.to_string()));
         let event = self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied());
-        let cards = match event {
-            Some(1) => Some(tr("assistant_open_cards_1")),
-            Some(n) if n > 1 => Some(tr("assistant_open_cards").replace("{n}", &n.to_string())),
-            _ => suggestion::footer_count_text(self.suggestion_open_count(), event),
+        let cards = match self.assistant_waiting_text() {
+            Some(text) => Some(text),
+            None => suggestion::footer_count_text(self.suggestion_open_count(), event),
         };
         composer_footer()
             .child(item(IconName::Clock, next))

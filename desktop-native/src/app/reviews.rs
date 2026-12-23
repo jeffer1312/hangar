@@ -117,6 +117,40 @@ struct HostRow { host: String, repos: u32, state: String, cli: Option<String>, u
 #[serde(default)]
 struct Listing { hosts: Vec<HostRow>, reviews: Vec<Summary> }
 
+/// O que decide o merge fora desta página: a lista do Assistente mescla sem abrir a revisão.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MergeState {
+    pub open: bool,
+    pub ready: bool,
+    pub target: String,
+    /// Os bloqueios em texto; vazio quando dá para mesclar.
+    pub why: String,
+    /// O provedor ainda confere (CI rodando, conflito em cálculo): vale perguntar de novo.
+    pub settling: bool,
+}
+
+impl MergeState {
+    pub(super) fn read(value: Value) -> Option<Self> {
+        let Detail { summary, merge, .. } = serde_json::from_value(value).ok()?;
+        let mut codes = merge.blockers;
+        // O provedor pode aceitar o merge com o CI rodando ou falho; daqui ele só sai verde, como no celular.
+        match summary.pipeline.as_deref() {
+            Some("running" | "pending") => codes.push("pipeline_running".into()),
+            Some("failed" | "canceled") => codes.push("pipeline_failed".into()),
+            _ => {}
+        }
+        let ready = merge.can_merge && codes.is_empty() && !summary.draft && summary.conflicts != Some(true);
+        if !ready && codes.is_empty() { codes.push("checking".into()); }
+        let mut seen = std::collections::HashSet::new();
+        codes.retain(|code| seen.insert(code.clone()));
+        Some(Self {
+            open: summary.state == "open", ready, target: summary.target,
+            why: codes.iter().map(|code| blocker_text(code)).collect::<Vec<_>>().join(" · "),
+            settling: codes.iter().any(|code| matches!(code.as_str(), "pipeline_running" | "checking")),
+        })
+    }
+}
+
 /// Texto de um bloqueio de merge pelo código estável do servidor.
 fn blocker_text(code: &str) -> String {
     let key = format!("review_block_{code}");
@@ -1244,5 +1278,13 @@ mod tests {
         assert_eq!(d.merge.blockers, vec!["pipeline_running".to_owned()]);
         assert_eq!(d.threads[0].place(), "x.rs:4");
         assert_eq!(d.approvals.need, Some(1));
+        let mut value: Value = serde_json::from_str(value).unwrap();
+        let state = MergeState::read(value.clone()).unwrap();
+        assert!(state.open && !state.ready && state.settling);
+        assert_eq!(state.target, "main");
+        value["merge"] = json!({"can_merge": true, "blockers": []});
+        assert!(!MergeState::read(value.clone()).unwrap().ready, "o provedor aceita com o CI rodando, a lista não");
+        value["pipeline"] = json!("success");
+        assert!(MergeState::read(value).unwrap().ready);
     }
 }
