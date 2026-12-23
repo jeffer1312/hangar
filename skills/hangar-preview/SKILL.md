@@ -23,6 +23,12 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
 - **`text`** — texto visível (`innerText`, mais barato; inclui iframes do mesmo site e informa
   quantos de outro site ficaram fora).
 - **`snapshot --refs`** — linhas acionáveis com refs e estados (para decidir onde clicar).
+- **`form [seletor]`** — os campos, um por linha: ref, rótulo, tipo, `[required]`, `[invalid: mensagem]`, valor,
+  grupo e opções do `<select>` (senha só diz `[preenchido]` ou `[vazio]`). Antes de preencher e para saber por
+  que o envio foi barrado.
+- **`query <seletor> [--fields nome=h2,url=a@href] [--limit n]`** — lista ou tabela em JSON, uma linha por item:
+  tabela com os nomes das colunas, o resto com `texto` e `href`. Só o que está à vista; 50 linhas, até 500. Use no
+  lugar de `eval` com `querySelectorAll`.
 - **`snapshot [--max <chars>]`** — árvore completa (corta em 24k caracteres com aviso).
 - **`shot [arq.png]`** — layout/cor/alinhamento (padrão `~/.hangar/nav/shots/<sessao>/<ms>.png`;
   com `layout` numérico sai nas dimensões pedidas; para ver o fim role com `eval 'scrollTo(0, 9999)'`).
@@ -65,21 +71,28 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
   de um visível retorna erro com a lista);
 - **seletor CSS** (`css=#extrato`, `#extrato`, `[aria-label=Buscar]`).
 
-**Validade de refs:** toda navegação, re-render que desmonte o nó (ex.: clique que altera lista
-React) ou `wait @eN` invalida/renumera refs (`erro: ref @eN nao existe`). Tire novo `snapshot`.
+**Validade de refs:** navegação e re-render que desmonte o nó (ex.: clique que altera lista React) derrubam a ref
+(`erro: ref @eN nao existe`); a resposta da ação já traz a nova em `=` ou em `página nova:`. Só `snapshot`
+renumera do 1; `form` e a resposta das ações continuam a numeração.
 
 ## Verbos e regras
 
 - **Ações que já voltam assentadas** (DOM + rede parados; se navegou, retorna a URL carregada; se
   não assentou, avisa): `click <alvo>` (`ok:` só sai com o evento entregue à página; em
   `erro: ... o evento nao chegou na pagina`, tire `shot` e repita), `press <tecla>` (`Enter`,
-  `Tab`, `Escape`, `ArrowDown`...), `goto`, `back`, `reload`.
+  `Tab`, `Escape`, `ArrowDown`...), `goto`, `back`, `reload`. `open`, `goto`, `back` e `reload` esperam a página
+  se montar (carga, rede e DOM parados, até 10 s depois da carga); o que não assentou vem numa nota, não em erro.
+- **O que a ação mudou:** `click`, `fill`, `type` e `press` respondem em `mudou:` os campos, botões, títulos e
+  avisos que apareceram (`+`), mudaram (`~`, com o valor de antes), saíram (`-`) ou foram redesenhados iguais
+  (`=`, use a ref nova); se a página trocou, `página nova:` traz o que há nela. Não peça `snapshot` só para ver o
+  efeito. `(nada mudou…)` depois de um clique: veja `console` ou `shot` antes de repetir. Texto corrido não
+  entra: leia com `text`.
 - **Digitação / hover:** `fill <alvo> <texto>` (substitui via eventos reais; React ok),
   `type <texto>` (campo focado), `hover <alvo>`.
 - **Inspeção:** `url`, `estado` (`pausado` | `livre`), `list` (sessões com navegador vivo),
   `console [--limpar]` (logs com prévia, erros/rejeições com arquivo:linha, diálogos, downloads
-  concluídos ou recusados), `downloads` (ver abaixo), `network` (`MÉTODO status url` / `FALHOU`; **a escuta só liga na 1ª chamada de
-  `network` ou `wait --idle`** — chame `network` ANTES da ação que quer inspecionar).
+  concluídos ou recusados), `downloads` (ver abaixo), `network` (`MÉTODO status url` / `FALHOU`; as últimas
+  respostas desde que o navegador abriu; em página de `--cdp`, desde o primeiro verbo).
 - **`eval '<js>'`** — somente estado fora do DOM (`localStorage`, globais); aceita expressão ou
   declarações e espera navegação se o JS navegar. Para clicar, preencher ou navegar, use
   `click`/`fill`/`goto`. Nunca mande conteúdo de arquivo por `eval`: comando acima de 128 KB volta
@@ -117,10 +130,11 @@ React) ou `wait @eN` invalida/renumera refs (`erro: ref @eN nao existe`). Tire n
 
 Após ação assentada, use `wait` apenas para uma condição específica (inclusive confirmar efeito;
 padrão 15 s, `--timeout <ms>` até 40 s):
-- `wait --idle` (zero requisição em voo + 500 ms ocioso + `readyState === 'complete'`; leva ≥500 ms
-  e não vê requisição iniciada antes da escuta ligar);
+- `wait --idle` (zero requisição em voo, fora a que espera há mais de 14 s, + 500 ms ocioso + `readyState === 'complete'`; leva ≥500 ms
+  em página de `--cdp`, não vê requisição iniciada antes do primeiro verbo);
+- `wait --ready` (página montada, como o `open` espera; não falha, a nota diz o que faltou);
 - `wait --url <trecho>` · `wait --text "<trecho>"` (sem diferenciar maiúsculas, inclui rótulos e
-  iframes do mesmo site) · `wait @eN` (renumera refs) · `wait <ms>` (evite).
+  iframes do mesmo site) · `wait @eN` · `wait <ms>` (evite).
 
 ## Jev: `objetivo` e `confere`
 

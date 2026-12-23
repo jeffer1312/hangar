@@ -18,7 +18,8 @@ sem eles, a opção aparece desligada com o motivo.
 ## O agente usa o mesmo navegador
 
 Quando o agente abre uma página, clica ou preenche um formulário, é neste navegador. Você vê tudo
-acontecendo e pode mexer junto.
+acontecendo e pode mexer junto. A cada ação ele recebe o que mudou na página, como um aviso de erro ou um
+campo novo, e lê formulários e tabelas sem precisar de print.
 
 ## Abas
 

@@ -55,6 +55,7 @@ pub(crate) fn parse_batch(text: &str) -> Vec<Line> {
             let (verb, args) = tab_verb(&fields);
             return Line { verb, args, tab };
         }
+        if verb == "query" { return Line { verb, args: query_args(fields), tab }; }
         if !WITH_TEXT.contains(&verb.as_str()) || fields.len() < 2 {
             return Line { verb, args: fields, tab };
         }
@@ -64,6 +65,18 @@ pub(crate) fn parse_batch(text: &str) -> Vec<Line> {
         args.push(fields[cut..].join(" "));
         Line { verb, args, tab }
     }).collect()
+}
+
+/// O seletor de um campo do `--fields` pode ter espaço: vai tudo até a próxima opção.
+fn query_args(fields: Vec<String>) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    for field in fields {
+        match args.as_mut_slice() {
+            [.., flag, value] if flag == "--fields" && !field.starts_with("--") => { value.push(' '); value.push_str(&field); }
+            _ => args.push(field),
+        }
+    }
+    args
 }
 
 /// `Number(x)` seguido de `Number.isInteger`: ausente é NaN, vazio é 0.
@@ -122,6 +135,12 @@ mod tests {
         assert_eq!(parse_batch("wait --text Encerrar esta conversa\nwait --url conversa\nwait @e3\nwait --idle\nwait 300"), [
             line("wait", &["--text", "Encerrar esta conversa"], None), line("wait", &["--url", "conversa"], None),
             line("wait", &["@e3"], None), line("wait", &["--idle"], None), line("wait", &["300"], None)]);
+    }
+
+    #[test]
+    fn batch_keeps_the_query_fields_together() {
+        assert_eq!(parse_batch("query .lista .item --fields titulo=h2 a,url=a@href --limit 3"),
+            [line("query", &[".lista", ".item", "--fields", "titulo=h2 a,url=a@href", "--limit", "3"], None)]);
     }
 
     #[test]

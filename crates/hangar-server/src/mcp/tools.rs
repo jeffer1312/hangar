@@ -2176,12 +2176,12 @@ impl Tools {
         nav::host_answer(status, &value, nav::local_app(&self.home()).unwrap_or(false)).map(answered)
     }
 
-    /// Abre ou navega o navegador da sessão em `url` (endereço ou arquivo `.html`) e devolve a URL quando ele está pronto.
-    async fn open_browser(&self, me: &str, home: &std::path::Path, url: &str, remote: bool, since: u64) -> Result<String, String> {
+    /// Abre ou navega o navegador da sessão em `url` (endereço ou arquivo `.html`) e devolve onde parou, com a página montada.
+    async fn open_browser(&self, me: &str, home: &std::path::Path, url: &str, remote: bool, since: u64) -> Result<nav::Opened, String> {
         if remote {
             // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
             let text = self.host_verb(me, "open", &[url.to_owned()], None, Duration::from_secs(20)).await.map_err(unavailable)?;
-            return nav::ok_value(&text).ok_or(text);
+            return nav::Opened::of(&text).ok_or(text);
         }
         let before = nav::url_before(home, me);
         self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(me)), Some(json!({"url": url}))).await?;
@@ -2195,10 +2195,10 @@ impl Tools {
         let remote = self.remote_browser(&me, &home);
         let notice = self.moved_notice(&me);
         let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
-        let url = self.open_browser(&me, &home, &a.url, remote, since).await.map_err(|e| noted(e, notice.as_deref()))?;
-        let mut out = json!({"ok": true, "url": url});
+        let opened = self.open_browser(&me, &home, &a.url, remote, since).await.map_err(|e| noted(e, notice.as_deref()))?;
+        let mut out = json!({"ok": true, "url": opened.url});
         let phone = crate::session_write::input::owner_on_phone(&self.st, &me).await.then(|| PHONE_BROWSER.to_owned());
-        let avisos: Vec<String> = notice.into_iter().chain(phone).collect();
+        let avisos: Vec<String> = notice.into_iter().chain(opened.note).chain(phone).collect();
         if !avisos.is_empty() { out["avisos"] = json!(avisos); }
         Ok(dict(out))
     }
