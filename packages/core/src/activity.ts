@@ -57,7 +57,7 @@ function readableAgentPrompt(value: unknown): string | undefined {
 }
 
 /** A identidade explícita vence o prompt; caminhos Codex nunca são tratados como UUIDs. */
-export function matchAgentSubagent(subs: SubagentRun[], agent: Pick<AgentRun, 'id' | 'prompt' | 'agentId' | 'agentPath'>, ids?: Map<string, string>): SubagentRun | undefined {
+export function matchAgentSubagent(subs: readonly SubagentRun[], agent: Pick<AgentRun, 'id' | 'prompt' | 'agentId' | 'agentPath'>, ids?: Map<string, string>): SubagentRun | undefined {
   const id = agent.agentId ?? ids?.get(agent.id);
   if (id) return subs.find(sub => sub.agentId === id);
   if (agent.agentPath) return subs.find(sub => sub.agentPath === agent.agentPath);

@@ -25,6 +25,7 @@ export { criarTransporteDiag, UNREACHABLE_DELAYS_MS } from './diagTransport';
 export type { ApiEnv, EventSourceLike } from './apiEnv';
 export * from './types';
 export * from './codexCommands';
+export * from './currentTool';
 export * from './codexSubagents';
 export * from './subagentsRunning';
 export * from './updateNotes';
