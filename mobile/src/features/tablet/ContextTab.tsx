@@ -6,7 +6,8 @@ import { chatStore } from '../../stores/chat';
 import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
 import { useIdentities } from '../pair/identities';
-import { composerStatus, usageWindows } from '../../chat/usage';
+import { ContextBar, contextColor } from '../../chat/ContextBar';
+import { compactLine, composerStatus, usageWindows } from '../../chat/usage';
 import { ActionsGrid } from './ActionsGrid';
 import { isWorking } from './barRows';
 import { isBenchSession } from '../bench/listedSessions';
@@ -30,13 +31,10 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
   const status = composerStatus(fields, session);
   const windows = usageWindows(fields);
   const pct = status.ctxPct;
-  const tone = (value: number) => value >= 90 ? theme.tokens.status.error
-    : value >= 70 ? theme.tokens.status.warning : theme.tokens.accent.base;
-  const bar = (label: string, value: number) => (
-    <View accessibilityRole="progressbar" accessibilityLabel={label}
-      accessibilityValue={{ min: 0, max: 100, now: Math.round(clamp(value)) }} style={styles.bar}>
-      <View style={[styles.fill, { width: `${clamp(value)}%`, backgroundColor: tone(value) }]} />
-    </View>
+  const compacts = compactLine(fields);
+  const bar = (label: string, value: number, compact?: number) => (
+    <ContextBar pct={value} compact={compact} accessibilityRole="progressbar" accessibilityLabel={label}
+      accessibilityValue={{ min: 0, max: 100, now: Math.round(clamp(value)) }} style={styles.bar} />
   );
 
   return (
@@ -45,8 +43,9 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
       <View style={styles.section}>
         <Text style={styles.label} accessibilityRole="header">{m.ctx_contexto()}</Text>
         {pct != null ? <>
-          <Text style={[styles.percent, { color: tone(pct) }]}>{Math.round(clamp(pct))}%</Text>
-          {bar(m.ctx_uso_contexto(), pct)}
+          <Text style={[styles.percent, { color: contextColor(theme, pct, status.compactPct, theme.tokens.accent.base) }]}>{Math.round(clamp(pct))}%</Text>
+          {bar(m.ctx_uso_contexto(), pct, status.compactPct)}
+          {compacts ? <Text style={styles.muted}>{compacts}</Text> : null}
         </> : loading ? <ActivityIndicator color={theme.tokens.text.muted} accessibilityLabel={m.comum_carregando()} />
           : <Text style={styles.muted}>{m.tablet_context_empty()}</Text>}
       </View>
@@ -185,6 +184,5 @@ const styles = StyleSheet.create((theme) => ({
   percent: { fontSize: theme.base.text.xl * 2, fontWeight: theme.base.weight.bold },
   value: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary, flexShrink: 1 },
   muted: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
-  bar: { height: 6, borderRadius: theme.base.radius.full, overflow: 'hidden', backgroundColor: theme.tokens.border.subtle },
-  fill: { height: '100%', borderRadius: theme.base.radius.full },
+  bar: { backgroundColor: theme.tokens.border.subtle },
 }));

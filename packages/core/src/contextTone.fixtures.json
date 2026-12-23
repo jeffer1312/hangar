@@ -1,0 +1,8 @@
+[
+  { "pct": 46, "compact": 51.7, "tone": "calm" },
+  { "pct": 46.6, "compact": 51.7, "tone": "near" },
+  { "pct": 95, "compact": 51.7, "tone": "near" },
+  { "pct": 69, "compact": null, "tone": "calm" },
+  { "pct": 70, "compact": null, "tone": "near" },
+  { "pct": 90, "compact": null, "tone": "full" }
+]

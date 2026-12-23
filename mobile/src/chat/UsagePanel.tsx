@@ -2,13 +2,14 @@ import { useMemo } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
-import { parseStatusLine } from '@hangar/core';
+import { compactPct, parseStatusLine } from '@hangar/core';
 import { Icon } from '../ui/Icon';
 import { chatStore } from '../stores/chat';
 import { useSessions } from '../stores/sessions';
+import { ContextBar, contextColor } from './ContextBar';
 import { ContextRing } from './ContextRing';
 import { statusChips } from './statusChips';
-import { linhaStats, settingsLabel, usageWindows } from './usage';
+import { compactLine, linhaStats, settingsLabel, usageWindows } from './usage';
 import { useAgyUsageWindows } from './useAgyUsageWindows';
 import { superficie } from '../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -39,8 +40,6 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
   const numbers = stats ? linhaStats(stats) : [];
   const isCodex = session?.provider === 'codex';
 
-  // Mesmos limiares do anel (70 / 90): a cor do medidor diz o mesmo que o anel do composer.
-  const tone = (pct: number) => (pct >= 90 ? theme.tokens.status.error : pct >= 70 ? theme.tokens.status.warning : theme.tokens.accent.base);
   const chip = (key: string) => chips.find((c) => c.key === key)?.text;
   const rows: { label: string; value: string }[] = [];
   if (chip('cost')) rows.push({ label: m.uso_custo(), value: chip('cost')! });
@@ -50,19 +49,19 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
   const ctxPct = f?.ctxPct;
   const hasCtx = typeof ctxPct === 'number' && isFinite(ctxPct);
   const ctxTokens = f?.ctxUsed != null ? `${f.ctxUsed.toLocaleString()}${f.ctxTotal ? ` / ${f.ctxTotal.toLocaleString()}` : ''}` : '';
+  const compact = compactPct(f?.ctxCompactAt, f?.ctxTotal);
+  const compacts = compactLine(f);
   // Statusline sem marcador reconhecido continua visível crua, como a faixa antiga fazia.
   const parsed = hasCtx || rows.length > 0 || windows.length > 0;
   const empty = !parsed && !numbers.length && !statusLine;
 
-  const meter = (label: string, pct: number, sub?: string) => (
+  const meter = (label: string, pct: number, sub?: string, compact?: number | null) => (
     <View style={styles.meter} key={label}>
       <View style={styles.meterHead}>
         <Text style={[styles.label, { color: theme.tokens.text.primary }]}>{label}</Text>
-        <Text style={[styles.pct, { color: pct >= 70 ? tone(pct) : theme.tokens.text.primary }]}>{Math.round(clamp(pct))}%</Text>
+        <Text style={[styles.pct, { color: contextColor(theme, pct, compact, theme.tokens.text.primary) }]}>{Math.round(clamp(pct))}%</Text>
       </View>
-      <View style={[styles.bar, { backgroundColor: superficie(theme, 0.8) }]}>
-        <View style={[styles.fill, { width: `${clamp(pct)}%`, backgroundColor: tone(pct) }]} />
-      </View>
+      <ContextBar pct={pct} compact={compact} style={{ backgroundColor: superficie(theme, 0.8) }} />
       {sub ? <Text style={[styles.sub, { color: theme.tokens.text.muted }]}>{sub}</Text> : null}
     </View>
   );
@@ -85,8 +84,8 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
             <Text style={[styles.sectionTitle, { color: theme.tokens.text.muted }]}>{m.uso_secao_conversa()}</Text>
             {hasCtx ? (
               <View style={styles.ctxRow}>
-                <ContextRing pct={ctxPct} size={40} />
-                <View style={styles.ctxMeter}>{meter(m.ctx_contexto(), ctxPct!, ctxTokens || undefined)}</View>
+                <ContextRing pct={ctxPct} size={40} compact={compact} />
+                <View style={styles.ctxMeter}>{meter(m.ctx_contexto(), ctxPct!, [ctxTokens, compacts].filter(Boolean).join('\n') || undefined, compact)}</View>
               </View>
             ) : null}
             {rows.map((r) => (
@@ -160,16 +159,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     justifyContent: 'space-between',
     gap: theme.base.space[3],
-  },
-  bar: {
-    height: 6,
-    borderRadius: theme.base.radius.full,
-    overflow: 'hidden',
-  },
-  fill: {
-    height: '100%',
-    minWidth: 2,
-    borderRadius: theme.base.radius.full,
   },
   ctxRow: {
     flexDirection: 'row',
