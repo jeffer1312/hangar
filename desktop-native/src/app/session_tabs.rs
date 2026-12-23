@@ -714,8 +714,8 @@ impl Hangar {
         // A aba-mãe não tinha selo nem revisão: o máximo dela fica para o nome e o contador das filhas.
         let mut scheduled = session.scheduled.as_ref().filter(|_| !mother).map(|mark| popup::anchor(
             row_pieces::scheduled_badge(format!("tab-scheduled-{id}"), mark), crate::tour::anchors::SCHEDULED_BADGE).into_any_element());
-        // A data do agendamento tomava a largura do nome: havendo linha de baixo, ela abre essa linha.
-        let lowered = scheduled.take_if(|_| !layout.items(Slot::Below).is_empty() && layout.find(ItemKind::Badges).is_some_and(|(slot, _)| slot == Slot::Main));
+        // A data do agendamento tomava a largura do nome: havendo linha de baixo, ela abre essa linha. Na mudança de máquina a fase ocupa a linha toda.
+        let lowered = scheduled.take_if(|_| self.move_phase(session).is_none() && !layout.items(Slot::Below).is_empty() && layout.find(ItemKind::Badges).is_some_and(|(slot, _)| slot == Slot::Main));
         let badges: Vec<AnyElement> = [
             session.asleep.then(|| badge(tr_shared("session_asleep_badge", &[]), theme::muted()).into_any_element()),
             self.night_outside(&target.server, &target.name).then(|| super::night::outside_tag().into_any_element()),

@@ -285,8 +285,10 @@ impl ContextCache {
         if !self.unsaved.is_empty() { self.save_windows(); }
         let learned = key.and_then(|k| self.windows.get(&k).map(|l| l.window));
         let (mut ctx, model) = reading_with(inputs, scan, learned);
-        // Motor não obedece ao limite do autocompact: compacta na janela declarada.
-        if let Some(ctx) = ctx.as_mut().filter(|_| !inputs.engine) {
+        // Motor não obedece ao limite do autocompact: compacta na janela declarada. Com os 200k só presumidos, o ponto sairia
+        // cedo demais numa sessão de 1M.
+        let known = |window: u64| window != WINDOW_DEFAULT || learned.is_some() || inputs.declared.is_some() || measured(inputs.jsonl).is_some();
+        if let Some(ctx) = ctx.as_mut().filter(|ctx| !inputs.engine && known(ctx.window)) {
             let settings = session_settings(inputs.account_dir, inputs.cwd);
             ctx.compact_at = crate::config_sync::runtime::auto_compact_at(&settings, model.as_deref(), ctx.window);
         }
@@ -402,9 +404,10 @@ type Settings = serde_json::Map<String, Value>;
 /// Os da conta com os do projeto por cima, na ordem do Claude: o local do projeto vence.
 fn session_settings(account_dir: &Path, cwd: Option<&Path>) -> Settings {
     let mut merged = account_settings(account_dir).unwrap_or_default();
-    if let Some(dir) = cwd.map(|cwd| cwd.join(".claude")) {
+    if let Some(cwd) = cwd {
         for name in ["settings.json", "settings.local.json"] {
-            if let Some(over) = read_settings(&dir, name) { overlay(&mut merged, over); }
+            let owner = format!("{}/.claude/{name}", dir_name(cwd));
+            if let Some(over) = read_settings(&cwd.join(".claude").join(name), &owner) { overlay(&mut merged, over); }
         }
     }
     merged
@@ -419,32 +422,36 @@ fn overlay(base: &mut Settings, over: Settings) {
     }
 }
 
-fn account_settings(account_dir: &Path) -> Option<Settings> { read_settings(account_dir, "settings.json") }
+fn account_settings(account_dir: &Path) -> Option<Settings> {
+    read_settings(&account_dir.join("settings.json"), &dir_name(account_dir))
+}
 
-fn read_settings(dir: &Path, name: &str) -> Option<Settings> {
+fn dir_name(dir: &Path) -> String { dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
+
+/// `owner` identifica o arquivo no diário, que não leva caminho inteiro.
+fn read_settings(path: &Path, owner: &str) -> Option<Settings> {
     // Pasta sem o arquivo é normal.
-    let raw = std::fs::read(dir.join(name)).ok()?;
+    let raw = std::fs::read(path).ok()?;
     match serde_json::from_slice::<Value>(&raw) {
         Ok(Value::Object(obj)) => Some(obj),
         // settings.json quebrado deixaria a pílula do modelo em branco sem rastro.
         Ok(_) => {
-            settings_rejected(dir, "object".into());
+            settings_rejected(path, owner, "object".into());
             None
         }
         Err(e) => {
-            settings_rejected(dir, format!("{:?}", e.classify()));
+            settings_rejected(path, owner, format!("{:?}", e.classify()));
             None
         }
     }
 }
 
 /// Lido a cada rodada por sessão: aviso com o teto do `warn_limit`, no log e no diário.
-fn settings_rejected(account_dir: &Path, field: String) {
-    let account = account_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if crate::warn_limit::allow(Some(&account), "list_settings_invalid") {
-        tracing::warn!(dir = %account_dir.display(), field, "settings.json do Claude ilegível");
+fn settings_rejected(path: &Path, owner: &str, field: String) {
+    if crate::warn_limit::allow(Some(owner), "list_settings_invalid") {
+        tracing::warn!(path = %path.display(), field, "settings.json do Claude ilegível");
     }
-    super::facts::note("rust.list_file_rejected", &account, format!("list_settings_invalid:{field}"), "settings.json do Claude ilegível");
+    super::facts::note("rust.list_file_rejected", owner, format!("list_settings_invalid:{field}"), "settings.json do Claude ilegível");
 }
 
 fn family(model: &str) -> Option<String> {
@@ -641,6 +648,9 @@ mod tests {
         assert_eq!(point(limit, WINDOW_1M, false), Some(517_000));
         assert_eq!(point(limit, WINDOW_DEFAULT, false), Some(167_000), "o limite não passa da janela");
         assert_eq!(point(limit, WINDOW_1M, true), None, "motor");
+        std::fs::write(tmp.path().join("settings.json"), r#"{"model":"opus","autoCompactWindow":550000}"#).unwrap();
+        let presumed = ReadingInputs { jsonl: &jsonl, account_dir: tmp.path(), cwd: None, chosen: None, opened: None, declared: None, engine: false };
+        assert_eq!(ContextCache::default().reading(&presumed, &scan_tail(&jsonl), true).0.unwrap().compact_at, None, "janela só presumida");
         assert_eq!(point(r#"{"model":"opus[1m]"}"#, WINDOW_1M, false), None, "sem limite configurado");
         assert_eq!(point(r#"{"autoCompactEnabled":false,"autoCompactWindow":550000}"#, WINDOW_1M, false), None, "desligado");
         assert_eq!(point(r#"{"model":"opus[1m]","modelSettings":{"claude-opus-5-5":{"autoCompactWindow":700000}}}"#, WINDOW_1M, false), Some(667_000));

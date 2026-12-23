@@ -2504,7 +2504,10 @@ Decisão:
 - **Sem limite configurado não há risco.** A documentação do Claude Code só diz que os modelos de 1 milhão compactam perto de
   400 mil ou depois; um risco nesse ponto seria chute.
 - **O que o servidor não lê:** a opção `--autocompact` e a variável definida só no shell que abriu a sessão. Limite
-  `auto` e `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` também ficam sem risco.
+  `auto` e `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` também ficam sem risco. Um `autoCompactWindow` do projeto não vence o
+  `modelSettings` da conta, embora no Claude a precedência entre os dois valha só dentro do mesmo arquivo.
+- **Janela só presumida não ganha risco:** sem janela declarada, medida ou aprendida o servidor supõe 200 mil, e numa sessão
+  de 1 milhão o ponto cairia cedo demais.
 - **Por que nunca vermelho:** chegar ao ponto só faz o Claude resumir a conversa. Vermelho dizia que a janela ia acabar.
 - A web não mostra o risco: ela só recebe conserto.
 
