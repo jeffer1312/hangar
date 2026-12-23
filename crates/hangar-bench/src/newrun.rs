@@ -28,7 +28,7 @@ pub struct EstimateRequest {
     pub competitors: Vec<String>,
     #[serde(default)]
     pub competitors_file: Option<PathBuf>,
-    /// Aceito para o corpo ser o mesmo do começo; a estimativa não abre os clones.
+    /// Aceito para o corpo ser o mesmo do começo: o que vem aqui não entra em `missing_repos`.
     #[serde(default)]
     pub repos: BTreeMap<String, PathBuf>,
     pub env: String,
@@ -50,13 +50,7 @@ pub(crate) fn competitors_file(root: &Path, file: Option<&Path>) -> PathBuf {
 
 /// As rodadas da suíte (pelo caminho canônico).
 fn runs_of_suite(root: &Path, suite: &Path) -> BTreeSet<String> {
-    let Ok(wanted) = crate::cli::canonical(suite) else { return BTreeSet::new() };
-    view::run_ids(root)
-        .into_iter()
-        .filter(|run_id| {
-            view::read_run(root, run_id).is_ok_and(|run| run["suite"]["path"].as_str().is_some_and(|path| Path::new(path) == wanted))
-        })
-        .collect()
+    start::runs_of(root, suite).into_iter().map(|(run_id, _)| run_id).collect()
 }
 
 /// `GET competitors`: a lista do arquivo, os ambientes que cada um aceita e se já tem execução com nota na suíte.
@@ -197,11 +191,14 @@ pub(crate) fn estimate(root: &Path, request: &EstimateRequest, pricing: &Pricing
         return Err("escolha ao menos um competidor".to_owned());
     }
     let parallel = request.parallel.unwrap_or(1).max(1);
-    let (_suite, cases, competitors) =
+    let (suite, cases, competitors) =
         start::load_selection(root, Some(&request.suite), &request.cases, category, &request.competitors, request.competitors_file.as_deref(), Some(env))?;
     if request.holdout && cases.len() < crate::holdout::MIN_CASES {
         return Err(format!("a prova final escondida precisa de ao menos {} casos", crate::holdout::MIN_CASES));
     }
+    let remembered = start::remembered_repos(root, &suite.dir, Some(&cases));
+    let missing_repos: BTreeSet<&str> =
+        cases.iter().map(|case| case.repo.as_str()).filter(|repo| !request.repos.contains_key(*repo) && !remembered.contains_key(*repo)).collect();
     let history = estimate::load_history(root, None);
     let forecast = estimate::estimate(&start::pairs(&cases, &competitors), &history, pricing, request.repeat);
     let repeat = f64::from(request.repeat);
@@ -272,7 +269,7 @@ pub(crate) fn estimate(root: &Path, request: &EstimateRequest, pricing: &Pricing
         "holdout_cases": request.holdout.then(|| cases.len() / 3),
         "total_usd": unsigned(forecast.total_usd), "unestimated": forecast.unestimated, "max_usd": default_max_usd(forecast.total_usd),
         "time_s": time_s, "time_unestimated": lines.iter().filter(|line| line.agent_s.is_none()).count() * per_run, "overhead_s": overhead,
-        "competitors": rows, "accounts": accounts, "quota_error": quota_error,
+        "competitors": rows, "accounts": accounts, "quota_error": quota_error, "missing_repos": missing_repos,
     }))
 }
 
@@ -336,6 +333,9 @@ mod tests {
         assert_eq!((&out["competitors"][0]["agent_s"], &out["competitors"][0]["unestimated"]), (&Value::Null, &json!(1)));
         let account = &out["accounts"][0];
         assert_eq!((&account["account"], &account["pct_now"], &account["pct_after"]), (&json!("claude:/contas/a"), &json!(30.0), &Value::Null), "{out}");
+        assert_eq!(out["missing_repos"], json!(["loja"]), "nenhuma rodada diz onde está o clone");
+        let told = EstimateRequest { repos: BTreeMap::from([("loja".to_owned(), PathBuf::from("/clones/loja"))]), ..request.clone() };
+        assert_eq!(estimate(&root, &told, &pricing, quotas(30.0)).unwrap()["missing_repos"], json!([]));
         let refused = estimate(&root, &EstimateRequest { competitors: Vec::new(), ..request.clone() }, &pricing, quotas(30.0)).unwrap_err();
         assert!(refused.contains("competidor"), "{refused}");
         let few = estimate(&root, &EstimateRequest { holdout: true, ..request }, &pricing, quotas(30.0)).unwrap_err();
