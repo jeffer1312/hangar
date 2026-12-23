@@ -357,9 +357,49 @@ pub fn idle_compact_min_tokens(settings:&Map<String,Value>) -> u64 {
 
 /// Mínimo de tokens para compactar a sessão parada; `None` = o Claude não compactaria (desligado ou sem autocompact).
 pub fn idle_compaction(settings:&Map<String,Value>) -> Option<u64> {
-    let off=|key:&str|settings.get(key).is_some_and(|v|!truthy(v));
-    if off("idleCompaction") || off("autoCompact") || env_on(settings,"DISABLE_AUTO_COMPACT") || env_on(settings,"DISABLE_COMPACT") { return None; }
+    if setting_off(settings,"idleCompaction") || auto_compact_off(settings) { return None; }
     Some(idle_compact_min_tokens(settings))
+}
+
+fn setting_off(settings:&Map<String,Value>,key:&str) -> bool { settings.get(key).is_some_and(|v|!truthy(v)) }
+
+fn auto_compact_off(settings:&Map<String,Value>) -> bool {
+    setting_off(settings,"autoCompactEnabled") || setting_off(settings,"autoCompact")
+        || env_on(settings,"DISABLE_AUTO_COMPACT") || env_on(settings,"DISABLE_COMPACT")
+}
+
+/// O Claude compacta esse tanto antes do limite: o espaço do resumo e a folga dele.
+const COMPACT_RESERVE:u64 = 33_000;
+
+/// Tokens em que o Claude compacta sozinho, só com o limite configurado: sem ele o ponto depende do modelo e da conta.
+pub fn auto_compact_at(settings:&Map<String,Value>,model:Option<&str>,window:u64) -> Option<u64> {
+    if auto_compact_off(settings) { return None; }
+    let model=model.map(|m|m.strip_suffix("[1m]").unwrap_or(m));
+    Some(auto_compact_window(settings,model)?.min(window).saturating_sub(COMPACT_RESERVE))
+}
+
+/// Limite do autocompact configurado, em tokens, na precedência do Claude: a variável, o do modelo e o geral. `None`
+/// também com `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, que desloca o ponto dentro do limite.
+fn auto_compact_window(settings:&Map<String,Value>,model:Option<&str>) -> Option<u64> {
+    let env=|key:&str|settings.get("env").and_then(|env|env.get(key));
+    if env("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE").is_some_and(|v|v.as_str().is_none_or(|s|!s.trim().is_empty())) { return None; }
+    if let Some(limit)=env("CLAUDE_CODE_AUTO_COMPACT_WINDOW").and_then(compact_window_tokens) { return Some(limit); }
+    // "auto" no modelo é a janela ajustada pelo Claude, que ele não publica: não cai no geral.
+    let of_model=model.and_then(|m|settings.get("modelSettings")?.get(m)?.get("autoCompactWindow"));
+    of_model.or_else(||settings.get("autoCompactWindow")).and_then(compact_window_tokens)
+}
+
+/// `550000`, `"550000"`, `"550k"` ou `"1M"`; abaixo de 100 mil o Claude ignora.
+fn compact_window_tokens(value:&Value) -> Option<u64> {
+    let tokens=match value {
+        Value::String(text)=>{
+            let text=text.trim().to_ascii_lowercase();
+            let (digits,unit)=match text.as_bytes().last()? { b'k'=>(&text[..text.len()-1],1_000), b'm'=>(&text[..text.len()-1],1_000_000), _=>(text.as_str(),1) };
+            digits.parse::<u64>().ok()?.checked_mul(unit)?
+        }
+        other=>other.as_u64()?,
+    };
+    (tokens>=100_000).then_some(tokens)
 }
 
 /// Como o Claude lê uma variável booleana: só 1/true/yes/on liga; "0" e "false" não ligam.
@@ -474,9 +514,24 @@ mod idle_compaction_tests {
         assert_eq!(idle_compaction(&settings(json!({}))),Some(IDLE_COMPACT_DEFAULT));
         assert_eq!(idle_compaction(&settings(json!({"idleCompaction":false}))),None);
         assert_eq!(idle_compaction(&settings(json!({"autoCompact":false}))),None);
+        assert_eq!(idle_compaction(&settings(json!({"autoCompactEnabled":false}))),None);
         assert_eq!(idle_compaction(&settings(json!({"env":{"DISABLE_AUTO_COMPACT":"1"}}))),None);
         assert_eq!(idle_compaction(&settings(json!({"env":{"DISABLE_AUTO_COMPACT":"0","DISABLE_COMPACT":"false"}}))),Some(IDLE_COMPACT_DEFAULT));
         assert_eq!(idle_compaction(&settings(json!({"env":{"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS":"150000"}}))),Some(150_000));
         assert_eq!(idle_compaction(&settings(json!({"env":{"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS":"5000"}}))),Some(IDLE_COMPACT_FLOOR));
+    }
+
+    #[test]
+    fn auto_compact_window_follows_the_claude_precedence() {
+        let window=|value:Value|auto_compact_window(&settings(value),Some("claude-opus-5-5"));
+        assert_eq!(window(json!({})),None);
+        assert_eq!(window(json!({"autoCompactWindow":500000})),Some(500_000));
+        assert_eq!(window(json!({"autoCompactWindow":500000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":700000}}})),Some(700_000));
+        assert_eq!(window(json!({"autoCompactWindow":500000,"modelSettings":{"claude-sonnet-5-5":{"autoCompactWindow":700000}}})),Some(500_000));
+        assert_eq!(window(json!({"autoCompactWindow":500000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}})),None);
+        assert_eq!(window(json!({"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"550000"},"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":1000000}}})),Some(550_000));
+        assert_eq!(window(json!({"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"550k"}})),Some(550_000));
+        assert_eq!(window(json!({"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"5000"},"autoCompactWindow":500000})),Some(500_000));
+        assert_eq!(window(json!({"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"550000","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"80"}})),None);
     }
 }

@@ -45,13 +45,13 @@ pub(crate) struct PlateSegment { pub(crate) mark: PlateMark, pub(crate) color: H
 /// A placa no canto direito da borda de cima: a máquina (quando é outra) e a conta. O fundo cheio corta a linha da borda
 /// atrás do texto.
 pub(crate) fn plate(machine: Option<PlateSegment>, account: Option<PlateSegment>, on: bool) -> Div {
-    plate_segments(machine.into_iter().chain(account).collect(), on).absolute().top(px(-PLATE_H / 2.)).right(px(8.))
+    plate_row(None, machine.into_iter().chain(account).collect(), on).absolute().top(px(-PLATE_H / 2.)).right(px(8.))
 }
 
 const PLATE_H: f32 = 12.;
 
-/// A placa com os pedaços na ordem dada, sem posição: na barra quem a põe na borda é o `fit_tab`.
-pub(crate) fn plate_segments(segments: Vec<PlateSegment>, on: bool) -> Div {
+/// A placa com os pedaços na ordem dada, sem posição: na barra quem a põe na borda é o `fit_tab`. `note` vem antes dos pedaços e não encolhe: quem corta com reticências é o nome da conta.
+fn plate_row(note: Option<Div>, segments: Vec<PlateSegment>, on: bool) -> Div {
     let segment = |s: PlateSegment| div().min_w_0().flex().items_center().gap(px(3.))
         .child(match s.mark {
             PlateMark::Icon(icon) => chrome::small_icon(icon, 9., s.color).into_any_element(),
@@ -62,7 +62,28 @@ pub(crate) fn plate_segments(segments: Vec<PlateSegment>, on: bool) -> Div {
     div().max_w(px(180.)).px(px(4.)).h(px(PLATE_H)).flex().items_center().gap(px(6.))
         .rounded(px(3.)).bg(theme::background().alpha(1.)).text_size(px(9.)).line_height(px(12.))
         .text_color(if on { theme::accent_text() } else { theme::muted() })
+        .children(note)
         .children(segments.into_iter().map(segment))
+}
+
+/// "Esperando você" na placa, onde não disputa largura com o nome; na aba estreita, só o ícone.
+fn waiting_note(icon_only: bool) -> Div {
+    div().flex_shrink_0().flex().items_center().gap(px(3.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::waiting())
+        .child(chrome::small_icon(IconName::MessageCircle, 9., theme::waiting()))
+        .when(!icon_only, |el| el.child(tr("beta_chip_awaiting_input")))
+}
+
+/// No Automático quem mostra o estado é o avatar; sem avatar na aba da conversa nova, o ícone volta para o fim da linha.
+fn tab_state(state: crate::row_layout::StateShow, beta: bool, avatar: bool) -> crate::row_layout::StateShow {
+    use crate::row_layout::StateShow;
+    if state == StateShow::Auto && beta && !avatar { StateShow::IconAtEnd } else { state }
+}
+
+/// Se a espera aparece na placa: no Automático só com a conversa nova, e no "Ícone no fim" sempre. Nos outros a pessoa
+/// escolheu onde o estado fica.
+fn waits_on_plate(state: crate::row_layout::StateShow, beta: bool) -> bool {
+    use crate::row_layout::StateShow;
+    match state { StateShow::Auto => beta, StateShow::IconAtEnd => true, StateShow::BadgeOnMark | StateShow::Text => false }
 }
 
 /// Contexto usado da sessão, em %: o que o backend leu do transcript, senão o da linha de status (a ordem do PWA e do
@@ -70,6 +91,12 @@ pub(crate) fn plate_segments(segments: Vec<PlateSegment>, on: bool) -> Div {
 pub(super) fn context_pct(session: &SessionInfo) -> Option<f64> {
     session.context.as_ref().filter(|c| c.window > 0.).map(|c| (c.used / c.window * 100.).clamp(0., 100.))
         .or_else(|| crate::status::parse(session.status_line.as_deref(), None)?.ctx_pct)
+}
+
+/// O mesmo uso com o ponto em que o Claude compacta sozinho, para o anel.
+pub(super) fn context_level(session: &SessionInfo) -> Option<chrome::ContextLevel> {
+    let context = session.context.as_ref();
+    context_pct(session).map(|pct| chrome::ContextLevel::new(pct, context.map(|c| c.window), context.and_then(|c| c.compact_at)))
 }
 
 /// O que a barra lê uma vez por desenho: quem é esta máquina, para a placa, e o visual dos grupos com o layout das abas.
@@ -82,11 +109,11 @@ fn speak_extras(label: &mut String, account: Option<String>, pct: Option<f64>) {
 }
 
 /// O anel de contexto logo fora do avatar, sem mudar a medida da aba; sem dado, nenhum anel.
-pub(crate) fn with_context_ring(mark: AnyElement, pct: Option<f64>, side: f32) -> AnyElement {
+pub(crate) fn with_context_ring(mark: AnyElement, level: Option<chrome::ContextLevel>, side: f32) -> AnyElement {
     const GAP: f32 = 3.;
-    let Some(pct) = pct else { return mark };
+    if level.is_none() { return mark }
     div().relative().size(px(side)).flex_shrink_0()
-        .child(div().absolute().top(px(-GAP)).left(px(-GAP)).child(chrome::ring_sized(Some(pct), side + 2. * GAP, side + 2. * GAP - 1., 1.5)))
+        .child(div().absolute().top(px(-GAP)).left(px(-GAP)).child(chrome::context_ring(level, side + 2. * GAP, side + 2. * GAP - 1., 1.5)))
         .child(mark).into_any_element()
 }
 
@@ -106,7 +133,7 @@ pub(super) fn short_names(names: &[&str]) -> Vec<String> {
 
 /// A largura clássica da aba, que é também o máximo da automática; dali em diante o nome e a linha de baixo cortam com reticências.
 const TAB_WIDTH: f32 = 240.;
-/// Na conversa nova a aba solta leva o estado dentro dela: cresce para caber o nome inteiro ao lado.
+/// Na conversa nova o nome da aba solta tem letra maior: ela cresce para o nome caber inteiro.
 const BETA_TAB_WIDTH: f32 = 300.;
 const REAR_WIDTH: f32 = 88.;
 /// O máximo da etiqueta gravada do grupo na borda da aba.
@@ -138,6 +165,9 @@ impl TabSize {
 
     /// Sem espaço para tudo o que não encolhe: o contador vira um número só, e o estado perde o texto.
     fn narrow(self) -> bool { self.width() < 180. }
+
+    /// Sem espaço na placa para "Esperando você" ao lado da conta.
+    fn narrow_plate(self) -> bool { self.width() < 200. }
 
     /// Quantas filhas cabem na borda de baixo, ao lado da etiqueta do grupo (`tagged`): na aba estreita sobram menos, e as
     /// outras vão para o "+N" e o contador.
@@ -207,8 +237,8 @@ pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -
             else { el.bg(theme::tab_inactive_bg(transparent_black())).border_color(theme::tab_inactive_border(theme::border_strong())).text_color(theme::tab_text(theme::muted())) })
 }
 
-/// Conversa nova: o fim da aba, com o ícone do estado; a que espera resposta diz isso em ciano ao lado dele, e na
-/// aba estreita (`narrow`) fica só o ícone.
+/// O fim da linha com o ícone do estado; a que espera resposta diz isso em ciano ao lado dele. `narrow`: só o ícone, na
+/// aba estreita e onde a placa já diz que ela espera.
 pub(crate) fn beta_tab_end(state: &str, waiting: bool, narrow: bool, mark: Option<AnyElement>) -> Div {
     let icon = if waiting { Some(chrome::small_icon(IconName::MessageCircle, 14., theme::waiting()).into_any_element()) }
         else if state == "working" { mark }
@@ -382,7 +412,8 @@ impl Hangar {
     /// A placa da aba e, para a leitura de tela (que não vê a placa), a conta dela; a máquina o rótulo da aba já diz.
     /// Máquina sem o evento `tags` (servidor antigo) fica como antes: só a máquina, em `legacy`, quando a legenda antiga aparecia.
     /// A placa na ordem da faixa Plaquinha do layout; a máquina e a conta fora dela não entram aqui.
-    fn tab_plate((mut machine, mut account): (Option<PlateSegment>, Option<PlateSegment>), on: bool, order: &[crate::row_layout::Item]) -> Option<Div> {
+    /// `waiting`: a sessão espera a pessoa, e a placa diz isso.
+    fn tab_plate(waiting: Option<Div>, (mut machine, mut account): (Option<PlateSegment>, Option<PlateSegment>), on: bool, order: &[crate::row_layout::Item]) -> Option<Div> {
         use crate::row_layout::{AccountLook, Item, LabelLook};
         // O jeito escolhido vale também na plaquinha: só o ponto (ou o ícone) some com o nome, só o nome some com a marca.
         let segments: Vec<PlateSegment> = order.iter().filter_map(|item| match *item {
@@ -391,7 +422,7 @@ impl Hangar {
             Item::Account(look) => account.take().map(|mut s| { if look == AccountLook::DotOnly { s.name.clear(); } s }),
             _ => None,
         }).collect();
-        (!segments.is_empty()).then(|| plate_segments(segments, on))
+        (waiting.is_some() || !segments.is_empty()).then(|| plate_row(waiting, segments, on))
     }
 
     /// A máquina e a conta da placa uma vez por aba: o nome da máquina vai ao corpo, a conta ao rótulo falado.
@@ -681,10 +712,14 @@ impl Hangar {
         parts.put(ItemKind::Name, Some(div()));
         parts.put(ItemKind::NoTerminal, session.headless.then(|| div().flex_shrink_0().flex().opacity(0.72).child(chrome::no_terminal_mark(11., theme::muted()))));
         // A aba-mãe não tinha selo nem revisão: o máximo dela fica para o nome e o contador das filhas.
+        let mut scheduled = session.scheduled.as_ref().filter(|_| !mother).map(|mark| popup::anchor(
+            row_pieces::scheduled_badge(format!("tab-scheduled-{id}"), mark), crate::tour::anchors::SCHEDULED_BADGE).into_any_element());
+        // A data do agendamento tomava a largura do nome: havendo linha de baixo, ela abre essa linha.
+        let lowered = scheduled.take_if(|_| !layout.items(Slot::Below).is_empty() && layout.find(ItemKind::Badges).is_some_and(|(slot, _)| slot == Slot::Main));
         let badges: Vec<AnyElement> = [
             session.asleep.then(|| badge(tr_shared("session_asleep_badge", &[]), theme::muted()).into_any_element()),
             self.night_outside(&target.server, &target.name).then(|| super::night::outside_tag().into_any_element()),
-            session.scheduled.as_ref().map(|mark| popup::anchor(row_pieces::scheduled_badge(format!("tab-scheduled-{id}"), mark), crate::tour::anchors::SCHEDULED_BADGE).into_any_element()),
+            scheduled,
         ].into_iter().flatten().filter(|_| !mother).collect();
         parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(4.)).children(badges)));
         // A aba é estreita: os subagentes vão só com o robô e o número.
@@ -736,9 +771,10 @@ impl Hangar {
             }
         }
         let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
-        let below = lines.iter().position(|l| l.slot == Slot::Below).map(|at| lines.remove(at))
-            .map(|line| div().min_w_0().overflow_hidden().flex().items_center().gap(px(8.)).text_size(px(10.)).line_height(px(12.))
-                .font_weight(FontWeight::NORMAL).text_color(theme::faint()).children(line.elements));
+        let below = lines.iter().position(|l| l.slot == Slot::Below).map(|at| lines.remove(at).elements);
+        let below: Vec<AnyElement> = lowered.into_iter().chain(below.into_iter().flatten()).collect();
+        let below = (!below.is_empty()).then(|| div().min_w_0().overflow_hidden().flex().items_center().gap(px(8.)).text_size(px(10.)).line_height(px(12.))
+                .font_weight(FontWeight::NORMAL).text_color(theme::faint()).children(below));
         // A fase da mudança de máquina toma a linha de baixo, também na aba compacta.
         let below = match self.move_phase(session) {
             Some(phase) => Some(div().min_w_0().overflow_hidden().flex().items_center().line_height(px(12.)).child(self.move_phase_line(target, phase, 10., cx))),
@@ -857,18 +893,20 @@ impl Hangar {
                 None => agents.push((chrome::AvatarLook::new(look.glyph(), None, "", false), 1, busy)),
             }
         }
-        let ctx = context_pct(session);
+        let ctx = context_level(session);
         let frame = &machines.frame;
         let layout = frame.view_layout();
+        let on_plate = waits_on_plate(layout.state, appearance::conversation_beta());
         let trim = row_pieces::GroupTrim::of(frame.options.group_rows_trim, true, session.pair_gid.as_ref().map(|_| &*look));
         let (mut parts, plate_machine, account_spoken) = self.plate_info(mother, session, on, multi.then(|| machine(mother)), machines);
         if trim.is_some_and(|t| !t.keeps_account(session.conta.as_deref())) { parts.1 = None; }
-        let plate = Self::tab_plate(parts, on, layout.items(crate::row_layout::Slot::Plate));
+        let note = (on_plate && session.waits_for_user()).then(|| waiting_note(size.narrow_plate()));
+        let plate = Self::tab_plate(note, parts, on, layout.items(crate::row_layout::Slot::Plate));
         let mut spoken = match &group_tag {
             Some(tag) => format!("{} · {} · {} · {label} · {tag} · {count}", session.name, machine(mother), state(session)),
             None => format!("{} · {} · {} · {label} · {count}", session.name, machine(mother), state(session)),
         };
-        speak_extras(&mut spoken, account_spoken, ctx);
+        speak_extras(&mut spoken, account_spoken, ctx.map(|l| l.pct));
         let aria = self.session_number_label(mother, spoken);
         let side = layout.mark.side(20., 16.);
         let mark = side.map(|side| {
@@ -876,7 +914,7 @@ impl Hangar {
             let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", mother.id()), look, side);
             if layout.ring { with_context_ring(mark, ctx, side) } else { mark }
         });
-        let state_end = row_pieces::state_end(layout.state, session, size.narrow(),
+        let state_end = row_pieces::state_end(layout.state, session, size.narrow() || on_plate,
             (layout.state == crate::row_layout::StateShow::IconAtEnd && session.state == "working")
                 .then(|| self.working_mark_slot(panes::Area::Nav, format!("tab-state-{}", mother.id()), 14., theme::accent())));
         let name = trim.map_or_else(|| session.name.clone(), |t| t.name(&session.name).to_owned());
@@ -1024,9 +1062,7 @@ impl Hangar {
         if let Some((text, _)) = &review { label.push_str(&format!(" · {text}")); }
         let (subagents, _) = self.subagents_of(target, session);
         if subagents > 0 { label.push_str(&format!(" · {}", chrome::subagents_label(subagents))); }
-        // A aba de trás de um grupo é posicionada pela faixa dele: sem placa.
-        // Conversa nova: o estado entra na aba; a conta fica na placa de cima, como no visual de sempre.
-        let beta_end = appearance::conversation_beta() && slot.is_none();
+        let beta = appearance::conversation_beta() && slot.is_none();
         let frame = &machines.frame;
         let layout = frame.view_layout();
         let look = frame.member_look(target, session);
@@ -1035,13 +1071,12 @@ impl Hangar {
         // Só a placa perde a conta padrão; o rótulo falado segue com ela.
         if trim.is_some_and(|t| !t.keeps_account(session.conta.as_deref())) { parts.1 = None; }
         let shown = trim.map_or_else(|| session.name.clone(), |t| t.name(&session.name).to_owned());
-        // A aba de trás de um grupo é posicionada pela faixa dele: sem placa.
-        let plate = if slot.is_some() { None } else { Self::tab_plate(parts, on, layout.items(crate::row_layout::Slot::Plate)) };
-        let ctx = context_pct(session);
+        let ctx = context_level(session);
         // A conta vai no rótulo falado mesmo fora da plaquinha.
-        speak_extras(&mut label, account_spoken, ctx);
+        speak_extras(&mut label, account_spoken, ctx.map(|l| l.pct));
         use crate::row_layout::{StateShow};
-        let state_show = if compact { StateShow::Auto } else { layout.state };
+        let side = if compact { Some(16.) } else { layout.mark.side(20., 16.) };
+        let state_show = tab_state(if compact { StateShow::Auto } else { layout.state }, beta, side.is_some());
         // A janela das filhas cobre a camada em que a barra pinta o que anima: ali a marca se desenha dentro da própria aba.
         let in_window = in_group && !grouped;
         let working_mark = || (session.state == "working").then(|| {
@@ -1052,12 +1087,12 @@ impl Hangar {
         // A escolha da largura é da faixa: na janela das filhas as abas seguem a clássica.
         let classic = tab_width(false);
         let size = if in_window { TabSize::Fixed(classic) } else { TabSize::of(&appearance::get(), classic) };
-        let narrow = !grouped && size.narrow();
-        let tab_end = match state_show {
-            StateShow::Auto => beta_end.then(|| beta_tab_end(&session.state, waits(session), narrow, working_mark()).into_any_element()),
-            other => row_pieces::state_end(other, session, narrow, (other == StateShow::IconAtEnd).then(working_mark).flatten()),
-        };
-        let side = if compact { Some(16.) } else { layout.mark.side(20., 16.) };
+        // A aba de trás de um grupo é posicionada pela faixa dele: sem placa.
+        let on_plate = !grouped && waits_on_plate(state_show, beta);
+        let note = (on_plate && waits(session)).then(|| waiting_note(size.narrow_plate()));
+        let plate = if grouped { None } else { Self::tab_plate(note, parts, on, layout.items(crate::row_layout::Slot::Plate)) };
+        let narrow = !grouped && size.narrow() || on_plate;
+        let tab_end = row_pieces::state_end(state_show, session, narrow, (state_show == StateShow::IconAtEnd).then(working_mark).flatten());
         let mark = side.map(|side| {
             let (key, look) = (format!("tab-mark-{}", target.id()), row_pieces::look_for(state_show, session).subagents(subagents > 0));
             let mark = if in_window && look.animated() { chrome::LiveAvatar::new(SharedString::from(key), look, side).into_any_element() }
@@ -1070,20 +1105,18 @@ impl Hangar {
         let label = self.session_number_label(target, label);
         let weak = cx.entity().downgrade();
         // A aba estreita de trás da faixa fica com a marca e o nome: o layout não cabe nela.
-        let medium = beta_end && !on;
+        let medium = beta && !on;
         let body: Vec<AnyElement> = if compact {
             vec![tab_title(shown, group_label, grouped, false, None).into_any_element()]
         } else {
             let name = shown;
-            let (end, after) = if state_show == StateShow::Auto { (tab_end, None) } else { (None, tab_end) };
             let mut body = self.tab_body(target, session, frame, session.pending_questions as usize, plate_machine, false, trim, move |below| {
                 let full = below.is_some();
-                div().min_w_0().flex_auto().flex().items_center().gap(px(8.))
+                div().min_w_0().flex_auto().flex().items_center()
                     .child(tab_title(name, group_label, grouped, full, below)
-                        .font_weight(if on { FontWeight::SEMIBOLD } else if medium { FontWeight::MEDIUM } else { FontWeight::NORMAL }))
-                    .children(end).into_any_element()
+                        .font_weight(if on { FontWeight::SEMIBOLD } else if medium { FontWeight::MEDIUM } else { FontWeight::NORMAL })).into_any_element()
             }, cx);
-            body.extend(after);
+            body.extend(tab_end);
             body
         };
         let tab = tab_frame(on, grouped, compact, waits(session))
@@ -1174,6 +1207,15 @@ mod tests {
         assert_eq!(TabSize::of(&Appearance::default(), 300.), TabSize::Fixed(300.));
         assert_eq!(TabSize::of(&look(TabWidth::Auto), 300.), TabSize::UpTo(300.));
         assert_eq!(TabSize::of(&look(TabWidth::Custom), 300.), TabSize::Fixed(150.));
+    }
+
+    #[test]
+    fn waiting_goes_to_the_plate_only_where_the_app_decides_the_state() {
+        use crate::row_layout::StateShow::*;
+        assert_eq!([Auto, IconAtEnd, BadgeOnMark, Text].map(|s| super::waits_on_plate(s, true)), [true, true, false, false]);
+        assert_eq!([Auto, IconAtEnd].map(|s| super::waits_on_plate(s, false)), [false, true], "fora da conversa nova o Automático segue sem o texto");
+        assert_eq!([(true, true), (true, false), (false, false)].map(|(beta, avatar)| super::tab_state(Auto, beta, avatar)), [Auto, IconAtEnd, Auto]);
+        assert_eq!([150., 199., 200., 300.].map(|w| TabSize::Fixed(w).narrow_plate()), [true, true, false, false]);
     }
 
     #[test]

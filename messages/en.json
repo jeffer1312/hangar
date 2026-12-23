@@ -3367,6 +3367,8 @@
   "codex_limite_uso": "Usage: {pct}{reset}",
   "codex_plano": "Plan: {plano}",
   "ctx_uso_contexto": "Context usage",
+  "ctx_compacts_at": "Auto-compacts at ~{at} · {left} to go",
+  "ctx_compacts_soon": "Auto-compacts at ~{at}, any moment now",
   "editdiff_sem_mudanca": "no lines changed",
   "editdiff_edicao": "Edit {n}/{total}",
   "anexos_nao_carregou": "{nome} — failed to load",
