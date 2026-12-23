@@ -25,9 +25,9 @@ export function ModelChip({ model, style }: { model: Pick<ModelRef, 'provider' |
 }
 
 const styles = StyleSheet.create((theme) => ({
-  chip: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', maxWidth: '100%', minHeight: 23, paddingLeft: 6, paddingRight: theme.base.space[2],
-    borderRadius: 7, borderCurve: 'continuous' },
-  content: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, gap: 5 },
+  chip: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', maxWidth: '100%', minHeight: 23, paddingLeft: theme.base.space[1.5], paddingRight: theme.base.space[2],
+    borderRadius: theme.base.radius.sm, borderCurve: 'continuous' },
+  content: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, gap: theme.base.space[1] },
   name: { flexShrink: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   account: { flexShrink: 1, fontSize: theme.base.text.xs, opacity: 0.75 },
 }));

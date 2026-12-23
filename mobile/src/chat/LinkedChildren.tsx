@@ -114,5 +114,5 @@ const styles = StyleSheet.create(theme => ({
   openText: { ...theme.type.control, color: theme.tokens.accent.base },
   // Cinco linhas e meia: a meia linha mostra que há mais, e a faixa não toma a conversa.
   subagents: { maxHeight: 308, borderTopColor: theme.tokens.border.subtle, borderTopWidth: 1 },
-  section: { ...theme.type.caption, color: theme.tokens.text.muted, paddingHorizontal: 9, paddingTop: theme.base.space[2] },
+  section: { ...theme.type.caption, color: theme.tokens.text.muted, paddingHorizontal: theme.base.space[2], paddingTop: theme.base.space[2] },
 }));

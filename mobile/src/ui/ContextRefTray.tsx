@@ -116,8 +116,8 @@ const styles = StyleSheet.create((theme) => ({
   models: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[2] },
   // A folga em volta da etiqueta é a área de toque do X: no Android ela não passa do pai.
   model: { minHeight: 44, maxWidth: '100%', justifyContent: 'center' },
-  modelChip: { minHeight: 28, paddingRight: 36 },
-  modelRemove: { position: 'absolute', top: 0, bottom: 0, right: 0, width: 44, paddingLeft: 8, alignItems: 'center', justifyContent: 'center' },
+  modelChip: { minHeight: 28, paddingRight: theme.base.space[8] + theme.base.space[1] },
+  modelRemove: { position: 'absolute', top: 0, bottom: 0, right: 0, width: 44, paddingLeft: theme.base.space[2], alignItems: 'center', justifyContent: 'center' },
   input: {
     borderWidth: 1,
     borderRadius: theme.base.radius.sm,

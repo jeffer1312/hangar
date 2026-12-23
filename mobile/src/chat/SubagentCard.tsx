@@ -40,8 +40,8 @@ export const SubagentCard = memo(function SubagentCard({ serverId, parent, calls
 });
 
 const styles = StyleSheet.create((theme) => ({
-  box: { width: '100%', maxWidth: 860, padding: 5, borderWidth: 1, borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
-  head: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 32, paddingHorizontal: 9 },
+  box: { width: '100%', maxWidth: 860, padding: theme.base.space[1], borderWidth: 1, borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
+  head: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 32, paddingHorizontal: theme.base.space[2] },
   title: { flexShrink: 0, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   facts: { flexShrink: 1, fontSize: theme.base.text.xs },
 }));

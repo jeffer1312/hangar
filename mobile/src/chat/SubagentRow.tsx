@@ -138,7 +138,7 @@ function SubagentTime({ item: { call, row, phase }, ago, elapsed }: { item: Suba
 }
 
 const styles = StyleSheet.create((theme) => ({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 9, borderRadius: theme.base.radius.sm },
+  row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 56, paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm },
   texts: { flex: 1, minWidth: 0 },
   title: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   detail: { fontSize: theme.base.text.xs },
