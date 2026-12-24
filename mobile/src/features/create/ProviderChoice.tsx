@@ -15,8 +15,11 @@ function reason(p: Provider, motivo: string | null | undefined) {
     : motivo === 'sem_permissao' ? m.native_create_provider_execution_denied({ p: providerName(p) }) : motivo;
 }
 
+/** Por que o agente não pode ser escolhido, ou `null` quando pode. */
+export const unavailableReason = (probe: Probe | null | undefined, p: Provider) => unavailable(probe, p) ? reason(p, probe?.[p]?.motivo) : null;
+
 // O motivo de cada agente apagado continua à vista, embaixo da escolha.
-export function ProviderReasons({ probe }: { probe: Probe | null | undefined }) {
+function ProviderReasons({ probe }: { probe: Probe | null | undefined }) {
   const off = CREATE_SESSION_PROVIDERS.filter((p) => unavailable(probe, p));
   return off.length ? <View style={styles.reasons}>
     {off.map((p) => <Text key={p} style={styles.reason}>{reason(p, probe?.[p]?.motivo)}</Text>)}

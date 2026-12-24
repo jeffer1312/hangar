@@ -4,12 +4,18 @@ import { StyleSheet } from 'react-native-unistyles';
 import { COMPACT_LIMIT, COMPACT_LIMIT_KEY, compactLimitEditable, compactPoint, getConfigForServer, isOwnMachine, patchConfigForServer, type RespostaPatchConfig } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { configError } from '../config/serverConfig';
+import { StopSlider } from '../../ui/StopSlider';
 import { Slider } from '../config/Slider';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Milhares de tokens por extenso: "600 mil", "1 milhão". */
 export const tokensLabel = (thousands: number) =>
   (thousands === COMPACT_LIMIT.max ? m.compact_limit_million() : m.compact_limit_tokens({ n: String(thousands) }));
+
+/** As paradas da barra curta; um limite gravado fora delas ganha a sua. */
+const STOPS = [200, 400, 600, 800, COMPACT_LIMIT.max];
+export const compactStops = (saved: number | null): (number | null)[] =>
+  [null, ...[...new Set(saved === null ? STOPS : [...STOPS, saved])].sort((a, b) => a - b)];
 
 const limitLabel = (limit: number | null) => (limit === null ? m.compact_limit_auto() : tokensLabel(limit));
 
@@ -78,9 +84,10 @@ export function CompactLimitControl({ limit, contextK, title, disabled = false, 
 
 type Saved = { status: 'loading' } | { status: 'error'; error: string } | { status: 'ready'; limit: number | null };
 
-/** O limite do servidor da conversa, lido ao abrir. `onPick` avisa o valor mexido e ainda não salvo; `undefined` = nenhum. */
-export function CompactLimitEditor({ serverId, contextK, onPick }: {
-  serverId: string; contextK?: number | null; onPick?: (limit: number | null | undefined) => void;
+/** O limite do servidor da conversa, lido ao abrir. `onPick` avisa o valor mexido e ainda não salvo; `undefined` = nenhum.
+ *  `short`: a barra de poucas paradas, para quem já mostra ao lado o que o valor faz. */
+export function CompactLimitEditor({ serverId, contextK, onPick, short = false }: {
+  short?: boolean; serverId: string; contextK?: number | null; onPick?: (limit: number | null | undefined) => void;
 }) {
   const [saved, setSaved] = useState<Saved>({ status: 'loading' });
   const [picked, setPicked] = useState<number | null | undefined>(undefined);
@@ -104,6 +111,12 @@ export function CompactLimitEditor({ serverId, contextK, onPick }: {
       .catch((e: unknown) => { if (mine === turn.current) setSaved({ status: 'error', error: configError(e) }); });
   }, [target]);
   useEffect(() => { load(); return () => { turn.current++; }; }, [load]);
+
+  useEffect(() => {
+    if (!done || !short) return;
+    const timer = setTimeout(() => setDone(false), 900);
+    return () => clearTimeout(timer);
+  }, [done, short]);
 
   const pick = (limit: number | null) => { setPicked(limit); setDone(false); setError(''); onPick?.(limit); };
 
@@ -146,15 +159,22 @@ export function CompactLimitEditor({ serverId, contextK, onPick }: {
       .finally(() => { if (mine === turn.current) setSaving(false); });
   };
 
+  const stops = compactStops(saved.limit);
+  const action = dirty || undelivered ? (
+    <Pressable onPress={save} disabled={saving} accessibilityRole="button" accessibilityState={{ disabled: saving, busy: saving }}
+      style={({ pressed }) => [styles.save, (pressed || saving) && styles.dim]}>
+      <Text style={styles.saveText}>{saving ? m.native_server_saving() : m.native_server_save()}</Text>
+    </Pressable>
+  ) : !done ? null : short ? <View style={styles.save}><Text accessibilityLiveRegion="polite" style={styles.saveText}>{m.tags_saved()}</Text></View>
+    : <Text accessibilityLiveRegion="polite" style={styles.done}>{m.native_server_saved()}</Text>;
+
   return (
     <View>
-      <CompactLimitControl limit={limit} contextK={contextK} disabled={saving} onChange={pick}
-        action={dirty || undelivered ? (
-          <Pressable onPress={save} disabled={saving} accessibilityRole="button" accessibilityState={{ disabled: saving, busy: saving }}
-            style={({ pressed }) => [styles.save, (pressed || saving) && styles.dim]}>
-            <Text style={styles.saveText}>{saving ? m.native_server_saving() : m.native_server_save()}</Text>
-          </Pressable>
-        ) : done ? <Text accessibilityLiveRegion="polite" style={styles.done}>{m.native_server_saved()}</Text> : null} />
+      {short ? <>
+        <StopSlider unset label={m.compact_limit_at()} stops={stops.map((it) => ({ id: String(it), label: limitLabel(it) }))} index={stops.indexOf(limit)}
+          disabled={saving} onMove={(i) => onPick?.(stops[i] === saved.limit ? undefined : stops[i])} onChange={(i) => pick(stops[i])} />
+        <View style={styles.short}><Text style={[styles.end, styles.grow]}>{m.compact_limit_everywhere()}</Text>{action}</View>
+      </> : <CompactLimitControl limit={limit} contextK={contextK} disabled={saving} onChange={pick} action={action} />}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     </View>
   );
@@ -163,6 +183,8 @@ export function CompactLimitEditor({ serverId, contextK, onPick }: {
 const styles = StyleSheet.create((theme) => ({
   face: { gap: theme.base.space[1] },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[3] },
+  short: { minHeight: 44, marginTop: theme.base.space[2], flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
+  grow: { flex: 1 },
   title: { flexShrink: 1, fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   value: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   end: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.muted },

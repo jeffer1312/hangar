@@ -1,16 +1,20 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { agyUsageWindows, compactLine, composerStatus, fitComposerItems, linhaStats, settingsLabel, spacedModel, usageWindows } from './usage';
+import { agyUsageWindows, compactLine, composerStatus, fitComposerItems, settingsLabel, spacedModel, usageNumbers, usageWindows } from './usage';
 
 // O baseLocale do projeto é `en`; os rótulos esperados aqui são os de pt-BR.
 beforeAll(() => overwriteGetLocale(() => 'pt'));
 
-describe('linhaStats', () => {
-  it('monta as partes na ordem da PWA e omite o que não veio', () => {
-    expect(linhaStats({ turns: 1, steps: 3, in_tok: 1200, out_tok: 300 })).toEqual(['1 turno', '3 chamadas', '↓ 1.2K · ↑ 300 tok']);
-    expect(linhaStats({ turns: 2, steps: 1, in_tok: 0, out_tok: 0, tok_s: 41.6, cache_pct: 80 })).toContain('~42 tok/s');
-    expect(linhaStats({ turns: 2, steps: 1, in_tok: 0, out_tok: 0, cache_pct: 80 })).toContain('cache 80%');
+describe('usageNumbers', () => {
+  const base = { turns: 2, steps: 3, in_tok: 1200, out_tok: 300 };
+  it('traz só o que veio, e turnos e cache ficam fora', () => {
+    expect(usageNumbers({ ...base, cache_pct: 80 })).toEqual([{ label: 'Chamadas', value: '3' }, { label: 'Tokens ↓ / ↑', value: '1.2K / 300' }]);
+  });
+  it('junta as velocidades em uma linha e só conta ferramentas com tempo de modelo', () => {
+    const rows = Object.fromEntries(usageNumbers({ ...base, llm_ms: 61_000, tool_ms: 2_000, tok_s: 41.6, ttft_ms: 2_000 }).map((it) => [it.label, it.value]));
+    expect(rows).toMatchObject({ 'No modelo': '1m1s', 'Em ferramentas': '2s', '1ª resposta': '~2s', Velocidade: '~42 tok/s' });
+    expect(usageNumbers({ ...base, tool_ms: 2_000 }).map((it) => it.label)).not.toContain('Em ferramentas');
   });
 });
 

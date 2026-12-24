@@ -142,7 +142,16 @@ const toggle = (container: HTMLElement) => fastButton(container) && checked(cont
   ? speedButton(container, 'native_ctl_speed_normal') : fastButton(container);
 
 const radios = (container: HTMLElement) => [...container.querySelectorAll('[role="radio"]')].map(row => row.textContent!);
-const levels = (container: HTMLElement) => radios(container).filter(text => text.startsWith('reasoning_level_'));
+// A barra anda uma parada por vez, como o leitor de tela a move.
+const reasoning = (container: HTMLElement) => container.querySelector<HTMLElement>('[role="adjustable"][aria-label="native_new_chat_reasoning"]');
+async function setReasoning(container: HTMLElement, label: string) {
+  for (const key of ['ArrowRight', 'ArrowLeft']) {
+    for (let i = 0; i < 8 && reasoning(container)!.getAttribute('aria-valuetext') !== label; i++) {
+      await act(async () => reasoning(container)!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+    }
+  }
+  expect(reasoning(container)!.getAttribute('aria-valuetext')).toBe(label);
+}
 
 it('mostra as três abas e a lista inteira de modelos, sem passar por um resumo', async () => {
   const catalog = codex();
@@ -157,16 +166,15 @@ it('mostra as três abas e a lista inteira de modelos, sem passar por um resumo'
   expect(fastButton(container)).toBeNull();
 });
 
-it('raciocínio fica no pé do seletor e troca com um toque', async () => {
+it('raciocínio fica no pé do seletor e troca pela barra', async () => {
   const catalog = codex();
   catalog.models[0].efforts = [{ value: 'low', description: null }, { value: 'high', description: null }];
   api.codex.mockResolvedValue(catalog);
   api.modelWrite.mockResolvedValue({ ok: true });
   const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
-  expect(levels(container)).toEqual(['reasoning_level_low', 'reasoning_level_high']);
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="reasoning_level_low"]')!.click());
+  expect(reasoning(container)!.getAttribute('aria-valuetext')).toBe('reasoning_level_high');
+  await setReasoning(container, 'reasoning_level_low');
   expect(api.modelWrite).toHaveBeenCalledExactlyOnceWith('sess', 'gpt-current', 'low', state.servers[0]);
-  expect(container.querySelector('[aria-label="reasoning_level_low"]')?.getAttribute('aria-checked')).toBe('true');
 });
 
 it.each([
@@ -239,8 +247,8 @@ it('layout A mantém Codex aberto e relê os níveis depois de trocar modelo', a
   const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Next"]')!.click());
   expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
-  expect(levels(container)).toEqual(['reasoning_level_medium', 'reasoning_level_max']);
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="reasoning_level_max"]')!.click());
+  expect(reasoning(container)!.getAttribute('aria-valuetext')).toBe('reasoning_level_medium');
+  await setReasoning(container, 'reasoning_level_max');
   expect(api.modelWrite.mock.calls).toEqual([
     ['sess', 'gpt-next', 'medium', state.servers[0]],
     ['sess', 'gpt-next', 'max', state.servers[0]],
@@ -254,16 +262,11 @@ it('layout A agrupa modo Fast e aprovação na aba Sessão', async () => {
   api.modeWrite.mockResolvedValue({ mode: 'plan' });
   const { container } = await mount('codex', 'a', { which: 'account', n: 1 });
   expect(fastButton(container)).not.toBeNull();
-  const mode =container.querySelector<HTMLButtonElement>('[aria-label="native_ctl_mode_title"]');
-  expect(mode).not.toBeNull();
-  expect(container.querySelector('[aria-label="composer_codex_approval"]')).not.toBeNull();
-  await act(async () => mode!.click());
+  expect(container.textContent).toContain('native_codex_permission_probe_hint');
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="chat_mode_plan"]')!.click());
   expect(api.modeWrite).toHaveBeenCalledExactlyOnceWith('sess', 'plan', state.servers[0]);
   expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
   expect(fastButton(container)).not.toBeNull();
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="composer_codex_approval"]')!.click());
-  expect(container.textContent).toContain('native_codex_permission_probe_hint');
 });
 
 it('layout A fecha para a confirmação Claude sem pintar o modelo como aplicado', async () => {
@@ -319,18 +322,18 @@ it('layout A acompanha o modelo informado pelo SSE enquanto a folha está aberta
 it('layout A explica quando o modelo não oferece níveis de raciocínio', async () => {
   const { container } = await mount('codex', 'a', { which: 'effort', n: 1 });
   expect(container.textContent).toContain('native_picker_no_reasoning');
-  expect(levels(container)).toEqual([]);
+  expect(reasoning(container)).toBeNull();
 });
 
 it('troca os níveis pelo aviso quando o modelo deixa de oferecer raciocínio', async () => {
   state.statusLine = '🤖 Opus5.5 (high)';
   api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'opus', name: 'Opus 5.5' }, { id: 'haiku', name: 'Haiku 4.5' }] });
   const { container, refresh } = await mount('claude', 'a', { which: 'effort', n: 1 });
-  expect(levels(container)).not.toEqual([]);
+  expect(reasoning(container)).not.toBeNull();
   state.statusLine = '🤖 Haiku4.5';
   await refresh();
   expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
-  expect(levels(container)).toEqual([]);
+  expect(reasoning(container)).toBeNull();
   expect(container.textContent).toContain('native_picker_no_reasoning');
 });
 
@@ -339,7 +342,7 @@ it('layout A esconde raciocínio do Haiku informado pela lista antes da statusli
   api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'haiku', name: 'Haiku 4.5' }] });
   const { container } = await mount('claude', 'a', { which: 'model', n: 1 });
   expect(container.querySelector('[aria-label="Haiku 4.5"]')).not.toBeNull();
-  expect(levels(container)).toEqual([]);
+  expect(reasoning(container)).toBeNull();
   expect(container.textContent).toContain('native_picker_no_reasoning');
 });
 
@@ -439,7 +442,6 @@ describe('Conta atual na folha de ajustes real', () => {
       { name: 'sess', serverId: 'a', state: 'idle', provider: provider as SessionInfo['provider'], ...account },
     ];
     const { container } = await mount(provider);
-    expect(container.textContent).toContain('cota_conta_ativa');
     expect(container.textContent).toContain(label);
     expect(container.textContent).not.toContain('active-account');
     expect(container.textContent).not.toContain('other-session');
@@ -511,7 +513,7 @@ describe('Troca de conta na folha de ajustes real', () => {
     expect(api.transfer).not.toHaveBeenCalled();
     expect(api.modelWrite).not.toHaveBeenCalled();
     expect(container.textContent).toContain(m.mobile_picker_handoff_account({ account: 'Free' }));
-    await act(async () => action('reasoning_level_high')!.click());
+    await setReasoning(container, 'reasoning_level_high');
     await act(async () => action(go)!.click());
     expect(api.transfer).toHaveBeenCalledExactlyOnceWith('sess', { credential_id: 'claude:/b', source_life: source.lifecycle_id,
       source_jsonl: source.jsonl, model: 'opus', effort: 'high', when_idle: true }, state.servers[0]);
@@ -923,9 +925,6 @@ it('Kimi mostra seus três modos e aplica a permissão na máquina da conversa',
   api.modeWrite.mockResolvedValue({ mode: 'yolo', current: 'yolo' });
   state.rows[0] = { ...state.rows[0], provider: 'kimi' };
   const { container } = await mount('kimi', 'a', { which: 'mode', n: 1 });
-  const modeLink = Array.from(container.querySelectorAll('button')).find((button) => button.textContent?.includes('native_ctl_mode_title'));
-  expect(modeLink).toBeDefined();
-  await act(async () => modeLink!.click());
   expect(container.textContent).toContain('native_kimi_mode_manual');
   expect(container.textContent).toContain('native_kimi_mode_yolo');
   expect(container.textContent).toContain('native_kimi_mode_auto');
@@ -943,9 +942,8 @@ it('Kimi descarta uma recuperação antiga depois de outra troca de permissão',
   state.rows[0] = { ...state.rows[0], provider: 'kimi' };
   const { container } = await mount('kimi', 'a', { which: 'mode', n: 1 });
   const button = (label: string) => Array.from(container.querySelectorAll('button')).find((row) => row.textContent?.includes(label));
-  await act(async () => button('native_ctl_mode_title')!.click());
   await act(async () => button('native_kimi_mode_yolo')!.click());
   await act(async () => button('native_kimi_mode_auto')!.click());
   await act(async () => recovery.resolve({ current: 'yolo', modes: ['manual', 'yolo', 'auto'], sondavel: false }));
-  expect(button('native_ctl_mode_title')?.textContent).toContain('native_kimi_mode_auto');
+  expect(button('native_kimi_mode_auto')?.getAttribute('aria-checked')).toBe('true');
 });

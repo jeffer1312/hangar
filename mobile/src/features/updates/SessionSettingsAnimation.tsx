@@ -35,7 +35,7 @@ export function SessionSettingsAnimation({ width }: { width: number }) {
     <View style={[styles.surface, { width: WIDTH, height: HEIGHT, transform: [{ scale }] }]}>
       <SessionSettingsFrame height={HEIGHT} tab="model" onClose={noop}>
         <ModelPicker tabs={TABS} tab={codex ? 'codex' : 'claude'} onTab={noop} rows={picked ? CODEX : CLAUDE} onPick={noop} avoidKeyboard={false}
-          footer={<EffortSection model={picked ? 'GPT-6.2-Sol' : 'Opus'} effort={{ select: async () => {},
+          footer={<EffortSection effort={{ select: async () => {},
             items: ['low', 'medium', 'high'].map((label) => ({ label, selected: label === (t >= STEPS[2] ? 'high' : 'medium') })) }} />} />
       </SessionSettingsFrame>
     </View>

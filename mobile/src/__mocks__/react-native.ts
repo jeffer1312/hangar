@@ -2,6 +2,7 @@ import * as React from 'react';
 
 function domProps(props: any) {
   const { style, accessibilityRole, accessibilityLabel, accessibilityHint, accessibilityState, numberOfLines, onPress, ...rest } = props;
+  const { onAccessibilityAction } = rest;
   // O `Pressable` aceita estilo em função do estado: o teste vê o de repouso.
   const raw = typeof style === 'function' ? style({ pressed: false }) : style;
   const normalizedStyle = Array.isArray(raw) ? Object.assign({}, ...raw.flat(Infinity).filter(Boolean)) : raw;
@@ -19,6 +20,11 @@ function domProps(props: any) {
     // O valor falado do controle: é onde fica o que o desenho mostra só como ícone.
     ...(props.accessibilityValue?.text ? { 'aria-valuetext': props.accessibilityValue.text } : {}),
     ...(onPress ? { onClick: onPress } : {}),
+    // O controle ajustável (`adjustable`) recebe do leitor de tela um passo por vez: no teste, as setas.
+    ...(onAccessibilityAction ? { onKeyDown: (e: any) => {
+      const actionName = e.key === 'ArrowRight' ? 'increment' : e.key === 'ArrowLeft' ? 'decrement' : null;
+      if (actionName) onAccessibilityAction({ nativeEvent: { actionName } });
+    } } : {}),
   };
 }
 

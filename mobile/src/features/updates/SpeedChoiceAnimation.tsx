@@ -39,7 +39,7 @@ export function SpeedChoiceAnimation({ width }: { width: number }) {
   const tier = SPEED_TIERS[t >= ULTRA ? 2 : t >= FAST ? 1 : 0];
   return (
     <View ref={stage} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.stage, { width }]}>
-      <FastControl comfortable fast={{ tier, available: true, ultrafast: true, choose: async () => {} }} />
+      <FastControl fast={{ tier, available: true, ultrafast: true, choose: async () => {} }} />
       <Text style={[styles.model, { color: c.text }]}>
         {MODEL}{tier === 'default' ? '' : <Text style={{ color: c.muted }}>{` · ${speedLabel(tier)}`}</Text>}
       </Text>

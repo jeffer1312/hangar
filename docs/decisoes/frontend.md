@@ -2704,9 +2704,22 @@ Decisão:
 - **OpenCode na barra.** Só aparece quando `/api/agent-models` diz que a máquina o tem, e recebe a conversa por `opencode:default`.
   Essa rota é a mesma do `@` e lê o catálogo dele ao abrir o seletor, porque a busca e os favoritos juntam todos os agentes; no
   computador a leitura espera a aba do OpenCode.
+- **O pé da conversa nova é curto.** A primeira versão publicada fugiu da proposta aprovada: provedor do Claude e motivo de cada agente
+  ausente em cima da lista, raciocínio em duas linhas, duas caixas de padrão e "Mais opções" em linha própria. Sobravam menos de duas
+  linhas de modelo. Provedores do Claude têm aba própria; o motivo só aparece na aba do agente ausente; "Em todas as minhas máquinas"
+  fica em "Mais opções", mas a falha dela aparece no pé.
+- **Raciocínio é uma barra com paradas** (`ui/StopSlider.tsx`), a mesma na conversa nova e na aberta. Os pontos dizem onde ela para, o
+  cérebro da bolinha enche com o nível e cada nível tem a sua comemoração, da menor à maior; a força sai da posição, então o último
+  nível é sempre o mais forte, com três ou com seis. A escolha só sobe ao soltar, e a bolinha volta se a gravação falhar. Só o arraste de
+  lado é da barra: rolar a tela por cima dela não troca nada. Na conversa nova a primeira parada é "Padrão"; no Codex e no OpenCode ela
+  mostra os níveis do modelo padrão, e escolher um fixa esse modelo. A folha nativa fica fora da raiz de gestos do app: a barra traz a própria `GestureHandlerRootView`.
+- **Permissão fora de "Mais opções".** Na conversa nova é um bloco no pé, que abre uma página da mesma folha com o que cada modo faz;
+  na aberta os modos ficam direto na aba Sessão. A velocidade foi para "Mais opções" na conversa nova. As frases são só dos modos do Claude: em outro agente o mesmo nome pode agir diferente.
+- **Uso.** O contexto vem primeiro, com o que ele quer dizer, e os números raros ficam atrás de "Ver tudo". O limite de compactação usa
+  ali uma barra de seis paradas; a de passo fino continua nos ajustes do servidor e no aviso de conversa compactada.
 - **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.
 - **Pendente:** o formulário de Nova sessão segue com a lista anterior (`OpenCodeModelList`).
-- **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto e o TalkBack.
+- **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto, o TalkBack e o arraste da barra dentro do pé que rola.
 
 ## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
 

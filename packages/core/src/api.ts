@@ -1747,8 +1747,9 @@ export async function modelOptions(
 
 // `account`: a conta Codex, ou no Antigravity o id de `/api/antigravity-contas` (`default` ou o nome da pasta).
 function modelOptionsPath(provider: string, engine?: string | null, configDir?: string | null, account?: string | null,
-  engineAccount?: string | null): string {
+  engineAccount?: string | null, refresh = false): string {
   const q = new URLSearchParams({ provider });
+  if (refresh) q.set('refresh', '1');
   if (engine) q.set('engine', engine);
   if (configDir) q.set('config_dir', configDir);
   if (provider === 'codex' && account) q.set('codex_account', account);
@@ -1759,10 +1760,10 @@ function modelOptionsPath(provider: string, engine?: string | null, configDir?: 
 }
 
 export function modelOptionsForServer(server: Server, provider: string, engine?: string | null,
-  configDir?: string | null, account?: string | null, signal?: AbortSignal, engineAccount?: string | null): ReturnType<typeof modelOptions> {
+  configDir?: string | null, account?: string | null, signal?: AbortSignal, engineAccount?: string | null, refresh = false): ReturnType<typeof modelOptions> {
   // O `agy models` da conta demora a desistir no servidor; o OpenCode pode precisar subir o serviço dele antes.
-  const timeout = provider === 'opencode' ? 60_000 : provider === 'antigravity' ? 30_000 : 8000;
-  return apiFetchForServer(server, modelOptionsPath(provider, engine, configDir, account, engineAccount), { signal: comTeto(signal, timeout) }, timeout);
+  const timeout = provider === 'opencode' ? 60_000 : provider === 'antigravity' || refresh ? 30_000 : 8000;
+  return apiFetchForServer(server, modelOptionsPath(provider, engine, configDir, account, engineAccount, refresh), { signal: comTeto(signal, timeout) }, timeout);
 }
 
 export interface ClaudeProviderTarget {
