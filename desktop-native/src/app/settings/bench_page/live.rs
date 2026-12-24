@@ -2,8 +2,9 @@
 //! Parar com confirmação. Quem não conseguiu iniciar aparece com "Tentar de novo" e "Seguir sem ele". A interrompida
 //! mostra o motivo e o Continuar, também com confirmação.
 use super::*;
+use super::duel::{ask_title, asks_count};
 use super::new_run::span;
-use super::result::{AGENT_WIDTH, Agent, Agents, POOR, all_cases, bench_card, fill, pct, points, table_width, task_cell, task_head, tasks, usd, when_at};
+use super::result::{AGENT_WIDTH, Agent, Agents, POOR, all_cases, bench_card, cost_text, fill, pct, points, table_width, task_cell, task_head, tasks, usd, when_at};
 use super::runs::ready;
 use crate::api::bench::{Exec, ExecState, Paused, RunDetail, RunState, RunSummary};
 
@@ -29,11 +30,8 @@ pub(super) fn time_left(run: &RunSummary, detail: &RunDetail, now: f64) -> Optio
     Some((queued * mean + working) / run.running.len() as f64)
 }
 
-/// O gasto até aqui; com parte sem preço conhecido, o que se sabe é um mínimo.
-fn spent_text(run: &RunSummary) -> String {
-    let known = usd(run.cost_usd);
-    if run.cost_partial { fill("bench_cost_at_least", &[("valor", &known)]) } else { known }
-}
+/// O gasto até aqui.
+fn spent_text(run: &RunSummary) -> String { cost_text(run.cost_usd, run.cost_partial) }
 
 /// O motivo como o servidor manda ("o programa não abriu"), em frase.
 pub(super) fn paused_reason(paused: &Paused) -> String {
@@ -117,18 +115,24 @@ impl Hangar {
         let page = &self.settings_ui.bench;
         let busy = page.action.loading;
         let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
-        let id = run.run_id.clone();
+        let (id, duel) = (run.run_id.clone(), run.is_duel());
         let stopping = run.state == RunState::Stopping;
         let stop = Button::new("bench-stop").danger().outline().icon(IconName::CircleStop).label(tr(if stopping { "bench_live_stopping_button" } else { "bench_stop" })).disabled(busy || stopping)
-            .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(id.clone(), window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(id.clone(), duel, window, cx)));
         let title = agents.0.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(" × ");
-        let meta = [run.suite_name.clone(), tasks(run.cases), tr("bench_live_started").replace("{quando}", &when_at(run.created_ts))].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        // No duelo as páginas são às cegas e sem gasto nem prazo na tela: quem decide é o voto.
+        let (suite, amount) = if duel { (String::new(), asks_count(run.cases as usize)) } else { (run.suite_name.clone(), tasks(run.cases)) };
+        let meta = [suite, amount, tr("bench_live_started").replace("{quando}", &when_at(run.created_ts))].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
         let left = detail.filter(|_| !stopping).and_then(|d| time_left(run, d, now)).map(|s| fill("bench_live_left", &[("tempo", &span(s))]));
         let spent = match run.estimate_usd.filter(|estimate| *estimate >= 0.005) {
             Some(estimate) => fill("bench_live_spent_of", &[("gasto", &spent_text(run)), ("previsto", &usd(estimate))]),
             None => fill("bench_live_spent", &[("gasto", &spent_text(run))]),
         };
-        let more = left.into_iter().chain([spent]).map(|part| format!(" · {part}")).collect::<String>();
+        let more = if duel { String::new() } else { left.into_iter().chain([spent]).map(|part| format!(" · {part}")).collect::<String>() };
+        let pages = fill("bench_duel_pages_ready", &[("n", &run.done.to_string()), ("total", &run.total.to_string())]);
+        let (made, aria) = if duel { (pages.clone(), pages) } else {
+            (ready(run.done, run.total), tr("bench_pill_aria").replace("{feitas}", &run.done.to_string()).replace("{total}", &run.total.to_string()))
+        };
         let progress = if run.total == 0 { 0. } else { run.done as f32 * 100. / run.total as f32 };
         let head = div().flex().flex_col().gap(px(18.))
             .child(div().flex().items_start().gap(px(16.))
@@ -139,11 +143,11 @@ impl Hangar {
             .child(div().flex().flex_col().gap(px(9.))
                 .child(div().flex().flex_wrap().items_center().gap_x(px(12.)).text_size(px(13.)).text_color(theme::muted())
                     .child(div().flex_1().min_w(px(460.)).flex().flex_wrap()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).text_color(theme::text()).child(ready(run.done, run.total)))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).text_color(theme::text()).child(made))
                         .child(div().whitespace_normal().child(more)))
                     .child(div().child(tr("bench_live_note"))))
                 .child(gpui_kit::component::progress::Progress::new("bench-live-progress").value(progress).color(theme::accent())
-                    .accessibility_label(tr("bench_pill_aria").replace("{feitas}", &run.done.to_string()).replace("{total}", &run.total.to_string()))));
+                    .accessibility_label(aria)));
         let cards = agents.0.iter().filter(|agent| !run.dropped.contains(&agent.id)).enumerate().map(|(ix, agent)| self.bench_live_card(ix, server, run, detail, agent, now, cx)).collect::<Vec<_>>();
         div().flex().flex_col().gap(px(24.)).child(head)
             .children(run.error.clone().map(|e| settings_alert_banner(theme::Alert::Danger, e)))
@@ -170,7 +174,7 @@ impl Hangar {
                 .child(chrome::small_icon(IconName::TriangleAlert, 18., color))
                 .child(div().flex_1().min_w(px(260.)).flex().flex_col().gap(px(3.))
                     .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_paused_title").replace("{nome}", &agents.name(&paused.competitor))))
-                    .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(format!("{} {}", paused_reason(paused), tr("bench_paused_note")))))
+                    .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(format!("{} {}", paused_reason(paused), tr(if run.is_duel() { "bench_duel_paused_note" } else { "bench_paused_note" })))))
                 .when(others, |el| el.child(button("drop", false, cx)))
                 // Parada pelo teto, só o Continuar com teto novo a faz andar.
                 .when(!run.capped, |el| el.child(button("retry", true, cx)))
@@ -182,8 +186,10 @@ impl Hangar {
         let paused = run.paused.iter().any(|p| p.competitor == agent.id);
         let working = run.running.iter().find(|r| r.competitor == agent.id);
         let waiting = detail.is_none_or(|d| d.execs.iter().any(|e| e.competitor == agent.id && e.state == ExecState::Queue));
+        let duel = run.is_duel();
         let sub = match working {
             _ if paused => tr("bench_live_paused"),
+            Some(r) if duel => ask_title(&r.case, detail.and_then(|d| d.cases.iter().find(|info| info.case == r.case)).map_or("", |info| info.title.as_str())),
             Some(r) => format!("{} · {}", r.case, tr("bench_live_since").replace("{tempo}", &elapsed(now - r.since_ts.unwrap_or(now)))),
             None if waiting => tr("bench_live_waiting"),
             None => tr("bench_live_finished"),
@@ -192,12 +198,15 @@ impl Hangar {
         let said = session.and_then(|name| self.settings_ui.bench.session(server, name)).and_then(|s| s.last_reply.as_deref()).map(str::trim).filter(|text| !text.is_empty());
         let (label, text) = match (paused, working, said) {
             (true, ..) => (tr("bench_live_not_started"), tr("bench_live_paused_hint")),
+            // O que o agente escreve contaria de quem é cada página antes do voto.
+            (_, Some(_), _) if duel => (tr("bench_live_now"), tr("bench_duel_live_working")),
+            (_, None, _) if duel => (tr("bench_live_now"), tr(if waiting { "bench_duel_live_waiting" } else { "bench_duel_live_finished" })),
             (_, Some(_), Some(said)) => (tr("bench_live_last"), said.split_whitespace().collect::<Vec<_>>().join(" ")),
             (_, Some(_), None) => (tr("bench_live_now"), tr(if session.is_some() { "bench_live_reading" } else { "bench_live_preparing" })),
             _ => (tr("bench_live_now"), tr(if waiting { "bench_live_waiting_hint" } else { "bench_live_finished_hint" })),
         };
         let who = agent.id.clone();
-        let open = (paused || working.is_some()).then(|| Button::new(SharedString::from(format!("bench-live-chat-{ix}"))).outline()
+        let open = (!duel && (paused || working.is_some())).then(|| Button::new(SharedString::from(format!("bench-live-chat-{ix}"))).outline()
             .when(!paused, |b| b.icon(IconName::MessageCircle)).label(tr(if paused { "bench_live_see_error" } else { "bench_live_follow" })).disabled(!paused && session.is_none())
             .on_click(cx.listener(move |this, _, _, cx| this.open_bench_chat(who.clone(), cx))));
         div().flex_1().min_w(px(270.)).flex().flex_col().gap(px(12.)).p(px(16.)).rounded(px(14.)).border_1().border_color(theme::settings_card_border()).bg(theme::settings_card())
@@ -219,7 +228,7 @@ impl Hangar {
         let busy = page.action.loading;
         let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
         let cap_error = page.cap_error.clone().filter(|_| cap.is_some());
-        let (id, spent) = (run.run_id.clone(), run.cost_usd);
+        let (id, duel, spent) = (run.run_id.clone(), run.is_duel(), run.cost_usd);
         let typed = cap.clone();
         // O teto é lido no clique: digitar no campo não redesenha a página.
         let resume = Button::new("bench-continue").primary().icon(IconName::Play).label(tr("bench_continue")).disabled(busy)
@@ -230,10 +239,10 @@ impl Hangar {
                 }
                 max => {
                     this.settings_ui.bench.cap_error = None;
-                    this.ask_bench_continue(id.clone(), max.and_then(Result::ok), window, cx);
+                    this.ask_bench_continue(id.clone(), duel, max.and_then(Result::ok), window, cx);
                 }
             }));
-        let reason = run.error.clone().unwrap_or_else(|| tr(if run.paused.is_empty() { "bench_interrupted_note" } else { "bench_interrupted_paused" }));
+        let reason = run.error.clone().unwrap_or_else(|| tr(match run.paused.is_empty() { true if duel => "bench_duel_halted_note", true => "bench_interrupted_note", false => "bench_interrupted_paused" }));
         let paused = self.bench_paused_alerts(run, agents, cx);
         let field = cap.map(|input| div().flex().flex_col().gap(px(6.))
             .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal()
@@ -242,7 +251,7 @@ impl Hangar {
             .children(cap_error.map(|e| div().text_size(px(12.)).text_color(theme::danger_text()).child(e))));
         bench_card().p(px(20.)).gap(px(12.))
             .child(settings_alert_banner(theme::Alert::Warning, div().flex().flex_col().gap(px(4.)).whitespace_normal()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("bench_interrupted_title")))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(tr(if duel { "bench_duel_halted" } else { "bench_interrupted_title" })))
                 .child(reason)))
             .children(paused)
             .children(field)
@@ -269,8 +278,9 @@ impl Hangar {
         input
     }
 
-    fn bench_live_tasks(&self, run: &RunSummary, detail: Option<&RunDetail>, agents: &Agents, now: f64, cx: &mut Context<Self>) -> Div {
-        let part = div().flex().flex_col().gap(px(12.)).child(section(tr("bench_tab_cases"), Some(tr("bench_live_tasks_sub"))));
+    pub(super) fn bench_live_tasks(&self, run: &RunSummary, detail: Option<&RunDetail>, agents: &Agents, now: f64, cx: &mut Context<Self>) -> Div {
+        let duel = run.is_duel();
+        let part = div().flex().flex_col().gap(px(12.)).child(if duel { section(tr("bench_duel_asks"), None) } else { section(tr("bench_tab_cases"), Some(tr("bench_live_tasks_sub"))) });
         let Some(detail) = detail else {
             let run = &self.settings_ui.bench.run;
             let text = match &run.value { Some(Err(error)) if !run.loading => error.clone(), _ => tr("loading") };
@@ -284,20 +294,21 @@ impl Hangar {
             let (icon, text, color) = match state {
                 Cell::Queue => (None, tr("bench_cell_queue"), theme::faint()),
                 Cell::NotStarted => (None, tr("bench_cell_not_started"), theme::danger_text()),
-                Cell::Working(since) => (Some(chrome::Spinner::new(SharedString::from(key), IconName::LoaderCircle, px(13.), theme::muted()).into_any_element()), elapsed(now - since), theme::text()),
+                Cell::Working(since) => (Some(chrome::Spinner::new(SharedString::from(key), IconName::LoaderCircle, px(13.), theme::muted()).into_any_element()), if duel { tr("bench_duel_cell_working") } else { elapsed(now - since) }, theme::text()),
                 Cell::Ready(Some(grade)) if *grade < POOR => (None, pct(*grade), theme::danger_text()),
                 Cell::Ready(Some(grade)) => (Some(chrome::small_icon(IconName::Check, 14., theme::success_text()).into_any_element()), pct(*grade), theme::success_text()),
+                Cell::Ready(None) if duel => (Some(chrome::small_icon(IconName::Check, 14., theme::muted()).into_any_element()), tr("bench_duel_cell_ready"), theme::muted()),
                 Cell::Ready(None) => (None, tr("bench_cell_no_grade"), theme::muted()),
-                Cell::Dropped => (None, tr("bench_cell_ungraded"), theme::warning_text()),
+                Cell::Dropped => (None, tr(if duel { "bench_duel_cell_failed" } else { "bench_cell_ungraded" }), theme::warning_text()),
                 Cell::Missing => (None, "—".to_owned(), theme::faint()),
             };
             div().w(px(AGENT_WIDTH)).flex_shrink_0().flex().items_center().gap(px(7.)).text_size(px(14.)).text_color(color).children(icon).child(text)
         };
         let row = |info: &crate::api::bench::CaseInfo, cells: &[Cell]| div().flex().items_center().gap(px(8.)).px(px(16.)).py(px(12.)).border_t_1().border_color(theme::border())
-            .child(task_cell(&info.title, &info.case, info.category.as_deref()))
+            .child(if duel { task_cell(&ask_title(&info.case, &info.title), "", None) } else { task_cell(&info.title, &info.case, info.category.as_deref()) })
             .children(cells.iter().enumerate().map(|(col, state)| draw(format!("bench-cell-{}-{col}", info.case), state)));
         let open = self.settings_ui.bench.waiting_open;
-        let fold = (!waiting.is_empty()).then(|| fold_row("bench-waiting", tr("bench_live_queue").replace("{tasks}", &tasks(waiting.len() as u32)), None, open)
+        let fold = (!waiting.is_empty()).then(|| fold_row("bench-waiting", tr("bench_live_queue").replace("{tasks}", &if duel { asks_count(waiting.len()) } else { tasks(waiting.len() as u32) }), None, open)
             .px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
             .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.waiting_open = !this.settings_ui.bench.waiting_open; cx.notify(); })));
         part.child(bench_card().overflow_hidden().child(div().id("bench-live-tasks").overflow_x_scroll().child(div().min_w(table_width(agents)).flex().flex_col()

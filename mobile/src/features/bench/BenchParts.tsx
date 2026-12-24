@@ -1,7 +1,10 @@
 import type { ReactNode } from 'react';
 import { Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { benchCompetitorName, benchEffort, benchLiveText, benchRunLine, benchTasks, benchWhen, type BenchCompetitor, type BenchExec, type BenchRunSummary } from '@hangar/core';
+import {
+  benchCompetitorName, benchDuelAsks, benchDuelPagesReady, benchEffort, benchLiveText, benchRunActive, benchRunLine, benchTasks, benchWhen,
+  type BenchCompetitor, type BenchDuelSummary, type BenchExec, type BenchRunSummary,
+} from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { SectionCard } from '../config/SectionCard';
 import { useSettingsColors, withAlpha } from '../config/colors';
@@ -30,6 +33,20 @@ export function RunRow({ run, resolvable = false, onPress }: { run: BenchRunSumm
   const result = interrupted ?? (line ? [line.title, line.detail].filter(Boolean).join(' · ') : '');
   return <MachineRow title={names(run) || run.suite_name} value={benchWhen(run.created_ts)}
     description={[result, `${run.suite_name} · ${benchTasks(run.cases)}`].filter(Boolean).join('\n')} onPress={onPress} />;
+}
+
+/** Um duelo: os pedidos e em que pé está, sem dizer quem fez cada página. `stopped`: o motivo de ele ter parado no meio. */
+export function DuelRow({ duel, stopped, onPress }: { duel: BenchDuelSummary; stopped?: BenchRunSummary; onPress: () => void }) {
+  const votes = m.native_bench_duel_votes_done({ n: String(duel.voted), total: String(duel.total) });
+  const pages = benchDuelPagesReady(duel.pages_done, duel.pages_total);
+  const state = duel.stage === 'voting' ? `${m.native_bench_duel_votes_left()} · ${votes}`
+    : duel.stage === 'counted' ? (duel.total ? m.native_bench_duel_votes_in() : m.bench_mobile_duel_no_matches())
+    : duel.stage === 'revealed' ? m.bench_mobile_duel_revealed()
+    : benchRunActive(duel.phase) || duel.phase === 'done' ? pages
+    : [`${duel.phase === 'stopped' ? m.bench_mobile_stopped() : m.bench_mobile_interrupted()} · ${pages}`,
+      ...(stopped?.paused.map((p) => m.bench_mobile_paused_title({ nome: benchCompetitorName(stopped, p.competitor) })) ?? []),
+      stopped?.error ?? '', stopped?.paused.length ? '' : m.bench_mobile_continue_desktop()].filter(Boolean).join('\n');
+  return <MachineRow title={duel.asks.join(', ') || m.native_bench_tab_duel()} value={benchWhen(duel.created_ts)} description={state} onPress={onPress} />;
 }
 
 /** O agente no alto do cartão dele: marca, nome e uma linha apagada. */
@@ -65,16 +82,17 @@ export function LiveCard({ run, execs = NO_EXECS, footer }: { run: BenchRunSumma
   const now = useNow(running, 30000);
   const live = benchLiveText(run, execs, now / 1000);
   const tone = running ? c.accentText : theme.tokens.status.warning;
+  const numbers = [live.left, live.spent].filter(Boolean).join(' · ');
   return <SectionCard>
     <View style={styles.live}>
       <View style={styles.liveHead}>
         <Text style={[styles.strong, { color: c.text }]}>{names(run) || run.suite_name}</Text>
         <Text style={[styles.pill, { color: tone, borderColor: withAlpha(tone, 0.5) }]}>{running ? m.bench_mobile_running() : m.bench_mobile_stopping()}</Text>
       </View>
-      <Text style={[styles.small, { color: c.muted }]}>{[run.suite_name, benchTasks(run.cases), m.bench_mobile_started({ quando: benchWhen(run.created_ts) })].join(' · ')}</Text>
+      <Text style={[styles.small, { color: c.muted }]}>{[...(run.kind === 'duel' ? [m.native_bench_tab_duel(), benchDuelAsks(run.cases)] : [run.suite_name, benchTasks(run.cases)]), m.bench_mobile_started({ quando: benchWhen(run.created_ts) })].join(' · ')}</Text>
       <Track value={live.progress} color={tone} label={live.ready} max={live.total} now={live.done} />
       <Text style={[styles.strong, { color: c.text }]}>{live.ready}</Text>
-      <Text style={[styles.small, { color: c.muted }]}>{[live.left, live.spent].filter(Boolean).join(' · ')}</Text>
+      {numbers ? <Text style={[styles.small, { color: c.muted }]}>{numbers}</Text> : null}
       {live.failed ? <Text style={[styles.small, { color: theme.tokens.status.warning }]}>{live.failed}</Text> : null}
       {run.error ? <Text selectable style={[styles.small, { color: theme.tokens.status.error }]}>{run.error}</Text> : null}
       {running ? <Text style={[styles.small, { color: c.faint }]}>{m.bench_mobile_note()}</Text> : null}

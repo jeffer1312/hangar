@@ -368,3 +368,121 @@ cada tentativa que abriu sessão e não chegou ao registro: lido do transcript d
   competidor no caso (ou do mesmo modelo) mais o preparo e a nota medidos nos eventos (`copy_ready` até `recorded`,
   menos o agente), dividido pelo paralelismo; e estima a semana de cada conta pelos pontos por US$ que
   `quota.start`/`quota.end` mediram nas rodadas anteriores dela (sem rodada assim, nulo).
+
+## Duelo de layout (`/api/bench/duels`)
+
+Quatro agentes criam a mesma página do zero e o dono vota em duplas, sem saber quem fez cada uma. O duelo **é uma
+rodada**: usa a mesma fila, pausa, Parar, Continuar e retomada na subida, e vale uma por vez, de qualquer tipo. Não tem
+suíte nem nota: não entra em `overview.runs`, em placar, em veredito nem em estimativa, e não tem teto em US$. Código em
+`crates/hangar-bench/src/duel/`.
+
+### Pedidos e página
+
+- `asks.rs` guarda os pedidos prontos (`duel-pricing`, `duel-sales`, `duel-signup`, `duel-festival`, `duel-booking`,
+  `duel-delivery`) e o `duel-own`, escrito pela pessoa (até `own_max_chars`, 4000). O agente recebe um texto comum (um
+  `index.html` só na raiz, sem internet, 390 px e 1280 px, sem citar quem a fez) e depois o pedido. O prazo é de 30 min.
+- Cada pedido vira um caso com o id dele, e a execução é `<pedido>__<competidor>`, uma por par, quatro em paralelo. O
+  ambiente é `clean` quando os quatro o aceitam; senão, `user` para os quatro.
+- A cópia nasce vazia: só o repositório novo com o commit base.
+- A página vale também de quem parou no meio (`timeout`, `asked`, `agent_error`, `account_limit`). Ela é copiada para
+  `exec/<exec>/page.html` depois de a sessão fechar: arquivo comum (atalho e pasta não servem), até 5 MiB, em UTF-8 e
+  com cara de HTML. Sessão que não fechou com certeza fica para o fim da rodada, que tenta a página de novo. Se
+  o disco recusar a gravação, a cópia fica e o agente dela pausa: tentar de novo a recolhe, e seguir sem ele termina o duelo.
+- Conta no limite com a sessão sem fechar e uma página na cópia grava o registro com `pending_status: "account_limit"`, e o fim da rodada procura a página.
+- Conta no limite **sem** página: a execução volta para a fila sem registro e o agente pausa já na primeira vez (não na
+  segunda falha, como na rodada de testes); o dono tenta de novo ou segue sem ele.
+
+### Arquivos
+
+`run.json` ganha `kind: "duel"` e os pedidos; sem `kind`, é rodada de testes. `suite.path` é a pasta da própria rodada e
+`suite.commit` fica nulo:
+
+```json
+{"kind": "duel", "duel": {"asks": [{"id": "duel-sales", "title": "Painel de vendas", "brief": "…", "prompt": "…"}]}}
+```
+
+`record.json` da execução com página:
+
+```json
+{"status": "ok", "artifact": {"kind": "page", "file": "page.html", "bytes": 48213}}
+```
+
+- Sem `artifact`, a página ficou fora da votação. Quem terminou normalmente e não deixou uma que sirva tem o status
+  `page_error`, com o motivo em `invalid_reason`: `page_missing`, `page_not_file`, `page_too_large`, `page_not_html` ou
+  `session_not_closed`. O fim anormal fica no lugar do motivo da página. `setup_error` é a bancada que não leu ou não gravou.
+- `pending_status` acompanha `session_not_closed` e a página que não deu para guardar (`setup_error`): o status que a execução teria. Some quando a página é recolhida no fim. Com ele pode vir `pending_reason`, o motivo que já invalida a execução (esforço pedido que não rodou) e que vale quando a página chega.
+
+`duel.json`, na pasta da rodada, é a votação:
+
+```json
+{"format": 1, "revision": 7, "ballots": [{
+  "seed": "…", "pages": [{"id": "pg-…", "exec_id": "duel-sales__a"}],
+  "matches": [{"id": "mt-…", "ask": "duel-sales", "a": "pg-…", "b": "pg-…"}],
+  "votes": [{"match": "mt-…", "choice": "a", "ts": 1766500000.0}], "revealed_ts": null}]}
+```
+
+- Nasce na primeira leitura do duelo depois do fim da rodada, com `revision` 1; cada gravação soma um, também a que desfaz.
+  Listar as rodadas não o cria.
+- Duelam todas as páginas de um pedido entre si: quatro dão seis duelos, três dão três, duas dão um. A semente sorteia a
+  ordem dos pedidos, dos pares e dos lados.
+- A última cédula é a de agora. "Votar de novo" acrescenta outra, com ids, ordem e lados novos; as anteriores ficam.
+- `shot-1280.png`, `shot-1280-top.png` e `shot-390.png`, na pasta da execução, guardam os prints já desenhados.
+
+### Nada liga a página ao agente antes da revelação
+
+O `duel.json` sabe de quem é cada página, porque está no disco do dono; as respostas, não. Até o `reveal`:
+
+- cada página tem um id próprio da cédula, sem apelido por agente, e as listas saem em ordem de id, que é sorteado;
+- o andamento (`overview.active`, `interrupted`, evento `bench` e `GET runs/{id}`) sai com `kind: "duel"`, `session` e
+  `since_ts` nulos, custo e estimativa nulos, `failed` zero e a execução que falhou como `done`; o erro da rodada troca o
+  nome da sessão pelo do agente;
+- `GET runs/{id}/execs/{exec}` é 409 `bench_duel_blind`, antes e depois da revelação;
+- o aviso do fim diz só que o duelo está pronto.
+
+Durante a criação a tela mostra quais agentes ainda trabalham, porque é preciso para pausar, tentar de novo ou seguir sem
+um. Sem envelope de leitura (ver [Isolamento das execuções](#isolamento-das-execuções): Windows, Linux sem `bwrap`, macOS
+sem `sandbox-exec`), um agente pode ler as páginas dos outros enquanto cria a dele. O duelo roda assim mesmo, e o
+`run.json` grava `isolation: "none"`.
+
+### Rotas
+
+Só do dono, como o resto de `/api/bench`. As que mudam a votação devolvem o duelo inteiro.
+
+| Rota | O que faz |
+|---|---|
+| `GET duels/asks` | `{asks, own_max_chars}`. |
+| `POST duels` | `{request_id, competitors, asks, own?}`, com quatro competidores diferentes. 202 com `run_id`. |
+| `GET duels/{id}` | O duelo: `phase`, `stage` (`creating`, `voting`, `counted`, `revealed`), `revision`, `again` (já houve outra votação, com os nomes vistos), `voted`, `total`, `last_vote` (o duelo do último voto, o único que se desfaz), `asks` (com `pages` e quantas `failed`), `matches` e `results`. |
+| `PUT duels/{id}/votes/{match}` | `{choice: "a" \| "b" \| "tie"}`. O mesmo voto repetido é aceito. |
+| `DELETE duels/{id}/votes/{match}` | Desfaz o último voto. |
+| `POST duels/{id}/reveal` | Depois do último voto. Não tem volta. |
+| `POST duels/{id}/restart` | `{revision}`: votar de novo, depois de revelar. |
+| `GET duels/{id}/pages/{page}` | O HTML, como texto. |
+| `GET duels/{id}/pages/{page}/shot?width=1280\|390` | O print da página em PNG. Com `width=1280&top=1`, só a primeira tela, para a miniatura. Outra combinação é 400 `bench_invalid_request`. |
+| `GET duels/ranking` | `{rows, votes, unreadable}`. |
+
+- **Página:** sai como `text/plain`, com `Content-Security-Policy: sandbox`, `nosniff` e `no-store`: aberta num navegador,
+  mostra o código. O servidor põe na frente dela uma política sem rede nenhuma (só o que vem embutido, `data:` e
+  `blob:`), que também proíbe envio de formulário, e uma memória no lugar do armazenamento, que a origem isolada recusa.
+  Os apps a abrem isolada, sem ponte com o app e sem o token.
+- **Print:** sai de um Chromium sem rede, um por vez no servidor. Sem Chromium é 404 `bench_duel_no_image`, e tentar de novo não resolve;
+  desenho que falhou ou fila cheia por 30 s é 503 `bench_duel_image_failed`, e tentar de novo pode resolver.
+- **Recusas da votação** (409): `bench_duel_not_ready`, `bench_duel_vote_conflict`, `bench_duel_not_last_vote`,
+  `bench_duel_revealed`, `bench_duel_votes_missing` (com `missing`), `bench_duel_stale` e `bench_duel_not_revealed`. As de
+  `vote_conflict` e `not_last_vote` trazem a votação de agora em `detail.params.duel`.
+- **404:** rodada que não existe ou não é duelo é `bench_run_not_found`; dupla ou página de fora da cédula de agora, ou página que
+  saiu do disco, é `bench_not_found`.
+- **`results`** (nulo até a revelação) tem uma linha por agente, do mais votado ao menos: `position` (igual no empate), `wins`, `ties`, `losses`,
+  `points` (vitória 1, empate 0,5), `agent_s`, `usd`, `usd_partial`, `pages`, `thumb` (a página da miniatura) e `failed`, com o pedido e o motivo.
+  O gasto soma o das tentativas perdidas. Motivo fora da lista conhecida sai como `invalid`.
+- **Seguir sem um agente** tira todas as páginas dele, também as que já estavam prontas, dos duelos e do resultado.
+- **Ranking:** soma a última cédula revelada de cada duelo por harness, motor, modelo e esforço, sem a conta. `pct` é a
+  parte dos pontos possíveis, e `effort` só sai quando o mesmo modelo aparece com mais de um. O mesmo agente em duas contas
+  não pontua contra si. `unreadable` conta os duelos de fora porque o `duel.json` não se leu.
+
+O `draft.json` guarda as escolhas do Novo duelo em `new_duel` e um `duel_request_id` só dele, trocado quando o duelo
+começa. O `request_id` que já começou uma rodada do outro tipo é 409 `bench_request_conflict`.
+
+`overview.duels` lista os duelos (`run_id`, `created_ts`, `phase`, `stage`, `asks`, `agents`, `pages_done`, `pages_total`,
+`voted`, `total`). O evento `bench` ganha `duel: {run_id, revision}` a cada gravação de voto, e o outro aparelho relê a partir
+da revisão; o `finished` de um duelo leva `kind: "duel"`.

@@ -76,6 +76,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   pausado (`paused`, com o motivo) enquanto os outros seguem. `POST …/competitors/{id}/retry` o devolve à fila e
   `…/drop` segue sem ele (`dropped`): quem saiu não entra no par do veredito enquanto sobrarem dois que ficaram.
   [Motivo](#a-rodada-da-bancada-é-do-servidor-20122026).
+- **O duelo de layout é uma rodada da bancada, sem nota, e nada liga uma página ao agente antes da revelação.** Ele usa a
+  mesma fila, pausa, Parar e retomada, e a mesma trava de uma por vez; não entra em placar, veredito nem estimativa, e o
+  resultado sai dos votos. Até o `reveal`, nenhuma resposta, evento ou aviso traz algo que diga de quem é a página: nem
+  sessão, tempo, custo ou falha, nem apelido que se repita de um pedido para o outro. Campo novo em `RunSummary`, no
+  evento `bench` ou no `GET runs/{id}` passa por `view.rs::blind`. O HTML do agente sai como texto, com política sem
+  rede na frente. Contrato: [formato da bancada](../bench/formato.md#duelo-de-layout-apibenchduels).
+  [Motivo](#duelo-de-layout-é-rodada-às-cegas-e-sem-nota-23122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -1601,6 +1608,29 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Duelo de layout é rodada às cegas e sem nota (23/12/2026)
+
+A nota da bancada vem de teste, e teste não diz se uma página ficou bonita. O dono pediu para comparar isso pelo gosto dele:
+quatro agentes criam a mesma página e ele vota em duplas, sem saber quem fez cada uma.
+
+- **É uma rodada**, com `kind: "duel"`, porque criar páginas gasta conta e demora como qualquer comparação: a fila, a pausa
+  do agente, o Parar e a retomada na subida já existiam e já tinham custado os próprios defeitos. Uma segunda fila dividiria
+  as contas e a máquina com a primeira.
+- **Não dá nota.** Preferência e acerto são medidas diferentes: somadas, uma página bonita compensaria um teste que falhou.
+  Por isso o duelo tem lista e ranking próprios, e o gasto dele não entra na previsão das comparações.
+- **Às cegas de ponta a ponta.** O nome da sessão leva a tarefa e o agente; o tempo, o custo e a falha também entregam o autor
+  a quem viu a criação. A cegueira fica no servidor, e não em cada tela, para um cliente novo não furá-la. Um apelido fixo por
+  agente ("Agente 2") ligaria a página de um pedido à do seguinte, então o id é por página. A criação ainda mostra quais agentes
+  trabalham: sem isso não dá para decidir sobre o que pausou.
+- **Uma votação só, no servidor.** O voto dado no celular e o dado no computador caem na mesma cédula, sob trava, com
+  `revision`; o segundo aparelho recebe a votação de agora no 409 em vez de sobrescrever.
+- **O HTML é código de agente.** Aberto como página no endereço do servidor, ele rodaria na mesma origem da API. Sai como
+  texto e com `sandbox`, e a política sem rede impede que a página carregue ou mande algo para fora ao ser vista.
+- **Sem envelope de leitura o duelo roda assim mesmo** (Windows, Linux sem `bwrap`): um agente pode ler a página dos outros
+  enquanto cria a dele. O `run.json` grava `isolation: "none"`, como na rodada de testes.
+- **Conta no limite pausa o agente na primeira vez.** Na rodada de testes o limite vira execução sem nota; aqui tiraria a página
+  de um dos quatro e metade dos duelos dele, e tentar de novo sozinho na mesma conta não resolve.
 
 ## Ordem de contas escolhida pelo dono (23/12/2026)
 

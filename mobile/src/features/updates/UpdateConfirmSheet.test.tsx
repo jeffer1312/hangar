@@ -43,6 +43,7 @@ vi.mock('./SessionDescriptionAnimation', () => ({ SessionDescriptionAnimation: (
 vi.mock('./PendingQuestionPillAnimation', () => ({ PendingQuestionPillAnimation: () => null }));
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
 vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
+vi.mock('./BenchDuelAnimation', () => ({ BenchDuelAnimation: () => null }));
 vi.mock('./AssistantAnimation', () => ({ AssistantAnimation: () => null }));
 vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, AgentCallAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));

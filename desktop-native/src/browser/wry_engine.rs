@@ -755,6 +755,10 @@ impl Engine {
         }
     }
     #[cfg(target_os = "windows")]
+    pub fn hide_scrollbars(&self, hidden: bool) {
+        if let Some(page) = &self.page { page.cdp.fire("Emulation.setScrollbarsHidden", serde_json::json!({"hidden": hidden})); }
+    }
+    #[cfg(target_os = "windows")]
     pub fn set_zoom(&self, zoom: f32) { if let Some(page) = &self.page { page.set_zoom(zoom); } }
     /// A tela desenhou o último quadro: o próximo já pode ser decodificado.
     #[cfg(target_os = "windows")]

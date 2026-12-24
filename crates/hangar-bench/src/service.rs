@@ -17,7 +17,8 @@ use crate::cases::{self, ReviewError, ReviewRequest, Reviews};
 use crate::draft::{self, DraftUpdate, Drafts, PutError};
 use crate::generate::write::{self as authoring, CaseRequest, CheckPhase, SaveError};
 use crate::driver::{self, Driver, HttpDriver};
-use crate::estimate;
+use crate::duel::{self, Refusal};
+use crate::estimate::{self, Estimate};
 use crate::newrun::{self, EstimateRequest};
 use crate::record::{self, RunLock};
 use crate::report;
@@ -187,22 +188,85 @@ fn recorded_count(root: &Path, run_id: &str) -> usize {
     view::planned(&run).iter().filter(|exec| events.get(&exec.id).is_some_and(|events| events.recorded)).count()
 }
 
-/// Execuções que ainda faltam; as de quem saiu da comparação não faltam. Sem o `run.json` não se sabe, e zero fecharia
-/// a rodada como pronta.
-fn missing_count(root: &Path, run_id: &str, dropped: &[String]) -> Result<usize, String> {
+/// O competidor de cada execução que ainda falta; as de quem saiu da comparação não faltam. Sem o `run.json` não se sabe,
+/// e nenhuma fecharia a rodada como pronta.
+fn missing(root: &Path, run_id: &str, dropped: &[String]) -> Result<Vec<String>, String> {
     let run = view::read_run(root, run_id)?;
     let events = view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl"));
-    Ok(view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).count())
+    Ok(view::planned(&run).into_iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).map(|exec| exec.competitor).collect())
 }
 
-/// Por que a rodada parou com execução faltando: quem não iniciou, pelo nome, ou o que ficou sem registro.
+/// O motivo da pausa de quem tem uma página que o disco recusou.
+const UNSAVED_PAGE: &str = "a página dele ainda não foi guardada no disco";
+
+/// Quem tem página só na cópia: a sessão já fechou e a gravação falhou. A de sessão ainda aberta não conta, porque
+/// Continuar não a fecharia.
+fn unsaved_pages(root: &Path, run_id: &str, dropped: &[String]) -> Result<BTreeSet<String>, String> {
+    let run = view::read_run(root, run_id)?;
+    if !record::is_duel(&run) {
+        return Ok(BTreeSet::new());
+    }
+    let dir = view::run_dir(root, run_id);
+    let events = record::read_events(&dir.join("events.jsonl")).map_err(|error| format!("events.jsonl: {error}"))?;
+    let waits = |id: &str| events.recorded.contains(id) && !events.unclosed.contains_key(id) && crate::duel::page::waits(&dir.join("exec").join(id));
+    Ok(view::planned(&run).into_iter().filter(|exec| !dropped.contains(&exec.competitor) && waits(&exec.id)).map(|exec| exec.competitor).collect())
+}
+
+/// Apaga a cópia guardada de quem saiu: a rodada terminou, e nada mais a recolheria. A de sessão ainda aberta fica.
+fn forget_copies(root: &Path, run_id: &str, dropped: &[String]) -> Result<(), String> {
+    let run = view::read_run(root, run_id)?;
+    if dropped.is_empty() || !record::is_duel(&run) {
+        return Ok(());
+    }
+    let work_root = run["work_root"].as_str().filter(|path| !path.is_empty()).map(PathBuf::from).map_or_else(|| record::work_root(root), Ok)?;
+    let paths = record::RunPaths { root: root.to_owned(), run_id: run_id.to_owned(), work_root };
+    let events = record::read_events(&paths.events_file()).map_err(|error| format!("events.jsonl: {error}"))?;
+    for exec in view::planned(&run).iter().filter(|exec| dropped.contains(&exec.competitor) && !events.unclosed.contains_key(&exec.id)) {
+        crate::copy::remove_entry(&paths.work_dir(&exec.id)).map_err(|error| error.to_string())?;
+    }
+    runner::remove_if_empty(&paths.run_work_dir());
+    Ok(())
+}
+
+/// Por que a rodada ainda não terminou; nulo quando não falta nada.
+fn left_to_do(root: &Path, run_id: &str, paused: &[Paused], dropped: &[String]) -> Result<Option<String>, String> {
+    let missing = missing(root, run_id, dropped)?.len();
+    if missing == 0 && unsaved_pages(root, run_id, dropped)?.is_empty() {
+        return Ok(None);
+    }
+    if missing == 0 && paused.is_empty() {
+        return Ok(Some("há página que ainda não foi guardada no disco; Continuar tenta de novo".to_owned()));
+    }
+    Ok(Some(unfinished_reason(root, run_id, paused, missing)))
+}
+
+/// O nome do competidor no `run.json`; sem ele, o id.
+fn competitor_name(run: &Value, id: &str) -> String {
+    let found = run["competitors"].as_array().into_iter().flatten().find(|competitor| competitor["id"] == id);
+    found.and_then(|competitor| competitor["name"].as_str()).unwrap_or(id).to_owned()
+}
+
+/// As sessões que não fecharam, para o motivo da rodada; nulo sem nenhuma. No duelo só a quantidade: o motivo aparece antes
+/// dos votos, e o nome diria de quem é a página que falta.
+fn unclosed_text(root: &Path, run_id: &str, sessions: &[String]) -> Option<String> {
+    if sessions.is_empty() {
+        return None;
+    }
+    let run = view::read_run(root, run_id).unwrap_or_default();
+    let shown = if record::is_duel(&run) { sessions.len().to_string() } else { sessions.join(", ") };
+    Some(format!("sessões que não fecharam: {shown}"))
+}
+
+/// Por que a rodada parou com execução faltando: quem não iniciou ou bateu no limite, pelo nome, ou o que ficou sem registro.
 fn unfinished_reason(root: &Path, run_id: &str, paused: &[Paused], missing: usize) -> String {
     let run = view::read_run(root, run_id).unwrap_or_default();
-    let name = |id: &str| {
-        let found = run["competitors"].as_array().into_iter().flatten().find(|competitor| competitor["id"] == id);
-        found.and_then(|competitor| competitor["name"].as_str()).unwrap_or(id).to_owned()
-    };
-    let who: Vec<String> = paused.iter().map(|paused| format!("{} não conseguiu iniciar ({})", name(&paused.competitor), paused.reason)).collect();
+    let who: Vec<String> = paused
+        .iter()
+        .map(|paused| {
+            let name = competitor_name(&run, &paused.competitor);
+            if paused.started { format!("{name} parou: {}", paused.reason) } else { format!("{name} não conseguiu iniciar ({})", paused.reason) }
+        })
+        .collect();
     if who.is_empty() {
         format!("{missing} execução(ões) ficaram sem registro; Continuar refaz só elas")
     } else {
@@ -276,15 +340,43 @@ pub struct Finished {
     pub headline: Option<verdict::Headline>,
     /// Por que parou, no texto do servidor.
     pub error: Option<String>,
+    /// `duel` no duelo de layout; nulo na rodada de testes.
+    pub kind: Option<&'static str>,
     /// Conta os fins deste servidor: a mesma rodada interrompida duas vezes com o mesmo motivo ainda são dois avisos.
     pub serial: u64,
 }
 
-/// O evento `bench` da lista: `{active, finished}`.
+/// O evento `bench` da lista: `{active, finished, available}` e, depois da primeira gravação numa votação,
+/// `duel: {run_id, revision}`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Feed {
     pub event: Value,
     pub finished: Option<Finished>,
+    /// O último duelo com votação gravada e a revisão dela.
+    pub duel: Option<(String, u64)>,
+}
+
+impl Feed {
+    /// Monta o evento de novo; `false` quando ele não muda.
+    fn compose(&mut self, active: Value, available: bool) -> bool {
+        let mut event = json!({
+            "active": active,
+            "finished": self.finished.as_ref().map(|finished| {
+                let mut end = json!({"run_id": finished.run_id, "state": finished.state});
+                if let Some(kind) = finished.kind {
+                    end["kind"] = kind.into();
+                }
+                end
+            }),
+            "available": available,
+        });
+        if let Some((run_id, revision)) = &self.duel {
+            event["duel"] = json!({"run_id": run_id, "revision": revision});
+        }
+        let changed = self.event != event;
+        self.event = event;
+        changed
+    }
 }
 
 /// Corpo do `POST /api/bench/runs`.
@@ -359,6 +451,16 @@ pub enum ServiceError {
     CompetitorRan,
     /// Tentar de novo ou seguir sem um competidor que não está pausado.
     NotPaused,
+    /// O `request_id` já começou uma rodada do outro tipo: devolver o id dela abriria a tela errada.
+    RequestTaken { run_id: String },
+    /// Um lado do duelo antes dos votos: a sessão, o custo e o tempo diriam de quem é a página.
+    DuelBlind,
+    /// A votação recusou; `duel` é como ela está, ou nulo sem cédula.
+    Duel { refusal: Refusal, duel: Value },
+    /// Este servidor não tem navegador para desenhar a página.
+    NoImage,
+    /// O desenho falhou agora; tentar de novo pode dar certo.
+    ImageFailed(String),
     Io(String),
 }
 
@@ -419,7 +521,7 @@ enum Kind {
 }
 
 pub struct Service {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     work_root: Option<PathBuf>,
     timing: Timing,
     probe: bool,
@@ -443,10 +545,21 @@ pub struct Service {
     /// Novo e tirar competidor mexem no mesmo arquivo: um de cada vez. Guarda os que a tela pediu
     /// ([`roster::Asked`]).
     roster: Mutex<roster::Asked>,
+    /// Votos de todos os duelos, um pedido de cada vez.
+    pub(crate) votes: Mutex<()>,
+    /// Um print de página de duelo por vez.
+    pub(crate) shots: tokio::sync::Mutex<()>,
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn check_request_id(id: &str) -> Result<(), ServiceError> {
+    if id.trim().is_empty() || id.len() > 200 {
+        return Err(ServiceError::Invalid("request_id vazio ou longo demais".to_owned()));
+    }
+    Ok(())
 }
 
 /// Ritmo da demonstração: sessões de segundos, sem o `settle` de dez segundos do agente real.
@@ -474,6 +587,8 @@ impl Service {
             checking: Mutex::new(None),
             check_ended: watch::channel(None).0,
             roster: Mutex::default(),
+            votes: Mutex::new(()),
+            shots: tokio::sync::Mutex::new(()),
             root,
             work_root,
             timing,
@@ -486,7 +601,7 @@ impl Service {
             active: Mutex::new(None),
             booted: AtomicBool::new(false),
             ends: AtomicU64::new(0),
-            feed: watch::channel(Feed { event: json!({"active": null, "finished": null, "available": false}), finished: None }).0,
+            feed: watch::channel(Feed { event: json!({"active": null, "finished": null, "available": false}), finished: None, duel: None }).0,
         };
         service.note_available();
         service
@@ -531,8 +646,8 @@ impl Service {
             if feed.event["available"] == available {
                 return false;
             }
-            feed.event["available"] = available.into();
-            true
+            let active = feed.event["active"].clone();
+            feed.compose(active, available)
         });
         available
     }
@@ -542,7 +657,7 @@ impl Service {
         self.feed.subscribe()
     }
 
-    fn pricing(&self) -> Arc<Pricing> {
+    pub(crate) fn pricing(&self) -> Arc<Pricing> {
         self.pricing.get_or_init(|| Arc::new(Pricing::load(&self.pricing_dir.clone().unwrap_or_else(default_dir)))).clone()
     }
 
@@ -554,7 +669,7 @@ impl Service {
         locked(&self.active).as_ref().map(|active| active.run_id.clone())
     }
 
-    fn live(&self, run_id: &str) -> Live {
+    pub(crate) fn live(&self, run_id: &str) -> Live {
         Live { running_here: self.active_id().as_deref() == Some(run_id), booted: self.booted.load(Ordering::Acquire) }
     }
 
@@ -570,6 +685,15 @@ impl Service {
         .flatten()
     }
 
+    /// A votação de um duelo mudou: o outro aparelho relê a partir da revisão.
+    pub(crate) fn note_duel(&self, run_id: &str, revision: u64) {
+        self.feed.send_modify(|feed| {
+            feed.duel = Some((run_id.to_owned(), revision));
+            let (active, available) = (feed.event["active"].clone(), feed.event["available"] == true);
+            feed.compose(active, available);
+        });
+    }
+
     /// Publica o andamento; `finished` troca o último fim avisado.
     async fn publish(&self, finished: Option<Finished>) {
         let active = match self.active_id() {
@@ -582,16 +706,7 @@ impl Service {
             if let Some(finished) = finished {
                 feed.finished = Some(finished);
             }
-            let event = json!({
-                "active": active,
-                "finished": feed.finished.as_ref().map(|finished| json!({"run_id": finished.run_id, "state": finished.state})),
-                "available": available,
-            });
-            if feed.event == event && !changed_finish {
-                return false;
-            }
-            feed.event = event;
-            true
+            feed.compose(json!(active), available) || changed_finish
         });
     }
 
@@ -601,9 +716,7 @@ impl Service {
 
     fn new_run(&self, request: StartRequest) -> Result<NewRun, ServiceError> {
         let invalid = |text: &str| ServiceError::Invalid(text.to_owned());
-        if request.request_id.trim().is_empty() || request.request_id.len() > 200 {
-            return Err(invalid("request_id vazio ou longo demais"));
-        }
+        check_request_id(&request.request_id)?;
         let env = driver::parse_env(&request.env).ok_or_else(|| invalid("env: use clean, user ou user_no_memory"))?;
         let category = match request.category.as_deref() {
             None | Some("" | "all") => None,
@@ -651,21 +764,9 @@ impl Service {
     }
 
     async fn start_inner(self: Arc<Self>, request: StartRequest) -> Result<String, ServiceError> {
-        if self.launcher.get().is_none() {
-            return Err(ServiceError::Unavailable);
-        }
         let request_id = request.request_id.clone();
-        let _gate = self.gate.lock().await;
-        if let Some(run_id) = self.find_request(&request_id) {
-            self.rotate_draft(&request_id);
-            return Ok(run_id);
-        }
-        if let Some(run_id) = self.active_id().or_else(|| read_active(&self.root)) {
-            return Err(ServiceError::Active { run_id });
-        }
-        let run = self.new_run(request)?;
-        let me = self.clone();
-        let reserved = tokio::task::spawn_blocking(move || {
+        self.reserve(request_id, false, move |me| {
+            let run = me.new_run(request)?;
             let selection = start::select(&me.root, &run)?;
             if run.holdout && selection.cases.len() < crate::holdout::MIN_CASES {
                 return Err(ServiceError::Invalid(format!("a prova final escondida precisa de ao menos {} casos", crate::holdout::MIN_CASES)));
@@ -674,8 +775,36 @@ impl Service {
             if let Some(reason) = estimate::refusal(&estimate, run.max_usd, run.allow_unestimated) {
                 return Err(ServiceError::Refused(reason));
             }
+            Ok((run, selection, estimate))
+        })
+        .await
+    }
+
+    /// Reserva a rodada que `select` monta e a põe para andar. `select` lê o disco: roda fora do laço do servidor, e só
+    /// quando nenhuma outra anda.
+    pub(crate) async fn reserve<F>(self: Arc<Self>, request_id: String, duel: bool, select: F) -> Result<String, ServiceError>
+    where
+        F: FnOnce(&Self) -> Result<(NewRun, Selection, Estimate), ServiceError> + Send + 'static,
+    {
+        if self.launcher.get().is_none() {
+            return Err(ServiceError::Unavailable);
+        }
+        let _gate = self.gate.lock().await;
+        if let Some(run_id) = self.find_request(&request_id) {
+            if view::read_run(&self.root, &run_id).is_ok_and(|run| record::is_duel(&run) != duel) {
+                return Err(ServiceError::RequestTaken { run_id });
+            }
+            self.rotate_draft(&request_id);
+            return Ok(run_id);
+        }
+        if let Some(run_id) = self.active_id().or_else(|| read_active(&self.root)) {
+            return Err(ServiceError::Active { run_id });
+        }
+        let me = self.clone();
+        let reserved = tokio::task::spawn_blocking(move || {
+            let (run, mut selection, estimate) = select(&me)?;
             let work_root = me.work_root.clone().map_or_else(|| record::work_root(&me.root), Ok).map_err(ServiceError::Io)?;
-            let allocated = start::allocate(&me.root, &work_root, &run, &selection, &estimate).map_err(ServiceError::Io)?;
+            let allocated = start::allocate(&me.root, &work_root, &run, &mut selection, &estimate).map_err(ServiceError::Io)?;
             let run_id = allocated.paths.run_id.clone();
             let marked = write_state(&me.root, &run_id, &RunState { request_id: Some(request_id.clone()), ..RunState::default() })
                 .and_then(|()| write_active(&me.root, &run_id));
@@ -864,16 +993,17 @@ impl Service {
             if boots {
                 return save(&state);
             }
-            let missing = missing_count(&self.root, run_id, &state.dropped).map_err(ServiceError::Io)?;
-            if missing == 0 {
+            let left = left_to_do(&self.root, run_id, &state.paused, &state.dropped).map_err(ServiceError::Io)?;
+            let Some(reason) = left else {
                 (state.state, state.error, state.capped) = (Phase::Done, None, false);
                 save(&state)?;
+                self.clear_dropped(run_id);
                 let end = self.ended(run_id, Phase::Done, None).await;
                 self.publish(Some(end)).await;
                 return Ok(());
-            }
+            };
             if state.state == Phase::Interrupted && !state.capped {
-                state.error = Some(unfinished_reason(&self.root, run_id, &state.paused, missing));
+                state.error = Some(reason);
             }
             save(&state)?;
             self.publish(None).await;
@@ -975,8 +1105,10 @@ impl Service {
     async fn close_orphans(&self, run_id: &str, reason: String) -> String {
         let Some(launcher) = self.launcher.get().cloned() else { return reason };
         match launcher.close_orphans(self.root.clone(), run_id.to_owned()).await {
-            Ok(open) if open.is_empty() => reason,
-            Ok(open) => format!("{reason}; sessões que não fecharam: {}", open.join(", ")),
+            Ok(open) => match unclosed_text(&self.root, run_id, &open) {
+                Some(open) => format!("{reason}; {open}"),
+                None => reason,
+            },
             Err(error) => {
                 eprintln!("hangar-server bench: {run_id}: as sobras não fecharam: {error}");
                 reason
@@ -985,8 +1117,16 @@ impl Service {
     }
 
     async fn ended(&self, run_id: &str, phase: Phase, error: Option<&str>) -> Finished {
-        let headline = if phase == Phase::Done { self.headline(run_id).await } else { None };
-        Finished { run_id: run_id.to_owned(), state: phase, headline, error: error.map(str::to_owned), serial: self.ends.fetch_add(1, Ordering::Relaxed) + 1 }
+        let duel = view::read_run(&self.root, run_id).is_ok_and(|run| record::is_duel(&run));
+        let headline = if phase == Phase::Done && !duel { self.headline(run_id).await } else { None };
+        Finished {
+            run_id: run_id.to_owned(),
+            state: phase,
+            headline,
+            error: error.map(str::to_owned),
+            kind: duel.then_some(crate::duel::KIND),
+            serial: self.ends.fetch_add(1, Ordering::Relaxed) + 1,
+        }
     }
 
     fn launch(self: &Arc<Self>, run_id: String, kind: Kind) {
@@ -1032,8 +1172,7 @@ impl Service {
             Kind::Cleanup => {
                 let error = match launcher.resume(setup, run_id.clone()).await {
                     // A que não fechou fica no motivo, como no Parar com a tarefa viva.
-                    Ok(resumed) if !resumed.leftovers.still_open.is_empty() => Some(format!("sessões que não fecharam: {}", resumed.leftovers.still_open.join(", "))),
-                    Ok(_) => None,
+                    Ok(resumed) => unclosed_text(&self.root, &run_id, &resumed.leftovers.still_open),
                     Err(message) => Some(self.close_orphans(&run_id, format!("a retomada que fecha as sobras falhou: {message}")).await),
                 };
                 return self.finish(&run_id, Phase::Stopped, error, None).await;
@@ -1077,8 +1216,7 @@ impl Service {
         let (phase, error, capped) = match outcome {
             Err(error) => (Phase::Interrupted, Some(format!("events.jsonl: {error}")), None),
             Ok(summary) => {
-                let left_open = (!summary.left_open.is_empty()).then(|| format!("sessões que não fecharam: {}", summary.left_open.join(", ")));
-                let missing = missing_count(&self.root, &run_id, &control.board().dropped);
+                let left_open = unclosed_text(&self.root, &run_id, &summary.left_open);
                 if summary.interrupted && stopped {
                     (Phase::Stopped, left_open, None)
                 } else if summary.interrupted {
@@ -1087,15 +1225,36 @@ impl Service {
                     // As que estavam abertas na parada terminaram depois dela, e o gasto delas também entra no que Continuar aceita.
                     let stop = cap_of(plan.clone(), self.pricing(), Vec::new())().await.unwrap_or(stop);
                     (Phase::Interrupted, Some([Some(stop.reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), stop.accepts)
-                } else if missing == Ok(0) {
-                    (Phase::Done, left_open, None)
                 } else {
-                    let reason = missing.map_or_else(|error| error, |missing| unfinished_reason(&self.root, &run_id, &summary.paused, missing));
-                    (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), None)
+                    match self.pause_unsaved(&run_id, &control) {
+                        Ok(None) => (Phase::Done, left_open, None),
+                        Ok(Some(reason)) | Err(reason) => (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), None),
+                    }
                 }
             }
         };
         self.finish(&run_id, phase, error, capped).await;
+    }
+
+    /// Por que a passada que acabou não terminou a rodada. Quem tem página que o disco recusou fica pausado: a pessoa tenta
+    /// de novo ou segue sem ele, e uma página que nunca grave não prende as outras.
+    fn pause_unsaved(&self, run_id: &str, control: &Control) -> Result<Option<String>, String> {
+        let dropped = control.board().dropped;
+        let mut owing = unsaved_pages(&self.root, run_id, &dropped)?;
+        for competitor in &owing {
+            control.pause(competitor, UNSAVED_PAGE, true);
+        }
+        owing.extend(missing(&self.root, run_id, &dropped)?);
+        let paused: Vec<Paused> = control.board().paused.into_iter().filter(|paused| owing.contains(&paused.competitor)).collect();
+        left_to_do(&self.root, run_id, &paused, &dropped)
+    }
+
+    /// O fim já está gravado: a pasta que sobrou só vai para o log.
+    fn clear_dropped(&self, run_id: &str) {
+        let dropped = read_state(&self.root, run_id).map(|state| state.dropped).unwrap_or_default();
+        if let Err(error) = forget_copies(&self.root, run_id, &dropped) {
+            eprintln!("hangar-server bench: {run_id}: a cópia de quem saiu ficou no disco: {error}");
+        }
     }
 
     /// Antes de retomar: o gasto das tentativas cortadas no meio entra na conta, e a rodada que já passou do teto (ou
@@ -1153,6 +1312,9 @@ impl Service {
                 (Phase::Interrupted, Some(format!("{error}; o fim da rodada não gravou")))
             }
         };
+        if phase == Phase::Done {
+            self.clear_dropped(run_id);
+        }
         if read_active(&self.root).as_deref() == Some(run_id) {
             clear_active(&self.root);
         }
@@ -1186,19 +1348,26 @@ impl Service {
         let pricing = self.pricing();
         let ids = view::run_ids(&self.root);
         let mut runs = Vec::new();
+        let mut duels = Vec::new();
         let mut files = Vec::new();
         for run_id in &ids {
             let saved = read_state(&self.root, run_id);
             if let Ok(loaded) = view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &pricing) {
+                if loaded.summary.kind.is_some() {
+                    duels.push(duel::store::brief(&self.root, &loaded));
+                }
                 files.push(loaded.run);
                 runs.push(loaded.summary);
             }
         }
+        let suites = view::suites(&files);
         let active_id = self.active_id().or_else(|| read_active(&self.root));
         let active = active_id.and_then(|id| runs.iter().find(|run| run.run_id == id && run.state.is_active()).cloned());
         // A interrompida que nenhuma rodada seguiu: a tela abre nela, com o Continuar.
         let interrupted = runs.first().filter(|run| active.is_none() && run.state == Phase::Interrupted).cloned();
-        json!({"active": active, "interrupted": interrupted, "runs": runs, "suites": view::suites(&files), "available": self.note_available()})
+        // O duelo tem lista e placar próprios.
+        runs.retain(|run| run.kind.is_none());
+        json!({"active": active, "interrupted": interrupted, "runs": runs, "duels": duels, "suites": suites, "available": self.note_available()})
     }
 
     /// `GET runs/{id}`.
@@ -1226,6 +1395,9 @@ impl Service {
             return Err(ServiceError::NotFound);
         }
         let run = view::read_run(&self.root, run_id).map_err(|_| ServiceError::NotFound)?;
+        if record::is_duel(&run) {
+            return Err(ServiceError::DuelBlind);
+        }
         let hidden = crate::holdout::hidden(&run);
         if view::planned(&run).iter().any(|exec| exec.id == exec_id && hidden.contains(&exec.case)) {
             return Err(ServiceError::Hidden);
@@ -1328,13 +1500,17 @@ impl Service {
         }
     }
 
-    /// O rascunho com um `request_id` que nenhuma rodada usou: o giro que não gravou é refeito aqui.
+    /// O rascunho com ids que nenhuma rodada usou: o giro que não gravou é refeito aqui.
     fn fresh_draft(&self) -> Result<draft::Draft, ServiceError> {
         let draft = self.drafts.get().map_err(ServiceError::Io)?;
-        if self.find_request(&draft.request_id).is_none() {
+        let taken: BTreeSet<String> = view::run_ids(&self.root).iter().filter_map(|run_id| read_state(&self.root, run_id)?.request_id).collect();
+        let used: Vec<String> = [draft.request_id.clone(), draft.duel_request_id.clone()].into_iter().filter(|id| taken.contains(id)).collect();
+        if used.is_empty() {
             return Ok(draft);
         }
-        self.drafts.rotate(&draft.request_id).map_err(ServiceError::Io)?;
+        for id in &used {
+            self.drafts.rotate(id).map_err(ServiceError::Io)?;
+        }
         self.drafts.get().map_err(ServiceError::Io)
     }
 
@@ -2542,15 +2718,33 @@ mod tests {
         finished(&service, &run_id, Phase::Done).await;
     }
 
+    /// O nome da sessão diz o pedido e o agente: no duelo, que mostra o motivo antes dos votos, vai só a quantidade.
+    #[test]
+    fn sessions_left_open_in_a_duel_are_only_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = view::run_dir(dir.path(), "r1").join("run.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut run = json!({"format": crate::suite::FORMAT, "run_id": "r1", "cases": ["TOY"], "competitors": [{"id": "cc", "name": "Alfa"}, {"id": "cx", "name": "Beta"}]});
+        let open = [record::session_name("r1", "TOY", "cc", None), record::session_name("r1", "TOY", "cx", None)];
+        std::fs::write(&file, run.to_string()).unwrap();
+        let text = unclosed_text(dir.path(), "r1", &open).unwrap();
+        assert!(open.iter().all(|session| text.contains(session.as_str())), "a rodada de testes diz a sessão: {text}");
+        run["kind"] = json!(crate::duel::KIND);
+        std::fs::write(&file, run.to_string()).unwrap();
+        let text = unclosed_text(dir.path(), "r1", &open).unwrap();
+        assert!(text.ends_with(": 2") && !["TOY", "Alfa", "Beta"].iter().any(|name| text.contains(name)), "{text}");
+        assert_eq!(unclosed_text(dir.path(), "r1", &[]), None);
+    }
+
     /// A queda antes do `prepare`: a retomada completa o `run.json` com o que a conferência da máquina grava.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_resume_of_a_run_cut_before_prepare_completes_the_run_file() {
         let bed = bed(&[("a", "solve")]);
         let service = bed.service();
         let run = service.new_run(bed.request("r", &["a"])).unwrap();
-        let selection = start::select(&bed.root(), &run).unwrap();
+        let mut selection = start::select(&bed.root(), &run).unwrap();
         let estimate = start::estimate_of(&bed.root(), &selection, 1, &service.pricing());
-        let allocated = start::allocate(&bed.root(), &bed.toy.root.path().join("work"), &run, &selection, &estimate).unwrap();
+        let allocated = start::allocate(&bed.root(), &bed.toy.root.path().join("work"), &run, &mut selection, &estimate).unwrap();
         let run_id = allocated.paths.run_id.clone();
         write_state(&bed.root(), &run_id, &RunState::default()).unwrap();
         write_active(&bed.root(), &run_id).unwrap();
@@ -2613,9 +2807,9 @@ mod tests {
         let draft = service.draft().unwrap();
         assert!(!service.available(), "abrir a Nova rodada grava o rascunho, mas ainda não é uso");
         let revision = draft["revision"].as_u64().unwrap();
-        service.put_draft(DraftUpdate { expected_revision: revision, new_run: Some(json!({"suite": ""})), case: None }).unwrap();
+        service.put_draft(DraftUpdate { expected_revision: revision, new_run: Some(json!({"suite": ""})), case: None, new_duel: None }).unwrap();
         assert!(!feed.has_changed().unwrap(), "suíte vazia não conta");
-        service.put_draft(DraftUpdate { expected_revision: revision + 1, new_run: None, case: Some(json!({"suite": "/suites/demo"})) }).unwrap();
+        service.put_draft(DraftUpdate { expected_revision: revision + 1, new_run: None, case: Some(json!({"suite": "/suites/demo"})), new_duel: None }).unwrap();
         assert!(feed.has_changed().unwrap(), "o rascunho com suíte republica o evento");
         assert_eq!(feed.borrow_and_update().event["available"], true);
         assert_eq!(fresh().overview()["available"], true, "outro servidor na mesma pasta lê o mesmo");

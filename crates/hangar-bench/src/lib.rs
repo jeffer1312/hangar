@@ -10,6 +10,7 @@ mod draft;
 mod copy;
 pub mod demo;
 mod driver;
+mod duel;
 mod error;
 mod estimate;
 mod generate;
@@ -61,6 +62,7 @@ pub(crate) mod on_loop {
 pub use cli::cli;
 pub use cases::ReviewRequest;
 pub use draft::DraftUpdate;
+pub use duel::DuelRequest;
 pub use generate::write::CaseRequest;
 pub use newrun::EstimateRequest;
 pub use roster::{NewCompetitor, VariantRequest};

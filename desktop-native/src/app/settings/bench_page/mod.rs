@@ -6,10 +6,12 @@ mod agents;
 mod cases;
 mod chat;
 mod detail;
+mod duel;
 mod live;
 mod new_run;
 mod result;
 mod runs;
+pub(crate) use duel::view as duel_view;
 pub(crate) use result::verdict_card_view;
 
 use super::*;
@@ -24,7 +26,7 @@ use runs::Side;
 const TIMEOUT: u64 = 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Tab { #[default] NewRun, Runs, Cases }
+pub(super) enum Tab { #[default] NewRun, Runs, Duel, Cases }
 
 /// O que a aba Comparações mostra: a lista ou a comparação aberta.
 #[derive(Debug, PartialEq)]
@@ -78,6 +80,7 @@ pub(in crate::app) struct PageUi {
     toast: Toast,
     new_run: new_run::NewRunUi,
     cases: cases::CasesUi,
+    duel: duel::DuelUi,
 }
 
 /// O que o evento `bench` mudou.
@@ -91,6 +94,7 @@ impl PageUi {
         self.landing = true;
         self.new_run.opened();
         self.cases.opened();
+        self.duel.opened();
     }
 
     /// O número da aba Tarefas: testes que esperam revisão na suíte mostrada.
@@ -109,19 +113,22 @@ impl PageUi {
         self.chat.close();
     }
 
-    /// Ao abrir a página: com comparação andando ou esperando o Continuar, a tela já é a dela.
+    /// Ao abrir a página: com comparação ou duelo andando ou esperando o Continuar, a tela já é a dele.
     pub(super) fn land(&mut self, server: &str) {
         if !self.landing { return; }
-        let active = self.pill(server).map(|run| run.run_id.clone());
         let settled = !self.overview.loading && self.overview.ok().is_some();
-        let waiting = self.overview.ok().filter(|_| settled).and_then(|o| o.interrupted.as_ref()).map(|run| run.run_id.clone());
-        if let Some(id) = active.or(waiting) { self.open(Some(id)); } else if settled { self.landing = false; }
+        let waiting = self.overview.ok().filter(|_| settled).and_then(|o| o.interrupted.as_ref());
+        match self.pill(server).or(waiting).map(|run| (run.run_id.clone(), run.is_duel())) {
+            Some((id, true)) => self.open_duel(Some(id)),
+            Some((id, false)) => self.open(Some(id)),
+            None => if settled { self.landing = false; },
+        }
     }
 
     /// A busca das Configurações escolheu uma das abas.
     pub(super) fn search_result(&mut self, key: &str) {
         self.landing = false;
-        self.tab = match key { "bench_tab_runs" => Tab::Runs, "bench_tab_cases" => Tab::Cases, _ => Tab::NewRun };
+        self.tab = match key { "bench_tab_runs" => Tab::Runs, "bench_tab_duel" => Tab::Duel, "bench_tab_cases" => Tab::Cases, _ => Tab::NewRun };
     }
 
     /// Fecha o painel ao lado do corpo; falso sem nenhum na tela.
@@ -160,6 +167,7 @@ impl PageUi {
         // Parar ou Continuar ainda em voo era do outro servidor: não prende nem avisa aqui.
         self.action.reset();
         self.new_run = new_run::NewRunUi::default();
+        self.duel.switched();
         // Os campos de texto ficam; o formulário se enche com o rascunho do outro servidor.
         let inputs = std::mem::take(&mut self.cases).into_inputs();
         self.cases.keep_inputs(inputs);
@@ -195,7 +203,7 @@ impl PageUi {
         });
         if !self.overview.finish(seq, result) { return; }
         let active = self.overview.ok().and_then(|o| o.active.clone()).filter(|a| a.state.active());
-        if !self.live_after_read { self.set_live(server, active); }
+        if !self.live_after_read && self.set_live(server, active) { self.duel.run_moved(); }
         if let Some(on) = self.overview.ok().map(|o| o.available) { self.set_available(server, on); }
     }
 
@@ -223,11 +231,12 @@ impl PageUi {
     pub(super) fn pill(&self, server: &str) -> Option<&RunSummary> { self.live.get(server).filter(|a| a.state.active()) }
 
     pub(super) fn shown(&self, server: &str) -> Shown<'_> {
-        let active = self.live.get(server);
+        // O duelo tem a aba dele.
+        let active = self.live.get(server).filter(|run| !run.is_duel());
         let overview = self.overview.ok();
         if let Some(id) = &self.open_run {
             if let Some(active) = active.filter(|a| &a.run_id == id) { return Shown::Live(active); }
-            let read = overview.and_then(|o| o.runs.iter().chain(o.interrupted.as_ref()).find(|r| &r.run_id == id));
+            let read = overview.and_then(|o| o.runs.iter().chain(o.interrupted.as_ref()).find(|r| &r.run_id == id && !r.is_duel()));
             if let Some(run) = read { return Shown::Done(run); }
             // Acabou de começar ou de terminar: a leitura nova ainda vai trazê-la.
             if self.overview.loading { return Shown::Loading; }
@@ -305,11 +314,13 @@ fn thin_bar(now: f64, after: Option<f64>, color: Hsla) -> Div {
 /// A pílula da rodada ativa, sem o clique: a barra de cima e a animação da novidade desenham a mesma.
 pub(crate) fn pill_view(run: &RunSummary) -> Button {
     let interrupted = run.state == crate::api::bench::RunState::Interrupted;
+    // O que conta como pronto muda: tarefas numa comparação, páginas num duelo.
+    let aria = if run.is_duel() { result::fill("bench_duel_pill_aria", &[("n", &run.done.to_string()), ("total", &run.total.to_string())]) }
+        else { tr("bench_pill_aria").replace("{feitas}", &run.done.to_string()).replace("{total}", &run.total.to_string()) };
     let label = if interrupted { tr("bench_pill_interrupted") } else { tr("bench_pill_running") };
     let count = format!("{}/{}", run.done, run.total);
     let progress = if run.total == 0 { 0. } else { run.done as f32 * 100. / run.total as f32 };
     let color = if interrupted { theme::warning_text() } else { theme::accent() };
-    let aria = tr("bench_pill_aria").replace("{feitas}", &run.done.to_string()).replace("{total}", &run.total.to_string());
     Button::new("bench-pill").ghost().h(px(28.)).w(px(170.)).min_w(px(130.)).px(px(6.)).accessibility_label(aria.clone()).tooltip(aria)
         .child(div().w_full().min_w_0().flex().flex_col().gap(px(3.))
             .child(div().w_full().flex().items_center().gap(px(8.)).text_size(px(11.))
@@ -326,11 +337,21 @@ impl Hangar {
         self.load_bench_overview(cx);
     }
 
+    /// "Mostrar no app" da novidade do duelo: a aba dela, também com uma comparação andando.
+    pub(in crate::app) fn show_bench_duel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Page::Bench, window, cx);
+        self.settings_ui.bench.search_result("bench_tab_duel");
+    }
+
     fn load_bench_overview(&mut self, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let (connection, server) = (self.connection, self.active_key());
+        if self.settings_ui.bench.overview_for.is_some_and(|c| c != connection) {
+            // As páginas abertas são do servidor anterior.
+            self.bench_page_left(cx);
+            self.settings_ui.bench.switched();
+        }
         let page = &mut self.settings_ui.bench;
-        if page.overview_for.is_some_and(|c| c != connection) { page.switched(); }
         page.overview_for = Some(connection);
         let seq = page.start_overview();
         self.server_get(vec!["bench".into(), "overview".into()], Vec::new(), TIMEOUT, cx, move |this, result, cx| {
@@ -382,7 +403,7 @@ impl Hangar {
     }
 
     /// Parar ou continuar a rodada; a resposta relê o andamento.
-    fn bench_action(&mut self, run_id: String, verb: &'static str, body: serde_json::Value, cx: &mut Context<Self>) {
+    fn bench_action(&mut self, run_id: String, duel: bool, verb: &'static str, body: serde_json::Value, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let seq = self.settings_ui.bench.action.start();
         self.bench_send(reqwest::Method::POST, &["bench", "runs", &run_id, verb], Some(body), cx, move |this: &mut Self, result, cx| {
@@ -390,7 +411,7 @@ impl Hangar {
             let page = &mut this.settings_ui.bench;
             if !page.action.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
             if ok {
-                page.toast.show(tr(if verb == "stop" { "bench_stop_sent" } else { "bench_continue_sent" }), cx);
+                page.toast.show(tr(if verb == "stop" { "bench_stop_sent" } else if duel { "bench_duel_continue_sent" } else { "bench_continue_sent" }), cx);
                 this.load_bench_overview(cx);
             }
         });
@@ -417,27 +438,29 @@ impl Hangar {
         cx.notify();
     }
 
-    fn ask_bench_stop(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_bench_stop(&mut self, run_id: String, duel: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_ui.bench.ask_stop(run_id);
         let weak = cx.entity().downgrade();
-        chrome::confirm_alert(window, cx, tr("bench_stop_title"), tr("bench_stop_body"), tr("bench_stop_ok"), ButtonVariant::Danger, move |_, cx| {
-            let _ = weak.update(cx, |this, cx| if let Some(id) = this.settings_ui.bench.confirm_stop() { this.bench_action(id, "stop", serde_json::json!({}), cx) });
+        let (title, body) = if duel { ("bench_duel_stop_title", "bench_duel_stop_body") } else { ("bench_stop_title", "bench_stop_body") };
+        chrome::confirm_alert(window, cx, tr(title), tr(body), tr("bench_stop_ok"), ButtonVariant::Danger, move |_, cx| {
+            let _ = weak.update(cx, |this, cx| if let Some(id) = this.settings_ui.bench.confirm_stop() { this.bench_action(id, duel, "stop", serde_json::json!({}), cx) });
             true
         });
     }
 
     /// Continuar a interrompida passa por confirmação; parada pelo teto, manda o teto novo.
-    pub(super) fn ask_bench_continue(&mut self, run_id: String, max_usd: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_bench_continue(&mut self, run_id: String, duel: bool, max_usd: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_ui.bench.ask_continue(run_id, max_usd);
         let body = match max_usd {
+            None if duel => tr("bench_duel_continue_body"),
             Some(max) => tr("bench_continue_body_cap").replace("{teto}", &result::usd(max)),
             None => tr("bench_continue_body"),
         };
         let weak = cx.entity().downgrade();
-        chrome::confirm_alert(window, cx, tr("bench_continue_title"), body, tr("bench_continue"), ButtonVariant::Primary, move |_, cx| {
+        chrome::confirm_alert(window, cx, tr(if duel { "bench_duel_continue_title" } else { "bench_continue_title" }), body, tr("bench_continue"), ButtonVariant::Primary, move |_, cx| {
             let _ = weak.update(cx, |this, cx| if let Some((id, max)) = this.settings_ui.bench.confirm_continue() {
                 let body = max.map_or_else(|| serde_json::json!({}), |max| serde_json::json!({"max_usd": max}));
-                this.bench_action(id, "continue", body, cx);
+                this.bench_action(id, duel, "continue", body, cx);
             });
             true
         });
@@ -446,23 +469,36 @@ impl Hangar {
     /// O evento `bench` da lista ao vivo: a pílula, a página aberta e o aviso do fim. `None` = evento ilegível.
     pub(in crate::app) fn bench_event(&mut self, server: &str, data: &serde_json::Value, cx: &mut Context<Self>) -> Option<bool> {
         let event = serde_json::from_value::<Event>(data.clone()).ok()?;
+        let mark = event.duel.clone();
         let outcome = self.settings_ui.bench.receive_event(server, event);
         if let Some(finished) = outcome.notify {
             let title = format!("Hangar · {}", tr("settings_page_bench"));
-            let body = tr(match finished.state {
-                crate::api::bench::RunState::Stopped => "bench_notify_stopped",
-                crate::api::bench::RunState::Interrupted => "bench_notify_interrupted",
-                _ => "bench_notify_done",
+            use crate::api::bench::RunState;
+            let body = tr(match (finished.state, finished.kind == "duel") {
+                (RunState::Stopped, true) => "bench_duel_notify_stopped",
+                (RunState::Interrupted, true) => "bench_duel_notify_interrupted",
+                (_, true) => "bench_duel_notify_ready",
+                (RunState::Stopped, false) => "bench_notify_stopped",
+                (RunState::Interrupted, false) => "bench_notify_interrupted",
+                (_, false) => "bench_notify_done",
             });
             self.runtime.spawn_blocking(move || show_system_notification(&title, &body));
         }
-        if self.bench_page_open() && server == self.active_key() && (outcome.changed || outcome.progressed) {
+        let here = self.bench_page_open() && server == self.active_key();
+        // Votos dados noutro aparelho: o duelo aberto se relê no próximo desenho; fora dele, muda a lista do que falta votar.
+        let voted = server == self.active_key() && mark.is_some_and(|mark| self.settings_ui.bench.duel.heard(mark));
+        let mut stale = voted && !self.settings_ui.bench.duel.is_open();
+        if here && (outcome.changed || outcome.progressed) {
             // A grade relê no próximo desenho; sem rodada ativa, a lista de rodadas também (a que acabou entra nela).
-            self.settings_ui.bench.run_for = None;
-            if self.settings_ui.bench.live.get(server).is_none() { self.load_bench_overview(cx); }
+            let page = &mut self.settings_ui.bench;
+            page.run_for = None;
+            let live = page.live.get(server);
+            stale |= live.is_none();
+            if live.is_none_or(RunSummary::is_duel) { page.duel.run_moved(); }
         }
+        if here && stale { self.load_bench_overview(cx); }
         // A bancada que passa a ter uso aparece na barra e na busca das Configurações.
-        let shown = outcome.changed || outcome.progressed || outcome.available;
+        let shown = outcome.changed || outcome.progressed || outcome.available || (here && voted);
         if shown { cx.notify(); }
         Some(shown)
     }
@@ -480,7 +516,8 @@ impl Hangar {
         #[cfg(debug_assertions)]
         self.bench_state_from_env(cx);
         let tab = self.settings_ui.bench.tab;
-        let running = self.settings_ui.bench.pill(&server).is_some();
+        if tab != Tab::Duel { self.bench_page_left(cx); }
+        let running = self.settings_ui.bench.pill(&server).map(RunSummary::is_duel);
         self.bench_cases_ensure_list(cx);
         let badge = self.settings_ui.bench.cases_badge();
         let head = page_head(Page::Bench.seal(HERO_SEAL), tr("settings_page_bench"),
@@ -488,11 +525,13 @@ impl Hangar {
             self.bench_server_picker(cx).into_iter().collect());
         let tabs = div().mt(px(18.)).flex().items_center().gap(px(4.)).border_b_1().border_color(theme::border())
             .child(self.bench_tab("bench-tab-new", Tab::NewRun, tr("bench_tab_new"), false, None, cx))
-            .child(self.bench_tab("bench-tab-runs", Tab::Runs, tr("bench_tab_runs"), running, None, cx))
+            .child(self.bench_tab("bench-tab-runs", Tab::Runs, tr("bench_tab_runs"), running == Some(false), None, cx))
+            .child(popup::anchor(div().flex().flex_shrink_0().child(self.bench_tab("bench-tab-duel", Tab::Duel, tr("bench_tab_duel"), running == Some(true), None, cx)), crate::tour::anchors::BENCH_DUEL))
             .child(self.bench_tab("bench-tab-cases", Tab::Cases, tr("bench_tab_cases"), false, badge, cx));
         let (body, aside) = match tab {
             Tab::NewRun => (self.render_bench_new_run(&server, window, cx), Side::None),
             Tab::Runs => self.render_bench_runs(&server, window, cx),
+            Tab::Duel => (self.render_bench_duel(&server, window, cx), Side::None),
             Tab::Cases => (self.render_bench_cases(window, cx), Side::None),
         };
         let page = div().relative().w_full().flex().flex_col().child(head).child(tabs).child(body)
@@ -501,7 +540,7 @@ impl Hangar {
         match aside { Side::Beside(panel) => page.aside(panel), Side::Over(panel) => page.over(panel), Side::None => page }
     }
 
-    /// Só para fotografar no build de debug: `HANGAR_NATIVE_BENCH=new|runs|cases|run:<id>|chat:<agente>` abre a página nesse estado.
+    /// Só para fotografar no build de debug: `HANGAR_NATIVE_BENCH=new|runs|cases|duel|ranking|run:<id>|duel:<id>|chat:<agente>` abre a página nesse estado.
     #[cfg(debug_assertions)]
     fn bench_state_from_env(&mut self, cx: &mut Context<Self>) {
         let Ok(state) = std::env::var("HANGAR_NATIVE_BENCH") else { return };
@@ -510,8 +549,9 @@ impl Hangar {
         if page.landing || OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
         match state.split_once(':') {
             Some(("run", id)) => page.open(Some(id.to_owned())),
+            Some(("duel", id)) => page.open_duel(Some(id.to_owned())),
             Some(("chat", agent)) => self.open_bench_chat(agent.to_owned(), cx),
-            _ => match state.as_str() { "runs" => page.open(None), "cases" => page.tab = Tab::Cases, _ => page.tab = Tab::NewRun },
+            _ => match state.as_str() { "runs" => page.open(None), "cases" => page.tab = Tab::Cases, "duel" => page.open_duel(None), "ranking" => page.show_ranking(), _ => page.tab = Tab::NewRun },
         }
     }
 
@@ -551,8 +591,10 @@ impl Hangar {
             .on_click(cx.listener(move |this, _, _, cx| {
                 let page = &mut this.settings_ui.bench;
                 page.landing = false;
-                // Clicar na aba de novo volta da comparação aberta para a lista.
-                if tab == Tab::Runs && (page.tab == Tab::Runs || page.open_run.is_none()) { page.open(None); } else { page.tab = tab; }
+                // Clicar na aba de novo volta da comparação aberta para a lista, e do duelo aberto para o Novo duelo.
+                if tab == Tab::Runs && (page.tab == Tab::Runs || page.open_run.is_none()) { page.open(None); }
+                else if tab == Tab::Duel && page.tab == Tab::Duel { this.leave_bench_duel(cx); }
+                else { page.tab = tab; }
                 cx.notify();
             }))
     }
@@ -564,6 +606,7 @@ impl Hangar {
             (page.overview_for, page.run_for, page.exec_for) = (None, None, None);
             page.new_run.opened();
             page.cases.opened();
+            page.duel.opened();
             this.load_bench_overview(cx);
         }))
     }
@@ -589,7 +632,7 @@ mod tests {
         // Reaberto do zero (app reiniciado), o evento da lista já basta, antes da leitura chegar.
         let mut fresh = PageUi::default();
         fresh.opened();
-        fresh.receive_event("pc", Event { available: true, active: Some(run("r2", RunState::Stopping, 3)), finished: None });
+        fresh.receive_event("pc", Event { available: true, active: Some(run("r2", RunState::Stopping, 3)), finished: None, ..Default::default() });
         fresh.land("pc");
         assert!(matches!(fresh.shown("pc"), Shown::Live(r) if r.state == RunState::Stopping));
         // Quem volta para a lista fica nela enquanto a rodada anda.
@@ -615,6 +658,17 @@ mod tests {
         assert_eq!(page.shown("pc"), Shown::Empty);
     }
 
+    /// "Mostrar no app" da novidade do duelo, com uma comparação andando: a tela fica na aba do duelo, onde está a dica.
+    #[test]
+    fn asking_for_the_duel_tab_wins_over_the_run_in_progress() {
+        let mut page = PageUi::default();
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None, ..Default::default() });
+        page.opened();
+        page.search_result("bench_tab_duel");
+        page.land("pc");
+        assert_eq!((page.tab, page.open_run.as_deref()), (super::Tab::Duel, None));
+    }
+
     /// As sessões da bancada saem da lista de sessões e ficam para a página, por servidor.
     #[test]
     fn bench_sessions_leave_the_session_list() {
@@ -638,9 +692,9 @@ mod tests {
         let old: Event = serde_json::from_value(serde_json::json!({"active": null, "finished": null})).unwrap();
         assert!(!page.receive_event("pc", old).available, "servidor antigo, sem o campo");
         assert!(!page.available("pc"));
-        assert!(page.receive_event("pc", Event { available: true, active: None, finished: None }).available, "mudou");
+        assert!(page.receive_event("pc", Event { available: true, active: None, finished: None, ..Default::default() }).available, "mudou");
         assert!(page.available("pc") && !page.available("other"));
-        assert!(!page.receive_event("pc", Event { available: true, active: None, finished: None }).available, "igual não muda");
+        assert!(!page.receive_event("pc", Event { available: true, active: None, finished: None, ..Default::default() }).available, "igual não muda");
         let seq = page.overview.start();
         page.receive_overview("pc", seq, Ok(Overview::default()));
         assert!(!page.available("pc"), "o overview também diz");
@@ -650,22 +704,22 @@ mod tests {
     fn the_pill_shows_only_while_a_run_is_active_on_this_server() {
         let mut page = PageUi::default();
         assert!(page.pill("pc").is_none());
-        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None });
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None, ..Default::default() });
         assert_eq!(page.pill("pc").map(|r| r.done), Some(1));
         assert!(page.pill("other").is_none());
-        page.receive_event("pc", Event { available: true, active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done }) });
+        page.receive_event("pc", Event { available: true, active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done, ..Default::default() }), ..Default::default() });
         assert!(page.pill("pc").is_none());
     }
 
     #[test]
     fn the_finish_notifies_once_per_run_and_only_for_a_run_seen_running() {
         let mut page = PageUi::default();
-        let finished = || Some(Finished { run_id: "r1".into(), state: RunState::Done });
+        let finished = || Some(Finished { run_id: "r1".into(), state: RunState::Done, ..Default::default() });
         // Fim de uma rodada que esta tela nunca viu andar (repetido na reconexão): sem aviso.
-        assert!(page.receive_event("pc", Event { available: true, active: None, finished: finished() }).notify.is_none());
-        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 3)), finished: None });
-        assert_eq!(page.receive_event("pc", Event { available: true, active: None, finished: finished() }).notify.map(|f| f.run_id), Some("r1".to_owned()));
-        assert!(page.receive_event("pc", Event { available: true, active: None, finished: finished() }).notify.is_none());
+        assert!(page.receive_event("pc", Event { available: true, active: None, finished: finished(), ..Default::default() }).notify.is_none());
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 3)), finished: None, ..Default::default() });
+        assert_eq!(page.receive_event("pc", Event { available: true, active: None, finished: finished(), ..Default::default() }).notify.map(|f| f.run_id), Some("r1".to_owned()));
+        assert!(page.receive_event("pc", Event { available: true, active: None, finished: finished(), ..Default::default() }).notify.is_none());
     }
 
     /// Começar com outra rodada já ativa (outro aparelho, outro clique): a tela vai para o andamento dela.
@@ -673,7 +727,7 @@ mod tests {
     fn going_live_shows_the_active_run() {
         let mut page = PageUi::default();
         page.open_run = Some("old".into());
-        page.receive_event("pc", Event { available: true, active: Some(run("r9", RunState::Running, 0)), finished: None });
+        page.receive_event("pc", Event { available: true, active: Some(run("r9", RunState::Running, 0)), finished: None, ..Default::default() });
         page.show_live(None);
         page.land("pc");
         assert_eq!(page.tab, super::Tab::Runs);
@@ -683,7 +737,7 @@ mod tests {
     #[test]
     fn escape_closes_only_the_open_side() {
         let mut page = PageUi::default();
-        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 0)), finished: None });
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 0)), finished: None, ..Default::default() });
         page.show_live(None);
         page.land("pc");
         assert!(!page.close_side("pc"), "sem painel, o Esc é da página");
@@ -698,7 +752,7 @@ mod tests {
         let mut page = PageUi::default();
         page.opened();
         let stuck = run("r2", RunState::Interrupted, 3);
-        page.receive_event("pc", Event { available: true, active: Some(stuck.clone()), finished: None });
+        page.receive_event("pc", Event { available: true, active: Some(stuck.clone()), finished: None, ..Default::default() });
         assert!(page.pill("pc").is_none(), "a pílula não conta a interrompida");
         let seq = page.overview.start();
         page.receive_overview("pc", seq, Ok(Overview { interrupted: Some(stuck.clone()), runs: vec![run("r1", RunState::Done, 4), stuck], ..Default::default() }));
@@ -732,11 +786,11 @@ mod tests {
     fn an_older_overview_does_not_undo_the_event() {
         let mut page = PageUi::default();
         let seq = page.start_overview();
-        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 0)), finished: None });
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 0)), finished: None, ..Default::default() });
         page.receive_overview("pc", seq, Ok(Overview { available: true, ..Default::default() }));
         assert!(page.pill("pc").is_some(), "a rodada que começou fica");
         let seq = page.start_overview();
-        page.receive_event("pc", Event { available: true, active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done }) });
+        page.receive_event("pc", Event { available: true, active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done, ..Default::default() }), ..Default::default() });
         page.receive_overview("pc", seq, Ok(Overview { active: Some(run("r1", RunState::Running, 3)), available: true, ..Default::default() }));
         assert!(page.pill("pc").is_none(), "a que acabou não volta");
         let seq = page.start_overview();
@@ -749,24 +803,42 @@ mod tests {
     #[test]
     fn a_resumed_run_stays_despite_its_earlier_finish() {
         let mut page = PageUi::default();
-        let stopped = || Some(Finished { run_id: "r1".into(), state: RunState::Interrupted });
-        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None });
-        assert!(page.receive_event("pc", Event { available: true, active: None, finished: stopped() }).notify.is_some());
-        let resumed = page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 2)), finished: stopped() });
+        let stopped = || Some(Finished { run_id: "r1".into(), state: RunState::Interrupted, ..Default::default() });
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None, ..Default::default() });
+        assert!(page.receive_event("pc", Event { available: true, active: None, finished: stopped(), ..Default::default() }).notify.is_some());
+        let resumed = page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 2)), finished: stopped(), ..Default::default() });
         assert!(page.pill("pc").is_some() && resumed.notify.is_none(), "{resumed:?}");
-        let next = page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 3)), finished: stopped() });
+        let next = page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 3)), finished: stopped(), ..Default::default() });
         assert!(next.progressed && page.pill("pc").is_some_and(|r| r.done == 3));
-        let end = page.receive_event("pc", Event { available: true, active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done }) });
+        let end = page.receive_event("pc", Event { available: true, active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done, ..Default::default() }), ..Default::default() });
         assert_eq!(end.notify.map(|f| f.state), Some(RunState::Done));
         assert!(page.pill("pc").is_none());
+    }
+
+    /// O duelo que anda aparece na pílula e na aba dele, nunca na lista de comparações; o fim dele avisa como duelo.
+    #[test]
+    fn a_running_duel_stays_out_of_the_comparisons() {
+        let duel = |state| RunSummary { kind: "duel".into(), ..run("d1", state, 1) };
+        let mut page = PageUi::default();
+        let seq = page.overview.start();
+        page.receive_overview("pc", seq, Ok(Overview { active: Some(duel(RunState::Running)), ..Default::default() }));
+        assert_eq!((page.pill("pc").map(RunSummary::is_duel), page.shown("pc")), (Some(true), Shown::Empty));
+        let finished = Finished { run_id: "d1".into(), kind: "duel".into(), state: RunState::Done };
+        let end = page.receive_event("pc", Event { available: true, finished: Some(finished.clone()), ..Default::default() });
+        assert_eq!(end.notify, Some(finished));
+        page.opened();
+        let seq = page.overview.start();
+        page.receive_overview("pc", seq, Ok(Overview { interrupted: Some(duel(RunState::Interrupted)), ..Default::default() }));
+        page.land("pc");
+        assert!(page.tab == super::Tab::Duel && page.duel.is_open(), "a que parou no meio abre na aba dela");
     }
 
     #[test]
     fn progress_in_the_event_asks_for_a_fresh_grid() {
         let mut page = PageUi::default();
-        assert!(page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None }).progressed);
-        let same = page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None });
+        assert!(page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None, ..Default::default() }).progressed);
+        let same = page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None, ..Default::default() });
         assert!(!same.progressed && !same.changed);
-        assert!(page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 2)), finished: None }).progressed);
+        assert!(page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 2)), finished: None, ..Default::default() }).progressed);
     }
 }
