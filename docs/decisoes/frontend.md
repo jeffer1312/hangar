@@ -2686,10 +2686,11 @@ Decisão:
   fica em "Mais opções", mas a falha dela aparece no pé.
 - **Raciocínio é uma barra com paradas** (`ui/StopSlider.tsx`), a mesma na conversa nova e na aberta. Os pontos dizem onde ela para, o
   cérebro da bolinha enche com o nível e cada nível tem a sua comemoração, da menor à maior; a força sai da posição, então o último
-  nível é sempre o mais forte, com três ou com seis. A escolha só sobe ao soltar, e a bolinha volta se a gravação falhar. Na conversa nova
-  a primeira parada é "Padrão". A folha nativa fica fora da raiz de gestos do app: a barra traz a própria `GestureHandlerRootView`.
+  nível é sempre o mais forte, com três ou com seis. A escolha só sobe ao soltar, e a bolinha volta se a gravação falhar. Só o arraste de
+  lado é da barra: rolar a tela por cima dela não troca nada. Na conversa nova a primeira parada é "Padrão"; no Codex e no OpenCode ela
+  mostra os níveis do modelo padrão, e escolher um fixa esse modelo. A folha nativa fica fora da raiz de gestos do app: a barra traz a própria `GestureHandlerRootView`.
 - **Permissão fora de "Mais opções".** Na conversa nova é um bloco no pé, que abre uma página da mesma folha com o que cada modo faz;
-  na aberta os modos ficam direto na aba Sessão. As frases são só dos modos do Claude: em outro agente o mesmo nome pode agir diferente.
+  na aberta os modos ficam direto na aba Sessão. A velocidade foi para "Mais opções" na conversa nova. As frases são só dos modos do Claude: em outro agente o mesmo nome pode agir diferente.
 - **Uso.** O contexto vem primeiro, com o que ele quer dizer, e os números raros ficam atrás de "Ver tudo". O limite de compactação usa
   ali uma barra de seis paradas; a de passo fino continua nos ajustes do servidor e no aviso de conversa compactada.
 - **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.

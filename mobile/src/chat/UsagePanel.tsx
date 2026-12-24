@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
-import Animated, { Easing, FadeIn, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, FadeIn, FadeOut, LinearTransition, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { compactPct, compactPoint, contextTone, parseStatusLine } from '@hangar/core';
 import { CompactLimitEditor, TextButton, tokensLabel, useCompactLimitEditable } from '../features/compactLimit/CompactLimit';
 import { Icon, type IconName } from '../ui/Icon';
@@ -23,7 +23,9 @@ interface Props {
   showTitle?: boolean;
 }
 
+const EASE = Easing.bezier(0.23, 1, 0.32, 1);
 const clamp = (n: number) => Math.min(100, Math.max(0, n));
+const MILLION = 1_000_000;
 const tokens = (n: number) => (n < 1000 ? String(n) : tokensLabel(Math.round(n / 1000)));
 const ROOM = { calm: m.usage_room_calm, near: m.usage_room_near, full: m.usage_room_full };
 const QUOTA = { '5h': m.usage_quota_5h, '7d': m.usage_quota_7d, '30d': m.usage_quota_30d };
@@ -51,6 +53,7 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
   const agyWindows = useAgyUsageWindows(serverId, session, turnState === 'idle');
   const windows = useMemo(() => { const own = usageWindows(f); return own.length ? own : agyWindows; }, [f, agyWindows]);
   const isCodex = session?.provider === 'codex';
+  const slide = useReducedMotion() ? undefined : LinearTransition.duration(280).easing(EASE);
 
   const cost = chips.find((c) => c.key === 'cost')?.text;
   const tiles: { icon: IconName; value: string; label: string }[] = [];
@@ -81,7 +84,7 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
               <ContextGauge pct={ctxPct} compact={compact} />
               <View style={styles.grow}>
                 <Text style={styles.room} accessibilityRole="header">{ROOM[contextTone(ctxPct, compact)]()}</Text>
-                {f?.ctxUsed != null ? <Text style={styles.sub}>{f.ctxTotal ? m.usage_context_used({ used: tokens(f.ctxUsed), total: tokens(f.ctxTotal) })
+                {f?.ctxUsed != null ? <Text style={styles.sub}>{f.ctxTotal ? (f.ctxTotal === MILLION ? m.usage_context_used_million({ used: tokens(f.ctxUsed) }) : m.usage_context_used({ used: tokens(f.ctxUsed), total: tokens(f.ctxTotal) }))
                   : `${tokens(f.ctxUsed)} ${m.ctx_tokens()}`}</Text> : null}
               </View>
             </View>
@@ -96,7 +99,7 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
           </SettingsCard>
         ) : null}
 
-        {windows.length ? <View style={styles.quotas}>{windows.map((w) => <QuotaTile key={w.key} quota={w} />)}</View> : null}
+        {windows.length ? <Animated.View layout={slide} style={styles.quotas}>{windows.map((w) => <QuotaTile key={w.key} quota={w} />)}</Animated.View> : null}
 
         {tiles.length || more.length ? (
           <SettingsCard order={2}>
@@ -136,7 +139,7 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
             accessibilityRole="button"
             accessibilityLabel={m.codex_limites_titulo()}
           >
-            <Icon name="Gauge" size={19} />
+            <Icon name="CircleDollarSign" size={19} />
             <Text style={styles.linkText}>{m.codex_limites_titulo()}</Text>
             <Icon name="ChevronRight" size={17} color={theme.tokens.text.muted} />
           </Pressable>
@@ -147,7 +150,7 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
 
 function Reveal({ children }: { children: ReactNode }) {
   const reduced = useReducedMotion();
-  return <Animated.View entering={reduced ? undefined : FadeIn.duration(200)} style={styles.reveal}>{children}</Animated.View>;
+  return <Animated.View entering={reduced ? undefined : FadeIn.duration(200)} exiting={reduced ? undefined : FadeOut.duration(120)} style={styles.reveal}>{children}</Animated.View>;
 }
 
 function QuotaTile({ quota }: { quota: UsageWindow }) {
@@ -155,7 +158,7 @@ function QuotaTile({ quota }: { quota: UsageWindow }) {
   const reduced = useReducedMotion();
   const pct = clamp(quota.pct);
   const grown = useSharedValue(reduced ? 1 : 0);
-  useEffect(() => { grown.value = reduced ? 1 : withDelay(120, withTiming(1, { duration: 500, easing: Easing.bezier(0.23, 1, 0.32, 1) })); }, [grown, reduced]);
+  useEffect(() => { grown.value = reduced ? 1 : withDelay(120, withTiming(1, { duration: 500, easing: EASE })); }, [grown, reduced]);
   const bar = useAnimatedStyle(() => ({ transform: [{ scaleX: grown.value }] }));
   return <View style={styles.quota}><SettingsCard order={1}>
     <Text style={styles.small}>{QUOTA[quota.key]()}</Text>

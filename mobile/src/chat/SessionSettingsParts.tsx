@@ -48,7 +48,7 @@ function SmallButton({ label, onPress }: { label: string; onPress: () => void })
 
 const styles = StyleSheet.create((theme) => ({
   section: { gap: theme.base.space[1.5] },
-  none: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[4], borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.fillSubtle },
+  none: { minHeight: 54, justifyContent: 'center', paddingHorizontal: theme.base.space[4], borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.fillSubtle },
   noneText: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   skeleton: { gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[1] },
   bone: { height: 22, borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.fillSubtle },

@@ -112,6 +112,12 @@ export function CompactLimitEditor({ serverId, contextK, onPick, short = false }
   }, [target]);
   useEffect(() => { load(); return () => { turn.current++; }; }, [load]);
 
+  useEffect(() => {
+    if (!done || !short) return;
+    const timer = setTimeout(() => setDone(false), 900);
+    return () => clearTimeout(timer);
+  }, [done, short]);
+
   const pick = (limit: number | null) => { setPicked(limit); setDone(false); setError(''); onPick?.(limit); };
 
   if (saved.status === 'loading') return <Text style={styles.end}>{m.native_server_loading()}</Text>;
@@ -159,7 +165,8 @@ export function CompactLimitEditor({ serverId, contextK, onPick, short = false }
       style={({ pressed }) => [styles.save, (pressed || saving) && styles.dim]}>
       <Text style={styles.saveText}>{saving ? m.native_server_saving() : m.native_server_save()}</Text>
     </Pressable>
-  ) : done ? <Text accessibilityLiveRegion="polite" style={styles.done}>{m.native_server_saved()}</Text> : null;
+  ) : !done ? null : short ? <View style={styles.save}><Text accessibilityLiveRegion="polite" style={styles.saveText}>{m.tags_saved()}</Text></View>
+    : <Text accessibilityLiveRegion="polite" style={styles.done}>{m.native_server_saved()}</Text>;
 
   return (
     <View>

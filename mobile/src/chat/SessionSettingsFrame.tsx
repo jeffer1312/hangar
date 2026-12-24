@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
-import Animated, { Easing, FadeInDown, useReducedMotion } from 'react-native-reanimated';
+import Animated, { Easing, FadeInDown, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 import { Icon, type IconName } from '../ui/Icon';
 import { SegmentedPill } from '../ui/SegmentedPill';
@@ -56,7 +56,7 @@ const EASE = Easing.bezier(0.23, 1, 0.32, 1);
 /** Um assunto da aba. Os cartões sobem um atrás do outro ao abrir, na ordem de `order`. */
 export function SettingsCard({ title, order = 0, children }: { title?: string; order?: number; children: ReactNode }) {
   const reduced = useReducedMotion();
-  return <Animated.View style={styles.card}
+  return <Animated.View style={styles.card} layout={reduced ? undefined : LinearTransition.duration(280).easing(EASE)}
     entering={reduced ? undefined : FadeInDown.duration(300).delay(order * 40).easing(EASE).withInitialValues({ transform: [{ translateY: 10 }] })}>
     {title ? <Text style={styles.cardTitle} accessibilityRole="header">{title}</Text> : null}
     {children}
@@ -86,7 +86,7 @@ const styles = StyleSheet.create(theme => ({
   body: { flex: 1, minHeight: 0 },
   content: { padding: theme.base.space[4], gap: theme.base.space[1] },
   cards: { paddingTop: theme.base.space[1], paddingBottom: theme.base.space[6], gap: theme.base.space[3] },
-  card: { padding: theme.base.space[4], borderRadius: theme.base.radius.xl, borderCurve: 'continuous', backgroundColor: theme.tokens.fillSubtle },
+  card: { overflow: 'hidden', padding: theme.base.space[4], borderRadius: theme.base.radius.xl, borderCurve: 'continuous', backgroundColor: theme.tokens.fillSubtle },
   cardTitle: { marginBottom: theme.base.space[3], fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   sectionTitle: { marginTop: theme.base.space[1], marginBottom: theme.base.space[2], fontSize: theme.base.text.xxs, lineHeight: 18, color: theme.tokens.text.secondary },
   row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], justifyContent: 'space-between' },

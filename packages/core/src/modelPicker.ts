@@ -17,9 +17,7 @@ export interface PickerRow {
   disabled?: boolean;
 }
 
-export type PickerEntry =
-  | { kind: 'title'; key: string; title: string }
-  | { kind: 'model'; key: string; row: PickerRow; favorite: boolean; first: boolean; last: boolean; place?: string };
+export interface PickerEntry { key: string; row: PickerRow; favorite: boolean; first: boolean; last: boolean; place?: string }
 
 export const PICKER_FAVORITES = 'favorites';
 
@@ -35,7 +33,7 @@ function searchText(row: PickerRow): string {
 }
 
 /** As linhas à vista: a busca olha todos os agentes; sem ela, os favoritos na ordem em que foram marcados ou a aba do agente,
- *  em um cartão por provedor. Fora da aba do agente a linha diz de onde o modelo vem. */
+ *  com os modelos do mesmo provedor juntos. Fora da aba do agente a linha diz de onde o modelo vem. */
 export function pickerEntries(rows: readonly PickerRow[], favorites: ReadonlySet<string>, tab: string, query: string): PickerEntry[] {
   // O catálogo do Claude repete ids nas versões antigas: vale a primeira, que é a que o toque escolhe.
   const seen = new Set<string>();
@@ -44,7 +42,7 @@ export function pickerEntries(rows: readonly PickerRow[], favorites: ReadonlySet
   const card = (cards: readonly PickerRow[], named: boolean): PickerEntry[] => cards.map((row, n) => {
     const agent = providerName(row.agent as SessionInfo['provider']);
     const key = modelFavoriteKey(row.agent, row.id);
-    return { kind: 'model', key, row, favorite: favorites.has(key), first: n === 0, last: n === cards.length - 1,
+    return { key, row, favorite: favorites.has(key), first: n === 0, last: n === cards.length - 1,
       place: named ? [agent, row.group].filter(Boolean).join(' · ') : undefined };
   });
   if (words.length) {
@@ -62,9 +60,7 @@ export function pickerEntries(rows: readonly PickerRow[], favorites: ReadonlySet
     const group = groups.get(row.group ?? '');
     if (group) group.push(row); else groups.set(row.group ?? '', [row]);
   }
-  return [...groups].flatMap(([title, list]) => [
-    ...(title ? [{ kind: 'title' as const, key: `group:${title}`, title }] : []), ...card(list, false),
-  ]);
+  return card([...groups.values()].flat(), false);
 }
 
 const PROVIDER_LISTS = new Set(['opencode', 'pi', 'omp', 'kimi']);

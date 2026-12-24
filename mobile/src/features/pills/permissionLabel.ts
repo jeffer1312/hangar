@@ -34,7 +34,13 @@ const HINT: Record<string, () => string> = {
 export const permissionHint = (mode: string, provider: string) => (provider === 'claude' ? HINT[mode]?.() : undefined);
 
 const ICON: Record<string, IconName> = {
-  yolo: 'ShieldCheck', manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'Diamond', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
+  yolo: 'ShieldCheck', manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'ClipboardList', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
+};
+const ORDER = ['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions', 'dontAsk'];
+/** Do mais contido ao mais livre; modo desconhecido vai para o fim. */
+export const sortModes = (modes: readonly string[]) => {
+  const at = (mode: string) => { const i = ORDER.indexOf(mode); return i < 0 ? ORDER.length : i; };
+  return [...modes].sort((a, b) => at(a) - at(b));
 };
 export const permissionIcon = (mode: string): IconName | undefined => ICON[mode];
 /** Modo que quase não pergunta: o ícone sai em cor de aviso. */

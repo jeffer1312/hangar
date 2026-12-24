@@ -1683,6 +1683,7 @@ describe('CreateSessionSheet Codex', () => {
     ] });
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
+    await openOptions(container);
     const fast = speedRadio(container, 'native_ctl_fast')!;
     expect(fast.disabled).toBe(!available);
     await act(async () => fast.click());
@@ -1708,6 +1709,7 @@ describe('CreateSessionSheet Codex', () => {
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
     await setReasoning(container, 'reasoning_level_high');
+    await openOptions(container);
     await act(async () => speedRadio(container, 'native_ctl_fast')!.click());
     const codexReads = calls.models.mock.calls.filter((call) => call[1] === 'codex').length;
     await act(async () => configs.resolve([{ path: '/late-claude', label: 'Conta tardia', active: true }]));
@@ -1778,8 +1780,9 @@ describe('CreateSessionSheet Codex', () => {
       { id: 'sol', name: 'Sol', efforts: ['high'], service_tiers: [{ id: 'priority' }] },
     ] });
     const { container, root } = await renderSheet(false, false);
-    await openSettings(container);
+    await openOptions(container);
     await act(async () => speedRadio(container, 'native_ctl_fast')!.click());
+    await openSettings(container);
     await act(async () => button(container, 'criar_padrao')!.click());
     await send(container);
     expect(calls.create.mock.calls[0][1].model).toBeNull();
@@ -1797,6 +1800,7 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => button(container, 'Sol')!.click());
     const fast = () => speedRadio(container, 'native_ctl_fast')!;
     const normal = () => speedRadio(container, 'native_ctl_speed_normal')!;
+    await openOptions(container);
     await act(async () => fast().click());
     expect(fast().getAttribute('aria-checked')).toBe('true');
     await act(async () => normal().click());
@@ -1820,6 +1824,7 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => button(container, 'Codex')!.click());
     await act(async () => button(container, 'Sol')!.click());
     await setReasoning(container, 'reasoning_level_high');
+    await openOptions(container);
     const fast = speedRadio(container, 'native_ctl_fast');
     expect(fast).not.toBeNull();
     await act(async () => fast!.click());
@@ -1850,6 +1855,7 @@ describe('CreateSessionSheet Codex', () => {
     expect(button(container, 'composer_session_settings')).toBeTruthy();
     await act(async () => button(container, 'composer_session_settings')!.click());
     await act(async () => button(container, 'Sol')!.click());
+    await openOptions(container);
     const fast = speedRadio(container, 'native_ctl_fast');
     expect(fast).not.toBeNull();
     expect(fast!.disabled).toBe(!available);
@@ -2046,6 +2052,18 @@ describe('CreateSessionSheet Codex', () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it('no Padrão do Codex a barra traz os níveis do modelo que ele abre, e escolher um fixa esse modelo', async () => {
+    calls.providers.mockResolvedValue({ codex: { disponivel: true, default: true } });
+    calls.models.mockResolvedValue({ kind: 'codex', reduced: false, default: 'sol', models: [{ id: 'sol', name: 'Sol', efforts: ['low', 'high'] }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await setReasoning(container, 'reasoning_level_high');
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toMatchObject({ model: 'sol', effort: 'high' });
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it('Permissão abre na mesma folha, marca o modo escolhido e volta sozinha para a lista', async () => {
     const { container, root } = await renderSheet(false, false);
     try {
@@ -2209,6 +2227,7 @@ describe('CreateSessionSheet Codex', () => {
     await closePanel(container, 'composer_session_settings');
     await openSettings(container);
     await act(async () => button(container, 'Sol, Motor local')!.click());
+    await openOptions(container);
     const fast = speedRadio(container, 'native_ctl_fast');
     expect(!!fast).toBe(visible);
     if (fast) { expect(fast.disabled).toBe(!available); await act(async () => fast.click()); }
@@ -2231,6 +2250,7 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
+    await openOptions(container);
     const ultra = speedRadio(container, 'native_ctl_speed_ultrafast')!;
     expect(ultra.disabled).toBe(!available);
     expect(ultra.getAttribute('aria-description') === 'native_ctl_speed_ultrafast_unavailable').toBe(!available);
@@ -2258,6 +2278,7 @@ describe('CreateSessionSheet Codex', () => {
     await closePanel(container, 'composer_session_settings');
     await openSettings(container);
     await act(async () => button(container, 'Sol, Motor local')!.click());
+    await openOptions(container);
     const ultra = speedRadio(container, 'native_ctl_speed_ultrafast')!;
     expect(ultra.disabled).toBe(!ultrafast);
     await act(async () => ultra.click());
@@ -2298,12 +2319,17 @@ describe('CreateSessionSheet Codex', () => {
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
     const fast = () => speedRadio(container, 'native_ctl_fast')!;
+    await openOptions(container);
     await act(async () => fast().click());
     if (tier === 'default') await act(async () => speedRadio(container, 'native_ctl_speed_normal')!.click());
+    await openSettings(container);
     await act(async () => button(container, 'Mini')!.click());
+    await openOptions(container);
     expect(fast().disabled).toBe(true);
     expect(fast().getAttribute('aria-checked')).toBe('false');
+    await openSettings(container);
     await act(async () => button(container, 'Claude')!.click());
+    await openOptions(container);
     expect(fast()).toBeNull();
     await send(container);
     expect(calls.create.mock.calls[0][1]).not.toHaveProperty('service_tier');

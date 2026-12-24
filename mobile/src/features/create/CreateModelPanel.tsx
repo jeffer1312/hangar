@@ -17,7 +17,7 @@ import { tallSheetHeight } from '../../ui/sheetHeight';
 import { ModelPicker, PICKER_PROVIDERS } from '../pills/ModelPicker';
 import { unavailable, unavailableReason, type Probe } from './ProviderChoice';
 
-export interface PermissionChoice { value: string; modes: ModeTile[]; onPick: (id: string) => void }
+export interface PermissionChoice { value: string; /** O que o bloco do pé mostra. */ current: string; modes: ModeTile[]; onPick: (id: string) => void }
 
 // Tempo de ver a marca chegar no modo escolhido antes de a página voltar.
 const BACK_MS = 260;
@@ -63,10 +63,9 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
   const close = anchor === undefined ? onClose : dismissed;
   const footer = <>
     <EffortSection effort={effort} />
-    <FastControl fast={fast} />
     <View style={styles.tiles}>
-      {permission ? <FootTile icon={mode?.icon ?? 'CircleUser'} small={m.criar_permissao()} label={mode?.label ?? m.criar_padrao()} spoken={m.criar_permissao()} onPress={() => setChoosingMode(true)} /> : null}
-      <FootTile icon="SlidersHorizontal" small={extrasNote} label={m.criar_mais_opcoes()} spoken={m.criar_mais_opcoes()} onPress={() => onExtras(true)} />
+      {permission ? <FootTile icon={mode?.icon ?? 'CircleUser'} small={m.criar_permissao()} label={permission.current} spoken={m.criar_permissao()} onPress={() => setChoosingMode(true)} /> : null}
+      <FootTile icon="SlidersHorizontal" small={extrasNote ?? (fast.hidden ? undefined : m.native_ctl_speed())} label={m.criar_mais_opcoes()} spoken={m.criar_mais_opcoes()} onPress={() => onExtras(true)} />
     </View>
     {problems}
     {defaults}
@@ -76,11 +75,11 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
     permission.onPick(id);
     clearTimeout(back.current);
     back.current = setTimeout(leaveModes, BACK_MS);
-  }} /> } : extrasOpen ? { title: m.criar_mais_opcoes(), onBack: () => onExtras(false), body: extras } : null;
+  }} /> } : extrasOpen ? { title: m.criar_mais_opcoes(), onBack: () => onExtras(false), body: <><FastControl fast={fast} />{extras}</> } : null;
   const content = <View testID="model-picker" style={anchor !== undefined && styles.shrink}><SessionSettingsFrame height={tallSheetHeight(height)} title={page?.title ?? m.composer_modelo()}
     onBack={page?.onBack} onClose={close}>
-    {page ? <SessionSettingsContent><SlideIn key={page.title}>{page.body}</SlideIn></SessionSettingsContent>
-      : <ModelPicker tabs={[{ id: PICKER_FAVORITES }, ...CREATE_SESSION_PROVIDERS.map((id) => ({ id, dimmed: unavailable(probe, id) })), ...(engines.length ? [{ id: PICKER_PROVIDERS }] : [])]}
+    {page ? <SessionSettingsContent cards><SlideIn key={page.title}>{page.body}</SlideIn></SessionSettingsContent>
+      : <ModelPicker tabs={[{ id: PICKER_FAVORITES }, ...CREATE_SESSION_PROVIDERS.map((id) => ({ id, blocked: unavailableReason(probe, id) })), ...(engines.length ? [{ id: PICKER_PROVIDERS }] : [])]}
           tab={aside && (favorites || providers || reason) ? aside : provider} avoidKeyboard={anchor === undefined}
           onTab={(id) => {
             const stay = id === PICKER_FAVORITES || id === PICKER_PROVIDERS || unavailable(probe, id);
@@ -99,7 +98,7 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
 
 function SlideIn({ children }: { children: ReactNode }) {
   const reduced = useReducedMotion();
-  return <Animated.View entering={reduced ? undefined : FadeInRight.duration(260).easing(Easing.bezier(0.23, 1, 0.32, 1)).withInitialValues({ transform: [{ translateX: 28 }] })}>{children}</Animated.View>;
+  return <Animated.View entering={reduced ? undefined : FadeInRight.duration(260).easing(Easing.bezier(0.23, 1, 0.32, 1)).withInitialValues({ transform: [{ translateX: 28 }] })}><View style={styles.page}>{children}</View></Animated.View>;
 }
 
 function FootTile({ icon, small, label, spoken, onPress }: { icon: IconName; small?: string; label: string; spoken: string; onPress: () => void }) {
@@ -120,7 +119,7 @@ function ModeList({ choice, onPick }: { choice: PermissionChoice; onPick: (id: s
       const on = it.id === choice.value;
       return <Pressable key={it.id} accessibilityRole="radio" accessibilityLabel={it.label} accessibilityHint={it.hint} accessibilityState={{ selected: on, checked: on }}
         onPress={() => onPick(it.id)} style={({ pressed }) => [styles.mode, on && styles.modeOn, pressed && styles.pressed]}>
-        {i ? <View style={styles.hairline} /> : null}
+        {i && !on && choice.modes[i - 1].id !== choice.value ? <View style={styles.hairline} /> : null}
         <Icon name={it.icon ?? 'Circle'} size={20} color={it.risky ? theme.tokens.status.warning : undefined} />
         <View style={styles.tileText}>
           <Text style={[styles.modeName, on && styles.modeNameOn]}>{it.label}</Text>
@@ -135,6 +134,7 @@ function ModeList({ choice, onPick }: { choice: PermissionChoice; onPick: (id: s
 const styles = StyleSheet.create((theme) => ({
   // Preso à pílula, o painel é mais baixo que a folha: a lista encolhe e o pé fica à vista.
   shrink: { flexShrink: 1, minHeight: 0 },
+  page: { gap: theme.base.space[3] },
   tiles: { flexDirection: 'row', gap: theme.base.space[2] },
   tile: { flex: 1, minWidth: 0, minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2],
     borderRadius: theme.base.radius.lg, borderCurve: 'continuous', backgroundColor: theme.tokens.fillSubtle },
@@ -145,7 +145,7 @@ const styles = StyleSheet.create((theme) => ({
   modes: { overflow: 'hidden', borderRadius: theme.base.radius.xl, borderCurve: 'continuous', backgroundColor: theme.tokens.fillSubtle },
   mode: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2] },
   modeOn: { backgroundColor: theme.tokens.accent.dim },
-  modeName: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
+  modeName: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary },
   modeNameOn: { fontWeight: theme.base.weight.semibold },
   modeHint: { marginTop: theme.base.space[0.5], fontSize: theme.base.text.xxs, lineHeight: 17, color: theme.tokens.text.secondary },
   hairline: { position: 'absolute', top: 0, left: theme.base.space[4], right: 0, height: 1, backgroundColor: theme.tokens.border.subtle },

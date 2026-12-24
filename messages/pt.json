@@ -46,6 +46,7 @@
   "usage_room_near": "Já está enchendo",
   "usage_room_full": "Quase cheia",
   "usage_context_used": "{used} de {total} tokens já usados nesta conversa.",
+  "usage_context_used_million": "{used} de 1 milhão de tokens já usados nesta conversa.",
   "usage_quota_5h": "Cota de 5 horas",
   "usage_quota_7d": "Cota de 7 dias",
   "usage_quota_30d": "Cota de 30 dias",

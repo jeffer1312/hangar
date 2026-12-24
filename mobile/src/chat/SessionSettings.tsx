@@ -30,7 +30,7 @@ import { SPEED_TIERS, speedHint, speedLabel, useServiceTierControl, type Tier } 
 import { haptic } from '../ui/haptics';
 import { usePermissionControl } from '../features/pills/permissionControl';
 import { approvalShortLabel, useCodexApproval } from '../features/pills/codexApproval';
-import { permissionHint, permissionIcon, permissionLabel, permissionRisky } from '../features/pills/permissionLabel';
+import { permissionHint, permissionIcon, permissionLabel, permissionRisky, sortModes } from '../features/pills/permissionLabel';
 import { modelItemKey, reconcileChosen, type Chosen } from '../features/pills/pills';
 
 interface Props {
@@ -136,13 +136,15 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
         server={server} session={session} label={displayedAccount}
         onPress={canSwitchAccount ? () => navigateAfterClose(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/account`) : undefined} />
     </SettingsCard> : displayedAccount ? <SettingsCard><Text style={styles.settingText}>{displayedAccount}</Text></SettingsCard> : null;
-  const pickMode = (mo: string) => { if (mo !== permission.current) void permission.select(mo); };
+  const pickMode = (mo: string) => (mo === permission.current ? undefined : permission.select(mo));
+  // Os modos do Kimi são outros e vêm na ordem dele.
+  const modes = provider === 'kimi' ? permission.options : sortModes(permission.options);
   const modeCard = permission.enabled ? <SettingsCard order={1} title={isCodex ? m.mobile_session_mode() : m.criar_permissao()}>
       {!permission.options.length ? modeText ? <Text style={styles.settingText}>{modeText}</Text> : null
-        : isCodex ? <SegmentedPill label={m.mobile_session_mode()} disabled={permission.applying} onPick={(mo) => { haptic.selection(); pickMode(mo); }}
-          items={permission.options.map((mo) => ({ id: mo, label: mo === 'plan' ? m.chat_mode_plan() : m.chat_mode_normal(), selected: mo === permission.current }))} />
+        : isCodex ? <SegmentedPill label={m.mobile_session_mode()} disabled={permission.applying} onPick={(mo) => { haptic.selection(); void pickMode(mo); }}
+          items={modes.map((mo) => ({ id: mo, label: mo === 'plan' ? m.chat_mode_plan() : m.chat_mode_normal(), selected: mo === permission.current }))} />
         : <ModeTiles label={m.criar_permissao()} value={permission.current} disabled={permission.applying} onPick={pickMode}
-          modes={permission.options.map((mo) => ({ id: mo, label: permissionLabel(mo, provider ?? undefined), icon: permissionIcon(mo), hint: permissionHint(mo, own), risky: permissionRisky(mo) }))} />}
+          modes={modes.map((mo) => ({ id: mo, label: permissionLabel(mo, provider ?? undefined), icon: permissionIcon(mo), hint: permissionHint(mo, own), risky: permissionRisky(mo) }))} />}
       {permission.probing ? <Skeleton rows={1} /> : permission.canProbe ? <Probe hint={m.native_mode_probe_hint()} onPress={() => void permission.probe()} />
         : permission.noCycle ? <Empty text={m.permissao_sem_ciclo()} /> : null}
       <Notice text={permission.notice} />
@@ -150,7 +152,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const approvalCard = permission.enabled && isCodex ? <SettingsCard order={2} title={m.composer_codex_approval()}>
       {approval.loading ? <Skeleton rows={2} /> : approval.error ? <Failure text={approval.error} onRetry={() => void approval.load()} />
         : approval.modes ? (approval.modes.length ? <ModeTiles label={m.composer_codex_approval()} value={approval.current} disabled={approval.applying}
-          onPick={(mo) => { if (mo !== approval.current) void approval.select(mo); }}
+          onPick={(mo) => (mo === approval.current ? undefined : approval.select(mo))}
           modes={approval.modes.map((mo) => ({ id: mo.name, label: approvalShortLabel(mo.name), icon: APPROVAL_ICON[mo.name], hint: APPROVAL_HINT[mo.name]?.() ?? mo.desc, risky: mo.name === 'Full Access' }))} />
           : <Empty text={headless ? m.permissao_codex_headless_sem_lista() : m.permissao_codex_sem_lista()} />)
           : <Probe hint={m.native_codex_permission_probe_hint()} onPress={() => void approval.load()} />}
@@ -171,7 +173,9 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const providersFailed = !!source && !!providerInventory.result?.failed;
   // "Tentar de novo" esvazia o resultado: a aba aberta espera a releitura no lugar.
   const providersReading = !!source && pickerTab === PICKER_PROVIDERS && !providerInventory.result;
-  const tabs: PickerTab[] = [{ id: PICKER_FAVORITES }, { id: own }, ...others.map((id) => ({ id })),
+  const known = [...SWITCHABLE_HARNESSES, 'opencode'];
+  const rail = known.includes(own) ? known.filter((id) => id === own || others.includes(id)) : [own, ...others];
+  const tabs: PickerTab[] = [{ id: PICKER_FAVORITES }, ...rail.map((id) => ({ id })),
     ...(providerCatalog || providersFailed || providersReading ? [{ id: PICKER_PROVIDERS }] : [])];
   // A aba pode sumir com a folha aberta: outra conversa, provedor que saiu, servidor sem a rota.
   const shownTab = tabs.some((it) => it.id === pickerTab) ? pickerTab : own;
@@ -239,7 +243,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
             onRefresh={shownTab === own && model.refresh ? () => void model.refresh?.() : undefined} pane={providersPane}
             header={elsewhere && found ? <Text style={styles.handoffNote}>{m.mobile_picker_handoff_note({ agent: providerName(shownTab as Provider) })}</Text> : null}
             footer={shownTab === PICKER_PROVIDERS ? null : footer} /> : tab === 'session' ? <SessionSettingsContent cards>
-            {accountCard}{modeCard}{approvalCard}<FastControl fast={fast} comfortable />
+            {accountCard}{modeCard}{approvalCard}<FastControl fast={fast} />
           </SessionSettingsContent>
             : <UsagePanel serverId={serverId} name={name} showTitle={false}
               onOpenLimits={() => navigateAfterClose(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/codex-limits`)} />}
@@ -289,23 +293,21 @@ export function SessionSettingsControl({ onOpen, model, effort, fast, plan = fal
   </>;
 }
 
-/** `comfortable`: o cartão da aba Sessão, com a frase do que a escolhida faz. */
-export function FastControl({ fast, comfortable = false }: { fast: FastView; comfortable?: boolean }) {
+/** O cartão da velocidade, com a frase do que a escolhida faz. */
+export function FastControl({ fast }: { fast: FastView }) {
   if (fast.hidden) return null;
   const hint = !fast.available ? m.native_ctl_fast_unavailable()
     : [speedHint(fast.tier), fast.ultrafast ? null : m.native_ctl_speed_ultrafast_unavailable()].filter(Boolean).join(' ');
   const tiers = SPEED_TIERS.map((tier) => ({ id: tier, label: speedLabel(tier), selected: fast.tier === tier,
     hint: !fast.available ? m.native_ctl_fast_unavailable() : tier === 'ultrafast' && !fast.ultrafast ? m.native_ctl_speed_ultrafast_unavailable() : speedHint(tier),
     disabled: !fast.available || !!fast.applying || (tier === 'ultrafast' && !fast.ultrafast) || (tier === 'priority' && fast.fast === false) }));
-  const control = <>
+  return <SettingsCard order={3} title={m.native_ctl_speed()}>
     {fast.loading ? <Skeleton rows={1} /> : fast.error ? <Failure text={fast.error} onRetry={() => void fast.load?.()} /> : <>
       <SegmentedPill items={tiers} label={m.native_ctl_speed()} onPick={(id) => { if (id === fast.tier) return; haptic.selection(); void fast.choose(id as Tier); }} />
-      {comfortable ? <Text style={styles.speedHint}>{hint}</Text> : null}
+      <Text style={styles.speedHint}>{hint}</Text>
     </>}
     {fast.applying ? <Skeleton rows={1} /> : null}<Notice text={fast.notice} />
-  </>;
-  return comfortable ? <SettingsCard order={3} title={m.native_ctl_speed()}>{control}</SettingsCard>
-    : <View style={styles.speed}><Text style={styles.speedLabel}>{m.native_ctl_speed()}</Text>{control}</View>;
+  </SettingsCard>;
 }
 const styles = StyleSheet.create((theme) => ({
   settingText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
@@ -315,8 +317,6 @@ const styles = StyleSheet.create((theme) => ({
   busy: { opacity: 0.6 },
   note: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
   warning: { color: theme.tokens.status.warning },
-  speed: { gap: theme.base.space[1.5] },
-  speedLabel: { paddingHorizontal: theme.base.space[1], fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
   speedHint: { marginTop: theme.base.space[3], fontSize: theme.base.text.xs, lineHeight: 19, color: theme.tokens.text.secondary },
   handoffNote: { marginBottom: theme.base.space[1.5], padding: theme.base.space[3], fontSize: theme.base.text.xs, color: theme.tokens.text.secondary,
     borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.fillSubtle },

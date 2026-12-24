@@ -30,6 +30,7 @@ export const FadeIn: any = { duration: () => FadeIn, delay: () => FadeIn };
 // Construtor de animação de layout: toda chamada encadeada devolve o mesmo objeto.
 const layoutBuilder = (): any => new Proxy({}, { get: (target, key) => key === 'then' ? undefined : () => target });
 export const FadeInDown: any = layoutBuilder();
+export const FadeInUp: any = layoutBuilder();
 export const FadeInRight: any = layoutBuilder();
 export const FadeOut: any = layoutBuilder();
 export const LinearTransition: any = layoutBuilder();

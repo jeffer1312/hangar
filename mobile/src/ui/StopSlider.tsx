@@ -3,7 +3,7 @@ import { Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Brain } from 'lucide-react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, { Easing, FadeInDown, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSequence, withSpring, withTiming, type SharedValue } from 'react-native-reanimated';
+import Animated, { Easing, FadeInDown, FadeInUp, interpolateColor, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSequence, withSpring, withTiming, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { prefs } from '../stores/prefs';
@@ -42,9 +42,9 @@ export function stopStrength(index: number, count: number, unset: boolean): numb
   return level >= levels ? 5 : Math.min(4, Math.max(1, Math.round((level / levels) * 5)));
 }
 
-function seenHint(): boolean {
-  try { if (prefs.getBoolean(HINT_KEY)) return true; prefs.set(HINT_KEY, true); return false; } catch { return true; }
-}
+// O empurrãozinho que mostra que dá para arrastar para de aparecer depois do primeiro uso.
+function hintDone(): boolean { try { return prefs.getBoolean(HINT_KEY) === true; } catch { return true; } }
+function finishHint() { try { if (!hintDone()) prefs.set(HINT_KEY, true); } catch { /* sem disco, o empurrãozinho só se repete */ } }
 
 function mix(a: string, b: string, t: number): string {
   const at = (hex: string, i: number) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
@@ -97,10 +97,10 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
   }, [place, last, reduced]);
   useEffect(() => { fill.value = reduced ? strength / 5 : withTiming(strength / 5, { duration: 260, easing: EASE_OUT }); }, [fill, strength, reduced]);
   useEffect(() => {
-    if (!brain || reduced || disabled || seenHint()) return;
+    if (!brain || reduced || disabled || hintDone()) return;
     const step = () => withSequence(withTiming(13, { duration: 260, easing: EASE_OUT }), withSpring(0, SETTLE));
     nudge.value = withDelay(550, withSequence(step(), withDelay(200, step())));
-    // Só ao aparecer, uma vez na vida do app.
+    // Só ao aparecer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -117,6 +117,7 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
     if (fx.sparks) setBurst({ key: ++turn.current, strength: power, at: centerOf(i, width.value) });
   };
   const step = (i: number) => {
+    finishHint();
     haptic.selection();
     setMoving(i);
     onMove?.(i);
@@ -134,49 +135,66 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
     // A escolha pode demorar a valer: a bolinha espera no lugar e volta se ela falhar.
     void Promise.resolve(onChange(i)).then(settle, settle);
   };
+  // Gesto cancelado (a tela rolou, outra janela entrou) não escolhe nada.
+  const cancel = () => { setMoving(null); onMove?.(index); };
   const choose = (i: number) => { const to = Math.max(0, Math.min(last, i)); if (to === shown) return; step(to); commit(to); };
 
+  const nearest = (at: number) => {
+    'worklet';
+    const w = width.value;
+    return last > 0 && w ? Math.round(((Math.max(EDGE, Math.min(w - EDGE, at)) - EDGE) / (w - HEIGHT)) * last) : 0;
+  };
   const follow = (at: number) => {
     'worklet';
     const w = width.value;
     if (!w) return;
-    const c = Math.max(EDGE, Math.min(w - EDGE, at));
     const over = at < 0 ? at : at > w ? at - w : 0;
     pull.value = Math.sign(over) * Math.min(9, Math.sqrt(Math.abs(over)) * 1.3);
-    x.value = c;
-    const i = last > 0 ? Math.round(((c - EDGE) / (w - HEIGHT)) * last) : 0;
+    x.value = Math.max(EDGE, Math.min(w - EDGE, at));
+    const i = nearest(at);
     if (i === hover.value) return;
     hover.value = i;
     scheduleOnRN(step, i);
   };
-  const pan = Gesture.Pan().enabled(!disabled && last > 0).minDistance(0)
-    .onBegin((e) => { held.value = true; hover.value = place; nudge.value = 0; grip.value = withTiming(1.1, { duration: 140 }); follow(e.x); })
+  const rest = Math.max(0, index);
+  // Só o movimento de lado é da barra: o de cima para baixo é da tela que rola em volta dela.
+  const pan = Gesture.Pan().enabled(!disabled && last > 0).activeOffsetX([-5, 5]).failOffsetY([-12, 12])
+    .onBegin(() => { nudge.value = 0; grip.value = withTiming(1.1, { duration: 140 }); })
+    .onStart((e) => { held.value = true; hover.value = place; follow(e.x); })
     .onUpdate((e) => follow(e.x))
-    .onFinalize(() => {
+    .onFinalize((_e, done) => {
+      grip.value = withTiming(1, { duration: 160 });
       if (!held.value) return;
       held.value = false;
-      grip.value = withTiming(1, { duration: 160 });
       pull.value = withSpring(0, SETTLE);
-      x.value = withSpring(centerOf(hover.value, width.value), SETTLE);
-      scheduleOnRN(commit, hover.value);
+      x.value = withSpring(centerOf(done ? hover.value : rest, width.value), SETTLE);
+      if (done) scheduleOnRN(commit, hover.value); else scheduleOnRN(cancel);
     });
+  const tap = Gesture.Tap().enabled(!disabled && last > 0)
+    .onEnd((e, done) => { if (done) scheduleOnRN(choose, nearest(e.x)); });
+  const gesture = Gesture.Race(pan, tap);
 
   const trackStyle = useAnimatedStyle(() => ({ transformOrigin: pull.value < 0 ? 'right' : 'left', transform: [{ scaleX: 1 + (width.value ? Math.abs(pull.value) / width.value : 0) }] }));
   const fillStyle = useAnimatedStyle(() => ({ transform: [{ translateX: x.value + EDGE - width.value }] }));
   const thumbStyle = useAnimatedStyle(() => ({ transform: [{ translateX: x.value - THUMB / 2 + nudge.value }, { scale: grip.value * pop.value }, { rotate: `${tilt.value}deg` }] }));
+  const dotStyle = useAnimatedStyle(() => ({ transform: [{ scale: 1 + (grip.value - 1) * 3.5 }] }));
   const sweepStyle = useAnimatedStyle(() => ({ opacity: sweep.value > 0 && sweep.value < 1 ? shine.value : 0, transform: [{ translateX: -SWEEP + sweep.value * (width.value + SWEEP) }] }));
 
   const text = shown < 0 ? '—' : stops[shown]?.label ?? '—';
-  return <View style={disabled && styles.off}>
+  // O nome novo entra do lado para onde a bolinha foi: de baixo ao subir, de cima ao descer.
+  const before = useRef(place);
+  const Enter = place >= before.current ? FadeInDown : FadeInUp;
+  useEffect(() => { before.current = place; }, [place]);
+  return <View style={disabled && moving === null && styles.off}>
     <View style={styles.head}>
       <Text style={styles.label}>{label}</Text>
-      <Animated.Text key={text} entering={reduced ? undefined : FadeInDown.duration(180)} style={styles.value} numberOfLines={1}>
+      <Animated.Text key={text} entering={reduced ? undefined : Enter.duration(190).easing(EASE_OUT).withInitialValues({ transform: [{ translateY: Enter === FadeInDown ? 9 : -9 }] })} style={styles.value} numberOfLines={1}>
         {top ? [...text].map((letter, i) => <Text key={i} style={{ color: topColor(text.length > 1 ? i / (text.length - 1) : 0) }}>{letter}</Text>) : text}
       </Animated.Text>
     </View>
     {/* A folha nativa fica fora da raiz de gestos do app. */}
     <GestureHandlerRootView style={styles.root}>
-      <GestureDetector gesture={pan}>
+      <GestureDetector gesture={gesture}>
         <Animated.View style={[styles.bar, trackStyle]} accessible accessibilityRole="adjustable" accessibilityLabel={label}
           accessibilityValue={{ text }} accessibilityState={{ disabled }}
           accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
@@ -187,14 +205,14 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
               {top ? <LinearGradient colors={[theme.tokens.accent.press, theme.tokens.accent.base, '#a873dc', '#ee9a63']} locations={[0, 0.45, 0.75, 1]}
                 start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.cover} /> : null}
             </Animated.View>
-            <View style={styles.dots}>{stops.map((stop, i) => <View key={stop.id} style={[styles.dot,
-              { backgroundColor: !empty && i <= place ? theme.ink.onAccent : theme.tokens.text.muted }]} />)}</View>
+            <View style={styles.dots}>{stops.map((stop, i) => <Animated.View key={stop.id} style={[styles.dot,
+              { backgroundColor: !empty && i <= place ? theme.ink.onAccent : theme.tokens.text.muted }, dotStyle]} />)}</View>
             {brain ? <Animated.View style={[styles.sweep, sweepStyle]}>
               <LinearGradient colors={['rgba(255,255,255,0)', '#ffffff', 'rgba(255,255,255,0)']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.cover} />
             </Animated.View> : null}
           </View>
           {burst ? <Burst key={burst.key} strength={burst.strength} at={burst.at} onDone={() => setBurst((cur) => (cur?.key === burst.key ? null : cur))} /> : null}
-          <Animated.View pointerEvents="none" style={[styles.thumb, thumbStyle]}>
+          <Animated.View pointerEvents="none" style={[styles.thumb, !brain && styles.small, thumbStyle]}>
             {brain ? <FillingBrain fill={fill} calm={empty} /> : <>
               <View style={place === 0 && styles.end}><Icon name="ChevronLeft" size={14} color="#4c4a50" /></View>
               <View style={place === last && styles.end}><Icon name="ChevronRight" size={14} color="#4c4a50" /></View>
@@ -214,6 +232,7 @@ function FillingBrain({ fill, calm }: { fill: SharedValue<number>; calm: boolean
   return <View style={styles.brain}>
     <View style={styles.cover}><Animated.View style={[styles.window, windowStyle]}><Animated.View style={drawingStyle}>
       <Brain size={BRAIN} color={TOP[0]} fill={TOP[0]} strokeWidth={1.7} />
+      <View style={styles.core} />
     </Animated.View></Animated.View></View>
     <Brain size={BRAIN} color={calm ? '#9a96a0' : theme.tokens.accent.press} strokeWidth={1.7} />
   </View>;
@@ -235,12 +254,17 @@ function Burst({ strength, at, onDone }: { strength: number; at: number; onDone:
   }), [fx, top]);
   useEffect(() => {
     ring.value = withTiming(1, { duration: top ? 700 : 460, easing: EASE_OUT });
+    if (top) second.value = withDelay(130, withTiming(1, { duration: 700, easing: EASE_OUT }));
     p.value = withTiming(1, { duration: top ? 900 : 580, easing: Easing.out(Easing.quad) }, (done) => { if (done) scheduleOnRN(onDone); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const ringStyle = useAnimatedStyle(() => ({ opacity: 0.6 * (1 - ring.value), transform: [{ scale: 1 + (fx.ring - 1) * ring.value }] }));
+  const second = useSharedValue(0);
+  const [from, to] = top ? ['#ee9a63', '#a873dc'] : ['#8f98f0', '#8f98f0'];
+  const ringStyle = useAnimatedStyle(() => ({ opacity: 0.6 * (1 - ring.value), borderColor: interpolateColor(ring.value, [0, 1], [from, to]), transform: [{ scale: 1 + (fx.ring - 1) * ring.value }] }));
+  const secondStyle = useAnimatedStyle(() => ({ opacity: second.value > 0 ? 0.6 * (1 - second.value) : 0, borderColor: interpolateColor(second.value, [0, 1], [from, to]), transform: [{ scale: 1 + (fx.ring - 1) * second.value }] }));
   return <View pointerEvents="none" style={[styles.burst, { left: at }]}>
-    {fx.ring ? <Animated.View style={[styles.ring, { borderColor: top ? SPARK_TOP[0] : TOP[0] }, ringStyle]} /> : null}
+    {fx.ring ? <Animated.View style={[styles.ring, ringStyle]} /> : null}
+    {top ? <Animated.View style={[styles.ring, secondStyle]} /> : null}
     {sparks.map((spark, i) => <SparkDot key={i} spark={spark} p={p} fall={top ? 30 : 10} />)}
   </View>;
 }
@@ -269,8 +293,10 @@ const styles = StyleSheet.create((theme) => ({
   sweep: { position: 'absolute', left: 0, top: 0, bottom: 0, width: SWEEP },
   thumb: { position: 'absolute', left: 0, top: 1, width: THUMB, height: THUMB, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.full,
     backgroundColor: '#ffffff', shadowColor: '#000000', shadowOpacity: 0.4, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 4 },
+  small: { left: 2, top: 3, width: 38, height: 38 },
   end: { opacity: 0.2 },
   brain: { width: BRAIN, height: BRAIN },
+  core: { position: 'absolute', left: BRAIN / 4, top: BRAIN / 4, width: BRAIN / 2, height: BRAIN / 2, backgroundColor: TOP[0] },
   window: { height: BRAIN, overflow: 'hidden' },
   burst: { position: 'absolute', top: EDGE, width: 0, height: 0 },
   ring: { position: 'absolute', left: -THUMB / 2, top: -THUMB / 2, width: THUMB, height: THUMB, borderWidth: 2, borderRadius: theme.base.radius.full },

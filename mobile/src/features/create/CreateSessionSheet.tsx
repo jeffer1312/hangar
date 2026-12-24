@@ -23,7 +23,7 @@ import { AccountGlyph } from '../sessions/SessionPlate';
 import type { AgentAccount, AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, PickerRow, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
 import { SessionSettingsControl, type FastView } from '../../chat/SessionSettings';
 import type { ModeTile } from '../../chat/ModeTiles';
-import { permissionHint, permissionIcon, permissionLabel, permissionRisky } from '../pills/permissionLabel';
+import { permissionHint, permissionIcon, permissionLabel, permissionRisky, sortModes } from '../pills/permissionLabel';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { antigravityAccountLabel } from '../accounts/antigravity';
 import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
@@ -356,12 +356,14 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const agyLocked = agyExtra && agyPick === agyAccount;
   const esforcosDoModelo = (value: string) => effortLevels('codex', modelos, value);
   const effortByModel = provider === 'codex' || provider === 'opencode';
-  const niveisEsforco = effortByModel ? esforcosDoModelo(modelo)
-    : provider === 'claude' && semEsforco(modelo) ? [] : (EFFORT_LEVELS[provider] ?? []);
   const selectedModel = modelos.find((model) => valorModelo(model) === modelo || model.id === modelo);
   const defaultModel = modelos.find((md) => md.id === catalogDefault || valorModelo(md) === catalogDefault)
     ?? modelos.find((md) => md.id === 'default');
   const displayModel = modelo ? selectedModel : defaultModel;
+  // Os níveis são do modelo: no "Padrão", os do modelo que ele abre, e escolher um fixa esse modelo.
+  const effortModel = modelo || (defaultModel && defaultModel.id !== 'default' ? valorModelo(defaultModel) : '');
+  const niveisEsforco = effortByModel ? esforcosDoModelo(effortModel)
+    : provider === 'claude' && semEsforco(modelo) ? [] : (EFFORT_LEVELS[provider] ?? []);
   const codexFastModel = selectedModel ?? displayModel;
   const fastVisible = provider === 'codex' || (provider === 'claude' && !!engine && catalogFast);
   const fastAvailable = !modelsLoading && (provider === 'codex'
@@ -935,6 +937,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     saved: savedDefault?.key === defaultsKey ? savedDefault.value : null, onSaved: onDefaultSaved });
   // Como no PC: só com a lista de modelos lida e o padrão do servidor conhecido.
   const defaultChecksShown = !retomavel && defaultsReady && !modelsLoading && !erroModelos && !bindingBlocked;
+  // No pé a caixa fica no lugar, apagada, para a lista não mudar de altura enquanto carrega.
+  const defaultCheckShown = !retomavel && !bindingBlocked;
 
   // Nada daqui é guardado no aparelho: o padrão da próxima abertura é o do servidor.
   const chooseProvider = (p: Provider) => {
@@ -965,6 +969,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setEsforco(effort);
   };
   const chooseEffort = (v: string) => {
+    if (v && effortByModel && !modelo && effortModel) chooseModel(effortModel);
     onTouched();
     choiceTouched.current = true;
     providerTouched.current = true;
@@ -1335,11 +1340,11 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     </View>
   ) : null;
   const modeTile = (id: string): ModeTile => ({ id, label: permissionLabel(id, provider), icon: permissionIcon(id), hint: permissionHint(id, provider), risky: permissionRisky(id) });
-  const permissionChoice: PermissionChoice | null = provider === 'claude' ? { value: permissao, onPick: choosePermission,
-    modes: [{ id: '', label: m.permission_account_default(), icon: 'CircleUser', hint: m.permission_account_default_hint() }, ...CLAUDE_PERMISSION_MODES.map(modeTile)] }
-    : provider === 'kimi' ? { value: permissao, onPick: choosePermission, modes: [{ id: '', label: m.criar_padrao(), icon: 'CircleUser' }, ...KIMI_OPEN_PERMISSION_MODES.map(modeTile)] }
-    : provider === 'antigravity' || provider === 'opencode' ? { value: agyPermission, onPick: choosePermission,
-      modes: [{ id: '', label: agyDefaultLabel, icon: 'CircleUser' }, ...agyModes.map(modeTile)] } : null;
+  const permissionChoice: PermissionChoice | null = provider === 'claude' ? { value: permissao, current: permissao ? permissionLabel(permissao, provider) : m.criar_padrao(), onPick: choosePermission,
+    modes: [{ id: '', label: m.permission_account_default(), icon: 'CircleUser', hint: m.permission_account_default_hint() }, ...sortModes(CLAUDE_PERMISSION_MODES).map(modeTile)] }
+    : provider === 'kimi' ? { value: permissao, current: permissao ? permissionLabel(permissao, provider) : m.criar_padrao(), onPick: choosePermission, modes: [{ id: '', label: m.criar_padrao(), icon: 'CircleUser' }, ...KIMI_OPEN_PERMISSION_MODES.map(modeTile)] }
+    : provider === 'antigravity' || provider === 'opencode' ? { value: agyPermission, current: agyPermission ? permissionLabel(agyPermission) : agyDefaultLabel, onPick: choosePermission,
+      modes: [{ id: '', label: agyDefaultLabel, icon: 'CircleUser' }, ...sortModes(agyModes).map(modeTile)] } : null;
   const subagentField = provider === 'claude' && !engine && modelos.length > 0 && (
     <View style={styles.field}>
       <Text style={styles.label}>{m.criar_subagente()}</Text>
@@ -1613,7 +1618,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         effort={settingsEffort} fast={settingsFast}
         onRefresh={provider === 'claude' ? () => { refreshCatalog.current = true; setModelsTry((n) => n + 1); } : undefined}
         engines={engineOptions.map(({ value, label, ...it }) => ({ ...it, id: value, label, selected: value === engine, disabled: creating }))} onEngine={chooseEngine}
-        defaults={defaultChecksShown ? <DefaultCheck control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady} disabled={creating} /> : null}
+        defaults={defaultCheckShown ? <DefaultCheck control={defaultChecks} providerLabel={providerName(provider)} ready={defaultChecksShown} disabled={creating} /> : null}
         problems={defaultChecksShown ? <DefaultProblems control={defaultChecks} disabled={creating} /> : null}
         permission={permissionChoice} extras={options} extrasNote={subagentField ? m.mobile_subagents() : undefined} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />
   );
