@@ -130,8 +130,9 @@ export function CompactLimitEditor({ serverId, contextK, onPick }: {
         onPick?.(undefined);
         setDone(true);
       })
-      .catch((e: unknown) => {
-        if (mine !== turn.current) return;
+      .catch(async (e: unknown) => {
+        // Controle fechado com o Salvar no caminho: a falha ainda precisa chegar.
+        if (mine !== turn.current) { (await import('../../ui/Toast')).toast.erro(configError(e)); return; }
         setError(configError(e));
         // O limite pode ter valido no servidor sem chegar a todas as contas, e o Salvar compara com ele.
         getConfigForServer(server)

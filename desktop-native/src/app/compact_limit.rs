@@ -201,10 +201,15 @@ impl Hangar {
         let body = serde_json::json!({ KEY: picked });
         run(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["config"], Some(body), 10).await }, window, cx,
             move |this, result, window, cx| {
+                let result = result.map_err(|error| Hangar::fetch_failure(&error)).and_then(|config| read_limit(&config));
                 let s = &mut this.compact_limit;
-                if s.save_seq != seq { return; }
+                if s.save_seq != seq {
+                    // Controle fechado com o Salvar no caminho: a falha ainda precisa chegar.
+                    if let Err(error) = result { window.push_notification(Notification::error(error), cx); }
+                    return;
+                }
                 s.saving = false;
-                match result.map_err(|error| Hangar::fetch_failure(&error)).and_then(|config| read_limit(&config)) {
+                match result {
                     Ok(saved) => {
                         s.saved.set(Ok(saved));
                         (s.picked, s.done) = (None, true);
