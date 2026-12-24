@@ -8,6 +8,7 @@
 // that is not present just stays undefined; the ring/metrics then render an indeterminate state.
 
 import { basename } from './format';
+import { directChat } from './sessionOptions';
 import type { SessionInfo } from './types';
 
 export interface StatusFields {
@@ -16,6 +17,7 @@ export interface StatusFields {
   ctxUsed?: number;      // tokens in context
   ctxTotal?: number;     // janela do modelo
   ctxPct?: number;       // 0..100, clamped
+  ctxCompactAt?: number; // tokens em que o Claude compacta sozinho
   turnIn?: number;       // tokens do TURNO: entrada (1º par do 💬)
   turnOut?: number;      // tokens do TURNO: saída
   costUsd?: number;
@@ -79,11 +81,28 @@ export function sessionContextPct(s: Pick<SessionInfo, 'status_line' | 'context'
   return typeof fromLine === 'number' && isFinite(fromLine) ? fromLine : null;
 }
 
+/** Ponto em que o Claude compacta sozinho, em % da janela; `null` sem limite configurado. */
+export function sessionCompactPct(s: Pick<SessionInfo, 'context'>): number | null {
+  return compactPct(s.context?.compact_at, s.context?.['window']);
+}
+
+export function compactPct(at: number | null | undefined, total: number | null | undefined): number | null {
+  return at != null && total ? clampPct((at / total) * 100) : null;
+}
+
+export type ContextTone = 'calm' | 'near' | 'full';
+
+/** Com ponto de compactação o aviso é chegar perto dele; sem, valem as faixas da janela inteira. */
+export function contextTone(pct: number, compact?: number | null): ContextTone {
+  if (compact != null) return pct >= compact * 0.9 ? 'near' : 'calm';
+  return pct >= 90 ? 'full' : pct >= 70 ? 'near' : 'calm';
+}
+
 export function parseStatusLine(raw: string | null | undefined, session?: SessionInfo | null): StatusFields | null {
-  // Codex e Claude sem terminal não publicam Git na statusline, e com o agente numa worktree ela fala
+  // Codex, OpenCode e Claude sem terminal não publicam Git na statusline, e com o agente numa worktree ela fala
   // da pasta de abertura: nos dois casos vale a lista.
   const dir = session?.git_cwd || session?.cwd;
-  const git = (session?.provider === 'codex' || session?.headless === true || !!session?.git_cwd) && dir && session.branch
+  const git = (session?.provider === 'codex' || directChat(session?.provider, session?.headless) || !!session?.git_cwd) && dir && session.branch
     ? { repo: basename(dir), branch: session.branch,
         dirty: session.git_dirty == null ? undefined : session.git_dirty > 0 }
     : null;
@@ -154,6 +173,8 @@ export function parseStatusLine(raw: string | null | undefined, session?: Sessio
     out.ctxTotal = listedCtx['window'];
     out.ctxPct = clampPct((listedCtx.used / listedCtx['window']) * 100);
   }
+
+  if (listedCtx?.compact_at != null) out.ctxCompactAt = listedCtx.compact_at;
 
   const cost = raw.match(/💵\s*\$?\s*([\d.,]+)/u);
   if (cost) {

@@ -279,6 +279,12 @@ impl Player {
 
     pub fn set_muted(&self, muted: bool) { self.command(&["set", "mute", if muted { "yes" } else { "no" }]); }
 
+    /// 1 é a normal; o tom da voz não muda (`audio-pitch-correction`, ligado por padrão na libmpv).
+    pub fn set_speed(&self, speed: f64) {
+        if !speed.is_finite() { return; }
+        self.command(&["set", "speed", &format!("{:.2}", speed.clamp(0.25, 4.))]);
+    }
+
     /// Volta ao começo no fim do arquivo, sem parar (`loop-file`): a prévia de uma novidade toca em laço.
     pub fn set_looping(&self, looping: bool) { self.command(&["set", "loop-file", if looping { "inf" } else { "no" }]); }
 

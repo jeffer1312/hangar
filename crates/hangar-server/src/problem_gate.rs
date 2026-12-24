@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 pub const HOLD: Duration = Duration::from_secs(3);
 
 /// Falha de acompanhamento, dado velho ou condição que some sozinha: vai ao diário, nunca à tela.
-const DIAGNOSTIC: [&str; 35] = [
+const DIAGNOSTIC: [&str; 36] = [
     crate::state::facts::UNAVAILABLE, crate::state::monitor::OBSERVATION_FAILED, crate::state::monitor::PERMISSION_FAILED,
     crate::list::facts::UNAVAILABLE, "list_capture_failed", "list_runtime_unavailable", crate::list::classify::RUNTIME_ABSENT,
     "loop_life_changed", "loop_life_unavailable", "loop_list_unavailable", "loop_provider_unsupported", "codex_sem_conexao", crate::runtime::codex_terminal::CONTROL_LOST,
@@ -16,6 +16,7 @@ const DIAGNOSTIC: [&str; 35] = [
     "visual_after_failed", "memory_embedding_unavailable", "memory_sync_unavailable", "memory_depot_unavailable", "memory_team_unavailable",
     "pending_corrupt", "save_failed", "state_missing", "assistant_integration_still_failing", "assistant_attachments_failed",
     "assistant_media_refused", "assistant_media_transcription_failed", "ardia_update_check_failed", "ardia_update_pacman_busy",
+    crate::runtime::opencode::BEHIND,
 ];
 
 /// Códigos de tela que a telemetria conhece (`problem_shown`); outro sai `other`.

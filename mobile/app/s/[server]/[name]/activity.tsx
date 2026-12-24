@@ -7,7 +7,7 @@ import { ActivityPanel } from '../../../../src/features/activity/ActivityPanel';
 export default function ActivitySheet() {
   const { theme } = useUnistyles();
   const router = useRouter();
-  const params = useLocalSearchParams<{ server: string; name: string }>();
+  const params = useLocalSearchParams<{ server: string; name: string; agent?: string; title?: string }>();
   const serverId = Array.isArray(params.server) ? params.server[0] : (params.server ?? '');
   const name = Array.isArray(params.name) ? params.name[0] : (params.name ?? '');
   const [focused, setFocused] = useState(false);
@@ -37,7 +37,7 @@ export default function ActivitySheet() {
     else router.replace(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}` as never);
   };
 
-  const panel = <ActivityPanel serverId={serverId} name={name} focused={focused} onBackRequest={registerBack} onClose={close} />;
+  const panel = <ActivityPanel serverId={serverId} name={name} openAgent={params.agent} openTitle={params.title} focused={focused} onBackRequest={registerBack} onClose={close} />;
 
   if (Platform.OS === 'android') {
     return (

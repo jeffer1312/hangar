@@ -369,6 +369,8 @@ async fn finish(st: &Arc<AppState>, client: &ZapClient, notice: &dyn OwnerNotice
         session: None,
         reply_card: None,
         task_card: None,
+        ask: None,
+        stale: None,
         urgent: false,
     };
     match with_store(st, move |store| store.track_call_message(track, Utc::now())).await {

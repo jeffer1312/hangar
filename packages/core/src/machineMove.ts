@@ -1,6 +1,7 @@
 // Continuar a sessão em outra máquina: as rotas do dono na máquina da sessão e a leitura tolerante da prévia.
 import { apiFetchForServer, getIdentificadorEm } from './api';
 import { mensagemDeErro } from './errosApi';
+import { fmtBytes } from './format';
 import type { Server } from './servers';
 import * as m from './paraglide/messages';
 
@@ -21,7 +22,8 @@ export interface MachineMovePreview {
   cwd_there: string | null;
   clone: boolean;
   ignored_deleted: string[];
-  ignored_left: { path: string; bytes: number }[];
+  /** `keep`: não se refaz lá (`.env`, banco local, chave); vem primeiro. */
+  ignored_left: { path: string; bytes: number; keep?: boolean }[];
   warnings: MachineMoveRefusal[];
 }
 
@@ -38,6 +40,8 @@ const refusalOf = (v: unknown): MachineMoveRefusal | null => {
   const code = str(o?.code);
   return code ? { code, detail: str(o?.detail) } : null;
 };
+
+const IRREPLACEABLE = /(^|\/)(\.env[^/]*|[^/]*\.(db|sqlite3?|pem|key))\/?$/i;
 
 /** Campo que falta ou chega com outro tipo vira o vazio dele: servidor mais novo ou mais velho não derruba a janela. */
 export function readMachineMovePreview(raw: unknown, machine: string): MachineMovePreview {
@@ -62,7 +66,9 @@ export function readMachineMovePreview(raw: unknown, machine: string): MachineMo
     ignored_deleted: list(o.ignored_deleted).filter((p): p is string => typeof p === 'string'),
     ignored_left: list(o.ignored_left).flatMap((e) => {
       const path = str(obj(e)?.path);
-      return path ? [{ path, bytes: num(obj(e)?.bytes) }] : [];
+      const keep = obj(e)?.keep;
+      // Servidor de antes da marca: vale o nome.
+      return path ? [{ path, bytes: num(obj(e)?.bytes), ...((typeof keep === 'boolean' ? keep : IRREPLACEABLE.test(path)) ? { keep: true } : {}) }] : [];
     }),
     warnings: list(o.warnings).flatMap((w) => refusalOf(w) ?? []),
   };
@@ -188,6 +194,19 @@ export function machineMoveConversationText(c: MachineMovePreview['conversation'
   if (c.mode !== 'summary') return null;
   const reason = c.reason ? (own(SUMMARY_REASON, c.reason) ? SUMMARY_REASON[c.reason]() : c.reason) : null;
   return reason ? `${m.machine_move_conversation_summary()} · ${reason}` : m.machine_move_conversation_summary();
+}
+
+const LEFT_SHOWN = 4;
+
+/** Os ignorados que não vão, com o tamanho; além de `LEFT_SHOWN`, só a conta do resto, menos os que não se refazem lá. `null` sem nenhum. */
+export function machineMoveLeftText(left: MachineMovePreview['ignored_left']): string | null {
+  if (!left.length) return null;
+  const shown = Math.max(LEFT_SHOWN, left.filter((f) => f.keep).length);
+  const files = left.slice(0, shown).map((f) => `${f.path} (${fmtBytes(f.bytes)})`).join(', ');
+  const rest = left.slice(shown);
+  if (!rest.length) return m.machine_move_left({ files });
+  const size = fmtBytes(rest.reduce((sum, f) => sum + f.bytes, 0));
+  return m.machine_move_left({ files: m.machine_move_left_more({ files, n: rest.length, size }) });
 }
 
 export type MachineMoveCandidateState =

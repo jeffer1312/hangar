@@ -12,7 +12,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, RoundCall, RoundTrigger};
+use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, PendingAsk, RoundCall,
+    RoundTrigger};
 use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_CALL_OWNER, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
     Change, HangarToolKind as Kind, JOURNAL_SEARCH_MAX, JournalKind, JournalPatch, JournalRecord, JournalStatus,
@@ -305,10 +306,14 @@ filtered: o que a rodada deixou de fora, com o motivo.", false,
 change: new e reopened se avisam; updated e unchanged já foram avisadas. Dispensada nunca volta; resolvida ou adiada só volta com at \
 mais novo. session = a sessão que já trabalha no assunto (fica em andamento). urgent: true só no que não pode esperar o dono \
 abrir o app (o zap_call_owner liga por ela), nunca na rodada com mensagem de quem não é o dono; cada track diz de novo, e sem \
-ele a marca sai.", false,
+ele a marca sai. ask: a sessão parada que espera a resposta do dono, question em uma linha e answers, as respostas prontas (uma \
+quando basta um sim, até 3 quando ele escolhe), escritas como o dono as mandaria, nunca comando de barra. stale: por que ela parece não precisar mais dele, \
+quando falta prova para fechar; sem ele a marca sai.", false,
             json!({"key": text, "kind": {"type": "string", "enum": ["waiting", "promised", "hangar"]}, "source": text, "who": text,
                 "title": text, "why": text, "quote": text, "link": text, "at": text, "session": text, "reply_card": text,
-                "task_card": text, "urgent": {"type": "boolean"}}),
+                "task_card": text, "urgent": {"type": "boolean"}, "stale": text,
+                "ask": {"type": "object", "properties": {"session": text, "question": text, "answers": {"type": "array", "items": text}},
+                    "required": ["session", "question", "answers"]}}),
             &["key", "kind", "source", "title", "why", "at"]),
         tool("assistant_pending_resolve", "Fecha uma pendência pela key, com a prova em reason (o dono respondeu, a sessão entregou).",
             false, json!({"key": text, "reason": text}), &["key", "reason"]),
@@ -645,11 +650,14 @@ impl Handler {
                 Ok(dict(json!({"message_id": message.id})))
             }
             "assistant_pending_track" => {
-                let track: Track = parse(raw)?;
+                let mut track: Track = parse(raw)?;
                 if track.urgent && round.serves_third_party() {
                     return Err(URGENT_THIRD_PARTY.to_owned());
                 }
                 self.check_source(&track.source).await?;
+                if let Some(ask) = track.ask.as_mut() {
+                    self.check_ask(round, ask).await?;
+                }
                 let (pending, change) = self
                     .in_round(round, move |store, _, writes| {
                         let tracked = store.track_pending(track, Utc::now())?;
@@ -1070,6 +1078,15 @@ impl Handler {
         if super::help::is_help(name) && super::help::ppc(&self.st.accounts.env.home).is_none() {
             return Err("help_unavailable: o ppc não está instalado nesta máquina; o Help não está ao alcance".into());
         }
+        // Antes da leitura: se a sessão andar no meio, a chave fica velha e o ask é recusado.
+        let mut seen = None;
+        if name == "session_read"
+            && let Some(target) = raw.get("alvo").and_then(Value::as_str)
+            && let Ok(target) = super::suggest::session_target(&self.st, target).await
+            && let Ok(reply) = super::followup::asking(&self.st, &target).await
+        {
+            seen = Some((target, reply));
+        }
         match kind {
             Kind::Read => {}
             // A própria sessão acompanhada já conta como terceiros desde o começo da rodada, e não impede o recado a ela.
@@ -1215,7 +1232,13 @@ impl Handler {
                 return Ok(result);
             }
         }
-        Ok(self.run_hangar(name, raw).await)
+        let result = self.run_hangar(name, raw).await;
+        if result.is_error != Some(true)
+            && let Some((target, reply)) = seen
+        {
+            round.note_reply(target, reply);
+        }
+        Ok(result)
     }
 
     /// A sessão que a rodada acompanha, quando é ela o `alvo` da chamada.
@@ -1643,6 +1666,27 @@ impl Handler {
             st.assistant.write(&round_id, |writes| run(&store, &round_id, writes).map_err(store_error))
         })
         .await
+    }
+
+    /// A sessão da pergunta existe, está parada numa resposta que um recado responde, e fica gravada qual resposta é essa.
+    async fn check_ask(&self, round: &ActiveRound, ask: &mut PendingAsk) -> Result<(), String> {
+        use super::followup::NotAsking;
+        ask.session = super::suggest::session_target(&self.st, &ask.session).await?;
+        ask.reply = super::followup::asking(&self.st, &ask.session).await.map_err(|why| {
+            let why = match why {
+                NotAsking::Gone => "a sessão não existe",
+                NotAsking::Bench => "ela é da bancada, e um recado mudaria o que se mede",
+                NotAsking::Subagent => "ela é subagente, e quem responde é a sessão que a abriu",
+                NotAsking::Busy => "a sessão trabalha, ou espera num formulário, menu ou permissão que só se responde nela",
+                NotAsking::Unreadable => "a máquina dela não respondeu",
+            };
+            format!("assistant_invalid_ask: {why}; registre a pendência sem ask")
+        })?;
+        // A sessão pode ter perguntado outra coisa desde a leitura: a resposta pronta autorizaria o que ninguém leu.
+        if round.reply_read(&ask.session).as_deref() != Some(ask.reply.as_str()) {
+            return Err("assistant_invalid_ask: leia o fim dessa sessão agora (session_read) e refaça o ask pela pergunta de lá; sem isso, registre a pendência sem ask".to_owned());
+        }
+        Ok(())
     }
 
     /// A origem da pendência: `hangar` ou uma integração que a rodada lê (ligada, sem restrição de projeto, não tirada

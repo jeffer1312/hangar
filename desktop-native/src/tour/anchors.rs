@@ -92,13 +92,17 @@ pub const HEALTH_MACHINES: &str = "hangar-health-machines";
 pub const STATUS_TABS: &str = "status-tabs";
 /// As peças de dentro do popover de saúde.
 pub const HEALTH_POPOVER: &[&str] = &[HEALTH_MACHINES];
+/// As contas do primeiro agente com mais de uma, no cartão "Contas dos agentes": arrastar muda a ordem.
+pub const ACCOUNT_ORDER: &str = "usage-account-order";
+/// As peças de dentro do cartão de contas.
+pub const USAGE_CARD: &[&str] = &[ACCOUNT_ORDER];
 /// As peças que só existem no diálogo da Nova sessão.
 const CREATE_DIALOG_ONLY: &[&str] = &[NEW_FOLDER, ADD_ROOT];
 /// As peças da Nova sessão, que abre num diálogo: as dicas delas aparecem por cima dele.
 pub const CREATE_DIALOG: &[&str] = &[NEW_FOLDER, ADD_ROOT, CREATE_AGY_ACCOUNT];
 /// As peças de cada painel suspenso; o painel novo com dica entra aqui e no `popup_tip_anchors`. A pílula da conta do
 /// Antigravity fica de fora: ela também existe no compositor da conversa nova, sem diálogo.
-const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, CREATE_DIALOG_ONLY];
+const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, USAGE_CARD, CREATE_DIALOG_ONLY];
 
 /// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
 pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }
@@ -166,11 +170,13 @@ pub const TOPBAR_BENCH: &str = "topbar-bench";
 pub const TOPBAR_NIGHT: &str = "topbar-night";
 /// A pílula e o painel flutuante da Nova coordenação no canto inferior esquerdo da conversa.
 pub const COORD_FLOAT: &str = "coord-float";
-pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
+/// O grupo de subagentes na conversa, o último desenhado; só existe em conversa que abriu algum.
+pub const SUBAGENT_GROUP: &str = "subagent-group";
+pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, ACCOUNT_ORDER, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, ASSISTANT_ENGINES, PRIVATE_MEMORY, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, COSTS_WEEK_RENEWAL, COSTS_LIMIT_COMPARE, HEALTH_ICON, HEALTH_MACHINES, STATUS_TABS, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, SETTINGS_GROUPS, API_KEYS, WHATSAPP_NUMBERS, BENCH, TOPBAR_BENCH, TOPBAR_NIGHT, COORD_FLOAT];
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, SETTINGS_GROUPS, API_KEYS, WHATSAPP_NUMBERS, BENCH, TOPBAR_BENCH, TOPBAR_NIGHT, COORD_FLOAT, SUBAGENT_GROUP];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

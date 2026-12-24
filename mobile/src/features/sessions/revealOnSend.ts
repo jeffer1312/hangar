@@ -4,6 +4,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { toast } from '../../ui/Toast';
+import { listedRows } from '../bench/listedSessions';
 
 // A linha só perde a marca na lista seguinte: outro envio até lá não repete o pedido nem a pergunta.
 // ponytail: janela fixa no lugar de acompanhar a lista; cobre o tique de 1,5 s com folga.
@@ -13,7 +14,7 @@ const revealed = new Map<string, number>();
 /** Mensagem minha numa oculta a traz de volta; com outras ocultas no grupo dela, pergunta se voltam junto.
  *  O grupo não muda: só a marca de oculta sai, cada uma no próprio servidor. */
 export function revealOnSend(serverId: string, name: string): void {
-  const rows = useSessions.getState().rows;
+  const rows = listedRows(useSessions.getState().rows);
   const row = rows.find((r) => r.serverId === serverId && r.name === name);
   if (!row?.hidden_from_list) return;
   const now = Date.now();

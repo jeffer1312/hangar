@@ -74,7 +74,7 @@ hangar-send — mensagem entre sessões Claude via hangar.
   hangar-send --new <nome> --resume <id>  a sessão nova RETOMA uma conversa que existe no disco
                                  (a pasta vem dela, sem cwd). Combina com --provider, --conta,
                                  --model, --engine, --engine-account e --headless/--terminal.
-                                 --provider <claude|codex|pi|omp|kimi|antigravity> escolhe o
+                                 --provider <claude|codex|pi|omp|kimi|antigravity|opencode> escolhe o
                                  AGENTE da sessão nova. Omitido, vem desta sessão (a criadora); chamado de fora de
                                  uma sessão, o último que o app lembrou. Ex: --provider kimi abre o Kimi Code.
                                  --remember-provider grava o provedor desta criação como padrão.
@@ -83,7 +83,7 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  Sem --headless/--terminal, herda desta sessão; chamado de fora
                                  de uma sessão, vale o padrão escolhido no Hangar.
                                  --terminal abre com terminal; não combina com --headless.
-                                 --headless (claude, codex ou antigravity) abre a sessão SEM terminal: o agente
+                                 --headless (claude, codex, antigravity ou opencode) abre a sessão SEM terminal: o agente
                                  roda fora do tmux e conversa só pelo app. Combina com --model,
                                  --effort e --permissao. Ex.: --provider codex --headless
                                  --permissao "Full Access".
@@ -147,6 +147,9 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  linha "erro:" e saída 1; com a identidade só pelo cliente tmux
                                  anexado, é recusado. --link e --no-link não se combinam, e
                                  nenhum dos dois combina com --resume.
+                                 --como-subagente é a filha ligada que não entra na lista de
+                                 sessões: o usuário a vê e abre de dentro desta conversa. Só
+                                 nesta máquina, com a ligação exigida como no --link.
                                  Sem servidor:: nem --machine, rodando dentro de uma sessão, o
                                  servidor escolhe a máquina (balanceamento) e a saída diz
                                  "máquina: <id> — <motivo>"; fora de sessão abre aqui. Fale
@@ -205,13 +208,15 @@ hangar-send --tasks [list|create|update|enable|disable|delete|run] ...
                                  sessão); update <id> <revision> '<json com os campos que mudam>';
                                  enable|disable|delete <id> <revision>; run <id> (executa agora;
                                  o resultado sai depois no list). A resposta da rota sai crua no stdout.
-hangar-send --avisar [--kind needs_you|done|resolved] [--reply "<resposta pronta>"]... ["<motivo>"]
+hangar-send --avisar [--kind needs_you|done|resolved] [--reply "<resposta sugerida>"] ["<motivo>"]
                                  pedido ao dono (reserva da tool notify_owner), sem notificação:
-                                 needs_you marca a sessão e mostra o pedido inteiro, com as opções, junto do
-                                 campo de mensagem até ele escrever qualquer mensagem ou dispensar (não reabra
-                                 pedido que ele deixou para trás). --reply, até 3 vezes e 60 caracteres cada,
-                                 vira botão, a recomendada por último:
-                                 mande sempre que uma frase curta responda; done diz que tudo terminou;
+                                 needs_you marca a sessão até ele escrever qualquer mensagem ou dispensar (não
+                                 reabra pedido que ele deixou para trás); a pergunta vai também no texto da sua
+                                 resposta. --reply é a resposta que ele provavelmente daria, com a ação dita
+                                 ("Pode mesclar", não "Pode"), até 120 caracteres: quando a sessão para,
+                                 aparece em cima do campo de mensagem, pronta para enviar. Mande sempre que
+                                 uma frase curta responda, menos com opções A/B/C na conversa;
+                                 done diz que tudo terminou;
                                  resolved fecha o pedido aberto. Sem --kind, revela ESTA sessão oculta e
                                  avisa o celular.
                                  A resposta traz owner_view: here (ele está nesta conversa), elsewhere ou away.

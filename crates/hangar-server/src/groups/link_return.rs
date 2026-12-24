@@ -145,7 +145,7 @@ pub(crate) async fn renamed(st: &AppState, old: &str, new: &str) {
     }
 }
 
-/// Pi, omp e Kimi não têm retorno automático: nem seguram a assinatura da lista.
+/// Pi, omp, Kimi e OpenCode não têm retorno automático: nem seguram a assinatura da lista.
 pub(crate) fn returnable(provider: &str) -> bool {
     hangar_api::session::reply_returns_to_parent(provider)
 }
@@ -1121,14 +1121,22 @@ fn first_turn(turn: &Turn) -> bool {
 struct Turn { events: Vec<ChatEvent>, whole: bool }
 
 /// Mensagem do usuário escrita por alguém. O "continue" que o Hangar manda sozinho depois de uma queda não
-/// é pedido de ninguém: o turno é o da mensagem antes dele. O `child_status` lê o turno por ela também.
+/// é pedido de ninguém, nem o aviso de um plugin (fim de build, revisão): o turno é o da mensagem antes dele. O
+/// `child_status` lê o turno por ela também.
 pub(crate) fn user_request(e: &ChatEvent) -> bool {
     if e.kind != ChatKind::UserMsg {
         return false;
     }
     let stripped = hangar_conversation_transfer::strip_inline_dossier(e.text.as_deref().unwrap_or_default());
-    !hangar_auto_continue::text::is_auto_continue(&stripped)
+    !hangar_auto_continue::text::is_auto_continue(&stripped) && !plugin_notice(e)
 }
+
+fn plugin_notice(e: &ChatEvent) -> bool {
+    e.kind == ChatKind::UserMsg && e.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_plugin_notice)
+}
+
+/// O último turno foi aberto por aviso de plugin: vários seguidos não são laço com o pai.
+fn opened_by_plugin(turn: &Turn) -> bool { turn.events.iter().rfind(|e| e.kind == ChatKind::UserMsg).is_some_and(plugin_notice) }
 
 /// Pedido que inicia o turno da filha (com Beta ligado em coordenadora aninhada, ignora retornos `[filha]`
 /// de netas para que a janela de leitura alcance o pedido original do avô).
@@ -1204,8 +1212,7 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, 
     let from_parent = text.starts_with(&format!("[de: {parent}]"))
         || (!server.is_empty() && text.starts_with(&format!("[de: {server}::{parent}]")))
         // A primeira mensagem da filha, mesmo quando a conversa é longa demais para ser lida inteira.
-        || text.starts_with(&hangar_delegation::guidance::child_prefix(parent))
-        || text.starts_with(&hangar_delegation::guidance::child_prefix_for(parent, true));
+        || hangar_delegation::guidance::opens_child_of(text, parent);
     let authorized = from_parent || (first_counts && turn.whole && users.next().is_none());
     if !authorized {
         return false;
@@ -1589,7 +1596,10 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
             count(child, check, "too_old", false);
             return Outcome::Done;
         }
-        Err(Refusal::NotAsked | Refusal::AlreadyReturned | Refusal::InternalTurn) => return Outcome::Done,
+        Err(refusal @ (Refusal::NotAsked | Refusal::AlreadyReturned | Refusal::InternalTurn)) => {
+            st.diag.record_line(kept_line(child, refusal));
+            return Outcome::Done;
+        }
         // Sem aviso ao pai: o continue sozinho dá a resposta real, que volta com outra chave. Relê depois: a espera
         // que desiste (Cancelar, teto, envio recusado) devolve o erro ao pai.
         Err(Refusal::ApiError) => {
@@ -1600,6 +1610,9 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
         Ok(_) | Err(Refusal::NoAnswer(_) | Refusal::Unchecked(_)) => {}
     }
     if !still_same(current().as_deref().map(Vec::as_slice), child, reply_at) { return Outcome::Moved; }
+    // Descartada pelo limite, a entrega que veio depois de uma série de avisos se perderia: espera a vaga e vai a última.
+    if found.is_ok() && matches!(&read, TurnRead::Found(turn) if opened_by_plugin(turn)) && !rate.allow(child, Instant::now())
+        && retries_in_time(check.now, reply_at) { return Outcome::Retry; }
     let beta = crate::coordination_beta::enabled(st);
     let Some(reply) = reply_for(&signed(child, check), found, || rate.allow(child, Instant::now()), beta) else { return Outcome::Done };
     let dropped = reply.dropped;
@@ -1717,6 +1730,16 @@ fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::
 /// Sucesso vai como `ok`: o `report` grava `erro`, e passado o teto do dia só `ok` é descartado.
 fn delivered_line(child: &str) -> serde_json::Value {
     serde_json::json!({"evento": "rust.link_return_delivered", "nivel": "ok", "sessao": child, "codigo": "link_return_delivered"})
+}
+
+/// A resposta que ficou na filha: sem a linha, ninguém descobre por que o pai não soube.
+fn kept_line(child: &str, refusal: &Refusal) -> serde_json::Value {
+    let code = match refusal {
+        Refusal::NotAsked => "link_return_not_asked",
+        Refusal::InternalTurn => "link_return_internal_turn",
+        _ => "link_return_already_returned",
+    };
+    serde_json::json!({"evento": "rust.link_return_kept", "nivel": "ok", "sessao": child, "codigo": code})
 }
 
 /// O que segue ao pai; `dropped` = a resposta não foi inteira, com o código e o motivo do diário.
@@ -2044,6 +2067,22 @@ mod tests {
         let read = |limit: usize| Ok(long[long.len().saturating_sub(limit)..].to_vec());
         let found = read_turn(read, 1024, MAX_READ).unwrap().unwrap();
         assert_eq!(decide(&c, &found).map(|(a, _)| a), Ok("feito"));
+    }
+
+    /// Os avisos de build abrem turnos na filha depois do pedido do pai: a entrega, escrita no último, volta a ele.
+    #[test]
+    fn a_plugin_notice_does_not_hide_the_parent_request() {
+        let notice = || ev(ChatKind::UserMsg, "The acme plugin sent a message:\nbuild verde");
+        for request in ["[de: pai] x".to_owned(), hangar_delegation::guidance::with_child_prefix_for("pai", "faz X", true)] {
+            let events = vec![ev(ChatKind::UserMsg, &request), ev(ChatKind::AssistantMsg, "aguardo as builds"),
+                notice(), ev(ChatKind::AssistantMsg, "falta uma"), notice(), ev(ChatKind::AssistantMsg, "tudo entregue")];
+            let turn = turn(events, false);
+            assert_eq!(decide(&Check { coordination_beta: true, ..check() }, &turn).map(|(a, _)| a), Ok("tudo entregue"), "{request}");
+            assert!(opened_by_plugin(&turn));
+        }
+        let mut by_hand = asked("agora é comigo");
+        by_hand.extend([notice(), ev(ChatKind::AssistantMsg, "feito")]);
+        assert_eq!(decide(&check(), &turn(by_hand, true)), Err(Refusal::NotAsked), "o pedido é da pessoa");
     }
 
     #[test]

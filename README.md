@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>All your coding agents in one hangar.</b><br />
-  Claude Code, Codex, Pi, omp and Kimi Code in one native window and on your phone.<br />
+  Claude Code, Codex, Pi, omp, Kimi Code and OpenCode in one native window and on your phone.<br />
   The agents keep running on your machines; Hangar is the control tower.
 </p>
 
@@ -167,8 +167,8 @@ Useful options: `--avancado` (pick each extra), `--agentes=codex,pi` (which agen
 `--check` (only report what's missing), `--update`. On Windows: `-Avancado`, `-Agentes codex`.
 Something didn't start? `hangar-doctor` says what's missing and how to fix it.
 
-Requirements: tmux (installed for you) and at least one agent: Claude Code, Codex, Pi, omp or
-Kimi Code. Setup details, Tailscale, the phone and every feature are in the
+Requirements: tmux (installed for you) and at least one agent: Claude Code, Codex, Pi, omp,
+Kimi Code or OpenCode 2. Setup details, Tailscale, the phone and every feature are in the
 [user guide](docs/USAGE.md).
 
 ## How it works

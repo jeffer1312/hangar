@@ -3,6 +3,7 @@
 mod video;
 pub(crate) use video::{ICON_PLAY, NewsVideo, hosted_media, slot as video_slot};
 
+mod account_order;
 mod account_tags;
 mod agent_call;
 mod agent_number;
@@ -54,6 +55,7 @@ mod login_expiring;
 mod memory_dream;
 mod private_memory;
 mod model_handoff;
+mod model_mention;
 mod my_messages;
 mod claude_providers;
 mod new_chat_mode;
@@ -91,6 +93,7 @@ mod server_status;
 mod session_description;
 mod session_ports;
 mod session_order;
+mod session_tree;
 mod sleep_hidden;
 mod slack_app;
 mod google_app;
@@ -119,6 +122,7 @@ mod costs_renewal;
 mod costs_limit;
 mod night_mode;
 mod working_orb;
+mod live_line;
 
 use std::{cell::Cell, time::{Duration, Instant}};
 use gpui_kit::*;
@@ -217,6 +221,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "aparelhos-do-connect" => Some(connect_devices::render),
         "portas-da-sessao" => Some(session_ports::render),
         "antigravity" => Some(antigravity::render),
+        "opencode" => Some(antigravity::opencode),
         "termos-antigravity" => Some(agy_terms::render),
         "antigravity-outra-conta" => Some(agy_account::render),
         "contagens-anonimas" => Some(telemetry_consent::render),
@@ -235,6 +240,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "pergunta-na-pilula" => Some(question_pill::render),
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
+        "arvore-das-sessoes" => Some(session_tree::render),
         "saude-do-hangar" => Some(health_icon::render),
         "saude-outras-maquinas" => Some(health_machines::render),
         "empresa-connect" => Some(company_connect::render),
@@ -263,11 +269,14 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "assistente" => Some(assistant::render),
         "numero-de-agente" => Some(agent_number::render),
         "ligacao-do-assistente" => Some(agent_call::render),
+        "ordem-das-contas" => Some(account_order::render),
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
         "bancada-de-agentes" => Some(bench::render),
         "nova-coordenacao" => Some(new_coordination::render),
         "modo-noite" => Some(night_mode::render),
         "bolinha-do-trabalho" => Some(working_orb::render),
+        "linha-ao-vivo" => Some(live_line::render),
+        "modelo-com-arroba" => Some(model_mention::render),
         _ => None,
     }
 }

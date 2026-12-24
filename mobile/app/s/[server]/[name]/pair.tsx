@@ -28,10 +28,14 @@ export default function PairSheet() {
   const name = Array.isArray(params.name) ? params.name[0] : (params.name ?? '');
   const ready = useServers((state) => state.ready);
   const routeServer = useServers((state) => state.servers.find((server) => server.id === serverId) ?? null);
-  const current = useSessions((state) => state.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
+  // Aberto de dentro de um subagente, a sessão não está entre as listadas.
+  const current = useSessions((state) => {
+    const isCurrent = (row: AggSession) => row.serverId === serverId && row.name === name;
+    return listedRows(state.rows).find(isCurrent) ?? state.rows.find(isCurrent) ?? null;
+  });
   const peers = current?.pair_peers ?? [];
   const peersKey = peers.join('\u0000');
-  const allRows = useSessions((state) => state.rows);
+  const allRows = useSessions((state) => listedRows(state.rows));
   const byServer = useSessions((state) => state.byServer);
   const servers = useServers((state) => state.servers);
   const { identities, loading: identitiesLoading } = useIdentities(servers);
@@ -151,7 +155,7 @@ export default function PairSheet() {
   const machines = useMemo(() => {
     const anchor = current ?? ({ serverId, name, state: 'idle' } as AggSession);
     const label = routeServer?.label ?? serverId;
-    const own = sessions.filter((session) => !session.bench_env).map((session): AggSession => ({ ...session, serverId, serverLabel: label, serverColor: '' }));
+    const own = listedRows(sessions.map((session): AggSession => ({ ...session, serverId, serverLabel: label, serverColor: '' })));
     const others = byServer.filter((b) => !b.server.invite && b.server.id !== serverId)
       .map((b) => ({ serverId: b.server.id, label: b.server.label, rows: listedRows(b.sessions) }));
     return pairCandidates(anchor, [{ serverId, label, rows: own }, ...others], identities, identitiesLoading);

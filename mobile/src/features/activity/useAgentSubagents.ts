@@ -7,9 +7,9 @@ import { ActivityTimeout, useActivityRequest } from './useActivityRequest';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const EMPTY: SubagentRun[] = [];
-export type AgentSubagents = ReturnType<typeof useAgentSubagents>;
 
-export function useAgentSubagents(serverId: string | undefined, name: string | undefined, enabled: boolean, conversation?: string, codex = false, states?: CodexSubagents) {
+/** `poll` falso lê uma vez, para quem já terminou; ligado, relê de tempos em tempos enquanto `enabled`. */
+export function useAgentSubagents(serverId: string | undefined, name: string | undefined, enabled: boolean, conversation?: string, codex = false, states?: CodexSubagents, poll = true) {
   const server = useServers(state => state.servers.find(item => item.id === serverId));
   const source = JSON.stringify([serverId, name, conversation, codex]);
   const nativeIds = codexSubagentActivityKey(states);
@@ -72,10 +72,10 @@ export function useAgentSubagents(serverId: string | undefined, name: string | u
     };
     refreshActivity.current = () => { void refresh(true); };
     void refresh();
-    const timer = codex ? undefined : setInterval(() => { void refresh(); }, 5_000);
+    const timer = codex || !poll ? undefined : setInterval(() => { void refresh(); }, 5_000);
     const appState = AppState.addEventListener('change', state => { if (state === 'active') { retryAfter = 0; void refresh(); } });
     return () => { stopped = true; refreshActivity.current = () => {}; clearInterval(timer); clearTimeout(failureRetry); appState.remove(); };
-  }, [enabled, server, name, key, read, attempt, codex]));
+  }, [enabled, server, name, key, read, attempt, codex, poll]));
 
   const previousActivity = useRef(nativeIds);
   useEffect(() => {

@@ -104,7 +104,7 @@ fn flipped(value: serde_json::Value) -> serde_json::Value {
 fn the_open_body_does_not_depend_on_what_this_computer_saved(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);
     cx.update(|_, cx| view.update(cx, |dialog, cx| {
-        for provider in ["claude", "codex", "pi", "omp", "kimi", "antigravity"] {
+        for provider in ["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"] {
             dialog.provider = provider;
             let plain = crate::appearance::with_test_appearance(crate::appearance::Appearance::default(), || dialog.open_body("s", "/p", "", cx));
             let all_on = serde_json::from_value(flipped(serde_json::to_value(crate::appearance::Appearance::default()).unwrap())).unwrap();
@@ -132,6 +132,101 @@ fn home_mode_pill_applies_to_this_conversation_only(cx: &mut TestAppContext) {
         dialog.choose_mode(false, window, cx);
         assert!(!dialog.headless_saving, "a pílula nunca grava o padrão do servidor");
         assert_eq!(dialog.open_body("s", "/p", "", cx)["headless"], json!(false));
+    }));
+}
+
+#[::gpui::test]
+fn the_google_account_follows_the_owner_order_only_without_a_terminal(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|window, cx| view.update(cx, |dialog, cx| {
+        dialog.provider = "antigravity";
+        dialog.agy.value = Some(Ok(serde_json::from_value(json!([
+            {"id":"default", "padrao":true, "pasta":"/h/.gemini", "logado":true, "termos_aceitos":true},
+            {"id":"trabalho", "padrao":false, "pasta":"/h/.antigravity-trabalho", "logado":true, "termos_aceitos":true, "suggested":true}
+        ])).unwrap()));
+        dialog.jev.loading = true;
+        dialog.settle_agy_account(window, cx);
+        assert_eq!(dialog.agy_route(), "default", "o modo do servidor ainda não foi lido");
+
+        dialog.jev.loading = false;
+        dialog.headless_owner = Some(true);
+        dialog.choose_mode(true, window, cx);
+        assert_eq!(dialog.open_body("s", "/p", "", cx)["config_dir"], json!("/h/.antigravity-trabalho"));
+        dialog.choose_mode(false, window, cx);
+        assert_eq!((dialog.agy_route(), dialog.headless_on()), ("default", false), "o terminal volta à padrão");
+
+        dialog.choose_mode(true, window, cx);
+        dialog.choose_agy_account("default".into(), window, cx);
+        assert_eq!(dialog.open_body("s", "/p", "", cx)["config_dir"], json!("default"), "a escolhida à mão não segue a ordem");
+
+        // Tarefa salva: a padrão guardada fica, e a automática não vira fixa sozinha.
+        dialog.agy_touched = false;
+        dialog.scheduled_original = Some(json!({"config_dir": "default"}));
+        assert_eq!(dialog.agy_requested_dir().as_deref(), Some("default"));
+        dialog.scheduled_original = Some(json!({}));
+        assert_eq!(dialog.agy_requested_dir(), None);
+        dialog.scheduled_original = Some(json!({"config_dir": "default"}));
+        dialog.provider = "kimi";
+        assert_eq!(dialog.agy_requested_dir(), None, "a conta do Antigravity não vai para outro agente");
+        dialog.provider = "antigravity";
+        (dialog.scheduled, dialog.scheduled_original) = (true, None);
+        assert_eq!(dialog.agy_requested_dir(), None, "a tarefa nova sem escolha segue a ordem quando roda");
+    }));
+}
+
+#[::gpui::test]
+fn an_open_screen_follows_a_new_account_order_unless_the_account_was_picked(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|window, cx| view.update(cx, |dialog, cx| {
+        let catalog = || Ok(json!({"models": [{"id": "opus", "efforts": ["high"]}, {"id": "sonnet"}]}));
+        dialog.provider = "claude";
+        dialog.configs.set(Ok(serde_json::from_value(json!([{"path": "/a", "label": "A", "active": true}, {"path": "/b", "label": "B"}])).unwrap()));
+        dialog.suggestion_pending = None;
+        dialog.follow_account_order("codex", cx);
+        assert_eq!(dialog.suggestion_pending, None, "a ordem de outro agente não mexe nesta tela");
+        dialog.account_touched = true;
+        dialog.follow_account_order("claude", cx);
+        assert_eq!(dialog.suggestion_pending, None, "a escolhida à mão fica");
+        dialog.account_touched = false;
+        dialog.follow_account_order("claude", cx);
+        assert_eq!(dialog.suggestion_pending, Some(dialog.configs.seq));
+
+        (dialog.config, dialog.model, dialog.model_choice_touched) = (Some("/a".into()), "opus".into(), true);
+        let suggestion = |dialog: &NewSession, turn| CreateReply::ConfigSuggestion(dialog.configs.seq, dialog.models.seq, turn, Ok(json!({"path": "/b"})));
+        let late = suggestion(dialog, dialog.suggestion_turn - 1);
+        dialog.receive(late, window, cx);
+        assert_eq!(dialog.config.as_deref(), Some("/a"), "resposta de antes da última troca não vale");
+        let current = suggestion(dialog, dialog.suggestion_turn);
+        dialog.receive(current, window, cx);
+        assert_eq!(dialog.config.as_deref(), Some("/b"));
+        dialog.receive(CreateReply::Models(dialog.models.seq, catalog(), Default::default(), Ok(None)), window, cx);
+        assert_eq!(dialog.model, "opus", "o modelo escolhido à mão continua na conta nova");
+
+        dialog.provider = "codex";
+        let list = json!([{"id": "a", "name": "A", "is_default": true, "auth": {"status": "connected"}},
+            {"id": "b", "name": "B", "auth": {"status": "connected"}}]);
+        dialog.codex.set(Ok(serde_json::from_value(list.clone()).unwrap()));
+        (dialog.codex_account, dialog.codex_touched) = ("a".into(), true);
+        dialog.follow_account_order("codex", cx);
+        assert!(!dialog.codex.loading, "a escolhida à mão fica");
+        dialog.codex_touched = false;
+        dialog.follow_account_order("codex", cx);
+        let models = dialog.models.seq;
+        dialog.receive(CreateReply::Codex(dialog.codex.seq, Ok(list.clone())), window, cx);
+        assert_eq!((dialog.codex_account.as_str(), dialog.models.seq), ("a", models), "a mesma conta não relê o catálogo");
+        let mut first_b = list;
+        first_b[1]["suggested"] = json!(true);
+        dialog.follow_account_order("codex", cx);
+        dialog.receive(CreateReply::Models(models, catalog(), Default::default(), Ok(None)), window, cx);
+        (dialog.model, dialog.effort) = ("opus".into(), "high".into());
+        dialog.receive(CreateReply::Codex(dialog.codex.seq, Ok(first_b)), window, cx);
+        assert_eq!(dialog.codex_account, "b");
+        dialog.receive(CreateReply::Models(dialog.models.seq, catalog(), Default::default(), Ok(None)), window, cx);
+        assert_eq!((dialog.model.as_str(), dialog.effort.as_str()), ("opus", "high"));
+        dialog.follow_account_order("codex", cx);
+        dialog.receive(CreateReply::Codex(dialog.codex.seq, Ok(json!("inválida"))), window, cx);
+        assert_eq!((dialog.codex_account.as_str(), dialog.model.as_str()), ("b", "opus"), "a releitura que falhou não apaga a escolha");
+        assert!(dialog.codex_ready() && dialog.error.is_some(), "o envio continua, com a falha à vista");
     }));
 }
 

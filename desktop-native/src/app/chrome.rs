@@ -6,6 +6,8 @@ use crate::appearance::{self, SurfaceMaterial};
 pub use crate::motion::ease_out;
 use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 
+mod calm;
+
 /// Batida das animações que se repetem: 15 por segundo, numa grade de tempo comum a todas. Cada batida redesenha a raiz,
 /// que pinta as marcas flutuantes, então a cadência é o custo da sessão trabalhando. Relógios próprios,
 /// fora de fase entre si, somariam quadros; na grade, as views que batem juntas saem num quadro só.
@@ -414,8 +416,12 @@ pub struct Elapsed { key: ElementId, since: Instant, suffix: Option<SharedString
 #[derive(Clone, Copy, PartialEq)]
 pub enum ElapsedLook {
     Plain,
-    /// "há 12 s" no tamanho e na cor dados; com `dot`, começa por " · ".
-    Ago { size: f32, color: Hsla, dot: bool },
+    /// "há 12 s" no tamanho e na cor dados.
+    Ago { size: f32, color: Hsla },
+    /// "· há 12 s" da linha ao vivo; os primeiros `done` bytes do que vem depois são o que já foi feito, o resto os tokens.
+    Work { size: f32, done: usize },
+    /// Os segundos curtos encostados à direita do lugar.
+    End { size: f32, color: Hsla },
 }
 
 impl Elapsed {
@@ -425,20 +431,37 @@ impl Elapsed {
     pub fn look(mut self, look: ElapsedLook) -> Self { self.look = look; self }
 }
 
+/// O que já foi feito e, mais apagados, os tokens: faltando lugar, corta sem passar do fim da linha.
+pub fn work_details(done: &str, tokens: &str) -> Div {
+    div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(10.)).whitespace_nowrap().text_size(px(12.5))
+        .when(!done.is_empty(), |el| el.child(div().flex_none().text_color(theme::muted()).child(done.to_owned())))
+        .when(!tokens.is_empty(), |el| el.child(div().min_w_0().truncate().text_color(theme::faint()).child(tokens.to_owned())))
+}
+
 struct ElapsedView { since: Instant, suffix: Option<SharedString>, look: ElapsedLook }
 
 impl Render for ElapsedView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if let ElapsedLook::Ago { size, color, dot } = self.look {
+        if let ElapsedLook::Ago { size, color } = self.look {
             // O tempo inteiro e, depois dele, o resto da linha (os tokens), que é o que corta quando falta lugar: o texto
             // cresce de "12 s" a "1 h 5 min" sem invadir o vizinho.
             let text = crate::i18n::tr("beta_ago").replace("{time}", &format_ago(self.since.elapsed()));
             return div().size_full().min_w_0().flex().items_center().gap(px(10.)).whitespace_nowrap()
                 .child(div().flex_none().text_size(px(size)).text_color(color).font_weight(FontWeight::MEDIUM)
-                    .child(if dot { format!("· {text}") } else { text }))
+                    .child(text))
                 .when_some(self.suffix.clone(), |el, suffix| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::faint()).child(suffix)));
         }
+        if let ElapsedLook::Work { size, done } = self.look {
+            let text = crate::i18n::tr("beta_ago").replace("{time}", &format_ago(self.since.elapsed()));
+            let (done, tokens) = self.suffix.as_deref().unwrap_or_default().split_at(done);
+            return div().size_full().min_w_0().flex().items_center().gap(px(10.)).whitespace_nowrap()
+                .child(div().flex_none().text_size(px(size)).text_color(theme::muted()).font_weight(FontWeight::MEDIUM).child(format!("· {text}")))
+                .child(work_details(done, tokens));
+        }
         let elapsed = format_elapsed(self.since.elapsed());
+        if let ElapsedLook::End { size, color } = self.look {
+            return div().size_full().flex().items_center().justify_end().whitespace_nowrap().text_size(px(size)).text_color(color).child(elapsed);
+        }
         div().size_full().min_w_0().flex().items_center().pt(px(1.)).text_size(px(11.)).text_color(theme::faint())
             .child(div().min_w_0().truncate().child(match &self.suffix { Some(suffix) => format!("{elapsed} · {suffix}"), None => elapsed }))
     }
@@ -476,24 +499,15 @@ impl RenderOnce for Elapsed {
 /// Aparência do brilho que percorre um rótulo ao vivo (`Shimmer`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShimmerStyle {
-    /// Quando verdadeiro, a onda usa a cor de destaque do tema (`accent_text`) sobre texto cinza (`muted`),
-    /// como o status vivo do Antigravity CLI; quando falso, usa `text` sobre `muted`.
-    pub accent: bool,
     pub size: f32,
     pub weight: FontWeight,
 }
 
 impl Default for ShimmerStyle {
-    fn default() -> Self { Self { accent: false, size: 14., weight: FontWeight::NORMAL } }
+    fn default() -> Self { Self { size: 14., weight: FontWeight::NORMAL } }
 }
 
-impl ShimmerStyle {
-    pub fn plain(size: f32, weight: FontWeight) -> Self { Self { accent: false, size, weight } }
-    pub fn accent(size: f32, weight: FontWeight) -> Self { Self { accent: true, size, weight } }
-}
-
-/// Texto apagado com uma faixa clara passando (o brilho do título do grupo que roda, como no Zeron, ou a onda de
-/// destaque sobre texto cinza do status vivo), numa view própria no relógio comum; fora da área visível para de pedir
+/// Texto apagado com uma faixa clara passando (o brilho do título do grupo que roda, como no Zeron), numa view própria no relógio comum; fora da área visível para de pedir
 /// quadro, e com movimento reduzido fica parado.
 #[derive(IntoElement)]
 pub struct Shimmer { key: ElementId, text: SharedString, style: ShimmerStyle }
@@ -535,7 +549,7 @@ pub(super) fn lit_letters(text: &str, base: Hsla, lit: Hsla, amount: impl Fn(f32
 impl Render for LiveLabel<Shimmer> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let base = theme::muted();
-        let lit = if self.style.accent { theme::accent_text() } else { theme::text() };
+        let lit = theme::text();
         let highlights = if cx.reduce_motion() { Vec::new() } else {
             let phase = (self.born.elapsed().as_secs_f32() / crate::motion::TOOL_SHIMMER.as_secs_f32()).fract();
             lit_letters(&self.text, base, lit, |x| crate::motion::shimmer_amount(x, phase))
@@ -744,12 +758,6 @@ pub fn pill_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .when(!ghost && !theme::legacy(), |el| el.border_1().border_color(theme::control_border()))
 }
 
-/// Ponto com halo da mesma cor: algo espera a pessoa.
-pub fn halo_dot(color: Hsla) -> Div {
-    div().flex_shrink_0().size(px(13.)).rounded_full().bg(color.opacity(0.18)).flex().items_center().justify_center()
-        .child(div().size(px(7.)).rounded_full().bg(color))
-}
-
 /// Tecla de atalho mostrada ao lado de uma ação.
 pub fn kbd(keys: impl Into<SharedString>) -> Div {
     div().flex_shrink_0().px(px(4.)).rounded(px(4.)).border_1().border_color(theme::border_strong())
@@ -773,14 +781,22 @@ pub fn provider_logo(provider: &str, size: f32, color: Hsla) -> Option<Svg> {
     let path = match provider {
         "claude" => "providers/claude.svg", "codex" => "providers/codex.svg", "kimi" => "providers/kimi.svg",
         "pi" => "providers/pi.svg", "omp" => "providers/omp.svg", "antigravity" => "providers/antigravity.svg",
+        "opencode" => "providers/opencode.svg",
         _ => return None,
     };
     Some(svg().path(path).size(px(size)).flex_shrink_0().text_color(color))
 }
 
+/// O logo do agente na cor dele; sem agente conhecido, a marca do Hangar.
+pub fn agent_mark(glyph: &str, size: f32) -> Svg {
+    let color = if glyph == "codex" { theme::text() } else { theme::provider(glyph).0 };
+    // O Assistente não é um agente: a marca do Hangar no destaque (a viva é a `assistant::mark`).
+    provider_logo(glyph, size, color).unwrap_or_else(|| hangar_mark(size, if glyph == "assistant" { theme::accent() } else { theme::muted() }))
+}
+
 /// O que o avatar da sessão mostra: o agente dentro do círculo e o estado no anel, como o `SessionAvatar` do app.
 #[derive(Clone, Debug, PartialEq)]
-pub struct AvatarLook { glyph: SharedString, state: AvatarState, limited: bool, ring: Option<Hsla>, subagents: bool }
+pub struct AvatarLook { glyph: SharedString, state: AvatarState, limited: bool, ring: Option<Hsla>, subagents: bool, calm: Option<calm::Calm> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AvatarState { Working, Waiting, Ready, Other }
@@ -793,7 +809,7 @@ impl AvatarLook {
         let state = match state_name { "working" => AvatarState::Working, "awaiting_input" => AvatarState::Waiting, "idle" => AvatarState::Ready, _ => AvatarState::Other };
         // Sessão morta fica com o anel vermelho: sem ele pareceria só parada.
         let ring = (state_name == "dead").then(theme::danger);
-        Self { glyph: glyph.to_owned().into(), state, limited, ring, subagents: false }
+        Self { glyph: glyph.to_owned().into(), state, limited, ring, subagents: false, calm: None }
     }
 
     /// Subagente rodando: o selo vira o robô e, com a sessão fora do trabalho, um anel tracejado gira em volta.
@@ -804,7 +820,7 @@ impl AvatarLook {
 
     pub fn working(&self) -> bool { self.state == AvatarState::Working }
     /// Tem o que animar: o trabalho da sessão ou o robô dos subagentes.
-    pub fn animated(&self) -> bool { self.working() || self.subagents }
+    pub fn animated(&self) -> bool { self.spins() || self.subagents }
     pub fn glyph(&self) -> &str { &self.glyph }
 }
 
@@ -817,6 +833,7 @@ const ORBIT_DASHES: usize = 10;
 /// O avatar parado, ou num quadro da animação (`motion` = respiro 0..1 e giro em graus). Trabalhando sem `motion` é o
 /// movimento reduzido: anel no destaque, brilho fixo e a bolinha no alto.
 pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) -> Div {
+    if let Some(calm) = look.calm { return calm::avatar(look, calm, side, motion); }
     let accent = theme::accent();
     let working = look.working();
     let ready = look.state == AvatarState::Ready;
@@ -832,14 +849,7 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
         else if working && motion.is_none() { accent } else { theme::muted().opacity(0.4) };
     let logo = side * 20. / 36.;
     let glyph = look.glyph.as_ref();
-    let (color, _) = theme::provider(glyph);
-    // Sem agente conhecido, a marca do Hangar.
-    let inner = match provider_logo(glyph, logo, if glyph == "codex" { theme::text() } else { color }) {
-        Some(svg) => svg.into_any_element(),
-        // O Assistente não é um agente: a marca do Hangar no destaque (a viva é a `assistant::mark`).
-        None if glyph == "assistant" => hangar_mark(logo, theme::accent()).into_any_element(),
-        None => hangar_mark(logo, theme::muted()).into_any_element(),
-    };
+    let inner = agent_mark(glyph, logo);
     let badge = (side * 14. / 36.).max(8.);
     div().relative().size(px(side)).flex_shrink_0().flex().items_center().justify_center()
         .child(canvas(|_, _, _| {}, move |bounds, _, window, _| {
@@ -1261,22 +1271,68 @@ impl RenderOnce for AgoTick {
     }
 }
 
-pub fn meter(pct: f64) -> AnyElement {
-    let color = meter_color(pct);
-    div().h(px(4.)).w_full().rounded_full().bg(theme::raised())
-        .child(div().h_full().rounded_full().bg(color).w(relative((pct.clamp(0., 100.) / 100.) as f32)))
+/// Uso do contexto e o ponto em que o Claude compacta sozinho, os dois em % da janela.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextLevel { pub pct: f64, pub compact: Option<f64> }
+
+impl ContextLevel {
+    pub fn plain(pct: f64) -> Self { Self { pct, compact: None } }
+
+    pub fn new(pct: f64, window: Option<f64>, compact_at: Option<f64>) -> Self {
+        Self { pct, compact: window.filter(|w| *w > 0.).zip(compact_at).map(|(window, at)| (at / window * 100.).clamp(0., 100.)) }
+    }
+
+    pub fn of(status: &crate::status::StatusFields) -> Option<Self> {
+        status.ctx_pct.map(|pct| Self::new(pct, status.ctx_total, status.ctx_compact_at))
+    }
+
+    /// A cor de aviso; `None` longe dele. Com ponto de compactação o aviso é chegar perto dele, não encher a janela.
+    pub fn alert(self) -> Option<Hsla> {
+        match self.compact {
+            Some(at) => (self.pct >= at * 0.9).then(theme::warning),
+            None if self.pct >= 90. => Some(theme::danger()),
+            None => (self.pct >= 70.).then(theme::warning),
+        }
+    }
+
+    pub fn color(self) -> Hsla { self.alert().unwrap_or_else(theme::accent) }
+}
+
+pub fn meter(pct: f64) -> AnyElement { context_meter(ContextLevel::plain(pct)) }
+
+/// O `meter` com o risco de onde o Claude compacta sozinho.
+pub fn context_meter(level: ContextLevel) -> AnyElement {
+    div().relative().h(px(4.)).w_full().rounded_full().bg(theme::raised())
+        .child(div().h_full().rounded_full().bg(level.color()).w(relative((level.pct.clamp(0., 100.) / 100.) as f32)))
+        .children(level.compact.map(compact_tick))
         .into_any_element()
+}
+
+/// O risco sobre uma barra de contexto, `at` em %; a barra precisa ser `relative` e não cortar o que passa dela.
+pub fn compact_tick(at: f64) -> Div {
+    div().absolute().left(relative((at / 100.) as f32)).top(px(-2.)).bottom(px(-2.)).ml(px(-1.)).w(px(2.)).rounded_full().bg(theme::text())
 }
 
 /// Anel de uso do rodapé (caixa de 16 px, anel de 14, traço 2), com a cor do `meter`. O trilho é um quad SDF só de
 /// borda na tinta do texto; o arco usa `PathBuilder::stroke` com ponta redonda (ou quad SDF quando fecha a volta)
 /// para antialiasing contínuo sem serrilhado. Sem dado, só o trilho.
-pub fn ring(pct: Option<f64>) -> AnyElement { ring_sized(pct, 16., 14., 2.) }
+pub fn ring(level: Option<ContextLevel>) -> AnyElement { context_ring(level, 16., 14., 2.) }
 
 /// O mesmo anel em outra medida: `side` é a caixa, `diameter` o anel e `stroke` o traço.
-pub fn ring_sized(pct: Option<f64>, side: f32, diameter: f32, stroke: f32) -> AnyElement {
-    let arc = pct.map(|pct| (0., pct.clamp(0., 100.) as f32 / 100., meter_color(pct)));
-    ring_canvas(side, diameter, stroke, arc).into_any_element()
+pub fn context_ring(level: Option<ContextLevel>, side: f32, diameter: f32, stroke: f32) -> AnyElement {
+    let arc = level.map(|l| (0., l.pct.clamp(0., 100.) as f32 / 100., l.color()));
+    let compact = level.and_then(|l| l.compact);
+    div().size(px(side)).flex_shrink_0().child(canvas(|_, _, _| (), move |bounds, _, window, _| {
+        paint_ring(bounds, diameter, stroke, arc.as_slice(), window);
+        let Some(at) = compact else { return };
+        let angle = std::f32::consts::TAU * (at / 100.) as f32 - std::f32::consts::FRAC_PI_2;
+        let center = bounds.center();
+        let on = |radius: f32| point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
+        let mut path = PathBuilder::stroke(px(1.5));
+        path.move_to(on(diameter / 2. - stroke - 1.));
+        path.line_to(on(diameter / 2. + 1.));
+        if let Ok(path) = path.build() { window.paint_path(path, theme::text()); }
+    }).size_full()).into_any_element()
 }
 
 /// Anel de progresso de uma transferência, no acento: `share` de 0 a 1. Sem tamanho conhecido, um quarto de arco que
@@ -1363,14 +1419,8 @@ pub(crate) fn paint_drawn_check(origin: Point<Pixels>, unit: f32, [a, b, c]: [(f
     if let Ok(path) = path.build() { window.paint_path(path, color); }
 }
 
-fn meter_color(pct: f64) -> Hsla {
-    if pct >= 90. { theme::danger() } else if pct >= 70. { theme::warning() } else { theme::accent() }
-}
-
-/// Número ao lado do anel: as faixas do bloco de contexto do painel; sem dado, apagado.
-pub fn ring_text(pct: Option<f64>) -> Hsla {
-    match pct { Some(p) if p >= 90. => theme::danger(), Some(p) if p >= 70. => theme::warning(), Some(_) => theme::muted(), None => theme::faint() }
-}
+/// Cor do número do uso, com o mesmo aviso do anel; `calm` longe do aviso e apagado sem dado.
+pub fn level_text(level: Option<ContextLevel>, calm: Hsla) -> Hsla { level.map_or_else(theme::faint, |l| l.alert().unwrap_or(calm)) }
 
 /// Marca do Hangar (dois arcos), tingida pela cor do estado.
 pub fn hangar_mark(size: f32, color: Hsla) -> Svg {
@@ -1403,6 +1453,18 @@ mod tests {
         assert!((antenna_angle(0.25) - 15.).abs() < 1e-3);
         assert!(antenna_angle(0.5).abs() < 1e-3);
         assert!((antenna_angle(0.75) + 15.).abs() < 1e-3);
+    }
+
+    #[test]
+    fn context_warns_near_the_compact_point_instead_of_the_full_window() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../packages/core/src/contextTone.fixtures.json")).unwrap();
+        for case in cases {
+            let level = ContextLevel { pct: case["pct"].as_f64().unwrap(), compact: case["compact"].as_f64() };
+            let tone = match case["tone"].as_str().unwrap() { "calm" => None, "near" => Some(theme::warning()), _ => Some(theme::danger()) };
+            assert_eq!(level.alert(), tone, "{case}");
+        }
+        assert!(ContextLevel::new(20., Some(1_000_000.), Some(517_000.)).compact.is_some_and(|at| (at - 51.7).abs() < 1e-9));
+        assert_eq!(ContextLevel::new(20., None, Some(517_000.)).compact, None);
     }
 
     #[test]

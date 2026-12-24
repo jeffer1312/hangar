@@ -38,6 +38,9 @@ pub struct ClaudeProviderSource {
 pub struct ContextUse {
     pub used: u64,
     pub window: u64,
+    /// Onde o Claude compacta sozinho; ausente sem limite configurado ou com o autocompact desligado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at: Option<u64>,
 }
 
 /// Troca de agente pedida pelo seletor de modelos (`POST /conta` com `when_idle`): espera a sessão
@@ -165,7 +168,7 @@ pub fn shown_name<'a>(name: Option<&'a str>, account: &'a str) -> &'a str { disp
 pub struct OwnerAsk {
     pub reason: String,
     pub at: f64,
-    /// Respostas prontas que a sessão sugeriu.
+    /// A resposta que a sessão sugeriu; lista porque versões antigas mandavam mais de uma, e a tela mostra a última.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
     /// A última resposta e a marca de espera que o pedido cobre na linha; só o servidor usa.
@@ -255,6 +258,9 @@ pub struct SessionRow {
     /// no Rust; `false` não vai ao JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_reply: bool,
+    /// A última resposta tem opções em letras, que a conversa mostra com botões, mesmo sem terminar nelas; só o servidor usa.
+    #[serde(skip)]
+    pub lettered_options: bool,
     /// O pedido ao dono ainda sem resposta, também enquanto a sessão trabalha. Só existe no Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_ask: Option<OwnerAsk>,
@@ -331,6 +337,12 @@ pub struct SessionRow {
     /// Pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta. Só sem `linked_by`. Só existe no Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orphaned_from: Option<String>,
+    /// Filha ligada aberta como subagente: fora da lista de sessões, só dentro da conversa de quem a abriu. Só com `linked_by`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagent: bool,
+    /// O nome com que o subagente abriu, que é o da chamada na conversa do pai; ausente se ele não mudou de nome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_as: Option<String>,
     /// Sessão que formou o grupo (`lead` do sidecar), a principal da aba no app; só vale se é esta
     /// ou se ainda está em `pair_peers`. Só existe no Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -430,7 +442,7 @@ fn default_tracked() -> bool {
     true
 }
 
-/// A resposta final da filha ligada volta sozinha a quem a abriu; Pi, omp e Kimi não têm esse retorno.
+/// A resposta final da filha ligada volta sozinha a quem a abriu; Pi, omp, Kimi e OpenCode não têm esse retorno.
 pub fn reply_returns_to_parent(provider: &str) -> bool {
     matches!(provider, "claude" | "claude-headless" | "codex" | "antigravity")
 }

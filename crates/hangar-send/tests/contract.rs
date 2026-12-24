@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 const CASES: &str = include_str!("contract/send_cases.json");
 
-const NEW_USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link|--no-link] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]\n";
+const NEW_USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link|--no-link] [--como-subagente] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]\n";
 const PAIR_USAGE: &str = "uso: hangar-send --pair <sessao|servidor::sessao> [tarefa...] [--substituir-tarefa] [--orq] | --pair --orq [tarefa...]\n";
 const CONTRACT_USAGE: &str = "uso: hangar-send --contrato [--gravar <arquivo> [--mtime <valor da leitura>]]\n";
 const UNREADABLE_SEND: &str = "— não dá para dizer se foi entregue; confira com hangar-send --list\n";
@@ -133,6 +133,8 @@ fn overrides() -> BTreeMap<&'static str, Override> {
         ("pair__orq-alone-not-json", why("R3-D02").stderr("erro: resposta ilegível de /api/sessions/eu/pair\n")),
         ("contrato__read-not-json", why("R3-D02").stderr("erro: resposta ilegível de /api/sessions/cli/pair/contract\n")),
         ("close__delete-response-not-json", why("surpresa 16 corrigida: resposta do DELETE ilegível é ignorada").stderr("")),
+        ("new__headless-with-pi", why("o OpenCode também abre sem terminal")
+            .stderr("erro: --headless só vale com provider claude, codex, antigravity ou opencode (veio: pi)\n")),
         ("new__providers-unreadable", why("R3-D02").stderr("erro: resposta ilegível de /api/providers\n")),
         ("new__response-not-json", why("R3-D02")
             .stderr("aviso: a criação foi confirmada, mas não consegui ler os avisos da resposta\n")),

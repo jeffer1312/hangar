@@ -162,6 +162,12 @@ pub fn agy_found(home: &Path, sid: &str) -> Result<(PathBuf, hangar_antigravity:
         .max_by_key(|(p, _)| mtime(p)).ok_or(Miss::Absent)
 }
 
+/// O espelho da conversa do OpenCode; a conversa mesma mora no banco dele.
+fn opencode_jsonl(home: &Path, sid: &str) -> Result<PathBuf, Miss> {
+    if !hangar_opencode::client::valid_id("ses_", sid) { return Err(Miss::Invalid); }
+    Some(hangar_opencode::mirror::file(home, sid)).filter(|path| path.is_file()).ok_or(Miss::Absent)
+}
+
 /// `_kimi_conversas`: a entrada mais recente do índice com o wire gravado (o wire e a pasta da sessão).
 pub fn kimi_jsonl(kimi_home: &Path, sid: &str) -> Result<(PathBuf, Option<String>), Miss> {
     if !KIMI_ID.is_match(sid) { return Err(Miss::Invalid); }
@@ -299,6 +305,7 @@ pub fn locate(w: &Where, records: &dyn ArchiveRecords, project: &str, sid: &str,
         AgentProvider::Pi | AgentProvider::Omp => (pi_jsonl(&agent_root(w, provider), sid)?, None),
         AgentProvider::Kimi => (kimi_jsonl(&kimi_home(w.home, w.env), sid)?.0, None),
         AgentProvider::Antigravity => (agy_found(w.home, sid)?.0, None),
+        AgentProvider::OpenCode => (opencode_jsonl(w.home, sid)?, None),
         AgentProvider::Codex => {
             if !UUID.is_match(sid) { return Err(Miss::Invalid.into()); }
             let (transcript, _, home) = codex_found(w, records, sid, codex_account)?;
@@ -414,6 +421,11 @@ pub fn plan(
             let cwd = hangar_antigravity::paths::workspace_of(&account, w.home, sid);
             let owner = account.gemini_home.map(|dir| dir.to_string_lossy().into_owned());
             Found { transcript, cwd: cwd.unwrap_or_default(), owner, codex_account: None }
+        }
+        AgentProvider::OpenCode => {
+            let transcript = opencode_jsonl(w.home, sid)?;
+            let cwd = header(&transcript, 5, |o| text(&o["cwd"]));
+            Found { transcript, cwd: cwd.unwrap_or_default(), owner: None, codex_account: None }
         }
         AgentProvider::Codex => {
             let (transcript, owner, home) = codex_found(w, records, sid, body.codex_account.as_deref())?;

@@ -10,6 +10,7 @@ import { ReviewsAnimation } from './reviews-animation';
 import { SlackAppAnimation } from './SlackAppAnimation';
 import { GoogleAppAnimation } from './GoogleAppAnimation';
 import { RemoteIntegrationsAnimation } from './RemoteIntegrationsAnimation';
+import { AccountOrderAnimation } from './AccountOrderAnimation';
 import type { ComponentType } from 'react';
 import { AutoReportAnimation } from './AutoReportAnimation';
 import { CompanyPhotosAnimation } from './CompanyPhotosAnimation';
@@ -19,13 +20,14 @@ import { CliproxyWizardAnimation } from './CliproxyWizardAnimation';
 import { SpeedChoiceAnimation } from './SpeedChoiceAnimation';
 import { ProxyUpdateAnimation } from './ProxyUpdateAnimation';
 import { AdoptProxyAnimation } from './AdoptProxyAnimation';
-import { AntigravityAnimation } from './AntigravityAnimation';
+import { AntigravityAnimation, OpenCodeAnimation } from './AntigravityAnimation';
 import { AntigravityTermsAnimation } from './AntigravityTermsAnimation';
 import { AntigravityExtraAccountAnimation } from './AntigravityExtraAccountAnimation';
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
 import { WorkingOrbAnimation } from './WorkingOrbAnimation';
+import { LiveLineAnimation } from './LiveLineAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
 import { DrawerRedoAnimation } from './DrawerRedoAnimation';
@@ -70,6 +72,7 @@ import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
 import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
+import { SessionTreeAnimation } from './SessionTreeAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
 import { CostsRenewalAnimation } from './CostsRenewalAnimation';
 import { CostsLimitAnimation } from './CostsLimitAnimation';
@@ -90,6 +93,7 @@ import { NightModeAnimation } from './NightModeAnimation';
 import { AssistantAnimation } from './AssistantAnimation';
 import { AgentCallAnimation, AgentNumberAnimation } from './AgentNumberAnimation';
 import { BenchAnimation } from './BenchAnimation';
+import { ModelMentionAnimation } from './ModelMentionAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -104,6 +108,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'assistente-motores': AssistantEnginesAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,
+  opencode: OpenCodeAnimation,
   'termos-antigravity': AntigravityTermsAnimation,
   'antigravity-outra-conta': AntigravityExtraAccountAnimation,
   'provedores-do-claude': ClaudeProvidersAnimation,
@@ -126,6 +131,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'codex-atividade': CodexActivityAnimation,
   'compactar-parada': CompactIdleAnimation,
   'bolinha-do-trabalho': WorkingOrbAnimation,
+  'linha-ao-vivo': LiveLineAnimation,
   'estilo-claude-desktop': DesktopToolLookAnimation,
   'etiquetas-maquina-conta': TagsPlateAnimation,
   'galeria-da-conversa': ConversationGalleryAnimation,
@@ -170,6 +176,8 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'troca-automatica-agentes': LimitSwitchAnimation,
   'letras-clicaveis': LetteredAnswersAnimation,
   'ordem-manual': SessionOrderAnimation,
+  'arvore-das-sessoes': SessionTreeAnimation,
+  'ordem-das-contas': AccountOrderAnimation,
   'empresa-connect': CompanyConnectAnimation,
   'antes-e-depois-da-tela': VisualScreensAnimation,
   'comparacao-em-pagina': VisualPageAnimation,
@@ -189,6 +197,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'bancada-de-agentes': BenchAnimation,
   'nova-coordenacao': NewCoordinationAnimation,
   'modo-noite': NightModeAnimation,
+  'modelo-com-arroba': ModelMentionAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

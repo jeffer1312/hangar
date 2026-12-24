@@ -65,7 +65,7 @@ if sys.argv[1] == "test" and "--no-run" not in sys.argv and os.environ.get("FAKE
         if arg == "--config" and ".runner=" in sys.argv[index + 1]:
             runner = json.loads(sys.argv[index + 1].split("=", 1)[1])
     rest = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    if subprocess.call([*runner, os.environ["FAKE_TEST"], *rest], cwd=root / "crates/hangar-server"):
+    if subprocess.call([*runner, os.environ["FAKE_TEST"], *rest], cwd=root / "crates/hangar-server", close_fds=False):
         sys.exit(101)
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 '''
@@ -74,6 +74,7 @@ sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 FAKE_TEST = r'''#!/usr/bin/env bash
 printf '%s\n' "$PWD" "$@" > "$FAKE_TEST_LOG"
 if flock -n "$HANGAR_BUILD_LOCK" true; then echo livre; else echo presa; fi >> "$FAKE_TEST_LOG"
+if { : >&9; } 2>/dev/null; then echo herdada; else echo fechada; fi > "$FAKE_TEST_LOG.fd"
 [[ -z ${FAKE_TEST_HANG:-} ]] || exec tail -f /dev/null
 exit "${FAKE_TEST_EXIT:-0}"
 '''
@@ -189,6 +190,8 @@ class CargoPinnedTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(log.read_text().splitlines()[-1], "presa")
+            # O processo que o teste deixa vivo não pode segurar a trava depois do script.
+            self.assertEqual(Path(f"{log}.fd").read_text().strip(), "fechada")
             self.assertIn("dentro da trava", result.stderr)
 
     def test_test_executables_run_after_the_machine_lock_is_released(self):

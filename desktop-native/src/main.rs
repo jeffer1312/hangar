@@ -138,6 +138,7 @@ impl AssetSource for AppAssets {
             "providers/pi.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/pi.svg")))),
             "providers/omp.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/omp.svg")))),
             "providers/antigravity.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/antigravity.svg")))),
+            "providers/opencode.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/opencode.svg")))),
             "editors/vscode.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/vscode.svg")))),
             "editors/zed.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/zed.svg")))),
             GLYPH_MEMORY => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/memory.svg")))),
@@ -368,7 +369,9 @@ fn main() {
     // Lida antes da primeira janela: o tema já nasce na escolha salva. Falha de leitura abre no padrão e aparece na tela.
     let appearance_error = match appearance::load() { Ok(value) => { appearance::set(value); None } Err(e) => Some(e) };
     i18n::set_language(appearance::get().language);
-    row_layout::set(row_layout::load(appearance::get().tabs_full), None);
+    let mut rows = row_layout::load(appearance::get().tabs_full);
+    rows.align(appearance::get().tabs_full, appearance::get().sidebar_compact);
+    row_layout::set(rows, None);
     let app = gpui_kit::application().with_assets(AppAssets);
     // macOS entrega o link por aqui; Linux e Windows, pela linha de comando (acima).
     let browser_links = AppLinks(url_tx.clone());

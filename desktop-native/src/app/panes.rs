@@ -227,11 +227,19 @@ impl Hangar {
     pub(super) fn redraw(&self, area: Area, cx: &mut Context<Self>) {
         // Notificar pelo id, sem `update`: chamado de dentro do desenho da própria área, o `update` dela entra em pânico.
         App::notify(cx, self.pane(area).entity_id());
+        if area != Area::Side && self.redraws_beside(AreaSet::from_area(area)) { App::notify(cx, self.panes.side.entity_id()); }
+    }
+
+    /// A conversa do subagente é desenhada dentro do painel: o que redesenha a conversa e o compositor dela vale para ele.
+    /// Envio, anexo e ditado chegam pela sessão, com a principal no lugar, e só pedem a faixa de baixo.
+    fn redraws_beside(&self, areas: AreaSet) -> bool {
+        self.subagent_beside() && areas.contains(Area::Bottom) || self.side_in_place() && areas.contains(Area::Conversation)
     }
 
     /// Redesenha a raiz e apenas as áreas em `areas`, mantendo as demais em cache (e preservando suas âncoras do `tour/`).
     /// Como não chama `cx.notify()` no `Hangar`, uma invalidação global no mesmo ciclo nunca é rebaixada.
     pub(super) fn notify_areas(&self, areas: AreaSet, cx: &mut Context<Self>) {
+        let areas = if self.redraws_beside(areas) { areas | AreaSet::SIDE } else { areas };
         for area in ALL_AREAS {
             if areas.contains(area) {
                 App::notify(cx, self.pane(area).entity_id());
@@ -276,10 +284,18 @@ pub(super) fn cached_selectable(view: AnyView, style: StyleRefinement) -> AnyEle
 const ELAPSED_WIDTH: f32 = 52.;
 
 impl Hangar {
+    /// Todo lugar das áreas nasce aqui: a conversa ao lado é desenhada pelo painel, e os dela são dele, com chave própria,
+    /// senão apagariam os da conversa principal.
+    fn place(&self, area: Area, key: impl Into<SharedString>, draw: Floating) -> AnyElement {
+        let key = key.into();
+        let (area, key) = if self.side_in_place() { (Area::Side, SharedString::from(format!("beside-{key}"))) } else { (area, key) };
+        mark_place(self.panes.marks.clone(), area, key, draw).into_any_element()
+    }
+
     /// O lugar vazio da marca animada `key` na área `area`: a marca é pintada fora da view guardada, no lugar que esta
     /// caixa gravou, pelo `working_mark_float` da mesma área.
     pub(super) fn working_mark_slot(&self, area: Area, key: impl Into<SharedString>, size: f32, color: Hsla) -> AnyElement {
-        mark_slot(&self.panes.marks, area, key, size, color)
+        div().size(px(size)).flex_shrink_0().child(self.place(area, key, Floating::Mark(color))).into_any_element()
     }
 
     /// O avatar da sessão: trabalhando ou com subagente rodando, ele é pintado fora da view guardada (a animação não
@@ -287,14 +303,14 @@ impl Hangar {
     pub(super) fn avatar_slot(&self, area: Area, key: impl Into<SharedString>, look: super::chrome::AvatarLook, size: f32) -> AnyElement {
         if !look.animated() { return super::chrome::session_avatar(&look, size, None).into_any_element(); }
         div().size(px(size)).flex_shrink_0()
-            .child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Avatar(look))).into_any_element()
+            .child(self.place(area, key, Floating::Avatar(look))).into_any_element()
     }
 
     /// O lugar dos segundos contados desde `since`, pintados fora da view guardada: o tique de 1 s não redesenha a área.
     /// `suffix` vai depois dos segundos no mesmo texto ("29s · ↓ 1.4k tokens"); com ele o lugar ocupa o resto da linha.
     pub(super) fn elapsed_slot(&self, area: Area, key: impl Into<SharedString>, since: Instant, suffix: Option<SharedString>) -> AnyElement {
         div().h_full().map(|el| if suffix.is_some() { el.flex_1().min_w_0() } else { el.w(px(ELAPSED_WIDTH)).flex_shrink_0() })
-            .child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Elapsed(since, suffix)))
+            .child(self.place(area, key, Floating::Elapsed(since, suffix)))
             .into_any_element()
     }
 
@@ -302,7 +318,7 @@ impl Hangar {
     /// `suffix` vem depois do tempo no mesmo texto; o lugar ocupa o resto da linha, e o tempo nunca é cortado.
     pub(super) fn ago_slot(&self, area: Area, key: impl Into<SharedString>, since: Instant, suffix: Option<SharedString>, look: super::chrome::ElapsedLook) -> AnyElement {
         div().flex_1().min_w_0().h_full()
-            .child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Ago(since, suffix, look)))
+            .child(self.place(area, key, Floating::Ago(since, suffix, look)))
             .into_any_element()
     }
 
@@ -312,7 +328,7 @@ impl Hangar {
         let text = SharedString::from(text);
         div().relative().min_w_0().truncate().text_size(px(style.size)).font_weight(style.weight)
             .text_color(transparent_black()).child(text.clone())
-            .child(div().absolute().inset_0().child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Shimmer(text, style))))
+            .child(div().absolute().inset_0().child(self.place(area, key, Floating::Shimmer(text, style))))
             .into_any_element()
     }
 
@@ -321,35 +337,30 @@ impl Hangar {
         self.styled_shimmer_slot(area, key, text, super::chrome::ShimmerStyle::default())
     }
 
-    /// Status vivo em texto cinza com onda de cor de destaque percorrendo as letras (estilo terminal do Antigravity).
-    pub(super) fn accent_shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String, size: f32, weight: FontWeight) -> AnyElement {
-        self.styled_shimmer_slot(area, key, text, super::chrome::ShimmerStyle::accent(size, weight))
-    }
-
     /// A bolinha da atividade e a palavra ao lado, pintadas juntas fora da view guardada; na área ficam a caixa vazia e o
     /// mesmo texto invisível, que dão a medida e o corte. O que anima é pintado por baixo da prévia da aba: nela ficam um
     /// ponto e a palavra parados.
     pub(super) fn orb_label_slot(&self, area: Area, key: impl Into<SharedString>, activity: super::working_orb::OrbActivity, text: String, style: super::working_orb::OrbLabelStyle) -> AnyElement {
         let text = SharedString::from(text);
-        let still = self.in_tab_preview;
+        let still = self.linked_still();
         div().relative().min_w_0().flex().items_center().gap(px(style.gap))
             .child(div().size(px(super::working_orb::ORB)).flex_shrink_0().flex().items_center().justify_center()
                 .when(still, |el| el.child(div().size(px(7.)).rounded_full().bg(crate::theme::accent()))))
             .child(div().min_w_0().truncate().text_size(px(style.size)).font_weight(style.weight)
                 .text_color(if still { crate::theme::muted() } else { transparent_black() }).child(text.clone()))
             .when(!still, |el| el.child(div().absolute().inset_0()
-                .child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::OrbLabel(activity, text, style)))))
+                .child(self.place(area, key, Floating::OrbLabel(activity, text, style)))))
             .into_any_element()
     }
 
     /// O lugar do cérebro animado na cápsula ao vivo, pintado fora da view guardada para não redesenhar a conversa.
     pub(super) fn brain_pulse_slot(&self, area: Area, key: impl Into<SharedString>, icon_size: f32) -> AnyElement {
-        mark_place(self.panes.marks.clone(), area, key.into(), Floating::BrainPulse(icon_size)).into_any_element()
+        self.place(area, key, Floating::BrainPulse(icon_size))
     }
 
     /// A linha de brilho correndo (`SlideBar`), pintada fora da view guardada; ocupa a caixa de quem a põe.
     pub(super) fn slide_bar_slot(&self, area: Area, key: impl Into<SharedString>, color: Hsla) -> AnyElement {
-        mark_place(self.panes.marks.clone(), area, key.into(), Floating::SlideBar(color)).into_any_element()
+        self.place(area, key, Floating::SlideBar(color))
     }
 
     /// O que anima nos lugares da área, desenhado fora da view guardada: a batida suja só isso e a raiz, que redesenha

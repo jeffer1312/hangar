@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import type { AssistantCard, AssistantPending } from './assistant';
-import { assistantFilteredText, assistantPendingPill, assistantPendingStatus, groupAssistantPendings } from './assistantPending';
+import type { AssistantCard, AssistantPending, OpenAssistantCard } from './assistant';
+import { assistantFilteredText, assistantInbox, assistantInboxErrorText, assistantPendingPill, assistantPendingPr, assistantPendingStatus, groupAssistantPendings } from './assistantPending';
 import * as m from './paraglide/messages';
 
 const pending = (over: Partial<AssistantPending> = {}): AssistantPending => ({
@@ -46,4 +46,55 @@ it('o "deixei de fora" conta por motivo, no singular com uma só', () => {
     reasons: [m.assistant_pending_filtered_bot({ n: 6 }), m.assistant_pending_filtered_fyi({ n: 1 })].join(', ') }));
   expect(assistantFilteredText([{ title: 'x', reason: 'other' }]))
     .toBe(m.assistant_pending_filtered_one({ reasons: m.assistant_pending_filtered_other({ n: 1 }) }));
+});
+
+it('o link vira o PR do GitHub ou o MR do GitLab; o resto não é PR', () => {
+  const pr = (link: string | null) => assistantPendingPr({ link });
+  expect(pr('https://github.com/dono/repo/pull/1199')).toEqual({ host: 'github.com', repo: 'dono/repo', number: 1199 });
+  expect(pr('https://github.com/dono/repo/pull/12/files#diff-1')).toEqual({ host: 'github.com', repo: 'dono/repo', number: 12 });
+  expect(pr('https://gitlab.exemplo.dev/time/sub/repo/-/merge_requests/7?tab=notes')).toEqual({ host: 'gitlab.exemplo.dev', repo: 'time/sub/repo', number: 7 });
+  for (const link of [null, 'https://github.com/dono/repo/issues/3', 'https://github.com/dono/repo/pull/3x', 'https://exemplo.dev/dono/repo/pull/3']) {
+    expect(pr(link)).toBeNull();
+  }
+});
+
+it('cada pendência cai em um grupo só, e o cartão que nenhuma cita fica solto', () => {
+  const open = (card: AssistantCard): OpenAssistantCard => ({ message_id: `m-${card.id}`, at: '2026-12-14T15:00:00Z', card });
+  const ask = (...answers: string[]) => ({ session: 'api', question: 'Posso?', answers, reply: 'r1' });
+  const pr = 'https://github.com/dono/repo/pull/1';
+  const loose = { ...reply, id: 'c9' } as AssistantCard;
+  const list = [
+    pending({ id: 'velha', stale: 'já mesclado', link: pr, ask: ask('Sim') }),
+    pending({ id: 'pr', link: pr, ask: ask('Pode mesclar') }),
+    pending({ id: 'sim', ask: ask('Sim'), reply_card: 'c1' }),
+    pending({ id: 'resposta', reply_card: 'c1', task_card: 'c2' }),
+    pending({ id: 'promessa', kind: 'promised', reply_card: 'c1', task_card: 'c2' }),
+    pending({ id: 'promessa-sem-tarefa', kind: 'promised', reply_card: 'c1' }),
+    pending({ id: 'escolha', ask: ask('A', 'B'), reply_card: 'c1' }),
+    pending({ id: 'aberta', ask: ask(), reply_card: 'c1' }),
+    pending({ id: 'cartao-usado', reply_card: 'c7' }),
+  ];
+  const inbox = assistantInbox(list, [open(reply), open(task), open(loose)]);
+  const ids = (group: 'asks' | 'replies' | 'prs' | 'stale' | 'singles') => inbox[group].map((p) => p.id);
+  expect(ids('stale')).toEqual(['velha']);
+  expect(ids('prs')).toEqual(['pr']);
+  expect(ids('asks')).toEqual(['sim']);
+  expect(ids('replies')).toEqual(['resposta', 'promessa-sem-tarefa']);
+  expect(ids('singles')).toEqual(['promessa', 'escolha', 'aberta', 'cartao-usado']);
+  expect(inbox.loose.map((x) => x.card.id)).toEqual(['c9']);
+});
+
+it('o cartão citado por pendência que não está mais aberta não fica solto', () => {
+  const cards = ['c1', 'c9'].map((id): OpenAssistantCard => ({ message_id: `m-${id}`, at: '2026-12-14T15:00:00Z', card: { ...reply, id } as AssistantCard }));
+  expect(assistantInbox([], cards, ['c1']).loose.map((x) => x.card.id)).toEqual(['c9']);
+  // Servidor sem o campo: os dois ficam.
+  expect(assistantInbox([], cards).loose).toHaveLength(2);
+});
+
+it('o erro da lista vem do código; sem resposta, a frase de incerto', () => {
+  expect(assistantInboxErrorText({ status: 409, code: 'assistant_ask_gone' }, 'incerto')).toBe(m.assistant_inbox_err_gone());
+  expect(assistantInboxErrorText({ status: 500, code: 'assistant_ask_unsaved' }, 'incerto')).toBe(m.assistant_inbox_err_unsaved());
+  expect(assistantInboxErrorText({ status: 409, code: 'assistant_pending_closed' })).toBe(m.assistant_inbox_err_closed());
+  expect(assistantInboxErrorText(new TypeError('Network request failed'), 'incerto')).toBe('incerto');
+  expect(assistantInboxErrorText(new Error('caiu'))).toBe('caiu');
 });

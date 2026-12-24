@@ -18,7 +18,7 @@ import { isTabletLandscape, useTabletLandscape } from '../src/features/tablet/la
 import { TabletShell } from '../src/features/tablet/TabletShell';
 import { aplicarMaterial } from '../src/theme/aplicarMaterial';
 import { Toaster, toast } from '../src/ui/Toast';
-import { applyOrientationLock } from '../src/features/tablet/orientationLock';
+import { applyOrientationLock, reportLockFailure } from '../src/features/tablet/orientationLock';
 import { onFatalErrorStored, setFatalErrorRoute, takeFatalErrorNotice } from '../src/net/fatalErrors';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied, useNotificationNavigation } from '../src/features/push/expoPush';
@@ -124,9 +124,7 @@ export default function Layout() {
 
   useEffect(() => {
     const apply = (screen = Dimensions.get('screen')) => {
-      applyOrientationLock(screen).catch((e: unknown) => {
-        registrarDiag({ evento: 'orientation.lock_failed', nivel: 'erro', codigo: 'orientation_lock_failed', detalhe: e instanceof Error ? e.message : String(e) });
-      });
+      applyOrientationLock(screen).catch(reportLockFailure);
     };
     apply();
     const subscription = Dimensions.addEventListener('change', ({ screen }) => apply(screen));

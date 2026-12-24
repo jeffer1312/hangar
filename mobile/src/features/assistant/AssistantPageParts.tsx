@@ -5,6 +5,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { superficie } from '../../theme/superficie';
+import { DisclosureChevron } from '../../ui/DisclosureChevron';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors, withAlpha } from '../config/colors';
@@ -53,18 +54,19 @@ export function Tap({ onPress, children, style, scale = 0.96, disabled, label, r
   );
 }
 
-/** Botão do mock: `plain` com fundo e fio, `ghost` só texto, `primary` no destaque. O `hitSlop` leva o toque aos 44 pt. */
-export function Button({ label, onPress, kind = 'plain', disabled, busy, icon, hitSlop = 4 }: {
-  label: string; onPress: () => void; kind?: 'plain' | 'ghost' | 'primary'; disabled?: boolean; busy?: boolean; icon?: ReactNode; hitSlop?: number;
+/** Botão do mock: `plain` com fundo e fio, `ghost` só texto, `primary` no destaque. O `hitSlop` leva o toque aos 44 pt.
+ * `a11yLabel`: o nome falado, quando o rótulo sozinho não diz de que item é; `wrap`: o rótulo inteiro, em quantas linhas precisar. */
+export function Button({ label, a11yLabel, wrap, onPress, kind = 'plain', disabled, busy, icon, hitSlop = 4 }: {
+  label: string; a11yLabel?: string; wrap?: boolean; onPress: () => void; kind?: 'plain' | 'ghost' | 'primary'; disabled?: boolean; busy?: boolean; icon?: ReactNode; hitSlop?: number;
 }) {
   const p = usePalette();
   const look = kind === 'primary' ? { backgroundColor: p.acc, borderColor: p.acc }
     : kind === 'ghost' ? { backgroundColor: 'transparent', borderColor: 'transparent' } : { backgroundColor: p.s2, borderColor: p.line2 };
   const color = kind === 'primary' ? p.onAcc : kind === 'ghost' ? (busy ? p.ink : p.sub) : p.ink;
   return (
-    <Tap onPress={onPress} disabled={disabled || busy} label={label} hitSlop={hitSlop} style={[styles.btn, look]}>
+    <Tap onPress={onPress} disabled={disabled || busy} label={a11yLabel ?? label} hitSlop={hitSlop} style={[styles.btn, wrap && styles.btnWrap, look]}>
       {busy ? <Spinner size={12} /> : icon}
-      <Text style={[styles.btnText, { color }]} numberOfLines={1}>{label}</Text>
+      <Text style={[styles.btnText, wrap && styles.btnTextWrap, { color }]} numberOfLines={wrap ? undefined : 1}>{label}</Text>
     </Tap>
   );
 }
@@ -178,16 +180,6 @@ export function Collapse({ open, children, style }: { open: boolean; children: R
   return <Animated.View style={[style, anim]}>{children}</Animated.View>;
 }
 
-/** Seta de abrir: aponta para a direita e gira para baixo quando aberto. */
-export function DisclosureChevron({ open, size = 13, color }: { open: boolean; size?: number; color?: string }) {
-  const p = usePalette();
-  const reduced = useReducedMotion();
-  const turn = useSharedValue(open ? 1 : 0);
-  useEffect(() => { turn.value = withTiming(open ? 1 : 0, { duration: reduced ? 0 : 150 }); }, [open, reduced, turn]);
-  const arrow = useAnimatedStyle(() => ({ transform: [{ rotate: `${90 * turn.value}deg` }] }));
-  return <Animated.View style={arrow}><Icon name="ChevronRight" size={size} color={color ?? p.sub} /></Animated.View>;
-}
-
 /** O `details` do mock: a seta gira e o conteúdo aparece embaixo. */
 export function Disclosure({ title, initial = false, children }: { title: string; initial?: boolean; children: ReactNode }) {
   const p = usePalette();
@@ -196,7 +188,7 @@ export function Disclosure({ title, initial = false, children }: { title: string
     <View style={[styles.details, { borderTopColor: p.line }]}>
       <Pressable onPress={() => { haptic.selection(); setOpen((v) => !v); }} accessibilityRole="button" accessibilityState={{ expanded: open }}
         accessibilityLabel={title} hitSlop={8} style={styles.summary}>
-        <DisclosureChevron open={open} />
+        <DisclosureChevron open={open} color={p.sub} />
         <Text style={[styles.summaryText, { color: p.sub }]}>{title}</Text>
       </Pressable>
       {open ? <Animated.View>{children}</Animated.View> : null}
@@ -354,6 +346,8 @@ const styles = StyleSheet.create((theme) => ({
   btn: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minHeight: 36, paddingHorizontal: theme.base.space[3],
     borderRadius: theme.base.radius.sm, borderWidth: 1 },
   btnText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
+  btnWrap: { paddingVertical: theme.base.space[1.5] },
+  btnTextWrap: { flexShrink: 1 },
   togBox: { width: 42, height: 24 },
   togBoxLarge: { width: 51, height: 31 },
   togGlow: { position: 'absolute', top: -3, left: -3, right: -3, bottom: -3, borderRadius: theme.base.radius.full,

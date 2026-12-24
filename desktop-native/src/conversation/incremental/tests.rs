@@ -321,7 +321,7 @@ fn row_content(items: &[Item], events: &[ChatEvent]) -> Vec<Vec<ChatEvent>> {
         let calls: Vec<_> = match item {
             Item::Event(i) | Item::Orphan(i) => vec![*i],
             Item::Tool(tool) => vec![tool.call],
-            Item::Group { tools, .. } => tools.iter().map(|tool| tool.call).collect(),
+            Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().map(|tool| tool.call).collect(),
             Item::Thinking { parts, .. } => parts.clone(),
             Item::Tasks { .. } => Vec::new(),
         };
@@ -378,6 +378,82 @@ fn published_page_stays_out_of_groups_like_the_full_build() {
 }
 
 #[test]
+fn hangar_subagents_match_the_full_build_and_are_listed_in_order() {
+    let open = |id: &str| event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":"mcp__hangar__new_session","tool_input":{"nome":id,"subagent":true}}));
+    let events = vec![
+        event(json!({"id":"t","kind":"thinking","text":"Dividir"})), open("um"), open("dois"),
+        event(json!({"id":"r2","kind":"tool_result","tool_use_id":"dois","result":"erro","is_error":true})),
+        event(json!({"id":"r1","kind":"tool_result","tool_use_id":"um","result":"{\"name\":\"um-2\"}"})),
+        open("tres"), agent("a"), answer("a"),
+    ];
+    exercise(events.clone());
+    let mut state = Incremental::default();
+    state.update(&events, 0, View::default());
+    assert_eq!(state.linked_calls(&events).into_iter().map(|call| call.name).collect::<Vec<_>>(), ["um-2", "tres"]);
+}
+
+fn agent(id: &str) -> ChatEvent {
+    event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":"Agent","tool_input":{"description":id,"prompt":id}}))
+}
+
+fn answer(id: &str) -> ChatEvent { event(json!({"id":format!("{id}-r"),"kind":"tool_result","tool_use_id":id,"result":"ok"})) }
+
+fn batches(state: &Incremental) -> Vec<Vec<usize>> {
+    state.items.iter().filter_map(|item| match item {
+        Item::Agents { tools, .. } => Some(tools.iter().map(|tool| tool.call).collect()),
+        Item::Tool(tool) => Some(vec![tool.call]),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn agents_launched_together_enter_the_conversation_as_one_row_when_the_last_ends() {
+    let events = vec![
+        event(json!({"id":"u","kind":"user_msg","text":"Começar"})), agent("a"), agent("b"), agent("c"), answer("b"), answer("a"), answer("c"),
+        event(json!({"id":"m","kind":"assistant_msg","text":"Prontos"})), agent("d"), answer("d"),
+    ];
+    exercise(events.clone());
+    let mut state = Incremental::default();
+    for len in 1..=events.len() {
+        state.update(&events[..len], len - 1, View::default());
+        let expected: Vec<Vec<usize>> = match len { ..=6 => vec![], 7..=9 => vec![vec![1, 2, 3]], _ => vec![vec![1, 2, 3], vec![8]] };
+        assert_eq!(batches(&state), expected, "até {len}");
+        if len == 6 { assert_eq!(state.agents_beside([3].into_iter()), [(1, 1), (2, 1), (3, 1)], "a gaveta segue com quem já terminou"); }
+    }
+    assert!(state.items.iter().any(|item| item.id(&events) == "a-a"));
+}
+
+#[test]
+fn what_shows_between_two_agents_splits_the_batch_and_a_hidden_message_does_not() {
+    let thought = event(json!({"id":"t","kind":"thinking","text":"Mais um"}));
+    let hidden = event(json!({"id":"n","kind":"assistant_msg","text":"[coord-interno] conferido"}));
+    let run = |middle: ChatEvent| {
+        let events = vec![agent("a"), middle, agent("b"), answer("a"), answer("b"), event(json!({"id":"m","kind":"assistant_msg","text":"Fim"}))];
+        exercise(events.clone());
+        let mut state = Incremental::default();
+        state.update(&events, 0, View::default());
+        batches(&state)
+    };
+    assert_eq!(run(thought), [vec![0], vec![2]]);
+    assert_eq!(run(hidden), [vec![0, 2]]);
+}
+
+#[test]
+fn an_empty_thought_the_capsule_drops_and_a_repeated_call_keep_the_batch_whole() {
+    let empty = event(json!({"id":"t","kind":"thinking","text":" "}));
+    let run = |events: Vec<ChatEvent>, capsule: bool| {
+        exercise(events.clone());
+        let mut state = Incremental::default();
+        state.update(&events, 0, View::for_look_with_capsule(ToolLook::Classic, ThinkingTools::None, false, capsule));
+        batches(&state)
+    };
+    let around = vec![agent("a"), empty, agent("b"), answer("a"), answer("b")];
+    assert_eq!(run(around.clone(), true), [vec![0, 2]]);
+    assert_eq!(run(around, false), [vec![0], vec![2]], "sem a cápsula ele aparece entre os dois");
+    assert_eq!(run(vec![agent("a"), agent("a"), agent("b"), answer("a"), answer("a"), answer("b")], true), [vec![0, 2]]);
+}
+
+#[test]
 fn hidden_messages_keep_the_run_whole_in_every_batch() {
     let said = |id: &str, kind: &str, text: &str| event(json!({"id":id,"kind":kind,"text":text}));
     let call = |id: &str| event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":"Bash","tool_input":{"command":"ls"}}));
@@ -396,6 +472,92 @@ fn hidden_messages_keep_the_run_whole_in_every_batch() {
             assert_eq!(fold.items, conversation::build_with_children(&events[..len], view, &fold.pinned, &children), "{view:?} até {len}");
         }
     }
+}
+
+#[test]
+fn a_subagent_report_becomes_a_panel_notice_and_a_peer_message_does_not() {
+    use crate::cards::PeerScope;
+    let parts = |text: &str| conversation::coord_message(text).map(|m| (m.scope, m.from, m.body));
+    assert_eq!(parts("[de: Juiz de Testes] [subagente] aprovado"), Some((PeerScope::Panel, "subagente Juiz de Testes".into(), "aprovado".into())));
+    let codex = r#"<subagent_notification>{"agent_path":"/root/revisor","status":{"completed":"Sem achados"}}</subagent_notification>"#;
+    assert_eq!(parts(codex), Some((PeerScope::Panel, "subagente revisor".into(), "Sem achados".into())));
+    let failed = parts(&codex.replace("completed", "errored")).unwrap().2;
+    assert_eq!(failed, format!("{}\n\nSem achados", crate::i18n::tr_shared("subagente_card_falhou", &[])));
+    assert_eq!(parts("[de: outra] oi"), Some((PeerScope::Peer, "outra".into(), "oi".into())));
+}
+
+/// Os ids que ficam na conversa com o turno parado. A cada evento, com o turno correndo ou não, a lista é a da montagem inteira.
+fn shown(events: &[ChatEvent]) -> Vec<String> {
+    let children = HashSet::from(["f".to_owned()]);
+    let mut out = Vec::new();
+    for view in views().into_iter().map(|view| view.with_child_filter(true)).chain([View::default().with_child_filter(true)]) {
+        let mut fold = Incremental::default();
+        fold.set_known_children(children.clone());
+        for len in 1..=events.len() {
+            for (stable, running) in [(len - 1, true), (len, false), (len, true)] {
+                fold.set_turn_running(running);
+                let old = fold.items.clone();
+                let delta = fold.update(&events[..len], stable, view);
+                assert_eq!(&old[..delta.from], &fold.items[..delta.from], "prefixo declarado intacto mudou");
+                let mut whole = Incremental::default();
+                whole.set_known_children(children.clone());
+                whole.set_turn_running(running);
+                whole.update(&events[..len], 0, view);
+                assert_eq!(fold.items, whole.items, "{view:?} até {len}, correndo: {running}");
+                if !running { assert_eq!(fold.items, conversation::build_with_children(&events[..len], view, &fold.pinned, &children), "{view:?} até {len}"); }
+            }
+        }
+        fold.set_turn_running(false);
+        fold.update(events, events.len(), view);
+        out = fold.items.iter().map(|item| item.id(events)).collect();
+    }
+    out
+}
+
+fn said(id: &str, kind: &str, text: &str) -> ChatEvent { event(json!({"id":id,"kind":kind,"text":text})) }
+
+fn ran(id: &str, name: &str) -> ChatEvent { event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":name})) }
+
+#[test]
+fn text_in_the_middle_of_an_automatic_turn_leaves_the_conversation() {
+    let start = [said("u", "user_msg", "Começar"), said("a", "assistant_msg", "Abri a filha.")];
+    let with = |rest: Vec<ChatEvent>| shown(&[start.to_vec(), rest].concat()).split_off(2);
+    let text = || said("m", "assistant_msg", "Vou conferir.");
+    let end = || said("z", "assistant_msg", "Tudo certo.");
+    for opener in ["[de: f] [filha] pronto", "[painel: espera] Aviso", "The acme plugin sent a message: build verde",
+        "[de: Juiz] [subagente] aprovado", r#"<subagent_notification>{"agent_path":"/root/juiz","status":{"completed":"ok"}}</subagent_notification>"#] {
+        assert_eq!(with(vec![said("n", "user_msg", opener), text(), ran("b", "Bash"), end()]), ["b", "z"], "{opener}");
+    }
+    let notice = || said("n", "user_msg", "[de: f] [filha] pronto");
+    let internal = || said("i", "assistant_msg", "[coord-interno] conferido");
+    assert_eq!(with(vec![notice(), ran("c", "Read"), text(), ran("b", "TaskUpdate"), ran("d", "Agent"), internal()]), ["c", "b", "d"]);
+    assert_eq!(with(vec![notice(), text(), ran("b", "mcp__hangar__close_session")]), ["m", "b"], "a última fala do turno nunca some");
+    assert_eq!(with(vec![notice(), text(), ran("b", "Bash"), notice()]), ["m", "b"]);
+    assert_eq!(with(vec![notice(), text(), ran("b", "Bash"), notice(), end()]), ["b", "z"], "outro recado no meio do turno");
+    let retry = event(json!({"id":"r","kind":"assistant_msg","text":"Nova tentativa","notice_meta":{"kind":"retry"}}));
+    assert_eq!(with(vec![notice(), text(), ran("b", "Bash"), retry]), ["m", "b", "r"], "o aviso da CLI não é fala do agente");
+    for call in ["mcp__hangar__notify_owner", "AskUserQuestion", "ask", "question"] {
+        assert_eq!(with(vec![notice(), text(), ran("s", "ToolSearch"), ran("b", call), end()]), ["m", "s", "b", "z"], "{call}: é o contexto do pedido ao dono");
+    }
+    let answered = vec![notice(), ran("q", "AskUserQuestion"), text(), ran("b", "Bash"), end()];
+    assert_eq!(with(answered), ["q", "m", "b", "z"], "depois da pergunta o turno é do dono");
+    assert_eq!(with(vec![notice(), said("p", "user_msg", "e aí?"), text(), ran("b", "Bash"), end()]), ["p", "m", "b", "z"], "o dono escreveu no meio");
+    assert_eq!(with(vec![said("p", "user_msg", "confere"), ran("c", "Read"), notice(), text(), ran("b", "Bash"), end()]), ["p", "c", "m", "b", "z"], "o recado entrou no turno do dono");
+    assert_eq!(with(vec![notice(), said("local-1", "assistant_msg", "saída"), ran("b", "Bash"), end()]), ["local-1", "b", "z"], "comando local do dono");
+}
+
+#[test]
+fn the_last_text_of_an_automatic_turn_waits_until_the_turn_ends() {
+    let events = [said("u", "user_msg", "Começar"), said("a", "assistant_msg", "Abri."), said("n", "user_msg", "[de: f] [filha] pronto"),
+        said("m", "assistant_msg", "Pronto para você."), said("p", "user_msg", "ok")];
+    let view = View::default().with_child_filter(true);
+    let mut fold = Incremental::default();
+    fold.set_turn_running(true);
+    fold.update(&events[..4], 0, view);
+    assert!(fold.is_mid_turn(3) && fold.items.len() == 2);
+    // O recado seguinte chega antes de o estado mudar: a resposta volta assim mesmo.
+    fold.update(&events, 4, view);
+    assert!(!fold.is_mid_turn(3) && fold.items.len() == 4);
 }
 
 #[test]

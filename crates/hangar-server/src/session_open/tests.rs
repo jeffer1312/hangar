@@ -289,6 +289,8 @@ struct FixtureFacts {
     off: Option<Vec<String>>,
     /// Pasta de conta Codex cujo catálogo recusa a escolha do pedido.
     refused_codex_home: Option<String>,
+    /// Pasta de conta Antigravity que perdeu o login.
+    signed_out: Option<String>,
 }
 
 /// A ponte do ditado com o Rust fora.
@@ -315,6 +317,7 @@ impl FixtureFacts {
             now: 0.0,
             off: Some(Vec::new()),
             refused_codex_home: None,
+            signed_out: None,
         }
     }
 
@@ -399,6 +402,8 @@ impl resolve::OpenFacts for FixtureFacts {
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts { self.spent.clone() }
 
     fn limit_switch_off(&self) -> Option<Vec<String>> { self.off.clone() }
+
+    fn antigravity_signed_out(&self, dir: &str) -> bool { self.signed_out.as_deref() == Some(dir) }
 
     fn quota_unknown(&self, _name: &str, account: &str) { self.unknown_quota.lock().unwrap().push(account.to_owned()); }
 
@@ -950,6 +955,32 @@ fn antigravity_without_a_choice_follows_the_claude_default_mode() {
     let resolved = resolve::resolve_open(&request, &OWNER, &facts).expect("settings ilegível não impede abrir");
     assert_eq!(resolved.spec.permission_mode, None);
     assert!(resolved.warnings.iter().any(|w| w.contains("modo padrão do Claude")));
+}
+
+/// Sem escolha, valem as regras do próprio OpenCode, também para o convidado; o marcado abre no modo que pergunta e só no chat.
+#[test]
+fn opencode_opens_with_its_own_rules_and_the_marked_guest_with_the_mode_that_asks() {
+    let open = |caller: &resolve::OpenCaller, extra: Value| resolve_as("create_claude_terminal_default", caller, |body| {
+        body["provider"] = json!("opencode");
+        for (key, value) in extra.as_object().unwrap() { body[key] = value.clone(); }
+    }, |f| f);
+    let spec = open(&OWNER, json!({"model": "openai/gpt-x", "effort": "high", "headless": false})).unwrap().spec;
+    assert_eq!((spec.provider, spec.surface, spec.account.clone()), (AgentProvider::OpenCode, Surface::Terminal, Account::Default));
+    assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), None));
+    assert_eq!(open(&OWNER, json!({"permission_mode": "plan"})).unwrap().spec.permission_mode, Some(PermissionMode::Plan));
+    assert!(open(&OWNER, json!({"permission_mode": "dontAsk"})).is_err(), "modo que o OpenCode não tem");
+    // Sem o provedor, ou só com o esforço, a conversa abriria no modelo padrão sem avisar.
+    for choice in [json!({"model": "sonnet"}), json!({"model": "fake/"}), json!({"effort": "high"})] {
+        assert_eq!(open(&OWNER, choice.clone()).err().map(|e| e.code), Some(Some("opencode_model_invalid")), "{choice}");
+    }
+    // Nome que o provedor ou a pessoa deu, fora do que a linha de comando dos outros agentes aceita.
+    for (model, effort) in [("fake/x", "high"), ("vertex/claude-x@20250514", "high-fast"), ("fake/x", "16k")] {
+        assert!(open(&OWNER, json!({"model": model, "effort": effort})).is_ok(), "{model} {effort}");
+    }
+    let guest = |asks_approval| resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval };
+    assert_eq!(open(&guest(false), json!({})).unwrap().spec.permission_mode, None);
+    let marked = open(&guest(true), json!({"headless": false})).unwrap().spec;
+    assert_eq!((marked.permission_mode, marked.surface), (Some(PermissionMode::Manual), Surface::Headless));
 }
 
 /// O `agy` com terminal só lê `~/.gemini`: a conta adicional abre só sem terminal, e escolhê-la sem dizer a
@@ -3880,6 +3911,90 @@ fn an_unchosen_pro_account_goes_to_a_larger_plan() {
     let resolved = open_with(&chosen, &FixtureFacts { now: 0.0, ..FixtureFacts::of(&chosen) }).unwrap();
     assert_eq!((resolved.spec.account, resolved.spec.account_source),
         (Account::Claude { config_dir: "<ROOT>/home/.claude".into() }, AccountSource::Explicit), "a Pro escolhida fica");
+}
+
+/// A conta que o dono pôs em ordem recebe a sessão que ninguém mandou para outra, mesmo com a semana virando depois; a
+/// 95% ou mais ela cede a vez à próxima da ordem, e a conta pedida pelo nome fica.
+#[test]
+fn an_unchosen_account_follows_the_owner_order() {
+    let row = |dir: &str, active: bool, week: f64, reset_h: f64, pin: Option<u32>| json!({"id": format!("claude:<ROOT>/home/{dir}"),
+        "label": dir, "provedor": "claude", "ativa": active, "estado": "lida", "pin": pin,
+        "janelas": [{"rotulo": "5h", "pct": 10.0}, {"rotulo": "7d", "pct": week, "reset_ts": reset_h * 3600.0}]});
+    let at = |dir: &str| Account::Claude { config_dir: format!("<ROOT>/home/{dir}") };
+    let open = |name: &str, rows: Value, off: Vec<String>| {
+        let mut fixture = fixture_named(name);
+        fixture["scenario"]["fakes"]["quotas"] = rows;
+        fixture["scenario"]["state"]["dirs"].as_array_mut().unwrap().push(json!("<ROOT>/home/.claude-c/projects"));
+        fixture["scenario"]["state"]["files"]["<ROOT>/home/.claude-c/.hangar-conta"] = json!("");
+        open_with(&fixture, &FixtureFacts { now: 0.0, off: Some(off), ..FixtureFacts::of(&fixture) }).unwrap()
+    };
+    let rows = |first: f64| json!([row(".claude", true, 40.0, 9.0, None), row(".claude-b", false, first, 160.0, Some(1)),
+        row(".claude-c", false, 80.0, 160.0, Some(2))]);
+    for name in ["create_quota_switch", "create_quota_inherited_switch"] {
+        let resolved = open(name, rows(50.0), Vec::new());
+        assert_eq!((resolved.spec.account, resolved.spec.account_source), (at(".claude-b"), AccountSource::Quota), "{name}");
+        assert!(resolved.warnings.is_empty(), "{name}: {:?}", resolved.warnings);
+    }
+    assert_eq!(open("create_quota_switch", rows(96.0), Vec::new()).spec.account, at(".claude-c"), "a cheia cede a vez à próxima");
+    let off = vec!["claude:<ROOT>/home/.claude-b".to_owned()];
+    assert_eq!(open("create_quota_switch", rows(50.0), off).spec.account, at(".claude-c"), "a desligada da troca não recebe");
+    let current_off = json!([row(".claude", true, 40.0, 9.0, Some(1)), row(".claude-b", false, 50.0, 160.0, Some(2))]);
+    assert_eq!(open("create_quota_switch", current_off, vec!["claude:<ROOT>/home/.claude".into()]).spec.account, at(".claude-b"),
+        "desligada, nem a atual no topo da ordem segura a sessão");
+    let chosen = open("create_quota_explicit_account_moves", rows(50.0), Vec::new());
+    assert_eq!((chosen.spec.account, chosen.spec.account_source), (at(".claude"), AccountSource::Explicit));
+}
+
+/// No Codex, abaixo do limite, só a ordem do dono tira a sessão da conta padrão.
+#[test]
+fn an_unchosen_codex_account_moves_only_to_one_in_the_owner_order() {
+    let mut fixture = fixture_named("create_codex_terminal_default");
+    let codex = |home: &str, pct: f64, pin: Option<u32>| json!({"id": format!("codex:<ROOT>/home/{home}"), "label": home,
+        "provedor": "codex", "ativa": false, "estado": "lida", "pin": pin, "janelas": [{"rotulo": "7d", "pct": pct}]});
+    let connected = vec![resolve::CodexLogin { id: "default".into(), is_default: true }, resolve::CodexLogin { id: "trabalho".into(), is_default: false }];
+    let open = |fixture: &Value| open_with(fixture, &FixtureFacts { connected: connected.clone(), ..FixtureFacts::of(fixture) }).unwrap();
+
+    fixture["scenario"]["fakes"]["quotas"] = json!([codex(".codex", 60.0, None), codex(".codex-trabalho", 10.0, None)]);
+    assert_ne!(open(&fixture).spec.account_source, AccountSource::Quota, "sem ordem, a de menos uso não puxa a sessão");
+
+    fixture["scenario"]["fakes"]["quotas"] = json!([codex(".codex", 10.0, None), codex(".codex-trabalho", 60.0, Some(1))]);
+    let resolved = open(&fixture);
+    assert_eq!((resolved.spec.account, resolved.spec.account_source), (Account::Codex { account_id: "trabalho".into() }, AccountSource::Quota));
+    assert!(resolved.warnings.is_empty(), "{:?}", resolved.warnings);
+
+    fixture["scenario"]["steps"][0]["json"]["codex_account"] = json!("default");
+    assert_eq!(open(&fixture).spec.account, Account::Codex { account_id: "default".into() }, "a pedida pelo nome fica");
+}
+
+/// No Antigravity a ordem do dono vale só sem terminal: com ele, o `agy` abre apenas a conta padrão.
+#[test]
+fn an_unchosen_antigravity_account_follows_the_owner_order_without_a_terminal() {
+    let home = tempfile::tempdir().unwrap();
+    let extra = home.path().join(".antigravity-trabalho");
+    std::fs::create_dir_all(&extra).unwrap();
+    std::fs::write(extra.join(hangar_antigravity::paths::MARKER), "").unwrap();
+    let extra = extra.to_string_lossy().into_owned();
+    let row = |dir: &str, pct: f64, pin: Option<u32>| json!({"id": format!("antigravity:{dir}"), "label": dir, "provedor": "antigravity",
+        "ativa": false, "estado": "lida", "pin": pin, "janelas": [{"rotulo": "5h", "pct": pct}]});
+    let open = |headless: bool, pct: f64, pin: Option<u32>| {
+        let mut fixture = with_saved_default("antigravity", Value::Null);
+        fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
+        fixture["scenario"]["steps"][0]["json"]["headless"] = json!(headless);
+        fixture["scenario"]["fakes"]["quotas"] = json!([row("/h/.gemini", 10.0, None), row(&extra, pct, pin)]);
+        open_with(&fixture, &FixtureFacts::of(&fixture)).unwrap().spec
+    };
+    let moved = open(true, 50.0, Some(1));
+    assert_eq!((moved.account, moved.account_source, moved.surface),
+        (Account::Antigravity { gemini_home: Some(extra.clone()) }, AccountSource::Quota, Surface::Headless));
+    for (headless, pct, pin) in [(false, 50.0, Some(1)), (true, 96.0, Some(1)), (true, 50.0, None)] {
+        assert_ne!(open(headless, pct, pin).account_source, AccountSource::Quota, "headless={headless} pct={pct} pin={pin:?}");
+    }
+    let mut fixture = with_saved_default("antigravity", Value::Null);
+    fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
+    fixture["scenario"]["steps"][0]["json"]["headless"] = json!(true);
+    fixture["scenario"]["fakes"]["quotas"] = json!([row(&extra, 50.0, Some(1))]);
+    let facts = FixtureFacts { signed_out: Some(extra.clone()), ..FixtureFacts::of(&fixture) };
+    assert_ne!(open_with(&fixture, &facts).unwrap().spec.account_source, AccountSource::Quota, "a cota gravada não prova o login");
 }
 
 #[test]

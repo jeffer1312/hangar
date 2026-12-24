@@ -442,20 +442,20 @@ impl OpenHost for ServerHost {
             tracing::warn!(session = %spec.name, "sem o registro do runtime: a sessão sem terminal sobe no primeiro envio");
             return;
         };
-        let (name, key, cwd, config_dir, antigravity) = (
+        let (name, key, cwd, config_dir, provider) = (
             spec.name.clone(),
             spec.key.clone(),
             PathBuf::from(&spec.cwd),
             spec.account.config_dir().map(str::to_owned),
-            spec.provider == super::AgentProvider::Antigravity,
+            spec.provider,
         );
         // A falha fica no canal da sessão (`open_inner`); a fila espera a próxima subida.
         // A abertura acabou de reconciliar esta conta nesta pasta: `open_claude_headless_reconciled` pula o segundo `reconcile_account`.
         tokio::spawn(async move {
-            let opened = if antigravity {
-                runtime.open_antigravity_headless(&name).await
-            } else {
-                runtime.open_claude_headless_reconciled(&name, key, cwd, config_dir).await
+            let opened = match provider {
+                super::AgentProvider::Antigravity => runtime.open_antigravity_headless(&name).await,
+                super::AgentProvider::OpenCode => runtime.open_opencode(&name, true).await,
+                _ => runtime.open_claude_headless_reconciled(&name, key, cwd, config_dir).await,
             };
             match opened {
                 Some(Ok(())) => {}
@@ -463,6 +463,22 @@ impl OpenHost for ServerHost {
                 None => tracing::warn!(session = %name, "a sessão sem terminal criada sumiu antes de subir"),
             }
         });
+    }
+
+    fn opencode_check(&self) -> BoxFuture<'_, Result<(), OpenError>> {
+        Box::pin(async move {
+            let Some(runtime) = self.st.state.runtime.get() else {
+                return Err(OpenError::new(503, "opencode_service_failed", "o servidor ainda está subindo; tente de novo em instantes"));
+            };
+            runtime.opencode_hub().check().await.map_err(|failure| OpenError::new(409, failure.code, failure.detail))
+        })
+    }
+
+    fn opencode_terminal<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let Some(runtime) = self.st.state.runtime.get() else { return Err("o servidor ainda está subindo".into()) };
+            super::opencode::open_terminal(&self.st, runtime, name).await.map_err(|error| error.message)
+        })
     }
 
     fn prewarm(&self) -> Option<&crate::prewarm::Store> { Some(&self.st.prewarm) }
@@ -505,6 +521,7 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
             Err(error) => return Decision::Refused(error),
         };
         let (link, line_parent) = settle_link(&st, link).await;
+        let subagent = request.subagent;
         let opening = claim.as_ref().map(|g| g.id.clone());
         let decision = match (decide(&st, &host, request, caller, line_parent.as_deref(), opening.as_deref()).await, claim) {
             (Decision::Opened(opened), Some(guest)) => {
@@ -518,7 +535,10 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
         match decision {
             Decision::Opened(mut opened) => {
                 let child = opened.body["name"].as_str().unwrap_or_default().to_owned();
+                // Antes da ligação: marcada depois, a filha apareceria na lista por um instante.
+                if subagent { crate::groups::link_orphans::mark_subagent(&st, &child).await; }
                 if let Some(failure) = link_child(&st, link, &child).await {
+                    if subagent && !failure.uncertain { crate::groups::link_orphans::clear_subagent(&st, &child).await; }
                     // A filha que leu que a resposta volta sozinha recebe o recado de mandá-la à mão; a que não leu a
                     // linha (sem prompt, Pi/omp/Kimi) não espera retorno nenhum.
                     if let Some(parent) = line_parent.as_deref().filter(|_| opened.child_line) {
@@ -830,7 +850,7 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         async move { crate::routes::pass(&st, Request::from_parts(parts, Body::from(bytes)), &fwd).await }
     };
     if !owner && guest.is_none() { return pass(parts, bytes).await; }
-    let Ok(request) = SessionOpenRequest::parse(&bytes) else { return crate::session_write::invalid_body(&parts.headers) };
+    let Ok(mut request) = SessionOpenRequest::parse(&bytes) else { return crate::session_write::invalid_body(&parts.headers) };
     let _progress = super::open::Progress::track(request.name.as_deref().unwrap_or(""));
     let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
     let done = |mut response: Response| {
@@ -845,7 +865,10 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         Err(error) => return done(reply(&error)),
     };
     let placement = match crate::placement::suggest::step(&st, &request, &caller).await {
-        Step::Here(placement) => placement,
+        Step::Here(placement) => {
+            if guest.is_none() && let Err(error) = crate::placement::suggest::name_account_here(&st, &mut request).await { return done(reply(&error)); }
+            placement
+        }
         Step::Refused(error) => return done(reply(&error)),
         Step::There { server, body, placement, cloned, reserve, warnings } => {
             let message = initial_message(message, &caller, request.initial_prompt.as_deref(), cloned);

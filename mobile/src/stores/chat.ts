@@ -36,6 +36,7 @@ import {
   currentQueuePanel,
   beginQueueEdit,
   canUpdateQueueEdit,
+  citedRefs,
   moveTarget,
   editQueuedMessage,
   cancelQueuedMessage,
@@ -1364,7 +1365,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       const edit = useChatStore.getState().queueEdit;
       if (!edit || !canUpdateQueueEdit(text, edit.refs)) return;
       // Texto igual ao da fila: só sai da edição, sem pedido.
-      const next = queueEditPayload(composeWithContextRefs(edit.refs, text), queueEntries().find((e) => e.id === edit.entryId)?.text);
+      const next = queueEditPayload(composeWithContextRefs(citedRefs(edit.refs, text), text), queueEntries().find((e) => e.id === edit.entryId)?.text);
       if (next !== null && !(await queueAction(async (t) => {
         try {
           await editQueuedMessage(name, edit.entryId, next, t);

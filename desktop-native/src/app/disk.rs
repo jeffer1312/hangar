@@ -420,7 +420,7 @@ impl Hangar {
         if !cfg!(unix) || !api.is_loopback() { return None; }
         // A aberta vem antes: a lista ativa pode ter outra de mesmo nome quando ela é de outra máquina.
         let open = self.selected.as_ref().filter(|s| s.name == name && self.session_server().as_deref() == Some(api.identity().as_str()));
-        let cwd = open.or_else(|| self.sessions_of(&api.identity()).iter().find(|s| s.name == name))?.cwd.clone()?;
+        let cwd = open.or_else(|| self.session_named(&api.identity(), name))?.cwd.clone()?;
         let real = self.local_dirs.get(&cwd).cloned().flatten()?;
         Some((cwd, real))
     }
@@ -531,7 +531,7 @@ impl Hangar {
             let jsonl = if key.jsonl.starts_with("opening:") { PathBuf::new() } else { PathBuf::from(&key.jsonl) };
             let open = self.selected.as_ref().filter(|s| s.name == key.name && self.session_server().as_deref() == Some(key.server.as_str()));
             let provider = open
-                .or_else(|| self.sessions_of(&key.server).iter().find(|s| s.name == key.name))
+                .or_else(|| self.session_named(&key.server, &key.name))
                 .map(|s| s.provider.as_str());
             // Antigravity e Kimi podem ter anexos pré-transcript na pasta do nome da sessão:
             // o backend combina as duas pastas respeitando a janela do `Fallback`.

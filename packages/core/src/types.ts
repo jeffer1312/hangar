@@ -27,9 +27,10 @@ export interface LoopState {
 // isto pra esconder controles Claude-only (picker de /model, slash-commands) e pra rotular a
 // sessao (lib/format.providerName). "orq" é a linha do orquestrador sem LLM (skill orquestrar-auto): só leitura, sem pane.
 // "antigravity" é o Antigravity CLI do Google (`agy`), no tmux como o Pi e o Kimi.
+// "opencode" conversa pelo servidor do Hangar sempre; o `headless` da linha só diz se há um terminal aberto nela.
 // Tipo nomeado porque a mesma uniao viaja pela cadeia de criacao (CreateSessionSheet -> handleCreate
 // das duas views -> api.createSession): quando o Pi entrou, as copias literais ficaram pra tras.
-export type Provider = 'claude' | 'codex' | 'pi' | 'kimi' | 'omp' | 'antigravity' | 'orq';
+export type Provider = 'claude' | 'codex' | 'pi' | 'kimi' | 'omp' | 'antigravity' | 'opencode' | 'orq';
 
 /** Um servidor da sessão: a porta e quem escuta nela (`process` = nome curto do executável). */
 export interface PortEntry {
@@ -47,10 +48,12 @@ export type ToolFamily = 'read' | 'edit' | 'create' | 'search' | 'run' | 'agent'
 /** O que a sessão faz agora (`current_tool` da linha): família, nome da ferramenta e um alvo curto, nunca o argumento. */
 export interface CurrentTool { family: ToolFamily; name: string; target: string | null }
 
-/** Melhorias opcionais da lista de sessões; todas nascem desligadas. Os nomes valem no nativo, no Expo e na telemetria. */
+/** Melhorias opcionais da lista de sessões. Os nomes valem no nativo, no Expo e na telemetria. */
 export const ROW_OPTIONS = ['group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
-  'filter_chips', 'row_compact', 'collapse_all', 'current_tool'] as const;
+  'filter_chips', 'row_compact', 'collapse_all', 'current_tool', 'waiting_on_top'] as const;
 export type RowOption = typeof ROW_OPTIONS[number];
+/** Só estas nascem ligadas; opção fora daqui nasce desligada. */
+export const ROW_OPTIONS_ON_BY_DEFAULT: readonly RowOption[] = ['waiting_on_top'];
 /** As que as abas oferecem; a máquina nas abas já aparece só quando é de fora. */
 export const TABS_ROW_OPTIONS = ['group_colors', 'group_rows_trim', 'row_ask_fill', 'current_tool'] as const satisfies readonly RowOption[];
 
@@ -132,7 +135,7 @@ export interface SessionInfo {
   pending_questions?: number;
   /** A resposta final terminou com opções em letras para a pessoa; o estado segue `idle`. O servidor não manda o falso. */
   awaiting_reply?: boolean;
-  /** Pedido aberto da sessão ao dono; `at` (epoch em segundos) o identifica e `replies` são as respostas prontas. */
+  /** Pedido aberto da sessão ao dono; `at` (epoch em segundos) o identifica e `replies` são as respostas sugeridas (a tela mostra a última). */
   owner_ask?: { reason: string; at: number; replies?: string[] } | null;
   options?: string[] | null;   // awaiting_input: rótulos das opções
   // True quando "working" ha mais de CP_STALL_SECONDS sem avancar (feature #7: watchdog de travada) —
@@ -161,6 +164,8 @@ export interface SessionInfo {
   current_tool?: CurrentTool | null; // só com `working`: a ferramenta em uso, já saneada pelo servidor
   linked_by?: string | null;    // sessão que abriu esta como filha ligada (está em pair_peers)
   orphaned_from?: string;       // pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta, sem linked_by
+  subagent?: boolean;           // filha ligada fora da lista de sessões, vista só de dentro da conversa de `linked_by`; ler por `isSubagent`
+  opened_as?: string;           // nome com que o subagente abriu (o da chamada na conversa do pai); ausente se não mudou de nome
   auto_continue_off?: boolean;  // o dono desligou o continuar sozinho depois de queda passageira; ausente = ligado
   pair_lead?: string | null;    // sessão que formou o grupo (é esta ou está em pair_peers): a principal da aba
   // Linha do orquestrador sem LLM: nome da sessão do árbitro atual, para onde o botão
@@ -170,7 +175,7 @@ export interface SessionInfo {
   // parseStatusLine (modelo/contexto no composer; ⚡5h/📅7d na RateStrip). Chat usa a versão ao vivo.
   status_line?: string | null;
   // Contexto lido do transcript pela lista do Rust (Claude e Antigravity); vence a statusline no anel.
-  context?: { used: number; 'window': number } | null;
+  context?: { used: number; 'window': number; compact_at?: number } | null;
   // Id do modelo em uso na sessão Claude (`claude-opus-5-5[1m]`) ou Antigravity (`gemini-4-neon-low`): dá nome à
   // pílula quando a statusline não é a do Hangar ou ainda não chegou.
   model?: string | null;
@@ -602,7 +607,7 @@ export interface AskQuestionPayload {
   more_after?: number;
   provider?: Provider;
   request_id?: string | number;
-  /** Antigravity sem terminal: a resposta volta pelo formulário do ACP, que aceita texto livre na múltipla escolha. */
+  /** Antigravity sem terminal e OpenCode: a resposta volta por um formulário, que aceita texto livre na múltipla escolha. */
   form?: boolean;
 }
 export type AnswerItem = { question_id?: string } & (

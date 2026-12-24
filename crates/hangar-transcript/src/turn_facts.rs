@@ -90,7 +90,7 @@ impl Acc {
 
     fn line(&mut self, value: &Value, turn: bool) {
         match self.provider {
-            Provider::Claude | Provider::ClaudeHeadless => self.claude(value, turn),
+            Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => self.claude(value, turn),
             Provider::Codex => self.codex(value, turn),
             Provider::Kimi => self.kimi(value, turn),
             Provider::Pi | Provider::Omp => self.pi(value, turn),
@@ -360,7 +360,7 @@ pub fn read_turn(provider: Provider, path: &Path, start: u64, end: Option<u64>) 
 /// Linhas que o leitor de cada agente usa; as outras (saída de ferramenta, texto) nem viram JSON.
 fn needles(provider: Provider) -> &'static [&'static str] {
     match provider {
-        Provider::Claude | Provider::ClaudeHeadless => &["\"assistant\"", "permissionMode", "[Request interrupted", "turn_duration"],
+        Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => &["\"assistant\"", "permissionMode", "[Request interrupted", "turn_duration"],
         Provider::Codex => &["session_meta", "turn_context", "thread_settings_applied", "token_count", "token_usage_record", "task_complete",
             "turn_aborted", "spawn_agent", "item_completed"],
         Provider::Kimi => &["permission.set_mode", "profile.bind", "config.update", "usage.record", "turn.ended", "tool.call"],

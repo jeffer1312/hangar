@@ -1,14 +1,18 @@
 //! Parar o servidor que escuta numa porta da sessão: o grupo de processos dele e, quando o grupo tem
 //! o Hangar, o agente ou a raiz da sessão (o `npm run dev &` de um shell sem controle de job), só a
 //! árvore que nasce no processo que escuta. Processo protegido nunca recebe sinal. A tabela vem de
-//! `/proc/*/stat`, sem `ps`; fora do Linux a parada não existe (`SUPPORTED`).
+//! `/proc/*/stat` no Linux e do `libproc` no macOS, sem `ps`; no Windows a parada não existe (`SUPPORTED`).
 #![deny(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::Duration;
 
-pub const SUPPORTED: bool = cfg!(target_os = "linux");
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos;
+
+pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 /// Intervalo entre as consultas depois do SIGTERM, e quanto se espera antes do SIGKILL.
 pub const POLL: Duration = Duration::from_millis(250);
@@ -19,7 +23,7 @@ pub struct Proc {
     pub pid: u32,
     pub ppid: u32,
     pub pgid: u32,
-    /// Início em tiques desde o boot: separa o processo original de um pid reusado.
+    /// Início (tiques desde o boot no Linux, microssegundos no macOS): separa o processo original de um pid reusado.
     pub start: u64,
     /// O estado do `stat` (`R`, `S`, `Z`…).
     pub state: u8,
@@ -201,7 +205,10 @@ fn read_table() -> io::Result<Table> {
     Ok(table)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+use macos::read_table;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn read_table() -> io::Result<Table> { Err(io::ErrorKind::Unsupported.into()) }
 
 /// O início de `pid` (o `start` de `stop`); `None` = já saiu.
@@ -214,7 +221,10 @@ pub fn start_of(pid: u32) -> io::Result<Option<u64>> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub use macos::{pids, start_of};
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn start_of(_pid: u32) -> io::Result<Option<u64>> { Err(io::ErrorKind::Unsupported.into()) }
 
 /// `pid (comm) estado ppid pgrp … starttime` (22º campo): o `comm` pode ter espaço e parêntese, então
@@ -238,6 +248,9 @@ fn signal_group(pgid: u32, signal: Signal) -> io::Result<bool> {
     // SAFETY: só números; nenhum ponteiro cruza a chamada.
     if unsafe { libc::killpg(pgid, signal) } == 0 { return Ok(true); }
     let error = io::Error::last_os_error();
+    // O macOS responde EPERM, e não sucesso, quando no grupo só sobraram zumbis.
+    #[cfg(target_os = "macos")]
+    if error.raw_os_error() == Some(libc::EPERM) && !read_table()?.values().any(|p| p.pgid == pgid as u32 && !p.exited()) { return Ok(false); }
     if error.raw_os_error() == Some(libc::ESRCH) { Ok(false) } else { Err(error) }
 }
 
@@ -541,6 +554,24 @@ mod tests {
         let mut sys = Script::new(vec![table(&rows), reused]);
         assert_eq!(stop(&mut sys, 721, 0, SERVER, &protected()).unwrap(), (Stopped::Terminated, Some(Scope::Group)));
         assert_eq!(sys.signals, vec![(720, Signal::Term)]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_real_group_is_read_and_stopped() {
+        use std::os::unix::process::CommandExt;
+        let me = std::process::id();
+        let mut shell = std::process::Command::new("/bin/sh").args(["-c", "sleep 600 & wait"]).process_group(0).spawn().unwrap();
+        let pid = shell.id();
+        let start = start_of(pid).unwrap().unwrap();
+        let mine = read_table().unwrap()[&pid];
+        // Outro pid no lugar do servidor: filho direto dele nunca recebe sinal.
+        let stopped = stop(&mut Real, pid, start, u32::MAX, &HashSet::from([me]));
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        assert_eq!((mine.ppid, mine.pgid, mine.start), (me, pid, start));
+        assert_eq!(stopped.unwrap(), (Stopped::Terminated, Some(Scope::Group)));
+        assert_eq!(start_of(pid).unwrap(), None);
     }
 
     #[test]

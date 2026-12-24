@@ -18,6 +18,7 @@ import { useSessions } from '../../stores/sessions';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { superficie } from '../../theme/superficie';
+import { isUnlisted } from '../bench/listedSessions';
 import { HeadlessSignal } from './HeadlessSignal';
 import { pickKey } from '../pair/groupPairs';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -63,10 +64,10 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
     return rows.filter((r) => own.has(r.serverId));
   }, [rows, servers]);
   const list = useMemo(() => {
-    // A da bancada entra na junção, para a entrada dela no arquivo não aparecer como fechada, e sai depois.
-    const bench = new Set(live.filter((r) => r.bench_env).map((r) => pickKey(r.serverId, r.name)));
+    // A da bancada e o subagente entram na junção, para a entrada deles no arquivo não aparecer como fechada, e saem depois.
+    const unlisted = new Set(live.filter(isUnlisted).map((r) => pickKey(r.serverId, r.name)));
     const merged = mergeConversations(live, closedByServer);
-    return bench.size ? merged.filter((r) => r.kind !== 'live' || !bench.has(pickKey(r.serverId, r.name))) : merged;
+    return unlisted.size ? merged.filter((r) => r.kind !== 'live' || !unlisted.has(pickKey(r.serverId, r.name))) : merged;
   }, [live, closedByServer]);
   // Grupo de cada conversa viva: etiqueta sempre, cor com "Cor por grupo" (o que o modo Conversas recebe da lista).
   const groupColors = useRowOptions((s) => s.options.group_colors);
@@ -180,7 +181,8 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
               ) : null}
             </>
           ) : (
-            <Icon name="MessageCircle" size={18} color={muted} />
+            // Resposta sem o agente é de servidor de quando só havia Claude; mais apagada que a viva, que ainda responde.
+            <View style={styles.closedGlyph}><ProviderGlyph provider={item.entry.provider ?? 'claude'} size={18} /></View>
           )}
         </View>
         <View style={styles.titleRow}>
@@ -240,6 +242,7 @@ const styles = StyleSheet.create((theme) => ({
   section: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, paddingTop: theme.base.space[3], paddingBottom: theme.base.space[1], paddingHorizontal: theme.base.space[3] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], minHeight: 48, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.lg },
   lead: { width: 22, alignItems: 'center' },
+  closedGlyph: { opacity: 0.6 },
   dot: { position: 'absolute', right: -3, bottom: -3, width: 8, height: 8, borderRadius: theme.base.radius.full, borderWidth: 1 },
   titleRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   title: { flexShrink: 1, minWidth: 0, fontSize: theme.base.text.base },

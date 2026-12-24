@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo } from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
-import { sessionContextPct, shownState, subagentsRunning, type AggSession } from '@hangar/core';
+import { sessionCompactPct, sessionContextPct, shownState, subagentsRunning, type AggSession } from '@hangar/core';
 import { ContextRing } from '../../chat/ContextRing';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { HangarMark } from '../../ui/HangarMark';
@@ -31,7 +31,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const ready = state === 'idle';
   const warning = waiting || (ready && limited);
   const glyph = provider === 'claude' && engine && /gpt|openai|codex/i.test(engine) ? 'codex' : provider;
-  const known = glyph && ['claude', 'codex', 'kimi', 'pi', 'omp', 'antigravity'].includes(glyph);
+  const known = glyph && ['claude', 'codex', 'kimi', 'pi', 'omp', 'antigravity', 'opencode'].includes(glyph);
   const accent = theme.tokens.accent.base;
   const subagents = !!subagentsRunning(session);
   // O limite fica no selo, como no desktop: o robô só entra sem a ampulheta.
@@ -79,7 +79,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
         : <View testID="session-avatar-ring" style={[styles.ring, { borderRadius: size / 2, borderColor: warning ? theme.tokens.status.warning : working && reduced ? accent : theme.tokens.border.default }]} />}
       {/* O arco cobre a borda (inset 1, 1.5 de largura), começando no topo. */}
       {ctxPct !== null ? <View testID="session-avatar-context" style={styles.context}>
-        <ContextRing pct={ctxPct} size={size} showValue={false} stroke={2} />
+        <ContextRing pct={ctxPct} size={size} showValue={false} stroke={2} compact={sessionCompactPct(session)} />
       </View> : null}
       {working ? <Animated.View style={[styles.orbit, orbit]}>
         <View testID="session-avatar-dot" style={[styles.dot, { left: (size - 5) / 2, backgroundColor: accent }]} />

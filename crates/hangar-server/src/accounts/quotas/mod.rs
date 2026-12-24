@@ -56,22 +56,9 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         state.diag.report_with("rust.quota_sources_partial", "cotas", "quota_deadline",
             "cotas passaram do prazo; a resposta sai com o cache e a leitura segue", state.accounts.quotas_late_fields(CLIENT_DEADLINE));
     }
-    let home = state.accounts.env.home.clone();
     // Contas desligadas da troca automática: a sugestão as pula e a lista as marca (`limit_switch_off`), para as
     // telas não as escolherem no lugar de uma conta cheia. Configuração ilegível: sem sugestão e nada marcado.
-    let off: Option<Vec<String>> = match tokio::task::spawn_blocking(move || hangar_limit_switch::Store::for_home(&home).load()).await {
-        Ok(Ok(config)) => Some(config.disabled_accounts.iter().map(|id| crate::session_write::limit_switch::spent_key(id)).collect()),
-        Ok(Err(error)) => {
-            tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
-                "configuração da troca automática ilegível; sem sugestão de conta");
-            None
-        }
-        Err(error) => {
-            tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
-                "leitura da configuração da troca automática interrompida; sem sugestão de conta");
-            None
-        }
-    };
+    let off = state.accounts.switched_off_accounts().await;
     let is_off = |row: &Value, off: &[String]| row["id"].as_str().is_some_and(|id| off.contains(&crate::session_write::limit_switch::spent_key(id)));
     if suggestion_only {
         let Some(off) = off else {
@@ -592,6 +579,8 @@ impl AccountService {
                 readings.push((reading, now()));
             }
         }
+        // Antes da trava: lê o disco, e as outras leituras esperariam.
+        let pins = self.account_pins();
         let mut held = self.quotas.cache.lock().await;
         let cache = held.get_or_insert_with(|| cache::QuotaCache::load(&self.quota_path()));
         for ((id, value, signature, login_needed, contact), at) in readings {
@@ -683,9 +672,80 @@ impl AccountService {
             if let Some(plan) = plan {
                 value["plano"] = json!(plan);
             }
+            if !pins.is_empty() && let Some(pin) = pins.get(&crate::session_write::limit_switch::spent_key(id)) {
+                value["pin"] = json!(pin);
+            }
             output.push(value);
         }
         Ok(json!(output))
+    }
+
+    /// A posição de cada conta na ordem do dono (1 = primeira), pela chave de `spent_key`. Ordem ilegível não
+    /// derruba a lista de contas: vale a escolha automática.
+    pub(crate) fn account_pins(&self) -> std::collections::HashMap<String, u32> {
+        static LAST: ProblemLog = std::sync::LazyLock::new(Default::default);
+        let store = hangar_limit_switch::AccountOrderStore::for_home(&self.env.home);
+        let loaded = store.load();
+        // A lista é relida a cada poucos segundos: só a mudança do problema vai ao diário.
+        let changed = problem_changed(&LAST, store.path(), loaded.is_err().then_some("account_order_unreadable"));
+        match loaded {
+            Ok(order) => order.positions().map(|(id, position)| (crate::session_write::limit_switch::spent_key(id), position)).collect(),
+            Err(error) => {
+                if changed {
+                    tracing::warn!(code = "account_order_unreadable", error = &error as &dyn std::error::Error,
+                        "ordem das contas ilegível; vale a escolha automática");
+                    if let Some(diag) = self.quotas.diag.get() {
+                        diag.report("rust.account_order", "contas", "account_order_unreadable", "ordem das contas ilegível; vale a escolha automática");
+                    }
+                }
+                Default::default()
+            }
+        }
+    }
+
+    /// As contas desligadas da troca automática, pela chave de `spent_key`; `None` com a configuração ilegível.
+    async fn switched_off_accounts(&self) -> Option<Vec<String>> {
+        let home = self.env.home.clone();
+        match tokio::task::spawn_blocking(move || hangar_limit_switch::Store::for_home(&home).load()).await {
+            Ok(Ok(config)) => Some(config.disabled_accounts.iter().map(|id| crate::session_write::limit_switch::spent_key(id)).collect()),
+            Ok(Err(error)) => {
+                tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "configuração da troca automática ilegível; sem sugestão de conta");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "leitura da configuração da troca automática interrompida; sem sugestão de conta");
+                None
+            }
+        }
+    }
+
+    /// Marca com `suggested` a linha (id em `id_field`) da conta que a abertura escolheria pela ordem do dono, para a
+    /// tela de criar já mostrá-la. Só o cache de cota; sem conta posicionada nada muda.
+    pub(crate) async fn mark_suggested(&self, provider: &str, id_field: &str, rows: &mut [Value]) {
+        use crate::session_write::limit_switch::spent_key;
+        let prefix = format!("{provider}:");
+        if !self.account_pins().keys().any(|id| id.starts_with(&prefix)) { return; }
+        let Some(off) = self.switched_off_accounts().await else { return };
+        let quotas = match self.quotas(None, false, true).await {
+            Ok(quotas) => quotas,
+            Err(error) => {
+                tracing::warn!(code = "suggestion_quota_read_failed", cause = error.code, "cota não lida; sem sugestão de conta");
+                return;
+            }
+        };
+        let quotas = quotas.as_array().map(Vec::as_slice).unwrap_or_default();
+        // A cota gravada sobrevive ao login: a conta que a própria lista diz estar fora não é sugerida.
+        let signed_out: Vec<String> = rows.iter().filter(|row| row["logado"] == false || (row["auth"].is_object() && row["auth"]["status"] != "connected"))
+            .filter_map(|row| row[id_field].as_str().map(spent_key)).collect();
+        let Some(first) = hangar_quota_priority::first_pinned(quotas, provider, now(), |id| {
+            let id = spent_key(id);
+            off.contains(&id) || signed_out.contains(&id)
+        }).map(spent_key) else { return };
+        for row in rows.iter_mut().filter(|row| row[id_field].as_str().is_some_and(|id| spent_key(id) == first)) {
+            row["suggested"] = json!(true);
+        }
     }
 
     /// Janelas da conta Claude de `config_dir` (vazio = a padrão) para a linha de status, sem as por
@@ -1040,6 +1100,33 @@ mod tests {
         let rows = service.quotas(None, false, true).await.unwrap();
         let agy = row(&rows, &id).unwrap();
         assert_eq!((agy["estado"].as_str(), agy["motivo"].as_str()), (Some("indisponivel"), Some("formato-desconhecido")));
+    }
+
+    #[tokio::test]
+    async fn a_quota_row_carries_the_place_in_the_owner_order() {
+        let (temp, service) = service_with_engine("http://127.0.0.1:9/v1");
+        let data = temp.path().join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join(hangar_antigravity::quota::FILE), json!({"seen": now(), "buckets": {
+            "gemini-5h": {"remaining_fraction": 0.25, "reset_time": "2999-01-01T00:00:00Z"}}}).to_string()).unwrap();
+        let id = format!("antigravity:{}", crate::accounts::catalog::resolved(&temp.path().join(".gemini")).to_string_lossy());
+        let store = hangar_limit_switch::AccountOrderStore::for_home(temp.path());
+        store.set(hangar_limit_switch::Harness::Antigravity, vec!["antigravity:/outra".into(), id.clone()]).unwrap();
+        let rows = service.quotas(None, false, true).await.unwrap();
+        assert_eq!(row(&rows, &id).unwrap()["pin"], 2);
+        let mut accounts = [json!({"credencial": id}), json!({"credencial": "antigravity:/outra"})];
+        service.mark_suggested("antigravity", "credencial", &mut accounts).await;
+        assert_eq!((&accounts[0]["suggested"], &accounts[1]["suggested"]), (&json!(true), &Value::Null));
+        let mut signed_out = [json!({"credencial": id, "logado": false})];
+        service.mark_suggested("antigravity", "credencial", &mut signed_out).await;
+        assert_eq!(signed_out[0]["suggested"], Value::Null, "conta sem login não é sugerida");
+        let mut unread = [json!({"credencial": id, "auth": {"status": "unavailable"}})];
+        service.mark_suggested("antigravity", "credencial", &mut unread).await;
+        assert_eq!(unread[0]["suggested"], Value::Null, "as telas só aceitam a sugerida com login confirmado");
+        // Ordem ilegível não derruba a lista.
+        std::fs::write(store.path(), "{ quebrado").unwrap();
+        let rows = service.quotas(None, false, true).await.unwrap();
+        assert_eq!(row(&rows, &id).unwrap()["pin"], Value::Null);
     }
 
     /// Catálogo de contas ilegível derruba só aquela origem: as chaves de API seguem com cota.

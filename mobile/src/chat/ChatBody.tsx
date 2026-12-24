@@ -41,7 +41,7 @@ import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
-import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
 import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from '../features/activity/agentModel';
 import { publishOpenSubagents } from '../stores/openSubagents';
 import { useNow } from '../ui/useNow';
@@ -398,6 +398,19 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     publishOpenSubagents({ serverId, name }, { loaded: conversationLoaded, count: subagentsCount, since: localSubagentsSince }, subagentsOwner);
   }, [serverId, name, conversationLoaded, subagentsCount, localSubagentsSince, subagentsOwner]);
   useEffect(() => () => publishOpenSubagents({ serverId, name }, null, subagentsOwner), [serverId, name, subagentsOwner]);
+  // A mesma lista enquanto nenhum subagente muda: evento comum não redesenha os grupos deles na conversa.
+  const agentRunsKey = JSON.stringify(activity.agents.map((agent) => [agent.id, agent.running, agent.waiting, agent.description, agent.subagentType, agent.model, agent.agentPath,
+    agent.agentId ?? agentIds.get(agent.id)]));
+  const agentRuns = useMemo(() => activity.agents.map((agent) => ({ ...agent, agentId: agent.agentId ?? (provider === 'codex' ? undefined : agentIds.get(agent.id)) })),
+    [agentRunsKey, provider]);
+  // Com todos parados, uma leitura só traz os números finais dos grupos; até ela chegar, valem os da última.
+  const settledSubagents = useAgentSubagents(serverId, name, !subagentsFetch && agentRuns.filter((agent) => agent.kind === 'agent').length > 1,
+    agentConversation, provider === 'codex', undefined, false);
+  const { subs, error: subagentsError, loaded: subagentsLoaded, retry: retrySubagents } = subagentsFetch ? agentSubagents : settledSubagents;
+  const lastSubs = useRef({ conversation: agentConversation, subs: NO_SUBAGENTS });
+  if (subagentsLoaded) lastSubs.current = { conversation: agentConversation, subs };
+  const shownSubs = subagentsLoaded || lastSubs.current.conversation !== agentConversation ? subs : lastSubs.current.subs;
+  const agentData = useMemo(() => ({ subs: shownSubs, error: subagentsError, retry: retrySubagents }), [shownSubs, subagentsError, retrySubagents]);
   const { queuePanel, pendingAsk, proposedPlan, replyPlan } = useMemo(
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],
@@ -547,7 +560,10 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rota, name, chat, serverId]);
-  const semTerminal = !!(stateEvent?.headless ?? currentSession?.headless);
+  const isOpenCode = currentSession?.provider === 'opencode';
+  // O chat do OpenCode é sempre pelo servidor, e o estado dele diz `headless` mesmo com o terminal aberto: quem sabe do
+  // terminal é a linha da lista.
+  const semTerminal = !!(isOpenCode ? listSession?.headless ?? currentSession?.headless : stateEvent?.headless ?? currentSession?.headless);
   // Codex com terminal fica fora: o servidor recusa o reinício dele.
   const recarregavel = !soLeitura && (currentSession?.provider === 'claude' || (currentSession?.provider === 'codex' && semTerminal));
   // Só o stream da sessão diz `dead`: aí não há para quem escrever, o composer vira o aviso.
@@ -569,32 +585,37 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     setRecarregando(true);
     void recarregarSessao(name, target).catch((e) => mostrarAviso(e)).finally(() => setRecarregando(false));
   };
-  // Terminal ⇄ sem terminal na mesma conversa, como no nativo: reinicia o processo, então pergunta antes.
+  // A troca reinicia o processo, então pergunta antes; a do OpenCode só abre ou fecha o terminal.
   const modoTrocavel = canChooseSurface(currentSession?.provider ?? '');
   const [trocandoModo, setTrocandoModo] = useState(false);
   const trocandoModoRef = useRef(false);
-  const modoBloqueado = stateEvent?.state !== 'idle' || trocandoModo;
+  const modoBloqueado = (!isOpenCode && stateEvent?.state !== 'idle') || trocandoModo;
   const trocarModo = () => {
     if (modoBloqueado) return;
     const paraTerminal = semTerminal;
     const label = paraTerminal ? m.modo_abrir_no_terminal() : m.modo_continuar_sem_terminal();
     const msg = paraTerminal ? m.modo_confirmar_terminal_msg() : m.modo_confirmar_sem_terminal_msg();
+    const trocar = () => {
+      if (trocandoModoRef.current) return;
+      const target = destino();
+      if (!target) return mostrarAviso(m.chat_servidor_removido());
+      trocandoModoRef.current = true;
+      setTrocandoModo(true);
+      const progresso = toast.progress(m.modo_trocando());
+      void setModoExecucao(name, paraTerminal, target)
+        // Diz o modo que ficou: Codex adormecido acorda no terminal mesmo pedindo o contrário.
+        .then((r) => { toast.ok(r.terminal ? m.modo_trocado_terminal() : m.modo_trocado_sem_terminal()); })
+        .catch((e) => { haptic.error(); mostrarAviso(e); })
+        .finally(() => { toast.dismiss(progresso); trocandoModoRef.current = false; setTrocandoModo(false); });
+    };
+    if (isOpenCode) return trocar();
     Alert.alert(label, msg, [
       { text: m.comum_cancelar(), style: 'cancel' },
       { text: label, onPress: () => {
         // O estado pode ter mudado com a confirmação aberta.
         if (trocandoModoRef.current) return;
         if (chat.use.getState().stateEvent?.state !== 'idle') return mostrarAviso(m.modo_so_ociosa());
-        const target = destino();
-        if (!target) return mostrarAviso(m.chat_servidor_removido());
-        trocandoModoRef.current = true;
-        setTrocandoModo(true);
-        const progresso = toast.progress(m.modo_trocando());
-        void setModoExecucao(name, paraTerminal, target)
-          // Diz o modo que ficou: Codex adormecido acorda no terminal mesmo pedindo o contrário.
-          .then((r) => { toast.ok(r.terminal ? m.modo_trocado_terminal() : m.modo_trocado_sem_terminal()); })
-          .catch((e) => { haptic.error(); mostrarAviso(e); })
-          .finally(() => { toast.dismiss(progresso); trocandoModoRef.current = false; setTrocandoModo(false); });
+        trocar();
       } },
     ]);
   };
@@ -612,7 +633,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       }
     } catch (e) { optionError(e); }
   };
-  const headless = !!(stateEvent?.headless ?? currentSession?.headless);
+  const headless = stateEvent?.headless ?? directChat(currentSession?.provider, currentSession?.headless);
   // Plano à espera de decisão: o do Codex vem marcado na resposta; no Claude sem terminal em modo
   // plano ninguém pergunta "implementar?", então a última resposta do turno é o plano.
   const decidablePlan = useMemo(() => {
@@ -701,6 +722,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       .finally(() => setDescriptionBusy(false));
   }, [serverId, name]);
   const onAbrirAgentes = useCallback(() => router.push(`/s/${serverId}/${name}/activity` as never), [router, serverId, name]);
+  const onOpenAgent = useCallback((agentId?: string, title = '') => router.push((agentId
+    ? `/s/${serverId}/${name}/activity?agent=${encodeURIComponent(agentId)}&title=${encodeURIComponent(title)}` : `/s/${serverId}/${name}/activity`) as never), [router, serverId, name]);
   const loopStatus = stateEvent?.loop_status;
   const loopIter = stateEvent?.loop_iter;
   const loopMax = stateEvent?.loop_max;
@@ -833,8 +856,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               stateEvent={stateEvent}
               turnSeen={turnSeen}
               agentesRodando={agentesRodando}
-              agentSubagents={agentSubagents}
-              onAbrirAgentes={onAbrirAgentes}
+              agentRuns={agentRuns}
+              agentSubagents={agentData}
+              onOpenAgent={onOpenAgent}
               subagents={subagents}
               queuePanel={queuePanel}
               canQuote={!servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}

@@ -3,7 +3,7 @@ import { Alert, FlatList, Linking, Platform, Text, View } from 'react-native';
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import * as Clipboard from 'expo-clipboard';
-import { canMergeReview, getReviewForServer, intlLocale, reviewActionForServer, reviewActivityText, reviewIdentity, type ReviewAction, type ReviewActivity,
+import { canMergeReview, getReviewForServer, intlLocale, reviewActionErrorText, reviewActionForServer, reviewActivityText, reviewBlockedText, reviewIdentity, type ReviewAction, type ReviewActivity,
   type ReviewDetail, type ReviewFile, type ReviewThread } from '@hangar/core';
 import { Screen } from '../../ui/Screen';
 import { HeaderBack, useGlassHeader } from '../../ui/glassHeader';
@@ -23,13 +23,6 @@ type Row = { kind: 'thread'; value: ReviewThread } | { kind: 'file'; value: Revi
 const approvals: Record<string, () => string> = { approved: m.native_review_approval_approved, changes: m.native_review_approval_changes,
   required: m.native_review_approval_required };
 const approval = (state: string) => approvals[state]?.() ?? m.native_review_approval_none();
-const blockers: Record<string, () => string> = {
-  not_open: m.native_review_block_not_open, draft: m.native_review_block_draft, conflict: m.native_review_block_conflict,
-  pipeline_failed: m.native_review_block_pipeline_failed, pipeline_running: m.native_review_block_pipeline_running,
-  changes_requested: m.native_review_block_changes_requested, approval_required: m.native_review_block_approval_required,
-  threads_open: m.native_review_block_threads_open, behind: m.native_review_block_behind, checking: m.native_review_block_checking,
-  not_allowed: m.native_review_block_not_allowed, blocked: m.native_review_block_blocked,
-};
 
 export function ReviewDetailScreen() {
   const params = useLocalSearchParams<{ server: string; host: string; repo: string; number: string }>();
@@ -71,8 +64,7 @@ export function ReviewDetailScreen() {
       return true;
     } catch (cause) {
       if (context.current === owner && owner.alive) {
-        const status = cause && typeof cause === 'object' && 'status' in cause ? Number(cause.status) : 0;
-        const message = status >= 400 && status < 500 && cause instanceof Error ? cause.message : m.mobile_review_action_uncertain();
+        const message = reviewActionErrorText(cause);
         setError(message);
         if (action !== 'reply') toast.erro(message);
       }
@@ -124,8 +116,6 @@ export function ReviewDetailScreen() {
         <Text style={styles.meta}>{Number.isFinite(Date.parse(item.value.at)) ? new Date(item.value.at).toLocaleString(intlLocale()) : ''}</Text></View>,
   [params.server, busy, openReply, resolve, copy]);
   const ready = !!detail && canMergeReview(detail);
-  const reasons = detail?.merge.blockers.map((code) => blockers[code]?.() ?? m.native_review_block_checking()) ?? [];
-  if (detail && !ready && (detail.pipeline === 'running' || detail.pipeline === 'pending') && !reasons.includes(m.native_review_block_pipeline_running())) reasons.unshift(m.native_review_block_pipeline_running());
 
   return <Screen edges={['bottom', 'left', 'right']}>
     <Stack.Screen options={{ ...header, title: detail ? `${detail.provider === 'gitlab' ? m.native_review_kind_mr() : m.native_review_kind_pr()} ${reviewNumber(detail)}` : m.native_review_title(),
@@ -152,7 +142,7 @@ export function ReviewDetailScreen() {
         {tab === 'threads' && detail.threads.some((thread) => !thread.resolved) ? <ReviewButton
           label={detail.sessions.length ? m.native_review_send() : m.native_review_copy()} icon={detail.sessions.length ? 'MessageSquare' : 'Copy'}
           disabled={busy} onPress={sendAll} /> : null}
-        <Text style={styles.muted}>{detail.merge.auto_enabled ? m.native_review_auto_on() : ready ? m.native_review_ready() : m.native_review_blocked({ motivos: reasons.join(', ') || m.native_review_block_checking() })}</Text>
+        <Text style={styles.muted}>{detail.merge.auto_enabled ? m.native_review_auto_on() : ready ? m.native_review_ready() : reviewBlockedText(detail)}</Text>
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
         <View style={styles.wrap}>
           {(['threads', 'files', 'activity'] as const).map((value) => <ReviewButton key={value} primary={tab === value} selected={tab === value} onPress={() => setTab(value)}

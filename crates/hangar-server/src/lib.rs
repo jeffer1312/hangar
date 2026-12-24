@@ -11,6 +11,7 @@ pub mod central;
 pub mod archive_history;
 pub mod assistant;
 pub mod agent_call;
+pub mod agent_models;
 pub mod archive_list;
 pub mod artifacts;
 pub use hangar_core::auth;
@@ -84,6 +85,7 @@ pub mod coordination_beta;
 pub mod placement;
 pub mod session_sleep;
 pub mod session_visibility;
+pub mod hide_children;
 pub mod notice_ignores;
 pub mod themes_routes;
 pub mod night;
@@ -417,6 +419,7 @@ pub async fn serve_until_with_guest(
         // As sessões Claude sem terminal que já existem: o Rust as reconhece sozinho, sem esperar o Python.
         let _claude_boot = AbortOnDrop(tokio::spawn(registry.clone().register_claude_headless()));
         let _agy_boot = AbortOnDrop(tokio::spawn(registry.clone().register_antigravity_headless()));
+        let _opencode_boot = AbortOnDrop(tokio::spawn(registry.clone().register_opencode()));
         let _claude_park = AbortOnDrop(tokio::spawn(registry.clone().watch_idle_claude()));
                 std::future::pending::<()>().await;
             }

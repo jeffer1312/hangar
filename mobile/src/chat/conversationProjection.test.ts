@@ -48,6 +48,92 @@ it('tira a resposta interna lendo só a cauda e relê tudo quando o meio muda', 
   expect(filter([message('older'), ...second], 1).map((ev) => ev.id)).toEqual(['older', 'a']);
 });
 
+describe('subagentes lançados juntos', () => {
+  const agents = [tool('a1', 'Agent'), tool('a2', 'Agent'), result('a1')];
+  const shape = (state: ConversationProjection) => state.data.map((row) => (row.type === 'agents' ? row.parts.map((ev) => ev.id) : row.id));
+
+  it.each([true, false])('esperam inteiros fora da conversa e entram numa linha só quando o último termina, árvore=%s', (merge) => {
+    const events = [tool('t'), ...agents];
+    const live = projectConversation(null, input(events, { merge, running: new Set(['a2']) }));
+    expect(shape(live)).toEqual(['f-t']);
+    expect(live.held.map((call) => call.id)).toEqual(['a1', 'a2']);
+
+    const done = projectConversation(live, input([...events, result('a2')], { merge }));
+    expect(shape(done)).toEqual(['f-t', ['a1', 'a2']]);
+    expect(done.held).toEqual([]);
+    const next = projectConversation(done, input([...events, result('a2'), message('fim')], { merge }));
+    expect(next.data[1]).toBe(done.data[1]);
+    expect(shape(next)).toEqual(['f-t', ['a1', 'a2'], 'fim']);
+  });
+
+  it('um que chega depois entra no lote, e o que aparece entre dois os separa', () => {
+    const before = projectConversation(null, input(agents));
+    expect(shape(projectConversation(before, input([...agents, tool('a3', 'Agent')])))).toEqual([['a1', 'a2', 'a3']]);
+    expect(shape(projectConversation(before, input([...agents, message('m'), tool('a3', 'Agent')])))).toEqual([['a1', 'a2'], 'm', 'f-a3']);
+  });
+
+  it('o lote fica junto depois de um pensamento que absorve tudo e numa conversa com chave repetida', () => {
+    const thought: ChatEvent = { id: 'p', kind: 'thinking', text: 'reason' };
+    expect(shape(projectConversation(null, input([thought, ...agents], { pref: 'tudo' })))).toEqual(['f-p-p', ['a1', 'a2']]);
+    const repeated = [message('same'), ...agents, message('same')];
+    const state = projectConversation(null, input(repeated));
+    expect(shape(state)).toEqual(['same', ['a1', 'a2'], 'same#2']);
+    const live = projectConversation(null, input(repeated, { running: new Set(['a2']) }));
+    expect(shape(live)).toEqual(['same', 'same#2']);
+    expect(live.held.map((call) => call.id)).toEqual(['a1', 'a2']);
+    expect(shape(projectConversation(state, input([...repeated, message('same')])))).toEqual(['same', ['a1', 'a2'], 'same#2', 'same#3']);
+  });
+
+  it('sozinho, o subagente continua com a linha dele', () => {
+    expect(shape(projectConversation(null, input([tool('a1', 'Agent'), result('a1')])))).toEqual(['f-a1']);
+  });
+});
+
+describe('subagentes com sessão própria', () => {
+  const opens = (id: string) => tool(id, 'mcp__hangar__new_session', { nome: id, subagent: true });
+  const opened = (id: string, name = id) => result(id, JSON.stringify({ name }));
+  const shape = (state: ConversationProjection) => state.data.map((row) =>
+    (row.type === 'agents' ? { calls: row.calls?.map((call) => [call.name, call.opened]) } : row.id));
+
+  it('a sequência de chamadas vira um cartão desde a primeira, e a volta troca o nome sem perder o lugar', () => {
+    let state = projectConversation(null, input([message('m'), opens('s1')]));
+    expect(shape(state)).toEqual(['m', { calls: [['s1', false]] }]);
+    const id = state.data[1].id;
+    state = projectConversation(state, input([message('m'), opens('s1'), opened('s1', 's1-2'), opens('s2')]));
+    expect(shape(state)).toEqual(['m', { calls: [['s1-2', true], ['s2', false]] }]);
+    expect(state.data[1].id).toBe(id);
+    const next = projectConversation(state, input([message('m'), opens('s1'), opened('s1', 's1-2'), opens('s2'), message('fim')]));
+    expect(next.data[1]).toBe(state.data[1]);
+  });
+
+  it('o aberto pelo comando do hangar-send tem o mesmo cartão, também quando chega na cauda', () => {
+    const shell = tool('sh', 'Bash', { command: 'hangar-send --new furos /tmp --como-subagente' });
+    const before = projectConversation(null, input([opens('s1')]));
+    const asked = projectConversation(before, input([opens('s1'), shell]));
+    expect(shape(asked)).toEqual([{ calls: [['s1', false], ['furos', false]] }]);
+    const answered = projectConversation(asked, input([opens('s1'), shell, result('sh', 'sessão criada: furos-2 (/tmp)')]));
+    expect(shape(answered)).toEqual([{ calls: [['s1', false], ['furos-2', true]] }]);
+    // Recusada sem erro no comando: volta a ser uma chamada comum.
+    const refused = projectConversation(asked, input([opens('s1'), shell, result('sh', 'recusada')]));
+    expect(shape(refused)).toEqual([{ calls: [['s1', false]] }, 'f-sh']);
+  });
+
+  it('o nome reusado mais adiante refaz o cartão de antes', () => {
+    const events = [opens('s1'), opened('s1'), message('m')];
+    const before = projectConversation(null, input(events));
+    const again = projectConversation(before, input([...events, tool('s2', 'mcp__hangar__new_session', { nome: 's1', subagent: true })]));
+    expect(again.data.flatMap((row) => (row.type === 'agents' ? row.calls?.map((call) => call.later) : []))).toEqual([1, 0]);
+  });
+
+  it('não se mistura com os do próprio agente; filha comum e chamada recusada seguem no grupo comum', () => {
+    const events = [opens('s1'), opened('s1'), tool('a1', 'Agent'), tool('a2', 'Agent'), result('a1'), result('a2'),
+      message('m'), tool('child', 'mcp__hangar__new_session', { nome: 'filha' }), message('n'), opens('s2')];
+    const state = projectConversation(null, input(events));
+    expect(shape(state)).toEqual([{ calls: [['s1', true]] }, { calls: undefined }, 'm', 'f-child', 'n', { calls: [['s2', false]] }]);
+    expect(shape(projectConversation(state, input([...events, result('s2', 'recusada', true)]))).at(-1)).toBe('f-s2');
+  });
+});
+
 it('a frase de andamento do Claude fica aberta, fora do trecho recolhido', () => {
   const events: ChatEvent[] = [
     { id: 'thought', kind: 'thinking', text: 'reason' }, { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('one'),

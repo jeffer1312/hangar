@@ -3567,7 +3567,7 @@ fn describe_activity(key: &str, a: &crate::browser::control::Activity) -> String
         "hover" => ("browser_ctl_hover", "browser_ctl_hover_plain"),
         "press" => ("browser_ctl_press", "browser_ctl_type"),
         "type" => ("", "browser_ctl_type"),
-        "snapshot" | "text" | "url" | "console" | "network" => ("", "browser_ctl_read"),
+        "snapshot" | "text" | "form" | "query" | "url" | "console" | "network" => ("", "browser_ctl_read"),
         "wait" => ("", "browser_ctl_wait"),
         "shot" => ("", "browser_ctl_shot"),
         _ => ("", ""),
@@ -3766,7 +3766,7 @@ impl Hangar {
             {
                 // A lista da máquina dona da sessão, não a do servidor ativo.
                 let (server, name) = key.rsplit_once("::").unwrap_or(("", key.as_str()));
-                let working = self.sessions_of(server).iter().any(|s| s.name == name && s.state == "working");
+                let working = self.session_named(server, name).is_some_and(|s| s.state == "working");
                 if browser.read(cx).session_working != working { browser.update(cx, |panel, cx| panel.set_session_working(working, cx)); }
             }
             let detached = self.is_local_browser_detached(&key, browser.entity_id());
@@ -3916,9 +3916,9 @@ impl Hangar {
     /// (escondido, como no `hangar-preview open` fora da tela) se ainda não existir. Devolve a chave.
     #[cfg(target_os = "linux")]
     fn open_for_cdp(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<String, (u16, String)> {
-        let listed = |sessions: &[SessionInfo]| sessions.iter().any(|s| s.name == name);
-        let active = (self.active_key(), self.api.as_ref().is_some_and(Api::is_loopback), listed(&self.sessions));
-        let others = self.remote.iter().map(|(key, list)| (key.clone(), list.api.as_ref().is_some_and(Api::is_loopback), listed(&list.sessions)));
+        let listed = |key: &str, sessions: &[SessionInfo]| sessions.iter().chain(self.linked.of(key)).any(|s| s.name == name);
+        let active = (self.active_key(), self.api.as_ref().is_some_and(Api::is_loopback), listed(&self.active_key(), &self.sessions));
+        let others = self.remote.iter().map(|(key, list)| (key.clone(), list.api.as_ref().is_some_and(Api::is_loopback), listed(key, &list.sessions)));
         let key = nav_route::cdp_owner(name, std::iter::once(active).chain(others).collect::<Vec<_>>())?;
         let browser = self.browser_for(key.clone(), window, cx);
         update_browser_in_window(&browser, window, cx, |panel, window, cx| if panel.starting.is_none() && panel.engine().is_none_or(|e| !e.alive()) {
@@ -3936,8 +3936,8 @@ impl Hangar {
     pub(super) fn dispatch_preview(&mut self, request: crate::browser::server::Request, window: &mut Window, cx: &mut Context<Self>) {
         use crate::browser::server::Request;
         let missing = |key: &str| format!("erro: a sessao {key} nao tem navegador aberto");
-        let (key, verb, args, tab, secret, deadline, reply) = match request {
-            Request::Command { key, verb, args, tab, secret, deadline, reply } => (key, verb, args, tab, secret, deadline, reply),
+        let (key, verb, args, tab, secret, deadline, changes, reply) = match request {
+            Request::Command { key, verb, args, tab, secret, deadline, changes, reply } => (key, verb, args, tab, secret, deadline, changes, reply),
             Request::Cdp { key, method, params, mut reply } => {
                 // O pedido de screencast do celular fica guardado: a aba que entrar na tela o repete.
                 if let Some(b) = self.side.browsers.get(&key) { b.read(cx).remember_screencast(&method, &params); }
@@ -3999,17 +3999,18 @@ impl Hangar {
             #[cfg(target_os = "linux")]
             Request::Open { name, reply } => { let _ = reply.send(self.open_for_cdp(&name, window, cx)); return; }
         };
-        self.run_verb(key, verb, args, tab, secret, deadline, reply, cx);
+        self.run_verb(key, verb, args, tab, secret, deadline, changes, reply, cx);
     }
 
     /// Um verbo do `/cmd` no navegador da sessão `key`: o executor do servidor local e do canal anfitrião.
     /// `deadline`: até quando quem pediu espera, contado da chegada do pedido; o controlador solta a vez antes.
-    /// `tab`: a aba onde o verbo age (`aba`), sem trocar a ativa; `None` = a ativa.
+    /// `tab`: a aba onde o verbo age (`aba`), sem trocar a ativa; `None` = a ativa. `changes`: a resposta da ação diz o
+    /// que mudou na página.
     #[cfg(not(target_os = "macos"))]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_verb(&mut self, key: String, verb: String, args: Vec<String>, tab: Option<i64>,
-        secret: Option<crate::browser::control::Secret>, deadline: Option<std::time::Instant>, reply: futures::channel::oneshot::Sender<crate::browser::control::Reply>,
-        cx: &mut Context<Self>) {
+        secret: Option<crate::browser::control::Secret>, deadline: Option<std::time::Instant>, changes: bool,
+        reply: futures::channel::oneshot::Sender<crate::browser::control::Reply>, cx: &mut Context<Self>) {
         use crate::browser::control::Reply;
         fn answer(reply: futures::channel::oneshot::Sender<Reply>, text: String) { let _ = reply.send(Reply::Text(text)); }
         fn refuse(reply: futures::channel::oneshot::Sender<Reply>, refusal: Reply) { let _ = reply.send(refusal); }
@@ -4098,7 +4099,7 @@ impl Hangar {
                 },
             };
             let mut done = match resolved {
-                Ok(args) => ctl.run_until(&verb, &args, secret, deadline).await,
+                Ok(args) => ctl.run_showing(&verb, &args, secret, deadline, changes).await,
                 Err(refusal) => Reply::Error("upload_failed", refusal),
             };
             if let (Some(which), Reply::Text(text)) = (&which, &mut done) && !text.starts_with("erro:") { text.push_str(which); }

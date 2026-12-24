@@ -2,7 +2,7 @@ const mockTheme: any = {
   tokens: {
     bg: { base: '#fff', surface: '#eee', elevated: '#ddd', hover: '#ddd' },
     text: { primary: '#000', secondary: '#666', muted: '#999', inverse: '#fff' },
-    border: { subtle: '#ccc', default: '#ccc' },
+    border: { subtle: '#ccc', default: '#ccc', strong: '#aaa' },
     status: { warning: '#f90', error: '#f00', success: '#0a0' },
     accent: { base: '#00f', dim: '#eef' },
     chart: ['#00f', '#f60', '#0a0', '#fa0'],
@@ -44,6 +44,7 @@ const mockTheme: any = {
   conversa: { texto: 1, linha: 1, codigo: 14, coluna: 1 },
 };
 export const StyleSheet: any = {
+  hairlineWidth: 1,
   create: (fn: any) => (typeof fn === 'function' ? fn(mockTheme) : fn),
 };
 export const UnistylesRuntime: any = { setAdaptiveThemes: () => {}, setTheme: () => {}, updateTheme: () => {}, themeName: 'dark' };

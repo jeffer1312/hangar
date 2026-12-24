@@ -10,6 +10,7 @@ import { useSettingsColors } from '../../src/features/config/colors';
 import { useActiveSettingsServer } from '../../src/features/config/SettingsHeader';
 import { useServers } from '../../src/stores/servers';
 import { useAparencia } from '../../src/stores/aparencia';
+import { chooseHideChildren } from '../../src/features/sessions/hideChildren';
 import { useCoordinationBeta } from '../../src/stores/coordinationBeta';
 import { superficie } from '../../src/theme/superficie';
 import { haptic } from '../../src/ui/haptics';
@@ -28,6 +29,7 @@ export default function BetaSettings() {
   const [error, setError] = useState<string | null>(null);
   const generation = useRef(0);
   const hideChildren = useAparencia((s) => s.hideChildSessions);
+  const [hideError, setHideError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     const req = ++generation.current;
@@ -127,12 +129,24 @@ export default function BetaSettings() {
         <View style={styles.row}>
           <View style={styles.textWrap}>
             <Text style={[styles.label, { color: c.text }]}>{m.mobile_beta_hide_children()}</Text>
-            <Text style={[styles.hint, { color: c.muted }]}>{m.mobile_beta_hide_children_hint()}</Text>
+            <Text
+              style={[styles.hint, { color: hideError ? theme.tokens.status.error : c.muted }]}
+              accessibilityRole={hideError ? 'alert' : undefined}
+            >
+              {hideError ?? m.mobile_beta_hide_children_hint()}
+            </Text>
           </View>
           <Switch
             value={hideChildren}
             accessibilityLabel={m.mobile_beta_hide_children()}
-            onValueChange={(next) => { haptic.selection(); useAparencia.getState().setHideChildSessions(next); }}
+            onValueChange={(next) => {
+              haptic.selection();
+              setHideError(null);
+              void chooseHideChildren(next, server?.id).catch((err) => {
+                setHideError(err instanceof Error ? err.message : String(err));
+                haptic.error();
+              });
+            }}
           />
         </View>
       </View>

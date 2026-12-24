@@ -30,6 +30,7 @@ it('sem terminal, a bolha já entregue ao processo não espera na fila; com term
   const entregue: ChatEvent = { ...ev('queued-x'), queued_delivered: true };
   expect(waitsInQueue(entregue, 'claude', true)).toBe(false);
   expect(waitsInQueue(entregue, 'codex')).toBe(false);
+  expect(waitsInQueue(entregue, 'opencode')).toBe(false);
   expect(waitsInQueue(entregue, 'claude')).toBe(true);
   expect(waitsInQueue({ ...ev('queued-y'), queued_delivered: false }, 'claude', true)).toBe(true);
   expect(waitsInQueue(ev('real'), 'claude')).toBe(false);

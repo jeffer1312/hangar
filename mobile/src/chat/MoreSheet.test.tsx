@@ -249,6 +249,13 @@ test.each([
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test('troca de modo no OpenCode diz que só o terminal fecha', async () => {
+  const { container } = await render(own.id, false, 'conversation', 'opencode',
+    { semTerminal: false, trocarModo: { bloqueado: false, onPress: vi.fn() } });
+  const item = container.querySelector<HTMLButtonElement>(`[aria-label="${m.modo_continuar_sem_terminal()}"]`);
+  expect(item!.textContent).toContain(m.opencode_close_terminal_sub());
+});
+
 test('troca de modo: sessão ocupada mostra o motivo e não age', async () => {
   const onPress = vi.fn();
   const { container, onClose } = await render(own.id, false, 'conversation', 'codex',

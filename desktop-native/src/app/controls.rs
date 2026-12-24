@@ -316,6 +316,19 @@ fn antigravity_modes(catalog: &Value) -> Vec<(&'static str, bool)> {
     ANTIGRAVITY_MODES.iter().map(|m| (*m, cycle.is_empty() || cycle.contains(m))).collect()
 }
 
+/// O nome do modelo do OpenCode na pílula: o do catálogo lido; sem ele, o id sem o provedor da frente.
+fn opencode_model_label(catalog: Option<&Value>, id: &str) -> String {
+    let id = id.trim();
+    let named = catalog.and_then(|c| c.get("models")?.as_array()?.iter().find(|m| text(m, "id") == id)).map(|m| text(m, "name"));
+    named.filter(|n| !n.is_empty()).unwrap_or_else(|| id.split_once('/').map_or(id, |(_, model)| model).to_owned())
+}
+
+/// Os níveis de esforço que o modelo do OpenCode aceita; vazio = modelo sem esforço.
+fn opencode_efforts(catalog: &Value, model: &str) -> Vec<String> {
+    catalog.get("models").and_then(Value::as_array).into_iter().flatten().find(|m| text(m, "id") == model)
+        .and_then(|m| m.get("efforts")?.as_array()).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
 fn engine_model_choice(catalog: &Value, id: &str) -> String {
     if claude_context_state(catalog).is_some_and(|(_, on)| on) && claude_context_model(catalog, id).is_some() {
         context_model(id, true)
@@ -494,7 +507,7 @@ impl Hangar {
             }
             "codex" => vec![Ctl::Model, Ctl::Effort, Ctl::Mode, Ctl::Permission],
             "pi" | "omp" => vec![Ctl::Model, Ctl::Effort],
-            "kimi" => vec![Ctl::Model, Ctl::Effort, Ctl::Mode],
+            "kimi" | "opencode" => vec![Ctl::Model, Ctl::Effort, Ctl::Mode],
             // O esforço do Antigravity mora no id do modelo: a pílula do modelo troca os dois.
             "antigravity" => vec![Ctl::Model, Ctl::Mode],
             _ => Vec::new(),
@@ -557,7 +570,8 @@ impl Hangar {
             ("kimi", _) => Some((vec!["kimi", "models"], vec![])),
             ("antigravity", Ctl::Model) => Some((vec!["antigravity", "models"], vec![])),
             // O ciclo do `agy` é fixo: a leitura não mexe no terminal, sem a sonda do Claude.
-            ("antigravity", Ctl::Mode) => Some((vec!["permission-modes"], vec![])),
+            ("antigravity" | "opencode", Ctl::Mode) => Some((vec!["permission-modes"], vec![])),
+            ("opencode", _) => Some((vec!["opencode", "models"], vec![])),
             _ => return,
         };
         let loaded = read.is_none().then(|| Ok(Value::Null));
@@ -567,8 +581,9 @@ impl Hangar {
         self.controls.scroll = ScrollHandle::new();
         self.controls.revealed.set(false);
         if let Some((path, query)) = read {
-            // `sondar` passa por todos os modos no terminal: timeout maior que a volta completa.
-            let seconds = if probe { 60 } else { 45 };
+            // `sondar` passa por todos os modos no terminal: timeout maior que a volta completa. O OpenCode pode subir o
+            // serviço dele antes de listar.
+            let seconds = if probe || provider == "opencode" { 60 } else { 45 };
             if provider == "claude" && ctl == Ctl::Model { self.read_claude_model_catalog(api, key, seconds, probe); }
             else {
                 let (connection, tx) = (self.connection, self.tx.clone());
@@ -595,13 +610,13 @@ impl Hangar {
         });
     }
 
-    /// Alt+Shift+P e Shift+Tab no campo do Claude e do Antigravity, como o web: o próximo modo do ciclo que a sessão aceita.
+    /// Alt+Shift+P e Shift+Tab no campo de quem tem ciclo de modos, como o web: o próximo modo do ciclo que a sessão aceita.
     /// Ciclo ainda não lido é lido (no Claude, com a sonda, como a pílula), e o modo é aplicado quando a leitura chega.
     pub(super) fn cycle_permission(&mut self, cx: &mut Context<Self>) {
         if self.open_read_only() { return; }
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return; };
         let provider = self.provider().0;
-        if !matches!(provider, "claude" | "antigravity" | "kimi") { return; }
+        if !matches!(provider, "claude" | "antigravity" | "kimi" | "opencode") { return; }
         let query: Vec<(&'static str, &'static str)> = if provider == "claude" { vec![("sondar", "1")] } else { Vec::new() };
         if let Some((reading, steps)) = &mut self.controls.cycle_after_read && *reading == key {
             *steps += 1;
@@ -799,6 +814,24 @@ impl Hangar {
                     keyed(choice(name, String::new(), vec!["antigravity", "model"], json!({"model": id}), on), &id)
                 }).collect()
             }
+            ("opencode", Ctl::Model) => {
+                let now = Some(text(catalog, "current")).filter(|c| !c.is_empty()).or_else(|| self.ctl_live(Ctl::Model)).unwrap_or_default();
+                list(catalog, "models").iter().filter_map(|m| {
+                    let id = text(m, "id");
+                    if id.is_empty() { return None; }
+                    let name = Some(text(m, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
+                    // Provedores diferentes repetem nome de modelo: o provedor fica na dica e na busca.
+                    let owner = id.split_once('/').map(|(owner, _)| owner.to_owned()).unwrap_or_default();
+                    let row = choice(name, owner, vec!["opencode", "model"], json!({"model": id}), id == now);
+                    Some(keyed(row, &id))
+                }).collect()
+            }
+            ("opencode", Ctl::Effort) => opencode_efforts(catalog, &text(catalog, "current")).into_iter().map(|e| {
+                let on = e.eq_ignore_ascii_case(current.trim());
+                choice(e.clone(), String::new(), vec!["opencode", "model"], json!({"effort": e}), on)
+            }).collect(),
+            ("opencode", Ctl::Mode) => list(catalog, "modes").iter().filter_map(Value::as_str).map(|mode|
+                choice(tr(&format!("mode_{mode}")), String::new(), vec!["permission-mode"], json!({"mode": mode}), current == mode)).collect(),
             ("kimi", Ctl::Mode) => list(catalog, "modes").iter().filter_map(Value::as_str).map(|mode|
                 choice(tr(&format!("kimi_mode_{mode}")), String::new(), vec!["permission-mode"], json!({"mode":mode}), current == mode)).collect(),
             ("antigravity", Ctl::Mode) => antigravity_modes(catalog).into_iter().map(|(m, enabled)| Choice { enabled,
@@ -896,8 +929,11 @@ impl Hangar {
                 });
                 match result {
                     Ok(value) => {
+                        let opencode = current.as_ref().is_some_and(|s| s.provider == "opencode");
                         // A resposta do backend é a verdade: Pi/Kimi devolvem o que ficou de fato.
                         let label = match ctl {
+                            // Nível de outro modelo troca os dois: o rótulo pedido é o do nível, e o modelo vem na resposta.
+                            Ctl::Model if opencode => Some(text(&value, "current")).filter(|m| !m.is_empty()).unwrap_or(label),
                             Ctl::Mode => Some(text(&value, "mode")).filter(|m| !m.is_empty()).or_else(|| Some(text(&value, "current")).filter(|m| !m.is_empty())).unwrap_or(label),
                             Ctl::Permission => Some(text(&value, "current")).filter(|m| !m.is_empty()).unwrap_or(label),
                             Ctl::Effort => value.get("thinking").or_else(|| value.get("effort")).and_then(Value::as_str).map(str::to_owned).unwrap_or(label),
@@ -929,10 +965,18 @@ impl Hangar {
                                 // O backend pode conservar Fast na troca de GPT; só a nova leitura diz o tier que ficou.
                                 if let Some(api) = self.session_api() { self.read_claude_model_catalog(api, key.clone(), 45, false); }
                             } else if let Some(id) = value.get("current").and_then(Value::as_str)
-                                .filter(|_| current.as_ref().is_some_and(|s| s.provider == "antigravity")) {
-                                // O catálogo do Antigravity segue valendo: só a atual muda, e a pílula continua com o nome dele.
+                                .filter(|_| opencode || current.as_ref().is_some_and(|s| s.provider == "antigravity")) {
+                                // O catálogo do Antigravity e do OpenCode segue valendo: só a atual muda, e a pílula continua com o nome dele.
                                 if let Some(known) = self.controls.known.get_mut(&(key.clone(), Ctl::Model)) { known["current"] = json!(id); }
                             } else { self.controls.known.remove(&(key.clone(), Ctl::Model)); }
+                        }
+                        // O modelo novo do OpenCode vem com o esforço dele; o aplicado antes era do anterior.
+                        if opencode && ctl == Ctl::Model && !pending {
+                            self.controls.applied.remove(&(key.clone(), Ctl::Effort));
+                            if let Some(effort) = value.get("effort").and_then(Value::as_str) {
+                                let live = self.ctl_live(Ctl::Effort);
+                                self.controls.applied.insert((key.clone(), Ctl::Effort), (effort.to_owned(), live));
+                            }
                         }
                         // No Codex, guardar Fast no rótulo deixaria um valor velho vencer o SSE.
                         if !pending && !matches!(ctl, Ctl::Mode | Ctl::Fast) {
@@ -945,7 +989,10 @@ impl Hangar {
                         let note = if pending { (tr("ctl_pending_confirm"), true) }
                             else if partial { (tr("ctl_effort_not_applied"), true) }
                             else if let Some(warnings) = reopen_warnings(&value) { (warnings, true) }
-                            else { (tr("ctl_applied").replace("{what}", &tr(&format!("ctl_{}", ctl.key()))).replace("{value}", &shown(self.provider().0, ctl, label)), false) };
+                            else {
+                                let label = if opencode && ctl == Ctl::Model { self.opencode_model_name(&label) } else { label };
+                                (tr("ctl_applied").replace("{what}", &tr(&format!("ctl_{}", ctl.key()))).replace("{value}", &shown(self.provider().0, ctl, label)), false)
+                            };
                         self.action_feedback.insert(key, note);
                     }
                     Err(error) => {
@@ -1008,6 +1055,7 @@ impl Hangar {
             let value = self.ctl_label(ctl).map(|v| shown(self.provider().0, ctl, v)).map(|v| match ctl {
                 Ctl::Model if claude => spaced(&v),
                 Ctl::Model if self.provider().0 == "antigravity" => self.antigravity_model_name(&v),
+                Ctl::Model if self.provider().0 == "opencode" => self.opencode_model_name(&v),
                 _ => v,
             });
             if paired && ctl == Ctl::Model {
@@ -1032,7 +1080,7 @@ impl Hangar {
                     }))).into_any_element());
                 continue;
             }
-            // Claude e Antigravity antecipam o alvo do teclado; o Kimi mantém o modo confirmado.
+            // Só o Kimi mantém o modo confirmado; os outros antecipam o alvo do teclado.
             let kimi_mode = ctl == Ctl::Mode && self.provider().0 == "kimi";
             let shifting = ctl == Ctl::Mode && self.controls.mode_target.contains_key(&key);
             let text = if busy == Some(ctl) && !shifting && !kimi_mode { tr("ctl_applying").replace("{what}", &name) } else { value.clone().unwrap_or_else(|| name.clone()) };
@@ -1064,6 +1112,11 @@ impl Hangar {
     fn antigravity_model_name(&self, id: &str) -> String {
         let catalog = self.selected_key().zip(self.selected.as_ref()).and_then(|(key, session)| self.controls.model_catalog(&key, session));
         antigravity_model_label(catalog, id)
+    }
+
+    fn opencode_model_name(&self, id: &str) -> String {
+        let catalog = self.selected_key().zip(self.selected.as_ref()).and_then(|(key, session)| self.controls.model_catalog(&key, session));
+        opencode_model_label(catalog, id)
     }
 
     fn focus_ctl_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1546,7 +1599,7 @@ impl Hangar {
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
     use super::{Choice, Ctl, ModeTarget, antigravity_model_label, antigravity_models, antigravity_modes, claude_effort_current, claude_model_current,
-        codex_fast_state, keep, mode_ahead, only_match, prethread_problem, reopen_warnings, spaced, step_free};
+        codex_fast_state, keep, mode_ahead, only_match, opencode_efforts, opencode_model_label, prethread_problem, reopen_warnings, spaced, step_free};
 
     /// As pílulas gravam a âncora por `format!("ctl-{}")`; o tour aponta pela constante.
     #[test]
@@ -1578,6 +1631,19 @@ mod tests {
         // Rótulo que já é nome (a troca aplicada guarda o nome da linha) fica como veio.
         assert_eq!(antigravity_model_label(None, "Gemini 4 Neon (Medium)"), "Gemini 4 Neon (Medium)");
         assert_eq!(antigravity_model_label(None, ""), "");
+    }
+
+    #[test]
+    fn opencode_pill_names_the_model_and_each_model_brings_its_own_efforts() {
+        let catalog = serde_json::json!({"models": [{"id": "openai/gpt-x", "name": "GPT X", "efforts": ["low", "high"]},
+            {"id": "router/meta/small", "name": "", "efforts": []}]});
+        assert_eq!(opencode_model_label(Some(&catalog), "openai/gpt-x"), "GPT X");
+        // Sem catálogo ou sem nome nele, o id sem o provedor; só a primeira barra separa os dois.
+        assert_eq!(opencode_model_label(None, "openai/gpt-x"), "gpt-x");
+        assert_eq!(opencode_model_label(Some(&catalog), "router/meta/small"), "meta/small");
+        assert_eq!(opencode_efforts(&catalog, "openai/gpt-x"), ["low", "high"]);
+        assert!(opencode_efforts(&catalog, "router/meta/small").is_empty());
+        assert!(opencode_efforts(&catalog, "").is_empty());
     }
 
     #[test]

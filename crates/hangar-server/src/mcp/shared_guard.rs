@@ -77,6 +77,13 @@ com login que a vê, ou par externo no grupo) e não pede a mudança de máquina
     check_failed_suffix: "; a sessão não muda de máquina pelo agente sem saber se é compartilhada",
 };
 
+pub(super) const ACCOUNTS: GuardMessages = GuardMessages {
+    shared_refusal: "accounts_shared_session: esta sessão tem convidado ou par de fora (convite, convidado \
+com login que a vê, par externo, ou membro remoto compartilhado/externo no grupo) e não muda a ordem das contas do dono; use uma sessão só sua",
+    check_failed_prefix: "accounts_shared_check_failed",
+    check_failed_suffix: "; a sessão não muda a ordem das contas do dono sem saber se é compartilhada",
+};
+
 pub(super) const FLEET: GuardMessages = GuardMessages {
     shared_refusal: "fleet_shared_session: esta sessão tem convidado ou par de fora (convite, convidado \
 com login que a vê, par externo, ou membro remoto compartilhado/externo no grupo) e não lê a frota de máquinas do dono; use uma sessão só sua",

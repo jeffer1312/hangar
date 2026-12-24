@@ -6,6 +6,7 @@ import { chatStore } from '../stores/chat';
 import { useSessions } from '../stores/sessions';
 import { permissionLabel } from '../features/pills/permissionLabel';
 import { Icon } from '../ui/Icon';
+import { contextColor } from './ContextBar';
 import { ContextRing } from './ContextRing';
 import { UsageSheet } from './UsageSheet';
 import { composerStatus, fitComposerItems } from './usage';
@@ -35,7 +36,7 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
   const [availableWidth, setAvailableWidth] = useState(0);
   const [measured, setMeasured] = useState<Record<string, number>>({});
 
-  const tone = (pct: number) => (pct >= 90 ? theme.tokens.status.error : pct >= 70 ? theme.tokens.status.warning : theme.tokens.text.muted);
+  const tone = (pct: number, compact?: number) => contextColor(theme, pct, compact, theme.tokens.text.muted);
   const muted = theme.tokens.text.muted;
   const openUsage = () => onOpenSettings ? onOpenSettings('usage') : setUsageOpen(true);
   const items: { key: string; node: ReactNode; spoken: string; shrink?: boolean; onPress?: () => void }[] = [];
@@ -75,8 +76,8 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
   }
   const claudeMode = stateEvent?.claude_permission_mode;
   const codexMode = stateEvent?.codex_mode;
-  // O Antigravity publica o modo no campo do Claude, com os mesmos nomes.
-  const mode = session?.provider === 'claude' || session?.provider === 'antigravity' ? (claudeMode ? permissionLabel(claudeMode) : m.chat_mode_label())
+  // O Antigravity e o OpenCode publicam o modo no campo do Claude, com os mesmos nomes.
+  const mode = session?.provider === 'claude' || session?.provider === 'antigravity' || session?.provider === 'opencode' ? (claudeMode ? permissionLabel(claudeMode) : m.chat_mode_label())
     : session?.provider === 'codex' ? (codexMode === 'plan' ? m.chat_mode_plan() : codexMode === 'default' ? m.chat_mode_normal() : m.chat_mode_label()) : null;
   if (mode) {
     items.push({ key: 'mode', spoken: mode, shrink: true, onPress: onOpenSettings ? () => onOpenSettings('mode') : undefined,
@@ -90,8 +91,8 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
     const pct = Math.round(status.ctxPct);
     items.push({ key: 'ctx', spoken: `${m.ctx_contexto()} ${pct}%`, onPress: openUsage, node: (
       <>
-        <ContextRing pct={status.ctxPct} size={12} showValue={false} />
-        <Text style={[styles.text, { color: tone(status.ctxPct) }]} numberOfLines={1} ellipsizeMode="tail">{pct}%</Text>
+        <ContextRing pct={status.ctxPct} size={12} showValue={false} compact={status.compactPct} />
+        <Text style={[styles.text, { color: tone(status.ctxPct, status.compactPct) }]} numberOfLines={1} ellipsizeMode="tail">{pct}%</Text>
       </>
     ) });
   }

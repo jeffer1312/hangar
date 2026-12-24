@@ -434,6 +434,7 @@ fn conversation_root(env: &AccountEnvironment, spec: &crate::session_open::Sessi
         }
         AgentProvider::Kimi => hangar_archive_resume::kimi_home(&env.home, &env.base),
         AgentProvider::Antigravity => return Err(OpenError::new(409, "machine_move_conversation_not_portable", "a conversa do Antigravity só vai por resumo")),
+        AgentProvider::OpenCode => return Err(OpenError::new(409, "machine_move_conversation_not_portable", "a conversa do OpenCode não vai para outra máquina")),
     })
 }
 

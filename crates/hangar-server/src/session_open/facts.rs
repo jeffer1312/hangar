@@ -81,6 +81,10 @@ impl LocalFacts {
         crate::runtime::codex_sidecar::path(&crate::runtime::antigravity_sidecar::dir(&self.env().home), name)
     }
 
+    fn opencode_sidecar(&self, name: &str) -> PathBuf {
+        crate::runtime::codex_sidecar::path(&crate::runtime::opencode_sidecar::dir(&self.env().home), name)
+    }
+
     /// Contas Codex visíveis e o último login conhecido de cada uma (`_codex_auth_states`).
     fn codex_states(&self) -> Result<Vec<(crate::accounts::catalog::Account, String)>, OpenError> {
         // Lista que não se lê não é "nenhuma conta": trocaria a conta ou o provedor calado.
@@ -403,6 +407,10 @@ impl OpenFacts for LocalFacts {
             return Ok(Some(CreatorFacts { provider: AgentProvider::Antigravity, headless: meta.get("headless") == Some(&Value::Bool(true)),
                 config_dir: Ok(meta.get("gemini_home").and_then(text)), permission_mode: meta.get("permission_mode").and_then(text), codex_account: None }));
         }
+        if let Some(meta) = read(&self.opencode_sidecar(name))? {
+            return Ok(Some(CreatorFacts { provider: AgentProvider::OpenCode, headless: true, config_dir: Ok(None),
+                permission_mode: meta.get("permission_mode").and_then(text), codex_account: None }));
+        }
         Ok(self.terminal_creator(name))
     }
 
@@ -442,7 +450,7 @@ impl OpenFacts for LocalFacts {
             Value::Null
         });
         rows.as_array().into_iter().flatten()
-            .filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex"))).cloned().collect()
+            .filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex" | "antigravity"))).cloned().collect()
     }
 
     fn limit_switch_off(&self) -> Option<Vec<String>> {
@@ -454,6 +462,12 @@ impl OpenFacts for LocalFacts {
                 None
             }
         }
+    }
+
+    fn antigravity_signed_out(&self, dir: &str) -> bool {
+        let dir = Path::new(dir);
+        let account = if hangar_antigravity::paths::is_account_dir(dir) { hangar_antigravity::Account::extra(dir.to_path_buf()) } else { Default::default() };
+        crate::accounts::antigravity::probe_signed(self.env(), &account) == Some(false)
     }
 
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts {
@@ -570,7 +584,7 @@ impl OpenFacts for LocalFacts {
     fn name_in_use(&self, name: &str) -> Result<bool, OpenError> {
         if super::orphans::holds(name) { return Ok(true); }
         if crate::machine_move::incoming::reserves(&self.env().home, name, self.machine_move_in.as_deref()) { return Ok(true); }
-        if self.headless_sidecar(name).exists() || self.codex_sidecar(name).exists() || self.antigravity_sidecar(name).exists() { return Ok(true); }
+        if self.headless_sidecar(name).exists() || self.codex_sidecar(name).exists() || self.antigravity_sidecar(name).exists() || self.opencode_sidecar(name).exists() { return Ok(true); }
         // Sem resposta do multiplexador o nome não está livre: só a ausência conhecida (sem servidor ou
         // sem o programa) é "nenhum pane".
         let panes = match self.runtime.block_on(self.mux.list_panes()) {

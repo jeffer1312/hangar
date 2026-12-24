@@ -199,9 +199,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
   cria na máquina marcada; MCP e `hangar-send` sem máquina mandam `auto`. Não balanceia convidado,
-  reserva, campo só daqui nem orquestração (criadora em grupo `orq` ou que conduz execução viva).
+  reserva, conta, motor ou perfil daqui nem orquestração (criadora em grupo `orq` ou que conduz execução viva).
   Mesma raiz git de sessão aberta e trabalho não publicado ficam; regras do dono vencem a carga;
-  limite, não pontuação. O id da máquina é o `CP_SERVER_ID` que ela informa nos fatos. O pedido
+  limite, não pontuação. Com a máquina pedida pelo nome, a conta do pedido é a de lá, conferida na lista
+  dela antes de clonar; motor e perfil seguem recusados. O id da máquina é o `CP_SERVER_ID` que ela informa nos fatos. O pedido
   encaminhado vai com `machine` fixada e a herança só da criadora, lida aqui sem a resolução da abertura.
   Prazos: fatos 10 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
   `~/.hangar/placement.json`, gravadas pela tela em todas as máquinas.
@@ -333,6 +334,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Grupos, filhas e orquestração
 
+- **"Esconder filhas" é uma escolha só, guardada no servidor.** `/api/hide-children`,
+  `~/.hangar/hide-children.json`, crate `hangar-hide-children`; cada servidor a repassa às outras máquinas do dono e a
+  manda aos aparelhos pelo evento `hide_children` da lista. Vale para "Esconder filhas na borda da aba" do nativo e
+  "Esconder sessões filhas" do Expo. O campo `enabled` do arquivo é contrato com o plugin pmedico.
+  [Decisão](#esconder-filhas-vale-em-todas-as-máquinas-23122026).
 - **Orquestração: um time por trabalho, editado pela tela ou pelo LLM.** Sem grupo usa
   rascunho da identidade atual; não importa time padrão/contrato anterior. Ao lançar, associa
   esse registro ao grupo por `/orq/grupo`, preservando escolhas. O vigia fecha executor e
@@ -427,6 +433,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   adormece. Os clientes calculam a linha "N subagentes" da lista. Motivo em
   [plataforma.md](#sessão-filha-ligada-a-quem-a-abriu) e
   [plataforma.md](#filhas-ligadas-pergunta-ao-pai-parar-só-na-sessão-e-pai-que-fecha-27112026).
+- **Subagente em outra sessão é uma filha ligada com a marca `subagent`, e não entra em lista de sessões do nativo nem do
+  Expo.** `subagent` no `POST /api/sessions` (`new_session`, `--como-subagente`) exige a ligação (`link: true`; com `false`,
+  400 `erro_subagente_sem_link`) e fica na máquina da criadora. A marca mora em `~/.hangar/link-subagents.json`, vai na
+  linha da sessão só enquanto ela tem pai (órfã volta à lista) e segue renomeação e fechamento. Renomeado, a linha leva
+  `opened_as`, o nome da abertura, que é o da chamada na conversa do pai. Quem a abre é a linha dela na
+  conversa do pai; fora da lista, é sessão completa. A web, sem essa linha, continua a listá-la.
+  [Motivo](#modelo-chamado-na-frase-vira-subagente-23122026).
 
 ### Rede, Connect e convidados
 
@@ -615,7 +628,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora, e a
   sessão da bancada (`bench_env`) para no limite sem troca.
   [Decisão](#conta-claude-não-escolhida-vai-para-a-de-mais-folga-por-hora-até-o-reset-05122026).
-- **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%.** O plano sai do
+- **A ordem de contas do dono vence a escolha automática, por agente (Claude, Codex, Antigravity).** Vale na abertura sem
+  conta escolhida, inclusive a das sessões abertas por agentes, na sugestão da nova conversa e na troca ao bater o limite. Conta sem lugar
+  segue a escolha automática; a de 95% ou mais cede a vez; a pedida pelo nome vence a ordem; a desligada da troca automática nunca é destino,
+  nem na abertura do Codex. Mora em arquivo próprio, fora do `limit-switch.json`, e muda por
+  `/api/accounts/order` ou pela tool `account_order` do MCP. As telas mandam `config_dir: "default"` quando a pessoa escolhe a conta padrão do Antigravity e a ordem abriria outra.
+  [Decisão](#ordem-de-contas-escolhida-pelo-dono-23122026).
+- **Os modelos de cada conta saem de uma rota só, `GET /api/agent-models`, que responde da memória.** Atende o `@` do campo e o
+  `accounts` do MCP com `model`. O que falta ou venceu é lido por trás, uma leitura por conta e três ao mesmo tempo;
+  `wait_ms` (teto de 10 s) espera a primeira. Falha conserva a última lista e vai em `failed`. Agente novo entra em
+  `agent_models.rs::sources`; os motores do CLIProxy ficam de fora. [Motivo](#modelo-chamado-na-frase-vira-subagente-23122026).
+- **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%, salvo com lugar na ordem do dono.** O plano sai do
   `subscriptionType` da credencial (ou do `organizationRateLimitTier` do `.claude.json`), no campo `plano` de `/api/cotas`, e vale na mesma ordem
   (`claude_row_priority`) e também nas tarefas de fundo: resumos da memória, sonho, `claude -p` e Assistente.
   Pedida pelo nome, ou sendo a única conta, a Pro segue valendo.
@@ -729,8 +752,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca afrouxando o `/files/write`.
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
-- **Citação e elemento escolhido vão no texto da mensagem, como blocos `<hangar-ref>`.** O transcript
-  é a única fonte. Três leitores seguem os mesmos casos (`packages/core/src/contextRefs.fixtures.json`):
+- **Citação, elemento, sessão e modelo escolhidos vão no texto da mensagem, como blocos `<hangar-ref>`.** O transcript
+  é a única fonte. Menção de sessão e de modelo acompanha a mensagem só com o nome dela ainda na frase. Três leitores seguem os mesmos casos (`packages/core/src/contextRefs.fixtures.json`):
   `packages/core`, `desktop-native/src/context_refs.rs` e `plugins/hangar`; formato novo muda os três e
   os casos no mesmo commit. Evidência em
   [plataforma.md](#citação-e-elemento-no-texto-da-mensagem-15102026).
@@ -1257,6 +1280,27 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   servidor; `Settings::ignored` só entra no pedido, como exclusão das buscas. O dono fecha, adia (amanhã 09:00 no fuso
   da máquina, ou 7 dias) e dispensa por `/api/assistant/pendings/{id}/*`. O Editar do rascunho só troca o campo de texto
   (`editable_field`) do cartão de ação aberto, com a mesma conferência do Aprovar e o schema da ferramenta.
+- **"Esperando você" lista tudo o que está aberto no Assistente, agrupado pelo que o dono faz** (`GET
+  /pendings?state=open` e `/cards`; `PENDING_INBOX_API = 68`). Cada pendência mora num grupo só, pela mesma regra em
+  `assistant_inbox.rs::slot` e no `assistantPending.ts` do core: `stale`, link de PR ou MR, `ask` de uma resposta, rascunho pronto
+  e o resto, um por um. O cartão aberto que nenhuma pendência cita fica embaixo, com seleção e Ignorar. O número do
+  botão é `ListEvent::inbox`, que não conta duas vezes o cartão citado.
+  - `ask` é a sessão parada numa resposta que um recado responde; o servidor preenche `reply` (a última resposta dela) e
+    `POST /pendings/{id}/answer` leva o `reply` que a tela mostrava e só entrega, como mensagem do dono, se ele é o gravado e
+    ela ainda está parada nessa mesma resposta. Andou: 409
+    `assistant_ask_moved`, porque a resposta pronta autorizaria outra coisa. O assunto que anda sem pergunta nova perde o `ask` e o link
+    do PR. A rodada só grava `ask` da sessão que leu nela mesma (`session_read` que deu certo) e que não andou desde então.
+  - `stale` é suspeita da rodada, sem prova para fechar: quem tira é o dono, e sai na rodada que não a repete.
+  - A resposta entra pelo `send_as_owner`: o pedido que esperava o dono se encerra como se ele escrevesse na sessão. Cada
+    resposta da sessão se responde uma vez só, mesmo citada por duas pendências, e sessão da bancada não aceita `ask`.
+  - Responder, enviar e tirar esperam 5 s no cliente, com Desfazer, e saem um por um; a que falha volta com o erro e
+    fica fora do botão do grupo, porque pode ter chegado. Fechar a tela não cancela nem adianta: o Desfazer segue na conversa.
+    Só a saída do app (e o segundo plano do celular, que para o relógio) manda na hora o que esperava.
+  - A entrega fecha só a pergunta respondida: se a rodada já gravou outra na mesma pendência, ela segue aberta. Entre a conferência
+    e a escrita na sessão não há trava; o caso é o de qualquer mensagem que cruza com a sessão andando.
+  - O cartão de pendência adiada ou fechada não volta como solto (`held_cards`), nem conta no botão.
+  - PR não tem botão de grupo nem Desfazer: confirma na linha, para o PR que a pergunta mostra, e não mescla com o CI rodando ou falho, mesmo
+    quando o provedor aceita (sem CI, ou com ele pulado, mescla). [Motivo](#esperando-você-uma-lista-só-do-que-está-aberto-no-assistente-23122026).
 - **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
   pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
   `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe só quando é esta
@@ -1557,6 +1601,25 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Ordem de contas escolhida pelo dono (23/12/2026)
+
+A conta que acabou de renovar ia para o fim da escolha automática (reset semanal distante), mas tinha um reset extra que
+vencia no dia seguinte. O dono queria gastá-la primeiro, e toda sessão aberta por agente caía em outra conta, trocada à mão.
+
+- Uma lista por agente, porque a conversa só troca de conta dentro do mesmo agente. Só as contas posicionadas têm lugar;
+  as demais seguem a regra de folga por hora. Posicionar uma conta na tela dá lugar também às que ficam acima dela.
+- O lugar entra em `hangar_quota_priority::Priority` depois de "abaixo de 95%" e antes do plano e da folga: a ordem não
+  segura uma conta esgotada, e uma Pro posicionada vale como as outras.
+- Arquivo próprio porque os apps regravam o `limit-switch.json` inteiro: um app antigo apagaria a ordem.
+- As linhas de `/api/cotas` e `/api/credenciais` levam `pin`; as de `/api/codex-contas` e `/api/antigravity-contas` levam
+  `suggested` na conta que a ordem abriria, para a tela de criação não repetir a regra.
+- A cota do Antigravity sai de um arquivo que sobrevive ao login: a conta que o `agy` diz estar fora é pulada na sugestão e na
+  abertura. A conferência na abertura pode levar até 20 s com o resultado fora do cache de 1 min.
+- A ordem só atua com cota lida: sem leitura, a conta posicionada é pulada, e a tool `account_order` do MCP devolve o nome dela em `quota_unread`.
+- O Antigravity com terminal só abre a conta padrão; a ordem dele vale para a sessão sem terminal, e na troca por limite
+  só a conta padrão é considerada.
+- Mudança de comportamento: a conta Codex desligada da troca automática deixou de ser destino na abertura, mesmo com a atual esgotada.
 
 ## No servidor, um item ilegível sai sozinho (22/12/2026)
 
@@ -2416,6 +2479,13 @@ Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   já vem marcada, sem clique, e a abertura vai pelo servidor daqui com `machine` (pasta traduzida,
   clone se faltar); máquina trocada à mão só recebe a oferta. A regra de projeto continua esperando o
   clique. Pasta sem git, mesma worktree e trabalho não publicado seguem presos aqui.
+- **Emenda de 23/12/2026: com a máquina pedida, a conta é a de lá.** O cartão de tarefa do Assistente
+  confere a conta na lista da máquina sugerida e o Iniciar manda `machine` com `config_dir`; a abertura
+  recusava com `placement_not_here`, porque lia toda conta como desta máquina. Com `machine` diferente de
+  `auto`, `config_dir` é procurado nas contas de lá (`accounts/on_peer.rs`: caminho, nome da pasta ou rótulo, os dois
+  últimos só quando são de uma conta só) e `codex_account` nas do Codex, antes do clone; a que não existe recusa com
+  `placement_account_unknown`. Sem agente no pedido, a conta decide o agente antes da criadora. No `auto`, a conta continua prendendo a abertura aqui (`local_field`). O `hangar-send --machine`
+  manda o nome da conta em vez da pasta daqui, e recusa `--conta auto`, que leria a cota desta máquina.
 
 ## Portas da sessão, túnel e navegador emprestado (23/11/2026)
 
@@ -2462,10 +2532,14 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
   (abaixo) é esvaziado, e a linha diz quantas portas ele desviava. Esse código
   está em `DIAGNOSTIC` e nunca chega à tela. A linha do convidado (convite e login) sai sem `ports`:
   o túnel não atende convidado.
-- **B2, macOS vazio.** No macOS a lista de portas volta vazia. Ler por `libproc` exige conferir o
-  layout das structs num Mac, e não havia um para a prova. `lsof`, `netstat` e
-  `Get-NetTCPConnection` ficaram de fora: abririam um processo a cada tique de 1,5 s. Nenhuma
-  dependência nova entrou para isso.
+- **B2, macOS por `libproc`.** `proc_pidfdinfo` lê os sockets de todo processo deste usuário (não há tabela
+  separada dos donos), e quem não é candidato acha a sessão pela `CP_SESSION_KEY`, lida pelo `sysinfo`.
+  O `libc` não traz a `socket_fdinfo`: os campos são lidos por posição (`mac_layout.rs`), e a prova do layout
+  são os testes de `macos.rs`, com sockets de verdade no Server macOS. O kernel esconde o ambiente dos
+  executáveis do próprio sistema: um `/usr/bin/python3` solto da árvore fica sem sessão. Socket de outro
+  usuário não se lê sem root: uma porta que ele também segura sai sem o aviso de dividida, e o túnel pode cair nele.
+  O túnel não usa o `127.0.0.2` lá, que não responde (`owners::DIAL`). `lsof`, `netstat` e `Get-NetTCPConnection` ficaram de fora: abririam um
+  processo a cada tique de 1,5 s. Até 23/12/2026 a lista voltava vazia no macOS, por falta de um Mac para a prova.
 - **B3, sessão sem terminal também tem escopo.** O cano nasce em `systemd-run --user --scope`
   (`runtime/process.rs`), numa unidade `run-*.scope` só dele. O servidor que perdeu o pai aparece
   também em sessão sem terminal. Sem `systemd-run` ou fora do Linux, sobra a descendência do
@@ -2557,8 +2631,8 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
 - **Parar servidor.** `POST /api/sessions/{name}/ports/{port}/stop` (`hangar-port-stop`), só em
   `public_routes`, com confirmação nos dois apps. A ideia é do T3, a regra de proteção é nossa.
   - Quem segura a porta é relido na hora pela regra da lista e conferido pelo início do processo
-    (`starttime` do `/proc/<pid>/stat`): pid reusado não recebe sinal. A tabela vem de `/proc/*/stat`,
-    sem `ps`.
+    (`starttime` do `/proc/<pid>/stat`, `pbi_start_tvsec` e `pbi_start_tvusec` no macOS): pid reusado não recebe sinal. A tabela vem de
+    `/proc/*/stat` ou do `proc_pidinfo`, sem `ps`.
   - O alvo é o grupo de processos do servidor. Quando o grupo tem processo protegido (o
     `npm run dev &` de um shell sem controle de job), o alvo é só a árvore que nasce no processo que
     escuta.
@@ -2568,8 +2642,8 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
     `port_stop_shared_group`.
   - SIGTERM, consulta a cada 250 ms por 3 s, SIGKILL só a quem ainda é o processo original. Zumbi
     conta como saído.
-  - Pid já de outro processo ou porta que não é mais da sessão: 404 `port_stop_not_found`. Fora do
-    Linux: 501 `port_stop_unsupported`. Depois da parada a leitura guardada dos sockets é descartada
+  - Pid já de outro processo ou porta que não é mais da sessão: 404 `port_stop_not_found`. No
+    Windows: 501 `port_stop_unsupported`. Depois da parada a leitura guardada dos sockets é descartada
     e a lista sai de novo.
 - **Celular: a página abre dentro do app.** Módulo nativo `mobile/modules/port-tunnel`: uma WebView
   cujo `localhost` é o da máquina da sessão, com um SOCKS no aparelho que abre `/api/port-tunnel` por
@@ -6434,6 +6508,13 @@ O Rust lê a largura e junta só a linha que ocupa a largura inteira (fixture re
 varredura de janelas esquecidas, que agora roda também na subida, só derruba as marcadas
 `@cp_hidden` deste servidor.
 
+**Fim do login no macOS (23/12/2026).** O login termina quando o token do `.credentials.json` muda, e no macOS a CLI
+guarda o token no Chaveiro: a tentativa nunca concluía. Lá vale o "Login successful" que o `claude auth login` escreve na
+janela da própria tentativa (texto conferido no binário da 2.1.357), somado ao `loggedIn` do `claude auth status`. O
+`loggedIn` sozinho não serve, porque já é verdadeiro ao entrar de novo na mesma conta. Se a CLI mudar esse texto, a
+tentativa volta a fechar pelo prazo. Ler a data do item no Chaveiro ficou de fora: o nome dele muda com a pasta da conta
+e não é documentado.
+
 ## A conversa da sessão é escolhida pelo Rust, e a troca espera duas leituras
 
 Relatado em 12/10/2026: no app nativo de outra máquina, a conversa de uma sessão Claude com terminal
@@ -7271,7 +7352,7 @@ segue publicando os códigos antigos.
 
 | Destino | Códigos |
 |---|---|
-| Diário, fora da tela | `state_facts_unavailable` (inclui o detalhe `runtime_binding` do "Estado talvez velho"), `terminal_observacao_falhou`, `permission_observe_failed`, `list_facts_unavailable`, `list_capture_failed`, `list_runtime_unavailable`, `list_runtime_absent`, `list_orq_unavailable`, `codex_sem_conexao`, `state_feed_binding_unavailable`, `runtime_absent`, `state_feed_invalid`, `codex_control_lost`, `cano_reconnect_stopped`, `cano_protocol_invalid`, `claude_sidecar_absent`; `interacao_indisponivel` fora de `awaiting_input` |
+| Diário, fora da tela | `state_facts_unavailable` (inclui o detalhe `runtime_binding` do "Estado talvez velho"), `terminal_observacao_falhou`, `permission_observe_failed`, `list_facts_unavailable`, `list_capture_failed`, `list_runtime_unavailable`, `list_runtime_absent`, `list_orq_unavailable`, `codex_sem_conexao`, `state_feed_binding_unavailable`, `runtime_absent`, `state_feed_invalid`, `codex_control_lost`, `cano_reconnect_stopped`, `cano_protocol_invalid`, `claude_sidecar_absent`, `opencode_chat_behind`; `interacao_indisponivel` fora de `awaiting_input` |
 | Tela | `headless_processo_caiu`, `headless_caiu`, `headless_nao_subiu`, `headless_sem_login`, `headless_sem_resposta`, `headless_turno_erro`, `codex_sem_login`, `codex_hooks_nao_aprovados`, `codex_limite_uso`, `codex_headless_nao_subiu`, `limit_switch_no_room`, `limit_switch_failed`, `limit_switch_no_target`, `codex_conversa_nao_abriu`, `codex_abertura_falhou`, `codex_prompt_bloqueado`, `codex_turno_cortado`, `terminal_clear_not_applied`, `terminal_input_*`, `runtime_falhou` (app-server morto e demais origens, como `queue_io`), `codex_esforco_nao_aplicado`, `headless_delivery_stalled`, `transfer_record_unreadable`; `interacao_indisponivel` em `awaiting_input` |
 | Evento `list_error` | continua emitido; o cliente só o desenha com a lista vazia ("Sem resposta de {servidores}"). Com linhas na tela, nativo não mostra "Lista desatualizada" e PWA/Expo não marcam o servidor com erro; o PWA e o Expo registram no diário |
 
@@ -10298,6 +10379,18 @@ avisou de novo e a queda da sessão gerou aviso e cartão; o cartão aprovado vo
 quando o dono escreveu direto na sessão, o acompanhamento parou sem mandar o segundo passo. Outra máquina não foi provada
 em uso real.
 
+## "Esperando você": uma lista só do que está aberto no Assistente (23/12/2026)
+
+As pendências só apareciam na mensagem do dia em que chegaram: a de dias atrás sumia para cima e continuava aberta. No
+banco do dono havia 21 abertas, e o botão do topo dizia "3 cartões abertos". O dono aprovou o mock com os grupos no
+desktop primeiro e depois no celular.
+
+O risco é a resposta pronta cair na pergunta errada: no mesmo dia uma sessão com pendência aberta já tinha feito outra
+pergunta. Por isso a pendência guarda qual resposta da sessão estava na tela (`PendingAsk::reply`) e o servidor confere antes
+de entregar. O merge ficou fora do lote e do Desfazer porque não volta.
+
+O cartão das sessões filhas em raias, proposto junto, foi descartado pelo dono: sem uso para ele.
+
 ## Selo do Assistente conta também a pendência nova (22/12/2026)
 
 O #1110 passou o selo a contar só cartões não vistos. No banco do dono, em 22/12, o resumo da manhã citava 17 pendências e
@@ -10365,6 +10458,28 @@ usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o
   desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.
 - **Risco aceito:** pelo pacman, a versão nova entra sem ter sido testada com o Hangar.
 
+## Mãe à espera com tudo parado (23/12/2026)
+
+Uma coordenadora passou 1 h parada: a filha terminou num turno aberto pelo aviso de build de um plugin, e o retorno tomou o aviso
+por pedido de outra pessoa. A resposta ficou na filha, sem aviso nem linha no diário.
+
+- **Aviso de plugin não é pedido** (`link_return::user_request`): o turno continua sendo do pedido anterior, e a resposta volta à mãe.
+  Turno que só registra espera começa com `[coord-interno]` (linha de abertura da filha) e não volta. No limite de 3 retornos em 10 min,
+  a resposta desses turnos espera a vaga em vez de ser descartada: a última é justamente a entrega.
+- **Resposta que não volta vai ao diário** (`rust.link_return_kept`, com o motivo).
+- **Vigia da mãe parada** (`groups/idle_parent.rs`, só com a "Nova coordenação"): um `[painel: espera]` quando a última resposta dela é
+  `[coord-interno]` ou `[coord-update]` e ela e todas as filhas estão paradas há 5 min. Uma vez por parada, até chegar outra mensagem.
+- **Quem diz que nada roda é o processo ou o motor, nunca o texto da sessão.** Com terminal, os comandos vivos do agente
+  (`shells_of`); sem terminal, `park_idle_s`. Em 109 avisos de um vigia que olhava só o estado, a maioria dos conferidos era filha esperando
+  subagente ou comando em segundo plano. Sem prova, não avisa: ficam de fora filha de outra máquina, Codex, Windows e
+  quem parou antes de o servidor subir, porque a lista de subagentes e tarefas não sobrevive a ele.
+- **MR ou PR vem do provedor** (`hangar_reviews::latest`, pela branch da pasta de cada sessão): aberto, a espera é legítima; com conflito
+  ou pipeline vermelha, avisa e diz qual; mesclado, "aguardo a revisão" só vale se a frase citar outro
+  número ou outra branch. Sem revisão na branch, sem login ou build de serviço
+  que o Hangar não lê, vale o que a sessão escreveu. É a última conferência, e com espera legítima só se repete em 5 min.
+- **Não avisa** com pergunta ou pedido ao dono aberto, nem com pedido que ele dispensou no X, limite de uso ou loop em curso.
+- **Não notifica o dono.** Se a mãe concluir que depende dele, chama `notify_owner`, que só marca a lista.
+
 ## A sessão chama o dono, e o Hangar sabe qual conversa está à vista (22/12/2026)
 
 Coordenadora que pedia algo em texto comum, sem a tool de pergunta, parava por horas sem o dono notar: a marca da
@@ -10378,6 +10493,8 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   assunto não quer a pergunta velha de volta: a descrição da tool manda a sessão não reabrir o que ele deixou para trás.
 - **O Hangar não escreve na sessão para saber se ela precisa do dono.** A conferência automática fazia isso e
   [saiu no mesmo dia](superado.md#conferência-automática-da-sessão-parada-22122026).
+  A única escrita automática por parada é o [aviso à mãe que ficou esperando](#mãe-à-espera-com-tudo-parado-23122026), que não
+  pergunta pelo dono nem relê pedidos antigos.
 - **O pedido não notifica.** `needs_you` e `done` só mexem na lista e na conversa: nada de push, aviso do sistema ou aviso no app.
   Nasceu notificando, e o dono mandou tirar no primeiro dia: a notificação ficava parada na tela e repetia o que a lista já mostrava.
   Opção de ligar e desligar foi feita e descartada por ele. O "Terminou" do fim do turno e, no celular, a pergunta com cartão seguem avisando
@@ -10387,22 +10504,28 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
 - **Conversa à vista** (`POST /api/presence/viewing`): cada aparelho conta a sua, ao mudar e a cada 30 s, e some com 75 s de
   silêncio. No nativo e na web exige janela em foco e uso nos últimos 10 min, porque janela aberta não prova que há
   alguém olhando; página ou chat por cima da conversa também a tira de vista. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
-- **A pergunta aparece ao entrar na sessão.** Nativo e Expo desenham o pedido dentro da caixa de mensagem: o texto, até três respostas
-  prontas (`replies`, 60 caracteres cada) e o X. Antes, o `reason` só saía na lista e no aviso: o dono abria a sessão marcada e achava
-  mensagens internas, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
-- **Pedido sem `replies` é aceito, e o retorno traz `hint` lembrando as respostas prontas para o próximo** (23/12/2026). No primeiro dia nenhum pedido
+- **Em cima do campo aparece só a resposta sugerida, nunca o texto do pedido** (23/12/2026). Nativo e Expo desenham uma linha com a
+  última de `replies` (até 120 caracteres, inteira, em quantas linhas precisar), o Enviar e o X; o campo segue livre. Ela sai sozinha,
+  sem tocar no rascunho. No primeiro dia a caixa trazia o pedido inteiro, e ele repetia a mensagem que já estava na conversa. Por isso
+  a tool manda escrever a pergunta também na resposta: sem sugestão, o dono só tem a marca e a conversa.
+- **A sugestão só aparece com a sessão parada e sem opções em letras na última resposta:** os botões delas já respondem, e antes da
+  resposta final não se sabe se ela trará opções. Quem decide é o servidor, que esvazia `replies` na linha (`owner_ask::fill_rows`),
+  também quando há texto depois das opções. Ele guarda só a última de `replies` e descarta a que é só letra (`A`, `1A 2B`). O pedido
+  continua na linha, para as letras seguirem sem avisar.
+- **Pedido sem `replies` é aceito, e o retorno traz `hint` lembrando a resposta sugerida para o próximo** (23/12/2026). No primeiro dia nenhum pedido
   conferido nas conversas desta máquina trouxe `replies`: o `hangar-send --avisar` nem tinha como mandar, e a caixa saía sem os botões
-  do desenho aprovado. Agora há `--reply`. Não é recusa porque há pergunta aberta, sem resposta curta, e o pedido recusado se perderia.
+  do desenho. Agora há `--reply`. Não é recusa porque há pergunta aberta, sem resposta curta, e o pedido recusado se perderia.
   A dica não manda repetir: o dono pode ter acabado de responder ou dispensar, e a repetição reabriria o pedido.
 - **No desktop, dois Enter com a caixa vazia enviam a recomendada** (a última): o primeiro só a mostra no lugar do texto de exemplo.
   Um Enter só aprovaria sem querer: pedido que chegou no instante da tecla, cartão de permissão aberto, resposta contrária que ainda não
   saiu da lista. Ela não vira rascunho, que sobraria no campo depois de o pedido mudar e iria ao grupo com esse envio ligado. Digitar,
-  apertar Esc, trocar de conversa ou chegar outro pedido recomeça a conta. Quem já mandou mensagem com o pedido aberto só o responde pelo botão.
+  apertar Esc, trocar de conversa ou chegar outro pedido recomeça a conta. Quem já mandou mensagem com o pedido aberto só o responde pelo Enviar da linha.
   A tecla presa não conta; no X11, que não marca a repetição, vale o soltar da tecla.
-- **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. O `at` evita
+- **O X da sugestão dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos.
+  Sem sugestão na tela não há X, e o pedido fecha com a próxima mensagem do dono. O `at` evita
   dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora. As opções em letras da mesma resposta também deixam de marcar
   a sessão, senão a marca voltaria por baixo do pedido dispensado; a resposta seguinte volta a contar.
-- **O texto do pedido vai até 1.500 caracteres**, e não 240: o corte comia as opções, e o dono respondia sem saber o que escolhia.
+- **O texto do pedido vai até 1.500 caracteres**, e não 240: o modo noite o devolve à sessão, e o corte comia as opções.
 - **`[painel: parada]` e `[coord-interno]` não aparecem na conversa** do nativo e do Expo ("Mostrar tudo na conversa" os mostra).
   O primeiro só existe em conversa gravada por versão anterior.
 - **Só o dono fecha o pedido, também em sessão compartilhada.** A conversa gravada não diz quem escreveu, e a releitura na parada
@@ -10415,6 +10538,22 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   ou por anexo sem texto recusado, a que tem o mesmo texto de uma mensagem dele que não está na conversa atual (recusada, editada
   ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, também a do "Direto" (`/steer`), menos a enviada a várias sessões de uma vez, que
   segue a regra do terminal. Servidor anterior não recebe a conversa à vista.
+
+## Modelo chamado na frase vira subagente (23/12/2026)
+
+O dono viu no T3 Code o `@` de modelos e o subagente que aparece como linha na conversa, e pediu os dois. O desenho veio de um
+mock aprovado por ele, com três correções ao que o T3 faz: a lista mostra o agente **e a conta**, porque ele tem mais de uma
+conta do mesmo agente; o escolhido fica na frase com ícone e cor, nunca como `modelo:agente`; e o subagente não abre sozinho.
+
+- **Filha com marca, não um tipo novo.** O subagente usa a ligação que já existe (resposta final ao pai, pergunta repassada,
+  parar, fechar junto). A marca só tira a sessão da lista, então ela exige a ligação: sem pai não haveria linha que a abrisse.
+- **O nome no texto é a referência.** O bloco `kind="model"` leva o agente, o modelo e a conta; a frase leva só o nome. Apagar o
+  nome tira a referência, e a mesma escolha duas vezes é uma referência só. A segunda conta do mesmo modelo entra como
+  "Opus 5.6 (Conta)", para as duas não se confundirem. O agente não recebe ordem de escolher conta: sem `account`, vale a
+  regra de conta do servidor.
+- **A lista responde da memória.** Ler o catálogo de cada conta passa por rede ou por um processo do agente; o campo não pode
+  esperar isso a cada letra. O cliente pede uma vez, relê em 1 min e só espera quando alguma conta nunca foi lida.
+- **Fora daqui:** motores do CLIProxy na lista de modelos, subagente em outra máquina e a lista de modelos na web.
 
 ## Recado de filha espera o dono responder (22/12/2026)
 
@@ -10450,3 +10589,27 @@ conversa e a marca "Esperando você" sumiu enquanto ele respondia. Ele escolheu 
 - Falha ao gravar entrega na hora e vai ao diário: atropelar a pergunta é menos grave do que perder o recado. Entrega sem
   confirmação não repete, porque entraria em dobro; recusa que não é de mãe ocupada sai depois de 30 tentativas, para não prender os seguintes.
   Cada nova tentativa leva outro id, porque a sessão devolve ao id repetido a recusa que gravou.
+
+## Esconder filhas vale em todas as máquinas (23/12/2026)
+
+Pedido do dono: a escolha feita num PC tem de valer para a sessão que roda em outro. Antes ela ficava no aparelho
+(`row-layout.json` do nativo, preferência do Expo), e o servidor não sabia dela. O plugin pmedico precisa saber, na
+máquina onde a sessão roda: com as filhas escondidas, a coordenadora leva a descrição da tarefa no nome; sem isso,
+`<PM>-Coordenadora`.
+
+- **Uma escolha para tudo.** A borda da aba no nativo e a lista do Expo seguem o mesmo valor. As outras melhorias da
+  lista continuam por aparelho.
+- **Vence a mais recente.** Cada escolha leva `stamp` (milissegundos) e `origin` (a máquina que gravou, para
+  desempate). A feita aqui recebe um carimbo maior que o da atual e que o maior já visto pelo aparelho (`known`), mesmo
+  com o relógio atrasado; a que chega de outra máquina só entra se for mais nova.
+- **Entrega.** Quem grava ou recebe repassa às máquinas do próprio `peers.json`, na hora e a cada 60 s, também às que já
+  a têm: a reinstalada perdeu o arquivo. A resposta traz a que vale lá, e a mais nova entra aqui, porque a outra máquina
+  pode não alcançar esta. Sem ligação em nenhum dos dois sentidos, cada uma fica com a que tinha.
+- **Um envio por vez no aparelho.** Ele manda a uma máquina que já mostrou ter a rota (a que manda o evento), a ativa
+  antes, e só a última troca. Enquanto a resposta não volta, evento de servidor não mexe na tela.
+- **O que cada aparelho já tinha.** Enquanto ninguém escolheu, o aparelho com a opção ligada a envia com `if_absent`,
+  de carimbo 1: ela perde para qualquer escolha feita depois.
+- **Nenhuma máquina com a rota:** a troca fica só no aparelho e sobe para a primeira que aparecer enquanto o app estiver
+  aberto, se ninguém tiver escolhido depois dela. App fechado antes disso segue o que os servidores têm. Outra falha
+  tenta a próxima máquina; falhando todas, a chave volta ao que os servidores têm e mostra o erro.
+- **Arquivo ilegível é erro**, não "ninguém escolheu": gravar por cima apagaria a escolha.

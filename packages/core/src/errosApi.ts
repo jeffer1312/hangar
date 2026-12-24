@@ -46,6 +46,9 @@ function fmtParam(v: unknown): string {
   return v == null ? '' : String(v);
 }
 
+// Falhas do serviço do OpenCode: só o motivo que ele deu diz o que houve. Igual ao app de PC.
+const OPENCODE_WITH_REASON = new Set(['opencode_service_failed', 'opencode_service_refused', 'opencode_conversation_failed']);
+
 /**
  * Formata um erro que pode ser string crua (endpoint antigo) OU envelope {code, params, msg}.
  * Usado onde o backend manda erro no CORPO (não no `detail`): BroadcastResult.error e
@@ -56,7 +59,9 @@ export function formataErro(e: unknown): string | undefined {
   if (e && typeof e === 'object' && typeof (e as EnvelopeErro).code === 'string') {
     // O erro lançado pelo `apiFetch` guarda os parâmetros dentro do `envelope`.
     const env = e as EnvelopeErro & { envelope?: Partial<EnvelopeErro> };
-    return mensagemDeErro(env.code, env.params ?? env.envelope?.params ?? {})
+    const known = mensagemDeErro(env.code, env.params ?? env.envelope?.params ?? {});
+    if (known && env.msg && OPENCODE_WITH_REASON.has(env.code)) return `${known} — ${env.msg}`;
+    return known
       ?? env.msg
       ?? (env.code.startsWith('codex_account_') || env.code.startsWith('codex_login_')
         ? m.codex_account_error_unknown() : env.code);
@@ -565,6 +570,23 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_permissao_so_claude: () => m.erro_permissao_so_claude(),
   erro_conta_antigravity_inexistente: () => m.erro_conta_antigravity_inexistente(),
   erro_agy_ausente: () => m.erro_agy_ausente(),
+  opencode_missing: () => m.opencode_missing(),
+  opencode_old_version: () => m.opencode_old_version(),
+  opencode_service_failed: () => m.opencode_service_failed(),
+  opencode_service_refused: () => m.opencode_service_refused(),
+  opencode_service_old: () => m.opencode_service_old(),
+  opencode_service_in_session: () => m.opencode_service_in_session(),
+  opencode_conversation_gone: () => m.opencode_conversation_gone(),
+  opencode_conversation_failed: () => m.opencode_conversation_failed(),
+  opencode_stop_failed: () => m.opencode_stop_failed(),
+  opencode_offline: () => m.opencode_offline(),
+  opencode_answer_invalid: () => m.opencode_answer_invalid(),
+  opencode_model_invalid: () => m.opencode_model_invalid(),
+  opencode_unsupported: () => m.opencode_unsupported(),
+  opencode_sidecar_unreadable: () => m.opencode_sidecar_unreadable(),
+  opencode_entry_conflict: () => m.opencode_entry_conflict(),
+  opencode_not_ready: () => m.opencode_not_ready(),
+  erro_rota_so_opencode: () => m.erro_rota_so_opencode(),
   erro_nome_conta_invalido: () => m.erro_nome_conta_invalido(),
   erro_conta_existe: () => m.erro_conta_existe(),
   erro_conta_padrao: () => m.erro_conta_padrao(),
@@ -742,6 +764,15 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   assistant_card_not_open: () => m.assistant_error_card_not_open(),
   assistant_card_state: () => m.assistant_error_card_state(),
   assistant_card_stale: () => m.assistant_card_stale(),
+  assistant_card_expired: () => m.assistant_error_card_expired(),
+  assistant_card_superseded: () => m.assistant_error_card_superseded(),
+  assistant_ask_moved: () => m.assistant_inbox_err_moved(),
+  assistant_ask_gone: () => m.assistant_inbox_err_gone(),
+  assistant_ask_refused: () => m.assistant_inbox_err_refused(),
+  assistant_ask_unreadable: () => m.assistant_inbox_err_unreadable(),
+  assistant_ask_uncertain: () => m.assistant_inbox_err_uncertain(),
+  assistant_ask_unsaved: () => m.assistant_inbox_err_unsaved(),
+  assistant_pending_closed: () => m.assistant_inbox_err_closed(),
   assistant_invalid: () => m.assistant_error_invalid(),
   assistant_unavailable: () => m.assistant_error_unavailable(),
   assistant_not_found: () => m.assistant_error_not_found(),

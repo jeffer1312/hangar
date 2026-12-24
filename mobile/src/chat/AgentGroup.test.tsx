@@ -2,8 +2,8 @@
 import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { projectSubagentActivity, type Activity, type AgentRun, type ChatEvent, type CodexSubagents, type SubagentRun } from '@hangar/core';
-import { AgentesRodando } from './LiveWork';
+import { agentIdentities, projectSubagentActivity, type Activity, type AgentRun, type ChatEvent, type CodexSubagents, type SubagentRun } from '@hangar/core';
+import { AgentGroup, AgentRunsContext, RunningAgents } from './AgentGroup';
 import { useAgentSubagents } from '../features/activity/useAgentSubagents';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,20 +14,30 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
 vi.mock('expo-router', () => ({ useFocusEffect: (effect: () => void | (() => void)) => useEffect(() => route.focused ? effect() : undefined, [effect, route.focused]) }));
 vi.mock('../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: [server] }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
 
 const agent: AgentRun = { id: 'launch', kind: 'agent', description: 'Conferir tela', subagentType: 'Explore', model: 'opus', prompt: 'Conferir a tela', running: true };
 const sub: SubagentRun = { agentId: 'sub-1', agentType: 'Explore', prompt: agent.prompt ?? null, startedAt: '', updatedAt: '', mtime: 1, toolCalls: 0, tools: [], recent: [], lastText: '', events: [], model: 'gpt-6.1-sol' };
 const roots: Root[] = [];
-const start = () => 1;
-const open = () => {};
+const onOpen = vi.fn();
+function LiveGroup({ agents, events }: { agents: AgentRun[]; events: ChatEvent[] }) {
+  const { subs, error, retry } = useAgentSubagents('a', 'sess', true, 'conversation');
+  const ids = agentIdentities(events);
+  return createElement(AgentRunsContext.Provider, { value: { subs, error, retry, onOpen,
+    runs: agents.map((run) => ({ ...run, agentId: ids.get(run.id) })), resultOf: (id) => events.find((ev) => ev.kind === 'tool_result' && ev.tool_use_id === id) } },
+  createElement(RunningAgents, { held: [], running: agents, count: agents.length, since: null, working: true }));
+}
+const toggles = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')];
+const states = (el: HTMLElement) => toggles(el).map((button) => button.getAttribute('aria-expanded'));
+/** O grupo aberto com a primeira linha aberta: é nela que o modelo aparece. */
 async function mount(agents = [agent], events: ChatEvent[] = []) {
   const el = document.createElement('div');
   const root = createRoot(el);
   roots.push(root);
-  const render = () => act(async () => root.render(createElement(AgentesRodando, {
-    agentes: agents, inicio: start, onAbrir: open, serverId: 'a', sessionName: 'sess', events: [...events],
-  })));
+  const render = () => act(async () => root.render(createElement(LiveGroup, { agents, events })));
   await render();
+  await act(async () => toggles(el)[0].click());
+  await act(async () => toggles(el)[1].click());
   return { el, render };
 }
 beforeEach(() => {
@@ -41,10 +51,60 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it('mostra o apelido pedido antes da descoberta, inclusive no leitor de tela', async () => {
+it('mostra o apelido pedido antes da descoberta', async () => {
   const { el } = await mount();
   expect(el.textContent).toContain('opus');
-  expect(el.querySelector('button')?.getAttribute('aria-label')).toContain('opus');
+});
+
+const call = (id: string): ChatEvent => ({ id: `e-${id}`, kind: 'tool_use', tool_name: 'Agent', tool_use_id: id, ts: 10, tool_input: { description: `Tarefa ${id}` } });
+const ended = (id: string, result: string, is_error = false): ChatEvent => ({ id: `r-${id}`, kind: 'tool_result', tool_use_id: id, ts: 83, result, is_error });
+const run = (id: string, running: boolean): AgentRun => ({ ...agent, id, description: `Tarefa ${id}`, prompt: undefined, running, ts: 10 });
+async function show(node: 'running' | 'ended', runs: AgentRun[], results: ChatEvent[]) {
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  roots.push(root);
+  const held = runs.map(({ id }) => call(id));
+  const live = runs.filter((item) => item.running);
+  await act(async () => root.render(createElement(AgentRunsContext.Provider, { value: {
+    runs, subs: [], error: '', onOpen, resultOf: (id) => results.find((ev) => ev.tool_use_id === id),
+  } }, node === 'running' ? createElement(RunningAgents, { held, running: live, count: live.length, since: 10, working: false })
+    : createElement(AgentGroup, { parts: held }))));
+  return el;
+}
+
+it.each(['running', 'ended'] as const)('o grupo nasce fechado, mesmo com falha, e aberto mostra a que falhou: %s', async (node) => {
+  const runs = [run('1', false), run('2', false), run('3', node === 'running')];
+  const el = await show(node, runs, [ended('1', 'Achei os três pontos. Resto.'), ended('2', 'limite de uso\nlog', true),
+    ...(node === 'ended' ? [ended('3', 'Pronto.')] : [])]);
+  expect(states(el)).toEqual(['false']);
+  expect(el.textContent).not.toContain('Tarefa');
+  await act(async () => toggles(el)[0].click());
+  expect(states(el)).toEqual(['true', 'false', 'true', 'false']);
+  expect(el.textContent).toContain('Achei os três pontos.');
+  expect(el.textContent).toContain('limite de uso');
+  expect(el.textContent).not.toContain('log');
+});
+
+it('uma linha aberta por vez, e a fechada pela pessoa não reabre sozinha', async () => {
+  const el = await show('ended', [run('1', false), run('2', false)], [ended('1', 'Pronto.'), ended('2', 'erro', true)]);
+  await act(async () => toggles(el)[0].click());
+  await act(async () => toggles(el)[1].click());
+  expect(states(el)).toEqual(['true', 'true', 'false']);
+  await act(async () => toggles(el)[1].click());
+  expect(states(el)).toEqual(['true', 'false', 'false']);
+});
+
+it('"Abrir conversa" leva ao subagente achado e, sem ele, à lista', async () => {
+  api.getSubagents.mockResolvedValue([sub]);
+  const { el } = await mount();
+  const chat = () => el.querySelector<HTMLButtonElement>('button[aria-description]')!;
+  await act(async () => chat().click());
+  expect(onOpen).toHaveBeenLastCalledWith('sub-1', 'Conferir tela');
+  const lone = await show('ended', [run('1', false), run('2', false)], []);
+  await act(async () => toggles(lone)[0].click());
+  await act(async () => toggles(lone)[1].click());
+  await act(async () => lone.querySelector<HTMLButtonElement>('button[aria-description]')!.click());
+  expect(onOpen).toHaveBeenLastCalledWith(undefined, 'Tarefa 1');
 });
 
 it('troca o apelido pelo modelo real e conserva a linha quando a consulta não muda', async () => {
@@ -52,10 +112,10 @@ it('troca o apelido pelo modelo real e conserva a linha quando a consulta não m
   const { el } = await mount();
   expect(el.textContent).toContain('gpt-6.1-sol');
   expect(el.textContent).not.toContain('opus');
-  expect(el.querySelector('button')?.getAttribute('aria-label')).toContain('gpt-6.1-sol');
-  const row = el.querySelector('button');
+  const row = toggles(el)[1];
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-  expect(el.querySelector('button')).toBe(row);
+  expect(toggles(el)[1]).toBe(row);
+  expect(states(el)).toEqual(['true', 'true']);
   expect(api.getSubagents).toHaveBeenLastCalledWith('sess', server);
 });
 
@@ -109,7 +169,7 @@ it('falha da consulta registra a causa original uma vez e mostra o aviso com ten
   expect(api.registrarDiag).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     evento: 'activity.subagents_failed', nivel: 'erro', detalhe: 'HTTP 503 upstream' }));
   expect(el.querySelector('[role="alert"]')).not.toBeNull();
-  expect([...el.querySelectorAll('button')].some(node => !node.textContent?.includes('Conferir tela'))).toBe(true);
+  expect(el.querySelector('[role="alert"] + button')).not.toBeNull();
 });
 
 it('permite tentar de novo após timeout e ignora a resposta atrasada anterior', async () => {
@@ -118,8 +178,8 @@ it('permite tentar de novo após timeout e ignora a resposta atrasada anterior',
   const { el } = await mount();
   await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
   expect(el.querySelector('[role="alert"]')).not.toBeNull();
-  const retry = [...el.querySelectorAll('button')].find(node => !node.textContent?.includes('Conferir tela'));
-  expect(retry).toBeDefined();
+  const retry = el.querySelector<HTMLButtonElement>('[role="alert"] + button');
+  expect(retry).not.toBeNull();
   api.getSubagents.mockResolvedValue([{ ...sub, model: 'gpt-6-astra' }]);
   await act(async () => retry!.click());
   expect(el.textContent).toContain('gpt-6-astra');
@@ -220,6 +280,21 @@ it('acompanhamento se recupera do timeout com todos os cartões concluídos e oc
   expect(el.textContent).toBe('running');
   await act(async () => pending.resolve([{ ...sub, state: 'finished' }]));
   expect(el.textContent).toBe('running');
+});
+
+it('sem releitura, uma leitura só traz os números de quem já terminou', async () => {
+  function Monitor() {
+    const { subs } = useAgentSubagents('a', 'sess', true, 'conversation', false, undefined, false);
+    return createElement('output', null, subs[0]?.toolCalls);
+  }
+  api.getSubagents.mockResolvedValue([{ ...sub, state: 'finished', toolCalls: 48 }]);
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  roots.push(root);
+  await act(async () => root.render(createElement(Monitor)));
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(el.textContent).toBe('48');
+  expect(api.getSubagents).toHaveBeenCalledTimes(1);
 });
 
 it('/clear invalida filho do mesmo caminho, inclusive resposta tardia, timeout e desativação', async () => {

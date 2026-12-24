@@ -110,6 +110,7 @@ hangar-terminal-launch.workspace = true
 hangar-codex-account-sync.workspace = true
 hangar-transcript.workspace = true
 hangar-antigravity.workspace = true
+hangar-opencode.workspace = true
 hangar-agy-live.workspace = true
 hangar-omp-sync.workspace = true
 hangar-plugins.workspace = true
@@ -157,6 +158,7 @@ hangar-package = { path = "../hangar-package" }
 # O que cada atualização trouxe e o que cada aparelho já viu (`update_arrived`).
 hangar-update-news = { path = "../hangar-update-news" }
 hangar-notice-ignores = { path = "../hangar-notice-ignores" }
+hangar-hide-children = { path = "../hangar-hide-children" }
 hangar-jev-aux-usage = { path = "../hangar-jev-aux-usage" }
 hangar-themes.workspace = true
 hangar-quota-history = { path = "../hangar-quota-history" }

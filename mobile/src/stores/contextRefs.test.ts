@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { ContextRef, QuoteRef } from '@hangar/core';
+import type { ContextRef, ModelRef, QuoteRef } from '@hangar/core';
 import {
-  addContextRef, contextRefsKey, contextRefsSnapshot, removeContextRef, removeSentContextRefs, setContextRefComment,
+  addContextRef, addModelContextRef, contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, removeContextRef, removeSentContextRefs, setContextRefComment,
   useContextRefs,
 } from './contextRefs';
 
@@ -59,5 +59,17 @@ describe('contextRefs (app)', () => {
     setContextRefComment(key, second.draftId, 'deixe ');
     removeSentContextRefs(key, [first]);
     expect(refs()).toEqual([{ ...q('a'), comment: 'deixe ', draftId: second.draftId }]);
+  });
+
+  it('modelo com o mesmo nome no texto é um só, e sai quando o nome sai', () => {
+    const model = (account: string): ModelRef => ({ kind: 'model', provider: 'claude', model: 'opus', label: 'Opus', account, accountLabel: account, token: 'Opus', comment: '' });
+    addContextRef(key, q('a'));
+    addModelContextRef(key, model('casa'));
+    addModelContextRef(key, model('trabalho'));
+    expect(refs().map((r) => (r.kind === 'model' ? r.account : r.kind))).toEqual(['quote', 'trabalho']);
+    reconcileSessionContextRefs(key, 'pede pro Opus revisar');
+    expect(refs()).toHaveLength(2);
+    reconcileSessionContextRefs(key, 'pede pro Opu revisar');
+    expect(refs().map((r) => r.kind)).toEqual(['quote']);
   });
 });

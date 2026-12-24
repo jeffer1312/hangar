@@ -17,7 +17,7 @@
   import CiteReplyDialog from '../components/CiteReplyDialog.svelte';
   import { citeDialog } from '../lib/citeDialog.svelte';
   import { contextRefsKey } from '../lib/contextRefsDraft.svelte';
-  import { composeWithContextRefs, pendingEchoDelivered, splitContextRefs, parseCodexOutput, userMessages, type ContextRef } from '@hangar/core';
+  import { citedRefs, composeWithContextRefs, pendingEchoDelivered, splitContextRefs, parseCodexOutput, userMessages, type ContextRef } from '@hangar/core';
   import { codexSubagentActivityKey, codexSubagentState, projectCodexSubagent } from '@hangar/core';
   import { itemModsCelular, modsCelular, modsNaTela } from '../lib/modsCelular.svelte';
   import { activePaneId, applyPluginUiDelta, closePluginPane, fieldSender, followLocalTab, inputPluginField, isMissingRoute, parsePluginToast, pluginFailureText, parsePluginUi, pressPluginButton, safeHref, showPluginPane, tabFollowsServer, type PluginControl, type PluginInputKind, type PluginSource, type PluginNode as PluginTree, type PluginPane as PluginPaneData, type PluginToast } from '@hangar/core';
@@ -3461,7 +3461,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     const edit = queueEdit;
     if (!edit) return;
     // Texto igual ao da fila: só sai da edição, sem pedido.
-    const next = queueEditPayload(composeWithContextRefs(queueEditRefs, text), queueList.entries.find((e) => e.id === edit.entryId)?.text);
+    const next = queueEditPayload(composeWithContextRefs(citedRefs(queueEditRefs, text), text), queueList.entries.find((e) => e.id === edit.entryId)?.text);
     try {
       if (next !== null) await editQueuedMessage(sessionName, edit.entryId, next, sessionServer());
     } catch (err) {

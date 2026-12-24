@@ -5,15 +5,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hangar_costs::pricing::Pricing;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::cli::{canonical, pick_competitors};
+use crate::copy::has_commits;
 use crate::driver::{self, BenchEnv, Closed, Driver};
 use crate::error::ExecError;
 use crate::estimate::{self, Estimate};
 use crate::record::{self, EventLog, EventSummary, RunFile, RunLock, RunPaths, SuiteInfo};
 use crate::runner::{self, Leftovers, Plan, RunIsolation, Timing};
 use crate::suite::{Case, Category, Competitor, FORMAT, Suite};
+use crate::view;
 
 /// O pedido de uma rodada nova, já lido (flags da CLI ou corpo do `POST /api/bench/runs`).
 #[derive(Debug, Clone)]
@@ -24,6 +26,7 @@ pub(crate) struct NewRun {
     pub competitors: Vec<String>,
     pub competitors_file: Option<PathBuf>,
     pub env: BenchEnv,
+    /// O que faltar vem das rodadas anteriores da suíte.
     pub repos: Vec<(String, PathBuf)>,
     pub parallel: usize,
     pub repeat: u32,
@@ -114,9 +117,75 @@ pub(crate) fn load_selection(
     Ok((suite, cases, competitors))
 }
 
+fn commits_of<'a>(cases: &'a [Case], repo: &str) -> Vec<&'a str> {
+    cases.iter().filter(|case| case.repo == repo).map(|case| case.commit.as_str()).collect()
+}
+
+/// As rodadas da suíte com o `run.json` de cada uma, a mais nova primeiro.
+pub(crate) fn runs_of(root: &Path, suite: &Path) -> Vec<(String, Value)> {
+    let Ok(wanted) = canonical(suite) else { return Vec::new() };
+    view::run_ids(root)
+        .into_iter()
+        .filter_map(|run_id| {
+            let run = view::read_run(root, &run_id).ok()?;
+            let path = Path::new(run["suite"]["path"].as_str()?);
+            let same = path == wanted || canonical(path).is_ok_and(|path| path == wanted);
+            same.then_some((run_id, run))
+        })
+        .collect()
+}
+
+/// O clone de cada repositório nas rodadas da suíte: o da mais nova que ainda serve. Com `cases`, só os repositórios
+/// deles, e a pasta precisa ter o commit de cada um; sem, basta o git ler a pasta.
+pub(crate) fn remembered_repos(root: &Path, suite: &Path, cases: Option<&[Case]>) -> BTreeMap<String, PathBuf> {
+    let mut found = BTreeMap::new();
+    let mut refused = BTreeSet::new();
+    for (_, run) in runs_of(root, suite) {
+        for (name, clone) in run["repos"].as_object().into_iter().flatten() {
+            let Some(clone) = clone.as_str().map(PathBuf::from) else { continue };
+            let commits = cases.map(|cases| commits_of(cases, name));
+            if found.contains_key(name) || commits.as_ref().is_some_and(Vec::is_empty) || refused.contains(&(name.clone(), clone.clone())) {
+                continue;
+            }
+            match has_commits(&clone, &commits.unwrap_or_default()) {
+                Ok(()) => {
+                    found.insert(name.clone(), clone);
+                }
+                Err(reason) => {
+                    eprintln!("hangar-server bench: a pasta lembrada do repositório {name:?} não serve: {} ({reason})", clone.display());
+                    refused.insert((name.clone(), clone));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Os clones da retomada: o gravado na rodada enquanto o git o lê, senão o de outra rodada da suíte que tenha os
+/// commits. Sem outro, o gravado fica e a recusa diz qual sumiu.
+fn resume_repos(root: &Path, suite: &Path, saved: &[(String, PathBuf)], extra: &[(String, PathBuf)], cases: &[Case]) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut given: BTreeMap<String, PathBuf> = saved.iter().cloned().collect();
+    if given.values().any(|clone| has_commits(clone, &[]).is_err()) {
+        let remembered = remembered_repos(root, suite, Some(cases));
+        for (name, clone) in &mut given {
+            if let Some(other) = remembered.get(name).filter(|_| has_commits(clone, &[]).is_err()) {
+                eprintln!("hangar-server bench: a retomada usa outra pasta do repositório {name:?}: {} no lugar de {}", other.display(), clone.display());
+                clone.clone_from(other);
+            }
+        }
+    }
+    given.extend(extra.iter().cloned());
+    resolve_repos(&given.into_iter().collect::<Vec<_>>(), cases)
+}
+
 /// Clones de `--repo`, absolutos; todo repositório dos casos precisa de um.
 pub(crate) fn resolve_repos(given: &[(String, PathBuf)], cases: &[Case]) -> Result<Vec<(String, PathBuf)>, String> {
-    let repos: Vec<(String, PathBuf)> = given.iter().map(|(name, clone)| Ok((name.clone(), canonical(clone)?))).collect::<Result<_, String>>()?;
+    let resolve = |name: &str, clone: &Path| {
+        let path = canonical(clone).map_err(|_| format!("a pasta do repositório {name:?} não existe: {}", clone.display()))?;
+        has_commits(&path, &[]).map_err(|reason| format!("o git não leu a pasta do repositório {name:?}: {} ({reason})", clone.display()))?;
+        Ok::<_, String>(path)
+    };
+    let repos: Vec<(String, PathBuf)> = given.iter().map(|(name, clone)| Ok((name.clone(), resolve(name, clone)?))).collect::<Result<_, String>>()?;
     for case in cases {
         if !repos.iter().any(|(name, _)| *name == case.repo) {
             return Err(ExecError::MissingRepo { repo: case.repo.clone() }.to_string());
@@ -129,11 +198,33 @@ pub(crate) fn pairs(cases: &[Case], competitors: &[Competitor]) -> Vec<(String, 
     cases.iter().flat_map(|case| competitors.iter().map(|competitor| (case.id.clone(), competitor.clone()))).collect()
 }
 
+/// Por que o pedido não vira rodada; o clone que falta quem pede resolve dizendo a pasta.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Refusal {
+    #[error("{0}")]
+    Clone(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 /// A seleção inteira do pedido, com os clones.
-pub(crate) fn select(root: &Path, run: &NewRun) -> Result<Selection, String> {
+pub(crate) fn select(root: &Path, run: &NewRun) -> Result<Selection, Refusal> {
     let (suite, cases, competitors) =
         load_selection(root, Some(&run.suite), &run.cases, run.category, &run.competitors, run.competitors_file.as_deref(), Some(run.env))?;
-    let repos = resolve_repos(&run.repos, &cases)?;
+    let mut repos = remembered_repos(root, &suite.dir, Some(&cases));
+    repos.extend(run.repos.iter().cloned());
+    let repos = resolve_repos(&repos.into_iter().collect::<Vec<_>>(), &cases).map_err(Refusal::Clone)?;
+    for (name, clone) in &repos {
+        has_commits(clone, &commits_of(&cases, name)).map_err(|reason| {
+            Refusal::Clone(format!("a pasta do repositório {name:?} não tem o commit de alguma tarefa (falta um git fetch?): {} ({reason})", clone.display()))
+        })?;
+    }
     Ok(Selection { suite, cases, competitors, repos })
 }
 
@@ -253,9 +344,10 @@ pub(crate) async fn resume<D: Driver>(
     let paths = RunPaths { root, run_id: run_id.to_owned(), work_root };
     let suite = Suite::load(&saved.suite_path).map_err(|error| error.to_string())?;
     let cases = load_cases(&suite, &saved.cases)?;
-    let mut given: BTreeMap<String, PathBuf> = saved.repos.iter().cloned().collect();
-    given.extend(extra_repos.iter().cloned());
-    let repos = resolve_repos(&given.into_iter().collect::<Vec<_>>(), &cases)?;
+    let repos = {
+        let (root, dir, saved, extra, cases) = (paths.root.clone(), suite.dir.clone(), saved.repos.clone(), extra_repos.to_vec(), cases.clone());
+        tokio::task::spawn_blocking(move || resume_repos(&root, &dir, &saved, &extra, &cases)).await.map_err(|error| error.to_string())??
+    };
     let env = driver::parse_env(&saved.env).ok_or_else(|| format!("run.json: env {:?} desconhecido", saved.env))?;
     // Antes de ler os eventos e de fechar qualquer sessão: outro processo na mesma rodada é recusado.
     let lock = RunLock::acquire(&paths.run_dir())?;
@@ -363,6 +455,31 @@ mod tests {
         assert!(refused.contains("duas vezes"), "{refused}");
         let refused = load_selection(dir.path(), Some(dir.path()), &[], None, &ids(&["c", "c"]), None, None).unwrap_err();
         assert!(refused.contains("competidor"), "{refused}");
+    }
+
+    /// A pasta da rodada mais nova sumiu: vale a de uma anterior que ainda tem o commit das tarefas, também na retomada.
+    #[cfg(unix)]
+    #[test]
+    fn the_remembered_clone_is_the_newest_one_that_still_serves() {
+        let toy = crate::grade::tests::toy::standard();
+        let path = canonical(toy.root.path()).unwrap();
+        let (root, suite, gone) = (path.join("bench"), path.join("suite"), path.join("gone"));
+        let run = |id: &str, created: f64, suite: &Path, clone: &Path| {
+            let run_dir = root.join("runs").join(id);
+            std::fs::create_dir_all(&run_dir).unwrap();
+            std::fs::write(run_dir.join("run.json"), json!({"run_id": id, "created_ts": created, "suite": {"path": suite}, "repos": {"toy": clone}}).to_string()).unwrap();
+        };
+        run("old", 1.0, &suite, &toy.clone);
+        run("new", 2.0, &suite, &gone);
+        run("other", 3.0, &path.join("another"), &path);
+        let cases = [toy.case.clone()];
+        let kept = vec![("toy".to_owned(), canonical(&toy.clone).unwrap())];
+        assert_eq!(remembered_repos(&root, &suite, Some(&cases)), BTreeMap::from([("toy".to_owned(), toy.clone.clone())]));
+        assert_eq!(resume_repos(&root, &suite, &[("toy".to_owned(), gone.clone())], &[], &cases), Ok(kept));
+        let elsewhere = [Case { commit: "0".repeat(40), ..toy.case.clone() }];
+        assert!(remembered_repos(&root, &suite, Some(&elsewhere)).is_empty(), "clone sem o commit da tarefa não serve");
+        let refused = resume_repos(&root, &suite, &[("toy".to_owned(), gone)], &[], &elsewhere).unwrap_err();
+        assert!(refused.contains("\"toy\""), "{refused}");
     }
 
     /// A queda entre abrir a sessão e gravar `session_opened`: só o `run.json` sabe o nome, e a sessão fecha.

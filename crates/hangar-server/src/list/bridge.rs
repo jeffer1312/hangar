@@ -293,6 +293,8 @@ pub struct ListBridge {
     pub tags: crate::tags::Feed,
     /// Avisos da CLI ignorados nesta máquina: a lista do dono publica o evento `notice_ignores`.
     pub notice_ignores: crate::notice_ignores::Feed,
+    /// Escolha de esconder as filhas: a lista do dono publica o evento `hide_children`.
+    pub hide_children: crate::hide_children::Feed,
     /// Janelas flutuantes dos clientes do canal IPC externo: a lista do dono publica o evento `floats`.
     pub floats: hangar_ext_channel::FloatBoard,
     /// Revisão do trabalho das sessões: a lista do dono publica o evento `work_reviews` e consome o `changed`.
@@ -312,7 +314,7 @@ impl ListBridge {
         let (caches, demoted) = (Arc::<Caches>::default(), Arc::<crate::state::demote::Demoted>::default());
         caches.classify.with(|c| c.hooks.set_demoted(demoted.clone()));
         let nav = Arc::new(crate::nav_requests::NavStore::load(env.dirs.as_ref().map(|d| d.home.as_path())));
-        Self { nav, keyring: Arc::new(crate::keyring::Keyring::system()), tags: Default::default(), notice_ignores: Default::default(), floats: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
+        Self { nav, keyring: Arc::new(crate::keyring::Keyring::system()), tags: Default::default(), notice_ignores: Default::default(), hide_children: Default::default(), floats: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
             shares: std::sync::OnceLock::new(), scheduled: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(),
             discovery: tokio::sync::Mutex::new(None),
             snapshot: tokio::sync::Mutex::new(None), last_good: Mutex::default(), git_running: Arc::default(),
@@ -1291,9 +1293,9 @@ fn claude_problems(rows: &[SessionRow], headless: &BTreeMap<String, String>, ter
     problems
 }
 
-/// Linha cuja vista vem do retrato do runtime: a sem terminal e todo Codex (o app-server também é do ator com terminal).
+/// Linha cuja vista vem do retrato do runtime: a sem terminal e todo Codex e OpenCode (com terminal o ator é o mesmo).
 pub(super) fn from_runtime(row: &SessionRow) -> bool {
-    row.provider == "codex" || (row.headless && matches!(row.provider.as_str(), "claude" | "antigravity"))
+    matches!(row.provider.as_str(), "codex" | "opencode") || (row.headless && matches!(row.provider.as_str(), "claude" | "antigravity"))
 }
 
 fn headless_by_name(rows: &[SessionRow], by_key: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
@@ -1376,6 +1378,9 @@ fn decorate(env: &ListEnv, caches: &Caches, dirs: &Dirs, config_dirs: &[PathBuf]
             let live = inp.headless.as_ref().and_then(|views| views.get(&row.name)).map(|snapshot| &snapshot["view"]);
             d.agy.decorate(row, &pricing, live);
         }
+        for row in rows.iter_mut().filter(|r| r.provider == "opencode") {
+            row.context = inp.headless.as_ref().and_then(|views| views.get(&row.name)).and_then(|snapshot| super::agy_context::live_usage(&snapshot["view"]));
+        }
         // O fim do transcript já gravado: o aviso de limite do Claude com terminal vai ao vigia daqui.
         // Antes das respostas: o vigia relê pelo mtime, e elas trocam `last_activity` pela hora da conversa.
         for row in rows.iter() {
@@ -1448,7 +1453,7 @@ fn decorate_context(cache: &mut ContextCache, row: &mut SessionRow, pid: Option<
         let account_dir = context::config_dir_of(row.conta.as_deref()).unwrap_or_else(|| dirs.claude.clone());
         let scan = cache.scan(&row.name, &jsonl, &version);
         cache.keep_windows_at(dirs.home.join(".hangar/context-windows.json"));
-        let reading = cache.reading(&ReadingInputs { jsonl: Path::new(&jsonl), account_dir: &account_dir,
+        let reading = cache.reading(&ReadingInputs { jsonl: Path::new(&jsonl), account_dir: &account_dir, cwd: row.cwd.as_deref().map(Path::new),
             chosen: chosen.as_deref(), opened: opened.as_deref(), declared, engine: row.engine.is_some() }, &scan,
             row.headless);
         cache.store_with(&row.name, &jsonl, mono, reading, version, Some(scan))

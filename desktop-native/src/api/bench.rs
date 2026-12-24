@@ -370,6 +370,8 @@ pub struct Estimate {
     #[serde(deserialize_with = "list")] pub competitors: Vec<EstimateCompetitor>,
     #[serde(deserialize_with = "list")] pub accounts: Vec<EstimateAccount>,
     #[serde(deserialize_with = "text_or_json")] pub quota_error: Option<String>,
+    /// Repositórios das tarefas sem pasta conhecida no servidor.
+    #[serde(deserialize_with = "lenient")] pub missing_repos: Vec<String>,
 }
 
 /// As escolhas da Nova rodada, como ficam no rascunho do servidor.

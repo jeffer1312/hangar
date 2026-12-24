@@ -71,8 +71,6 @@ pub(super) struct CapsuleSummary {
     pub memories: usize,
     pub duration: Option<Duration>,
     pub first_ts: Option<f64>,
-    /// Segundos parados entre turnos dentro do grupo: a mensagem que abriu o turno seguinte está escondida.
-    pub idle: f64,
 }
 
 /// `ToolSearch` confirmado com sucesso fica fora do resumo e da lista; pendente ou com falha permanece visível.
@@ -148,7 +146,14 @@ pub(super) fn summarize_capsule(
         let secs = (b - a - idle).round();
         (secs >= 1.).then(|| Duration::from_secs(secs as u64))
     });
-    CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, failed, memories, duration, first_ts, idle }
+    CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, failed, memories, duration, first_ts }
+}
+
+/// O que o grupo já fez, para a linha ao vivo: a chamada em curso já aparece nela como a ação de agora.
+fn done_so_far(events: &[ChatEvent], parts: &[Tool], failed_call: impl Fn(usize) -> bool, saved_memory: impl Fn(Tool) -> bool) -> Vec<String> {
+    let answered: Vec<Tool> = parts.iter().copied().filter(|tool| tool.result.is_some()).collect();
+    let summary = summarize_capsule(events, &answered, failed_call, saved_memory);
+    capsule_meta_items(&summary).into_iter().chain(capsule_memory_item(&summary)).collect()
 }
 
 /// O tempo entre a resposta de um turno e a mensagem que abriu o seguinte, dentro do grupo.
@@ -188,15 +193,13 @@ pub(super) fn capsule_memory_item(s: &CapsuleSummary) -> Option<String> {
     (s.memories > 0).then(|| rows::counted("tool_memory_saved", s.memories))
 }
 
-/// Título principal: "Pensando…" ao vivo, "Pensou N×" concluído, ou o primeiro contador de ação.
-pub(super) fn capsule_headline(s: &CapsuleSummary, live: bool) -> String {
-    if live {
-        return tr(if s.thoughts > 0 { "capsule_thinking_live" } else { "capsule_working_live" });
-    }
+/// Título principal: "Pensou N×" ou o primeiro contador de ação. Vale também ao vivo: o que acontece agora e há quanto
+/// tempo é da linha de trabalho, e repetido aqui aparecia duas vezes.
+pub(super) fn capsule_headline(s: &CapsuleSummary) -> String {
     if s.thoughts > 0 {
         return rows::counted("capsule_thought_times", s.thoughts);
     }
-    capsule_meta_items(s).into_iter().next().unwrap_or_else(|| tr("thinking"))
+    capsule_meta_items(s).into_iter().next().unwrap_or_else(|| tr("beta_thinking_label"))
 }
 
 /// Extrai um título limpo da primeira linha de um bloco de pensamento (ex.: `**Heading**` ou `# Heading`) sem chamar LLM.
@@ -528,10 +531,26 @@ impl Hangar {
             return String::new();
         };
         let live = tools.last().is_some_and(|t| self.running(t.call));
-        let is_last_group = self.prefix_items().last()
-            .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
+        let is_last_group = self.live_group_at()
+            .is_some_and(|at| matches!(&self.prefix_items()[at], Item::Group { id, .. } if id == row));
         let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
         collect_reasoning_with_live(&self.chat.events, tools, absorbed_live.then_some(self.chat.live_thinking.as_str()))
+    }
+
+    /// A linha ao vivo como cabeçalho do trecho em curso: o clique abre os passos. Quando o agente fala ou termina, o
+    /// mesmo lugar volta a ser o resumo.
+    fn work_line_header(&self, row: &str, open: bool, done: &[String], cx: &mut Context<Self>) -> Button {
+        let toggle_key = row.to_owned();
+        let (line, action) = self.work_line(done);
+        Button::new(SharedString::from(format!("work-line-{row}")))
+            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                .hover(theme::hover()).active(theme::hover()))
+            .w_full().h_auto().px(px(4.)).py(px(0.)).rounded(px(8.)).toggled(open)
+            .accessibility_label(done.iter().fold(action, |label, item| format!("{label} · {item}")))
+            .child(div().w_full().flex().items_center().gap(px(10.))
+                .child(line.flex_1().min_w_0())
+                .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted())))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)))
     }
 
     /// Bloco plano ao vivo isolado (`LIVE_THINKING` antes de existir grupo no turno): clicável para alternar entre
@@ -539,21 +558,25 @@ impl Hangar {
     pub(super) fn render_live_capsule(&mut self, live_slice: &str, cx: &mut Context<Self>) -> AnyElement {
         self.deactivate_capsule_scrolls(LIVE_THINKING);
         let open = capsule_is_open(self.expanded.contains(LIVE_THINKING));
-        let working = self.chat.state.state == "working";
-        let pulse_slot = (working && !self.in_tab_preview)
-            .then(|| self.brain_pulse_slot(panes::Area::Conversation, "live-thinking-brain", 15.));
-        let header = Button::new(SharedString::from("capsule-live-only"))
-            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
-                .hover(theme::hover()).active(theme::hover()))
-            .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
-            .accessibility_label(tr("capsule_thinking_live"))
-            .child(div().w_full().flex().items_center().justify_between().gap(px(10.))
-                .child(div().flex_1().min_w_0().flex().items_center().gap(px(9.))
-                    .child(chrome::brain_badge(24., 15., pulse_slot))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
-                        .child(tr("capsule_thinking_live"))))
-                .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted())))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle(LIVE_THINKING.to_owned(), cx)));
+        let header = if self.work_line_host() == Some(LIVE_THINKING) {
+            self.work_line_header(LIVE_THINKING, open, &[], cx)
+        } else {
+            let working = self.chat.state.state == "working";
+            let pulse_slot = (working && !self.in_tab_preview)
+                .then(|| self.brain_pulse_slot(panes::Area::Conversation, "live-thinking-brain", 15.));
+            Button::new(SharedString::from("capsule-live-only"))
+                .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                    .hover(theme::hover()).active(theme::hover()))
+                .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
+                .accessibility_label(tr("beta_thinking_label"))
+                .child(div().w_full().flex().items_center().justify_between().gap(px(10.))
+                    .child(div().flex_1().min_w_0().flex().items_center().gap(px(9.))
+                        .child(chrome::brain_badge(24., 15., pulse_slot))
+                        .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+                            .child(tr("beta_thinking_label"))))
+                    .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted())))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle(LIVE_THINKING.to_owned(), cx)))
+        };
 
         let body: Option<AnyElement> = if open {
             let view = self.text_view(LIVE_THINKING, LIVE_THINKING, safe_markdown(live_slice), cx);
@@ -591,57 +614,31 @@ impl Hangar {
         let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
         let open = capsule_is_open(self.expanded.contains(row));
         let live = parts.last().is_some_and(|t| self.running(t.call));
-        let is_last_group = self.prefix_items().last()
-            .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
+        let is_last_group = self.live_group_at()
+            .is_some_and(|at| matches!(&self.prefix_items()[at], Item::Group { id, .. } if id == row));
         let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
         // Só o pensamento gravado abre as abas (`has_both`): contar o ao vivo esconderia as ações sem aba para voltar.
         let filter = self.capsule_filters.get(row).copied()
             .unwrap_or_else(|| default_capsule_filter(appearance::get().thinking_collapsed, summary.thoughts));
-        let live_thought_hidden = open && summary.actions > 0 && matches!(filter, CapsuleFilter::Actions);
-
-        let live_spinner_label = (live && is_last_group && (!absorbed_live || live_thought_hidden))
-            .then(|| super::live_activity_label(self.chat.state.label.as_deref()))
-            .flatten();
-        let headline = live_spinner_label.unwrap_or_else(|| capsule_headline(&summary, live));
+        let hosts_work_line = self.work_line_host() == Some(row);
+        let headline = capsule_headline(&summary);
         let meta_items = capsule_meta_items(&summary);
         let memory_item = capsule_memory_item(&summary);
-        let skip_first_meta = !live && summary.thoughts == 0 && !meta_items.is_empty();
+        let done = if hosts_work_line { done_so_far(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool)) } else { Vec::new() };
+        let skip_first_meta = summary.thoughts == 0 && !meta_items.is_empty();
         let shown_meta: Vec<String> = meta_items.into_iter().skip(usize::from(skip_first_meta)).collect();
 
         // Anima o cérebro APENAS enquanto trabalha ao vivo e fora da prévia de aba; parado fica estático.
-        let pulse_slot = (live && !self.in_tab_preview)
+        let pulse_slot = (live && !hosts_work_line && !self.in_tab_preview)
             .then(|| self.brain_pulse_slot(panes::Area::Conversation, format!("capsule-brain-{row}"), 15.));
         let toggle_key = row.to_owned();
         let a11y_label = shown_meta.iter().chain(&memory_item).fold(headline.clone(), |label, item| format!("{label} · {item}"));
-        // Mostra o status vivo (ex.: `Newspapering…` ou `Pensando…`) no próprio cabeçalho, com a mesma altura de
-        // linha do título concluído: nunca adiciona nem remove passo sintético no pé da lista ao virar `idle`.
-        let headline_el: AnyElement = if live && !self.in_tab_preview {
-            self.accent_shimmer_slot(
-                panes::Area::Conversation,
-                format!("capsule-head-{row}"),
-                headline,
-                13.,
-                FontWeight::MEDIUM,
-            )
-        } else {
-            div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
-                .child(headline).into_any_element()
-        };
+        let headline_el = div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+            .child(headline);
+        let clock_el = summary.duration.filter(|_| !live).map(|d| div().font_family(theme::CODE_MONO).text_size(px(11.5))
+            .text_color(theme::muted()).child(chrome::format_elapsed(d)));
 
-        let clock_el: Option<AnyElement> = if live && !self.in_tab_preview {
-            summary.first_ts.map(|ts| ts + summary.idle).and_then(super::activity::since_wall).map(|since| {
-                div().h(px(16.)).flex().items_center()
-                    .child(self.elapsed_slot(panes::Area::Conversation, format!("capsule-elapsed-{row}"), since, None))
-                    .into_any_element()
-            })
-        } else {
-            summary.duration.map(|d| {
-                div().font_family(theme::CODE_MONO).text_size(px(11.5)).text_color(theme::muted())
-                    .child(chrome::format_elapsed(d)).into_any_element()
-            })
-        };
-
-        let header = Button::new(SharedString::from(format!("capsule-{row}")))
+        let header = if hosts_work_line { self.work_line_header(row, open, &done, cx) } else { Button::new(SharedString::from(format!("capsule-{row}")))
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                 .hover(theme::hover()).active(theme::hover()))
             .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
@@ -664,49 +661,16 @@ impl Hangar {
                     })
                     .children(clock_el)
                     .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx))) };
 
-        // Prévia de 4 linhas enquanto trabalha ao vivo e fechado (some ao abrir para nunca duplicar).
-        let live_strip: Option<Div> = (!open && live).then(|| {
-            let live_thought: Option<(Option<String>, String)> = if absorbed_live {
-                Some(live_preview(&self.chat.live_thinking))
-            } else {
-                parts.iter().rev()
-                    .map(|t| &self.chat.events[t.call])
-                    .find(|e| e.kind == "thinking" && e.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
-                    .and_then(|e| e.text.as_deref())
-                    .map(|src| {
-                        let (title, body) = split_thought_headline(src);
-                        (title, flat_preview(if body.is_empty() { src } else { &body }))
-                    })
-            };
-            let running_tool = parts.iter().rev()
-                .find(|t| self.chat.events[t.call].kind != "thinking" && t.result.is_none() && self.running(t.call))
-                .map(|t| {
-                    let ev = &self.chat.events[t.call];
-                    let verb = rows::verb(ev.tool_name.as_deref());
-                    let target = rows::chip_text(ev);
-                    if target.is_empty() { verb } else { format!("{verb} {target}") }
-                });
-            if live_thought.is_none() && running_tool.is_none() { return None; }
-            let mut strip = div().pl(px(37.)).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(5.));
-            if let Some((title, preview)) = live_thought {
-                if let Some(title) = title {
-                    strip = strip.child(div().text_size(px(12.6)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).truncate().child(title));
-                }
-                if !preview.is_empty() {
-                    strip = strip.child(div().text_size(px(12.6)).line_height(px(19.)).text_color(theme::muted())
-                        .line_clamp(4).text_ellipsis().child(preview));
-                }
-            }
-            if let Some(tool_label) = running_tool {
-                strip = strip.child(div().flex().items_center().gap(px(6.)).text_size(px(11.8)).text_color(theme::muted())
-                    .child(div().flex_none().size(px(6.)).rounded_full().bg(theme::success()))
-                    .child(div().flex_none().child(tr("capsule_running")))
-                    .child(div().min_w_0().truncate().font_family(theme::CODE_MONO).text_size(px(11.5)).child(tool_label)));
-            }
-            Some(strip)
-        }).flatten();
+        // Prévia de 4 linhas do pensamento que chega, fechado (some ao abrir para nunca duplicar).
+        let live_strip: Option<Div> = (!open && absorbed_live).then(|| live_preview(&self.chat.live_thinking)).map(|(title, preview)| {
+            div().pl(px(37.)).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(5.))
+                .when_some(title, |el, title| el.child(div().text_size(px(12.6)).font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text()).truncate().child(title)))
+                .when(!preview.is_empty(), |el| el.child(div().text_size(px(12.6)).line_height(px(19.)).text_color(theme::muted())
+                    .line_clamp(4).text_ellipsis().child(preview)))
+        });
 
         // Corpo expandido: abertura direta quando só tem pensamentos, ou lista plana sem rolagem interna no turno misto.
         let mut shown_sent_calls: HashSet<usize> = HashSet::new();
@@ -831,18 +795,8 @@ impl Hangar {
                 let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&live_slice), cx);
                 let live_len = self.chat.live_thinking.len() as u64;
                 let live_handle = self.capsule_scroll_handle(&format!("live-step:{row}"), row, live_len, true);
-                let live_title = if self.in_tab_preview {
-                    div().min_w_0().truncate().text_size(px(12.8)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
-                        .child(tr("capsule_thinking_live")).into_any_element()
-                } else {
-                    self.accent_shimmer_slot(
-                        panes::Area::Conversation,
-                        format!("capsule-live-title-{row}"),
-                        tr("capsule_thinking_live"),
-                        12.8,
-                        FontWeight::MEDIUM,
-                    )
-                };
+                let live_title = div().min_w_0().truncate().text_size(px(12.8)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
+                    .child(tr("beta_thinking_label"));
                 let content = div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
                     .child(live_title)
                     .child(div().relative()
@@ -1157,18 +1111,21 @@ mod tests {
         let s = summarize_capsule(&events, &parts, |_| false, |_| false);
         assert_eq!((s.thoughts, s.actions, s.reads, s.commands, s.failed), (2, 3, 1, 1, 1));
         assert_eq!(s.duration.map(|d| d.as_secs()), Some(38));
-        assert_eq!(capsule_headline(&s, false), "Pensou 2×");
-        assert_eq!(capsule_headline(&s, true), "Pensando…");
+        assert_eq!(capsule_headline(&s), "Pensou 2×");
         assert_eq!(capsule_meta_items(&s), vec!["1 arquivo", "1 comando"]);
 
         let all_one = super::CapsuleSummary {
             thoughts: 1, actions: 5, reads: 1, searches: 1, edits: 1, commands: 1, others: 1,
-            failed: 0, memories: 0, duration: None, first_ts: None, idle: 0.,
+            failed: 0, memories: 0, duration: None, first_ts: None,
         };
-        assert_eq!(capsule_headline(&all_one, false), "Pensou 1×");
+        assert_eq!(capsule_headline(&all_one), "Pensou 1×");
+        // Só o pensamento chegando: o título diz o que há ali, e não repete o "Pensando" da linha de trabalho.
+        let empty = super::CapsuleSummary { thoughts: 0, actions: 0, reads: 0, searches: 0, edits: 0, commands: 0, others: 0, ..all_one };
+        assert_eq!(capsule_headline(&empty), "Pensamento");
+        let all_one = super::CapsuleSummary { thoughts: 1, actions: 5, reads: 1, searches: 1, edits: 1, commands: 1, others: 1, ..empty };
         assert_eq!(capsule_meta_items(&all_one), vec!["1 arquivo", "1 busca", "1 edição", "1 comando", "1 ação"]);
         crate::i18n::english_in_this_thread(true);
-        assert_eq!(capsule_headline(&all_one, false), "Thought 1×");
+        assert_eq!(capsule_headline(&all_one), "Thought 1×");
         assert_eq!(capsule_meta_items(&all_one), vec!["1 file", "1 search", "1 edit", "1 command", "1 action"]);
         crate::i18n::english_in_this_thread(false);
     }
@@ -1261,6 +1218,9 @@ mod tests {
         assert_eq!((s.actions, s.failed), (4, 1), "ToolSearch com sucesso fica oculto; pendente e com falha entram");
         assert!(super::is_hidden_tool(&events, parts[2], |_| false));
         assert!(!super::is_hidden_tool(&events, parts[3], |_| false));
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!(super::done_so_far(&events, &parts[..1], |_| false, |_| false), vec!["1 arquivo"]);
+        assert!(super::done_so_far(&events, &[Tool { call: 0, result: None }], |_| false, |_| false).is_empty(), "a chamada em curso não conta como feita");
         let s = summarize_capsule(&events, &parts, |_| false, |_| true);
         assert_eq!(s.memories, 3, "só a gravação sem falha conta: a busca oculta e a que falhou ficam de fora");
         assert!(!super::is_hidden_tool(&events, parts[4], |_| false));

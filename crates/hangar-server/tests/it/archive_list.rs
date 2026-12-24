@@ -1106,6 +1106,28 @@ async fn antigravity_conversations_of_every_account_enter_by_the_history_folder(
     }
 }
 
+/// A conversa do OpenCode entra no Arquivo pelo espelho, na pasta gravada em cada linha; arquivo de outro nome fica fora.
+#[tokio::test]
+async fn opencode_conversations_enter_by_their_mirror() {
+    fn edit(home: &Path) {
+        let dir = home.join(".hangar/opencode-transcripts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!("{}{}",
+            line(&json!({"type":"user","uuid":"msg_1","timestamp":"2026-12-01T10:00:00.000Z","sessionId":"ses_a1","cwd":"/tmp/oc-prova","message":{"role":"user","content":"ok prova"}})),
+            line(&json!({"type":"assistant","uuid":"msg_2:0","timestamp":"2026-12-01T10:00:01.000Z","sessionId":"ses_a1","cwd":"/tmp/oc-prova",
+                "message":{"role":"assistant","content":[{"type":"text","text":"resposta do OpenCode"}]}})));
+        std::fs::write(dir.join("ses_a1.jsonl"), &text).unwrap();
+        std::fs::write(dir.join("outra.jsonl"), &text).unwrap();
+    }
+    for mode in [Mode::Index, Mode::NoIndex] {
+        let h = Harness::with(mode, edit).await;
+        let (status, body) = h.get("/api/archive-por-cwd?cwd=/tmp/oc-prova&provider=opencode").await;
+        assert_eq!(status, 200, "{body}");
+        let entries = body.as_array().unwrap();
+        assert_eq!(entries.iter().map(|e| (e["session_id"].as_str(), e["ultima"].as_str())).collect::<Vec<_>>(), [(Some("ses_a1"), Some("resposta do OpenCode"))]);
+    }
+}
+
 #[tokio::test]
 async fn transferred_claude_without_a_snapshot_remains_listed_without_injected_preview() {
     let project="-transfer-unreadable";let sid="11111111-1111-4111-8111-111111111111";

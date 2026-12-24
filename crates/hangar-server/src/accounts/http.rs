@@ -184,11 +184,12 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
             Err(err) => return error(err),
         };
         // Uma leitura por conta, em paralelo e na ordem: em série a tela esperava a soma.
-        let result = futures_util::future::join_all(accounts.iter().map(|account| async {
+        let mut result = futures_util::future::join_all(accounts.iter().map(|account| async {
             let sync = service.preparation_status(account, &bridge).await;
             service.codex_snapshot(account, sync).await
         }))
         .await;
+        service.mark_suggested("codex", "credential_id", &mut result).await;
         return Json(json!(result)).into_response();
     }
     if method == Method::GET {

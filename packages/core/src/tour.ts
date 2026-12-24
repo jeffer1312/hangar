@@ -139,6 +139,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'costs-limit-compare', anchor: 'costs-limit-compare', need: 'none', screen: 'settings' },
   // A troca automática entre agentes fica na seção Servidor das configurações.
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
+  // Toque longo na conta abre a ordem dela: gesto que ninguém descobre sozinho.
+  { id: 'account-order', anchor: 'account-order', need: 'none', screen: 'settings' },
   { id: 'assistant-engines', anchor: 'settings-assistant-engines', need: 'none', screen: 'settings' },
   { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },
   { id: 'memory-first-prompt', anchor: 'settings-memory-first-prompt', need: 'none', screen: 'settings' },
@@ -189,6 +191,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'bench', anchor: 'settings-bench', need: 'none', screen: 'settings' },
   // O modo noite mora no ⋯ da inicial (no tablet, na lua da barra): ninguém procura ali o que faz as sessões seguirem sozinhas.
   { id: 'night', anchor: 'home-night', need: 'none', screen: 'home' },
+  // A linha do subagente parece só o andamento: a dica diz que tocar abre a conversa dele.
+  { id: 'subagent-group', anchor: 'subagent-group', need: 'none', screen: 'chat' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

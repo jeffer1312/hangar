@@ -168,7 +168,7 @@ impl Code {
 
 dim_enum!(Provider {
     Claude => "claude", Codex => "codex", Pi => "pi", Omp => "omp", Kimi => "kimi",
-    Antigravity => "antigravity", Other => "other",
+    Antigravity => "antigravity", OpenCode => "opencode", Other => "other",
 });
 
 dim_enum!(Surface { Terminal => "terminal", Headless => "headless" });
@@ -543,6 +543,7 @@ const ROW_TAB_SLOTS: &[&str] = &["main", "below", "plate", "hidden"];
 const ROW_MARK: &[&str] = &["large", "small", "none"];
 const ROW_STATE: &[&str] = &["auto", "badge", "end", "text"];
 const ROW_HEIGHT: &[&str] = &["fit", "same"];
+const GROUP_LINES: &[&str] = &["tree", "strip", "none"];
 
 /// As preferências do retrato diário (`Event::Settings`) e os valores de cada uma. Os clientes já mandam
 /// nestes nomes; valor livre (nome de fonte, cor, modelo) não tem nome aqui e sai `other`.
@@ -585,7 +586,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("tour", &["done", "skipped", "none"]),
     ("conversation_beta", ON_OFF),
     ("code_mode", ON_OFF),
-    ("default_provider", &["claude", "codex", "pi", "omp", "kimi", "antigravity"]),
+    ("default_provider", &["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"]),
     ("default_effort", &["unset", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
     ("auto_report", &["on", "off", "unanswered"]),
     ("dictation_org", &["none", "harness", "external_api"]),
@@ -600,6 +601,13 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_sidebar_state", ROW_STATE),
     ("row_sidebar_ring", ON_OFF),
     ("row_sidebar_height", ROW_HEIGHT),
+    ("row_sidebar_group_lines", GROUP_LINES),
+    ("row_conversations_lines", &["base", "plus_one", "plus_two"]),
+    ("row_conversations_mark", ROW_MARK),
+    ("row_conversations_state", ROW_STATE),
+    ("row_conversations_ring", ON_OFF),
+    ("row_conversations_height", ROW_HEIGHT),
+    ("row_conversations_group_lines", GROUP_LINES),
     ("row_tabs_mark", ROW_MARK),
     ("row_tabs_state", ROW_STATE),
     ("row_tabs_ring", ON_OFF),
@@ -632,6 +640,34 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_sidebar_machine", ROW_SIDEBAR_SLOTS),
     ("row_sidebar_folder", ROW_SIDEBAR_SLOTS),
     ("row_sidebar_branch", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_number", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_no_terminal", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_badges", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_group", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_review", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_questions", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_orphan", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_engine", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_sync", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_diff", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_context", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_model", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_plan", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_loop", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_limit", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_dirty", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_working_time", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_children", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_ports", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_cost", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_waiting", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_queue", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_account", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_time", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_summary", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_machine", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_folder", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_branch", ROW_SIDEBAR_SLOTS),
     ("row_tabs_number", ROW_TAB_SLOTS),
     ("row_tabs_no_terminal", ROW_TAB_SLOTS),
     ("row_tabs_badges", ROW_TAB_SLOTS),
@@ -665,6 +701,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_list_state", ROW_STATE),
     ("row_list_ring", ON_OFF),
     ("row_list_height", ROW_HEIGHT),
+    ("row_list_group_lines", GROUP_LINES),
     ("row_list_no_terminal", ROW_SIDEBAR_SLOTS),
     ("row_list_badges", ROW_SIDEBAR_SLOTS),
     ("row_list_group", ROW_SIDEBAR_SLOTS),
@@ -693,6 +730,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_list_folder", ROW_SIDEBAR_SLOTS),
     ("row_list_branch", ROW_SIDEBAR_SLOTS),
     // Melhorias opcionais da lista (`RowOption` do nativo, `ROW_OPTIONS` do core): ligada ou não, por vista.
+    ("row_sidebar_waiting_on_top", ON_OFF),
     ("row_sidebar_group_colors", ON_OFF),
     ("row_sidebar_machine_remote_only", ON_OFF),
     ("row_sidebar_group_rows_trim", ON_OFF),
@@ -702,12 +740,23 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_sidebar_row_compact", ON_OFF),
     ("row_sidebar_collapse_all", ON_OFF),
     ("row_sidebar_current_tool", ON_OFF),
+    ("row_conversations_waiting_on_top", ON_OFF),
+    ("row_conversations_group_colors", ON_OFF),
+    ("row_conversations_machine_remote_only", ON_OFF),
+    ("row_conversations_group_rows_trim", ON_OFF),
+    ("row_conversations_row_ask_fill", ON_OFF),
+    ("row_conversations_collapsed_summary", ON_OFF),
+    ("row_conversations_filter_chips", ON_OFF),
+    ("row_conversations_row_compact", ON_OFF),
+    ("row_conversations_collapse_all", ON_OFF),
+    ("row_conversations_current_tool", ON_OFF),
     ("row_tabs_group_colors", ON_OFF),
     ("row_tabs_group_rows_trim", ON_OFF),
     ("row_tabs_row_ask_fill", ON_OFF),
     ("row_tabs_current_tool", ON_OFF),
     ("row_tabs_hide_child_tags", ON_OFF),
     ("row_tabs_hide_child_count", ON_OFF),
+    ("list_waiting_on_top", ON_OFF),
     ("list_group_colors", ON_OFF),
     ("list_machine_remote_only", ON_OFF),
     ("list_group_rows_trim", ON_OFF),
@@ -873,7 +922,7 @@ pub const MACHINE: &[(&str, Kind)] = &[
     ("file.launcher", Kind::List(PRESENCE)), ("file.hooks", Kind::List(PRESENCE)), ("file.current", Kind::List(PRESENCE)),
     ("file.service", Kind::List(PRESENCE)),
     ("cli.claude", Kind::Number), ("cli.codex", Kind::Number), ("cli.pi", Kind::Number), ("cli.omp", Kind::Number),
-    ("cli.kimi", Kind::Number), ("cli.antigravity", Kind::Number),
+    ("cli.kimi", Kind::Number), ("cli.antigravity", Kind::Number), ("cli.opencode", Kind::Number),
     ("accounts.claude", Kind::List(COUNT_BANDS)), ("accounts.codex", Kind::List(COUNT_BANDS)),
     ("accounts.pi", Kind::List(COUNT_BANDS)), ("accounts.omp", Kind::List(COUNT_BANDS)),
     ("accounts.kimi", Kind::List(COUNT_BANDS)), ("accounts.antigravity", Kind::List(COUNT_BANDS)),
@@ -885,7 +934,7 @@ pub const PSMUX_MISMATCHES: &[&str] = &[
 ];
 /// Verbos fechados do navegador embutido que podem aparecer no retrato de uma falha MCP (`browser_verb`).
 pub const BROWSER_VERBS: &[&str] = &[
-    "snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
+    "snapshot", "form", "query", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
     "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list",
     "tab-new", "tab-switch", "tab-close", "downloads", "open", "fill-secret",
 ];
@@ -894,7 +943,7 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("up", Kind::List(UP_VALUES)), ("mem_free", Kind::List(MEM_BANDS)), ("disk_free", Kind::List(DISK_BANDS)),
     ("load", Kind::List(LOAD_BANDS)), ("cpu", Kind::List(CPU_PCT_BANDS)),
     ("sessions", Kind::List(COUNT_BANDS)), ("working", Kind::List(COUNT_BANDS)),
-    ("provider", Kind::List(&["claude", "codex", "pi", "omp", "kimi", "antigravity", "other"])),
+    ("provider", Kind::List(&["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode", "other"])),
     ("surface", Kind::List(&["terminal", "headless"])), ("model", Kind::List(MODELS)),
     ("age", Kind::List(AGE_BANDS)), ("state", Kind::List(STATES)), ("cli", Kind::Number),
     ("client", Kind::List(&["ios", "android", "pwa", "native", "server", "other"])), ("client_version", Kind::Number),
@@ -1097,7 +1146,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "js_error", "cancelled", "network", "erro", "server_parked", "server_identity_unconfirmed",
     "tour_progress_get_failed", "tour_progress_put_failed", "tour_progress_sync_failed",
     "update_arrived_failed", "update_arrived_invalid", "update_arrived_seen_failed", "update_arrived_absent",
-    "video_thumb_failed", "subagents_read_failed", "ceiling_refresh_failed", "ceiling_refresh_timeout",
+    "video_thumb_failed", "video_aspect_failed", "orientation_lock_failed", "subagents_read_failed", "ceiling_refresh_failed", "ceiling_refresh_timeout",
     "connect_install_id_invalid", "connect_install_id_no_random", "connect_install_id_unreadable", "connect_install_id_unsaved",
     "pending_corrupt", "save_failed", "state_missing",
     "connect_account_unreadable", "connect_account_delete_failed", "connect_events", "connect_online", "connect_route_store_failed", "connect_screen_failed",
@@ -1116,7 +1165,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
-    "lista", "login", "machines", "night", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "night", "orientation", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 
@@ -1516,6 +1565,10 @@ mod tests {
         assert_eq!(pair("modelo", "opus"), None);
         assert_eq!(pair("row_sidebar_model", "line4"), Some(("row_sidebar_model", "line4")));
         assert_eq!(pair("row_tabs_cost", "line1"), Some(("row_tabs_cost", "other")), "faixa da barra lateral não vale na aba");
+        assert_eq!(pair("row_conversations_model", "line4"), Some(("row_conversations_model", "line4")), "a vista Conversas conta como a barra lateral");
+        assert_eq!(pair("row_conversations_waiting_on_top", "on"), Some(("row_conversations_waiting_on_top", "on")));
+        assert_eq!(pair("row_sidebar_group_lines", "tree"), Some(("row_sidebar_group_lines", "tree")));
+        assert_eq!(pair("row_list_group_lines", "none"), Some(("row_list_group_lines", "none")));
         assert_eq!(pair("row_list_cost", "line5"), Some(("row_list_cost", "line5")));
         assert_eq!(pair("row_list_lines", "plus_one"), Some(("row_list_lines", "other")), "a lista do celular conta as linhas que tem");
         assert_eq!(pair("row_sidebar_group_colors", "on"), Some(("row_sidebar_group_colors", "on")));

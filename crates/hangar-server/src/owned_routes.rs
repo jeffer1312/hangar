@@ -38,7 +38,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     // O serviço MCP responde também aos métodos recusados, sem repasse ao Python.
     if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/" | "/mcp/call" | "/mcp/call/") { return true; }
     if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
-    if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/coordination/beta" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
+    if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/coordination/beta" | "/api/tags" | "/api/notice-ignores" | "/api/hide-children" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
     if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
     if (matches!(*method, Method::GET | Method::PUT) && path == "/api/update-channel") { return true; }
     if (*method == Method::GET && path == "/api/atualizacao")
@@ -74,8 +74,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     // Code Mode já ligado no settings.json principal (`claude_defaults::code_mode`).
     if *method == Method::GET && path == "/api/claude/code-mode" { return true; }
     // Balanceamento de sessões (`placement`), frota/perfil da máquina, troca automática por limite e o interromper da filha pedido pelo pai de outra máquina.
-    if (matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/placement/config" | "/api/limit-switch/config" | "/api/machine/profile"))
-        || (*method == Method::GET && matches!(path, "/api/placement/facts" | "/api/fleet"))
+    if (matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/placement/config" | "/api/limit-switch/config" | "/api/accounts/order" | "/api/machine/profile"))
+        || (*method == Method::GET && matches!(path, "/api/placement/facts" | "/api/fleet" | "/api/agent-models"))
         || (*method == Method::POST && matches!(path, "/api/placement/suggest" | "/api/placement/clone")) { return true; }
     if *method == Method::POST && path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).is_some_and(|(_, t)| matches!(t, "linked-interrupt" | "linked-child-status" | "linked-child-answer" | "child-answer")) { return true; }
     // `peer-address` saiu: o Rust responde qualquer método com o 404 de rota inexistente.

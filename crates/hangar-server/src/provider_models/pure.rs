@@ -110,6 +110,13 @@ pub fn parse_omp(output: &str) -> Result<Vec<Value>, ModelError> {
 pub fn kimi_catalog(home: &Path) -> Option<Value> {
     read_kimi(&home.join(".kimi-code/config.toml"))
 }
+/// O `kimi_catalog` vazio foi falha de leitura ou de formato; sem arquivo ou sem modelo configurado não há falha.
+pub fn kimi_unreadable(home: &Path) -> bool {
+    match crate::runtime::queue::read_replaced_to_string(&home.join(".kimi-code/config.toml")) {
+        Ok(text) => toml::from_str::<toml::Value>(&text).is_err(),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
 pub fn read_kimi(path: &Path) -> Option<Value> {
     parse_kimi(&crate::runtime::queue::read_replaced_to_string(path).ok()?)
 }

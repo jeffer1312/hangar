@@ -8,6 +8,7 @@ use toml::Table;
 
 pub const MODE: &str = "codex-recall-hook";
 pub(crate) const MARKERS: &str = ".hangar-recall";
+const FAILURE: &str = "Hangar: falha no hook de contexto";
 const EVENTS: [(&str, &str); 5] = [
     ("SessionStart", "session_start"),
     ("UserPromptSubmit", "user_prompt_submit"),
@@ -66,14 +67,7 @@ pub(crate) fn flags(key: &str) -> Table {
     let Some(path) = path.to_str() else {
         return Table::new();
     };
-    let program = if cfg!(windows) {
-        if path.contains(['%', '!', '"']) {
-            return Table::new();
-        }
-        format!("\"{path}\"")
-    } else {
-        hangar_terminal_launch::quote(path, false)
-    };
+    let program = hangar_terminal_launch::quote(path, cfg!(windows));
     overrides(&program, key, cfg!(windows))
 }
 
@@ -123,12 +117,13 @@ fn overrides(program: &str, key: &str, windows: bool) -> Table {
     let mut flags = Table::new();
     let mut state = Table::new();
     for (event, label) in EVENTS {
-        let fallback = if event == "UserPromptSubmit" {
-            r#"echo "Hangar: falha no hook de contexto""#
-        } else {
-            "exit 0"
+        let command = match (event, windows) {
+            ("UserPromptSubmit", true) => {
+                format!("& {base} ; if (-not $?) {{ Write-Output '{FAILURE}' }} ; exit 0")
+            }
+            ("UserPromptSubmit", false) => format!("{base} || echo \"{FAILURE}\""),
+            _ => crate::harness_setup::codex_hooks::never_blocks(&base, windows),
         };
-        let command = format!("{base} || {fallback}");
         // A abertura monta as três camadas; o recall só lê o que o servidor já separou.
         let timeout = if event == "SessionStart" { 5 } else { 2 };
         // O Codex confere o JSON canônico do grupo, incluindo o padrão de async.

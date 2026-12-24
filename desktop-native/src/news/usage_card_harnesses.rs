@@ -34,6 +34,7 @@ fn sample_rows() -> Vec<UsageRowView> {
             plan: Some("Max".into()),
             in_use: true,
             exhausted: false,
+            position: None,
             quota: UsageQuotaView::Bars {
                 bars: vec![
                     UsageBarView { label: session.clone(), pct: 92., short_reset: "↺ 14m".into(), tooltip: String::new() },
@@ -51,6 +52,7 @@ fn sample_rows() -> Vec<UsageRowView> {
             plan: Some("Max".into()),
             in_use: false,
             exhausted: true,
+            position: None,
             quota: UsageQuotaView::Bars {
                 bars: vec![
                     UsageBarView { label: week.clone(), pct: 100., short_reset: "↺ 18h".into(), tooltip: String::new() },
@@ -67,6 +69,7 @@ fn sample_rows() -> Vec<UsageRowView> {
             plan: Some("Pro".into()),
             in_use: false,
             exhausted: false,
+            position: None,
             quota: UsageQuotaView::Bars {
                 bars: vec![
                     UsageBarView { label: week.clone(), pct: 34., short_reset: "↺ 5d".into(), tooltip: String::new() },
@@ -83,6 +86,7 @@ fn sample_rows() -> Vec<UsageRowView> {
             plan: None,
             in_use: false,
             exhausted: false,
+            position: None,
             quota: UsageQuotaView::Bars {
                 bars: vec![
                     UsageBarView { label: week, pct: 8., short_reset: "↺ 3d".into(), tooltip: String::new() },
@@ -174,14 +178,14 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
                 .child(tr("usage_card_title").to_uppercase()))
             .child(chips))
         .when(show_claude, |el| el.child(div().flex().flex_col().gap(px(3.))
-            .child(app::usage_group_header("claude", "Claude".into(), 1, 2))
+            .child(app::usage_group_header("claude", "Claude".into(), 1, 2, None))
             .child(app::usage_account_row_view(&rows[0], 1., stacked))
             .child(app::usage_account_row_view(&rows[1], 1., stacked))))
         .when(show_codex, |el| el.child(div().flex().flex_col().gap(px(3.))
-            .child(app::usage_group_header("codex", "Codex".into(), 1, 1))
+            .child(app::usage_group_header("codex", "Codex".into(), 1, 1, None))
             .child(app::usage_account_row_view(&rows[2], 1., stacked))))
         .when(show_agy, |el| el.child(div().flex().flex_col().gap(px(3.))
-            .child(app::usage_group_header("antigravity", "Antigravity".into(), 1, 1))
+            .child(app::usage_group_header("antigravity", "Antigravity".into(), 1, 1, None))
             .child(app::usage_account_row_view(&rows[3], 1., stacked))))
         .child(div().pt(px(5.)).border_t_1().border_color(theme::border()).flex().items_center().justify_end()
             .child(div().text_size(px(11.)).text_color(theme::faint()).child(app::usage_footer_summary(3, 4))));

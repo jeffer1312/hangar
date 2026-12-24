@@ -31,6 +31,7 @@ use crate::routes::AppState;
 use crate::session_write::message_source::MessageContext;
 use crate::transcript::pyjson::dumps_unicode;
 use crate::vault::{VaultError, exec, files, remote::WaitStatus, wire::{AskReq, UseKind, UseReq}};
+use hangar_api::agent_models::{AgentModel, AgentModels, AgentPending};
 use hangar_api::chat::ChatEvent;
 use hangar_api::session::SessionRow;
 use hangar_whatsapp::outbox;
@@ -185,6 +186,73 @@ fn detail(status: u16, body: &Value) -> String {
         .unwrap_or_else(|| if d.is_null() { format!("HTTP {status}") } else { d.to_string() })
 }
 
+/// Quanto a tool `accounts` espera pela primeira leitura dos modelos; quem não coube sai em `models_loading`.
+const MODELS_ROUTE: &str = "/api/agent-models?wait_ms=6000";
+/// Modelos por linha na resposta da tool `accounts`; o resto vira contagem.
+const MODELS_PER_ROW: usize = 25;
+
+/// Soma às contas de `out` os modelos que casam com `query` (`*` = todos) e as linhas de Kimi, Pi, omp e OpenCode, que
+/// não têm conta. Com filtro, a conta sem o modelo sai.
+fn add_models(out: &mut Value, found: AgentModels, query: &str, provider: Option<&str>) {
+    let query = query.to_lowercase();
+    let all = query == "*";
+    let matches = |model: &AgentModel| all || [&model.id, &model.name].iter().any(|text| text.to_lowercase().contains(&query));
+    let wanted = |name: &str| provider.is_none_or(|p| p == name);
+    let labels = |pending: &[AgentPending]| pending.iter().filter(|p| wanted(&p.provider))
+        .map(|p| json!({"provider": p.provider, "name": p.label, "code": p.code})).collect::<Vec<_>>();
+    for (key, pending) in [("models_loading", labels(&found.loading)), ("models_failed", labels(&found.failed))] {
+        if !pending.is_empty() { out[key] = json!(pending); }
+    }
+    for account in found.agents.into_iter().filter(|a| wanted(&a.provider)) {
+        let mut models: Vec<AgentModel> = account.models.into_iter().filter(|model| matches(model)).collect();
+        if models.is_empty() { continue; }
+        let omitted = models.len().saturating_sub(MODELS_PER_ROW);
+        models.truncate(MODELS_PER_ROW);
+        if !out[&account.provider].is_array() { out[&account.provider] = json!([]); }
+        let Some(rows) = out[&account.provider].as_array_mut() else { continue };
+        let at = match &account.account {
+            Some(id) => rows.iter().position(|row| row["path"] == id.as_str() || row["name"] == id.as_str()),
+            None => { rows.push(json!({"name": account.label})); Some(rows.len() - 1) }
+        };
+        let Some(row) = at.map(|at| &mut rows[at]) else { continue };
+        row["models"] = json!(models);
+        if omitted > 0 { row["models_omitted"] = json!(omitted); }
+    }
+    if all { return; }
+    for name in ["claude", "codex", "antigravity"] {
+        if let Some(rows) = out[name].as_array_mut() { rows.retain(|row| row.get("models").is_some()); }
+    }
+}
+
+/// O agente cujas contas o dono cadastra e ordena.
+fn account_provider(raw: &str) -> Result<String, String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "claude" | "codex" | "antigravity") { return Ok(lower); }
+    Err(format!("provider inválido '{raw}': use claude, codex ou antigravity"))
+}
+
+/// A linha de `/api/credenciais` que `wanted` nomeia: pelo nome da tela ou da tool `accounts`; sem nenhuma, pela
+/// pasta, id ou e-mail. Nome que serve a mais de uma conta é recusado.
+fn find_account<'a>(rows: &[&'a Value], wanted: &str) -> Result<&'a Value, String> {
+    let exact = wanted.trim();
+    let wanted = exact.to_lowercase();
+    let is = |value: &Value| value.as_str().is_some_and(|text| text.to_lowercase() == wanted);
+    let default = |row: &Value| wanted == "default" && (row["ativa"] == true || row["id"].as_str().is_some_and(|id| id.ends_with(".gemini")));
+    let by_name: Vec<&Value> = rows.iter().copied()
+        .filter(|row| ["nome", "apelido", "nome_natural", "codex_account"].iter().any(|field| is(&row[*field])) || default(row)).collect();
+    // Pasta e id valem como escritos: no Linux, `Work` e `work` são contas diferentes.
+    let written: Vec<&Value> = rows.iter().copied().filter(|row| row["id"] == exact || row["path"] == exact).collect();
+    let found = if !written.is_empty() { written } else if by_name.is_empty() {
+        rows.iter().copied().filter(|row| is(&row["id"]) || is(&row["path"]) || is(&row["login"]["email"])).collect()
+    } else { by_name };
+    let names = |rows: &[&Value]| rows.iter().filter_map(|row| row["nome"].as_str()).collect::<Vec<_>>().join(", ");
+    match found.as_slice() {
+        [row] => Ok(*row),
+        [] => Err(format!("conta '{wanted}' não encontrada; as deste agente são: {}", names(rows))),
+        many => Err(format!("'{wanted}' serve a mais de uma conta ({}); informe a pasta (`path` da tool `accounts`)", names(many))),
+    }
+}
+
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -214,6 +282,17 @@ struct MachinesArgs {
 struct AccountsArgs {
     #[serde(default)]
     provider: Option<String>,
+    #[serde(default)]
+    machine: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountOrderArgs {
+    provider: String,
+    accounts: Vec<String>,
     #[serde(default)]
     machine: Option<String>,
 }
@@ -440,13 +519,14 @@ struct NewSession {
     codex_account: Option<String>, subagent_model: Option<String>, initial_prompt: Option<String>, engine_account: Option<String>,
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
     resume: Option<String>, link: Option<bool>, #[serde(default)] forcar_conta: bool, machine: Option<String>,
-    bench_env: Option<String>,
+    bench_env: Option<String>, #[serde(default)] subagent: bool,
 }
 
 impl NewSession {
     /// O corpo da retomada; o que ela não aceita é recusado pelo nome.
     fn clone_for_resume(&self) -> Result<Value, String> {
-        let unsupported = [("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
+        // O subagente pede a ligação sozinho: a recusa nomeia o que foi pedido.
+        let unsupported = [("subagent", self.subagent), ("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
             ("jev", self.jev.is_some()), ("code_mode", self.code_mode.is_some()), ("service_tier", self.service_tier.is_some()), ("branch", self.branch.as_deref().is_some_and(|b| !b.is_empty())),
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
@@ -475,7 +555,8 @@ impl NewSession {
             ("omp_profile", self.omp_profile.map(Value::from)), ("claude_customizations", self.claude_customizations),
             ("read_only", self.read_only.then_some(Value::Bool(true))), ("new_branch", self.new_branch.then_some(Value::Bool(true))),
             ("remember_provider", self.remember_provider.then_some(Value::Bool(true))), ("force_account", self.forcar_conta.then_some(Value::Bool(true))),
-            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from)), ("bench_env", self.bench_env.map(Value::from))];
+            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from)), ("bench_env", self.bench_env.map(Value::from)),
+            ("subagent", self.subagent.then_some(Value::Bool(true)))];
         for (key, value) in optional {
             if let Some(value) = value { body[key] = value; }
         }
@@ -491,38 +572,6 @@ pub(super) fn remote_target(nome: &str) -> Result<Option<(String, String)>, Stri
         return Err(format!("nome inválido '{nome}': use servidor::nome (um '::' só)"));
     }
     Ok(Some((server.to_owned(), name.to_owned())))
-}
-
-/// A conta de lá pelo caminho, rótulo ou nome da pasta (`work` acha `.claude-work`), como o `hangar-send`.
-fn remote_account(rows: &[Value], conta: &str) -> Option<String> {
-    rows.iter().filter_map(|c| Some((c["path"].as_str()?, c["label"].as_str().unwrap_or_default()))).find(|(path, label)| {
-        let folder = path.replace('\\', "/").rsplit('/').next().unwrap_or_default().to_owned();
-        [*path, *label, folder.as_str()].contains(&conta) || folder == format!(".claude-{conta}")
-    }).map(|(path, _)| path.to_owned())
-}
-
-/// Conta do Antigravity noutra máquina pelo nome (`id`), `"default"`, `.antigravity-<nome>` ou pasta.
-/// `Ok(None)` = conta padrão (`~/.gemini`); `Ok(Some(pasta))` = adicional; `Err` lista as opções existentes lá.
-fn resolve_remote_antigravity_account(rows: &[Value], conta: &str, server: &str) -> Result<Option<String>, String> {
-    let trimmed = conta.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case(crate::accounts::antigravity::DEFAULT_ID)
-        || trimmed.eq_ignore_ascii_case("padrao")
-        || trimmed.eq_ignore_ascii_case("padrão")
-    {
-        return Ok(None);
-    }
-    let stripped = trimmed.strip_prefix(hangar_antigravity::paths::ACCOUNT_PREFIX).unwrap_or(trimmed);
-    for row in rows {
-        let id = row["id"].as_str().unwrap_or_default();
-        let pasta = row["pasta"].as_str().unwrap_or_default();
-        if id.eq_ignore_ascii_case(trimmed) || id.eq_ignore_ascii_case(stripped) || (!pasta.is_empty() && pasta == trimmed) {
-            return Ok(if row["padrao"] == true { None } else { Some(pasta.to_owned()) });
-        }
-    }
-    let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
-    let list = if ids.is_empty() { crate::accounts::antigravity::DEFAULT_ID.to_owned() } else { ids.join(", ") };
-    Err(format!("conta '{trimmed}' não existe no Antigravity em '{server}' — lá há: {list}"))
 }
 
 /// Nome amigável da conta usada na sessão criada, para a resposta do `new_session` sempre dizer qual conta abriu
@@ -593,18 +642,16 @@ async fn remote_session(peers: &PeerClient, server: &str, mut a: NewSession) -> 
         peers.call(server, method, &path, body.as_ref()).await.map(|v| v.unwrap_or(Value::Null)).map_err(|e| peer_failed(&e, server))
     };
     if let Some(conta) = a.conta.clone().filter(|c| !c.is_empty()) {
-        if a.provider.as_deref() == Some("antigravity") {
-            let configs = call(reqwest::Method::GET, "/api/antigravity-contas".into(), None).await?;
-            let rows = configs["contas"].as_array().map(Vec::as_slice).unwrap_or_default();
-            a.conta = resolve_remote_antigravity_account(rows, &conta, server)
-                .map_err(|msg| { fail("remote_account_unknown"); msg })?;
-        } else {
-            let configs = call(reqwest::Method::GET, "/api/claude-configs".into(), None).await?;
-            let rows = configs.as_array().map(Vec::as_slice).unwrap_or_default();
-            let labels: Vec<&str> = rows.iter().filter_map(|c| c["label"].as_str()).collect();
-            a.conta = Some(remote_account(rows, &conta)
-                .ok_or_else(|| { fail("remote_account_unknown"); format!("conta '{conta}' não existe em '{server}' — lá há: {}", labels.join(", ")) })?);
-        }
+        use crate::accounts::on_peer::{NotFound, find};
+        use crate::session_open::AgentProvider;
+        let antigravity = a.provider.as_deref() == Some("antigravity");
+        let provider = if antigravity { AgentProvider::Antigravity } else { AgentProvider::Claude };
+        let found = find(peers, server, provider, &conta).await.map_err(|error| match error {
+            NotFound::Unread(error) => peer_failed(&error, server),
+            NotFound::Unknown(msg) => { fail("remote_account_unknown"); msg }
+        })?;
+        // A retomada não conhece o nome `default`: lá a padrão é a conta omitida.
+        a.conta = Some(found).filter(|found| resume.is_none() || !antigravity || found != crate::accounts::antigravity::DEFAULT_ID);
     }
     if let Some(sid) = resume {
         let info = call(reqwest::Method::POST, format!("/api/archive/-/{}/resume", segment(&sid)), Some(a.clone_for_resume()?)).await?;
@@ -661,6 +708,7 @@ fn format_session_row(s: &Value, server: Option<&str>, me: Option<&str>, is_loca
     if let Some(desc) = s["description"].as_str().filter(|d| !d.is_empty()) {
         row["description"] = json!(desc);
     }
+    if s["subagent"] == true { row["subagent"] = json!(true); }
     if let Some(branch) = s["branch"].as_str().filter(|b| !b.is_empty()) {
         row["branch"] = json!(branch);
     }
@@ -984,6 +1032,7 @@ impl Tools {
             "sessions" => match args(name, raw) { Ok(a) => self.sessions(headers, a).await, Err(e) => Err(e) },
             "machines" => match args(name, raw) { Ok(a) => self.machines(headers, a).await, Err(e) => Err(e) },
             "accounts" => match args(name, raw) { Ok(a) => self.accounts(headers, a).await, Err(e) => Err(e) },
+            "account_order" => match args(name, raw) { Ok(a) => self.account_order(headers, a).await, Err(e) => Err(e) },
             "memory_search" | "memory_read" | "memory_save" | "memory_forget" =>
                 crate::memory::tool(self.st.clone(), headers, name, raw).await.map(dict),
             "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
@@ -1354,15 +1403,12 @@ impl Tools {
 
     async fn accounts(&self, headers: &HeaderMap, a: AccountsArgs) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
-        let provider = match a.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        let model = a.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        let provider = match a.provider.as_deref().map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()) {
             None => None,
-            Some(raw) => {
-                let lower = raw.to_ascii_lowercase();
-                if !matches!(lower.as_str(), "claude" | "codex" | "antigravity") {
-                    return Err(format!("provider inválido '{raw}': use claude, codex ou antigravity"));
-                }
-                Some(lower)
-            }
+            // Sem conta para listar, estes só respondem pelos modelos.
+            Some(raw) if model.is_some() && matches!(raw.as_str(), "kimi" | "pi" | "omp" | "opencode") => Some(raw),
+            Some(raw) => Some(account_provider(&raw)?),
         };
         let peer = match a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
             None => None,
@@ -1373,25 +1419,13 @@ impl Tools {
                 self.resolve_peer_or_local(raw).await?
             }
         };
-        let machine_id = match &peer {
-            Some(id) => id.clone(),
-            None => {
-                let own = self.st.current_server_id();
-                if own.is_empty() { "local".into() } else { own }
-            }
-        };
-        let get = |path: &'static str| {
-            let peer = peer.clone();
-            async move {
-                match peer {
-                    Some(srv) => self.st.peers.call(&srv, Method::GET, path, None).await
-                        .map(|v| v.unwrap_or(Value::Null))
-                        .map_err(|e| peer_failed(&e, &srv)),
-                    None => self.ok(Method::GET, path, None).await,
-                }
-            }
-        };
-        let quotas = get("/api/cotas").await.ok();
+        let machine_id = self.account_machine(peer.as_deref());
+        let get = |path: &'static str| self.ok_at(peer.as_deref(), Method::GET, path, None);
+        // As duas leituras esperam a rede das contas: em sequência, os prazos somariam.
+        let (quotas, models) = tokio::join!(get("/api/cotas"), async {
+            match model { Some(_) => Some(get(MODELS_ROUTE).await), None => None }
+        });
+        let quotas = quotas.ok();
         let mut usage_by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
         if let Some(rows) = quotas.as_ref().and_then(Value::as_array) {
             for row in rows {
@@ -1402,8 +1436,23 @@ impl Tools {
                 usage_by_id.insert(id.to_owned(), summary);
             }
         }
+        let order = match &peer {
+            // Máquina com versão anterior não tem a rota: lá nenhuma conta está posicionada.
+            Some(srv) => match self.st.peers.call(srv, Method::GET, "/api/accounts/order", None).await {
+                Err(crate::groups::peers::PeerError::Refused { status: 404, .. }) => Ok(Value::Null),
+                answer => answer.map(|v| v.unwrap_or(Value::Null)).map_err(|e| peer_failed(&e, srv)),
+            },
+            None => self.ok(Method::GET, "/api/accounts/order", None).await,
+        };
+        let order_error = order.as_ref().err().cloned();
+        let order = order.unwrap_or(Value::Null);
+        let place = |row: &mut Value, provider: &str, id: &str| {
+            let position = order[provider].as_array().and_then(|ids| ids.iter().position(|placed| placed == id));
+            if let Some(position) = position { row["order"] = json!(position + 1); }
+        };
         let want = |name: &str| provider.as_deref().is_none_or(|p| p == name);
         let mut out = json!({"machine": machine_id});
+        if let Some(error) = order_error { out["order_error"] = json!(error); }
         if want("claude") {
             let configs = get("/api/claude-configs").await?;
             let list: Vec<Value> = configs.as_array().into_iter().flatten().map(|c| {
@@ -1413,7 +1462,9 @@ impl Tools {
                     "path": path,
                     "default": c["active"] == true,
                 });
-                if let Some(usage) = usage_by_id.get(&format!("claude:{path}")) { row["usage"] = usage.clone(); }
+                let cred = format!("claude:{path}");
+                if let Some(usage) = usage_by_id.get(&cred) { row["usage"] = usage.clone(); }
+                place(&mut row, "claude", &cred);
                 row
             }).collect();
             out["claude"] = Value::Array(list);
@@ -1434,6 +1485,7 @@ impl Tools {
                 });
                 if let Some(email) = c["auth"]["email"].as_str().filter(|s| !s.is_empty()) { row["email"] = json!(email); }
                 if let Some(usage) = usage_by_id.get(cred) { row["usage"] = usage.clone(); }
+                place(&mut row, "codex", cred);
                 row
             }).collect();
             out["codex"] = Value::Array(list);
@@ -1452,12 +1504,80 @@ impl Tools {
                 });
                 if let Some(email) = c["email"].as_str().filter(|s| !s.is_empty()) { row["email"] = json!(email); }
                 if let Some(usage) = usage_by_id.get(cred) { row["usage"] = usage.clone(); }
+                place(&mut row, "antigravity", cred);
                 row
             }).collect();
             out["antigravity"] = Value::Array(list);
         }
+        if let (Some(model), Some(found)) = (model, models) {
+            // Máquina com versão anterior não tem a rota: as contas saem assim mesmo.
+            match found.and_then(|found| serde_json::from_value(found).map_err(|error| error.to_string())) {
+                Ok(found) => add_models(&mut out, found, model, provider.as_deref()),
+                Err(error) => out["models_error"] = json!(error),
+            }
+        }
         if peer.is_some() && !voice {
             super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::FLEET).await?;
+        }
+        Ok(dict(out))
+    }
+
+    /// `ok` nesta máquina ou em outra do dono.
+    async fn ok_at(&self, peer: Option<&str>, method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+        match peer {
+            Some(srv) => self.st.peers.call(srv, method, path, body.as_ref()).await
+                .map(|v| v.unwrap_or(Value::Null)).map_err(|e| peer_failed(&e, srv)),
+            None => self.ok(method, path, body).await,
+        }
+    }
+
+    /// O id da máquina de quem são as contas, na resposta.
+    fn account_machine(&self, peer: Option<&str>) -> String {
+        match peer {
+            Some(id) => id.to_owned(),
+            None => Some(self.st.current_server_id()).filter(|own| !own.is_empty()).unwrap_or_else(|| "local".into()),
+        }
+    }
+
+    /// Troca a ordem das contas de um agente; lista vazia volta à escolha automática.
+    async fn account_order(&self, headers: &HeaderMap, a: AccountOrderArgs) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::ACCOUNTS).await?;
+        }
+        let provider = account_provider(&a.provider)?;
+        let peer = match a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            None => None,
+            Some(raw) => self.resolve_peer_or_local(raw).await?,
+        };
+        let call = |method: Method, path: &'static str, body: Option<Value>| self.ok_at(peer.as_deref(), method, path, body);
+        // Voltar ao automático não depende da lista de contas.
+        let credentials = if a.accounts.is_empty() { Value::Null } else { call(Method::GET, "/api/credenciais", None).await? };
+        let prefix = format!("{provider}:");
+        let rows: Vec<&Value> = credentials.as_array().into_iter().flatten()
+            .filter(|row| row["id"].as_str().is_some_and(|id| id.starts_with(&prefix))).collect();
+        let chosen = a.accounts.iter().map(|wanted| find_account(&rows, wanted)).collect::<Result<Vec<_>, _>>()?;
+        let ids: Vec<&Value> = chosen.iter().map(|row| &row["id"]).collect();
+        call(Method::PUT, "/api/accounts/order", Some(json!({"provider": provider, "accounts": ids}))).await?;
+
+        let mut out = json!({
+            "machine": self.account_machine(peer.as_deref()),
+            "provider": provider,
+            "order": chosen.iter().map(|row| &row["nome"]).collect::<Vec<_>>(),
+            "automatic": chosen.is_empty(),
+        });
+        if chosen.is_empty() { return Ok(dict(out)); }
+        // Sem cota lida a abertura não sabe se há folga e passa para a próxima.
+        let unread: Vec<&Value> = chosen.iter().filter(|row| row["cota"]["estado"] != "lida").map(|row| &row["nome"]).collect();
+        if !unread.is_empty() { out["quota_unread"] = json!(unread); }
+        // A desligada da troca automática nunca recebe sessão sozinha: posicioná-la não a liga de volta.
+        match call(Method::GET, "/api/limit-switch/config", None).await {
+            Ok(config) => {
+                let off: Vec<&Value> = chosen.iter().filter(|row| config["disabled_accounts"].as_array().is_some_and(|off| off.contains(&row["id"])))
+                    .map(|row| &row["nome"]).collect();
+                if !off.is_empty() { out["switched_off"] = json!(off); }
+            }
+            Err(error) => out["warning"] = json!(format!("ordem gravada; não consegui conferir se alguma conta está desligada da troca automática: {error}")),
         }
         Ok(dict(out))
     }
@@ -1747,12 +1867,14 @@ impl Tools {
     }
 
     async fn new_session(&self, headers: &HeaderMap, mut a: NewSession) -> Outcome {
-        if a.headless == Some(true) && let Some(provider) = a.provider.as_deref().filter(|p| !matches!(*p, "claude" | "codex" | "antigravity")) {
+        if a.headless == Some(true) && let Some(provider) = a.provider.as_deref().filter(|p| !matches!(*p, "claude" | "codex" | "antigravity" | "opencode")) {
             fail("headless_provider_unsupported");
-            return Err(format!("headless só vale com provider claude, codex ou antigravity (veio: {provider})"));
+            return Err(format!("headless só vale com provider claude, codex, antigravity ou opencode (veio: {provider})"));
         }
         // Quem chama precisa ser resolvido também para abrir noutra máquina, mesmo sem herdar nada.
         let (me, voice) = self.caller(headers).await?;
+        // O subagente exige a ligação; com `link: false` quem recusa é a abertura.
+        if a.subagent && a.link.is_none() { a.link = Some(true); }
         if let Some((server, name)) = remote_target(&a.nome)? {
             guest_stays_here()?;
             if a.machine.is_some() { fail("target_conflict"); return Err("use `servidor::nome` ou `machine`, não os dois".into()); }
@@ -1783,8 +1905,8 @@ impl Tools {
             guest_stays_here()?;
             match self.st.fleet.resolve_machine(&self.st, raw_machine).await {
                 crate::fleet::ResolveResult::Peer(id) => {
-                    // Com conta explícita e sem `link: true`, vai direto para a API do peer: o `placement` local
-                    // recusa `config_dir`/`codex_account` como campo local.
+                    // Com conta explícita e sem `link: true`, vai direto para a API do peer: o `placement` daqui não retoma
+                    // conversa de lá e recusa quem conduz orquestração.
                     let has_remote_account = a.conta.as_deref().is_some_and(|c| !c.is_empty())
                         || a.codex_account.as_deref().is_some_and(|c| !c.is_empty());
                     if a.link != Some(true) && has_remote_account {
@@ -1820,23 +1942,16 @@ impl Tools {
             let remote_peer = a.machine.as_deref().filter(|m| {
                 !m.is_empty() && *m != crate::placement::suggest::AUTO && !m.eq_ignore_ascii_case("local") && *m != own
             });
-            a.conta = match remote_peer {
-                Some(peer) => {
-                    let configs = self.st.peers.call(peer, Method::GET, "/api/antigravity-contas", None).await
-                        .map(|v| v.unwrap_or(Value::Null))
-                        .map_err(|e| peer_failed(&e, peer))?;
-                    let rows = configs["contas"].as_array().map(Vec::as_slice).unwrap_or_default();
-                    resolve_remote_antigravity_account(rows, &raw_conta, peer)
-                        .map_err(|msg| { fail("invalid_antigravity_account"); msg })?
-                }
+            // De outra máquina, quem procura a conta é a abertura, na lista de lá.
+            if remote_peer.is_none() {
                 // Escolha explícita de `default` preserva `"default"` até a política para não herdar conta adicional da criadora.
-                None => match crate::accounts::antigravity::resolve_account_arg(&self.home(), &raw_conta)
+                a.conta = match crate::accounts::antigravity::resolve_account_arg(&self.home(), &raw_conta)
                     .map_err(|msg| { fail("invalid_antigravity_account"); msg })?
                 {
                     Some(dir) => Some(dir.to_string_lossy().into_owned()),
                     None => Some(crate::accounts::antigravity::DEFAULT_ID.to_owned()),
-                },
-            };
+                };
+            }
         }
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
         let asked = a.link == Some(true);
@@ -2176,12 +2291,12 @@ impl Tools {
         nav::host_answer(status, &value, nav::local_app(&self.home()).unwrap_or(false)).map(answered)
     }
 
-    /// Abre ou navega o navegador da sessão em `url` (endereço ou arquivo `.html`) e devolve a URL quando ele está pronto.
-    async fn open_browser(&self, me: &str, home: &std::path::Path, url: &str, remote: bool, since: u64) -> Result<String, String> {
+    /// Abre ou navega o navegador da sessão em `url` (endereço ou arquivo `.html`) e devolve onde parou, com a página montada.
+    async fn open_browser(&self, me: &str, home: &std::path::Path, url: &str, remote: bool, since: u64) -> Result<nav::Opened, String> {
         if remote {
             // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
             let text = self.host_verb(me, "open", &[url.to_owned()], None, Duration::from_secs(20)).await.map_err(unavailable)?;
-            return nav::ok_value(&text).ok_or(text);
+            return nav::Opened::of(&text).ok_or(text);
         }
         let before = nav::url_before(home, me);
         self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(me)), Some(json!({"url": url}))).await?;
@@ -2195,10 +2310,10 @@ impl Tools {
         let remote = self.remote_browser(&me, &home);
         let notice = self.moved_notice(&me);
         let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
-        let url = self.open_browser(&me, &home, &a.url, remote, since).await.map_err(|e| noted(e, notice.as_deref()))?;
-        let mut out = json!({"ok": true, "url": url});
+        let opened = self.open_browser(&me, &home, &a.url, remote, since).await.map_err(|e| noted(e, notice.as_deref()))?;
+        let mut out = json!({"ok": true, "url": opened.url});
         let phone = crate::session_write::input::owner_on_phone(&self.st, &me).await.then(|| PHONE_BROWSER.to_owned());
-        let avisos: Vec<String> = notice.into_iter().chain(phone).collect();
+        let avisos: Vec<String> = notice.into_iter().chain(opened.note).chain(phone).collect();
         if !avisos.is_empty() { out["avisos"] = json!(avisos); }
         Ok(dict(out))
     }
@@ -3067,13 +3182,30 @@ mod tests {
         assert!(!seen.iter().any(|r| r.to_string().contains("segredo")), "{seen:?}");
     }
 
+    #[test]
+    fn an_account_is_found_by_any_of_its_names_and_an_ambiguous_one_is_refused() {
+        let first = json!({"id": "claude:/h/.claude", "nome": "Pessoal", "nome_natural": "padrão", "apelido": "Pessoal", "ativa": true,
+            "path": "/h/.claude", "login": {"email": "a@example.com"}});
+        let second = json!({"id": "claude:/h/.claude-b", "nome": "b", "nome_natural": "b", "apelido": null, "ativa": false,
+            "path": "/h/.claude-b", "login": {"email": "a@example.com"}});
+        let rows = [&first, &second];
+        for name in ["pessoal", "padrão", "default", "/h/.claude", "claude:/h/.claude"] {
+            assert_eq!(find_account(&rows, name).unwrap()["id"], first["id"], "{name}");
+        }
+        assert_eq!(find_account(&rows, " B ").unwrap()["id"], second["id"]);
+        assert!(find_account(&rows, "a@example.com").is_err(), "o e-mail serve às duas");
+        let (upper, lower) = (json!({"id": "claude:/h/Work", "path": "/h/Work"}), json!({"id": "claude:/h/work", "path": "/h/work"}));
+        assert_eq!(find_account(&[&upper, &lower], "/h/work").unwrap()["id"], lower["id"], "a pasta escrita decide entre as que só diferem na caixa");
+        assert!(find_account(&rows, "outra").is_err());
+    }
+
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 40] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 41] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "notify_owner", "session_description", "session_rename", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
-            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "accounts", "fleet_search", "session_read",
+            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "accounts", "account_order", "fleet_search", "session_read",
             "remote_read", "remote_list", "remote_status"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
@@ -3105,19 +3237,6 @@ mod tests {
         let kimi = json!({"name": "s6", "cwd": "/w", "provider": "kimi", "headless": false, "config_dir": null, "account_source": "default"});
         let out = created(&kimi, None, false).unwrap().structured_content.unwrap();
         assert_eq!(out["account"], json!("default"));
-    }
-
-    #[test]
-    fn remote_antigravity_account_resolves_name_default_and_lists_options_on_error() {
-        let rows = vec![
-            json!({"id": "default", "padrao": true, "pasta": "/home/r/.gemini"}),
-            json!({"id": "trabalho", "padrao": false, "pasta": "/home/r/.antigravity-trabalho"}),
-        ];
-        assert_eq!(resolve_remote_antigravity_account(&rows, "default", "pc").unwrap(), None);
-        assert_eq!(resolve_remote_antigravity_account(&rows, "trabalho", "pc").unwrap().as_deref(), Some("/home/r/.antigravity-trabalho"));
-        assert_eq!(resolve_remote_antigravity_account(&rows, ".antigravity-trabalho", "pc").unwrap().as_deref(), Some("/home/r/.antigravity-trabalho"));
-        let err = resolve_remote_antigravity_account(&rows, "inexistente", "pc").unwrap_err();
-        assert!(err.contains("default") && err.contains("trabalho"), "{err}");
     }
 
     #[tokio::test]
@@ -3277,6 +3396,28 @@ mod tests {
             json!({"action": "apagar"})] {
             assert!(call(missing.clone(), false).is_err(), "{missing}");
         }
+    }
+
+    #[test]
+    fn accounts_with_a_model_keeps_only_who_has_it() {
+        let accounts = || json!({"machine": "m", "claude": [{"name": "Casa", "path": "/h/.claude"}, {"name": "b", "path": "/h/.claude-b"}], "codex": [{"name": "default"}]});
+        let found = || serde_json::from_value::<AgentModels>(json!({
+            "agents": [
+                {"provider": "claude", "account": "/h/.claude", "label": "Casa", "models": [{"id": "opus", "name": "Opus"}, {"id": "haiku", "name": "Haiku"}]},
+                {"provider": "claude", "account": "/h/.claude-b", "label": "b", "models": [{"id": "haiku", "name": "Haiku"}]},
+                {"provider": "pi", "label": "rota", "models": [{"id": "rota/opus", "name": "opus"}]}],
+            "loading": [{"provider": "codex", "label": "default"}]})).unwrap();
+        let mut out = accounts();
+        add_models(&mut out, found(), "OPUS", None);
+        assert_eq!(out["claude"].as_array().unwrap().len(), 1);
+        assert_eq!((&out["claude"][0]["path"], &out["claude"][0]["models"][0]["id"]), (&json!("/h/.claude"), &json!("opus")));
+        assert_eq!(out["pi"][0]["models"][0]["id"], "rota/opus");
+        assert_eq!(out["models_loading"][0]["provider"], "codex");
+
+        let mut every = accounts();
+        add_models(&mut every, found(), "*", Some("claude"));
+        assert_eq!(every["claude"].as_array().unwrap().len(), 2);
+        assert!(every.get("pi").is_none(), "o filtro de agente também vale para quem não tem conta");
     }
 
     #[test]
@@ -3629,15 +3770,6 @@ mod tests {
         let peers = PeerClient::new(crate::groups::peers::PeerBook::new(None));
         let err = remote_session(&peers, "lab", new_args(json!({"nome": "filha", "cwd": "/tmp", "inherit": true}))).await.unwrap_err();
         assert!(err.contains("inherit"), "{err}");
-    }
-
-    #[test]
-    fn remote_account_comes_from_the_peer_configs() {
-        let rows = [json!({"path": "C:\\Users\\r\\.claude", "label": "default"}), json!({"path": "C:\\Users\\r\\.claude-work", "label": "trabalho"})];
-        for conta in ["work", "trabalho", ".claude-work", "C:\\Users\\r\\.claude-work"] {
-            assert_eq!(remote_account(&rows, conta).as_deref(), Some("C:\\Users\\r\\.claude-work"), "{conta}");
-        }
-        assert_eq!(remote_account(&rows, "outra"), None);
     }
 
     /// A retomada desta máquina leva os avisos (troca de conta por cota) como a de outra.

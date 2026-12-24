@@ -1,4 +1,4 @@
-# Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity
+# Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity, OpenCode
 
 Decisões medidas, com data e número. As regras vigentes ficam na seção abaixo (o `AGENTS.md`
 só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo assunto.
@@ -49,6 +49,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Antigravity recebem a regra por hook; Kimi, Pi e omp, junto de cada mensagem (`session_write/input.rs`). Ferramenta nova
   que age fora da pasta da sessão entra no `GUARD_MATCHER` de `hangar-harness-hooks`; sem isso a guarda não a vê. Ver
   [modo noite](plataforma.md#modo-noite-22122026).
+
+- **Comando de hook do Codex no Windows é PowerShell 5.1: `&` antes do programa entre aspas, nunca `||`.** O que não
+  barra termina em `; exit 0` (`codex_hooks::never_blocks`, usado pelo `hooks.json` e pelos hooks da conversa em
+  `runtime/codex_launch/recall.rs`); o guarda, em `; exit $LASTEXITCODE`, porque o código 2 é o que bloqueia. Ver
+  [hooks da memória no PowerShell](#hooks-da-memória-do-codex-no-powershell-23122026).
 
 - **O Kimi fica só com os provedores dele: motor nenhum vai ao `config.toml` do Kimi.** O espelho de
   credenciais (`engines/mirrors.rs`) leva motores só ao Pi e ao Codex (`SYNC_TARGETS`); "Sincronizar"
@@ -149,6 +154,35 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   terminal" fica como saída. Janela que não fecha no fim (o psmux responde 0 ao `kill-session` com ela viva)
   fica registrada no diário e sai na próxima tentativa ou na subida. Ver [Termos pela página de contas](#termos-do-antigravity-pela-página-de-contas-25112026). Ver
   [MCP, hooks e sandbox do Antigravity](#antigravity-mcp-hooks-e-sandbox-24112026).
+
+- **OpenCode é uma conversa no serviço local dele, e o terminal é mais um cliente dela.** Só o OpenCode 2
+  (`service::MIN_VERSION`): a linha 1 não tem a API, e o Hangar nunca o instala nem atualiza, porque a versão nova
+  converte o banco da antiga. O crate `hangar-opencode` acha o serviço pelo arquivo que ele publica (só da própria
+  pessoa, só loopback, pid conferido), fala HTTP e escuta um fluxo de eventos para todas as sessões
+  (`events::Hub`); o ator (`runtime/opencode.rs`, `runtime/opencode_link.rs`) é o mesmo com o pane aberto ou fechado,
+  sem processo próprio nem cano. Por isso o vínculo é sempre sem terminal (`locate.rs`), abrir ou fechar o terminal
+  não toca na conversa, e o `headless` da linha só diz se há pane. O pane roda `opencode --session <id>` e só abre
+  depois da conversa pronta: com id desconhecido o OpenCode criaria outra.
+  O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos),
+  fora do cgroup do servidor, sem variável de sessão e sem os segredos do servidor, que chegariam às ferramentas; o que nasceu dentro de uma sessão é recusado
+  (`opencode_service_in_session`). O chat lê um espelho no formato do Claude
+  (`~/.hangar/opencode-transcripts/<ses_…>.jsonl`), que também alimenta o Arquivo e a busca, nunca o banco do OpenCode.
+  Sem hook dele, é o ator que grava o marcador `.hangar-state` de turno começado, esperando e parado, de onde saem os
+  avisos no celular; antes do primeiro retrato não grava, porque "parado" avisaria um fim que não houve.
+  O id da mensagem sai do id da linha da fila, então repetir o envio devolve a mesma mensagem, e o recibo confere o id,
+  não o texto.
+  Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: sem escolha ficam as regras do próprio
+  OpenCode; o modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
+  sessão que fechou. Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
+  antes. O modelo escolhido ao retomar segura as mensagens do mesmo jeito, até o OpenCode aceitar ou recusar. Regra recusada
+  outra vez continua segurando, com o motivo na tela. Chat que parou de acompanhar a conversa vai ao diário, não à tela.
+  Os modos que perguntam cobrem também as ferramentas de servidor MCP (`*_*`), que o OpenCode libera; o que a
+  pessoa proíbe na configuração dela para leitura continua valendo, porque o Hangar não escreve regra de leitura.
+  O convidado abre como o dono; o marcado para pedir aprovação abre no modo que pergunta e fica só no chat, porque a TUI
+  responderia por ele. "Permitir sempre" grava a regra no projeto inteiro do OpenCode, e o cartão diz isso; ao marcado, o
+  servidor recusa. O texto que vem do OpenCode (recusa, saída do serviço) vai à tela, nunca ao registro.
+  `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome
+  e variantes. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
 
 - **Troca entre agentes usa contexto portável nos quatro harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
   As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
@@ -1632,6 +1666,53 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `HANGAR_MEMORY_BETA` no Claude, sem os hooks de lembrança no `thread/start` do Codex. A memória do próprio harness
   só sai no `clean` e no `user_no_memory`. Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
+
+## OpenCode com chat e terminal (23/12/2026)
+
+Medido no OpenCode 2.6.7, instalado numa pasta à parte com HOME próprio e um provedor de modelo falso, e comparado com a
+1.19.6. Referência de desenho: o adaptador do T3 Code, que sobe um servidor por sessão e guarda a conversa no próprio
+banco dele.
+
+- **Um serviço para todas as sessões.** Cada servidor do OpenCode ocupa cerca de 417 MB e cada TUI, de 207 a 228 MB
+  (RSS). A TUI sem servidor próprio usa o serviço da máquina, então chat e terminal na mesma conversa já saem de graça:
+  mensagem mandada pela API apareceu na TUI e a digitada na TUI chegou pelos eventos.
+- **A linha 1 não serve.** A 1.19.6 não tem o serviço nem estas rotas, e a 2 converte o banco dela na primeira subida.
+- **Ids próprios.** `POST /api/session` e `/prompt` aceitam o id de quem chama, e repetir devolve o original.
+  `opencode --session <id>` com id que não existe cria uma conversa nova.
+- **O serviço herda quem o subiu.** `opencode service start` nasce no cgroup e com o ambiente de quem chamou: dentro de
+  um pane, morreria com ele e agiria como aquela sessão. `service stop` e `start` voltam na mesma porta.
+- **Permissão.** Pedido de subagente chega com o id dele, e as regras da conversa principal valem para as filhas.
+  Responder "sempre" grava em `/api/permission/saved` para o projeto inteiro. No agente `plan` a configuração final
+  devolve `edit` a `ask`: o plano do Hangar nega a edição pela regra da conversa.
+- **Ferramenta de MCP roda dentro de `execute`.** A permissão pedida é `<servidor>_<ferramenta>`, e o padrão `* allow` a
+  libera: com regra só para `shell`, `edit`, `webfetch`, `websearch` e `external_directory`, a ferramenta de teste gravou sem
+  perguntar; com `*_*` em `ask`, perguntou. `* ask` cobriria também a ferramenta própria do projeto sem `_` no nome, mas
+  obrigaria a liberar `read` por cima do que a pessoa proibiu ler, então ela segue a regra do OpenCode.
+- **Modelos.** Numa pasta que o serviço ainda não abriu, `GET /api/model` responde lista vazia e só depois a lista
+  (10 modelos no laboratório); por isso a leitura repete por até 10 s. Cada item traz `settings.apiKey`.
+- **Fica de fora:** custo, cota, troca por limite, transferência entre agentes e entre máquinas, bancada, orquestração,
+  o MCP `hangar` dentro do OpenCode, `/clear` e os comandos de barra dele pelo chat, conversa que não nasceu no Hangar e
+  a troca de conversa dentro da TUI (`/new`), que o chat não acompanha. O terminal não reabre sozinho depois de reiniciar
+  a máquina; a conversa volta no chat.
+- **Sem prova:** Windows e macOS, e o caminho inteiro com o servidor do Hangar no ar. As provas acima são da API, com o
+  provedor falso.
+
+## Hooks da memória do Codex no PowerShell (23/12/2026)
+
+No Windows o Codex roda o hook por `powershell.exe -Command`. Os cinco hooks da memória saíam como
+`"hangar-server.exe" codex-recall-hook <id> || exit 0`, que o PowerShell 5.1 recusa antes de executar: cada
+chamada de ferramenta mostrava `hook exited with code 1`, e a memória não chegava ao Codex.
+
+Medido na DELPHI-02 (PowerShell 5.1.26100, console ibm850, processo sem janela e com os três fluxos em pipe, como o
+Codex 0.177.4 abre): a forma antiga sai 1 com erro de sintaxe; `& "exe" … ; exit 0` sai 0; 8.409 caracteres
+acentuados atravessam a entrada e a saída sem mudar; o aviso do `UserPromptSubmit` aparece com o programa
+ausente ou saindo com erro. Sessão aberta antes da correção guarda o comando antigo até ser reaberta.
+
+**O `legacy_notify … os error 3` do mesmo relato não vem do Hangar.** O Codex Desktop grava em `notify` o caminho
+do `codex-computer-use.exe` dentro da pasta da versão dele (`WindowsApps\OpenAI.Codex_<versão>…`). Na DELPHI-02 o
+`notify` apontava para a 26.1212 com a 26.1218 instalada, e abrir esse programa devolve o erro 3. O Codex registra a
+falha e segue o turno. O Hangar não escreve o `notify` da conta principal; só o copia para as outras contas e na
+configuração compartilhada.
 
 ## Ligação do número de agente: áudio pelo servidor e dois fornecedores (20/12/2026)
 

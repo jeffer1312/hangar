@@ -37,6 +37,11 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a da ordem das contas aponta a conta e fala do toque longo', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'account-order', anchor: 'account-order', need: 'none', screen: 'settings' });
+    expect(tourText('account-order')).toEqual({ title: m.native_tour_tip_account_order_title(), body: m.mobile_tour_tip_account_order_body() });
+  });
+
   it('a das letras aponta a primeira linha de letras da conversa e fala do toque que responde', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' });
     expect(tourText('lettered-answers')).toEqual({
@@ -142,6 +147,11 @@ describe('texto das dicas do celular', () => {
   it('a do limite das contas aponta o seletor do Comparar em Custos', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'costs-limit-compare', anchor: 'costs-limit-compare', need: 'none', screen: 'settings' });
     expect(tourText('costs-limit-compare')).toEqual({ title: m.native_tour_tip_costs_limit_title(), body: m.mobile_tour_tip_costs_limit_body() });
+  });
+
+  it('a do subagente aponta o cartão dele na conversa e fala do toque que abre a conversa', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'subagent-group', anchor: 'subagent-group', need: 'none', screen: 'chat' });
+    expect(tourText('subagent-group')).toEqual({ title: m.mobile_tour_tip_subagent_title(), body: m.mobile_tour_tip_subagent_body() });
   });
 
   it('nenhuma dica cai no texto de outra', () => {

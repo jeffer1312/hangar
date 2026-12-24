@@ -9,7 +9,7 @@ use hangar_api::status::{DeadSession, SessionUse, SessionsBlock, Usage};
 /// ppid → filhos, no formato do `ChildrenMap` do servidor (`list/procs.rs`).
 pub type Children = HashMap<i64, Vec<i64>>;
 
-const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "omp", "kimi", "antigravity"];
+const PROVIDERS: [&str; 7] = ["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"];
 
 /// A variável com a chave da sessão que o Codex põe no ambiente de cada comando da conversa.
 const SESSION_KEY_VAR: &str = "CP_SESSION_KEY";
@@ -47,7 +47,7 @@ impl ProcessGroup {
         match base {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::CodexAppServer),
-            "pi" | "omp" | "kimi" | "agy" => Some(Self::PiOmpKimi),
+            "pi" | "omp" | "kimi" | "agy" | "opencode" => Some(Self::PiOmpKimi),
             "hangar-cano" => Some(Self::Cano),
             "tmux" | "psmux" => Some(Self::Tmux),
             // O servidor do tmux troca o título para `tmux: server`.
@@ -61,7 +61,7 @@ impl ProcessGroup {
         match provider {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::CodexAppServer),
-            "pi" | "omp" | "kimi" | "antigravity" => Some(Self::PiOmpKimi),
+            "pi" | "omp" | "kimi" | "antigravity" | "opencode" => Some(Self::PiOmpKimi),
             _ => None,
         }
     }

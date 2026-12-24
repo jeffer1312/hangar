@@ -316,6 +316,36 @@ async fn row_now(st: &Arc<AppState>, follow: &FollowUp) -> Option<SessionRow> {
     locate(follow, &rows).cloned()
 }
 
+/// Por que a sessão não aceita agora a resposta pronta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NotAsking {
+    /// A lista desta ou da outra máquina não respondeu.
+    Unreadable,
+    Gone,
+    /// Sessão da bancada: um recado muda o que ela mede.
+    Bench,
+    /// A pergunta dele é de quem o abriu, e ele não está em lista nenhuma do dono.
+    Subagent,
+    /// Trabalha, tem fila, ou espera num formulário, menu ou permissão: um recado não responde.
+    Busy,
+}
+
+/// A última resposta da sessão parada que um recado responde (`PendingAsk::reply`). `target` já é o canônico
+/// (`suggest::session_target`).
+pub(super) async fn asking(st: &Arc<AppState>, target: &str) -> Result<String, NotAsking> {
+    let find = |rows: &[SessionRow], name: &str| rows.iter().find(|row| row.name == name).ok_or(NotAsking::Gone).and_then(asked);
+    match target.split_once("::") {
+        Some((server, name)) => find(&remote_rows(st, server).await.map_err(|_| NotAsking::Unreadable)?, name),
+        None => find(&st.list.refresh().await.map_err(|_| NotAsking::Unreadable)?.rows, target),
+    }
+}
+
+fn asked(row: &SessionRow) -> Result<String, NotAsking> {
+    if row.bench_env.is_some() { return Err(NotAsking::Bench); }
+    if row.subagent { return Err(NotAsking::Subagent); }
+    look(None, row).and_then(|(_, key)| key.strip_prefix("reply:").map(str::to_owned)).ok_or(NotAsking::Busy)
+}
+
 /// O desfecho na fila ainda vale; o que mudou na espera (o dono respondeu, a sessão voltou a trabalhar) volta ao
 /// observador, e a sessão renomeada é relida da fila com o nome novo.
 pub(super) async fn still_waiting(st: &Arc<AppState>, follow: &FollowUp) -> bool {
@@ -584,6 +614,17 @@ mod tests {
 
     fn event(follow: &FollowUp, fields: Value) -> Option<FollowUpEvent> {
         look(follow.base_reply, &row(fields)).map(|(event, _)| event)
+    }
+
+    /// Só a sessão parada numa resposta aceita o texto pronto: formulário, permissão e trabalho em curso não.
+    #[test]
+    fn only_a_stopped_reply_can_be_answered_by_message() {
+        assert!(asked(&row(json!({"last_reply_at": 11.0, "awaiting_reply": true}))).is_ok());
+        assert_ne!(asked(&row(json!({"last_reply_at": 11.0}))), asked(&row(json!({"last_reply_at": 12.0}))), "outra resposta é outra pergunta");
+        for busy in [json!({"last_reply_at": 11.0, "state": "working"}), json!({"state": "awaiting_input", "ask_form": {"interaction_id": "q1"}}), json!({"state": "awaiting_input"})] {
+            assert_eq!(asked(&row(busy.clone())), Err(NotAsking::Busy), "{busy}");
+        }
+        assert_eq!(asked(&row(json!({"last_reply_at": 11.0, "awaiting_reply": true, "linked_by": "mae", "subagent": true}))), Err(NotAsking::Subagent));
     }
 
     #[test]

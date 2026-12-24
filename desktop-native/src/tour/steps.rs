@@ -19,12 +19,13 @@ pub struct Snapshot {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Agent { Claude, Codex, Antigravity, Kimi, Other }
+pub enum Agent { Claude, Codex, Antigravity, Kimi, OpenCode, Other }
 
 impl Agent {
     pub fn of(provider: &str) -> Self {
         match provider {
             "claude" => Agent::Claude, "codex" => Agent::Codex, "antigravity" => Agent::Antigravity, "kimi" => Agent::Kimi,
+            "opencode" => Agent::OpenCode,
             _ => Agent::Other,
         }
     }
@@ -42,7 +43,7 @@ impl Need {
             Need::Nothing => true,
             Need::OpenSession => s.open.is_some(),
             Need::Transcription => s.open.is_some() && s.transcription == Some(true),
-            // Shift+Tab troca o modo nos quatro agentes que o aceitam (`app.rs`, captura do `OutdentInline`).
+            // Shift+Tab troca o modo nos agentes que o aceitam (`app.rs`, captura do `OutdentInline`).
             Need::ModeKey => s.open.is_some_and(|agent| agent != Agent::Other),
         }
     }
@@ -149,7 +150,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 78] = [
+pub const TIPS: [Tip; 80] = [
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
@@ -199,6 +200,7 @@ pub const TIPS: [Tip; 78] = [
     sighted(step("costs-week-renewal", anchors::COSTS_WEEK_RENEWAL, "tour_tip_costs_renewal_title", "tour_tip_costs_renewal_body")),
     sighted(step("costs-limit-compare", anchors::COSTS_LIMIT_COMPARE, "tour_tip_costs_limit_title", "tour_tip_costs_limit_body")),
     sighted(step("health-icon", anchors::HEALTH_ICON, "tour_tip_health_icon_title", "tour_tip_health_icon_body")),
+    sighted(step("account-order", anchors::ACCOUNT_ORDER, "tour_tip_account_order_title", "tour_tip_account_order_body")),
     sighted(step("health-machines", anchors::HEALTH_MACHINES, "tour_tip_health_machines_title", "tour_tip_health_machines_body")),
     sighted(step("status-tabs", anchors::STATUS_TABS, "tour_tip_status_tabs_title", "tour_tip_status_tabs_body")),
     sighted(step("company", anchors::COMPANY, "tour_tip_company_title", "tour_tip_company_body")),
@@ -228,6 +230,7 @@ pub const TIPS: [Tip; 78] = [
     sighted(step("topbar-bench", anchors::TOPBAR_BENCH, "tour_tip_topbar_bench_title", "tour_tip_topbar_bench_body")),
     sighted(step("topbar-night", anchors::TOPBAR_NIGHT, "tour_tip_topbar_night_title", "tour_tip_topbar_night_body")),
     sighted(step("coord-float", anchors::COORD_FLOAT, "tour_tip_coord_float_title", "tour_tip_coord_float_body")),
+    sighted(step("subagent-group", anchors::SUBAGENT_GROUP, "tour_tip_subagent_title", "tour_tip_subagent_body")),
 ];
 
 pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }
@@ -289,8 +292,8 @@ mod tests {
     }
 
     #[test]
-    fn mode_key_holds_on_the_four_agents_that_take_shift_tab() {
-        for (provider, holds) in [("claude", true), ("codex", true), ("antigravity", true), ("kimi", true), ("pi", false)] {
+    fn mode_key_holds_on_the_agents_that_take_shift_tab() {
+        for (provider, holds) in [("claude", true), ("codex", true), ("antigravity", true), ("kimi", true), ("opencode", true), ("pi", false)] {
             let s = Snapshot { open: Some(Agent::of(provider)), ..FULL };
             assert_eq!(ids(&plan(TourId::Conversation, &s)).contains(&PERMISSION), holds, "{provider}");
         }

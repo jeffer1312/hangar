@@ -7,7 +7,7 @@ use hangar_core::{
     account_env::{resolve_account_path, valid_omp_profile},
     fs::without_verbatim,
 };
-use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_row_priority};
+use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_row_priority, first_pinned, row_pin};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -70,14 +70,16 @@ pub trait OpenFacts {
     fn session_options(&self) -> Result<Option<SessionOptions>, String>;
     /// Contas Codex com login conectado.
     fn codex_logins(&self) -> Result<Vec<CodexLogin>, OpenError>;
-    /// Linhas de cota das contas Claude e Codex: do cache, ou depois de uma leitura curta da rede
+    /// Linhas de cota das contas Claude, Codex e Antigravity: do cache, ou depois de uma leitura curta da rede
     /// (`network`, prazo de 5 s; estourado, o que o cache tiver).
     fn quotas(&self, network: bool) -> Vec<Value>;
     /// `limit-spent.json`: pasta de conta Claude → prazo e momento do limite que ela bateu.
     fn spent_accounts(&self) -> SpentAccounts;
-    /// Contas desligadas da troca automática (`disabled_accounts` de `limit-switch.json`, `claude:<pasta>`):
+    /// Contas desligadas da troca automática (`disabled_accounts` de `limit-switch.json`, `<agente>:<pasta>`):
     /// a abertura também nunca as escolhe no lugar de outra. `None` = configuração ilegível.
     fn limit_switch_off(&self) -> Option<Vec<String>>;
+    /// A conta Antigravity da pasta respondeu que está sem login; login que não deu para conferir não conta.
+    fn antigravity_signed_out(&self, _dir: &str) -> bool { false }
     /// A abertura seguiu sem saber a cota da conta: vai ao log e ao diário, nunca à tela.
     fn quota_unknown(&self, name: &str, account: &str);
     /// A pasta com `~` expandido, se ela existe.
@@ -153,6 +155,15 @@ pub struct Resolved {
 static MODEL_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9._:~/\[\]-]{1,128}\z").unwrap());
 /// O id de modelo que pode ir à linha de comando: a regex e sem `-` na frente.
 pub fn valid_model(model: &str) -> bool { MODEL_OK.is_match(model) && !model.starts_with('-') }
+
+/// Modelo e variante do OpenCode têm o nome que o provedor ou a pessoa deu, e vão em JSON à API dele, nunca a um comando.
+fn opencode_name(name: &str) -> bool { !name.is_empty() && name.chars().count() <= 200 && !name.chars().any(char::is_control) }
+
+/// O modelo na forma que o agente aceita; o do OpenCode leva o provedor junto.
+pub fn valid_model_of(provider: AgentProvider, model: &str) -> bool {
+    if provider != AgentProvider::OpenCode { return valid_model(model); }
+    opencode_name(model) && model.split_once('/').is_some_and(|(owner, id)| !owner.is_empty() && !id.is_empty())
+}
 static CODEX_EFFORT_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[a-z]{2,32}\z").unwrap());
 const EFFORT_CLAUDE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_PI: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -325,7 +336,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
                 }
                 // A conta adicional do Antigravity já decide sem terminal: a superfície da criadora não conta.
                 let agy_extra = provider == AgentProvider::Antigravity && config_dir.is_some();
-                if headless.is_none() && !agy_extra && matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && !request.read_only {
+                if headless.is_none() && !agy_extra && matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode) && !request.read_only {
                     headless = Some(info.headless);
                 }
                 // O 1º recado de uma criadora em bypass para uma irmã em Manual fica retido no receptor.
@@ -355,13 +366,14 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     }
 
     // A padrão herdada é a mesma escolha de ninguém ter pedido conta: desconectada, troca igual.
+    let mut default_disconnected = false;
     let unchosen = codex_account.is_none() || (source == AccountSource::Inherited && codex_account.as_deref() == Some("default"));
     // As outras contas Codex são do dono: o convidado fica na padrão.
     if provider == AgentProvider::Codex && unchosen && !guest {
         let connected = facts.codex_logins()?;
         if let Some(first) = connected.first().filter(|_| !connected.iter().any(|login| login.is_default)) {
             codex_account = Some(first.id.clone());
-            warnings.push(format!("A conta Codex padrão não está conectada; a sessão usa a conta {}.", first.id));
+            default_disconnected = true;
         }
     }
 
@@ -380,13 +392,14 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     if quota_rule {
         let name = request.name.as_deref().unwrap_or_default();
         let current = if provider == AgentProvider::Codex { codex_account.as_deref().or(Some("default")) } else { config_dir.as_deref() };
-        // Conta Claude que ninguém escolheu (omitida ou herdada) vai para a de mais folga por hora até o reset; retomar fica na dona da conversa.
-        let rotate = provider == AgentProvider::Claude && !explicit && !request.resume_existing;
+        // Conta que ninguém escolheu (omitida ou herdada) segue a ordem do dono e, no Claude, a folga por hora até o reset;
+        // retomar fica na dona da conversa.
+        let rotate = !explicit && !request.resume_existing;
         let switch = match quota_check(provider, current, facts, reads, rotate) {
             QuotaCheck::Room => None,
             // Rotação é o comportamento normal, não falha: vai ao log, não aos avisos da tela.
             QuotaCheck::Sooner { current, best } => {
-                tracing::info!(session = name, from = %current.id, to = %best.id, "conta com mais folga por hora até o reset semanal escolhida");
+                tracing::info!(session = name, from = %current.id, to = %best.id, "outra conta tem a vez, pela ordem do dono ou pela folga por hora até o reset semanal");
                 Some((None, best))
             }
             QuotaCheck::Exhausted { current, .. } if request.force_account => {
@@ -423,11 +436,25 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         }
     }
 
+    // Depois da ordem do dono e da cota, para citar a conta em que a sessão de fato nasce.
+    if default_disconnected && let Some(account) = &codex_account {
+        warnings.push(format!("A conta Codex padrão não está conectada; a sessão usa a conta {account}."));
+    }
+
+    // No terminal do OpenCode quem está nele responde às permissões e roda comando: o convidado que pede aprovação fica no chat.
+    if provider == AgentProvider::OpenCode && asks_approval { headless = Some(true); }
     // A conta adicional do Antigravity só existe sem terminal: escolher a conta já decide a superfície.
     let headless = headless.unwrap_or_else(|| {
         !request.read_only && ((provider == AgentProvider::Antigravity && config_dir.is_some())
-            || (matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && facts.defaults().headless))
+            || (matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode) && facts.defaults().headless))
     });
+    // Com terminal o `agy` só abre a conta padrão: a ordem do dono vale na sessão que já nasce sem ele.
+    if provider == AgentProvider::Antigravity && headless && !guest && !explicit_account && !request.resume_existing
+        && let Some(first) = pinned_antigravity(facts) && first != config_dir
+    {
+        config_dir = first;
+        source = AccountSource::Quota;
+    }
     // Pedido explícito de `manual` no Antigravity com terminal: ele abriria em `auto`, que roda comando sem perguntar.
     if asked_manual && !headless {
         return Err(OpenError::new(409, "erro_permissao_manual_sem_terminal",
@@ -460,6 +487,8 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         // Sem escolha, o `agy` abre no modo padrão dele. Com terminal não há como abrir no modo que pergunta
         // (`--mode` só aceita accept-edits, auto e plan): um `manual` salvo como padrão não vale ali.
         AgentProvider::Kimi => permission.as_deref().and_then(PermissionMode::kimi),
+        // Sem escolha valem as regras da configuração do próprio OpenCode.
+        AgentProvider::OpenCode => permission.as_deref().and_then(PermissionMode::opencode).or(guest_mode),
         // O `manual` salvo que não vale com terminal cai no mesmo padrão que a tela mostra (`account_permission`).
         AgentProvider::Antigravity => permission.as_deref().and_then(PermissionMode::antigravity)
             .filter(|mode| headless || *mode != PermissionMode::Manual)
@@ -489,6 +518,8 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     };
     let account = match (provider, engine) {
         (AgentProvider::Antigravity, _) => Account::Antigravity { gemini_home: config_dir.clone() },
+        // Provedores e chaves são os que o próprio OpenCode tem.
+        (AgentProvider::OpenCode, _) => Account::Default,
         (AgentProvider::Codex, _) => Account::Codex { account_id: codex_account.unwrap_or_else(|| "default".into()) },
         (_, Some(engine)) => Account::Engine {
             name: engine.into(), account: request.engine_account.clone(), binding: engine_binding, config_dir: config_dir.clone(), context_window,
@@ -617,7 +648,8 @@ struct QuotaAccount {
 
 #[derive(Debug)]
 enum QuotaCheck { Room, Unknown { current: QuotaAccount, best: Option<QuotaAccount> }, Exhausted { current: QuotaAccount, best: Option<QuotaAccount> },
-    /// Abaixo do limite, mas outra tem mais folga por hora até o reset: só para a conta que ninguém escolheu.
+    /// Abaixo do limite, mas outra vem antes na ordem do dono ou tem mais folga por hora até o reset: só para a conta
+    /// que ninguém escolheu.
     Sooner { current: QuotaAccount, best: QuotaAccount } }
 
 /// Uso conhecido: a janela mais cheia da leitura (a guardada de antes do token vencer também vale) e
@@ -648,7 +680,7 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
             let usage = quota_usage(row, None, now);
             Some(QuotaAccount { id: row.and_then(|r| r["id"].as_str()).map_or_else(|| format!("codex:{home}"), str::to_owned),
                 label: label(row, id), usage, read: read(row), active: false,
-                choice: id.to_owned(), priority: usage.map(Priority::from_usage) })
+                choice: id.to_owned(), priority: usage.map(|usage| Priority::from_usage(usage).pinned_at(row.and_then(row_pin))) })
         };
         let others = facts.codex_logins().unwrap_or_default().iter().filter(|login| login.id != current)
             .filter_map(|login| account(&login.id)).collect();
@@ -683,23 +715,25 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
 /// `cotas.conta_com_cota`: a conta a 95% ou mais (ou de cota desconhecida) e a de maior `Priority` que a
 /// substitui (a ativa no empate), desde que tenha mais folga que ela, mesmo acima dos 95%; no lugar
 /// da desconhecida, só uma abaixo dos 95%. Com `rotate`, a conta abaixo dos 95% também cede a vez à
-/// de prioridade maior, também abaixo deles.
+/// de prioridade maior, também abaixo deles; a do Codex, só a uma da ordem do dono.
 fn quota_verdict(provider: AgentProvider, current: Option<&str>, rows: &[Value],
                  spent: &SpentAccounts, off: &[String], facts: &dyn OpenFacts, rotate: bool) -> QuotaCheck {
-    let Some((current, others)) = quota_accounts(provider, current, rows, spent, facts) else { return QuotaCheck::Room };
+    let Some((mut current, others)) = quota_accounts(provider, current, rows, spent, facts) else { return QuotaCheck::Room };
+    // Desligada da troca automática, a atual perde o lugar na ordem: ele não segura a sessão nela.
+    if switched_off(off, &current.id) { current.priority = current.priority.map(|priority| priority.pinned_at(None)); }
     let below = current.usage.is_some_and(|usage| usage < QUOTA_LIMIT);
     if below && !rotate {
         return QuotaCheck::Room;
     }
     // Conta no limite (100% ou `limit-spent`) nunca é destino; com a atual desconhecida, só abaixo dos 95%.
     let ceiling = if below { QUOTA_LIMIT } else { current.usage.map_or(QUOTA_LIMIT, |usage| usage.min(100.0)) };
-    let switched_off = |a: &QuotaAccount| off.iter().filter_map(|id| id.strip_prefix("claude:")).any(|dir| same_dir(dir, &a.choice));
-    let best = others.into_iter().filter(|a| a.read && a.id != current.id && !switched_off(a))
+    let best = others.into_iter().filter(|a| a.read && a.id != current.id && !switched_off(off, &a.id))
         .filter_map(|a| Some((a.usage?, a.priority?, a)))
         .filter(|(other, _, _)| *other < ceiling)
         .reduce(|best, next| if (next.1, next.2.active) > (best.1, best.2.active) { next } else { best });
     if below {
-        return match best.filter(|(_, priority, _)| Some(*priority) > current.priority) {
+        return match best.filter(|(_, priority, _)| Some(*priority) > current.priority
+            && (provider == AgentProvider::Claude || priority.is_pinned())) {
             Some((_, _, best)) => QuotaCheck::Sooner { current, best },
             None => QuotaCheck::Room,
         };
@@ -708,9 +742,25 @@ fn quota_verdict(provider: AgentProvider, current: Option<&str>, rows: &[Value],
     if current.usage.is_none() { QuotaCheck::Unknown { current, best } } else { QuotaCheck::Exhausted { current, best } }
 }
 
+/// A conta `id` (`<agente>:<pasta>`) está entre as desligadas da troca automática.
+fn switched_off(off: &[String], id: &str) -> bool {
+    id.split_once(':').is_some_and(|(kind, dir)| off.iter().filter_map(|id| id.split_once(':'))
+        .any(|(off_kind, off_dir)| off_kind == kind && same_dir(off_dir, dir)))
+}
+
+/// A primeira conta Antigravity da ordem do dono com cota lida e abaixo do limite, no valor do `config_dir`
+/// (`Some(None)` = a padrão); `None` = nenhuma posicionada pode receber a sessão.
+fn pinned_antigravity(facts: &dyn OpenFacts) -> Option<Option<String>> {
+    let (rows, off) = (facts.quotas(false), facts.limit_switch_off()?);
+    let dir = first_pinned(&rows, "antigravity", facts.now(), |id| switched_off(&off, id)
+        || id.strip_prefix("antigravity:").is_some_and(|dir| facts.antigravity_signed_out(dir)))?.strip_prefix("antigravity:")?;
+    Some(hangar_antigravity::paths::is_account_dir(std::path::Path::new(dir)).then(|| dir.to_owned()))
+}
+
 /// A regra pelo cache; sem cota conhecida da conta, uma leitura curta da rede antes de desistir.
 fn quota_check(provider: AgentProvider, current: Option<&str>, facts: &dyn OpenFacts, reads: &QuotaReads, rotate: bool) -> QuotaCheck {
-    let (spent, off) = if provider == AgentProvider::Claude { (facts.spent_accounts(), facts.limit_switch_off()) } else { (Default::default(), Some(Vec::new())) };
+    let spent = if provider == AgentProvider::Claude { facts.spent_accounts() } else { Default::default() };
+    let off = facts.limit_switch_off();
     // Sem saber quais contas o dono desligou, a conta que ninguém escolheu não gira.
     let rotate = rotate && off.is_some();
     let off = off.unwrap_or_default();
@@ -823,7 +873,7 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
         }
     }
     // O Codex sem terminal aceita o modo dele (vira sandbox e aprovação).
-    if permission.is_some() && !claude && !(provider == AgentProvider::Codex && headless) && provider != AgentProvider::Antigravity && provider != AgentProvider::Kimi {
+    if permission.is_some() && !claude && !(provider == AgentProvider::Codex && headless) && !matches!(provider, AgentProvider::Antigravity | AgentProvider::Kimi | AgentProvider::OpenCode) {
         return Err(OpenError::new(409, "erro_permissao_so_claude", "modo de permissao so vale para claude"));
     }
     if request.code_mode == Some(true) && !claude {
@@ -880,7 +930,7 @@ fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headles
         Some("code_mode")
     } else if request.jev == Some(true) {
         Some("jev")
-    } else if request.link == Some(true) {
+    } else if request.link == Some(true) || request.subagent {
         Some("link")
     } else {
         None
@@ -921,8 +971,11 @@ fn codex_fits(request: &SessionOpenRequest, account: &str, facts: &dyn OpenFacts
 pub fn check_effort(provider: AgentProvider, effort: &str) -> Result<(), OpenError> {
     let levels: &[&str] = match provider {
         AgentProvider::Codex if CODEX_EFFORT_OK.is_match(effort) => return Ok(()),
+        AgentProvider::OpenCode if opencode_name(effort) => return Ok(()),
         AgentProvider::Codex => return Err(OpenError::plain(400,
             "effort: use letras minúsculas (2 a 32) — os níveis do Codex variam por modelo e vêm do provedor")),
+        AgentProvider::OpenCode => return Err(OpenError::plain(400,
+            "effort: até 200 caracteres; as variantes do OpenCode variam por modelo e vêm do provedor")),
         AgentProvider::Claude => &EFFORT_CLAUDE,
         AgentProvider::Pi | AgentProvider::Omp => &EFFORT_PI,
         // `agy --effort` aceita os mesmos níveis do Claude.
@@ -940,16 +993,22 @@ pub fn check_effort(provider: AgentProvider, effort: &str) -> Result<(), OpenErr
 
 /// `model_args.validar`: a regex é a barreira do shell, e cada binário tem a própria flag de esforço.
 fn validate_choice(provider: AgentProvider, model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> Result<(), OpenError> {
-    if let Some(model) = model && (!MODEL_OK.is_match(model) || model.starts_with('-')) {
+    if provider != AgentProvider::OpenCode && model.is_some_and(|model| !valid_model(model)) {
         return Err(OpenError::plain(400, "model: use letras, números e . _ : / - ~ [ ] (até 128 caracteres, sem começar com -)"));
     }
     if let Some(effort) = effort {
         check_effort(provider, effort)?;
     }
+    // Fora desta forma a conversa abriria no modelo padrão, sem avisar.
+    if provider == AgentProvider::OpenCode && (model.is_some() || effort.is_some()) && !model.is_some_and(|model| valid_model_of(provider, model)) {
+        return Err(OpenError::new(400, "opencode_model_invalid", "model: no OpenCode use provedor/modelo; o esforço exige o modelo junto"));
+    }
     let (known, modes): (fn(&str) -> Option<PermissionMode>, &[PermissionMode]) = if provider == AgentProvider::Antigravity {
         (PermissionMode::antigravity, &PermissionMode::ANTIGRAVITY)
     } else if provider == AgentProvider::Kimi {
         (PermissionMode::kimi, &[PermissionMode::Yolo, PermissionMode::Auto])
+    } else if provider == AgentProvider::OpenCode {
+        (PermissionMode::opencode, &PermissionMode::OPENCODE)
     } else {
         (PermissionMode::claude, &PermissionMode::CLAUDE)
     };
@@ -976,13 +1035,17 @@ fn validate_name(raw: &str, provider: AgentProvider, headless: bool, request: &S
         return Err(OpenError::new(409, "session_transfer_busy", "A sessão está trocando de agente; tente novamente quando terminar."));
     }
     if headless {
-        if !matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) {
-            return Err(conflict("sessao sem terminal so vale para provider claude, codex ou antigravity").because("headless_provider_unsupported"));
+        if !matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode) {
+            return Err(conflict("sessao sem terminal so vale para provider claude, codex, antigravity ou opencode").because("headless_provider_unsupported"));
         }
         // O prompt inicial é entregue em todo provedor; só leitura continua exigindo terminal.
         if request.read_only {
             return Err(conflict("sessao sem terminal nao aceita read_only").because("headless_read_only"));
         }
+    }
+    // As ferramentas rodam no serviço do OpenCode, fora do envelope que protege a pasta.
+    if provider == AgentProvider::OpenCode && request.read_only {
+        return Err(conflict("sessao do opencode nao aceita read_only").because("headless_read_only"));
     }
     if provider == AgentProvider::Omp && let Some(profile) = request.omp_profile.as_deref().filter(|p| !p.is_empty()) {
         // A mesma regra do omp: o valor vai para o ambiente do pane como `OMP_PROFILE`.

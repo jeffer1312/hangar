@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
+import type { AccessibilityActionEvent } from 'react-native';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +15,7 @@ const calls = vi.hoisted(() => ({
   terms: null as null | { onDone: () => void; onSignIn: () => void; onOpenTerminal: () => void; onClose: () => void },
   createSession: vi.fn(),
   abandonAgy: vi.fn(),
+  saveOrder: vi.fn(),
 }));
 
 const server = { id: 'server-b', label: 'Servidor B', baseUrl: 'https://b.local', token: 'token-b' };
@@ -29,6 +31,7 @@ vi.mock('@hangar/core', async (original) => ({
   getEnginesForServer: calls.engines,
   getAntigravityAccountsForServer: calls.agy,
   createSessionForServer: calls.createSession,
+  saveAccountOrderForServer: calls.saveOrder,
 }));
 const stored = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../stores/prefs', () => ({ prefs: {
@@ -36,6 +39,11 @@ vi.mock('../../stores/prefs', () => ({ prefs: {
 } }));
 vi.mock('expo-linking', () => ({ openURL: vi.fn() }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+// O menu nativo não carrega no teste: as opções viram botões.
+vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ actions, onPressAction, children }: {
+  actions: { id: string; title: string; attributes?: { disabled?: boolean } }[]; onPressAction: (event: { nativeEvent: { event: string } }) => void; children: ReactNode }) =>
+  createElement('div', null, children, ...actions.map((a) => createElement('button', { key: a.id, 'aria-label': a.title, disabled: a.attributes?.disabled,
+    onClick: () => onPressAction({ nativeEvent: { event: a.id } }) }))) }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 // A folha da etiqueta puxa o teclado e a área segura nativos, que não carregam no teste.
 vi.mock('../machines/parts', () => ({ MachineSheet: () => null, Notice: () => null }));
@@ -112,6 +120,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async original => ({
 
 import { motivoLoginIndisponivel, type Credencial } from '@hangar/core';
 import Contas from '../../../app/config/contas';
+import { AccountOrderMenu, type AccountOrderPress } from '../accounts/AccountOrder';
 import { keptGet, keptKey, keptSet, serverScope } from './keptState';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -129,6 +138,7 @@ describe('contas Codex', () => {
     calls.terms = null;
     calls.createSession.mockReset();
     calls.abandonAgy.mockReset();
+    calls.saveOrder.mockReset();
     calls.list.mockResolvedValue([
       { id: 'default', credential_id: 'codex:/default', name: 'Padrão', home: '/default', is_default: true, auth: { method: 'oauth', status: 'connected', email: 'a@example.com', plan: 'Plus' }, sync: { status: 'ready', trust_pending: false, issues: [] } },
       { id: 'work', credential_id: 'codex:/work', name: 'Trabalho', home: '/work', is_default: false, auth: { method: 'oauth', status: 'disconnected', email: null, plan: null }, sync: { status: 'ready', trust_pending: false, issues: [] } },
@@ -260,6 +270,63 @@ describe('contas Codex', () => {
     root.unmount();
   });
 
+  it('o menu da conta grava a ordem do agente dela e o número aparece; a falha fica na tela', async () => {
+    const claude = (id: string, nome: string) => ({ id, tipo: 'claude', auth_method: 'oauth', nome, nome_natural: nome, ativa: false, usos: [],
+      login: { estado: 'ok', loggedIn: true, email: null, plano: 'max' } });
+    calls.credentials.mockResolvedValue([claude('claude:/a', 'Bravo'), claude('claude:/b', 'Alfa')]);
+    calls.list.mockResolvedValue([]);
+    calls.saveOrder.mockResolvedValueOnce(['claude:/b']).mockRejectedValueOnce(new Error('sem resposta'));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(Contas)));
+    await act(async () => Promise.resolve());
+    const first = () => [...container.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === m.native_usage_card_order_first());
+    expect(first()).toHaveLength(2);
+    await act(async () => first()[1].click());
+    expect(calls.saveOrder).toHaveBeenLastCalledWith(server, 'claude', ['claude:/b']);
+    expect(container.querySelector(`[aria-label="${m.mobile_account_order_place({ n: 1 })}"]`)?.textContent).toBe('1');
+    await act(async () => first()[0].click());
+    expect(calls.saveOrder).toHaveBeenLastCalledWith(server, 'claude', ['claude:/a', 'claude:/b']);
+    expect(container.textContent).toContain(m.native_usage_card_order_failed({ reason: 'sem resposta' }));
+    calls.saveOrder.mockClear();
+    calls.saveOrder.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => first()[0].click());
+    await act(async () => first()[0].click());
+    expect(calls.saveOrder).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(m.native_usage_card_order_failed({ reason: m.mobile_account_order_saving() }));
+    root.unmount();
+  });
+  it('a leitura pedida antes de gravar a ordem não desfaz o número da conta', async () => {
+    const claude = (id: string, nome: string) => ({ id, tipo: 'claude', auth_method: 'oauth', nome, nome_natural: nome, ativa: false, usos: [],
+      login: { estado: 'ok', loggedIn: true, email: null, plano: 'max' } });
+    const before = [claude('claude:/a', 'Bravo'), claude('claude:/b', 'Alfa')];
+    let answer: (rows: unknown) => void = () => {};
+    calls.credentials.mockResolvedValueOnce(before).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    calls.list.mockResolvedValue([]);
+    calls.saveOrder.mockResolvedValueOnce(['claude:/b']);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(Contas)));
+    await act(async () => Promise.resolve());
+    const buttons = () => [...container.querySelectorAll('button')];
+    await act(async () => buttons().find((b) => b.textContent === 'Atualizar')!.click());
+    await act(async () => buttons().filter((b) => b.getAttribute('aria-label') === m.native_usage_card_order_first())[1].click());
+    await act(async () => answer(before));
+    expect(calls.credentials).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(`[aria-label="${m.mobile_account_order_place({ n: 1 })}"]`)?.textContent).toBe('1');
+    root.unmount();
+  });
+  it('o leitor de tela recebe só as opções que mudam a ordem, e a escolhida grava', async () => {
+    const save = vi.fn();
+    let press: AccountOrderPress = {};
+    const root = createRoot(document.createElement('div'));
+    await act(async () => root.render(createElement(AccountOrderMenu, { order: ['claude:/a', 'claude:/b'], id: 'claude:/b', title: 'Alfa', onSave: save,
+      children: (given: AccountOrderPress) => { press = given; return createElement('div'); } })));
+    expect(press.accessibilityActions?.map((action) => action.name)).toEqual(['first', 'up', 'remove']);
+    press.onAccessibilityAction?.({ nativeEvent: { actionName: 'remove' } } as AccessibilityActionEvent);
+    expect(save).toHaveBeenCalledWith(['claude:/a']);
+    root.unmount();
+  });
   it('filtra por agente, busca por email e guarda a ordem escolhida', async () => {
     stored.clear();
     calls.credentials.mockResolvedValue([

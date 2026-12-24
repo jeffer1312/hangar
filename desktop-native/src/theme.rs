@@ -908,6 +908,8 @@ pub fn provider(name: &str) -> (Hsla, &'static str) {
         "pi" => (rgb(0x8b5cf6).into(), "π"),
         "omp" => (rgb(0xf59e0b).into(), "Ω"),
         "antigravity" => (rgb(0x6ea8ff).into(), "A"),
+        // Marca monocromática: clara no escuro, escura no claro.
+        "opencode" => (rgb(if colors().dark { 0xd4d4d8 } else { 0x3f3f46 }).into(), "O"),
         // Sem marca de modelo: o orquestrador é código.
         "orq" => (muted(), "◇"),
         _ => (muted(), "?"),

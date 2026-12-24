@@ -6,6 +6,7 @@ export type AuthMethod = 'oauth' | 'api_key' | 'none' | 'unknown';
 
 export function defaultCodexAccount(accounts: CodexAccount[], remembered?: string): CodexAccount | undefined {
   return accounts.find((account) => account.id === remembered && account.auth.status === 'connected')
+    ?? accounts.find((account) => account.suggested && account.auth.status === 'connected')
     ?? accounts.find((account) => account.is_default && account.auth.status === 'connected')
     ?? accounts.find((account) => account.auth.status === 'connected')
     ?? accounts.find((account) => account.is_default) ?? accounts[0];
@@ -17,6 +18,8 @@ export interface CodexAccount {
   name: string;
   home: string;
   is_default: boolean;
+  /** A primeira da ordem do dono com folga: a que abre sem escolha. */
+  suggested?: boolean;
   auth: { method: AuthMethod; status: 'connected' | 'disconnected' | 'unavailable'; email: string | null; plan: string | null;
     /** `cli_missing` = o Codex não está instalado no servidor: não há login possível. */
     reason?: 'cli_missing' | null };
@@ -53,6 +56,8 @@ export interface AntigravityAccount {
   termos_aceitos: boolean;
   /** Há um agy aberto nesta conta: a pasta não pode ser apagada. */
   em_uso: boolean;
+  /** A primeira da ordem do dono com folga: a que abre sem escolha, sem terminal. */
+  suggested?: boolean;
 }
 export interface AntigravityAccounts {
   instalado: boolean;
@@ -113,6 +118,41 @@ export interface Credencial {
   cookie_definido?: boolean;
   /** false = chave do próprio agente (o `apikey` do Kimi): o app lista, mas não apaga. */
   gerenciada?: boolean;
+  /** Lugar na ordem das contas escolhida pelo dono (1 = primeira). */
+  pin?: number | null;
+}
+
+/** Agentes cujas contas o dono ordena. */
+export type AccountOrderProvider = 'claude' | 'codex' | 'antigravity';
+
+/** As contas do agente com lugar na ordem do dono, da primeira à última. */
+export function orderedAccounts(credentials: Credencial[], provider: AccountOrderProvider): string[] {
+  return credentials.filter((c) => c.tipo === provider && c.pin != null).sort((a, b) => a.pin! - b.pin!).map((c) => c.id);
+}
+
+export type AccountOrderMove = 'first' | 'up' | 'down' | 'remove';
+
+/** A ordem depois de cada opção do menu da conta; `null` na opção que nada mudaria. Subir e descer só valem para
+ *  quem já tem lugar. */
+export function accountOrderMoves(order: string[], id: string): Record<AccountOrderMove, string[] | null> {
+  const at = order.indexOf(id);
+  const rest = order.filter((other) => other !== id);
+  const to = (n: number) => [...rest.slice(0, n), id, ...rest.slice(n)];
+  return {
+    first: at === 0 ? null : to(0),
+    up: at > 0 ? to(at - 1) : null,
+    down: at >= 0 && at < order.length - 1 ? to(at + 1) : null,
+    remove: at >= 0 ? rest : null,
+  };
+}
+
+/** As credenciais com o lugar de cada conta do agente na ordem gravada. */
+export function withAccountOrder(credentials: Credencial[], provider: AccountOrderProvider, order: string[]): Credencial[] {
+  return credentials.map((c) => {
+    if (c.tipo !== provider) return c;
+    const at = order.indexOf(c.id);
+    return { ...c, pin: at < 0 ? null : at + 1 };
+  });
 }
 
 export function credentialAuth(c: Credencial): AuthMethod {

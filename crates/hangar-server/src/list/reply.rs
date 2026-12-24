@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use hangar_api::chat::{ChatEvent, ChatKind};
-use hangar_api::lettered::awaits_reply;
+use hangar_api::lettered::{self, awaits_reply};
 use hangar_api::session::SessionRow;
 use regex::Regex;
 
@@ -95,6 +95,7 @@ struct Cached {
     at: Option<f64>,
     activity: Option<f64>,
     awaits: bool,
+    lettered: bool,
 }
 
 /// Por sessão, a resposta lida para (transcript, mtime, provider): a lista roda a cada 2 s e o
@@ -119,6 +120,7 @@ impl ReplyCache {
             row.last_reply = None;
             row.last_reply_at = None;
             row.awaiting_reply = false;
+            row.lettered_options = false;
             let Some(jsonl) = row.jsonl.clone().filter(|j| !j.is_empty() && row.state == "idle") else {
                 continue;
             };
@@ -136,23 +138,25 @@ impl ReplyCache {
                 let activity = last_event_at(&events);
                 // Pedido do dono depois da resposta: as letras dela já tiveram resposta (ou deram lugar a outro pedido).
                 let answered = found.is_some_and(|i| events[i + 1..end].iter().any(|(_, ev)| ev.kind == ChatKind::UserMsg));
-                let (text, at, awaits) = match found.map(|i| events.swap_remove(i).1) {
+                let (text, at, awaits, lettered) = match found.map(|i| events.swap_remove(i).1) {
                     // As letras se leem no texto cru: `plain_text` tira a marcação que as distingue de uma frase.
                     Some(ev) => (
                         ev.text.as_deref().map(|t| plain_text(t).chars().take(MAX_CHARS).collect()),
                         ev.ts.filter(|&ts| ts != 0.0).or(row.last_activity),
                         !answered && ev.text.as_deref().is_some_and(|t| !hangar_delegation::coord_marker::is_coord_only_reply(t) && awaits_reply(t)),
+                        !answered && ev.text.as_deref().is_some_and(|t| !lettered::parse(t).is_empty()),
                     ),
-                    None => (None, None, false),
+                    None => (None, None, false, false),
                 };
                 let entry =
-                    Cached { jsonl, mtime: row.last_activity, provider: row.provider.clone(), text, at, activity, awaits };
+                    Cached { jsonl, mtime: row.last_activity, provider: row.provider.clone(), text, at, activity, awaits, lettered };
                 self.0.insert(row.name.clone(), entry);
             }
             let Some(cached) = self.0.get(&row.name) else { continue };
             row.last_reply = cached.text.clone();
             row.last_reply_at = cached.at;
             row.awaiting_reply = cached.awaits;
+            row.lettered_options = cached.lettered;
             // O mtime do transcript anda sem conversa nenhuma (o Claude toca o arquivo parado), e o prazo de ocultar e adormecer nunca venceria.
             if let Some(at) = cached.activity { row.last_activity = Some(at); }
         }

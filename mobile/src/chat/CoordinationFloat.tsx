@@ -6,11 +6,14 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   buildCoordinationFeed,
+  isFallenSession,
   isInternalCoordReply,
   isUpdateCoordReply,
   linkedChildrenForParent,
+  needsCoordPrefixBuffer,
   stripInternalCoordPrefix,
   stripUpdateCoordPrefix,
+  SUBAGENT_CHANNEL,
   waitsForUser,
   type AggSession,
   type ChatEvent,
@@ -47,16 +50,67 @@ function updateChipLabel(ts: number | null | undefined, body: string, ordinal: n
 function noticeSource(from: string): string {
   if (from.startsWith('plugin ')) return m.coord_panel_notice_plugin({ name: from.slice(7) });
   if (from.startsWith('vigia ')) return m.coord_panel_notice_watch({ name: from.slice(6) });
+  if (from.startsWith(`${SUBAGENT_CHANNEL} `)) return m.coord_panel_notice_subagent({ name: from.slice(SUBAGENT_CHANNEL.length + 1) });
   return `Hangar · ${from}`;
 }
 
+// Encerrada não pede nada: só a que caiu ou parou com problema conta como erro.
+const isOpen = (row: AggSession | undefined): row is AggSession => !!row && row.state !== 'dead';
+const hasFailed = (row: AggSession) => isFallenSession(row) || (isOpen(row) && Boolean(row.problema));
+const isAsking = (row: AggSession) => isOpen(row) && waitsForUser(row);
+
 function childStateLabel(live: AggSession | undefined): string {
-  if (!live || live.state === 'dead') return m.coord_panel_state_closed();
-  if (live.problema) return m.coord_panel_state_error();
+  if (live && hasFailed(live)) return m.coord_panel_state_error();
+  if (!isOpen(live)) return m.coord_panel_state_closed();
   if (waitsForUser(live)) return m.coord_panel_state_question();
   if (live.state === 'idle') return m.coord_panel_state_ready();
   return m.coord_panel_state_working();
 }
+
+// A troca de nome feita no app não deixa rastro na conversa do pai: quem diz que é a mesma filha é a conversa dela.
+// ponytail: só em memória; a troca feita com o app fechado continua em duas abas.
+const lastNames = new Map<string, string>();
+const renamedByParent = new Map<string, ReadonlyMap<string, string>>();
+const NO_RENAMES: ReadonlyMap<string, string> = new Map();
+
+function trackRenames(parent: string, children: readonly { displayName: string; row: AggSession }[]): ReadonlyMap<string, string> {
+  for (const { displayName, row } of children) {
+    if (!row.jsonl) continue;
+    const key = `${row.serverId}::${row.jsonl}`;
+    const before = lastNames.get(key);
+    lastNames.set(key, displayName);
+    if (!before || before === displayName) continue;
+    const next = new Map<string, string>(renamedByParent.get(parent)).set(before, displayName);
+    next.delete(displayName);
+    renamedByParent.set(parent, next);
+  }
+  return renamedByParent.get(parent) ?? NO_RENAMES;
+}
+
+const FEED_LINES = 10;
+
+// Estimativa pela largura: o aviso de linhas do sistema não conta as cortadas nas duas plataformas.
+function feedLines(text: string, width: number): number {
+  const perLine = Math.max(20, Math.floor((width - 80) / 6.5));
+  return text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / perLine)), 0);
+}
+
+/** Texto do feed: o longo começa cortado, e só ele ganha o "Ver mais". */
+const FeedText = memo(function FeedText({ text, color, whole, width }: { text: string; color: string; whole: boolean; width: number }) {
+  const { theme } = useUnistyles();
+  const [expanded, setExpanded] = useState(false);
+  const long = !whole && feedLines(text, width) > FEED_LINES;
+  return (
+    <>
+      <Text style={[styles.entryText, { color }]} numberOfLines={long && !expanded ? FEED_LINES : undefined}>{text}</Text>
+      {long ? (
+        <Pressable onPress={() => setExpanded((v) => !v)} style={styles.feedMore} accessibilityRole="button" accessibilityState={{ expanded }}>
+          <Text style={[styles.openSessionText, { color: theme.tokens.accent.base }]}>{expanded ? m.coord_feed_less() : m.coord_feed_more()}</Text>
+        </Pressable>
+      ) : null}
+    </>
+  );
+});
 
 /**
  * Pílula flutuante discreta no canto inferior esquerdo + folha inferior com abas
@@ -68,6 +122,8 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   sessionName,
   events,
   preview,
+  running,
+  automaticTurn,
   bottomInset,
   onHeight,
   hasRightFloating = false,
@@ -76,6 +132,9 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   sessionName: string;
   events: readonly ChatEvent[];
   preview?: string;
+  running: boolean;
+  /** O turno em curso foi aberto por aviso automático: a prévia dele aparece aqui, e não na conversa. */
+  automaticTurn: boolean;
   bottomInset: number;
   /** Altura da pílula: a lista reserva o espaço dela no fim, para não cobrir a última linha. */
   onHeight: (height: number) => void;
@@ -120,18 +179,21 @@ export const CoordinationFloat = memo(function CoordinationFloat({
     () => new Set(liveNamesKey ? liveNamesKey.split('\0') : []),
     [liveNamesKey],
   );
+  const renamed = useMemo(() => trackRenames(sessionKey, liveChildren), [sessionKey, liveChildren]);
   const { items, updates, hiddenCount, directCount, noticeCount } = useMemo(
-    () => buildCoordinationFeed(events, knownSet),
-    [events, knownSet],
+    () => buildCoordinationFeed(events, knownSet, showAll ? undefined : running, renamed),
+    [events, knownSet, showAll, running, renamed],
   );
+  const openNamesKey = liveChildren.filter((c) => isOpen(c.row)).map((c) => c.displayName).join('\0');
 
   const childNames = useMemo(() => {
     const names = new Set<string>(liveNamesKey ? liveNamesKey.split('\0') : []);
     for (const item of items) {
       if (item.child) names.add(item.child);
     }
-    return [...names].sort((a, b) => a.localeCompare(b));
-  }, [liveNamesKey, items]);
+    const openNames = new Set(openNamesKey.split('\0'));
+    return [...names].sort((a, b) => Number(openNames.has(b)) - Number(openNames.has(a)) || a.localeCompare(b));
+  }, [liveNamesKey, openNamesKey, items]);
 
   const streamingUpdateLive = Boolean(preview && isUpdateCoordReply(preview));
   const visible = liveChildren.length > 0 || items.length > 0 || updates.length > 0 || streamingUpdateLive;
@@ -140,11 +202,11 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   if (!visible) return null;
 
   const liveByName = new Map(liveChildren.map((c) => [c.displayName, c.row]));
-  const liveActive = liveChildren.filter((c) => c.row.state !== 'dead');
-  const errorChild = liveChildren.find((c) => c.row.state === 'dead' || Boolean(c.row.problema));
-  const errorCount = liveChildren.filter((c) => c.row.state === 'dead' || Boolean(c.row.problema)).length;
-  const questionChild = liveChildren.find((c) => waitsForUser(c.row));
-  const questionCount = liveChildren.filter((c) => waitsForUser(c.row)).length;
+  const liveActive = liveChildren.filter((c) => isOpen(c.row));
+  const errorChild = liveChildren.find((c) => hasFailed(c.row));
+  const errorCount = liveChildren.filter((c) => hasFailed(c.row)).length;
+  const questionChild = liveChildren.find((c) => isAsking(c.row));
+  const questionCount = liveChildren.filter((c) => isAsking(c.row)).length;
   const workingChildren = liveChildren.filter((c) => c.row.state === 'working');
   const alertTarget = errorChild?.displayName ?? questionChild?.displayName ?? null;
 
@@ -211,7 +273,8 @@ export const CoordinationFloat = memo(function CoordinationFloat({
         ? items
         : [];
   const selectedLive = activeTab.kind === 'child' ? liveByName.get(activeTab.name) : undefined;
-  const streamingInternal = activeTab.kind === 'all' && Boolean(preview && isInternalCoordReply(preview));
+  const streamingInternal = activeTab.kind === 'all' && Boolean(preview
+    && (isInternalCoordReply(preview) || (automaticTurn && !isUpdateCoordReply(preview) && !needsCoordPrefixBuffer(preview))));
   const streamingUpdate = activeTab.kind === 'updates' && streamingUpdateLive;
 
   const subTarget = selectedLive ?? (activeTab.kind === 'all' ? (errorChild?.row ?? questionChild?.row) : undefined);
@@ -219,10 +282,10 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   let subText = '';
   if (activeTab.kind === 'child') {
     subText = childStateLabel(selectedLive);
-    subDotColor = !selectedLive || selectedLive.state === 'dead'
-      ? theme.tokens.text.muted
-      : selectedLive.problema
-        ? theme.tokens.status.error
+    subDotColor = selectedLive && hasFailed(selectedLive)
+      ? theme.tokens.status.error
+      : !isOpen(selectedLive)
+        ? theme.tokens.text.muted
         : waitsForUser(selectedLive)
           ? theme.tokens.status.warning
           : selectedLive.state === 'idle'
@@ -234,12 +297,12 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   } else if (activeTab.kind === 'notices') {
     subText = m.coord_panel_status_notices();
     subDotColor = theme.tokens.accent.base;
-  } else if (liveActive.length === 0) {
-    subText = m.coord_panel_status_closed_all();
-    subDotColor = theme.tokens.text.muted;
   } else if (errorChild) {
     subText = m.coord_panel_status_child_error({ name: errorChild.displayName });
     subDotColor = theme.tokens.status.error;
+  } else if (liveActive.length === 0) {
+    subText = m.coord_panel_status_closed_all();
+    subDotColor = theme.tokens.text.muted;
   } else if (questionChild) {
     subText = m.coord_panel_status_child_question({ name: questionChild.displayName });
     subDotColor = theme.tokens.status.warning;
@@ -611,24 +674,27 @@ export const CoordinationFloat = memo(function CoordinationFloat({
                     const isNote = item.kind === 'internal' || isNotice;
                     const isDirect = item.kind === 'direct_from_child';
                     const isReturn = item.kind === 'from_child';
+                    // A filha que fechou, ou que já voltou ao trabalho, não espera mais ninguém.
+                    const child = item.child ? liveByName.get(item.child) : undefined;
+                    const alert = isOpen(child) && (item.alert !== 'question' || waitsForUser(child)) ? item.alert : undefined;
                     const clock = formatClock(item.ts);
                     const iconName = item.kind === 'to_child'
                       ? (item.outboundKind === 'new_session' ? 'Plus' : item.outboundKind === 'child_answer' ? 'MessageSquare' : 'ArrowRight')
                       : isDirect
-                        ? (item.alert === 'error' ? 'TriangleAlert' : item.alert === 'question' ? 'CircleHelp' : 'MessageSquare')
+                        ? (alert === 'error' ? 'TriangleAlert' : alert === 'question' ? 'CircleHelp' : 'MessageSquare')
                         : isReturn
-                          ? (item.alert === 'error' ? 'TriangleAlert' : item.alert === 'question' ? 'CircleHelp' : 'ArrowLeft')
+                          ? (alert === 'error' ? 'TriangleAlert' : alert === 'question' ? 'CircleHelp' : 'ArrowLeft')
                           : isNotice ? 'Bell' : 'FileText';
-                    const iconColor = item.alert === 'error'
+                    const iconColor = alert === 'error'
                       ? theme.tokens.status.error
-                      : item.alert === 'question'
+                      : alert === 'question'
                         ? theme.tokens.status.warning
                         : item.kind === 'to_child' || isDirect
                           ? theme.tokens.accent.base
                           : isReturn
                             ? theme.tokens.pill.idle.fg
                             : theme.tokens.text.muted;
-                    const symBg = item.alert === 'error' || item.alert === 'question'
+                    const symBg = alert
                       ? superficie(theme, 0.85)
                       : item.kind === 'to_child' || isDirect
                         ? theme.tokens.accent.dim
@@ -677,12 +743,8 @@ export const CoordinationFloat = memo(function CoordinationFloat({
                             </View>
                             {clock ? <Text style={[styles.entryTime, { color: theme.tokens.text.muted }]}>{clock}</Text> : null}
                           </View>
-                          <Text
-                            style={[styles.entryText, { color: isNote ? theme.tokens.text.secondary : theme.tokens.text.primary }]}
-                            numberOfLines={isNotice ? undefined : 10}
-                          >
-                            {item.text}
-                          </Text>
+                          <FeedText text={item.text} color={isNote ? theme.tokens.text.secondary : theme.tokens.text.primary}
+                            whole={isNotice} width={windowW - horizontalSafe} />
                         </View>
                       </View>
                     );
@@ -988,6 +1050,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   entryText: {
     ...theme.type.meta,
+  },
+  feedMore: {
+    minHeight: 44,
+    minWidth: 44,
+    alignSelf: 'flex-start',
+    justifyContent: 'center',
   },
   footer: {
     minHeight: 48,

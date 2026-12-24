@@ -11,6 +11,8 @@ const BROWSER_MIN: f32 = 400.;
 const BROWSER_SHARE: f32 = 0.42;
 // Caixa solta com o painel aberto: 10 de margem em cada lado da janela e os dois vãos de 10 entre as três caixas.
 const FLOATING_GAPS: f32 = 40.;
+/// Piso do painel com a conversa de um subagente: o compositor dela cabe inteiro.
+const LINKED_MIN: f32 = 470.;
 // Largura que a conversa mantém; abaixo disso o painel sai de cena em vez de espremer o texto.
 const CHAT_MIN: f32 = 400.;
 // A borda do cartão fica DENTRO da largura pedida (o layout mede por border-box), e o meio pixel da
@@ -389,6 +391,15 @@ pub(super) fn tokens(n: f64) -> String {
     else { format!("{}", n.round()) }
 }
 
+/// Onde o Claude compacta sozinho e quanto falta; `None` sem ponto de compactação.
+pub(super) fn compact_line(status: Option<&StatusFields>) -> Option<String> {
+    let status = status?;
+    let at = status.ctx_compact_at?;
+    let left = at - status.ctx_used?;
+    Some(if left > 0. { tr_shared("ctx_compacts_at", &[("at", &tokens(at)), ("left", &tokens(left))]) }
+        else { tr_shared("ctx_compacts_soon", &[("at", &tokens(at))]) })
+}
+
 fn trim_zero(s: String) -> String { s.strip_suffix(".0").map(str::to_owned).unwrap_or(s) }
 
 fn duration(ms: f64) -> String {
@@ -441,6 +452,7 @@ pub(super) fn notice_button(id: &'static str, label: String, serious: bool, cx: 
 }
 
 pub(super) fn agent_label(provider: &str) -> String {
+    if provider == "opencode" { return "OpenCode".into(); }
     let mut chars = provider.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
@@ -496,7 +508,10 @@ impl Hangar {
         let wanted = start_width + start_x - x;
         // Preso ao espaço de agora: arrastar além dele não acumula largura que depois teria de ser desfeita.
         if self.side_browser() { self.side.browser_width = Some(wanted.clamp(BROWSER_MIN.min(room), room.max(MIN_WIDTH))); }
-        else { self.side.width = wanted.clamp(MIN_WIDTH, room.max(MIN_WIDTH)); }
+        else {
+            let floor = if self.linked_tab_shown().is_some() { LINKED_MIN.min(room) } else { MIN_WIDTH };
+            self.side.width = wanted.clamp(floor.max(MIN_WIDTH), room.max(MIN_WIDTH));
+        }
         self.notify_areas(panes::AreaSet::SIDE | panes::AreaSet::TOP, cx);
     }
 
@@ -545,9 +560,9 @@ impl Hangar {
 
     /// As filhas ligadas da sessão, na mesma máquina, por nome.
     fn linked_children(&self, key: &SessionKey) -> Vec<&SessionInfo> {
-        let sessions = self.sessions_of(&key.server);
-        super::sidebar::close_children_of(&[(key.server.as_str(), sessions)], &super::sidebar::Target::new(&key.server, &key.name))
-            .into_iter().filter_map(|kid| sessions.iter().find(|s| s.name == kid.name)).collect()
+        let (sessions, subagents) = (self.sessions_of(&key.server), self.linked.of(&key.server));
+        super::sidebar::close_children_of(&[(key.server.as_str(), sessions), (key.server.as_str(), subagents)], &super::sidebar::Target::new(&key.server, &key.name))
+            .into_iter().filter_map(|kid| sessions.iter().chain(subagents).find(|s| s.name == kid.name)).collect()
     }
 
     /// O clique numa linha de repositório: o da janela de Git da sessão (`panel`) abre ela; outro, a de pasta, quando ele
@@ -767,7 +782,7 @@ impl Hangar {
                 if generation != self.side.files_gen { return; }
                 // Servidor sem a rota (versão anterior): fica o repositório da pasta, pelas contagens da linha da sessão.
                 let older = matches!(&result, Err(error) if error.status == Some(404));
-                let fallback = older.then(|| self.sessions_of(&key.server).iter().find(|s| s.name == key.name).and_then(repo_of_session)).flatten();
+                let fallback = older.then(|| self.session_named(&key.server, &key.name).and_then(repo_of_session)).flatten();
                 let result = if older { Ok(Value::Null) } else { result };
                 let partial = !older && matches!(&result, Ok(value) if value.get("children").is_none());
                 let previous = self.side.beta_files_last.as_ref().filter(|(owner, _)| *owner == key).map(|(_, list)| list.rows.clone()).unwrap_or_default();
@@ -905,7 +920,9 @@ impl Hangar {
             (None, Some(t)) => t,
             _ => String::new(),
         };
-        let pct_color = match pct { Some(p) if p >= 90. => theme::danger(), Some(p) if p >= 70. => theme::warning(), Some(_) => theme::text(), None => theme::faint() };
+        let level = status.and_then(chrome::ContextLevel::of);
+        let pct_color = chrome::level_text(level, theme::text());
+        let compacts = compact_line(status);
         let cost = if provider == "codex" {
             let owned = self.selected_key().and_then(|key| self.side.cost.as_ref().filter(|(owner, ..)| owner == &key));
             match owned {
@@ -933,14 +950,18 @@ impl Hangar {
             let number = div().flex_shrink_0().whitespace_nowrap().text_size(px(30.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).text_color(pct_color)
                 .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into()));
             let before = theme::before_themes();
-            let bar = div().mt(px(14.)).h(px(6.)).w_full().rounded(px(3.))
+            // Sem ponto de compactação a barra fica sempre no destaque: o aviso é só do número.
+            let marked = level.filter(|l| l.compact.is_some());
+            let bar = div().relative().mt(px(14.)).h(px(6.)).w_full().rounded(px(3.))
                 .map(|el| if before { el.bg(theme::border_strong()) } else { el.bg(theme::inset()).border_1().border_color(theme::border()) })
-                .child(div().h_full().rounded(px(if before { 3. } else { 2. })).bg(theme::accent()).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)));
+                .child(div().h_full().rounded(px(if before { 3. } else { 2. })).bg(marked.map_or_else(theme::accent, |l| l.color())).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)))
+                .children(marked.and_then(|l| l.compact).map(chrome::compact_tick));
             let _ = (cost, width, cx);
             return div().flex().flex_col().child(beta_title(tr("beta_side_context")))
                 .child(div().flex().items_baseline().gap(px(10.)).min_w_0().child(number)
                     .children(caption.map(|c| c.min_w_0().text_size(px(13.5)).text_color(theme::muted()))))
                 .child(bar)
+                .children(compacts.map(|text| div().mt(px(8.)).text_size(px(12.5)).text_color(theme::muted()).child(text)))
                 .children(self.limited_line().map(|line| line.mt(px(10.)).text_size(px(12.5))))
                 .into_any_element();
         }
@@ -976,8 +997,9 @@ impl Hangar {
                 .children(cost)
         };
         let mut body = div().flex().flex_col().child(top);
-        body = match pct {
-            Some(p) => body.child(div().mt_3().child(chrome::meter(p))),
+        body = match level {
+            Some(level) => body.child(div().mt_3().child(chrome::context_meter(level)))
+                .children(compacts.map(|text| div().mt_2().text_size(px(11.)).text_color(theme::faint()).child(text))),
             None => body.child(div().mt(px(3.)).text_xs().text_color(theme::faint()).child(tr("side_ctx_unknown"))),
         };
         if !line.is_empty() {
@@ -1237,7 +1259,9 @@ impl Hangar {
         let external = self.external_terminal_available();
         list.retain(|(_, s, _)| match s { Shortcut::Terminal => terminal, Shortcut::Browser => browser, Shortcut::Mode => mode,
             Shortcut::External => external, _ => true });
-        let idle = session.is_some_and(|s| s.state == "idle");
+        // O bloco de modo: o OpenCode troca sem reiniciar nada, então vale também no meio do turno.
+        let opencode = session.is_some_and(|s| s.provider == "opencode");
+        let idle = opencode || session.is_some_and(|s| s.state == "idle");
         let headless = session.is_some_and(|s| s.headless);
         if list.is_empty() {
             let errors: Vec<Div> = global_error.into_iter().chain(project_error).collect();
@@ -1276,7 +1300,8 @@ impl Hangar {
                 // O rótulo é o destino, como no menu da sessão; trocar reinicia o processo, então só parada.
                 Shortcut::Mode => {
                     let label = super::activity::web(if headless { "modo_abrir_no_terminal" } else { "modo_continuar_sem_terminal" });
-                    let tip = super::activity::web(if !idle { "modo_so_ociosa" } else if headless { "modo_abrir_no_terminal_detalhe" } else { "modo_continuar_sem_terminal_detalhe" });
+                    let tip = super::activity::web(if !idle { "modo_so_ociosa" } else if headless { "modo_abrir_no_terminal_detalhe" }
+                        else if opencode { "opencode_close_terminal_sub" } else { "modo_continuar_sem_terminal_detalhe" });
                     (label, tip)
                 }
                 _ if own => (shortcut.label(), project_tip.clone().unwrap_or_else(|| shortcut.label())),
@@ -1469,6 +1494,12 @@ impl Hangar {
         let viewport = f32::from(window.viewport_size().width);
         let sidebar = self.nav_width();
         self.side.fitted(viewport, theme::is_floating(), sidebar, self.side_browser()).filter(|_| self.side.open && self.selected.is_some())
+            .map(|width| if self.linked_tab_shown().is_some() { width.max(LINKED_MIN.min(Side::room(viewport, theme::is_floating(), sidebar))) } else { width })
+    }
+
+    /// O painel cabe nesta janela, aberto ou não.
+    pub(super) fn side_fits(&self, window: &Window) -> bool {
+        self.side.fitted(f32::from(window.viewport_size().width), theme::is_floating(), self.nav_width(), false).is_some()
     }
 
     /// A leitura de custo acompanha o painel visível; roda no desenho da janela, que acontece mesmo com o painel fechado.
@@ -1536,6 +1567,7 @@ impl Hangar {
             notices.extend(self.render_ctx_warning(status.as_ref(), cx));
             if beta { content = content.children(self.render_beta_subagent(cx).map(section)); }
             content = content.child(section(self.render_context(status.as_ref(), width, cx)))
+                .children(self.render_linked_section(beta, cx).map(section))
                 .when(!notices.is_empty(), |el| el.child(div().px_4().py_3().border_b_1().border_color(theme::border()).flex().flex_col().gap_2().children(notices)));
             if let Some(cards) = self.render_plugin_context_cards(cx) { content = content.child(section(cards)); }
             if !read_only {
@@ -1555,6 +1587,8 @@ impl Hangar {
         let queued = if readable { self.pending_count() } else { 0 };
         let orq_body = if orq && tab == Some(SideTab::Context) { self.render_orq_panel(cx) } else { div().into_any_element() };
         let review_body = if tab == Some(SideTab::Review) { self.render_work_review(width, window, cx) } else { None };
+        let linked_body = if menu { None } else { self.render_linked_panel(window, cx) };
+        let linked = linked_body.is_some();
         let handle_width = if tab == Some(SideTab::Browser) { RESIZE_WIDTH } else { 6. };
         let handle = div().id("side-resize").absolute().left_0().top_0().bottom_0().w(px(handle_width)).cursor_col_resize()
             .hover(|el| el.bg(theme::accent_dim()))
@@ -1575,6 +1609,7 @@ impl Hangar {
                 .children(self.render_subagent_tabs(cx))
                 .child(div().flex_1().min_h_0().flex().flex_col().opacity(tab_in).child(match tab {
                     None if menu => self.render_side_menu(cx),
+                    None if linked => div().flex_1().min_h_0().flex().flex_col().children(linked_body).into_any_element(),
                     None => div().flex_1().min_h_0().children(self.subagent_tab_view()).into_any_element(),
                     Some(SideTab::Files) => div().flex_1().min_h_0().child(self.render_tree(cx)).into_any_element(),
                     Some(SideTab::Media) => div().flex_1().min_h_0().child(self.render_media_panel(width, cx)).into_any_element(),
@@ -1617,7 +1652,8 @@ impl Hangar {
                     }
                 }))
                 .child(div().flex_shrink_0().map(|el| if beta { el.px(px(BETA_SIDE_PAD)).py(px(14.)).text_size(px(12.5)) } else { el.px_4().py_3().text_size(px(11.)) })
-                    .flex().items_center().justify_between().gap_2().border_t_1().border_color(theme::border())
+                    // O rodapé fala da sessão aberta, não da conversa ao lado.
+                    .flex().when(linked, |el| el.hidden()).items_center().justify_between().gap_2().border_t_1().border_color(theme::border())
                     .child(div().min_w_0().truncate().text_color(theme::faint()).child(if beta {
                         tr("beta_side_footer").replace("{agent}", &agent_label(&session.provider)).replace("{server}", &server)
                     } else { format!("{} · {server}", agent_label(&session.provider)) }))

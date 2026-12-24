@@ -35,6 +35,8 @@ fn route(path: &str) -> Option<(String, &'static str, bool)> {
         "kimi/model" => ("kimi", true),
         "antigravity/models" => ("antigravity", false),
         "antigravity/model" => ("antigravity", true),
+        "opencode/models" => ("opencode", false),
+        "opencode/model" => ("opencode", true),
         _ => return None,
     };
     let name = percent_encoding::percent_decode_str(name)
@@ -60,7 +62,7 @@ pub fn catalog_request(method: &Method, path: &str, raw: Option<&str>) -> bool {
         && path == "/api/model-options"
         && query(raw)
             .get("provider")
-            .is_some_and(|p| ["pi", "omp", "kimi", "antigravity"].contains(&p.as_str()))
+            .is_some_and(|p| ["pi", "omp", "kimi", "antigravity", "opencode"].contains(&p.as_str()))
 }
 pub fn inbox_http_request(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     path == "/api/pi/inbox"
@@ -75,7 +77,7 @@ pub fn allowed_method(path: &str, raw: Option<&str>) -> Option<Method> {
     }
     route(path).map(|(_, _, write)| if write { Method::POST } else { Method::GET })
 }
-fn coded(status: u16, code: &str, message: &str) -> ModelError {
+pub(super) fn coded(status: u16, code: &str, message: &str) -> ModelError {
     ModelError::coded(status, code, message, json!({}))
 }
 fn catalog_error(provider: &str) -> ModelError {
@@ -140,6 +142,10 @@ fn validate_kind(row: &SessionRow, provider: &str) -> Result<(), ModelError> {
                 "esta rota só existe pra sessões Antigravity",
             ));
         }
+    } else if provider == "opencode" {
+        if row.provider != "opencode" {
+            return Err(coded(400, "erro_rota_so_opencode", "esta rota só existe pra sessões OpenCode"));
+        }
     } else if row.provider != "kimi" {
         return Err(coded(
             400,
@@ -190,6 +196,9 @@ async fn global_catalog(
     if provider == "antigravity" {
         return antigravity_catalog(st, query.get("conta").map(String::as_str)).await;
     }
+    if provider == "opencode" {
+        return super::opencode::catalog(st).await;
+    }
     if provider == "kimi" {
         let home = st.origins_home.clone();
         let cat = tokio::task::spawn_blocking(move || pure::kimi_catalog(&home))
@@ -206,7 +215,7 @@ async fn global_catalog(
 
 /// Os modelos que a conta Google pode usar, pelo `agy models` dela. `conta` é o id de
 /// `/api/antigravity-contas` (`default` ou o nome da pasta adicional).
-async fn antigravity_catalog(st: &Arc<AppState>, conta: Option<&str>) -> Result<Value, ModelError> {
+pub(crate) async fn antigravity_catalog(st: &Arc<AppState>, conta: Option<&str>) -> Result<Value, ModelError> {
     let env = st.accounts.env.clone();
     let id = conta.filter(|c| !c.is_empty()).unwrap_or(crate::accounts::antigravity::DEFAULT_ID).to_owned();
     let account = crate::accounts::antigravity::account(&env.home, &id)
@@ -355,6 +364,9 @@ async fn session(st: &Arc<AppState>, request: Request) -> Result<Value, ModelErr
             if row.headless { return headless_agy(st, &name, None).await; }
             return antigravity_models(st, row, pid).await;
         }
+        if provider == "opencode" {
+            return super::opencode::read(st, &row).await;
+        }
         let home = st.origins_home.clone();
         return tokio::task::spawn_blocking(move || pure::kimi_catalog(&home))
             .await
@@ -371,6 +383,9 @@ async fn session(st: &Arc<AppState>, request: Request) -> Result<Value, ModelErr
     if provider == "antigravity" && row.headless {
         let id = body["model"].as_str().filter(|v| !v.is_empty()).ok_or_else(|| coded(422, "erro_model_effort_faltando", "informe model"))?;
         return headless_agy(st, &name, Some(id)).await;
+    }
+    if provider == "opencode" {
+        return super::opencode::switch(st, &row, &body).await;
     }
     let home = st.origins_home.clone();
     let lock_name = name.clone();

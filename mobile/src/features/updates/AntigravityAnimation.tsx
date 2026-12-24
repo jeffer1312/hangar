@@ -16,34 +16,40 @@ import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-// Roteiro do `antigravity`: o Antigravity é escolhido entre os agentes, a sessão abre com o modelo do agy
-// na pílula, em Plano, e o modo passa a Automático.
+// Roteiro do `antigravity` e do `opencode`: o agente novo é escolhido entre os outros, a sessão abre com o modelo
+// dele na pílula, em Plano, e o modo troca.
 const PICK = 1.4;
 const SESSION = 2.8;
-const AUTO = 4.4;
+const SWITCH = 4.4;
 const CYCLE = 6;
-const STEPS = [PICK, SESSION, AUTO];
-// Movimento reduzido: o Antigravity já na sessão, com o modelo e o modo Automático.
+const STEPS = [PICK, SESSION, SWITCH];
+// Movimento reduzido: o agente novo já na sessão, com o modelo e o modo trocado.
 const STILL = 5;
 // Largura de telefone, reduzida ao cartão: o chip do composer tem o espaço que tem no chat e mostra o modelo inteiro.
 const WIDTH = 420;
-const MODEL = 'Gemini 4 Neon (Low)';
 // Os mesmos ícones que o chip do composer usa para cada modo.
-const MODE_ICON: Record<'plan' | 'auto', IconName> = { plan: 'Diamond', auto: 'Sparkles' };
+const MODE_ICON = { plan: 'Diamond', auto: 'Sparkles', acceptEdits: 'Pencil' } satisfies Record<string, IconName>;
+type Mode = keyof typeof MODE_ICON;
+type Newcomer = { provider: Provider; model: string; mode: Mode };
+const ANTIGRAVITY: Newcomer = { provider: 'antigravity', model: 'Gemini 4 Neon (Low)', mode: 'auto' };
+export const OPENCODE: Newcomer = { provider: 'opencode', model: 'GPT-6.2 Sol', mode: 'acceptEdits' };
 const noop = () => {};
 const none = async () => {};
 
-export type AntigravityFrame = { provider: Provider; session: boolean; mode: 'plan' | 'auto' };
+export type ArrivalFrame = { provider: Provider; session: boolean; mode: Mode };
 
-export function frameAt(t: number): AntigravityFrame {
+export function frameAt(t: number, agent: Newcomer = ANTIGRAVITY): ArrivalFrame {
   return {
-    provider: t < PICK ? 'claude' : 'antigravity',
+    provider: t < PICK ? 'claude' : agent.provider,
     session: t >= SESSION,
-    mode: t >= AUTO ? 'auto' : 'plan',
+    mode: t >= SWITCH ? agent.mode : 'plan',
   };
 }
 
-export function AntigravityAnimation({ width }: { width: number }) {
+export const AntigravityAnimation = ({ width }: { width: number }) => <ArrivalAnimation width={width} agent={ANTIGRAVITY} />;
+export const OpenCodeAnimation = ({ width }: { width: number }) => <ArrivalAnimation width={width} agent={OPENCODE} />;
+
+function ArrivalAnimation({ width, agent }: { width: number; agent: Newcomer }) {
   const paused = useContext(WorkingMarkPaused);
   const reduced = useReducedMotion();
   const focused = useIsFocused();
@@ -62,7 +68,7 @@ export function AntigravityAnimation({ width }: { width: number }) {
   }, [focused, active, paused, window.height]);
   const still = reduced || paused || !active || !focused || !inView;
   const t = useScriptStep(STEPS, CYCLE, STILL, still);
-  const { provider, session, mode } = frameAt(t);
+  const { provider, session, mode } = frameAt(t, agent);
   const enter = still ? undefined : FadeIn.duration(200);
   const plan = session && mode === 'plan';
   const scale = width / WIDTH;
@@ -92,7 +98,7 @@ export function AntigravityAnimation({ width }: { width: number }) {
                 <SessionSettingsControl open={false} onOpen={noop} onClose={noop} panel={false}
                   glyph={session ? undefined : <ProviderGlyph provider={provider} size={16} inline />}
                   plan={plan} icon={session ? MODE_ICON[mode] : undefined} modeText={session ? permissionLabel(mode) : null}
-                  model={{ display: MODEL, items: [], select: none }}
+                  model={{ display: agent.model, items: [], select: none }}
                   effort={{ hidden: true, items: [], select: none }}
                   fast={{ hidden: true, tier: 'default', available: false, choose: none }} />
               </Animated.View>

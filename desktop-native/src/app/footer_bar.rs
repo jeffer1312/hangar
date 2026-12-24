@@ -9,6 +9,7 @@ use gpui_kit::component::tooltip::Tooltip;
 
 use crate::conversation::{Task, TaskStatus};
 
+use super::agent_group::{self, AgentLine, AgentPhase};
 use super::rows::counted;
 use super::*;
 
@@ -38,21 +39,9 @@ struct FooterTaskList {
     tasks: Vec<Task>,
 }
 
-struct RunningAgentEntry {
-    event_id: String,
-    request: (Option<String>, String),
-    name: String,
-    description: String,
-    model: Option<String>,
-    waiting: bool,
-    state_note: Option<String>,
-    elapsed: Option<Duration>,
-    timer_live: bool,
-}
-
 struct StatusBarView<'a> {
     task_lists: &'a [FooterTaskList],
-    running_agents: &'a [RunningAgentEntry],
+    agents: &'a [AgentLine],
     working_live: bool,
     active_drawer: FooterDrawer,
     band_inner: Option<AnyElement>,
@@ -81,6 +70,10 @@ impl Hangar {
         if self.in_tab_preview {
             return;
         }
+        // A escolha acaba com o grupo: a gaveta do próximo nasce fechada.
+        if self.history_installed && !self.footer_has_running_agents() && self.footer_drawer_state() == FooterDrawer::Agents
+            && let Some(key) = self.selected_key() { self.footer_drawer.remove(&key); }
+        self.watch_agents_drawer(cx);
         let next_hash = self.footer_dock_hash();
         if next_hash != self.footer_dock_hash {
             self.footer_dock_hash = next_hash;
@@ -98,11 +91,11 @@ impl Hangar {
     ) -> Vec<AnyElement> {
         let promote_tasks = appearance::get().task_list;
         let task_lists = self.collect_footer_task_lists(promote_tasks);
-        let running_agents = self.collect_running_agents();
+        let agents = self.drawer_agents();
         let working_live = self.chat.state.state == "working";
         let has_band = self.footer_has_visible_band(readable);
 
-        if !should_show_bar(!task_lists.is_empty(), !running_agents.is_empty(), has_band) {
+        if !should_show_bar(!task_lists.is_empty(), !agents.is_empty(), has_band) {
             return Vec::new();
         }
 
@@ -111,7 +104,7 @@ impl Hangar {
         let active_drawer = effective_drawer(
             self.footer_drawer_state(),
             !task_lists.is_empty(),
-            !running_agents.is_empty(),
+            !agents.is_empty(),
         );
         let drawer = match active_drawer {
             FooterDrawer::None => None,
@@ -119,7 +112,7 @@ impl Hangar {
                 Some(self.render_steps_drawer(&task_lists, max_height, window, cx))
             }
             FooterDrawer::Agents => {
-                Some(self.render_agents_drawer(&running_agents, max_height, cx))
+                Some(self.render_agents_drawer(&agents, max_height, window, cx))
             }
         };
 
@@ -136,7 +129,7 @@ impl Hangar {
         let bar = self.render_status_bar(
             StatusBarView {
                 task_lists: &task_lists,
-                running_agents: &running_agents,
+                agents: &agents,
                 working_live,
                 active_drawer,
                 band_inner,
@@ -314,205 +307,19 @@ impl Hangar {
             .into_any_element()
     }
 
-    fn render_agents_drawer(
-        &self,
-        agents: &[RunningAgentEntry],
-        max_height: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Sem cabeçalho: a pílula logo abaixo já diz quantos são, há quanto tempo e quem terminou.
+    fn render_agents_drawer(&self, agents: &[AgentLine], max_height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let drawer_cap = (max_height * 0.65).max(160.).min(max_height);
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(chrome::small_icon(IconName::Bot, 14., theme::muted()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::text())
-                    .child(counted("footer_agents_running", agents.len())),
-            );
-
-        let rows = agents
-            .iter()
-            .map(|agent| self.render_agent_drawer_row(agent, cx));
-
-        drawer_frame(drawer_cap)
-            .child(header)
-            .child(div().w_full().flex().flex_col().gap(px(4.)).children(rows))
-            .into_any_element()
-    }
-
-    /// Texto da linha do subagente: com o brilho enquanto ele roda, parado na `color` nos outros casos.
-    fn agent_row_text(&self, live: bool, key: String, text: String, weight: FontWeight, color: Hsla) -> AnyElement {
-        if live { return self.styled_shimmer_slot(panes::Area::Bottom, key, text, chrome::ShimmerStyle::plain(12., weight)); }
-        div().min_w_0().truncate().text_size(px(12.)).font_weight(weight).text_color(color).child(text).into_any_element()
-    }
-
-    fn render_agent_drawer_row(
-        &self,
-        agent: &RunningAgentEntry,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let preview = self.in_tab_preview;
-        let mark = self.agent_row_mark(agent, preview);
-        let status = self.agent_row_status(agent, preview);
-        // A gaveta só lista quem roda; o de fundo não liga o relógio vivo, então o brilho não depende dele.
-        let live = !agent.waiting && !preview;
-
-        let left = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(mark)
-            .child(div().flex_shrink_0().child(self.agent_row_text(live, format!("footer-agent-name-{}", agent.event_id),
-                agent.name.clone(), FontWeight::SEMIBOLD, theme::text())))
-            .when(!agent.description.is_empty(), |el| {
-                el.child(div().flex_1().min_w_0().child(self.agent_row_text(live, format!("footer-agent-text-{}", agent.event_id),
-                    agent.description.clone(), FontWeight::NORMAL, theme::muted())))
-            });
-
-        let right = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .children(status)
-            .when_some(agent.model.as_ref(), |el, model| {
-                el.child(
-                    div()
-                        .font_family(theme::MONO)
-                        .text_size(px(11.))
-                        .text_color(theme::faint())
-                        .child(model.clone()),
-                )
-            })
-            .when(!preview, |el| {
-                el.child(chrome::small_icon(
-                    IconName::ExternalLink,
-                    11.,
-                    theme::faint(),
-                ))
-            });
-
-        let base = div()
-            .id(SharedString::from(format!(
-                "footer-agent-row-{}",
-                agent.event_id
-            )))
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::surface())
-            .child(left)
-            .child(right);
-
-        if preview {
-            base.into_any_element()
-        } else {
-            let request = agent.request.clone();
-            let open_tip = tr_shared("tool_abrir_agente", &[]);
-            base.cursor_pointer()
-                .hover(|el| el.border_color(theme::accent()).bg(theme::hover()))
-                .tooltip(move |window, cx| Tooltip::new(open_tip.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_agent(request.clone(), cx)))
-                .into_any_element()
-        }
-    }
-
-    fn agent_row_mark(&self, agent: &RunningAgentEntry, preview: bool) -> AnyElement {
-        if agent.waiting {
-            chrome::small_icon(IconName::Hourglass, 12., theme::muted()).into_any_element()
-        } else if !agent.timer_live || preview {
-            div()
-                .size(px(12.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().size(px(6.)).rounded_full().bg(theme::accent()))
-                .into_any_element()
-        } else {
-            self.working_mark_slot(
-                panes::Area::Bottom,
-                format!("footer-agent-mark-{}", agent.event_id),
-                12.,
-                theme::accent(),
-            )
-        }
-    }
-
-    fn agent_row_status(&self, agent: &RunningAgentEntry, preview: bool) -> Option<AnyElement> {
-        if agent.waiting {
-            return Some(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.))
-                    .text_color(theme::muted())
-                    .child(super::activity::web("tool_agente_esperando"))
-                    .into_any_element(),
-            );
-        }
-        if let Some(note) = &agent.state_note {
-            return Some(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.))
-                    .text_color(theme::muted())
-                    .child(note.clone())
-                    .into_any_element(),
-            );
-        }
-        let elapsed = agent.elapsed?;
-        if agent.timer_live && !preview {
-            let since = Instant::now().checked_sub(elapsed)?;
-            Some(
-                div()
-                    .h(px(16.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .child(self.elapsed_slot(
-                        panes::Area::Bottom,
-                        format!("footer-agent-elapsed-{}", agent.event_id),
-                        since,
-                        None,
-                    ))
-                    .into_any_element(),
-            )
-        } else {
-            Some(
-                div()
-                    .flex_shrink_0()
-                    .font_family(theme::MONO)
-                    .text_size(px(11.))
-                    .text_color(theme::muted())
-                    .child(chrome::format_elapsed(elapsed))
-                    .into_any_element(),
-            )
-        }
+        drawer_frame(drawer_cap).p(px(4.)).child(self.render_agent_lines(panes::Area::Bottom, agents, window, cx)).into_any_element()
     }
 
     fn render_status_bar(&self, view: StatusBarView<'_>, cx: &mut Context<Self>) -> AnyElement {
         let working_el = view.working_live.then(|| self.render_bar_working());
         let steps_pill = summarize_steps(view.task_lists)
             .map(|summary| self.render_steps_pill(summary, chip_open(view.active_drawer, FooterDrawer::Steps), cx));
-        let agents_pill = (!view.running_agents.is_empty()).then(|| {
+        let agents_pill = (!view.agents.is_empty()).then(|| {
             self.render_agents_pill(
-                view.running_agents,
+                view.agents,
                 chip_open(view.active_drawer, FooterDrawer::Agents),
                 view.working_live,
                 cx,
@@ -520,7 +327,7 @@ impl Hangar {
         });
         // Sessão parada com subagente rodando: a linha corre na base da barra, avisando que ainda há trabalho.
         // Pintada fora da view guardada, como os segundos: o brilho correndo não redesenha a faixa de baixo.
-        let background = (!view.running_agents.is_empty() && !view.working_live && !self.in_tab_preview).then(|| {
+        let background = (!view.agents.is_empty() && !view.working_live && !self.in_tab_preview).then(|| {
             div().absolute().left(px(12.)).right(px(12.)).bottom_0().h(px(2.))
                 .child(self.slide_bar_slot(panes::Area::Bottom, "footer-bar-subagents-line", theme::accent()))
         });
@@ -668,9 +475,10 @@ impl Hangar {
     }
 
     /// Parada, a pílula diz que os subagentes seguem em segundo plano; trabalhando, a marca do turno já diz, e ela fica
-    /// curta. Ao lado, há quanto tempo roda o mais antigo.
-    fn render_agents_pill(&self, agents: &[RunningAgentEntry], open: bool, working: bool, cx: &mut Context<Self>) -> Button {
-        let count = agents.len();
+    /// curta. Ao lado, há quanto tempo roda o mais antigo e quantos do grupo já terminaram ou falharam.
+    fn render_agents_pill(&self, agents: &[AgentLine], open: bool, working: bool, cx: &mut Context<Self>) -> Button {
+        let count = agents.iter().filter(|agent| !matches!(agent.phase, AgentPhase::Done | AgentPhase::Failed)).count();
+        let outcomes = agent_group::outcome_counts(agents);
         let label = if working { chrome::subagents_label(count) }
             else if count == 1 { tr_shared("subagents_background_one", &[]) }
             else { tr_shared("subagents_background", &[("count", &count.to_string())]) };
@@ -684,7 +492,7 @@ impl Hangar {
         bar_pill("footer-bar-agents", open, cx)
             .min_w(px(AGENTS_PILL_MIN_W))
             .tooltip(toggle_tip.clone())
-            .accessibility_label(format!("{label} ({toggle_tip})"))
+            .accessibility_label(format!("{} ({toggle_tip})", std::iter::once(&label).chain(outcomes.iter().map(|(text, _)| text)).cloned().collect::<Vec<_>>().join(", ")))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_footer_drawer(FooterDrawer::Agents, cx);
             }))
@@ -698,6 +506,7 @@ impl Hangar {
                     .child(label)
                     .when_some(oldest, |el, since| el.child(div().h(px(18.)).flex().items_center()
                         .child(self.elapsed_slot(panes::Area::Bottom, "footer-bar-agents-elapsed", since, None))))
+                    .children(outcomes.into_iter().map(|(text, color)| div().flex_shrink_0().text_color(color).child(text)))
                     .child(chrome::small_icon(
                         if open {
                             IconName::ChevronDown
@@ -738,54 +547,23 @@ impl Hangar {
         lists
     }
 
-    fn collect_running_agents(&self) -> Vec<RunningAgentEntry> {
-        let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
-        let preview = self.in_tab_preview;
-        let mut out = Vec::new();
-        for (agent, call, request) in self.footer_agents() {
-            let input = |field: &str| {
-                call.tool_input
-                    .as_ref()
-                    .and_then(|v| v.get(field))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            };
-            let name = input("subagent_type")
-                .or_else(|| input("agent_type"))
-                .unwrap_or_else(|| conversation::tool_display_name("Agent"));
-            let (model, run, state_note) = if preview {
-                (input("model"), None, None)
-            } else {
-                (
-                    self.agent_card_model(agent.call, input("model")),
-                    self.effective_agent(agent.call),
-                    self.codex_agent_state_note(agent.call),
-                )
-            };
-            let waiting = run.as_ref().is_some_and(|r| r.waiting) || agent.waiting;
-            let timer_live = !waiting && run.as_ref().map_or(agent.running, |r| r.running);
-            let elapsed = (!waiting && state_note.is_none())
-                .then(|| {
-                    run.as_ref()
-                        .and_then(|r| r.elapsed(now))
-                        .or_else(|| agent.elapsed(now))
-                })
-                .flatten();
-            out.push(RunningAgentEntry {
-                event_id: call.id.clone(),
-                request,
-                name,
-                description: agent.description.clone(),
-                model,
-                waiting,
-                state_note,
-                elapsed,
-                timer_live,
-            });
-        }
-        out
+    /// O que a gaveta lista: os lotes inteiros de quem roda, com quem do lote já terminou, na ordem em que foram lançados.
+    fn drawer_agents(&self) -> Vec<AgentLine> {
+        self.conversation.agents_beside(self.footer_agents().map(|(agent, _, _)| agent.call)).into_iter()
+            .filter_map(|(call, first)| self.agent_line(&agent_group::group_key(&self.chat.events.get(first)?.id), call)).collect()
+    }
+
+    /// Os grupos que dividem a gaveta com o da linha `key`; vazio quando ela não está na gaveta.
+    pub(super) fn drawer_agent_groups(&self, key: &str) -> Vec<String> {
+        let mut firsts: Vec<usize> = self.conversation.agents_beside(self.footer_agents().map(|(agent, _, _)| agent.call)).into_iter().map(|(_, first)| first).collect();
+        firsts.dedup();
+        let groups: Vec<String> = firsts.into_iter().filter_map(|first| Some(agent_group::group_key(&self.chat.events.get(first)?.id))).collect();
+        if groups.iter().any(|group| key.strip_prefix(group.as_str()).is_some_and(|rest| rest.starts_with('#'))) { groups } else { Vec::new() }
+    }
+
+    /// A gaveta Agentes está aberta com alguém rodando.
+    pub(super) fn agents_drawer_live(&self) -> bool {
+        self.footer_drawer_state() == FooterDrawer::Agents && self.footer_has_running_agents()
     }
 
     fn footer_dock_hash(&self) -> u64 {
@@ -819,41 +597,8 @@ impl Hangar {
                 }
             }
         }
-        for agent in self
-            .conversation
-            .running_agents()
-            .filter(|agent| self.footer_agent_pinned(agent))
-        {
-            if let Some(call) = self.chat.events.get(agent.call) {
-                let asked = call
-                    .tool_input
-                    .as_ref()
-                    .and_then(|v| v.get("model"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let model = self.agent_card_model(agent.call, asked);
-                let run = self.effective_agent(agent.call);
-                let note = self.codex_agent_state_note(agent.call);
-                call.id.hash(&mut h);
-                agent.description.hash(&mut h);
-                model.hash(&mut h);
-                note.hash(&mut h);
-                run.as_ref()
-                    .map_or(agent.running, |r| r.running)
-                    .hash(&mut h);
-                (run.as_ref().is_some_and(|r| r.waiting) || agent.waiting).hash(&mut h);
-                run.as_ref()
-                    .and_then(|r| r.started_at)
-                    .or(agent.started_at)
-                    .map(f64::to_bits)
-                    .hash(&mut h);
-                run.as_ref()
-                    .and_then(|r| r.finished_at)
-                    .or(agent.finished_at)
-                    .map(f64::to_bits)
-                    .hash(&mut h);
-            }
-        }
+        for agent in self.drawer_agents() { agent.fingerprint(&mut h); }
+        self.subagents_unread().hash(&mut h);
         h.finish()
     }
 
@@ -875,6 +620,7 @@ impl Hangar {
                 self.footer_drawer.insert(key, next);
             }
         }
+        self.watch_agents_drawer(cx);
         self.redraw(panes::Area::Bottom, cx);
     }
 

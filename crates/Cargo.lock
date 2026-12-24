@@ -1301,6 +1301,7 @@ version = "0.1.0"
 dependencies = [
  "hangar-antigravity",
  "hangar-core",
+ "hangar-opencode",
  "hangar-session-open-policy",
  "hangar-workspace",
  "regex",
@@ -1851,6 +1852,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-hide-children"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-history-cli"
 version = "0.1.0"
 dependencies = [
@@ -2160,6 +2171,21 @@ dependencies = [
  "proptest",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "hangar-opencode"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-core",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2615,6 +2641,7 @@ dependencies = [
  "hangar-guest-accounts",
  "hangar-guest-schema",
  "hangar-harness-hooks",
+ "hangar-hide-children",
  "hangar-history-cli",
  "hangar-http-file",
  "hangar-install-setup",
@@ -2636,6 +2663,7 @@ dependencies = [
  "hangar-notice-ignores",
  "hangar-omp-sync",
  "hangar-open-cli",
+ "hangar-opencode",
  "hangar-opencode-cookie",
  "hangar-optional-skills",
  "hangar-org",
@@ -2767,7 +2795,10 @@ name = "hangar-session-ports"
 version = "0.1.0"
 dependencies = [
  "hangar-api",
+ "hangar-port-stop",
+ "libc",
  "serde_json",
+ "sysinfo",
  "tracing",
  "windows-sys 0.61.2",
 ]

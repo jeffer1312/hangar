@@ -118,6 +118,7 @@ const SENSITIVE_CONFIG_SUBDIRS: &[&str] = &[
     "kimi",
     "pi",
     "omp",
+    "opencode",
     "sops",
     "age",
     "google-chrome",
@@ -286,6 +287,13 @@ impl SensitiveGuard {
                 && components
                     .get(idx + 1)
                     .is_some_and(|next| is_sensitive_config_subdir(next))
+            {
+                return true;
+            }
+            // `service.json` traz a senha do serviço; `auth.json`, os logins dos provedores.
+            if comp == ".local"
+                && matches!(components.get(idx + 1).map(String::as_str), Some("state" | "share"))
+                && components.get(idx + 2).is_some_and(|next| next == "opencode")
             {
                 return true;
             }
@@ -1860,6 +1868,8 @@ mod tests {
             home.join(".kube/config"),
             home.join(".config/gh/hosts.yml"),
             home.join(".config/cliproxy/config.yaml"),
+            home.join(".local/state/opencode/service.json"),
+            home.join(".local/share/opencode/auth.json"),
         ];
         for path in blocked {
             assert!(guard.is_sensitive(&path), "esperava bloquear: {}", path.display());

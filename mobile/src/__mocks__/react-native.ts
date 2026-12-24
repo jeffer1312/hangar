@@ -11,9 +11,11 @@ function domProps(props: any) {
     ...(accessibilityRole ? { role: accessibilityRole } : {}),
     ...(accessibilityLabel ? { 'aria-label': accessibilityLabel } : {}),
     ...(accessibilityHint ? { 'aria-description': accessibilityHint } : {}),
-    // Como o leitor de tela recebe o `checked` do `accessibilityState` no aparelho.
+    // Como o leitor de tela recebe o `accessibilityState` no aparelho.
+    ...(accessibilityState?.disabled !== undefined ? { 'aria-disabled': String(accessibilityState.disabled) } : {}),
     ...(accessibilityState?.checked !== undefined ? { 'aria-checked': String(accessibilityState.checked) } : {}),
     ...(accessibilityState?.busy !== undefined ? { 'aria-busy': String(accessibilityState.busy) } : {}),
+    ...(accessibilityState?.expanded !== undefined ? { 'aria-expanded': String(accessibilityState.expanded) } : {}),
     // O valor falado do controle: é onde fica o que o desenho mostra só como ícone.
     ...(props.accessibilityValue?.text ? { 'aria-valuetext': props.accessibilityValue.text } : {}),
     ...(onPress ? { onClick: onPress } : {}),
@@ -59,6 +61,7 @@ export const Dimensions = {
 };
 export const Appearance = { setColorScheme: (_s: 'light' | 'dark' | 'unspecified') => {} };
 export const AccessibilityInfo = {
+  isScreenReaderEnabled: () => Promise.resolve(false),
   isReduceTransparencyEnabled: () => Promise.resolve(false),
   addEventListener: () => ({ remove: () => {} }),
   announceForAccessibility: () => {},

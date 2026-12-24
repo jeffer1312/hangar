@@ -19,6 +19,7 @@ vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ mark
 // As animações das novidades usam linhas, bolhas e cartões reais, que puxam módulos nativos; aqui não importam.
 vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
 vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => null }));
+vi.mock('./AccountOrderAnimation', () => ({ AccountOrderAnimation: () => null }));
 vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));
 vi.mock('./WeekLimitAnimation', () => ({ WeekLimitAnimation: () => null }));
 vi.mock('./CostsRenewalAnimation', () => ({ CostsRenewalAnimation: () => null }));
@@ -66,7 +67,7 @@ vi.mock('./DreamAnimation', () => ({ DreamAnimation: () => null }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: React.Fragment }));
 vi.mock('./WorkReviewAnimation', () => ({ WorkReviewAnimation: () => null }));
-vi.mock('./AntigravityAnimation', () => ({ AntigravityAnimation: () => null }));
+vi.mock('./AntigravityAnimation', () => ({ AntigravityAnimation: () => null, OpenCodeAnimation: () => null }));
 vi.mock('./WhatsAppDraftAnimation', () => ({ WhatsAppDraftAnimation: () => null }));
 vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('./DesktopToolLookAnimation', () => ({ DesktopToolLookAnimation: () => null }));
@@ -83,6 +84,8 @@ vi.mock('./TourAnimation', () => ({ TourAnimation: () => null }));
 vi.mock('./CompanyConnectAnimation', () => ({ CompanyConnectAnimation: () => null }));
 vi.mock('./NewFolderRootAnimation', () => ({ NewFolderRootAnimation: () => null }));
 vi.mock('./NightModeAnimation', () => ({ NightModeAnimation: () => null }));
+vi.mock('./ModelMentionAnimation', () => ({ ModelMentionAnimation: () => null }));
+vi.mock('./SessionTreeAnimation', () => ({ SessionTreeAnimation: () => null }));
 // O `Notice` vem de machines/parts, que importa a folha e o teclado nativos.
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));

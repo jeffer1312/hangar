@@ -37,7 +37,7 @@ const PREVIEW_PAGE: usize = 40;
 /// Abaixo desta largura, lista e conversa não cabem lado a lado: a conversa abre no lugar da lista.
 const NARROW: f32 = 860.;
 const PALETTE_MAX: (f32, f32) = (1180., 880.);
-const AGENTS: [&str; 6] = ["claude", "codex", "pi", "kimi", "omp", "antigravity"];
+const AGENTS: [&str; 7] = ["claude", "codex", "pi", "kimi", "omp", "antigravity", "opencode"];
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -866,9 +866,9 @@ impl Hangar {
         let mut slot = self.search.chat.as_mut()?.slot.take()?;
         self.leave_tab_preview_event();
         self.swap_conversation(&mut slot);
-        let inside = std::mem::replace(&mut self.in_tab_preview, true);
+        let inside = self.set_in_preview(true);
         let result = f(self, cx);
-        self.in_tab_preview = inside;
+        self.set_in_preview(inside);
         self.swap_conversation(&mut slot);
         if let Some(chat) = self.search.chat.as_mut() { chat.slot = Some(slot); }
         Some(result)

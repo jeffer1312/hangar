@@ -77,6 +77,7 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
             if let (Value::Array(items), false) = (&mut sig, i.plugin_tool_servers.is_empty()) { items.push(json!(i.plugin_tool_servers)); }
             if let (Value::Array(items), Some(parent)) = (&mut sig, i.linked_by.as_ref()) { items.push(json!({"linked_by": parent})); }
             if let (Value::Array(items), Some(parent)) = (&mut sig, i.orphaned_from.as_ref()) { items.push(json!({"orphaned_from": parent})); }
+            if let (Value::Array(items), true) = (&mut sig, i.subagent) { items.push(json!({"subagent": true, "opened_as": i.opened_as})); }
             if let (Value::Array(items), Some(owner)) = (&mut sig, i.pair_owner.as_ref()) { items.push(json!({"pair_owner": owner})); }
             if let (Value::Array(items), Some(lead)) = (&mut sig, i.pair_lead.as_ref()) { items.push(json!({"pair_lead": lead})); }
             if let (Value::Array(items), Some(tag)) = (&mut sig, i.pair_tag.as_ref()) { items.push(json!({"pair_tag": tag})); }
@@ -94,6 +95,7 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
             if let (Value::Array(items), true) = (&mut sig, i.awaiting_reply) { items.push(json!({"awaiting_reply": true})); }
             if let (Value::Array(items), Some(ask)) = (&mut sig, i.owner_ask.as_ref()) { items.push(json!({"owner_ask": ask})); }
             if let (Value::Array(items), true) = (&mut sig, i.subagents_running > 0) { items.push(json!({"subagents": i.subagents_running, "since": i.subagents_since})); }
+            if let (Value::Array(items), Some(at)) = (&mut sig, i.context.and_then(|c| c.compact_at)) { items.push(json!({"compact_at": at})); }
             // O app prefere estes à statusline: sem eles aqui, o valor velho venceria a linha nova. Custo trabalhando
             // em faixas de 10 centavos (cada resposta muda o centavo e a lista inteira sairia a cada uma); parada, no
             // centavo, para o valor final chegar.
@@ -390,10 +392,18 @@ mod tests {
     }
 
     #[test]
+    fn a_new_compact_point_emits_the_list() {
+        let row = |at: Option<u64>| -> SessionRow {
+            serde_json::from_value(json!({"name": "s", "context": {"used": 10, "window": 1_000_000, "compact_at": at}})).unwrap() };
+        assert_ne!(list_sig([&row(None)]), list_sig([&row(Some(517_000))]));
+        assert_ne!(list_sig([&row(Some(367_000))]), list_sig([&row(Some(517_000))]));
+    }
+
+    #[test]
     fn context_sig_buckets() {
         assert_eq!(context_sig(None), None);
-        assert_eq!(context_sig(Some(&ContextUse { used: 5, window: 0 })), None);
-        assert_eq!(context_sig(Some(&ContextUse { used: 149_999, window: 200_000 })), Some(14));
-        assert_eq!(context_sig(Some(&ContextUse { used: 10, window: 1_000_000 })), Some(0));
+        assert_eq!(context_sig(Some(&ContextUse { used: 5, window: 0, compact_at: None })), None);
+        assert_eq!(context_sig(Some(&ContextUse { used: 149_999, window: 200_000, compact_at: None })), Some(14));
+        assert_eq!(context_sig(Some(&ContextUse { used: 10, window: 1_000_000, compact_at: None })), Some(0));
     }
 }

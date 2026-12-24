@@ -119,6 +119,7 @@ pub use hangar_api::session::{CurrentTool, PairPerson, PairTag as GroupTag, Sche
 pub struct ContextUse {
     pub used: f64,
     pub window: f64,
+    #[serde(default)] pub compact_at: Option<f64>,
 }
 
 /// `at`: a hora em que o pedido abriu.
@@ -222,6 +223,10 @@ pub struct SessionInfo {
     #[serde(default)] pub current_tool: Option<CurrentTool>,
     /// Sessão que abriu esta como filha ligada; o servidor só manda se ela está em `pair_peers`.
     #[serde(default)] pub linked_by: Option<String>,
+    /// Filha ligada fora da lista de sessões, vista só de dentro da conversa do pai; ler por `is_subagent`.
+    #[serde(default)] pub subagent: bool,
+    /// Nome com que o subagente abriu; ausente se não mudou de nome.
+    #[serde(default)] pub opened_as: Option<String>,
     /// Pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta, sem `linked_by`.
     #[serde(default)] pub orphaned_from: Option<String>,
     /// O dono desligou o continuar sozinho depois de queda passageira nesta sessão.
@@ -350,6 +355,8 @@ impl SessionInfo {
         self.provider == "claude" && self.engine_account.as_deref().is_some_and(|a| !a.is_empty())
     }
     pub fn readable(&self) -> bool { self.tracked != Some(false) && self.jsonl.is_some() }
+    /// No OpenCode o terminal é só mais um cliente da conversa: aberto ou não, o chat é direto.
+    pub fn direct_chat(&self) -> bool { self.headless || self.provider == "opencode" }
     /// O Kimi e o Antigravity criam o histórico no primeiro envio. A vida gerenciada já identifica o destino.
     pub fn waiting_for_first_input(&self) -> bool {
         matches!(self.provider.as_str(), "kimi" | "antigravity") && self.tracked == Some(false) && self.jsonl.is_none()
@@ -370,7 +377,11 @@ impl SessionInfo {
     pub fn replied_with_letters(&self) -> bool { self.replied_with_options() && self.owner_ask.is_none() }
     /// Esperando a pessoa: pergunta aberta, perguntas pendentes ou opções em letras na resposta final.
     pub fn waits_for_user(&self) -> bool { self.shown_state() == "awaiting_input" || self.pending_questions > 0 }
+    /// O nome com que o subagente abriu, que é o da chamada na conversa do pai.
+    pub fn opening_name(&self) -> &str { self.opened_as.as_deref().unwrap_or(&self.name) }
     pub fn peers(&self) -> &[String] { self.pair_peers.as_deref().unwrap_or_default() }
+    /// Fora de toda lista de sessões. Sem pai ela volta: sem ninguém para mostrá-la, sumiria.
+    pub fn is_subagent(&self) -> bool { self.subagent && self.linked_by.as_deref().is_some_and(|parent| !parent.is_empty()) }
     /// O orquestrador sem LLM: tem linha do tempo, mas não recebe mensagem, nome novo, fechar nem interromper.
     pub fn orq(&self) -> bool { self.provider == "orq" }
     /// Tem compositor: a linha `orq` lê a linha do tempo, mas ninguém escreve nela.
@@ -1203,6 +1214,14 @@ mod tests {
         let chat = SessionInfo { provider: "claude".into(), ..orq.clone() };
         assert!(chat.takes_messages());
         assert!(!SessionInfo { jsonl: None, ..chat }.takes_messages());
+    }
+
+    #[test]
+    fn opencode_chat_is_direct_even_with_its_terminal_open() {
+        let row = |provider: &str, headless: bool| SessionInfo { provider: provider.into(), headless, ..Default::default() };
+        assert!(row("opencode", false).direct_chat() && row("opencode", true).direct_chat());
+        assert!(!row("claude", false).direct_chat() && row("claude", true).direct_chat());
+        assert!(!row("antigravity", false).direct_chat());
     }
 
     #[test]

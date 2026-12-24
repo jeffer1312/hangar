@@ -4,15 +4,15 @@
 use super::*;
 use gpui_kit::component::{checkbox::Checkbox, switch::Switch};
 
-/// Os níveis de esforço fechados de cada provider, os do backend (`model_args.py`). O Kimi não tem nível; o Codex vem por modelo.
+/// Os níveis de esforço fechados de cada provider, os do backend (`model_args.py`). O Kimi não tem nível; no Codex e no OpenCode vem por modelo.
 pub(in crate::app) const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub(in crate::app) const PI_EFFORTS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/// Os níveis fechados do agente; `None` no Codex, cujos níveis vêm do modelo. O Kimi e o Antigravity não escolhem nível
+/// Os níveis fechados do agente; `None` no Codex e no OpenCode, cujos níveis vêm do modelo. O Kimi e o Antigravity não escolhem nível
 /// na abertura (o esforço do Antigravity mora no id do modelo).
 pub(in crate::app) fn fixed_levels(provider: &str) -> Option<&'static [&'static str]> {
     match provider {
-        "codex" => None,
+        "codex" | "opencode" => None,
         "claude" => Some(&CLAUDE_EFFORTS),
         "pi" | "omp" => Some(&PI_EFFORTS),
         _ => Some(&[]),
@@ -20,10 +20,12 @@ pub(in crate::app) fn fixed_levels(provider: &str) -> Option<&'static [&'static 
 }
 pub(in crate::app) const PERMISSIONS: [&str; 6] = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
 pub(in crate::app) const CODEX_PERMISSIONS: [&str; 3] = ["Ask for approval", "Approve for me", "Full Access"];
+const OPENCODE_PERMISSIONS: [&str; 4] = ["manual", "acceptEdits", "plan", "bypassPermissions"];
 
-/// O nome do modo como o seletor da conversa mostra; o do Codex já vem escrito, e o vazio é o padrão da conta.
+/// O nome do modo como o seletor da conversa mostra; o do Codex já vem escrito, e o vazio é o padrão da conta (no OpenCode,
+/// que não tem conta, as regras dele).
 fn permission_label(mode: &str, provider: &str) -> String {
-    if mode.is_empty() { tr("create_permission_default") }
+    if mode.is_empty() { tr(if provider == "opencode" { "create_permission_default_opencode" } else { "create_permission_default" }) }
     else if provider == "kimi" { tr(&format!("kimi_mode_{mode}")) }
     else if PERMISSIONS.contains(&mode) { tr(&format!("mode_{mode}")) }
     else { mode.to_owned() }
@@ -260,6 +262,8 @@ pub(in crate::app) struct QuotaLine {
     #[serde(default)] limit_switch_off: bool,
     /// O plano da credencial Claude (`pro`, `max`).
     #[serde(rename = "plano", default)] plan: Option<String>,
+    /// Lugar na ordem das contas escolhida pelo dono (1 = primeira).
+    #[serde(default)] pin: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -306,7 +310,7 @@ const QUOTA_LIMIT: f64 = hangar_quota_priority::QUOTA_LIMIT;
 /// O uso pelas janelas gerais e a ordem do servidor (`hangar_quota_priority`) sobre as janelas desta tela.
 fn quota_rank(quota: &QuotaLine, now: f64) -> Option<(f64, hangar_quota_priority::Priority)> {
     let windows = quota.priority_windows();
-    let priority = hangar_quota_priority::priority(&windows, now)?.for_plan(quota.plan.as_deref());
+    let priority = hangar_quota_priority::priority(&windows, now)?.for_plan(quota.plan.as_deref()).pinned_at(quota.pin);
     Some((hangar_quota_priority::usage(&windows, now)?, priority))
 }
 
@@ -501,6 +505,8 @@ impl NewSession {
         if self.provider == "codex" { query.push(("codex_account".into(), self.codex_account.clone())); }
         // O catálogo do Antigravity é o que o agy lista para a conta escolhida.
         if self.provider == "antigravity" { query.push(("conta".into(), self.agy_route().to_owned())); }
+        // A primeira leitura do OpenCode sobe o serviço dele antes de listar.
+        let seconds = if self.provider == "opencode" { 60 } else { 30 };
         let default_key = self.default_key();
         let scope = self.default_scope();
         self.request(cx, move |api, send| Box::pin(async move {
@@ -515,7 +521,7 @@ impl NewSession {
             let remembered = saved.as_ref().ok().and_then(|saved| saved.as_ref())
                 .map(|(m, e, _)| (m.clone(), e.clone())).unwrap_or_default();
             let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            send(CreateReply::Models(seq, api.server_read(&["model-options"], &query, 30).await, remembered, saved)).await
+            send(CreateReply::Models(seq, api.server_read(&["model-options"], &query, seconds).await, remembered, saved)).await
         }));
     }
 
@@ -724,6 +730,23 @@ impl NewSession {
         whole
     }
 
+    /// O modelo de subagente e a velocidade guardados, no catálogo da conta nova; `false` quando algum não existe nela.
+    pub(super) fn restore_extras(&mut self, subagent: Option<&str>, tier: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut whole = true;
+        if let Some(wanted) = subagent {
+            if self.catalog().iter().any(|m| m.value() == wanted) {
+                self.subagent = wanted.to_owned();
+                self.build_model_picks(window, cx);
+            } else { whole = false; }
+        }
+        if let Some(wanted) = tier {
+            if self.fast_available() && (wanted != controls::SPEED_TIERS[2] || self.ultrafast_available()) {
+                self.service_tier = Some(wanted.to_owned());
+            } else { whole = false; }
+        }
+        whole
+    }
+
     pub(super) fn has_transfer_models(&self) -> bool { self.models.ok().is_some_and(|c| !c.models.is_empty()) }
 
     pub(super) fn transfer_quota_pct(&self) -> Option<f64> {
@@ -736,7 +759,7 @@ impl NewSession {
             .map(|(_, pct)| pct).reduce(f64::max)
     }
 
-    /// Os níveis do modelo escolhido: fechados por provider, e os do próprio modelo no Codex.
+    /// Os níveis do modelo escolhido: fechados por provider, e os do próprio modelo no Codex e no OpenCode.
     pub(super) fn levels(&self) -> Vec<String> {
         match fixed_levels(self.provider) {
             Some(levels) => levels.iter().map(|l| (*l).to_owned()).collect(),
@@ -799,7 +822,7 @@ impl NewSession {
                 }))))
     }
 
-    /// A permissão existe para o Claude, para o Codex sem terminal e para o Antigravity, cada um com a própria lista.
+    /// A permissão existe para o Claude, o Kimi, o Codex sem terminal, o Antigravity e o OpenCode, cada um com a própria lista.
     pub(super) fn permissions(&self) -> Option<&'static [&'static str]> {
         if self.is_transfer() { return None; }
         match (self.provider, self.headless_on() && !self.headless_inherited()) {
@@ -809,6 +832,7 @@ impl NewSession {
             ("antigravity", true) => Some(&AGY_HEADLESS_PERMISSIONS),
             // Sem o `manual`, que o `agy` com terminal não tem.
             ("antigravity", false) => Some(&AGY_TERMINAL_PERMISSIONS),
+            ("opencode", _) => Some(&OPENCODE_PERMISSIONS),
             _ => None,
         }
     }
@@ -828,7 +852,7 @@ impl NewSession {
             this.model_choice_touched = true;
             this.wish = None; this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
             if !this.fast_available() { this.service_tier = None; }
-            // Trocar de modelo pode tirar o nível escolhido da lista (só o Codex tem níveis por modelo).
+            // Trocar de modelo pode tirar o nível escolhido da lista (no Codex e no OpenCode eles são por modelo).
             if !this.levels().contains(&this.effort) { this.effort.clear(); }
             this.build_effort_pick(window, cx);
         }, window, cx));
@@ -1197,6 +1221,7 @@ impl NewSession {
                         self.build_permission_pick(window, cx);
                     } else if let Err(error) = &result { self.error = Some(Hangar::fetch_failure(error)); }
                 }
+                self.settle_agy_account(window, cx);
                 let jev = result.map_err(|e| Hangar::fetch_failure(&e)).map(|v| Jev {
                     key: v.as_ref().and_then(|v| v.pointer("/campos/jev_api_key/definido")).and_then(Value::as_bool).unwrap_or(false),
                     default: v.as_ref().and_then(|v| v.pointer("/campos/jev_padrao/valor")).and_then(Value::as_bool).unwrap_or(false),
@@ -1259,7 +1284,7 @@ impl NewSession {
         let seq = self.codex.seq + 1;
         self.codex = Remote::default();
         self.codex.seq = seq;
-        (self.codex_account, self.codex_pick) = (String::new(), None);
+        (self.codex_account, self.codex_pick, self.codex_touched) = (String::new(), None, false);
     }
 
     fn toggle_context(&mut self, cx: &mut Context<Self>) {
@@ -1779,7 +1804,7 @@ mod tests {
         assert_eq!(super::fixed_levels("claude"), Some(&super::CLAUDE_EFFORTS[..]));
         for provider in ["pi", "omp"] { assert_eq!(super::fixed_levels(provider), Some(&super::PI_EFFORTS[..])); }
         for provider in ["kimi", "antigravity"] { assert_eq!(super::fixed_levels(provider), Some(&[] as &[&str]), "{provider} não escolhe nível"); }
-        assert_eq!(super::fixed_levels("codex"), None, "o Codex lê do modelo");
+        for provider in ["codex", "opencode"] { assert_eq!(super::fixed_levels(provider), None, "{provider} lê do modelo"); }
     }
 
     #[test]

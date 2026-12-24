@@ -3,11 +3,15 @@ import { apiFetchForServer } from './api';
 import { isMissingRoute } from './pluginUi';
 import type { Server } from './servers';
 import type { ChatEvent } from './types';
-import { isAgentSpeech } from './agentSpeech';
+import { isAgentSpeech, isProgressUpdate } from './agentSpeech';
 import { parseCanal, parsePeerMessage } from './format';
+import { hangarToolName } from './toolSheet';
+import * as m from './paraglide/messages';
 
 export const CHILD_CHANNEL = 'filha';
 export const CHILD_DIRECT_CHANNEL = 'filha-recado';
+/** Relato de um subagente do próprio agente (Antigravity, equipe do Claude). */
+export const SUBAGENT_CHANNEL = 'subagente';
 export const INTERNAL_PREFIX = '[coord-interno]';
 export const UPDATE_PREFIX = '[coord-update]';
 
@@ -157,16 +161,46 @@ export type CoordinationPeer =
   | { kind: 'notice'; source: string; body: string }
   | ({ kind: 'child' } & ParsedChildPeerMessage);
 
+/** Corpo do recado sem a etiqueta de subagente, para a bolha que só mostra o remetente. */
+export function withoutSubagentTag(text: string): string {
+  const channel = parseCanal(text);
+  return channel?.canal === SUBAGENT_CHANNEL ? channel.text : text;
+}
+
+/** O relato que o Codex grava como mensagem de usuário; corpo que não é texto vai como JSON. */
+function parseCodexSubagent(text: string): { name: string; body: string } | null {
+  const inner = text.trim().match(/^<subagent_notification>([\s\S]*)<\/subagent_notification>$/)?.[1];
+  if (!inner) return null;
+  try {
+    const { agent_path: path, status } = JSON.parse(inner) as { agent_path?: unknown; status?: unknown };
+    if (!status || typeof status !== 'object') return null;
+    const [outcome, report] = (Object.entries(status)[0] ?? []) as [string?, unknown?];
+    if (report === undefined) return null;
+    const name = typeof path === 'string' ? [...(path.split('/').pop() ?? '')].slice(0, 24).join('') : '';
+    // O aviso não tem a cor do cartão: a falha vai escrita.
+    const failed = outcome === 'errored' || outcome === 'failed' ? `${m.subagente_card_falhou()}\n\n` : '';
+    return { name: name || 'Codex', body: failed + (typeof report === 'string' ? report : `\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\``) };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * O recado que mora no painel de coordenação, e não na conversa: aviso automático (`[painel: …]`, plugin), mensagem de
- * filha ou marco `[grupo: <filha conhecida>]`. O filtro e o painel decidem por aqui: o que some de um aparece no outro.
+ * O recado que mora no painel de coordenação, e não na conversa: aviso automático (`[painel: …]`, plugin), relato de
+ * subagente (Antigravity, equipe do Claude, Codex), mensagem de filha ou marco `[grupo: <filha conhecida>]`. O filtro e o painel decidem por aqui: o que some de um aparece no outro.
  */
 export function classifyCoordinationPeer(text: string, knownChildren?: ReadonlySet<string>): CoordinationPeer | null {
   const child = parseChildPeerMessage(text, knownChildren);
   if (child) return { kind: 'child', ...child };
+  const codex = parseCodexSubagent(text);
+  if (codex) return { kind: 'notice', source: `${SUBAGENT_CHANNEL} ${codex.name}`, body: codex.body.trim() };
   const msg = parsePeerMessage(text);
   if (!msg) return null;
-  const body = parseCanal(msg.text)?.text ?? msg.text;
+  const channel = parseCanal(msg.text);
+  const body = channel?.text ?? msg.text;
+  if (msg.scope === 'peer' && channel?.canal === SUBAGENT_CHANNEL) {
+    return { kind: 'notice', source: `${SUBAGENT_CHANNEL} ${msg.from}`, body: body.trim() };
+  }
   if (msg.scope === 'panel') return { kind: 'notice', source: msg.from, body: body.trim() };
   if (msg.scope === 'group' && knownChildren?.has(msg.from)) {
     return { kind: 'child', sender: msg.from, body: stripCoordMetadata(body), direct: true };
@@ -186,6 +220,61 @@ export function isHiddenCoordinationEvent(
     return isCoordOnlyReply(ev.text);
   }
   return false;
+}
+
+/** Pergunta ao dono, pelo nome que cada agente usa. */
+const QUESTION_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode', 'request_user_input', 'question', 'ask']);
+const OWNER_HANGAR_TOOLS = new Set(['notify_owner', 'html_render', 'request_secret']);
+
+export interface MidTurn {
+  /** Falas do meio de turnos automáticos: vão para o painel, como o `[coord-interno]`. */
+  texts: ReadonlySet<ChatEvent>;
+  /** O turno em curso foi aberto por filha, vigia ou plugin. */
+  automatic: boolean;
+}
+
+/**
+ * Texto que o agente escreve no meio de um turno aberto por filha, vigia ou plugin. A última fala do turno fica na conversa
+ * quando não tem marcador, porque pode ser para o dono; com o turno em curso (`running`) ela espera no painel. O recado que
+ * chega sem o agente ter fechado o turno anterior entrou no meio dele, que continua sendo do dono. As mesmas regras do `MidTurn`
+ * do desktop.
+ */
+export function midTurn(events: readonly ChatEvent[], knownChildren: ReadonlySet<string>, running: boolean): MidTurn {
+  const texts = new Set<ChatEvent>();
+  let automatic = false;
+  let closed = false;
+  // Falas que ainda podem ser a última do turno, com quantas delas já têm outra chamada depois.
+  let open: ChatEvent[] = [];
+  let followed = 0;
+  const release = () => { open = []; followed = 0; };
+  for (const ev of events) {
+    if (ev.kind === 'user_msg') {
+      if (ev.id.startsWith('queued-')) continue;
+      const notice = classifyCoordinationPeer(ev.text ?? '', knownChildren) !== null;
+      // Outro recado no meio do turno automático não o fecha: as falas dele continuam à espera.
+      const sameTurn = notice && automatic && !closed;
+      automatic = notice && (automatic || closed);
+      closed = false;
+      if (!sameTurn) release();
+    } else if (ev.kind === 'tool_use') {
+      const name = ev.tool_name ?? '';
+      closed = false;
+      followed = open.length;
+      // A resposta do dono a uma pergunta continua o mesmo turno, que passa a ser dele.
+      if (QUESTION_TOOLS.has(name)) automatic = false;
+      // O texto antes destas é o contexto que o dono lê.
+      if (QUESTION_TOOLS.has(name) || OWNER_HANGAR_TOOLS.has(hangarToolName(name) ?? '')) release();
+      // O aviso da CLI e a saída de um comando local do dono também chegam como fala.
+    } else if (isAgentSpeech(ev) && ev.notice_meta == null && !ev.id.startsWith('local-') && ev.text?.trim()) {
+      // Frase de andamento nunca fecha o turno.
+      if (!isProgressUpdate(ev)) closed = true;
+      for (const said of open.splice(0, followed)) texts.add(said);
+      followed = 0;
+      if (automatic && !isCoordOnlyReply(ev.text) && !ev.tool_input && !ev.orq && !ev.image_count && !ev.is_error) open.push(ev);
+    }
+  }
+  if (running) for (const said of open) texts.add(said);
+  return { texts, automatic };
 }
 
 /** Conferência automática da parada: o servidor a manda à sessão, e o dono não tem o que fazer com ela. */
@@ -236,10 +325,33 @@ export function linkedChildrenForParent<T extends { name: string; linked_by?: st
   return out;
 }
 
+/** Nome antigo → novo das sessões que esta conversa renomeou (`session_rename`); a troca recusada não conta. */
+function childRenames(events: readonly Pick<ChatEvent, 'kind' | 'tool_name' | 'tool_input' | 'tool_use_id' | 'is_error'>[]): Map<string, string> {
+  const asked = new Map<string, [string, string]>();
+  const out = new Map<string, string>();
+  for (const ev of events) {
+    if (!ev.tool_use_id) continue;
+    if (ev.kind === 'tool_use' && hangarToolName(ev.tool_name) === 'session_rename') {
+      const input = (ev.tool_input ?? {}) as Record<string, unknown>;
+      // Só renomeia na própria máquina: o prefixo dela não faz parte do nome da filha.
+      const from = pickString(input, ['alvo']).split('::').pop() ?? '';
+      const to = pickString(input, ['new_name']);
+      if (from && to && from !== to) asked.set(ev.tool_use_id, [from, to]);
+    } else if (ev.kind === 'tool_result' && !ev.is_error) {
+      const done = asked.get(ev.tool_use_id);
+      if (!done) continue;
+      out.set(...done);
+      out.delete(done[1]);
+    }
+  }
+  return out;
+}
+
 /** Coleta nomes de filhas já identificadas no histórico somados às filhas vivas conhecidas. */
 export function collectKnownCoordinationChildren(
   events: readonly Pick<ChatEvent, 'kind' | 'text' | 'tool_name' | 'tool_input' | 'tool_use_id' | 'result' | 'is_error'>[],
   liveChildren: ReadonlySet<string>,
+  renamed: ReadonlyMap<string, string> = childRenames(events),
 ): Set<string> {
   const names = new Set(liveChildren);
   const resultsById = new Map<string, Pick<ChatEvent, 'result' | 'text' | 'is_error'>>();
@@ -267,6 +379,9 @@ export function collectKnownCoordinationChildren(
       }
     }
   }
+  const renames = [...renamed];
+  for (const [from, to] of renames) if (names.has(from)) names.add(to);
+  for (const [from, to] of renames.reverse()) if (names.has(to)) names.add(from);
   return names;
 }
 
@@ -357,8 +472,28 @@ function extractOutboundChildCall(
 export function buildCoordinationFeed(
   events: readonly ChatEvent[],
   knownChildren: ReadonlySet<string>,
+  /** Com o filtro ligado: se o turno está em curso. Sem ele, o texto do meio do turno está na conversa. */
+  running?: boolean,
+  /** Nome antigo → novo das filhas que o cliente viu mudar de nome na lista. */
+  renamed?: ReadonlyMap<string, string>,
 ): { items: CoordinationFeedItem[]; updates: CoordinationUpdateItem[]; hiddenCount: number; directCount: number; noticeCount: number } {
-  const childNames = collectKnownCoordinationChildren(events, knownChildren);
+  const asked = childRenames(events);
+  const childNames = collectKnownCoordinationChildren(events, knownChildren, asked);
+  for (const [from, to] of renamed ?? []) if (childNames.has(to)) childNames.add(from);
+  const newer = new Map([...(renamed ?? []), ...asked]);
+  // O histórico guarda o nome da época; o nome em uso por uma filha viva é dela, e não de quem o deixou.
+  const currentName = (name: string): string => {
+    const seen = new Set([name]);
+    let now = name;
+    while (!knownChildren.has(now)) {
+      const next = newer.get(now);
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      now = next;
+    }
+    return now;
+  };
+  const inner = running === undefined ? null : midTurn(events, childNames, running).texts;
 
   const items: CoordinationFeedItem[] = [];
   const updates: CoordinationUpdateItem[] = [];
@@ -380,7 +515,7 @@ export function buildCoordinationFeed(
         items.push({
           id: `in-${ev.id || i}`,
           kind: parsed.direct ? 'direct_from_child' : 'from_child',
-          child: parsed.sender,
+          child: currentName(parsed.sender),
           text: parsed.body,
           ts: ev.ts,
           alert: classifyChildAlert(parsed.body),
@@ -398,7 +533,7 @@ export function buildCoordinationFeed(
         });
         continue;
       }
-      if (isInternalCoordReply(ev.text)) {
+      if (isInternalCoordReply(ev.text) || inner?.has(ev)) {
         hiddenCount += 1;
         items.push({
           id: `note-${ev.id || i}`,
@@ -415,11 +550,19 @@ export function buildCoordinationFeed(
         id: `out-${ev.id || i}`,
         kind: 'to_child',
         outboundKind: outbound.outboundKind,
-        child: outbound.child,
+        child: currentName(outbound.child),
         text: outbound.text,
         ts: ev.ts,
       });
     }
+  }
+  // Vale a última palavra com cada filha: a resposta à pergunta ou o recado seguinte tiram o alerta.
+  const spoken = new Set<string>();
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (!item.child) continue;
+    if (spoken.has(item.child)) item.alert = undefined;
+    spoken.add(item.child);
   }
   // Mais recentes primeiro na aba Atualizações.
   updates.reverse();

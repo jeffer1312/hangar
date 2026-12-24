@@ -15,6 +15,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
 ), queue_panel_steer_message: ({ text }: { text: string }) => `queue_panel_steer_message: ${text}`,
   erro_recarregar: ({ erro }: { erro: string }) => `erro_recarregar: ${erro}` }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('expo-image', () => ({ Image: ({ source }: { source: { uri: string } }) => createElement('img', { src: source.uri }) }));
 vi.mock('../ui/Glass', () => ({ Glass: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
 // O mock de react-native diz Android: sem isto o menu nativo de verdade seria carregado.
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
@@ -54,6 +55,15 @@ describe('QueuePanel (app)', () => {
     act(() => buttons(container, 'queue_panel_collapse')[0].click());
     expect(container.textContent).not.toContain('primeira');
     expect(buttons(container, 'queue_panel_expand')).toHaveLength(1);
+    act(() => root.unmount());
+  });
+
+  it('mensagem com foto mostra a legenda e a miniatura, nunca o caminho', () => {
+    const text = 'olha isso — 📎 imagem: /home/j/.hangar/uploads/17-58a5f9.png';
+    const { container, root } = render({ panel: { actions: true, entries: [{ id: 'a', text, ts: 1 }] }, origin: { serverId: 'a', name: 's' } });
+    expect(container.textContent).toContain('olha isso');
+    expect(container.textContent).not.toContain('/home/j');
+    expect(container.querySelector('img')?.getAttribute('src')).toContain('17-58a5f9.png');
     act(() => root.unmount());
   });
 

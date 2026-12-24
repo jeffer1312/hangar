@@ -6,10 +6,12 @@ import { chatStore } from '../../stores/chat';
 import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
 import { useIdentities } from '../pair/identities';
-import { composerStatus, usageWindows } from '../../chat/usage';
+import { ContextBar, contextColor } from '../../chat/ContextBar';
+import { compactLine, composerStatus, usageWindows } from '../../chat/usage';
+import { isCurrent, subagentKey, SubagentRow, useSubagentList } from '../../chat/SubagentRow';
 import { ActionsGrid } from './ActionsGrid';
 import { isWorking } from './barRows';
-import { isBenchSession } from '../bench/listedSessions';
+import { isBenchSession, listedRows } from '../bench/listedSessions';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { groupLookOf, groupTagEditor } from '../sessions/sessionSections';
 import { Icon } from '../../ui/Icon';
@@ -30,13 +32,10 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
   const status = composerStatus(fields, session);
   const windows = usageWindows(fields);
   const pct = status.ctxPct;
-  const tone = (value: number) => value >= 90 ? theme.tokens.status.error
-    : value >= 70 ? theme.tokens.status.warning : theme.tokens.accent.base;
-  const bar = (label: string, value: number) => (
-    <View accessibilityRole="progressbar" accessibilityLabel={label}
-      accessibilityValue={{ min: 0, max: 100, now: Math.round(clamp(value)) }} style={styles.bar}>
-      <View style={[styles.fill, { width: `${clamp(value)}%`, backgroundColor: tone(value) }]} />
-    </View>
+  const compacts = compactLine(fields);
+  const bar = (label: string, value: number, compact?: number) => (
+    <ContextBar pct={value} compact={compact} accessibilityRole="progressbar" accessibilityLabel={label}
+      accessibilityValue={{ min: 0, max: 100, now: Math.round(clamp(value)) }} style={styles.bar} />
   );
 
   return (
@@ -45,11 +44,14 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
       <View style={styles.section}>
         <Text style={styles.label} accessibilityRole="header">{m.ctx_contexto()}</Text>
         {pct != null ? <>
-          <Text style={[styles.percent, { color: tone(pct) }]}>{Math.round(clamp(pct))}%</Text>
-          {bar(m.ctx_uso_contexto(), pct)}
+          <Text style={[styles.percent, { color: contextColor(theme, pct, status.compactPct, theme.tokens.accent.base) }]}>{Math.round(clamp(pct))}%</Text>
+          {bar(m.ctx_uso_contexto(), pct, status.compactPct)}
+          {compacts ? <Text style={styles.muted}>{compacts}</Text> : null}
         </> : loading ? <ActivityIndicator color={theme.tokens.text.muted} accessibilityLabel={m.comum_carregando()} />
           : <Text style={styles.muted}>{m.tablet_context_empty()}</Text>}
       </View>
+
+      <Subagents serverId={serverId} name={name} onPick={onPick} />
 
       {status.cost ? <View style={styles.row}>
         <Text style={styles.label}>{m.uso_custo()}</Text>
@@ -82,6 +84,21 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
   );
 }
 
+function Subagents({ serverId, name, onPick }: { serverId: string; name: string; onPick?: (session: AggSession) => void }) {
+  const events = chatStore(serverId, name).use((s) => s.events);
+  const all = useSubagentList(serverId, name, events);
+  const section = (label: string, items: typeof all, ago: boolean) => (items.length ? <View style={styles.section}>
+    <Text style={styles.label} accessibilityRole="header">{label}</Text>
+    <View style={styles.subagents}>
+      {items.map((item) => <SubagentRow key={subagentKey(item)} item={item} ago={ago} onOpen={onPick && item.row ? () => onPick(item.row!) : undefined} />)}
+    </View>
+  </View> : null);
+  return <>
+    {section(m.subagent_section(), all.filter(isCurrent), false)}
+    {section(m.subagent_section_previous(), all.filter((item) => !isCurrent(item)), true)}
+  </>;
+}
+
 const GROUP_VISIBLE_ROWS = 4;
 
 // Mesma ordem do nativo (`linked_children::rank`): o que não é pergunta, pronto nem encerrado conta como trabalhando.
@@ -99,7 +116,7 @@ function GroupCard({ session, onPick }: { session: AggSession; onPick?: (session
   const { theme } = useUnistyles();
   const groupColors = useRowOptions(s => s.options.group_colors);
   const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
-  const rows = useSessions(s => s.rows);
+  const rows = useSessions(s => listedRows(s.rows));
   const servers = useServers(s => s.servers);
   const crossMachine = !!session.pair_owner || !!session.pair_peers?.some(p => p.includes('::'));
   const identityServers = useMemo(() => crossMachine ? servers : [], [crossMachine, servers]);
@@ -172,6 +189,8 @@ const styles = StyleSheet.create((theme) => ({
   root: { flex: 1 },
   content: { padding: theme.base.space[4], gap: theme.base.space[5] },
   section: { gap: theme.base.space[2] },
+  // O recuo da linha desconta: o selo alinha com o título da seção.
+  subagents: { marginHorizontal: -9 },
   group: { gap: theme.base.space[2], padding: theme.base.space[3], borderWidth: 1,
     borderColor: theme.tokens.border.subtle, borderRadius: theme.base.radius.md },
   groupTitle: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
@@ -185,6 +204,5 @@ const styles = StyleSheet.create((theme) => ({
   percent: { fontSize: theme.base.text.xl * 2, fontWeight: theme.base.weight.bold },
   value: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary, flexShrink: 1 },
   muted: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
-  bar: { height: 6, borderRadius: theme.base.radius.full, overflow: 'hidden', backgroundColor: theme.tokens.border.subtle },
-  fill: { height: '100%', borderRadius: theme.base.radius.full },
+  bar: { backgroundColor: theme.tokens.border.subtle },
 }));

@@ -304,7 +304,7 @@ impl Hangar {
             self.mission.dispatch_seq+=1;
             self.mission.dispatching.clear();
             self.mission.action_pending=None;
-            if self.embedded_conversation() {self.close_tab_preview(cx);}
+            if self.ticket_conversation() {self.close_tab_preview(cx);}
             self.mission.conversation=false;
             (self.mission.changes, self.mission.stages_editor) = (None, None);
             self.root_focus.focus(window, cx);
@@ -451,7 +451,7 @@ impl Hangar {
 
     fn choose_connector(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.mission.connector.as_deref()==Some(&id) {return;}
-        if self.embedded_conversation() {self.close_tab_preview(cx);}
+        if self.ticket_conversation() {self.close_tab_preview(cx);}
         self.mission.conversation=false;
         self.mission.dispatch_seq+=1;
         self.mission.action_pending=None;
@@ -466,7 +466,7 @@ impl Hangar {
     fn select_ticket(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.mission.selected.as_deref()!=Some(&id) {
             self.cancel_ticket_action();
-            if self.embedded_conversation() {self.close_tab_preview(cx);}
+            if self.ticket_conversation() {self.close_tab_preview(cx);}
             self.mission.conversation=false;
         }
         let (Some(api), Some(connector)) = (self.api.clone(), self.mission.connector.clone()) else { return };
@@ -746,8 +746,8 @@ impl Hangar {
             Some((server,name))=>sidebar::Target::new(server,name),
             None=>sidebar::Target::new(&servers::norm(&server),&name),
         };
-        self.open_embedded_conversation(target,window,cx);
-        self.mission.conversation=self.embedded_conversation();
+        self.open_embedded_conversation(target,tab_preview::PreviewPlace::Ticket,window,cx);
+        self.mission.conversation=self.ticket_conversation();
         cx.notify();
     }
 
@@ -906,7 +906,7 @@ impl Hangar {
 
     fn close_ticket_detail(&mut self,cx: &mut Context<Self>) {
         self.cancel_ticket_action();
-        if self.embedded_conversation() {self.close_tab_preview(cx);}
+        if self.ticket_conversation() {self.close_tab_preview(cx);}
         self.mission.conversation=false;
         self.mission.detail_resize=None;
         (self.mission.selected,self.mission.detail,self.mission.changes)=(None,None,None);
@@ -920,7 +920,7 @@ impl Hangar {
         let conversation=self.mission.conversation;
         let width=self.ticket_detail_width(window);
         let expanded=self.mission.detail_expanded;
-        if conversation && !self.embedded_conversation() && let Some(name)=linked.clone() {self.open_linked(name,window,cx);}
+        if conversation && !self.ticket_conversation() && let Some(name)=linked.clone() {self.open_linked(name,window,cx);}
         let body=if conversation {self.render_embedded_conversation(window,cx)} else {self.render_mission_detail(cx).w_full().border_0().into_any_element()};
         let mut header=div().flex_shrink_0().p(px(8.)).flex().flex_wrap().items_center().gap(px(6.)).border_b_1().border_color(theme::border())
                 .child(Button::new("tickets-details").ghost().small().label(tr("mission_details")).selected(!conversation)

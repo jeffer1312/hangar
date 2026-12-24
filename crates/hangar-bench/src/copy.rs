@@ -311,6 +311,36 @@ where
     captured(command, &step).await
 }
 
+/// O git lê a pasta e ela tem todos os `commits`; sem nenhum, basta ser um repositório. Bloqueia.
+///
+/// # Errors
+///
+/// O motivo que o git deu, ou o de ele não ter aberto.
+pub(crate) fn has_commits(clone: &Path, commits: &[&str]) -> Result<(), String> {
+    let mut command = std::process::Command::new("git");
+    for key in PRIVATE_ENV_KEYS.iter().chain(GIT_LOCATION_KEYS.iter()) {
+        command.env_remove(key);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    // Clone parcial buscaria no remoto o commit que falta.
+    command.current_dir(clone).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_LAZY_FETCH", "1");
+    if commits.is_empty() {
+        command.args(["rev-parse", "--git-dir"]);
+    } else {
+        command.args(["rev-list", "--no-walk", "--quiet"]).args(commits);
+    }
+    let output = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().map_err(|error| format!("git: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    Err(said.lines().find(|line| !line.trim().is_empty()).map_or_else(|| output.status.to_string(), |line| line.trim().to_owned()))
+}
+
 fn plain_command(program: &str, dir: &Path) -> Command {
     let mut command = Command::new(program);
     command.current_dir(dir);

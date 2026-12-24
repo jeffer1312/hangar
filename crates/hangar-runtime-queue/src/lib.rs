@@ -14,7 +14,7 @@ pub use queue::{
     oldest_waiting, projection_path, queue_text_ok, refusal, state_exists, state_generation,
     state_revision, try_state_exists, waiting_ids, waiting_in,
 };
-pub use receipt::{DispatchCursor, Occurrence, ReceiptIndex, ReceiptProof, image_receipt};
+pub use receipt::{DispatchCursor, Occurrence, ReceiptIndex, ReceiptProof, image_receipt, opencode_message_id};
 pub use wal::{CommitLatencyBuckets, WalDiagnostics, WalStats, wal_db_path, wal_diagnostics, wal_stats};
 
 pub fn queue_problem(state: &mut hangar_api::state::StateEvent, detail: Option<String>) -> bool {

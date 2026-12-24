@@ -17,6 +17,7 @@ use tokio::sync::{broadcast,Mutex};
 mod rename;
 mod other;
 mod antigravity;
+mod opencode;
 pub use rename::Detached;
 
 /// `Headless`: ator sem terminal (cano). `Terminal`: entrada terminal do Claude. `CodexTerminal`: o mesmo
@@ -59,7 +60,7 @@ async fn runtime_account_guard(provider: &str, metadata: &Value) -> Result<crate
 }
 
 /// O campo do sidecar com a conversa de cada provedor sem terminal.
-fn conversation_field(provider:&str) -> &'static str { match provider { "claude" => "session_id", "antigravity" => "conversation_id", _ => "thread_id" } }
+fn conversation_field(provider:&str) -> &'static str { match provider { "claude" => "session_id", "antigravity" | "opencode" => "conversation_id", _ => "thread_id" } }
 
 /// Até aqui o ator ocupado entregando (leitura de tela lenta no psmux) só faz a escrita esperar; depois conta como
 /// travado. Igual ao prazo do fechamento da porta e abaixo do transporte do Python.
@@ -128,6 +129,7 @@ pub struct RuntimeRegistry {
     terminal_status:std::sync::Mutex<BTreeMap<String,super::terminal_status::StatusSender>>,
     /// Última reabertura por entrega sem prova, por chave: sobrevive à troca do ator que ela mesma faz.
     heal_attempts:std::sync::Mutex<BTreeMap<String,std::time::Instant>>,
+    opencode:std::sync::OnceLock<Arc<hangar_opencode::events::Hub>>,
     /// Caixa de entrada dos recibos dos recados nativos que o Rust escreve, com e sem terminal.
     native:super::native_message::Inbox,
     /// Quem troca de conta quando a sessão para no limite de uso (`session_write::limit_switch`).
@@ -481,6 +483,8 @@ pub(super) fn sidecar_service(provider:&str,dir:&std::path::Path,name:&str,key:&
         return if kind == "session.clear_cano" { super::antigravity_sidecar::clear_cano(dir,name,key,payload) }
             else { super::antigravity_sidecar::patch(dir,name,key,payload,view) };
     }
+    // Sem processo próprio não há cano a limpar: o motor nunca pede `session.clear_cano`.
+    if provider == "opencode" { return super::opencode_sidecar::patch(dir,name,key,payload,view); }
     match (provider == "claude",kind == "session.clear_cano") {
         (true,true)=>super::claude_sidecar::clear_cano(dir,name,key,payload),
         (true,false)=>super::claude_sidecar::patch(dir,name,key,payload,view),
@@ -638,7 +642,7 @@ pub(super) async fn reconnect_codex_pool(
 impl RuntimeRegistry {
     pub fn new(instance:String) -> Self {
         let preparation = Some(crate::accounts::bridge::AccountsBridge::new(instance.clone()));
-        Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,terminal_pool:None,events:broadcast::channel(1024).0,
+        Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),opencode:std::sync::OnceLock::new(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,terminal_pool:None,events:broadcast::channel(1024).0,
             policy:PolicyClient::new().with_preparation(preparation),instance,lifecycle:Mutex::new(BTreeMap::new()),revisions:Mutex::new(BTreeMap::new()),mods:None,plugin:None,ingress:Default::default(),
             respawn_base:Duration::from_secs(5),reconnect_waits:Default::default(),permissions:None,processes:Arc::new(crate::list::procs::SystemProcs::default()),live:Default::default(),codex_owned:Default::default(),hubs:std::sync::OnceLock::new(),self_ref:std::sync::OnceLock::new(),
             watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default(),start_screens:Default::default(),codex_pool:Arc::new(super::codex_pool::CodexSharedPool::new()) }
@@ -872,6 +876,7 @@ impl RuntimeRegistry {
         Ok(match provider {
             "codex"=>self.watcher.get().cloned().ok_or_else(||failure("runtime_binding"))?.open_parked(self,name).await,
             "antigravity"=>self.open_antigravity_headless(name).await,
+            "opencode"=>self.open_opencode(name,launch).await,
             _=>self.open_claude_headless(name,launch).await,
         })
     }
@@ -909,6 +914,7 @@ impl RuntimeRegistry {
         };
         if let Some(opened) = self.open_claude_headless(name,true).await { return Some(opened); }
         if let Some(opened) = self.open_antigravity_headless(name).await { return Some(opened); }
+        if let Some(opened) = self.open_opencode(name,true).await { return Some(opened); }
         let watcher = match self.wait_watcher().await { Ok(found) => found?, Err(error) => return Some(Err(error)) };
         if let Some(adopted) = watcher.adopt_now(self,name).await { return Some(adopted); }
         watcher.adopt_claude(self,name).await
@@ -1568,6 +1574,14 @@ impl RuntimeRegistry {
         self.close_locked_as(key,generation,true,true).await?;
         *barrier.parked.lock().map_err(|_|failure("lifecycle_parked"))?=Some(name.to_owned());
         Ok(Some(idle))
+    }
+    /// Nada em aberto na sessão sem terminal `name`: nem turno, nem pergunta, nem tarefa em segundo plano. Sem entrada, ela está
+    /// estacionada e não tem processo. `None` = o motor não disse.
+    pub(crate) async fn headless_quiet(&self,name:&str) -> Option<bool> {
+        let handle=self.entries.lock().await.values().find(|entry|entry.name==name).map(|entry|entry.handle.clone());
+        let Some(handle)=handle else {return Some(true)};
+        let view=tokio::time::timeout(Duration::from_secs(1),handle.view()).await.ok()?.ok()?;
+        Some(view["park_idle_s"].is_number())
     }
     /// A vigia de adormecer pede: o Codex `name`, com ou sem terminal, parado há `after` e sem nada em aberto,
     /// tem os processos fechados e fica no sidecar sem terminal marcado `asleep`. Tudo é conferido de novo

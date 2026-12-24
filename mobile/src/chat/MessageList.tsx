@@ -15,16 +15,17 @@ import { fixTracker, isFixRunningNote, isNoticeLine, type FixState } from '../fe
 import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
-import { AgentesRodando, PensamentoVivo, SubagentsBar, WorkingLine } from './LiveWork';
+import { WorkingLine, type Work } from './LiveWork';
+import { AgentGroup, AgentRunsContext, RunningAgents, type AgentRuns } from './AgentGroup';
+import { SubagentCard } from './SubagentCard';
 import { workActivity } from './liveWork';
 import { PauseOffScreen, ScrollWatch, useScrollWatch } from '../ui/onScreen';
-import type { AgentSubagents } from '../features/activity/useAgentSubagents';
 import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
 import { SentFiles } from './CitedFiles';
-import { isAgentSpeech, isSendUserFile, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
+import { isAgentSpeech, isSendUserFile, isSubagent, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -32,7 +33,7 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { collectKnownCoordinationChildren, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, linkedChildrenForParent, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { collectKnownCoordinationChildren, currentTool, currentToolLabel, directChat, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, midTurn, linkedChildrenForParent, needsCoordPrefixBuffer, pendingTool, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
 import { useShallow } from 'zustand/shallow';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
@@ -65,6 +66,14 @@ interface RowLive {
   fixes: ReadonlyMap<string, FixState>;
 }
 const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, headless: undefined, fixes: new Map() });
+
+// A linha ao vivo e o trecho em que ela mora. Contexto próprio: a ação que troca redesenha só esse trecho.
+const WorkContext = createContext<{ host: string; work: Work } | null>(null);
+
+function FoldGroup({ id, ...props }: Omit<ComponentProps<typeof ToolGroup>, 'work'> & { id: string }) {
+  const live = useContext(WorkContext);
+  return <ToolGroup {...props} work={live?.host === id ? live.work : undefined} />;
+}
 
 function LiveAssistant(props: Omit<ComponentProps<typeof AssistantBubble>, 'canQuote' | 'lettered'>) {
   const live = useContext(RowLiveContext);
@@ -108,11 +117,12 @@ interface Props {
   turnSeen?: number | null;
   pensamento?: string;
   ferramenta?: { nome: string; input: Record<string, unknown> } | null;
-  // Subagentes rodando de verdade, pelo fold de atividade: o cartão deles sai do meio da conversa
-  // e fica grudado no fim até acabarem.
+  // Subagentes rodando de verdade, pelo fold de atividade: saem do meio da conversa e ficam grudados no fim até acabarem.
   agentesRodando?: AgentRun[];
-  agentSubagents?: AgentSubagents;
-  onAbrirAgentes?: () => void;
+  // Todos os da conversa, com o que a lista de subagentes diz de cada um.
+  agentRuns?: AgentRun[];
+  agentSubagents?: Pick<AgentRuns, 'subs' | 'error'> & { retry: () => void };
+  onOpenAgent?: AgentRuns['onOpen'];
   // Subagentes rodando pela conversa e pela lista: a sessão parada ainda tem trabalho em segundo plano.
   subagents?: SubagentsRunning | null;
   // Mensagens que esperam a vez no painel "Na fila": a bolha delas sai da conversa até a entrega.
@@ -129,6 +139,7 @@ interface Props {
 }
 
 const SEM_AGENTES: AgentRun[] = [];
+const NO_SUBAGENTS: NonNullable<Props['agentSubagents']> = { subs: [], error: '', retry: () => {} };
 const SEM_PAGINAS: readonly LivePage[] = [];
 const SEM_PARES: readonly VisualPair[] = [];
 
@@ -159,8 +170,9 @@ export function MessageList({
   pensamento = '',
   ferramenta = null,
   agentesRodando = SEM_AGENTES,
-  agentSubagents,
-  onAbrirAgentes,
+  agentRuns = agentesRodando,
+  agentSubagents = NO_SUBAGENTS,
+  onOpenAgent,
   subagents = null,
   queuePanel,
   livePages = SEM_PAGINAS,
@@ -216,17 +228,40 @@ export function MessageList({
     () => (filterChildChatter ? [...knownChildren].sort().join('\0') : ''),
     [filterChildChatter, knownChildren],
   );
-  const coordProjectionRef = useRef<{ filter: boolean; internal: boolean; childrenKey: string; baseRev: number | undefined; rev: number }>({
+  const turnRunning = stateEvent?.state === 'working';
+  const turn = useMemo(
+    () => (filterChildChatter ? midTurn(events, knownChildren, turnRunning) : null),
+    [events, eventsRevision, filterChildChatter, knownChildrenKey, turnRunning],
+  );
+  const automaticTurn = turnRunning && !!turn?.automatic;
+  const visiblePreview = !showInternal && rawPreview
+    && ((filterChildChatter ? isCoordOnlyReply : isInternalCoordReply)(rawPreview) || needsCoordPrefixBuffer(rawPreview) || automaticTurn)
+    ? ''
+    : rawPreview;
+  const dropInternal = useRef(internalReplyFilter());
+  const filteredEvents = useMemo(
+    () => {
+      if (filterChildChatter) return events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren) && !turn?.texts.has(ev));
+      return showInternal ? events : dropInternal.current(events, eventsRevision);
+    },
+    [events, eventsRevision, filterChildChatter, showInternal, knownChildrenKey, turn],
+  );
+  const coordProjectionRef = useRef<{ filter: boolean; internal: boolean; childrenKey: string; shown: readonly ChatEvent[]; baseRev: number | undefined; rev: number }>({
     filter: filterChildChatter,
     internal: showInternal,
     childrenKey: knownChildrenKey,
+    shown: filteredEvents,
     baseRev: eventsRevision,
     rev: 1,
   });
   let projectionRevision: number | undefined;
   if (eventsRevision !== undefined) {
     const cur = coordProjectionRef.current;
-    if (cur.filter !== filterChildChatter || cur.internal !== showInternal || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision) {
+    // O texto que se revelou do meio do turno, ou a resposta final que voltou, muda a lista antes do fim dela.
+    const kept = !filterChildChatter || cur.shown === filteredEvents
+      || (cur.shown.length <= filteredEvents.length && cur.shown.every((ev, i) => ev === filteredEvents[i]));
+    cur.shown = filteredEvents;
+    if (cur.filter !== filterChildChatter || cur.internal !== showInternal || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision || !kept) {
       cur.filter = filterChildChatter;
       cur.internal = showInternal;
       cur.childrenKey = knownChildrenKey;
@@ -235,18 +270,6 @@ export function MessageList({
     }
     projectionRevision = cur.rev;
   }
-  const visiblePreview = !showInternal && rawPreview
-    && ((filterChildChatter ? isCoordOnlyReply : isInternalCoordReply)(rawPreview) || needsCoordPrefixBuffer(rawPreview))
-    ? ''
-    : rawPreview;
-  const dropInternal = useRef(internalReplyFilter());
-  const filteredEvents = useMemo(
-    () => {
-      if (filterChildChatter) return events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren));
-      return showInternal ? events : dropInternal.current(events, eventsRevision);
-    },
-    [events, eventsRevision, filterChildChatter, showInternal, knownChildrenKey],
-  );
   const detail = useRef<ToolDetailHandle>(null);
   const pref = useAparencia((s) => s.pensamentoTools);
   const look = useAparencia((s) => s.ferramentas);
@@ -292,6 +315,7 @@ export function MessageList({
   useLayoutEffect(() => { previousList.current = data; }, [data]);
   // Só o cartão mais novo leva a dica do tour.
   const lastVisualId = useMemo(() => data.findLast((row) => row.type === 'visual')?.id ?? null, [data]);
+  const lastSubagentsId = useMemo(() => data.findLast((row) => row.type === 'agents' && row.calls)?.id ?? null, [data]);
   const [visualOpen, setVisualOpen] = useState<{ ids: string[]; index: number } | null>(null);
   const openVisual = useCallback((ids: string[], index: number) => setVisualOpen({ ids, index }), []);
   const dismissVisual = useCallback((ids: string[]) => {
@@ -320,8 +344,18 @@ export function MessageList({
   const route = sessionName && serverId ? flightRoute(serverId, sessionName) : null;
   const results = projection.results;
   const resultDe = useCallback((t: ChatEvent) => results.get(t.tool_use_id ?? '') ?? null, [results]);
-  const starts = projection.starts;
-  const inicioDoAgente = useCallback((id: string) => starts.get(id) ?? null, [starts]);
+  // Lidos na hora por referência: só o resultado de um subagente redesenha os grupos deles, não o de outra chamada.
+  const latestResults = useRef(results);
+  latestResults.current = results;
+  const agentResults = useMemo(() => [...agentRuns.map((run) => run.id), ...[...agentRuns, ...agentSubagents.subs].map((item) => `task:${item.agentId}`)]
+    .map((id) => results.get(id)), [agentRuns, agentSubagents, results]);
+  const shownResults = useRef(agentResults);
+  if (agentResults.length !== shownResults.current.length || agentResults.some((result, i) => result !== shownResults.current[i])) shownResults.current = agentResults;
+  const ownResults = shownResults.current;
+  const agentData = useMemo<AgentRuns>(() => ({
+    runs: agentRuns, subs: agentSubagents.subs, error: agentSubagents.error, retry: agentSubagents.retry,
+    resultOf: (id) => latestResults.current.get(id), onOpen: onOpenAgent,
+  }), [agentRuns, agentSubagents, onOpenAgent, ownResults]);
   const abrirDetalhe = useCallback((ev: ChatEvent) => detail.current?.abrir(ev), []);
   // Toque numa citação: rola até a resposta de origem pelo índice da linha (a lista é virtualizada,
   // então não há nó para procurar). Origem fora do histórico carregado: nada acontece.
@@ -428,13 +462,36 @@ export function MessageList({
     // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
   }, [filteredEvents, eventsRevision, canQuote, working]);
   const problem = stateEvent?.problema;
-  const headless = stateEvent?.headless ?? session?.headless;
+  const headless = stateEvent?.headless ?? directChat(session?.provider, session?.headless);
   const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes }), [letteredId, working, canQuote, problem, headless, fixes]);
   const ferramentaEv = useMemo<ChatEvent | null>(
     () => (ferramenta ? { kind: 'tool_use', id: 'ferramenta-viva', tool_name: ferramenta.nome, tool_input: ferramenta.input } : null),
     [ferramenta],
   );
+  // A chamada que a conversa ainda espera diz a ação na hora, também a rápida. O Antigravity só a mostra na faixa do
+  // terminal, que chega pela lista de sessões.
+  const listedTool = useSessions((s) => (session?.provider === 'antigravity'
+    ? s.rows.find((r) => r.serverId === serverId && r.name === sessionName)?.current_tool ?? null : null));
+  const tool = useMemo(() => (ferramenta ? currentTool(ferramenta.nome, ferramenta.input) : pendingTool(events)) ?? listedTool,
+    [ferramenta, events, eventsRevision, listedTool]);
+  const doing = tool && currentToolLabel(tool);
+  const activity = workActivity(tool?.family, !!visiblePreview);
+  const thinking = pensamento.trim() ? pensamento : '';
+  const work = useMemo<Work>(() => ({ label: stateEvent?.label, doing, since: desde, activity, thinking, writing: ferramentaEv }),
+    [stateEvent?.label, doing, desde, activity, thinking, ferramentaEv]);
+  // Uma linha só diz o que acontece: na Árvore, ela mora no trecho de trabalho do fim da conversa, e a do rodapé entra
+  // quando não há esse trecho. O que espera na fila e a lista de tarefas aberta ficam depois do trabalho e não o encerram.
+  const liveLine = working || !!thinking || !!ferramentaEv;
+  const tail = data.findLast((row) => row.type !== 'tasks' && !(row.type === 'event' && row.ev.id.startsWith('queued-')));
+  const workHost = look === 'tree' && liveLine && tail?.type === 'fold' && !visiblePreview && !waitingPages.length
+    && !pending.some((p) => p.solid && !p.queue) ? tail.id : null;
+  const hosted = useMemo(() => (workHost ? { host: workHost, work } : null), [workHost, work]);
 
+  // Na conversa do subagente, o primeiro pedido é de quem o abriu, não de quem lê.
+  const requestFrom = useSessions((s) => {
+    const row = s.rows.find((r) => r.serverId === serverId && r.name === sessionName);
+    return row && isSubagent(row) ? row.linked_by ?? undefined : undefined;
+  });
   const renderRow = useCallback((item: ListRow) => {
     switch (item.type) {
       case 'visual':
@@ -443,10 +500,13 @@ export function MessageList({
       case 'fold':
         return (
           <>
-            <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />
+            <FoldGroup id={item.id} parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />
             {sessionName && item.parts.some(isSendUserFile) ? <SentFiles parts={item.parts} sessionName={sessionName} serverId={serverId} /> : null}
           </>
         );
+      case 'agents':
+        return item.calls && serverId && sessionName ? <SubagentCard serverId={serverId} parent={sessionName} calls={item.calls} tour={item.id === lastSubagentsId} />
+          : <AgentGroup parts={item.parts} onExpand={preserveExpansion ? pauseForToolGroup : undefined} />;
       case 'tasks':
         return <TaskList tasks={item.tasks} columns={taskColsCap} />;
       case 'page':
@@ -458,7 +518,7 @@ export function MessageList({
             return <LiveQueued event={ev}
               provider={session?.provider} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />;
           }
-          return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} />;
+          return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} requestFrom={requestFrom} />;
         }
         if (isNoticeLine(ev) && (ev.kind === 'assistant_msg' || ev.kind === 'notice')) {
           if (isFixRunningNote(ev)) return null;
@@ -488,7 +548,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId]);
+  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId, lastSubagentsId, requestFrom]);
   const renderItem = useCallback(({ item }: { item: ListRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);
@@ -635,6 +695,8 @@ export function MessageList({
     <GalleryContext.Provider value={jumpRoute ? openGallery : null}>
     <RowLiveContext.Provider value={rowLive}>
     <ScrollWatch.Provider value={scrollWatch.value}>
+    <AgentRunsContext.Provider value={agentData}>
+    <WorkContext.Provider value={hosted}>
     <View style={styles.area} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)}>
     {/* Leitura Folha: a folha atrás da conversa; a Solidez da folha diz quanto ela tapa o fundo. */}
     {folha !== null && elevado ? (
@@ -698,15 +760,15 @@ export function MessageList({
             <HtmlPageCard key={`live-${p.page.id}`} page={p.page} sessionName={sessionName ?? ''} serverId={serverId} />
           ))}
           {/* Mesma ordem do fim da conversa na PWA: o trabalho em voo, depois o que a pessoa mandou. */}
-          {pensamento ? <PauseOffScreen><PensamentoVivo texto={pensamento} /></PauseOffScreen> : null}
-          {ferramentaEv ? <ToolCard use={ferramentaEv} result={null} onPress={abrirDetalhe} look={look} onExpand={preserveExpansion ? pauseForToolGroup : undefined} escrevendo /> : null}
+          {ferramentaEv && look !== 'tree' ? <ToolCard use={ferramentaEv} result={null} onPress={abrirDetalhe} look={look} onExpand={preserveExpansion ? pauseForToolGroup : undefined} escrevendo /> : null}
           {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} full={previewFull} streaming={working} /> : null}
-          {working && !pensamento && !ferramenta ? <PauseOffScreen><SessionWorkingLine serverId={serverId} sessionName={sessionName}
-            writing={!!visiblePreview} label={stateEvent?.label} since={desde} /></PauseOffScreen> : null}
-          {subagents ? <SubagentsBar count={subagents.count} since={subagents.since} working={working} onPress={onAbrirAgentes} /> : null}
+          {!workHost && (look === 'tree' ? liveLine : thinking || (working && !ferramentaEv)) ? <PauseOffScreen><WorkingLine label={work.label} doing={doing}
+            since={desde} activity={activity} thinking={thinking}
+            onPress={look === 'tree' && ferramentaEv ? () => abrirDetalhe(ferramentaEv) : undefined} /></PauseOffScreen> : null}
+          {subagents || projection.held.length || agentesRodando.length ? <RunningAgents held={projection.held} running={agentesRodando}
+            count={subagents?.count ?? agentesRodando.length} since={subagents?.since ?? null} working={working} /> : null}
           {/* Rótulo passageiro do servidor (some sozinho em segundos): não é mensagem da conversa. */}
           {!working && stateEvent?.turn_note ? <Text style={styles.turnNote}>{stateEvent.turn_note}</Text> : null}
-          {agentesRodando.length || agentSubagents?.error ? <AgentesRodando agentes={agentesRodando} inicio={inicioDoAgente} onAbrir={onAbrirAgentes} serverId={serverId} sessionName={sessionName} events={events} eventsRevision={eventsRevision} subagentSnapshot={agentSubagents} /> : null}
           {/* O eco que o painel da fila já mostra some: a mesma mensagem não aparece duas vezes. O de envio com a
               sessão parada (acima) fica: a passagem dele pela fila não aparece no painel. */}
           {pending.filter((p) => !p.queue && !p.solid && !(queuePanel && echoInQueuePanel(p.text, queuePanel))).map((p) => (
@@ -724,6 +786,8 @@ export function MessageList({
         sessionName={sessionName}
         events={events}
         preview={rawPreview}
+        running={turnRunning}
+        automaticTurn={automaticTurn}
         bottomInset={bottomInset}
         onHeight={setCoordPillH}
         hasRightFloating={longeDoFim || Boolean(floating)}
@@ -754,19 +818,12 @@ export function MessageList({
       <ConversationGallery ref={gallery} events={events} serverId={serverId} sessionName={sessionName} onShowInChat={goToEvent} />
     ) : null}
     </View>
+    </WorkContext.Provider>
+    </AgentRunsContext.Provider>
     </ScrollWatch.Provider>
     </RowLiveContext.Provider>
     </GalleryContext.Provider>
   );
-}
-
-/** A linha de trabalho com a ferramenta em uso, que vem da lista de sessões: assinada aqui, a troca de ferramenta
- *  redesenha só a linha. */
-function SessionWorkingLine({ serverId, sessionName, writing, label, since }: {
-  serverId?: string; sessionName?: string; writing: boolean; label?: string | null; since: number | null;
-}) {
-  const tool = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === sessionName)?.current_tool?.family ?? null);
-  return <WorkingLine label={label} since={since} activity={workActivity(tool, writing)} />;
 }
 
 /** O eco de um envio no fim da conversa: é nele que a cópia que saiu do campo pousa. */
