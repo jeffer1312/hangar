@@ -66,8 +66,8 @@ function useCostsState() {
   const moneyShort = (value: number) => compactMoney(usdBrl !== null ? value * usdBrl : value, intlLocale());
   const moneyAxis = (value: number) => `${usdBrl !== null ? 'R$' : 'US$'} ${moneyShort(value)}`;
   // Grátis pelo nome ou pela tarifa zero que o servidor conhece.
-  const free = (model = '') => isFree(model) || (rates.get(model)?.input === 0 && rates.get(model)?.output === 0);
-  const freeOnly = view.cross && view.rows.length > 0 && view.rows.every((row) => free(row.model));
+  const free = (model = '') => isFree(model) || (!report.sem_tarifa.includes(model) && rates.get(model)?.input === 0 && rates.get(model)?.output === 0);
+  const freeOnly = view.cross && view.rows.length > 0 && view.total.cost === 0 && view.rows.every((row) => free(row.model));
   const unknownCost = (bucket: Priced, model?: string) => (bucket === view.total && emptySelection) || (rawTokens(bucket) > 0 && bucket.cost === 0) && !free(model) && !((bucket === view.total || view.days.some((item) => item === bucket)) && freeOnly);
   const cost = (bucket: Priced, model?: string) => unknownCost(bucket, model) ? '—' : money(bucket.cost);
   const labelPrice = (bucket: DimBucket, model?: string) => bucket === view.total && emptySelection ? '' : free(model) && bucket.cost === 0 || bucket === view.total && freeOnly ? m.custos_gratis() : unknownCost(bucket, model) ? m.custos_sem_tarifa() : '';

@@ -1792,7 +1792,8 @@ A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; n
   espelho e não conta; a que foi aberta fora e depois retomada nele entra inteira, porque o espelho traz o histórico.
 - **Ficam de fora** os gastos que o OpenCode soma na conversa sem mensagem: o título gerado e a compactação que falhou. Por isso
   a tela pode mostrar um pouco menos que a linha da sessão.
-- **Grátis se reconhece pela tarifa zero** que o servidor manda em `rates`, por nome de modelo. Um modelo grátis no `opencode` cujo
+- **Grátis se reconhece pela tarifa zero** que o servidor manda em `rates`, por nome de modelo, só quando nada daquele modelo custou nem ficou
+  sem preço no período. Um modelo grátis no `opencode` cujo
   nome tem preço na tabela leva a tarifa da tabela, e o custo zero dele aparece como traço.
 
 ## Hooks da memória do Codex no PowerShell (23/12/2026)

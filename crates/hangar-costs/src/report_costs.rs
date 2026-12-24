@@ -349,6 +349,7 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
     let mut charged_equivalent = 0.0;
     let mut missing_rates = IndexSet::new();
     let mut rates = IndexMap::new();
+    let mut free = IndexMap::new();
     type ComboKey = (String, String, String, String, String, bool);
     let mut combos: IndexMap<ComboKey, Bucket> = IndexMap::new();
     for (row, cost) in rows.iter().zip(&costs) {
@@ -382,13 +383,21 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
         }
         if rates.contains_key(&canonical) { continue; }
         // Fora da tabela, só a tarifa zero é conhecida: a que saiu do valor informado é uma média, não um preço.
-        let Some(rate) = pricing.rate_for(&row.model).or_else(|| (row.reported_usd == Some(0.0)).then_some(effective)) else { continue };
-        rates.insert(canonical.clone(), RateInfo {
+        let (list, rate) = match pricing.rate_for(&row.model) {
+            Some(rate) => (&mut rates, rate),
+            None if row.reported_usd == Some(0.0) => (&mut free, effective),
+            None => continue,
+        };
+        list.insert(canonical.clone(), RateInfo {
             model: canonical, provider: rate.provider, input: rate.input, output: rate.output,
             cache_read: rate.cache_read, cache_write: rate.cache_write,
             origin: rate.origin, cache_estimado: rate.cache_estimado,
         });
     }
+    let by_model = group(&rows, &costs, pricing, |row| pricing.canonizar(&row.model), None);
+    // Grátis só em parte do período não é grátis: a tarifa é por nome de modelo.
+    free.retain(|model, _| !missing_rates.contains(model) && by_model.iter().all(|bucket| bucket.key != *model || bucket.cost == 0.0));
+    rates.extend(free);
     total.dim.key = "totals".into();
     let mut by_day = group(&rows, &costs, pricing, |row| row.ts.day(), None);
     by_day.sort_by(|a, b| b.key.cmp(&a.key));
@@ -416,7 +425,7 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
         by_provider: group(&rows, &costs, pricing, |row| row.provider.clone(), Some(label)),
         by_source: group(&rows, &costs, pricing, |row| row.source.clone(), None),
         by_project: group(&rows, &costs, pricing, |row| row.project.clone(), None),
-        by_model: group(&rows, &costs, pricing, |row| pricing.canonizar(&row.model), None),
+        by_model,
         by_kind: kinds.into(), rates, sem_tarifa: missing_rates, custo_sem_cache: full_cost,
         equivalente_cobrado: charged_equivalent as i64, anterior: previous,
         applied: Some(Applied { period: period.into(), ..Default::default() }), usd_brl: None,

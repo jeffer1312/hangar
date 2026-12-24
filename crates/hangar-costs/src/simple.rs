@@ -398,4 +398,17 @@ mod tests {
         close(summary.totals.cost, 0.875);
         assert_eq!(summary.sem_tarifa, ["nobody"]);
     }
+
+    #[test]
+    fn a_model_free_only_part_of_the_time_is_not_published_as_free() {
+        let (_dir, pricing) = pricing();
+        let at = "2026-12-24T12:00:00Z";
+        let now = LocalTs::from_iso(at).unwrap();
+        for (other, listed) in [(Some(0.0), true), (Some(0.25), false), (None, false)] {
+            // O outro uso vem depois do grátis: a ordem das linhas não decide.
+            let rows = fold("/m/ses_a.jsonl", &[answer("msg_a", at, "opencode/gift", Some(0.0)), answer("msg_b", "2026-12-25T12:00:00Z", if other.is_none() { "openrouter/gift" } else { "opencode/gift" }, other)]);
+            let report = build(rows, "all", now, &pricing, &|_| None);
+            assert_eq!(!report.rates.is_empty(), listed, "{other:?}");
+        }
+    }
 }

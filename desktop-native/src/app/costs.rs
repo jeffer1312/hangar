@@ -302,7 +302,8 @@ impl Report {
         Ok(report)
     }
     /// Grátis pelo nome ou pela tarifa zero que o servidor conhece.
-    fn free(&self, model: &str) -> bool { is_free(model) || self.rates.iter().any(|r| r.model == model && r.input == 0. && r.output == 0.) }
+    fn free(&self, model: &str) -> bool { is_free(model) || !self.sem_tarifa.iter().any(|m| m == model)
+        && self.rates.iter().any(|r| r.model == model && r.input == 0. && r.output == 0.) }
     fn list(&self, dim: Dim) -> &[Bucket] {
         match dim { Dim::Provider => &self.by_provider, Dim::Source => &self.by_source, Dim::Project => &self.by_project, Dim::Model => &self.by_model,
             Dim::Machine => &self.by_machine }
@@ -1359,7 +1360,7 @@ impl Hangar {
                 .unwrap_or_else(|| report.totals.clone())
         };
         let sub_cost = if has_combos && filter.sub.is_none() { sum(&cut.iter().copied().filter(|c| c.subagente).collect::<Vec<_>>()).cost } else { 0. };
-        let free_only = has_combos && !cut.is_empty() && cut.iter().all(|c| report.free(&c.model));
+        let free_only = has_combos && !cut.is_empty() && focus.cost == 0. && cut.iter().all(|c| report.free(&c.model));
         let rates = report.rates_by_model();
         let (without_cache, equivalent) = if has_combos && filtering { (without_cache(&cut, &rates), equivalent(&cut, &rates)) }
             else { (report.custo_sem_cache, report.equivalente_cobrado) };
