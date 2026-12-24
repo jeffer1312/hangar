@@ -10480,6 +10480,7 @@ impl Hangar {
         let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
         let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
         let (subagents, _) = self.subagents_of(&target, &session);
+        let helper = self.helper_of(&target, &session);
         // O que só o envio daqui sabe: recusado, incerto ou na fila.
         let sent = conversations.then(|| {
             let outcome = selected.then(|| self.selected_key()).flatten().and_then(|key| self.delivery.outcome(&key));
@@ -10514,7 +10515,7 @@ impl Hangar {
         let step = self.sidebar.row_motion.borrow_mut().step(&target.id(), if limited { "limited" } else { session.shown_state() },
             sub.as_ref().map_or("", |(text, _)| text.as_str()), clock_now);
         let avatar = layout.mark.side(20., 14.).map(|size| {
-            let mut mark_look = row_pieces::look_for(layout.state, &session).subagents(subagents > 0)
+            let mut mark_look = row_pieces::look_for(layout.state, &session).helper(helper.clone())
                 .calm(if selected { selection } else { surface }, step.check, layout.state == StateShow::BadgeOnMark);
             if let Some(sent) = sent.filter(|s| !matches!(*s, "working" | "input" | "idle" | "limited" | "dead" | "unknown")) { mark_look = mark_look.ring(theme::conversation_status(sent)); }
             let mark = self.nav_avatar(format!("row-mark-{row_key}"), mark_look, size);
@@ -10653,7 +10654,7 @@ impl Hangar {
         }
         // Só o que está à vista pede quadro: na compacta o texto troca escondido.
         let text_shown = layout.shown_in(ItemKind::Summary).is_some_and(|slot| lines.iter().any(|l| l.slot == slot));
-        if (step.text < 1. && text_shown) || (step.check < 1. && avatar.is_some() && subagents == 0) { motion::request_frame(window, cx); }
+        if (step.text < 1. && text_shown) || (step.check < 1. && avatar.is_some() && helper.is_none()) { motion::request_frame(window, cx); }
         // A fase da mudança de máquina toma a linha inteira da máquina; sem ela à vista (layout ou compacta), entra sob o nome.
         if let Some(line) = move_line {
             let slot = layout.find(ItemKind::Machine).map(|(slot, _)| slot);
@@ -10677,6 +10678,7 @@ impl Hangar {
         if session.headless { spoken.push(tr("create_mode_headless")); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { spoken.push(text); }
         if subagents > 0 { spoken.push(chrome::subagents_label(subagents)); }
+        spoken.extend(self.waiting_children_label(&target));
         if conversations && let Some(folder) = folder_name(&session) { spoken.insert(1, folder); }
         // As mesmas notas do leitor de tela: a compacta e as peças ocultas não as mostram na linha.
         let folder_tip = conversations.then(|| spoken.join(" · "));
@@ -12814,8 +12816,8 @@ impl Render for Hangar {
         let beta_header = appearance::conversation_beta();
         // O cabeçalho é desenhado pela raiz, fora das áreas guardadas: a animação vai direto nele, numa view própria.
         let header_avatar = self.selected.as_ref().map(|s| {
-            let look = sidebar::session_look_as(s, &header_state, limited_now);
-            if look.working() { chrome::LiveAvatar::new("header-avatar", look, 26.).into_any_element() }
+            let look = sidebar::session_look_as(s, &header_state, limited_now).helper(self.selected_target().and_then(|target| self.helper_of(&target, s)));
+            if look.animated() { chrome::LiveAvatar::new("header-avatar", look, 26.).into_any_element() }
             else { chrome::session_avatar(&look, 26., None).into_any_element() }
         });
         // Subagente na tela principal não está em lista nenhuma: a volta a quem o abriu é por aqui.
