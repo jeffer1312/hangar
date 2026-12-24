@@ -1330,6 +1330,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-assistant-service"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "futures-util",
+ "hangar-antigravity",
+ "hangar-api",
+ "hangar-assistant",
+ "hangar-claude-p",
+ "hangar-core",
+ "hangar-integrations",
+ "hangar-interactions",
+ "hangar-peer-store",
+ "hangar-quota-priority",
+ "hangar-scheduled-tasks",
+ "hangar-zap",
+ "iana-time-zone",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-auth"
 version = "0.1.0"
 dependencies = [
@@ -2626,6 +2655,7 @@ dependencies = [
  "hangar-api",
  "hangar-archive-resume",
  "hangar-assistant",
+ "hangar-assistant-service",
  "hangar-auth",
  "hangar-auto-continue",
  "hangar-bench",
