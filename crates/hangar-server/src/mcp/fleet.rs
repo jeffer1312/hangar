@@ -21,7 +21,7 @@ const DEFAULT_READ_LIMIT: usize = 12;
 const MAX_READ_LIMIT: usize = 50;
 const DEFAULT_MAX_CHARS: usize = 12_000;
 const MAX_MAX_CHARS: usize = 40_000;
-const ARCHIVE_PROVIDERS: [&str; 6] = ["claude", "codex", "antigravity", "pi", "omp", "kimi"];
+const ARCHIVE_PROVIDERS: [&str; 7] = ["claude", "codex", "antigravity", "pi", "omp", "kimi", "opencode"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

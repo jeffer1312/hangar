@@ -67,7 +67,7 @@ e 20 s entraram depois e só dividem as de antes: o `lt3s` de uma versão anteri
 | `session_placed` | `outcome` (`here`, `elsewhere`, `refused`), `reason` (`same_folder`, `unpublished`, `plain_dir`, `project_rule`, `local_within_limits`, `least_loaded`, `no_candidate`, `not_balanced`), `clone` (sim/não) | Sessão que você pediu com a escolha automática de máquina: onde ela ficou e por quê. A sugestão que a tela mostra antes não conta; máquina e projeto não saem |
 | `machine_move` | `result` (`requested`, `refused`, `completed`, `undone`, `failed`, `back_here`), e no fim da mudança `provider`, `surface` e `conversation` (`native`: a conversa inteira; `summary`: só o resumo; ausente quando o pacote não chegou a ser montado); `code` na recusa (o da outra máquina quando foi ela que recusou), no `undone` e no `failed` (código da lista do servidor; fora dela, `other`); `stage` no `undone` e no `failed` (`checking`, `waiting_idle`, `parked`, `packed`, `sent`, `opening`, `restoring`, `recovery`, ou a etapa da outra máquina: `package`, `clone`, `name`, `git`, `resolve`, `conversation`, `open`, `envelope`, `queue`, `target`); `forced` (sim/não) no `back_here` | Sessão que você mandou continuar em outra máquina, contada na máquina de origem: o pedido aceito ou recusado, e como acabou. `completed`: a outra máquina abriu e esta fechou a origem; `undone`: a sessão voltou a abrir aqui depois de uma falha ou do cancelamento na espera do turno (`machine_move_cancelled`); `failed`: nem a outra máquina abriu nem esta reabriu; `back_here`: o "Voltar aqui", com `forced` quando a outra máquina não confirmou o desfazer. Máquina, pasta, nome da sessão e id da mudança não saem |
 
-`provider` é `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity` ou `other`.
+`provider` é `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity`, `opencode` ou `other`.
 
 #### Mensagens enviadas
 
@@ -185,7 +185,7 @@ em 10 min cai, sem número.
 
 | Evento | Dimensões | O que conta |
 |---|---|---|
-| `session_ready` (faixa) | `provider`, `surface`, `opened_by`, `prewarm` e `worktree` (sim/não), `model` (o catálogo do `session_opened`) | Do início da abertura até a sessão poder receber mensagem. Sem terminal (Claude, Codex, Antigravity) e Codex com terminal: o agente diz que aceita mensagem ou começa a trabalhar. Pi, omp, Kimi e Antigravity com terminal: a tela mostra a caixa de entrada pronta ou o agente trabalhando. Claude com terminal: só quando a conversa foi aberta num app até 10 s depois do início da abertura, porque é o app aberto que faz o servidor ler a tela dele. Reserva pré-aquecida adotada: pronta na própria abertura |
+| `session_ready` (faixa) | `provider`, `surface`, `opened_by`, `prewarm` e `worktree` (sim/não), `model` (o catálogo do `session_opened`) | Do início da abertura até a sessão poder receber mensagem. Sem terminal (Claude, Codex, Antigravity), OpenCode e Codex com terminal: o agente diz que aceita mensagem ou começa a trabalhar. Pi, omp, Kimi e Antigravity com terminal: a tela mostra a caixa de entrada pronta ou o agente trabalhando. Claude com terminal: só quando a conversa foi aberta num app até 10 s depois do início da abertura, porque é o app aberto que faz o servidor ler a tela dele. Reserva pré-aquecida adotada: pronta na própria abertura |
 | `session_open_step` (faixa) | `provider`, `surface`, `step` (`account`: conta e reconciliação; `worktree`: criar a worktree; `validate`; `trust_folder`: confiar na pasta; `prepare_command`; `create_terminal`; `clear_previous`: estado da vida anterior; `agent_up`: o servidor ligou no agente, hoje só o app-server do Codex com terminal; `ready_wait`: do lançamento, ou do `agent_up`, até a sessão aceitar mensagem; `other`) | Cada etapa da abertura que você pediu, do mesmo jeito que o diário da abertura as grava. A etapa dura até a seguinte começar. A worktree vem antes do relógio do `session_ready`; a reserva pré-aquecida não tem `ready_wait` |
 | `session_first_send` (faixa) | `provider`, `surface` | Só sessão aberta por um agente sem primeira tarefa: do início da abertura até a primeira mensagem de outra sessão chegar ao agente (a linha da fila confirmada na conversa, não a resposta do envio). A primeira tarefa da abertura não passa pela fila e fica de fora |
 | `send_ack` (faixa) | `provider`, `surface` | Da mensagem que você mandou pela API até o agente confirmar que recebeu: a parte do Hangar na resposta. Mesmas regras do `first_reply` (orientação no meio do turno e comando não contam), e a confirmação precisa chegar até 15 s depois do envio |
@@ -261,7 +261,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `tips` | `on`, `off` | PC |
 | `tour` | `done`, `skipped`, `none` | PC |
 | `conversation_beta`, `code_mode` | `on`, `off` (opções da tela Beta, guardadas no servidor) | servidor |
-| `default_provider` | `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity` | servidor |
+| `default_provider` | `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity`, `opencode` | servidor |
 | `default_effort` | `unset`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` (o padrão salvo do agente padrão) | servidor |
 | `auto_report` | `on`, `off`, `unanswered` | servidor |
 | `dictation_org` | `none`, `harness`, `external_api` | servidor |
@@ -305,7 +305,7 @@ instaladas aparecem como `cli_installed`, com o nome da CLI, sem separar por ver
 | `ram_total` | `lt4g`, `4-8g`, `8-16g`, `16-32g`, `32-64g`, `ge64g` |
 | `mux`, `mux_version` | `tmux`, `psmux` ou `none`, e a versão em números |
 | `file.launcher`, `file.hooks`, `file.current`, `file.service` | `present` ou `missing`: o lançador e a cópia dos hooks em `~/.hangar/bin`, o `~/.hangar/current` e o que sobe o servidor (a unit do systemd, o `.vbs` da tarefa do Windows ou o agente do launchd). O caminho não sai |
-| `cli.claude`, `cli.codex`, `cli.pi`, `cli.omp`, `cli.kimi`, `cli.antigravity` | versão em números, ou `absent` |
+| `cli.claude`, `cli.codex`, `cli.pi`, `cli.omp`, `cli.kimi`, `cli.antigravity`, `cli.opencode` | versão em números, ou `absent` |
 | `accounts.<provider>` | contas da máquina por provedor: `0`, `1`, `2-3`, `4-9`, `ge10` |
 | `connect`, `tailscale` | `on`, `off` |
 

@@ -2302,7 +2302,7 @@ regra, não de volume: por isso a chave de envio (idempotência) ficou de fora.
   | `runtime_watcher` | fila da sessão que abre ou adormecida sem registro (`input.rs`), `bridge.rs` |
   | `orq_runs_unavailable` | `orchestration_guard` sem conseguir ler as execuções (`mod.rs`) |
   | `codex_terminal_unadopted` | Codex com terminal adotado que fechou em seguida (`route_write`) |
-  | `codex_sidecar_invalid`, `claude_sidecar_invalid`, `antigravity_sidecar_invalid` | arquivo de sessão sem dono no Rust (`unowned.rs`) |
+  | `codex_sidecar_invalid`, `claude_sidecar_invalid`, `antigravity_sidecar_invalid`, `opencode_sidecar_unreadable` | arquivo de sessão sem dono no Rust (`unowned.rs`) |
   | `erro_lista_indisponivel`, `erro_mux_indisponivel` | lista ou multiplexador fora ao procurar a sessão (`unowned.rs`) |
 
 - **Exceção: `runtime_reply_lost` fica incerto.** As filas da sessão adormecida ou que ainda abre

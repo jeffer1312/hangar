@@ -2,7 +2,7 @@
 import { act, createElement, forwardRef, useContext, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configureApi, currentTool, currentToolLabel, estilosDitado, fetchSessionsForServer, implementCodexPlan, interrupt, loadLiveVoiceSettings, recarregarSessao, setPermissionMode, _limparEsfriamentoParaTestes, _resetRotasForTests, type FirstConversationAttempt, type MotivoFim, type QueuePanel, type SessionInfo } from '@hangar/core';
+import { configureApi, currentTool, currentToolLabel, estilosDitado, fetchSessionsForServer, implementCodexPlan, interrupt, loadLiveVoiceSettings, recarregarSessao, setModoExecucao, setPermissionMode, _limparEsfriamentoParaTestes, _resetRotasForTests, type FirstConversationAttempt, type MotivoFim, type QueuePanel, type SessionInfo } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -96,6 +96,7 @@ vi.mock('@hangar/core', async (original) => ({
   })),
   interrupt: vi.fn(async () => {}),
   recarregarSessao: vi.fn(async () => ({ ok: true })),
+  setModoExecucao: vi.fn(async (_name: string, terminal: boolean) => ({ ok: true, terminal })),
   implementCodexPlan: vi.fn(async () => {}),
   setPermissionMode: vi.fn(async () => ({ mode: 'acceptEdits', current: 'acceptEdits', previous_non_plan: 'acceptEdits' })),
   getCredentialsForServer: vi.fn(async () => []),
@@ -232,7 +233,7 @@ beforeEach(() => {
 });
 afterEach(() => { _limparEsfriamentoParaTestes(); _resetRotasForTests(); });
 
-const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine'> & { serverId: string })[], byServerRecord: {},
+const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless'> & { serverId: string })[], byServerRecord: {},
   holders: 0, retain: () => { sessionsState.holders++; return () => { sessionsState.holders--; }; } }));
 
 // Composer isolado: sem picker, pills, ditado nem store real — só o que decide o botão Parar.
@@ -360,7 +361,7 @@ vi.mock('./ImageThumb', () => ({ ImageThumb: () => null }));
 vi.mock('./AudioChip', () => ({ AudioChip: ({ uri }: { uri: string }) => createElement('span', { 'data-audio': uri }) }));
 vi.mock('../features/attachments/DocumentViewer', () => ({ DocumentViewer: () => null }));
 vi.mock('../features/attachments/mediaCache', () => ({ canShareFile: false, shareFile: async () => {} }));
-vi.mock('../ui/Toast', () => ({ toast: { ok: () => {}, erro: () => {} } }));
+vi.mock('../ui/Toast', () => ({ toast: { ok: () => {}, erro: () => {}, progress: () => '', dismiss: () => {} } }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => {}) }));
 // O envio pelo disco é do `uploadFromDiskForServer` simulado acima; o tamanho lido do disco não existe no node.
 vi.mock('../net/uploadFromDisk', () => ({ sendFromDisk: () => async () => new Response('{}'), diskFileSize: async () => undefined }));
@@ -400,6 +401,7 @@ import CreateRoute from '../../app/create';
 import { NewConversation } from '../features/create/NewConversation';
 import { _resetNewConversationForTests, recoverAttempt, restoreAttempt, useNewConversation } from '../stores/newConversation';
 import { AccessibilityInfo, Alert } from 'react-native';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { retainDraftAttachment } from './draftAttachments';
 import { chatStore, _resetChatsForTests } from '../stores/chat';
 import { useServers } from '../stores/servers';
@@ -932,6 +934,34 @@ describe('ações e atualização da conversa na rota', () => {
       }
     }
     act(() => root.unmount());
+  });
+
+  it('OpenCode: quem diz se há terminal é a linha da lista, e fechá-lo não pergunta nem espera o turno', async () => {
+    chatRow.extra = { provider: 'opencode', headless: false };
+    const row: (typeof sessionsState.rows)[number] = { serverId: 's1', name: 'sess', provider: 'opencode', headless: false };
+    sessionsState.rows = [row];
+    vi.mocked(setModoExecucao).mockClear();
+    const alert = vi.spyOn(Alert, 'alert');
+    const { container, root } = await render(createElement(ChatScreen));
+    try {
+      // O estado do chat diz sem terminal mesmo com ele aberto.
+      act(() => chatStore('s1', 'sess').use.setState({ stateEvent: { session: 'sess', state: 'working', headless: true } }));
+      await act(async () => button(container, 'navbar_mais_acoes')!.click());
+      expect(button(container, 'term_titulo')).toBeTruthy();
+      await act(async () => button(container, m.modo_continuar_sem_terminal())!.click());
+      await act(async () => sheetEvents.dismissed?.());
+      expect(alert).not.toHaveBeenCalled();
+      expect(setModoExecucao).toHaveBeenCalledExactlyOnceWith('sess', false, useServers.getState().servers[0]);
+
+      sessionsState.rows = [{ ...row, headless: true }];
+      await act(async () => root.render(createElement(ChatScreen)));
+      await act(async () => button(container, 'navbar_mais_acoes')!.click());
+      expect(button(container, 'term_titulo')).toBeUndefined();
+      expect(button(container, m.modo_abrir_no_terminal())).toBeTruthy();
+    } finally {
+      act(() => root.unmount());
+      alert.mockRestore();
+    }
   });
 
   it('polling limpa o timer no fundo, retoma uma vez e remove o listener ao desmontar', async () => {

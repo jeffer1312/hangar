@@ -168,7 +168,7 @@ impl Code {
 
 dim_enum!(Provider {
     Claude => "claude", Codex => "codex", Pi => "pi", Omp => "omp", Kimi => "kimi",
-    Antigravity => "antigravity", Other => "other",
+    Antigravity => "antigravity", OpenCode => "opencode", Other => "other",
 });
 
 dim_enum!(Surface { Terminal => "terminal", Headless => "headless" });
@@ -586,7 +586,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("tour", &["done", "skipped", "none"]),
     ("conversation_beta", ON_OFF),
     ("code_mode", ON_OFF),
-    ("default_provider", &["claude", "codex", "pi", "omp", "kimi", "antigravity"]),
+    ("default_provider", &["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"]),
     ("default_effort", &["unset", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
     ("auto_report", &["on", "off", "unanswered"]),
     ("dictation_org", &["none", "harness", "external_api"]),
@@ -922,7 +922,7 @@ pub const MACHINE: &[(&str, Kind)] = &[
     ("file.launcher", Kind::List(PRESENCE)), ("file.hooks", Kind::List(PRESENCE)), ("file.current", Kind::List(PRESENCE)),
     ("file.service", Kind::List(PRESENCE)),
     ("cli.claude", Kind::Number), ("cli.codex", Kind::Number), ("cli.pi", Kind::Number), ("cli.omp", Kind::Number),
-    ("cli.kimi", Kind::Number), ("cli.antigravity", Kind::Number),
+    ("cli.kimi", Kind::Number), ("cli.antigravity", Kind::Number), ("cli.opencode", Kind::Number),
     ("accounts.claude", Kind::List(COUNT_BANDS)), ("accounts.codex", Kind::List(COUNT_BANDS)),
     ("accounts.pi", Kind::List(COUNT_BANDS)), ("accounts.omp", Kind::List(COUNT_BANDS)),
     ("accounts.kimi", Kind::List(COUNT_BANDS)), ("accounts.antigravity", Kind::List(COUNT_BANDS)),
@@ -943,7 +943,7 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("up", Kind::List(UP_VALUES)), ("mem_free", Kind::List(MEM_BANDS)), ("disk_free", Kind::List(DISK_BANDS)),
     ("load", Kind::List(LOAD_BANDS)), ("cpu", Kind::List(CPU_PCT_BANDS)),
     ("sessions", Kind::List(COUNT_BANDS)), ("working", Kind::List(COUNT_BANDS)),
-    ("provider", Kind::List(&["claude", "codex", "pi", "omp", "kimi", "antigravity", "other"])),
+    ("provider", Kind::List(&["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode", "other"])),
     ("surface", Kind::List(&["terminal", "headless"])), ("model", Kind::List(MODELS)),
     ("age", Kind::List(AGE_BANDS)), ("state", Kind::List(STATES)), ("cli", Kind::Number),
     ("client", Kind::List(&["ios", "android", "pwa", "native", "server", "other"])), ("client_version", Kind::Number),

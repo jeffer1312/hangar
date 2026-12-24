@@ -90,7 +90,7 @@ export function processName(key: string): string {
   switch (key) {
     case 'claude': return m.status_process_claude();
     case 'codex_app_server': return m.status_process_codex_app_server();
-    // O agy entra no mesmo grupo de processo do Pi, do omp e do Kimi.
+    // O agy e o OpenCode entram no mesmo grupo de processo do Pi, do omp e do Kimi.
     case 'pi_omp_kimi': return m.mobile_status_process_pi_omp_kimi_agy();
     case 'cano': return m.status_process_cano();
     case 'tmux': return m.status_process_tmux();

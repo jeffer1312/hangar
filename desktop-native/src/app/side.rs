@@ -450,6 +450,7 @@ pub(super) fn notice_button(id: &'static str, label: String, serious: bool, cx: 
 }
 
 pub(super) fn agent_label(provider: &str) -> String {
+    if provider == "opencode" { return "OpenCode".into(); }
     let mut chars = provider.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
@@ -1253,7 +1254,9 @@ impl Hangar {
         let external = self.external_terminal_available();
         list.retain(|(_, s, _)| match s { Shortcut::Terminal => terminal, Shortcut::Browser => browser, Shortcut::Mode => mode,
             Shortcut::External => external, _ => true });
-        let idle = session.is_some_and(|s| s.state == "idle");
+        // O bloco de modo: o OpenCode troca sem reiniciar nada, então vale também no meio do turno.
+        let opencode = session.is_some_and(|s| s.provider == "opencode");
+        let idle = opencode || session.is_some_and(|s| s.state == "idle");
         let headless = session.is_some_and(|s| s.headless);
         if list.is_empty() {
             let errors: Vec<Div> = global_error.into_iter().chain(project_error).collect();
@@ -1292,7 +1295,8 @@ impl Hangar {
                 // O rótulo é o destino, como no menu da sessão; trocar reinicia o processo, então só parada.
                 Shortcut::Mode => {
                     let label = super::activity::web(if headless { "modo_abrir_no_terminal" } else { "modo_continuar_sem_terminal" });
-                    let tip = super::activity::web(if !idle { "modo_so_ociosa" } else if headless { "modo_abrir_no_terminal_detalhe" } else { "modo_continuar_sem_terminal_detalhe" });
+                    let tip = super::activity::web(if !idle { "modo_so_ociosa" } else if headless { "modo_abrir_no_terminal_detalhe" }
+                        else if opencode { "opencode_close_terminal_sub" } else { "modo_continuar_sem_terminal_detalhe" });
                     (label, tip)
                 }
                 _ if own => (shortcut.label(), project_tip.clone().unwrap_or_else(|| shortcut.label())),

@@ -181,23 +181,25 @@ pub async fn route(
         // O Python não tem mais a rota: quem não pode recebe a recusa daqui.
         return crate::session_write::stranger(&st, peer, req, who.as_ref()).await;
     };
-    let codex = st
-        .accounts
-        .env
-        .home
-        .join(".hangar/codex-sessions")
-        .join(format!(
-            "{}.json",
-            crate::list::discover_other::sanitize_session_name(&name)
-        ));
-    let runtime_codex = match st.state.runtime.get() {
-        Some(runtime) => runtime.entry_provider(&name).await.as_deref() == Some("codex"),
-        None => false,
+    let file = format!(
+        "{}.json",
+        crate::list::discover_other::sanitize_session_name(&name)
+    );
+    let sidecar = |folder: &str| st.accounts.env.home.join(".hangar").join(folder).join(&file).is_file();
+    let provider = match st.state.runtime.get() {
+        Some(runtime) => runtime.entry_provider(&name).await,
+        None => None,
     };
-    if runtime_codex || codex.is_file() {
+    if provider.as_deref() == Some("codex") || sidecar("codex-sessions") {
         return crate::session_write::codex::commands(State(st), ConnectInfo(peer), req).await;
     }
     let headers = req.headers().clone();
+    // O catálogo daqui é o do Claude, que o OpenCode não atende.
+    if provider.as_deref() == Some("opencode") || sidecar("opencode-sessions") {
+        let mut response = crate::session_write::json_response(StatusCode::OK, json!([]));
+        crate::routes::cors(&headers, response.headers_mut());
+        return response;
+    }
     let mut response = serve(&st, req).await;
     crate::routes::cors(&headers, response.headers_mut());
     response

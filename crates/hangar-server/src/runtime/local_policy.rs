@@ -89,7 +89,8 @@ fn prepare_with(payload: &Value, provider: &str, shrink: bool) -> Result<Value, 
             Ok(json!({"input": [{"type": "text", "text": text}], "skill_name": name}))
         }
         // Imagem anexada vai como bloco de imagem do ACP (o agy anuncia `promptCapabilities.image`), além do caminho no texto.
-        "antigravity" => {
+        // O motor do OpenCode a manda como anexo do pedido.
+        "antigravity" | "opencode" => {
             let (content, notices) = prompt_blocks(text, shrink);
             let prompt: Vec<Value> = content.into_iter().map(|block| if block["type"] == "image" {
                 json!({"type": "image", "mimeType": block["source"]["media_type"], "data": block["source"]["data"]})
@@ -122,6 +123,7 @@ pub(super) fn batch_validator(provider:String,mut template:Value) -> super::queu
         if terminal {template["text"]=row["text"].clone();}
         else if provider=="claude" {template["message"]["content"]=prepared["content"].clone();}
         else if provider=="antigravity" {template["params"]["prompt"]=prepared["prompt"].clone();}
+        else if provider=="opencode" {template["calls"][0]["body"]["files"]=prepared["prompt"].clone();}
         else {template["params"]["input"]=prepared["input"].clone();}
         if template.to_string().len()>super::protocol::MAX_FRAME {
             return Err(super::queue::invalid(super::queue::BATCH_SIZE_MESSAGE));

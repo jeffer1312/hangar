@@ -187,7 +187,7 @@ async fn origin(st: &Arc<AppState>, name: &str, q: &Value) -> Result<Origin, Ope
                 // O cwd é metadado do alvo; uma história inválida não pode apagá-lo.
                 let cwd=if matches!(provider,AgentProvider::Kimi|AgentProvider::Antigravity) {indexed_cwd} else {
                     super::archive::header(&path,if provider==AgentProvider::Claude {60} else {5},|value|match provider {
-                        AgentProvider::Claude=>value["cwd"].as_str().map(str::to_owned),
+                        AgentProvider::Claude|AgentProvider::OpenCode=>value["cwd"].as_str().map(str::to_owned),
                         AgentProvider::Codex if value["type"]=="session_meta"=>value["payload"]["cwd"].as_str().map(str::to_owned),
                         AgentProvider::Pi|AgentProvider::Omp if value["type"]=="session"=>value["cwd"].as_str().map(str::to_owned),
                         _=>None,
@@ -663,6 +663,7 @@ pub(crate) async fn prepare(st:&Arc<AppState>,name:&str,asked:&Value)->Result<Pr
     let occupied=home.join(".hangar/claude-headless").join(format!("{successor}.json")).exists()
         || crate::runtime::codex_sidecar::path(&crate::runtime::codex_sidecar::dir(home),&successor).exists()
         || crate::runtime::codex_sidecar::path(&crate::runtime::antigravity_sidecar::dir(home),&successor).exists()
+        || crate::runtime::codex_sidecar::path(&crate::runtime::opencode_sidecar::dir(home),&successor).exists()
         || st.list.env().mux.list_panes().await.map_err(|e|super::server::reply(&super::open::mux_unavailable(e.code)))?.iter().any(|pane|pane.session==successor);
     if occupied{return Err(super::server::reply(&OpenError::new(409,"erro_nome_em_uso","ja existe uma sessao com esse nome")));}
     let cwd=body["cwd"].as_str().filter(|s|!s.is_empty()).or(origin.row.cwd.as_deref()).filter(|s|!s.is_empty())

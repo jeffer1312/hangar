@@ -61,6 +61,11 @@ pub struct ReceiptIndex {
     other_rows: Option<std::sync::Arc<super::queue::State>>,
 }
 
+/// Id da mensagem no OpenCode a partir do id da linha da fila: repetir o envio devolve a mesma mensagem.
+pub fn opencode_message_id(row_id: &str) -> String {
+    format!("msg_{}",sha1_smol::Sha1::from(row_id).digest())
+}
+
 fn anchor(data: &[u8]) -> String {
     sha1_smol::Sha1::from(data).digest().to_string()
 }
@@ -322,12 +327,17 @@ impl ReceiptIndex {
         let Some(observed) = self.cursor_anchor(path, cursor)? else { return Ok(None) };
         for occurrence in &self.occurrences {
             if used.contains_key(&occurrence.id) || occurrence.offset < cursor.offset { continue; }
-            if !cursor_accepts(cursor,occurrence) { continue; }
+            if !cursor_accepts(cursor,occurrence) || !self.same_message(row,occurrence) { continue; }
             if let Some(normalized_text) = self.matching_text(row, &occurrence.text) {
                 return Ok(Some(ReceiptProof { cursor:cursor.clone(),occurrence:occurrence.clone(),normalized_text,observed_anchor:observed }));
             }
         }
         Ok(None)
+    }
+
+    /// O OpenCode grava a mensagem com o id que o Hangar deu a ela: texto igual com outro id é outra mensagem.
+    fn same_message(&self, row: &Value, occurrence: &Occurrence) -> bool {
+        self.provider != "opencode" || row["id"].as_str().is_some_and(|id|occurrence.id.contains(&format!("id:{}",opencode_message_id(id))))
     }
 
     /// A CLI guardou a entrada na fila dela depois do despacho: o turno em curso a puxa sozinho na próxima pausa
@@ -362,7 +372,7 @@ impl ReceiptIndex {
     pub fn match_legacy(&self, row: &Value, used: &BTreeMap<String,Value>) -> Option<(Occurrence,String)> {
         self.identity.as_ref()?;
         let sent = row["ts"].as_f64()?;
-        self.occurrences.iter().filter(|o|!used.contains_key(&o.id) && legacy_accepts(o,sent)).find_map(|occurrence| {
+        self.occurrences.iter().filter(|o|!used.contains_key(&o.id) && legacy_accepts(o,sent) && self.same_message(row,o)).find_map(|occurrence| {
             self.matching_text(row, &occurrence.text).map(|text|(occurrence.clone(),text))
         })
     }

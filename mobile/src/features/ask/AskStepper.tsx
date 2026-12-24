@@ -183,9 +183,9 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
   const q = questions[step];
   // Mesma regra de `desktop-native/src/interaction.rs`: no Antigravity o campo livre só existe quando
   // a pergunta traz "Other" em escolha única (ou não traz opções; no formulário, também na múltipla), e
-  // "Conversar sobre isso" não existe.
+  // "Conversar sobre isso" não existe. O OpenCode responde sempre pelo formulário.
   const isCodex = payload.provider === 'codex';
-  const isAntigravity = payload.provider === 'antigravity';
+  const isAntigravity = payload.provider === 'antigravity' || payload.provider === 'opencode';
   const allowsText = isCodex
     ? Boolean(q.isOther) || q.options.length === 0
     : isAntigravity

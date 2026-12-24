@@ -338,7 +338,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // A sugerida sai se a pessoa pedir o terminal; só a escolhida à mão prende o modo.
   const agyLocked = agyExtra && agyPick === agyAccount;
   const esforcosDoModelo = (value: string) => effortLevels('codex', modelos, value);
-  const niveisEsforco = provider === 'codex' ? esforcosDoModelo(modelo)
+  const effortByModel = provider === 'codex' || provider === 'opencode';
+  const niveisEsforco = effortByModel ? esforcosDoModelo(modelo)
     : provider === 'claude' && semEsforco(modelo) ? [] : (EFFORT_LEVELS[provider] ?? []);
   const selectedModel = modelos.find((model) => valorModelo(model) === modelo || model.id === modelo);
   const displayModel = modelo ? selectedModel : modelos.find((md) => md.id === catalogDefault || valorModelo(md) === catalogDefault)
@@ -588,7 +589,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   }, [enabled, active, enginesTry, startEnginesRetry]);
 
   const catalogEngine = provider === 'claude' ? engine || null : null;
-  const catalogConfig = provider === 'codex' || provider === 'antigravity' ? null : selectedConfig;
+  const catalogConfig = provider === 'codex' || provider === 'antigravity' || provider === 'opencode' ? null : selectedConfig;
   const catalogAccount = provider === 'codex' ? codexAccount : provider === 'antigravity' ? agyAccount : null;
 
   useEffect(() => {
@@ -638,7 +639,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     if (!enabled) return;
     setModelsLoading(false);
     if (!defaultsReady) return;
-    if (provider !== 'claude' && provider !== 'codex' && provider !== 'pi' && provider !== 'kimi' && provider !== 'omp' && provider !== 'antigravity') {
+    if (!CREATE_SESSION_PROVIDERS.includes(provider)) {
       setModelos([]);
       setListaReduzida(false);
       setErroModelos('');
@@ -660,7 +661,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       const { model, effort } = desired.current;
       const found = model ? models.find((md) => valorModelo(md) === model || md.id === model) : undefined;
       if (found) setModelo(model);
-      const levels = provider === 'codex' ? found?.efforts ?? []
+      const levels = provider === 'codex' || provider === 'opencode' ? found?.efforts ?? []
         : provider === 'claude' && semEsforco(model) ? [] : EFFORT_LEVELS[provider] ?? [];
       if (effort && levels.includes(effort)) setEsforco(effort);
     };
@@ -823,7 +824,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const headlessField = agyExtra ? { headless: true } : canHeadless && headlessPick !== null ? { headless: headlessPick } : {};
   const sessionHeadless = agyExtra || (canHeadless && headless);
   // Um `manual` salvo como padrão não vale com terminal: a linha mostra o padrão e o pedido não o leva.
-  const agyModes = permissionModes('antigravity', sessionHeadless);
+  const agyModes = permissionModes(provider === 'opencode' ? 'opencode' : 'antigravity', sessionHeadless);
   const agyPermission = agyModes.includes(permissao) ? permissao : '';
   const agyDefaultShown = sessionHeadless ? agyDefaultMode.headless : agyDefaultMode.terminal;
   const agyDefaultLabel = agyDefaultShown && agyModes.includes(agyDefaultShown)
@@ -842,9 +843,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       ...(provider === 'claude' && !engine && forceAccount ? { force_account: true } : {}),
       engine: provider === 'claude' ? engine || null : null,
       ...(engineAccount ? { engine_account: engineAccount, engine_binding: engineConfig?.cliproxy_binding } : {}),
-      model: (provider === 'claude' || provider === 'pi' || provider === 'kimi' || provider === 'omp') ? modelo || null : null,
-      effort: (provider === 'claude' || provider === 'pi' || provider === 'omp') ? esforco || null : null,
-      permission_mode: provider === 'claude' || provider === 'kimi' ? permissao || null : null,
+      model: (provider === 'claude' || provider === 'pi' || provider === 'kimi' || provider === 'omp' || provider === 'opencode') ? modelo || null : null,
+      effort: (provider === 'claude' || provider === 'pi' || provider === 'omp' || provider === 'opencode') ? esforco || null : null,
+      permission_mode: provider === 'claude' || provider === 'kimi' ? permissao || null : provider === 'opencode' ? agyPermission || null : null,
       subagent_model: provider === 'claude' && !engine ? subagente || null : null,
       ...headlessField,
     };
@@ -899,7 +900,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
 
   // A escolha de agora no formato do padrão do servidor; a permissão é a que iria no pedido.
   const defaultPermission = provider === 'claude' || provider === 'kimi' ? permissao : provider === 'codex' ? (sessionHeadless ? permissao : '')
-    : provider === 'antigravity' ? agyPermission : '';
+    : provider === 'antigravity' || provider === 'opencode' ? agyPermission : '';
   // Gravação de um escopo que já saiu não cobre o padrão lido do escopo novo.
   const onDefaultSaved = useCallback((key: string, value: SessionDefaults | null) =>
     setSavedDefault((cur) => (cur && cur.key !== key ? cur : { key, value })), []);
@@ -929,7 +930,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     providerTouched.current = true;
     setProvidersError('');
     let effort = esforco;
-    if ((provider === 'codex' && !esforcosDoModelo(v).includes(esforco)) || (provider === 'claude' && semEsforco(v))) effort = '';
+    if ((effortByModel && !esforcosDoModelo(v).includes(esforco)) || (provider === 'claude' && semEsforco(v))) effort = '';
     desired.current = { model: v, effort };
     setModelo(v);
     setEsforco(effort);
@@ -1316,7 +1317,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         options={[{ value: '', label: m.criar_padrao() }, ...KIMI_OPEN_PERMISSION_MODES.map((n) => ({ value: n, label: permissionLabel(n, 'kimi') }))]}
         onChange={choosePermission} />
     </View>
-  ) : provider === 'antigravity' ? (
+  ) : provider === 'antigravity' || provider === 'opencode' ? (
     <View style={styles.field}>
       <Text style={styles.label}>{m.criar_permissao()}</Text>
       <PanelSelect
@@ -1631,7 +1632,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   if (layout === 'form') {
     const modelActions = [{ id: '', title: m.criar_padrao(), state: on(!modelo) },
       ...modelos.filter((md) => md.id !== 'default').map((md) => ({ id: valorModelo(md), title: md.name ?? md.id, state: on(valorModelo(md) === modelo),
-        subtitle: [md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')].filter(Boolean).join(' · ') || undefined }))];
+        subtitle: [provider === 'opencode' ? md.id : md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')].filter(Boolean).join(' · ') || undefined }))];
     const accountLabel = provider === 'claude' ? m.comum_conta_claude()
       : provider === 'antigravity' ? m.mobile_create_antigravity_account() : m.native_create_codex_account();
     return (
@@ -1674,7 +1675,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
               <Text style={styles.hint}>{promptLabel}</Text>
               <Text selectable style={styles.promptText}>{initialPrompt}</Text>
             </View> : null}
-            {/* Os seis agentes à vista, como o seletor do PC: um menu preso à linha cortava os de baixo. */}
+            {/* Todos os agentes à vista, como o seletor do PC: um menu preso à linha cortava os de baixo. */}
             <ProviderTrack value={provider} onChange={chooseProvider} probe={providerProbe} disabled={creating} />
             <RowGroup>
               {accountChoice ? <TourAnchor id={agyAnchor}>
@@ -1693,7 +1694,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
               {provider === 'kimi' ? <SettingRow icon="ShieldCheck" label={m.criar_permissao()} value={permissao ? permissionLabel(permissao, 'kimi') : m.criar_padrao()}
                 actions={[{ id: '', title: m.criar_padrao(), state: on(!permissao) }, ...KIMI_OPEN_PERMISSION_MODES.map((n) => ({ id: n, title: permissionLabel(n, 'kimi'), state: on(n === permissao) }))]}
                 onAction={choosePermission} /> : null}
-              {provider === 'antigravity' ? <SettingRow icon="ShieldCheck" label={m.criar_permissao()} value={agyPermission ? permissionLabel(agyPermission) : agyDefaultLabel}
+              {provider === 'antigravity' || provider === 'opencode' ? <SettingRow icon="ShieldCheck" label={m.criar_permissao()} value={agyPermission ? permissionLabel(agyPermission) : agyDefaultLabel}
                 actions={[{ id: '', title: agyDefaultLabel, state: on(!agyPermission) }, ...agyModes.map((n) => ({ id: n, title: permissionLabel(n), state: on(n === agyPermission) }))]}
                 onAction={choosePermission} /> : null}
               <SettingRow icon="SquareTerminal" label={m.criar_modo_exec()} value={terminalChoice.label} actions={terminalChoice.actions}

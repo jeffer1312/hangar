@@ -328,6 +328,7 @@ fn transcript_provider(provider: AgentProvider) -> Provider {
         AgentProvider::Omp => Provider::Omp,
         AgentProvider::Kimi => Provider::Kimi,
         AgentProvider::Antigravity => Provider::Antigravity,
+        AgentProvider::OpenCode => Provider::OpenCode,
     }
 }
 

@@ -19,12 +19,13 @@ pub struct Snapshot {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Agent { Claude, Codex, Antigravity, Kimi, Other }
+pub enum Agent { Claude, Codex, Antigravity, Kimi, OpenCode, Other }
 
 impl Agent {
     pub fn of(provider: &str) -> Self {
         match provider {
             "claude" => Agent::Claude, "codex" => Agent::Codex, "antigravity" => Agent::Antigravity, "kimi" => Agent::Kimi,
+            "opencode" => Agent::OpenCode,
             _ => Agent::Other,
         }
     }
@@ -42,7 +43,7 @@ impl Need {
             Need::Nothing => true,
             Need::OpenSession => s.open.is_some(),
             Need::Transcription => s.open.is_some() && s.transcription == Some(true),
-            // Shift+Tab troca o modo nos quatro agentes que o aceitam (`app.rs`, captura do `OutdentInline`).
+            // Shift+Tab troca o modo nos agentes que o aceitam (`app.rs`, captura do `OutdentInline`).
             Need::ModeKey => s.open.is_some_and(|agent| agent != Agent::Other),
         }
     }
@@ -291,8 +292,8 @@ mod tests {
     }
 
     #[test]
-    fn mode_key_holds_on_the_four_agents_that_take_shift_tab() {
-        for (provider, holds) in [("claude", true), ("codex", true), ("antigravity", true), ("kimi", true), ("pi", false)] {
+    fn mode_key_holds_on_the_agents_that_take_shift_tab() {
+        for (provider, holds) in [("claude", true), ("codex", true), ("antigravity", true), ("kimi", true), ("opencode", true), ("pi", false)] {
             let s = Snapshot { open: Some(Agent::of(provider)), ..FULL };
             assert_eq!(ids(&plan(TourId::Conversation, &s)).contains(&PERMISSION), holds, "{provider}");
         }

@@ -5,7 +5,7 @@ import type { Provider } from './types';
 
 export const SESSION_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'pi', 'kimi', 'omp'];
 /** Os que a criação de sessão do Expo (folha e tarefa agendada) oferece; as outras telas seguem com `SESSION_PROVIDERS`. */
-export const CREATE_SESSION_PROVIDERS: readonly Provider[] = [...SESSION_PROVIDERS, 'antigravity'];
+export const CREATE_SESSION_PROVIDERS: readonly Provider[] = [...SESSION_PROVIDERS, 'antigravity', 'opencode'];
 
 // Sem entrada para o Kimi de propósito: ele escolhe modelo mas o CLI não tem nível de esforço.
 // OMP é o fork do Pi, mesmos níveis.
@@ -16,10 +16,10 @@ export const EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> = {
   omp: PI_LEVELS,
 };
 
-/** Níveis de esforço do provider. Os do Codex são POR MODELO e vêm do provedor; sem modelo
+/** Níveis de esforço do provider. Os do Codex e do OpenCode são POR MODELO e vêm do provedor; sem modelo
  * escolhido a lista é vazia, porque inventar uma ofereceria nível que o modelo pode não aceitar. */
 export function effortLevels(provider: string, models: readonly ModelOption[], model: string): readonly string[] {
-  if (provider === 'codex') return models.find((m) => m.id === model || `${m.provider}/${m.id}` === model)?.efforts ?? [];
+  if (provider === 'codex' || provider === 'opencode') return models.find((m) => m.id === model || `${m.provider}/${m.id}` === model)?.efforts ?? [];
   return EFFORT_LEVELS[provider] ?? [];
 }
 
@@ -32,6 +32,9 @@ export const CLAUDE_PERMISSION_MODES = [
 // pergunta antes de agir, e o agy só o tem sem terminal.
 export const ANTIGRAVITY_PERMISSION_MODES = ['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions'] as const;
 
+// OpenCode com os nomes do Claude; sem escolha valem as regras da configuração dele.
+export const OPENCODE_PERMISSION_MODES = ['plan', 'manual', 'acceptEdits', 'bypassPermissions'] as const;
+
 export const KIMI_PERMISSION_MODES = ['manual', 'yolo', 'auto'] as const;
 // A CLI não tem flag manual; a escolha vazia conserva o padrão do próprio Kimi.
 export const KIMI_OPEN_PERMISSION_MODES = ['yolo', 'auto'] as const;
@@ -39,17 +42,23 @@ export const KIMI_OPEN_PERMISSION_MODES = ['yolo', 'auto'] as const;
 // Codex sem terminal: o modo vira sandbox/approval, com os nomes do próprio Codex.
 export const CODEX_HEADLESS_PERMISSION_MODES = ['Ask for approval', 'Approve for me', 'Full Access'] as const;
 
-/** Claude, Antigravity e Codex sem terminal escolhem permissão. */
+/** Claude, Antigravity, OpenCode e Codex sem terminal escolhem permissão. */
 export function permissionModes(provider: string, headless: boolean): readonly string[] {
   if (provider === 'claude') return CLAUDE_PERMISSION_MODES;
   if (provider === 'antigravity') return headless ? ANTIGRAVITY_PERMISSION_MODES : ANTIGRAVITY_PERMISSION_MODES.filter((mode) => mode !== 'manual');
+  if (provider === 'opencode') return OPENCODE_PERMISSION_MODES;
   return provider === 'codex' && headless ? CODEX_HEADLESS_PERMISSION_MODES : [];
 }
 
 export const hasExecutionMode = (provider: string) => provider === 'claude' || provider === 'codex';
 
 /** Quem escolhe entre com e sem terminal, na criação e na troca dentro da conversa. */
-export const canChooseSurface = (provider: string) => provider === 'claude' || provider === 'codex' || provider === 'antigravity';
+export const canChooseSurface = (provider: string) => provider === 'claude' || provider === 'codex' || provider === 'antigravity'
+  || provider === 'opencode';
+
+/** O chat fala com o agente pelo servidor, sem passar por terminal. No OpenCode o terminal é só mais uma janela da conversa. */
+export const directChat = (provider: string | null | undefined, headless: boolean | null | undefined) =>
+  provider === 'opencode' || !!headless;
 
 const CONTEXT_SUFFIX = '[1m]';
 /** Janela de 1M do Claude com motor GPT: o backend lê só o sufixo do `model` (engines.catalog_model). */

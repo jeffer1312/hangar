@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use hangar_api::assistant::{CARD_SESSION_MAX, CardBody, TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons};
-use hangar_session_open_policy::{AgentProvider, check_effort};
+use hangar_session_open_policy::{AgentProvider, check_effort, valid_model_of};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
@@ -70,7 +70,7 @@ pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBod
         }
     }
     let agent = agent_of(blank(a.provider))?;
-    let model = check_model(blank(a.model))?;
+    let model = check_model(agent, blank(a.model))?;
     let effort = blank(a.effort);
     if let Some(effort) = effort.as_deref() {
         check_effort(agent, effort).map_err(|error| format!("assistant_invalid_effort: {}", error.msg))?;
@@ -270,14 +270,15 @@ fn account_in(list: &Value, (id, label): (&str, &str), agent: AgentProvider, ask
         })
 }
 
-/// O modelo que a criação de sessão aceita (`valid_model`: sem `-` na frente, só os caracteres da linha de comando), no
-/// teto do cartão.
-fn check_model(model: Option<String>) -> Result<Option<String>, String> {
+/// O modelo que a criação de sessão aceita para o agente (`valid_model_of`), no teto do cartão.
+fn check_model(agent: AgentProvider, model: Option<String>) -> Result<Option<String>, String> {
     match model {
         Some(model) if model.chars().count() > TASK_MODEL_MAX => {
             Err(format!("assistant_invalid_model: o modelo passa de {TASK_MODEL_MAX} caracteres"))
         }
-        Some(model) if !crate::session_open::resolve::valid_model(&model) => Err(format!(
+        Some(model) if agent == AgentProvider::OpenCode && !valid_model_of(agent, &model) =>
+            Err(format!("assistant_invalid_model: no OpenCode o modelo vai como provedor/modelo, e veio '{model}'")),
+        Some(model) if !valid_model_of(agent, &model) => Err(format!(
             "assistant_invalid_model: '{model}' não é id de modelo (letras, números e . _ : / - ~ [ ], sem começar com -)"
         )),
         other => Ok(other),
@@ -357,10 +358,10 @@ mod tests {
 
     #[test]
     fn the_model_must_be_one_the_session_launch_accepts() {
-        assert_eq!(check_model(None), Ok(None));
-        assert_eq!(check_model(Some("claude-opus-4-1[1m]".into())), Ok(Some("claude-opus-4-1[1m]".into())));
+        assert_eq!(check_model(AgentProvider::Claude, None), Ok(None));
+        assert_eq!(check_model(AgentProvider::Claude, Some("claude-opus-4-1[1m]".into())), Ok(Some("claude-opus-4-1[1m]".into())));
         for bad in ["--dangerously-skip-permissions", "opus; rm", "opus 4", &"o".repeat(TASK_MODEL_MAX + 1)] {
-            let error = check_model(Some(bad.into())).unwrap_err();
+            let error = check_model(AgentProvider::Claude, Some(bad.into())).unwrap_err();
             assert!(error.starts_with("assistant_invalid_model:"), "{bad}: {error}");
         }
     }

@@ -68,7 +68,7 @@ vi.mock('./DreamAnimation', () => ({ DreamAnimation: () => null }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: React.Fragment }));
 vi.mock('./WorkReviewAnimation', () => ({ WorkReviewAnimation: () => null }));
-vi.mock('./AntigravityAnimation', () => ({ AntigravityAnimation: () => null }));
+vi.mock('./AntigravityAnimation', () => ({ AntigravityAnimation: () => null, OpenCodeAnimation: () => null }));
 vi.mock('./WhatsAppDraftAnimation', () => ({ WhatsAppDraftAnimation: () => null }));
 vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('./DesktopToolLookAnimation', () => ({ DesktopToolLookAnimation: () => null }));

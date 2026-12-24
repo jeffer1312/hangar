@@ -1301,6 +1301,7 @@ version = "0.1.0"
 dependencies = [
  "hangar-antigravity",
  "hangar-core",
+ "hangar-opencode",
  "hangar-session-open-policy",
  "hangar-workspace",
  "regex",
@@ -2174,6 +2175,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-opencode"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-core",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-opencode-cookie"
 version = "0.1.0"
 dependencies = [
@@ -2648,6 +2664,7 @@ dependencies = [
  "hangar-notice-ignores",
  "hangar-omp-sync",
  "hangar-open-cli",
+ "hangar-opencode",
  "hangar-opencode-cookie",
  "hangar-optional-skills",
  "hangar-org",

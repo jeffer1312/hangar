@@ -41,7 +41,7 @@ impl ToolSource {
     }
 
     fn candidate(&mut self, row: &mut SessionRow, views: Option<&BTreeMap<String, Value>>) -> Option<CurrentTool> {
-        if row.headless || row.provider == "codex" {
+        if super::bridge::from_runtime(row) {
             let view = views?.get(&row.name).filter(|s| s["error"].is_null() && s["view"]["alive"] == true)?;
             return serde_json::from_value(view["view"]["current_tool"].clone()).ok();
         }

@@ -1,6 +1,7 @@
-//! Catálogos e escolha de modelo Pi, omp, Kimi e Antigravity, com confirmação no agente.
+//! Catálogos e escolha de modelo Pi, omp, Kimi, Antigravity e OpenCode, com confirmação no agente.
 pub mod driver;
 pub mod inbox;
+mod opencode;
 mod pure;
 mod routes;
 pub(crate) use routes::kimi_working;
