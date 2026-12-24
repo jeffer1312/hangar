@@ -363,6 +363,18 @@ impl Hangar {
         self.place(area, key, Floating::SlideBar(color))
     }
 
+    /// As marcas são pintadas depois da área inteira: o que a área abre por cima do conteúdo põe isto como primeiro
+    /// filho, ou elas aparecem sobre ele. Recorta as já gravadas; as de dentro de quem cobre vêm depois e ficam inteiras.
+    pub(super) fn mark_cover(&self, area: Area) -> impl IntoElement + use<> {
+        let places = self.panes.marks.clone();
+        canvas(move |cover, _, _| places.borrow_mut().retain_mut(|place| {
+            if place.area != area { return true; }
+            let clip = uncovered(place.at, place.clip, cover);
+            if let Some(clip) = clip { place.clip = clip; }
+            clip.is_some()
+        }), |_, _, _, _| {}).absolute().inset_0()
+    }
+
     /// O que anima nos lugares da área, desenhado fora da view guardada: a batida suja só isso e a raiz, que redesenha
     /// em todo quadro, e a área segue reusada do cache. Fica depois da área na árvore, para ler os lugares já gravados.
     pub(super) fn working_mark_float(&self, area: Area, fade: Duration, reduce_motion: bool) -> AnyElement {
@@ -400,6 +412,26 @@ fn mark_place(places: MarkPlaces, area: Area, key: SharedString, draw: Floating)
         places.retain(|place| place.area != area || place.key != key);
         places.push(MarkPlace { area, key, at: bounds, clip: window.content_mask().bounds, born, draw });
     }, |_, _, _, _| {}).size_full()
+}
+
+/// O que sobra de `clip` para a marca em `at` com `cover` por cima, ou `None`. O recorte é um retângulo só: com a
+/// cobertura num canto da marca, fica a maior das faixas livres em volta dela.
+fn uncovered(at: Bounds<Pixels>, clip: Bounds<Pixels>, cover: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    if !at.intersects(&cover) { return Some(clip); }
+    let strip = |left, top, right, bottom| clip.intersect(&Bounds::from_corners(point(left, top), point(right, bottom)));
+    [
+        strip(clip.left(), clip.top(), cover.left(), clip.bottom()),
+        strip(cover.right(), clip.top(), clip.right(), clip.bottom()),
+        strip(clip.left(), clip.top(), clip.right(), cover.top()),
+        strip(clip.left(), cover.bottom(), clip.right(), clip.bottom()),
+    ].into_iter()
+        .map(|strip| {
+            let seen = strip.intersect(&at).size;
+            (strip, f32::from(seen.width) * f32::from(seen.height))
+        })
+        .filter(|(_, seen)| *seen > 0.)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(strip, _)| strip)
 }
 
 /// Desenha, em cada lugar da área, o que ele pede, no recorte gravado neste quadro pela área, ou no último desenho dela
@@ -459,8 +491,23 @@ impl Element for FloatingMark {
 
 #[cfg(test)]
 mod tests {
-    use super::{Area, AreaSet};
+    use super::{uncovered, Area, AreaSet};
     use core::prelude::v1::test;
+    use gpui_kit::{point, px, Bounds, Pixels};
+
+    fn rect(left: f32, top: f32, right: f32, bottom: f32) -> Bounds<Pixels> {
+        Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))
+    }
+
+    #[test]
+    fn a_panel_over_the_area_hides_only_the_marks_it_covers() {
+        let (area, panel) = (rect(0., 0., 1000., 600.), rect(50., 60., 900., 500.));
+        assert_eq!(uncovered(rect(60., 200., 240., 220.), area, panel), None);
+        assert_eq!(uncovered(rect(60., 520., 240., 540.), area, panel), Some(area));
+        assert_eq!(uncovered(rect(40., 200., 240., 220.), area, panel), Some(rect(0., 0., 50., 600.)));
+        assert_eq!(uncovered(rect(60., 50., 240., 70.), area, panel), Some(rect(0., 0., 1000., 60.)));
+        assert_eq!(uncovered(rect(60., 490., 240., 510.), area, panel), Some(rect(0., 500., 1000., 600.)));
+    }
 
     #[test]
     fn area_set_accumulates_without_waking_unrelated_areas() {
