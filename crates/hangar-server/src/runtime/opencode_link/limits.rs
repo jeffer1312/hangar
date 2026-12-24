@@ -16,8 +16,9 @@ pub(super) async fn read(link:&Link,client:&Client) -> Result<(String,Vec<UsageW
     let Some(provider) = model["providerID"].as_str() else { return Ok((wanted,Vec::new())) };
     let listed = |found:&Value|found["data"].as_array().into_iter().flatten().find(|one|one["id"] == provider).cloned();
     let found = opencode_settled(client,&format!("/api/provider?{place}"),|found|listed(found).is_some()).await?;
+    let Some(found) = listed(&found) else { return Err(CallError::Unknown("o OpenCode não listou o provedor do modelo".into())) };
     // Chave própria e login de outro provedor não têm limite a informar: nem se pergunta ao Console.
-    if listed(&found).is_none_or(|one|one["integrationID"] != "opencode") { return Ok((wanted,Vec::new())); }
+    if found["integrationID"] != "opencode" { return Ok((wanted,Vec::new())); }
     let on_go = provider == "opencode-go";
     let free = link.facts(client,&wanted).await?.free;
     if free && !on_go { return Ok((wanted,Vec::new())); }
@@ -135,5 +136,12 @@ mod tests {
         let model = json!({"providerID":"opencode","id":"astra"});
         for info in [Err(404),Ok(Value::Null)] { assert!(ask(&service(model.clone(),info).0).await.unwrap().is_empty()); }
         assert_eq!(ask(&service(model,Err(503)).0).await.unwrap_err().status(),Some(503));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_the_service_never_listed_is_a_failed_read_and_not_the_absence_of_a_limit() {
+        let (client,asked) = service(json!({"providerID":"gone","id":"x"}),Err(500));
+        assert!(matches!(ask(&client).await,Err(CallError::Unknown(_))));
+        assert!(!asked.lock().unwrap().iter().any(|path|path.contains("usage")));
     }
 }
