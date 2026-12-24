@@ -325,7 +325,7 @@ impl ViewLayout {
     }
 
     fn conversations_default() -> Self {
-        let mut layout = Self { options: RowOptions::default(), ..Self::sidebar_default() };
+        let mut layout = Self::sidebar_default();
         layout.apply_preset(View::Conversations, Preset::Balanced);
         layout
     }

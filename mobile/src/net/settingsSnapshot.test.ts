@@ -33,7 +33,7 @@ it('barra do tablet só no tablet, e o tamanho do texto em faixa', () => {
 
 it('linhas das sessões: a lista no celular, as abas só no tablet', () => {
   const phone = settingsValues({ ...base, rows: { layout: defaultRowLayout(true), tabsFull: true, tablet: false } });
-  expect(phone).toMatchObject({ row_layout: 'default', row_list_lines: 'four', row_list_folder: 'line3', row_list_cost: 'hidden' });
+  expect(phone).toMatchObject({ row_layout: 'default', row_list_lines: 'four', row_list_folder: 'line3', row_list_cost: 'hidden', row_list_group_lines: 'tree' });
   expect(phone).not.toHaveProperty('row_tabs_folder');
   const tablet = settingsValues({ ...base, rows: { layout: defaultRowLayout(false), tabsFull: false, tablet: true } });
   expect(tablet).toMatchObject({ row_tabs_folder: 'hidden', row_tabs_machine: 'plate' });

@@ -52,8 +52,6 @@ export interface CurrentTool { family: ToolFamily; name: string; target: string 
 export const ROW_OPTIONS = ['group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
   'filter_chips', 'row_compact', 'collapse_all', 'current_tool'] as const;
 export type RowOption = typeof ROW_OPTIONS[number];
-/** As que as abas oferecem; a máquina nas abas já aparece só quando é de fora. */
-export const TABS_ROW_OPTIONS = ['group_colors', 'group_rows_trim', 'row_ask_fill', 'current_tool'] as const satisfies readonly RowOption[];
 
 export interface SessionInfo {
   /** Ambiente da comparação que abriu a sessão; preenchido, ela é da Bancada e fica fora das listas. */

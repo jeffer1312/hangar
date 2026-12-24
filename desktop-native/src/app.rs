@@ -9997,7 +9997,7 @@ impl Hangar {
             }
         }
         // "Sessões" só separa o resto de "Esperando você": sozinha, a lista já está sob o título da barra.
-        let (mut hidden, mut waiting_shown) = (false, false);
+        let (mut hidden, mut waiting_shown, mut machine) = (false, false, "");
         for ((part, list), count) in parts.iter().zip(&clustered).zip(counts) {
             let at = at_of(&part.head);
             match part.head {
@@ -10011,6 +10011,7 @@ impl Hangar {
                 }
                 sidebar::Head::Machine(i) => {
                     let m = &machines[i];
+                    machine = &m.key;
                     let (id, label, invite) = sidebar::machine_head(m, &host);
                     let error = self.machine_head_error(m, multi);
                     let flip_key = if by_machine { format!("machine/{}", m.key) } else { String::new() };
@@ -10029,7 +10030,8 @@ impl Hangar {
                 }
                 _ if hidden || list.is_empty() => {}
                 sidebar::Head::Waiting => {
-                    items.push((String::new(), "section/waiting".into(), SidebarItem::Section { label: tr("sidebar_awaiting"), count: Some(count) }));
+                    // Por projeto há um título destes por máquina: com a mesma chave, o deslize de um partiria do lugar do outro.
+                    items.push((String::new(), format!("section/waiting/{machine}"), SidebarItem::Section { label: tr("sidebar_awaiting"), count: Some(count) }));
                     push_rows(list, None, at, &mut items);
                     waiting_shown = true;
                 }
