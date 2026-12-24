@@ -58,6 +58,7 @@ export * from './orqTimeline';
 export * from './activity';
 export * from './pendingEcho';
 export * from './statusline';
+export * from './compactLimit';
 export * from './askquestion';
 export * from './optionKind';
 export * from './errosApi';

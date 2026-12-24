@@ -441,6 +441,11 @@ pub enum Wait { Each(Duration), Within { limit: Duration, deadline: Instant } }
 
 impl Wait {
     pub fn within(limit: Duration) -> Self { Wait::Within { limit, deadline: Instant::now() + limit } }
+
+    /// Até quando esperar a próxima trava.
+    fn deadline(self) -> Instant {
+        match self { Wait::Each(each) => Wait::within(each).deadline(), Wait::Within { deadline, .. } => deadline }
+    }
 }
 
 /// A recusa no limite com o fim dela no diário: sem ele, a reconciliação que não terminou não deixava rastro.
@@ -501,8 +506,7 @@ pub fn reconcile_dir(home: &Path, principal: Option<&Path>, dir: &Path, project:
 /// (no seed, a da pendência), sempre nessa ordem; soltas ao sair, também em erro.
 pub fn reconcile_locked(home: &Path, principal: Option<&Path>, dir: &Path, project: Option<&str>, lock_name: &str, wait: Wait) -> Outcome {
     let take = |path: &Path, create: bool| -> std::result::Result<Held, Outcome> {
-        let deadline = match wait { Wait::Each(each) => Instant::now() + each, Wait::Within { deadline, .. } => deadline };
-        match lock(path, create, deadline) {
+        match lock(path, create, wait.deadline()) {
             Ok(Some(held)) => Ok(held),
             Ok(None) => Err(match wait {
                 Wait::Each(each) => Outcome::failed(refused(format!("a trava {} ficou presa por outro processo por mais de {} s",
@@ -933,6 +937,28 @@ fn mirror_settings(target: &Path, destination: &Path) -> Result<Option<String>> 
     Ok((!undone.is_empty()).then(|| format!("settings.json: o principal sobrescreveu {} na cópia desta conta", undone.join(", "))))
 }
 
+/// Leva o settings.json principal às contas da home sem esperar a próxima sessão de cada uma. Devolve as que ficaram sem
+/// ele, com o motivo.
+pub(crate) fn mirror_to_accounts(home: &Path, wait: Wait) -> Vec<String> {
+    let held = |path: &Path, create: bool| lock(path, create, wait.deadline())?.ok_or_else(|| refused(format!("a trava {} está ocupada", path.display())));
+    list(home).into_iter().filter_map(|name| {
+        let mirror = || -> Result<Option<String>> {
+            let dir = account_dir(home, &name)?;
+            // A guarda vem antes das travas, como na abertura; a exclusão da conta a pede exclusiva.
+            let guarded = guard(home, &dir, wait);
+            if !is_account(&dir) { return Ok(None); }
+            let _guarded = guarded?;
+            let _shared = held(&home.join(".hangar-contas.lock"), true)?;
+            let _own = held(&dir.join(CLAUDE_MARKER), false)?;
+            seed_settings(home, &dir)
+        };
+        match mirror() {
+            Ok(warning) => { if let Some(warning) = warning { tracing::info!(account = %name, "conta: {warning}"); } None }
+            Err(error) => Some(format!("{name}: {}", error.cause())),
+        }
+    }).collect()
+}
+
 /// `ours` com as chaves de `theirs` por cima (a chave que já existia fica no lugar dela) e as que
 /// `ours` tinha com outro valor, em ordem.
 fn overlay(ours: &Map<String, Value>, theirs: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
@@ -1223,12 +1249,12 @@ fn list(home: &Path) -> Vec<String> {
     names
 }
 
-/// A guarda compartilhada de existência, como a do `ciclo_conta`: 5 s, depois "ocupada".
-fn guard(home: &Path, dir: &Path) -> Result<super::AccountGuard> {
+/// A guarda compartilhada de existência, como a do `ciclo_conta`: passado o prazo, "ocupada".
+fn guard(home: &Path, dir: &Path, wait: Wait) -> Result<super::AccountGuard> {
     let locks = AccountLocks::new(home.join(".hangar").join("account-locks"));
     let key = AccountKey::new(Provider::Claude, dir).at(dir)?;
     let file = locks.path(&key).at(dir)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = wait.deadline();
     loop {
         match locks.try_acquire(&key, GuardMode::Shared) {
             Ok(guard) => return Ok(guard),
@@ -1249,7 +1275,7 @@ fn prep(env: &AccountEnvironment, name: &str, project: Option<&str>, out: &mut d
         Ok(dir) => dir,
         Err(error) => return refusal(err, &error),
     };
-    let outcome = match guard(&env.home, &dir) {
+    let outcome = match guard(&env.home, &dir, Wait::Each(Duration::from_secs(5))) {
         // Sem espelho: o ambiente do shell pode não ser o do servidor, e as duas fontes se alternariam nas contas.
         Ok(_guard) => reconcile_account(&env.home, None, name, project, Wait::Each(LOCK_WAIT)),
         Err(error) => return refusal(err, &error),
@@ -1497,6 +1523,24 @@ mod tests {
         assert_eq!(copy(), json!({}), "sem saber a conta padrão, nada é espelhado");
         assert!(reconcile(home, Some(home.join(".claude/.claude.json").as_path()), &home.join(".claude-conta2"), None).result.is_ok());
         assert_eq!(copy()["mcpServers"], json!({"atual": {"command": "a"}}));
+    }
+
+    #[test]
+    fn saving_reaches_every_account_and_names_the_one_that_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for (path, text) in [(".claude/settings.json", r#"{"env": {"LIMITE": "600000"}}"#),
+            (".claude-a/.hangar-conta", ""), (".claude-a/settings.json", r#"{"env": {"LIMITE": "400000"}, "so_da_conta": 1}"#),
+            (".claude-b/.hangar-conta", ""), (".claude-b/settings.json", "quebrado")] {
+            fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+            fs::write(home.join(path), text).unwrap();
+        }
+        let failed = mirror_to_accounts(home, Wait::Each(LOCK_WAIT));
+        let copy: Value = serde_json::from_str(&fs::read_to_string(home.join(".claude-a/settings.json")).unwrap()).unwrap();
+        assert_eq!(copy, json!({"env": {"LIMITE": "600000"}, "so_da_conta": 1}));
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].starts_with("b: "));
+        assert_eq!(fs::read_to_string(home.join(".claude-b/settings.json")).unwrap(), "quebrado");
     }
 
     /// O `--prep` de terminal não espelha: o ambiente do shell pode não ser o do servidor, e as duas

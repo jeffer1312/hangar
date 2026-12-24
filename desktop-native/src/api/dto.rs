@@ -120,6 +120,7 @@ pub struct ContextUse {
     pub used: f64,
     pub window: f64,
     #[serde(default)] pub compact_at: Option<f64>,
+    #[serde(default)] pub compact_auto: bool,
 }
 
 /// `at`: a hora em que o pedido abriu.

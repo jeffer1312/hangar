@@ -6,7 +6,7 @@ use super::*;
 use super::device::Remote;
 use super::settings::{section_head, segments_with_hints, settings_alert_banner, settings_box, settings_footer, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::{select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListDelegate, SearchableListItem},
-    slider::{Slider, SliderEvent, SliderState}, switch::Switch, tooltip::Tooltip, combobox::{Combobox, ComboboxEvent, ComboboxState}, IndexPath};
+    slider::{SliderEvent, SliderState}, switch::Switch, tooltip::Tooltip, combobox::{Combobox, ComboboxEvent, ComboboxState}, IndexPath};
 use serde_json::Map;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -14,7 +14,9 @@ enum Kind { Toggle, Number(&'static str), Text,
     /// Entra mas não sai: o servidor devolve só a máscara, e o campo nunca a recebe — tocado, ela voltaria como chave.
     Secret,
     /// Lista fechada (`escolha` do web): os valores e o rótulo do vazio, que é o "padrão".
-    Choice(&'static [&'static str], &'static str) }
+    Choice(&'static [&'static str], &'static str),
+    /// Slider de `tunes`, com linha própria.
+    Slider }
 
 /// Opção de um campo `Choice`; o rótulo é lido a cada desenho, para seguir a troca de idioma.
 #[derive(Clone)]
@@ -78,14 +80,19 @@ fn provider_keeps_key(item: &Value, saved: &Value) -> bool {
 }
 
 /// Um ajuste da voz (`AJUSTES_VOZ` do web): chave, nome das mensagens, padrão, mínimo e máximo.
-struct Tune { key: &'static str, name: &'static str, default: i64, min: i64, max: i64 }
+struct Tune { key: &'static str, name: &'static str, default: i64, min: i64, max: i64, step: i64 }
 
 const TUNES: [Tune; 4] = [
-    Tune { key: "tts_stability", name: "stability", default: 50, min: 0, max: 100 },
-    Tune { key: "tts_similarity_boost", name: "similarity", default: 75, min: 0, max: 100 },
-    Tune { key: "tts_style", name: "style", default: 0, min: 0, max: 100 },
-    Tune { key: "tts_speed", name: "speed", default: 100, min: 70, max: 120 },
+    Tune { key: "tts_stability", name: "stability", default: 50, min: 0, max: 100, step: 1 },
+    Tune { key: "tts_similarity_boost", name: "similarity", default: 75, min: 0, max: 100, step: 1 },
+    Tune { key: "tts_style", name: "style", default: 0, min: 0, max: 100, step: 1 },
+    Tune { key: "tts_speed", name: "speed", default: 100, min: 70, max: 120, step: 1 },
 ];
+
+/// O limite do autocompact usa o mesmo slider dos ajustes da voz; sem limite, ele fica na ponta de quem guarda mais.
+const LIMIT: Tune = Tune { key: compact_limit::KEY, name: "", default: compact_limit::MAX, min: compact_limit::MIN, max: compact_limit::MAX, step: compact_limit::STEP };
+
+fn tunes() -> impl Iterator<Item = &'static Tune> { TUNES.iter().chain([&LIMIT]) }
 
 struct Field { key: &'static str, label: &'static str, help: &'static str, icon: IconName, kind: Kind, page: Page }
 
@@ -94,7 +101,7 @@ const AUX_MODEL: &str = "jev_aux_modelo";
 const AUX_MODE: &str = "jev_aux_mode";
 
 /// Na ordem do `CAMPOS` do web, filtrada por página.
-const FIELDS: [Field; 36] = [
+const FIELDS: [Field; 37] = [
     Field { key: "upload_retention_days", label: "server_keep_attachments", help: "server_keep_attachments_help", icon: IconName::Paperclip,
         kind: Kind::Number("server_days"), page: Page::Attachments },
     Field { key: "notify_finished", label: "server_notify_finished", help: "server_notify_finished_help", icon: IconName::CircleCheck,
@@ -109,6 +116,8 @@ const FIELDS: [Field; 36] = [
     Field { key: "mostrar_pensamento", label: "server_thinking", help: "server_thinking_help", icon: IconName::Eye, kind: Kind::Toggle, page: Page::Advanced },
     Field { key: "traduzir_pensamento", label: "server_translate_thinking", help: "server_translate_thinking_help", icon: IconName::Languages,
         kind: Kind::Toggle, page: Page::Advanced },
+    Field { key: compact_limit::KEY, label: "server_compact_limit", help: "server_compact_limit_help", icon: IconName::Gauge,
+        kind: Kind::Slider, page: Page::Advanced },
     Field { key: "compactar_parada", label: "server_idle_compaction", help: "server_idle_compaction_help", icon: IconName::Hourglass,
         kind: Kind::Toggle, page: Page::Advanced },
     Field { key: "compactar_parada_min_mil", label: "server_idle_compaction_min", help: "server_idle_compaction_min_help", icon: IconName::Hash,
@@ -535,6 +544,9 @@ impl ServerConfig {
         let value = self.current(tune.key);
         value.as_i64().or_else(|| value.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(tune.default)
     }
+
+    /// O limite do autocompact, em milhares; `None` = o Claude escolhe.
+    fn limit(&self) -> Option<i64> { self.current(LIMIT.key).as_i64() }
 
     /// Nome da voz escolhida: o da lista carregada, senão o id, senão o padrão da máquina.
     fn voice_name(&self) -> String {
@@ -1332,9 +1344,9 @@ impl Hangar {
                 self.server_config._subscriptions.push(sub);
                 self.server_config.choices.push((key, picker));
             }
-            for tune in &TUNES {
+            for tune in tunes() {
                 let key = tune.key;
-                let state = cx.new(|_| SliderState::new().min(tune.min as f32).max(tune.max as f32).step(1.).default_value(tune.default as f32));
+                let state = cx.new(|_| SliderState::new().min(tune.min as f32).max(tune.max as f32).step(tune.step as f32).default_value(tune.default as f32));
                 // Como o `oninput` do web: cada passo do arrasto vai ao rascunho.
                 let sub = cx.subscribe_in(&state, window, move |this: &mut Hangar, _, event: &SliderEvent, window, cx| {
                     let (SliderEvent::Change(v) | SliderEvent::Release(v)) = event;
@@ -1371,7 +1383,7 @@ impl Hangar {
     /// O slider no valor atual (o do rascunho ou do servidor, senão o padrão).
     fn show_tune(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let s = &self.server_config;
-        let Some(tune) = TUNES.iter().find(|t| t.key == key) else { return };
+        let Some(tune) = tunes().find(|t| t.key == key) else { return };
         let Some((_, state, _)) = s.tunes.iter().find(|(k, ..)| *k == key) else { return };
         let value = s.tune_value(tune) as f32;
         state.update(cx, |state, cx| state.set_value(value, window, cx));
@@ -1386,18 +1398,12 @@ impl Hangar {
         picker.update(cx, |state, cx| if known { state.set_selected_value(&id, window, cx) } else { state.set_selected_index(None, window, cx) });
     }
 
-    /// Teclado do slider, que o kit não dá: setas ±1, Home e End nas pontas. O valor vai ao rascunho pela mesma porta.
+    /// Teclado do slider, que o kit não dá: setas de um passo, Home e End nas pontas. O valor vai ao rascunho pela mesma porta.
     fn tune_key(&mut self, key: &'static str, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tune) = TUNES.iter().find(|t| t.key == key) else { return };
+        let Some(tune) = tunes().find(|t| t.key == key) else { return };
         if !self.server_config.fields.contains_key(key) { return; }
         let now = self.server_config.tune_value(tune);
-        let next = match event.keystroke.key.as_str() {
-            "left" | "down" => now - 1,
-            "right" | "up" => now + 1,
-            "home" => tune.min,
-            "end" => tune.max,
-            _ => return,
-        }.clamp(tune.min, tune.max);
+        let Some(next) = compact_limit::after_key(&event.keystroke.key, now, (tune.min, tune.max, tune.step)) else { return };
         cx.stop_propagation();
         if next == now { return; }
         self.server_config.stage(key, json!(next));
@@ -1505,7 +1511,7 @@ impl Hangar {
         } else if page == Page::Voice {
             self.render_voice(cx)
         } else {
-            let rows = FIELDS.iter().filter(|f| f.page == page).map(|f| self.config_row(f, cx)).collect::<Vec<_>>();
+            let rows = FIELDS.iter().filter(|f| f.page == page).map(|f| if f.kind == Kind::Slider { self.limit_row(f, cx) } else { self.config_row(f, cx) }).collect::<Vec<_>>();
             div().flex().flex_col().gap(px(16.)).child(settings_box().children(rows))
                 .when(page == Page::Advanced, |el| el.child(self.render_roots(cx)).children(self.render_read()).children(self.render_env()))
         };
@@ -1758,7 +1764,7 @@ impl Hangar {
                 .into_any_element()),
             Kind::Choice(..) => s.choices.iter().find(|(k, _)| *k == key).map(|(_, picker)| div().w(px(200.))
                 .child(Select::new(picker).small().disabled(off).accessibility_label(tr(field.label))).into_any_element()),
-            Kind::Text | Kind::Secret => None,
+            Kind::Text | Kind::Secret | Kind::Slider => None,
         };
         let key_picker = api_keys::Feature::from_config_key(key).map(|feature| {
             let picker_id: &'static str = match feature {
@@ -1833,7 +1839,7 @@ impl Hangar {
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
                     .child(div().font_weight(FontWeight::MEDIUM).child(tr(field.label))).child(self.config_badges(key)))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(field.help)))
-                .children(verdict).children(key_picker).children(below).children(removal)
+                .children(self.idle_note(key)).children(verdict).children(key_picker).children(below).children(removal)
                 .children(error.map(|error| div().id(SharedString::from(format!("server-{key}-error"))).role(Role::Alert)
                     .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error.to_owned()))));
         let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(14.))
@@ -2197,6 +2203,51 @@ impl Hangar {
             .child(head).child(div().flex_shrink_0().child(button))
     }
 
+    /// "Não chega a valer", no mínimo da conversa parada que fica acima do ponto em que o limite já compacta.
+    fn idle_note(&self, key: &str) -> Option<Div> {
+        let s = &self.server_config;
+        if key != "compactar_parada_min_mil" || s.current("compactar_parada") != Value::Bool(true) { return None; }
+        let note = compact_limit::idle_conflict(text_of(&s.current(key)).trim().parse().ok()?, s.limit())?;
+        Some(div().pt(px(4.)).flex().items_start().gap(px(6.)).child(chrome::small_icon(IconName::TriangleAlert, 14., theme::warning()))
+            .child(div().min_w_0().text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(note)))
+    }
+
+    /// O limite do autocompact: ícone e ajuda das linhas da página, com o slider entre as pontas embaixo.
+    fn limit_row(&self, field: &Field, cx: &mut Context<Self>) -> Div {
+        let s = &self.server_config;
+        let error = s.fields.get(field.key).and_then(|f| f.get("erro")).and_then(Value::as_str);
+        let (off, limit, label) = (!s.fields.contains_key(field.key) || error.is_some(), s.limit(), tr(field.label));
+        let key = field.key;
+        let slider = s.tunes.iter().find(|(k, ..)| *k == key).map(|(_, state, focus)|
+            compact_limit::slider_frame("server-compact-limit", state, focus, label.clone(), off).flex_1().min_w_0()
+                .when(off || limit.is_none(), |el| el.opacity(0.45))
+                .when(!off, |el| el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.tune_key(key, event, window, cx)))));
+        let end = |key: &str| div().w(px(96.)).flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr_shared(key, &[]));
+        let auto = compact_limit::change_button("server-compact-limit-auto", if limit.is_some() { "compact_limit_let_claude" } else { "compact_limit_choose" })
+            .disabled(off).on_click(cx.listener(move |this, _, window, cx| {
+                this.server_config.stage(key, limit.map_or_else(|| json!(LIMIT.default), |_| Value::Null));
+                this.show_tune(key, window, cx);
+                cx.notify();
+            }));
+        let body = div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+            .child(div().flex().flex_wrap().items_center().gap(px(8.))
+                .child(div().font_weight(FontWeight::MEDIUM).child(label.clone()))
+                .when(!off, |el| el.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text()).child(compact_limit::limit_label(limit))))
+                .child(self.config_badges(key)))
+            .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(field.help)))
+            .child(div().pt(px(4.)).flex().items_center().gap(px(10.)).child(end("compact_limit_left")).children(slider).child(end("compact_limit_right").text_right()))
+            .child(div().text_size(px(12.5)).text_color(if error.is_some() { theme::danger_text() } else { theme::accent_text() }).whitespace_normal()
+                .child(match error {
+                    Some(error) => error.to_owned(),
+                    None if off => tr_shared("compact_limit_unsupported", &[]),
+                    None => compact_limit::limit_outcome(limit, None),
+                }))
+            .child(div().flex().ml(px(-8.)).child(auto));
+        let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_start().gap(px(14.)).px_4().py(px(14.))
+            .hover(|el| el.bg(theme::hover())).child(icon_box(field.icon)).child(body);
+        self.mark(row, field.label)
+    }
+
     /// Um ajuste da voz: título com o valor, "voltar ao padrão", ajuda e o slider entre as pontas. O invólucro dá ao slider
     /// o nome e o teclado que o kit não dá.
     fn tune_row(&self, tune: &Tune, cx: &mut Context<Self>) -> Div {
@@ -2205,11 +2256,9 @@ impl Hangar {
         let label = tr(&format!("voice_tune_{name}"));
         let off = !s.fields.contains_key(key);
         let value = s.tune_value(tune);
-        let slider = s.tunes.iter().find(|(k, ..)| *k == key).map(|(_, state, focus)| div().id(SharedString::from(format!("voice-tune-{key}")))
-            .track_focus(focus).role(Role::Group).aria_label(label.clone()).flex_1().min_w_0().px(px(6.)).py(px(4.)).rounded(px(6.))
-            .border_1().border_color(transparent_black()).focus_visible(|el| el.border_color(theme::accent_focus()))
-            .when(!off, |el| el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.tune_key(key, event, window, cx))))
-            .child(Slider::new(state).accessibility_label(label.clone()).bg(theme::accent()).text_color(theme::text()).disabled(off)));
+        let slider = s.tunes.iter().find(|(k, ..)| *k == key).map(|(_, state, focus)|
+            compact_limit::slider_frame(SharedString::from(format!("voice-tune-{key}")), state, focus, label.clone(), off).flex_1().min_w_0()
+                .when(!off, |el| el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.tune_key(key, event, window, cx)))));
         // Pontas de largura fixa: os quatro sliders começam e terminam na mesma coluna, qualquer que seja o texto.
         let end = |side: &str| div().w(px(96.)).flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).whitespace_normal()
             .when(side == "right", |el| el.text_right()).child(tr(&format!("voice_tune_{name}_{side}")));
