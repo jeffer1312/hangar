@@ -18564,6 +18564,7 @@
   "opencode_not_ready": "A conversa do OpenCode não abriu a tempo. Tente de novo.",
   "opencode_provider_refused": "O OpenCode recusou o pedido.",
   "opencode_old_key_kept": "A chave nova entrou, mas a antiga continua no OpenCode. Desconecte a antiga na lista de contas.",
+  "opencode_account_gone": "Esta conta já foi trocada ou desconectada em outro lugar. Confira em Contas antes de pôr outra chave.",
   "opencode_providers_add": "Provedor para o OpenCode",
   "opencode_providers_add_desc": "Chave ou login em qualquer provedor que o OpenCode aceita, como OpenCode Go, ChatGPT, Copilot e OpenRouter.",
   "opencode_providers_add_short": "+ Provedor do OpenCode",

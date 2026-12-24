@@ -161,15 +161,17 @@ it('login que falha com o código a caminho devolve os botões', async () => {
   expect(calls.start).toHaveBeenCalledTimes(2);
 });
 
-it('leitura que falhou uma vez não deixa o erro na tela depois da seguinte', async () => {
+it('leitura do andamento que falha não vira erro na tela, e a seguinte vê o login acabar', async () => {
   const view = await show();
   await press(view, m.opencode_providers_connect_title({ name: 'OPENAI' }));
   await press(view, m.opencode_providers_sign_in());
   calls.read.mockRejectedValueOnce(new Error('sem rede'));
   await tick(1000);
-  expect(view.querySelector('[role="alert"]')?.textContent).toContain('sem rede');
-  await tick(3000);
   expect(view.textContent).not.toContain('sem rede');
+  expect(calls.closed).not.toHaveBeenCalled();
+  calls.read.mockResolvedValue({ status: 'complete', message: null });
+  await tick(3000);
+  expect(calls.closed).toHaveBeenCalled();
 });
 
 it('chave nova gravada com a antiga ainda lá fecha a folha e avisa na tela de Contas', async () => {

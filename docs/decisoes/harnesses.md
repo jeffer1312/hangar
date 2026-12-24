@@ -1721,8 +1721,8 @@ OpenCode rodando.
 - **Um login pode ser de vários provedores** (`experimental.identity`): desconectar tira todos, e a confirmação diz isso.
 - **Servidor MCP também é integração** (`metadata.source: "mcp"`): fica fora, como na tela dele. O OpenCode Go só aparece
   para quem já tem chave própria dele, porque se liga pelo OpenCode.
-- **Trocar a chave** grava a nova, que ganha outro id, e só depois tira a antiga, se ela for mesmo deste provedor. Login
-  refeito não precisa disso: desde o 2.6.7 o OpenCode tira sozinho a conta vencida; antes, ela fica na lista e se desconecta.
+- **Trocar a chave** grava a nova, que ganha outro id, e só depois tira a antiga. Antes de gravar, a antiga precisa ainda estar
+  neste provedor: trocada em outro aparelho, a troca é recusada, porque deixaria duas sem ninguém saber. Login refeito não precisa disso: desde o 2.6.7 o OpenCode tira sozinho a conta vencida; antes, ela fica na lista e se desconecta.
 - **O serviço ocupa cerca de 417 MB**, por isso a tela de Contas não o sobe; abrir a lista para conectar, sim.
 - **Os textos do sync de chave diziam "Kimi"**, que não recebe chave desde
   [Kimi só com os provedores dele](#kimi-só-com-os-provedores-dele-24112026); agora dizem Pi e Codex.

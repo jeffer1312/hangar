@@ -588,6 +588,7 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   opencode_not_ready: () => m.opencode_not_ready(),
   opencode_provider_refused: () => m.opencode_provider_refused(),
   opencode_old_key_kept: () => m.opencode_old_key_kept(),
+  opencode_account_gone: () => m.opencode_account_gone(),
   erro_rota_so_opencode: () => m.erro_rota_so_opencode(),
   erro_nome_conta_invalido: () => m.erro_nome_conta_invalido(),
   erro_conta_existe: () => m.erro_conta_existe(),

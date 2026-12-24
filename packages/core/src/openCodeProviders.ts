@@ -124,10 +124,13 @@ export type OpenCodeAnswers = Record<string, OpenCodeFieldValue | undefined>;
 
 const numeric = (field: OpenCodeField) => field.type === 'number' || field.type === 'integer';
 
+/** O que foi digitado no campo. O nome dele vem do provedor e pode ser igual a algo que todo objeto já tem. */
+export const openCodeTyped = (field: OpenCodeField, typed: OpenCodeAnswers) => Object.hasOwn(typed, field.key) ? typed[field.key] : undefined;
+
 /** O valor que vale para o campo, no tipo dele: o digitado, senão o padrão. Número que não se lê segue como texto. */
 function valueOf(field: OpenCodeField, typed: OpenCodeAnswers): OpenCodeFieldValue | undefined {
   // O interruptor desligado já é uma resposta.
-  const raw = typed[field.key] ?? field.default ?? (field.type === 'boolean' && field.required ? false : undefined);
+  const raw = openCodeTyped(field, typed) ?? field.default ?? (field.type === 'boolean' && field.required ? false : undefined);
   if (typeof raw !== 'string') return raw;
   const text = raw.trim();
   const number = numeric(field) && text ? Number(text) : NaN;
@@ -155,11 +158,11 @@ export const canConnectOpenCode = (provider: OpenCodeProvider) =>
 
 /** As respostas para o envio, ou o campo obrigatório que falta. */
 export function openCodeAnswer(fields: readonly OpenCodeField[], typed: OpenCodeAnswers): { answer: Record<string, OpenCodeFieldValue> } | { missing: OpenCodeField } {
-  const answer: Record<string, OpenCodeFieldValue> = {};
+  const answer: [string, OpenCodeFieldValue][] = [];
   for (const field of openCodeFields(fields, typed)) {
     if (field.type === 'external') {
-      if (typed[field.key] !== true) return { missing: field };
-      answer[field.key] = true;
+      if (openCodeTyped(field, typed) !== true) return { missing: field };
+      answer.push([field.key, true]);
       continue;
     }
     const value = valueOf(field, typed);
@@ -168,7 +171,7 @@ export function openCodeAnswer(fields: readonly OpenCodeField[], typed: OpenCode
       continue;
     }
     if (numeric(field) && typeof value === 'string') return { missing: field };
-    answer[field.key] = value;
+    answer.push([field.key, value]);
   }
-  return { answer };
+  return { answer: Object.fromEntries(answer) };
 }

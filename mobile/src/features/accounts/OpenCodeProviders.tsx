@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, Switch, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import * as Linking from 'expo-linking';
 import { canConnectOpenCode, cancelOpenCodeLogin, connectOpenCodeKey, finishOpenCodeLogin, getOpenCodeLogin, getOpenCodeProviders, groupOpenCodeProviders,
-  openCodeAnswer, openCodeFields, openCodeNeedsForm, startOpenCodeLogin, type OpenCodeAnswers, type OpenCodeConnection, type OpenCodeField, type OpenCodeLogin,
+  openCodeAnswer, openCodeFields, openCodeNeedsForm, openCodeTyped, startOpenCodeLogin, type OpenCodeAnswers, type OpenCodeConnection, type OpenCodeField, type OpenCodeLogin,
   type OpenCodeMethod, type OpenCodeProvider, type OpenCodeProviders, type Server } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
@@ -56,7 +56,6 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [readError, setReadError] = useState('');
   const [output, setOutput] = useState('');
   const live = useRef<{ provider: string; login: LiveLogin } | null>(null);
   // Muda a cada login começado, abandonado ou terminado: a resposta de um anterior não vale mais.
@@ -75,7 +74,7 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
     onChanged(warning); onClose();
   };
 
-  const go = (next: Step) => { setError(''); setReadError(''); setOutput(''); setCode(''); setStep(next); };
+  const go = (next: Step) => { setError(''); setOutput(''); setCode(''); setStep(next); };
 
   /** Um pedido por vez; a resposta que chega depois de a pessoa sair do passo não mexe na tela. */
   const run = async (work: (mine: () => boolean) => Promise<void>) => {
@@ -155,13 +154,11 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
           setError(now.status === 'expired' ? m.opencode_providers_login_expired() : [m.opencode_providers_login_failed(), now.message].filter(Boolean).join('\n'));
           return;
         }
-        setReadError('');
         setOutput(now.message ?? '');
         timer = setTimeout(() => void read(), POLL_MS);
-      } catch (e) {
+      } catch {
         if (mine !== turn.current) return;
-        // O login pode estar terminando no navegador: a leitura insiste, com o motivo à vista.
-        setReadError(fail(e));
+        // O login pode estar terminando no navegador: a leitura insiste.
         timer = setTimeout(() => void read(), POLL_MS * 3);
       }
     };
@@ -234,14 +231,14 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
           <Text style={[styles.note, { color: c.muted }]}>{m.opencode_providers_key_stored()}</Text>
         </> : null}
         {openCodeFields(step.method.fields, typed).filter((field) => !field.hidden).map((field) => (
-          <FormField key={field.key} field={field} value={typed[field.key]} disabled={busy} onChange={(value) => setTyped((now) => ({ ...now, [field.key]: value }))} />
+          <FormField key={field.key} field={field} value={openCodeTyped(field, typed)} disabled={busy} onChange={(value) => setTyped((now) => ({ ...now, [field.key]: value }))} />
         ))}
       </> : null}
 
       {step.at === 'login' ? <LoginStep login={step.login} output={output} code={code} onCode={setCode} busy={busy} onSend={() => void sendCode(step.provider, step.login)}
         onOpen={(url) => void Linking.openURL(url).catch((e: unknown) => setError(fail(e)))} /> : null}
 
-      <Notice text={error || readError} error />
+      <Notice text={error} error />
       {!data && error ? <View style={styles.actions}><Pill label={m.lista_tentar_novamente()} onPress={() => void load()} /></View> : null}
       {step.at !== 'list' ? <View style={styles.actions}>
         <Pill label={step.at === 'login' ? m.comum_cancelar() : m.comum_voltar()} onPress={back} disabled={busy && step.at === 'form' && step.method.type === 'key'} />

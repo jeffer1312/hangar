@@ -72,15 +72,16 @@ fn unavailable(failure: Failure) -> Response {
 }
 
 /// O motivo é texto do OpenCode e vai à tela; o que a pessoa digitou não volta nele nem vai ao registro.
-fn failed(error: CallError, typed: &[&str]) -> Response {
+fn failed(mut error: CallError, typed: &[&str]) -> Response {
     tracing::warn!(cause = error.cause(), "provedores do OpenCode: pedido recusado");
     let mut secrets: Vec<&str> = typed.iter().copied().filter(|text| text.len() >= SECRET_MIN).collect();
     // Do maior para o menor: um campo que é pedaço da chave a quebraria, e o resto dela apareceria.
     secrets.sort_by_key(|text| std::cmp::Reverse(text.len()));
-    let message = secrets.into_iter().fold(error.to_string(), |shown, text| shown.replace(text, "…"));
+    // No texto inteiro: o `Display` corta a mensagem, e o começo de uma chave no limite passaria.
+    if let CallError::Refused { message, .. } = &mut error { for text in secrets { *message = message.replace(text, "…"); } }
     match error.status() {
-        Some(400..=499) => refuse(StatusCode::UNPROCESSABLE_ENTITY, "opencode_provider_refused", &message),
-        _ => refuse(StatusCode::BAD_GATEWAY, "opencode_service_failed", &message),
+        Some(400..=499) => refuse(StatusCode::UNPROCESSABLE_ENTITY, "opencode_provider_refused", &error.to_string()),
+        _ => refuse(StatusCode::BAD_GATEWAY, "opencode_service_failed", &error.to_string()),
     }
 }
 
@@ -231,10 +232,15 @@ async fn connect_key(State(st): State<Arc<AppState>>, Path(id): Path<String>, re
     let key = asked.key.trim();
     if key.is_empty() { return Err(invalid()); }
     let client = started(&st).await?;
+    let old = asked.replace.as_deref().filter(|old| !old.is_empty());
+    // Já trocada em outro aparelho: gravar mais uma deixaria duas sem ninguém saber.
+    if let Some(old) = old && !connection_exists(&st, &client, &id, old).await.map_err(|error| failed(error, &[]))? {
+        return Err(refuse(StatusCode::CONFLICT, "opencode_account_gone", "Esta conta já foi trocada ou desconectada em outro lugar. Confira em Contas antes de pôr outra chave."));
+    }
     client.call("POST", &integration(&st, &id, "/connect/key"), Some(&with_answer(json!({"key": key}), &asked.answer))).await
         .map_err(|error| failed(error, &typed(&asked.answer, key)))?;
     // A antiga só sai depois de a nova entrar.
-    if let Some(old) = asked.replace.filter(|old| !old.is_empty()) && let Err(error) = drop_replaced(&st, &client, &id, &old).await {
+    if let Some(old) = old && let Err(error) = drop_credential(&client, old).await {
         tracing::warn!(cause = error.cause(), "chave antiga do OpenCode não saiu");
         return Err(refuse(StatusCode::BAD_GATEWAY, "opencode_old_key_kept", "a chave nova entrou, mas a antiga continua no OpenCode"));
     }
@@ -242,10 +248,9 @@ async fn connect_key(State(st): State<Arc<AppState>>, Path(id): Path<String>, re
 }
 
 /// O id vem do app: só sai a credencial que é mesmo deste provedor.
-async fn drop_replaced(st: &AppState, client: &Client, id: &str, old: &str) -> Result<(), CallError> {
+async fn connection_exists(st: &AppState, client: &Client, id: &str, old: &str) -> Result<bool, CallError> {
     let found = client.call("GET", &integration(st, id, ""), None).await?;
-    if found["data"]["connections"].as_array().into_iter().flatten().any(|one| one["id"] == old) { drop_credential(client, old).await?; }
-    Ok(())
+    Ok(found["data"]["connections"].as_array().into_iter().flatten().any(|one| one["id"] == old))
 }
 
 async fn drop_credential(client: &Client, id: &str) -> Result<Value, CallError> { client.call("DELETE", &format!("/api/credential/{}", segment(id)), None).await }
@@ -386,14 +391,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_refusal_never_repeats_the_typed_key() {
-        let refused = CallError::Refused { status: 400, tag: "InvalidRequestError".into(), message: "chave chave-de-teste inválida".into() };
+        // A segunda cópia começa antes do limite do texto mostrado e termina depois dele.
+        let message = format!("chave chave-de-teste inválida {} chave-de-teste", "x".repeat(460));
+        let refused = CallError::Refused { status: 400, tag: "InvalidRequestError".into(), message };
         // O campo extra é um pedaço da chave.
         let response = failed(refused, &["chave", "chave-de-teste"]);
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let raw = to_bytes(response.into_body(), BODY_LIMIT).await.unwrap();
         let shown: Value = serde_json::from_slice(&raw).unwrap();
         assert_eq!(shown["detail"]["code"], "opencode_provider_refused");
-        assert!(!shown["detail"]["msg"].as_str().unwrap().contains("de-teste"));
+        let msg = shown["detail"]["msg"].as_str().unwrap();
+        assert!(!msg.contains("de-teste") && !msg.contains("chave-"), "{msg}");
         let extra = Map::from_iter([("token".to_owned(), json!("segredo-extra")), ("porta".to_owned(), json!(8080))]);
         assert_eq!(typed(&extra, "chave-de-teste"), ["segredo-extra", "chave-de-teste"]);
     }
