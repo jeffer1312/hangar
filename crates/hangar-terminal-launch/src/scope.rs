@@ -26,7 +26,7 @@ pub fn free_mib(dir: &std::path::Path) -> Option<u64> {
     }
     // SAFETY: a chamada acima devolveu 0.
     let stat = unsafe { stat.assume_init() };
-    // Sem limite de tamanho (ramfs, tmpfs `size=0`), o total e o livre vêm zerados: não é cheio.
+    // Sem limite de tamanho, o total vem zerado: não é cheio.
     if stat.f_blocks == 0 { return None; }
     Some((stat.f_frsize as u64).saturating_mul(stat.f_bavail as u64) >> 20)
 }
@@ -42,7 +42,7 @@ pub fn runtime_dir_free() -> String {
 }
 
 /// Começa pela causa: o chat da web corta o detalhe em 80 caracteres.
-const RUNTIME_DIR_FULL: &str = "sem espaço em XDG_RUNTIME_DIR (em geral /run/user/<uid>): libere espaço nessa pasta e tente de novo; \
+pub(crate) const RUNTIME_DIR_FULL: &str = "sem espaço em XDG_RUNTIME_DIR (em geral /run/user/<uid>): libere espaço nessa pasta e tente de novo; \
     com ela cheia, o systemd não cria processo";
 
 /// A causa a mostrar quando sobra menos de 1 MiB no `XDG_RUNTIME_DIR`. Não lido não conta como cheio: seria chute.

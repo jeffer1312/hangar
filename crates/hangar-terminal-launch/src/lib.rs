@@ -114,6 +114,11 @@ pub struct SpawnError {
     pub stderr: String,
 }
 
+impl SpawnError {
+    /// Texto próprio, que pode ir à tela; o resto do `stderr` é saída crua.
+    pub fn runtime_dir_full(&self) -> Option<&str> { (self.stderr == scope::RUNTIME_DIR_FULL).then_some(&self.stderr) }
+}
+
 impl std::fmt::Display for SpawnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}: {}", self.code, self.stderr) }
 }
