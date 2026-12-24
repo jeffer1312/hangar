@@ -77,14 +77,10 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 fn install(args: &[String]) -> ExitCode {
-    let [cli] = args else {
-        eprintln!("uso: hangar-server harness-setup install claude|codex|pi|omp|kimi|antigravity|opencode");
+    let Some(cli) = args.first().filter(|cli| args.len() == 1 && super::commands::NAMES.contains(&cli.as_str())) else {
+        eprintln!("uso: hangar-server harness-setup install {}", super::commands::NAMES.join("|"));
         return ExitCode::from(64);
     };
-    if !super::commands::NAMES.contains(&cli.as_str()) {
-        eprintln!("uso: hangar-server harness-setup install claude|codex|pi|omp|kimi|antigravity|opencode");
-        return ExitCode::from(64);
-    }
     let Some(argv) = super::commands::command(cli, cfg!(windows)) else {
         eprintln!(
             "{cli}: sem instalador conferido para este sistema; veja {}",

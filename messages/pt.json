@@ -15033,7 +15033,7 @@
   "harness_agy_hooks_sem_uso": "ligam na primeira vez que o Antigravity rodar",
   "harness_agy_versao_ok": "{versao} · o Hangar precisa da {minimo} ou mais nova",
   "harness_agy_versao_antiga": "{versao} é antiga: o Hangar precisa da {minimo} ou mais nova (rode agy update)",
-  "harness_opencode_versao_antiga": "{versao} é antiga: o Hangar precisa do OpenCode {minimo} ou mais novo (pacote @opencode/cli)",
+  "harness_opencode_versao_antiga": "{versao} é antiga: o Hangar precisa do OpenCode {minimo} ou mais novo (pacote @opencode/cli), que converte as conversas da versão 1 ao abrir: copie antes a pasta ~/.local/share/opencode",
   "harness_opencode_versao_ilegivel": "o comando opencode não disse a versão: reinstale o OpenCode",
   "harness_agy_contas": "{n}: {lista}",
   "harness_agy_skills_desligadas": "o Antigravity ainda não vê as skills do Claude",

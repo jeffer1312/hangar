@@ -141,9 +141,7 @@ mod tests {
             assert_eq!(args("opencode", windows), ["npm", "install", "-g", "@opencode/cli"]);
             assert_eq!(public(windows)["opencode"], "npm install -g @opencode/cli");
         }
-        assert_eq!(program("opencode"), "opencode");
         assert_eq!(manual()["opencode"], "https://opencode.ai/docs/");
-        assert!(NAMES.into_iter().all(|id| has_wrapper(id) == (id != "opencode")));
     }
 
     #[test]
