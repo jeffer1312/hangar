@@ -790,7 +790,9 @@ pub(crate) async fn for_agent(
     {
         return Err(Error::UnknownProject);
     }
+    // Só no `/clear`: nas outras origens a conversa que não é a da sessão é recusada na hora.
     if matches!(action, Action::Brief)
+        && headers.contains_key("x-hangar-cleared")
         && let Some(sid) = sid.as_deref()
     {
         follow_conversation(&st, &name, sid).await?;

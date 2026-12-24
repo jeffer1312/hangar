@@ -788,14 +788,11 @@ impl Capture {
 pub struct Written {
     pub saved: usize,
     pub skipped: std::collections::BTreeMap<&'static str, usize>,
-    /// A camada Pessoal estava aberta e a gravação nela falhou: a regra ainda não está em lugar nenhum.
-    pub personal_failed: bool,
 }
 
 impl Written {
     fn add(&mut self, other: Self) {
         self.saved += other.saved;
-        self.personal_failed |= other.personal_failed;
         for (reason, count) in other.skipped {
             *self.skipped.entry(reason).or_default() += count;
         }

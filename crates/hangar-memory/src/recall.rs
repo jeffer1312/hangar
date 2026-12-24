@@ -48,17 +48,36 @@ fn private(chunk: &str) -> bool {
 }
 
 /// Rótulo cujo valor pode ser credencial, mesmo sem dígito.
-const CREDENTIAL_LABELS: [&str; 6] = ["login", "user", "username", "usuario", "usuário", "pin"];
+const CREDENTIAL_LABELS: [&str; 13] = [
+    "login", "logins", "user", "users", "username", "usuario", "usuário", "usuarios", "usuários", "pin", "acesso", "acessos", "conta",
+];
 
-/// O pedaço depois de `rótulo:` que pode ser credencial, e o par `usuario/valor`.
-fn credential(previous: Option<&str>, chunk: &str) -> bool {
+fn names_credential(label: &str) -> bool {
+    words(label).filter(|word| !word.is_empty()).last().is_some_and(|word| CREDENTIAL_LABELS.contains(&word.to_lowercase().as_str()))
+}
+
+/// O rótulo que espera o valor no próximo pedaço, com a marcação do Markdown fora do caminho:
+/// `Login:`, `**Login:**`, `**Login**:` e `login :`.
+fn pending_label<'a>(label: Option<&'a str>, previous: Option<&'a str>, chunk: &'a str) -> Option<&'a str> {
+    let clean = chunk.trim_end_matches(['*', '_', '\x60', '"', '\'', ')', ']']);
+    match clean.strip_suffix(':') {
+        Some(name) if name.chars().any(char::is_alphanumeric) => Some(name),
+        Some(_) => previous,
+        // Marcador solto, como `-` ou `**`, não é o valor.
+        None if !chunk.chars().any(char::is_alphanumeric) => label,
+        None => None,
+    }
+}
+
+/// O pedaço depois do rótulo que pode ser credencial, e o par `usuario/valor`.
+fn credential(label: Option<&str>, chunk: &str) -> bool {
     let digit = |text: &str| text.chars().any(|c| c.is_ascii_digit());
-    let labelled = previous.and_then(|text| text.strip_suffix(':')).is_some_and(|label| {
-        digit(chunk) || words(label).last().is_some_and(|word| CREDENTIAL_LABELS.contains(&word.to_lowercase().as_str()))
+    let labelled = label.is_some_and(|label| {
+        digit(chunk) || names_credential(label)
     });
     // `login:fulano`, sem o espaço, traz rótulo e valor no mesmo pedaço.
     let joined = chunk.split_once(':').is_some_and(|(label, value)| {
-        !value.is_empty() && words(label).last().is_some_and(|word| CREDENTIAL_LABELS.contains(&word.to_lowercase().as_str()))
+        !value.is_empty() && names_credential(label)
     });
     labelled || joined || chunk.split_once('/').is_some_and(|(_, value)| !value.contains(['/', '.']) && digit(value))
 }
@@ -67,14 +86,17 @@ fn credential(previous: Option<&str>, chunk: &str) -> bool {
 fn split_chunks(text: &str) -> (Vec<&str>, bool) {
     let mut prose = !text.contains(['@', '/', '\\', '<', '>', '\x60', '=', '{', '}', '\0']);
     let mut safe = Vec::new();
-    let mut previous = None;
+    let (mut label, mut previous) = (None, None);
     for chunk in text.split_whitespace() {
         let bare = chunk.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '=' | '@'));
-        if private(bare) || credential(previous, bare) {
+        if private(bare) || credential(label, bare) {
             prose = false;
         } else {
+            // Letra com dígito pode ser senha solta: serve à busca daqui, mas não sai da máquina.
+            prose &= !words(bare).any(|word| word.chars().any(char::is_alphabetic) && word.chars().any(|c| c.is_ascii_digit()));
             safe.push(chunk);
         }
+        label = pending_label(label, previous, chunk);
         previous = Some(chunk);
     }
     (safe, prose)
@@ -139,14 +161,13 @@ pub fn useful(text: &str) -> Option<Prompt> {
 fn sensitive(word: &str) -> bool {
     let lower = word.to_lowercase();
     lower.split(['_', '-']).any(|part| {
-        matches!(
-            part,
+        matches!(part, "credenciais" | "pass") || matches!(
+            part.strip_suffix('s').unwrap_or(part),
             "senha"
                 | "token"
                 | "password"
                 | "passwd"
                 | "pwd"
-                | "pass"
                 | "secret"
                 | "chave"
                 | "segredo"

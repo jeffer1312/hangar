@@ -1057,11 +1057,6 @@ async fn durable(
                             "entradas da revisão durável ficaram de fora"
                         );
                     }
-                    // A regra que não entrou na camada Pessoal tem outra tentativa, com o mesmo teto da
-                    // resposta recusada; o que o projeto já gravou aparece na próxima e só é atualizado.
-                    if written.personal_failed {
-                        return review.failed(&directory, now);
-                    }
                     review.done(&directory, now)?;
                     Ok(false)
                 }

@@ -1437,9 +1437,11 @@ fn memory_summary_review_sends_general_rules_to_the_personal_layer() {
         // A regra que o projeto já tem se atualiza nele, sem nascer outra na camada.
         entry("pessoal", "decision", "decisions/sem-atalho", "Sem atalho"),
     ]}).to_string();
-    // Sem a camada aberta, a regra pessoal não vira mais uma cópia no projeto.
-    let alone = review.commit(&store, "claude", "conv", &reply).unwrap();
-    assert_eq!((alone.saved, alone.skipped.get("layer")), (4, Some(&2)));
+    // Sem a camada aberta, a regra fica no projeto em vez de se perder.
+    let apart = Store::new(&dir.path().join("sem-camada"));
+    let alone = paused(&apart, "sozinha", 0, 8, 20.0).review(&apart, true).unwrap().unwrap();
+    alone.commit(&apart, "claude", "conv", &reply).unwrap();
+    assert!(apart.get("decisions/sem-emojis").is_ok() && apart.get("decisions/pooler").is_ok());
 
     review.attach_personal(open()).unwrap();
     let input: serde_json::Value = serde_json::from_str(&review.input()).unwrap();
@@ -1461,10 +1463,17 @@ fn memory_summary_review_sends_general_rules_to_the_personal_layer() {
     ];
     unproven.iter_mut().for_each(|entry| entry["sources"] = json!([2]));
     let written = review.commit(&store, "claude", "conv", &json!({"entries":unproven}).to_string()).unwrap();
-    assert_eq!((written.saved, written.skipped.get("owner"), written.personal_failed), (1, Some(&1), false));
+    assert_eq!((written.saved, written.skipped.get("owner")), (1, Some(&1)));
     assert!(store.get("decisions/regra-lida").is_ok());
     assert_eq!(personal.get("decisions/regra-1").unwrap().body, "Texto da regra 1.");
-    // A camada que abriu e falhou ao gravar pede outra tentativa; o projeto fica com o dele.
+    // O ID da Pessoal que não foi mostrado e coincide com nota do projeto não troca nenhuma das duas.
+    let before = store.get("decisions/sem-atalho").unwrap().body;
+    let clash = json!({"entries":[entry("pessoal", "decision", "pessoal:decisions/sem-atalho", "Outra regra")]}).to_string();
+    let written = review.commit(&store, "claude", "conv", &clash).unwrap();
+    assert_eq!((written.saved, written.skipped.get("target")), (0, Some(&1)));
+    assert_eq!(store.get("decisions/sem-atalho").unwrap().body, before);
+    assert!(matches!(personal.get("decisions/sem-atalho"), Err(Error::NotFound)));
+    // A camada que abriu e falhou ao gravar também deixa a regra no projeto.
     let broken = dir.path().join("quebrada");
     let mut failing = paused(&store, "outra", 0, 8, 20.0).review(&store, true).unwrap().unwrap();
     failing.attach_personal(Store::new(&broken)).unwrap();
@@ -1472,7 +1481,8 @@ fn memory_summary_review_sends_general_rules_to_the_personal_layer() {
     std::fs::write(&broken, "").unwrap();
     let both = json!({"entries":[entry("pessoal", "decision", "regra-nova", "Regra nova"), entry("projeto", "note", "fato-novo", "Fato novo")]});
     let written = failing.commit(&store, "claude", "conv", &both.to_string()).unwrap();
-    assert_eq!((written.saved, written.personal_failed), (1, true));
+    assert_eq!(written.saved, 2);
+    assert!(store.get("decisions/regra-nova").is_ok() && store.get("notes/fato-novo").is_ok());
     let updated = personal.get("decisions/regra-0").unwrap();
     assert_eq!(updated.title, "Regra 0");
     assert!(updated.body.starts_with("Texto da regra 0.") && updated.body.contains("Corpo de Título"));

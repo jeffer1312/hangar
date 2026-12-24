@@ -224,8 +224,8 @@ impl Capture {
 enum Destination {
     Project,
     Personal,
-    /// Mudaria uma regra da camada Pessoal sem citar uma fala do dono.
-    Unproven,
+    /// Fica de fora, com o motivo que vai ao registro.
+    Skip(&'static str),
 }
 
 pub struct Review {
@@ -330,7 +330,12 @@ impl Review {
         let (prefix, local) = layer::split(topic);
         let owner = cited(entry, &self.events).any(|event| event.role == Role::User);
         if prefix == Layer::Personal && self.personal_notes.iter().any(|hint| hint.id == local) {
-            return if owner { Destination::Personal } else { Destination::Unproven };
+            return if owner { Destination::Personal } else { Destination::Skip("owner") };
+        }
+        // O ID diz Pessoal e não foi mostrado, mas é o de uma nota do projeto: não dá para saber qual das duas
+        // o modelo quis mudar.
+        if prefix == Layer::Personal && target(&self.existing_notes, local).is_some() {
+            return Destination::Skip("target");
         }
         let asked = prefix == Layer::Personal || entry.layer.as_deref().and_then(Layer::parse) == Some(Layer::Personal);
         if asked
@@ -424,7 +429,7 @@ impl Review {
             .ok()
             .and_then(|reply| reply["entries"].as_array().map(Vec::len));
         listed.is_some_and(|count| count == 0 || Self::entries(output).is_ok_and(|(entries, _)| {
-            entries.iter().any(|entry| self.destination(entry) != Destination::Unproven && self.vetted(entry).is_some())
+            entries.iter().any(|entry| !matches!(self.destination(entry), Destination::Skip(_)) && self.vetted(entry).is_some())
         }))
     }
 
@@ -448,8 +453,8 @@ impl Review {
             let list = match self.destination(&entry) {
                 Destination::Personal => &mut personal,
                 Destination::Project => &mut project,
-                Destination::Unproven => {
-                    written.skip("owner");
+                Destination::Skip(reason) => {
+                    written.skip(reason);
                     continue;
                 }
             };
@@ -466,14 +471,11 @@ impl Review {
         let general = self.personal.as_ref().filter(|_| !personal.is_empty()).and_then(|store| {
             layer::or_left_out(Layer::Personal, store.path(), write(store, &self.personal_notes, &personal))
         });
-        match general {
-            Some(general) => written.add(general),
-            // Sem a camada a regra fica de fora: no projeto ela viraria mais uma cópia.
-            None => {
-                written.personal_failed = self.personal.is_some() && !personal.is_empty();
-                personal.iter().for_each(|_| written.skip("layer"));
-            }
-        }
+        // Sem a camada a regra fica no projeto, de onde o Sonho a eleva: a fala do dono não se perde.
+        written.add(match general {
+            Some(general) => general,
+            None => write(store, &self.existing_notes, &personal)?,
+        });
         Ok(written)
     }
 

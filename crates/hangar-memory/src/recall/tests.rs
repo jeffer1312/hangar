@@ -62,10 +62,18 @@ fn memory_first_prompt_takes_long_and_multiline_requests() {
     // Comando, caminho e valor rotulado não saem da máquina, e o valor não vira termo nem aqui.
     let remote = |text: &str| useful(text).unwrap().remote_query().is_some();
     assert!(remote("Retenção de comprovantes: não funciona.\nOs lotes somem"));
-    for local in ["rode `kubectl delete pod faturamento`", "ver crates/pagamentos/lote", "servidor legado, login: fulano"] {
+    for local in ["rode `kubectl delete pod faturamento`", "ver crates/pagamentos/lote", "servidor legado, login: fulano",
+        "servidor legado, **Login:** fulano", "servidor legado, **Login**: fulano", "servidor legado, login : fulano",
+        "servidor legado, **Acesso:** Abc123xyz", "servidor legado entra com Abc123xyz"] {
         assert!(!remote(local), "{local}");
     }
     assert_eq!(terms("servidor legado, login: fulano"), ["servidor", "legado", "login"]);
+    for marked in ["servidor legado, **Login:** fulano", "servidor legado, **Login**: fulano", "servidor legado, login : fulano"] {
+        assert_eq!(terms(marked), ["servidor", "legado", "login"], "{marked}");
+    }
+    for plural in ["Credenciais: fulano Abc123x", "servidor legado, senhas: exemplo", "credentials fulano exemplo"] {
+        assert!(useful(plural).is_none(), "{plural}");
+    }
     assert!(!remote("servidor legado, login:fulano"));
     assert_eq!(terms("servidor legado, login:fulano"), ["servidor", "legado"]);
     assert_eq!(terms("servidor legado com admin/exemplo2x"), ["servidor", "legado"]);

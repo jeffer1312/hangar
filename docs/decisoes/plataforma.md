@@ -1127,7 +1127,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Regra do dono que vale em todo projeto (`layer: pessoal`, só `decision`) é gravada direto na Pessoal quando cita uma
   fala dele no lote; sem a fala, a nova fica no projeto, para o Sonho avaliar, e a que já está na Pessoal não muda. O
   modelo recebe as notas dela (8 com o corpo, até 150 só com o título, que ele completa mas não reescreve), e
-  sem a camada aberta a regra fica de fora em vez de virar cópia no projeto. Se a gravação nela falhar, a revisão tenta mais uma vez.
+  sem a camada aberta, ou se a gravação nela falhar, a regra fica no projeto, de onde o Sonho a eleva.
   [Motivo](#nota-repetida-e-preferência-na-captura-24122026).
   Sem entradas é o normal (até 6; com mais, ficam as de maior confiança); cada
   uma traz `confidence`, em número ou texto numérico, e fora de 0,75 a 1 o código a descarta. Entrada
@@ -1791,8 +1791,9 @@ Nas 9 conversas dos quatro dias anteriores que recomeçaram com `/clear`, todas 
 abertura, contra 224 de 264 nas que nasceram do zero. Com a CLI 2.1.358 em `stream-json` e um hook de 1,5 s, o
 `hook_started` de `SessionStart:clear` já traz o ID novo, e o `init` só sai depois que os hooks terminam. O servidor
 aprendia a conversa pelo `init`: o hook pedia com o ID novo, o servidor respondia com o antigo e recusava, sempre.
-Agora o motor segue o ID já no `hook_started` do `/clear`, e a abertura espera até 2 s a troca ser gravada, dentro do
-prazo de 3 s do hook. A conferência de chave, vida e conversa continua a mesma.
+Agora o motor segue o ID já no `hook_started` do `/clear`, e só nessa origem (`x-hangar-cleared`) a abertura espera até
+2 s a troca ser gravada, dentro do prazo de 3 s do hook. O ID anterior fica em `cleared_from`: religado antes do `init`
+novo, o motor ignora o `init` antigo do retrato. A conferência de chave, vida e conversa continua a mesma.
 
 Num dos casos o hook levou 3 s: é o prazo dele, compatível com a espera pela [trava da
 memória](#trava-da-memória-e-troca-de-conta-24122026).
