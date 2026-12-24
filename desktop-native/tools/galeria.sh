@@ -21,6 +21,7 @@ Telas disponíveis:
   assistant-cards  Painel "Esperando você" do Assistente (grupos, cartões, seleção, Desfazer e vazio)
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
+  sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -36,7 +37,7 @@ Variáveis de ambiente:
   GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
   GALERIA_WIDTH       Largura da janela (padrão: 1280)
   GALERIA_HEIGHT      Altura da janela (padrão: 760)
-  GALERIA_LOOK        Pasta de configuração do app de onde copiar tema e fundo (só new-chat)
+  GALERIA_LOOK        Pasta de configuração do app de onde copiar o tema (new-chat e sidebar)
 EOF
 }
 
@@ -620,6 +621,23 @@ run_new_chat() {
     run_fixture_screen new_chat_fixture.py "${specs[@]}"
 }
 
+run_sidebar() {
+    # Cada estado abre a pasta de configuração dele, escrita pela fixture. `ao-vivo` precisa de GALERIA_VIDEO_SECS=16.
+    local fixture_args=() specs=() st
+    [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
+    config_of() { printf "XDG_CONFIG_HOME='%s'" "$TMP_ROOT/$SCREEN-fixture/config-$1"; }
+    for st in conversas-padrao conversas conversas-esperando conversas-compacta conversas-faixa conversas-completa lateral-padrao lateral lateral-esperando ao-vivo; do
+        specs+=("$st|$(config_of "$st")|3500")
+    done
+    specs+=("conversas-lupa|$(config_of conversas) HANGAR_NATIVE_OPEN=list-search|3500")
+    specs+=("editor|$(config_of conversas) HANGAR_NATIVE_OPEN=row-editor:code,appearance|3500")
+    specs+=("editor-lista|$(config_of conversas) HANGAR_NATIVE_OPEN=row-editor:list|3500")
+    specs+=("editor-arrastar|$(config_of conversas) HANGAR_NATIVE_OPEN=row-editor:arrange|3500")
+    specs+=("editor-abas|$(config_of abas) HANGAR_NATIVE_OPEN=row-editor:code,appearance|3500")
+    specs+=("novidade|HANGAR_NATIVE_PREVIEW=arvore-das-sessoes|3500")
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 # Captura uma tela servida por dados falsos: o script da fixture (com os `fixture_args` de quem chama) e os estados.
 run_fixture_screen() {
     local fixture=$1
@@ -740,7 +758,8 @@ case "$SCREEN" in
     assistant-cards) run_assistant_cards ;;
     costs) run_costs ;;
     new-chat) run_new_chat ;;
+    sidebar) run_sidebar ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, new-chat)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, new-chat, sidebar)" >&2
         exit 2 ;;
 esac

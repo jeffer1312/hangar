@@ -391,7 +391,7 @@ impl Hangar {
             RecentItem::Header => div().flex().items_center().justify_between().px(px(8.)).pt(px(12.)).pb(px(6.))
                 .child(chrome::section_label(web("conversas_recentes"))).into_any_element(),
             RecentItem::Loading => div().id("recents-loading").role(Role::Status).aria_label(tr("loading"))
-                .flex().flex_col().gap(px(2.)).children((0..3).map(|row| div().h(px(29.)).px(px(8.)).flex().items_center()
+                .flex().flex_col().gap(px(2.)).children((0..3).map(|row| div().h(px(32.)).px(px(8.)).flex().items_center()
                     .child(chrome::Skeleton::new(("recents-skeleton", row)).row(row).w(relative(0.7)).h(px(12.)).rounded(px(4.)))))
                 .into_any_element(),
             RecentItem::Error(error) => div().px(px(8.)).py(px(4.)).flex().flex_col().items_start().gap(px(6.))
@@ -407,8 +407,8 @@ impl Hangar {
                 let provider = if entry.provider.is_empty() { "claude" } else { entry.provider.as_str() };
                 let label = format!("{title} · {} · {}", agent_name(provider), entry.meta());
                 let (click, key) = (entry.clone(), entry.clone());
-                div().id(SharedString::from(format!("recent-row-{}", entry.session_id))).flex_shrink_0().h(px(29.))
-                    .px(px(8.)).py(px(6.)).flex().items_center().gap(px(10.)).rounded(px(8.)).text_color(if on { theme::text() } else { theme::muted() }).cursor_pointer()
+                div().id(SharedString::from(format!("recent-row-{}", entry.session_id))).flex_shrink_0().h(px(32.))
+                    .px(px(8.)).flex().items_center().gap(px(10.)).rounded(px(9.)).text_color(if on { theme::text() } else { theme::muted() }).cursor_pointer()
                     .when_some(focus, |el, focus| el.track_focus(focus))
                     .when(focus.is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
                     .when(on, |el| el.bg(selection))
@@ -418,9 +418,9 @@ impl Hangar {
                     // Mais apagado que nas sessões: conversa fechada não tem estado.
                     .child(div().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().opacity(0.6)
                         .child(chrome::agent_mark(provider, 14.)))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).child(title))
-                    .child(div().flex_shrink_0().text_size(px(11.)).line_height(px(14.)).text_color(theme::muted())
-                        .child(super::side::ago(chrono::Local::now().timestamp() as f64 - entry.mtime)))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.5)).line_height(px(20.)).child(title))
+                    .child(div().flex_shrink_0().text_size(px(12.)).line_height(px(20.)).text_color(theme::faint())
+                        .child(super::side::since(entry.mtime)))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_closed(click.clone(), window, cx)))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         if !matches!(event.keystroke.key.as_str(), "enter" | "space") { return; }

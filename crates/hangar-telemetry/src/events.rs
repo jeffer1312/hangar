@@ -730,7 +730,6 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_list_folder", ROW_SIDEBAR_SLOTS),
     ("row_list_branch", ROW_SIDEBAR_SLOTS),
     // Melhorias opcionais da lista (`RowOption` do nativo, `ROW_OPTIONS` do core): ligada ou não, por vista.
-    ("row_sidebar_waiting_on_top", ON_OFF),
     ("row_sidebar_group_colors", ON_OFF),
     ("row_sidebar_machine_remote_only", ON_OFF),
     ("row_sidebar_group_rows_trim", ON_OFF),
@@ -740,7 +739,6 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_sidebar_row_compact", ON_OFF),
     ("row_sidebar_collapse_all", ON_OFF),
     ("row_sidebar_current_tool", ON_OFF),
-    ("row_conversations_waiting_on_top", ON_OFF),
     ("row_conversations_group_colors", ON_OFF),
     ("row_conversations_machine_remote_only", ON_OFF),
     ("row_conversations_group_rows_trim", ON_OFF),
@@ -756,7 +754,6 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_current_tool", ON_OFF),
     ("row_tabs_hide_child_tags", ON_OFF),
     ("row_tabs_hide_child_count", ON_OFF),
-    ("list_waiting_on_top", ON_OFF),
     ("list_group_colors", ON_OFF),
     ("list_machine_remote_only", ON_OFF),
     ("list_group_rows_trim", ON_OFF),
@@ -1566,7 +1563,7 @@ mod tests {
         assert_eq!(pair("row_sidebar_model", "line4"), Some(("row_sidebar_model", "line4")));
         assert_eq!(pair("row_tabs_cost", "line1"), Some(("row_tabs_cost", "other")), "faixa da barra lateral não vale na aba");
         assert_eq!(pair("row_conversations_model", "line4"), Some(("row_conversations_model", "line4")), "a vista Conversas conta como a barra lateral");
-        assert_eq!(pair("row_conversations_waiting_on_top", "on"), Some(("row_conversations_waiting_on_top", "on")));
+        assert_eq!(pair("row_conversations_group_colors", "on"), Some(("row_conversations_group_colors", "on")));
         assert_eq!(pair("row_sidebar_group_lines", "tree"), Some(("row_sidebar_group_lines", "tree")));
         assert_eq!(pair("row_list_group_lines", "none"), Some(("row_list_group_lines", "none")));
         assert_eq!(pair("row_list_cost", "line5"), Some(("row_list_cost", "line5")));

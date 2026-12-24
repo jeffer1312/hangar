@@ -1437,6 +1437,21 @@ pub fn no_terminal_mark(size: f32, color: Hsla) -> Svg {
     svg().path(crate::NO_TERMINAL).size(px(size)).flex_shrink_0().text_color(color)
 }
 
+/// O triângulo que abre e fecha um grupo: `turn` 0 aponta para a direita, 1 para baixo.
+pub fn fold_triangle(turn: f32) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let (sin, cos) = (turn * std::f32::consts::FRAC_PI_2).sin_cos();
+        let center = bounds.center();
+        let at = |x: f32, y: f32| point(center.x + px(x * cos - y * sin), center.y + px(x * sin + y * cos));
+        let mut path = PathBuilder::fill();
+        path.move_to(at(-2.5, -3.5));
+        path.line_to(at(2.5, 0.));
+        path.line_to(at(-2.5, 3.5));
+        path.close();
+        if let Ok(path) = path.build() { window.paint_path(path, theme::faint()); }
+    }).size(px(9.)).flex_shrink_0()
+}
+
 pub fn small_icon(icon: IconName, size: f32, color: Hsla) -> Icon {
     Icon::new(icon).size(px(size)).text_color(color)
 }

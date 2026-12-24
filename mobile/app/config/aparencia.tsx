@@ -63,7 +63,6 @@ const ROW_OPTION_TEXT: Record<RowOption, () => { title: string; hint: string }> 
   row_compact: () => ({ title: m.row_option_row_compact(), hint: m.row_option_row_compact_hint() }),
   collapse_all: () => ({ title: m.row_option_collapse_all(), hint: m.row_option_collapse_all_hint() }),
   current_tool: () => ({ title: m.row_option_current_tool(), hint: m.row_option_current_tool_hint() }),
-  waiting_on_top: () => ({ title: m.row_option_waiting_on_top(), hint: m.row_option_waiting_on_top_hint() }),
 };
 // Altura do trilho de abas preso no topo: a seção rolada para no pé dele, não embaixo.
 const TABS_HEIGHT = 56;
@@ -534,7 +533,7 @@ export default function Aparencia() {
         </SettingsRow>
         <IgnoredNotices />
       </SectionCard>
-      {/* Valem na lista, na barra do tablet e no seletor de sessões. */}
+      {/* Todas nascem desligadas; valem na lista, na barra do tablet e no seletor de sessões. */}
       <SectionCard
         icon="ListChecks"
         title={m.row_options_title()}

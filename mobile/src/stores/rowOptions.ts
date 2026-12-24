@@ -1,11 +1,11 @@
 import { create } from 'zustand';
-import { ROW_OPTIONS, ROW_OPTIONS_ON_BY_DEFAULT, type RowOption } from '@hangar/core';
+import { ROW_OPTIONS, type RowOption } from '@hangar/core';
 import { setKeptSummaryCurrentTool } from '../features/sessions/keptSummary';
 import { prefs } from './prefs';
 
 export type RowOptions = Record<RowOption, boolean>;
 
-// Uma chave por opção, como o `row-layout.json` do nativo: opção nova nasce no padrão dela sem migrar nada.
+// Uma chave por opção, como o `row-layout.json` do nativo: opção nova nasce desligada sem migrar nada.
 const key = (option: RowOption) => `lista.rowOption.${option}`;
 
 const allOptions = (on: boolean) => Object.fromEntries(ROW_OPTIONS.map((o) => [o, on])) as RowOptions;
@@ -13,9 +13,7 @@ const allOptions = (on: boolean) => Object.fromEntries(ROW_OPTIONS.map((o) => [o
 function read(): RowOptions {
   const out = allOptions(false);
   for (const option of ROW_OPTIONS) {
-    out[option] = ROW_OPTIONS_ON_BY_DEFAULT.includes(option);
-    // Só a chave gravada muda o padrão: o "desligar" da pessoa vale mesmo na que nasce ligada.
-    try { out[option] = prefs.getBoolean(key(option)) ?? out[option]; } catch { /* sem armazenamento: fica o padrão */ }
+    try { out[option] = prefs.getBoolean(key(option)) === true; } catch { /* sem armazenamento: desligada */ }
   }
   return out;
 }
@@ -34,7 +32,7 @@ interface RowOptionsState {
 const initialOptions = read();
 setKeptSummaryCurrentTool(initialOptions.current_tool);
 
-/** Melhorias opcionais da lista de sessões (as mesmas chaves do nativo); nascem desligadas, menos as de `ROW_OPTIONS_ON_BY_DEFAULT`. */
+/** Melhorias opcionais da lista de sessões (as mesmas chaves do nativo); todas nascem desligadas. */
 export const useRowOptions = create<RowOptionsState>((set, get) => ({
   options: initialOptions,
   setOption: (option, on) => {

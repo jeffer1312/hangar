@@ -28,7 +28,7 @@ pub(super) fn avatar(look: &AvatarLook, calm: Calm, side: f32, motion: Option<(f
             let d = side + 4.;
             match (spins, motion, ring) {
                 // Trabalhando com aviso (fila, falha), o arco gira por cima da cor do aviso.
-                (true, Some((_, turn)), _) => paint_ring_on(bounds, d, 1.5, ring.unwrap_or(theme::text().opacity(0.08)), &[(turn / 360., 0.25, theme::accent())], window),
+                (true, Some((_, turn)), _) => paint_ring_on(bounds, d, 1.5, ring.unwrap_or(theme::text().opacity(0.12)), &[(turn / 360., 0.25, theme::accent())], window),
                 (_, _, Some(color)) => paint_ring_on(bounds, d, 1.5, color, &[], window),
                 // Movimento reduzido: o anel inteiro na cor do trabalho.
                 (true, None, None) => paint_ring_on(bounds, d, 1.5, theme::accent(), &[], window),
