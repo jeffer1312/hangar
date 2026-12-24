@@ -27,7 +27,7 @@ struct Launch { #[serde(rename = "agentId")] child: String }
 
 /// Subagente que voltou, ou que parou só para esperar o próprio trabalho de fundo.
 #[derive(serde::Deserialize, serde::Serialize)]
-struct Notice { child: String, waiting: bool }
+struct Notice { child: String, waiting: bool, service: Option<u32> }
 
 enum Extra { Launch(String), Notice(Notice) }
 
@@ -43,13 +43,15 @@ pub struct Mirror {
     /// Subagentes que a conversa lançou em segundo plano, e os que esperam o próprio trabalho de fundo.
     launched: HashSet<String>,
     waiting: HashSet<String>,
+    /// Processo do OpenCode em que esses trabalhos rodam.
+    service: Option<u32>,
 }
 
 impl Mirror {
     /// Relê o que já foi gravado e apara a linha que uma queda deixou pela metade.
     pub fn open(path: &Path, session: &str, cwd: &Path) -> io::Result<Self> {
         let mut mirror = Self { path: path.into(), session: session.into(), cwd: cwd.into(), seen: HashSet::new(), last_ms: 0, anchor: None,
-            launched: HashSet::new(), waiting: HashSet::new() };
+            launched: HashSet::new(), waiting: HashSet::new(), service: None };
         let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(mirror),
@@ -68,7 +70,7 @@ impl Mirror {
             let Ok(Head { uuid: Some(uuid), timestamp, anchor, launch, notice }) = serde_json::from_slice(&raw) else { continue };
             mirror.anchor = anchor;
             if let Some(launch) = launch { mirror.launched.insert(launch.child); }
-            if let Some(notice) = notice { note(&mut mirror.waiting, &notice); }
+            if let Some(notice) = notice { note(&mut mirror.waiting, &notice); mirror.service = notice.service.or(mirror.service); }
             if let Some(ms) = timestamp.and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok()) {
                 mirror.last_ms = mirror.last_ms.max(ms.timestamp_millis());
             }
@@ -115,20 +117,18 @@ impl Mirror {
         Ok(count)
     }
 
-    /// Queda do serviço leva o trabalho de fundo que o subagente esperava, e o aviso do fim não vem mais.
-    /// Se ele voltar a rodar, quem mostra é o estado dele.
-    pub fn close_waiting(&mut self) -> io::Result<()> {
-        if self.waiting.is_empty() { return Ok(()); }
-        let (mut out, mut added, mut last_ms) = (Vec::new(), Vec::new(), self.last_ms);
+    /// Outra execução do serviço: o trabalho de fundo que o subagente esperava foi com a anterior, e o aviso do fim não vem
+    /// mais. Se ele voltar a rodar, quem mostra é o estado dele.
+    pub fn served_by(&mut self, service: u32) -> io::Result<()> {
+        if self.service == Some(service) || self.waiting.is_empty() { self.service = Some(service); return Ok(()); }
+        let (mut out, mut last_ms) = (Vec::new(), self.last_ms);
         for child in &self.waiting {
             last_ms += 1;
             let row = notice(format!("{child}:lost:{last_ms}"), child, last_ms, "killed", "", false);
-            added.push(row.uuid.clone());
             self.line(&mut out, row, last_ms, self.anchor.as_ref())?;
         }
         self.write(&out)?;
-        self.last_ms = last_ms;
-        self.seen.extend(added);
+        (self.last_ms, self.service) = (last_ms, Some(service));
         self.waiting.clear();
         Ok(())
     }
@@ -143,7 +143,7 @@ impl Mirror {
         if let Some(mark) = row.mark { line.insert(mark.into(), json!(true)); }
         match row.extra {
             Some(Extra::Launch(child)) => { line.insert("toolUseResult".into(), json!({"status":"async_launched","agentId":child})); }
-            Some(Extra::Notice(notice)) => { line.insert("notice".into(), json!(notice)); }
+            Some(Extra::Notice(notice)) => { line.insert("notice".into(), json!(Notice { service: self.service, ..notice })); }
             None => {}
         }
         if let Some(anchor) = anchor { line.insert("anchor".into(), json!(anchor)); }
@@ -164,6 +164,9 @@ impl Mirror {
         }
         Ok(())
     }
+
+    /// Já no disco antes da primeira leitura: se ela falhar, quem lista a pasta mostra a conversa ilegível em vez de escondê-la.
+    pub fn create(&self) -> io::Result<()> { self.writer().map(drop) }
 
     fn writer(&self) -> io::Result<File> {
         if let Some(parent) = self.path.parent() { std::fs::create_dir_all(parent)?; }
@@ -243,7 +246,7 @@ fn notice(uuid: String, child: &str, ms: i64, status: &str, result: &str, waitin
     let summary = if waiting { "Agent is waiting on its own background work".to_owned() } else { format!("Agent {status}") };
     let text = format!("<task-notification>\n<task-id>{child}</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n\
         <result>{result}</result>\n</task-notification>");
-    Row { uuid, ms, role: "user", message: json!({"role":"user","content":text}), mark: None, extra: Some(Extra::Notice(Notice { child: child.into(), waiting })) }
+    Row { uuid, ms, role: "user", message: json!({"role":"user","content":text}), mark: None, extra: Some(Extra::Notice(Notice { child: child.into(), waiting, service: None })) }
 }
 
 /// O texto sem a marca que o OpenCode põe em volta da resposta do subagente.
@@ -575,22 +578,26 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_waiting_for_its_own_work_stays_open_until_the_service_falls() {
+    fn a_subagent_waiting_for_its_own_work_stays_open_until_another_service_answers() {
         let (_dir, path) = fixture();
         let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+        mirror.served_by(7).unwrap();
         let waiting = "<background-result kind=\"subagent\" sessionID=\"ses_c\" state=\"running\" description=\"Ler\">\nesperando\n</background-result>";
         mirror.append(&[back("msg_s", waiting, "completed")]).unwrap();
         assert!(notices(&lines(&path))[0].contains("<summary>Agent is waiting on its own background work</summary>"));
         let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        again.close_waiting().unwrap();
-        again.close_waiting().unwrap();
+        // Só o Hangar reiniciou: o trabalho segue no mesmo serviço.
+        again.served_by(7).unwrap();
+        assert_eq!(lines(&path).len(), 1);
+        again.served_by(8).unwrap();
+        again.served_by(9).unwrap();
         let rows = lines(&path);
         let notices = notices(&rows);
         assert_eq!(notices.len(), 2, "o fim perdido se escreve uma vez");
         assert!(notices[1].contains("<task-id>ses_c</task-id>\n<status>killed</status>"));
         // Quem já recebeu o aviso do fim não ganha outro.
         let mut third = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        third.close_waiting().unwrap();
+        third.served_by(10).unwrap();
         assert_eq!(lines(&path).len(), 2);
     }
 

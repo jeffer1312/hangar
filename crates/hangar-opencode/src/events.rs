@@ -11,7 +11,8 @@ use tokio::sync::{Notify, mpsc};
 
 const CAPACITY: usize = 4096;
 const PARENTS: usize = 4096;
-const MAX_DEPTH: usize = 8;
+/// Níveis de conversa, contando a raiz.
+pub const MAX_DEPTH: usize = 8;
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_WANTED: Duration = Duration::from_secs(30);
 const RETRY_IDLE: Duration = Duration::from_secs(5);
@@ -87,10 +88,15 @@ fn session_of(event: &Value) -> Option<&str> {
     data["sessionID"].as_str().or_else(|| data["form"]["sessionID"].as_str())
 }
 
+/// O que grava na conversa do subagente: os `.delta` dele encheriam a fila da mãe.
+pub fn child_wrote(kind: &str) -> bool {
+    matches!(kind, "session.tool.called" | "session.tool.success" | "session.tool.failed" | "session.step.ended" | "session.step.failed")
+}
+
+pub const SPENT: &str = "session.usage.updated";
+
 fn climbs(kind: &str) -> bool {
-    ["permission.", "form.", "session.execution."].iter().any(|prefix| kind.starts_with(prefix))
-        // Só o que grava na conversa do subagente: os `.delta` dele encheriam a fila da mãe.
-        || matches!(kind, "session.tool.called" | "session.tool.success" | "session.tool.failed" | "session.step.ended" | "session.step.failed")
+    ["permission.", "form.", "session.execution."].iter().any(|prefix| kind.starts_with(prefix)) || child_wrote(kind) || kind == SPENT
 }
 
 pub struct Hub { inner: Arc<Inner> }
@@ -256,6 +262,8 @@ impl Inner {
             };
             if !valid_id("ses_", &asked) { return; }
             if let Err(error) = self.parent(client, &asked).await {
+                // Só adia a leitura ou o custo do subagente: o próximo traz o que faltou.
+                if child_wrote(&kind) || kind == SPENT { return; }
                 tracing::warn!(cause = error.cause(), kind, "dona de uma sessão do OpenCode não encontrada; as sessões refazem o retrato");
                 self.state().lose();
                 return;
@@ -315,7 +323,7 @@ mod tests {
         assert_eq!(state.owner("ses_grandchild"), Owner::Found("ses_root".into()));
         assert_eq!(state.owner("ses_other"), Owner::Nobody);
         assert_eq!(state.owner("ses_new"), Owner::Ask("ses_new".into()));
-        for kind in ["permission.asked", "form.created", "session.execution.started", "session.tool.called", "session.tool.success", "session.step.ended"] {
+        for kind in ["permission.asked", "form.created", "session.execution.started", "session.tool.called", "session.tool.success", "session.step.ended", SPENT] {
             assert!(climbs(kind), "{kind}");
         }
         for kind in ["session.text.delta", "session.reasoning.delta", "session.tool.input.delta", "session.tool.progress", "session.step.started"] {

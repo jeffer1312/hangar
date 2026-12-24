@@ -5,8 +5,8 @@ mod children;
 use children::Note;
 use super::cano::{IoEvent,IoTasks,UI_CAPACITY,WireFrame};
 use super::protocol::*;
-use hangar_opencode::client::{CallError,Client,valid_id};
-use hangar_opencode::events::{Hub,Signal};
+use hangar_opencode::client::{CallError,Client,segment,valid_id};
+use hangar_opencode::events::{Hub,SPENT,Signal,child_wrote};
 use hangar_opencode::mirror::{Mirror,model_id};
 use serde_json::{Value,json};
 use std::collections::BTreeMap;
@@ -48,6 +48,7 @@ struct Link { hub:Arc<Hub>, setup:Setup, client:Mutex<Option<Client>>, asked:Ato
 enum Trouble { Gone, Mirror(String), Call(CallError) }
 
 impl From<CallError> for Trouble { fn from(error:CallError) -> Self { Self::Call(error) } }
+impl From<std::io::Error> for Trouble { fn from(error:std::io::Error) -> Self { Self::Mirror(error.to_string()) } }
 
 impl Trouble {
     fn code(&self) -> &'static str { match self { Self::Gone=>"opencode_conversation_gone",Self::Mirror(_) | Self::Call(_)=>"opencode_conversation_failed" } }
@@ -122,7 +123,7 @@ impl Link {
             tracing::warn!(conversation=%self.setup.conversation,cause=error.cause(),"o OpenCode não aceitou o ambiente da sessão; as ferramentas rodam no ambiente do serviço");
         }
         self.sync(client,&self.setup.conversation,mirror).await?;
-        if self.client().is_none() { mirror.close_waiting().map_err(|error|Trouble::Mirror(error.to_string()))?; }
+        mirror.served_by(client.service())?;
         let place = hangar_opencode::client::directory_query(&self.setup.cwd.to_string_lossy());
         let (permissions,forms) = (format!("/api/permission/request?{place}"),format!("/api/form?{place}"));
         let (permissions,forms,active) = tokio::try_join!(client.call("GET",&permissions,None),client.call("GET",&forms,None),client.call("GET","/api/session/active",None))?;
@@ -177,10 +178,11 @@ impl Link {
                 found.push(message);
             }
             let Some(next) = page["cursor"]["next"].as_str() else { break };
-            path = format!("/api/session/{session}/message?limit=50&cursor={}",percent_encoding::utf8_percent_encode(next,percent_encoding::NON_ALPHANUMERIC));
+            path = format!("/api/session/{session}/message?limit=50&cursor={}",segment(next));
         }
         found.reverse();
-        mirror.append(&found).map(|_|()).map_err(|error|Trouble::Mirror(error.to_string()))
+        mirror.append(&found)?;
+        Ok(())
     }
 
     /// Executa os pedidos do quadro em ordem, parando no primeiro que falhar.
@@ -241,6 +243,8 @@ fn writes_nothing(kind:&str) -> bool {
 
 fn ends_turn(kind:&str) -> bool { matches!(kind,"session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted") }
 
+fn next_wait(last:Option<Duration>) -> Duration { last.map_or(RETRY_FIRST,|wait|(wait * 2).min(RETRY_LAST)) }
+
 /// Põe o espelho em dia; na falha que passa, devolve quando tentar de novo. `behind` é a espera da última falha: a primeira
 /// e a volta vão ao motor, porque sem o espelho o chat para sem dizer por quê.
 async fn catch_up(link:&Link,client:&Client,mirror:&mut Mirror,behind:&mut Option<Duration>,lines:&mpsc::Sender<IoEvent>) -> Option<Instant> {
@@ -250,7 +254,7 @@ async fn catch_up(link:&Link,client:&Client,mirror:&mut Mirror,behind:&mut Optio
     };
     stale(link,&trouble);
     if !trouble.passes() { return None; }
-    let wait = behind.map_or(RETRY_FIRST,|wait|(wait * 2).min(RETRY_LAST));
+    let wait = next_wait(*behind);
     if behind.replace(wait).is_none() { emit(lines,json!({"type":"opencode_behind","detail":trouble.cause()})).await; }
     Some(Instant::now() + wait)
 }
@@ -321,9 +325,10 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>,notes:mpsc::UnboundedSe
                     let kind = event["type"].as_str().unwrap_or_default();
                     let own = event["data"]["sessionID"] == link.setup.conversation.as_str();
                     if !own && let Some(child) = event["data"]["sessionID"].as_str() {
-                        notes.send(Note::Event { child:child.to_owned(),kind:kind.to_owned(),at:event["created"].as_i64().unwrap_or_else(children::now_ms) }).ok()?;
+                        let at = event["created"].as_i64().unwrap_or_else(||chrono::Utc::now().timestamp_millis());
+                        notes.send(Note::Event { child:child.to_owned(),kind:kind.to_owned(),at,cost:event["data"]["cost"].as_f64() }).ok()?;
                         // Da filha, o motor só usa pedido aberto e fim de execução.
-                        if kind.starts_with("session.tool.") || kind.starts_with("session.step.") { continue; }
+                        if child_wrote(kind) || kind == SPENT { continue; }
                     }
                     if own && kind == "session.execution.started" { busy = true; }
                     let (ended,gone) = (own && ends_turn(kind),own && kind == "session.deleted");
@@ -452,7 +457,7 @@ async fn stop_tree(hub:&Hub,client:&Client,root:&str) -> Result<bool,CallError> 
         match deepest {
             Some(deepest)=>{
                 quiet = 0;
-                for (_,id) in running.iter().filter(|(depth,_)|*depth == deepest) { interrupt(client,id).await?; }
+                futures_util::future::try_join_all(running.iter().filter(|(depth,_)|*depth == deepest).map(|(_,id)|interrupt(client,id))).await?;
             }
             None if quiet == STOP_QUIET=>return Ok(true),
             // Parada também cala: o aviso que chegou agora não a acorda.
@@ -493,10 +498,10 @@ pub async fn interrupt_all(hub:&Hub,conversation:&str) -> Result<(),RuntimeError
 
 /// Só subagente desta conversa: o id vem do cliente.
 async fn own_subagent(hub:&Hub,client:&Client,conversation:&str,agent:&str) -> Result<(),RuntimeError> {
-    let found = if agent == conversation || !valid_id("ses_",agent) { false } else {
-        hub.belongs(client,agent,conversation).await.map_err(|error|RuntimeError::new("opencode_service_refused",&error.to_string()))?
-    };
-    if found { Ok(()) } else { Err(RuntimeError::new("erro_subagente_inexistente","o subagente não é desta conversa")) }
+    match hub.depth(client,agent,conversation).await.map_err(|error|RuntimeError::new("opencode_service_refused",&error.to_string()))? {
+        Some(1..)=>Ok(()),
+        _=>Err(RuntimeError::new("erro_subagente_inexistente","o subagente não é desta conversa")),
+    }
 }
 
 /// Para um subagente e o que ele abriu; `false` é que nada dele rodava.

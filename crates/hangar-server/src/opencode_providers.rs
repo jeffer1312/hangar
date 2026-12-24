@@ -11,7 +11,7 @@ use axum::{
 };
 use hangar_core::http::{detail_body, json_response};
 use hangar_opencode::{
-    client::{CallError, Client, directory_query},
+    client::{CallError, Client, directory_query, segment},
     service::Failure,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -91,8 +91,6 @@ async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
 }
 
 fn saved_path(st: &AppState) -> PathBuf { st.hangar_dir.join("opencode-providers.json") }
-
-fn segment(text: &str) -> String { percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string() }
 
 fn scoped(st: &AppState, path: &str) -> String { format!("{path}?{}", directory_query(&crate::provider_models::opencode_folder(st))) }
 

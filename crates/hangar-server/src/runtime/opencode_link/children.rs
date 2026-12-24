@@ -1,12 +1,16 @@
 //! Subagentes da conversa. Uma tarefa por sessão segue as filhas, em qualquer profundidade: guarda a conversa de cada
 //! uma onde o leitor do Claude a procura e diz ao motor quem está rodando.
 use super::*;
+use crate::groups::link_state::blocking;
+use futures_util::{StreamExt,TryStreamExt};
+use hangar_opencode::events::MAX_DEPTH;
 use std::path::Path;
 
 /// Filha rodando é relida no máximo uma vez neste intervalo, e uma por vez na sessão.
 const READ_EVERY:Duration = Duration::from_secs(2);
 const PAGE:usize = 200;
-const MAX_DEPTH:usize = 8;
+/// Consultas ao mesmo tempo ao refazer a lista das filhas.
+const PARALLEL:usize = 8;
 
 pub(super) enum Note {
     /// A conversa ficou pronta: o que as filhas fizeram sem a ligação sai do próprio OpenCode.
@@ -14,10 +18,9 @@ pub(super) enum Note {
     Down,
     /// O serviço não voltou.
     Lost,
-    Event { child:String, kind:String, at:i64 },
+    /// `cost`: em US$, o total da conversa dela até aqui.
+    Event { child:String, kind:String, at:i64, cost:Option<f64> },
 }
-
-pub(super) fn now_ms() -> i64 { (hangar_core::clock::wall_now() * 1000.0) as i64 }
 
 #[derive(Default)]
 struct Child {
@@ -29,6 +32,7 @@ struct Child {
     read:Option<Instant>,
     /// Espera da última leitura que falhou.
     wait:Option<Duration>,
+    cost:f64,
     /// Fim ainda não dito ao motor: antes vai a última leitura, para quem para de olhar já ter a resposta.
     ending:bool,
 }
@@ -50,12 +54,15 @@ struct Family {
     children:BTreeMap<String,Child>,
     /// Quando reler do OpenCode quem são as filhas e como estão.
     restore:Option<Instant>,
-    wait:Duration,
+    /// Espera da última vez que a lista falhou.
+    wait:Option<Duration>,
+    /// Custo das filhas que o motor já tem.
+    spent:f64,
 }
 
 /// Termina junto com o leitor da conversa, que é quem manda os avisos.
 pub(super) async fn follow(link:Arc<Link>,mut notes:mpsc::UnboundedReceiver<Note>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
-    let mut family = Family { link,lines,client:None,children:BTreeMap::new(),restore:None,wait:RETRY_FIRST };
+    let mut family = Family { link,lines,client:None,children:BTreeMap::new(),restore:None,wait:None,spent:0.0 };
     loop {
         let next = family.next();
         tokio::select! {
@@ -74,7 +81,7 @@ impl Family {
 
     async fn take(&mut self,note:Note) -> Option<()> {
         match note {
-            Note::Up(client)=>{ self.client = Some(client); (self.restore,self.wait) = (Some(Instant::now()),RETRY_FIRST); }
+            Note::Up(client)=>{ self.client = Some(client); (self.restore,self.wait) = (Some(Instant::now()),None); }
             Note::Down=>{
                 self.client = None;
                 // Sem a última leitura, o fim sai assim mesmo.
@@ -83,7 +90,10 @@ impl Family {
                 if self.children.values().any(Child::running) { self.link.wake(); }
             }
             Note::Lost=>{ self.client = None; self.forget().await?; }
-            Note::Event { child,kind,at }=>self.event(child,&kind,at).await?,
+            Note::Event { child,kind,cost,.. } if kind == SPENT=>{
+                if let Some((child,cost)) = self.children.get_mut(&child).zip(cost) { child.cost = cost; self.tell_spent().await?; }
+            }
+            Note::Event { child,kind,at,.. }=>self.event(child,&kind,at).await?,
         }
         Some(())
     }
@@ -95,7 +105,7 @@ impl Family {
             "session.execution.succeeded" => "completed",
             "session.execution.failed" => "failed",
             "session.execution.interrupted" => "stopped",
-            kind if kind.starts_with("session.tool.") || kind.starts_with("session.step.") => {
+            kind if child_wrote(kind) => {
                 if let Some(child) = self.children.get_mut(&id).filter(|child|child.running()) { child.soon(now); }
                 return Some(());
             }
@@ -119,24 +129,23 @@ impl Family {
         let Some(client) = self.client.clone() else { return Some(()) };
         let now = Instant::now();
         if self.restore.is_some_and(|at|at <= now) { self.restore = None; return self.recover(&client).await; }
-        let oldest = self.children.iter().filter_map(|(id,child)|child.due.filter(|at|*at <= now).map(|at|(at,id))).min().map(|(_,id)|id.clone());
-        let Some(id) = oldest else { return Some(()) };
-        let Some(child) = self.children.get_mut(&id) else { return Some(()) };
+        let due = self.children.iter_mut().filter(|(_,child)|child.due.is_some_and(|at|at <= now));
+        let Some((id,child)) = due.min_by_key(|(_,child)|child.due) else { return Some(()) };
         child.due = None;
         let (ended,behind) = (!child.running(),child.wait.is_some());
-        match self.link.refresh(&client,&id,&mut child.mirror,ended).await {
+        match self.link.refresh(&client,id,&mut child.mirror,ended).await {
             Ok(())=>child.wait = None,
             Err(trouble)=>{
                 stale(&self.link,&trouble);
                 if trouble.passes() {
-                    let wait = child.wait.map_or(RETRY_FIRST,|wait|(wait * 2).min(RETRY_LAST));
+                    let wait = next_wait(child.wait);
                     (child.wait,child.due) = (Some(wait),Some(Instant::now() + wait));
                 } else { (child.wait,child.mirror) = (None,None); }
             }
         }
         child.read = Some(Instant::now());
         if !std::mem::take(&mut child.ending) && behind == child.wait.is_some() { return Some(()); }
-        let line = told(&id,child);
+        let line = told(id,child);
         emit(&self.lines,line).await
     }
 
@@ -145,29 +154,37 @@ impl Family {
             Ok(found)=>found,
             Err(trouble)=>{
                 stale(&self.link,&trouble);
-                self.restore = Some(Instant::now() + self.wait);
-                self.wait = (self.wait * 2).min(RETRY_LAST);
+                let wait = next_wait(self.wait);
+                (self.restore,self.wait) = (Some(Instant::now() + wait),Some(wait));
                 return self.forget().await;
             }
         };
-        self.wait = RETRY_FIRST;
+        self.wait = None;
         let now = Instant::now();
         let mut known = std::mem::take(&mut self.children);
-        for Found { id,state,start,end,behind } in found {
+        for Found { id,state,start,end,cost,behind } in found {
             let mut child = known.remove(&id).unwrap_or_default();
-            (child.state,child.start,child.end) = (state,start,end);
+            (child.state,child.start,child.end,child.cost) = (state,start,end,cost);
             if child.running() { child.soon(now); }
             else if behind { child.due = Some(now); }
             else { (child.due,child.wait,child.mirror) = (None,None,None); }
             self.children.insert(id,child);
         }
-        self.tell().await
+        self.tell().await?;
+        self.tell_spent().await
+    }
+
+    /// O OpenCode guarda o custo de cada conversa separado: o da principal não traz o das filhas.
+    async fn tell_spent(&mut self) -> Option<()> {
+        let spent = self.children.values().map(|child|child.cost).sum::<f64>();
+        if std::mem::replace(&mut self.spent,spent) == spent { return Some(()); }
+        emit(&self.lines,json!({"type":"opencode_spent","cost":spent})).await
     }
 
     /// Sem resposta do OpenCode, ninguém fica rodando por palpite. Quem ainda roda volta na próxima releitura.
     async fn forget(&mut self) -> Option<()> {
         for child in self.children.values_mut().filter(|child|child.running()) {
-            (child.state,child.end,child.due) = ("stopped",Some(now_ms()),None);
+            (child.state,child.end,child.due) = ("stopped",Some(chrono::Utc::now().timestamp_millis()),None);
         }
         self.tell().await
     }
@@ -181,7 +198,7 @@ impl Family {
 
 fn told(id:&str,child:&Child) -> Value { json!({"type":"opencode_child","id":id,"child":child.shown()}) }
 
-struct Found { id:String, state:&'static str, start:Option<i64>, end:Option<i64>, behind:bool }
+struct Found { id:String, state:&'static str, start:Option<i64>, end:Option<i64>, cost:f64, behind:bool }
 
 /// Estado, começo e fim da última execução, em ms. As versões antigas não dizem quando ela começou.
 fn judged(info:&Value,active:bool) -> (&'static str,Option<i64>,Option<i64>) {
@@ -208,39 +225,36 @@ async fn children_of(client:&Client,parent:&str) -> Result<Vec<Value>,CallError>
         let whole = list.len() == PAGE;
         out.extend(list);
         let Some(next) = page["cursor"]["next"].as_str().filter(|_|whole) else { return Ok(out) };
-        path = format!("/api/session?limit={PAGE}&cursor={}",percent_encoding::utf8_percent_encode(next,percent_encoding::NON_ALPHANUMERIC));
+        path = format!("/api/session?limit={PAGE}&cursor={}",segment(next));
     }
 }
 
-async fn blocking<T:Send + 'static>(work:impl FnOnce() -> std::io::Result<T> + Send + 'static) -> Result<T,Trouble> {
-    tokio::task::spawn_blocking(work).await.map_err(std::io::Error::other).and_then(|done|done).map_err(|error|Trouble::Mirror(error.to_string()))
-}
-
 impl Link {
-    fn child_file(&self,id:&str) -> PathBuf { self.setup.mirror.with_extension("").join("subagents").join(format!("agent-{id}.jsonl")) }
+    fn child_file(&self,id:&str) -> PathBuf { crate::subagents::claude_agent_file(&self.setup.mirror,id) }
 
     /// Todas as filhas da conversa. O OpenCode lista só as diretas, uma página por vez.
     async fn family(&self,client:&Client) -> Result<Vec<Found>,Trouble> {
         let active = client.call("GET","/api/session/active",None).await?;
         let (mut found,mut level) = (Vec::new(),vec![self.setup.conversation.clone()]);
-        for _ in 0..MAX_DEPTH {
+        for _ in 1..MAX_DEPTH {
+            // Os futuros montados antes: um closure dentro do stream tira o `Send` da tarefa.
+            let pending:Vec<_> = level.iter().map(|parent|children_of(client,parent)).collect();
+            let infos:Vec<Vec<Value>> = futures_util::stream::iter(pending).buffered(PARALLEL).try_collect().await?;
             let mut below = Vec::new();
-            for parent in &level {
-                for info in children_of(client,parent).await? {
-                    let Some(id) = info["id"].as_str().filter(|id|valid_id("ses_",id)) else { continue };
-                    let (state,start,end) = judged(&info,active["data"].get(id).is_some());
-                    found.push(Found { id:id.to_owned(),state,start,end,behind:false });
-                    below.push(id.to_owned());
-                }
+            for info in infos.into_iter().flatten() {
+                let Some(id) = info["id"].as_str().filter(|id|valid_id("ses_",id)) else { continue };
+                let (state,start,end) = judged(&info,active["data"].get(id).is_some());
+                found.push(Found { id:id.to_owned(),state,start,end,cost:info["cost"].as_f64().unwrap_or(0.0),behind:false });
+                below.push(id.to_owned());
             }
             if below.is_empty() { break; }
             level = below;
         }
         let metas:Vec<_> = found.iter().map(|one|self.child_file(&one.id).with_extension("meta.json")).collect();
-        blocking(move||{
+        Ok(blocking(move||{
             for (one,meta) in found.iter_mut().zip(metas) { one.behind = !copied(&meta,one.end); }
             Ok(found)
-        }).await
+        }).await?)
     }
 
     /// Põe em dia a conversa de uma filha. Encerrada, solta a memória da cópia.
@@ -248,7 +262,7 @@ impl Link {
         let path = self.child_file(id);
         if slot.is_none() {
             let (file,session,cwd) = (path.clone(),id.to_owned(),self.setup.cwd.clone());
-            let opened = blocking(move||Mirror::open(&file,&session,&cwd)).await?;
+            let opened = blocking(move||{ let mirror = Mirror::open(&file,&session,&cwd)?; mirror.create()?; Ok(mirror) }).await?;
             // Encerrada, a ficha espera a leitura: a hora dela diz até onde a cópia foi.
             if !ended { self.describe(client,id,&path).await?; }
             *slot = Some(opened);
@@ -262,10 +276,7 @@ impl Link {
         let found = client.call("GET",&format!("/api/session/{id}"),None).await.map_err(missing)?;
         let meta = json!({"agentType":found["data"]["agent"],"description":found["data"]["title"]}).to_string();
         let path = path.with_extension("meta.json");
-        blocking(move||{
-            if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
-            super::super::queue::atomic_write(&path,meta.as_bytes())
-        }).await
+        Ok(blocking(move||super::super::queue::atomic_write(&path,meta.as_bytes())).await?)
     }
 }
 
@@ -314,11 +325,12 @@ mod tests {
             let link = Arc::new(Link { hub:Arc::new(Hub::connected(service.client())),setup,client:Mutex::default(),asked:AtomicBool::new(false),
                 again:AtomicBool::new(false),retry:Notify::new(),window:Mutex::default() });
             let (tx,lines) = mpsc::channel(64);
-            Self { _dir:dir,service,family:Family { link,lines:tx,client:None,children:BTreeMap::new(),restore:None,wait:RETRY_FIRST },lines }
+            Self { _dir:dir,service,family:Family { link,lines:tx,client:None,children:BTreeMap::new(),restore:None,wait:None,spent:0.0 },lines }
         }
 
         async fn up(&mut self) { let client = self.service.client(); self.family.take(Note::Up(client)).await.unwrap(); self.family.work().await.unwrap(); }
-        async fn event(&mut self,child:&str,kind:&str,at:i64) { self.family.take(Note::Event { child:child.into(),kind:format!("session.{kind}"),at }).await.unwrap(); }
+        async fn event(&mut self,child:&str,kind:&str,at:i64) { self.family.take(Note::Event { child:child.into(),kind:format!("session.{kind}"),at,cost:None }).await.unwrap(); }
+        async fn spends(&mut self,child:&str,cost:f64) { self.family.take(Note::Event { child:child.into(),kind:SPENT.into(),at:1,cost:Some(cost) }).await.unwrap(); }
         async fn work(&mut self) { self.family.work().await.unwrap(); }
         fn line(&mut self) -> Option<Value> { match self.lines.try_recv() { Ok(IoEvent::Line(line)) => Some(line), _ => None } }
         fn file(&self,id:&str) -> String { std::fs::read_to_string(self.family.link.child_file(id)).unwrap_or_default() }
@@ -431,6 +443,22 @@ mod tests {
         assert_eq!(states(&bench.line().unwrap())["ses_c"],"running");
         bench.family.take(Note::Lost).await.unwrap();
         assert_eq!(states(&bench.line().unwrap())["ses_c"],"stopped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cost_of_every_child_is_added_up() {
+        let mut bench = Bench::new();
+        bench.service.data(&children_path(ROOT),json!([{"id":"ses_old","outcome":"succeeded","cost":0.5,"time":{"created":1,"idle":5}}]));
+        bench.up().await;
+        bench.line();
+        assert_eq!(bench.line(),Some(json!({"type":"opencode_spent","cost":0.5})));
+        bench.event("ses_new","execution.started",1_000).await;
+        bench.line();
+        bench.spends("ses_new",0.25).await;
+        assert_eq!(bench.line(),Some(json!({"type":"opencode_spent","cost":0.75})));
+        // O valor é o total da conversa dela, não uma parcela.
+        bench.spends("ses_new",0.25).await;
+        assert!(bench.line().is_none());
     }
 
     #[tokio::test(start_paused = true)]

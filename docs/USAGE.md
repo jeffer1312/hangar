@@ -817,7 +817,9 @@ mensagem direto. Parar um subagente para também os que ele abriu, e fechar a se
 
 Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher, valem as regras do próprio OpenCode.
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
-começar do zero, abra outra sessão. Custo, cota e troca de agente ou de máquina ainda não valem para o OpenCode.
+começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
+sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
+assinatura). A tela **Custos**, a cota e a troca de agente ou de máquina ainda não valem para o OpenCode.
 
 ### Continuar uma sessão Claude no Codex (em validação)
 

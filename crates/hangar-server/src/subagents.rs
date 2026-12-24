@@ -213,33 +213,22 @@ fn file_end(id: &str, life: Option<&AgentLife>, shown: &Map<String, Value>) -> O
     Some((id.to_owned(), state, at.timestamp_millis()))
 }
 
-/// O que a vista do ator do OpenCode diz das filhas além do ciclo de cada uma.
+/// As filhas na vista do ator do OpenCode; `None` enquanto ele ainda não sabe quem são. Quem fica fora do mapa não roda.
 #[derive(Default)]
-struct OpenCodeFamily {
-    known: Map<String, Value>,
-    /// O ator já sabe quem são, ou não está abrindo a conversa: quem ficou fora do mapa não roda.
-    settled: bool,
-}
+struct OpenCodeFamily(Option<Map<String, Value>>);
 
 impl OpenCodeFamily {
     fn of(view: &Value) -> Self {
-        let known = view["subagents"].as_object().cloned();
-        let settled = known.is_some() || (view["ready"] != true && view["iniciando"] != true);
-        Self { known: known.unwrap_or_default(), settled }
+        // Parada, e não abrindo, a conversa não tem ninguém rodando.
+        let stopped = view["ready"] != true && view["iniciando"] != true;
+        Self(view["subagents"].as_object().cloned().or_else(|| stopped.then(Map::new)))
     }
 
     /// O OpenCode é quem sabe: rodando, o fim que o arquivo mostra é o de uma resposta anterior.
     fn prepare(&self, a: &mut Map<String, Value>) {
-        let Some(child) = a.get("agentId").and_then(Value::as_str).and_then(|id| self.known.get(id)) else { return };
+        let Some(child) = a.get("agentId").and_then(Value::as_str).and_then(|id| self.0.as_ref()?.get(id)) else { return };
         if child["state"] == "running" { for key in ["state", "endedAt", "finished"] { a.remove(key); } }
         if child["behind"] == true { a.insert("ilegivel".into(), json!(true)); }
-    }
-
-    /// Filhas cuja conversa nunca chegou ao disco: entram na lista como ilegíveis, em vez de sumirem dela.
-    fn unread(&self, jsonl: &Path) -> Vec<Map<String, Value>> {
-        let dir = jsonl.with_extension("").join("subagents");
-        self.known.iter().filter(|(id, child)| child["behind"] == true && !dir.join(format!("agent-{id}.jsonl")).is_file())
-            .map(|(id, child)| unreadable(id, child["start_time"].as_f64().unwrap_or(0.0) / 1000.0)).collect()
     }
 }
 
@@ -319,7 +308,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
                 tracing::debug!(session = %name, ?error, "subagentes do OpenCode");
                 problem = Some("runtime_subagents_unavailable".into());
             }
-            None => opencode.settled = true,
+            None => opencode = OpenCodeFamily(Some(Map::new())),
         }
     }
     if provider == "codex" {
@@ -386,7 +375,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
             if let Some(end) = a.get("agentId").and_then(Value::as_str).filter(|id| watched.contains(*id)).and_then(|id| file_end(id, life, &a)) {
                 ended.push(end);
             }
-            let gone = parent_dead || (opencode.settled && life.is_none());
+            let gone = parent_dead || (opencode.0.is_some() && life.is_none());
             finalize_orphaned_state(&mut a, &provider, gone, claude_birth, resumed.as_ref().or(life));
             if provider == "codex" {
                 let status = a.get("agentId").and_then(Value::as_str).map(|id| &codex_status[id]);
@@ -400,7 +389,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
         };
         let shown = match agent {
             None => if provider == "codex" { codex::list_checked(&jsonl).map_err(Some) } else { Ok(list_subagents(&provider, &jsonl)) }
-                .map(|rows| json!(rows.into_iter().chain(opencode.unread(&jsonl)).map(&mut fill).collect::<Vec<_>>())),
+                .map(|rows| json!(rows.into_iter().map(&mut fill).collect::<Vec<_>>())),
             Some(id) => {
                 let found = if provider == "codex" { codex_detail } else { get_subagent(&provider, &jsonl, &id, events) };
                 found.map(|a| Value::Object(fill(a))).ok_or(None)
@@ -496,9 +485,7 @@ pub async fn message(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
         return match runtime.codex_subagent_message(&name, &parent, &agent_id, &text).await {
             Some(Ok(body)) => reply(StatusCode::OK, body, &headers),
             Some(Err(error)) => {
-                let status = if error.code == "erro_subagente_mensagem_sem_resposta" { StatusCode::GATEWAY_TIMEOUT }
-                    else if error.code.starts_with("erro_subagente") { StatusCode::CONFLICT } else { StatusCode::SERVICE_UNAVAILABLE };
-                refusal(status, &error.code, &error.message, &headers)
+                refusal(message_status(&error.code), &error.code, &error.message, &headers)
             }
             None => refusal(StatusCode::SERVICE_UNAVAILABLE, CODEX_MESSAGE_UNAVAILABLE, "o runtime Codex não está disponível", &headers),
         };
@@ -530,13 +517,17 @@ fn valid_text(text: &str) -> bool {
     !text.trim().is_empty() && !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 
-fn opencode_refusal(error: &crate::runtime::protocol::RuntimeError, headers: &HeaderMap) -> Response {
-    let status = match error.code.as_str() {
+/// Recusa do runtime a uma mensagem.
+fn message_status(code: &str) -> StatusCode {
+    match code {
         "erro_subagente_mensagem_sem_resposta" => StatusCode::GATEWAY_TIMEOUT,
-        code if code.starts_with("erro_subagente_") => StatusCode::CONFLICT,
+        code if code.starts_with("erro_subagente") => StatusCode::CONFLICT,
         _ => StatusCode::SERVICE_UNAVAILABLE,
-    };
-    reply(status, json!({"detail": {"code": error.code, "params": {"reason": error.message}, "msg": error.message, "reason": error.message}}), headers)
+    }
+}
+
+fn opencode_refusal(error: &crate::runtime::protocol::RuntimeError, headers: &HeaderMap) -> Response {
+    reply(message_status(&error.code), json!({"detail": {"code": error.code, "params": {"reason": error.message}, "msg": error.message, "reason": error.message}}), headers)
 }
 
 fn sent_reply(sent: &AgentSend, headers: &HeaderMap) -> Response {
@@ -626,6 +617,9 @@ pub fn list_subagents(provider: &str, jsonl: &Path) -> Vec<Map<String, Value>> {
     out
 }
 
+/// Onde o Claude, e o Hangar pelo OpenCode, gravam a conversa de um subagente.
+pub(crate) fn claude_agent_file(jsonl: &Path, id: &str) -> PathBuf { jsonl.with_extension("").join("subagents").join(format!("agent-{id}.jsonl")) }
+
 /// Um subagente com a cauda maior e, com `events != 0`, o transcript dele nos `ChatEvent` do chat.
 /// None = não existe (404); arquivo existente e ilegível volta marcado `ilegivel`.
 pub fn get_subagent(provider: &str, jsonl: &Path, agent_id: &str, events: i64) -> Option<Map<String, Value>> {
@@ -662,7 +656,7 @@ pub fn get_subagent(provider: &str, jsonl: &Path, agent_id: &str, events: i64) -
         if agent_id.contains(['/', '\\']) || agent_id.contains(':') {
             return None;
         }
-        let f = jsonl.with_extension("").join("subagents").join(format!("agent-{agent_id}.jsonl"));
+        let f = claude_agent_file(jsonl, agent_id);
         if !f.is_file() {
             return None;
         }
@@ -2085,6 +2079,9 @@ mod tests {
             std::fs::write(path.with_extension("meta.json"), r#"{"agentType":"explore","description":"Ler"}"#).unwrap();
         };
         for id in ["ses_again", "ses_stopped", "ses_gone"] { copy(id); }
+        // A primeira leitura desta ainda não deu certo.
+        Mirror::open(&claude_agent_file(&jsonl, "ses_new"), "ses_new", Path::new("/w")).unwrap().create().unwrap();
+        assert!(get_subagent("opencode", &jsonl, "ses_new", 10).is_some());
         let detail = get_subagent("opencode", &jsonl, "ses_again", 10).unwrap();
         assert_eq!((&detail["agentType"], &detail["prompt"], &detail["lastText"]), (&json!("explore"), &json!("leia"), &json!("achei")));
         assert!(detail["events"].as_array().unwrap().iter().any(|event| event["text"] == "achei"));
@@ -2093,25 +2090,25 @@ mod tests {
             "ses_stopped": {"state": "stopped", "start_time": 1, "end_time": 4_000, "behind": true},
             "ses_new": {"state": "running", "start_time": 5_000, "end_time": null, "behind": true}}});
         let (family, lives) = (OpenCodeFamily::of(&view), headless_lives(&view["subagents"]));
-        let shown: HashMap<String, Map<String, Value>> = list_subagents("opencode", &jsonl).into_iter().chain(family.unread(&jsonl)).map(|mut a| {
+        let shown: HashMap<String, Map<String, Value>> = list_subagents("opencode", &jsonl).into_iter().map(|mut a| {
             family.prepare(&mut a);
             let id = a["agentId"].as_str().unwrap().to_owned();
             let life = lives.get(&id);
             decorate(&mut a, life, message_blocked("opencode"), None);
-            finalize_orphaned_state(&mut a, "opencode", family.settled && life.is_none(), None, life);
+            finalize_orphaned_state(&mut a, "opencode", family.0.is_some() && life.is_none(), None, life);
             (id, a)
         }).collect();
         assert_eq!(shown["ses_again"]["state"], "running", "o fim do arquivo é o da resposta anterior");
         assert_eq!(shown["ses_again"]["canMessage"], true);
         assert_eq!((&shown["ses_stopped"]["state"], &shown["ses_stopped"]["ilegivel"]), (&json!("failed"), &json!(true)));
-        assert_eq!((&shown["ses_new"]["state"], &shown["ses_new"]["ilegivel"]), (&json!("running"), &json!(true)), "sem arquivo, não some da lista");
+        assert_eq!((&shown["ses_new"]["state"], &shown["ses_new"]["ilegivel"]), (&json!("running"), &json!(true)), "sem nenhuma leitura, não some da lista");
         assert!(!shown.contains_key("ses_root"));
         assert_eq!(shown["ses_gone"]["state"], "finished");
     }
 
     #[test]
     fn an_opencode_subagent_unknown_to_the_actor_is_not_running() {
-        let settled = |view: Value| OpenCodeFamily::of(&view).settled;
+        let settled = |view: Value| OpenCodeFamily::of(&view).0.is_some();
         assert!(settled(json!({"ready": true, "subagents": {}})), "o ator sabe quem são");
         assert!(settled(json!({"ready": false, "iniciando": false, "subagents": null})), "serviço parado");
         assert!(!settled(json!({"ready": false, "iniciando": true, "subagents": null})), "abrindo: ainda não se sabe");
