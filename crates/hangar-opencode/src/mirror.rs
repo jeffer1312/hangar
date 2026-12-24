@@ -204,8 +204,11 @@ fn rows(message: &Value, closed: bool, cwd: &Path, launched: &HashSet<String>, s
             let name = message["name"].as_str().or(message["skill"].as_str()).unwrap_or("");
             vec![user(format!("{id}:0"), json!(format!("/{name}")), None)]
         }
-        Some("compaction") if message["status"] == "completed" =>
-            vec![user(format!("{id}:0"), message["summary"].clone(), Some("isCompactSummary"))],
+        Some("compaction") if message["status"] == "completed" => {
+            let mut row = user(format!("{id}:0"), message["summary"].clone(), Some("isCompactSummary"));
+            if message["tokens"].is_object() { spend(&mut row, message); }
+            vec![row]
+        }
         Some("shell") if closed => {
             let call = tool_id(id, "shell");
             let failed = message["status"] != "exited" || message["exit"].as_i64().is_some_and(|code| code != 0);
@@ -327,7 +330,6 @@ fn assistant_rows(message: &Value, id: &str, created: i64, closed: bool, cwd: &P
 
 /// Fecho da mensagem sem texto: leva modelo, consumo e motivo do fim, de onde saem os fatos do turno.
 fn end_row(message: &Value, id: &str, ms: i64) -> Row {
-    let tokens = &message["tokens"];
     let stop = match message["finish"].as_str() {
         Some("stop") => json!("end_turn"),
         Some("tool-calls") => json!("tool_use"),
@@ -336,9 +338,16 @@ fn end_row(message: &Value, id: &str, ms: i64) -> Row {
         _ => Value::Null,
     };
     let mut row = assistant(format!("{id}:end"), id, ms, json!([]));
-    row.message["model"] = json!(model_id(&message["model"]));
+    spend(&mut row, message);
     if let Some(variant) = message["model"]["variant"].as_str() { row.message["effort"] = json!(variant); }
     row.message["stop_reason"] = stop;
+    row
+}
+
+/// Modelo, tokens e o valor em US$ que o OpenCode calculou: é daqui que a tela Custos soma.
+fn spend(row: &mut Row, message: &Value) {
+    let tokens = &message["tokens"];
+    row.message["model"] = json!(model_id(&message["model"]));
     if tokens.is_object() {
         row.message["usage"] = json!({
             "input_tokens": tokens["input"], "cache_read_input_tokens": tokens["cache"]["read"],
@@ -346,7 +355,7 @@ fn end_row(message: &Value, id: &str, ms: i64) -> Row {
             "output_tokens_details": {"thinking_tokens": tokens["reasoning"]},
         });
     }
-    row
+    if message["cost"].is_number() { row.message["cost"] = message["cost"].clone(); }
 }
 
 /// `provedor/modelo`, a forma que a própria CLI aceita em `--model`.
@@ -463,6 +472,25 @@ mod tests {
         let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
         assert_eq!(again.anchor(), Some("msg_u"));
         assert_eq!(again.append(&done, 7).unwrap(), 0);
+    }
+
+    #[test]
+    fn answers_and_compactions_carry_what_opencode_says_they_cost() {
+        let (_dir, path) = fixture();
+        let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+        let mut paid = reply("msg_a", json!([]), true);
+        paid["cost"] = json!(0.25);
+        let mut free = reply("msg_b", json!([]), true);
+        free["cost"] = json!(0);
+        let compaction = json!({"id":"msg_c","time":{"created":4_000},"type":"compaction","status":"completed","reason":"auto","summary":"resumo",
+            "model":serde_json::from_str::<Value>(MODEL).unwrap(),"cost":0.5,"tokens":{"input":10,"output":2,"reasoning":1,"cache":{"read":3,"write":4}}});
+        mirror.append(&[paid, free, reply("msg_d", json!([]), true), compaction], 7).unwrap();
+        let rows = lines(&path);
+        let costs: Vec<_> = rows.iter().map(|row| row["message"]["cost"].as_f64()).collect();
+        assert_eq!(costs, [Some(0.25), Some(0.0), None, Some(0.5)], "zero informado é diferente de valor que faltou");
+        let compacted = &rows[3];
+        assert_eq!((&compacted["type"], &compacted["isCompactSummary"], &compacted["message"]["content"]), (&json!("user"), &json!(true), &json!("resumo")));
+        assert_eq!((&compacted["message"]["model"], &compacted["message"]["usage"]["input_tokens"]), (&json!("fake/roteiro"), &json!(10)));
     }
 
     #[test]

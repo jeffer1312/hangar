@@ -87,6 +87,7 @@ function acumular(alvo: DimBucket, c: ComboLocal, sessoes: Set<string>): void {
   alvo.cache_write_1h = (alvo.cache_write_1h ?? 0) + (c.cache_write_1h ?? 0);
   alvo.regravado = (alvo.regravado ?? 0) + (c.regravado ?? 0);
   alvo.custo_regravado = (alvo.custo_regravado ?? 0) + (c.custo_regravado ?? 0);
+  alvo.free_tokens = (alvo.free_tokens ?? 0) + (c.free_tokens ?? 0);
 }
 
 export function somar(combos: ComboLocal[]): DimBucket {
