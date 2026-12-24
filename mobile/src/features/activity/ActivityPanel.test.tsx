@@ -36,8 +36,9 @@ vi.mock('expo-glass-effect', () => ({ GlassView: () => null, isLiquidGlassAvaila
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: () => null }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: () => null }));
 vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
-vi.mock('../../chat/MessageList', () => ({ MessageList: () => null }));
-vi.mock('../../chat/LiveWork', () => ({ WorkingLine: () => null }));
+vi.mock('@legendapp/list/react-native', () => ({ LegendList: () => null }));
+// As etapas do detalhe trazem a bolha da conversa, com áudio e imagem nativos.
+vi.mock('./SubagentSteps', () => ({ StepRow: () => null, Markdown: () => null, stepOpens: () => false }));
 
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ActivityPanel } from './ActivityPanel';
@@ -137,7 +138,7 @@ it('Claude Desktop junta subagentes e shells em Tarefas em segundo plano e recol
     const el = await mount();
     expect(el.textContent).toContain(m.atividade_desktop_titulo());
     for (const name of ['diag-cpu', 'diag-disk', 'npm run dev']) expect(el.textContent).toContain(name);
-    expect(el.textContent).not.toContain(m.atividade_grupo_rodando({ n: 2 }));
+    expect(el.querySelector(`[aria-label="${m.atividade_grupo_rodando({ n: 2 })}"]`)).toBeNull();
     expect(el.textContent).not.toContain(m.atividade_shells());
     expect(el.textContent).not.toContain('diag-services');
     const more = el.querySelector<HTMLElement>(`[aria-label="${m.atividade_desktop_finalizadas({ n: 1 })}"]`);

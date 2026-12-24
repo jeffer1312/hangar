@@ -53,18 +53,14 @@ vi.mock('../../chat/tools/HtmlPageCard', () => ({ HtmlPageCard: () => null }));
 vi.mock('../../features/attachments/LightboxModal', () => ({ LightboxModal: () => null }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
 vi.mock('expo-image', () => ({ Image: ({ source }: { source: { uri: string } }) => createElement('img', { src: source.uri }) }));
-type ListConfig = { nestedScrollEnabled?: boolean; maintainScrollAtEnd?: boolean; initialScrollAtEnd?: boolean; maintainVisibleContentPosition?: boolean };
-const legendList = vi.hoisted(() => ({ alignment: vi.fn(), config: vi.fn<(props: ListConfig) => void>() }));
+type ListConfig = { nestedScrollEnabled?: boolean; maintainVisibleContentPosition?: boolean; style?: { minHeight?: number } };
+const legendList = vi.hoisted(() => ({ config: vi.fn<(props: ListConfig) => void>() }));
 vi.mock('@legendapp/list/react-native', () => ({
-  LegendList: (props: ListConfig & {
-    data: { id: string }[]; renderItem: (row: { item: unknown }) => ReactNode; ListFooterComponent?: ReactNode; onStartReached: () => void; alignItemsAtEnd?: boolean;
-  }) => {
-    const { data, renderItem, ListFooterComponent, onStartReached, alignItemsAtEnd } = props;
+  LegendList: (props: ListConfig & { data: { id: string }[]; renderItem: (row: { item: unknown }) => ReactNode; ListHeaderComponent?: ReactNode }) => {
+    const { data, renderItem, ListHeaderComponent } = props;
     legendList.config(props);
-    legendList.alignment(alignItemsAtEnd);
-    return createElement('div', null,
-      createElement('button', { onClick: onStartReached, 'aria-label': 'load-older' }),
-      ...data.map(item => createElement('div', { key: item.id }, renderItem({ item }))), ListFooterComponent);
+    return createElement('div', { 'data-timeline': true }, ListHeaderComponent,
+      ...data.map(item => createElement('div', { key: item.id }, renderItem({ item }))));
   },
 }));
 
@@ -104,12 +100,21 @@ function mount() {
 async function reply(index: number, body: SubagentRun | { detail: string | { code: string; msg: string; params?: Record<string, unknown> } } | { delivered: true }, status = 200) {
   await act(async () => requests[index].response.resolve(new Response(JSON.stringify(body), { status })));
 }
+/** Botão pelo rótulo falado ou pelo texto. */
+const buttonOf = (container: HTMLElement, label: string) => [...container.querySelectorAll('button')]
+  .find(button => button.getAttribute('aria-label') === label || button.textContent === label);
+const press = (container: HTMLElement, label: string) => act(async () => buttonOf(container, label)!.click());
+/** A etapa da chamada sobre `target`. */
+const stepOf = (container: HTMLElement, target: string) => container.querySelector<HTMLButtonElement>(`button[aria-label$="${target}"]`)!;
+const readCall = (id: string, file: string, result: string): NonNullable<SubagentRun['events']> => [
+  { id: `use-${id}`, kind: 'tool_use', tool_name: 'Read', tool_use_id: `call-${id}`, tool_input: { file_path: `/src/${file}` } },
+  { id: `result-${id}`, kind: 'tool_result', tool_use_id: `call-${id}`, result },
+];
 async function poll() {
   await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
 }
 
 beforeEach(() => {
-  legendList.alignment.mockClear();
   legendList.config.mockClear();
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-17T10:00:30Z'));
@@ -130,86 +135,119 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('detalhe habilita pausa de grupo e nested scroll preservando polling e paginação', async () => {
+it('etapa aberta continua aberta no polling e ao carregar as anteriores', async () => {
   const { container, render } = mount();
   await render();
-  const page = detail('one', 'conversa');
+  const page = detail('one', '');
   page.events = [
-    { id: 'thought-1', kind: 'thinking', text: 'first-thought' },
-    { id: 'thought-2', kind: 'thinking', text: 'second-thought' },
+    ...readCall('first', 'primeiro.ts', 'conteúdo do primeiro'),
     ...Array.from({ length: 198 }, (_, i) => ({ id: `notice-${i}`, kind: 'notice' as const, text: `notice-${i}` })),
   ];
   await reply(0, page);
   const config = () => legendList.config.mock.lastCall![0];
   expect(config().nestedScrollEnabled).toBe(true);
-  expect(config().initialScrollAtEnd).toBe(true);
   expect(config().maintainVisibleContentPosition).toBe(true);
-  expect(legendList.alignment.mock.lastCall![0]).toBe(false);
-  const list = container.querySelector('[aria-label="load-older"]')!.parentElement!;
-  await act(async () => list.querySelectorAll('button')[1].click());
-  expect(container.textContent).toContain('first-thought');
-  expect(config().maintainScrollAtEnd).toBe(false);
+  expect(stepOf(container, 'primeiro.ts').getAttribute('aria-expanded')).toBe('false');
+  expect(container.textContent).not.toContain('conteúdo do primeiro');
+  await act(async () => stepOf(container, 'primeiro.ts').click());
+  expect(container.textContent).toContain('conteúdo do primeiro');
   await poll();
   await reply(1, JSON.parse(JSON.stringify(page)));
-  expect(config().maintainScrollAtEnd).toBe(false);
-  await act(async () => (container.querySelector('[aria-label="load-older"]') as HTMLElement).click());
+  expect(container.textContent).toContain('conteúdo do primeiro');
+  await press(container, m.activity_steps_older());
   expect(requests[2].url).toBe('http://remote.test:8765/api/sessions/sess/subagents/one?events=400');
-  await reply(2, { ...page, events: [...page.events!, { id: 'new-notice', kind: 'notice', text: 'new-notice' }] });
-  expect(config().maintainScrollAtEnd).toBe(false);
-  expect(container.textContent).toContain('new-notice');
+  await reply(2, { ...page, events: [{ id: 'older-notice', kind: 'notice', text: 'aviso anterior' }, ...page.events!] });
+  expect(container.textContent).toContain('aviso anterior');
+  expect(stepOf(container, 'primeiro.ts').getAttribute('aria-expanded')).toBe('true');
 });
 
-it('janela móvel preserva grupo aberto e Mostrar todas no polling concorrente ao toque', async () => {
+it('janela que anda durante o toque preserva a etapa aberta e o começo já lido', async () => {
   const { container, render } = mount();
   await render();
   const page = { ...detail('one', ''), toolCalls: 99, events: [
     { id: 'thought-prefix', kind: 'thinking' as const, text: 'prefixo carregado' },
     { id: 'thought-next', kind: 'thinking' as const, text: 'pensamento seguinte' },
-    ...Array.from({ length: 99 }, (_, i) => [
-      { id: `use-${i}`, kind: 'tool_use' as const, tool_name: 'Read', tool_use_id: `call-${i}`, tool_input: { file_path: `/src/arquivo-${i}.ts` } },
-      { id: `result-${i}`, kind: 'tool_result' as const, tool_use_id: `call-${i}`, result: `conteúdo-${i}` },
-    ]).flat(),
+    ...Array.from({ length: 99 }, (_, i) => readCall(String(i), `arquivo-${i}.ts`, `conteúdo-${i}.`)).flat(),
   ] };
   await reply(0, page);
-  const group = () => container.querySelector('[aria-expanded]') as HTMLButtonElement;
-  expect(group().getAttribute('aria-expanded')).toBe('false');
-  await act(async () => group().click());
-  expect(group().getAttribute('aria-expanded')).toBe('true');
-  expect(container.textContent).toContain('prefixo carregado');
-  expect(container.textContent).not.toContain('arquivo-80.ts');
-  const showAll = [...container.querySelectorAll('button')].find(button => button.textContent === m.tool_mostrar_todas({ n: 101 }));
-  expect(showAll).toBeDefined();
   await poll();
   expect(requests[1].url).toBe('http://remote.test:8765/api/sessions/sess/subagents/one?events=200');
   await act(async () => {
-    showAll!.click();
+    stepOf(container, 'arquivo-80.ts').click();
     requests[1].response.resolve(new Response(JSON.stringify({ ...page, events: [
       ...page.events.slice(1), { id: 'thought-new', kind: 'thinking', text: 'pensamento novo' },
     ] })));
   });
-  expect(group().getAttribute('aria-expanded')).toBe('true');
-  expect(container.textContent).toContain('arquivo-80.ts');
+  expect(stepOf(container, 'arquivo-80.ts').getAttribute('aria-expanded')).toBe('true');
+  expect(container.textContent).toContain('conteúdo-80.');
+  expect(container.textContent).not.toContain('conteúdo-79.');
   expect(container.textContent).toContain('prefixo carregado');
   expect(container.textContent).toContain('pensamento novo');
-  expect([...container.querySelectorAll('button')].some(button => button.textContent === m.tool_mostrar_todas({ n: 102 }))).toBe(false);
 });
 
-it('resposta nova atualiza texto resultado e metadados sem duplicar eventos compartilhados', async () => {
+it('expande e recolhe todas as etapas de uma vez', async () => {
+  const { container, render } = mount();
+  await render();
+  await reply(0, { ...detail('one', ''), toolCalls: 2, events: [...readCall('a', 'a.ts', 'conteúdo de a'), ...readCall('b', 'b.ts', 'conteúdo de b')] });
+  await press(container, m.activity_steps_expand());
+  expect(container.textContent).toContain('conteúdo de a');
+  expect(container.textContent).toContain('conteúdo de b');
+  expect(buttonOf(container, m.activity_steps_expand())).toBeUndefined();
+  await press(container, m.activity_steps_collapse());
+  expect(container.textContent).not.toContain('conteúdo de a');
+  expect(container.textContent).not.toContain('conteúdo de b');
+});
+
+it('o filtro mostra só as etapas da ferramenta e avisa quando o trecho não tem nenhuma', async () => {
+  const { container, render } = mount();
+  await render();
+  await reply(0, { ...detail('one', ''), toolCalls: 3, tools: [{ name: 'Read', count: 1 }, { name: 'Bash', count: 1 }, { name: 'Grep', count: 1 }], events: [
+    ...readCall('a', 'a.ts', 'conteúdo de a'),
+    { id: 'use-test', kind: 'tool_use', tool_name: 'Bash', tool_use_id: 'call-test', tool_input: { command: 'npm test' } },
+  ] });
+  await press(container, 'Bash ×1');
+  expect(stepOf(container, 'npm test')).not.toBeNull();
+  expect(stepOf(container, 'a.ts')).toBeNull();
+  await press(container, 'Grep ×1');
+  expect(stepOf(container, 'npm test')).toBeNull();
+  expect(container.textContent).toContain(m.activity_filter_empty({ tool: 'Grep' }));
+  await press(container, `${m.activity_filter_all()} 3`);
+  expect(stepOf(container, 'npm test')).not.toBeNull();
+  expect(stepOf(container, 'a.ts')).not.toBeNull();
+});
+
+it.each([
+  ['finished', m.activity_reply],
+  ['failed', m.activity_what_happened],
+] as const)('a última fala de quem parou (%s) sai das etapas e vira a resposta', async (state, title) => {
+  const { container, render } = mount();
+  await render();
+  const events: SubagentRun['events'] = [...readCall('a', 'a.ts', 'conteúdo de a'), { id: 'last', kind: 'assistant_msg', text: 'Relatório final' }];
+  await reply(0, { ...detail('one', ''), state: 'running', events });
+  expect(container.textContent).not.toContain(title());
+  expect(container.querySelector('article')).toBeNull();
+  await poll();
+  await reply(1, { ...detail('one', ''), state, events });
+  expect(container.textContent).toContain(title());
+  expect(container.querySelector('article')?.textContent).toBe('Relatório final');
+  expect(container.textContent?.split('Relatório final')).toHaveLength(2);
+});
+
+it('resposta nova atualiza texto, resultado e metadados sem duplicar eventos compartilhados', async () => {
   const { container, render } = mount();
   await render();
   const page: SubagentRun = { ...detail('one', ''), canMessage: true, toolCalls: 1, events: [
     { id: 'prefix', kind: 'notice', text: 'histórico preservado' },
     { id: 'thought', kind: 'thinking', text: 'texto antigo' },
-    { id: 'use', kind: 'tool_use', tool_name: 'Read', tool_use_id: 'call', tool_input: { file_path: '/src/arquivo.ts' } },
-    { id: 'result', kind: 'tool_result', tool_use_id: 'call', result: 'resultado antigo' },
+    ...readCall('a', 'arquivo.ts', 'resultado antigo'),
   ] };
   await reply(0, page);
-  await act(async () => (container.querySelector('[aria-expanded]') as HTMLButtonElement).click());
+  await act(async () => stepOf(container, 'arquivo.ts').click());
   expect(container.textContent).toContain('texto antigo');
+  expect(container.textContent).toContain('resultado antigo');
   expect(container.querySelector('textarea')).not.toBeNull();
   await poll();
-  await reply(1, { ...page, state: 'finished', agentType: 'ResearchNew', toolCalls: 7,
-    tools: [{ name: 'Read', count: 7 }], recent: [{ name: 'Read-recent-new', target: 'arquivo.ts' }], canMessage: false,
+  await reply(1, { ...page, state: 'finished', toolCalls: 7, tools: [{ name: 'Read', count: 7 }], canMessage: false,
     events: [
       { ...page.events![1], text: 'texto atualizado' },
       page.events![2],
@@ -218,18 +256,17 @@ it('resposta nova atualiza texto resultado e metadados sem duplicar eventos comp
   });
   expect(container.textContent?.split('texto atualizado')).toHaveLength(2);
   expect(container.textContent?.split('resultado atualizado')).toHaveLength(2);
-  expect(container.textContent?.split('arquivo.ts')).toHaveLength(2);
   expect(container.textContent?.split('histórico preservado')).toHaveLength(2);
+  expect(container.querySelectorAll('button[aria-label$="arquivo.ts"]')).toHaveLength(1);
   expect(container.textContent).not.toContain('texto antigo');
   expect(container.textContent).not.toContain('resultado antigo');
-  expect(container.querySelector('[aria-expanded]')?.getAttribute('aria-expanded')).toBe('true');
-  expect(container.textContent).toContain(m.native_tools_failed_1());
-  expect(container.textContent).toContain(m.atividade_sub_concluido());
-  expect(container.textContent).toContain(m.atividade_chamadas({ n: 7 }));
-  expect(container.textContent).toContain('ResearchNew');
-  expect(container.textContent).toContain('Read-recent-new');
-  expect(container.textContent).toContain('Read ×7');
+  expect(stepOf(container, 'arquivo.ts').getAttribute('aria-expanded')).toBe('true');
+  expect(stepOf(container, 'arquivo.ts').getAttribute('aria-label')).toContain(m.formato_tool_falhou());
+  expect(container.textContent).toContain(m.native_agent_done());
+  expect(container.textContent).toContain(m.native_chip_calls({ n: 7 }));
+  expect(buttonOf(container, 'Read ×7')).toBeDefined();
   expect(container.querySelector('textarea')).toBeNull();
+  expect(container.textContent).toContain(m.activity_read_only_done());
   await poll();
   expect(requests).toHaveLength(2);
 });
@@ -237,38 +274,23 @@ it('resposta nova atualiza texto resultado e metadados sem duplicar eventos comp
 it.each(['sem IDs comuns', 'vazia'])('cauda %s substitui conversa e estado anteriores', async (mode) => {
   const { container, render } = mount();
   await render();
-  await reply(0, { ...detail('one', ''), events: [
-    { id: 'old-thought', kind: 'thinking', text: 'conversa antiga aberta' },
-    { id: 'old-next', kind: 'thinking', text: 'outro pensamento antigo' },
-  ] });
-  await act(async () => (container.querySelector('[aria-expanded]') as HTMLButtonElement).click());
+  await reply(0, { ...detail('one', ''), events: readCall('old', 'antigo.ts', 'conversa antiga aberta') });
+  await act(async () => stepOf(container, 'antigo.ts').click());
   expect(container.textContent).toContain('conversa antiga aberta');
   await poll();
-  await reply(1, { ...detail('one', ''), events: mode === 'vazia' ? [] : [
-    { id: 'new-thought', kind: 'thinking', text: 'conversa substituta' },
-    { id: 'new-next', kind: 'thinking', text: 'outro pensamento novo' },
-  ] });
+  await reply(1, { ...detail('one', ''), events: mode === 'vazia' ? [] : readCall('new', 'novo.ts', 'conversa substituta') });
   expect(container.textContent).not.toContain('conversa antiga aberta');
-  expect(container.textContent).not.toContain('outro pensamento antigo');
+  expect(stepOf(container, 'antigo.ts')).toBeNull();
   expect(container.querySelector('[role="alert"]')).toBeNull();
   if (mode === 'vazia') {
-    expect(container.querySelector('[aria-label="load-older"]')).toBeNull();
+    expect(buttonOf(container, m.activity_steps_older())).toBeUndefined();
     expect(container.textContent).toContain(m.atividade_pensando());
   } else {
-    expect(container.querySelector('[aria-expanded]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(stepOf(container, 'novo.ts').getAttribute('aria-expanded')).toBe('false');
     expect(container.textContent).not.toContain('conversa substituta');
-    await act(async () => (container.querySelector('[aria-expanded]') as HTMLButtonElement).click());
+    await act(async () => stepOf(container, 'novo.ts').click());
     expect(container.textContent).toContain('conversa substituta');
-    expect(container.textContent).toContain('outro pensamento novo');
   }
-});
-
-it('detalhe do subagente alinha conversa curta no topo da LegendList', async () => {
-  const { container, render } = mount();
-  await render();
-  await reply(0, detail('one', 'conversa curta'));
-  expect(container.textContent).toContain('conversa curta');
-  expect(legendList.alignment.mock.lastCall?.[0]).toBe(false);
 });
 
 it.each([
@@ -336,11 +358,11 @@ it.each(['sem detalhe', 'com conversa', 'sem eventos'])('falha %s mostra erro e 
 });
 
 it.each([
-  [{ state: 'finished' }, true, m.atividade_sub_concluido],
-  [{ state: 'failed' }, true, m.subagente_card_falhou],
-  [{ finished: true }, true, m.atividade_sub_concluido],
-  [{ failed: true }, true, m.subagente_card_falhou],
-  [{ finished: false }, false, m.atividade_sub_concluido],
+  [{ state: 'finished' }, true, m.native_agent_done],
+  [{ state: 'failed' }, true, m.subagent_row_failed],
+  [{ finished: true }, true, m.native_agent_done],
+  [{ failed: true }, true, m.subagent_row_failed],
+  [{ finished: false }, false, m.native_agent_done],
 ] as [Partial<SubagentRun>, boolean, () => string][])('detalhe conclusivo %j para atualização apesar do pai %s', async (patch, parent, label) => {
   const { container, render } = mount();
   await render({ paiRodando: parent });
@@ -444,10 +466,10 @@ it.each([true, false])('tempo parte de startedAt com eventos %s e usa relógio l
   loaded.startedAt = '2026-10-17T09:55:00Z';
   loaded.events = withEvents ? [{ ...loaded.events![0], ts: Date.parse('2026-10-17T10:00:25Z') / 1000 }] : [];
   await reply(0, loaded);
-  expect(container.textContent).toContain('5 min');
-  expect(container.textContent?.split(m.native_working_line())).toHaveLength(2);
+  expect(container.textContent).toContain('5m 30s');
+  expect(container.textContent?.split(m.native_agent_starting())).toHaveLength(2);
   await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
-  expect(container.textContent).toContain('6 min');
+  expect(container.textContent).toContain('6m 00s');
 });
 
 it('paginação real de 200 para 400 preserva anteriores e atualização nova no polling de 2500ms', async () => {
@@ -457,7 +479,7 @@ it('paginação real de 200 para 400 preserva anteriores e atualização nova no
   const page = detail('one', 'recente');
   page.events = Array.from({ length: 200 }, (_, i) => ({ id: `n-${i + 200}`, kind: 'notice', text: `linha-${i + 200}` }));
   await reply(0, page);
-  await act(async () => (container.querySelector('[aria-label="load-older"]') as HTMLElement).click());
+  await press(container, m.activity_steps_older());
   expect(requests[1].url).toBe('http://remote.test:8765/api/sessions/sess/subagents/one?events=400');
   const older = { ...page, events: [
     ...Array.from({ length: 200 }, (_, i) => ({ id: `n-${i}`, kind: 'notice' as const, text: `histórico anterior-${i}` })),
@@ -479,24 +501,19 @@ it('paginação real de 200 para 400 preserva anteriores e atualização nova no
   expect(container.textContent).not.toContain('linha-250');
 });
 
-it('contrato nativo permite lista encolher em 320pt sem ferramentas empurrarem envio', async () => {
+it('as ferramentas rolam com a linha do tempo e o envio fica fora dela', async () => {
   const { container, render } = mount();
   await render();
   await reply(0, { ...detail('one', 'conversa'), state: 'running', canMessage: true,
     tools: Array.from({ length: 20 }, (_, index) => ({ name: `tool-${index}`, count: 1 })), toolCalls: 20 });
-  const list = container.querySelector('[aria-label="load-older"]')!;
-  const chatBox = list.parentElement!.parentElement!.parentElement!;
-  // Orçamento reduzido: metadados32 + indicador32 + envio44 + espaços36 + ferramentas96.
-  const availableForList = 320 - 32 - 32 - 44 - 36 - 96;
-  expect(Number.parseFloat(chatBox.style.minHeight)).toBeLessThanOrEqual(availableForList);
-  expect(chatBox.style.flexShrink).toBe('1');
-  const tools = container.querySelector('[data-native-scroll="true"]') as HTMLElement | null;
-  expect(tools).not.toBeNull();
-  expect(Number.parseFloat(tools!.style.maxHeight)).toBeLessThanOrEqual(96);
-  expect(tools!.style.flexShrink).toBe('1');
-  expect(tools!.contains(list)).toBe(false);
-  const send = container.querySelector(`[aria-label="${m.native_send()}"]`)!;
-  expect(tools!.contains(send)).toBe(false);
+  const timeline = container.querySelector('[data-timeline]')!;
+  // Sem isto a lista cresce com o conteúdo e empurra o campo para fora da tela pequena.
+  expect(legendList.config.mock.lastCall![0].style?.minHeight).toBe(0);
+  expect(timeline.contains(buttonOf(container, 'tool-19 ×1')!)).toBe(true);
+  for (const outside of [buttonOf(container, m.native_send()), container.querySelector('textarea')]) {
+    expect(outside).toBeInstanceOf(HTMLElement);
+    expect(timeline.contains(outside!)).toBe(false);
+  }
   const keyboard = container.querySelector('[data-keyboard-offset="true"]') as HTMLElement;
   expect(keyboard.dataset.keyboardBehavior).toBe('padding');
   expect(Number.parseFloat(keyboard.style.minHeight)).toBe(0);
@@ -524,7 +541,10 @@ it.each([true, false])('envio com eventos %s usa servidor da folha e aguarda ent
   await reply(1, { delivered: true });
   expect(input!.value).toBe('');
   expect(requests[2].url).toBe('http://remote.test:8765/api/sessions/sess/subagents/one?events=200');
-  await reply(2, { ...detail('one', 'conversa retomada'), state: 'running', canMessage: true });
+  expect(container.textContent).not.toContain(m.native_you());
+  await reply(2, { ...detail('one', 'mensagem para o agente'), state: 'running', canMessage: true });
+  // A mandada daqui é de quem está na tela; o transcript não diz de quem é cada uma.
+  expect(container.textContent).toContain(`${m.native_you()} mensagem para o agente`);
   await poll();
   expect(requests).toHaveLength(4);
 });
@@ -635,7 +655,8 @@ it('carrega conversa e imagem no servidor da folha em vez do ativo', async () =>
   expect(requests[0].url).toBe('http://remote.test:8765/api/sessions/sess/subagents/one?events=200');
   expect(new Headers(requests[0].init?.headers).get('Authorization')).toBe('Bearer remote-token');
   await reply(0, detail('one', 'conversa remota', true));
-  expect(container.textContent).toContain('conversa remota');
+  expect(container.textContent).toContain(`${m.activity_step_message()} conversa remota`);
+  await press(container, `${m.activity_step_message()}: conversa remota`);
   expect(container.querySelector('img')?.getAttribute('src')).toBe(
     'http://remote.test:8765/api/sessions/sess/transcript-image/message-one/0',
   );

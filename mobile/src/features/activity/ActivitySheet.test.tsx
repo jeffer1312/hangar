@@ -87,8 +87,8 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => unde
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() }, Toaster: () => null }));
 vi.mock('react-native-gifted-charts', () => ({ BarChart: () => null }));
 vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
-vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ data, renderItem }: { data: { id: string }[]; renderItem: (row: { item: unknown }) => ReactNode }) =>
-  createElement('div', { 'data-virtual-list': true }, data.map((item) => createElement('div', { key: item.id }, renderItem({ item })))) }));
+vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ data, renderItem, ListHeaderComponent }: { data: { id: string }[]; renderItem: (row: { item: unknown }) => ReactNode; ListHeaderComponent?: ReactNode }) =>
+  createElement('div', { 'data-virtual-list': true }, ListHeaderComponent, data.map((item) => createElement('div', { key: item.id }, renderItem({ item })))) }));
 
 import { configureLocale } from '@hangar/core';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
@@ -130,26 +130,34 @@ async function hardwareBackPress() {
   });
   return handled;
 }
+/** A lista fica montada sob o detalhe, escondida do leitor de tela. */
+const covered = (node: Element) => !!node.closest('[aria-hidden="true"]');
+/** O que se lê: o texto e os rótulos falados, sem o que está coberto. */
+function read(el: Element) {
+  const copy = el.cloneNode(true) as Element;
+  for (const hidden of copy.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+  return [copy, ...copy.querySelectorAll('[aria-label]')].map((node) => node.getAttribute('aria-label') ?? '').concat(copy.textContent ?? '').join('\n');
+}
 function button(el: HTMLElement, label: string) {
-  const found = [...el.querySelectorAll<HTMLButtonElement>('button')].find((node) => node.getAttribute('aria-label') === label || node.textContent?.includes(label));
+  const found = [...el.querySelectorAll<HTMLButtonElement>('button')].find((node) => !covered(node) && (node.getAttribute('aria-label') === label || node.textContent?.includes(label)));
   expect(found, `botão ${label}`).toBeDefined();
   return found!;
 }
 const click = async (el: HTMLElement, label: string) => act(async () => button(el, label).click());
 function section(el: HTMLElement, label: string) {
-  const heading = [...el.querySelectorAll('span')].find((node) => node.textContent === label);
-  expect(heading, `seção ${label}`).toBeDefined();
-  return heading!.parentElement!;
+  const heading = el.querySelector(`[role="header"][aria-label="${label}"]`);
+  expect(heading, `seção ${label}`).not.toBeNull();
+  return heading!.parentElement!.parentElement!;
 }
+const FIXED = '[data-collapsable="false"]';
+const heading = (el: HTMLElement) => [...el.querySelectorAll('[role="header"]')].find((node) => !covered(node))!;
 function sheetRoot(el: HTMLElement) {
-  return el.querySelector('[role="header"]')!.parentElement!.parentElement!;
+  return heading(el).closest(FIXED)!.parentElement!.closest<HTMLElement>(FIXED)!;
 }
 function expectHeader(el: HTMLElement, title: string) {
   expect(el.querySelector('header')).toBeNull();
-  const heading = el.querySelector('[role="header"]');
-  expect(heading?.textContent).toBe(title);
-  const bar = heading!.parentElement!;
-  expect(bar.getAttribute('data-collapsable')).toBe('false');
+  expect(heading(el).textContent).toBe(title);
+  const bar = heading(el).closest<HTMLElement>(FIXED)!;
   expect(bar.closest('[data-scroll]')).toBeNull();
   expect(sheetRoot(el).style.paddingTop).toBe('');
   return bar;
@@ -192,17 +200,17 @@ describe('ActivitySheet real', () => {
       { ...sub, agentId: 'disk', prompt: 'Só no disco', model: 'gpt-6-astra', state: 'finished', endedAt: new Date().toISOString() },
     ]);
     const { el } = await mount();
-    expect(button(el, 'Conferir atividade').textContent).toContain('gpt-6.1-sol');
-    expect(button(el, 'Conferir atividade').textContent).not.toContain('opus');
-    expect(button(el, 'Só no disco').textContent).toContain('gpt-6-astra');
-    expect(el.textContent).toContain('sonnet');
+    expect(read(button(el, 'Conferir atividade'))).toContain('GPT-6.1-Sol');
+    expect(read(button(el, 'Conferir atividade'))).not.toMatch(/opus/i);
+    expect(read(button(el, 'Só no disco'))).toContain('GPT-6-Astra');
+    expect(read(el)).toContain('Sonnet');
   });
 
   it('não mostra o apelido na Atividade quando o registro listado não tem modelo', async () => {
     stores.chat.events = events.map(event => event.id === 'launch' ? { ...event, tool_input: { ...event.tool_input, model: 'opus' } } : event);
     api.getSubagents.mockResolvedValue([{ ...sub, state: 'running', ilegivel: true }]);
     const { el } = await mount();
-    expect(el.textContent).not.toContain('opus');
+    expect(read(el)).not.toMatch(/opus/i);
   });
 
   it('pedido com um subagente nasce na conversa dele, e voltar leva à lista', async () => {
@@ -222,9 +230,9 @@ describe('ActivitySheet real', () => {
       { ...sub, agentId: 'right', prompt: 'Prompt registrado diferente', state: 'running', model: 'gpt-6-astra' },
     ]);
     const { el } = await mount();
-    expect(el.textContent).toContain(m.atividade_grupo_rodando({ n: 1 }));
-    expect(button(el, 'Conferir atividade').textContent).toContain('gpt-6-astra');
-    expect([...el.querySelectorAll('button')].filter(node => node.textContent?.includes('gpt-6-astra'))).toHaveLength(1);
+    expect(read(el)).toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(button(el, 'Conferir atividade'))).toContain('GPT-6-Astra');
+    expect([...el.querySelectorAll('button')].filter(node => node.textContent?.includes('GPT-6-Astra'))).toHaveLength(1);
     await click(el, 'Conferir atividade');
     expect(api.getSubagent).toHaveBeenLastCalledWith('sess', 'right', expect.any(Number), stores.servers[0]);
   });
@@ -238,12 +246,12 @@ describe('ActivitySheet real', () => {
       { ...sub, agentId: 'live', prompt: 'Ainda trabalhando', state: 'running' },
     ]);
     const { el } = await mount();
-    expect(el.textContent).toContain(m.atividade_grupo_terminados({ n: 1 }));
-    expect(el.textContent).toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(el)).toContain(m.atividade_grupo_terminados({ n: 1 }));
+    expect(read(el)).toContain(m.atividade_grupo_rodando({ n: 1 }));
     const completed = button(el, 'Conferir atividade');
-    expect(completed.textContent).toContain(m.atividade_terminou({ h: '11:00' }));
+    expect(read(completed)).toContain(m.atividade_terminou({ h: '11:00' }));
     expect([...el.querySelectorAll('button')].filter(node => node.textContent?.includes('Conferir atividade'))).toHaveLength(1);
-    expect(button(el, 'Ainda trabalhando').textContent).not.toContain(m.atividade_sub_concluido());
+    expect(read(button(el, 'Ainda trabalhando'))).not.toContain(m.atividade_sub_concluido());
   });
 
   it('separa Mais antigos pela meia-noite local e permite expandir e recolher', async () => {
@@ -256,18 +264,18 @@ describe('ActivitySheet real', () => {
       { ...sub, agentId: 'old', prompt: 'Concluiu ontem', state: 'finished', endedAt: new Date(2026, 9, 16, 23, 59, 59).toISOString() },
     ]);
     const { el } = await mount();
-    expect(el.textContent).toContain(m.atividade_grupo_terminados({ n: 4 }));
-    expect(button(el, 'Concluiu hoje').textContent).toContain(m.atividade_terminou({ h: '11:45' }));
-    expect(button(el, 'Falhou hoje').textContent).toContain(m.atividade_parou({ h: '11:30' }));
-    expect(button(el, 'Concluiu à meia-noite').textContent).toContain(m.atividade_terminou({ h: '00:00' }));
+    expect(read(el)).toContain(m.atividade_grupo_terminados({ n: 4 }));
+    expect(read(button(el, 'Concluiu hoje'))).toContain(m.atividade_terminou({ h: '11:45' }));
+    expect(read(button(el, 'Falhou hoje'))).toContain(m.atividade_parou({ h: '11:30' }));
+    expect(read(button(el, 'Concluiu à meia-noite'))).toContain(m.atividade_terminou({ h: '00:00' }));
     const olderLabel = m.atividade_grupo_antigos({ n: 1 });
     expect(button(el, olderLabel).getAttribute('aria-expanded')).toBe('false');
-    expect(el.textContent).not.toContain('Concluiu ontem');
+    expect(read(el)).not.toContain('Concluiu ontem');
     await click(el, olderLabel);
     expect(button(el, olderLabel).getAttribute('aria-expanded')).toBe('true');
-    expect(button(el, 'Concluiu ontem').textContent).toContain(m.atividade_terminou({ h: '23:59' }));
+    expect(read(button(el, 'Concluiu ontem'))).toContain(m.atividade_terminou({ h: '16/10 23:59' }));
     await click(el, olderLabel);
-    expect(el.textContent).not.toContain('Concluiu ontem');
+    expect(read(el)).not.toContain('Concluiu ontem');
   });
 
   it.each(['sem estado', 'rodando explícito'])('mostra sem notícia e problemas sem inventar conclusão ou chamadas: %s', async (source) => {
@@ -279,18 +287,18 @@ describe('ActivitySheet real', () => {
       { ...sub, agentId: 'live', prompt: 'Estado explícito vence', state: 'running', finished: true },
     ]);
     const { el } = await mount();
-    expect(button(el, 'Sem atualização').textContent).toContain(m.atividade_sem_noticia({ t: '10 min' }));
-    expect(button(el, 'Sem atualização').textContent).not.toContain(m.atividade_sub_concluido());
-    expect(el.textContent).toContain(m.atividade_grupo_rodando({ n: source === 'rodando explícito' ? 2 : 1 }));
-    expect(el.textContent).not.toContain(m.atividade_grupo_terminados({ n: 1 }));
+    expect(read(button(el, 'Sem atualização'))).toContain(m.atividade_sem_noticia({ t: '10 min' }));
+    expect(read(button(el, 'Sem atualização'))).not.toContain(m.atividade_sub_concluido());
+    expect(read(el)).toContain(m.atividade_grupo_rodando({ n: source === 'rodando explícito' ? 2 : 1 }));
+    expect(read(el)).not.toContain(m.atividade_grupo_terminados({ n: 1 }));
     const unreadable = button(el, 'Conferir atividade');
-    expect(unreadable.textContent).toContain(m.atividade_sub_ilegivel());
-    expect(unreadable.textContent).toContain('Arquivo não pôde ser lido');
-    expect(unreadable.textContent).not.toContain(m.atividade_chamadas({ n: 0 }));
+    expect(read(unreadable)).toContain(m.atividade_sub_ilegivel());
+    expect(read(unreadable)).toContain('Arquivo não pôde ser lido');
+    expect(read(unreadable)).not.toContain(m.atividade_chamadas({ n: 0 }));
     const problem = button(el, 'Erro de leitura');
-    expect(problem.textContent).toContain('Acesso recusado');
-    expect(problem.textContent).not.toContain(m.atividade_chamadas({ n: 0 }));
-    expect(button(el, 'Estado explícito vence').textContent).not.toContain(m.atividade_sub_concluido());
+    expect(read(problem)).toContain('Acesso recusado');
+    expect(read(problem)).not.toContain(m.atividade_chamadas({ n: 0 }));
+    expect(read(button(el, 'Estado explícito vence'))).not.toContain(m.atividade_sub_concluido());
     expect([...el.querySelectorAll('button')].filter(node => node.textContent?.includes('Conferir atividade'))).toHaveLength(1);
   });
 
@@ -298,9 +306,9 @@ describe('ActivitySheet real', () => {
     api.getSubagents.mockResolvedValue([{ ...sub, problema: 'erro_subagente_estado_indisponivel', ...(source === 'rodando explícito' ? { state: 'running' } : {}) }]);
     const { el } = await mount();
     const row = button(el, 'Conferir atividade');
-    expect(row.textContent).toContain(m.erro_subagente_estado_indisponivel());
-    expect(row.textContent).not.toContain('erro_subagente_estado_indisponivel');
-    expect(row.textContent).not.toContain(m.atividade_chamadas({ n: 0 }));
+    expect(read(row)).toContain(m.erro_subagente_estado_indisponivel());
+    expect(read(row)).not.toContain('erro_subagente_estado_indisponivel');
+    expect(read(row)).not.toContain(m.atividade_chamadas({ n: 0 }));
   });
 
   it.each(['android', 'ios'] as const)('seções de subagentes não misturam rodando, sem notícia e terminados: %s', async (os) => {
@@ -327,17 +335,17 @@ describe('ActivitySheet real', () => {
     expect(uncertain.contains(button(el, 'Estado indisponível'))).toBe(true);
     expect(uncertain.contains(button(el, 'Conferir atividade'))).toBe(false);
     expect(uncertain.contains(button(el, 'Concluiu hoje'))).toBe(false);
-    expect(button(uncertain, 'Sem atualização').textContent).toContain(m.atividade_sem_noticia({ t: '10 min' }));
+    expect(read(button(uncertain, 'Sem atualização'))).toContain(m.atividade_sem_noticia({ t: '10 min' }));
     const unknown = button(uncertain, 'Estado indisponível');
-    expect(unknown.textContent).toContain(m.atividade_sub_ilegivel());
+    expect(read(unknown)).toContain(m.atividade_sub_ilegivel());
     expect(unknown.querySelector('[role="alert"]')?.textContent).toBe(m.erro_subagente_estado_indisponivel());
-    expect(unknown.textContent).not.toContain(m.atividade_chamadas({ n: 0 }));
+    expect(read(unknown)).not.toContain(m.atividade_chamadas({ n: 0 }));
     const finished = section(el, m.atividade_grupo_terminados({ n: 3 }));
     expect(finished.contains(button(el, 'Concluiu hoje'))).toBe(true);
     expect(finished.contains(button(el, 'Falhou hoje'))).toBe(true);
     expect(finished.contains(button(el, 'Sem atualização'))).toBe(false);
     expect(finished.contains(unknown)).toBe(false);
-    expect(el.textContent).not.toContain('Concluiu ontem');
+    expect(read(el)).not.toContain('Concluiu ontem');
     await click(el, m.atividade_grupo_antigos({ n: 1 }));
     expect(finished.contains(button(el, 'Concluiu ontem'))).toBe(true);
     for (const label of ['npm run watch', 'node worker.js']) {
@@ -347,8 +355,8 @@ describe('ActivitySheet real', () => {
       expect(uncertain.contains(shell)).toBe(false);
       expect(finished.contains(shell)).toBe(false);
     }
-    expect(el.textContent).toContain(m.atividade_shells());
-    expect(el.textContent).toContain(m.atividade_processos());
+    expect(read(el)).toContain(m.atividade_shells());
+    expect(read(el)).toContain(m.atividade_processos());
     expect(api.getSubagents).toHaveBeenCalledWith('sess', stores.servers[0]);
   });
 
@@ -361,12 +369,12 @@ describe('ActivitySheet real', () => {
       { ...sub, agentId: 'unknown', prompt: 'Estado indisponível', problema: 'Acesso recusado' },
     ]);
     const { el } = await mount();
-    expect(el.textContent).not.toContain(m.atividade_grupo_rodando({ n: 0 }));
+    expect(read(el)).not.toContain(m.atividade_grupo_rodando({ n: 0 }));
     const uncertain = section(el, m.atividade_subagentes());
     expect(uncertain.contains(button(el, 'Sem atualização'))).toBe(true);
     expect(uncertain.contains(button(el, 'Estado indisponível'))).toBe(true);
-    expect(el.textContent).not.toContain(m.atividade_grupo_terminados({ n: 2 }));
-    expect(el.textContent).not.toContain(m.atividade_sub_concluido());
+    expect(read(el)).not.toContain(m.atividade_grupo_terminados({ n: 2 }));
+    expect(read(el)).not.toContain(m.atividade_sub_concluido());
   });
 
   it('usa ícone e alvo de toque de 44 nas linhas de subagentes', async () => {
@@ -375,7 +383,7 @@ describe('ActivitySheet real', () => {
     for (const title of ['Conferir atividade', 'Sem pai']) {
       const row = button(el, title);
       expect(row.querySelector('[data-symbol="chevron.right"]')).not.toBeNull();
-      expect(row.textContent).not.toContain('›');
+      expect(read(row)).not.toContain('›');
       expect(Number.parseFloat(row.style.minHeight)).toBeGreaterThanOrEqual(44);
     }
   });
@@ -396,18 +404,18 @@ describe('ActivitySheet real', () => {
     const { el, render } = await mount();
     route.params = { server: 'b', name: 'outra' };
     await render();
-    expect(el.textContent).not.toContain('Fluxo da máquina A');
-    expect(el.textContent).not.toContain('Subagente da máquina A');
+    expect(read(el)).not.toContain('Fluxo da máquina A');
+    expect(read(el)).not.toContain('Subagente da máquina A');
     await act(async () => { workflowsB.resolve([newWorkflow]); });
     await act(async () => { subsB.resolve([{ ...sub, prompt: 'Subagente da máquina B', state: 'running' }]); });
-    expect(el.textContent).toContain('Fluxo da máquina B');
-    expect(el.textContent).toContain('Subagente da máquina B');
+    expect(read(el)).toContain('Fluxo da máquina B');
+    expect(read(el)).toContain('Subagente da máquina B');
     await act(async () => { workflowsA.resolve([oldWorkflow]); });
     await act(async () => { subsA.resolve([{ ...sub, prompt: 'Subagente da máquina A', state: 'running' }]); });
-    expect(el.textContent).toContain('Fluxo da máquina B');
-    expect(el.textContent).toContain('Subagente da máquina B');
-    expect(el.textContent).not.toContain('Fluxo da máquina A');
-    expect(el.textContent).not.toContain('Subagente da máquina A');
+    expect(read(el)).toContain('Fluxo da máquina B');
+    expect(read(el)).toContain('Subagente da máquina B');
+    expect(read(el)).not.toContain('Fluxo da máquina A');
+    expect(read(el)).not.toContain('Subagente da máquina A');
     const refreshB = Promise.withResolvers<SubagentRun[]>();
     api.getSubagents.mockReturnValueOnce(refreshB.promise).mockResolvedValue([
       { ...sub, prompt: 'Subagente atual da máquina A', state: 'running', toolCalls: 22 },
@@ -417,30 +425,30 @@ describe('ActivitySheet real', () => {
     api.getWorkflows.mockResolvedValue([oldWorkflow]);
     route.params = { server: 'a', name: 'sess' };
     await render();
-    expect(button(el, 'Subagente atual da máquina A').textContent).toContain(m.atividade_chamadas({ n: 22 }));
+    expect(read(button(el, 'Subagente atual da máquina A'))).toContain(m.atividade_chamadas({ n: 22 }));
     await act(async () => { refreshB.resolve([{ ...sub, prompt: 'Resposta antiga da máquina B', state: 'running', toolCalls: 99 }]); });
-    expect(button(el, 'Subagente atual da máquina A').textContent).toContain(m.atividade_chamadas({ n: 22 }));
-    expect(el.textContent).not.toContain('Resposta antiga da máquina B');
+    expect(read(button(el, 'Subagente atual da máquina A'))).toContain(m.atividade_chamadas({ n: 22 }));
+    expect(read(el)).not.toContain('Resposta antiga da máquina B');
     expect(api.getSubagents).toHaveBeenLastCalledWith('sess', stores.servers[0]);
   });
 
   it('limpa lista carregada ao trocar destino sem mostrar vazio durante carga', async () => {
     stores.chat.events = [];
     const { el, render } = await mount();
-    expect(el.textContent).toContain(workflow.name);
-    expect(el.textContent).toContain(sub.prompt);
+    expect(read(el)).toContain(workflow.name);
+    expect(read(el)).toContain(sub.prompt);
     const pending = Promise.withResolvers<SubagentRun[]>();
     api.getWorkflows.mockResolvedValue([]);
     api.getSubagents.mockReturnValue(pending.promise);
     route.params = { server: 'b', name: 'outra' };
     await render();
-    expect(el.textContent).not.toContain(workflow.name);
-    expect(el.textContent).not.toContain(sub.prompt);
-    expect(el.textContent).toContain(m.comum_carregando());
-    expect(el.textContent).not.toContain(m.atividade_vazio());
+    expect(read(el)).not.toContain(workflow.name);
+    expect(read(el)).not.toContain(sub.prompt);
+    expect(read(el)).toContain(m.comum_carregando());
+    expect(read(el)).not.toContain(m.atividade_vazio());
     await act(async () => { pending.resolve([]); });
-    expect(el.textContent).toContain(m.atividade_vazio());
-    expect(el.textContent).not.toContain(m.comum_carregando());
+    expect(read(el)).toContain(m.atividade_vazio());
+    expect(read(el)).not.toContain(m.comum_carregando());
   });
 
   it('só mostra vazio depois de workflows e subagentes responderem', async () => {
@@ -450,14 +458,14 @@ describe('ActivitySheet real', () => {
     api.getWorkflows.mockReturnValue(workflows.promise);
     api.getSubagents.mockReturnValue(subs.promise);
     const { el } = await mount();
-    expect(el.textContent).toContain(m.comum_carregando());
-    expect(el.textContent).not.toContain(m.atividade_vazio());
+    expect(read(el)).toContain(m.comum_carregando());
+    expect(read(el)).not.toContain(m.atividade_vazio());
     await act(async () => { workflows.resolve([]); });
-    expect(el.textContent).toContain(m.comum_carregando());
-    expect(el.textContent).not.toContain(m.atividade_vazio());
+    expect(read(el)).toContain(m.comum_carregando());
+    expect(read(el)).not.toContain(m.atividade_vazio());
     await act(async () => { subs.resolve([]); });
-    expect(el.textContent).toContain(m.atividade_vazio());
-    expect(el.textContent).not.toContain(m.comum_carregando());
+    expect(read(el)).toContain(m.atividade_vazio());
+    expect(read(el)).not.toContain(m.comum_carregando());
   });
 
   it('mostra falha de workflows e permite tentar novamente sem fingir vazio', async () => {
@@ -465,12 +473,12 @@ describe('ActivitySheet real', () => {
     api.getWorkflows.mockRejectedValue(Object.assign(new Error('503: runtime_unhealthy'), { status: 503 }));
     api.getSubagents.mockResolvedValue([]);
     const { el } = await mount();
-    expect(el.textContent).toContain(m.atividade_erro_run());
-    expect(el.textContent).not.toContain(m.atividade_vazio());
+    expect(read(el)).toContain(m.atividade_erro_run());
+    expect(read(el)).not.toContain(m.atividade_vazio());
     api.getWorkflows.mockResolvedValue([workflow]);
     await click(el, m.sync_retry());
-    expect(el.textContent).toContain(workflow.name);
-    expect(el.textContent).not.toContain(m.atividade_erro_run());
+    expect(read(el)).toContain(workflow.name);
+    expect(read(el)).not.toContain(m.atividade_erro_run());
   });
 
   it.each(['resposta', 'erro'])('publica workflows enquanto subagentes seguem pendentes: %s', async (outcome) => {
@@ -481,17 +489,17 @@ describe('ActivitySheet real', () => {
     api.getSubagents.mockReturnValue(subs.promise);
     const { el } = await mount();
     await act(async () => { workflows.resolve([workflow]); });
-    expect(el.textContent).toContain(workflow.name);
-    expect(el.textContent).not.toContain(m.comum_carregando());
-    expect(el.textContent).not.toContain(m.atividade_vazio());
+    expect(read(el)).toContain(workflow.name);
+    expect(read(el)).not.toContain(m.comum_carregando());
+    expect(read(el)).not.toContain(m.atividade_vazio());
     await act(async () => {
       if (outcome === 'erro') subs.reject(Object.assign(new Error('503: runtime_unhealthy'), { status: 503 }));
       else subs.resolve([]);
     });
-    expect(el.textContent).toContain(workflow.name);
-    expect(el.textContent).not.toContain(m.comum_carregando());
-    if (outcome === 'erro') expect(el.textContent).toContain(m.atividade_erro_subagentes());
-    else expect(el.textContent).not.toContain(m.atividade_erro_subagentes());
+    expect(read(el)).toContain(workflow.name);
+    expect(read(el)).not.toContain(m.comum_carregando());
+    if (outcome === 'erro') expect(read(el)).toContain(m.atividade_erro_subagentes());
+    else expect(read(el)).not.toContain(m.atividade_erro_subagentes());
   });
 
   it.each(['running', 'finished'] as const)('abre conversa e chamadas do subagente %s com workflows pendentes', async (state) => {
@@ -501,11 +509,11 @@ describe('ActivitySheet real', () => {
     api.getSubagents.mockResolvedValue([run]);
     api.getSubagent.mockResolvedValue({ ...run, events: [{ id: 'reply', kind: 'assistant_msg', text: 'Resposta do subagente' }] });
     const { el } = await mount(true);
-    expect(el.textContent).not.toContain(m.comum_carregando());
+    expect(read(el)).not.toContain(m.comum_carregando());
     await click(el, 'Conferir atividade');
     expectHeader(el, 'Conferir atividade');
-    expect(el.textContent).toContain('Resposta do subagente');
-    expect(el.textContent).toContain('Read ×17');
+    expect(read(el)).toContain('Resposta do subagente');
+    expect(read(el)).toContain('Read ×17');
     expect(api.getSubagent).toHaveBeenLastCalledWith('sess', 'sub-1', 200, stores.servers[0]);
     await act(async () => { pending.resolve([]); });
     expectHeader(el, 'Conferir atividade');
@@ -530,20 +538,20 @@ describe('ActivitySheet real', () => {
     const apiMethod = waiting === 'workflows' ? api.getWorkflows : api.getSubagents;
     apiMethod.mockReturnValueOnce(pending.promise);
     const { el } = await mount();
-    expect(el.textContent).toContain(m.comum_carregando());
+    expect(read(el)).toContain(m.comum_carregando());
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
-    expect(el.textContent).not.toContain(m.comum_carregando());
+    expect(read(el)).not.toContain(m.comum_carregando());
     expect(el.querySelector('[role="alert"]')?.textContent).toContain(m.chat_historico_sem_resposta());
-    expect(el.textContent).not.toContain(m.atividade_vazio());
+    expect(read(el)).not.toContain(m.atividade_vazio());
     const calls = apiMethod.mock.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
     expect(apiMethod).toHaveBeenCalledTimes(calls);
     await click(el, m.sync_retry());
-    expect(el.textContent).toContain(m.atividade_vazio());
+    expect(read(el)).toContain(m.atividade_vazio());
     await act(async () => { pending.resolve(waiting === 'workflows' ? [{ ...workflow, name: 'Fluxo atrasado' }] : [{ ...sub, prompt: 'Subagente atrasado' }]); });
     expect(el.querySelector('[role="alert"]')).toBeNull();
-    expect(el.textContent).not.toContain('Fluxo atrasado');
-    expect(el.textContent).not.toContain('Subagente atrasado');
+    expect(read(el)).not.toContain('Fluxo atrasado');
+    expect(read(el)).not.toContain('Subagente atrasado');
   });
 
   it('retira carregamento do detalhe sem resposta e recupera a conversa por nova tentativa', async () => {
@@ -553,32 +561,32 @@ describe('ActivitySheet real', () => {
     const { el } = await mount();
     await click(el, 'Conferir atividade');
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
-    expect(el.textContent).not.toContain(m.comum_carregando());
+    expect(read(el)).not.toContain(m.comum_carregando());
     expect(el.querySelector('[role="alert"]')?.textContent).toContain(m.chat_historico_sem_resposta());
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
     expect(api.getSubagent).toHaveBeenCalledOnce();
     api.getSubagent.mockResolvedValue({ ...sub, state: 'finished', events: [{ id: 'reply', kind: 'assistant_msg', text: 'Conversa recuperada' }] });
     await click(el, m.sync_retry());
-    expect(el.textContent).toContain('Conversa recuperada');
+    expect(read(el)).toContain('Conversa recuperada');
     await act(async () => { pending.resolve({ ...sub, lastText: 'Retorno antigo' }); });
-    expect(el.textContent).toContain('Conversa recuperada');
-    expect(el.textContent).not.toContain('Retorno antigo');
+    expect(read(el)).toContain('Conversa recuperada');
+    expect(read(el)).not.toContain('Retorno antigo');
   });
 
   it('renova snapshot em 5s de 22 para 29 chamadas e concluído sem novo evento nem detalhe', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     api.getSubagents.mockResolvedValue([{ ...sub, state: 'running', toolCalls: 22 }]);
     const { el } = await mount();
-    expect(button(el, 'Conferir atividade').textContent).toContain(m.atividade_chamadas({ n: 22 }));
+    expect(read(button(el, 'Conferir atividade'))).toContain(m.atividade_chamadas({ n: 22 }));
     api.getSubagents.mockResolvedValue([{ ...sub, state: 'running', toolCalls: 29 }]);
     await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
-    expect(button(el, 'Conferir atividade').textContent).toContain(m.atividade_chamadas({ n: 22 }));
+    expect(read(button(el, 'Conferir atividade'))).toContain(m.atividade_chamadas({ n: 22 }));
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-    expect(button(el, 'Conferir atividade').textContent).toContain(m.atividade_chamadas({ n: 29 }));
+    expect(read(button(el, 'Conferir atividade'))).toContain(m.atividade_chamadas({ n: 29 }));
     api.getSubagents.mockResolvedValue([{ ...sub, state: 'finished', toolCalls: 29, endedAt: new Date().toISOString() }]);
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(el.textContent).toContain(m.atividade_grupo_terminados({ n: 1 }));
-    expect(el.textContent).not.toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(el)).toContain(m.atividade_grupo_terminados({ n: 1 }));
+    expect(read(el)).not.toContain(m.atividade_grupo_rodando({ n: 1 }));
     expect(api.getSubagent).not.toHaveBeenCalled();
     expect(api.getSubagents).toHaveBeenLastCalledWith('sess', stores.servers[0]);
   });
@@ -596,10 +604,10 @@ describe('ActivitySheet real', () => {
     expect(api.getSubagents).toHaveBeenCalledTimes(1);
     await act(async () => { initial.resolve([{ ...sub, state: 'running', toolCalls: 22 }]); });
     expect(api.getSubagents).toHaveBeenCalledTimes(2);
-    expect(el.textContent).not.toContain(m.atividade_chamadas({ n: 22 }));
+    expect(read(el)).not.toContain(m.atividade_chamadas({ n: 22 }));
     await act(async () => { refreshed.resolve([{ ...sub, state: 'finished', toolCalls: 29, endedAt: new Date().toISOString() }]); });
-    expect(button(el, 'Conferir atividade').textContent).toContain(m.atividade_chamadas({ n: 29 }));
-    expect(el.textContent).toContain(m.atividade_grupo_terminados({ n: 1 }));
+    expect(read(button(el, 'Conferir atividade'))).toContain(m.atividade_chamadas({ n: 29 }));
+    expect(read(el)).toContain(m.atividade_grupo_terminados({ n: 1 }));
   });
 
   it('preserva snapshot sem spinner na consulta e no erro e recupera no próximo timer', async () => {
@@ -609,16 +617,16 @@ describe('ActivitySheet real', () => {
     const pending = Promise.withResolvers<SubagentRun[]>();
     api.getSubagents.mockReturnValueOnce(pending.promise);
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(button(el, 'Conferir atividade').textContent).toContain(m.atividade_chamadas({ n: 22 }));
-    expect(el.textContent).not.toContain(m.comum_carregando());
+    expect(read(button(el, 'Conferir atividade'))).toContain(m.atividade_chamadas({ n: 22 }));
+    expect(read(el)).not.toContain(m.comum_carregando());
     await act(async () => { pending.reject(new Error('503')); });
-    expect(button(el, 'Conferir atividade').textContent).toContain(m.atividade_chamadas({ n: 22 }));
+    expect(read(button(el, 'Conferir atividade'))).toContain(m.atividade_chamadas({ n: 22 }));
     expect(el.querySelector('[role="alert"]')?.textContent).toBe(m.atividade_erro_subagentes());
     api.getSubagents.mockResolvedValue([{ ...sub, state: 'running', toolCalls: 29 }]);
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(button(el, 'Conferir atividade').textContent).toContain(m.atividade_chamadas({ n: 29 }));
-    expect(el.textContent).not.toContain(m.atividade_erro_subagentes());
-    expect(el.textContent).toContain(workflow.name);
+    expect(read(button(el, 'Conferir atividade'))).toContain(m.atividade_chamadas({ n: 29 }));
+    expect(read(el)).not.toContain(m.atividade_erro_subagentes());
+    expect(read(el)).toContain(workflow.name);
     expect(api.getWorkflows).toHaveBeenCalledTimes(1);
   });
 
@@ -634,8 +642,8 @@ describe('ActivitySheet real', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     await click(el, m.sync_retry());
     expect(api.getSubagents).toHaveBeenCalledTimes(2);
-    expect(button(el, 'Conferir atividade').textContent).toContain(m.atividade_chamadas({ n: 22 }));
-    expect(el.textContent).not.toContain(m.comum_carregando());
+    expect(read(button(el, 'Conferir atividade'))).toContain(m.atividade_chamadas({ n: 22 }));
+    expect(read(el)).not.toContain(m.comum_carregando());
     await click(el, m.sync_retry());
     expect(api.getWorkflows).toHaveBeenCalledTimes(2);
     await click(el, 'Conferir atividade');
@@ -648,38 +656,38 @@ describe('ActivitySheet real', () => {
       workflows.resolve([workflow]);
     });
     expect(api.getSubagents).toHaveBeenCalledTimes(3);
-    expect(button(el, 'Conferir atividade').textContent).toContain(m.atividade_chamadas({ n: 29 }));
-    expect(el.textContent).toContain(workflow.name);
-    expect(el.textContent).not.toContain(m.atividade_erro_run());
+    expect(read(button(el, 'Conferir atividade'))).toContain(m.atividade_chamadas({ n: 29 }));
+    expect(read(el)).toContain(workflow.name);
+    expect(read(el)).not.toContain(m.atividade_erro_run());
   });
 
   it('acompanha revisão de eventos na mesma lista do store', async () => {
     stores.chat.events = [...events];
     const { el, render } = await mount();
-    expect(expectHeader(el, m.ctx_atividade()).textContent).toContain('1/2');
+    expect(section(el, `${m.atividade_tarefas()} · 1/2`)).toBeDefined();
     stores.chat.events[0] = { ...events[0]!, tool_input: { todos: [
       { content: 'Conferir cabeçalho', status: 'completed' },
       { content: 'Conferir retorno', status: 'completed' },
     ] } };
     stores.chat.eventsRevision += 1;
     await render();
-    expect(expectHeader(el, m.ctx_atividade()).textContent).toContain('2/2');
+    expect(section(el, `${m.atividade_tarefas()} · 2/2`)).toBeDefined();
   });
 
   it('renova subagentes quando o pai conclui sem apagar a lista durante atualização', async () => {
     api.getSubagents.mockResolvedValue([{ ...sub, state: 'running' }]);
     const { el, render } = await mount();
-    expect(el.textContent).toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(el)).toContain(m.atividade_grupo_rodando({ n: 1 }));
     const update = Promise.withResolvers<SubagentRun[]>();
     api.getSubagents.mockReturnValue(update.promise);
     stores.chat.events = [...events, { id: 'end', kind: 'tool_result', tool_use_id: 'launch', result: 'fim' }];
     await render();
     expect(button(el, 'Conferir atividade')).toBeDefined();
-    expect(el.textContent).toContain(workflow.name);
-    expect(el.textContent).toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(el)).toContain(workflow.name);
+    expect(read(el)).toContain(m.atividade_grupo_rodando({ n: 1 }));
     await act(async () => { update.resolve([{ ...sub, state: 'finished', endedAt: new Date(2026, 9, 17, 11, 0, 0).toISOString() }]); });
-    expect(el.textContent).toContain(m.atividade_grupo_terminados({ n: 1 }));
-    expect(el.textContent).not.toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(el)).toContain(m.atividade_grupo_terminados({ n: 1 }));
+    expect(read(el)).not.toContain(m.atividade_grupo_rodando({ n: 1 }));
     expect(api.getSubagents).toHaveBeenCalledTimes(2);
   });
 
@@ -693,8 +701,8 @@ describe('ActivitySheet real', () => {
     api.getSubagents.mockResolvedValue([finished]);
     await click(el, m.comum_voltar());
     expectHeader(el, m.ctx_atividade());
-    expect(el.textContent).toContain(m.atividade_grupo_terminados({ n: 1 }));
-    expect(el.textContent).not.toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(el)).toContain(m.atividade_grupo_terminados({ n: 1 }));
+    expect(read(el)).not.toContain(m.atividade_grupo_rodando({ n: 1 }));
     expect(api.getSubagents).toHaveBeenCalledTimes(2);
   });
 
@@ -726,7 +734,7 @@ describe('ActivitySheet real', () => {
     await render();
     expect(api.getSubagents.mock.calls.length).toBeGreaterThan(listed);
     expect(api.getSubagent.mock.calls.length).toBeGreaterThan(detailed);
-    expect(el.textContent).toContain('Retomada confirmada');
+    expect(read(el)).toContain('Retomada confirmada');
     await click(el, m.comum_voltar());
     expectHeader(el, m.ctx_atividade());
     const beforeTick = api.getSubagents.mock.calls.length;
@@ -743,7 +751,7 @@ describe('ActivitySheet real', () => {
     if (source === 'vazio') api.getSubagents.mockResolvedValue([]);
     else api.getSubagents.mockRejectedValue(new Error('offline'));
     const { el } = await mount();
-    expect(el.textContent).not.toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(el)).not.toContain(m.atividade_grupo_rodando({ n: 1 }));
   });
 
   it('um evento da filha renova contagem e última ferramenta na lista sem trocar identidade', async () => {
@@ -758,18 +766,19 @@ describe('ActivitySheet real', () => {
     stores.chat.stateEvent = { codex_subagents: { child: { ...state, activity_revision: 2 } } };
     await render();
     expect(api.getSubagents.mock.calls.length).toBeGreaterThan(calls);
-    expect(el.textContent).toContain('Read');
-    expect(el.textContent).toContain(m.atividade_chamadas({ n: 2 }));
+    const row = read(button(el, 'Conferir atividade'));
+    expect(row).toContain('source.rs');
+    expect(row).toContain(m.atividade_chamadas({ n: 2 }));
   });
 
   it('Android mantém cabeçalho no conteúdo com títulos, badges e voltar em todos os níveis', async () => {
     platform.OS = 'android';
     const { el } = await mount();
     const listHeader = expectAndroidHeader(el, m.ctx_atividade());
-    expect(listHeader.textContent).toContain('1/2');
+    expect(section(el, `${m.atividade_tarefas()} · 1/2`)).toBeDefined();
     expect(button(listHeader, m.native_close())).toBeDefined();
-    expect(el.querySelector('[data-scroll]')?.textContent).toContain(m.atividade_grupo_rodando({ n: 1 }));
-    expect(el.querySelector('[data-scroll]')?.textContent).not.toContain(m.ctx_atividade());
+    expect(read(el.querySelector('[data-scroll]')!)).toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(el.querySelector('[data-scroll]')!)).not.toContain(m.ctx_atividade());
     await click(el, workflow.name);
     const workflowHeader = expectAndroidHeader(el, detail.name);
     expect(workflowHeader.textContent).toContain('running');
@@ -778,7 +787,7 @@ describe('ActivitySheet real', () => {
     expect(back.querySelector('svg')).not.toBeNull();
     await click(el, agent.label);
     expectAndroidHeader(el, agent.label);
-    expect(el.textContent).toContain(agent.prompt);
+    expect(read(el)).toContain(agent.prompt);
     await click(el, m.comum_voltar());
     expectAndroidHeader(el, detail.name);
     await click(el, m.comum_voltar());
@@ -786,7 +795,7 @@ describe('ActivitySheet real', () => {
     await click(el, 'Conferir atividade');
     expectAndroidHeader(el, 'Conferir atividade');
     expect(api.getSubagent).toHaveBeenLastCalledWith('sess', 'sub-1', expect.any(Number), stores.servers[0]);
-    expect(el.textContent).toContain(m.atividade_pensando());
+    expect(read(el)).toContain(m.atividade_pensando());
     await click(el, m.comum_voltar());
     expectAndroidHeader(el, m.ctx_atividade());
     expect(route.back).not.toHaveBeenCalled();
@@ -803,7 +812,7 @@ describe('ActivitySheet real', () => {
     expect(route.back).toHaveBeenCalledOnce();
   });
 
-  it.each(['android', 'ios'] as const)('aplica padding horizontal ao detalhe sem rolagem extra nem alterar teclado: %s', async (os) => {
+  it.each(['android', 'ios'] as const)('o detalhe ocupa a folha sem rolagem extra e o teclado empurra o campo: %s', async (os) => {
     platform.OS = os;
     api.getSubagent.mockResolvedValue({ ...sub, state: 'running', canMessage: true, events: [
       { id: 'reply', kind: 'assistant_msg', text: 'Resposta do subagente' },
@@ -812,20 +821,63 @@ describe('ActivitySheet real', () => {
     await click(el, 'Conferir atividade');
     const keyboard = el.querySelector<HTMLElement>('[data-keyboard-behavior]')!;
     const wrapper = keyboard.parentElement!;
-    expect(wrapper.getAttribute('data-padding-horizontal')).toBe('16');
-    expect(wrapper.style.flexGrow).toBe('1');
-    expect(Number.parseFloat(wrapper.style.minHeight)).toBe(0);
-    expect(wrapper.parentElement).toBe(sheetRoot(el));
-    expect(keyboard.style.flexGrow).toBe('1');
-    expect(Number.parseFloat(keyboard.style.minHeight)).toBe(0);
+    for (const box of [wrapper, keyboard]) {
+      expect(box.style.flexGrow).toBe('1');
+      expect(Number.parseFloat(box.style.minHeight)).toBe(0);
+      expect(box.closest('[data-scroll]')).toBeNull();
+    }
     expect(keyboard.getAttribute('data-keyboard-behavior')).toBe('padding');
     expect(keyboard.getAttribute('data-keyboard-offset')).toBe('true');
     const list = el.querySelector('[data-virtual-list]')!;
     expect(list.textContent).toContain('Resposta do subagente');
     expect(list.closest('[data-scroll]')).toBeNull();
-    expect(wrapper.closest('[data-scroll]')).toBeNull();
-    expect(keyboard.querySelector('textarea')?.getAttribute('aria-label')).toBe(m.native_subagent_composer({ agent: 'sub-1' }));
+    const composer = keyboard.querySelector('textarea')!;
+    expect(composer.getAttribute('aria-label')).toBe(m.native_subagent_composer({ agent: 'Explore' }));
+    expect(list.contains(composer)).toBe(false);
     expect(button(keyboard, m.native_send())).toBeDefined();
+  });
+
+  it('a lista continua montada sob o detalhe, fora do leitor de tela, e volta com ele fechado', async () => {
+    const { el } = await mount();
+    const list = el.querySelector('[data-scroll]')!;
+    expect(covered(list)).toBe(false);
+    await click(el, 'Conferir atividade');
+    expect(el.querySelector('[data-scroll]')).toBe(list);
+    expect(covered(list)).toBe(true);
+    await click(el, m.comum_voltar());
+    expect(covered(list)).toBe(false);
+  });
+
+  it('o cabeçalho resume quem roda, quem terminou e quem falhou', async () => {
+    stores.chat.events = [];
+    const endedAt = new Date(2026, 9, 17, 11, 0, 0).toISOString();
+    api.getSubagents.mockResolvedValue([
+      { ...sub, state: 'running' },
+      { ...sub, agentId: 'done', prompt: 'Concluiu hoje', state: 'finished', endedAt },
+      { ...sub, agentId: 'failed', prompt: 'Falhou hoje', state: 'failed', endedAt },
+    ]);
+    const { el } = await mount();
+    const bar = expectHeader(el, m.ctx_atividade()).textContent;
+    expect(bar).toContain(m.activity_running_count({ n: 1 }));
+    expect(bar).toContain(m.activity_finished_count({ n: 2 }));
+    expect(bar).toContain(m.native_tools_failed_1());
+  });
+
+  it('subagentes pedidos juntos ficam num lote, cada um com o que o distingue, e abrem com o nome inteiro', async () => {
+    stores.chat.events = [];
+    api.getSubagents.mockResolvedValue([
+      { ...sub, agentId: 'reuse', prompt: 'Revisão do diff: reuso', state: 'running' },
+      { ...sub, agentId: 'tests', prompt: 'Revisão do diff: testes', state: 'running' },
+      { ...sub, agentId: 'other', prompt: 'Conferir o texto', state: 'running' },
+    ]);
+    const { el } = await mount();
+    const running = section(el, m.atividade_grupo_rodando({ n: 3 }));
+    expect(running.textContent?.split('Revisão do diff')).toHaveLength(2);
+    expect(running.textContent).toContain(m.activity_parallel({ n: 2 }));
+    expect(button(el, 'Conferir o texto')).toBeDefined();
+    await click(el, 'testes');
+    expect(api.getSubagent).toHaveBeenLastCalledWith('sess', 'tests', expect.any(Number), stores.servers[0]);
+    expectHeader(el, 'Revisão do diff · testes');
   });
 
   it('Android consome hardwareBackPress nos detalhes e só deixa fechar a folha na lista', async () => {
@@ -843,7 +895,7 @@ describe('ActivitySheet real', () => {
     api.getSubagents.mockResolvedValue([{ ...sub, state: 'finished' }]);
     expect(await hardwareBackPress()).toBe(true);
     expectAndroidHeader(el, m.ctx_atividade());
-    expect(el.textContent).toContain(m.atividade_grupo_terminados({ n: 1 }));
+    expect(read(el)).toContain(m.atividade_grupo_terminados({ n: 1 }));
     expect(api.getSubagents).toHaveBeenCalledTimes(2);
     expect(route.back).not.toHaveBeenCalled();
     expect(await hardwareBackPress()).toBe(false);
@@ -927,25 +979,25 @@ describe('ActivitySheet real', () => {
   it('iOS atualiza as cores dos indicadores do cabeçalho quando o tema muda', async () => {
     const { useUnistyles } = await import('react-native-unistyles');
     const { theme } = useUnistyles();
-    const previous = { secondary: theme.tokens.text.secondary, accent: theme.tokens.accent.base, success: theme.tokens.status.success };
+    const previous = { primary: theme.tokens.text.primary, accent: theme.tokens.accent.base, success: theme.tokens.status.success };
     const { el, render } = await mount(true);
-    const badgeColor = () => el.querySelector<HTMLElement>('[role="header"] + span')?.style.color;
+    const colorOf = (text: string) => [...heading(el).closest(FIXED)!.querySelectorAll('span')].find((node) => node.textContent === text)?.style.color;
     try {
-      theme.tokens.text.secondary = '#123456';
+      theme.tokens.text.primary = '#123456';
       await render();
-      expect(badgeColor()).toBe('#123456');
+      expect(colorOf(m.activity_running_count({ n: 1 }))).toBe('#123456');
       await click(el, workflow.name);
       theme.tokens.accent.base = '#234567';
       await render();
-      expect(badgeColor()).toBe('#234567');
+      expect(colorOf('running')).toBe('#234567');
       await click(el, m.comum_voltar());
       api.getWorkflow.mockResolvedValue({ ...detail, status: 'completed' });
       await click(el, workflow.name);
       theme.tokens.status.success = '#345678';
       await render();
-      expect(badgeColor()).toBe('#345678');
+      expect(colorOf('completed')).toBe('#345678');
     } finally {
-      theme.tokens.text.secondary = previous.secondary;
+      theme.tokens.text.primary = previous.primary;
       theme.tokens.accent.base = previous.accent;
       theme.tokens.status.success = previous.success;
     }
@@ -965,7 +1017,7 @@ describe('ActivitySheet real', () => {
     route.params = { server: 'missing', name: 'sess' };
     const { el } = await mount();
     expectAndroidHeader(el, m.ctx_atividade());
-    expect(el.textContent).toContain(m.compare_servidor_nao_encontrado());
+    expect(read(el)).toContain(m.compare_servidor_nao_encontrado());
     expect(api.getWorkflows).not.toHaveBeenCalled();
     expect(api.getSubagents).not.toHaveBeenCalled();
   });
@@ -973,11 +1025,11 @@ describe('ActivitySheet real', () => {
   it('mantém cabeçalho local e rolagem medida pela folha sem recuo nativo', async () => {
     const { el, render } = await mount();
     expectHeader(el, m.ctx_atividade());
-    expect(expectHeader(el, m.ctx_atividade()).textContent).toContain('1/2');
+    expect(section(el, `${m.atividade_tarefas()} · 1/2`)).toBeDefined();
     expect(el.querySelector('[data-scroll]')?.getAttribute('data-inset')).toBe('never');
-    expect(el.querySelector('[data-scroll]')?.textContent).toContain(m.atividade_grupo_rodando({ n: 1 }));
+    expect(read(el.querySelector('[data-scroll]')!)).toContain(m.atividade_grupo_rodando({ n: 1 }));
     expect([...el.querySelectorAll('button')].filter(node => node.textContent?.includes('Conferir atividade'))).toHaveLength(1);
-    expect(el.querySelector('[data-scroll]')?.textContent).not.toContain(m.ctx_atividade());
+    expect(read(el.querySelector('[data-scroll]')!)).not.toContain(m.ctx_atividade());
     expect(sheetRoot(el).style.backgroundColor).toBe('');
     expect((el.querySelector('[data-scroll]') as HTMLElement).style.flexGrow).toBe('1');
     expect((el.querySelector('[data-scroll]')?.firstElementChild as HTMLElement).style.paddingBottom).toBe('50px');
@@ -999,12 +1051,12 @@ describe('ActivitySheet real', () => {
     expect(back.querySelector('svg, [data-symbol]')).not.toBeNull();
     await click(el, agent.label);
     expectHeader(el, agent.label);
-    expect(el.textContent).toContain(agent.prompt);
+    expect(read(el)).toContain(agent.prompt);
     await click(el, m.comum_voltar());
     expectHeader(el, detail.name);
     await click(el, m.comum_voltar());
     expectHeader(el, m.ctx_atividade());
-    expect(expectHeader(el, m.ctx_atividade()).textContent).toContain('1/2');
+    expect(section(el, `${m.atividade_tarefas()} · 1/2`)).toBeDefined();
     expect(button(expectHeader(el, m.ctx_atividade()), m.native_close())).toBeDefined();
     expect(route.back).not.toHaveBeenCalled();
   });
@@ -1014,7 +1066,7 @@ describe('ActivitySheet real', () => {
     await click(el, 'Conferir atividade');
     expect(api.getSubagent).toHaveBeenLastCalledWith('sess', 'sub-1', expect.any(Number), stores.servers[0]);
     expectHeader(el, 'Conferir atividade');
-    expect(el.textContent).toContain(m.atividade_pensando());
+    expect(read(el)).toContain(m.atividade_pensando());
     await click(el, m.comum_voltar());
     expectHeader(el, m.ctx_atividade());
     route.params = { server: 'b', name: 'outra' };
