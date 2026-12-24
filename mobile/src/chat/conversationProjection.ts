@@ -1,5 +1,5 @@
 import {
-  agruparConversa, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
+  agruparConversa, asksOwner, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
   isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSendUserFile, isSubagentAsk, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
@@ -82,12 +82,12 @@ function tailFilter(hidden: (ev: ChatEvent) => boolean): (events: ChatEvent[], r
 /** A conferência automática e as respostas `[coord-interno]`. */
 export const internalReplyFilter = () => tailFilter(isHiddenInternalMessage);
 
-/** Raciocínios e chamadas, menos o que a conversa desenha por conta própria: subagente, página, arquivo enviado e, com a
- *  lista ligada, tarefas. */
+/** Raciocínios e chamadas, menos o que a conversa desenha por conta própria: subagente, página, arquivo enviado, pergunta ou
+ *  plano e, com a lista ligada, tarefas. */
 export const toolFilter = (tasksEnabled: boolean) => tailFilter((ev) => ev.kind === 'work'
   || (ev.kind === 'thinking' && !isProgressUpdate(ev))
   || (ev.kind === 'tool_use' && !isAgentCall(ev) && !isSubagentAsk(ev) && !isHtmlRenderTool(ev.tool_name)
-    && !isSendUserFile(ev) && !(tasksEnabled && isTask(ev))));
+    && !isSendUserFile(ev) && !asksOwner(ev) && !(tasksEnabled && isTask(ev))));
 
 /** Enquanto há passos abertos, a lista fica no fim absoluto da conversa, abaixo de mensagens e ações. */
 function activeTasksSlot(rows: readonly MessageRow[]): number {

@@ -89,6 +89,7 @@ it('arrastar a conversa desiste da mensagem que ainda vem', () => {
   draw({ ...start, olderLoading: true });
   drag();
   draw({ ...start, messages: [messages[0], messages[1]] });
+  act(() => { vi.runOnlyPendingTimers(); });
   expect(onJump).not.toHaveBeenCalled();
 });
 

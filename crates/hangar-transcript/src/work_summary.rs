@@ -18,7 +18,7 @@ const SHOWN_WHOLE: &[&str] = &[
     // Tarefas.
     "taskcreate", "taskupdate", "taskstop", "todowrite", "update_plan",
     // Perguntas e o que é posto diante da pessoa.
-    "askuserquestion", "exitplanmode", "request_user_input", "question", "ask", "senduserfile",
+    "askuserquestion", "ask_question", "exitplanmode", "request_user_input", "question", "ask", "senduserfile",
     "html_render", "notify_owner", "request_secret",
     // Sessões do Hangar.
     "new_session", "send", "child_answer", "session_rename",
@@ -230,13 +230,14 @@ mod tests {
         let events = vec![
             call("agent", "Agent"), call("a", "Read"), answer("agent", false), answer("a", false),
             call("page", "mcp__hangar__html_render"), answer("page", false),
+            call("question", "ask_question"),
             command("child", serde_json::json!({"command": "hangar-send --new x /tmp --como-subagente"})),
             command("back", serde_json::json!({"command": "sleep 1", "run_in_background": true})),
             command("plain", serde_json::json!({"command": "ls"})),
             said(ChatKind::UserMsg, "u"),
         ];
         let page = summarized_page(&events, "u", None).unwrap();
-        assert_eq!(ids(&page), ["agent", "a", "r-agent", "page", "r-page", "child", "back", "plain"]);
+        assert_eq!(ids(&page), ["agent", "a", "r-agent", "page", "r-page", "question", "child", "back", "plain"]);
         let work: Vec<&str> = page.iter().filter(|event| event.work.is_some()).map(|event| event.id.as_str()).collect();
         assert_eq!(work, ["a", "plain"]);
         // A página não começa pelo resultado: o cursor cairia no meio do trecho.

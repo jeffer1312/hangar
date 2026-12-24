@@ -619,7 +619,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const page = await getWorkDetail(name, last ?? summary.id, to, last ? WORK_PAGE + 1 : WORK_PAGE, signal, target);
         const ids = new Set(got.map((event) => event.id));
         put({ state: 'ready', events: [...got, ...page.filter((event) => !ids.has(event.id))] });
-      } catch {
+      } catch (err) {
+        if (target && !signal.aborted) registrarDiag({ evento: 'chat.work_detail_failed', nivel: 'erro', tela: 'chat',
+          detalhe: err instanceof Error ? err.message : String(err) }, target.baseUrl);
         put({ state: 'failed', events: got });
       }
     });

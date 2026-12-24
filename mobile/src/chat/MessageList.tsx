@@ -863,7 +863,7 @@ export function MessageList({
       accessibilityLabel={m.msg_aria_mensagens()}
     />
     {messageRail ? (
-      <MessageRail ref={rail} messages={ownMessages} hasOlder={hasOlder} olderLoading={!!olderLoading} olderFailed={!!olderFailed}
+      <MessageRail ref={rail} messages={ownMessages} hasOlder={hasOlder && olderFailed !== 'unjoinable'} olderLoading={!!olderLoading} olderFailed={!!olderFailed}
         bottomInset={bottomInset} gap={topPadding} measure={measureRows} onJump={goToOwn} onLoadOlder={onLoadOlder} />
     ) : null}
     {coordinationEnabled && coordBeta && serverId && sessionName ? (

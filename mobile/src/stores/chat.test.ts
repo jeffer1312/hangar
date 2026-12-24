@@ -1331,7 +1331,9 @@ test('trecho resumido busca as chamadas uma vez, e a falha pode ser tentada de n
     to: 't:3', thoughts: 0, read: 0, searched: 0, edited: 0, created: 0, ran: 2, other: 0, failures: 0, memories: 0 } };
   const asked: URLSearchParams[] = [];
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-    asked.push(new URL(historyUrl(input)).searchParams);
+    const query = new URL(historyUrl(input)).searchParams;
+    if (!query.has('work_from')) return new Response(null, { status: 204 });
+    asked.push(query);
     if (asked.length === 1) return new Response('{}', { status: 500 });
     const ids = asked.length === 2 ? ['t:1', 't:2'] : ['t:2', 't:3'];
     return new Response(JSON.stringify(ids.map((id) => ev({ id }))), { status: 200, headers: { 'x-hangar-history-page': 'work' } });
@@ -1348,6 +1350,7 @@ test('trecho resumido busca as chamadas uma vez, e a falha pode ser tentada de n
   await vi.waitFor(() => expect(detail().state).toBe('ready'), { timeout: 5_000 });
   expect([asked[1].get('work_from'), asked[1].get('work_to')]).toEqual(['t:1', 't:3']);
   chat.loadWork(summary);
+  expect(detail().state).toBe('ready');
   expect(asked).toHaveLength(2);
 
   // A parte seguinte começa no último item recebido e não o repete.

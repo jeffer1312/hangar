@@ -58,10 +58,11 @@ it('com as ferramentas escondidas sobra a conversa e o que ela desenha por conta
     { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('agent', 'Agent'),
     tool('html', 'mcp__hangar__html_render'), pageResult('html'), tool('file', 'SendUserFile', { files: ['/a.png'] }),
     tool('child', 'mcp__hangar__new_session', { nome: 'x', subagent: true }), tool('task', 'TaskCreate', { subject: 'x' }),
+    tool('question', 'AskUserQuestion'), tool('plan', 'ExitPlanMode'),
   ];
   const kept = (tasks: boolean) => toolFilter(tasks)(events, 0).filter((ev) => ev.kind !== 'tool_result').map((ev) => ev.id);
-  expect(kept(false)).toEqual(['a', 'update', 'agent', 'html', 'file', 'child']);
-  expect(kept(true)).toEqual(['a', 'update', 'agent', 'html', 'file', 'child', 'task']);
+  expect(kept(false)).toEqual(['a', 'update', 'agent', 'html', 'file', 'child', 'question', 'plan']);
+  expect(kept(true)).toEqual(['a', 'update', 'agent', 'html', 'file', 'child', 'task', 'question', 'plan']);
 });
 
 it('tira a resposta interna lendo só a cauda e relê tudo quando o meio muda', () => {
