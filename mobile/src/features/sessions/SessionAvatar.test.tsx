@@ -128,14 +128,13 @@ it('mudar de trabalhando para pronta cancela os ciclos', () => {
 });
 
 it('filha de outro agente trabalhando põe o logo dela no lugar do certo; subagente do próprio agente fica no robô', () => {
-  const badge = () => container.querySelector('[data-testid="session-avatar-subagents"]');
+  const badge = () => container.querySelector('[testid="session-avatar-subagents"]');
   render(false, 'idle', { helper: 'antigravity' });
-  expect(badge()?.querySelector('[data-glyph="antigravity"]')).not.toBeNull();
-  expect(container.querySelector('[data-testid="session-avatar-badge"]')).toBeNull();
-  expect(container.querySelector('[data-testid="session-avatar-subagents-ring"]')).not.toBeNull();
+  expect(badge()!.querySelector('[data-glyph="antigravity"]')).not.toBeNull();
+  expect(container.querySelector('[testid="session-avatar-badge"]')).toBeNull();
+  expect(container.querySelector('[testid="session-avatar-subagents-ring"]')).not.toBeNull();
   render(false, 'idle', { helper: 'antigravity', subagents_running: 1 });
-  expect(badge()).not.toBeNull();
-  expect(badge()?.querySelector('[data-glyph]')).toBeNull();
+  expect(badge()!.querySelector('[data-glyph]')).toBeNull();
 });
 
 it('logo da OpenAI pinta na cor do texto do tema, não em branco fixo', () => {
