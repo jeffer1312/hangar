@@ -693,6 +693,13 @@ todas, e o bundle não mudou. O custo estava nos testes: cada arquivo de teste i
 `m.*()`, e o vitest, que isola cada arquivo, transformava e carregava os ~8 mil módulos de novo.
 O build do Expo com o core nesse formato não foi conferido.
 
+**Sem `.d.ts` (24/12/2026).** Regra: nenhuma compilação do Paraglide liga `emitTsDeclarations`. O plugin
+do `vite.config.ts` ligava, e o job `dist` do CI gastava 8 min 12 s nele, dentro do `vite build`. O
+mesmo `compile()`, isolado: 5,5 s sem a opção; com ela, passou de 3 min 31 s sem terminar, usando
+mais de 2 GB. Ninguém lia esses arquivos: o `check` do front roda antes o `i18n:compile`, que limpa a
+pasta e não os emite, e o `svelte-check` tira os tipos do JSDoc dos `.js`. O tempo do job `dist` sem a
+opção não foi medido.
+
 ## Lista da conversa no nativo sem folga no fim (02/12/2026)
 
 A conversa usa a lista do GPUI sem a folga do fim (`ListState::hold_tail`, retirada do vendor). Com o
