@@ -1018,7 +1018,7 @@ impl Hangar {
         });
         // O ⋯ toma o lugar da contagem com o ponteiro ou o foco no cabeçalho; com a dica apontando para ele, fica à vista.
         let hover_group = SharedString::from(format!("{id}-hover"));
-        let shown_menu = anchor || focus.contains_focused(window, cx);
+        let shown_menu = anchor || (window.last_input_was_keyboard() && focus.contains_focused(window, cx));
         let edit = look.as_ref().zip(open_editor.clone()).map(|((_, anchor), open)| {
             let more = Button::new(SharedString::from(format!("{id}-tag"))).ghost().xsmall()
                 .icon(chrome::small_icon(IconName::Ellipsis, 13., theme::muted())).h(px(18.)).px(px(4.)).rounded(px(5.))

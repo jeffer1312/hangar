@@ -651,7 +651,7 @@ pub(super) fn collapse_all_keys(parts: &[Section], clustered: &[Vec<super::group
     let mut keys: Vec<String> = Vec::new();
     let mut add = |key: &str| if !keys.iter().any(|k| k == key) { keys.push(key.to_owned()); };
     for (part, rows) in parts.iter().zip(clustered) {
-        if let (true, Head::Group(_, group)) = (by_project, &part.head) { add(&group.key); }
+        if let (true, false, Head::Group(_, group)) = (by_project, rows.is_empty(), &part.head) { add(&group.key); }
         for row in rows { if let super::grouping::ListRow::Header { key, .. } = row { add(key); } }
     }
     keys
@@ -667,7 +667,7 @@ pub(super) fn collapse_all_collapses(machines: &[MachineList], parts: &[Section]
         match &part.head {
             Head::Top(_) => hidden = false,
             Head::Machine(i) => hidden = collapsed(&format!("server:{}", machines[*i].key)),
-            Head::Group(_, group) if by_project && !hidden => {
+            Head::Group(_, group) if by_project && !hidden && !rows.is_empty() => {
                 if !collapsed(&group.key) { return true; }
                 continue;
             }

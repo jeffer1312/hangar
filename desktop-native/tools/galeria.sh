@@ -285,7 +285,8 @@ capture_app_state() {
         rm -f "$mp4" "$raw_vid"
         wf-recorder -g "$geom" -c libx264rgb -p crf=0 -p preset=ultrafast -f "$raw_vid" >/dev/null 2>&1 &
         REC_PID=$!
-        sleep "$VIDEO_SECS"
+        # A cena ao vivo da barra só começa a mudar depois de 4 s.
+        if [[ $SCREEN/$state == sidebar/ao-vivo && -z ${GALERIA_VIDEO_SECS:-} ]]; then sleep 16; else sleep "$VIDEO_SECS"; fi
         kill -INT "$REC_PID" 2>/dev/null || true
         wait "$REC_PID" 2>/dev/null || true
         REC_PID=""
@@ -622,7 +623,7 @@ run_new_chat() {
 }
 
 run_sidebar() {
-    # Cada estado abre a pasta de configuração dele, escrita pela fixture. `ao-vivo` precisa de GALERIA_VIDEO_SECS=16.
+    # Cada estado abre a pasta de configuração dele, escrita pela fixture.
     local fixture_args=() specs=() st
     [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
     config_of() { printf "XDG_CONFIG_HOME='%s'" "$TMP_ROOT/$SCREEN-fixture/config-$1"; }
@@ -634,7 +635,7 @@ run_sidebar() {
     specs+=("editor-lista|$(config_of conversas) HANGAR_NATIVE_OPEN=row-editor:list|3500")
     specs+=("editor-arrastar|$(config_of conversas) HANGAR_NATIVE_OPEN=row-editor:arrange|3500")
     specs+=("editor-abas|$(config_of abas) HANGAR_NATIVE_OPEN=row-editor:code,appearance|3500")
-    specs+=("novidade|HANGAR_NATIVE_PREVIEW=arvore-das-sessoes|3500")
+    specs+=("novidade|$(config_of conversas) HANGAR_NATIVE_PREVIEW=arvore-das-sessoes|3500")
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 

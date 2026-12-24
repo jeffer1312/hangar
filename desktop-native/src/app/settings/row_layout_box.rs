@@ -64,7 +64,7 @@ fn fill_of(strength: f32) -> Hsla { theme::text().opacity(strength) }
 fn choice_button(id: String, label: String, spoken: String, on: bool, size: f32, cx: &App) -> Button {
     let back = if on { fill_of(0.16) } else { transparent_black() };
     let color = if on { theme::text() } else { theme::muted() };
-    Button::new(SharedString::from(id)).accessibility_label(spoken).selected(on)
+    Button::new(SharedString::from(id)).accessibility_label(spoken).selected(on).aria_selected(on)
         .custom(ButtonCustomVariant::new(cx).color(back).foreground(color).hover(fill_of(if on { 0.16 } else { 0.08 })).active(fill_of(0.16)))
         .rounded(px(7.)).bg(back).child(div().text_size(px(size)).text_color(color).child(label))
 }
@@ -235,7 +235,7 @@ impl Hangar {
         div().relative().px(px(6.)).mx(px(-6.)).py(px(6.)).rounded(px(8.)).flex().flex_col().gap(px(2.)).when(hit, |el| el.bg(theme::accent_dim()))
             .when(hit, |el| el.child(reveal_here(self.settings_ui.row_scroll.clone(), self.settings_ui.row_reveal.clone())))
             .child(div().flex().items_center().gap(px(12.))
-                .child(setting_text(name.clone(), Some(self.sample_text(item)), false))
+                .child(setting_text(name.clone(), Some(self.sample_text(view, item)), false))
                 .child(div().flex_shrink_0().flex().gap(px(2.)).children(line_buttons))
                 .child(Switch::new(SharedString::from(format!("row-piece-{view:?}-{}", kind.key()))).checked(shown.is_some()).accessibility_label(name)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| { let on = *on; this.edit_rows(view, |v| v.show(view, kind, on).map(Some), cx) }))))
@@ -244,11 +244,11 @@ impl Hangar {
     }
 
     /// O exemplo de cada peça, na prévia e embaixo do nome dela no ajuste.
-    fn sample_text(&self, item: RowItem) -> String {
+    fn sample_text(&self, view: View, item: RowItem) -> String {
         match item {
             RowItem::Number => "7".into(), RowItem::Name => tr("row_layout_sample_name"), RowItem::NoTerminal => tr("create_mode_headless"),
             RowItem::Badges => "24/12 04:00".into(), RowItem::Group => "ABC-123".into(), RowItem::Review => tr("row_layout_sample_review"),
-            RowItem::Questions => row_pieces::questions_text(2), RowItem::Orphan => orphan_label("abc-lead"), RowItem::Engine => "GLM".into(), RowItem::Sync => "↑1 ↓4".into(),
+            RowItem::Questions if !view.is_list() => "? 2".into(), RowItem::Questions => row_pieces::questions_text(2), RowItem::Orphan => orphan_label("abc-lead"), RowItem::Engine if !view.is_list() => "⚙ GLM".into(), RowItem::Engine => "GLM".into(), RowItem::Sync => "↑1 ↓4".into(),
             RowItem::Diff => "+34 −9".into(), RowItem::ContextPercent => "20%".into(), RowItem::Spacer => String::new(),
             RowItem::Account(_) => tr("row_layout_sample_account"),
             RowItem::Time(TimeLook::Short) => tr("row_layout_look_short"), RowItem::Time(TimeLook::Clock) => tr("row_layout_look_clock"),
@@ -266,8 +266,9 @@ impl Hangar {
     fn row_preview(&self, view: View, current: &ViewLayout, cx: &mut Context<Self>) -> AnyElement {
         let mut parts = row_pieces::Parts::default();
         for item in current.slots.iter().filter(|(slot, _)| *slot != Slot::Hidden).flat_map(|(_, items)| items.iter().copied()).filter(|i| *i != RowItem::Spacer) {
-            let (kind, text) = (item.kind(), self.sample_text(item));
+            let (kind, text) = (item.kind(), self.sample_text(view, item));
             let id = SharedString::from(format!("row-preview-{}", kind.key()));
+            let part = |color: Hsla| row_pieces::small(text.clone(), color).into_any_element();
             let piece = match item {
                 RowItem::Name => { parts.put(kind, Some(row_pieces::name_box(&text).child(div().min_w_0().truncate().text_size(px(14.)).text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(text)))); continue; }
                 RowItem::Summary(_) => session_row_summary(text, theme::muted().blend(theme::accent().opacity(0.35)), 1).into_any_element(),
@@ -276,9 +277,13 @@ impl Hangar {
                 RowItem::Machine(look) => row_pieces::label(SharedString::from("row-preview-machine-look"), IconName::House, text, look, 12., theme::accent()),
                 RowItem::Folder(look) => row_pieces::label(SharedString::from("row-preview-folder-look"), IconName::Folder, text, look, 12., theme::faint()),
                 RowItem::Branch(look) => row_pieces::label(SharedString::from("row-preview-branch-look"), IconName::GitBranch, text, look, 12., theme::faint()),
+                RowItem::Questions if !view.is_list() => part(theme::warning()),
+                RowItem::Orphan if !view.is_list() => badge(text, theme::muted()).into_any_element(),
+                RowItem::Account(look) if !view.is_list() => account_part("row-preview-account-look".into(), text, theme::accent(), look),
                 RowItem::Account(look) => row_account("row-preview-account-look".into(), text, theme::accent(), look),
                 RowItem::Diff => div().flex().gap(px(4.)).child(div().text_color(theme::success()).child("+34")).child(div().text_color(theme::removed()).child("−9")).into_any_element(),
                 RowItem::Orphan => div().min_w_0().truncate().child(text).into_any_element(),
+                _ if !view.is_list() => part(theme::muted()),
                 _ => div().flex_shrink_0().child(text).into_any_element(),
             };
             parts.put(kind, Some(div().id(id).min_w_0().cursor_pointer().rounded(px(4.)).hover(|el| el.bg(theme::hover()))
@@ -374,7 +379,7 @@ impl Hangar {
             let button = choice_button(format!("row-editor-preset-{key}"), label.clone(), label, at == preset, 14., cx);
             match Preset::ALL.get(at).copied() {
                 Some(preset) => button.on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| { v.apply_preset(view, preset); Ok(None) }, cx))),
-                None => button.tooltip(tr("row_layout_own_hint")),
+                None => button.disabled(at != preset).tooltip(tr("row_layout_own_hint")),
             }
         }).collect::<Vec<_>>());
         let mut out = div().flex().flex_col()

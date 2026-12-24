@@ -10264,7 +10264,7 @@ impl Hangar {
         // No modo Conversas o filtro mora atrás da lupa; texto que ficou no campo o deixa à vista.
         let searchable = layout.show_filter();
         let search_open = self.sidebar.search_open || !query.trim().is_empty();
-        let filter = (if conversations { search_open } else { searchable }).then(|| div().flex_shrink_0().px(px(8.)).pb(px(4.))
+        let filter = (searchable && (!conversations || search_open)).then(|| div().flex_shrink_0().px(px(8.)).pb(px(4.))
             .child(Input::new(&self.sidebar.filter).small().cleanable(true).prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))
                 .aria_label(tr("sidebar_filter")).accessibility_id("sidebar-filter")));
         let chips_row = self.render_list_chips(&chips, chip.as_deref(), cx);
@@ -10280,7 +10280,7 @@ impl Hangar {
                 .child(self.render_health_icon(36., self.rail_progress().is_none_or(|p| p < 0.5), cx))
                 .child(div().flex_1().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("brand")))
                 .children(self.render_hangar_chip(hangar_live::Chip::Label, cx))
-                .when(conversations, |el| el.child(chrome::icon_button("sidebar-search", IconName::Search, tr("sidebar_filter"), cx).flex_shrink_0()
+                .when(conversations && searchable, |el| el.child(chrome::icon_button("sidebar-search", IconName::Search, tr("sidebar_filter"), cx).flex_shrink_0()
                     .selected(search_open).on_click(cx.listener(move |this, _, window, cx| this.toggle_list_search(!search_open, window, cx)))))
                 .when(conversations, |el| {
                     let button = Button::new("sidebar-new-chat-round").icon(Icon::new(IconName::SquarePen).size(px(16.)))
@@ -10816,7 +10816,7 @@ fn ring_seat(mark: AnyElement, side: f32) -> AnyElement {
 
 /// O Resumo como a lista o desenha.
 pub(crate) fn session_row_summary(text: String, color: Hsla, lines: usize) -> Div {
-    div().min_w_0().text_size(px(12.5)).line_height(px(18.)).text_color(color).map(|el| if lines == 2 { el.flex_1().line_clamp(2) } else { el.truncate() }).child(text)
+    div().min_w_0().text_size(px(12.5)).line_height(px(18.)).text_color(color).map(|el| if lines == 2 { el.flex_1().whitespace_normal().line_clamp(2) } else { el.truncate() }).child(text)
 }
 
 /// A segunda linha: a resposta com ◆, a pergunta ou o que está fazendo (em itálico enquanto trabalha).
