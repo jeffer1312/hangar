@@ -1972,8 +1972,9 @@ O intermediário roda em bash. Com `#!/bin/sh`, o dash do Ubuntu descartava as v
 que leem `CARGO_BIN_EXE_hangar-cano` ou `CARGO_BIN_EXE_hangar-fixture-mcp` não compilavam no Portão (run 51679478689).
 
 O Windows segue com o sccache direto: o Cargo não executa script de shell como wrapper, e o Portão não compila lá. Se o
-intermediário não executar ou perder variáveis, o script avisa e usa o sccache direto. A primeira execução da `main` depois do merge
-recompila tudo uma vez, e só depois dela o PR passa a acertar. A taxa no CI ainda não foi medida.
+intermediário não executar ou perder variáveis, o script avisa e usa o sccache direto. A primeira execução da
+`main` depois do merge recompila tudo uma vez, e só depois dela o PR passa a acertar. A taxa no CI ainda não foi
+medida.
 
 ## LTO leve no app nativo (22/12/2026)
 
