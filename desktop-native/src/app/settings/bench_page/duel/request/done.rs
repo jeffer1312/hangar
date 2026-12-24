@@ -99,8 +99,12 @@ impl Hangar {
                 cx.notify();
             }))
         });
-        let body = if done { self.request_answer_body(request, answer) } else { answer_missing(Some(crate::app::controls::capitalized(&reason(answer.reason.as_deref().unwrap_or_default())))).into_any_element() };
-        marked(answer_card(head).child(body).child(answer_foot().child(chat).children(keep)), winner(request).map(|first| first == ix)).into_any_element()
+        let won = winner(request).map(|first| first == ix);
+        // O resto do cartão apaga com o `opacity`, que o véu também recebe; a imagem parada já o segue sozinha.
+        let covered = won == Some(false) && answer.kind == Some(AnswerKind::Page) && self.pages.live();
+        let body = if done { div().relative().when(answer.kind != Some(AnswerKind::Page), |el| el.flex_1().flex().flex_col()).child(self.request_answer_body(request, answer))
+            .when(covered, |el| el.child(veil(0.38 / 0.62))).into_any_element() } else { answer_missing(Some(crate::app::controls::capitalized(&reason(answer.reason.as_deref().unwrap_or_default())))).into_any_element() };
+        marked(answer_card(head).child(body).child(answer_foot().child(chat).children(keep)), won).into_any_element()
     }
 
     pub(super) fn render_request_done(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

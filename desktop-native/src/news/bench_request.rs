@@ -57,7 +57,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         Step::Working => view::waiting_card(ix, &request.answers[ix], 0.),
         Step::Choosing | Step::Liked => view::marked(view::answer_card(div().child(view::letter_tile(letter))).child(body(ix))
             .child(view::answer_foot().child(view::like_button(letter, step == Step::Liked).tab_stop(false))), (step == Step::Liked).then_some(ix == 0)).into_any_element(),
-        Step::Named => view::marked(view::answer_card(view::made_head(harness, tr_shared(name, &[]), letter, Some(time))).child(body(ix)), Some(ix == 0)).into_any_element(),
+        Step::Named => view::marked(view::answer_card(view::made_head(harness, tr_shared(name, &[]), letter, Some(time))).child(body(ix).rounded_b(px(15.))), Some(ix == 0)).into_any_element(),
     }).collect();
     div().id("news-bench-request").relative().w(width).p(px(14.)).rounded(px(9.)).border_1()
         .border_color(theme::border().alpha(0.06)).bg(theme::inset())

@@ -13,7 +13,7 @@ pub(crate) use creating::waiting_card;
 pub(crate) use done::{made_head, marked};
 
 use super::*;
-use super::vote::letter_tile;
+use super::vote::{letter_tile, veil};
 use crate::api::bench_request::{Answer, AnswerKind, AnswerState, FileRef, MAX_CHARS, MAX_FILES, MIN_AGENTS, PickChoice, Picked, Request, RequestChoice, RequestStage, RequestSummary, Step};
 use gpui_kit::component::input::AnyInputState;
 use serde_json::Value;

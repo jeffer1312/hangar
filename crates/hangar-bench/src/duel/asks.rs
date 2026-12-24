@@ -126,7 +126,12 @@ fn written(text: &str, max_chars: usize) -> Result<(&str, String), String> {
     if text.chars().count() > max_chars {
         return Err(format!("o seu pedido passa de {max_chars} caracteres"));
     }
-    Ok((text, text.lines().next().unwrap_or_default().chars().take(OWN_BRIEF_CHARS).collect()))
+    let line = text.lines().next().unwrap_or_default().trim_end();
+    let brief = if line.chars().count() > OWN_BRIEF_CHARS {
+        let kept: String = line.chars().take(OWN_BRIEF_CHARS).collect();
+        format!("{}…", kept.trim_end())
+    } else { line.to_owned() };
+    Ok((text, brief))
 }
 
 fn own_ask(text: Option<&str>) -> Result<Ask, String> {
@@ -208,6 +213,8 @@ mod tests {
     fn a_free_request_says_what_came_with_it_and_its_copy_starts_from_the_project() {
         let plain = free("  Escreva um convite\npara a festa ", Free::default()).unwrap();
         assert_eq!((plain.title.as_str(), plain.prompt.as_str()), ("Escreva um convite", "Escreva um convite\npara a festa"));
+        let long = free(&"a".repeat(OWN_BRIEF_CHARS + 1), Free::default()).unwrap();
+        assert_eq!(long.title, format!("{}…", "a".repeat(OWN_BRIEF_CHARS)), "o corte aparece");
         let text = compose(&plain);
         assert!(!text.contains(PREAMBLE) && !text.contains(PROJECT_NOTE) && !text.contains(FILES_DIR), "{text}");
         assert_eq!((case_of(&plain).repo, case_of(&plain).commit), (String::new(), String::new()));
