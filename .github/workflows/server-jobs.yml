@@ -233,7 +233,7 @@ jobs:
     if: inputs.branch == 'main' || inputs.branch == 'beta' || github.event_name == 'workflow_dispatch'
     name: build (${{ matrix.os }}, ${{ matrix.platform }})
     # No Mac a rodada seguinte espera esta: um build travado seguraria a publicação pelas 6 h do padrão do GitHub.
-    timeout-minutes: 180
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 300 || 180 }}
     strategy:
       fail-fast: false
       matrix:
