@@ -1,7 +1,10 @@
 """Confere as decisões do CI pela interface que os workflows chamam."""
 
+import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -47,12 +50,74 @@ class WorkflowAreas(unittest.TestCase):
         self.assertEqual(selected.get("server"), "true")
         self.assertIn("hangar-server", selected.get("rust_packages", "").split())
 
-    def test_client_sources_run_the_telemetry_code_lists(self):
-        for path in ("mobile/src/net/diag.ts", "mobile/app/index.tsx", "packages/core/src/diag.ts", "desktop-native/src/main.rs"):
+    def test_client_sources_run_the_crates_that_read_them_without_the_server(self):
+        for path, expected in (
+            ("mobile/src/net/diag.ts", "hangar-telemetry"),
+            ("mobile/app/index.tsx", "hangar-telemetry"),
+            ("packages/core/src/diag.ts", "hangar-telemetry"),
+            ("desktop-native/src/main.rs", "hangar-telemetry"),
+            ("messages/pt.json", "hangar-core"),
+            ("messages/en.json", "hangar-core"),
+            ("packages/core/src/currentTool.fixtures.json", "hangar-api hangar-telemetry"),
+            ("packages/core/src/letteredQuestions.fixtures.json", "hangar-api hangar-telemetry"),
+            ("packages/core/src/childRequest.fixtures.json", "hangar-delegation hangar-telemetry"),
+            ("packages/core/src/scheduledTasks.ts", "hangar-session-open-fields hangar-telemetry"),
+            ("packages/core/src/workSummary.fixtures.json", "hangar-telemetry hangar-transcript"),
+        ):
             with self.subTest(path=path):
                 selected = areas(path)
                 self.assertEqual(selected.get("server"), "true")
-                self.assertIn("hangar-telemetry", selected.get("rust_packages", "").split())
+                self.assertEqual(selected.get("rust_packages"), expected)
+                self.assertEqual(selected.get("rust_server"), "false")
+
+    def test_client_file_read_by_a_server_test_runs_the_server(self):
+        for path in ("packages/core/src/share.ts", "packages/core/src/installCode.fixtures.json",
+                     "desktop-native/src/app/setup/report.rs"):
+            with self.subTest(path=path):
+                self.assertEqual(areas(path).get("rust_packages"), "hangar-server hangar-telemetry")
+
+    def test_client_file_that_no_crate_reads_runs_every_crate(self):
+        everything = areas("crates/Cargo.lock").get("rust_packages")
+        self.assertEqual(areas("messages/es.json").get("rust_packages"), everything)
+
+    def test_client_change_does_not_hide_the_dependents_of_a_changed_crate(self):
+        both = areas("mobile/src/net/diag.ts", "crates/hangar-telemetry/src/events.rs")
+        self.assertEqual(both.get("rust_packages"), areas("crates/hangar-telemetry/src/events.rs").get("rust_packages"))
+        self.assertEqual(both.get("rust_server"), "true")
+
+    def test_only_a_read_inside_test_code_leaves_the_dependents_out(self):
+        read = 'const FILE: &str = include_str!("../../../messages/pt.json");\n'
+        module = "mod tests {\n    " + read + "}\n"
+        for label, file, source, expected in (
+            ("produção", "src/lib.rs", read, "base user"),
+            ("módulo de teste", "src/lib.rs", "#[cfg(test)]\n" + module, "base"),
+            ("teste de integração", "tests/messages.rs", read, "base"),
+            ("produção depois do módulo de teste", "src/lib.rs", "#[cfg(test)]\nmod tests {\n}\n" + read, "base user"),
+            ("produção entre um item de teste e um módulo", "src/lib.rs",
+             "#[cfg(test)]\n#[allow(unused)]\nuse x;\n" + read + "#[allow(unused)]\nmod real {\n}\n", "base user"),
+            ("nos dois", "src/lib.rs", read + "#[cfg(test)]\n" + module, "base user"),
+            ("módulo que uma feature também liga", "src/lib.rs", '#[cfg(any(test, feature = "test-support"))]\n' + module, "base user"),
+            ("arquivo de teste em src", "src/tests.rs", read, "base user"),
+            ("nome montado", "tests/messages.rs", 'format!("../../messages/{locale}.json")', "base"),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "scripts").mkdir()
+                shutil.copy(SCRIPTS / "gate-areas.py", root / "scripts")
+                # Os três últimos são os que o RUN_DEPENDENTS nomeia.
+                members = ("base", "user", "hangar-server", "hangar-cano", "hangar-integrations")
+                manifests = {f"{name}/Cargo.toml": f'[package]\nname = "{name}"\n' for name in members}
+                manifests["Cargo.toml"] = f"[workspace]\nmembers = {json.dumps(members)}\n"
+                manifests["user/Cargo.toml"] += '[dependencies]\nbase = { path = "../base" }\n'
+                for name, text in {**manifests, f"base/{file}": source}.items():
+                    target = root / "crates" / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(text, encoding="utf-8")
+                output = subprocess.check_output(
+                    [sys.executable, "-I", root / "scripts" / "gate-areas.py", "--rust-packages"],
+                    input="messages/pt.json\n", text=True,
+                )
+                self.assertEqual(output.split(), expected.split())
 
     def test_search_fixtures_run_the_crate_that_also_reads_them(self):
         selected = areas("crates/hangar-server/tests/fixtures/search/index_lifecycle.json").get("rust_packages", "").split()
