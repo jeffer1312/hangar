@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { cotaDoModeloAgy, getCredentialsForServer, resumoCota, type Credencial, type Server } from '@hangar/core';
-import { Icon } from '../ui/Icon';
-import { superficie } from '../theme/superficie';
+import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { sessionCredential, type AccountSession } from './sessionAccountOptions';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -32,17 +31,17 @@ export function SessionAccountSummary({ server, session, label, onPress }: {
   const accountName = noBinding ? m.cliproxy_no_bound_account() : credential?.apelido || credential?.nome || label;
   const detail = state.loading ? m.comum_carregando() : state.error ? m.conta_erro_listar({ erro: state.error }) : quota || m.conta_cota_sem_leitura();
   const content = <>
-    <Icon name="CircleUser" size={22} color={theme.tokens.accent.base} />
+    <View style={styles.avatar}><ProviderGlyph provider={session.provider ?? 'claude'} size={23} inline /></View>
     <View style={styles.body}>
       <Text style={styles.name}>{accountName}</Text>
       {state.loading ? <ActivityIndicator size="small" color={theme.tokens.text.muted} />
         : <Text style={styles.quota}>{detail}</Text>}
     </View>
-    {onPress ? <Icon name="ChevronRight" size={18} color={theme.tokens.text.muted} /> : null}
+    {onPress ? <View style={styles.switch}><Text style={styles.switchText}>{m.mobile_account_switch_short()}</Text></View> : null}
   </>;
   return <View>
     {onPress ? <Pressable accessibilityRole="button" accessibilityLabel={m.accounts_switch_title()} accessibilityValue={{ text: `${accountName}, ${detail}` }} onPress={onPress}
-      style={({ pressed }) => [styles.row, { backgroundColor: superficie(theme, 0.4) }, pressed && styles.pressed]}>{content}</Pressable>
+      style={({ pressed }) => [styles.row, pressed && styles.pressed]}>{content}</Pressable>
       : <View style={styles.row}>{content}</View>}
     {state.error ? <Pressable accessibilityRole="button" accessibilityLabel={m.native_retry()} onPress={() => setRetry(n => n + 1)} style={styles.retry}>
       <Text style={styles.quota}>{m.native_retry()}</Text>
@@ -50,10 +49,13 @@ export function SessionAccountSummary({ server, session, label, onPress }: {
   </View>;
 }
 const styles = StyleSheet.create(theme => ({
-  row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.lg, padding: theme.base.space[3], minHeight: 44, marginHorizontal: theme.base.space[1], marginVertical: theme.base.space[1] },
-  body: { flex: 1, minWidth: 0, gap: theme.base.space[1] },
-  name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
-  quota: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
+  row: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
+  avatar: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.fillSubtle },
+  body: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
+  name: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  quota: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
+  switch: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[4], borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.fillSubtle },
+  switchText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   pressed: { opacity: 0.7 },
   retry: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[4] },
 }));

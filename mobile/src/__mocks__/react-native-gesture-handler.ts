@@ -11,3 +11,4 @@ export const BaseButton = ({ shouldActivateOnStart: _start, disallowInterruption
 const gesture = (): any => new Proxy({}, { get: (target, key, self) => key === 'then' ? undefined : () => self });
 export const Gesture = { Pan: gesture };
 export const GestureDetector = ({ children }: any) => children;
+export const GestureHandlerRootView = ({ children }: any) => React.createElement('div', null, children);

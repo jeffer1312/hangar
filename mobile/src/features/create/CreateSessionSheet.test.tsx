@@ -319,7 +319,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
     'codex_contexto_titulo codex_contexto_padrao codex_contexto_salvando comum_falha_aplicar config_server_tentar_de_novo home_new_conversation ' +
     'tags_apply_all tags_apply_ok tags_apply_offline tags_apply_old tags_apply_absent tags_apply_failed tags_apply_retry tags_saving tags_apply_needs_default ' +
     'native_create_provider_aria native_create_default_for_harness native_claude_provider_picker native_voice_models_refresh ' +
-    'mobile_picker_use_default mobile_picker_default_saved mobile_reasoning_extra ' +
+    'mobile_picker_use_default mobile_picker_default_saved mobile_reasoning_extra permission_account_default mobile_subagents ' +
     'criar_criar criar_agente comum_voltar comum_cancelar criar_escolher_pasta native_create_worktrees native_create_worktrees_merged native_create_worktree_session ' +
     'mobile_create_antigravity_account mobile_antigravity_default_account mobile_antigravity_signed_in mobile_antigravity_login_unknown ' +
     'mobile_antigravity_accounts_error mobile_antigravity_sign_in_first mobile_antigravity_signed_out mobile_antigravity_terms_create_hint erro_agy_ausente ' +
@@ -448,6 +448,17 @@ describe('CreateSessionSheet Codex', () => {
   const useFolderButton = (container: HTMLElement) => button(container, 'native_create_use_named') ?? button(container, 'native_create_use_folder');
   // Escolha de velocidade do painel: Normal, Fast e Ultra Fast.
   const speedRadio = (container: HTMLElement, label: string) => container.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${label}"]`);
+
+  // A barra anda uma parada por vez, como o leitor de tela a move.
+  const reasoning = (container: HTMLElement) => container.querySelector<HTMLElement>('[role="adjustable"][aria-label="native_new_chat_reasoning"]');
+  async function setReasoning(container: HTMLElement, label: string) {
+    for (const key of ['ArrowRight', 'ArrowLeft']) {
+      for (let i = 0; i < 8 && reasoning(container)!.getAttribute('aria-valuetext') !== label; i++) {
+        await act(async () => reasoning(container)!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+      }
+    }
+    expect(reasoning(container)!.getAttribute('aria-valuetext')).toBe(label);
+  }
 
   function type(container: HTMLElement, text: string) {
     const input = container.querySelector('textarea[aria-label="nova_conversa_placeholder"]') as HTMLTextAreaElement;
@@ -791,9 +802,10 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     try {
       expect(button(container, 'composer_session_settings')?.getAttribute('aria-valuetext')).toContain('Opus');
-      await openOptions(container);
-      await act(async () => button(container, 'bypassPermissions')!.click());
-      await act(async () => button(container, 'manual')!.click());
+      await openSettings(container);
+      expect(button(container, 'criar_permissao')!.getAttribute('aria-valuetext')).toBe('native_mode_bypassPermissions');
+      await act(async () => button(container, 'criar_permissao')!.click());
+      await act(async () => button(container, 'native_mode_manual')!.click());
       await send(container);
       expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ model: 'opus', effort: 'high', permission_mode: 'manual' }));
     } finally { act(() => root.unmount()); }
@@ -1156,7 +1168,7 @@ describe('CreateSessionSheet Codex', () => {
     try {
       await openSettings(container);
       await act(async () => button(container, 'Sol')!.click());
-      await act(async () => button(container, 'reasoning_level_high')!.click());
+      await setReasoning(container, 'reasoning_level_high');
       expect(button(container, 'composer_session_settings')!.getAttribute('aria-valuetext')).toContain('Sol, high');
       await appState('background');
       await appState('active');
@@ -1176,7 +1188,7 @@ describe('CreateSessionSheet Codex', () => {
     try {
       await openSettings(container);
       await act(async () => button(container, 'Opus')!.click());
-      await act(async () => button(container, 'reasoning_level_high')!.click());
+      await setReasoning(container, 'reasoning_level_high');
       await openOptions(container);
       await act(async () => {
         const field = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="comum_nome"]')!;
@@ -1695,7 +1707,7 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
-    await act(async () => button(container, 'reasoning_level_high')!.click());
+    await setReasoning(container, 'reasoning_level_high');
     await act(async () => speedRadio(container, 'native_ctl_fast')!.click());
     const codexReads = calls.models.mock.calls.filter((call) => call[1] === 'codex').length;
     await act(async () => configs.resolve([{ path: '/late-claude', label: 'Conta tardia', active: true }]));
@@ -1807,7 +1819,7 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => chip!.click());
     await act(async () => button(container, 'Codex')!.click());
     await act(async () => button(container, 'Sol')!.click());
-    await act(async () => button(container, 'reasoning_level_high')!.click());
+    await setReasoning(container, 'reasoning_level_high');
     const fast = speedRadio(container, 'native_ctl_fast');
     expect(fast).not.toBeNull();
     await act(async () => fast!.click());
@@ -1891,11 +1903,14 @@ describe('CreateSessionSheet Codex', () => {
       field.value = 'conversa-local';
       field.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await act(async () => button(container, 'criar_permissao_padrao')!.click());
-    await act(async () => button(container, 'bypassPermissions')!.click());
+    expect(button(container, 'criar_permissao')).toBeUndefined();
     await act(async () => button(container, 'criar_subagente_padrao')!.click());
     const subagents = container.querySelector<HTMLElement>('[data-testid="folder-panel"][aria-label="criar_subagente_padrao"]')!;
     await act(async () => button(subagents, 'Sonnet')!.click());
+    await openSettings(container);
+    await act(async () => button(container, 'criar_permissao')!.click());
+    expect(button(container, 'permission_account_default')!.getAttribute('aria-checked')).toBe('true');
+    await act(async () => button(container, 'native_mode_bypassPermissions')!.click());
     expect(calls.create).not.toHaveBeenCalled();
     expect(calls.mutate).not.toHaveBeenCalled();
     await send(container);
@@ -2018,21 +2033,44 @@ describe('CreateSessionSheet Codex', () => {
     } finally { await act(async () => root.unmount()); }
   });
 
-  it('o raciocínio mostra só os níveis, e tocar no marcado volta ao padrão', async () => {
+  it('a barra do raciocínio começa no padrão, e voltar a ele não manda nível', async () => {
     calls.models.mockResolvedValue({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }] });
     const { container, root } = await renderSheet(false, false);
     try {
       await openSettings(container);
-      const high = () => speedRadio(container, 'reasoning_level_high')!;
-      const levels = [...high().parentElement!.querySelectorAll('[role="radio"]')].map((it) => it.getAttribute('aria-label'));
-      expect(levels).not.toContain('criar_padrao');
-      expect(levels).toContain('mobile_reasoning_extra');
-      await act(async () => high().click());
-      expect(high().getAttribute('aria-checked')).toBe('true');
-      await act(async () => high().click());
-      expect(high().getAttribute('aria-checked')).toBe('false');
+      expect(reasoning(container)!.getAttribute('aria-valuetext')).toBe('criar_padrao');
+      await setReasoning(container, 'mobile_reasoning_extra');
+      await setReasoning(container, 'criar_padrao');
       await send(container);
       expect(calls.create.mock.calls[0][1].effort).toBeNull();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('Permissão abre na mesma folha, marca o modo escolhido e volta sozinha para a lista', async () => {
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      const panel = picker(container);
+      await act(async () => button(container, 'criar_permissao')!.click());
+      expect(container.querySelector('textarea[aria-label="model_picker_search"]')).toBeNull();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await act(async () => button(container, 'native_mode_plan')!.click());
+      expect(button(container, 'native_mode_plan')!.getAttribute('aria-checked')).toBe('true');
+      await act(async () => { vi.runOnlyPendingTimers(); });
+      expect(picker(container)).toBe(panel);
+      expect(container.querySelector('textarea[aria-label="model_picker_search"]')).not.toBeNull();
+      expect(button(container, 'criar_permissao')!.getAttribute('aria-valuetext')).toBe('native_mode_plan');
+      expect(calls.create).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); await act(async () => root.unmount()); }
+  });
+
+  it('agente que não abre com um modo escolhido não mostra Permissão', async () => {
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'Codex')!.click());
+      expect(button(container, 'criar_permissao')).toBeUndefined();
+      expect(button(container, 'criar_mais_opcoes')).toBeTruthy();
     } finally { await act(async () => root.unmount()); }
   });
 
@@ -2460,8 +2498,7 @@ describe('CreateSessionSheet Codex', () => {
     try {
       for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
       await openSettings(container);
-      await act(async () => button(container, 'criar_mais_opcoes')!.click());
-      expect(container.textContent).toContain('criar_padrao_modo:native_mode_bypassPermissions');
+      expect(button(container, 'criar_permissao')!.getAttribute('aria-valuetext')).toBe('criar_padrao_modo:native_mode_bypassPermissions');
       await send(container);
       expect(calls.create.mock.calls[0][1]).toEqual(expect.objectContaining({ provider: 'antigravity', permission_mode: null }));
     } finally { act(() => root.unmount()); }
@@ -2547,7 +2584,7 @@ describe('CreateSessionSheet Codex', () => {
     await pickAccount(container, 'Trabalho');
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
-    await act(async () => button(container, 'reasoning_level_high')!.click());
+    await setReasoning(container, 'reasoning_level_high');
     await closePanel(container, 'composer_session_settings');
     expect(button(container, 'native_new_chat_folder: child')).toBeTruthy();
     expect(button(container, 'composer_session_settings')!.getAttribute('aria-valuetext')).toBe('Sol, high');
@@ -3088,7 +3125,7 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet();
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
-    await act(async () => button(container, 'reasoning_level_high')!.click());
+    await setReasoning(container, 'reasoning_level_high');
     await send(container);
     expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ model: 'sol', effort: 'high', codex_account: 'work' }));
     calls.create.mockClear();

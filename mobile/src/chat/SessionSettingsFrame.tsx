@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
+import Animated, { Easing, FadeInDown, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 import { Icon, type IconName } from '../ui/Icon';
+import { SegmentedPill } from '../ui/SegmentedPill';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type SessionSettingsTab = 'model' | 'session' | 'usage';
@@ -20,13 +22,10 @@ export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, lock
 }) {
   return <View testID="session-settings-sheet" style={[styles.frame, { height }]}>
     <View style={styles.header}>
-      {tab ? <View style={styles.tabs}>
-        {([
+      {tab ? <View style={styles.grow}>
+        <SegmentedPill role="tab" tone="neutral" disabled={locked} onPick={(id) => onTab?.(id as SessionSettingsTab)} items={([
           ['model', m.composer_modelo()], ['session', m.native_usage_card_session()], ['usage', m.live_voice_action_usage_label()],
-        ] as const).map(([key, label]) => <Pressable key={key} onPress={() => onTab?.(key)} disabled={locked} accessibilityRole="tab"
-          accessibilityLabel={label} accessibilityState={{ selected: tab === key, disabled: locked }} hitSlop={{ top: 4, bottom: 4 }} style={[styles.tab, tab === key && styles.tabSelected]}>
-          <Text style={[styles.tabText, tab === key && styles.tabTextSelected]}>{label}</Text>
-        </Pressable>)}
+        ] as const).map(([id, label]) => ({ id, label, selected: tab === id }))} />
       </View> : <>
       {onBack ? <Pressable accessibilityRole="button" accessibilityLabel={m.comum_voltar()} onPress={onBack} style={({ pressed }) => [styles.headerAction, pressed && styles.pressed]}>
         <Icon name="ChevronLeft" size={20} />
@@ -44,11 +43,24 @@ export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, lock
   </View>;
 }
 
-export function SessionSettingsContent({ title, children }: { title?: string; children: ReactNode }) {
-  return <ScrollView contentContainerStyle={styles.content} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+/** `cards`: o conteúdo é uma pilha de `SettingsCard`. */
+export function SessionSettingsContent({ title, cards = false, children }: { title?: string; cards?: boolean; children: ReactNode }) {
+  return <ScrollView contentContainerStyle={[styles.content, cards && styles.cards]} nestedScrollEnabled keyboardShouldPersistTaps="handled">
     {title ? <Text style={styles.sectionTitle} accessibilityRole="header">{title}</Text> : null}
     {children}
   </ScrollView>;
+}
+
+const EASE = Easing.bezier(0.23, 1, 0.32, 1);
+
+/** Um assunto da aba. Os cartões sobem um atrás do outro ao abrir, na ordem de `order`. */
+export function SettingsCard({ title, order = 0, children }: { title?: string; order?: number; children: ReactNode }) {
+  const reduced = useReducedMotion();
+  return <Animated.View style={styles.card}
+    entering={reduced ? undefined : FadeInDown.duration(300).delay(order * 40).easing(EASE).withInitialValues({ transform: [{ translateY: 10 }] })}>
+    {title ? <Text style={styles.cardTitle} accessibilityRole="header">{title}</Text> : null}
+    {children}
+  </Animated.View>;
 }
 
 export function SessionSettingsLink({ label, value, disabled, icon, onPress }: {
@@ -71,13 +83,11 @@ const styles = StyleSheet.create(theme => ({
   title: { fontSize: theme.base.text.xl, lineHeight: 28, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   subtitle: { marginTop: theme.base.space[0.5], fontSize: theme.base.text.xxs, lineHeight: 16, color: theme.tokens.text.secondary },
   headerAction: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  tabs: { flex: 1, flexDirection: 'row', padding: theme.base.space[0.5], borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.fillSubtle },
-  tab: { flex: 1, minHeight: 36, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.sm },
-  tabSelected: { backgroundColor: theme.tokens.border.strong },
-  tabText: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
-  tabTextSelected: { color: theme.tokens.text.primary, fontWeight: theme.base.weight.semibold },
   body: { flex: 1, minHeight: 0 },
   content: { padding: theme.base.space[4], gap: theme.base.space[1] },
+  cards: { paddingTop: theme.base.space[1], paddingBottom: theme.base.space[6], gap: theme.base.space[3] },
+  card: { padding: theme.base.space[4], borderRadius: theme.base.radius.xl, borderCurve: 'continuous', backgroundColor: theme.tokens.fillSubtle },
+  cardTitle: { marginBottom: theme.base.space[3], fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   sectionTitle: { marginTop: theme.base.space[1], marginBottom: theme.base.space[2], fontSize: theme.base.text.xxs, lineHeight: 18, color: theme.tokens.text.secondary },
   row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], justifyContent: 'space-between' },
   rowLabel: { flex: 1, fontSize: theme.base.text.sm, color: theme.tokens.text.primary },

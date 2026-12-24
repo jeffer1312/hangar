@@ -22,7 +22,8 @@ import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { AccountGlyph } from '../sessions/SessionPlate';
 import type { AgentAccount, AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, PickerRow, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
 import { SessionSettingsControl, type FastView } from '../../chat/SessionSettings';
-import { permissionLabel } from '../pills/permissionLabel';
+import type { ModeTile } from '../../chat/ModeTiles';
+import { permissionHint, permissionIcon, permissionLabel, permissionRisky } from '../pills/permissionLabel';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { antigravityAccountLabel } from '../accounts/antigravity';
 import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
@@ -42,7 +43,7 @@ import { recentCwds, recentProjects, recentWorktreeCwds, samePath } from './fold
 import { loadErrorText } from './loadError';
 import { useCanceledLoadRetry } from './useCanceledLoadRetry';
 import { ProviderTrack } from './ProviderChoice';
-import { CreateModelPanel } from './CreateModelPanel';
+import { CreateModelPanel, type PermissionChoice } from './CreateModelPanel';
 import { DefaultCheck, DefaultProblems, SpreadDefaults, useDefaultChecks } from './DefaultChecks';
 import { BranchPicker } from './BranchPicker';
 import { CodexContextControl, useCodexContextControl } from './CodexContextControl';
@@ -1333,32 +1334,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       />
     </View>
   ) : null;
-  const permissionField = provider === 'claude' ? (
-    <View style={styles.field}>
-      <Text style={styles.label}>{m.criar_permissao()}</Text>
-      <PanelSelect
-        value={permissao}
-        options={[{ value: '', label: m.criar_permissao_padrao() }, ...CLAUDE_PERMISSION_MODES.map((n) => ({ value: n, label: n }))]}
-        onChange={choosePermission}
-      />
-    </View>
-  ) : provider === 'kimi' ? (
-    <View style={styles.field}>
-      <Text style={styles.label}>{m.criar_permissao()}</Text>
-      <PanelSelect value={permissao}
-        options={[{ value: '', label: m.criar_padrao() }, ...KIMI_OPEN_PERMISSION_MODES.map((n) => ({ value: n, label: permissionLabel(n, 'kimi') }))]}
-        onChange={choosePermission} />
-    </View>
-  ) : provider === 'antigravity' || provider === 'opencode' ? (
-    <View style={styles.field}>
-      <Text style={styles.label}>{m.criar_permissao()}</Text>
-      <PanelSelect
-        value={agyPermission}
-        options={[{ value: '', label: agyDefaultLabel }, ...agyModes.map((n) => ({ value: n, label: permissionLabel(n) }))]}
-        onChange={choosePermission}
-      />
-    </View>
-  ) : null;
+  const modeTile = (id: string): ModeTile => ({ id, label: permissionLabel(id, provider), icon: permissionIcon(id), hint: permissionHint(id, provider), risky: permissionRisky(id) });
+  const permissionChoice: PermissionChoice | null = provider === 'claude' ? { value: permissao, onPick: choosePermission,
+    modes: [{ id: '', label: m.permission_account_default(), icon: 'CircleUser', hint: m.permission_account_default_hint() }, ...CLAUDE_PERMISSION_MODES.map(modeTile)] }
+    : provider === 'kimi' ? { value: permissao, onPick: choosePermission, modes: [{ id: '', label: m.criar_padrao(), icon: 'CircleUser' }, ...KIMI_OPEN_PERMISSION_MODES.map(modeTile)] }
+    : provider === 'antigravity' || provider === 'opencode' ? { value: agyPermission, onPick: choosePermission,
+      modes: [{ id: '', label: agyDefaultLabel, icon: 'CircleUser' }, ...agyModes.map(modeTile)] } : null;
   const subagentField = provider === 'claude' && !engine && modelos.length > 0 && (
     <View style={styles.field}>
       <Text style={styles.label}>{m.criar_subagente()}</Text>
@@ -1406,7 +1387,6 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       {/* No aceite o nome é o do pedido e retomar não aceitaria o par: os dois ficam de fora. */}
       {layout !== 'pair' ? nameField : null}
       {codexContextField}
-      {permissionField}
       {subagentField}
       {layout !== 'pair' ? resumeField : null}
       {defaultChecksShown ? <SpreadDefaults control={defaultChecks} disabled={creating} /> : null}
@@ -1630,12 +1610,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         provider={provider} onProvider={chooseProvider} probe={providerProbe} disabled={creating}
         rows={pickerRows} accounts={(settingsOpen && otherAgents?.data?.agents) || NO_AGENTS} othersLoading={!!active && !active.invite && otherAgents?.data === undefined && !otherAgents?.error} onPick={pickModel} loading={modelsLoading} othersError={otherAgents?.error ? m.criar_modelos_erro() : null} onRetryOthers={() => { if (active) void ensureAgentModels(active, true); }}
         error={erroModelos || (missingModel && m.mobile_picker_model_missing({ model: missingModel }))}
-        modelLabel={modelo ? modelLabel : providerName(provider)} effort={settingsEffort} fast={settingsFast}
+        effort={settingsEffort} fast={settingsFast}
         onRefresh={provider === 'claude' ? () => { refreshCatalog.current = true; setModelsTry((n) => n + 1); } : undefined}
         engines={engineOptions.map(({ value, label, ...it }) => ({ ...it, id: value, label, selected: value === engine, disabled: creating }))} onEngine={chooseEngine}
         defaults={defaultChecksShown ? <DefaultCheck control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady} disabled={creating} /> : null}
         problems={defaultChecksShown ? <DefaultProblems control={defaultChecks} disabled={creating} /> : null}
-        extras={options} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />
+        permission={permissionChoice} extras={options} extrasNote={subagentField ? m.mobile_subagents() : undefined} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />
   );
 
   if (layout === 'pair') {

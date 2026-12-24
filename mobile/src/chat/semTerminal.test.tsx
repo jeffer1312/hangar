@@ -192,7 +192,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
     .concat(' composer_ditado_cru composer_ditado_versao composer_ditado_trocando native_dictation_draft_changed composer_voice_send_cancelled composer_voice_starting native_queue_discard_message')
     .concat(' sessao_nova nova_conversa_placeholder nova_conversa_sem_destino nova_conversa_opcoes nova_conversa_opcoes_fechar nova_conversa_destino_hint nova_conversa_config_hint nova_conversa_enviar criar_criando')
     .concat(' composer_mensagem_para comandos_titulo native_new_chat_title native_empty_chat_hint criar_mais_opcoes')
-    .concat(' uso_titulo uso_vazio uso_secao_cota uso_secao_conversa uso_secao_numeros uso_statusline uso_custo uso_tempo_sessao uso_linha_projeto uso_reset composer_modelo ctx_contexto stats_faixa_aria')
+    .concat(' uso_titulo uso_vazio uso_secao_cota uso_secao_conversa uso_secao_numeros uso_statusline uso_custo uso_tempo_sessao uso_linha_projeto uso_reset composer_modelo ctx_contexto stats_faixa_aria usage_room_calm')
     .concat(' ctx_compacts_auto ctx_compacts_at ctx_compacts_soon compact_limit_change compact_limit_close')
     // Telas do redesign (Nova conversa, folha de anexo, lista de tarefas, uso na inicial).
     .concat(' ask_perguntas chat_abrir_terminal_codex chat_carregando_historico chat_codex_buffering chat_historico_antigo chat_sem_historico_anterior chat_sem_thread_codex chat_sem_thread_codex_hint chat_sessao_encerrada chat_sse_recusado chat_sse_tentar composer_adicionar_ao_chat composer_adicionar_arquivos composer_camera composer_fotos composer_sem_acesso_camera comum_falha_envio_opcao comum_voltar criar_retomar ctx_anexos_da_sessao')
@@ -537,7 +537,6 @@ describe('ações e atualização da conversa na rota', () => {
         for (const label of ['native_mode_bypassPermissions', 'native_mode_bypassPermissions']) {
           await openFooter(container, label);
           expect(container.querySelectorAll('[data-testid="session-settings-sheet"]')).toHaveLength(1);
-          expect(panel(container)!.textContent).toContain('cota_conta_ativa');
           expect(panel(container)!.textContent).toContain('route-account');
           expect(panel(container)!.textContent).not.toContain('active-server');
           expect(panel(container)!.textContent).not.toContain('other-session');
@@ -580,7 +579,7 @@ describe('ações e atualização da conversa na rota', () => {
         expect(context).toBeDefined();
         await act(async () => context!.click());
         expect(button(panel(container)! as HTMLElement, 'live_voice_action_usage_label')?.getAttribute('aria-selected')).toBe('true');
-        expect(panel(container)!.textContent).toContain('uso_secao_conversa');
+        expect(panel(container)!.textContent).toContain('usage_room_calm');
         await act(async () => button(panel(container)! as HTMLElement, 'native_usage_card_session')!.click());
         expect(container.querySelector('textarea')?.value).toBe('rascunho preservado');
         await closePanel(container);

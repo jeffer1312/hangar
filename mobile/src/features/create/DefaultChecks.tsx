@@ -118,7 +118,7 @@ const failed = (line: Line) => line.status === 'offline' || line.status === 'fai
 export function DefaultCheck({ control, providerLabel, ready, disabled = false }: {
   control: Control; providerLabel: string; ready: boolean; disabled?: boolean;
 }) {
-  return <Check label={m.mobile_picker_use_default()} spoken={m.native_create_default_for_harness({ harness: providerLabel })} checked={control.checked}
+  return <Check centered label={m.mobile_picker_use_default()} spoken={m.native_create_default_for_harness({ harness: providerLabel })} checked={control.checked}
     busy={control.saving} disabled={disabled || control.saving || !ready} onPress={() => void control.toggle()} />;
 }
 
@@ -163,13 +163,13 @@ function SpreadLines({ control, lines, disabled }: { control: Control; lines: Li
   })}</>;
 }
 
-function Check({ label, spoken = label, checked, disabled, busy = false, onPress }: {
-  label: string; spoken?: string; checked: boolean; disabled: boolean; busy?: boolean; onPress: () => void;
+function Check({ label, spoken = label, checked, disabled, busy = false, centered = false, onPress }: {
+  label: string; centered?: boolean; spoken?: string; checked: boolean; disabled: boolean; busy?: boolean; onPress: () => void;
 }) {
   const { theme } = useUnistyles();
   return <Pressable accessibilityRole="checkbox" accessibilityLabel={spoken} accessibilityState={{ checked, disabled, busy }}
     disabled={disabled} onPress={() => { haptic.selection(); onPress(); }}
-    style={({ pressed }) => [styles.check, pressed && { backgroundColor: theme.tokens.fillSubtle }, disabled && styles.off]}>
+    style={({ pressed }) => [styles.check, centered && styles.centered, pressed && { backgroundColor: theme.tokens.fillSubtle }, disabled && styles.off]}>
     <View style={[styles.box, checked ? { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base }
       : { borderColor: theme.tokens.border.default }]}>
       {checked ? <Icon name="Check" size={13} color={theme.ink.onAccent} /> : null}
@@ -181,7 +181,8 @@ function Check({ label, spoken = label, checked, disabled, busy = false, onPress
 const styles = StyleSheet.create((theme) => ({
   root: { gap: theme.base.space[0.5], paddingVertical: theme.base.space[1] },
   check: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.sm },
-  box: { width: 20, height: 20, borderRadius: theme.base.radius.xs, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  centered: { justifyContent: 'center' },
+  box: { width: 21, height: 21, borderRadius: theme.base.radius.sm, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   label: { flexShrink: 1, minWidth: 0, fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   off: { opacity: 0.5 },
   line: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
