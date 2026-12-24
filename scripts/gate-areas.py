@@ -111,6 +111,9 @@ RUN_DEPENDENTS = {
     "hangar-integrations": ("hangar-server",),
 }
 
+# Fixtures que os testes de outro crate também leem: a pasta e o crate que a lê além do dono.
+SHARED_FIXTURES = {"crates/hangar-server/tests/fixtures/search/": "hangar-search"}
+
 
 def rust_members() -> dict[Path, str]:
     """Pasta de cada crate do workspace → nome do pacote."""
@@ -167,6 +170,7 @@ def rust_packages(files: list[str] | None) -> list[str]:
         if not found:
             return sorted(members.values())
         changed |= found
+    changed |= {CRATES / reader for folder, reader in SHARED_FIXTURES.items() if touches(files, (folder,))}
     tested: set[Path] = set()
     clients = [f for f in files if touches([f], CLIENT_READS)]
     citations = client_citations(members) if clients else []

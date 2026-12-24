@@ -1034,7 +1034,7 @@ impl Tools {
             "accounts" => match args(name, raw) { Ok(a) => self.accounts(headers, a).await, Err(e) => Err(e) },
             "account_order" => match args(name, raw) { Ok(a) => self.account_order(headers, a).await, Err(e) => Err(e) },
             "memory_search" | "memory_read" | "memory_save" | "memory_forget" =>
-                crate::memory::tool(self.st.clone(), headers, name, raw).await.map(dict),
+                crate::memory::tool(self.st.memory_state(), headers, name, raw).await.map(dict),
             "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
             "session_read" => match args(name, raw) { Ok(a) => super::fleet::session_read(self, headers, a).await, Err(e) => Err(e) },
             "remote_read" => match args(name, raw) { Ok(a) => super::remote_fs::remote_read(self, headers, a).await, Err(e) => Err(e) },
@@ -1310,7 +1310,7 @@ impl Tools {
         let (me, voice) = self.caller(headers).await?;
         if voice { return Err(whatsapp::DRAFT_NEEDS_SESSION.into()); }
         self.whatsapp_unshared(&me).await?;
-        let cwd = whatsapp::draft_cwd(&exec::agent(&self.st, &me).await?)?;
+        let cwd = whatsapp::draft_cwd(&exec::agent(&self.st.vault_service(), &me).await?)?;
         let body = a.body(format!("{}::{me}", self.vault_origin()), cwd);
         // Assinada antes de criar: a resposta do dono que chegar antes de a espera começar ainda a acorda.
         let wa = self.st.whatsapp.get().cloned();
@@ -2903,7 +2903,7 @@ impl Tools {
 
     /// Para a tool que espera o dono: sessão sem o prazo longo cairia antes da resposta.
     async fn vault_agent(&self, name: &str) -> Result<exec::Agent, String> {
-        let agent = exec::agent(&self.st, name).await?;
+        let agent = exec::agent(&self.st.vault_service(), name).await?;
         if agent.lacks_deadline { return Err(exec::NO_DEADLINE.into()); }
         Ok(agent)
     }
@@ -2915,7 +2915,7 @@ impl Tools {
         let deadline = tokio::time::Instant::now() + exec::BUDGET;
         let (name, key) = self.vault_caller(headers).await?;
         self.vault_agent(&name).await?;
-        let owner = exec::Owner::of(&self.st)?;
+        let owner = exec::Owner::of(self.st.vault_service())?;
         let req = AskReq { origin_server: self.vault_origin(), session_key: key, session: name, label: a.label, reason: a.reason,
             placeholder: a.placeholder };
         let id = owner.start_ask(req).await?;
@@ -2930,7 +2930,7 @@ impl Tools {
 
     async fn vault_list(&self, headers: &HeaderMap) -> Outcome {
         self.caller(headers).await?;
-        let entries = exec::Owner::of(&self.st)?.entries().await?;
+        let entries = exec::Owner::of(self.st.vault_service())?.entries().await?;
         let rows: Vec<Value> = entries.iter().map(|e| {
             let mut row = json!({"name": e.name, "policy": e.policy});
             if let Some(username) = &e.username { row["username"] = json!(username); }
@@ -2956,7 +2956,7 @@ impl Tools {
         let agent = self.vault_agent(&name).await?;
         let cwd = agent.cwd.clone().ok_or("erro_cofre_sem_pasta: a pasta de trabalho da sessão é desconhecida")?;
         let env = agent.env.ok_or(exec::NO_ENV)?;
-        let owner = exec::Owner::of(&self.st)?;
+        let owner = exec::Owner::of(self.st.vault_service())?;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key, session: name, entry: a.entry, kind: UseKind::Exec,
             reason: a.reason, target: a.command.clone() };
         let value = exec::secret(&owner, req, deadline).await?;
@@ -2972,11 +2972,11 @@ impl Tools {
         let (name, key) = self.vault_caller(headers).await?;
         self.vault_agent(&name).await?;
         let dir = files::base().ok_or("erro_cofre_sem_pasta_privada: o servidor não tem XDG_RUNTIME_DIR (Linux) nem LOCALAPPDATA (Windows)")?;
-        let owner = exec::Owner::of(&self.st)?;
+        let owner = exec::Owner::of(self.st.vault_service())?;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key.clone(), session: name.clone(), entry: a.entry,
             kind: UseKind::File, reason: a.reason, target: "arquivo".into() };
         let value = exec::secret(&owner, req, deadline).await?;
-        files::sweep_live(&self.st).await;
+        files::sweep_live(&self.st.vault_service()).await;
         // Tarefa própria: quem desiste da chamada não tira o prazo de um arquivo já gravado.
         let written = tokio::spawn(async move {
             let (path, value) = tokio::task::spawn_blocking(move || files::write(&dir, &key, &name, value.as_bytes()).map(|p| (p, value))).await
@@ -3017,7 +3017,7 @@ impl Tools {
         };
         if !exec::ref_ok(&a.target) { return Err("erro_cofre_argumento_invalido: `ref` é a ref @eN de um snapshot".into()); }
         let (name, key) = self.vault_caller(headers).await?;
-        let owner = exec::Owner::of(&self.st)?;
+        let owner = exec::Owner::of(self.st.vault_service())?;
         let home = self.home();
         let long_enough = async { if password { self.vault_agent(&name).await.map(drop) } else { Ok(()) } };
         let ((), (host, remote), entries) = tokio::try_join!(long_enough, self.fill_host(&home, &name), owner.entries())?;

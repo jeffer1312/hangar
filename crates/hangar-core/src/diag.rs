@@ -14,6 +14,16 @@ pub fn coded(
     response
 }
 
+/// Resposta JSON de erro com o código que o diário reconhece, quando há um.
+pub fn coded_json(status: u16, code: Option<&'static str>, body: serde_json::Value) -> axum::response::Response {
+    let status = axum::http::StatusCode::from_u16(status).unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let response = crate::http::json_response(status, body);
+    match code {
+        Some(code) => coded(response, code),
+        None => response,
+    }
+}
+
 /// O código conserva o formato do diário (`[A-Za-z0-9_:]{1,64}`).
 fn wire_code(code: &str) -> String {
     let code: String = code

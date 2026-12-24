@@ -30,22 +30,7 @@ pub fn runtime_key(lifecycle: Option<&str>) -> Option<&str> {
     hangar_api::session::runtime_key(lifecycle)
 }
 
-/// `Path.resolve(strict=False)`: segue o link no que existe e junta o resto como está.
-pub fn resolve_lenient(path: &Path) -> PathBuf {
-    let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
-    // O link é seguido antes do `..`, como no `resolve`; só o pedaço que não existe é lexical.
-    for base in abs.ancestors() {
-        if let Ok(real) = std::fs::canonicalize(base) {
-            let real = without_verbatim(real);
-            return match abs.strip_prefix(base) {
-                Ok(rest) if !rest.as_os_str().is_empty() => normpath(&real.join(rest)),
-                _ => real,
-            };
-        }
-    }
-    normpath(&abs)
-}
-
+pub use hangar_archive_resume::resolve_lenient;
 pub(crate) use hangar_core::fs::without_verbatim;
 
 /// Nome do sidecar de vínculo (mantém o ponto, ao contrário do da sessão).

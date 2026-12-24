@@ -495,6 +495,8 @@ pub const WARN_MODULES: &[&str] = &[
     "workspace", "workspace_http", "workspace_routes", "worktree_context", "worktree_fetch", "worktree_policy",
     "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org", "webhooks",
     "assistant", "agent_call", "agy_mic", "webrtc", "zap", "zap_update",
+    // Recursos em crate próprio e a ligação deles com o servidor.
+    "assistant_service", "integrations_host", "integrations_service", "memory_host", "memory_service", "search_host", "vault_host",
 ];
 
 /// Rotas que os apps chamam e que não têm nome próprio em `FEATURE_ROUTES`/`CLIENT_READS`: o modelo (`{}` é um

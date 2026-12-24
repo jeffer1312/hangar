@@ -658,9 +658,13 @@ fn known_warn(code: &str) -> Option<&'static str> { hangar_telemetry::events::WA
 
 /// O módulo de topo do servidor (`hangar_server::plugin::routes` → `plugin`) ou o crate sem o prefixo.
 fn warn_module(target: &str) -> Code {
-    let module = target.strip_prefix("hangar_server::").map_or_else(
+    // O crate da memória também leva o Sonho e as chaves: vale o módulo de dentro.
+    let module = target.strip_prefix("hangar_server::").or_else(|| target.strip_prefix("hangar_memory_service::")).map_or_else(
         || target.split("::").next().unwrap_or(target).strip_prefix("hangar_").unwrap_or(target),
         |rest| rest.split("::").next().unwrap_or(rest));
+    // Recurso que saiu do servidor (`memory_service`, `vault_host`) continua contado com o nome de antes.
+    let module = module.strip_suffix("_service").or_else(|| module.strip_suffix("_host")).filter(|resource|
+        hangar_telemetry::events::WARN_MODULES.contains(resource)).unwrap_or(module);
     Code::known(module, hangar_telemetry::events::WARN_MODULES)
 }
 
@@ -862,6 +866,10 @@ mod tests {
         assert_eq!(warn_module("hangar_server::plugin::routes").as_str(), "plugin");
         assert_eq!(warn_module("hangar_server").as_str(), "server");
         assert_eq!(warn_module("hangar_session_open_policy::resolve").as_str(), "session_open_policy");
+        assert_eq!(warn_module("hangar_memory_service::memory::recall").as_str(), "memory");
+        assert_eq!(warn_module("hangar_memory_service::dream::round").as_str(), "dream");
+        assert_eq!(warn_module("hangar_server::vault_host").as_str(), "vault");
+        assert_eq!(warn_module("hangar_server::browser_host").as_str(), "browser_host");
         assert_eq!(warn_module("tokio::runtime").as_str(), "other");
         assert_eq!(known_warn("open_quota_no_room"), Some("open_quota_no_room"));
         assert_eq!(known_warn("texto livre de um erro"), None);

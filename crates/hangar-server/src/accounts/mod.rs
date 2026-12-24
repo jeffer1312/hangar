@@ -24,7 +24,7 @@ pub mod order_routes;
 pub mod preparation;
 pub mod quotas;
 pub mod claude_refresh;
-pub mod refresh_guard;
+pub use hangar_claude_p::refresh_guard;
 pub(crate) mod release;
 pub use catalog::AccountService;
 pub mod locks;

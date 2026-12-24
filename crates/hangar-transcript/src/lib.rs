@@ -12,6 +12,10 @@ pub use agents::{parse_pi_object, parse_kimi_object, PiStream};
 pub use antigravity::voice as agy_voice;
 pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, is_force_cancellation as agy_is_force_cancellation, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
 pub mod history;
+pub mod images;
+pub mod location;
+pub mod peek;
+pub mod plain;
 pub mod current_tool;
 pub mod effort;
 pub mod turn_facts;
@@ -36,6 +40,7 @@ pub use claude::{hook_failure_reason, is_cli_note, is_command_meta, strip_meta_b
 pub use code_mode::ReplLinks;
 pub use history::{agy_seed_start, turn_seed_start};
 pub use codex::is_context_wrapper;
+pub use location::session_key;
 
 /// O histórico transferido já validou ramo e fronteira; não passa pelo filtro temporal do stream.
 pub fn parse_claude_object(object: &serde_json::Map<String, Value>) -> Vec<ChatEvent> {

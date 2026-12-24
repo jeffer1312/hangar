@@ -1033,7 +1033,7 @@ impl Handler {
                     let card = proposed.as_ref().ok().and_then(|result| result.structured_content.as_ref())
                         .and_then(|reply| reply["card_id"].as_str()).map(str::to_owned);
                     match card {
-                        Some(card) => super::zap::watch_hold(&self.st, bridge.clone(), message.seq, card),
+                        Some(card) => super::zap::watch_hold(&super::shared(&self.st), bridge.clone(), message.seq, card),
                         None => bridge.release(message.seq, "a resposta não virou cartão").await,
                     }
                 }
@@ -1083,7 +1083,7 @@ impl Handler {
         if name == "session_read"
             && let Some(target) = raw.get("alvo").and_then(Value::as_str)
             && let Ok(target) = super::suggest::session_target(&self.st, target).await
-            && let Ok(reply) = super::followup::asking(&self.st, &target).await
+            && let Ok(reply) = super::followup::asking(&super::shared(&self.st), &target).await
         {
             seen = Some((target, reply));
         }
@@ -1154,7 +1154,7 @@ impl Handler {
                 let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
                 // O resultado da ação direta traz dado do dono (a sessão aberta, a tarefa), e até o erro dela.
                 round.mark_owner_data_read();
-                let order = super::followup::Order::before(&self.st, name, &raw, false).await;
+                let order = super::followup::Order::before(&super::shared(&self.st), name, &raw, false).await;
                 let result = self.run_hangar(name, raw).await;
                 let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
                 let mut value = result.structured_content.clone().or_else(|| serde_json::from_str(&text).ok());
@@ -1227,7 +1227,7 @@ impl Handler {
                     result.content.push(ContentBlock::text(warning));
                 }
                 if done {
-                    order.done(&self.st, value.as_ref().and_then(|answer| answer["target"].as_str()), recorded.journal, None).await;
+                    order.done(&super::shared(&self.st), value.as_ref().and_then(|answer| answer["target"].as_str()), recorded.journal, None).await;
                 }
                 return Ok(result);
             }
@@ -1288,7 +1288,7 @@ impl Handler {
         if followed.event() != FollowUpEvent::Finished {
             return Err(REASON_FOLLOWUP_EVENT);
         }
-        let base = super::followup::still_finished(&self.st, &followed.follow).await.ok_or(REASON_FOLLOWUP_MOVED)?;
+        let base = super::followup::still_finished(&super::shared(&self.st), &followed.follow).await.ok_or(REASON_FOLLOWUP_MOVED)?;
         // Depois da conferência, que espera a lista: uma leitura em paralelo também vale.
         if round.cards_only() {
             return Err(REASON_CARDS_ONLY);
@@ -1429,7 +1429,7 @@ impl Handler {
 
     /// A escrita na integração que o dono mandou fazer: sai sem cartão, pela mesma admissão do Aprovar.
     async fn send_direct(&self, round: &ActiveRound, config: IntegrationConfig, tool: DiscoveredTool, arguments: JsonObject) -> Result<CallToolResult, String> {
-        let logo = super::http::logo_of(&config);
+        let logo = super::service::steps::logo_of(&config);
         let call = RoundCall {
             tool: "integration_send".to_owned(),
             arguments: json!({"app": config.name, "integration": config.id, "tool": tool.name, "arguments": arguments}),
@@ -1649,7 +1649,7 @@ impl Handler {
         if round.has_whatsapp()
             && let Some(Card { id, body: CardBody::Action { .. }, .. }) = &message.card
         {
-            super::zap::ask_owner_later(&self.st, id);
+            super::zap::ask_owner_later(&super::shared(&self.st), id);
         }
         Ok(message)
     }
@@ -1672,7 +1672,7 @@ impl Handler {
     async fn check_ask(&self, round: &ActiveRound, ask: &mut PendingAsk) -> Result<(), String> {
         use super::followup::NotAsking;
         ask.session = super::suggest::session_target(&self.st, &ask.session).await?;
-        ask.reply = super::followup::asking(&self.st, &ask.session).await.map_err(|why| {
+        ask.reply = super::followup::asking(&super::shared(&self.st), &ask.session).await.map_err(|why| {
             let why = match why {
                 NotAsking::Gone => "a sessão não existe",
                 NotAsking::Bench => "ela é da bancada, e um recado mudaria o que se mede",

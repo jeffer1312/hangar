@@ -36,7 +36,7 @@ use hangar_server::assistant::zap::{
     TEXT_MAX, WithZap, ZapBridge, forward_post, typing_delay, AROUND_REPLY_TIMEOUT,
 };
 use hangar_server::claude_p::Output;
-use hangar_server::dream::cli::Failure;
+use hangar_server::assistant::engine::Failure;
 use hangar_server::routes::AppState;
 use hangar_zap::{Backoff, ChatMessage, Endpoint, ListenerOptions, Pause, ZapClient};
 use serde_json::{Value, json};

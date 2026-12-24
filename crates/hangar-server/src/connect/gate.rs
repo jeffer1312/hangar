@@ -13,6 +13,7 @@ use futures_util::StreamExt;
 use serde_json::json;
 use tokio::net::TcpListener;
 
+pub use super::devices::DeviceCaller;
 use super::devices::DeviceId;
 use crate::auth::{self, COOKIE, COOKIE_HOST};
 use crate::devices::CONNECT_PEER;
@@ -39,12 +40,6 @@ pub async fn rewrite_peer(mut req: Request) -> Request {
     let peer: IpAddr = CONNECT_PEER.parse().expect("CONNECT_PEER é um endereço");
     req.extensions_mut().insert(ConnectInfo(SocketAddr::new(peer, 0)));
     req
-}
-
-/// Pedido de aparelho, depois da troca: as rotas que distinguem do dono de verdade leem esta extensão.
-#[derive(Clone)]
-pub struct DeviceCaller {
-    pub id: DeviceId,
 }
 
 /// Em todo listener do dono, troca a credencial de aparelho pela senha dentro do processo. Na entrada

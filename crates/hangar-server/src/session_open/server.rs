@@ -773,12 +773,7 @@ pub(crate) fn exit_warnings(errs: &[Value]) -> Vec<String> {
 }
 
 pub(crate) fn reply(error: &OpenError) -> Response {
-    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let response = crate::session_write::json_response(status, error.body());
-    match error.code {
-        Some(code) => crate::diag::coded(response, code),
-        None => response,
-    }
+    crate::diag::coded_json(error.status, error.code, error.body())
 }
 
 /// A criadora como ela é lida aqui (`None`: não achada), para a abertura noutra máquina, onde ela não existe.
@@ -1064,10 +1059,10 @@ async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut bo
     if guest.is_some() { (body.config_dir, body.codex_account) = (None, None); }
     let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
     let copy = if let OpenCaller::Guest { root, .. } = &caller {
-        let (worker, root, p, s) = (st.clone(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
+        let (machine, root, p, s) = (st.archive_machine(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
         let provider = super::AgentProvider::parse(&body.provider)
             .ok_or_else(|| OpenError::new(400, "erro_provider_invalido", "provider invalido"))?;
-        let copy = tokio::task::spawn_blocking(move || crate::archive_list::guest_copy(&worker, &root, &p, &s, provider)).await
+        let copy = tokio::task::spawn_blocking(move || crate::archive_list::guest_copy(&machine, &root, &p, &s, provider)).await
             .unwrap_or_else(|_| Err(OpenError::unfinished("a conferência da conversa não terminou")))?;
         if copy.is_none() { return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found")); }
         copy

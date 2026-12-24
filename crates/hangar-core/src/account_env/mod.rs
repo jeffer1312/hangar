@@ -180,6 +180,20 @@ pub fn known_default_claude_json(home: &Path, config_dir: Option<&str>) -> Optio
     (!marked).then(|| dir.join(".claude.json"))
 }
 
+/// A pasta de configuração de um agente nesta conta do sistema; nome fora da lista vale a do Pi.
+pub fn directory(env: &AccountEnvironment, target: &str) -> PathBuf {
+    match target {
+        "codex" => env.codex_default.clone(),
+        "kimi" => env
+            .base
+            .get("KIMI_CODE_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env.home.join(".kimi-code")),
+        _ => env.home.join(".pi/agent"),
+    }
+}
+
 /// O `.claude.json` que as sessões da conta padrão abertas por este processo leem: a variável vai a elas
 /// mesmo quando é a pasta de uma conta do Hangar (`config_dir_to_export`). É o critério do servidor; o
 /// comando de terminal usa `known_default_claude_json`.

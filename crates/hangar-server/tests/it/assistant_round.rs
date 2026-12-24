@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use hangar_api::assistant::{EngineProvider, EngineSlot, Message, MessageKind, Round, RoundCall, RoundStatus, RoundStep, RoundStepApp, RoundTrigger};
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
 use hangar_server::claude_p::Output;
-use hangar_server::dream::cli::Failure;
+use hangar_server::assistant::engine::Failure;
 use hangar_server::routes::AppState;
 use serde_json::{Value, json};
 

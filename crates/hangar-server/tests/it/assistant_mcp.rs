@@ -14,7 +14,7 @@ use hangar_integrations::{
 };
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
 use hangar_server::claude_p::Output;
-use hangar_server::dream::cli::Failure;
+use hangar_server::assistant::engine::Failure;
 use hangar_server::integrations::IntegrationsService;
 use hangar_server::routes::{AppState, router};
 use rmcp::model::{

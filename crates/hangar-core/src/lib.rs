@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 pub mod account_env;
+pub mod agent_headers;
 pub mod auth;
 pub mod clock;
 pub mod config;

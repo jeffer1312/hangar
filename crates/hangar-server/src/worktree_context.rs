@@ -132,7 +132,7 @@ fn collect(st: &AppState, rows: &[hangar_api::session::SessionRow], now: f64) ->
     }).collect::<Vec<_>>();
     let roots = roots(st)?;
     let bases = project_bases(st)?;
-    let folders = crate::archive_list::worktree_activities(st, &bases, now);
+    let folders = crate::archive_list::worktree_activities(&st.archive_machine(), &bases, now);
     let cwds = sessions.iter().filter_map(|session| session.cwd.clone())
         .chain(folders.iter().filter(|(_, mtime)| *mtime >= now - RECENT_SECS).map(|(cwd, _)| cwd.clone()))
         .filter(|cwd| !cwd.is_empty() && roots.iter().any(|root| hangar_workspace::real(Path::new(cwd)).starts_with(root)))

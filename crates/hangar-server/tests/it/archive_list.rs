@@ -128,7 +128,7 @@ impl Harness {
         let diary = reports.clone();
         let search = hangar_server::search::Index::new(&dir.path().join("idx"), accounts,
             Arc::new(move |code, detail| diary.lock().unwrap().push((code, detail))), Default::default())
-            .with_agents(state.accounts.env.clone());
+            .with_agents(hangar_server::search_host::agents(&state.accounts.env));
         if mode == Mode::Index { search.update().unwrap(); }
         state.search = search.clone();
         let list = Arc::new(live_list(dir.path(), &home));
