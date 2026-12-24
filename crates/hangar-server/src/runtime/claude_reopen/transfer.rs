@@ -2345,7 +2345,7 @@ impl RuntimeRegistry {
             store.write_runtime(&record.id, &private)?;
             return Ok(None);
         }
-        let header = crate::session_open::baton::collect_dossier_header(
+        let header = crate::runtime::claude_reopen::dossier::collect_dossier_header(
             &current.spec.cwd,
             current.spec.provider.name(),
             &source.to_string_lossy(),
@@ -2391,7 +2391,7 @@ impl RuntimeRegistry {
             &current.sid, &current.spec.cwd, &source_life_for_current(current), codex_home, None, true)? else { return Ok(None) };
         let path = store.base().join(format!("{}.origin.jsonl", record.id));
         super::super::queue::atomic_write(&path, &normalized).map_err(|_| error("session_transfer_source_unreadable"))?;
-        let header = crate::session_open::baton::collect_dossier_header(&current.spec.cwd, current.spec.provider.name(), &source.to_string_lossy());
+        let header = crate::runtime::claude_reopen::dossier::collect_dossier_header(&current.spec.cwd, current.spec.provider.name(), &source.to_string_lossy());
         let context = hangar_conversation_transfer::portable_dossier_snapshot(&path, &header, hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET);
         // O registro da volta não aponta para o recorte: ele não fica na pasta.
         if let Err(e) = std::fs::remove_file(&path) { tracing::warn!(transfer=%record.id,kind=?e.kind(),"recorte da volta ao Claude não foi apagado"); }
@@ -3146,7 +3146,7 @@ esac
             "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"docs/superpowers/plans/2026-12-02-plano.md\"}}]}}\n",
         )
         .unwrap();
-        let header = crate::session_open::baton::collect_dossier_header(
+        let header = crate::runtime::claude_reopen::dossier::collect_dossier_header(
             &dir.path().to_string_lossy(),
             "claude",
             &transcript.to_string_lossy(),

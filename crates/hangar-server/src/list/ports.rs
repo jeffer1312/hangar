@@ -54,7 +54,7 @@ static DIAL_FIRST: LazyLock<Mutex<DialMap>> = LazyLock::new(Mutex::default);
 static UNREACHED_LAST: LazyLock<Mutex<BTreeSet<u16>>> = LazyLock::new(Mutex::default);
 
 /// Tiques da lista sem rodada nova antes de o mapa do túnel deixar de valer.
-const DIAL_STALE: Duration = Duration::from_millis(4 * super::hub::TICK.as_millis() as u64);
+const DIAL_STALE: Duration = Duration::from_millis(4 * super::bridge::TICK.as_millis() as u64);
 
 /// O mapa do túnel e a hora da rodada que o gravou: mapa sem rodada recente não vale.
 #[derive(Default)]
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn the_tunnel_map_stops_counting_when_no_round_refreshes_it() {
-        let (t0, tick, ip): (Instant, Duration, IpAddr) = (Instant::now(), super::super::hub::TICK, "::1".parse().unwrap());
+        let (t0, tick, ip): (Instant, Duration, IpAddr) = (Instant::now(), super::super::bridge::TICK, "::1".parse().unwrap());
         let mut map = DialMap::default();
         assert_eq!(map.get(3000, t0), None);
         assert_eq!(map.set(HashMap::from([(3000, ip)]), t0), 0);

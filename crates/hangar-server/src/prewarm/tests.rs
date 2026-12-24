@@ -62,7 +62,7 @@ impl Launcher for Fake {
     fn spawn<'a>(&'a self, planned: &'a Planned, _sidecar_dir: &'a Path) -> BoxFuture<'a, Result<Spawned, OpenError>> {
         Box::pin(async move {
             let guard = match &self.host {
-                Some(host) => super::prepare(host, &planned.spec).await?,
+                Some(host) => super::launcher::prepare(host, &planned.spec).await?,
                 None => None,
             };
             self.spawns.lock().unwrap().push((planned.spec.key.clone(), planned.session_id.clone()));

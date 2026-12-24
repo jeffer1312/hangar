@@ -6,6 +6,7 @@
 //! código. O modo vem do spec e do que o Rust observou da sessão, nunca de uma leitura do rodapé feita na
 //! hora: sem modo conhecido, recusa.
 pub(crate) mod transfer;
+pub mod dossier;
 mod machine_move;
 
 use super::gateway::RuntimeRegistry;

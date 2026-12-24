@@ -65,8 +65,8 @@ impl OpenHost for LocalHost {
     fn server_projects(&self) -> PathBuf {
         crate::accounts::environment::AccountEnvironment::from_map(self.env.clone()).claude_base.join("projects")
     }
-    /// A `backend/` da cópia do Hangar (`cli::backend_dir`).
-    fn backend_dir(&self) -> Option<PathBuf> { super::cli::backend_dir() }
+    /// A `backend/` da cópia do Hangar (`install_root::backend_dir`).
+    fn backend_dir(&self) -> Option<PathBuf> { hangar_core::install_root::backend_dir() }
     fn run(&self, argv: Vec<String>, timeout: Duration) -> BoxFuture<'_, MuxOutput> {
         Box::pin(hangar_terminal_launch::run_program(&self.env, argv, timeout))
     }

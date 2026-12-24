@@ -226,6 +226,36 @@ fn persistent_executable(executable: &Path, home: Option<&Path>) -> PathBuf {
     executable.to_owned()
 }
 
+/// A `backend/` da raiz da instalação (`root`): o `~/.hangar/current` do pacote, ou a
+/// cópia acima do binário (checkout), ou a que o servidor anotou ao subir (binário em `~/.hangar/bin`).
+pub fn backend_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
+    backend_dir_for_home(&home)
+}
+
+/// Resolve a instalação com o ambiente do serviço, inclusive nas execuções isoladas.
+pub fn backend_dir_for_home(home: &Path) -> Option<PathBuf> {
+    Some(root(home)?.join("backend")).filter(|dir| crate::paths::is_backend(dir))
+}
+
+/// A `backend/` do servidor em execução, pela pasta onde ele roda: a da raiz da versão (onde o
+/// lançador o põe) ou a própria `backend/` de um lançamento antigo; fora de uma cópia do Hangar, a
+/// pasta mesma, como antes. Serve para achar o `.env`/`peers.json` da máquina ainda não migrada e,
+/// pela pai, a raiz da cópia.
+pub fn server_backend() -> Option<PathBuf> {
+    Some(backend_for(&std::env::current_dir().ok()?))
+}
+
+/// A `server_backend` para uma pasta de trabalho dada.
+pub fn backend_for(cwd: &Path) -> PathBuf {
+    crate::paths::backend_of(cwd).unwrap_or_else(|| cwd.to_path_buf())
+}
+
+/// A raiz da cópia do Hangar do servidor em execução (a pai da `server_backend`).
+pub fn server_root() -> Option<PathBuf> {
+    server_backend().and_then(|backend| backend.parent().map(Path::to_path_buf))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{checkout_from, current, persistent_executable, python_exe};
