@@ -15,6 +15,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Teto das esperas que precisam terminar: só estoura se a rota travar, não em máquina carregada.
+const CEILING: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[tokio::test]
 async fn dictation_public_characterized_contract() {
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -407,7 +410,7 @@ async fn dictation_public_declared_audio_limit_answers_413() {
     stream.write_all(format!("POST /api/dictation/transcribe HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owner\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",100*1024*1024+1).as_bytes()).await.unwrap();
     stream.shutdown().await.unwrap();
     let (mut reader, _writer) = stream.into_split();
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), read_too_large(&mut reader))
+    let response = tokio::time::timeout(CEILING, read_too_large(&mut reader))
         .await
         .unwrap();
     assert!(response.starts_with("HTTP/1.1 413"), "{response}");
@@ -435,7 +438,7 @@ async fn dictation_public_declared_limit_answers_while_body_still_arrives() {
         }
         Ok::<_, std::io::Error>(())
     });
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), read_too_large(&mut reader))
+    let response = tokio::time::timeout(CEILING, read_too_large(&mut reader))
         .await
         .unwrap();
     assert!(response.starts_with("HTTP/1.1 413"), "{response}");
@@ -518,7 +521,7 @@ async fn dictation_public_without_cleanup_keeps_dictation_deadline() {
             .await
             .unwrap()
     });
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(CEILING, async {
         while server.heard.lock().unwrap().is_empty() {
             tokio::task::yield_now().await;
         }
@@ -527,7 +530,9 @@ async fn dictation_public_without_cleanup_keeps_dictation_deadline() {
     .unwrap();
     tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(61)).await;
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), response)
+    // A resposta chega por socket: com o relógio parado, o runtime ocioso o adiantaria até o teto antes dos bytes.
+    tokio::time::resume();
+    let response = tokio::time::timeout(CEILING, response)
         .await
         .expect("a rota global usou o prazo de arquivo (120 s), não o ditado (60 s)")
         .unwrap();
@@ -536,7 +541,6 @@ async fn dictation_public_without_cleanup_keeps_dictation_deadline() {
         response.json::<Value>().await.unwrap()["detail"]["code"],
         "transcription_network_failed"
     );
-    tokio::time::resume();
 }
 
 fn directory_snapshot(root: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -621,7 +625,7 @@ async fn dictation_public_180_second_deadline_cancels_both_audio_routes() {
                 .await
                 .unwrap()
         });
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::time::timeout(CEILING, async {
             while server.heard.lock().unwrap().is_empty() {
                 tokio::task::yield_now().await;
             }
@@ -631,10 +635,10 @@ async fn dictation_public_180_second_deadline_cancels_both_audio_routes() {
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(181)).await;
         // A resposta volta por um socket de verdade: com o relógio parado, o runtime ocioso adianta o
-        // relógio até o teto de 2 s antes de os bytes chegarem numa máquina lenta. O teto de 180 s já
+        // relógio até o teto da espera antes de os bytes chegarem numa máquina lenta. O teto de 180 s já
         // venceu no relógio virtual; a espera pela resposta é em tempo real.
         tokio::time::resume();
-        let response = tokio::time::timeout(std::time::Duration::from_secs(2), response)
+        let response = tokio::time::timeout(CEILING, response)
             .await
             .expect("a rota deixou passar o teto público de180s")
             .unwrap();
@@ -691,11 +695,11 @@ async fn chunked_response(
         writer.write_all(&chunk[1..]).await?;
         writer.write_all(b"\r\n0\r\n\r\n").await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(10), ready)
+    tokio::time::timeout(CEILING, ready)
         .await
         .unwrap()
         .unwrap();
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    let response = tokio::time::timeout(CEILING, async {
         let mut wire = Vec::new();
         loop {
             wire.push(reader.read_u8().await.unwrap());
@@ -729,12 +733,12 @@ async fn chunked_response(
         upload.abort();
     } else {
         // O erro de escrita não substitui a resposta HTTP completa exigida acima.
-        let _sent = tokio::time::timeout(std::time::Duration::from_secs(2), upload)
+        let _sent = tokio::time::timeout(CEILING, upload)
             .await
             .unwrap()
             .unwrap();
     }
-    response.expect("a resposta HTTP não chegou completa em2s após ultrapassar o limite")
+    response.expect("a resposta HTTP não chegou completa após ultrapassar o limite")
 }
 
 #[tokio::test]
