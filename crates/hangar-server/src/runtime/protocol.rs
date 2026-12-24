@@ -30,6 +30,11 @@ pub fn turn_marker(view: &Value) -> Option<Value> {
     None
 }
 
+/// Texto completo do último bloco que acabou; `count` sobe a cada bloco e diz ao feed que há um novo. Dois fins na
+/// mesma rodada do feed: só o último sai ao vivo, e o outro vem da conversa gravada.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EndedBlock { pub count: u64, pub text: std::sync::Arc<str> }
+
 /// Último valor da sessão sem terminal para o hub dela (`RuntimeRegistry::live`): a prévia sai
 /// só por aqui, fora do `events`, e o feed do hub a publica coalescida.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,6 +45,10 @@ pub struct LiveState {
     /// Sem valor conserva os sinalizadores dos atores anteriores; o texto permanece em `preview`.
     pub preview_flags: Option<(bool, bool, bool)>,
     pub thinking: String,
+    /// Último bloco terminado da prévia e do pensamento. O canal só guarda o valor mais novo: sem isto o vazio do fim
+    /// sobrescreve o texto completo antes de o feed o ler.
+    pub preview_ended: EndedBlock,
+    pub thinking_ended: EndedBlock,
     pub tool: String,
     /// Codex: objeto JSON `{item: rabo da saída}` dos comandos rodando.
     pub output: String,

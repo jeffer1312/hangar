@@ -477,6 +477,23 @@ fn first_150ms_last_and_clear() {
     assert_eq!(texts,vec![json!("Olá "),json!("Olá mundo"),json!("")]);
 }
 
+/// A mensagem chega logo depois do primeiro pedaço, antes do envio seguinte: o fim leva o texto inteiro do bloco.
+#[test]
+fn block_end_carries_the_whole_text() {
+    let mut engine = engine(json!({"name":"session","initialized":true}));
+    let mut publications = Vec::new();
+    for delta in [json!({"type":"thinking_delta","thinking":"Vou "}),json!({"type":"thinking_delta","thinking":"ver"}),
+        json!({"type":"text_delta","text":"Sim, est"}),json!({"type":"text_delta","text":"á pronto."})] {
+        publications.extend(line(&mut engine,json!({"type":"stream_event","event":{"type":"content_block_delta","delta":delta}}),10.0));
+    }
+    publications.extend(line(&mut engine,json!({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Vou ver"},
+        {"type":"text","text":"Sim, está pronto."}]}}),10.01));
+    let ended = |channel:&str| publications.iter().filter_map(|e|match e {
+        Effect::Publish { channel:c,data } if c == channel && data["text"] == "" => Some(data["ended"].clone()),_=>None }).collect::<Vec<_>>();
+    assert_eq!(ended("preview"),vec![json!("Sim, está pronto.")]);
+    assert_eq!(ended("thinking"),vec![json!("Vou ver")]);
+}
+
 #[test]
 fn unknown_control_is_neutral() {
     let mut engine = engine(json!({"name":"session"}));

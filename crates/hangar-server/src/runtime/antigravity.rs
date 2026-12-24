@@ -2,7 +2,7 @@
 //! O `acp::Session` do crate só decodifica o que o agente manda (atualizações e pedidos); os pedidos do
 //! cliente e as respostas são daqui, com id próprio por geração, para a resposta de uma vida nunca casar com a outra.
 //! A resposta do `session/prompt` só chega no fim do turno: a mensagem se resolve pela escrita, e o turno pela resposta.
-use super::LiveBuffer;
+use super::{LiveBuffer, ended_payload};
 use super::protocol::*;
 use crate::interactions::{ExpectedInteraction,InteractionBinding,InteractionError,InteractionKind,InteractionStore,native_target,runtime_error};
 use crate::session_open::PermissionMode;
@@ -507,6 +507,15 @@ impl Engine {
 
     fn publish(&self,channel:&str,text:String,effects:&mut Vec<Effect>) {
         effects.push(Effect::Publish { channel:channel.into(),data:json!({"session":self.state.session,"text":text,"md":true,"full":true,"vivo":true}) });
+    }
+
+    fn publish_end(&self,channel:&str,ended:String,effects:&mut Vec<Effect>) {
+        effects.push(Effect::Publish { channel:channel.into(),data:ended_payload(&self.state.session,ended) });
+    }
+
+    fn finish_live_text(&mut self,effects:&mut Vec<Effect>) {
+        if let Some(text) = self.preview.finish() { self.publish_end("preview",text,effects); }
+        if let Some(text) = self.thinking.finish() { self.publish_end("thinking",text,effects); }
     }
 
     fn clear_live_text(&mut self,effects:&mut Vec<Effect>) {
@@ -1115,21 +1124,21 @@ impl Engine {
                         if !piece.trim().is_empty() {
                             self.turn_failure = None;
                             // O agy não grava o pensamento no transcript: ele termina quando a resposta começa.
-                            if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
+                            if let Some(text) = self.thinking.finish() { self.publish_end("thinking",text,effects); }
                         }
                         if let Some(text) = self.preview.append(&piece,now) { self.publish("preview",text,effects); }
                     }
                     acp::Event::TurnFailed(detail) => self.turn_failure = Some((detail,self.clock.epoch_s)),
                     acp::Event::ThoughtDelta(piece) => {
                         // Um novo pensamento encerra qualquer bloco de texto anterior dentro do mesmo turno.
-                        if !piece.trim().is_empty() && let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
+                        if !piece.trim().is_empty() && let Some(text) = self.preview.finish() { self.publish_end("preview",text,effects); }
                         if let Some(text) = self.thinking.append(&piece,now) { self.publish("thinking",text,effects); }
                     }
                     acp::Event::ToolStarted { id,title,name,input,kind } => {
                         self.turn_failure = None;
                         self.open_tools.insert(id,outlives_prompt(kind.as_deref(),title.as_deref(),input.as_ref()));
                         // Texto depois de uma ferramenta é outra mensagem; o definitivo vem do transcript.
-                        self.clear_live_text(effects);
+                        self.finish_live_text(effects);
                         // Sem nome, só o título, que pode trazer o argumento: a linha da lista fica sem a ferramenta.
                         self.current_tool = None;
                         let (tool_name,input) = match name {
@@ -1170,7 +1179,7 @@ impl Engine {
                         self.token_usage = json!({"used":used,"size":size});
                         // Toda resposta do agy termina num `usage_update`, também a que começou sem prompt:
                         // fecha o bloco em voo para a próxima resposta no mesmo turno não concatenar com esta.
-                        self.clear_live_text(effects);
+                        self.finish_live_text(effects);
                         if !self.in_progress && self.reply_open { self.reply_open = false; self.arm_settle(now); }
                         effects.push(Effect::StateChanged);
                     }
