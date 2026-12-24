@@ -1787,10 +1787,13 @@ A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; n
   saída, cache lido, cache escrito). O total é exato, a divisão é estimada.
 - **Conversa duplicada (`fork`) copia as respostas com valor e tudo**, com id novo terminado em `_<posição>`. Elas não contam na
   cópia, como nas estatísticas do próprio OpenCode.
-- **Espelho gravado antes disto** não tem `cost` e não é refeito: conta pelos tokens. Conversa que nunca abriu no Hangar não tem
+- **Espelho gravado antes disto** não tem `cost` e não é refeito: as respostas contam pelos tokens, e as
+  compactações antigas não contam. Conversa que nunca abriu no Hangar não tem
   espelho e não conta; a que foi aberta fora e depois retomada nele entra inteira, porque o espelho traz o histórico.
 - **Ficam de fora** os gastos que o OpenCode soma na conversa sem mensagem: o título gerado e a compactação que falhou. Por isso
   a tela pode mostrar um pouco menos que a linha da sessão.
+- **Grátis se reconhece pela tarifa zero** que o servidor manda em `rates`, por nome de modelo. Um modelo grátis no `opencode` cujo
+  nome tem preço na tabela leva a tarifa da tabela, e o custo zero dele aparece como traço.
 
 ## Hooks da memória do Codex no PowerShell (23/12/2026)
 

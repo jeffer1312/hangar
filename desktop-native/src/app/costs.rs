@@ -1428,8 +1428,9 @@ impl Hangar {
                 n => web_with("uso_n_de_m", &[("n", n.to_string()), ("m", options.len().to_string())]),
             };
             let items: Vec<(String, String, String, bool)> = options.iter().map(|b| {
-                let hint = if dim == Dim::Model && b.cost == 0. && !report.rates.iter().any(|r| r.model == b.key) {
-                    web(if is_free(&b.key) { "custos_gratis" } else { "custos_sem_tarifa" })
+                let free = dim == Dim::Model && b.cost == 0. && report.free(&b.key);
+                let hint = if free { web("custos_gratis") } else if dim == Dim::Model && b.cost == 0. && !report.rates.iter().any(|r| r.model == b.key) {
+                    web("custos_sem_tarifa")
                 } else if b.unknown() { "—".into() } else { money(b.cost, rate) };
                 (b.key.clone(), Self::name_of(report, dim, &b.key), hint, selected.contains(&b.key))
             }).collect();
