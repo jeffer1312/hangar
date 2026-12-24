@@ -237,9 +237,9 @@ test('sessão morta não oferece interface de mods guardada no menu', () => {
   const root = createRoot(container);
   roots.push(root);
   act(() => root.render(createElement(MoreSheet, { open: true, onClose: () => {}, serverId: 'srv2', name: 'sess' })));
-  expect(labeled(container, m.mods_celular_mostrar_paineis({ n: '2' }))).not.toBeNull();
+  expect(labeled(container, m.chat_menu_mods())).not.toBeNull();
   act(() => chatStore('srv2', 'sess').use.setState({ stateEvent: { session: 'sess', state: 'dead' } }));
-  expect(labeled(container, m.mods_celular_mostrar_paineis({ n: '2' }))).toBeNull();
+  expect(labeled(container, m.chat_menu_mods())).toBeNull();
 });
 
 test('campo que perde edição preserva o texto local e avisa sem enviar mudanças pendentes', async () => {
