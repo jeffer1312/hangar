@@ -3927,7 +3927,7 @@ impl LiveOut {
                 _=>(&mut state.tool,None),
             };
             *slot = text;
-            if let (Some(block),Some(ended)) = (block,ended) { block.count += 1; block.text = ended.into(); }
+            if let (Some(block),Some(ended)) = (block,ended) { *block = super::protocol::EndedBlock::new(ended); }
         });
         true
     }

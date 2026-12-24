@@ -307,6 +307,8 @@ impl RuntimeFeed {
             if cause.is_some() { return unproven("state_feed_binding_unavailable", cause, "o estado não prova a vida desta conversa"); }
         }
         let preview_flags = value.as_ref().and_then(|live| live.as_ref()).and_then(|live| live.preview_flags).unwrap_or((true, true, true));
+        // Só a vista comprovada do ator traz blocos terminados: rodada que mostra parada ou erro não publica texto.
+        let mut ended = None;
         let (mut state, texts) = match &value {
             None => return unproven("runtime_absent", None, "o servidor não tem o runtime ligado"),
             // Sessão parada (não aberta no Rust, encerrada, ou abrindo): `idle`, como o Python. Abertura
@@ -348,6 +350,7 @@ impl RuntimeFeed {
                         state.problema_detalhe = Some(actor_problem(code, message));
                     }
                 }
+                ended = Some((live.preview_ended.clone(), live.thinking_ended.clone()));
                 (state, [live.preview.clone(), live.thinking.clone(), live.tool.clone(), live.output.clone()])
             }
         };
@@ -365,7 +368,6 @@ impl RuntimeFeed {
         let [preview, thinking, tool, output] = texts;
         // A prévia daqui é o texto exato do bloco, não a tela pintada: o começo da resposta gravada é ela
         // mesma lida antes do commit, em qualquer tamanho.
-        let (preview_ended, thinking_ended) = value.as_ref().and_then(|live| live.as_ref()).map(|live| (live.preview_ended.clone(), live.thinking_ended.clone())).unwrap_or_default();
         let preview = if other {
             if !hub.committed_known() || matches!(state.state.as_str(), "idle" | "dead") { String::new() } else { preview }
         } else { uncommitted(&hub, preview) };
@@ -388,19 +390,21 @@ impl RuntimeFeed {
         let session = self.name.clone();
         let preview_event = |text: String| serde_json::to_string(&PreviewEvent { session: session.clone(), text, md, full, vivo }).unwrap_or_default();
         let thinking_event = |text: &str| serde_json::json!({"text": text}).to_string();
-        let counts = (preview_ended.count, thinking_ended.count);
-        let seen = self.sent.ended.unwrap_or(counts);
-        if counts.0 != seen.0 {
-            let text = uncommitted(&hub, preview_ended.text.to_string());
-            if !text.is_empty() && !self.emit_ended(&hub, &source, runtime_binding.as_ref(), "preview", [preview_event(text), preview_event(String::new())], |s| &mut s.preview).await {
+        if let Some((preview_ended, thinking_ended)) = ended {
+            let counts = (preview_ended.count, thinking_ended.count);
+            let seen = self.sent.ended.unwrap_or(counts);
+            if counts.0 != seen.0 {
+                let text = uncommitted(&hub, preview_ended.text.to_string());
+                if !text.is_empty() && !self.emit_ended(&hub, &source, runtime_binding.as_ref(), "preview", [preview_event(text), preview_event(String::new())], |s| &mut s.preview).await {
+                    return hub.generation().is_some();
+                }
+            }
+            if counts.1 != seen.1 && !thinking_ended.text.is_empty()
+                && !self.emit_ended(&hub, &source, runtime_binding.as_ref(), "pensamento", [&*thinking_ended.text, ""].map(thinking_event), |s| &mut s.thinking).await {
                 return hub.generation().is_some();
             }
+            self.sent.ended = Some(counts);
         }
-        if counts.1 != seen.1 && !thinking_ended.text.is_empty()
-            && !self.emit_ended(&hub, &source, runtime_binding.as_ref(), "pensamento", [&*thinking_ended.text, ""].map(thinking_event), |s| &mut s.thinking).await {
-            return hub.generation().is_some();
-        }
-        self.sent.ended = Some(counts);
         let preview = preview_event(preview);
         let sent = self.emit(&hub, &source, runtime_binding.as_ref(), "preview", preview, |s| &mut s.preview).await
             && self.emit(&hub, &source, runtime_binding.as_ref(), "pensamento", thinking_event(&thinking), |s| &mut s.thinking).await

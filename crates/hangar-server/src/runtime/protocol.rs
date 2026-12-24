@@ -30,10 +30,18 @@ pub fn turn_marker(view: &Value) -> Option<Value> {
     None
 }
 
-/// Texto completo do último bloco que acabou; `count` sobe a cada bloco e diz ao feed que há um novo. Dois fins na
+/// Texto completo do último bloco que acabou; `count` é único no processo (0: nenhum bloco) e diz ao feed
+/// que há um novo, também quando o ator da conversa reabre. Dois fins na
 /// mesma rodada do feed: só o último sai ao vivo, e o outro vem da conversa gravada.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EndedBlock { pub count: u64, pub text: std::sync::Arc<str> }
+
+impl EndedBlock {
+    pub fn new(text: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self { count: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), text: text.into() }
+    }
+}
 
 /// Último valor da sessão sem terminal para o hub dela (`RuntimeRegistry::live`): a prévia sai
 /// só por aqui, fora do `events`, e o feed do hub a publica coalescida.

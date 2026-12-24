@@ -2908,7 +2908,7 @@ impl Engine {
                 self.in_progress = false; self.turn_id = None; self.state_revision += 1; self.compacting = false; self.turn_known = true;
                 self.lost_requests.clear();
                 self.first_response_start = None;
-                self.state.codex_buffering = false; self.response_started = false; self.clear_preview(effects);
+                self.state.codex_buffering = false; self.response_started = false; self.finish_live_text(effects);
                 self.flush_hook_streaks(None,effects); self.hook_trust_settled = false;
                 // Só os pedidos desta conversa: o subagente segue com o dele, como no Python.
                 let ended:Vec<RequestId> = self.server_requests.iter().filter(|(_,request)|request["params"]["threadId"].as_str().is_none_or(|thread|thread == self.thread_id))
