@@ -1,5 +1,6 @@
 //! Diagnóstico utilizável com o servidor parado; as sondas não dependem do Python.
 use super::{Service, network};
+use crate::harness_setup::{commands, health};
 use serde_json::{Value, json};
 use std::{
     io::IsTerminal,
@@ -313,7 +314,15 @@ pub async fn collect(service: &Service) -> Value {
     let has_ts = find_binary("tailscale").is_some();
     let logged_in = claude_login().await;
     let reach = network::reach(service).await;
-    let mut facts = json!({"port_open":port_open,"latency":latency,"restarts":restarts(service).await,"mux":find_binary("tmux").is_some(),"claude":find_binary("claude").is_some(),"others":(crate::harness_setup::commands::NAMES.into_iter().map(crate::harness_setup::commands::program).filter(|n|*n!="claude"&&find_binary(n).is_some()).collect::<Vec<_>>()),"logged_in":logged_in,"tailscale":if has_ts{"instalado"}else{"ausente"},"tailscale_login":if ts["Self"]["DNSName"].as_str().is_some_and(|s|!s.is_empty()){"logado"}else{"deslogado"},"lan":reach["enderecos"].as_array().into_iter().flatten().any(|v|v["tipo"]=="rede_local"&&v["estado"]=="ok")});
+    let mut others: Vec<&str> = commands::NAMES.into_iter().map(commands::program)
+        .filter(|name| *name != "claude" && find_binary(name).is_some()).collect();
+    // A versão 1 do OpenCode está no PATH, mas não abre sessão aqui.
+    if let Some(program) = find_binary("opencode") {
+        let version = output(&program.to_string_lossy(), &["--version"], 10).await
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+        if health::opencode_version(&version)["ok"] != true { others.retain(|name| *name != "opencode"); }
+    }
+    let mut facts = json!({"port_open":port_open,"latency":latency,"restarts":restarts(service).await,"mux":find_binary("tmux").is_some(),"claude":find_binary("claude").is_some(),"others":others,"logged_in":logged_in,"tailscale":if has_ts{"instalado"}else{"ausente"},"tailscale_login":if ts["Self"]["DNSName"].as_str().is_some_and(|s|!s.is_empty()){"logado"}else{"deslogado"},"lan":reach["enderecos"].as_array().into_iter().flatten().any(|v|v["tipo"]=="rede_local"&&v["estado"]=="ok")});
     if cfg!(windows) {
         let script = format!(
             "$p=Get-NetTCPConnection -State Listen -LocalPort {} -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess; if($p){{(Get-Process -Id $p).PriorityClass.ToString()}}",

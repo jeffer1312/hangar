@@ -788,8 +788,9 @@ O Hangar não lê o login do Google, não consulta cota e não troca de conta so
 ### OpenCode
 
 O Hangar usa o OpenCode 2; a versão 1 não serve. Se ele não está no computador, **Configurações → Agentes** tem o botão
-**Instalar**, que roda `npm install -g @opencode/cli`. A versão 2 converte as conversas da 1 na primeira vez que abre:
-para guardar as antigas, copie antes a pasta `~/.local/share/opencode`. O Hangar não atualiza o OpenCode sozinho.
+**Instalar**, que roda `npm install -g @opencode/cli`. A versão 2 converte as conversas da 1, então o Hangar guarda antes uma
+cópia dos dados em `~/.local/share/opencode-hangar-backup`. Com a versão 1 instalada, remova-a primeiro
+(`npm uninstall -g opencode-ai`, se veio do npm) e recarregue a tela. O Hangar não atualiza o OpenCode sozinho.
 
 Com ele instalado, escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o modelo e o esforço. Sem modelo, vale o
 padrão do próprio OpenCode. Os provedores e as chaves continuam os que você configurou nele.

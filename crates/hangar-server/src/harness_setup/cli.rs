@@ -95,6 +95,16 @@ fn install(args: &[String]) -> ExitCode {
             return ExitCode::from(3);
         }
     };
+    if cli == "opencode" {
+        match super::opencode_data::back_up(&AccountEnvironment::capture()) {
+            Ok(Some(copy)) => println!("dados do OpenCode guardados em {}", copy.display()),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("{cli}: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     println!("$ {}", super::commands::display(&argv));
     match std::process::Command::new(&full[0])
         .args(&full[1..])

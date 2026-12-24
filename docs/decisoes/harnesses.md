@@ -157,7 +157,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 
 - **OpenCode é uma conversa no serviço local dele, e o terminal é mais um cliente dela.** Só o OpenCode 2
   (`service::MIN_VERSION`): a linha 1 não tem a API. A versão nova converte o banco da antiga: o Hangar só o instala
-  pelo botão da tela Agentes, cuja confirmação avisa disso, e nunca o atualiza. Ele não tem wrapper, e o card conta
+  a pedido (tela Agentes ou `harness-setup install`), depois de copiar os dados (`opencode_data.rs`), e nunca o atualiza. Ele não tem wrapper, e o card conta
   só o programa, não a pasta de dados, que pode ser a da linha 1. O crate `hangar-opencode` acha o serviço pelo
   arquivo que ele publica (só da própria pessoa, só loopback, pid conferido), fala HTTP e escuta um fluxo de eventos para todas as sessões
   (`events::Hub`); o ator (`runtime/opencode.rs`, `runtime/opencode_link.rs`) é o mesmo com o pane aberto ou fechado,

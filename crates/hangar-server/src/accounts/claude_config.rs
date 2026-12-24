@@ -778,7 +778,7 @@ fn copy2(from: &Path, to: &Path, meta: &fs::Metadata) -> Result<()> {
 }
 
 /// `copytree(symlinks=True)`: links ficam links, sem seguir; a pasta recebe datas e modo por último.
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir(to).at(to)?;
     for entry in fs::read_dir(from).at(from)? {
         let source = entry.at(from)?.path();

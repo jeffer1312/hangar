@@ -1,5 +1,5 @@
 //! Uma instalação por vez; a consulta recebe um retrato completo de cada publicação.
-use super::{commands, health, service::Service};
+use super::{commands, health, opencode_data, service::Service};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -218,13 +218,15 @@ impl Installer {
         cli: &str,
         argv: Vec<String>,
     ) -> Result<(), String> {
-        let code = self
-            .run(
-                generation,
-                &service,
-                commands::resolve(argv, &service.accounts.env)?,
-            )
-            .await?;
+        let argv = commands::resolve(argv, &service.accounts.env)?;
+        if cli == "opencode" {
+            let env = service.accounts.env.clone();
+            let copy = tokio::task::spawn_blocking(move || opencode_data::back_up(&env)).await.map_err(|e| e.to_string())??;
+            if let Some(copy) = copy {
+                self.log(generation, &format!("[cópia] dados do OpenCode guardados em {}", copy.display()));
+            }
+        }
+        let code = self.run(generation, &service, argv).await?;
         if code != 0 {
             self.fail(
                 generation,
@@ -239,6 +241,12 @@ impl Installer {
         let card = Self::card(&service, cli).await?;
         if !card.as_ref().is_some_and(|c| c["instalado"] == true) {
             self.fail(generation,Some("conferir"),&format!("o comando terminou, mas o CLI não aparece nem no PATH deste serviço ({}) nem na pasta de config dele",service.accounts.env.base.get("PATH").map(String::as_str).unwrap_or_default()));
+            return Ok(());
+        }
+        let unfit = card.as_ref().filter(|card| card["itens"].as_array().into_iter().flatten().any(|item| item["id"] == "versao" && item["ok"] == false));
+        if let Some(card) = unfit {
+            let version = card["versao"].as_str().filter(|text| !text.is_empty()).unwrap_or("não informada");
+            self.fail(generation, Some("conferir"), &format!("o comando terminou, mas o {program} que está no PATH deste serviço não serve (versão: {version})"));
             return Ok(());
         }
         self.step(generation, "wrapper");
@@ -374,29 +382,40 @@ mod tests {
         assert_eq!(installer.status()["log"].as_array().unwrap().len(), 400);
     }
 
-    /// Dados da versão 1 sem o programa ainda são "não instalado", e a falta de wrapper não derruba a instalação.
-    #[tokio::test]
-    async fn opencode_installs_without_a_wrapper_over_leftover_data() {
-        let home = tempfile::tempdir().unwrap();
-        let bin = home.path().join("bin");
+    /// Um `npm` que põe no PATH um `opencode` desta versão, sobre os dados que a versão 1 deixou.
+    async fn install_opencode(home: &std::path::Path, version: &str) -> (Service, Value) {
+        let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(home.path().join(".local/share/opencode")).unwrap();
-        std::fs::write(home.path().join(".bashrc"), "").unwrap();
-        let program = bin.join("opencode");
+        std::fs::create_dir_all(home.join(".local/share/opencode")).unwrap();
+        std::fs::write(home.join(".local/share/opencode/opencode.db"), "v1").unwrap();
+        std::fs::write(home.join(".bashrc"), "").unwrap();
         crate::write_test_executable(&bin.join("npm"), format!(
-            "#!/bin/sh\nprintf '#!/bin/sh\\necho opencode v2.6.7\\n' > '{0}'\n/bin/chmod 755 '{0}'\n", program.display()));
+            "#!/bin/sh\nprintf '#!/bin/sh\\necho {version}\\n' > '{0}'\n/bin/chmod 755 '{0}'\n", bin.join("opencode").display()));
         let env = crate::accounts::environment::AccountEnvironment::from_pairs([
-            ("HOME", home.path().display().to_string()), ("PATH", bin.display().to_string())]);
-        let service = Service { accounts: crate::accounts::AccountService::new(env), repo: home.path().to_owned(),
+            ("HOME", home.display().to_string()), ("PATH", bin.display().to_string())]);
+        let service = Service { accounts: crate::accounts::AccountService::new(env), repo: home.to_owned(),
             probe: Default::default(), runtime: None, device: None };
-        assert_eq!(Installer::card(&service, "opencode").await.unwrap().unwrap()["instalado"], false);
+        assert_eq!(Installer::card(&service, "opencode").await.unwrap().unwrap()["instalado"], false, "só dados não é instalado");
         let installer = Arc::new(Installer::default());
         installer.start(service.clone(), "opencode").unwrap();
         installer.shutdown().await;
-        let status = installer.status();
+        (service, installer.status())
+    }
+
+    #[tokio::test]
+    async fn opencode_installs_without_a_wrapper_and_keeps_a_copy_of_the_old_data() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, status) = install_opencode(home.path(), "opencode v2.6.7").await;
         assert_eq!((&status["ok"], &status["erro"], &status["avisos"]), (&json!(true), &Value::Null, &json!([])), "{status}");
+        assert_eq!(std::fs::read_to_string(home.path().join(".local/share/opencode-hangar-backup/opencode.db")).unwrap(), "v1");
         let card = Installer::card(&service, "opencode").await.unwrap().unwrap();
-        assert_eq!(card["instalado"], true);
-        assert_eq!(card["itens"][0]["codigo"], "agy_versao_ok");
+        assert_eq!((&card["instalado"], &card["itens"][0]["ok"]), (&json!(true), &json!(true)));
+    }
+
+    #[tokio::test]
+    async fn an_old_opencode_left_in_the_path_is_not_a_finished_install() {
+        let home = tempfile::tempdir().unwrap();
+        let (_, status) = install_opencode(home.path(), "1.19.6").await;
+        assert_eq!((&status["ok"], &status["etapa"]), (&json!(false), &json!("conferir")), "{status}");
     }
 }
