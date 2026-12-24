@@ -51,7 +51,7 @@ pub fn command(cli: &str, windows: bool) -> Option<Vec<String>> {
             "--ignore-scripts",
             "@earendil-works/pi-coding-agent",
         ],
-        // O pacote `opencode-ai` é a versão 1, que o Hangar não usa.
+        // O pacote `opencode-ai` é o da linha antiga, que o Hangar não usa.
         "opencode" => vec!["npm", "install", "-g", "@opencode/cli"],
         "omp" if windows => vec![
             "powershell",

@@ -4536,7 +4536,7 @@
   "harness_inst_conf_titulo": "Install {nome}?",
   "harness_inst_conf_corpo": "This command will run on this machine, as you:",
   "harness_inst_conf_depois": "After it, the app checks that the CLI showed up and applies the same fixes this card's buttons already do (hooks, extensions, skill bridge). Nothing is uninstalled if it fails.",
-  "harness_inst_conf_depois_opencode": "Close OpenCode if it is open. Before the command, the app copies any OpenCode data already here to a folder next to the original (opencode-hangar-backup-1), because version 2 converts version 1 conversations. After it, the app checks that OpenCode showed up.",
+  "harness_inst_conf_depois_opencode": "Close OpenCode if it is open. Before the command, the app copies any OpenCode data already here to an opencode-hangar-backup folder next to the original (the installer output says which one), because version 2 converts version 1 conversations. After it, the app checks that OpenCode showed up.",
   "harness_inst_conf_cancelar": "Cancel",
   "erro_harness_sem_instalador": "There is no verified command to install {cli} on this system.",
   "criar_provider_ausente": "“{p}” not found in PATH — install the CLI to create {p} sessions",

@@ -320,7 +320,6 @@ fn web_with(key: &str, params: &[(&str, String)]) -> String {
     crate::i18n::tr_web(key, &params).unwrap_or_else(|| key.to_owned())
 }
 
-/// O texto da instalação próprio do agente, quando ele tem um.
 fn install_text(key: &str, cli: &str) -> String {
     crate::i18n::tr_web(&format!("{key}_{cli}"), &HashMap::new()).unwrap_or_else(|| web(key))
 }

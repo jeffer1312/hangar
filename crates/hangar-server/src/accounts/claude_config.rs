@@ -778,11 +778,16 @@ fn copy2(from: &Path, to: &Path, meta: &fs::Metadata) -> Result<()> {
 }
 
 /// `copytree(symlinks=True)`: links ficam links, sem seguir; a pasta recebe datas e modo por último.
-pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+fn copy_tree(from: &Path, to: &Path) -> Result<()> { copy_tree_without(from, to, &[]) }
+
+/// `skip`: nomes do primeiro nível que quem chama copia de outro jeito.
+pub(crate) fn copy_tree_without(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
     fs::create_dir(to).at(to)?;
     for entry in fs::read_dir(from).at(from)? {
         let source = entry.at(from)?.path();
-        let target = to.join(source.file_name().unwrap_or_default());
+        let name = source.file_name().unwrap_or_default();
+        if skip.iter().any(|skip| name == std::ffi::OsStr::new(skip)) { continue; }
+        let target = to.join(name);
         let meta = fs::symlink_metadata(&source).at(&source)?;
         // ponytail: o link interno não guarda o próprio mtime (o `copystat` do Python guardava); a poda
         // só lê o das entradas do topo da gaveta.

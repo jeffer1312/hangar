@@ -108,7 +108,7 @@ impl Service {
             cards.push(json!({"id":cli,"nome":name,"instalado":versions[index+1].is_some()||dir.is_dir(),"versao":versions[index+1],"itens":items}));
         }
         cards.push(self.antigravity(&versions[5])?);
-        // Só o programa conta: a pasta de dados pode ser a da versão 1, já desinstalada.
+        // Só o programa conta: a pasta de dados pode ser a de uma instalação já removida.
         let items = versions[6].as_deref().map(health::opencode_version).into_iter().collect::<Vec<_>>();
         // A pessoa troca a versão fora daqui: recarregar a tela precisa ver a nova.
         if items.iter().any(|item| item["ok"] == false) { self.probe.invalidate_cli("opencode"); }

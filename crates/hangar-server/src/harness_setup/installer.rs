@@ -241,9 +241,9 @@ impl Installer {
             self.fail(generation,Some("conferir"),&format!("o comando terminou, mas o CLI não aparece nem no PATH deste serviço ({}) nem na pasta de config dele",service.accounts.env.base.get("PATH").map(String::as_str).unwrap_or_default()));
             return Ok(());
         }
-        let unfit = card.as_ref().filter(|card| card["itens"].as_array().into_iter().flatten().any(|item| item["id"] == "versao" && item["ok"] == false));
-        if let Some(card) = unfit {
-            let version = card["versao"].as_str().filter(|text| !text.is_empty()).unwrap_or("não informada");
+        let unfit = card.as_ref().and_then(|card| card["itens"].as_array()?.iter().find(|item| item["id"] == "versao" && item["ok"] == false));
+        if let Some(item) = unfit {
+            let version = item["params"]["versao"].as_str().unwrap_or("não informada");
             let path = crate::cli_probe::resolve_program(program, &service.accounts.env).unwrap_or_default();
             self.fail(generation, Some("conferir"), &format!("o comando terminou, mas o {program} que este serviço encontra ({}) não serve (versão: {version})", path.display()));
             return Ok(());
@@ -381,12 +381,12 @@ mod tests {
         assert_eq!(installer.status()["log"].as_array().unwrap().len(), 400);
     }
 
-    /// Um `npm` que põe no PATH um `opencode` desta versão, sobre os dados que a versão 1 deixou.
+    /// Um `npm` que põe no PATH um `opencode` desta versão, sobre dados que já estavam lá.
     async fn install_opencode(home: &std::path::Path, version: &str) -> (Service, Value) {
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(home.join(".local/share/opencode")).unwrap();
-        std::fs::write(home.join(".local/share/opencode/opencode.db"), "v1").unwrap();
+        std::fs::write(home.join(".local/share/opencode/auth.json"), "antigo").unwrap();
         std::fs::write(home.join(".bashrc"), "").unwrap();
         crate::write_test_executable(&bin.join("npm"), format!(
             "#!/bin/sh\nprintf '#!/bin/sh\\necho {version}\\n' > '{0}'\n/bin/chmod 755 '{0}'\n", bin.join("opencode").display()));
@@ -406,7 +406,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (service, status) = install_opencode(home.path(), "opencode v2.6.7").await;
         assert_eq!((&status["ok"], &status["erro"], &status["avisos"]), (&json!(true), &Value::Null, &json!([])), "{status}");
-        assert_eq!(std::fs::read_to_string(home.path().join(".local/share/opencode-hangar-backup-1/opencode.db")).unwrap(), "v1");
+        assert_eq!(std::fs::read_to_string(home.path().join(".local/share/opencode-hangar-backup-1/auth.json")).unwrap(), "antigo");
         let card = Installer::card(&service, "opencode").await.unwrap().unwrap();
         assert_eq!((&card["instalado"], &card["itens"][0]["ok"]), (&json!(true), &json!(true)));
     }
@@ -416,5 +416,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (_, status) = install_opencode(home.path(), "1.19.6").await;
         assert_eq!((&status["ok"], &status["etapa"]), (&json!(false), &json!("conferir")), "{status}");
+        assert!(status["erro"].as_str().unwrap().contains("1.19.6"));
+        let home = tempfile::tempdir().unwrap();
+        let (_, status) = install_opencode(home.path(), "saida-qualquer").await;
+        assert!(!status["erro"].as_str().unwrap().contains("saida-qualquer"), "a saída do programa não vai para o erro");
     }
 }

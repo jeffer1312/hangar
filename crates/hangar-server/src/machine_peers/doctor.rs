@@ -316,7 +316,7 @@ pub async fn collect(service: &Service) -> Value {
     let reach = network::reach(service).await;
     let mut others: Vec<&str> = commands::NAMES.into_iter().map(commands::program)
         .filter(|name| *name != "claude" && find_binary(name).is_some()).collect();
-    // A versão 1 do OpenCode está no PATH, mas não abre sessão aqui.
+    // O OpenCode antigo está no PATH, mas não abre sessão aqui.
     if let Some(program) = find_binary("opencode") {
         let version = output(&program.to_string_lossy(), &["--version"], 10).await
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();

@@ -692,7 +692,7 @@ pub fn agy_version(text: &str) -> Value {
         item("versao", Some(false), "agy_versao_antiga", None, false, &params)
     }
 }
-/// Com a versão 1, ou sem versão nenhuma, a sessão não abre: o card aponta em vez de dizer "pronto".
+/// Com versão antiga, ou sem versão nenhuma, a sessão não abre: o card aponta em vez de dizer "pronto".
 pub fn opencode_version(text: &str) -> Value {
     use hangar_opencode::service::{MIN_VERSION, dotted, parse_version};
     let Some(found) = parse_version(text) else {

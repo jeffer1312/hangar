@@ -86,7 +86,6 @@ function explained(item: HarnessItem, cli: string): boolean {
 }
 const codexText = (msg: CodexMessage) => textoEtapaCodex(msg, (code, params) => tr(`harness_codex_m_${code}`, params));
 const installStep = (key?: string | null) => tr(`harness_inst_etapa_${key ?? ''}`) ?? key ?? '';
-// O texto próprio do agente, quando ele tem um.
 const installText = (key: 'harness_inst_pronto' | 'harness_inst_conf_depois', cli: string) => tr(`${key}_${cli}`) ?? m[key]();
 const english = () => getLocale() === 'en';
 function codexDate(value?: string | null): string {
