@@ -326,8 +326,10 @@ impl std::io::Write for Log {
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
+/// Roda isolado porque o cache de avisos do tracing é do processo, e outro teste pode desligar o que este lê.
 #[tokio::test]
 async fn an_unreachable_service_keeps_the_devices_and_says_so_once() {
+    if crate::run_in_isolated_process(module_path!(), "an_unreachable_service_keeps_the_devices_and_says_so_once", "HANGAR_ISOLATED_CONNECT_LOG") { return; }
     let log = Log::default();
     let writer = log.clone();
     // O teste roda numa thread só: a leitura chamada daqui vê este assinante.
@@ -335,9 +337,6 @@ async fn an_unreachable_service_keeps_the_devices_and_says_so_once() {
     let closed = free_port();
     let m = machine(closed, true).await;
     let d = released(&m.store, "n1", "D");
-    // Outro teste pode registrar o mesmo aviso no meio do registro deste assinante, e o tracing guarda o aviso
-    // como desligado: refeito aqui, ele volta a valer para este assinante.
-    tracing::callsite::rebuild_interest_cache();
     m.supervisor.sync_account_devices(&m.linked).await;
     m.supervisor.sync_account_devices(&m.linked).await;
     assert_eq!(gate(&m, &d).await, 200, "falha do serviço não tira ninguém");
@@ -501,8 +500,10 @@ async fn a_machine_revoked_by_the_account_suspends_the_account_devices() {
     }
 }
 
+/// Roda isolado porque o cache de avisos do tracing é do processo, e outro teste pode desligar o que este lê.
 #[tokio::test]
 async fn a_machine_still_pending_in_the_account_says_so_and_removes_no_one() {
+    if crate::run_in_isolated_process(module_path!(), "a_machine_still_pending_in_the_account_says_so_and_removes_no_one", "HANGAR_ISOLATED_CONNECT_LOG") { return; }
     let log = Log::default();
     let writer = log.clone();
     // O teste roda numa thread só: a leitura chamada daqui vê este assinante.
@@ -512,9 +513,6 @@ async fn a_machine_still_pending_in_the_account_says_so_and_removes_no_one() {
     account.machine_pending.store(true, std::sync::atomic::Ordering::Relaxed);
     let m = machine(service, true).await;
     let d = released(&m.store, "n1", "D");
-    // Outro teste pode registrar o mesmo aviso no meio do registro deste assinante, e o tracing guarda o aviso
-    // como desligado: refeito aqui, ele volta a valer para este assinante.
-    tracing::callsite::rebuild_interest_cache();
     m.supervisor.sync_account_devices(&m.linked).await;
     m.supervisor.sync_account_devices(&m.linked).await;
     assert_eq!(gate(&m, &d).await, 401, "a conta não respondeu a lista: o aparelho da conta fica suspenso");
