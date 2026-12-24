@@ -1551,6 +1551,7 @@ impl Hangar {
                 .absolute()
                 .left(px(left))
                 .bottom(px(BOTTOM_BASE))
+                .child(self.mark_cover(super::panes::Area::Conversation))
                 .child(super::popup::anchor(div().child(floating_material(pill, 15.)), crate::tour::anchors::COORD_FLOAT));
             return Some(wrapped.into_any_element());
         }
@@ -2085,6 +2086,7 @@ impl Hangar {
             .absolute()
             .left(px(left))
             .bottom(px(panel_bottom))
+            .child(self.mark_cover(super::panes::Area::Conversation))
             .child(super::popup::anchor(panel, crate::tour::anchors::COORD_FLOAT))
             .when(self.coord_float.resize.is_some(), |el| el.child(self.coord_resize_watch(cx)));
 
