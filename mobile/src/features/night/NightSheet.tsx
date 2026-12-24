@@ -168,7 +168,8 @@ function NightLine({ label, value, onPress, disabled, first }: { label: string; 
 }
 
 const styles = StyleSheet.create((theme) => ({
-  root: { flex: 1, paddingTop: theme.base.space[3] },
+  // Sem recuo: a folha do iPhone desconta da rolagem só a altura do cabeçalho.
+  root: { flex: 1 },
   go: { minWidth: 44, minHeight: 44, justifyContent: 'center' },
   goFace: { minHeight: 36, minWidth: 72, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[4], alignItems: 'center', justifyContent: 'center' },
   goText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
