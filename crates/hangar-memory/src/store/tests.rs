@@ -1194,3 +1194,34 @@ fn a_failure_of_the_whole_store_is_still_an_error() {
     assert!(unreadable(&store).is_empty());
 }
 
+
+#[test]
+fn memory_packed_refs_are_read_again_when_git_replaces_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let pack = || {
+        let root = dir.path().to_str().unwrap();
+        let done = std::process::Command::new("git").args(["-C", root, "pack-refs", "--all", "--prune"]).status().unwrap();
+        assert!(done.success());
+        assert!(!dir.path().join(".git/refs/hangar/notes/rota/rev/1").exists());
+    };
+    let save = |revision: u64, body: &str| {
+        store.save(Draft {
+            id: Some("rota".into()),
+            expected_revision: revision,
+            title: "Rota".into(),
+            body: body.into(),
+            ..Default::default()
+        })
+    };
+    save(0, "primeira").unwrap();
+    pack();
+    assert_eq!(store.get("rota").unwrap().revision, 1);
+    save(1, "segunda").unwrap();
+    pack();
+    assert_eq!(store.get("rota").unwrap().revision, 2);
+    assert_eq!(store.history("rota").unwrap().len(), 2);
+    store.delete("rota", 2).unwrap();
+    pack();
+    assert!(matches!(store.get("rota"), Err(Error::NotFound)));
+}

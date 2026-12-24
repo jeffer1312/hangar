@@ -1,11 +1,13 @@
 //! Repositório Git local do bundle OKF. Mantém histórico de revisões, exclusões e desfazimentos
 //! sem duplicar arquivos Markdown fora do bundle.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use chrono::Utc;
 use hangar_core::fs::atomic_write;
@@ -256,8 +258,9 @@ pub(crate) fn revisions(root: &Path, id: &str) -> Result<Vec<u64>, Error> {
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
-    for (refname, _) in read_packed_refs(root)? {
-        let prefix = format!("refs/hangar/notes/{id}/rev/");
+    let prefix = format!("refs/hangar/notes/{id}/rev/");
+    let packed = read_packed_refs(root)?;
+    for (refname, _) in packed.range(prefix.clone()..).take_while(|(name, _)| name.starts_with(&prefix)) {
         if let Some(rev) = refname
             .strip_prefix(&prefix)
             .and_then(|s| s.parse::<u64>().ok())
@@ -354,8 +357,8 @@ pub(crate) fn current_revisions_snapshot(root: &Path) -> Result<BTreeMap<String,
         None => {}
     };
 
-    for (refname, _) in read_packed_refs(root)? {
-        observe(&refname);
+    for refname in read_packed_refs(root)?.keys() {
+        observe(refname);
     }
     for refname in collect_loose_note_refs(root)? {
         observe(&refname);
@@ -384,8 +387,8 @@ pub(crate) fn tracked_ids(root: &Path) -> Result<Vec<String>, Error> {
     for refname in collect_loose_note_refs(root)? {
         observe(&refname);
     }
-    for (refname, _) in read_packed_refs(root)? {
-        observe(&refname);
+    for refname in read_packed_refs(root)?.keys() {
+        observe(refname);
     }
     Ok(ids.into_iter().collect())
 }
@@ -785,27 +788,67 @@ fn ensure_repo(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_packed_refs(root: &Path) -> Result<Vec<(String, String)>, Error> {
+/// Referências empacotadas: nome completo e o commit dela, em ordem, para achar as de uma nota pelo prefixo.
+type PackedRefs = Arc<BTreeMap<String, String>>;
+
+/// O que muda quando o Git troca o arquivo: ele grava ao lado e renomeia por cima.
+#[derive(Clone, PartialEq)]
+struct PackedStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    file: (u64, u64),
+}
+
+impl PackedStamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        };
+        #[cfg(not(unix))]
+        let file = (0, 0);
+        Self { len: meta.len(), modified: meta.modified().ok(), file }
+    }
+}
+
+// Cada nota lida consulta as referências dela três vezes. Reler o arquivo inteiro a cada consulta
+// custava mais de um minuto por passada num projeto grande, com as travas da memória tomadas.
+static PACKED: LazyLock<Mutex<HashMap<PathBuf, (PackedStamp, PackedRefs)>>> = LazyLock::new(Mutex::default);
+
+fn read_packed_refs(root: &Path) -> Result<PackedRefs, Error> {
     let path = root.join(".git/packed-refs");
     reject_symlink(&path)?;
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+    let cache = || PACKED.lock().unwrap_or_else(PoisonError::into_inner);
+    // O carimbo vem antes da leitura: uma troca no meio deixa o guardado velho, nunca adiantado.
+    let stamp = match fs::metadata(&path) {
+        Ok(meta) => PackedStamp::of(&meta),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            cache().remove(&path);
+            return Ok(PackedRefs::default());
+        }
         Err(err) => return Err(err.into()),
     };
-    let mut out = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() || line.starts_with(['#', '^']) {
-            continue;
-        }
-        let Some((sha, refname)) = line.split_once(' ') else {
-            continue;
-        };
-        if is_valid_sha(sha) && !refname.is_empty() {
-            out.push((refname.to_owned(), sha.to_owned()));
-        }
+    if let Some((known, refs)) = cache().get(&path)
+        && *known == stamp
+    {
+        return Ok(refs.clone());
     }
-    Ok(out)
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(PackedRefs::default()),
+        Err(err) => return Err(err.into()),
+    };
+    let refs: PackedRefs = Arc::new(
+        text.lines()
+            .filter(|line| !line.starts_with(['#', '^']))
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(sha, refname)| is_valid_sha(sha) && !refname.is_empty())
+            .map(|(sha, refname)| (refname.to_owned(), sha.to_owned()))
+            .collect(),
+    );
+    cache().insert(path, (stamp, refs.clone()));
+    Ok(refs)
 }
 
 fn is_valid_sha(sha: &str) -> bool {
@@ -829,12 +872,7 @@ fn read_ref(root: &Path, refname: &str) -> Result<Option<String>, Error> {
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
-    for (name, sha) in read_packed_refs(root)? {
-        if name == refname {
-            return Ok(Some(sha));
-        }
-    }
-    Ok(None)
+    Ok(read_packed_refs(root)?.get(refname).cloned())
 }
 
 fn write_log(root: &Path, verb: &str, message: &str) -> Result<(), Error> {

@@ -795,22 +795,28 @@ async fn review(
         .get(pid)
         .cloned()
         .unwrap_or_else(|| unsaved(ctx.config, pid, listed));
-    let (sources, pending, sweep, catalog, known) = with_root_store(dir, generation, pid, false, |root, store| {
+    // Sob a trava da memória só o que grava. Ler o acervo e comparar as notas leva segundos num projeto
+    // grande e pararia as conversas; o que mudar no meio é conferido na gravação, por revisão.
+    let (root, store) = with_root_store(dir, generation, pid, false, |root, store| {
         // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
         store.ingest_inbox()?;
-        let current = inputs(store, state, pid)?;
+        Ok((root.to_path_buf(), open_checked(root, pid, false)?))
+    })?;
+    let read = || -> Result<_, Error> {
+        let current = inputs(&store, state, pid)?;
         // As notas vigentes do projeto: a marca de faxina de nota que saiu do acervo é podada. A
         // ilegível continua no acervo e volta com a marca dela.
         let mut known: BTreeSet<String> = current.notes.iter().map(|n| cursor(pid, &n.id)).collect();
         known.extend(store.unreadable_notes()?.iter().map(|n| cursor(pid, &n.id)));
-        let Selection { sources, pending, sweep } = select(store, current, ps.sweep.as_deref())?;
+        let Selection { sources, pending, sweep } = select(&store, current, ps.sweep.as_deref())?;
         // Só a revisão de um projeto recebe o catálogo e pode elevar; a de uma camada, não.
         let catalog = match layer_of(pid) {
-            None if !sources.is_empty() => Some(catalog(root, &sources)),
+            None if !sources.is_empty() => Some(catalog(&root, &sources)),
             _ => None,
         };
         Ok((sources, pending, sweep, catalog, known))
-    })?;
+    };
+    let (sources, pending, sweep, catalog, known) = read().map_err(failure)?;
     if sources.is_empty() {
         // A faxina que chegou ao fim sem nada a ler encerra a passada.
         if ps.sweep.is_some() {
