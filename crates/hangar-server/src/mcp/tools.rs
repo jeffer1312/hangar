@@ -31,6 +31,7 @@ use crate::routes::AppState;
 use crate::session_write::message_source::MessageContext;
 use crate::transcript::pyjson::dumps_unicode;
 use crate::vault::{VaultError, exec, files, remote::WaitStatus, wire::{AskReq, UseKind, UseReq}};
+use hangar_api::agent_models::{AgentModel, AgentModels, AgentPending};
 use hangar_api::chat::ChatEvent;
 use hangar_api::session::SessionRow;
 use hangar_whatsapp::outbox;
@@ -185,6 +186,44 @@ fn detail(status: u16, body: &Value) -> String {
         .unwrap_or_else(|| if d.is_null() { format!("HTTP {status}") } else { d.to_string() })
 }
 
+/// Quanto a tool `accounts` espera pela primeira leitura dos modelos; quem não coube sai em `models_loading`.
+const MODELS_ROUTE: &str = "/api/agent-models?wait_ms=6000";
+/// Modelos por linha na resposta da tool `accounts`; o resto vira contagem.
+const MODELS_PER_ROW: usize = 25;
+
+/// Soma às contas de `out` os modelos que casam com `query` (`*` = todos) e as linhas de Kimi, Pi, omp e OpenCode, que
+/// não têm conta. Com filtro, a conta sem o modelo sai.
+fn add_models(out: &mut Value, found: AgentModels, query: &str, provider: Option<&str>) {
+    let query = query.to_lowercase();
+    let all = query == "*";
+    let matches = |model: &AgentModel| all || [&model.id, &model.name].iter().any(|text| text.to_lowercase().contains(&query));
+    let wanted = |name: &str| provider.is_none_or(|p| p == name);
+    let labels = |pending: &[AgentPending]| pending.iter().filter(|p| wanted(&p.provider))
+        .map(|p| json!({"provider": p.provider, "name": p.label, "code": p.code})).collect::<Vec<_>>();
+    for (key, pending) in [("models_loading", labels(&found.loading)), ("models_failed", labels(&found.failed))] {
+        if !pending.is_empty() { out[key] = json!(pending); }
+    }
+    for account in found.agents.into_iter().filter(|a| wanted(&a.provider)) {
+        let mut models: Vec<AgentModel> = account.models.into_iter().filter(|model| matches(model)).collect();
+        if models.is_empty() { continue; }
+        let omitted = models.len().saturating_sub(MODELS_PER_ROW);
+        models.truncate(MODELS_PER_ROW);
+        if !out[&account.provider].is_array() { out[&account.provider] = json!([]); }
+        let Some(rows) = out[&account.provider].as_array_mut() else { continue };
+        let at = match &account.account {
+            Some(id) => rows.iter().position(|row| row["path"] == id.as_str() || row["name"] == id.as_str()),
+            None => { rows.push(json!({"name": account.label})); Some(rows.len() - 1) }
+        };
+        let Some(row) = at.map(|at| &mut rows[at]) else { continue };
+        row["models"] = json!(models);
+        if omitted > 0 { row["models_omitted"] = json!(omitted); }
+    }
+    if all { return; }
+    for name in ["claude", "codex", "antigravity"] {
+        if let Some(rows) = out[name].as_array_mut() { rows.retain(|row| row.get("models").is_some()); }
+    }
+}
+
 /// O agente cujas contas o dono cadastra e ordena.
 fn account_provider(raw: &str) -> Result<String, String> {
     let lower = raw.trim().to_ascii_lowercase();
@@ -245,6 +284,8 @@ struct AccountsArgs {
     provider: Option<String>,
     #[serde(default)]
     machine: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -478,13 +519,14 @@ struct NewSession {
     codex_account: Option<String>, subagent_model: Option<String>, initial_prompt: Option<String>, engine_account: Option<String>,
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
     resume: Option<String>, link: Option<bool>, #[serde(default)] forcar_conta: bool, machine: Option<String>,
-    bench_env: Option<String>,
+    bench_env: Option<String>, #[serde(default)] subagent: bool,
 }
 
 impl NewSession {
     /// O corpo da retomada; o que ela não aceita é recusado pelo nome.
     fn clone_for_resume(&self) -> Result<Value, String> {
-        let unsupported = [("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
+        // O subagente pede a ligação sozinho: a recusa nomeia o que foi pedido.
+        let unsupported = [("subagent", self.subagent), ("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
             ("jev", self.jev.is_some()), ("code_mode", self.code_mode.is_some()), ("service_tier", self.service_tier.is_some()), ("branch", self.branch.as_deref().is_some_and(|b| !b.is_empty())),
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
@@ -513,7 +555,8 @@ impl NewSession {
             ("omp_profile", self.omp_profile.map(Value::from)), ("claude_customizations", self.claude_customizations),
             ("read_only", self.read_only.then_some(Value::Bool(true))), ("new_branch", self.new_branch.then_some(Value::Bool(true))),
             ("remember_provider", self.remember_provider.then_some(Value::Bool(true))), ("force_account", self.forcar_conta.then_some(Value::Bool(true))),
-            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from)), ("bench_env", self.bench_env.map(Value::from))];
+            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from)), ("bench_env", self.bench_env.map(Value::from)),
+            ("subagent", self.subagent.then_some(Value::Bool(true)))];
         for (key, value) in optional {
             if let Some(value) = value { body[key] = value; }
         }
@@ -665,6 +708,7 @@ fn format_session_row(s: &Value, server: Option<&str>, me: Option<&str>, is_loca
     if let Some(desc) = s["description"].as_str().filter(|d| !d.is_empty()) {
         row["description"] = json!(desc);
     }
+    if s["subagent"] == true { row["subagent"] = json!(true); }
     if let Some(branch) = s["branch"].as_str().filter(|b| !b.is_empty()) {
         row["branch"] = json!(branch);
     }
@@ -1359,9 +1403,12 @@ impl Tools {
 
     async fn accounts(&self, headers: &HeaderMap, a: AccountsArgs) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
-        let provider = match a.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        let model = a.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        let provider = match a.provider.as_deref().map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()) {
             None => None,
-            Some(raw) => Some(account_provider(raw)?),
+            // Sem conta para listar, estes só respondem pelos modelos.
+            Some(raw) if model.is_some() && matches!(raw.as_str(), "kimi" | "pi" | "omp" | "opencode") => Some(raw),
+            Some(raw) => Some(account_provider(&raw)?),
         };
         let peer = match a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
             None => None,
@@ -1374,7 +1421,11 @@ impl Tools {
         };
         let machine_id = self.account_machine(peer.as_deref());
         let get = |path: &'static str| self.ok_at(peer.as_deref(), Method::GET, path, None);
-        let quotas = get("/api/cotas").await.ok();
+        // As duas leituras esperam a rede das contas: em sequência, os prazos somariam.
+        let (quotas, models) = tokio::join!(get("/api/cotas"), async {
+            match model { Some(_) => Some(get(MODELS_ROUTE).await), None => None }
+        });
+        let quotas = quotas.ok();
         let mut usage_by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
         if let Some(rows) = quotas.as_ref().and_then(Value::as_array) {
             for row in rows {
@@ -1457,6 +1508,13 @@ impl Tools {
                 row
             }).collect();
             out["antigravity"] = Value::Array(list);
+        }
+        if let (Some(model), Some(found)) = (model, models) {
+            // Máquina com versão anterior não tem a rota: as contas saem assim mesmo.
+            match found.and_then(|found| serde_json::from_value(found).map_err(|error| error.to_string())) {
+                Ok(found) => add_models(&mut out, found, model, provider.as_deref()),
+                Err(error) => out["models_error"] = json!(error),
+            }
         }
         if peer.is_some() && !voice {
             super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::FLEET).await?;
@@ -1815,6 +1873,8 @@ impl Tools {
         }
         // Quem chama precisa ser resolvido também para abrir noutra máquina, mesmo sem herdar nada.
         let (me, voice) = self.caller(headers).await?;
+        // O subagente exige a ligação; com `link: false` quem recusa é a abertura.
+        if a.subagent && a.link.is_none() { a.link = Some(true); }
         if let Some((server, name)) = remote_target(&a.nome)? {
             guest_stays_here()?;
             if a.machine.is_some() { fail("target_conflict"); return Err("use `servidor::nome` ou `machine`, não os dois".into()); }
@@ -3336,6 +3396,28 @@ mod tests {
             json!({"action": "apagar"})] {
             assert!(call(missing.clone(), false).is_err(), "{missing}");
         }
+    }
+
+    #[test]
+    fn accounts_with_a_model_keeps_only_who_has_it() {
+        let accounts = || json!({"machine": "m", "claude": [{"name": "Casa", "path": "/h/.claude"}, {"name": "b", "path": "/h/.claude-b"}], "codex": [{"name": "default"}]});
+        let found = || serde_json::from_value::<AgentModels>(json!({
+            "agents": [
+                {"provider": "claude", "account": "/h/.claude", "label": "Casa", "models": [{"id": "opus", "name": "Opus"}, {"id": "haiku", "name": "Haiku"}]},
+                {"provider": "claude", "account": "/h/.claude-b", "label": "b", "models": [{"id": "haiku", "name": "Haiku"}]},
+                {"provider": "pi", "label": "rota", "models": [{"id": "rota/opus", "name": "opus"}]}],
+            "loading": [{"provider": "codex", "label": "default"}]})).unwrap();
+        let mut out = accounts();
+        add_models(&mut out, found(), "OPUS", None);
+        assert_eq!(out["claude"].as_array().unwrap().len(), 1);
+        assert_eq!((&out["claude"][0]["path"], &out["claude"][0]["models"][0]["id"]), (&json!("/h/.claude"), &json!("opus")));
+        assert_eq!(out["pi"][0]["models"][0]["id"], "rota/opus");
+        assert_eq!(out["models_loading"][0]["provider"], "codex");
+
+        let mut every = accounts();
+        add_models(&mut every, found(), "*", Some("claude"));
+        assert_eq!(every["claude"].as_array().unwrap().len(), 2);
+        assert!(every.get("pi").is_none(), "o filtro de agente também vale para quem não tem conta");
     }
 
     #[test]

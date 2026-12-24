@@ -440,6 +440,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   adormece. Os clientes calculam a linha "N subagentes" da lista. Motivo em
   [plataforma.md](#sessão-filha-ligada-a-quem-a-abriu) e
   [plataforma.md](#filhas-ligadas-pergunta-ao-pai-parar-só-na-sessão-e-pai-que-fecha-27112026).
+- **Subagente em outra sessão é uma filha ligada com a marca `subagent`, e não entra em lista de sessões do nativo nem do
+  Expo.** `subagent` no `POST /api/sessions` (`new_session`, `--como-subagente`) exige a ligação (`link: true`; com `false`,
+  400 `erro_subagente_sem_link`) e fica na máquina da criadora. A marca mora em `~/.hangar/link-subagents.json`, vai na
+  linha da sessão só enquanto ela tem pai (órfã volta à lista) e segue renomeação e fechamento. Renomeado, a linha leva
+  `opened_as`, o nome da abertura, que é o da chamada na conversa do pai. Quem a abre é a linha dela na
+  conversa do pai; fora da lista, é sessão completa. A web, sem essa linha, continua a listá-la.
+  [Motivo](#modelo-chamado-na-frase-vira-subagente-23122026).
 
 ### Rede, Connect e convidados
 
@@ -634,6 +641,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nem na abertura do Codex. Mora em arquivo próprio, fora do `limit-switch.json`, e muda por
   `/api/accounts/order` ou pela tool `account_order` do MCP. As telas mandam `config_dir: "default"` quando a pessoa escolhe a conta padrão do Antigravity e a ordem abriria outra.
   [Decisão](#ordem-de-contas-escolhida-pelo-dono-23122026).
+- **Os modelos de cada conta saem de uma rota só, `GET /api/agent-models`, que responde da memória.** Atende o `@` do campo e o
+  `accounts` do MCP com `model`. O que falta ou venceu é lido por trás, uma leitura por conta e três ao mesmo tempo;
+  `wait_ms` (teto de 10 s) espera a primeira. Falha conserva a última lista e vai em `failed`. Agente novo entra em
+  `agent_models.rs::sources`; os motores do CLIProxy ficam de fora. [Motivo](#modelo-chamado-na-frase-vira-subagente-23122026).
 - **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%, salvo com lugar na ordem do dono.** O plano sai do
   `subscriptionType` da credencial (ou do `organizationRateLimitTier` do `.claude.json`), no campo `plano` de `/api/cotas`, e vale na mesma ordem
   (`claude_row_priority`) e também nas tarefas de fundo: resumos da memória, sonho, `claude -p` e Assistente.
@@ -748,8 +759,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca afrouxando o `/files/write`.
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
-- **Citação e elemento escolhido vão no texto da mensagem, como blocos `<hangar-ref>`.** O transcript
-  é a única fonte. Três leitores seguem os mesmos casos (`packages/core/src/contextRefs.fixtures.json`):
+- **Citação, elemento, sessão e modelo escolhidos vão no texto da mensagem, como blocos `<hangar-ref>`.** O transcript
+  é a única fonte. Menção de sessão e de modelo acompanha a mensagem só com o nome dela ainda na frase. Três leitores seguem os mesmos casos (`packages/core/src/contextRefs.fixtures.json`):
   `packages/core`, `desktop-native/src/context_refs.rs` e `plugins/hangar`; formato novo muda os três e
   os casos no mesmo commit. Evidência em
   [plataforma.md](#citação-e-elemento-no-texto-da-mensagem-15102026).
@@ -10557,6 +10568,22 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   ou por anexo sem texto recusado, a que tem o mesmo texto de uma mensagem dele que não está na conversa atual (recusada, editada
   ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, também a do "Direto" (`/steer`), menos a enviada a várias sessões de uma vez, que
   segue a regra do terminal. Servidor anterior não recebe a conversa à vista.
+
+## Modelo chamado na frase vira subagente (23/12/2026)
+
+O dono viu no T3 Code o `@` de modelos e o subagente que aparece como linha na conversa, e pediu os dois. O desenho veio de um
+mock aprovado por ele, com três correções ao que o T3 faz: a lista mostra o agente **e a conta**, porque ele tem mais de uma
+conta do mesmo agente; o escolhido fica na frase com ícone e cor, nunca como `modelo:agente`; e o subagente não abre sozinho.
+
+- **Filha com marca, não um tipo novo.** O subagente usa a ligação que já existe (resposta final ao pai, pergunta repassada,
+  parar, fechar junto). A marca só tira a sessão da lista, então ela exige a ligação: sem pai não haveria linha que a abrisse.
+- **O nome no texto é a referência.** O bloco `kind="model"` leva o agente, o modelo e a conta; a frase leva só o nome. Apagar o
+  nome tira a referência, e a mesma escolha duas vezes é uma referência só. A segunda conta do mesmo modelo entra como
+  "Opus 5.6 (Conta)", para as duas não se confundirem. O agente não recebe ordem de escolher conta: sem `account`, vale a
+  regra de conta do servidor.
+- **A lista responde da memória.** Ler o catálogo de cada conta passa por rede ou por um processo do agente; o campo não pode
+  esperar isso a cada letra. O cliente pede uma vez, relê em 1 min e só espera quando alguma conta nunca foi lida.
+- **Fora daqui:** motores do CLIProxy na lista de modelos, subagente em outra máquina e a lista de modelos na web.
 
 ## Recado de filha espera o dono responder (22/12/2026)
 

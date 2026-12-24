@@ -231,6 +231,7 @@ pub const TIPS: [Tip; 80] = [
     sighted(step("topbar-bench", anchors::TOPBAR_BENCH, "tour_tip_topbar_bench_title", "tour_tip_topbar_bench_body")),
     sighted(step("topbar-night", anchors::TOPBAR_NIGHT, "tour_tip_topbar_night_title", "tour_tip_topbar_night_body")),
     sighted(step("coord-float", anchors::COORD_FLOAT, "tour_tip_coord_float_title", "tour_tip_coord_float_body")),
+    sighted(step("subagent-group", anchors::SUBAGENT_GROUP, "tour_tip_subagent_title", "tour_tip_subagent_body")),
 ];
 
 pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }

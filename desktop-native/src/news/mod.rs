@@ -56,6 +56,7 @@ mod login_expiring;
 mod memory_dream;
 mod private_memory;
 mod model_handoff;
+mod model_mention;
 mod my_messages;
 mod claude_providers;
 mod new_chat_mode;
@@ -277,6 +278,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "modo-noite" => Some(night_mode::render),
         "bolinha-do-trabalho" => Some(working_orb::render),
         "linha-ao-vivo" => Some(live_line::render),
+        "modelo-com-arroba" => Some(model_mention::render),
         _ => None,
     }
 }

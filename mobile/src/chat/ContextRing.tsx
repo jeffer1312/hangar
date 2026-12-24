@@ -18,15 +18,16 @@ const C = 2 * Math.PI * R;
 // showValue=false: anel pequeno da linha de status, com a % escrita ao lado — o número de 9 unidades
 // dentro de um anel de 12 pt não se lê.
 // stroke (pt): só o arco, por cima da borda de quem chama (o avatar), sem trilho.
+// tint: cor do arco abaixo do aviso, no anel que faz parte de uma linha clicável.
 // compact (%): risco onde o Claude compacta sozinho.
-export function ContextRing({ pct, size = 24, showValue = true, stroke, compact }: { pct?: number | null; size?: number; showValue?: boolean; stroke?: number; compact?: number | null }) {
+export function ContextRing({ pct, size = 24, showValue = true, stroke, tint, compact }: { pct?: number | null; size?: number; showValue?: boolean; stroke?: number; tint?: string; compact?: number | null }) {
   const { theme } = useUnistyles();
   if (typeof pct !== 'number' || !isFinite(pct)) return null;
   const value = Math.min(100, Math.max(0, pct));
   const r = stroke ? 12 - (stroke * 24) / size : R;
   const c = stroke ? 2 * Math.PI * r : C;
   const offset = c * (1 - value / 100);
-  const cor = contextColor(theme, value, compact, theme.tokens.text.secondary);
+  const cor = contextColor(theme, value, compact, tint ?? theme.tokens.text.secondary);
   const width = stroke ? (stroke * 24) / size : 3;
   return (
     <View

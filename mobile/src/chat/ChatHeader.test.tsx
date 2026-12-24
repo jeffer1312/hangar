@@ -253,3 +253,13 @@ it.each([
   render(undefined, { state: live });
   expect(!!host.querySelector('[data-tour="chat-machine-move"]')).toBe(tip);
 });
+
+it('na conversa do subagente diz quem trabalha, e o voltar aponta para quem o abriu também no tablet', () => {
+  store.rows = [{ ...session, subagent: true, linked_by: 'pai', provider: 'codex', model: 'gpt-6', conta: 'codex:/h/.codex-casa', description: 'rever-login' }];
+  render(vi.fn(), { header: 'tablet', onEditDescription: vi.fn() });
+  expect(host.querySelector(`[aria-label="${m.par_abrir_conversa_de({ nome: 'pai' })}"]`)).not.toBeNull();
+  expect(host.querySelector('button[aria-label^="rever-login, GPT-6 · casa"]')).not.toBeNull();
+  expect(homeButton()).toBeNull();
+  // A descrição já é o título: não se repete embaixo dele.
+  expect(host.textContent!.split('rever-login')).toHaveLength(2);
+});

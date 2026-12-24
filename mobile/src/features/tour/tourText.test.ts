@@ -154,6 +154,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('costs-limit-compare')).toEqual({ title: m.native_tour_tip_costs_limit_title(), body: m.mobile_tour_tip_costs_limit_body() });
   });
 
+  it('a do subagente aponta o cartão dele na conversa e fala do toque que abre a conversa', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'subagent-group', anchor: 'subagent-group', need: 'none', screen: 'chat' });
+    expect(tourText('subagent-group')).toEqual({ title: m.mobile_tour_tip_subagent_title(), body: m.mobile_tour_tip_subagent_body() });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

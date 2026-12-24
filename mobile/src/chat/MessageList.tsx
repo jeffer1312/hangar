@@ -17,6 +17,7 @@ import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
 import { WorkingLine, type Work } from './LiveWork';
 import { AgentGroup, AgentRunsContext, RunningAgents, type AgentRuns } from './AgentGroup';
+import { SubagentCard } from './SubagentCard';
 import { workActivity } from './liveWork';
 import { PauseOffScreen, ScrollWatch, useScrollWatch } from '../ui/onScreen';
 import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
@@ -24,7 +25,7 @@ import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
 import { SentFiles } from './CitedFiles';
-import { isAgentSpeech, isSendUserFile, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
+import { isAgentSpeech, isSendUserFile, isSubagent, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -314,6 +315,7 @@ export function MessageList({
   useLayoutEffect(() => { previousList.current = data; }, [data]);
   // Só o cartão mais novo leva a dica do tour.
   const lastVisualId = useMemo(() => data.findLast((row) => row.type === 'visual')?.id ?? null, [data]);
+  const lastSubagentsId = useMemo(() => data.findLast((row) => row.type === 'agents' && row.calls)?.id ?? null, [data]);
   const [visualOpen, setVisualOpen] = useState<{ ids: string[]; index: number } | null>(null);
   const openVisual = useCallback((ids: string[], index: number) => setVisualOpen({ ids, index }), []);
   const dismissVisual = useCallback((ids: string[]) => {
@@ -485,6 +487,11 @@ export function MessageList({
     && !pending.some((p) => p.solid && !p.queue) ? tail.id : null;
   const hosted = useMemo(() => (workHost ? { host: workHost, work } : null), [workHost, work]);
 
+  // Na conversa do subagente, o primeiro pedido é de quem o abriu, não de quem lê.
+  const requestFrom = useSessions((s) => {
+    const row = s.rows.find((r) => r.serverId === serverId && r.name === sessionName);
+    return row && isSubagent(row) ? row.linked_by ?? undefined : undefined;
+  });
   const renderRow = useCallback((item: ListRow) => {
     switch (item.type) {
       case 'visual':
@@ -498,7 +505,8 @@ export function MessageList({
           </>
         );
       case 'agents':
-        return <AgentGroup parts={item.parts} onExpand={preserveExpansion ? pauseForToolGroup : undefined} />;
+        return item.calls && serverId && sessionName ? <SubagentCard serverId={serverId} parent={sessionName} calls={item.calls} tour={item.id === lastSubagentsId} />
+          : <AgentGroup parts={item.parts} onExpand={preserveExpansion ? pauseForToolGroup : undefined} />;
       case 'tasks':
         return <TaskList tasks={item.tasks} columns={taskColsCap} />;
       case 'page':
@@ -510,7 +518,7 @@ export function MessageList({
             return <LiveQueued event={ev}
               provider={session?.provider} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />;
           }
-          return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} />;
+          return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} requestFrom={requestFrom} />;
         }
         if (isNoticeLine(ev) && (ev.kind === 'assistant_msg' || ev.kind === 'notice')) {
           if (isFixRunningNote(ev)) return null;
@@ -540,7 +548,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId]);
+  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId, lastSubagentsId, requestFrom]);
   const renderItem = useCallback(({ item }: { item: ListRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);

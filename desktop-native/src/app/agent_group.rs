@@ -10,8 +10,8 @@ const PAD: f32 = 9.;
 const GAP: f32 = 9.;
 const TASK_TEXT: f32 = 13.;
 const TASK_MAX: f32 = 440.;
-const TIME_W: f32 = 52.;
-const GROUP_MAX_W: f32 = 860.;
+pub(super) const TIME_W: f32 = 52.;
+pub(super) const GROUP_MAX_W: f32 = 860.;
 /// Últimas ações na linha aberta.
 const STEPS: usize = 3;
 const STEP: f32 = 23.;
@@ -105,7 +105,7 @@ fn step_text(name: &str, target: &str) -> String {
 }
 
 /// A primeira frase do que o subagente respondeu. Resposta que é só dado (JSON, bloco de código) não vira frase.
-fn ending_text(text: &str) -> Option<String> {
+pub(super) fn ending_text(text: &str) -> Option<String> {
     let body = text.trim();
     if body.starts_with('{') || body.starts_with("```") || body.starts_with('[') && !body.contains("](") { return None; }
     let said: Vec<&str> = body.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("---")).collect();
@@ -166,7 +166,7 @@ pub(super) fn chevron(turn: f32) -> Icon {
     chrome::small_icon(IconName::ChevronRight, 13., theme::faint()).transform(Transformation::rotate(percentage(0.25 * turn)))
 }
 
-fn line_button(id: String, height: f32, cx: &App) -> Button {
+pub(super) fn line_button(id: String, height: f32, cx: &App) -> Button {
     Button::new(SharedString::from(id))
         .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
         .w_full().h(px(height)).px(px(PAD)).rounded(px(8.))

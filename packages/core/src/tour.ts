@@ -193,6 +193,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'bench-duel', anchor: 'bench-duel', need: 'none', screen: 'settings' },
   // O modo noite mora no ⋯ da inicial (no tablet, na lua da barra): ninguém procura ali o que faz as sessões seguirem sozinhas.
   { id: 'night', anchor: 'home-night', need: 'none', screen: 'home' },
+  // A linha do subagente parece só o andamento: a dica diz que tocar abre a conversa dele.
+  { id: 'subagent-group', anchor: 'subagent-group', need: 'none', screen: 'chat' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

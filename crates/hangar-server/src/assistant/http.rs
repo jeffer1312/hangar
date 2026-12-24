@@ -527,6 +527,7 @@ async fn answer_pending(st: &Arc<AppState>, id: String, text: &str, seen: &str, 
         Ok(_) | Err(NotAsking::Busy) => return Err(moved()),
         Err(NotAsking::Gone) => return Err(Error::new(409, "assistant_ask_gone", "A sessão foi fechada ou mudou de nome.")),
         Err(NotAsking::Bench) => return Err(Error::new(409, "assistant_ask_refused", "Um recado mudaria o que a bancada mede nesta sessão.")),
+        Err(NotAsking::Subagent) => return Err(Error::new(409, "assistant_ask_refused", "Quem responde a este subagente é a sessão que o abriu.")),
         Err(NotAsking::Unreadable) => return Err(Error::new(503, "assistant_ask_unreadable", "Não deu para conferir a sessão agora. Tente de novo.")),
     }
     let refused = |code: &str| Error::new(409, "assistant_ask_refused", format!("A sessão não aceitou a mensagem agora ({code})."));

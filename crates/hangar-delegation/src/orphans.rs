@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -15,28 +14,11 @@ pub struct Orphan {
 
 pub type Orphans = BTreeMap<String, Orphan>;
 
-/// Ler e regravar sem perder a escrita de outra tarefa do processo (o fechamento e a varredura).
-static LOCK: Mutex<()> = Mutex::new(());
-
 pub fn path(hangar_dir: &Path) -> PathBuf { hangar_dir.join("link-orphans.json") }
 
-/// Ausente é vazio; ilegível é erro: regravar por cima apagaria as marcas das outras filhas.
-pub fn read(hangar_dir: &Path) -> io::Result<Orphans> {
-    match std::fs::read(path(hangar_dir)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Orphans::new()),
-        Err(error) => Err(error),
-    }
-}
+pub fn read(hangar_dir: &Path) -> io::Result<Orphans> { crate::marks::read(&path(hangar_dir)) }
 
-/// Lê, muda e grava (tmp+rename) sob a trava do processo, só quando `change` diz que mudou.
-fn modify(hangar_dir: &Path, change: impl FnOnce(&mut Orphans) -> bool) -> io::Result<()> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut all = read(hangar_dir)?;
-    if !change(&mut all) { return Ok(()); }
-    std::fs::create_dir_all(hangar_dir)?;
-    hangar_core::fs::atomic_write(&path(hangar_dir), &serde_json::to_vec_pretty(&all).map_err(io::Error::other)?)
-}
+fn modify(hangar_dir: &Path, change: impl FnOnce(&mut Orphans) -> bool) -> io::Result<()> { crate::marks::modify(&path(hangar_dir), change) }
 
 /// As filhas de `parent` perderam o pai em `at`; a marca de antes de cada uma dá lugar a esta.
 pub fn record(hangar_dir: &Path, parent: &str, children: &[String], at: f64) -> io::Result<()> {

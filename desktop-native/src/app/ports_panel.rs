@@ -321,7 +321,7 @@ impl Hangar {
         let (api, name) = (self.session_api()?, self.selected.as_ref()?.name.clone());
         let server = api.identity();
         if !owner_server(&self.servers, &servers::norm(&server)) { return None; }
-        let list = self.sessions_of(&server);
+        let list: Vec<&SessionInfo> = self.sessions_of(&server).iter().chain(self.linked.of(&server)).collect();
         let row = list.iter().find(|s| s.name == name);
         let list_error = if self.is_active_key(&servers::norm(&server)) { self.list_error.clone() }
             else { self.remote.get(&servers::norm(&server)).and_then(|l| l.error.clone()) };

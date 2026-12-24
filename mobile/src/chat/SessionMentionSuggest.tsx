@@ -3,15 +3,18 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import Animated, { Easing, FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  filterSessionMentions, machineLabel, serverColor, splitMentionSegments, type AssistantSessionMention,
-  type RankedSessionMention, type SessionMentionCandidate,
+  filterSessionMentions, machineLabel, MODEL_QUERY_MIN, providerName, serverColor, splitMentionSegments, type AgentPending, type AssistantSessionMention,
+  type ModelMention, type ModelMentionGroup, type Provider, type RankedSessionMention, type SessionMentionCandidate,
 } from '@hangar/core';
 import { Icon } from '../ui/Icon';
+import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { StateDot } from '../ui/StateDot';
 import { haptic } from '../ui/haptics';
 import { usePressScale } from '../ui/pressScale';
+import { ContextRing } from './ContextRing';
 import { InlineText } from './InlineText';
 import { superficie } from '../theme/superficie';
+import type { ServerModels } from '../stores/agentModels';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { listedRows } from '../features/bench/listedSessions';
@@ -133,9 +136,44 @@ export interface FileMentionState {
   error: string;
 }
 
+const pendingNames = (pending: readonly AgentPending[]) =>
+  [...new Set(pending.map((item) => providerName(item.provider as Provider)))].join(', ');
+
+/** O que falta na lista de modelos, dito embaixo dela. */
+function modelsNote(models: ServerModels | undefined): string | null {
+  if (models?.error) return m.mention_models_error();
+  if (models?.data?.loading.length) return m.mention_models_loading({ names: pendingNames(models.data.loading) });
+  if (models?.data?.failed.length) return m.mention_models_failed({ names: pendingNames(models.data.failed) });
+  return null;
+}
+
+function ModelRow({ choice, onPick }: { choice: ModelMention; onPick?: (choice: ModelMention) => void }) {
+  const { theme } = useUnistyles();
+  const agent = providerName(choice.provider as Provider);
+  const account = choice.auto ? m.mention_model_auto() : choice.accountLabel;
+  const pct = choice.usedPct === null ? null : Math.round(choice.usedPct);
+  return (
+    <Pressable
+      onPress={() => { haptic.selection(); onPick?.(choice); }}
+      style={({ pressed }) => [styles.fileRow, pressed && { backgroundColor: theme.tokens.bg.hover }]}
+      accessibilityRole="button"
+      accessibilityLabel={[choice.name, agent, account, pct === null ? '' : m.model_ref_used({ pct })].filter(Boolean).join(', ')}
+    >
+      <ProviderGlyph provider={choice.provider} size={20} />
+      <Text style={[styles.modelAgent, { color: theme.tokens.text.primary }]} numberOfLines={1}>{agent}</Text>
+      <Text style={[styles.modelAccount, { color: choice.auto ? theme.tokens.text.muted : theme.tokens.text.secondary }]} numberOfLines={1}>{account}</Text>
+      {pct === null ? null : <>
+        <ContextRing pct={pct} size={14} showValue={false} tint={theme.tokens.accent.base} />
+        <Text style={[styles.modelPct, { color: theme.tokens.text.muted }]}>{`${pct}%`}</Text>
+      </>}
+    </Pressable>
+  );
+}
+
 /**
  * Popup `@` acima do campo (dentro do fluxo, nunca atrás do teclado).
- * No Assistente (`files` ausente), mostra só Sessões vivas; nas sessões normais, Sessões vivas + Arquivos do projeto.
+ * No Assistente (`files` ausente), mostra só Sessões vivas; nas sessões normais, Modelos (a partir de duas letras),
+ * Sessões vivas e Arquivos do projeto.
  */
 export function SessionMentionSuggest({
   query,
@@ -143,21 +181,30 @@ export function SessionMentionSuggest({
   loading = false,
   offlineMachines = [],
   files,
+  models,
+  modelGroups = [],
   onPickSession,
   onPickFile,
+  onPickModel,
 }: {
   query: string | null;
   sessions: readonly RankedSessionMention[];
   loading?: boolean;
   offlineMachines?: readonly string[];
   files?: FileMentionState;
+  models?: ServerModels;
+  modelGroups?: readonly ModelMentionGroup[];
   onPickSession: (candidate: RankedSessionMention) => void;
   onPickFile?: (path: string) => void;
+  onPickModel?: (choice: ModelMention) => void;
 }) {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
   if (query === null) return null;
   const trimmed = query.trim();
+  // Quem procura uma sessão ou um arquivo que já apareceu não precisa saber que um agente não respondeu.
+  const alone = !sessions.length && !files?.paths.length;
+  const note = trimmed.length >= MODEL_QUERY_MIN && (modelGroups.length || alone) ? modelsNote(models) : null;
   const entering = reduced ? undefined : FadeInDown.duration(160).easing(EASE_OUT);
   const exiting = reduced ? undefined : FadeOutDown.duration(110).easing(EASE_OUT);
   return (
@@ -169,9 +216,21 @@ export function SessionMentionSuggest({
         nestedScrollEnabled
         accessibilityLabel={m.mention_sessions_heading()}
       >
-        <Text style={[styles.heading, { color: theme.tokens.text.muted }]} accessibilityRole="header">
+        {!trimmed && models?.data ? <Text style={[styles.note, { color: theme.tokens.text.muted }]}>{m.mention_models_hint()}</Text> : null}
+        {modelGroups.map((group) => (
+          <View key={group.name}>
+            <Text style={[styles.modelTitle, { color: theme.tokens.text.primary }]} accessibilityRole="header" numberOfLines={1}>{group.name}</Text>
+            {group.rows.map((choice) => (
+              <ModelRow key={`${choice.provider}:${choice.model}:${choice.account ?? ''}:${choice.auto}`} choice={choice} onPick={onPickModel} />
+            ))}
+          </View>
+        ))}
+        {note ? <Text style={[styles.note, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">{note}</Text> : null}
+        {modelGroups.length && sessions.length ? <View style={[styles.sectionBorder, { borderTopColor: theme.tokens.border.subtle }]} /> : null}
+        {/* Com modelos na lista, as outras seções só aparecem com resultado. */}
+        {modelGroups.length && !sessions.length ? null : <Text style={[styles.heading, { color: theme.tokens.text.muted }]} accessibilityRole="header">
           {m.mention_sessions_heading().toUpperCase()}
-        </Text>
+        </Text>}
         {sessions.length ? sessions.map((c) => {
           const badgeText = c.machineLabel;
           const stLabel = stateLabel(c.state);
@@ -217,13 +276,13 @@ export function SessionMentionSuggest({
               </View>
             </Pressable>
           );
-        }) : (
+        }) : modelGroups.length ? null : (
           <Text style={[styles.note, { color: theme.tokens.text.muted }]}>
             {loading ? m.mention_sessions_loading()
               : trimmed ? m.mention_sessions_no_match({ query: trimmed }) : m.mention_sessions_empty()}
           </Text>
         )}
-        {files ? (
+        {files && (!modelGroups.length || files.paths.length) ? (
           <View style={[styles.sectionBorder, { borderTopColor: theme.tokens.border.subtle }]}>
             <Text style={[styles.heading, { color: theme.tokens.text.muted }]} accessibilityRole="header">
               {m.mention_files_heading().toUpperCase()}
@@ -621,6 +680,27 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.base.radius.md,
     gap: theme.base.space[2],
     paddingHorizontal: theme.base.space[2],
+  },
+  modelTitle: {
+    fontSize: theme.base.text.sm,
+    fontWeight: theme.base.weight.semibold,
+    paddingHorizontal: theme.base.space[2],
+    paddingTop: theme.base.space[1.5],
+    paddingBottom: theme.base.space[1],
+  },
+  // Largura fixa: as contas começam juntas.
+  modelAgent: {
+    width: 88,
+    fontSize: theme.base.text.sm,
+    fontWeight: theme.base.weight.medium,
+  },
+  modelAccount: {
+    flex: 1,
+    fontSize: theme.base.text.sm,
+  },
+  modelPct: {
+    fontSize: theme.base.text.xs,
+    fontVariant: ['tabular-nums'],
   },
   fileName: {
     flexShrink: 0,

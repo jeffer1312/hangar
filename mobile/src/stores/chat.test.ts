@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
-import { configureApi, configureDiag, esquecerRota, registrarSucesso } from '@hangar/core';
+import { composeWithContextRefs, configureApi, configureDiag, esquecerRota, registrarSucesso } from '@hangar/core';
 import type { ChatEvent } from '@hangar/core';
 import { chatStore, resetCreatedChat, syncChatTranscripts, _resetChatsForTests, filaCount, setChatsForeground, submitConversationDraft, isSubmitting } from './chat';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -1799,6 +1799,26 @@ test('descarte retorna a própria causa formatada mesmo se outro aviso substitui
   expect(await chat.discardQueued('a')).toBeNull();
   expect(chat.use.getState().queueError).toBeNull();
   expect(chat.use.getState().events).toEqual([]);
+});
+
+test('editar a mensagem da fila e apagar o nome do modelo tira a referência dele, e a citação fica', async () => {
+  const quote = { kind: 'quote', source: 'ev', before: '', after: '', text: 'trecho', comment: '' } as const;
+  const model = { kind: 'model', provider: 'claude', model: 'opus', label: 'Opus 5', account: '', accountLabel: '', token: 'Opus 5', comment: '' } as const;
+  historyResponses = [[]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  created[0].trigger('queue', JSON.stringify({ entries: [{ id: 'a', text: composeWithContextRefs([quote, model], 'peça ao Opus 5'), ts: 1 }], actions: true }));
+  const sent: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+    sent.push(JSON.parse(init!.body as string).text);
+    return new Response('{"ok":true}', { status: 200 });
+  }));
+  chat.startQueueEdit('a', '');
+  await chat.submitQueueEdit('peça ao Opus 5 agora');
+  chat.startQueueEdit('a', '');
+  await chat.submitQueueEdit('peça a alguém');
+  expect(sent).toEqual([composeWithContextRefs([quote, model], 'peça ao Opus 5 agora'), composeWithContextRefs([quote], 'peça a alguém')]);
 });
 
 test('recusa da fila vira aviso traduzido uma vez e a edição da que saiu fecha', async () => {

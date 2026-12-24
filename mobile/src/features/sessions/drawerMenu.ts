@@ -1,11 +1,12 @@
 import { isOwnMachine, type AggSession, type Server } from '@hangar/core';
+import { listedRows } from '../bench/listedSessions';
 import { isHiddenRow } from './sessionSections';
 
 export function recentSessions(rows: AggSession[], limit: number): AggSession[] {
   // Como na lista: a de fora some junto com a sessão oculta a que está presa.
   const hidden = new Set(rows.filter(isHiddenRow).map((r) => `${r.serverId}::${r.name}`));
-  return rows
-    .filter((r) => r.state !== 'dead' && !r.bench_env && !isHiddenRow(r) && !(r.outside && hidden.has(`${r.outside.localServerId}::${r.outside.localSession}`)))
+  return listedRows(rows)
+    .filter((r) => r.state !== 'dead' && !isHiddenRow(r) && !(r.outside && hidden.has(`${r.outside.localServerId}::${r.outside.localSession}`)))
     .sort((a, b) => (b.last_activity ?? -Infinity) - (a.last_activity ?? -Infinity))
     .slice(0, limit);
 }
