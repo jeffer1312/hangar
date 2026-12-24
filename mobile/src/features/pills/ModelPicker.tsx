@@ -127,6 +127,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
         <Notice text={notice} />
         {pane && !searching ? <ScrollView contentContainerStyle={styles.paneContent} nestedScrollEnabled keyboardShouldPersistTaps="handled">{pane}</ScrollView>
           : <>{searching ? null : header}
+            {error && (searching || partial) ? <Failure text={error} onRetry={() => onRetry?.()} /> : null}
             {othersError && (searching || tab === PICKER_FAVORITES) ? <Failure text={othersError} onRetry={() => onRetryOthers?.()} /> : null}{list}</>}
       </View>
     </View>

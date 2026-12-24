@@ -68,6 +68,12 @@ it('leitura que falhou mostra a causa e tenta de novo', async () => {
   expect(container.textContent).toContain('catalog-offline');
   await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent === m.native_ctl_retry())!.click());
   expect(onRetry).toHaveBeenCalledOnce();
+  await act(async () => {
+    const field = action(container, m.model_picker_search()) as unknown as HTMLTextAreaElement;
+    field.value = 'sol';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(container.textContent).toContain('catalog-offline');
 });
 
 it('falha dos outros agentes aparece nos favoritos sem esconder os que vieram', async () => {

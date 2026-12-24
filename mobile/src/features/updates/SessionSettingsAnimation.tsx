@@ -15,9 +15,9 @@ const STEPS = [1.5, 3, 4.5];
 const noop = () => {};
 const TABS = [PICKER_FAVORITES, 'claude', 'codex', 'kimi', 'antigravity'].map((id) => ({ id }));
 const MODELS = [
-  { agent: 'claude', id: 'opus', label: 'Opus 5.6' },
-  { agent: 'claude', id: 'sonnet', label: 'Sonnet 5.6' },
-  { agent: 'claude', id: 'haiku', label: 'Haiku 5.5' },
+  { agent: 'claude', id: 'opus', label: 'Opus' },
+  { agent: 'claude', id: 'sonnet', label: 'Sonnet' },
+  { agent: 'claude', id: 'haiku', label: 'Haiku' },
   { agent: 'codex', id: 'sol', label: 'GPT-6.2-Sol' },
   { agent: 'codex', id: 'sol-previous', label: 'GPT-6.1-Sol' },
 ];
@@ -35,7 +35,7 @@ export function SessionSettingsAnimation({ width }: { width: number }) {
     <View style={[styles.surface, { width: WIDTH, height: HEIGHT, transform: [{ scale }] }]}>
       <SessionSettingsFrame height={HEIGHT} tab="model" onClose={noop}>
         <ModelPicker tabs={TABS} tab={codex ? 'codex' : 'claude'} onTab={noop} rows={picked ? CODEX : CLAUDE} onPick={noop} avoidKeyboard={false}
-          footer={<EffortSection model={picked ? 'GPT-6.2-Sol' : 'Opus 5.6'} effort={{ select: async () => {},
+          footer={<EffortSection model={picked ? 'GPT-6.2-Sol' : 'Opus'} effort={{ select: async () => {},
             items: ['low', 'medium', 'high'].map((label) => ({ label, selected: label === (t >= STEPS[2] ? 'high' : 'medium') })) }} />} />
       </SessionSettingsFrame>
     </View>

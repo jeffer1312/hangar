@@ -161,12 +161,11 @@ fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Sou
     if installed("kimi") {
         let table = config.kimi_text.as_deref().and_then(|text| text.parse().ok());
         match crate::provider_models::kimi_catalog(&service.env.home) {
-            Some(catalog) => out.extend(by_provider("kimi", catalog["models"].as_array().map(Vec::as_slice).unwrap_or_default()).into_iter().map(|mut row| {
-                let id = kimi_credential(table.as_ref(), &row);
-                row.label = name(&id, &json!(row.label));
-                row.credential = Some(id);
-                Source { row, read: None }
-            })),
+            Some(catalog) => out.extend(by_provider("kimi", catalog["models"].as_array().map(Vec::as_slice).unwrap_or_default()).into_iter()
+                .flat_map(|row| kimi_accounts(table.as_ref(), row)).map(|mut row| {
+                    row.label = name(row.credential.as_deref().unwrap_or_default(), &json!(row.label));
+                    Source { row, read: None }
+                })),
             None if crate::provider_models::kimi_unreadable(&service.env.home) =>
                 failed.push(AgentPending { provider: "kimi".into(), label: "kimi".into(), code: Some("kimi_config_invalid".into()) }),
             None => {}
@@ -182,9 +181,17 @@ fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Sou
 }
 
 /// A conta do Kimi é o provedor do `config.toml`, que nem sempre é o começo do alias (`managed:kimi-code` em `kimi-code/k3`).
-fn kimi_credential(table: Option<&toml::Table>, row: &AgentAccount) -> String {
-    table.zip(row.models.first()).and_then(|(table, model)| crate::session_write::limit_switch::kimi_provider_for_alias(table, &model.id))
-        .unwrap_or_else(|| format!("kimi:{}", row.label))
+fn kimi_accounts(table: Option<&toml::Table>, row: AgentAccount) -> Vec<AgentAccount> {
+    let mut out: Vec<AgentAccount> = vec![];
+    for model in &row.models {
+        let id = table.and_then(|table| crate::session_write::limit_switch::kimi_provider_for_alias(table, &model.id))
+            .unwrap_or_else(|| format!("kimi:{}", row.label));
+        match out.iter_mut().find(|known| known.credential.as_ref() == Some(&id)) {
+            Some(known) => known.models.push(model.clone()),
+            None => out.push(AgentAccount { credential: Some(id), models: vec![model.clone()], ..row.clone() }),
+        }
+    }
+    out
 }
 
 /// Kimi, Pi, omp e OpenCode não têm conta: cada provedor configurado neles é uma linha.
@@ -325,10 +332,11 @@ mod tests {
 
     #[test]
     fn kimi_credential_is_the_provider_of_the_config() {
-        let table: toml::Table = "[models.\"casa/k\"]\nprovider = \"managed:casa\"\n".parse().unwrap();
-        let rows = by_provider("kimi", &[json!({"alias": "casa/k", "provider": "casa", "id": "k"})]);
-        assert_eq!(kimi_credential(Some(&table), &rows[0]), "kimi:managed:casa");
-        assert_eq!(kimi_credential(None, &rows[0]), "kimi:casa");
+        let table: toml::Table = "[models.\"casa/k\"]\nprovider = \"managed:casa\"\n[models.\"casa/n\"]\nprovider = \"casa\"\n".parse().unwrap();
+        let row = by_provider("kimi", &[json!({"alias": "casa/k", "provider": "casa", "id": "k"}), json!({"alias": "casa/n", "provider": "casa", "id": "n"})]).remove(0);
+        let accounts = |table| kimi_accounts(table, row.clone()).into_iter().map(|a| (a.credential.unwrap(), a.models.len())).collect::<Vec<_>>();
+        assert_eq!(accounts(Some(&table)), [("kimi:managed:casa".to_owned(), 1), ("kimi:casa".to_owned(), 1)]);
+        assert_eq!(accounts(None), [("kimi:casa".to_owned(), 2)]);
     }
 
     #[test]

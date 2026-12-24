@@ -10,7 +10,7 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
   server: Server | null; session: AccountSession | null; accounts: readonly AgentAccount[]; failed?: readonly AgentPending[]; onDone: () => void;
 }) {
   const [pending, setPending] = useState<PickerRow | null>(null);
-  const [effort, setEffort] = useState('');
+  const [chosenEffort, setEffort] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const source = JSON.stringify([server?.id, server?.baseUrl, server?.token, session?.name, session?.lifecycle_id, session?.jsonl]);
@@ -29,11 +29,17 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
   const levels = !pending || !model || (pending.agent === 'claude' && semEsforco(model.id)) ? []
     : effortLevels(pending.agent, [{ id: model.id, efforts: model.efforts }], model.id);
 
-  const choose = (row: PickerRow | null) => { if (busy) return; setPending(row); setEffort(''); setError(null); };
+  // A conta de destino pode mudar entre uma leitura e outra, e com ela os níveis.
+  const effort = levels.includes(chosenEffort) ? chosenEffort : '';
+
+  // Uma escolha nova depois do pedido vale mais que a resposta dele.
+  const attempt = useRef(0);
+  const choose = (row: PickerRow | null) => { if (busy) return; attempt.current++; setPending(row); setEffort(''); setError(null); };
   const start = async () => {
     if (busy || !pending || !account?.credential || !server || !session?.lifecycle_id) return;
     const asked = source;
     const askedScope = scope;
+    const mine = ++attempt.current;
     setBusy(true); setError(null);
     try {
       const result = await transferConversation(session.name, { credential_id: account.credential, source_life: session.lifecycle_id,
@@ -42,12 +48,12 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
         : result.ok && result.conta === account.credential && result.provider === pending.agent && !!result.transfer_id;
       if (!accepted) throw new Error(m.native_invalid_response());
       toast.ok(result.ok ? m.mobile_session_account_success({ conta: account.label }) : m.handoff_waiting_agent({ agent: providerName(pending.agent as Provider) }));
-      if (latestScope.current !== askedScope) return;
+      if (latestScope.current !== askedScope || attempt.current !== mine) return;
       setPending(null);
       onDone();
     } catch (e) {
       const message = e instanceof Error ? e.message : m.native_invalid_response();
-      if (latestScope.current !== null && latest.current === asked) setError(message); else toast.erro(message);
+      if (latestScope.current !== null && latest.current === asked && attempt.current === mine) setError(message); else toast.erro(message);
     } finally {
       if (latest.current === asked) setBusy(false);
     }

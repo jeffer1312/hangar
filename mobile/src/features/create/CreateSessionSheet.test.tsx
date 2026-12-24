@@ -163,7 +163,8 @@ vi.mock('../../stores/prefs', () => ({ prefs: {
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/HangarMark', () => ({ HangarMark: () => null }));
-vi.mock('../../ui/Glass', () => ({ Glass: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
+vi.mock('../../ui/Glass', () => ({ Glass: ({ children }: { children: ReactNode }) => createElement('div', null, children),
+  alphaDoVidro: () => 1, useReduceTransparency: () => false }));
 vi.mock('@react-native-menu/menu', () => ({
   MenuView: () => { throw new Error('creation-must-use-anchored-panel'); },
 }));
