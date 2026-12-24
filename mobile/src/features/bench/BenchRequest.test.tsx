@@ -36,7 +36,7 @@ vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children:
 vi.mock('expo-blur', async () => { const { View } = await import('react-native'); return { BlurTargetView: View, BlurView: View }; });
 vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
-vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
+vi.mock('react-native-keyboard-controller', async () => { const { ScrollView, View } = await import('react-native'); return { KeyboardAvoidingView: View, KeyboardAwareScrollView: ScrollView }; });
 vi.mock('expo-clipboard', () => clipboard);
 vi.mock('expo-audio', () => ({ createAudioPlayer: vi.fn() }));
 vi.mock('expo-image-picker', () => ({}));

@@ -118,7 +118,7 @@ function Creating({ server, request, run, reason, rereadReason, continuing, relo
         {run?.capped ? null : <Button label={m.native_bench_continue()} loading={continuing || reason?.kind === 'loading'} onPress={onContinue} />}
       </>}
     </View></SectionCard>
-      : <Button kind="danger" label={stopping ? m.bench_mobile_stopping() : m.bench_mobile_stop()} loading={stopping} onPress={() => setAsking(true)} />}
+      : <View style={styles.start}><Button kind="danger" label={stopping ? m.bench_mobile_stopping() : m.bench_mobile_stop()} loading={stopping} onPress={() => setAsking(true)} /></View>}
     {run?.paused.map((p) => <PausedCard key={p.competitor} server={server} run={run} paused={p} reload={reload} />)}
     {request.answers.map((answer) => <WaitingAnswer key={answer.id} answer={answer} now={now} halted={!!halt} />)}
     {asking && !stopping && !halt ? <StopSheet kind="request" onClose={() => setAsking(false)}
@@ -324,6 +324,7 @@ const styles = StyleSheet.create((theme) => ({
   head: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], padding: theme.base.space[2], borderBottomWidth: 1 },
   wait: { minHeight: 200, alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2], padding: theme.base.space[4] },
   pad: { padding: theme.base.space[4], gap: theme.base.space[2] },
+  start: { flexDirection: 'row' },
   pair: { flexDirection: 'row', gap: theme.base.space[2] },
   half: { flex: 1, minWidth: 0 },
   enlarge: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[3], borderWidth: 1, borderRadius: theme.base.radius.md },

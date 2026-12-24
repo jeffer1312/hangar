@@ -52,7 +52,10 @@ export function BenchRoute() {
     : view === 'requests' ? m.native_bench_tab_duel() : view === 'request' ? m.native_bench_request_tab_ask() : view === 'request-chat' ? m.native_bench_request_chat()
     : view === 'case' ? param(p.case) ?? '' : view === 'duel' ? m.native_bench_tab_duel() : view === 'ranking' ? m.native_bench_duel_ranking()
     : m.native_settings_page_bench();
-  // A conversa tem a própria rolagem.
+  // O pedido sobe com o teclado, e a conversa tem a própria rolagem.
+  if (server && view === 'requests') return <><Stack.Screen options={{ title }} /><Suspense fallback={<Pagina><Waiting /></Pagina>}>
+    <RequestHome key={server.id} server={server} />
+  </Suspense></>;
   if (server && view === 'request-chat' && p.run && p.answer) return <><Stack.Screen options={{ title }} /><Suspense fallback={<Waiting />}>
     <BenchRequestChat server={server} runId={param(p.run)!} answerId={param(p.answer)!} />
   </Suspense></>;
@@ -63,7 +66,6 @@ export function BenchRoute() {
   else if (view === 'case' && p.suite && p.case) body = <BenchCase server={server} suite={param(p.suite)!} id={param(p.case)!} />;
   else if (view === 'duel' && p.run) body = <BenchDuelView key={param(p.run)} server={server} runId={param(p.run)!} />;
   else if (view === 'ranking') body = <DuelRanking server={server} />;
-  else if (view === 'requests') body = <RequestHome key={server.id} server={server} />;
   else if (view === 'request' && p.run) body = <BenchRequestView key={param(p.run)} server={server} runId={param(p.run)!} />;
   else body = <BenchHome key={server.id} server={server} />;
   return <Pagina><Stack.Screen options={{ title }} /><Suspense fallback={<Waiting />}>{body}</Suspense></Pagina>;

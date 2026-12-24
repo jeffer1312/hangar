@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { Pressable, Text, View, type ScrollView, type ScrollViewProps } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { KeyboardAvoidingView, KeyboardAwareScrollView, type KeyboardAwareScrollViewRef } from 'react-native-keyboard-controller';
 import { useIsFocused, useRouter } from 'expo-router';
 import {
   BENCH_REQUEST_MAX_FILES, BENCH_REQUEST_MAX_TEXT, agentFailure, basename, benchRequestFailure, errorText, makeBenchVariant, requestAgents, requestBlock, requestLine,
@@ -18,6 +18,7 @@ import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 import { AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments, type AttachmentSlot } from '../attachments/composerAttachments';
 import { useSettingsColors } from '../config/colors';
+import { Pagina } from '../config/Pagina';
 import { keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { Segmented } from '../config/Segmented';
 import { Button } from '../config/WhatsAppParts';
@@ -36,13 +37,18 @@ import { useRequestDraft, type RequestDraft } from './requestDraft';
 type Tab = 'ask' | 'list' | 'ranking';
 type Open = (params: Record<string, string>) => void;
 
+// Os botões do compositor ficam abaixo do cursor e também precisam escapar do teclado.
+const BELOW_CURSOR = 96;
+const ComposerScroll = ({ ref, ...props }: ScrollViewProps & { ref?: Ref<ScrollView> }) =>
+  <KeyboardAwareScrollView {...props} ref={ref as Ref<KeyboardAwareScrollViewRef>} bottomOffset={BELOW_CURSOR} />;
+
 /** A aba Duelo: fazer um pedido, os duelos da lista pronta e o ranking. */
 export function RequestHome({ server }: { server: Server }) {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>('ask');
   const { overview, reload, data, active } = useOverview(server, { progress: true });
   const open: Open = (params) => router.push({ pathname: '/config/bench', params: { server: server.id, ...params } } as never);
-  return <>
+  return <Pagina Scroll={ComposerScroll}>
     <Segmented<Tab> label={m.bench_request_tabs()} value={tab} onChange={setTab} minHeight={44} options={[
       { v: 'ask', label: m.native_bench_request_tab_ask() }, { v: 'list', label: m.native_bench_request_tab_list() }, { v: 'ranking', label: m.native_bench_duel_ranking() },
     ]} />
@@ -53,7 +59,7 @@ export function RequestHome({ server }: { server: Server }) {
           onPress={() => open({ view: 'duel', run: d.run_id })} />)}</MachineGroup> : null}
         <MachineHelp>{m.bench_mobile_duel_desktop_only()}</MachineHelp>
       </> : <Notice text={m.bench_mobile_duel_old_server()} />)}</Status>}
-  </>;
+  </Pagina>;
 }
 
 function Ask({ server, overview, requests, active, open }: {
@@ -63,7 +69,7 @@ function Ask({ server, overview, requests, active, open }: {
   return <>
     <View style={styles.hero}>
       <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.native_bench_request_title()}</Text>
-      <Text style={[styles.body, styles.centered, { color: c.muted }]}>{m.native_bench_request_intro()}</Text>
+      <Text style={[styles.body, { color: c.muted }]}>{m.native_bench_request_intro()}</Text>
     </View>
     <Draft server={server} overview={overview} active={active} open={open} />
     {requests.length ? <>
@@ -214,7 +220,7 @@ function Compose({ server, overview, active, state, open }: {
       if (here.current) open({ view: 'request', run });
     });
   };
-  const note = block === 'long' ? m.native_bench_duel_own_long({ max: String(BENCH_REQUEST_MAX_TEXT) }) : active ? m.native_bench_new_one_at_a_time()
+  const note = block === 'long' ? m.native_bench_duel_own_long({ max: String(BENCH_REQUEST_MAX_TEXT) }) : active && !sending ? m.native_bench_new_one_at_a_time()
     : block === 'agents' ? m.native_bench_request_pick_agents() : m.native_bench_request_goes_to({ count: String(who.ids.length) });
   return <>
     <RequestAgents server={server} agents={who.agents} busy={who.busy || sending} error={who.error} onOpen={who.clear} onSwap={who.swap} onRemove={who.remove} />
@@ -280,11 +286,10 @@ function ProjectSheet({ server, project, onPick, onClose }: { server: Server; pr
 }
 
 const styles = StyleSheet.create((theme) => ({
-  hero: { paddingTop: theme.base.space[4], gap: theme.base.space[1.5] },
-  title: { fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold, textAlign: 'center' },
+  hero: { paddingTop: theme.base.space[4], paddingHorizontal: theme.base.space[1], gap: theme.base.space[1.5] },
+  title: { fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold },
   body: { fontSize: theme.base.text.sm, lineHeight: 21 },
   small: { fontSize: theme.base.text.xs, lineHeight: 18 },
-  centered: { textAlign: 'center' },
   shrink: { flexShrink: 1 },
   under: { paddingHorizontal: theme.base.space[4] },
   project: { flexShrink: 1, minHeight: 34, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.full },
