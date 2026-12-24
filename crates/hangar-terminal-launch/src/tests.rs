@@ -144,7 +144,8 @@ async fn the_transient_scope_refusal_is_retried_with_the_scope() {
     let mux = FakeMux { scope: scope.clone(), ..FakeMux::answering(vec![missing(), missing(), missing(), missing()]) };
     let error = spawn(&mux, &machine(), &claude(Vec::new(), None)).await.unwrap_err();
     assert_eq!((error.code, mux.creations().len()), ("systemd_scope_unit_missing", 4));
-    assert_eq!(error.stderr, "Failed to start transient scope unit: Unit run-p4242.scope not found.");
+    // O texto varia com o espaço livre da máquina.
+    assert!(!error.stderr.is_empty());
 }
 
 /// Sem resposta no prazo (ou o psmux com código diferente de zero), a sessão pode ter nascido;
@@ -215,6 +216,13 @@ async fn a_refusal_is_an_error_with_the_stderr_tail() {
     let mux = FakeMux::answering(vec![failed("aviso\nduplicate session: s1\n\n")]);
     let error = spawn(&mux, &machine(), &claude(Vec::new(), None)).await.unwrap_err();
     assert_eq!(error, SpawnError { code: "terminal_nao_criado", stderr: "duplicate session: s1".into() });
+}
+
+#[test]
+fn only_the_full_runtime_dir_text_is_fit_for_the_screen() {
+    let error = |stderr: &str| SpawnError { code: "systemd_scope_unit_missing", stderr: stderr.into() };
+    assert!(error(crate::scope::RUNTIME_DIR_FULL).runtime_dir_full().is_some_and(|text| text.contains("XDG_RUNTIME_DIR")));
+    assert_eq!(error("Unit run-p1-i1.scope not found.").runtime_dir_full(), None);
 }
 
 #[cfg(target_os = "linux")]
