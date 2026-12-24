@@ -197,6 +197,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   passo, e o custo, nunca o texto aos pedaços. O `cost_usd` da linha é o `cost` da conversa mais o de cada filha, porque o OpenCode
   os guarda separados; zero não vai à tela. Parar vai da mais funda para cima e confere de novo no fim, porque a filha parada acorda a
   de cima. Ver [Subagentes do OpenCode](#subagentes-do-opencode-24122026).
+  **A tela Custos lê o espelho** (`hangar-costs/simple.rs`), que leva o `cost` de cada resposta e de cada compactação. Ele vale
+  no lugar da tabela quando é maior que zero, ou zero no provedor `opencode`; nos outros casos o custo sai dos tokens.
+  Ver [Custos do OpenCode](#custos-do-opencode-24122026).
 
 - **Troca entre agentes usa contexto portável nos quatro harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
   As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
@@ -1767,6 +1770,31 @@ cobre as duas. Compactação concluída zera o medidor até a resposta seguinte.
 - **Lista de modelos por provedor, com favoritos.** Um OpenCode com dois ou três provedores passa de cem modelos, e o mesmo
   modelo pode vir de dois. Os favoritos são de cada aparelho (`favorite-models.json` no computador, `modelFavorites` no
   celular), por decisão do dono. Na busca, o grupo Favoritos sai para não repetir o modelo.
+
+## Custos do OpenCode (24/12/2026)
+
+A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; nenhuma das duas versões foi exercitada.
+
+- **O valor vem pronto por resposta** (`cost` em `session-message.ts`), já com faixa de contexto e, no 2.6.7, com o que o
+  provedor disse que cobrou. A tabela do Hangar só tem provedores de primeira mão, e refazer a conta divergiria do que a
+  conversa mostra. A linha do índice ganhou `reported_usd` (esquema 3). O índice do esquema 2 só recebe a coluna: refazê-lo releria todos os
+  transcripts da máquina para chegar às mesmas linhas.
+- **Zero não diz o motivo.** `calculateCost` devolve zero para modelo grátis, login por assinatura e modelo sem preço no
+  catálogo dele. Só no provedor `opencode` zero é preço; nos outros vale a estimativa por tokens, como a assinatura do Claude e
+  do Codex. `cost` falta quando a resposta acabou sem o provedor informar consumo, e aí os tokens também faltam.
+- **O raciocínio é cobrado à parte da saída** nos tokens dele, na mesma tarifa: a linha soma os dois.
+- **O valor não vem dividido por tipo de token.** A tabela dá a proporção; sem o modelo nela, vale 1 : 5 : 0,1 : 1,25 (entrada,
+  saída, cache lido, cache escrito). O total é exato, a divisão é estimada.
+- **Conversa duplicada (`fork`) copia as respostas com valor e tudo**, com id novo terminado em `_<posição>`. Elas não contam na
+  cópia, como nas estatísticas do próprio OpenCode.
+- **Espelho gravado antes disto** não tem `cost` e não é refeito: as respostas contam pelos tokens, e as
+  compactações antigas não contam. Conversa que nunca abriu no Hangar não tem
+  espelho e não conta; a que foi aberta fora e depois retomada nele entra inteira, porque o espelho traz o histórico.
+- **Ficam de fora** os gastos que o OpenCode soma na conversa sem mensagem: o título gerado e a compactação que falhou. Por isso
+  a tela pode mostrar um pouco menos que a linha da sessão.
+- **Grátis se reconhece por `free_tokens`**, os tokens de custo conhecido e igual a zero que o servidor manda em cada grupo, combinação e
+  sessão. A tarifa zero por nome de modelo não servia: o mesmo nome pode ser grátis no `opencode` e pago ou sem preço noutro provedor, e
+  provedor, projeto e dia não têm modelo. Custo zero com token além desses é "sem preço" e aparece como traço.
 
 ## Hooks da memória do Codex no PowerShell (23/12/2026)
 

@@ -657,6 +657,8 @@ export interface DimBucket {
   regravado?: number;
   // O que esses tokens custaram A MAIS do que se tivessem sido lidos do cache.
   custo_regravado?: number;
+  // Tokens de custo conhecido e igual a zero: distingue o grátis do que está sem preço.
+  free_tokens?: number;
 }
 
 // Uma linha por combinação que REALMENTE aconteceu (dia × provedor × fonte × projeto × modelo ×
@@ -687,6 +689,7 @@ export interface ComboRow {
   cache_write_1h?: number;
   regravado?: number;
   custo_regravado?: number;
+  free_tokens?: number;
 }
 
 // A MESMA linha, depois de carimbada com a máquina de onde veio. O carimbo é do CLIENTE: nenhum
@@ -720,6 +723,7 @@ export interface SessaoCusto {
   cost_cache_write?: number;
   cost_cache_read?: number;
   custo_regravado: number;
+  free_tokens?: number;
 }
 
 // Limite semanal (`/api/costs/week`): o uso de cada conta desde a renovação, somado entre as máquinas do dono.

@@ -200,6 +200,20 @@ it('cartões do resumo abrem a explicação e o valor exato no toque', async () 
   expect(node.textContent).toContain('1.234.647');
 });
 
+it('grupos do OpenCode grátis mostram zero e "grátis" mesmo com uso pago no período; sem preço continua traço', async () => {
+  useServers.setState({ servers: [a] });
+  const free = { ...combo, source: 'opencode', provider: 'opencode', project: '/gift', model: 'gift', cost: 0 };
+  const tokens = free.input + free.output + free.cache_write + free.cache_read;
+  const paid = { ...combo, model: 'known', cost: 2 };
+  net.costs.mockImplementation((_server: Server, period: string) => Promise.resolve({ ...costs(period), sessoes: [], combos: [{ ...free, free_tokens: tokens }, paid] }));
+  await render(CostsWhoTab);
+  expect(node.textContent).toContain(m.custos_gratis());
+  expect(node.textContent).not.toContain(m.custos_sem_tarifa());
+  net.costs.mockImplementation((_server: Server, period: string) => Promise.resolve({ ...costs(period), sessoes: [], combos: [free, paid] }));
+  await refresh();
+  expect(node.textContent).toContain(m.custos_sem_tarifa());
+});
+
 it('resumo grátis e estimativa hipotética ausente não se confundem com economia zero', async () => {
   useServers.setState({ servers: [a] });
   net.costs.mockImplementation((_server: Server, period: string) => Promise.resolve({ ...costs(period), combos: [{ ...combo, model: 'free-model:free' }], sem_tarifa: ['free-model:free'] }));

@@ -819,7 +819,9 @@ Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escol
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
 começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
 sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
-assinatura). A tela **Custos**, a cota e a troca de agente ou de máquina ainda não valem para o OpenCode.
+assinatura). A tela **Custos** soma as conversas que você abriu pelo Hangar, inclusive o que elas gastaram antes, e usa esse
+mesmo valor. Onde o OpenCode não o calcula (login por assinatura), ela estima pelas tarifas, como nos outros agentes. Conversa
+usada só no terminal, fora do Hangar, não entra. A cota e a troca de agente ou de máquina ainda não valem para o OpenCode.
 
 ### Continuar uma sessão Claude no Codex (em validação)
 
