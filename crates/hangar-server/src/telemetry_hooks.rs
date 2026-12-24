@@ -1,5 +1,6 @@
 //! Ganchos da telemetria sem handler próprio: fim de turno, recurso usado pela API e o motor desta vida
-//! para quem não recebe o estado do servidor. Contar, guardar e enviar é do crate `hangar-telemetry`.
+//! para quem não recebe o estado do servidor. Contar, guardar e enviar é do crate `hangar-telemetry`; as marcas que não
+//! usam o estado (velocidade, saúde, terminal) moram no `hangar-telemetry-marks`, e seguem valendo por aqui.
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -17,15 +18,14 @@ use crate::push::watch::TurnEvent;
 use crate::routes::AppState;
 
 mod host;
-pub(crate) mod marks;
 pub(crate) mod terminal;
-pub(crate) use marks::{
+pub(crate) use hangar_telemetry_marks::{
     count_message_accepted, installed, message_epoch, report_health, speed_attached, speed_awaits_ready, speed_delivered, speed_forget,
     speed_knows, speed_launched, speed_needs_profile, speed_opened, speed_ready, speed_ready_seen, speed_replied, speed_replied_seen,
     speed_steps, speed_touch, speed_untouch, speed_unwatch, speed_watch, update_check, uptime,
 };
 #[cfg(test)]
-pub(crate) use marks::{counted, installed_for_test, test_telemetry};
+pub(crate) use hangar_telemetry_marks::{counted, installed_for_test, test_telemetry};
 
 tokio::task_local! { pub(crate) static NO_TELEMETRY: (); }
 
@@ -65,10 +65,10 @@ pub(crate) fn count_upload(st: &AppState, epoch: Option<u64>, status: axum::http
 
 /// Liga o motor desta vida aos ganchos, conta a saída da vida anterior e assina os fins de turno.
 pub fn spawn(st: &Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
-    marks::start_uptime();
+    hangar_telemetry_marks::start_uptime();
     let telemetry = st.telemetry.clone()?;
     let host: Weak<AppState> = Arc::downgrade(st);
-    marks::install(telemetry.clone(), host, crate::telemetry_ctx::with_pressure);
+    hangar_telemetry_marks::install(telemetry.clone(), host, crate::telemetry_ctx::with_pressure);
     hangar_usage_diary::set_build(telemetry.build());
     crate::update::stop_intent::count_previous_exits(&telemetry);
     crate::list::mux::on_direct_off(report_psmux_off);
@@ -380,7 +380,7 @@ fn report_psmux_off(off: crate::list::mux::DirectOff) -> bool {
     if let Some(mismatch) = off.mismatch {
         extra.push(("psmux_mismatch", mismatch.as_str().to_owned()));
     }
-    marks::record_health_now("psmux_direct_off", off.cause, hangar_usage_diary::Severity::Warn, extra)
+    hangar_telemetry_marks::record_health_now("psmux_direct_off", off.cause, hangar_usage_diary::Severity::Warn, extra)
 }
 
 /// Conta os avisos e erros do log que trazem um `code` da lista `WARN_CODES`, pelo módulo que escreveu e pelo

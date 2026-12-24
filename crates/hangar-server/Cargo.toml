@@ -131,6 +131,7 @@ hangar-delegation.workspace = true
 hangar-auto-continue.workspace = true
 # Telemetria anônima de uso (`telemetry_routes`).
 hangar-telemetry.workspace = true
+hangar-telemetry-marks.workspace = true
 hangar-ticket-actions.workspace = true
 hangar-work-review.workspace = true
 hangar-visual.workspace = true
@@ -257,6 +258,8 @@ hangar-memory-service = { workspace = true, features = ["test-support"] }
 hangar-opencode = { workspace = true, features = ["test-support"] }
 # `Telemetry::for_test`: o motor dos testes, sem o ambiente da máquina.
 hangar-telemetry = { workspace = true, features = ["test-util"] }
+# `installed_for_test` e `counted`: o motor de `installed()` nos testes.
+hangar-telemetry-marks = { workspace = true, features = ["test-support"] }
 # `frps` falso em memória para o túnel do Connect nos testes de integração (`tests/it/connect_*.rs`).
 hangar-connect = { workspace = true, features = ["test-frps"] }
 # Pacote .zip do Caddy que o teste do supervisor monta (`tests/it/connect_supervisor.rs`).

@@ -1,5 +1,7 @@
 //! As marcas da telemetria que não passam pelo estado do servidor: o motor desta vida, o relógio de velocidade, as
 //! falhas de saúde e as entradas do terminal. O que é do servidor entra pelo [`Host`].
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -76,7 +78,7 @@ pub fn update_check(result: &'static str, code: Option<&'static str>) {
 }
 
 /// O motor dos testes do servidor; `consent` é a resposta gravada (sem resposta, a coleta liga pelo padrão).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn test_telemetry(home: &std::path::Path, consent: bool) -> Arc<Telemetry> {
     let telemetry = Telemetry::for_test(home, Arc::new(chrono::Utc::now));
     telemetry.set_consent(consent).unwrap();
@@ -85,7 +87,7 @@ pub fn test_telemetry(home: &std::path::Path, consent: bool) -> Arc<Telemetry> {
 
 /// O motor de `installed()` nos testes: um por processo, com consentimento; cada teste confere só os
 /// códigos dele, porque os outros contam no mesmo motor.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn installed_for_test() -> &'static Telemetry {
     INSTALLED.get_or_init(|| {
         let home = std::env::temp_dir().join(format!("hangar-telemetry-installed-{}", std::process::id()));
@@ -95,7 +97,7 @@ pub fn installed_for_test() -> &'static Telemetry {
 }
 
 /// Os contadores de `event` como (valor da dimensão `key`, contagem).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn counted(telemetry: &Telemetry, event: Event, key: &str) -> Vec<(String, u64)> {
     telemetry.counters().into_iter().filter(|c| c.event == event.as_str())
         .map(|c| (c.dims.get(key).cloned().unwrap_or_default(), c.count)).collect()

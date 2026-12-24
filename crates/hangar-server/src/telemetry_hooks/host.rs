@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use super::marks::{Facts, Host};
+use hangar_telemetry_marks::{Facts, Host};
+
 use crate::routes::AppState;
 
 impl Host for AppState {
