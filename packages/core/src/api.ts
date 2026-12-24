@@ -5518,6 +5518,12 @@ export function uninstallWhatsApp(s: Server, logout: boolean): Promise<unknown> 
 
 export type LimitSwitchHarness = 'claude' | 'antigravity' | 'codex' | 'kimi';
 
+/** Agentes que recebem uma conversa. O OpenCode entra só aqui: sem conta nem cota, ele fica fora da troca por limite. */
+export type TransferHarness = LimitSwitchHarness | 'opencode';
+
+/** O `credential_id` do OpenCode na troca: o login é de cada provedor dele, e não há conta a escolher. */
+export const OPENCODE_CREDENTIAL = 'opencode:default';
+
 /** Classifica uma credencial da listagem no harness elegível para troca/transferência. */
 export function credentialLimitSwitchHarness(row: Pick<Credencial, 'id' | 'tipo'>): LimitSwitchHarness | null {
   if (row.id.startsWith('kimi:')) return 'kimi';
@@ -5591,7 +5597,7 @@ export type TransferConversationResult =
   | {
       ok: true;
       pending?: false;
-      provider: LimitSwitchHarness;
+      provider: TransferHarness;
       conta: string;
       model: string;
       effort: string | null;

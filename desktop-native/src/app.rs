@@ -809,6 +809,8 @@ enum Reply {
     Catalog(controls::Ctl),
     /// Catálogo do Codex que recebe a conversa na troca de agente, com o número da leitura: só a da abertura atual vale.
     HandoffCatalog(u64),
+    /// Os agentes instalados na máquina da sessão, para o seletor oferecer o OpenCode.
+    HandoffAgents,
     /// Resposta ao pedido de troca de agente pelo seletor de modelos.
     Handoff,
     /// Cancelamento da troca que esperava.
@@ -3049,6 +3051,8 @@ impl Hangar {
     pub(crate) fn load_older(&mut self, cx: &mut Context<Self>) {
         // Zero é o histórico inteiro, já carregado pela busca; substituição pendente primeiro instala o histórico novo.
         if self.history_limit == 0 || self.replace_on_history { return; }
+        // O pedido em voo, o ETag e a reserva abaixo são da principal, mesmo com a prévia no lugar dela.
+        if self.in_tab_preview { return self.fetch_older_preview(cx); }
         // Ação explícita substitui eventual revalidação ou pedido em voo/retido do limite antigo (como `load_all`).
         if let Some(task) = self.history_task.take() { task.abort(); }
         self.held_history = None;
@@ -13172,9 +13176,11 @@ impl Render for Hangar {
                 if this.chat_page_key(&event.keystroke.key, window, cx) { cx.stop_propagation(); }
             }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::MovePageUp, window, cx| {
+                this.enter_typed_preview(window, cx);
                 if this.chat_keys_apply(window, cx) && this.chat_page_key("pageup", window, cx) { cx.stop_propagation(); }
             }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::MovePageDown, window, cx| {
+                this.enter_typed_preview(window, cx);
                 if this.chat_keys_apply(window, cx) && this.chat_page_key("pagedown", window, cx) { cx.stop_propagation(); }
             }))
             // Shift+Tab no campo de mensagem troca o modo de quem tem um; nos outros campos segue recuando.

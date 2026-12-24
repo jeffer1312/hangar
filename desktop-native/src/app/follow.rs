@@ -139,6 +139,14 @@ impl Hangar {
         });
     }
 
+    /// Os quadros da mola só rodam no desenho da principal.
+    fn snaps_to_end(&self, cx: &App) -> bool { self.preview_in_place() || snap_to_end(cx) }
+
+    /// O gesto na lista das prévias: no fim, acompanha; fora dele, fica onde a pessoa parou.
+    pub(super) fn follow_where_it_stopped(&mut self) {
+        if self.distance_from_bottom() <= AT_BOTTOM { self.pin_to_end(); } else { self.release(); }
+    }
+
     fn distance_from_bottom(&self) -> f32 {
         let max = f32::from(self.list_state.max_offset_for_scrollbar().y);
         (max + f32::from(self.list_state.scroll_px_offset_for_scrollbar().y)).max(0.)
@@ -197,7 +205,7 @@ impl Hangar {
         if !self.follow.pinned { return; }
         // Sem animação, colada acompanha colada, como o `FollowMode::Tail` fazia. Colar aqui, e não
         // no render, deixa o gesto de subir chegar ao handler antes: no render ele seria desfeito.
-        if snap_to_end(cx) { self.list_state.scroll_to_end(); return; }
+        if self.snaps_to_end(cx) { self.list_state.scroll_to_end(); return; }
         self.follow.kick = true;
         self.unglue(0.75);
     }
@@ -226,7 +234,7 @@ impl Hangar {
     pub(super) fn follow_engage(&mut self, cx: &mut Context<Self>) {
         self.pin_to_end();
         self.follow.wheel = 0.;
-        if snap_to_end(cx) { self.list_state.scroll_to_end(); self.redraw(Area::Conversation, cx); return; }
+        if self.snaps_to_end(cx) { self.list_state.scroll_to_end(); self.redraw(Area::Conversation, cx); return; }
         // Mais de uma janela longe do fim, deslizar vira espera: salta direto.
         let viewport = f32::from(self.list_state.viewport_bounds().size.height);
         if viewport > 0. && self.distance_from_bottom() > viewport {
@@ -315,7 +323,7 @@ impl Hangar {
         match key {
             "pageup" | "pagedown" => {
                 let up = key == "pageup";
-                if cx.reduce_motion() {
+                if cx.reduce_motion() || self.in_tab_preview {
                     if up { self.release(); self.unglue(0.); self.list_state.scroll_by(px(-page)); }
                     else if self.distance_from_bottom() - page <= STICK_BAND { self.follow_engage(cx); return true; }
                     else { self.list_state.scroll_by(px(page)); }

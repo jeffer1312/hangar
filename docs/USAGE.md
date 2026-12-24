@@ -819,12 +819,20 @@ Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escol
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
 começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
 sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
-assinatura). A tela **Custos** e a troca de agente ou de máquina ainda não valem para o OpenCode.
+assinatura). A tela **Custos** soma as conversas que você abriu pelo Hangar, inclusive o que elas gastaram antes, e usa esse
+mesmo valor. Onde o OpenCode não o calcula (login por assinatura), ela estima pelas tarifas, como nos outros agentes. Conversa
+usada só no terminal, fora do Hangar, não entra.
 
 Quem entrou no OpenCode Console pelo OpenCode vê a cota na conversa: com um modelo do **OpenCode Go**, quanto já usou das
 5 horas, da semana e do mês; com outro modelo do Console que tenha limite de gasto, quanto já usou do limite do mês. Ela é
-lida ao abrir a sessão, no fim de cada resposta e ao trocar de modelo. No computador, o anel **Conta** mostra a mais cheia, e o cartão que ele abre, todas. Com chave de API (inclusive a do Go) ou login de
-outro provedor, o OpenCode não informa limite e o anel **Conta** fica sem dado; versão antiga do OpenCode também não informa.
+lida ao abrir a sessão, no fim de cada resposta e ao trocar de modelo. No computador, o anel **Conta** mostra a mais
+cheia, e o cartão que ele abre, todas. Com chave de API (inclusive a do Go) ou login de outro provedor, o OpenCode não
+informa limite e o anel **Conta** fica sem dado; versão antiga do OpenCode também não informa.
+
+A conversa pode sair do OpenCode para outro agente, ou vir de outro agente para ele, como nas outras trocas. No computador, abra o
+seletor de modelos e escolha a aba do agente; no celular, use **Trocar de agente** nas opções da sessão do OpenCode, ou escolha
+**OpenCode** na tela de troca das outras. O OpenCode começa uma conversa nova com o contexto da anterior, no modelo que você escolher.
+**Continuar em outra máquina** leva um resumo da conversa, e a máquina de destino precisa ter o OpenCode instalado.
 
 ### Continuar uma sessão Claude no Codex (em validação)
 

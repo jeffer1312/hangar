@@ -520,17 +520,22 @@ async fn stop(hub:&Hub,client:&Client,root:&str) -> Result<bool,RuntimeError> {
 
 /// Para a conversa e os subagentes dela antes de a sessão ser fechada. Serviço parado não tem o que parar.
 pub async fn interrupt_all(hub:&Hub,conversation:&str) -> Result<(),RuntimeError> {
-    let client = match hub.client(false).await {
-        Ok(Some(client))=>client,
-        Ok(None)=>return Ok(()),
-        // O Hangar não usa esse serviço, então nenhum turno daqui roda nele.
+    match serving(hub,conversation).await? {
+        Some(client)=>stop(hub,&client,conversation).await.map(drop),
+        None=>Ok(()),
+    }
+}
+
+/// O serviço em que os turnos desta conversa rodam; `None`: nenhum roda, porque ele está parado ou não é o que o Hangar usa.
+pub async fn serving(hub:&Hub,conversation:&str) -> Result<Option<Client>,RuntimeError> {
+    match hub.client(false).await {
+        Ok(client)=>Ok(client),
         Err(failure) if matches!(failure.code,"opencode_service_in_session" | "opencode_service_old" | "opencode_service_refused")=>{
-            tracing::warn!(conversation,code=failure.code,"sessão do OpenCode fechada sem falar com o serviço no ar");
-            return Ok(());
+            tracing::warn!(conversation,code=failure.code,"o Hangar não usa o serviço do OpenCode que está no ar");
+            Ok(None)
         }
-        Err(failure)=>return Err(stop_failed(failure.detail)),
-    };
-    stop(hub,&client,conversation).await.map(drop)
+        Err(failure)=>Err(stop_failed(failure.detail)),
+    }
 }
 
 /// Só subagente desta conversa: o id vem do cliente.

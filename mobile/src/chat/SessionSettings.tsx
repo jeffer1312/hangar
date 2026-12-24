@@ -51,8 +51,10 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const server = useServers((s) => s.servers.find((row) => row.id === serverId) ?? null);
   const session = useSessions((s) => s.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
   const isSwitchableHarness = !!provider && SWITCHABLE_HARNESSES.has(provider);
-  const canSwitchAccount = isSwitchableHarness && session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
-  const canTransferHarness = canSwitchAccount && !session?.engine && session?.state !== 'dead' && session?.handoff?.state !== 'running' && canTransferSession(session);
+  const ownSession = session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
+  const canSwitchAccount = isSwitchableHarness && ownSession;
+  // O OpenCode não tem conta para trocar, mas a conversa dele vai para outro agente.
+  const canTransferHarness = (isSwitchableHarness || provider === 'opencode') && ownSession && !session?.engine && session?.state !== 'dead' && session?.handoff?.state !== 'running' && canTransferSession(session);
   const account = session ? sessionAccountLabel(session) : null;
   const displayedAccount = account ?? (canSwitchAccount && provider ? providerName(provider as Provider) : null);
   const chat = chatStore(serverId, name);
@@ -175,7 +177,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
         title={detail === 'models' ? m.native_ctl_all_models() : detail === 'effort' ? m.native_new_chat_reasoning()
           : detail === 'mode' ? m.native_ctl_mode_title() : detail === 'approval' ? m.composer_codex_approval()
           : detail === 'providers' ? m.native_claude_provider_picker()
-          : detail === 'transfer' ? m.accounts_switch_title() : m.native_session_settings_title()}
+          : detail === 'transfer' ? provider === 'opencode' ? m.mobile_session_switch_agent() : m.accounts_switch_title() : m.native_session_settings_title()}
         subtitle={`${model.display}${effort.value ? ` · ${effortLabel(effort.value)}` : ''}`}
         tab={detail ? undefined : tab} onTab={next => { setTab(next); setDetail(null); }}
         onBack={detail && (detail !== 'providers' || !providerCatalog) && !providerBusy ? () => setDetail(null) : undefined} onClose={close}
@@ -185,6 +187,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
             <Notice text={model.notice} />
             {model.loading ? <Skeleton rows={3} /> : model.error ? <Failure text={model.error} onRetry={() => void model.load()} />
               : <OpenCodeModels model={model} style={styles.grow} onSelected={() => {}} />}
+            {canTransferHarness ?
+              <SessionSettingsLink label={m.mobile_session_switch_agent()} icon="ArrowLeftRight" onPress={() => setDetail('transfer')} /> : null}
           </View> : tab === 'model' ? <SessionSettingsContent title={!detail ? m.native_ctl_featured_models() : undefined}>
             {detail === 'transfer' ? server && session
               ? <ConversationTransfer

@@ -23,6 +23,9 @@ pub struct Scopes {
     pub kimi: Option<KimiScope>, pub repo: PathBuf,
     #[serde(default)]
     pub antigravity: Vec<AntigravityScope>,
+    /// Os espelhos que o Hangar grava das conversas do OpenCode.
+    #[serde(default)]
+    pub opencode: Option<PathBuf>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct ClaudeScope { pub root: PathBuf, pub account: String, pub label: String }
@@ -253,6 +256,7 @@ impl Collector {
         active.pi.retain(|scope| scope.root.is_dir() && !(scope.source == "omp" && pi_root == Some(&scope.root)));
         active.kimi = scopes.kimi.filter(|scope| scope.root.is_dir());
         active.antigravity.retain(|scope| scope.root.is_dir());
+        active.opencode = scopes.opencode.filter(|root| root.is_dir());
         let mut claude_files = Vec::new(); let mut pi_files = Vec::new();
         for scope in &active.claude {
             let listing = list_dir(&scope.root, |n| n.ends_with(".jsonl"), &mut unread_kinds);
@@ -274,6 +278,10 @@ impl Collector {
                 && path.ancestors().nth(4) == Some(scope.root.as_path()));
             self.progress.set(&scope.account, 0, listing.files.len()); listing
         }).collect();
+        let opencode_files = active.opencode.as_ref().map(|root| {
+            let listing = list_dir(root, |n| n.ends_with(".jsonl"), &mut unread_kinds);
+            self.progress.set(&opencode_key(root), 0, listing.files.len()); listing
+        });
         *self.unread_issue.lock().unwrap() = unread_kinds.first().map(|kind| format!("costs_dir_{}", kind_slug(*kind)));
         let redo = |entries: &_| self.areas.area_lines(entries);
         let signature = self.areas.signature(); let mut keys = Vec::new();
@@ -301,6 +309,11 @@ impl Collector {
         for (scope, listing) in active.antigravity.iter().zip(agy_files) {
             index.sync_keeping(&scope.account, &listing.files, &listing.unread, &simple::new_agy_fold, simple::AGY_VERSION, signature, &redo, &self.progress)?;
             keys.push(scope.account.clone());
+        }
+        if let (Some(root), Some(listing)) = (&active.opencode, opencode_files) {
+            let key = opencode_key(root);
+            index.sync_keeping(&key, &listing.files, &listing.unread, &simple::new_opencode_fold(root), simple::OPENCODE_VERSION, signature, &redo, &self.progress)?;
+            keys.push(key);
         }
         index.forget_outside(&keys)?;
         let mut metadata = self.metadata.lock().unwrap();
@@ -368,6 +381,7 @@ impl Collector {
             }
             output.extend(rows);
         }
+        if let Some(root) = &active.opencode { output.extend(index.read_costs(Some(&opencode_key(root)), since, None)?); }
         Ok(output)
     }
 
@@ -444,6 +458,7 @@ impl Collector {
 fn claude_key(scope: &ClaudeScope) -> String { format!("claude:{}", scope.root.display()) }
 fn pi_key(scope: &PiScope) -> String { format!("{}:{}", scope.source, scope.root.display()) }
 fn kimi_key(scope: &KimiScope) -> String { format!("kimi:{}", scope.root.display()) }
+fn opencode_key(root: &Path) -> String { format!("opencode:{}", root.display()) }
 
 /// A pasta de cada conversa da conta; `history.jsonl` ilegível deixa o projeto desconhecido, sem esconder o custo.
 fn antigravity_projects(scope: &AntigravityScope) -> std::collections::HashMap<String, String> {

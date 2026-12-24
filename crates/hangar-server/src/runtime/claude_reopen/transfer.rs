@@ -65,7 +65,11 @@ enum Target {
     Codex,
     Antigravity,
     Kimi,
+    OpenCode,
 }
+
+/// O OpenCode não tem conta: os logins são dos provedores dele, e o modelo escolhido já diz qual.
+const OPENCODE_CREDENTIAL: &str = "opencode:default";
 
 fn target(credential_id: &str) -> Option<Target> {
     [
@@ -73,6 +77,7 @@ fn target(credential_id: &str) -> Option<Target> {
         ("codex:", Target::Codex),
         ("antigravity:", Target::Antigravity),
         ("kimi:", Target::Kimi),
+        ("opencode:", Target::OpenCode),
     ]
     .into_iter()
     .find_map(|(prefix, target)| {
@@ -97,6 +102,8 @@ impl Request {
             && !self.source_life.is_empty()
             && self.model.as_ref().is_none_or(|m| !m.trim().is_empty())
             && self.effort.as_deref().is_none_or(|e| {
+                // No OpenCode o esforço é o nome da variante do modelo, livre: a lista dele confere depois.
+                if self.target() == Some(Target::OpenCode) { return !e.trim().is_empty() && e.len() <= 200; }
                 ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&e)
             })
     }
@@ -107,7 +114,7 @@ pub(super) fn current_source(current:&Current,env:&crate::accounts::environment:
         Life::Terminal {target} => PathBuf::from(&target.transcript),
         Life::Antigravity {transcript,..} => transcript.clone(),
         Life::Codex {rollout,..} => rollout.clone(),
-        Life::Kimi {transcript,..} => transcript.clone(),
+        Life::Kimi {transcript,..} | Life::OpenCode {transcript,..} => transcript.clone(),
         _ => super::super::claude_launch::transcript(env,&current.spec,&current.sid),
     }
 }
@@ -170,6 +177,7 @@ pub(super) fn origin_metadata(
         crate::session_open::AgentProvider::Kimi => {
             origin["config_dir"] = json!(destinations::default_kimi_credential(env));
         }
+        crate::session_open::AgentProvider::OpenCode => {}
         _ => {
             origin["config_dir"] = json!(
                 current
@@ -434,11 +442,11 @@ fn compose_source_bytes(
                 Err(err) => Err(err),
             }
         }
-        P::Antigravity | P::Kimi => {
-            let sp = if provider == P::Antigravity {
-                SP::Antigravity
-            } else {
-                SP::Kimi
+        P::Antigravity | P::Kimi | P::OpenCode => {
+            let sp = match provider {
+                P::Antigravity => SP::Antigravity,
+                P::Kimi => SP::Kimi,
+                _ => SP::OpenCode,
             };
             let raw = read_optional_source(source)?;
             if let Some(previous) = previous {
@@ -542,11 +550,12 @@ pub(super) fn source_root_and_original(current: &Current, origin_meta: &Value) -
         Life::Antigravity { root, .. } => *root,
         Life::Codex { root, .. } => *root,
         Life::Kimi { root, .. } => *root,
+        Life::OpenCode { .. } => 0,
     };
     let original = match &current.life {
         Life::Headless { meta, .. } => meta.clone(),
         Life::Antigravity { meta: Some(meta), .. } => meta.clone(),
-        Life::Codex { meta, .. } => meta.clone(),
+        Life::Codex { meta, .. } | Life::OpenCode { meta, .. } => meta.clone(),
         _ => origin_meta.clone(),
     };
     (root, original)
@@ -707,6 +716,8 @@ pub(crate) fn canonical_permission(
         Some(PermissionMode::Manual | PermissionMode::AskForApproval) => L::Manual,
         // No Kimi, ausência de evento de permissão no wire é o estado inicial manual.
         None if provider == P::Kimi => L::Manual,
+        // Sem modo escolhido valem as regras da configuração do OpenCode, que o outro agente não tem.
+        None if provider == P::OpenCode => L::Manual,
         _ => return Err(error("session_transfer_invalid_permission_mode")),
     };
     Ok(CanonicalPermission { level, plan: false })
@@ -1391,6 +1402,9 @@ impl RuntimeRegistry {
             Some(Target::Kimi) => {
                 return self.transfer_to_kimi(name,request,service,store,current,source,canonical,cached_only).await;
             }
+            Some(Target::OpenCode) => {
+                return self.transfer_to_opencode(name,request,store,current,source,canonical).await;
+            }
             Some(Target::Codex) => {}
             // Quem chama já passou por `valid`; destino desconhecido nunca cai no Codex.
             None => return Err(error("session_transfer_unknown_account").with_status(400)),
@@ -1834,6 +1848,10 @@ impl RuntimeRegistry {
             self.restore_kimi_transfer(record, &private, &spec).await?;
             return Ok(spec.provider);
         }
+        if spec.provider == crate::session_open::AgentProvider::OpenCode {
+            self.restore_opencode_transfer(record, &private, &spec).await?;
+            return Ok(spec.provider);
+        }
         self.cleanup_failed_destination(record, &spec).await?;
         let sid = record.origin_meta["session_id"]
             .as_str()
@@ -2224,6 +2242,43 @@ impl RuntimeRegistry {
                     previous_non_plan: None,
                     settings: None,
                 })
+            }
+            "opencode" => {
+                use super::super::opencode_link;
+                let EntryHandle::Headless(handle) = open.handle else {
+                    return Err(refused("runtime_binding", "a origem mudou"));
+                };
+                let view = handle.view().await?;
+                if view["in_progress"] == true { return Err(busy("erro_sessao_trabalhando")); }
+                if view["pending"].as_array().is_some_and(|rows| !rows.is_empty()) { return Err(busy("erro_sessao_esperando_resposta")); }
+                let meta = self.opencode_meta(name).await?
+                    .filter(|meta| meta["key"].as_str() == Some(open.key.as_str()))
+                    .ok_or_else(|| refused("runtime_binding", "a origem mudou"))?;
+                let sid = meta["conversation_id"].as_str().filter(|id| hangar_opencode::client::valid_id("ses_", id))
+                    .ok_or_else(|| refused("lifecycle_conversation", "a conversa ainda não foi identificada"))?.to_owned();
+                // Com o serviço parado nada roda, e o espelho já tem a conversa: não é preciso subi-lo para sair dele.
+                if opencode_link::serving(&self.opencode_hub(), &sid).await?.is_some() {
+                    let behind = view["public_state"]["problema"] == super::super::opencode::BEHIND;
+                    let (Some(children), true, false) = (view["subagents"].as_object(), view["deliverable"] == true, behind) else {
+                        return Err(busy("erro_sessao_iniciando"));
+                    };
+                    if children.values().any(|child| child["state"] == "running") { return Err(busy("erro_sessao_trabalhando")); }
+                }
+                let mut spec = crate::session_open::record::read(&env.home, &open.key)
+                    .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
+                    .filter(|s| s.provider == crate::session_open::AgentProvider::OpenCode && s.name == name)
+                    .ok_or_else(|| refused("runtime_binding", "a origem mudou"))?;
+                spec.surface = if self.opencode_pane_open(name).await? { Surface::Terminal } else { Surface::Headless };
+                let text = |field: &str| view[field].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
+                (spec.model, spec.effort) = (text("current_model"), text("effort"));
+                spec.permission_mode = view["permission_mode"].as_str().and_then(PermissionMode::opencode);
+                // O plano pode ter sido ligado no terminal: o modo combinado com a pessoa segue no arquivo.
+                let previous_non_plan = (spec.permission_mode == Some(PermissionMode::Plan))
+                    .then(|| meta["permission_mode"].as_str().filter(|mode| *mode != "plan").map(str::to_owned)).flatten();
+                if spec.read_only { return Err(refused("session_transfer_read_only", "a sessão é somente leitura")); }
+                self.transfer_queue_empty(name, &spec.key, held).await.map_err(|_| busy("erro_fila_pendente"))?;
+                let transcript = super::super::opencode_launch::mirror_path(&env.home, &sid);
+                Ok(Current { spec, sid, generation: open.generation, life: Life::OpenCode { transcript, meta }, previous_non_plan, settings: None })
             }
             _ => Err(refused("runtime_binding", "provedor não suportado na transferência")),
         }
@@ -3001,6 +3056,11 @@ esac
         }
         assert!(!with("ultracode"));
         assert!(!with(""));
+
+        // A variante do OpenCode tem nome livre; quem a confere é a lista de modelos dele.
+        let variant = |effort: &str| serde_json::from_value::<Request>(json!({"credential_id":"opencode:default","source_life":"k:key",
+            "model":"p/m","effort":effort})).unwrap().valid();
+        assert!(variant("thinking-32k") && !variant(" "));
     }
 
     #[test]
@@ -3036,6 +3096,7 @@ esac
             ("codex:/home/u/.codex", Some(Target::Codex)),
             ("antigravity:/home/u/.gemini", Some(Target::Antigravity)),
             ("kimi:managed:kimi-code", Some(Target::Kimi)),
+            ("opencode:default", Some(Target::OpenCode)),
             ("pi:/x", None),
             ("codex: ", None),
         ] {
@@ -3131,6 +3192,12 @@ esac
         assert_eq!(map_to_codex_permission(plan), ("Approve for me", "plan"));
         assert_eq!(map_to_antigravity_permission(plan), PermissionMode::Plan);
         assert_eq!(map_to_kimi_permission(plan), Some(PermissionMode::Auto));
+
+        // OpenCode sem modo escolhido segue a configuração dele: o outro agente começa perguntando
+        assert_eq!(canonical_permission(P::OpenCode, None, None).unwrap(), manual);
+        let plan = canonical_permission(P::OpenCode, Some(PermissionMode::Plan), Some("bypassPermissions")).unwrap();
+        assert_eq!(map_to_codex_permission(plan), ("Full Access", "plan"));
+        assert_eq!(target_surface(Surface::Terminal, P::OpenCode), Surface::Terminal);
 
         // Superfície: Kimi sempre Terminal; Antigravity terminal + Manual lança em Plan
         assert_eq!(target_surface(Surface::Headless, P::Kimi), Surface::Terminal);
@@ -3473,6 +3540,82 @@ esac
     }
 
     #[test]
+    fn chained_transfer_from_opencode_keeps_the_first_origin_and_drops_the_injected_dossier() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+        let previous = home.join("prev_claude.jsonl");
+        let bytes = format!("{}\n", json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-12-02T10:00:00Z",
+            "message":{"role":"user","content":[{"type":"text","text":"Origem no Claude"}]}})).into_bytes();
+        std::fs::write(&previous, &bytes).unwrap();
+        let mirror = crate::runtime::opencode_launch::mirror_path(home, "ses_a1");
+        std::fs::create_dir_all(mirror.parent().unwrap()).unwrap();
+        let prompt = "<hangar-handoff-context transfer_id=\"44444444-4444-4444-8444-444444444444\">\nDOSSIE_OPENCODE\n</hangar-handoff-context>\n\nSiga no módulo E";
+        std::fs::write(&mirror, format!("{}\n{}\n",
+            json!({"type":"user","uuid":"msg_1","timestamp":"2026-12-02T10:05:00Z","message":{"role":"user","content":prompt}}),
+            json!({"type":"assistant","uuid":"msg_2:0","timestamp":"2026-12-02T10:05:05Z","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"Avançando no OpenCode"}]}}),
+        )).unwrap();
+        store.save(&TransferRecord {
+            id: "44444444-4444-4444-8444-444444444444".into(),
+            name: "sess-oc".into(),
+            source_life: "k:oc1".into(),
+            phase: TransferPhase::Complete,
+            source: Some(hangar_conversation_transfer::ConversationSource {
+                path: previous.to_string_lossy().into_owned(), provider: "claude".into(), digest: digest(&bytes), selected_uuids: vec!["u1".into()] }),
+            origin_meta: json!({"provider":"claude","model":"opus","key":"oc1"}),
+            destination_meta: Some(json!({"provider":"opencode","model":"p/m","key":"oc1","lifecycle_id":"k:oc1"})),
+            boundary: Some(ImportBoundary { thread_id: "ses_a1".into(), rollout_path: mirror.to_string_lossy().into_owned(), min_offset: 0,
+                imported_item_ids: Vec::new(), prefix_digest: None }),
+            error_code: None,
+            inline_pending: None,
+        }).unwrap();
+        let compose = |only_new| {
+            let captured = compose_source_bytes(&store, home, "sess-oc", crate::session_open::AgentProvider::OpenCode, &mirror, "ses_a1", "/w", "k:oc1",
+                None, None, only_new).unwrap();
+            let SourceCapture::Normalized { normalized, .. } = captured else { panic!("a conversa tem mensagens") };
+            String::from_utf8(normalized).unwrap()
+        };
+        let whole = compose(false);
+        for kept in ["Origem no Claude", "\"subtype\":\"hangar_handoff\"", "Siga no módulo E", "Avançando no OpenCode"] { assert!(whole.contains(kept), "{kept}: {whole}"); }
+        assert!(!whole.contains("DOSSIE_OPENCODE"), "{whole}");
+        let new = compose(true);
+        assert!(new.contains("Siga no módulo E") && !new.contains("Origem no Claude"), "{new}");
+    }
+
+    /// Com o serviço parado a sessão sai do OpenCode sem subi-lo, e o desfazer a devolve com o mesmo arquivo.
+    #[tokio::test]
+    async fn an_opencode_session_leaves_with_the_service_stopped_and_its_file_comes_out_only_by_its_own_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let key = "0123456789abcdef0123456789abcdef";
+        let env = crate::accounts::environment::AccountEnvironment::from_map([("HOME".into(), home.to_string_lossy().into_owned())].into());
+        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(env.clone());
+        let meta = json!({"name":"oc","provider":"opencode","headless":true,"key":key,"cwd":"/w","conversation_id":"ses_a1","model":"p/m",
+            "effort":"high","permission_mode":"acceptEdits","created":1.0});
+        let mut spec = crate::session_open::record::claude_from_meta(&json!({"key":key,"cwd":"/w","session_id":"x"}), "oc", 0.0).unwrap();
+        spec.provider = crate::session_open::AgentProvider::OpenCode;
+        spec.account = Account::Default;
+        spec.conversation = Some("ses_a1".into());
+        crate::session_open::record::write(home, &spec).unwrap();
+        let sidecars = crate::runtime::opencode_sidecar::dir(home);
+        crate::runtime::codex_sidecar::put(&sidecars, "oc", meta.as_object().unwrap()).unwrap();
+        runtime.open_opencode("oc", false).await.expect("há sessão com esse nome").unwrap();
+
+        let current = runtime.transfer_current("oc").await.unwrap();
+        assert_eq!((current.sid.as_str(), current.spec.model.as_deref(), current.spec.effort.as_deref()), ("ses_a1", Some("p/m"), Some("high")));
+        assert_eq!((current.spec.permission_mode, current.spec.surface), (Some(PermissionMode::AcceptEdits), Surface::Headless));
+        assert_eq!(current_source(&current, &env), crate::runtime::opencode_launch::mirror_path(home, "ses_a1"));
+        assert_eq!(source_life_for_current(&current), format!("k:{key}"));
+        assert_eq!(runtime.session_spec_for_transfer("oc").await.unwrap().unwrap().key, key);
+
+        let file = crate::runtime::codex_sidecar::path(&sidecars, "oc");
+        runtime.leave_opencode("oc", "ffffffffffffffffffffffffffffffff").await.unwrap();
+        assert!(file.exists() && runtime.opencode_session("oc").await.is_some(), "outra chave não tira a sessão");
+        assert!(runtime.stop_claude("oc", &current, Surface::Terminal).await.is_ok());
+        assert!(!file.exists() && runtime.opencode_session("oc").await.is_none());
+    }
+
+    #[test]
     fn boundaryless_kimi_transfer_is_not_inherited_by_another_conversation_of_the_same_key() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
@@ -3607,13 +3750,13 @@ api_key = "sk-test-123"
     }
 
     #[test]
-    fn empty_new_sessions_in_all_four_harnesses_capture_as_empty_while_corrupt_files_fail() {
+    fn empty_new_sessions_in_every_harness_capture_as_empty_while_corrupt_files_fail() {
         use crate::session_open::AgentProvider as P;
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let store = Store::new(home.join(".hangar/conversation-transfers"));
 
-        for provider in [P::Claude, P::Codex, P::Antigravity, P::Kimi] {
+        for provider in [P::Claude, P::Codex, P::Antigravity, P::Kimi, P::OpenCode] {
             let missing = home.join(format!("missing-{}.jsonl", provider.name()));
             assert_eq!(
                 compose_source_bytes(&store, home, "nova", provider, &missing, "sid-1", "/w", "k:1", None, None, false).unwrap(),

@@ -98,6 +98,8 @@ pub(super) struct Controls {
     providers: providers::ProviderPicker,
     favorites: Option<Vec<String>>,
     handoffs: std::collections::BTreeMap<String, picker::HandoffCatalog>,
+    // Sessão cuja máquina tem o OpenCode instalado, pela leitura da última abertura do seletor.
+    opencode_at: Option<SessionKey>,
     // O atalho de permissão pediu o ciclo que ainda não conhecia: a leitura que chegar anda tantos modos quantas
     // teclas foram dadas enquanto ela não vinha.
     cycle_after_read: Option<(SessionKey, usize)>,
@@ -1027,6 +1029,7 @@ impl Hangar {
                 self.action_feedback.insert(key, note);
             }
             Reply::HandoffCatalog(read) => self.receive_handoff_catalog(key, read, result),
+            Reply::HandoffAgents => self.receive_handoff_agents(key, result),
             Reply::Handoff => self.receive_handoff(key, result),
             Reply::HandoffCancel => self.receive_handoff_cancel(key, result),
             _ => {}
