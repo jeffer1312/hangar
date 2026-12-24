@@ -3,6 +3,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { WorkflowSummary } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
+import { Icon } from '../../ui/Icon';
+import { Section } from './ActivityParts';
 
 interface Props {
   workflows: WorkflowSummary[];
@@ -18,8 +20,7 @@ export function WorkflowList({ workflows, onSelect }: Props) {
   const { theme } = useUnistyles();
   if (!workflows.length) return null;
   return (
-    <View style={styles.section}>
-      <Text style={[styles.label, { color: theme.tokens.text.muted }]}>{m.atividade_workflows()}</Text>
+    <Section title={m.atividade_workflows()} count={workflows.length}>
       {workflows.map((w) => (
         <Pressable
           key={w.runId}
@@ -43,23 +44,14 @@ export function WorkflowList({ workflows, onSelect }: Props) {
           <View style={[styles.badge, { backgroundColor: superficie(theme, 0.8) }]}>
             <Text style={[styles.badgeText, { color: w.running ? theme.tokens.accent.base : theme.tokens.text.muted }]}>{w.running ? m.atividade_rodando() : m.atividade_concluido()}</Text>
           </View>
-          <Text style={[styles.chevron, { color: theme.tokens.text.muted }]}>›</Text>
+          <Icon name="ChevronRight" size={16} color={theme.tokens.text.muted} />
         </Pressable>
       ))}
-    </View>
+    </Section>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  section: {
-    gap: theme.base.space[2],
-  },
-  label: {
-    fontSize: theme.base.text.xs,
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    fontWeight: theme.base.weight.semibold,
-  },
   card: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -100,9 +92,5 @@ const styles = StyleSheet.create((theme) => ({
   badgeText: {
     fontSize: theme.base.text.xxxs,
     fontWeight: theme.base.weight.semibold,
-  },
-  chevron: {
-    fontSize: theme.base.text.lg,
-    lineHeight: theme.base.text.lg,
   },
 }));

@@ -29,18 +29,27 @@ export interface AgentLine {
 const STEPS = 3;
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
-const seconds = (iso: string | null | undefined): number | null => {
+export const seconds = (iso: string | null | undefined): number | null => {
   const ms = Date.parse(iso ?? '');
   return Number.isFinite(ms) ? ms / 1000 : null;
 };
 
+/** O alvo de uma ação como cabe na linha: o nome do arquivo, o comando enxuto ou a descrição do script. */
+export function stepTarget(name: string, target: string): string {
+  const clean = oneLine(target);
+  if (!clean || name === 'REPL') return clean;
+  switch (currentTool(name, {}).family) {
+    case 'run': return rotuloDeComando(clean);
+    case 'read': case 'edit': case 'create': return basename(clean);
+    default: return clean;
+  }
+}
+
 /** Uma ação do subagente em uma linha: verbo e arquivo, o comando enxuto ou a descrição do script. */
 export function stepText(name: string, target: string): string {
-  const clean = oneLine(target);
-  if (!clean) return toolVerbo(name);
-  const family = familiaTool(name);
-  if (family === 'rodou') return name === 'REPL' ? clean : rotuloDeComando(clean);
-  return `${toolVerbo(name)} ${family === 'buscou' || family === 'outra' ? clean : basename(clean)}`;
+  const shown = stepTarget(name, target);
+  if (!shown) return toolVerbo(name);
+  return familiaTool(name) === 'rodou' ? shown : `${toolVerbo(name)} ${shown}`;
 }
 
 /** A primeira frase do que o subagente respondeu. Resposta que é só dado (JSON, bloco de código) não vira frase. */

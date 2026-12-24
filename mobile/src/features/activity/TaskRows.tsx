@@ -2,6 +2,7 @@ import { Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { Activity } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { Card, Section } from './ActivityParts';
 
 interface Props {
   tasks: Activity['tasks'];
@@ -17,8 +18,8 @@ export function TaskRows({ tasks }: Props) {
   const { theme } = useUnistyles();
   if (!tasks.length) return null;
   return (
-    <View style={styles.section}>
-      <Text style={[styles.label, { color: theme.tokens.text.muted }]}>{m.atividade_tarefas()}</Text>
+    <Section title={m.atividade_tarefas()} count={`${tasks.filter((t) => t.status === 'completed').length}/${tasks.length}`}>
+      <Card><View style={styles.rows}>
       {tasks.map((t) => (
         <View
           key={t.id}
@@ -43,19 +44,15 @@ export function TaskRows({ tasks }: Props) {
           </Text>
         </View>
       ))}
-    </View>
+      </View></Card>
+    </Section>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  section: {
-    gap: theme.base.space[2],
-  },
-  label: {
-    fontSize: theme.base.text.xs,
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    fontWeight: theme.base.weight.semibold,
+  rows: {
+    paddingHorizontal: theme.base.space[4],
+    paddingVertical: theme.base.space[2],
   },
   row: {
     flexDirection: 'row',

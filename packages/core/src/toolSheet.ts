@@ -64,6 +64,13 @@ function unwrapMcp(data: unknown): { text: string } | { structured: object } | n
   return isRecord(s) && STRUCTURED_KEYS.some((k) => k in s) ? { structured: s } : { text: blockText(data.content) };
 }
 
+/** O comando da chamada: texto, ou a lista de argumentos que alguns agentes gravam (`["bash", "-lc", "…"]`). */
+export function toolCommand(input: Record<string, unknown>): string {
+  const c = input.command;
+  if (Array.isArray(c) && c.every((x) => typeof x === 'string')) return c.join(' ');
+  return str(c) || str(input.cmd) || str(input.code);
+}
+
 /** Texto do resultado de MCP: lista de blocos e CallToolResult viram o texto deles; o resto fica como veio. */
 export function toolResultText(result: string | null | undefined): string {
   const raw = result ?? '';

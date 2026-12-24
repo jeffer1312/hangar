@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { terminateCodexCommand, type CodexCommand, type Server } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { chatStore } from '../../stores/chat';
+import { Section } from './ActivityParts';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export function CodexCommands({ commands, name, serverId, server, readOnly = false }: {
@@ -47,8 +48,7 @@ export function CodexCommands({ commands, name, serverId, server, readOnly = fal
   }
 
   if (!commands.length) return null;
-  return <View style={styles.section}>
-    <Text style={styles.title}>{m.codex_commands_title()}</Text>
+  return <Section title={m.codex_commands_title()} count={commands.length}>
     {commands.map(command => <View key={command.id} style={styles.command}>
       <View style={styles.row}>
         <Pressable onPress={() => setOpened(opened === command.id ? null : command.id)} style={styles.open}
@@ -71,12 +71,10 @@ export function CodexCommands({ commands, name, serverId, server, readOnly = fal
       </ScrollView> : null}
     </View>)}
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-  </View>;
+  </Section>;
 }
 
 const styles = StyleSheet.create(theme => ({
-  section: { gap: theme.base.space[2] },
-  title: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
   command: { gap: theme.base.space[1] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   open: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 44 },
