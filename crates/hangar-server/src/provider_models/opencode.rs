@@ -50,17 +50,15 @@ fn full_id(model: &Value) -> Option<String> {
 async fn models(client: &hangar_opencode::client::Client, directory: &str) -> Result<Vec<Value>, ModelError> {
     let path = format!("/api/model?{}", hangar_opencode::client::directory_query(directory));
     let end = tokio::time::Instant::now() + LIST_WAIT;
-    let listed = async {
-        loop {
-            let answer = client.call("GET", &path, None).await
-                .map_err(|error| coded(502, "opencode_service_failed", &format!("o OpenCode não listou os modelos: {error}")))?;
-            let ready = answer["data"].as_array().is_some_and(|list| list.iter().any(|model| model["enabled"] != false));
-            if ready || tokio::time::Instant::now() >= end { return Ok(answer); }
-            tokio::time::sleep(LIST_POLL).await;
-        }
+    let answer = loop {
+        let answer = client.call("GET", &path, None).await
+            .map_err(|error| coded(502, "opencode_service_failed", &format!("o OpenCode não listou os modelos: {error}")))?;
+        let ready = answer["data"].as_array().is_some_and(|list| list.iter().any(|model| model["enabled"] != false));
+        if ready || tokio::time::Instant::now() >= end { break answer; }
+        tokio::time::sleep(LIST_POLL).await;
     };
-    let (answer, providers) = tokio::join!(listed, provider_names(client, directory));
-    Ok(public(&answer?, &providers))
+    // Só com a pasta já lida: antes disso os nomes também podem vir vazios.
+    Ok(public(&answer, &provider_names(client, directory).await))
 }
 
 /// Sem os nomes, a lista vale com o id do provedor.

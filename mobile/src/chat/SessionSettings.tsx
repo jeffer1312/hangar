@@ -184,7 +184,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
           {tab === 'model' && !detail && provider === 'opencode' ? <View style={styles.modelPane}>
             <Notice text={model.notice} />
             {model.loading ? <Skeleton rows={3} /> : model.error ? <Failure text={model.error} onRetry={() => void model.load()} />
-              : <OpenCodeModelList style={styles.grow} items={model.items.map(modelRow)} onPick={id => pickModel(model, id, () => {})} />}
+              : <OpenCodeModels model={model} style={styles.grow} onSelected={() => {}} />}
           </View> : tab === 'model' ? <SessionSettingsContent title={!detail ? m.native_ctl_featured_models() : undefined}>
             {detail === 'transfer' ? server && session
               ? <ConversationTransfer
@@ -243,13 +243,15 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
 type ModelView = Pick<ReturnType<typeof useModelControl>, 'display' | 'items' | 'select'> &
   Partial<Pick<ReturnType<typeof useModelControl>, 'failed' | 'loading' | 'error' | 'notice' | 'load' | 'refresh'>>;
 const modelItemKey = (item: ModelView['items'][number]) => item.id ?? item.hint ?? item.label;
-const modelRow = (item: ModelView['items'][number]) =>
-  ({ id: modelItemKey(item), label: item.label, provider: item.provider, free: item.free, selected: item.selected, disabled: !!item.unavailable });
 function pickModel(model: ModelView, id: string, onSelected: () => void) {
   const item = model.items.find(it => modelItemKey(it) === id);
   if (!item) return;
   if (item.selected) onSelected();
   else void model.select(item);
+}
+function OpenCodeModels({ model, style, onSelected }: { model: ModelView; style: { flex?: number; height?: number }; onSelected: () => void }) {
+  const rows = useMemo(() => model.items.map(item => ({ ...item, id: modelItemKey(item) })), [model.items]);
+  return <OpenCodeModelList style={style} items={rows} onPick={id => pickModel(model, id, onSelected)} />;
 }
 type EffortView = Pick<ReturnType<typeof useEffortControl>, 'items' | 'select'> &
   Partial<Pick<ReturnType<typeof useEffortControl>, 'hidden' | 'value' | 'loading' | 'applying' | 'error' | 'notice' | 'load'>>;
@@ -297,7 +299,7 @@ export function SessionSettingsControl({ open, onOpen, onClose, model, effort, f
           <Text style={[styles.note, { color: theme.tokens.accent.base }]}>{m.native_voice_models_refresh()}</Text>
         </Pressable> : null}
         {model.loading ? <Skeleton rows={5} /> : model.error ? <Failure text={model.error} onRetry={() => void (model.refresh ?? model.load)?.()} /> :
-          model.items.some((it) => it.provider) ? <OpenCodeModelList style={styles.modelMenu} items={model.items.map(modelRow)} onPick={id => pickModel(model, id, onClose)} /> :
+          model.items.some((it) => it.provider) ? <OpenCodeModels model={model} style={styles.modelMenu} onSelected={onClose} /> :
           <SettingsList searchable="always" split items={model.items.map((it) => ({ id: modelItemKey(it), label: it.label, hint: it.hint, selected: it.selected, disabled: !!it.unavailable }))}
             onPick={id => pickModel(model, id, onClose)} />}
         {effort.hidden ? null : <>

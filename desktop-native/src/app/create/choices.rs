@@ -971,8 +971,9 @@ impl NewSession {
 
     /// Linha de modelo do menu; `slot` separa a mesma linha mostrada nos favoritos e no provedor dela.
     fn model_row(&self, slot: &str, glyph: &str, id: String, name: AnyElement, end: Option<AnyElement>, cx: &mut Context<Self>) -> Button {
-        let on = self.model == id || matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model)
-            .is_some_and(|m| m.value() == id);
+        // Só o `[1m]` casa com um id diferente do escolhido: procurar no catálogo em toda linha pesaria numa lista longa.
+        let on = self.model == id || self.model.ends_with("[1m]")
+            && matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model).is_some_and(|m| m.value() == id);
         controls::picker::row_view(SharedString::from(format!("new-chat-model-{slot}{id}")), glyph, name, on, false, end, None)
             .disabled(self.creating || (self.proxy_accounts().is_some() && !self.engine_ready()))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -996,7 +997,7 @@ impl NewSession {
         let star = div().when(!favorite, |el| el.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
             .child(picker::star_button(&key, favorite).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                picker::toggle_star(&mut this.favorites, key.clone(), &this.link.runtime);
+                this.favorites = picker::toggle_star(key.clone(), &this.link.runtime);
                 cx.notify();
             })));
         let end = picker::row_end(in_favorites.then_some(origin.name), star.into_any_element());

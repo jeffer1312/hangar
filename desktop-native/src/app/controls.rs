@@ -156,10 +156,6 @@ impl Controls {
         self.known.get(&(key.clone(), Ctl::Model)).filter(|catalog| catalog_engine_matches(catalog, session.engine.as_deref()))
     }
 
-    /// Conexão nova: tudo da anterior sai, menos os favoritos do seletor, que são do aparelho e podem ter uma estrela
-    /// ainda sem gravar no disco.
-    pub fn after_connection(self) -> Self { Self { favorites: self.favorites, ..Self::default() } }
-
     pub fn clear_plan_preview(&mut self) { self.plan = None; }
     pub fn picker_open(&self) -> bool { self.open.is_some() }
     /// O seletor de modelos aberto: Ctrl+1…9 é dele, não da troca de sessão.

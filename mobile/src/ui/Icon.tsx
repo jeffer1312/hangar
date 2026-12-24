@@ -26,7 +26,7 @@ export function Icon({ name, size = 18, color, filled = false }: { name: IconNam
     return <Lucide.CircleAlert size={size} color={cor} strokeWidth={1.75} />;
   }
   const lucide = <Cmp size={size} color={cor} strokeWidth={traco(size)} {...(filled ? { fill: cor } : {})} />;
-  const symbol = sfSymbol(name, Platform.OS);
+  const symbol = sfSymbol(name, Platform.OS, filled);
   if (!symbol) return lucide;
-  return <SymbolView name={filled ? `${symbol}.fill` as typeof symbol : symbol} size={size} tintColor={cor} weight="regular" fallback={lucide} />;
+  return <SymbolView name={symbol} size={size} tintColor={cor} weight="regular" fallback={lucide} />;
 }

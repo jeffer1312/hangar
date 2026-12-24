@@ -8,24 +8,22 @@ import { useOpenCodeFavorites } from '../../stores/openCodeFavorites';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 
-export interface OpenCodeModelItem extends OpenCodeModelRow { free?: boolean; selected?: boolean; disabled?: boolean }
-
-/** `style` dá a altura: a lista é virtual e pode ter centenas de modelos. */
+/** `style` dá a altura: a lista é virtual e pode ter centenas de modelos. `items` precisa ser estável entre os desenhos. */
 export function OpenCodeModelList({ items, onPick, style }: {
-  items: OpenCodeModelItem[]; onPick: (id: string) => void; style: StyleProp<ViewStyle>;
+  items: OpenCodeModelRow[]; onPick: (id: string) => void; style: StyleProp<ViewStyle>;
 }) {
   const { theme } = useUnistyles();
   const [query, setQuery] = useState('');
   const { ids: favorites, toggle } = useOpenCodeFavorites();
   const entries = useMemo(() => openCodeModelEntries(items, favorites, query, m.native_picker_favorites()), [items, favorites, query]);
-  const renderEntry = ({ item: entry }: { item: OpenCodeModelEntry<OpenCodeModelItem> }) => {
+  const renderEntry = ({ item: entry }: { item: OpenCodeModelEntry }) => {
     if (entry.kind === 'title') return <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{entry.title}</Text>;
     const { row, favorite, inFavorites } = entry;
     return <View style={[styles.row, row.selected && styles.selected]}>
-      <Pressable onPress={() => onPick(row.id)} disabled={row.disabled} accessibilityRole="radio"
+      <Pressable onPress={() => onPick(row.id)} accessibilityRole="radio"
         accessibilityLabel={[row.label, row.provider, row.free ? m.model_picker_free() : null].filter(Boolean).join(', ')}
-        accessibilityState={{ selected: !!row.selected, checked: !!row.selected, disabled: !!row.disabled }}
-        style={({ pressed }) => [styles.pick, (pressed || row.disabled) && styles.faded]}>
+        accessibilityState={{ selected: !!row.selected, checked: !!row.selected }}
+        style={({ pressed }) => [styles.pick, pressed && styles.pressed]}>
         <Text style={styles.name} numberOfLines={1}>{row.label}</Text>
         {row.free ? <Text style={styles.free}>{m.model_picker_free()}</Text> : null}
         {row.selected ? <Icon name="Check" size={16} color={theme.tokens.accent.base} /> : null}
@@ -60,7 +58,7 @@ const styles = StyleSheet.create((theme) => ({
   row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', borderRadius: theme.base.radius.sm },
   selected: { backgroundColor: theme.tokens.accent.dim },
   pick: { flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingLeft: theme.base.space[2] },
-  faded: { opacity: 0.6 },
+  pressed: { opacity: 0.6 },
   name: { flexShrink: 1, fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   free: { paddingHorizontal: theme.base.space[1.5], borderRadius: theme.base.radius.sm, borderWidth: 1, borderColor: theme.tokens.border.default,
     fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },

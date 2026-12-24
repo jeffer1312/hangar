@@ -229,10 +229,10 @@ pub(in crate::app) fn read_favorites() -> Option<Vec<String>> {
     last.or_else(crate::appearance::favorite_models)
 }
 
-/// Marca ou desmarca `key` e grava. Favoritos que não leram ficam como estão: gravar a lista desta estrela apagaria os do disco.
-pub(in crate::app) fn toggle_star(favorites: &mut Option<Vec<String>>, key: String, runtime: &tokio::runtime::Runtime) {
-    if favorites.is_none() { *favorites = read_favorites(); }
-    let Some(list) = favorites.as_mut() else { return };
+/// Marca ou desmarca `key`, grava e devolve a lista nova. `None`: os favoritos não leram, e gravar só esta estrela
+/// apagaria os do disco.
+pub(in crate::app) fn toggle_star(key: String, runtime: &tokio::runtime::Runtime) -> Option<Vec<String>> {
+    let mut list = read_favorites()?;
     match list.iter().position(|f| *f == key) { Some(at) => { list.remove(at); } None => list.push(key) }
     *marked() = Some(list.clone());
     // Estrelas rápidas gravam uma por vez, e cada gravação leva a lista mais nova.
@@ -242,6 +242,7 @@ pub(in crate::app) fn toggle_star(favorites: &mut Option<Vec<String>>, key: Stri
         let list = marked().clone();
         if let Some(list) = list { crate::appearance::save_favorite_models(&list); }
     });
+    Some(list)
 }
 
 /// O que um desenho do seletor monta uma vez só.
@@ -498,7 +499,7 @@ impl Hangar {
                 .map(|catalog| self.picker_view(catalog).tab);
             self.controls.picker_tab = tab;
         }
-        toggle_star(&mut self.controls.favorites, key, &self.runtime);
+        self.controls.favorites = toggle_star(key, &self.runtime);
         cx.notify();
     }
 
@@ -848,8 +849,6 @@ impl Hangar {
         // O provedor é título na aba do agente; nos favoritos e na busca, vem na linha.
         let grouped = !searching && tab != FAVORITES;
         let titles = if grouped { group_titles(&rows) } else { Vec::new() };
-        // No OpenCode, a marca do agente só entra quando há linhas de outro junto.
-        let mixed = rows.iter().any(|c| c.provider != self.provider().0);
         // Carga ou erro do catálogo do agente: acima das linhas que chegaram, nunca no lugar delas; a lista à vista é a
         // mesma que o teclado e o clique percorrem.
         let own_state = (!handoff_tab && !matches!(catalog, Some(Ok(_)))).then(|| self.ctl_load_state(Ctl::Model, catalog, cx)).flatten();
@@ -867,7 +866,8 @@ impl Hangar {
                 .child(tr(if searching { "ctl_no_results" } else if tab == FAVORITES { "picker_no_favorites" } else { "ctl_empty" })).into_any_element(),
             _ => div().id("ctl-list").flex_1().max_h(px(320.)).overflow_y_scroll().track_scroll(&self.controls.scroll).flex().flex_col()
                 .children(rows.into_iter().enumerate().map(|(n, mut c)| {
-                    if c.origin.is_some() && !mixed { c.provider.clear(); }
+                    // Toda linha é do OpenCode: a marca dele em cada uma não diz nada.
+                    if c.origin.is_some() { c.provider.clear(); }
                     let row = self.picker_row(n, c, n == pick, busy, !grouped, cx);
                     // O título mora junto da linha: a rolagem até a destacada conta um filho por modelo.
                     match titles.get(n).cloned().flatten() {
