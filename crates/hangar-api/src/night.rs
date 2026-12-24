@@ -20,6 +20,9 @@ pub struct NightView {
     /// Vem com `closing`: a última tentativa de montar o relatório falhou, e desligar encerra sem ele.
     #[serde(default)]
     pub closing_failed: bool,
+    /// Todas podem mesclar, inclusive as que abrirem depois; `can_merge` de cada sessão segue dizendo a escolha dela.
+    /// Ausente no servidor que não conhece a chave.
+    pub merge_all: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,6 +47,8 @@ pub struct NightStart {
     pub excluded: Vec<String>,
     #[serde(default)]
     pub can_merge: Vec<String>,
+    #[serde(default)]
+    pub merge_all: bool,
     /// Só uma máquina manda o aviso do fim.
     #[serde(default)]
     pub notify: bool,

@@ -168,7 +168,7 @@ mod tests {
         Finish { key: key.into(), name: name.into(), can_merge: false, outcome, pr: None, pr_unchecked: false, open: None }
     }
     fn pr(state: &str) -> Option<NightPr> { Some(NightPr { number: 7, state: state.into(), ..Default::default() }) }
-    fn night() -> Night { Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 9.0, notify: false, sessions: BTreeMap::new() } }
+    fn night() -> Night { Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 9.0, notify: false, merge_all: false, sessions: BTreeMap::new() } }
 
     #[test]
     fn repeated_refusals_are_one_line_under_the_current_name() {

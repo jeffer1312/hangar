@@ -1128,7 +1128,7 @@ pub(crate) fn user_request(e: &ChatEvent) -> bool {
         return false;
     }
     let stripped = hangar_conversation_transfer::strip_inline_dossier(e.text.as_deref().unwrap_or_default());
-    !hangar_auto_continue::text::is_auto_continue(&stripped) && !hangar_night::is_child_answer(&stripped) && !plugin_notice(e)
+    !hangar_auto_continue::text::is_auto_continue(&stripped) && !hangar_night::is_answer(&stripped) && !plugin_notice(e)
 }
 
 fn plugin_notice(e: &ChatEvent) -> bool {
@@ -2075,7 +2075,7 @@ mod tests {
         for reply in ["1A 2B", hangar_night::DECIDE] {
             let answered = |text: &str| turn(vec![ev(ChatKind::UserMsg, "[de: pai] x"), ev(ChatKind::AssistantMsg, "Como sigo?"),
                 ev(ChatKind::UserMsg, text), ev(ChatKind::AssistantMsg, "feito")], false);
-            assert_eq!(decide(&check(), &answered(&hangar_night::child_answer(reply))).map(|(a, _)| a), Ok("feito"), "{reply}");
+            assert_eq!(decide(&check(), &answered(&hangar_night::answer(reply))).map(|(a, _)| a), Ok("feito"), "{reply}");
             assert_eq!(decide(&check(), &answered(reply)), Err(Refusal::NotAsked), "sem a marca, o turno é da pessoa");
         }
     }

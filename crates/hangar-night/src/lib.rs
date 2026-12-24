@@ -65,12 +65,12 @@ pub fn refusal(why: &str, noted: bool) -> String {
     format!("{why}. {noted}. Não procure outro caminho: siga com uma parte do trabalho que não dependa disto.")
 }
 
-const CHILD_ANSWER: &str = "[hangar] Sem resposta do pai: ";
+const ANSWER: &str = "[hangar] Resposta do modo noite, não do dono; não libera o que espera por ele: ";
 
-/// A resposta do modo a uma filha. Sem a marca, o turno passaria a ser de quem escreveu, e o resultado não voltaria ao pai.
-pub fn child_answer(reply: &str) -> String { format!("{CHILD_ANSWER}{reply}") }
+/// Sem a marca, a sessão leria a escolha como ordem do dono (merge incluído), e o resultado da filha não voltaria ao pai.
+pub fn answer(reply: &str) -> String { format!("{ANSWER}{reply}") }
 
-pub fn is_child_answer(text: &str) -> bool { text.trim_start().starts_with(CHILD_ANSWER) }
+pub fn is_answer(text: &str) -> bool { text.trim_start().starts_with(ANSWER) }
 
 /// O que a sessão lê quando a pergunta dela não tem opção recomendada.
 pub const DECIDE: &str = "Modo noite: o dono está dormindo e não vai responder. Se for decisão de rotina, escolha a opção mais segura e \

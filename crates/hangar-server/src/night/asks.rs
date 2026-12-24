@@ -181,9 +181,8 @@ pub(super) async fn answer(st: &Arc<AppState>, night: &Night, key: &str, row: &S
         What::Letters => {
             let text = last_reply(row).await.map_err(|_| "night_reply_unreadable")?.ok_or("night_reply_missing")?;
             let (reply, choice) = lettered(&text, declared(row));
-            let reply = if row.awaiting_parent { hangar_night::child_answer(&reply) } else { reply };
             let sent_at = wall_now();
-            crate::session_write::input::send_text(st, &row.name, &reply).await?;
+            crate::session_write::input::send_text(st, &row.name, &hangar_night::answer(&reply)).await?;
             // Sem isto o pedido declarado seria respondido de novo na parada seguinte. O formulário não o encerra: é outra pergunta.
             if row.owner_ask.is_some() { crate::owner_ask::answered(st, &row.name, sent_at).await; }
             vec![choice]

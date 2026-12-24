@@ -16,9 +16,11 @@ export interface NightView {
   closing: boolean;
   /** Junto de `closing`: a última tentativa de montar o relatório falhou. */
   closing_failed: boolean;
+  /** Todas podem mesclar, também as que abrirem depois; `can_merge` de cada uma segue sendo a escolha dela. Ausente em servidor antigo. */
+  merge_all?: boolean | null;
 }
 /** `known`: os nomes que o app viu; a sessão que mudou de nome depois disso fica como estava. */
-export interface NightStart { id: string; ends_at: number; excluded: string[]; can_merge: string[]; notify: boolean; known: string[] }
+export interface NightStart { id: string; ends_at: number; excluded: string[]; can_merge: string[]; merge_all: boolean; notify: boolean; known: string[] }
 export type NightKind = 'merge' | 'eas' | 'delete' | 'force_push' | 'restart' | 'window' | 'message' | 'vault' | 'mode' | 'question' | 'permission' | 'secret';
 export interface NightPr { number: number; state: 'open' | 'merged' | 'closed'; pipeline: string | null; url: string }
 export interface NightWaiting { id: string; key: string; session: string; kind: NightKind; detail: string; pr: NightPr | null; at: number; resolved: boolean }

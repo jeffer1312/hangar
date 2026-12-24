@@ -13,7 +13,7 @@ pub(crate) struct CoordTurn {
 
 /// `true` para mensagem do dono, `false` para automática, inclusive o aviso de tarefa em segundo plano. Não dizem nada o
 /// que não é mensagem, a que ainda espera na fila, o "continue" que o Hangar manda depois de uma queda e a resposta do
-/// modo noite à filha.
+/// modo noite.
 pub(crate) fn opened_by_owner(ev: &ChatEvent) -> Option<bool> {
     if ev.kind == ChatKind::ToolResult && ev.result.as_deref() == Some("task-notification") {
         return Some(false);
@@ -21,7 +21,7 @@ pub(crate) fn opened_by_owner(ev: &ChatEvent) -> Option<bool> {
     if ev.kind != ChatKind::UserMsg || ev.queued_delivered == Some(false) {
         return None;
     }
-    let text = ev.text.as_deref().filter(|text| !hangar_api::auto_continue::is_auto_continue(text) && !hangar_night::is_child_answer(text))?;
+    let text = ev.text.as_deref().filter(|text| !hangar_api::auto_continue::is_auto_continue(text) && !hangar_night::is_answer(text))?;
     let from_parent = without_child_prefix(text).len() != text.len();
     Some(!from_parent && !is_automatic_message(text) && !hangar_night::is_rule(text))
 }

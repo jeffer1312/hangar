@@ -223,13 +223,13 @@ pub(crate) async fn view(st: &AppState) -> std::io::Result<NightView> {
     };
     let mut sessions = Vec::new();
     for (key, row) in keyed(st, night, &rows).await.into_iter().filter(|(_, row)| mine(row)) {
-        let member = night.map(|night| night.of(&key, &row.name)).unwrap_or_default();
+        let member = night.map(|night| night.chosen(&key, &row.name)).unwrap_or_default();
         let ask = lock(&st.night.asks).get(&key).filter(|ask| on && !member.excluded && ask.counts_down()).map(|ask| (ask.deadline(), ask.recommended));
         sessions.push(NightSession { name: row.name, included: !member.excluded, can_merge: member.can_merge,
             deadline: ask.map(|(deadline, _)| deadline), recommended: ask.is_some_and(|(_, recommended)| recommended) });
     }
     Ok(NightView { on, id: night.map(|n| n.id.clone()), started_at: night.map(|n| n.started_at), ends_at: night.map(|n| n.ends_at),
-        now, sessions, unseen, closing, closing_failed })
+        now, sessions, unseen, closing, closing_failed, merge_all: Some(night.is_some_and(|night| night.merge_all)) })
 }
 
 fn failure(status: StatusCode, code: &str, message: &str) -> Response { json_response(status, detail_body(code, message, json!({}))) }
@@ -282,7 +282,7 @@ fn members(rows: &[(String, SessionRow)], wanted: &NightStart, previous: Option<
     rows.iter().map(|(key, row)| {
         let unseen = wanted.known.as_ref().is_some_and(|known| !known.contains(&row.name));
         let (excluded, can_merge) = if unseen {
-            let before = previous.map(|night| night.of(key, &row.name)).unwrap_or_default();
+            let before = previous.map(|night| night.chosen(key, &row.name)).unwrap_or_default();
             (before.excluded, before.can_merge)
         } else { (wanted.excluded.contains(&row.name), wanted.can_merge.contains(&row.name)) };
         let excluded = excluded || !mine(row);
@@ -327,7 +327,7 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
     let night = Night {
         id: previous.as_ref().map_or_else(|| wanted.id.clone(), |night| night.id.clone()),
         started_at: previous.as_ref().map_or(now, |night| night.started_at),
-        ends_at: wanted.ends_at, notify: wanted.notify, sessions: members(&rows, &wanted, previous.as_ref()),
+        ends_at: wanted.ends_at, notify: wanted.notify, merge_all: wanted.merge_all, sessions: members(&rows, &wanted, previous.as_ref()),
     };
     let saved = night.clone();
     if let Err(error) = blocking(move || saved.save(&at)).await { return unreadable(&error); }
@@ -337,7 +337,8 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
         lock(&st.night.decided).clear();
         *lock(&st.night.following) = Some(night.id.clone());
         let busy: Vec<(String, String, bool)> = rows.iter().filter(|(_, row)| row.state == "working" && row.linked_by.is_none() && row.orq_arbiter.is_none())
-            .filter_map(|(key, row)| night.sessions.get(key).filter(|m| !m.excluded).map(|m| (key.clone(), row.name.clone(), m.can_merge))).collect();
+            .map(|(key, row)| (key, row, night.of(key, &row.name))).filter(|(_, _, m)| !m.excluded)
+            .map(|(key, row, m)| (key.clone(), row.name.clone(), m.can_merge)).collect();
         let st = st.clone();
         tokio::spawn(async move { engine::tell(&st, busy).await });
     }
@@ -547,7 +548,7 @@ mod tests {
 
     #[test]
     fn a_rename_and_a_new_session_reach_the_saved_night() {
-        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false,
+        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false, merge_all: false,
             sessions: [("a".to_owned(), Member { name: "velho".into(), excluded: true, can_merge: false })].into() };
         let next = refreshed(&night, &[("a".to_owned(), row(json!({"name": "novo"}))), ("b".to_owned(), row(json!({"name": "b"})))]).unwrap();
         assert_eq!((next.of("a", "").name.as_str(), next.of("a", "").excluded, next.of("b", "").excluded), ("novo", true, false));
@@ -594,7 +595,7 @@ mod tests {
 
     fn night(ends_at: f64) -> Night {
         let member = |name: &str, excluded| Member { name: name.into(), excluded, can_merge: false };
-        Night { id: "noite-0001".into(), started_at: 0.0, ends_at, notify: true,
+        Night { id: "noite-0001".into(), started_at: 0.0, ends_at, notify: true, merge_all: false,
             sessions: [("a".to_owned(), member("a", false)), ("b".to_owned(), member("b", true))].into() }
     }
 

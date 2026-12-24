@@ -39,6 +39,9 @@ pub struct Night {
     pub ends_at: f64,
     #[serde(default)]
     pub notify: bool,
+    /// Merge liberado para todas, também as que o arquivo ainda não conhece.
+    #[serde(default)]
+    pub merge_all: bool,
     #[serde(default)]
     pub sessions: BTreeMap<String, Member>,
 }
@@ -46,9 +49,14 @@ pub struct Night {
 impl Night {
     /// Sessão que o arquivo não conhece abriu depois: entra, sem merge liberado. A que entrou com a chave ilegível está
     /// guardada pelo nome.
-    pub fn of(&self, key: &str, name: &str) -> Member {
+    pub fn of(&self, key: &str, name: &str) -> Member { self.released(self.chosen(key, name)) }
+
+    /// A escolha guardada da sessão, sem a chave que libera todas.
+    pub fn chosen(&self, key: &str, name: &str) -> Member {
         self.sessions.get(key).or_else(|| self.sessions.get(&format!("n:{name}"))).cloned().unwrap_or_default()
     }
+
+    fn released(&self, member: Member) -> Member { Member { can_merge: !member.excluded && (member.can_merge || self.merge_all), ..member } }
 
     pub fn save(&self, home: &Path) -> io::Result<()> { write(&state_path(home), &serde_json::to_vec(self)?) }
 
@@ -79,8 +87,8 @@ pub fn member(night: &Night, key: Option<&str>, name: Option<&str>, now: f64) ->
             if member.name.is_empty() { member.name = name.unwrap_or(key).to_owned(); }
             (key.to_owned(), member)
         }
-        (None, Some(name)) => night.sessions.iter().find(|(_, m)| m.name == name).map(|(k, m)| (k.clone(), m.clone()))
-            .unwrap_or_else(|| (format!("n:{name}"), Member { name: name.to_owned(), ..Member::default() })),
+        (None, Some(name)) => night.sessions.iter().find(|(_, m)| m.name == name).map(|(k, m)| (k.clone(), night.released(m.clone())))
+            .unwrap_or_else(|| (format!("n:{name}"), night.released(Member { name: name.to_owned(), ..Member::default() }))),
         (None, None) => return None,
     };
     (!found.1.excluded).then_some(found)
@@ -227,7 +235,7 @@ mod tests {
 
     fn night() -> Night {
         let member = |name: &str, excluded, can_merge| Member { name: name.into(), excluded, can_merge };
-        Night { id: "noite-0001".into(), started_at: 100.0, ends_at: 200.0, notify: false, sessions: BTreeMap::from([
+        Night { id: "noite-0001".into(), started_at: 100.0, ends_at: 200.0, notify: false, merge_all: false, sessions: BTreeMap::from([
             ("k1".to_owned(), member("a", false, true)), ("k2".to_owned(), member("b", true, false))]) }
     }
 
@@ -239,6 +247,16 @@ mod tests {
         let (key, new) = member(&night, Some("k3"), Some("c"), 150.0).unwrap();
         assert_eq!((key.as_str(), new.name.as_str(), new.can_merge), ("k3", "c", false));
         assert_eq!(member(&night, None, Some("b"), 150.0), None);
+    }
+
+    #[test]
+    fn releasing_everyone_reaches_new_sessions_but_not_the_excluded_and_keeps_each_choice() {
+        let night = Night { merge_all: true, ..night() };
+        for (key, name) in [(Some("k1"), None), (Some("k3"), Some("c")), (None, Some("a")), (None, Some("nova"))] {
+            assert!(member(&night, key, name, 150.0).unwrap().1.can_merge, "{key:?} {name:?}");
+        }
+        assert_eq!(member(&night, Some("k2"), None, 150.0), None);
+        assert!(!night.of("k2", "b").can_merge && !night.chosen("k3", "c").can_merge);
     }
 
     #[test]

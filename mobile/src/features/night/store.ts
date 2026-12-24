@@ -6,7 +6,7 @@ import { actOnNight, errorClass, getNight, getNightReports, isMissingRoute, nigh
 import { errorText } from '../../net/errorText';
 import { useServers } from '../../stores/servers';
 import { errorStatus } from '../assistant/model';
-import { nextSkew, nightOn, nightRowKey, nightStarts, nightStops, nightTonight, type NightEdits, type NightMachine } from './model';
+import { nextSkew, nightMergeAll, nightOn, nightRowKey, nightRows, nightStarts, nightStops, nightTonight, type NightEdits, type NightMachine } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface NightFailure { serverId: string; error: string }
@@ -15,6 +15,8 @@ export interface NightState {
   machines: NightMachine[];
   /** O que a pessoa marcou e nenhuma máquina confirmou ainda. */
   edits: NightEdits;
+  /** A chave "Liberar merge de todas" mexida aqui; `null` vale o que a noite em curso diz. */
+  mergeAll: boolean | null;
   /** Minuto do dia escolhido para terminar; `null` vale o padrão, ou a hora da noite em curso. */
   endMinute: number | null;
   busy: 'start' | 'stop' | 'update' | null;
@@ -29,7 +31,7 @@ export interface NightState {
   acts: Record<string, NightActState>;
 }
 
-const empty = (): NightState => ({ machines: [], edits: {}, endMinute: null, busy: null, failures: [], awaitingReport: false, sheetOpen: false,
+const empty = (): NightState => ({ machines: [], edits: {}, mergeAll: null, endMinute: null, busy: null, failures: [], awaitingReport: false, sheetOpen: false,
   reports: {}, reportsState: 'idle', reportFailures: [], acts: {} });
 export const useNight = create<NightState>(empty);
 const { getState: get, setState: set } = useNight;
@@ -69,7 +71,7 @@ export function refreshNight(fresh = false): Promise<void> {
 function wasRead(id: string, view: NightView) {
   const off = !nightTonight(get().machines, Date.now());
   answered(id, view);
-  if (off && view.on) set({ endMinute: null, edits: {} });
+  if (off && view.on) set({ endMinute: null, edits: {}, mergeAll: null });
 }
 async function read() {
   const servers = own();
@@ -117,9 +119,9 @@ async function isLit(serverId: string, id: string): Promise<boolean> {
 }
 
 /** Manda a mesma noite a `machines`; exatamente uma, a primeira que aceita, fica com o aviso do fim. */
-async function sendAll(machines: readonly NightMachine[], id: string, endsAt: number, edits: NightEdits): Promise<{ on: string[]; failures: NightFailure[] }> {
+async function sendAll(machines: readonly NightMachine[], id: string, endsAt: number, edits: NightEdits, all: boolean): Promise<{ on: string[]; failures: NightFailure[] }> {
   const failures: NightFailure[] = [];
-  const rest = nightStarts(machines, edits, id, endsAt);
+  const rest = nightStarts(machines, edits, id, endsAt, all);
   const on: string[] = [];
   // Na que já estava nesta noite, ligada não prova que o pedido chegou.
   const already = machines.filter((machine) => machine.view?.on && machine.view.id === id).map((machine) => machine.serverId);
@@ -139,8 +141,8 @@ export async function turnOnNight(endsAt: number): Promise<boolean> {
   if (get().busy) return false;
   set({ busy: 'start', failures: [] });
   try {
-    const { on, failures } = await writing(() => sendAll(get().machines, newNightId(), endsAt, get().edits));
-    set((state) => ({ failures, edits: withoutServers(state.edits, on), endMinute: on.length ? null : state.endMinute, awaitingReport: false }));
+    const { on, failures } = await writing(() => sendAll(get().machines, newNightId(), endsAt, get().edits, mergeAllNow()));
+    set((state) => ({ failures, edits: withoutServers(state.edits, on), mergeAll: on.length ? null : state.mergeAll, endMinute: on.length ? null : state.endMinute, awaitingReport: false }));
     return on.length > 0;
   } finally { set({ busy: null }); }
 }
@@ -162,15 +164,16 @@ async function sendUpdates() {
       const night = nightTonight(get().machines, Date.now());
       if (!night?.id || night.endsAt === null) break;
       const { id } = night;
-      const { edits, endMinute } = get();
+      const { edits, endMinute, mergeAll } = get();
       const endsAt = endMinute === null ? night.endsAt : nightEnd(new Date(), endMinute).getTime() / 1000;
       // A máquina que saiu da noite, ou nunca entrou, não liga por causa de um ajuste nas outras.
       const lit = get().machines.filter((machine) => nightOn(machine, Date.now()));
-      const { failures } = await writing(() => sendAll(lit, id, endsAt, edits));
+      const { failures } = await writing(() => sendAll(lit, id, endsAt, edits, mergeAllNow()));
       // A hora nova não chegou à que está na noite sem responder.
       if (endMinute !== null) failures.push(...lit.filter((machine) => machine.status !== 'ok').map(({ serverId, error }) => ({ serverId, error: error ?? m.erro_desconhecido() })));
       // Aceita ou recusada, a tela volta a mostrar o que as máquinas dizem; o que mudou no meio segue para a próxima volta.
       set((state) => ({ failures, endMinute: state.endMinute === endMinute ? null : state.endMinute,
+        mergeAll: state.mergeAll === mergeAll ? null : state.mergeAll,
         edits: Object.fromEntries(Object.entries(state.edits).filter(([key, edit]) => edits[key] !== edit)) }));
     }
   } finally { set((state) => ({ busy: state.busy === 'update' ? null : state.busy })); }
@@ -193,14 +196,27 @@ export async function turnOffNight(): Promise<boolean> {
       catch (error) { failures.push({ serverId, error: nightErrorText(error) }); return false; }
     })));
     const any = stopped.some(Boolean);
-    set({ failures, edits: {}, endMinute: null, awaitingReport: any });
+    set({ failures, edits: {}, mergeAll: null, endMinute: null, awaitingReport: any });
     return any;
   } finally { set({ busy: null }); }
+}
+
+const mergeAllNow = () => nightMergeAll(get().machines, get().mergeAll, Date.now());
+
+/** Libera o merge de todas; ao desligar, volta a escolha de cada uma. */
+export function setNightMergeAll(on: boolean) {
+  set({ mergeAll: on });
+  if (nightTonight(get().machines, Date.now())) void updateNight();
 }
 
 /** Marca uma sessão; com o modo ligado, vale na hora. */
 export function editNightSession(serverId: string, name: string, change: { included?: boolean; canMerge?: boolean }) {
   const key = nightRowKey(serverId, name);
+  // Tirar uma de "todas" deixa as outras liberadas, agora uma a uma.
+  if (change.canMerge === false && mergeAllNow()) {
+    set((state) => ({ mergeAll: false, edits: { ...state.edits, ...Object.fromEntries(state.machines.flatMap((machine) => nightRows(machine, state.edits, true)
+      .filter((row) => row.canMerge).map((row) => { const at = nightRowKey(machine.serverId, row.name); return [at, { ...state.edits[at], canMerge: true }]; }))) } }));
+  }
   set((state) => ({ edits: { ...state.edits, [key]: { ...state.edits[key], ...change } } }));
   if (nightTonight(get().machines, Date.now())) void updateNight();
 }

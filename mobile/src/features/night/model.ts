@@ -70,8 +70,14 @@ const rowOf = (serverId: string, session: NightSession, edits: NightEdits): Nigh
   // Fora do modo não há merge a liberar.
   return { name: session.name, included, canMerge: included && (edit?.canMerge ?? session.can_merge) };
 };
-export const nightRows = (machine: NightMachine, edits: NightEdits): NightRow[] =>
-  machine.status === 'ok' ? (machine.view?.sessions ?? []).map((session) => rowOf(machine.serverId, session, edits)) : [];
+/** A escolha de cada sessão; com `all`, toda a que está no modo pode mesclar. */
+export const nightRows = (machine: NightMachine, edits: NightEdits, all = false): NightRow[] =>
+  machine.status === 'ok' ? (machine.view?.sessions ?? []).map((session) => rowOf(machine.serverId, session, edits))
+    .map((row) => (all ? { ...row, canMerge: row.included } : row)) : [];
+
+/** A chave que libera todas: a marcada aqui ou, sem ela, a da noite em curso. */
+export const nightMergeAll = (machines: readonly NightMachine[], wanted: boolean | null, nowMs: number) =>
+  wanted ?? machines.some((machine) => nightOn(machine, nowMs) && machine.view?.merge_all === true);
 
 /** A última atividade de cada sessão de `rows`; `null` = a lista (`listed`) não a mostra ou a tem em Ocultas. */
 export type NightPlaces = ReadonlyMap<string, number | null>;
@@ -92,12 +98,13 @@ export function nightListed(serverId: string, rows: readonly NightRow[], places:
 export const nightKept = (places: NightPlaces, key: string): NightPlaces => (places.get(key) === null ? new Map(places).set(key, -1) : places);
 
 /** O pedido de cada máquina que responde, as já ligadas na frente; quem liga primeiro leva o aviso do fim. */
-export function nightStarts(machines: readonly NightMachine[], edits: NightEdits, id: string, endsAt: number): { serverId: string; start: NightStart }[] {
+export function nightStarts(machines: readonly NightMachine[], edits: NightEdits, id: string, endsAt: number, all: boolean): { serverId: string; start: NightStart }[] {
   return machines.filter((machine) => machine.status === 'ok')
     .sort((a, b) => Number(b.view?.on ?? false) - Number(a.view?.on ?? false))
     .map((machine) => {
-      const rows = nightRows(machine, edits);
-      return { serverId: machine.serverId, start: { id, ends_at: endsAt, notify: false, known: rows.map((row) => row.name),
+      // O servidor que não conhece a chave recebe todas pelo nome.
+      const rows = nightRows(machine, edits, all && machine.view?.merge_all == null);
+      return { serverId: machine.serverId, start: { id, ends_at: endsAt, notify: false, merge_all: all, known: rows.map((row) => row.name),
         excluded: rows.filter((row) => !row.included).map((row) => row.name), can_merge: rows.filter((row) => row.canMerge).map((row) => row.name) } };
     });
 }
@@ -107,7 +114,8 @@ export function nightSessionsLabel(rows: readonly NightRow[]): string {
   if (out === rows.length) return m.night_sessions_none();
   return out ? m.night_sessions_but({ count: out }) : m.night_sessions_all();
 }
-export function nightMergeLabel(rows: readonly NightRow[]): string {
+export function nightMergeLabel(rows: readonly NightRow[], all: boolean): string {
+  if (all) return m.night_sessions_all();
   const count = rows.filter((row) => row.canMerge).length;
   return count ? String(count) : m.night_sessions_none();
 }
