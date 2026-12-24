@@ -1,5 +1,6 @@
 //! Leitores retomáveis de custo do Pi, omp, Kimi, Antigravity e OpenCode.
 
+use crate::claude::{of_subagent, relative_id};
 use crate::index::Fold;
 use crate::pricing::canonizar_provedor;
 use crate::py::{LocalTs, parse_obj, py_int};
@@ -194,15 +195,8 @@ impl Fold for AgyFold {
         let model = if model.is_empty() { "?".to_owned() } else { model };
         let (input, output, cache_read) = (py_int(record.get("input_tokens")), py_int(record.get("output_tokens")), py_int(record.get("cache_read_tokens")));
         self.responses += 1;
-        let day = ts.day();
-        if let Some(row) = self.rows.iter_mut().find(|row| row.model == model && row.ts.day() == day) {
-            row.input += input;
-            row.output += output;
-            row.cache_read += cache_read;
-            return;
-        }
         let tokens = Tokens { input, output, cache_read, cache_write: 0 };
-        self.rows.push(row(ts, "antigravity", "google", &model, "desconhecido", &self.session_id, &tokens, false));
+        add_row(&mut self.rows, row(ts, "antigravity", "google", &model, "desconhecido", &self.session_id, &tokens, false));
     }
 
     fn close(&mut self) -> FoldOutput {
@@ -253,17 +247,8 @@ impl Fold for OpenCodeFold {
             cache_write: py_int(usage.get("cache_creation_input_tokens")),
         };
         if [tokens.input, tokens.output, tokens.cache_read, tokens.cache_write].iter().all(|count| *count == 0) { return; }
-        let new = UsageRow { reported_usd: reported, ..row(ts, "opencode", nonempty(&provider, "?"), nonempty(model, "?"),
-            nonempty(text("cwd"), "desconhecido"), &self.session_id, &tokens, self.subagent) };
-        let day = ts.day();
-        let same = self.rows.iter_mut().find(|row| row.model == new.model && row.provider == new.provider && row.project == new.project
-            && row.reported_usd.is_some() == reported.is_some() && row.ts.day() == day);
-        let Some(row) = same else { return self.rows.push(new) };
-        row.input += new.input;
-        row.output += new.output;
-        row.cache_read += new.cache_read;
-        row.cache_write += new.cache_write;
-        row.reported_usd = row.reported_usd.zip(reported).map(|(before, cost)| before + cost);
+        add_row(&mut self.rows, UsageRow { reported_usd: reported, ..row(ts, "opencode", nonempty(&provider, "?"), nonempty(model, "?"),
+            nonempty(text("cwd"), "desconhecido"), &self.session_id, &tokens, self.subagent) });
     }
 
     fn close(&mut self) -> FoldOutput {
@@ -282,10 +267,22 @@ fn copied(uuid: &str) -> bool {
 pub fn new_opencode_fold(root: &Path) -> impl Fn(&Path) -> OpenCodeFold + Sync {
     let root = root.to_path_buf();
     move |path| {
-        let relative = path.strip_prefix(&root).expect("espelho dentro da raiz").with_extension("");
-        let parts: Vec<_> = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect();
-        OpenCodeFold { session_id: parts.join("/"), subagent: parts.iter().any(|part| part == "subagents"), rows: Vec::new() }
+        let session_id = relative_id(&root, path);
+        OpenCodeFold { subagent: of_subagent(&session_id), session_id, rows: Vec::new() }
     }
+}
+
+/// Uma linha por dia, modelo, provedor e pasta. O valor informado não se mistura com o que a tabela de tarifas ainda vai estimar.
+fn add_row(rows: &mut Vec<UsageRow>, new: UsageRow) {
+    let day = new.ts.day();
+    let same = rows.iter_mut().find(|row| row.model == new.model && row.provider == new.provider && row.project == new.project
+        && row.reported_usd.is_some() == new.reported_usd.is_some() && row.ts.day() == day);
+    let Some(row) = same else { return rows.push(new) };
+    row.input += new.input;
+    row.output += new.output;
+    row.cache_read += new.cache_read;
+    row.cache_write += new.cache_write;
+    row.reported_usd = row.reported_usd.zip(new.reported_usd).map(|(before, cost)| before + cost);
 }
 
 fn nonempty<'a>(value: &'a str, fallback: &'a str) -> &'a str {

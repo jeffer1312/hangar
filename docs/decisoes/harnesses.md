@@ -1777,7 +1777,8 @@ A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; n
 
 - **O valor vem pronto por resposta** (`cost` em `session-message.ts`), já com faixa de contexto e, no 2.6.7, com o que o
   provedor disse que cobrou. A tabela do Hangar só tem provedores de primeira mão, e refazer a conta divergiria do que a
-  conversa mostra. A linha do índice ganhou `reported_usd`, e o esquema dele subiu para 3: o índice é refeito uma vez.
+  conversa mostra. A linha do índice ganhou `reported_usd` (esquema 3). O índice do esquema 2 só recebe a coluna: refazê-lo releria todos os
+  transcripts da máquina para chegar às mesmas linhas.
 - **Zero não diz o motivo.** `calculateCost` devolve zero para modelo grátis, login por assinatura e modelo sem preço no
   catálogo dele. Só no provedor `opencode` zero é preço; nos outros vale a estimativa por tokens, como a assinatura do Claude e
   do Codex. `cost` falta quando a resposta acabou sem o provedor informar consumo, e aí os tokens também faltam.

@@ -631,7 +631,14 @@ fn open_connection(path: &Path, generation: &AtomicU64) -> rusqlite::Result<Conn
     if schema_version(&conn)?.as_deref() != Some(&SCHEMA.to_string()) {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut changed = false;
-        if schema_version(&tx)?.as_deref() != Some(&SCHEMA.to_string()) {
+        let found = schema_version(&tx)?;
+        if found.as_deref() == Some("2") {
+            // Só ganhou uma coluna que as linhas antigas não têm: reler todos os transcripts daria o mesmo resultado.
+            tx.execute_batch("ALTER TABLE custo ADD COLUMN reported_usd;
+                UPDATE files SET versao='3:' || substr(versao, 3) WHERE versao LIKE '2:%';
+                UPDATE meta SET v='3' WHERE k='esquema';")?;
+            changed = true;
+        } else if found.as_deref() != Some(&SCHEMA.to_string()) {
             let tables = tx.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")?
                 .query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
             for table in tables { tx.execute_batch(&format!("DROP TABLE \"{}\"", table.replace('"', "\"\"")))?; }

@@ -301,6 +301,8 @@ impl Report {
         report.cache_detailed = value.pointer("/totals/regravado").is_some() || report.totals.cache_write == 0.;
         Ok(report)
     }
+    /// Grátis pelo nome ou pela tarifa zero que o servidor conhece.
+    fn free(&self, model: &str) -> bool { is_free(model) || self.rates.iter().any(|r| r.model == model && r.input == 0. && r.output == 0.) }
     fn list(&self, dim: Dim) -> &[Bucket] {
         match dim { Dim::Provider => &self.by_provider, Dim::Source => &self.by_source, Dim::Project => &self.by_project, Dim::Model => &self.by_model,
             Dim::Machine => &self.by_machine }
@@ -1357,7 +1359,7 @@ impl Hangar {
                 .unwrap_or_else(|| report.totals.clone())
         };
         let sub_cost = if has_combos && filter.sub.is_none() { sum(&cut.iter().copied().filter(|c| c.subagente).collect::<Vec<_>>()).cost } else { 0. };
-        let free_only = has_combos && !cut.is_empty() && cut.iter().all(|c| is_free(&c.model));
+        let free_only = has_combos && !cut.is_empty() && cut.iter().all(|c| report.free(&c.model));
         let rates = report.rates_by_model();
         let (without_cache, equivalent) = if has_combos && filtering { (without_cache(&cut, &rates), equivalent(&cut, &rates)) }
             else { (report.custo_sem_cache, report.equivalente_cobrado) };
@@ -2090,7 +2092,7 @@ impl Hangar {
         let motion = self.costs_motion(cx);
         let rows = cut.iter().take(if more { 30 } else { 10 }).enumerate().map(|(i, s)| {
             let raw = s.input + s.output + s.cache_write + s.cache_read;
-            let cost = if s.cost == 0. && raw > 0. && !is_free(&s.model) { "—".into() } else { money2(s.cost, rate) };
+            let cost = if s.cost == 0. && raw > 0. && !report.free(&s.model) { "—".into() } else { money2(s.cost, rate) };
             let mut meta = vec![source_name(&s.source), s.model.clone(), days(s)];
             if s.subagentes > 0. { meta.push(format!("+{} {}", dec(s.subagentes, 0), web(if s.subagentes == 1. { "custos_subagente" } else { "custos_subagentes" }))); }
             let mut tip = vec![s.project.clone(), with_cost(web_with("custos_sessao_entrada", &[("tokens", tok(s.input + s.cache_write))]),

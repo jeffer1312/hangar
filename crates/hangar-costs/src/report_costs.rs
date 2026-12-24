@@ -148,7 +148,7 @@ fn adjusted(row: &UsageRow, pricing: &Pricing, base: &Rate) -> Rate {
 fn charged_rate(row: &UsageRow, pricing: &Pricing) -> Option<Rate> {
     let listed = pricing.rate_for(&row.model).map(|base| adjusted(row, pricing, &base));
     let Some(total) = row.reported_usd else { return listed };
-    let priced = |rate: &Rate| pricing::custo(rate, row.input, row.output, row.cache_write, row.cache_read).iter().sum::<f64>();
+    let priced = |rate: &Rate| cost_sum(pricing::custo(rate, row.input, row.output, row.cache_write, row.cache_read));
     // Sem preço na tabela: a proporção mais comum entre os provedores. O total é o informado; só a divisão é estimada.
     let rate = listed.filter(|rate| priced(rate) > 0.0).unwrap_or_else(|| Rate { input: 1.0, output: 5.0, cache_read: 0.1, cache_write: 1.25,
         provider: row.provider.clone(), origin: row.source.clone(), cache_estimado: false });
@@ -451,7 +451,7 @@ pub fn build_summary(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricin
     let mut missing_rates = IndexSet::new();
     for (row, cost) in rows.iter().zip(&costs) {
         total.add(row, *cost, pricing);
-        if charged_rate(row, pricing).is_none() {
+        if cost.is_none() {
             let canonical = pricing.canonizar(&row.model);
             if !pricing::IGNORADOS.contains(&canonical.as_str()) { missing_rates.insert(canonical); }
         }

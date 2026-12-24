@@ -463,6 +463,25 @@ fn database(dir: &Path) -> rusqlite::Connection {
 }
 
 #[test]
+fn the_previous_schema_gains_the_new_column_without_reading_the_files_again() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("idx");
+    let f = d.path().join("a.jsonl");
+    std::fs::write(&f, "2\n").unwrap();
+    let ix = Index::open(&dir).unwrap();
+    sync(&ix, &[f.clone()]);
+    let rows = ix.read_costs(None, None, None).unwrap();
+    database(&dir).execute_batch("ALTER TABLE custo DROP COLUMN reported_usd;
+        UPDATE files SET versao='2:' || substr(versao, 3); UPDATE meta SET v='2' WHERE k='esquema';").unwrap();
+    let ix = Index::open(&dir).unwrap();
+    assert_eq!(ix.read_costs(None, None, None).unwrap(), rows);
+    assert!(!sync(&ix, &[f.clone()]), "o arquivo conhecido continua em dia");
+    std::fs::write(&f, "2\n3\n").unwrap();
+    assert!(sync(&ix, &[f]));
+    assert_eq!(sum(&ix), (5, 2));
+}
+
+#[test]
 fn different_schema_rebuilds_its_own_database_and_preserves_the_python_database() {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("idx");
