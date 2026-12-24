@@ -46,17 +46,20 @@ fn full_id(model: &Value) -> Option<String> {
     Some(format!("{}/{}", model["providerID"].as_str()?, model["id"].as_str()?))
 }
 
-/// Numa pasta que o serviço ainda não abriu, a primeira resposta vem vazia enquanto ele lê a configuração.
+/// O serviço recém-aberto, ou numa pasta que ele ainda não leu, responde vazio por um instante.
+pub(crate) async fn settled(client: &hangar_opencode::client::Client, path: &str, ready: impl Fn(&Value) -> bool) -> Result<Value, hangar_opencode::client::CallError> {
+    let end = tokio::time::Instant::now() + LIST_WAIT;
+    loop {
+        let answer = client.call("GET", path, None).await?;
+        if ready(&answer) || tokio::time::Instant::now() >= end { return Ok(answer); }
+        tokio::time::sleep(LIST_POLL).await;
+    }
+}
+
 async fn models(client: &hangar_opencode::client::Client, directory: &str) -> Result<Vec<Value>, ModelError> {
     let path = format!("/api/model?{}", hangar_opencode::client::directory_query(directory));
-    let end = tokio::time::Instant::now() + LIST_WAIT;
-    let answer = loop {
-        let answer = client.call("GET", &path, None).await
-            .map_err(|error| coded(502, "opencode_service_failed", &format!("o OpenCode não listou os modelos: {error}")))?;
-        let ready = answer["data"].as_array().is_some_and(|list| list.iter().any(|model| model["enabled"] != false));
-        if ready || tokio::time::Instant::now() >= end { break answer; }
-        tokio::time::sleep(LIST_POLL).await;
-    };
+    let answer = settled(client, &path, |answer| answer["data"].as_array().is_some_and(|list| list.iter().any(|model| model["enabled"] != false))).await
+        .map_err(|error| coded(502, "opencode_service_failed", &format!("o OpenCode não listou os modelos: {error}")))?;
     // Só com a pasta já lida: antes disso os nomes também podem vir vazios.
     Ok(public(&answer, &provider_names(client, directory).await))
 }

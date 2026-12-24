@@ -21,7 +21,7 @@ const STILL = 3;
 
 const noop = () => {};
 const HANDLERS: AccountRowHandlers = { signIn: noop, remove: noop, editEngine: noop, removeEngine: noop, refreshClaude: async () => {},
-  antigravitySignIn: noop, antigravitySignOut: noop, antigravityRemove: noop, antigravityTerms: noop, openCodeOpen: noop, openCodeDisconnect: noop, saveOrder: noop };
+  antigravitySignIn: noop, antigravitySignOut: noop, antigravityRemove: noop, antigravityTerms: noop, openCodeOpen: noop, openCodeSignIn: noop, openCodeDisconnect: noop, saveOrder: noop };
 
 function sampleRow(key: string, title: string, pct: number): AccountRowData {
   const credential: Credencial = { id: `claude:${key}`, tipo: 'claude', auth_method: 'oauth', nome: title, nome_natural: title, ativa: false, usos: [],

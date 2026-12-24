@@ -74,7 +74,10 @@ fn unavailable(failure: Failure) -> Response {
 /// O motivo é texto do OpenCode e vai à tela; o que a pessoa digitou não volta nele nem vai ao registro.
 fn failed(error: CallError, typed: &[&str]) -> Response {
     tracing::warn!(cause = error.cause(), "provedores do OpenCode: pedido recusado");
-    let message = typed.iter().filter(|text| text.len() >= SECRET_MIN).fold(error.to_string(), |shown, text| shown.replace(text, "…"));
+    let mut secrets: Vec<&str> = typed.iter().copied().filter(|text| text.len() >= SECRET_MIN).collect();
+    // Do maior para o menor: um campo que é pedaço da chave a quebraria, e o resto dela apareceria.
+    secrets.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    let message = secrets.into_iter().fold(error.to_string(), |shown, text| shown.replace(text, "…"));
     match error.status() {
         Some(400..=499) => refuse(StatusCode::UNPROCESSABLE_ENTITY, "opencode_provider_refused", &message),
         _ => refuse(StatusCode::BAD_GATEWAY, "opencode_service_failed", &message),
@@ -106,17 +109,20 @@ async fn started(st: &AppState) -> Result<Client, Response> {
     client(st, true).await?.ok_or_else(|| refuse(StatusCode::BAD_GATEWAY, "opencode_service_failed", "o serviço do OpenCode não respondeu"))
 }
 
-/// Campos extras de uma forma de entrar. `None`: ela exige um campo que o Hangar não sabe desenhar.
+/// Campos extras de uma forma de entrar. `None`: ela exige um campo que os apps não têm como responder.
 fn fields(form: &Value) -> Option<Vec<Value>> {
     let mut out = Vec::new();
     for field in form.as_array().into_iter().flatten() {
-        if field["hidden"] == true { continue; }
-        if !matches!(field["type"].as_str(), Some("string" | "number" | "integer" | "boolean" | "external")) {
+        // O OpenCode só aceita o envio com todo link aberto.
+        if field["type"] == "external" && !field["url"].as_str().is_some_and(web_url) { return None; }
+        let drawn = matches!(field["type"].as_str(), Some("string" | "number" | "integer" | "boolean" | "external"));
+        // O escondido vai aos apps sem desenho, só para mandarem o padrão dele.
+        if !drawn || (field["hidden"] == true && field["default"].is_null()) {
             if field["required"] == true { return None; }
             continue;
         }
         let mut shown = Map::new();
-        for name in ["key", "type", "title", "description", "required", "when", "placeholder", "default", "options", "custom", "url"] {
+        for name in ["key", "type", "title", "description", "required", "when", "placeholder", "default", "options", "custom", "url", "hidden"] {
             if !field[name].is_null() { shown.insert(name.into(), field[name].clone()); }
         }
         out.push(Value::Object(shown));
@@ -141,6 +147,9 @@ fn public(found: &Value) -> Option<Value> {
             "type": if env { json!("env") } else { one["method"].clone() },
             "label": if env { one["name"].clone() } else { one["label"].clone() },
             "problem": one["status"]["message"],
+            // Com endereço, a credencial continua valendo e só falta autorizar nele.
+            "problem_url": one["status"]["url"].as_str().filter(|url| web_url(url)),
+            "shared": one["experimental"]["identity"],
         })
     }).collect();
     if methods.is_empty() && connections.is_empty() { return None; }
@@ -183,10 +192,17 @@ async fn list(State(st): State<Arc<AppState>>, Query(asked): Query<ListQuery>) -
     let answer = |installed: bool, found: Vec<Value>| Ok(json_response(StatusCode::OK, json!({"installed": installed, "providers": found})));
     if crate::cli_probe::resolve_program("opencode", &st.accounts.env).is_none() { return answer(false, Vec::new()); }
     let (start, path) = (asked.start.as_deref() != Some("0"), saved_path(&st));
-    let Some(client) = client(&st, start).await? else {
+    let listed = |found: &Value| found["data"].as_array().is_some_and(|list| !list.is_empty());
+    let found = match client(&st, start).await? {
+        Some(client) => Some(crate::provider_models::opencode_settled(&client, &scoped(&st, "/api/integration"), |found| !start || listed(found)).await
+            .map_err(|error| failed(error, &[]))?).filter(listed),
+        None => None,
+    };
+    // Parado ou ainda carregando: vale o guardado, que uma lista vazia não pode apagar.
+    let Some(found) = found.as_ref().map(providers) else {
+        if start { return Err(refuse(StatusCode::BAD_GATEWAY, "opencode_service_failed", "o OpenCode ainda está carregando os provedores; tente de novo")); }
         return answer(true, tokio::task::spawn_blocking(move || saved(&path)).await.unwrap_or_default());
     };
-    let found = providers(&client.call("GET", &scoped(&st, "/api/integration"), None).await.map_err(|error| failed(error, &[]))?);
     let linked = connected(&found);
     let shown = if start { found } else { linked.clone() };
     let _ = tokio::task::spawn_blocking(move || save(&path, linked)).await;
@@ -286,6 +302,8 @@ async fn login_status(State(st): State<Arc<AppState>>, Path((id, kind, attempt))
     let Some(client) = client(&st, false).await? else { return expired() };
     let found = match client.call("GET", &path, None).await {
         Ok(found) => found,
+        // O provedor some da lista por um instante quando o OpenCode relê os plugins; a tentativa segue aberta.
+        Err(CallError::Refused { status: 404, tag, .. }) if tag == "IntegrationNotFoundError" => return answer(&json!("pending"), &Value::Null),
         Err(error) if error.status() == Some(404) => return expired(),
         Err(error) => return Err(failed(error, &[])),
     };
@@ -329,14 +347,16 @@ mod tests {
             {"id": "abacus", "name": "abacus", "methods": [{"type": "key", "label": "Chave", "form": [
                 {"key": "url", "type": "string", "title": "Endereço", "required": true, "format": "uri"},
                 {"key": "secreto", "type": "string", "hidden": true},
+                {"key": "origem", "type": "string", "hidden": true, "required": true, "default": "hangar"},
                 {"key": "regioes", "type": "multiselect", "options": []}]}], "connections": []},
             {"id": "openai", "name": "OpenAI", "methods": [{"type": "oauth", "id": "chatgpt", "label": "Entrar com ChatGPT"}, {"type": "env", "names": ["OPENAI_API_KEY"]}],
-                "connections": [{"type": "credential", "id": "crd_1", "label": "ChatGPT", "method": "oauth", "status": {"status": "needs_auth", "message": "entre de novo"}}]},
+                "connections": [{"type": "credential", "id": "crd_1", "label": "ChatGPT", "method": "oauth", "status": {"status": "needs_auth", "message": "entre de novo", "url": "https://auth.example/de-novo"}, "experimental": {"identity": "empresa"}}]},
             {"id": "kimi", "name": "Kimi", "methods": [{"type": "env", "names": ["KIMI_API_KEY"]}], "connections": [{"type": "env", "name": "KIMI_API_KEY"}]},
             {"id": "so-ambiente", "name": "Só ambiente", "methods": [{"type": "env", "names": ["X"]}], "connections": []},
             {"id": "arquivos", "name": "Arquivos", "metadata": {"source": "mcp"}, "methods": [{"type": "oauth", "id": "mcp"}], "connections": [{"type": "credential", "id": "crd_9", "label": "x", "method": "oauth"}]},
             {"id": "opencode-go", "name": "OpenCode Go", "methods": [{"type": "key"}], "connections": [{"type": "env", "name": "OPENCODE_API_KEY"}]},
             {"id": "dificil", "name": "Difícil", "methods": [{"type": "key", "form": [{"key": "a", "type": "multiselect", "required": true}]}], "connections": []},
+            {"id": "sem-link", "name": "Sem link", "methods": [{"type": "key", "form": [{"key": "termos", "type": "external", "url": "javascript:alert(1)"}]}], "connections": []},
         ]})
     }
 
@@ -352,25 +372,28 @@ mod tests {
     #[test]
     fn a_connection_says_how_it_was_made_and_the_environment_one_cannot_be_removed() {
         let found = providers(&answer());
-        assert_eq!(found[0]["connections"], json!([{"id": "crd_1", "type": "oauth", "label": "ChatGPT", "problem": "entre de novo"}]));
-        assert_eq!(found[2]["connections"], json!([{"id": null, "type": "env", "label": "KIMI_API_KEY", "problem": null}]));
+        assert_eq!(found[0]["connections"], json!([{"id": "crd_1", "type": "oauth", "label": "ChatGPT", "problem": "entre de novo",
+            "problem_url": "https://auth.example/de-novo", "shared": "empresa"}]));
+        assert_eq!(found[2]["connections"], json!([{"id": null, "type": "env", "label": "KIMI_API_KEY", "problem": null, "problem_url": null, "shared": null}]));
     }
 
     #[test]
     fn a_form_shows_only_the_fields_the_apps_draw() {
         let found = providers(&answer());
-        assert_eq!(found[1]["methods"][0]["fields"], json!([{"key": "url", "type": "string", "title": "Endereço", "required": true}]));
+        assert_eq!(found[1]["methods"][0]["fields"], json!([{"key": "url", "type": "string", "title": "Endereço", "required": true},
+            {"key": "origem", "type": "string", "hidden": true, "required": true, "default": "hangar"}]));
     }
 
     #[tokio::test]
     async fn a_refusal_never_repeats_the_typed_key() {
         let refused = CallError::Refused { status: 400, tag: "InvalidRequestError".into(), message: "chave chave-de-teste inválida".into() };
-        let response = failed(refused, &["chave-de-teste"]);
+        // O campo extra é um pedaço da chave.
+        let response = failed(refused, &["chave", "chave-de-teste"]);
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let raw = to_bytes(response.into_body(), BODY_LIMIT).await.unwrap();
         let shown: Value = serde_json::from_slice(&raw).unwrap();
         assert_eq!(shown["detail"]["code"], "opencode_provider_refused");
-        assert!(!shown["detail"]["msg"].as_str().unwrap().contains("chave-de-teste"));
+        assert!(!shown["detail"]["msg"].as_str().unwrap().contains("de-teste"));
         let extra = Map::from_iter([("token".to_owned(), json!("segredo-extra")), ("porta".to_owned(), json!(8080))]);
         assert_eq!(typed(&extra, "chave-de-teste"), ["segredo-extra", "chave-de-teste"]);
     }

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, ScrollView, Text, View } from 'react-native';
+import { Alert, Linking, ScrollView, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { ACCOUNT_FILTERS, accountInFilter, accountMatches, codexCliAusente, credentialAuth, credentialGroup, deleteCodexAccountForServer,
@@ -112,6 +112,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
     antigravityRemove: (account) => handlersNow.current?.antigravityRemove(account),
     antigravityTerms: (account) => handlersNow.current?.antigravityTerms(account),
     openCodeOpen: (provider, connection) => handlersNow.current?.openCodeOpen(provider, connection),
+    openCodeSignIn: (provider, connection) => handlersNow.current?.openCodeSignIn(provider, connection),
     openCodeDisconnect: (name, connection) => handlersNow.current?.openCodeDisconnect(name, connection),
     saveOrder: (provider, order) => handlersNow.current?.saveOrder(provider, order),
   }), []);
@@ -361,10 +362,11 @@ function ServerAccounts({ server }: { server: Server | null }) {
       Alert.alert(m.mobile_antigravity_accept_terms(), error instanceof Error ? error.message : String(error));
     }
   };
-  const disconnectOpenCodeAccount = (name: string, id: string) => {
+  const disconnectOpenCodeAccount = (name: string, id: string, shared?: string | null) => {
     if (!server) return;
     const s = server;
-    Alert.alert(m.opencode_providers_disconnect_ask({ name }), m.opencode_providers_disconnect_note(), [
+    Alert.alert(m.opencode_providers_disconnect_ask({ name }),
+      [m.opencode_providers_disconnect_note(), shared ? m.opencode_providers_disconnect_shared({ name: shared }) : ''].filter(Boolean).join('\n\n'), [
       { text: m.comum_cancelar(), style: 'cancel' },
       // Relida também na falha: sem resposta, a conta pode ter saído.
       { text: m.opencode_providers_disconnect(), style: 'destructive', onPress: () => rowAction(`opencode:${id}`,
@@ -450,7 +452,8 @@ function ServerAccounts({ server }: { server: Server | null }) {
       return {
         key: `opencode:${provider.id}:${connection.id ?? connection.label}`, group: 'api_key', title: provider.name, email, plan: '',
         description: m.opencode_providers_row({ how: openCodeVia(connection) }), provider: openCodeGlyph(provider.id),
-        active: false, account: null, credential: null, canSignIn: false, openCode: { provider: provider.id, connection },
+        active: false, account: null, credential: null, canSignIn: false, openCode: { provider: provider.id, connection,
+          canChangeKey: connection.type === 'key' && provider.methods.some((method) => method.type === 'key') },
         subject: { tipo: 'chave', nome: provider.name, nome_natural: provider.id, ativa: false, cota: null, login: email ? { estado: 'ok', email } : null },
       };
     })),
@@ -493,7 +496,12 @@ function ServerAccounts({ server }: { server: Server | null }) {
     antigravityRemove: (account) => removeAgy(account),
     antigravityTerms: (account) => setAgyTerms(account),
     openCodeOpen: (provider, connection) => setOpenCodeTarget({ provider, connection }),
-    openCodeDisconnect: (name, connection) => { if (connection.id) disconnectOpenCodeAccount(name, connection.id); },
+    // Com endereço, a conta continua valendo: outro login deixaria duas.
+    openCodeSignIn: (provider, connection) => {
+      if (!connection.problem_url) { setOpenCodeTarget({ provider, connection }); return; }
+      Linking.openURL(connection.problem_url).catch((cause: unknown) => setActionError(cause instanceof Error ? cause.message : String(cause)));
+    },
+    openCodeDisconnect: (name, connection) => { if (connection.id) disconnectOpenCodeAccount(name, connection.id, connection.shared); },
     saveOrder,
   };
   // Mesma lista enquanto a ordem não muda: a linha memorizada não redesenha.

@@ -23,6 +23,21 @@ describe('provedores do OpenCode', () => {
     expect(openCodeAnswer(fields, { tipo: 'local', url: ' http://x ' })).toEqual({ answer: { tipo: 'local', url: 'http://x' } });
   });
 
+  it('condição sobre campo sem resposta ou escondido não vale, nem com "diferente de"', () => {
+    const fields = [field('modo'), field('regiao', { required: true, when: [{ key: 'modo', op: 'neq', value: 'local' }] }),
+      field('zona', { when: [{ key: 'regiao', op: 'eq', value: 'br' }] })];
+    const shown = (typed: Record<string, string>) => openCodeFields(fields, typed).map((one) => one.key);
+    expect(shown({})).toEqual(['modo']);
+    expect(shown({ modo: 'nuvem', regiao: 'br' })).toEqual(['modo', 'regiao', 'zona']);
+    expect(shown({ modo: 'local', regiao: 'br' })).toEqual(['modo']);
+  });
+
+  it('o link precisa ser aberto, e o campo escondido manda o padrão dele', () => {
+    const fields = [field('termos', { type: 'external', url: 'https://x' }), field('origem', { hidden: true, default: 'hangar' })];
+    expect(openCodeAnswer(fields, {})).toEqual({ missing: fields[0] });
+    expect(openCodeAnswer(fields, { termos: true })).toEqual({ answer: { termos: true, origem: 'hangar' } });
+  });
+
   it('número digitado vai como número, e o que não é número não vai', () => {
     const fields = [field('porta', { type: 'integer' })];
     expect(openCodeAnswer(fields, { porta: '8080' })).toEqual({ answer: { porta: 8080 } });

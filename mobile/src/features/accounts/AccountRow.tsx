@@ -29,7 +29,7 @@ export type AccountRowData = {
   /** Conta Google do Antigravity (`/api/antigravity-contas`); `canSignIn` já diz se o agy está instalado. */
   antigravity?: AntigravityAccount | null;
   /** Conta que vive no OpenCode (`/api/opencode/providers`), sem credencial do Hangar. */
-  openCode?: { provider: string; connection: OpenCodeConnection };
+  openCode?: { provider: string; connection: OpenCodeConnection; canChangeKey: boolean };
   /** Lugar na ordem do dono; 0 ou ausente = automático. */
   place?: number;
   canSignIn: boolean;
@@ -47,6 +47,7 @@ export type AccountRowHandlers = {
   /** Abre uma sessão do agy na conta padrão: os Termos chegam ao chat e quem escolhe é a pessoa. */
   antigravityTerms: (account: AntigravityAccount) => void;
   openCodeOpen: (provider: string, connection: OpenCodeConnection) => void;
+  openCodeSignIn: (provider: string, connection: OpenCodeConnection) => void;
   openCodeDisconnect: (name: string, connection: OpenCodeConnection) => void;
   saveOrder: (provider: AccountOrderProvider, order: string[]) => void;
 };
@@ -162,10 +163,9 @@ export const AccountRow = memo(function AccountRow({ row, term, enterIndex, serv
         ) : null}
         {row.openCode?.connection.id ? (
           <View style={styles.actions}>
-            {row.openCode.connection.type === 'key'
-              ? <Pill label={m.opencode_providers_change_key()} onPress={() => handlers.openCodeOpen(row.openCode!.provider, row.openCode!.connection)} disabled={busy} />
-              : row.openCode.connection.problem
-                ? <Pill icon="LogIn" label={m.opencode_providers_sign_in()} onPress={() => handlers.openCodeOpen(row.openCode!.provider, row.openCode!.connection)} disabled={busy} /> : null}
+            {row.openCode.canChangeKey ? <Pill label={m.opencode_providers_change_key()} onPress={() => handlers.openCodeOpen(row.openCode!.provider, row.openCode!.connection)} disabled={busy} /> : null}
+            {row.openCode.connection.problem && (!row.openCode.canChangeKey || row.openCode.connection.problem_url)
+              ? <Pill icon="LogIn" label={m.opencode_providers_sign_in()} onPress={() => handlers.openCodeSignIn(row.openCode!.provider, row.openCode!.connection)} disabled={busy} /> : null}
             <Pill label={m.opencode_providers_disconnect()} onPress={() => handlers.openCodeDisconnect(row.title, row.openCode!.connection)} disabled={busy} />
           </View>
         ) : null}

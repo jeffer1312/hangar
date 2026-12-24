@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, Switch, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import * as Linking from 'expo-linking';
-import { cancelOpenCodeLogin, connectOpenCodeKey, finishOpenCodeLogin, getOpenCodeLogin, getOpenCodeProviders, groupOpenCodeProviders,
+import { canConnectOpenCode, cancelOpenCodeLogin, connectOpenCodeKey, finishOpenCodeLogin, getOpenCodeLogin, getOpenCodeProviders, groupOpenCodeProviders,
   openCodeAnswer, openCodeFields, startOpenCodeLogin, type OpenCodeAnswers, type OpenCodeConnection, type OpenCodeField, type OpenCodeLogin,
   type OpenCodeMethod, type OpenCodeProvider, type OpenCodeProviders, type Server } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
@@ -57,6 +57,7 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [readError, setReadError] = useState('');
+  const [output, setOutput] = useState('');
   const live = useRef<{ provider: string; login: LiveLogin } | null>(null);
   // Muda a cada login começado, abandonado ou terminado: a resposta de um anterior não vale mais.
   const turn = useRef(0);
@@ -74,7 +75,7 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
     onChanged(warning); onClose();
   };
 
-  const go = (next: Step) => { setError(''); setReadError(''); setCode(''); setStep(next); };
+  const go = (next: Step) => { setError(''); setReadError(''); setOutput(''); setCode(''); setStep(next); };
 
   /** Um pedido por vez; a resposta que chega depois de a pessoa sair do passo não mexe na tela. */
   const run = async (work: (mine: () => boolean) => Promise<void>) => {
@@ -154,6 +155,7 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
           return;
         }
         setReadError('');
+        setOutput(now.message ?? '');
         timer = setTimeout(() => void read(), POLL_MS);
       } catch (e) {
         if (mine !== turn.current) return;
@@ -170,7 +172,12 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
   const submit = async (provider: OpenCodeProvider, method: OpenCodeMethod) => {
     if (busy) return;
     const result = openCodeAnswer(method.fields, typed);
-    if ('missing' in result) { setError(m.opencode_providers_field_missing({ field: result.missing.title ?? result.missing.key })); haptic.error(); return; }
+    if ('missing' in result) {
+      const field = result.missing.title ?? result.missing.key;
+      setError(result.missing.type === 'external' ? m.opencode_providers_link_missing({ field }) : m.opencode_providers_field_missing({ field }));
+      haptic.error();
+      return;
+    }
     if (method.type !== 'key') { await begin(provider, method, result.answer); return; }
     if (!key.trim()) { setError(m.opencode_providers_field_missing({ field: m.opencode_providers_key_label() })); haptic.error(); return; }
     await run(async (mine) => {
@@ -225,12 +232,12 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
           <Field label={m.opencode_providers_key_label()} value={key} onChangeText={setKey} secureTextEntry editable={!busy} autoComplete="off" spellCheck={false} />
           <Text style={[styles.note, { color: c.muted }]}>{m.opencode_providers_key_stored()}</Text>
         </> : null}
-        {openCodeFields(step.method.fields, typed).map((field) => (
+        {openCodeFields(step.method.fields, typed).filter((field) => !field.hidden).map((field) => (
           <FormField key={field.key} field={field} value={typed[field.key]} disabled={busy} onChange={(value) => setTyped((now) => ({ ...now, [field.key]: value }))} />
         ))}
       </> : null}
 
-      {step.at === 'login' ? <LoginStep login={step.login} code={code} onCode={setCode} busy={busy} onSend={() => void sendCode(step.provider, step.login)}
+      {step.at === 'login' ? <LoginStep login={step.login} output={output} code={code} onCode={setCode} busy={busy} onSend={() => void sendCode(step.provider, step.login)}
         onOpen={(url) => void Linking.openURL(url).catch((e: unknown) => setError(fail(e)))} /> : null}
 
       <Notice text={error || readError} error />
@@ -262,13 +269,15 @@ function ProviderList({ list, term, onTerm, onConnect }: {
     <Text accessibilityRole="header" style={[styles.group, { color: c.muted }]}>{title}</Text>
     {part.map((one) => <View key={one.id} style={[styles.provider, { borderTopColor: c.border }]}>
       <ProviderMark id={one.id} name={one.name} />
-      <Text style={[styles.name, { color: c.text }]} numberOfLines={2}>{one.name}</Text>
-      {one.connections.length ? <Text style={[styles.via, { color: c.muted }]} numberOfLines={1}>{one.connections.map(openCodeVia).join(' · ')}</Text>
-        : <Pressable onPress={() => onConnect(one)} accessibilityRole="button" accessibilityLabel={m.opencode_providers_connect_title({ name: one.name })}
+      <View style={styles.grow}>
+        <Text style={[styles.title, { color: c.text }]} numberOfLines={2}>{one.name}</Text>
+        {one.connections.length ? <Text style={[styles.note, { color: c.muted }]} numberOfLines={1}>{one.connections.map(openCodeVia).join(' · ')}</Text> : null}
+      </View>
+      {canConnectOpenCode(one) ? <Pressable onPress={() => onConnect(one)} accessibilityRole="button" accessibilityLabel={m.opencode_providers_connect_title({ name: one.name })}
           style={({ pressed }) => [styles.connect, { borderColor: c.borderStrong }, pressed && { backgroundColor: c.hover }]}>
           <Icon name="Plus" size={14} color={c.text} />
           <Text style={[styles.connectText, { color: c.text }]}>{m.opencode_providers_connect()}</Text>
-        </Pressable>}
+        </Pressable> : null}
     </View>)}
   </View> : null;
   return <>
@@ -298,7 +307,7 @@ function FormField({ field, value, disabled, onChange }: {
   const shown = value ?? field.default;
   const url = field.url;
   if (field.type === 'external') return url && /^https?:\/\//.test(url)
-    ? <Pill icon="ExternalLink" label={label} onPress={() => void Linking.openURL(url).catch(() => haptic.error())} /> : null;
+    ? <Pill icon="ExternalLink" label={label} onPress={() => void Linking.openURL(url).then(() => onChange(true), () => haptic.error())} /> : null;
   if (field.type === 'boolean') return <SettingsRow title={label} description={field.description}
     right={<Switch accessibilityLabel={label} value={shown === true} disabled={disabled} onValueChange={onChange} />} />;
   const chosen = String(shown ?? '');
@@ -313,14 +322,16 @@ function FormField({ field, value, disabled, onChange }: {
   </View>;
 }
 
-function LoginStep({ login, code, onCode, busy, onSend, onOpen }: {
-  login: LiveLogin; code: string; onCode: (code: string) => void; busy: boolean; onSend: () => void; onOpen: (url: string) => void;
+/** `output`: o que o programa do provedor escreveu, como o endereço e o código que ele pede. */
+function LoginStep({ login, output, code, onCode, busy, onSend, onOpen }: {
+  login: LiveLogin; output: string; code: string; onCode: (code: string) => void; busy: boolean; onSend: () => void; onOpen: (url: string) => void;
 }) {
   const c = useSettingsColors();
   const url = login.url;
   return <>
     <Text style={[styles.text, { color: c.muted }]}>{url ? m.opencode_providers_login_hint() : m.opencode_providers_command_wait()}</Text>
     {login.instructions ? <Text selectable style={[styles.text, { color: c.text }]}>{login.instructions}</Text> : null}
+    {output ? <Text selectable style={[styles.output, { color: c.text, backgroundColor: c.inset }]}>{output}</Text> : null}
     {login.notice ? <Notice text={login.notice} /> : null}
     <Waiting text={m.opencode_providers_login_wait()} />
     {url ? <View style={styles.actions}><Pill icon="ExternalLink" label={m.opencode_providers_open_again()} onPress={() => onOpen(url)} /></View> : null}
@@ -343,7 +354,8 @@ const styles = StyleSheet.create((theme) => ({
   group: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, paddingTop: theme.base.space[3], paddingBottom: theme.base.space[2] },
   provider: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], borderTopWidth: 1, paddingVertical: theme.base.space[2] },
   name: { flex: 1, minWidth: 0, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
-  via: { flexShrink: 1, maxWidth: '50%', fontSize: theme.base.text.xs, textAlign: 'right' },
+  title: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
+  output: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xs, lineHeight: 18, padding: theme.base.space[2], borderRadius: theme.base.radius.md },
   connect: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[3], borderWidth: 1, borderRadius: theme.base.radius.md },
   connectText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   mark: { width: MARK, height: MARK, borderRadius: theme.base.radius.xs, alignItems: 'center', justifyContent: 'center' },

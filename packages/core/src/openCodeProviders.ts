@@ -19,6 +19,8 @@ export interface OpenCodeField {
   /** Com `options`: aceita também um valor fora da lista. */
   custom?: boolean;
   url?: string;
+  /** Não se desenha: só o padrão dele vai no envio. */
+  hidden?: boolean;
 }
 
 export interface OpenCodeMethod {
@@ -36,6 +38,10 @@ export interface OpenCodeConnection {
   label: string;
   /** O que o OpenCode diz quando a conta precisa de novo login. */
   problem: string | null;
+  /** Onde resolver o problema sem entrar de novo: a credencial continua valendo. */
+  problem_url?: string | null;
+  /** Nome do login que outros provedores e servidores MCP também usam: desconectar tira todos. */
+  shared?: string | null;
 }
 
 export interface OpenCodeProvider {
@@ -128,17 +134,31 @@ function valueOf(field: OpenCodeField, typed: OpenCodeAnswers): OpenCodeFieldVal
   return (field.type === 'integer' ? Number.isInteger(number) : Number.isFinite(number)) ? number : text;
 }
 
-/** Os campos que se aplicam ao que já foi respondido. */
+/** Os campos que se aplicam ao que já foi respondido, com a regra do OpenCode: sem resposta, ou escondido por outra
+ *  condição, o campo de que este depende não satisfaz nenhuma das duas operações. */
 export function openCodeFields(fields: readonly OpenCodeField[], typed: OpenCodeAnswers): OpenCodeField[] {
-  const at = (key: string) => { const field = fields.find((one) => one.key === key); return field ? valueOf(field, typed) : undefined; };
-  return fields.filter((field) => (field.when ?? []).every((rule) => (at(rule.key) === rule.value) === (rule.op === 'eq')));
+  const answered = new Map<string, OpenCodeFieldValue>();
+  return fields.filter((field) => {
+    const applies = (field.when ?? []).every((rule) => answered.has(rule.key) && (answered.get(rule.key) === rule.value) === (rule.op === 'eq'));
+    const value = applies ? valueOf(field, typed) : undefined;
+    if (value !== undefined && value !== '') answered.set(field.key, value);
+    return applies;
+  });
 }
+
+/** Só com a variável de ambiente do servidor ainda dá para ligar uma chave ou um login. */
+export const canConnectOpenCode = (provider: OpenCodeProvider) =>
+  provider.methods.length > 0 && provider.connections.every((one) => one.type === 'env');
 
 /** As respostas para o envio, ou o campo obrigatório que falta. */
 export function openCodeAnswer(fields: readonly OpenCodeField[], typed: OpenCodeAnswers): { answer: Record<string, OpenCodeFieldValue> } | { missing: OpenCodeField } {
   const answer: Record<string, OpenCodeFieldValue> = {};
   for (const field of openCodeFields(fields, typed)) {
-    if (field.type === 'external') continue;
+    if (field.type === 'external') {
+      if (typed[field.key] !== true) return { missing: field };
+      answer[field.key] = true;
+      continue;
+    }
     const value = valueOf(field, typed);
     if (value === undefined || value === '') {
       if (field.required) return { missing: field };

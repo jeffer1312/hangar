@@ -146,10 +146,9 @@ impl Link {
         if let Some((_,size)) = known.filter(|(id,_)|id == model) { return Ok(size); }
         let path = format!("/api/model?{}",hangar_opencode::client::directory_query(&self.setup.cwd.to_string_lossy()));
         let found = client.call("GET",&path,None).await?;
-        let models = found["data"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let size = models.iter().find(|one|model_id(one) == model).and_then(|one|one["limit"]["context"].as_u64()).unwrap_or(0);
-        // Lista vazia é a pasta que o serviço ainda está lendo: essa não fica guardada.
-        if !models.is_empty() { *self.window.lock().unwrap_or_else(PoisonError::into_inner) = Some((model.to_owned(),size)); }
+        let size = found["data"].as_array().into_iter().flatten().find(|one|model_id(one) == model).and_then(|one|one["limit"]["context"].as_u64()).unwrap_or(0);
+        // Sem a janela, a próxima medição pergunta de novo: o serviço recém-aberto lista os provedores aos poucos.
+        if size > 0 { *self.window.lock().unwrap_or_else(PoisonError::into_inner) = Some((model.to_owned(),size)); }
         Ok(size)
     }
 

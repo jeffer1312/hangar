@@ -1720,7 +1720,7 @@ impl Hangar {
         let opencode = row.opencode.as_ref().filter(|linked| linked.sign_in && changing.is_none()).map(|_| {
             let id = row.id.clone();
             Button::new(SharedString::from(format!("accounts-opencode-in-{}", row.id))).outline().small().label(tr_shared("opencode_providers_sign_in", &[])).disabled(busy)
-                .on_click(cx.listener(move |this, _, window, cx| this.open_opencode_row(id.clone(), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.sign_in_opencode_row(id.clone(), window, cx)))
         });
         let edit = row.edit.filter(|_| changing.is_none()).map(|ready| {
             let id = row.id.clone();

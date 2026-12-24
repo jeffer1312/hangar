@@ -31,6 +31,8 @@ struct Field {
     /// Com `options`: aceita também um valor fora da lista.
     #[serde(default)] custom: bool,
     url: Option<String>,
+    /// Não se desenha: só o padrão dele vai no envio.
+    #[serde(default)] hidden: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -38,7 +40,16 @@ struct Method { #[serde(rename = "type")] kind: String, id: Option<String>, labe
 
 /// `id` vazio é a variável de ambiente do servidor, que não se desconecta por aqui.
 #[derive(Clone, Deserialize)]
-struct Connection { id: Option<String>, #[serde(rename = "type")] kind: Option<String>, label: Option<String>, problem: Option<String> }
+struct Connection {
+    id: Option<String>,
+    #[serde(rename = "type")] kind: Option<String>,
+    label: Option<String>,
+    problem: Option<String>,
+    /// Onde resolver o problema sem entrar de novo: a credencial continua valendo.
+    problem_url: Option<String>,
+    /// Nome do login que outros provedores e servidores MCP também usam: desconectar tira todos.
+    shared: Option<String>,
+}
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Provider {
@@ -82,7 +93,7 @@ pub(super) struct OpenCodeAccounts {
 pub(in crate::app) enum OpenCodeReply { List(u64, Result<Value, Failure>), Removed(Result<Value, Failure>) }
 
 /// A conta do OpenCode por trás de uma linha da lista.
-pub(super) struct Linked { provider: String, pub(super) credential: Option<String>, pub(super) change_key: bool, pub(super) sign_in: bool }
+pub(super) struct Linked { provider: String, pub(super) credential: Option<String>, pub(super) change_key: bool, pub(super) sign_in: bool, url: Option<String>, shared: Option<String> }
 
 /// A conta da lista que troca de chave ou entra de novo.
 pub(super) struct Target { provider: Provider, credential: String, change_key: bool }
@@ -107,22 +118,27 @@ fn value_of<'a>(field: &'a Field, typed: &'a HashMap<String, Value>) -> Option<&
 /// 3 e 3.0 são o mesmo número, e o JSON os guarda diferentes.
 fn same(a: &Value, b: &Value) -> bool { a == b || a.as_f64().is_some_and(|x| b.as_f64() == Some(x)) }
 
-/// Os campos que se aplicam ao que já foi respondido.
-fn visible<'a>(fields: &'a [Field], typed: &HashMap<String, Value>) -> Vec<&'a Field> {
-    fields.iter().filter(|shown| shown.when.iter().all(|rule| {
-        let holds = fields.iter().find(|one| one.key == rule.key).and_then(|one| value_of(one, typed)).is_some_and(|value| same(value, &rule.value));
-        holds == (rule.op == "eq")
-    })).collect()
+/// Os campos que se aplicam ao que já foi respondido, com a regra do OpenCode: sem resposta, ou escondido por outra
+/// condição, o campo de que este depende não satisfaz nenhuma das duas operações.
+fn active<'a>(fields: &'a [Field], typed: &HashMap<String, Value>) -> Vec<&'a Field> {
+    let mut answered: HashMap<&str, &Value> = HashMap::new();
+    fields.iter().filter(|one| {
+        let applies = one.when.iter().all(|rule| answered.get(rule.key.as_str()).is_some_and(|value| same(value, &rule.value) == (rule.op == "eq")));
+        if applies && let Some(value) = value_of(one, typed).filter(|value| filled(value)) { answered.insert(&one.key, value); }
+        applies
+    }).collect()
 }
 
-/// As respostas para o envio, ou o nome do campo que falta.
-fn collect(fields: &[Field], typed: &HashMap<String, Value>) -> Result<Map<String, Value>, String> {
+fn filled(value: &Value) -> bool { value.as_str().is_none_or(|text| !text.trim().is_empty()) }
+
+/// As respostas para o envio, ou o campo que falta. O link conta depois de aberto: o OpenCode recusa o envio sem ele.
+fn collect<'a>(fields: &'a [Field], typed: &HashMap<String, Value>) -> Result<Map<String, Value>, &'a Field> {
     let mut answer = Map::new();
-    for one in visible(fields, typed).into_iter().filter(|one| one.kind != "external") {
-        match value_of(one, typed).filter(|value| value.as_str().is_none_or(|text| !text.trim().is_empty())) {
-            Some(Value::String(_)) if one.numeric() => return Err(one.label()),
+    for one in active(fields, typed) {
+        match value_of(one, typed).filter(|value| filled(value)) {
+            Some(Value::String(_)) if one.numeric() => return Err(one),
             Some(value) => { answer.insert(one.key.clone(), value.clone()); }
-            None if one.required => return Err(one.label()),
+            None if one.required || one.kind == "external" => return Err(one),
             None => {}
         }
     }
@@ -185,7 +201,8 @@ fn row(provider: &Provider, connection: &Connection) -> Row {
         login_days: None, resets: Some(0), quota: QuotaView::Nothing, codex: None, agy: None, agy_terms: None, reset: None, edit: None, cookie: None,
         sign_in: None, sign_out: None, remove: None,
         opencode: Some(Linked { provider: provider.id.clone(), credential: connection.id.clone(),
-            change_key: key && provider.methods.iter().any(|method| method.kind == "key"), sign_in: connection.id.is_some() && connection.problem.is_some() }),
+            change_key: key && provider.methods.iter().any(|method| method.kind == "key"), sign_in: connection.id.is_some() && connection.problem.is_some(),
+            url: connection.problem_url.clone(), shared: connection.shared.clone() }),
     }
 }
 
@@ -235,10 +252,13 @@ impl Hangar {
     pub(super) fn confirm_opencode_disconnect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.accounts_busy() { return; }
         let Some(row) = self.find_row(&id) else { return };
-        let Some(credential) = row.opencode.as_ref().and_then(|linked| linked.credential.clone()) else { return };
+        let Some(linked) = row.opencode.as_ref() else { return };
+        let Some(credential) = linked.credential.clone() else { return };
         let title = tr_shared("opencode_providers_disconnect_ask", &[("name", &row.name)]);
+        let shared = linked.shared.as_deref().map(|name| tr_shared("opencode_providers_disconnect_shared", &[("name", name)]));
+        let note = std::iter::once(tr_shared("opencode_providers_disconnect_note", &[])).chain(shared).collect::<Vec<_>>().join("\n\n");
         let this = cx.entity().downgrade();
-        chrome::confirm_alert(window, cx, title, tr_shared("opencode_providers_disconnect_note", &[]), tr_shared("opencode_providers_disconnect", &[]),
+        chrome::confirm_alert(window, cx, title, note, tr_shared("opencode_providers_disconnect", &[]),
             ButtonVariant::Danger, move |_, cx| {
                 let _ = this.update(cx, |this, cx| this.disconnect_opencode(id.clone(), credential.clone(), cx));
                 true
@@ -254,6 +274,12 @@ impl Hangar {
             done(AccountsReply::OpenCode(OpenCodeReply::Removed(api.server_delete(&["opencode", "credentials", &credential], &[], WAIT).await))).await
         });
         cx.notify();
+    }
+
+    /// Entrar de novo. Com endereço, a conta continua valendo: outro login deixaria duas.
+    pub(super) fn sign_in_opencode_row(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.find_row(&id).and_then(|row| row.opencode.as_ref()?.url.as_deref().and_then(safe_authorize_url));
+        match url { Some(url) => cx.open_url(&url), None => self.open_opencode_row(id, window, cx) }
     }
 
     /// Trocar a chave ou entrar de novo na conta da linha.
@@ -337,6 +363,8 @@ struct Login {
     url: Option<String>,
     instructions: Option<String>,
     notice: Option<String>,
+    /// O que o programa do provedor escreveu até agora, como o endereço e o código que ele pede.
+    output: Option<String>,
     code: bool,
     paste: bool,
     input: Entity<InputState>,
@@ -381,7 +409,7 @@ impl Form {
     fn new(provider: Provider, method: Method, window: &mut Window, cx: &mut Context<OpenCodeDialog>) -> Self {
         let key = cx.new(|cx| InputState::new(window, cx).masked(true));
         let (mut texts, mut picks, mut answers, mut subscriptions) = (HashMap::new(), HashMap::new(), HashMap::new(), Vec::new());
-        for one in &method.fields {
+        for one in method.fields.iter().filter(|one| !one.hidden) {
             let default = one.default.as_ref().map(|value| value.as_str().map_or_else(|| value.to_string(), str::to_owned));
             match one.kind.as_str() {
                 "external" => {}
@@ -514,8 +542,8 @@ impl OpenCodeDialog {
         let missing = |label: &str| Some(tr_shared("opencode_providers_field_missing", &[("field", label)]));
         let answer = match collect(&form.method.fields, &form.typed(cx)) {
             Ok(answer) => answer,
-            Err(label) => {
-                self.error = missing(&label);
+            Err(field) => {
+                self.error = if field.kind == "external" { Some(tr_shared("opencode_providers_link_missing", &[("field", &field.label())])) } else { missing(&field.label()) };
                 cx.notify();
                 return;
             }
@@ -588,7 +616,7 @@ impl OpenCodeDialog {
         });
         if let Some(url) = &url { cx.open_url(url); }
         let back = Box::new(std::mem::replace(&mut self.step, Step::List));
-        self.step = Step::Login(Login { title, attempt, url, instructions: started.instructions, notice: started.notice, code: started.code,
+        self.step = Step::Login(Login { title, attempt, url, instructions: started.instructions, notice: started.notice, output: None, code: started.code,
             paste: started.paste, input, sending: None, read_error: None, back, _typed: typed });
         self.poll(window, cx);
     }
@@ -618,7 +646,11 @@ impl OpenCodeDialog {
             }
         };
         if now.status == "pending" {
-            if login.read_error.take().is_some() { cx.notify(); }
+            let output = now.message.filter(|text| !text.trim().is_empty());
+            if login.read_error.take().is_some() || login.output != output {
+                login.output = output;
+                cx.notify();
+            }
             return true;
         }
         login.attempt.open = false;
@@ -725,23 +757,23 @@ impl OpenCodeDialog {
             .child(div().id("accounts-opencode-list").max_h(height).overflow_y_scroll().child(list))
     }
 
-    /// O conectado mostra como entrou; os outros, o botão.
+    /// O conectado mostra como entrou; os outros, o botão, e também o que só tem a variável de ambiente do servidor.
     fn provider_line(&self, provider: &Provider, first: bool, cx: &mut Context<Self>) -> Div {
         let line = div().flex().items_center().gap(px(12.)).py(px(8.)).when(!first, |el| el.border_t_1().border_color(theme::border()))
             .child(logo_badge(logo(&provider.id), &provider.name, 30.))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(provider.name.clone()));
-        if provider.connections.is_empty() {
+        let connect = (!provider.methods.is_empty() && provider.connections.iter().all(|one| one.kind.as_deref() == Some("env"))).then(|| {
             let id = provider.id.clone();
-            return line.child(div().flex_shrink_0().child(Button::new(SharedString::from(format!("accounts-opencode-connect-{}", provider.id))).outline().small()
+            div().flex_shrink_0().child(Button::new(SharedString::from(format!("accounts-opencode-connect-{}", provider.id))).outline().small()
                 .icon(IconName::Plus).label(tr_shared("opencode_providers_connect", &[])).accessibility_label(connect_title(provider)).disabled(self.busy)
-                .on_click(cx.listener(move |this, _, window, cx| this.open_id(&id, window, cx)))));
-        }
+                .on_click(cx.listener(move |this, _, window, cx| this.open_id(&id, window, cx))))
+        });
         line.children(provider.connections.iter().map(|connection| {
             let env = connection.kind.as_deref() == Some("env");
             let text = if env { format!("${}", connection.label.as_deref().unwrap_or_default()) } else { via(connection) };
             div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded(px(5.)).border_1().border_color(theme::border_strong()).text_size(px(11.5))
                 .text_color(theme::muted()).when(env, |el| el.font_family(theme::MONO)).child(text)
-        }))
+        })).children(connect)
     }
 
     fn render_methods(&self, provider: &Provider, cx: &mut Context<Self>) -> Div {
@@ -766,7 +798,7 @@ impl OpenCodeDialog {
             body = body.child(field(label.clone(), Input::new(&form.key).mask_toggle().disabled(self.busy).aria_label(label))
                 .child(help(tr_shared("opencode_providers_key_stored", &[]))));
         }
-        body.children(visible(&form.method.fields, &typed).into_iter().map(|one| self.render_field(form, one, &typed, cx)))
+        body.children(active(&form.method.fields, &typed).into_iter().filter(|one| !one.hidden).map(|one| self.render_field(form, one, &typed, cx)))
     }
 
     fn render_field(&self, form: &Form, one: &Field, typed: &HashMap<String, Value>, cx: &mut Context<Self>) -> Div {
@@ -776,8 +808,13 @@ impl OpenCodeDialog {
         match one.kind.as_str() {
             "external" => {
                 let Some(url) = one.url.as_deref().and_then(safe_authorize_url) else { return div() };
+                let key = one.key.clone();
                 return described(div().flex().flex_col().items_start().gap(px(6.)).child(Button::new(id).outline().small().icon(IconName::ExternalLink).label(label)
-                    .on_click(move |_, _, cx| cx.open_url(&url))));
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.open_url(&url);
+                        if let Step::Form(form) = &mut this.step { form.answers.insert(key.clone(), Value::Bool(true)); }
+                        cx.notify();
+                    }))));
             }
             "boolean" => {
                 let (on, key) = (value_of(one, typed).and_then(Value::as_bool) == Some(true), one.key.clone());
@@ -819,6 +856,8 @@ impl OpenCodeDialog {
             // As instruções podem trazer o código que a página pede: em bloco de código, dá para selecionar e copiar.
             .children(login.instructions.clone().filter(|text| !text.trim().is_empty()).map(|text| div().min_w_0()
                 .child(TextView::markdown("accounts-opencode-instructions", crate::conversation::fenced(&text)).selectable(true).scrollable(false))))
+            .children(login.output.clone().map(|text| div().min_w_0()
+                .child(TextView::markdown("accounts-opencode-output", crate::conversation::fenced(&text)).selectable(true).scrollable(false))))
             .children(login.notice.clone().map(|text| settings_alert_banner(theme::Alert::Info, text)))
             .child(div().flex().items_center().justify_between().gap(px(12.)).child(waiting(tr_shared("opencode_providers_login_wait", &[]))).children(again))
             .children(login.read_error.clone().map(|text| tone(text, theme::warning_text())))
@@ -907,21 +946,35 @@ mod tests {
             {"key": "region", "type": "string", "when": [{"key": "mode", "op": "neq", "value": "own"}]},
             {"key": "level", "type": "number", "default": 3},
             {"key": "deep", "type": "boolean", "when": [{"key": "level", "op": "eq", "value": 3}]}]));
-        let shown = |answers: &[(&str, Value)]| visible(&all, &typed(answers)).iter().map(|one| one.key.clone()).collect::<Vec<_>>();
+        let shown = |answers: &[(&str, Value)]| active(&all, &typed(answers)).iter().map(|one| one.key.clone()).collect::<Vec<_>>();
         assert_eq!(shown(&[]), ["mode", "region", "level", "deep"]);
         assert_eq!(shown(&[("mode", json!("own")), ("level", json!(4.0))]), ["mode", "url", "level"]);
         assert!(shown(&[("level", json!(3.0))]).contains(&"deep".to_owned()), "3.0 vale como 3");
     }
 
     #[test]
+    fn a_condition_on_an_unanswered_or_hidden_field_never_holds() {
+        let all = fields(json!([{"key": "mode", "type": "string"},
+            {"key": "region", "type": "string", "when": [{"key": "mode", "op": "neq", "value": "own"}]},
+            {"key": "zone", "type": "string", "when": [{"key": "region", "op": "eq", "value": "br"}]}]));
+        let shown = |answers: &[(&str, Value)]| active(&all, &typed(answers)).iter().map(|one| one.key.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&[("mode", json!(""))]), ["mode"]);
+        assert_eq!(shown(&[("mode", json!("cloud")), ("region", json!("br"))]), ["mode", "region", "zone"]);
+        assert_eq!(shown(&[("mode", json!("own")), ("region", json!("br"))]), ["mode"]);
+    }
+
+    #[test]
     fn answers_keep_the_type_of_the_field_and_name_the_missing_one() {
         let all = fields(json!([{"key": "url", "type": "string", "title": "Endereço", "required": true}, {"key": "port", "type": "integer"},
-            {"key": "note", "type": "string"}, {"key": "docs", "type": "external", "url": "https://example.com", "required": true}]));
+            {"key": "note", "type": "string"}, {"key": "from", "type": "string", "hidden": true, "default": "hangar"},
+            {"key": "docs", "type": "external", "url": "https://example.com"}]));
         let port = |text: &str| all[1].parse(text);
-        let answer = collect(&all, &typed(&[("url", all[0].parse(" https://a ")), ("port", port("8080")), ("note", json!(""))]));
-        assert_eq!(answer.map(Value::Object), Ok(json!({"url": "https://a", "port": 8080})));
-        assert_eq!(collect(&all, &typed(&[("url", json!("  "))])), Err("Endereço".to_owned()));
-        assert_eq!(collect(&all, &typed(&[("url", json!("a")), ("port", port("80a"))])), Err("port".to_owned()));
+        let answer = |pairs: &[(&str, Value)]| collect(&all, &typed(pairs)).map(Value::Object).map_err(Field::label);
+        assert_eq!(answer(&[("url", all[0].parse(" https://a ")), ("port", port("8080")), ("note", json!("")), ("docs", json!(true))]),
+            Ok(json!({"url": "https://a", "port": 8080, "from": "hangar", "docs": true})));
+        assert_eq!(answer(&[("url", json!("  "))]), Err("Endereço".to_owned()));
+        assert_eq!(answer(&[("url", json!("a")), ("port", port("80a"))]), Err("port".to_owned()));
+        assert_eq!(answer(&[("url", json!("a"))]), Err("docs".to_owned()), "o link ainda não foi aberto");
     }
 
     #[test]

@@ -95,6 +95,28 @@ it('login abre o navegador, aceita o endereço colado e fecha quando o OpenCode 
   expect(calls.cancel).not.toHaveBeenCalled();
 });
 
+it('o que o programa do provedor escreve aparece enquanto o login espera', async () => {
+  calls.list.mockResolvedValue({ installed: true, providers: [provider('empresa', [{ type: 'command', id: 'login', label: 'Log in', fields: [] }])] });
+  calls.start.mockResolvedValue({ ...attempt, kind: 'command', url: null, paste: false });
+  const view = await show();
+  await press(view, m.opencode_providers_connect_title({ name: 'EMPRESA' }));
+  calls.read.mockResolvedValue({ status: 'pending', message: 'digite ABCD-1234' });
+  await tick(1000);
+  expect(view.textContent).toContain('digite ABCD-1234');
+});
+
+it('provedor ligado só pela variável do servidor ainda aceita uma chave', async () => {
+  const env = { id: null, type: 'env' as const, label: 'GROQ_API_KEY', problem: null };
+  const stored = { id: 'crd_1', type: 'key' as const, label: 'k', problem: null };
+  calls.list.mockResolvedValue({ installed: true, providers: [provider('groq', [key], [env]), provider('openai', [key], [stored])] });
+  const view = await show();
+  expect(view.querySelector(`[aria-label="${m.opencode_providers_connect_title({ name: 'OPENAI' })}"]`)).toBeNull();
+  await press(view, m.opencode_providers_connect_title({ name: 'GROQ' }));
+  await type(view, m.opencode_providers_key_label(), 'nova');
+  await press(view, m.opencode_providers_connect());
+  expect(calls.key).toHaveBeenCalledWith(server, 'groq', { key: 'nova', answer: {}, replace: undefined });
+});
+
 it('login que falhou mostra o motivo e para de perguntar', async () => {
   const view = await show();
   await press(view, m.opencode_providers_connect_title({ name: 'OPENAI' }));

@@ -1715,7 +1715,10 @@ OpenCode rodando.
   `command`, `env`) e as conexões. Uma lista fixa no Hangar envelheceria a cada provedor novo. A API não diz quais são os
   populares: a ordem é a da tela dele, fixa no servidor (`POPULAR`).
 - **Campos extras.** Uma forma de entrar pode pedir um formulário. Os apps desenham texto, número, sim ou não, opção e
-  link; a que exige seleção múltipla sai da lista em vez de falhar no envio.
+  link; a que exige seleção múltipla sai da lista em vez de falhar no envio. As regras são as de `core/form.ts`: todo link
+  precisa ter sido aberto, o campo escondido vai com o padrão dele, e condição sobre campo sem resposta nunca vale.
+- **O serviço recém-aberto lista os provedores aos poucos.** Lista vazia não apaga os conectados guardados.
+- **Um login pode ser de vários provedores** (`experimental.identity`): desconectar tira todos, e a confirmação diz isso.
 - **Servidor MCP também é integração** (`metadata.source: "mcp"`): fica fora, como na tela dele. O OpenCode Go só aparece
   para quem já tem chave própria dele, porque se liga pelo OpenCode.
 - **Trocar a chave** grava a nova, que ganha outro id, e só depois tira a antiga, se ela for mesmo deste provedor. Login

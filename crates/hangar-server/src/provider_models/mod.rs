@@ -2,7 +2,7 @@
 pub mod driver;
 pub mod inbox;
 mod opencode;
-pub(crate) use opencode::{catalog as opencode_catalog, hangar_folder as opencode_folder};
+pub(crate) use opencode::{catalog as opencode_catalog, hangar_folder as opencode_folder, settled as opencode_settled};
 mod pure;
 mod routes;
 pub(crate) use routes::{antigravity_catalog, kimi_working};
