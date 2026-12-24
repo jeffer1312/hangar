@@ -85,7 +85,7 @@ fn same_model(status: Option<&str>, row: Option<&str>) -> bool {
 /// O contexto e a janela que o agente disse ao ator, no retrato dele.
 pub fn live_usage(view: &Value) -> Option<ContextUse> {
     let usage = &view["token_usage"];
-    Some(ContextUse { used: usage["used"].as_u64().filter(|used| *used > 0)?, window: usage["size"].as_u64()?, compact_at: None })
+    Some(ContextUse { used: usage["used"].as_u64().filter(|used| *used > 0)?, window: usage["size"].as_u64()?, compact_at: None, compact_auto: false })
 }
 
 /// Uma leitura por versão do arquivo: a lista roda a cada 1,5 s e o transcript só muda por resposta.
@@ -164,7 +164,7 @@ impl AgyContextCache {
         let window = status.filter(|(_, model)| same_model(model.as_deref(), row.model.as_deref())).map(|(window, _)| window)
             .or_else(|| row.model.as_deref().and_then(|model| crate::costs::pricing::context_window(pricing_dir, model)))
             .unwrap_or(0);
-        row.context = reading.as_ref().filter(|(used, _)| *used > 0).map(|(used, _)| ContextUse { used: *used, window, compact_at: None });
+        row.context = reading.as_ref().filter(|(used, _)| *used > 0).map(|(used, _)| ContextUse { used: *used, window, compact_at: None, compact_auto: false });
     }
 }
 
@@ -220,7 +220,7 @@ mod tests {
         let live = json!({"alive": true, "current_model": "gemini-pro-orchestrator-neon", "token_usage": {"used": 315737, "size": 1048576}});
         AgyContextCache::default().decorate(&mut row, &dir.path().join("pricing"), Some(&live));
         assert_eq!(row.model.as_deref(), Some("gemini-pro-orchestrator-neon"));
-        assert_eq!(row.context, Some(ContextUse { used: 315737, window: 1048576, compact_at: None }));
+        assert_eq!(row.context, Some(ContextUse { used: 315737, window: 1048576, compact_at: None, compact_auto: false }));
     }
 
     #[test]
@@ -232,13 +232,13 @@ mod tests {
         let mut cache = AgyContextCache::default();
         let pricing = dir.path().join("pricing");
         cache.decorate(&mut row, &pricing, None);
-        assert_eq!(row.context, Some(ContextUse { used: 9395, window: 0, compact_at: None }), "sem cache do models.dev, sem janela");
+        assert_eq!(row.context, Some(ContextUse { used: 9395, window: 0, compact_at: None, compact_auto: false }), "sem cache do models.dev, sem janela");
         assert_eq!(row.model.as_deref(), Some("gemini-4-neon-low"));
         row.model = Some("gemini-4-neon-medium".into());
         std::fs::create_dir_all(&pricing).unwrap();
         std::fs::write(pricing.join(crate::costs::pricing_refresh::WINDOWS), r#"{"gemini-4-neon":1048576}"#).unwrap();
         cache.decorate(&mut row, &pricing, None);
-        assert_eq!(row.context, Some(ContextUse { used: 9395, window: 1048576, compact_at: None }), "a janela do modelo base vale para o esforço");
+        assert_eq!(row.context, Some(ContextUse { used: 9395, window: 1048576, compact_at: None, compact_auto: false }), "a janela do modelo base vale para o esforço");
         assert_eq!(row.model.as_deref(), Some("gemini-4-neon-medium"), "o rodapé novo vence o transcript antigo");
         cache.forget("agy");
         assert!(cache.entries.is_empty() && cache.by_name.is_empty(), "forget limpa entradas da sessão encerrada");
@@ -259,13 +259,13 @@ mod tests {
         let mut row: SessionRow = serde_json::from_value(json!({"name": "agy", "provider": "antigravity", "jsonl": path.to_string_lossy()})).unwrap();
         let mut cache = AgyContextCache::default();
         cache.decorate(&mut row, &dir.path().join("pricing"), None);
-        assert_eq!(row.context, Some(ContextUse { used: 48392, window: 1048576, compact_at: None }));
+        assert_eq!(row.context, Some(ContextUse { used: 48392, window: 1048576, compact_at: None, compact_auto: false }));
         // Modelo trocado e a statusline ainda com o antigo: a janela gravada não vale.
         let mut other = payload.clone();
         other["model"]["id"] = json!("Claude Opus 5.5 (High)");
         hangar_antigravity::status::record(&other, &data).unwrap();
         let mut row: SessionRow = serde_json::from_value(json!({"name": "agy", "provider": "antigravity", "jsonl": path.to_string_lossy()})).unwrap();
         cache.decorate(&mut row, &dir.path().join("pricing"), None);
-        assert_eq!(row.context, Some(ContextUse { used: 48392, window: 0, compact_at: None }));
+        assert_eq!(row.context, Some(ContextUse { used: 48392, window: 0, compact_at: None, compact_auto: false }));
     }
 }

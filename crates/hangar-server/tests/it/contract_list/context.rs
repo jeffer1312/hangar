@@ -293,7 +293,7 @@ fn context_cache_does_not_stamp_new_files_on_an_old_reading() {
 #[test]
 fn context_cache_keeps_previous_only_for_same_transcript() {
     let mut cache = ContextCache::default();
-    let ctx = hangar_api::session::ContextUse { used: 5, window: 200_000, compact_at: None };
+    let ctx = hangar_api::session::ContextUse { used: 5, window: 200_000, compact_at: None, compact_auto: false };
     assert!(cache.stale("s", "/a.jsonl", 0.0));
     let first = cache.store("s", "/a.jsonl", 0.0, (Some(ctx), Some("m".into())), context::source_version("/a.jsonl"));
     assert_eq!(first, (Some(ctx), Some("m".into())));

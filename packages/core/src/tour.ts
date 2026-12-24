@@ -147,6 +147,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'memory-sync', anchor: 'settings-memory-sync', need: 'none', screen: 'settings' },
   { id: 'memory-semantic', anchor: 'settings-memory-semantic', need: 'none', screen: 'settings' },
   { id: 'private-memory', anchor: 'settings-private-memory', need: 'none', screen: 'settings' },
+  // O limite só aparece quando a conversa compacta: é a hora em que a pessoa quer saber que dá para mudar.
+  { id: 'compact-limit', anchor: 'compact-limit', need: 'none', screen: 'chat' },
   // Os botões de letra parecem enfeite da resposta: a dica diz que tocar responde.
   { id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' },
   // A conta do Google adicional só se escolhe ao abrir a sessão: a dica aponta a escolha na criação.

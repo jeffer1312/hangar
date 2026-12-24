@@ -11,6 +11,7 @@ import { QueuedBubble } from './QueuedBubble';
 import { AssistantBubble } from './AssistantBubble';
 import { OrqTimelineEntry } from './OrqTimelineEntry';
 import { ClaudeNotice } from './ClaudeNotice';
+import { CompactedLine } from './CompactedLine';
 import { fixTracker, isFixRunningNote, isNoticeLine, noticePhrase, type FixState } from '../features/notices/notices';
 import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
@@ -313,6 +314,7 @@ export function MessageList({
   useLayoutEffect(() => { previousList.current = data; }, [data]);
   // Só o cartão mais novo leva a dica do tour.
   const lastVisualId = useMemo(() => data.findLast((row) => row.type === 'visual')?.id ?? null, [data]);
+  const lastCompactedId = useMemo(() => data.findLast((row) => row.type === 'event' && row.ev.compacted_tokens != null)?.id ?? null, [data]);
   const lastSubagentsId = useMemo(() => data.findLast((row) => row.type === 'agents' && row.calls)?.id ?? null, [data]);
   const [visualOpen, setVisualOpen] = useState<{ ids: string[]; index: number } | null>(null);
   const openVisual = useCallback((ids: string[], index: number) => setVisualOpen({ ids, index }), []);
@@ -528,6 +530,9 @@ export function MessageList({
         }
         if (ev.kind === 'notice') {
           if (ev.orq) return <OrqTimelineEntry event={ev} serverId={serverId} sessionName={sessionName} dayTs={item.dayTs} />;
+          if (ev.compacted_tokens != null) {
+            return <CompactedLine tokens={ev.compacted_tokens} serverId={serverId} sessionName={sessionName} tour={item.id === lastCompactedId} />;
+          }
           return <NoticeLine text={noticePhrase(ev)} />;
         }
         return null;
@@ -537,7 +542,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId, lastSubagentsId, requestFrom]);
+  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId, lastSubagentsId, lastCompactedId, requestFrom]);
   const renderItem = useCallback(({ item }: { item: ListRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);
