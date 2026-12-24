@@ -2291,7 +2291,7 @@
  },
  {
   "name": "accounts",
-  "description": "Lista as contas cadastradas do dono (Claude, Codex e Antigravity) com nome, qual é a padrão e uso/cota atual. Use antes de passar `conta` ou `codex_account` em `new_session` (`provider` filtra; `machine` consulta outra máquina). Com `model`, diz também quem tem o modelo e o id para `new_session`, inclusive em Kimi, Pi e omp.",
+  "description": "Lista as contas cadastradas do dono (Claude, Codex e Antigravity) com nome, qual é a padrão e uso/cota atual. Use antes de passar `conta` ou `codex_account` em `new_session` (`provider` filtra; `machine` consulta outra máquina). Com `model`, diz também quem tem o modelo e o id para `new_session`, inclusive em Kimi, Pi, omp e OpenCode.",
   "inputSchema": {
    "properties": {
     "machine": {

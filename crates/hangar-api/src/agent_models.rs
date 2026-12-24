@@ -16,7 +16,7 @@ pub struct AgentModels {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentAccount {
     pub provider: String,
-    /// O valor de `conta` (Claude, Antigravity) ou `codex_account` na abertura; nulo em Kimi, Pi e omp.
+    /// O valor de `conta` (Claude, Antigravity) ou `codex_account` na abertura; nulo em Kimi, Pi, omp e OpenCode.
     #[serde(default)]
     pub account: Option<String>,
     pub label: String,

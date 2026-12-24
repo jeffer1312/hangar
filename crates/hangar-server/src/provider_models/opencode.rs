@@ -54,7 +54,7 @@ async fn client(runtime: &RuntimeRegistry) -> Result<hangar_opencode::client::Cl
 }
 
 /// Os modelos para uma sessão nova. A pasta é a do Hangar: a do usuário inteira custaria caro ao OpenCode.
-pub(super) async fn catalog(st: &Arc<AppState>) -> Result<Value, ModelError> {
+pub(crate) async fn catalog(st: &Arc<AppState>) -> Result<Value, ModelError> {
     let client = client(&*runtime(st)?).await?;
     let directory = st.origins_home.join(".hangar").to_string_lossy().into_owned();
     let models = models(&client, &directory).await?;

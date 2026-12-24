@@ -11,7 +11,7 @@ export interface AgentModel { id: string; name: string; efforts?: string[] }
 
 export interface AgentAccount {
   provider: string;
-  /** Valor de `conta` ou `codex_account` na abertura; nulo em Kimi, Pi e omp. */
+  /** Valor de `conta` ou `codex_account` na abertura; nulo em Kimi, Pi, omp e OpenCode. */
   account: string | null;
   label: string;
   credential?: string | null;

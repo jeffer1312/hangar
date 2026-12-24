@@ -191,8 +191,8 @@ const MODELS_ROUTE: &str = "/api/agent-models?wait_ms=6000";
 /// Modelos por linha na resposta da tool `accounts`; o resto vira contagem.
 const MODELS_PER_ROW: usize = 25;
 
-/// Soma às contas de `out` os modelos que casam com `query` (`*` = todos) e as linhas de Kimi, Pi e omp, que não têm
-/// conta. Com filtro, a conta sem o modelo sai.
+/// Soma às contas de `out` os modelos que casam com `query` (`*` = todos) e as linhas de Kimi, Pi, omp e OpenCode, que
+/// não têm conta. Com filtro, a conta sem o modelo sai.
 fn add_models(out: &mut Value, found: AgentModels, query: &str, provider: Option<&str>) {
     let query = query.to_lowercase();
     let all = query == "*";
@@ -1407,7 +1407,7 @@ impl Tools {
         let provider = match a.provider.as_deref().map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()) {
             None => None,
             // Sem conta para listar, estes só respondem pelos modelos.
-            Some(raw) if model.is_some() && matches!(raw.as_str(), "kimi" | "pi" | "omp") => Some(raw),
+            Some(raw) if model.is_some() && matches!(raw.as_str(), "kimi" | "pi" | "omp" | "opencode") => Some(raw),
             Some(raw) => Some(account_provider(&raw)?),
         };
         let peer = match a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {

@@ -21,8 +21,8 @@ use crate::session_write::{detail_body, json_response, not_owner};
 
 /// Os catálogos do Claude, Codex, Pi e omp já têm cache próprio: reler aqui quase sempre só confere o deles.
 const FRESH: Duration = Duration::from_secs(60);
-/// O `agy models` sobe um processo a cada leitura.
-const FRESH_AGY: Duration = Duration::from_secs(600);
+/// O `agy models` sobe um processo a cada leitura, e a do OpenCode sobe o serviço dele quando está parado.
+const FRESH_SPAWN: Duration = Duration::from_secs(600);
 const RETRY: Duration = Duration::from_secs(60);
 const MAX_WAIT: Duration = Duration::from_secs(10);
 
@@ -31,11 +31,12 @@ enum Reader {
     Cli(&'static str, PathBuf),
     Catalog(&'static str),
     Antigravity(String),
+    OpenCode,
 }
 
 impl Reader {
     fn fresh_for(&self) -> Duration {
-        if matches!(self, Self::Antigravity(_)) { FRESH_AGY } else { FRESH }
+        if matches!(self, Self::Antigravity(_) | Self::OpenCode) { FRESH_SPAWN } else { FRESH }
     }
 
     async fn read(self, st: &Arc<AppState>) -> Result<Vec<Value>, String> {
@@ -46,6 +47,12 @@ impl Reader {
             Self::Catalog(provider) => crate::provider_models::catalog(provider).await.map_err(|error| code_of(&error)),
             Self::Antigravity(id) => crate::provider_models::antigravity_catalog(st, Some(&id)).await
                 .map(|catalog| catalog["models"].as_array().cloned().unwrap_or_default()).map_err(|error| code_of(&error)),
+            Self::OpenCode => match crate::provider_models::opencode_catalog(st).await {
+                Ok(catalog) => Ok(catalog["models"].as_array().cloned().unwrap_or_default()),
+                // O Hangar só abre sessão no OpenCode 2: na versão anterior não há o que listar, e não é falha.
+                Err(error) if code_of(&error) == "opencode_old_version" => Ok(vec![]),
+                Err(error) => Err(code_of(&error)),
+            },
         }
     }
 }
@@ -163,20 +170,21 @@ fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Sou
             None => {}
         }
     }
-    for provider in ["pi", "omp"].into_iter().filter(|cli| installed(cli)) {
+    for (provider, reader) in [("pi", Reader::Catalog("pi")), ("omp", Reader::Catalog("omp")), ("opencode", Reader::OpenCode)].into_iter().filter(|(cli, _)| installed(cli)) {
         out.push(Source {
             row: AgentAccount { provider: provider.into(), label: provider.into(), ..Default::default() },
-            read: Some((provider.into(), Reader::Catalog(provider))),
+            read: Some((provider.into(), reader)),
         });
     }
     (out, failed)
 }
 
-/// Kimi, Pi e omp não têm conta: cada provedor configurado neles é uma linha.
+/// Kimi, Pi, omp e OpenCode não têm conta: cada provedor configurado neles é uma linha.
 fn by_provider(agent: &str, models: &[Value]) -> Vec<AgentAccount> {
     let mut out: Vec<AgentAccount> = vec![];
     for model in models {
-        let provider = model["provider"].as_str().unwrap_or_default();
+        // O id do OpenCode já vem `provedor/modelo`.
+        let provider = model["provider"].as_str().or_else(|| model["id"].as_str()?.split_once('/').map(|(provider, _)| provider)).unwrap_or_default();
         let at = out.iter().position(|row| row.label == provider).unwrap_or_else(|| {
             out.push(AgentAccount { provider: agent.into(), label: provider.into(), ..Default::default() });
             out.len() - 1
@@ -203,7 +211,7 @@ fn model_row(agent: &str, model: &Value) -> AgentModel {
 
 /// As linhas de uma conta a partir do que o catálogo dela devolveu.
 fn rows(row: &AgentAccount, models: &[Value]) -> Vec<AgentAccount> {
-    if matches!(row.provider.as_str(), "pi" | "omp") { return by_provider(&row.provider, models); }
+    if matches!(row.provider.as_str(), "pi" | "omp" | "opencode") { return by_provider(&row.provider, models); }
     // O seletor do Claude repete o id nas versões antigas: escolher a segunda abriria a primeira.
     let mut seen = HashSet::new();
     let models: Vec<AgentModel> = models.iter().map(|model| model_row(&row.provider, model))
@@ -289,6 +297,15 @@ mod tests {
         let rows = rows(&account("pi"), &models);
         let ids: Vec<Vec<&str>> = rows.iter().map(|row| row.models.iter().map(|m| m.id.as_str()).collect()).collect();
         assert_eq!(ids, [vec!["a/m", "a/n"], vec!["b/m"]]);
+        assert!(rows.iter().all(|row| row.account.is_none()));
+    }
+
+    #[test]
+    fn opencode_has_one_row_per_provider_and_opens_by_the_whole_id() {
+        let models = [json!({"id": "openai/gpt-x", "name": "GPT X", "efforts": ["high"]}), json!({"id": "router/meta/small", "name": "Small"}), json!({"id": "openai/gpt-y"})];
+        let rows = rows(&account("opencode"), &models);
+        let ids: Vec<(&str, Vec<&str>)> = rows.iter().map(|row| (row.label.as_str(), row.models.iter().map(|m| m.id.as_str()).collect())).collect();
+        assert_eq!(ids, [("openai", vec!["openai/gpt-x", "openai/gpt-y"]), ("router", vec!["router/meta/small"])]);
         assert!(rows.iter().all(|row| row.account.is_none()));
     }
 

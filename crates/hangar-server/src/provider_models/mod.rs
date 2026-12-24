@@ -2,6 +2,7 @@
 pub mod driver;
 pub mod inbox;
 mod opencode;
+pub(crate) use opencode::catalog as opencode_catalog;
 mod pure;
 mod routes;
 pub(crate) use routes::{antigravity_catalog, kimi_working};
