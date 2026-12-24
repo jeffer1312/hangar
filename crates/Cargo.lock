@@ -1442,6 +1442,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-claude-p"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "hangar-core",
+ "hangar-quota-priority",
+ "regex",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-claude-statusline"
 version = "0.1.0"
 dependencies = [
@@ -2619,6 +2633,7 @@ dependencies = [
  "hangar-boot",
  "hangar-browser-host",
  "hangar-claude-engine",
+ "hangar-claude-p",
  "hangar-claude-statusline",
  "hangar-cliproxy-setup",
  "hangar-codex",
