@@ -22,7 +22,7 @@ mod tests;
 
 pub use hangar_search_hits::fold;
 pub use host::{Agents, Machine};
-pub use ingest::{Line, REFINE_SYSTEM, internal_prefixes, next_line};
+pub use ingest::{REFINE_SYSTEM, internal_prefixes};
 pub use watch::Producer;
 pub(crate) use ingest::{FileState, absorb_line, cut};
 
