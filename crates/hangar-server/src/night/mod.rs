@@ -290,7 +290,7 @@ fn members(rows: &[(String, SessionRow)], wanted: &NightStart, previous: Option<
     }).collect()
 }
 
-fn conversation(row: &SessionRow) -> Option<String> { Path::new(&row.jsonl).file_stem().map(|stem| stem.to_string_lossy().into_owned()) }
+fn conversation(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().map(crate::locate::session_key).filter(|id| !id.is_empty()) }
 
 /// Sem a trava instalada o modo não protege nada.
 async fn install_guard(st: &AppState) -> Result<(), Response> {
@@ -570,7 +570,7 @@ mod tests {
         let next = refreshed(&night, &[("a".to_owned(), row(json!({"name": "novo"}))), ("b".to_owned(), row(json!({"name": "b"})))]).unwrap();
         assert_eq!((next.of("a", "").name.as_str(), next.of("a", "").excluded, next.of("b", "").excluded), ("novo", true, false));
         assert!(refreshed(&next, &[("a".to_owned(), row(json!({"name": "novo"})))]).is_none());
-        let talked = refreshed(&next, &[("a".to_owned(), row(json!({"name": "novo", "jsonl": "/x/c-1.jsonl"})))]).unwrap();
+        let talked = refreshed(&next, &[("a".to_owned(), row(json!({"name": "novo", "jsonl": "/k/sessions/wd/c-1/agents/main/wire.jsonl"})))]).unwrap();
         assert_eq!(talked.sessions["a"].conversation.as_deref(), Some("c-1"));
     }
 

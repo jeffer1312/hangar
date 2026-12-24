@@ -71,7 +71,7 @@ async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> b
     // Quem recebeu resposta nesta rodada voltou a trabalhar, e `rows` ainda o mostra parado: o pai vem antes da filha.
     let mut answered = HashSet::new();
     let mut turn: Vec<_> = rows.iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded).collect();
-    turn.sort_by_key(|(_, row)| row.awaiting_parent);
+    turn.sort_by_key(|(_, row)| depth(row, &rows));
     for (key, row) in turn {
         let held = parent_reads(row, &rows, &answered);
         if follow(st, &night, key, row, held).await { answered.insert(row.name.as_str()); }
@@ -113,6 +113,12 @@ async fn remember(st: &AppState, night: &Night, rows: &[(String, SessionRow)]) {
         _ => Ok(()),
     }).await;
     if let Err(error) = written { tracing::warn!(code = "night_state_write_failed", %error, "modo noite: as sessões novas não foram gravadas"); }
+}
+
+/// Quantas sessões há acima desta: a neta vem depois da filha.
+fn depth(row: &SessionRow, rows: &[(String, SessionRow)]) -> usize {
+    let above = |row: &SessionRow| rows.iter().map(|(_, other)| other).find(|other| row.linked_by.as_ref() == Some(&other.name));
+    std::iter::successors(above(row), |row| above(row)).take(rows.len()).count()
 }
 
 /// O pai trabalha ou tem recado na fila: ainda vai ler a pergunta da filha, e a escolha do modo poderia contrariar a dele.
@@ -188,6 +194,16 @@ mod tests {
         assert!(!reads(serde_json::json!({"name": "outra", "state": "working"})));
         let idle = [("k".to_owned(), row(serde_json::json!({"name": "pai", "state": "idle"})))];
         assert!(parent_reads(&child, &idle, &HashSet::from(["pai"])), "respondido nesta rodada, ele volta a trabalhar");
+    }
+
+    #[test]
+    fn a_session_comes_after_every_one_above_it() {
+        let row = |name: &str, by: Option<&str>| -> (String, SessionRow) {
+            (name.to_owned(), serde_json::from_value(serde_json::json!({"name": name, "state": "idle", "linked_by": by})).unwrap())
+        };
+        let rows = [row("neta", Some("filha")), row("filha", Some("pai")), row("pai", None), row("x", Some("y")), row("y", Some("x"))];
+        let found: Vec<usize> = rows.iter().map(|(_, row)| depth(row, &rows)).collect();
+        assert_eq!(found[..3], [2, 1, 0]);
     }
 
     #[test]

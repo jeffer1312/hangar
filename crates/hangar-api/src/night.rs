@@ -92,7 +92,7 @@ pub struct NightWaiting {
     pub resolved: bool,
     /// A sessão não está mais na lista; ausente quando o servidor não soube dizer. Só na resposta, nunca no disco.
     pub closed: Option<bool>,
-    /// O nome do arquivo da conversa: é por ele que se abre a da sessão que fechou.
+    /// O id da conversa: é por ele que se abre a da sessão que fechou.
     pub conversation: Option<String>,
 }
 

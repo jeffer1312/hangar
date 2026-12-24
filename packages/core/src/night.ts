@@ -29,7 +29,7 @@ export interface NightWaiting { id: string; key: string; session: string; kind: 
   target?: string | null; pr: NightPr | null; at: number; resolved: boolean;
   /** A sessão não está mais na lista da máquina. Ausente quando o servidor não soube dizer. */
   closed?: boolean | null;
-  /** O nome do arquivo da conversa. Ausente em relatório ou servidor antigo. */
+  /** O id da conversa. Ausente em relatório ou servidor antigo. */
   conversation?: string | null }
 export interface NightChoice { id: string; key: string; session: string; at: number; question: string; answer: string | null; options: string[]; changed_to: string | null }
 /** `key` segue a sessão no rename. `pr_unchecked`: a consulta do PR falhou, e `pr` vazio não quer dizer que não há. */
