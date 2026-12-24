@@ -1,7 +1,7 @@
 //! OpenCode no registro: o ator de cada sessão fala com o serviço local que todas dividem. Não há processo próprio
 //! nem cano; o terminal, quando aberto, é outro cliente da mesma conversa.
 use super::*;
-use super::super::{codex_sidecar,opencode_launch,opencode_link::OpenCodeConnection,opencode_sidecar};
+use super::super::{codex_sidecar,opencode_launch,opencode_link::{self,OpenCodeConnection},opencode_sidecar};
 use hangar_opencode::{client::Client,events::Hub};
 
 /// Prazo da abertura da conversa: cobre o serviço que ainda vai subir.
@@ -132,6 +132,38 @@ impl RuntimeRegistry {
         let Some((_,_,handle)) = self.opencode_session(name).await else { return Err(failure("runtime_binding")) };
         reconnect(&handle).await?;
         self.opencode_ready(name).await
+    }
+
+    /// A vista do ator, com os subagentes em `subagents`. `None`: `name` não é sessão do OpenCode aberta aqui.
+    pub async fn opencode_view(&self,name:&str) -> Option<Result<Value,RuntimeError>> {
+        let (_,_,handle) = self.opencode_session(name).await?;
+        Some(handle.view().await)
+    }
+
+    async fn opencode_conversation(&self,name:&str) -> Result<String,RuntimeError> {
+        let view = self.opencode_view(name).await.ok_or_else(||failure("runtime_binding"))??;
+        view["conversation_id"].as_str().map(str::to_owned).ok_or_else(||failure("runtime_binding"))
+    }
+
+    /// Para o subagente e o que ele abriu. `Ok(false)`: nada dele estava rodando, inclusive com o serviço parado.
+    pub async fn stop_opencode_subagent(&self,name:&str,agent:&str) -> Result<bool,RuntimeError> {
+        let conversation = self.opencode_conversation(name).await?;
+        let hub = self.opencode_hub();
+        match hub.client(false).await {
+            Ok(Some(client)) => opencode_link::stop_subagent(&hub,&client,&conversation,agent).await,
+            Ok(None) => Ok(false),
+            Err(failure) => Err(RuntimeError::new(failure.code,&failure.detail)),
+        }
+    }
+
+    /// Mensagem direta ao subagente, como a tela do OpenCode a mandaria; o serviço parado sobe para recebê-la.
+    pub async fn tell_opencode_subagent(&self,name:&str,agent:&str,text:&str) -> Result<(),RuntimeError> {
+        let _pass = self.ingress.enter(name,Duration::ZERO).await.map_err(|_|RuntimeError::new("session_transfer_busy","a sessão está trocando de agente"))?;
+        let conversation = self.opencode_conversation(name).await?;
+        self.opencode_awake(name).await?;
+        let client = self.opencode_client().await?;
+        let message = hangar_runtime_queue::opencode_message_id(&crate::mods::state::random_hex(16));
+        opencode_link::tell_subagent(&self.opencode_hub(),&client,&conversation,agent,&message,text).await
     }
 
     /// Cliente do serviço para leituras fora de uma sessão (modelos); sobe o serviço se preciso.

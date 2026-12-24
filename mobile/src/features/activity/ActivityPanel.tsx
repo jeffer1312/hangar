@@ -305,8 +305,8 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     });
   }
 
-  // ■ só no Claude: o servidor recusa o resto (`erro_parar_so_claude`), e o Codex tem os comandos dele.
-  const canStop = !readOnly && !nativeSubagents && (!provider || provider === 'claude');
+  // ■ no Claude e no OpenCode: o servidor recusa o resto (`erro_parar_so_claude`), e o Codex tem os comandos dele.
+  const canStop = !readOnly && !nativeSubagents && (!provider || provider === 'claude' || provider === 'opencode');
   const liveTaskIds = useMemo(() => new Set([
     ...runningAgents.map((a) => agentInfo.byAgent.get(a)?.taskId),
     ...runningSubs.map(({ run }) => run.agentId),

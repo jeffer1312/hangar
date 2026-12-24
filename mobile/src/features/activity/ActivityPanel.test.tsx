@@ -272,6 +272,24 @@ it('■ fica fora do convidado só de leitura e do Codex', async () => {
   }
 });
 
+it('■ aparece na sessão do OpenCode', async () => {
+  data.activity = { ...data.activity, runningAgents: 1,
+    agents: [{ id: 'call-cpu', kind: 'agent', description: 'diag-cpu', running: true, agentId: 'ses_cpu' }] };
+  data.events = backgroundLaunch('call-cpu', 'ses_cpu');
+  const { stopTask } = await import('@hangar/core');
+  vi.mocked(stopTask).mockClear();
+  const { useSessions } = await import('../../stores/sessions');
+  const before = useSessions.getState().rows;
+  useSessions.setState({ rows: [{ serverId: 'a', name: 'sess', provider: 'opencode' }] as never });
+  try {
+    const el = await mount();
+    await act(async () => el.querySelector<HTMLElement>(`[aria-label="${m.atividade_desktop_parar()}: diag-cpu"]`)!.click());
+    expect(stopTask).toHaveBeenCalledWith('sess', 'ses_cpu', data.server);
+  } finally {
+    useSessions.setState({ rows: before });
+  }
+});
+
 it('■ só em Agent de fundo: nem no de primeiro plano nem no subagente sem lançamento de fundo', async () => {
   const sub = (agentId: string, prompt: string): SubagentRun => ({ agentId, agentType: null, prompt, startedAt: '2026-11-13T08:00:00Z',
     updatedAt: new Date().toISOString(), endedAt: null, mtime: 0, toolCalls: 1, tools: [], recent: [], lastText: '', state: 'running' });

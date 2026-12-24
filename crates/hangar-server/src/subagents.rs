@@ -5,6 +5,7 @@
 //!   Claude `<transcript sem .jsonl>/subagents/agent-<id>.jsonl` (+ `.meta.json`),
 //!   Kimi   `<sessão>/agents/<id>/wire.jsonl` ao lado do `agents/main/wire.jsonl`,
 //!   Pi     `<transcript sem .jsonl>/<taskId>/run-<n>/session.jsonl` (só o run mais alto).
+//!   OpenCode o formato do Claude, gravado por `runtime/opencode_link/children.rs`,
 //!   Codex  rollouts da mesma conta com `parent_thread_id` igual à conversa principal.
 mod codex;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -94,9 +95,10 @@ fn warn_once(name: &str, code: &str) {
 }
 
 /// O que a sessão diz sobre mandar texto a subagentes, antes de olhar o plugin. Claude sem terminal também carrega o
-/// plugin (`--plugin-dir` em todo modo) e o `$.session.send` retoma o subagente no `claude -p`.
+/// plugin (`--plugin-dir` em todo modo) e o `$.session.send` retoma o subagente no `claude -p`. O OpenCode recebe pela
+/// própria API.
 fn message_blocked(provider: &str) -> Option<&'static str> {
-    (provider != "claude").then_some(NO_PLUGIN)
+    (!matches!(provider, "claude" | "opencode")).then_some(NO_PLUGIN)
 }
 
 /// Por que o plugin desta conversa não entrega a subagentes: sem ponte viva, ou plugin antigo sem o modo.
@@ -106,7 +108,8 @@ fn plugin_block(st: &AppState, binding: &InteractionBinding) -> Option<&'static 
     None
 }
 
-/// `{"<agentId>": {"state": running|completed|failed|stopped, "end_time": ms|null}}` do runtime sem terminal.
+/// `{"<agentId>": {"state": running|completed|failed|stopped, "start_time": ms, "end_time": ms|null}}` do ator; o começo
+/// só o OpenCode diz.
 fn headless_lives(map: &Value) -> HashMap<String, AgentLife> {
     map.as_object().into_iter().flatten().filter_map(|(id, v)| {
         let state = match v.get("state").and_then(Value::as_str)? {
@@ -115,9 +118,9 @@ fn headless_lives(map: &Value) -> HashMap<String, AgentLife> {
             "failed" | "stopped" => AgentState::Failed,
             _ => return None,
         };
-        let ended_at = v.get("end_time").and_then(Value::as_i64)
+        let at = |name: &str| v.get(name).and_then(Value::as_i64)
             .and_then(chrono::DateTime::from_timestamp_millis).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-        Some((id.clone(), AgentLife { state, ended_at, since: None }))
+        Some((id.clone(), AgentLife { state, ended_at: at("end_time"), since: at("start_time") }))
     }).collect()
 }
 
@@ -210,6 +213,36 @@ fn file_end(id: &str, life: Option<&AgentLife>, shown: &Map<String, Value>) -> O
     Some((id.to_owned(), state, at.timestamp_millis()))
 }
 
+/// O que a vista do ator do OpenCode diz das filhas além do ciclo de cada uma.
+#[derive(Default)]
+struct OpenCodeFamily {
+    known: Map<String, Value>,
+    /// O ator já sabe quem são, ou não está abrindo a conversa: quem ficou fora do mapa não roda.
+    settled: bool,
+}
+
+impl OpenCodeFamily {
+    fn of(view: &Value) -> Self {
+        let known = view["subagents"].as_object().cloned();
+        let settled = known.is_some() || (view["ready"] != true && view["iniciando"] != true);
+        Self { known: known.unwrap_or_default(), settled }
+    }
+
+    /// O OpenCode é quem sabe: rodando, o fim que o arquivo mostra é o de uma resposta anterior.
+    fn prepare(&self, a: &mut Map<String, Value>) {
+        let Some(child) = a.get("agentId").and_then(Value::as_str).and_then(|id| self.known.get(id)) else { return };
+        if child["state"] == "running" { for key in ["state", "endedAt", "finished"] { a.remove(key); } }
+        if child["behind"] == true { a.insert("ilegivel".into(), json!(true)); }
+    }
+
+    /// Filhas cuja conversa nunca chegou ao disco: entram na lista como ilegíveis, em vez de sumirem dela.
+    fn unread(&self, jsonl: &Path) -> Vec<Map<String, Value>> {
+        let dir = jsonl.with_extension("").join("subagents");
+        self.known.iter().filter(|(id, child)| child["behind"] == true && !dir.join(format!("agent-{id}.jsonl")).is_file())
+            .map(|(id, child)| unreadable(id, child["start_time"].as_f64().unwrap_or(0.0) / 1000.0)).collect()
+    }
+}
+
 async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Option<&str>, headers: &HeaderMap) -> Response {
     // `events: int = 0` do FastAPI: texto é 422; negativo pede a lista vazia.
     let events = match crate::auth::query_param(query, "events") {
@@ -241,7 +274,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
     let mut problem = None;
     // Quem o plugin diz rodando: o fim que só o arquivo mostra volta à memória dele, de onde a lista conta.
     let mut plugin_running = None;
-    if blocked.is_none() {
+    if provider == "claude" {
         match plugin_binding(st, &name, &jsonl).await {
             Ok(Some(b)) => match st.plugin.agent_lives(&b) {
                 Ok(l) => {
@@ -265,6 +298,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
     let mut resumed_at = HashMap::new();
     let mut claude_birth = None;
     let parent_dead = row.state == "dead";
+    let mut opencode = OpenCodeFamily::default();
     // Claude sem terminal: o stream-json do runtime diz o ciclo de vida e vence o sinal do plugin.
     if provider == "claude" && let Some(runtime) = st.state.runtime.get() {
         claude_birth = runtime.claude_process_birth(&name).await;
@@ -272,6 +306,20 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
             Some(Ok(map)) => resumed_at = merge_lives(&mut lives, &map),
             Some(Err(e)) => { warn_once(&name, "runtime_subagents_unavailable"); tracing::debug!(session = %name, ?e, "subagentes do runtime"); problem = Some("runtime_subagents_unavailable".into()); }
             None => {}
+        }
+    }
+    if provider == "opencode" && let Some(runtime) = st.state.runtime.get() {
+        match runtime.opencode_view(&name).await {
+            Some(Ok(view)) => {
+                lives = headless_lives(&view["subagents"]);
+                opencode = OpenCodeFamily::of(&view);
+            }
+            Some(Err(error)) => {
+                warn_once(&name, "runtime_subagents_unavailable");
+                tracing::debug!(session = %name, ?error, "subagentes do OpenCode");
+                problem = Some("runtime_subagents_unavailable".into());
+            }
+            None => opencode.settled = true,
         }
     }
     if provider == "codex" {
@@ -326,6 +374,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
     let done = tokio::task::spawn_blocking(move || {
         let mut ended = Vec::new();
         let mut fill = |mut a: Map<String, Value>| {
+            opencode.prepare(&mut a);
             let id = a.get("agentId").and_then(Value::as_str);
             let life = id.and_then(|id| lives.get(id));
             // Um horário antigo do plugin não pode transformar um Running do runtime em falha.
@@ -337,7 +386,8 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
             if let Some(end) = a.get("agentId").and_then(Value::as_str).filter(|id| watched.contains(*id)).and_then(|id| file_end(id, life, &a)) {
                 ended.push(end);
             }
-            finalize_orphaned_state(&mut a, &provider, parent_dead, claude_birth, resumed.as_ref().or(life));
+            let gone = parent_dead || (opencode.settled && life.is_none());
+            finalize_orphaned_state(&mut a, &provider, gone, claude_birth, resumed.as_ref().or(life));
             if provider == "codex" {
                 let status = a.get("agentId").and_then(Value::as_str).map(|id| &codex_status[id]);
                 let can_message = status.is_some_and(|status| status["can_message"] == true);
@@ -350,7 +400,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
         };
         let shown = match agent {
             None => if provider == "codex" { codex::list_checked(&jsonl).map_err(Some) } else { Ok(list_subagents(&provider, &jsonl)) }
-                .map(|rows| json!(rows.into_iter().map(&mut fill).collect::<Vec<_>>())),
+                .map(|rows| json!(rows.into_iter().chain(opencode.unread(&jsonl)).map(&mut fill).collect::<Vec<_>>())),
             Some(id) => {
                 let found = if provider == "codex" { codex_detail } else { get_subagent(&provider, &jsonl, &id, events) };
                 found.map(|a| Value::Object(fill(a))).ok_or(None)
@@ -387,7 +437,8 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
 }
 
 /// `POST /api/sessions/{name}/subagents/{agent_id}/message` `{"text"}`: o plugin do Claude roda o
-/// `SendMessage` direto (fila do agente vivo, ou retomada do parado), sem passar pelo modelo pai.
+/// `SendMessage` direto (fila do agente vivo, ou retomada do parado), sem passar pelo modelo pai. O OpenCode
+/// recebe o texto na conversa do próprio subagente.
 pub async fn message(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
     UrlPath((name, agent_id)): UrlPath<(String, String)>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
@@ -413,6 +464,16 @@ pub async fn message(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
     let Some((provider, jsonl)) = conversation(&row, st.side.hubs.bound(&name)) else {
         return refusal(StatusCode::CONFLICT, "erro_subagentes_conversa_desconhecida", "the session's conversation is not known yet", &headers);
     };
+    if provider == "opencode" {
+        let Some(runtime) = st.state.runtime.get() else {
+            return refusal(StatusCode::SERVICE_UNAVAILABLE, STATE_UNAVAILABLE, "o runtime do OpenCode não está disponível", &headers);
+        };
+        // Quem diz se o subagente é desta conversa é o OpenCode, não o arquivo.
+        return match runtime.tell_opencode_subagent(&name, &agent_id, &text).await {
+            Ok(()) => sent_reply(&AgentSend::Delivered, &headers),
+            Err(error) => opencode_refusal(&error, &headers),
+        };
+    }
     let exists = { let (provider, jsonl, id) = (provider.clone(), jsonl.clone(), agent_id.clone());
         tokio::task::spawn_blocking(move || if provider == "codex" { codex::get_checked(&jsonl, &id, 0).map(|v| v.is_some()) }
             else { Ok(get_subagent(&provider, &jsonl, &id, 0).is_some()) }).await };
@@ -467,6 +528,15 @@ pub async fn message(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
 /// Texto não vazio; quebra de linha e tab passam, o resto dos controles não.
 fn valid_text(text: &str) -> bool {
     !text.trim().is_empty() && !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
+fn opencode_refusal(error: &crate::runtime::protocol::RuntimeError, headers: &HeaderMap) -> Response {
+    let status = match error.code.as_str() {
+        "erro_subagente_mensagem_sem_resposta" => StatusCode::GATEWAY_TIMEOUT,
+        code if code.starts_with("erro_subagente_") => StatusCode::CONFLICT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    reply(status, json!({"detail": {"code": error.code, "params": {"reason": error.message}, "msg": error.message, "reason": error.message}}), headers)
 }
 
 fn sent_reply(sent: &AgentSend, headers: &HeaderMap) -> Response {
@@ -1998,6 +2068,54 @@ mod tests {
         let mut u = item(json!({}));
         decorate(&mut u, None, Some(STATE_UNAVAILABLE), Some(STATE_UNAVAILABLE));
         assert_eq!((pick(&u), &u["problema"]), (json!([null, null, false, STATE_UNAVAILABLE]), &json!(STATE_UNAVAILABLE)), "falha de leitura aparece, estado fica nulo");
+    }
+
+    #[test]
+    fn opencode_subagents_follow_the_actor_and_not_the_file() {
+        use hangar_opencode::mirror::Mirror;
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("ses_root.jsonl");
+        let copy = |id: &str| {
+            let path = dir.path().join(format!("ses_root/subagents/agent-{id}.jsonl"));
+            Mirror::open(&path, id, Path::new("/w")).unwrap().append(&[
+                json!({"id": "msg_u", "type": "user", "time": {"created": 1_000}, "text": "You are a subagent spawned by another session.\nleia"}),
+                json!({"id": "msg_a", "type": "assistant", "time": {"created": 2_000, "completed": 3_000}, "finish": "stop",
+                    "model": {"providerID": "fake", "id": "roteiro"}, "content": [{"type": "text", "text": "achei"}]}),
+            ]).unwrap();
+            std::fs::write(path.with_extension("meta.json"), r#"{"agentType":"explore","description":"Ler"}"#).unwrap();
+        };
+        for id in ["ses_again", "ses_stopped", "ses_gone"] { copy(id); }
+        let detail = get_subagent("opencode", &jsonl, "ses_again", 10).unwrap();
+        assert_eq!((&detail["agentType"], &detail["prompt"], &detail["lastText"]), (&json!("explore"), &json!("leia"), &json!("achei")));
+        assert!(detail["events"].as_array().unwrap().iter().any(|event| event["text"] == "achei"));
+
+        let view = json!({"ready": true, "subagents": {"ses_again": {"state": "running", "start_time": 2_500, "end_time": null, "behind": false},
+            "ses_stopped": {"state": "stopped", "start_time": 1, "end_time": 4_000, "behind": true},
+            "ses_new": {"state": "running", "start_time": 5_000, "end_time": null, "behind": true}}});
+        let (family, lives) = (OpenCodeFamily::of(&view), headless_lives(&view["subagents"]));
+        let shown: HashMap<String, Map<String, Value>> = list_subagents("opencode", &jsonl).into_iter().chain(family.unread(&jsonl)).map(|mut a| {
+            family.prepare(&mut a);
+            let id = a["agentId"].as_str().unwrap().to_owned();
+            let life = lives.get(&id);
+            decorate(&mut a, life, message_blocked("opencode"), None);
+            finalize_orphaned_state(&mut a, "opencode", family.settled && life.is_none(), None, life);
+            (id, a)
+        }).collect();
+        assert_eq!(shown["ses_again"]["state"], "running", "o fim do arquivo é o da resposta anterior");
+        assert_eq!(shown["ses_again"]["canMessage"], true);
+        assert_eq!((&shown["ses_stopped"]["state"], &shown["ses_stopped"]["ilegivel"]), (&json!("failed"), &json!(true)));
+        assert_eq!((&shown["ses_new"]["state"], &shown["ses_new"]["ilegivel"]), (&json!("running"), &json!(true)), "sem arquivo, não some da lista");
+        assert!(!shown.contains_key("ses_root"));
+        assert_eq!(shown["ses_gone"]["state"], "finished");
+    }
+
+    #[test]
+    fn an_opencode_subagent_unknown_to_the_actor_is_not_running() {
+        let settled = |view: Value| OpenCodeFamily::of(&view).settled;
+        assert!(settled(json!({"ready": true, "subagents": {}})), "o ator sabe quem são");
+        assert!(settled(json!({"ready": false, "iniciando": false, "subagents": null})), "serviço parado");
+        assert!(!settled(json!({"ready": false, "iniciando": true, "subagents": null})), "abrindo: ainda não se sabe");
+        assert!(!settled(json!({"ready": true, "subagents": null})), "pronta, mas a lista das filhas ainda não veio");
     }
 
     #[test]

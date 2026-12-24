@@ -149,6 +149,8 @@ pub struct Engine {
     requests:Vec<Request>,
     /// Id da mensagem no OpenCode e a operação que a mandou, até ela entrar na conversa.
     sent:BTreeMap<String,String>,
+    /// Subagentes por id, com estado, começo e fim em ms; `Null` enquanto o OpenCode não disse quem são.
+    children:Value,
 }
 
 impl Engine {
@@ -162,7 +164,7 @@ impl Engine {
             running:false,starting:None,start_due:None,turn_id:None,retrying:None,
             state:StateEvent { session:metadata["name"].as_str().unwrap_or("").into(),state:"idle".into(),headless:true,..StateEvent::default() },
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tools:Vec::new(),calls:BTreeMap::new(),requests:Vec::new(),
-            sent:BTreeMap::new() })
+            sent:BTreeMap::new(),children:Value::Null })
     }
 
     pub(super) fn conversation(&self) -> &str { &self.conversation }
@@ -200,7 +202,7 @@ impl Engine {
         json!({"alive":true,"initialized":self.initialized,"ready":self.ready,"in_progress":self.in_progress(),"iniciando":self.opening,
             "headless":true,"connected":false,"conversation_id":self.conversation,"rollout_path":self.transcript,"turn_id":self.turn_id,
             "current_model":self.model,"effort":self.effort,"mode":self.agent,"permission_mode":self.shown_mode(),"models":[],
-            "token_usage":self.token_usage,"runtime_counter":self.counter,"deliverable":self.deliverable(),
+            "token_usage":self.token_usage,"runtime_counter":self.counter,"deliverable":self.deliverable(),"subagents":self.children,
             "pending":self.requests.iter().map(|request|json!({"request_id":request.id,"request":request.raw})).collect::<Vec<_>>()})
     }
 
@@ -486,6 +488,15 @@ impl Engine {
                 Some("opencode_link") if line["up"] == true => self.link_up(&line,&mut effects),
                 Some("opencode_link") => self.link_down(&line,&mut effects),
                 Some("opencode_event") => self.event(&line["event"],&mut effects),
+                Some("opencode_children") => if self.children != line["children"] {
+                    self.children = line["children"].clone();
+                    effects.push(Effect::StateChanged);
+                },
+                Some("opencode_child") => if let Some(id) = line["id"].as_str() {
+                    if !self.children.is_object() { self.children = json!({}); }
+                    self.children[id] = line["child"].clone();
+                    effects.push(Effect::StateChanged);
+                },
                 Some("opencode_usage") => { self.token_usage = line["usage"].clone(); effects.push(Effect::StateChanged); }
                 Some("opencode_behind") => match line["detail"].as_str() {
                     Some(detail) => effects.extend(self.set_problem(BEHIND,Some(detail.to_owned()))),
@@ -877,6 +888,21 @@ mod tests {
         assert!(event(&mut engine,"session.execution.succeeded",json!({"sessionID":CONVERSATION})).contains(&Effect::WakeQueue));
         assert_eq!(engine.view()["state"],"idle");
         assert!(engine.deliverable());
+    }
+
+    #[test]
+    fn subagents_reach_the_view_as_the_service_tells_them() {
+        let mut engine = opened(None);
+        assert!(engine.control_view()["subagents"].is_null(),"ainda não se sabe quem são");
+        let all = json!({"type":"opencode_children","children":{"ses_a":{"state":"running","start_time":5,"end_time":null},"ses_b":{"state":"failed","start_time":1,"end_time":2}}});
+        assert!(feed(&mut engine,all.clone()).contains(&Effect::StateChanged));
+        assert!(feed(&mut engine,all).is_empty(),"retrato igual não redesenha nada");
+        let done = json!({"state":"completed","start_time":5,"end_time":9});
+        feed(&mut engine,json!({"type":"opencode_child","id":"ses_a","child":done}));
+        feed(&mut engine,json!({"type":"opencode_link","up":false}));
+        let view = engine.control_view();
+        assert_eq!((&view["subagents"]["ses_a"],&view["subagents"]["ses_b"]["state"]),(&done,&json!("failed")));
+        assert_eq!(engine.view()["state"],"idle","filha rodando não é turno da conversa");
     }
 
     #[test]

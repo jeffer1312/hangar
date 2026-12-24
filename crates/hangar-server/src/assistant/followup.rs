@@ -244,7 +244,7 @@ async fn local_verdict(st: &Arc<AppState>, follow: &FollowUp, row: &SessionRow, 
     }
     let (row, server, opened, beta) = (row.clone(), st.current_server_id(), follow.opened, crate::coordination_beta::enabled(st));
     let read = tokio::task::spawn_blocking(move || {
-        if event == FollowUpEvent::Finished && crate::scheduled_tasks::watch::claude_background_open(&row, crate::accounts::quotas::now()).unwrap_or(false) {
+        if event == FollowUpEvent::Finished && crate::scheduled_tasks::watch::background_open(&row, crate::accounts::quotas::now()).unwrap_or(false) {
             return None;
         }
         Some(link_return::followed_turn(&row, ASSISTANT, &server, opened, beta))

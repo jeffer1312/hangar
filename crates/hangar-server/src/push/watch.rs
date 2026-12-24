@@ -328,6 +328,9 @@ pub fn scan(jsonl: &Path, now: f64) -> std::io::Result<Scan> {
     Ok(Scan { open, last_reply: reply, answered })
 }
 
+/// Conversa do OpenCode parada com subagente dela rodando: o fim dele a acorda, e o "terminou" é o de depois.
+pub(crate) fn opencode_working(row: &hangar_api::session::SessionRow) -> bool { row.provider == "opencode" && row.subagents_running > 0 }
+
 /// Provedores cujo fim de turno e vínculo são conduzidos no Rust.
 pub(crate) fn turn_notices(provider: &str) -> bool { matches!(provider, "claude" | "codex" | "pi" | "omp" | "kimi" | "antigravity" | "opencode") }
 
@@ -500,7 +503,9 @@ impl Watch {
             finished::settled(source, &sid, started, idle_ts).await;
             return;
         }
-        let (mut reply, mut answered, mut scanned, mut open) = (None, false, false, false);
+        // No OpenCode quem sabe do subagente rodando é o ator: o transcript não diz quando um parado volta a rodar.
+        let subagents = row.as_ref().is_some_and(opencode_working);
+        let (mut reply, mut answered, mut scanned, mut open) = (None, false, false, subagents);
         if let Some(jsonl) = row.as_ref().filter(|r| r.provider == "claude").and_then(|r| r.jsonl.clone()) {
             match tokio::task::spawn_blocking(move || scan(Path::new(&jsonl), now_epoch())).await {
                 Ok(Ok(s)) => (reply, answered, scanned, open) = (s.last_reply, s.answered, true, s.open > 0),

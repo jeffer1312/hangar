@@ -1,6 +1,7 @@
 //! Conversa do OpenCode espelhada num JSONL no formato que o leitor do Claude já entende. O OpenCode guarda a
 //! conversa num banco próprio; o chat do Hangar lê arquivo que só cresce.
 
+use crate::client::valid_id;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -14,9 +15,23 @@ pub fn file(home: &Path, conversation: &str) -> PathBuf { dir(home).join(format!
 
 /// O que a reabertura usa da linha; o resto traz saídas e imagens.
 #[derive(serde::Deserialize)]
-struct Head { uuid: Option<String>, timestamp: Option<String>, anchor: Option<String> }
+struct Head {
+    uuid: Option<String>, timestamp: Option<String>, anchor: Option<String>,
+    #[serde(rename = "toolUseResult")]
+    launch: Option<Launch>,
+    notice: Option<Notice>,
+}
 
-struct Row { uuid: String, ms: i64, role: &'static str, message: Value, mark: Option<&'static str> }
+#[derive(serde::Deserialize)]
+struct Launch { #[serde(rename = "agentId")] child: String }
+
+/// Subagente que voltou, ou que parou só para esperar o próprio trabalho de fundo.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Notice { child: String, waiting: bool }
+
+enum Extra { Launch(String), Notice(Notice) }
+
+struct Row { uuid: String, ms: i64, role: &'static str, message: Value, mark: Option<&'static str>, extra: Option<Extra> }
 
 pub struct Mirror {
     path: PathBuf,
@@ -25,12 +40,16 @@ pub struct Mirror {
     seen: HashSet<String>,
     last_ms: i64,
     anchor: Option<String>,
+    /// Subagentes que a conversa lançou em segundo plano, e os que esperam o próprio trabalho de fundo.
+    launched: HashSet<String>,
+    waiting: HashSet<String>,
 }
 
 impl Mirror {
     /// Relê o que já foi gravado e apara a linha que uma queda deixou pela metade.
     pub fn open(path: &Path, session: &str, cwd: &Path) -> io::Result<Self> {
-        let mut mirror = Self { path: path.into(), session: session.into(), cwd: cwd.into(), seen: HashSet::new(), last_ms: 0, anchor: None };
+        let mut mirror = Self { path: path.into(), session: session.into(), cwd: cwd.into(), seen: HashSet::new(), last_ms: 0, anchor: None,
+            launched: HashSet::new(), waiting: HashSet::new() };
         let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(mirror),
@@ -46,8 +65,10 @@ impl Mirror {
                 break;
             }
             whole += read as u64;
-            let Ok(Head { uuid: Some(uuid), timestamp, anchor }) = serde_json::from_slice(&raw) else { continue };
+            let Ok(Head { uuid: Some(uuid), timestamp, anchor, launch, notice }) = serde_json::from_slice(&raw) else { continue };
             mirror.anchor = anchor;
+            if let Some(launch) = launch { mirror.launched.insert(launch.child); }
+            if let Some(notice) = notice { note(&mut mirror.waiting, &notice); }
             if let Some(ms) = timestamp.and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok()) {
                 mirror.last_ms = mirror.last_ms.max(ms.timestamp_millis());
             }
@@ -66,43 +87,82 @@ impl Mirror {
     pub fn append(&mut self, messages: &[Value]) -> io::Result<usize> {
         let (mut out, mut added, mut settled, mut anchor) = (Vec::new(), HashSet::new(), true, None::<String>);
         let mut last_ms = self.last_ms;
+        let (mut launched, mut waiting) = (self.launched.clone(), self.waiting.clone());
         for (at, message) in messages.iter().enumerate() {
             let closed = is_closed(message, &messages[at + 1..]);
-            for row in rows(message, closed, &self.cwd) {
+            for row in rows(message, closed, &self.cwd, &launched, &self.seen) {
                 if self.seen.contains(&row.uuid) || added.contains(&row.uuid) { continue; }
                 // Hora sempre crescente: o leitor descarta linha repetida e linha muito mais velha que a última.
                 last_ms = row.ms.max(last_ms + 1);
-                let mut line = Map::new();
-                line.insert("type".into(), json!(row.role));
-                line.insert("uuid".into(), json!(row.uuid));
-                line.insert("timestamp".into(), json!(iso(last_ms)));
-                line.insert("sessionId".into(), json!(self.session));
-                line.insert("cwd".into(), json!(self.cwd.to_string_lossy()));
-                if let Some(mark) = row.mark { line.insert(mark.into(), json!(true)); }
+                match &row.extra {
+                    Some(Extra::Launch(child)) => { launched.insert(child.clone()); }
+                    Some(Extra::Notice(notice)) => note(&mut waiting, notice),
+                    None => {}
+                }
+                added.insert(row.uuid.clone());
                 // De onde a reabertura busca: a resposta ainda aberta pode não ter linha nenhuma que a denuncie.
-                if let Some(anchor) = anchor.as_ref().or(self.anchor.as_ref()) { line.insert("anchor".into(), json!(anchor)); }
-                line.insert("message".into(), row.message);
-                serde_json::to_writer(&mut out, &line)?;
-                out.push(b'\n');
-                added.insert(row.uuid);
+                self.line(&mut out, row, last_ms, anchor.as_ref().or(self.anchor.as_ref()))?;
             }
             settled &= closed;
             if settled { anchor = message["id"].as_str().map(str::to_owned); }
         }
-        if !out.is_empty() {
-            let mut file = self.writer()?;
-            let start = file.seek(SeekFrom::End(0))?;
-            if let Err(error) = file.write_all(&out) {
-                // Linha pela metade colaria na próxima: volta ao tamanho de antes.
-                let _ = file.set_len(start);
-                return Err(error);
-            }
-        }
+        self.write(&out)?;
         self.last_ms = last_ms;
         let count = added.len();
         self.seen.extend(added);
+        (self.launched, self.waiting) = (launched, waiting);
         if anchor.is_some() { self.anchor = anchor; }
         Ok(count)
+    }
+
+    /// Queda do serviço leva o trabalho de fundo que o subagente esperava, e o aviso do fim não vem mais.
+    /// Se ele voltar a rodar, quem mostra é o estado dele.
+    pub fn close_waiting(&mut self) -> io::Result<()> {
+        if self.waiting.is_empty() { return Ok(()); }
+        let (mut out, mut added, mut last_ms) = (Vec::new(), Vec::new(), self.last_ms);
+        for child in &self.waiting {
+            last_ms += 1;
+            let row = notice(format!("{child}:lost:{last_ms}"), child, last_ms, "killed", "", false);
+            added.push(row.uuid.clone());
+            self.line(&mut out, row, last_ms, self.anchor.as_ref())?;
+        }
+        self.write(&out)?;
+        self.last_ms = last_ms;
+        self.seen.extend(added);
+        self.waiting.clear();
+        Ok(())
+    }
+
+    fn line(&self, out: &mut Vec<u8>, row: Row, ms: i64, anchor: Option<&String>) -> io::Result<()> {
+        let mut line = Map::new();
+        line.insert("type".into(), json!(row.role));
+        line.insert("uuid".into(), json!(row.uuid));
+        line.insert("timestamp".into(), json!(iso(ms)));
+        line.insert("sessionId".into(), json!(self.session));
+        line.insert("cwd".into(), json!(self.cwd.to_string_lossy()));
+        if let Some(mark) = row.mark { line.insert(mark.into(), json!(true)); }
+        match row.extra {
+            Some(Extra::Launch(child)) => { line.insert("toolUseResult".into(), json!({"status":"async_launched","agentId":child})); }
+            Some(Extra::Notice(notice)) => { line.insert("notice".into(), json!(notice)); }
+            None => {}
+        }
+        if let Some(anchor) = anchor { line.insert("anchor".into(), json!(anchor)); }
+        line.insert("message".into(), row.message);
+        serde_json::to_writer(&mut *out, &line)?;
+        out.push(b'\n');
+        Ok(())
+    }
+
+    fn write(&self, out: &[u8]) -> io::Result<()> {
+        if out.is_empty() { return Ok(()); }
+        let mut file = self.writer()?;
+        let start = file.seek(SeekFrom::End(0))?;
+        if let Err(error) = file.write_all(out) {
+            // Linha pela metade colaria na próxima: volta ao tamanho de antes.
+            let _ = file.set_len(start);
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn writer(&self) -> io::Result<File> {
@@ -115,6 +175,10 @@ impl Mirror {
         }
         options.open(&self.path)
     }
+}
+
+fn note(waiting: &mut HashSet<String>, notice: &Notice) {
+    if notice.waiting { waiting.insert(notice.child.clone()); } else { waiting.remove(&notice.child); }
 }
 
 fn iso(ms: i64) -> String {
@@ -131,10 +195,10 @@ fn is_closed(message: &Value, after: &[Value]) -> bool {
     }
 }
 
-fn rows(message: &Value, closed: bool, cwd: &Path) -> Vec<Row> {
+fn rows(message: &Value, closed: bool, cwd: &Path, launched: &HashSet<String>, seen: &HashSet<String>) -> Vec<Row> {
     let Some(id) = message["id"].as_str() else { return Vec::new() };
     let created = message["time"]["created"].as_i64().unwrap_or(0);
-    let user = |uuid: String, content: Value, mark| Row { uuid, ms: created, role: "user", message: json!({"role":"user","content":content}), mark };
+    let user = |uuid: String, content: Value, mark| Row { uuid, ms: created, role: "user", message: json!({"role":"user","content":content}), mark, extra: None };
     match message["type"].as_str() {
         Some("user") => vec![user(id.into(), user_content(message), None)],
         Some("skill") => {
@@ -159,25 +223,50 @@ fn rows(message: &Value, closed: bool, cwd: &Path) -> Vec<Row> {
             row.mark = Some("isApiErrorMessage");
             vec![row]
         }
-        Some("assistant") => assistant_rows(message, id, created, closed, cwd),
+        Some("assistant") => assistant_rows(message, id, created, closed, cwd, launched, seen),
+        Some("synthetic") if message["metadata"]["source"] == "subagent" => returned(message, id, created).into_iter().collect(),
         _ => Vec::new(),
     }
 }
 
+/// O subagente voltou: vira o aviso que o leitor do Claude já conhece.
+fn returned(message: &Value, id: &str, created: i64) -> Option<Row> {
+    let child = message["metadata"]["childID"].as_str().filter(|child| valid_id("ses_", child))?;
+    let text = message["text"].as_str().unwrap_or("");
+    // Com trabalho de fundo dele ainda aberto, só a marca de abertura diz; a descrição é texto livre e fica de fora.
+    let opening = text.lines().next().unwrap_or("").split(" description=").next().unwrap_or("");
+    let status = match message["metadata"]["state"].as_str() { Some("error") => "failed", Some("cancelled") => "killed", _ => "completed" };
+    Some(notice(format!("{id}:0"), child, created, status, unwrapped(text), opening.contains("state=\"running\"")))
+}
+
+fn notice(uuid: String, child: &str, ms: i64, status: &str, result: &str, waiting: bool) -> Row {
+    let summary = if waiting { "Agent is waiting on its own background work".to_owned() } else { format!("Agent {status}") };
+    let text = format!("<task-notification>\n<task-id>{child}</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n\
+        <result>{result}</result>\n</task-notification>");
+    Row { uuid, ms, role: "user", message: json!({"role":"user","content":text}), mark: None, extra: Some(Extra::Notice(Notice { child: child.into(), waiting })) }
+}
+
+/// O texto sem a marca que o OpenCode põe em volta da resposta do subagente.
+fn unwrapped(text: &str) -> &str {
+    if !["<subagent ", "<background-result "].iter().any(|tag| text.starts_with(tag)) { return text; }
+    let inner = text.split_once(">\n").map_or(text, |(_, rest)| rest);
+    inner.rsplit_once("\n</").map_or(inner, |(body, _)| body)
+}
+
 fn assistant(uuid: String, message: &str, ms: i64, content: Value) -> Row {
-    Row { uuid, ms, role: "assistant", message: json!({"id":message,"role":"assistant","content":content}), mark: None }
+    Row { uuid, ms, role: "assistant", message: json!({"id":message,"role":"assistant","content":content}), mark: None, extra: None }
 }
 
 fn tool_result(uuid: String, call: &str, ms: i64, content: Value, failed: bool) -> Row {
     let mut block = json!({"tool_use_id":call,"type":"tool_result","content":content});
     if failed { block["is_error"] = json!(true); }
-    Row { uuid, ms, role: "user", message: json!({"role":"user","content":[block]}), mark: None }
+    Row { uuid, ms, role: "user", message: json!({"role":"user","content":[block]}), mark: None, extra: None }
 }
 
 /// O id da chamada só é único dentro da mensagem: há provedor que recomeça em `call_0` a cada resposta.
 pub fn tool_id(message: &str, call: &str) -> String { format!("{message}:{call}") }
 
-fn assistant_rows(message: &Value, id: &str, created: i64, closed: bool, cwd: &Path) -> Vec<Row> {
+fn assistant_rows(message: &Value, id: &str, created: i64, closed: bool, cwd: &Path, launched: &HashSet<String>, seen: &HashSet<String>) -> Vec<Row> {
     let empty = Vec::new();
     let blocks = message["content"].as_array().unwrap_or(&empty);
     let ended = message["time"]["completed"].as_i64().or(message["time"]["streamed"].as_i64()).unwrap_or(created);
@@ -197,16 +286,37 @@ fn assistant_rows(message: &Value, id: &str, created: i64, closed: bool, cwd: &P
                 let state = &block["state"];
                 if state["status"] == "streaming" && !closed { break; }
                 let call = tool_id(id, block["id"].as_str().unwrap_or(&uuid));
-                let (name, input) = tool_call(block["name"].as_str().unwrap_or("tool"), &state["input"], cwd);
+                let tool = block["name"].as_str().unwrap_or("tool");
+                // Recado só reabre cartão lançado em segundo plano; retomada de outro subagente abre um cartão novo.
+                let resumed = state["input"]["sessionID"].as_str().filter(|child| tool == "subagent" && launched.contains(*child));
+                let (name, input) = match resumed {
+                    Some(child) => ("SendMessage".to_owned(), json!({"to":child,"message":state["input"]["prompt"]})),
+                    None => tool_call(tool, &state["input"], cwd),
+                };
                 out.push(assistant(uuid.clone(), id, block["time"]["created"].as_i64().unwrap_or(created),
                     json!([{"type":"tool_use","id":call,"name":name,"input":input}])));
                 let at = block["time"]["completed"].as_i64().unwrap_or(ended);
                 let result = format!("{uuid}:r");
-                match state["status"].as_str() {
-                    Some("completed") => out.push(tool_result(result, &call, at, result_content(&state["content"]), false)),
-                    Some("error") => out.push(tool_result(result, &call, at, json!(state["error"]["message"].as_str().unwrap_or("erro")), true)),
-                    _ if closed => out.push(tool_result(result, &call, at, json!("Interrompida"), true)),
-                    _ => {}
+                let (content, failed) = match state["status"].as_str() {
+                    Some("completed") => (result_content(&state["content"]), false),
+                    Some("error") => (state["error"]["message"].as_str().unwrap_or("erro").to_owned(), true),
+                    _ if closed => ("Interrompida".to_owned(), true),
+                    _ => continue,
+                };
+                let child = state["metadata"]["sessionID"].as_str().filter(|child| tool == "subagent" && valid_id("ses_", child));
+                match child {
+                    None => out.push(tool_result(result, &call, at, json!(content), failed)),
+                    Some(child) if !failed && state["metadata"]["status"] == "running" => {
+                        let mut row = tool_result(result, &call, at, json!(content), false);
+                        if resumed.is_none() { row.extra = Some(Extra::Launch(child.into())); }
+                        out.push(row);
+                    }
+                    Some(child) => {
+                        // O recado reabriu o cartão e a resposta já veio: sem o aviso de fim ele ficaria rodando.
+                        let closes = resumed.is_some() && !failed && !seen.contains(&result);
+                        out.push(tool_result(result, &call, at, json!(format!("{}\nagentId: {child}", unwrapped(&content))), failed));
+                        if closes { out.push(notice(format!("{uuid}:n"), child, at, "completed", "", false)); }
+                    }
                 }
             }
             _ => {}
@@ -250,6 +360,8 @@ pub fn model_id(model: &Value) -> String {
 
 fn user_content(message: &Value) -> Value {
     let text = message["text"].as_str().unwrap_or("");
+    // Linha que o OpenCode põe no primeiro pedido do subagente; sem ela, ele é igual ao da chamada.
+    let text = text.strip_prefix("You are a subagent spawned by another session.\n").unwrap_or(text);
     let files = message["files"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if files.is_empty() { return json!(text); }
     let mut blocks = vec![json!({"type":"text","text":text})];
@@ -263,9 +375,9 @@ fn user_content(message: &Value) -> Value {
     Value::Array(blocks)
 }
 
-fn result_content(content: &Value) -> Value {
+fn result_content(content: &Value) -> String {
     let texts: Vec<_> = content.as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).collect();
-    json!(texts.join("\n"))
+    texts.join("\n")
 }
 
 /// Nome e campos da ferramenta como o chat já sabe desenhar; o que não tem par passa como veio.
@@ -286,7 +398,8 @@ pub fn tool_call(name: &str, input: &Value, cwd: &Path) -> (String, Value) {
         "websearch" => ("WebSearch".into(), input.clone()),
         "skill" => ("Skill".into(), picked(&[("skill", input["id"].clone())])),
         "subagent" => ("Agent".into(), picked(&[("description", input["description"].clone()), ("prompt", input["prompt"].clone()),
-            ("subagent_type", input["agent"].clone())])),
+            ("subagent_type", input["agent"].clone()), ("model", input["model"].as_str().filter(|model| !model.is_empty()).map_or(Value::Null, |model| json!(model))),
+            ("run_in_background", json!(true))])),
         "question" => {
             let questions: Vec<_> = input["questions"].as_array().into_iter().flatten().map(|question| json!({
                 "question": question["question"], "header": question["header"], "options": question["options"],
@@ -413,6 +526,122 @@ mod tests {
         let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
         assert_eq!(again.append(&[user("msg_1", "um"), user("msg_2", "dois")]).unwrap(), 1);
         assert_eq!(lines(&path).iter().map(|row| row["uuid"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), ["msg_1", "msg_2"]);
+    }
+
+    fn subagent(call: &str, input: Value, state: Value) -> Value {
+        let mut state = state;
+        state["input"] = input;
+        json!({"type":"tool","id":call,"name":"subagent","state":state,"time":{"created":2_100}})
+    }
+
+    fn launched(call: &str, input: Value) -> Value {
+        subagent(call, input, json!({"status":"completed","metadata":{"sessionID":"ses_c","status":"running"},
+            "content":[{"type":"text","text":"rodando"}]}))
+    }
+
+    fn back(id: &str, text: &str, state: &str) -> Value {
+        json!({"id":id,"time":{"created":5_000},"type":"synthetic","text":text,
+            "metadata":{"source":"subagent","childID":"ses_c","agent":"explore","state":state}})
+    }
+
+    fn calls(rows: &[Value]) -> Vec<&Value> {
+        rows.iter().map(|row| &row["message"]["content"][0]).filter(|block| block["type"] == "tool_use").collect()
+    }
+
+    fn notices(rows: &[Value]) -> Vec<&str> {
+        rows.iter().filter_map(|row| row["message"]["content"].as_str()).filter(|text| text.starts_with("<task-notification>")).collect()
+    }
+
+    #[test]
+    fn a_background_subagent_opens_in_the_launch_and_closes_in_its_notice_in_both_versions() {
+        for (opening, tag) in [(r#"<background-result kind="subagent" sessionID="ses_c""#, "background-result"), (r#"<subagent sessionID="ses_c""#, "subagent")] {
+            let (_dir, path) = fixture();
+            let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+            let input = json!({"agent":"explore","description":"Ler","prompt":"leia","model":"fake/roteiro#high","sessionID":""});
+            let failed = format!("{opening} state=\"error\" description=\"Ler state=\"running\"\">\nquebrou\n</{tag}>");
+            let done = format!("{opening} state=\"completed\" description=\"Ler\">\nachei\nisto\n</{tag}>");
+            mirror.append(&[reply("msg_a", json!([launched("call_0", input)]), true), back("msg_s", &failed, "error"), back("msg_t", &done, "completed")]).unwrap();
+            let rows = lines(&path);
+            let calls = calls(&rows);
+            assert_eq!((&calls[0]["name"], &calls[0]["input"]), (&json!("Agent"), &json!({"description":"Ler","prompt":"leia",
+                "subagent_type":"explore","model":"fake/roteiro#high","run_in_background":true})));
+            let launch = rows.iter().find(|row| !row["toolUseResult"].is_null()).unwrap();
+            assert_eq!(launch["toolUseResult"], json!({"status":"async_launched","agentId":"ses_c"}));
+            let notices = notices(&rows);
+            assert!(notices[0].contains("<task-id>ses_c</task-id>\n<status>failed</status>") && notices[0].contains("<result>quebrou</result>"), "{}", notices[0]);
+            assert!(notices[1].contains("<status>completed</status>") && notices[1].contains("<result>achei\nisto</result>"), "{}", notices[1]);
+            assert!(notices.iter().all(|text| !text.contains("is waiting on its own background work")));
+        }
+    }
+
+    #[test]
+    fn a_subagent_waiting_for_its_own_work_stays_open_until_the_service_falls() {
+        let (_dir, path) = fixture();
+        let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+        let waiting = "<background-result kind=\"subagent\" sessionID=\"ses_c\" state=\"running\" description=\"Ler\">\nesperando\n</background-result>";
+        mirror.append(&[back("msg_s", waiting, "completed")]).unwrap();
+        assert!(notices(&lines(&path))[0].contains("<summary>Agent is waiting on its own background work</summary>"));
+        let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+        again.close_waiting().unwrap();
+        again.close_waiting().unwrap();
+        let rows = lines(&path);
+        let notices = notices(&rows);
+        assert_eq!(notices.len(), 2, "o fim perdido se escreve uma vez");
+        assert!(notices[1].contains("<task-id>ses_c</task-id>\n<status>killed</status>"));
+        // Quem já recebeu o aviso do fim não ganha outro.
+        let mut third = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+        third.close_waiting().unwrap();
+        assert_eq!(lines(&path).len(), 2);
+    }
+
+    #[test]
+    fn a_follow_up_is_a_message_only_when_the_background_launch_is_known() {
+        let (_dir, path) = fixture();
+        let again = json!({"agent":"explore","description":"Mais","prompt":"continue","sessionID":"ses_c"});
+        let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+        // Lançado antes do espelho existir ou em primeiro plano: cartão novo, que passa a ser o conhecido.
+        mirror.append(&[reply("msg_a", json!([launched("call_0", again.clone())]), true)]).unwrap();
+        let mut reopened = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+        reopened.append(&[reply("msg_b", json!([launched("call_0", again.clone())]), true)]).unwrap();
+        // Retomada em primeiro plano: a resposta vem na própria chamada, e o aviso de fim vai junto.
+        let foreground = subagent("call_0", again, json!({"status":"completed","metadata":{"sessionID":"ses_c","status":"completed"},
+            "content":[{"type":"text","text":"<subagent sessionID=\"ses_c\" state=\"completed\">\npronto\n</subagent>"}]}));
+        let last = [reply("msg_c", json!([foreground]), true)];
+        reopened.append(&last).unwrap();
+        assert_eq!(reopened.append(&last).unwrap(), 0);
+        let rows = lines(&path);
+        let calls = calls(&rows);
+        assert_eq!(calls.iter().map(|call| call["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Agent", "SendMessage", "SendMessage"]);
+        assert_eq!(calls[1]["input"], json!({"to":"ses_c","message":"continue"}));
+        assert_eq!(rows.iter().filter(|row| !row["toolUseResult"].is_null()).count(), 1);
+        assert_eq!(notices(&rows).len(), 1);
+        let result = rows.iter().map(|row| &row["message"]["content"][0]).find(|block| block["tool_use_id"] == "msg_c:call_0").unwrap();
+        assert_eq!(result["content"], "pronto\nagentId: ses_c");
+    }
+
+    #[test]
+    fn a_foreground_subagent_names_itself_in_the_answer_and_in_the_failure() {
+        let (_dir, path) = fixture();
+        let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+        let input = json!({"agent":"explore","description":"Ler","prompt":"leia"});
+        let failed = subagent("call_0", input.clone(), json!({"status":"error","metadata":{"sessionID":"ses_c","status":"running"},
+            "error":{"type":"tool","message":"Subagent cancelled"}}));
+        let cut = subagent("call_1", input, json!({"status":"running","metadata":{"sessionID":"ses_d","status":"running"}}));
+        mirror.append(&[reply("msg_a", json!([failed, cut]), true)]).unwrap();
+        let rows = lines(&path);
+        let results: Vec<_> = rows.iter().map(|row| &row["message"]["content"][0]).filter(|block| block["type"] == "tool_result").collect();
+        assert_eq!(results[0]["content"], "Subagent cancelled\nagentId: ses_c");
+        assert_eq!(results[1]["content"], "Interrompida\nagentId: ses_d");
+        assert!(results.iter().all(|block| block["is_error"] == true));
+        assert!(rows.iter().all(|row| row["toolUseResult"].is_null()));
+    }
+
+    #[test]
+    fn the_first_request_of_a_subagent_is_the_one_the_conversation_wrote() {
+        let (_dir, path) = fixture();
+        let mut mirror = Mirror::open(&path, "ses_c", Path::new("/w")).unwrap();
+        mirror.append(&[user("msg_u", "You are a subagent spawned by another session.\nleia o arquivo")]).unwrap();
+        assert_eq!(lines(&path)[0]["message"]["content"], "leia o arquivo");
     }
 
     #[test]

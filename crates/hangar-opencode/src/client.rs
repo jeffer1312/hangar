@@ -37,8 +37,16 @@ impl fmt::Display for CallError {
     }
 }
 
+/// Dublê do serviço nos testes: recebe método, caminho e corpo.
+#[cfg(any(test, feature = "test-support"))]
+pub type Responder = std::sync::Arc<dyn Fn(&str, &str, Option<&Value>) -> Result<Value, CallError> + Send + Sync>;
+
 #[derive(Clone)]
-pub struct Client { http: reqwest::Client, base: String, password: String }
+pub struct Client {
+    http: reqwest::Client, base: String, password: String,
+    #[cfg(any(test, feature = "test-support"))]
+    fake: Option<Responder>,
+}
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Client").field("base", &self.base).finish_non_exhaustive() }
@@ -48,7 +56,16 @@ impl Client {
     pub fn new(base: &str, password: &str) -> Result<Self, String> {
         let http = hangar_core::net::http_client().no_proxy().redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT).build().map_err(|error| format!("cliente HTTP: {error}"))?;
-        Ok(Self { http, base: base.trim_end_matches('/').to_owned(), password: password.to_owned() })
+        Ok(Self {
+            http, base: base.trim_end_matches('/').to_owned(), password: password.to_owned(),
+            #[cfg(any(test, feature = "test-support"))]
+            fake: None,
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fake(answer: impl Fn(&str, &str, Option<&Value>) -> Result<Value, CallError> + Send + Sync + 'static) -> Self {
+        Self { fake: Some(std::sync::Arc::new(answer)), ..Self::new("http://127.0.0.1:1", "x").unwrap() }
     }
 
     pub async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, CallError> {
@@ -56,6 +73,8 @@ impl Client {
     }
 
     pub async fn call_within(&self, limit: Duration, method: &str, path: &str, body: Option<&Value>) -> Result<Value, CallError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(fake) = &self.fake { return fake(method, path, body); }
         let method = Method::from_bytes(method.as_bytes()).map_err(|_| CallError::NotSent("método HTTP inválido".into()))?;
         let mut request = self.request(method, path)?.timeout(limit);
         if let Some(body) = body { request = request.header(header::CONTENT_TYPE, "application/json").body(body.to_string()); }

@@ -304,6 +304,17 @@ mod tests {
         }
     }
 
+    /// OpenCode parado com subagente rodando: a série espera o fim dele, que acorda a conversa.
+    #[tokio::test]
+    async fn an_opencode_turn_is_finished_only_without_running_subagents() {
+        for (running, waits) in [(1, true), (0, false)] {
+            let home = tempfile::tempdir().unwrap();
+            let watch = watch_with(fake("opencode", json!({"subagents_running": running}), "idle"), home.path());
+            watch.clone().finished("sid".into(), 1000.0, 1100.0).await;
+            assert_eq!(watch.memory.lock().unwrap().started.contains_key("sid"), waits, "{running}");
+        }
+    }
+
     #[tokio::test]
     async fn coord_internal_suppresses_without_consuming_series_and_bypasses_min_on_final() {
         struct CoordFake {
