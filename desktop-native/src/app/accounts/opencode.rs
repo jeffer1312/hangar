@@ -211,6 +211,12 @@ fn failure(error: &Failure) -> String {
     if error.code.as_deref().is_some_and(|code| code.starts_with("opencode_")) { error.detail.clone() } else { Hangar::setting_failure(error) }
 }
 
+/// O pedido deu certo e só o corpo não se lê: o registro das falhas HTTP não vê.
+fn unreadable(runtime: &tokio::runtime::Handle, api: &Api, route: &str) {
+    let _runtime = runtime.enter();
+    crate::api::diary::screen_line(api, json!({"evento": "leitura", "nivel": "aviso", "codigo": "json_invalido", "detalhe": route}));
+}
+
 impl Hangar {
     /// Só o que já está conectado: `start=0` não sobe o serviço parado do OpenCode.
     pub(super) fn load_opencode(&mut self, cx: &mut Context<Self>) {
@@ -228,7 +234,11 @@ impl Hangar {
             OpenCodeReply::List(seq, result) => {
                 let state = &mut self.accounts.opencode;
                 let parsed = match result {
-                    Ok(value) => serde_json::from_value::<Listing>(value).map(|listing| listing.providers).map_err(|_| tr("invalid_response")),
+                    Ok(value) => serde_json::from_value::<Listing>(value).map(|listing| listing.providers).map_err(|_| {
+                        crate::log_line("lista dos provedores do OpenCode ilegível");
+                        if let Some(api) = &self.api { unreadable(self.runtime.handle(), api, "GET /api/opencode/providers"); }
+                        tr("invalid_response")
+                    }),
                     // Servidor de antes desta rota: a página segue sem as linhas.
                     Err(error) if error.status == Some(404) => Ok(Vec::new()),
                     Err(error) => Err(failure(&error)),
@@ -638,7 +648,7 @@ impl OpenCodeDialog {
         // A recusa já foi ao diário no pedido, e a leitura seguinte tenta de novo.
         let Ok(read) = read else { return true };
         let Ok(now) = serde_json::from_value::<Progress>(read) else {
-            eprintln!("andamento do login do OpenCode ilegível");
+            unreadable(&self.runtime, &self.api, "GET /api/opencode/providers/{id}/login/{kind}/{attempt}");
             return true;
         };
         if now.status == "pending" {
