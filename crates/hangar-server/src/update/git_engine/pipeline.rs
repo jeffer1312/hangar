@@ -389,7 +389,8 @@ mod stop_intent_tests {
             std::fs::write(&source, format!("#!/bin/sh\necho '{line}'\nexec {} 30\n", sleep.trim())).unwrap();
             assert!(std::process::Command::new("install").arg("-m").arg("755").arg(&source).arg(bin.join("powershell")).status().unwrap().success());
             let environment = [("PATH".to_owned(), bin.display().to_string()), ("HOME".to_owned(), home.display().to_string())].into();
-            let service = Service::new(home.clone(), root, dir.path().join("claude"), environment);
+            let mut service = Service::new(home.clone(), root, dir.path().join("claude"), environment);
+            service.windows_restart_seconds = 2;
             let restarted = service.restart_service("windows", 8123, RestartIntent::new(ExitKind::Update, "checkout"));
             assert_eq!(restarted.is_ok(), up, "{line}: {restarted:?}");
             let mut account = crate::accounts::environment::AccountEnvironment::from_map(service.environment.clone());

@@ -263,11 +263,9 @@ pub async fn permission_mode(io:&dyn TerminalIo,binding:&TerminalBinding)->Resul
     crate::state::permission::parse_permission_mode(text).map(str::to_owned).ok_or_else(||failure("relaunch_mode_read"))
 }
 
-/// Pasta dos sidecars do Claude sem terminal. Nos testes da unidade é uma pasta do processo, nunca o
-/// HOME real: a suíte rodada na máquina de uso não pode deixar sessão-fantasma.
+/// Pasta dos sidecars do Claude sem terminal; nos testes, nunca a do HOME real (`own_home`).
 pub(crate) fn claude_sidecar_dir()->Result<std::path::PathBuf,RuntimeError> {
-    let home=if cfg!(test) {Some(std::env::temp_dir().join(format!("hangar-unit-{}",std::process::id())))} else {std::env::home_dir()};
-    home.map(|home|home.join(".hangar/claude-headless")).ok_or_else(||failure("lifecycle_sidecar_path"))
+    hangar_core::process::own_home().map(|home|home.join(".hangar/claude-headless")).ok_or_else(||failure("lifecycle_sidecar_path"))
 }
 
 /// O sidecar da sessão não existe (só a ausência; ilegível não conta): o fechamento pelo nome o apaga
@@ -492,6 +490,11 @@ mod tests {
         let held=task.await.unwrap();
         assert!(gates.enter("session",Duration::ZERO).await.is_err());
         drop(held);assert!(gates.enter("session",Duration::ZERO).await.is_ok());
+    }
+    #[test]
+    fn the_test_binary_never_uses_the_sidecars_of_the_real_home() {
+        let real=hangar_core::process::account_home().map(|home|home.join(".hangar/claude-headless"));
+        assert_ne!(claude_sidecar_dir().ok(),real);
     }
     #[test]
     fn the_actor_can_persist_and_clear_the_problem_it_reads_from_the_sidecar() {

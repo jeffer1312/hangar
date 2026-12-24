@@ -58,6 +58,10 @@ pub mod terminal_process;
 pub mod terminal_state;
 pub mod terminal_status;
 pub mod user_data;
+// Consulta do `passwd`: chamadas de `libc`.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub mod user_record;
 pub mod value_coercion;
 pub mod warn_cause;
 pub mod warn_limit;

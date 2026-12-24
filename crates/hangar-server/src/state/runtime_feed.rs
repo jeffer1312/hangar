@@ -16,8 +16,10 @@ use crate::state::published::Published;
 /// Janela de coalescência para rajadas de deltas: a primeira mudança após silêncio sai sem atraso,
 /// e rajadas contínuas saem no máximo uma vez por janela.
 pub const COALESCE: Duration = Duration::from_millis(50);
-/// Leitura do plugin que falhou: tenta de novo sem martelar o Store.
-const RETRY: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(5) };
+/// Leitura do plugin que falhou: tenta de novo sem martelar o Store; curto nos testes, que o esperam.
+static RETRY: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
+    if hangar_core::process::cargo_test_binary() { Duration::from_millis(300) } else { Duration::from_secs(5) }
+});
 
 /// Ligação do feed do Claude aos fatos: a leitura vem do `plugin::Store` do Rust; `store` só acorda o feed
 /// quando a ponte da lista recebe um empurrão.
@@ -28,7 +30,7 @@ struct Watching { src: FeedFacts, at: Option<Instant>, error: Option<String> }
 
 /// Quanto falta para reler o retrato.
 fn refresh_in(at: Option<Instant>, failed: bool, now: Instant) -> Duration {
-    let every = if failed { RETRY } else { SNAPSHOT_REFRESH };
+    let every = if failed { *RETRY } else { SNAPSHOT_REFRESH };
     at.map_or(Duration::ZERO, |at| every.saturating_sub(now.saturating_duration_since(at)))
 }
 
@@ -188,7 +190,7 @@ impl RuntimeFeed {
             || read.as_ref().is_ok_and(|reading| reading.binding.conversation != source.1.key) {
             self.plugin_reading = None;
             w.error = Some("state_plugin_binding_changed".into());
-            return Some(RETRY);
+            return Some(*RETRY);
         }
         match read {
             Ok(reading) => {
@@ -1320,6 +1322,6 @@ mod tests {
         assert_eq!(refresh_in(None, false, t), Duration::ZERO, "nunca leu: agora");
         assert_eq!(refresh_in(Some(t), false, t + Duration::from_secs(10)), SNAPSHOT_REFRESH - Duration::from_secs(10));
         assert_eq!(refresh_in(Some(t), false, t + Duration::from_secs(40)), Duration::ZERO);
-        assert_eq!(refresh_in(Some(t), true, t), RETRY, "falha tenta de novo logo, sem martelar");
+        assert_eq!(refresh_in(Some(t), true, t), *RETRY, "falha tenta de novo logo, sem martelar");
     }
 }

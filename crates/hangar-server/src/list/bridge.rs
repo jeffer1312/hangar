@@ -333,7 +333,7 @@ impl ListBridge {
             git_slots: Arc::new(tokio::sync::Semaphore::new(GIT_SLOTS)), epoch: AtomicU64::new(0),
             state_facts: Arc::default(), demoted, published: Arc::default(), live_jsonl: Mutex::default(),
             plugin_runtime: std::sync::OnceLock::new(), plugin_projection: Mutex::default(), problems: Mutex::default(), shown: Arc::default(),
-            problem_hold_ms: std::sync::atomic::AtomicU64::new(if cfg!(test) { 0 } else { crate::problem_gate::HOLD.as_millis() as u64 }),
+            problem_hold_ms: std::sync::atomic::AtomicU64::new(if hangar_core::process::cargo_test_binary() { 0 } else { crate::problem_gate::HOLD.as_millis() as u64 }),
             tick_ms: std::sync::atomic::AtomicU64::new(TICK.as_millis() as u64),
             #[cfg(test)] test_plugins: Mutex::default(),
             #[cfg(test)] test_round: Mutex::default(),
