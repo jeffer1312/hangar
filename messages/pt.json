@@ -48,6 +48,7 @@
   "usage_quota_7d": "Cota de 7 dias",
   "usage_quota_30d": "Cota de 30 dias",
   "usage_back_in": "volta em {when}",
+  "usage_back_at": "volta {when}",
   "usage_more": "Tempos, tokens e projeto",
   "usage_see_all": "Ver tudo",
   "usage_tile_time": "de sessão",

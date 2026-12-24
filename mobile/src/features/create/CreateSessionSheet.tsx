@@ -705,9 +705,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       })
       .catch((e) => {
         if (!alive) return;
-        setModelos([]);
         setErroModelos(loadErrorText(e, m.criar_modelos_erro()));
-        restore([]);
+        // Atualização pedida pela pessoa: a lista que já estava na tela continua valendo.
+        if (!refresh) { setModelos([]); restore([]); }
         retry.failed(e);
       })
       .finally(() => { if (alive) setModelsLoading(false); });

@@ -2039,6 +2039,18 @@ describe('CreateSessionSheet Codex', () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it('atualização que falha avisa e mantém a lista que já estava na tela', async () => {
+    calls.models.mockResolvedValueOnce({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }] }).mockRejectedValue(new Error('catalog-offline'));
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'native_voice_models_refresh')!.click());
+      await settle();
+      expect(picker(container)!.textContent).toContain('catalog-offline');
+      expect(button(container, 'Opus')).toBeTruthy();
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it('a barra do raciocínio começa no padrão, e voltar a ele não manda nível', async () => {
     calls.models.mockResolvedValue({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }] });
     const { container, root } = await renderSheet(false, false);

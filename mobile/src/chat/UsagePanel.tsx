@@ -23,9 +23,11 @@ interface Props {
 }
 
 const clamp = (n: number) => Math.min(100, Math.max(0, n));
-// A janela de "1 milhão" de alguns modelos é 1.048.576.
-const isMillion = (n: number) => Math.abs(n - 1_000_000) < 50_000;
-const tokens = (n: number) => (n < 1000 ? String(n) : tokensLabel(isMillion(n) ? 1000 : Math.round(n / 1000)));
+const tokens = (n: number) => (n < 1000 ? String(n) : tokensLabel(Math.round(n / 1000)));
+// Só para a janela: a de "1 milhão" de alguns modelos é 1.048.576.
+const isMillion = (total: number) => Math.abs(total - 1_000_000) < 50_000;
+// O prazo chega como "1h55m", "em 2 h" ou um dia da semana: só o primeiro pede a preposição.
+const backIn = (when: string) => (/^\d/.test(when) ? m.usage_back_in({ when }) : m.usage_back_at({ when }));
 const ROOM = { calm: m.usage_room_calm, near: m.usage_room_near, full: m.usage_room_full };
 const QUOTA = { '5h': m.usage_quota_5h, '7d': m.usage_quota_7d, '30d': m.usage_quota_30d };
 
@@ -160,7 +162,7 @@ function QuotaTile({ quota }: { quota: UsageWindow }) {
     <Text style={styles.small}>{QUOTA[quota.key]()}</Text>
     <Text style={styles.quotaPct}>{Math.round(pct)}<Text style={styles.quotaUnit}>%</Text></Text>
     <View style={styles.track}><Animated.View style={[styles.bar, { width: `${pct}%`, backgroundColor: contextColor(theme, pct, null, theme.tokens.status.success) }, bar]} /></View>
-    {quota.reset ? <Text style={styles.small}>{m.usage_back_in({ when: quota.reset })}</Text> : null}
+    {quota.reset ? <Text style={styles.small}>{backIn(quota.reset)}</Text> : null}
   </SettingsCard></View>;
 }
 
