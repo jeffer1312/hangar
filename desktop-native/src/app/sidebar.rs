@@ -722,7 +722,8 @@ pub(super) struct MachineList<'a> {
 }
 
 /// A lista de uma máquina repartida como no app do celular: "Aguardando você", "Trabalhando" e o resto, que fica no bloco
-/// da máquina. Trabalhando é o mesmo da linha: no limite de uso a sessão não está trabalhando.
+/// da máquina. Trabalhando é o mesmo da linha: no limite de uso a sessão não está trabalhando. Quem pergunta no meio do turno
+/// e não subiu para "Aguardando você" segue em "Trabalhando": o turno não acabou, e a linha não troca de lugar.
 pub(super) struct MachineSplit<'a> {
     pub(super) waiting: Vec<&'a SessionInfo>,
     pub(super) working: Vec<&'a SessionInfo>,
@@ -732,8 +733,15 @@ pub(super) struct MachineSplit<'a> {
 pub(super) fn working(s: &SessionInfo) -> bool { s.state == "working" && s.limited != Some(true) }
 
 pub(super) fn machine_split<'a>(layout: &Layout<'a>) -> MachineSplit<'a> {
-    let (working, rest) = layout.groups.iter().flat_map(|g| g.sessions.iter().copied()).partition(|s| !layout.manual && working(s));
+    let (working, rest) = layout.groups.iter().flat_map(|g| g.sessions.iter().copied()).partition(|s| !layout.manual && (working(s) || s.state == "awaiting_input"));
     MachineSplit { waiting: layout.waiting.clone(), working, rest }
+}
+
+/// Quantas aguardam a pessoa no bloco da máquina: recolhido, o cabeçalho dela as conta.
+pub(super) fn machine_awaiting(layout: &Layout, by_machine: bool) -> usize {
+    let awaits = |s: &&SessionInfo| s.shown_state() == "awaiting_input";
+    if by_machine { return machine_split(layout).rest.into_iter().filter(awaits).count(); }
+    layout.waiting.len() + layout.groups.iter().flat_map(|g| g.sessions.iter().copied()).filter(awaits).count()
 }
 
 /// O que encabeça uma seção da barra; o número é o índice em `machines`. Agrupando por projeto, cada seção é da última
@@ -3204,6 +3212,17 @@ mod tests {
         let p = layout(&all, "", true, &HashSet::new(), None, false);
         assert!(p.waiting.is_empty());
         assert_eq!(p.groups.iter().map(|g| names(&g.sessions)).collect::<Vec<_>>(), [vec!["alfa", "beta"], vec!["zeta"]]);
+    }
+
+    #[test]
+    fn a_question_in_the_middle_of_the_turn_keeps_the_place_and_a_folded_machine_counts_who_waits() {
+        let list = |state: &str| [s("alfa", "working", None), s("beta", state, None), SessionInfo { awaiting_reply: true, ..s("opcoes", "idle", None) }];
+        let (before, after) = (list("working"), list("awaiting_input"));
+        let none = HashSet::new();
+        let (before, after) = (layout(&before, "", false, &none, None, false), layout(&after, "", false, &none, None, false));
+        assert_eq!(names(&machine_split(&before).working), ["alfa", "beta"]);
+        assert_eq!(names(&machine_split(&after).working), ["alfa", "beta"]);
+        assert_eq!((super::machine_awaiting(&after, true), super::machine_awaiting(&after, false)), (1, 2), "por máquina, a que pergunta está à vista em Trabalhando");
     }
 
     #[test]

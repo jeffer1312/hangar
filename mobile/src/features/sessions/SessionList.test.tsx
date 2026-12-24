@@ -1017,12 +1017,12 @@ describe('melhorias opcionais da lista', () => {
     await mountRows(two);
     await act(async () => only());
     expect(container.querySelectorAll('[data-testid="group-stripe"]')).toHaveLength(0);
-    const perRow = ['beta', 'alpha', 'x', 'y', 'solo'].map((name) => {
+    const perRow = ['beta', 'alpha', 'y', 'x', 'solo'].map((name) => {
       // linha > peça do tour > trecho do grupo
       const own = container.querySelector(`[data-row="srv1::${name}"]`)!.parentElement!.parentElement!.parentElement!;
       return [name, !!own.querySelector(':scope > [data-testid="group-tree-elbow"]'), !!own.querySelector(':scope > [data-testid="group-tree-line"]')];
     });
-    expect(perRow).toEqual([['beta', true, true], ['alpha', true, false], ['x', true, true], ['y', true, false], ['solo', false, false]]);
+    expect(perRow).toEqual([['beta', true, true], ['alpha', true, false], ['y', true, true], ['x', true, false], ['solo', false, false]]);
     // só a primeira sobe até o cabeçalho; as outras emendam na linha de cima
     const tops = drawn('group-tree-elbow').map((el) => parseFloat(el.style.top));
     expect(tops[0]).toBeLessThan(tops[1]);

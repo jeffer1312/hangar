@@ -1064,7 +1064,8 @@ regra de 30/11, porque o mock aprovado a traz assim; as opções antigas ficam n
 - **Quem espera resposta não sai do grupo.** Uma opção que a levava sozinha para o topo entrou no mesmo dia e saiu: o dono não a
   pediu, e ela separava a sessão do grupo dela. A seção "Esperando você" é uma opção da lista (`waiting_group_on_top`),
   desligada de fábrica por pedido dele: ligada, sobe o grupo inteiro, só na ordem automática. A chave é nova para quem tinha
-  ligado a anterior (`waiting_on_top`) não a receber ligada. Nas abas ela não vale.
+  ligado a anterior (`waiting_on_top`) não a receber ligada. Nas abas ela não vale. Desligada, quem pergunta no meio do turno segue em "Trabalhando" (celular e agrupar
+  por máquina), senão a linha desceria; o cabeçalho recolhido da máquina e da seção conta quantas aguardam.
 - **O nome tem largura mínima** (`row_pieces::name_box`): ele encolhe primeiro até o mínimo, e daí em diante são as outras
   peças da faixa que encolhem e cortam (`Parts::yield_to_name`).
 - **Animação da lista abaixo de 300 ms**: deslize em qualquer agrupamento, linha nova, "certo" ao terminar e troca do texto,

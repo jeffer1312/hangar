@@ -92,7 +92,11 @@ describe('Quem espera sobe para o topo', () => {
     buildSessionSections(list, 'collapsed', 'none', '', new Set(), undefined, groupGlobal(list, ids), undefined, ids, undefined, undefined, on);
 
   it('desligada, ninguém sai do lugar', () => {
-    expect(build(asking, false).map((s) => [s.id, s.data.map(key)])).toEqual(build(calm, false).map((s) => [s.id, s.data.map(key)]));
+    const working = calm.map((r) => (r.name === 'ABC-1-app' ? { ...r, state: 'working' } as AggSession : r));
+    const lettered = calm.map((r) => (r.name === 'outra' ? { ...r, awaiting_reply: true } as AggSession : r));
+    const places = (list: AggSession[]) => build(list, false).map((s) => [s.id, s.data.map(key)]);
+    expect(places(asking)).toEqual(places(working));
+    expect(places(lettered)).toEqual(places(calm));
   });
 
   it('ligada, o grupo inteiro sobe junto', () => {

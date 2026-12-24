@@ -9,6 +9,8 @@ export interface SessionSection {
   label: string;
   color: string | null;
   total: number;
+  /** Quantas esperam a pessoa dentro da seção recolhida; aberta, zero. */
+  awaiting: number;
   collapsed: boolean;
   data: AggSession[];
   // cabeçalho do bloco de grupo, na chave `<servidor>::<nome>` do primeiro membro
@@ -181,13 +183,15 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
   const own = visible.filter((r) => !r.outside);
   const awaits = (r: AggSession) => shownState(r) === 'awaiting_input';
   const lifted = (r: AggSession) => waitingOnTop && awaits(r);
+  // Quem pergunta no meio do turno e não sobe segue em "Trabalhando": o turno não acabou, e a linha não troca de lugar.
+  const busy = (r: AggSession) => !lifted(r) && (r.state === 'working' || r.state === 'awaiting_input');
   const top = order ? [] : [
     { id: 'state:awaiting_input', label: m.home_sessions_awaiting(), color: null, sessions: sortSessions(own.filter(lifted)) },
-    { id: 'state:working', label: m.home_sessions_working(), color: null, sessions: sortSessions(own.filter((r) => r.state === 'working')) },
+    { id: 'state:working', label: m.home_sessions_working(), color: null, sessions: own.filter(busy).sort((a, b) => a.name.localeCompare(b.name)) },
   ];
   const rest = order
     ? agruparSessoes(own, mode).map((g) => ({ ...g, sessions: sortByOrder(g.sessions, order) }))
-    : agruparSessoes(own.filter((r) => !lifted(r) && r.state !== 'working'), mode);
+    : agruparSessoes(own.filter((r) => !lifted(r) && !busy(r)), mode);
   // Na ordem manual os projetos também ficam pelo nome, como no nativo: o estado de uma sessão não os troca de lugar.
   if (mode === 'server' || (order && mode === 'project')) rest.sort((a, b) => a.label.localeCompare(b.label));
   if (mode === 'none' && top.some((g) => g.sessions.length)) rest[0].label = rest[0].sessions.some(awaits) ? m.lista_titulo() : m.home_sessions_ready();
@@ -203,7 +207,8 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
     const collapsed = !!g.label && collapsedGroups.has(sessionGroupKey(mode, g.id));
     // o grupo recolhido ainda conta todos os membros
     const total = g.sessions.reduce((n, r) => { const h = gathered.heads.get(rowKey(r)); return n + (h?.collapsed ? h.size : 1); }, 0);
-    return { id: g.id, label: g.label, color: g.color, total, collapsed, data: collapsed ? [] : g.sessions, heads: gathered.heads, rowGroups: gathered.rowGroups };
+    const awaiting = collapsed ? g.sessions.reduce((n, r) => { const h = gathered.heads.get(rowKey(r)); return n + (h?.collapsed ? h.awaiting : Number(awaits(r))); }, 0) : 0;
+    return { id: g.id, label: g.label, color: g.color, total, awaiting, collapsed, data: collapsed ? [] : g.sessions, heads: gathered.heads, rowGroups: gathered.rowGroups };
   });
   if (hiddenRows !== 'collapsed' && hiddenRows !== 'expanded') return out;
   const hidden = allLive.filter((r) => isHidden(r) && matches(r));
@@ -212,7 +217,7 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
   const data = placeOutside([{ id: HIDDEN_SECTION_ID, label: '', color: null, sessions: sortSessions(hidden.filter((r) => !r.outside)) }],
     hidden.filter((r) => r.outside), mode, hidden)[0].sessions;
   const collapsed = hiddenRows === 'collapsed' && !search;
-  return [...out, { id: HIDDEN_SECTION_ID, label: m.session_hidden_group({ n: data.length }), color: null, total: data.length,
+  return [...out, { id: HIDDEN_SECTION_ID, label: m.session_hidden_group({ n: data.length }), color: null, total: data.length, awaiting: 0,
     collapsed, data: collapsed ? [] : data, heads: new Map(), rowGroups: new Map() }];
 }
 

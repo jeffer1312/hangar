@@ -9704,7 +9704,7 @@ enum SidebarItem {
     ChipsEmpty,
     TopHead { label: String, state: &'static str, count: usize },
     Section { label: String, count: Option<usize> },
-    ServerHead { id: String, key: String, label: String, count: usize, invite: bool, error: Option<String> },
+    ServerHead { id: String, key: String, label: String, count: usize, awaiting: usize, invite: bool, error: Option<String> },
     KeyringNotice { key: String },
     /// `named`: sem o cabeçalho da máquina antes (lista mesclada), o aviso diz de qual máquina é.
     LoginExpiringNotice { key: String, named: bool },
@@ -10015,8 +10015,10 @@ impl Hangar {
                     let (id, label, invite) = sidebar::machine_head(m, &host);
                     let error = self.machine_head_error(m, multi);
                     let flip_key = if by_machine { format!("machine/{}", m.key) } else { String::new() };
+                    hidden = self.sidebar.is_collapsed(&format!("server:{}", m.key));
+                    let awaiting = if hidden { sidebar::machine_awaiting(&m.layout, by_machine) } else { 0 };
                     items.push((flip_key, format!("machine/{}", m.key), SidebarItem::ServerHead {
-                        id, key: m.key.clone(), label, count, invite, error,
+                        id, key: m.key.clone(), label, count, awaiting, invite, error,
                     }));
                     // Num servidor só, o aviso do chaveiro aparece embaixo da lista, junto da falha dela.
                     if multi && self.keyring.contains_key(&m.key) {
@@ -10025,7 +10027,6 @@ impl Hangar {
                     if multi && self.login_expiring.contains_key(&m.key) {
                         items.push((String::new(), format!("login-expiring/{}", m.key), SidebarItem::LoginExpiringNotice { key: m.key.clone(), named: false }));
                     }
-                    hidden = self.sidebar.is_collapsed(&format!("server:{}", m.key));
                     if !hidden { push_rows(list, m.remote.as_deref(), at, &mut items); }
                 }
                 _ if hidden || list.is_empty() => {}
@@ -10185,8 +10186,8 @@ impl Hangar {
                     .child(chrome::section_label(label.clone()))
                     .when_some(*count, |el, n| el.child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(n.to_string())))
                     .into_any_element(),
-                SidebarItem::ServerHead { id, key, label, count, invite, error } => {
-                    this.render_server_header(id, key, label, *count, *invite, error.clone(), cx)
+                SidebarItem::ServerHead { id, key, label, count, awaiting, invite, error } => {
+                    this.render_server_header(id, key, label, *count, *awaiting, *invite, error.clone(), cx)
                 }
                 SidebarItem::KeyringNotice { key } => this.render_keyring_notice(key, false, cx).unwrap_or_else(|| div().into_any_element()),
                 SidebarItem::LoginExpiringNotice { key, named } => {
@@ -10591,8 +10592,11 @@ impl Hangar {
                 .child(chrome::small_icon(IconName::Link, 12., theme::accent())).into_any_element());
         }
         if let Some(owner) = session.owner.clone() { badges.push(badge(format!("👤 {owner}"), theme::muted()).into_any_element()); }
+        // De quem é a sessão de fora e o acesso esperando liberação ficam à vista mesmo com a peça Grupo oculta.
+        let group_shown = frame.view_layout().shown_in(ItemKind::Group).is_some();
+        if !group_shown { badges.extend(pair_badges(&session).map(IntoElement::into_any_element)); }
         parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(badges)));
-        let group: Vec<AnyElement> = pair_badges(&session).map(IntoElement::into_any_element)
+        let group: Vec<AnyElement> = pair_badges(&session).filter(|_| group_shown).map(IntoElement::into_any_element)
             .chain(seal.filter(|_| trim.is_none()).map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
         parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
         parts.put(ItemKind::Review, chrome::subagents_and_review(subagents, false,
