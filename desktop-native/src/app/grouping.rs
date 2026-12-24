@@ -423,9 +423,9 @@ pub(super) enum RowPlace {
 }
 
 /// A linha da árvore: a posição dela a partir da borda da lista, embaixo da seta do cabeçalho, e a espessura.
-const TREE_X: f32 = 15.;
+const TREE_X: f32 = 12.;
 const TREE_LINE: f32 = 1.5;
-const TREE_INDENT: f32 = 26.;
+const TREE_INDENT: f32 = 24.;
 const TREE_RADIUS: f32 = 7.;
 
 /// Quem espera, por cima da faixa na cor do grupo.
@@ -993,7 +993,7 @@ impl Hangar {
             .map(|m| Target::new(m.server, &m.session.name));
         // A âncora da dica vai no ⋯ do primeiro cabeçalho editável que este quadro desenha.
         let anchor = options.group_colors && editable.is_some() && self.tour.tip_pending("group-tag") && frame.take_tag_anchor();
-        let look = options.group_colors.then(|| (group_look, anchor));
+        let colored = options.group_colors;
         // Recolhido, uma bolinha por membro com o estado dele.
         let summary = (!open && options.collapsed_summary).then(|| member_states(members));
         let summary_text = summary.as_ref().map(|states| {
@@ -1006,9 +1006,8 @@ impl Hangar {
         let spoken = tip.clone();
         // Sem membro o cabeçalho não é alvo de soltar: um `Target` de nome vazio não é sessão nenhuma.
         let spot = members.first().map(|rep| DropSpot::Pair { gid: gid.to_owned(), rep: Target::new(rep.server, &rep.session.name) });
-        let pill = |text: String, color: Hsla, bg: Hsla| div().flex_shrink_0().min_w(px(18.)).px(px(6.)).rounded_full().bg(bg)
-            .flex().justify_center().font_family(theme::MONO).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(text);
-        let (tint, code_color) = look.as_ref().map_or((theme::accent(), theme::accent_text()), |(l, _)| (l.hsla(), l.hsla()));
+        let turn = crate::motion::turn(SharedString::from(format!("{id}-turn")), open, crate::motion::FADE_QUICK, window, cx);
+        let (tint, code_color) = if colored { (tag_color, tag_color) } else { (theme::accent(), theme::accent_text()) };
         // O ⋯ e o clique direito abrem o mesmo editor.
         let open_editor = editable.clone().map(|target| {
             let weak = cx.entity().downgrade();
@@ -1017,37 +1016,41 @@ impl Hangar {
                 let _ = weak.update(cx, |this, cx| this.open_group_tag_editor(target.clone(), window, cx));
             })
         });
-        let edit = look.as_ref().zip(open_editor.clone()).map(|((_, anchor), open)| {
+        // O ⋯ toma o lugar da contagem com o ponteiro ou o foco no cabeçalho; com a dica apontando para ele, fica à vista.
+        let hover_group = SharedString::from(format!("{id}-hover"));
+        let shown_menu = anchor || (window.last_input_was_keyboard() && focus.contains_focused(window, cx));
+        let edit = open_editor.clone().filter(|_| colored).map(|open| {
             let more = Button::new(SharedString::from(format!("{id}-tag"))).ghost().xsmall()
                 .icon(chrome::small_icon(IconName::Ellipsis, 13., theme::muted())).h(px(18.)).px(px(4.)).rounded(px(5.))
                 .accessibility_label(tr_shared("group_tag_menu", &[])).tooltip(tr_shared("group_tag_menu", &[]))
                 .on_click(move |_, window, cx| open(window, cx));
-            let more = div().flex_shrink_0().child(more);
-            if *anchor { popup::anchor(more, crate::tour::anchors::GROUP_TAG).into_any_element() }
+            let more = div().absolute().right(px(4.)).bottom(px(5.)).rounded(px(5.)).when(!shown_menu, |el| el.opacity(0.).group_hover(hover_group.clone(), |s| s.opacity(1.))).child(more);
+            if anchor { popup::anchor(more, crate::tour::anchors::GROUP_TAG).into_any_element() }
             else { more.into_any_element() }
         });
         let weak = cx.entity().downgrade();
-        let header = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{spoken} · {}", members.len()))
-            .relative().flex_shrink_0().mt(px(4.)).min_h(px(26.)).px(px(8.)).rounded(px(8.)).border_1().border_color(transparent_black())
-            .flex().items_center().gap(px(6.)).cursor_pointer().hover(|el| el.bg(theme::hover())).focus_visible(|el| el.border_color(theme::accent_focus()))
+        let trigger = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{spoken} · {}", members.len()));
+        let header = super::sidebar::group_header_frame(trigger, turn)
+            .group(hover_group.clone()).relative().cursor_pointer().hover(|el| el.text_color(theme::text())).focus_visible(|el| el.border_color(theme::accent_focus()))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::faint()))
-            .child(glyph(13., tint))
-            .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.)).text_xs()
-                .child(div().flex_shrink_0().max_w_full().truncate().font_weight(FontWeight::SEMIBOLD).text_color(code_color).child(code.to_owned()))
-                .when(!rest.is_empty(), |el| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(rest.to_owned())))
+            .child(div().flex_1().min_w_0().flex().items_center().gap(px(7.))
+                .child(div().flex_shrink_0().max_w_full().truncate().font_weight(FontWeight::MEDIUM).text_color(code_color).child(code.to_owned()))
+                .when(!rest.is_empty(), |el| el.child(div().min_w_0().truncate().child(rest.to_owned())))
                 .when_some(tag_label, |el, tag| el.child(super::row_pieces::tag_pill(tag, tag_color, 96.))))
             .when_some(summary, |el, states| el.child(div().flex_shrink_0().flex().items_center().gap(px(3.))
                 .children(states.into_iter().map(|state| div().size(px(6.)).flex_shrink_0().rounded_full().bg(match state {
                     MemberState::Working => theme::accent(), MemberState::Waiting => theme::warning(), MemberState::Idle => theme::faint(),
                 })))))
-            .when(awaiting > 0, |el| el.child(pill(awaiting.to_string(), theme::warning(), theme::warning().opacity(0.14))))
-            .child(pill(members.len().to_string(), theme::muted(), theme::inset()))
+            // Aberto, a própria linha de quem espera já se destaca.
+            .when(awaiting > 0 && !open, |el| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning())
+                .child(format!("{awaiting} {}", tr("sidebar_awaiting_short")))))
+            .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).when(edit.is_some(), |el| if shown_menu { el.opacity(0.) } else { el.group_hover(hover_group, |s| s.opacity(0.)) })
+                .child(members.len().to_string()))
             .children(edit)
             // A linha do grupo começa embaixo da seta e emenda com a da primeira linha (`group_edge`), só na barra lateral.
             .when(open && frame.view.is_list(), |el| match frame.view_layout().group_lines {
-                GroupLines::Tree => el.child(div().absolute().left(px(TREE_X - 1.)).top(px(20.)).bottom(px(-2.)).w(px(TREE_LINE)).bg(tree_color(look.as_ref().map(|_| tint)))),
-                GroupLines::Strip if look.is_some() => el.child(div().absolute().left(px(8.)).top(px(20.)).bottom(px(-3.)).w(px(2.)).bg(tint)),
+                GroupLines::Tree => el.child(div().absolute().left(px(TREE_X - 1.)).top(px(29.)).bottom(px(-2.)).w(px(TREE_LINE)).bg(tree_color(colored.then_some(tint)))),
+                GroupLines::Strip if colored => el.child(div().absolute().left(px(8.)).top(px(29.)).bottom(px(-3.)).w(px(2.)).bg(tint)),
                 _ => el,
             })
             .when_some(open_editor, |el, open| el.on_mouse_down(MouseButton::Right, move |_, window, cx| open(window, cx)))
@@ -1497,8 +1500,8 @@ mod tests {
         let (nb, dp, ids) = two_machines();
         let none = std::collections::HashSet::new();
         for by_project in [false, true] {
-            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None) },
-                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None) }];
+            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None, true) },
+                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None, true) }];
             // Por máquina: Aguardando, Trabalhando, nb, dp. Por projeto: nb, Aguardando dela, o grupo dela; o mesmo para dp.
             // Sem agrupar: Aguardando e Sessões de todas as máquinas, com o bloco do grupo uma vez só.
             for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, if by_project { vec![5, 0, 5, 1, 0, 1] } else { vec![0, 6] })] {
@@ -1513,6 +1516,24 @@ mod tests {
                 assert_eq!(section_counts(&parts, &got), want, "{mode}");
             }
         }
+    }
+
+    #[test]
+    fn a_waiting_member_lifts_the_whole_group_and_a_folded_machine_counts_it() {
+        use super::super::sidebar::{MachineList, clustered, layout, section_awaiting, sections};
+        let (nb, mut dp, ids) = two_machines();
+        dp[0].state = "awaiting_input".into();
+        let none = std::collections::HashSet::new();
+        let shown = |waiting_on_top: bool| {
+            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", true, &none, None, waiting_on_top) },
+                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", true, &none, None, waiting_on_top) }];
+            let parts = sections(&machines, false, true, None);
+            let got = clustered(&parts, &ids);
+            (shape(&got).iter().position(|rows| rows.iter().any(|r| r.ends_with(" 4]"))), section_awaiting(&parts, &got))
+        };
+        // Por projeto: nb, Esperando dela, o projeto dela; o mesmo para dp.
+        assert_eq!(shown(true), (Some(4), vec![0, 0, 0, 1, 1, 0]), "ligada, o bloco vai para a seção de quem espera");
+        assert_eq!(shown(false), (Some(2), vec![1, 0, 1, 0, 0, 0]), "desligada, fica no lugar, e a máquina onde ele está o conta");
     }
 
     #[test]

@@ -730,6 +730,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_list_folder", ROW_SIDEBAR_SLOTS),
     ("row_list_branch", ROW_SIDEBAR_SLOTS),
     // Melhorias opcionais da lista (`RowOption` do nativo, `ROW_OPTIONS` do core): ligada ou não, por vista.
+    ("row_sidebar_waiting_group_on_top", ON_OFF),
     ("row_sidebar_group_colors", ON_OFF),
     ("row_sidebar_machine_remote_only", ON_OFF),
     ("row_sidebar_group_rows_trim", ON_OFF),
@@ -739,6 +740,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_sidebar_row_compact", ON_OFF),
     ("row_sidebar_collapse_all", ON_OFF),
     ("row_sidebar_current_tool", ON_OFF),
+    ("row_conversations_waiting_group_on_top", ON_OFF),
     ("row_conversations_group_colors", ON_OFF),
     ("row_conversations_machine_remote_only", ON_OFF),
     ("row_conversations_group_rows_trim", ON_OFF),
@@ -754,6 +756,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_current_tool", ON_OFF),
     ("row_tabs_hide_child_tags", ON_OFF),
     ("row_tabs_hide_child_count", ON_OFF),
+    ("list_waiting_group_on_top", ON_OFF),
     ("list_group_colors", ON_OFF),
     ("list_machine_remote_only", ON_OFF),
     ("list_group_rows_trim", ON_OFF),

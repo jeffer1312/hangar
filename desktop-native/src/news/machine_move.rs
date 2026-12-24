@@ -142,10 +142,10 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         _ => (task.clone(), theme::muted()),
     };
     let mut list = div().w(px(list_width)).flex().flex_col().gap(px(2.))
-        .child(app::group_header_look(div(), here.clone(), true, Some(if moved { 1 } else { 2 }), 0));
+        .child(app::group_header_look(div(), here.clone(), 1., if moved { 1 } else { 2 }, 0));
     if !moved { list = list.child(row("moving", moving.clone(), true, Some(moving_sub))); }
     list = list.child(row("here", tr_shared("news_tags_sample_session_other", &[]), false, None))
-        .child(app::group_header_look(div(), there.clone(), true, Some(if moved { 2 } else { 1 }), 0));
+        .child(app::group_header_look(div(), there.clone(), 1., if moved { 2 } else { 1 }, 0));
     if moved { list = list.child(row("moved", moving.clone(), true, Some((task, theme::muted())))); }
     list = list.child(row("there", tr_shared("news_tags_sample_session", &[]), false, None));
     let overlay = match step {

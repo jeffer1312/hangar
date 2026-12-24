@@ -126,17 +126,17 @@ pub enum GroupLines { Tree, Strip, None }
 /// Melhoria opcional da lista (`ROW_OPTIONS` do core), e cada vista guarda as suas. Todas nascem desligadas.
 /// As duas `HideChild*` são só do nativo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RowOption { GroupColors, MachineRemoteOnly, GroupRowsTrim, RowAskFill, CollapsedSummary, FilterChips, RowCompact, CollapseAll, CurrentTool,
+pub enum RowOption { WaitingGroupOnTop, GroupColors, MachineRemoteOnly, GroupRowsTrim, RowAskFill, CollapsedSummary, FilterChips, RowCompact, CollapseAll, CurrentTool,
     HideChildTags, HideChildCount }
 
 impl RowOption {
-    pub const ALL: [RowOption; 11] = [Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
+    pub const ALL: [RowOption; 12] = [Self::WaitingGroupOnTop, Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
         Self::CollapsedSummary, Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount];
 
     /// Nome no arquivo e na telemetria; o texto na tela é `row_option_<chave>` (e `_hint`), lido por `tr_shared`.
     pub fn key(self) -> &'static str {
         match self {
-            Self::GroupColors => "group_colors", Self::MachineRemoteOnly => "machine_remote_only", Self::GroupRowsTrim => "group_rows_trim",
+            Self::WaitingGroupOnTop => "waiting_group_on_top", Self::GroupColors => "group_colors", Self::MachineRemoteOnly => "machine_remote_only", Self::GroupRowsTrim => "group_rows_trim",
             Self::RowAskFill => "row_ask_fill", Self::CollapsedSummary => "collapsed_summary", Self::FilterChips => "filter_chips",
             Self::RowCompact => "row_compact", Self::CollapseAll => "collapse_all", Self::CurrentTool => "current_tool",
             Self::HideChildTags => "hide_child_tags", Self::HideChildCount => "hide_child_count",
@@ -147,7 +147,7 @@ impl RowOption {
     /// etiquetas e o contador das filhas só existem na aba.
     pub fn offered(view: View) -> &'static [RowOption] {
         match view {
-            View::Sidebar | View::Conversations => &[Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill, Self::CollapsedSummary,
+            View::Sidebar | View::Conversations => &[Self::WaitingGroupOnTop, Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill, Self::CollapsedSummary,
                 Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool],
             View::Tabs => &[Self::GroupColors, Self::GroupRowsTrim, Self::RowAskFill, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount],
         }
@@ -162,6 +162,8 @@ impl RowOption {
 /// Ligada ou não, por opção; no arquivo, um objeto com as chaves de `RowOption::key`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RowOptions {
+    /// Quem espera resposta sobe para "Esperando você" com o grupo inteiro; só na ordem automática.
+    pub waiting_group_on_top: bool,
     pub group_colors: bool,
     pub machine_remote_only: bool,
     pub group_rows_trim: bool,
@@ -180,7 +182,7 @@ pub struct RowOptions {
 impl RowOptions {
     fn field(&mut self, option: RowOption) -> &mut bool {
         match option {
-            RowOption::GroupColors => &mut self.group_colors, RowOption::MachineRemoteOnly => &mut self.machine_remote_only,
+            RowOption::WaitingGroupOnTop => &mut self.waiting_group_on_top, RowOption::GroupColors => &mut self.group_colors, RowOption::MachineRemoteOnly => &mut self.machine_remote_only,
             RowOption::GroupRowsTrim => &mut self.group_rows_trim, RowOption::RowAskFill => &mut self.row_ask_fill,
             RowOption::CollapsedSummary => &mut self.collapsed_summary, RowOption::FilterChips => &mut self.filter_chips,
             RowOption::RowCompact => &mut self.row_compact, RowOption::CollapseAll => &mut self.collapse_all,
@@ -300,7 +302,7 @@ impl Preset {
         match (view.is_list(), self) {
             (true, Preset::Lean) => vec![(Line1, vec![Name, Badges, Spacer, Time]), (Line2, vec![Summary])],
             (true, Preset::Balanced) => vec![(Line1, vec![Name, Badges, Review, Questions, Spacer, Time]), (Line2, vec![Summary]),
-                (Line3, vec![Machine, Branch, Sync, Diff, Group, Orphan])],
+                (Line3, vec![Machine, Branch, Sync, Diff])],
             (true, Preset::Full) => vec![(Line1, vec![Number, Name, NoTerminal, Badges, Review, Questions, Spacer, Account, Time]), (Line2, vec![Summary]),
                 (Line3, vec![Machine, Folder, Branch, Sync, Diff, Dirty]), (Line4, vec![Model, ContextPercent, Cost, Plan, WorkingTime, Waiting, Queue]),
                 (Line5, vec![Group, Engine, Orphan, Children, Loop, Ports, Limit])],

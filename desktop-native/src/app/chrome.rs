@@ -417,7 +417,7 @@ pub struct Elapsed { key: ElementId, since: Instant, suffix: Option<SharedString
 pub enum ElapsedLook {
     Plain,
     /// "há 12 s" no tamanho e na cor dados.
-    Ago { size: f32, color: Hsla },
+    Ago { size: f32, color: Hsla, weight: FontWeight },
     /// "· há 12 s" da linha ao vivo; os primeiros `done` bytes do que vem depois são o que já foi feito, o resto os tokens.
     Work { size: f32, done: usize },
     /// Os segundos curtos encostados à direita do lugar.
@@ -442,12 +442,12 @@ struct ElapsedView { since: Instant, suffix: Option<SharedString>, look: Elapsed
 
 impl Render for ElapsedView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if let ElapsedLook::Ago { size, color } = self.look {
+        if let ElapsedLook::Ago { size, color, weight } = self.look {
             // O tempo inteiro e, depois dele, o resto da linha (os tokens), que é o que corta quando falta lugar: o texto
             // cresce de "12 s" a "1 h 5 min" sem invadir o vizinho.
             let text = crate::i18n::tr("beta_ago").replace("{time}", &format_ago(self.since.elapsed()));
             return div().size_full().min_w_0().flex().items_center().gap(px(10.)).whitespace_nowrap()
-                .child(div().flex_none().text_size(px(size)).text_color(color).font_weight(FontWeight::MEDIUM)
+                .child(div().flex_none().text_size(px(size)).text_color(color).font_weight(weight)
                     .child(text))
                 .when_some(self.suffix.clone(), |el, suffix| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::faint()).child(suffix)));
         }
@@ -1470,6 +1470,21 @@ pub fn memory_mark(glyph: &'static str, size: f32, color: Hsla) -> Svg {
 /// Sessão sem terminal: o desenho do `SessionSignals` do web (lucide não tem terminal cortado).
 pub fn no_terminal_mark(size: f32, color: Hsla) -> Svg {
     svg().path(crate::NO_TERMINAL).size(px(size)).flex_shrink_0().text_color(color)
+}
+
+/// O triângulo que abre e fecha um grupo: `turn` 0 aponta para a direita, 1 para baixo.
+pub fn fold_triangle(turn: f32) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let (sin, cos) = (turn * std::f32::consts::FRAC_PI_2).sin_cos();
+        let center = bounds.center();
+        let at = |x: f32, y: f32| point(center.x + px(x * cos - y * sin), center.y + px(x * sin + y * cos));
+        let mut path = PathBuilder::fill();
+        path.move_to(at(-2.5, -3.5));
+        path.line_to(at(2.5, 0.));
+        path.line_to(at(-2.5, 3.5));
+        path.close();
+        if let Ok(path) = path.build() { window.paint_path(path, theme::faint()); }
+    }).size(px(9.)).flex_shrink_0()
 }
 
 pub fn small_icon(icon: IconName, size: f32, color: Hsla) -> Icon {

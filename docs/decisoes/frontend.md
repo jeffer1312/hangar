@@ -1007,10 +1007,11 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 
 | Chave | O que faz | Barra lateral | Abas | Conversas | Expo |
 |---|---|---|---|---|---|
+| `waiting_group_on_top` | quem aguarda resposta sobe para "Esperando você" com o grupo inteiro; só na ordem automática | sim | — | sim | sim |
 | `group_colors` | cor do grupo (automática pelo `gid` ou a da etiqueta) no ícone, no código e nas linhas do grupo | sim | sim | sim | sim |
 | `machine_remote_only` | etiqueta da máquina na linha só quando a sessão roda em outra máquina | sim | — (já é assim) | sim | sim |
 | `group_rows_trim` | dentro do bloco: nome sem o código do grupo, branch igual ao código, conta padrão e o selo do próprio grupo saem | sim | sim | sim | sim |
-| `row_ask_fill` | fundo de quem aguarda resposta, na cor de `theme::ask_highlight()` | sim | sim | sim | sim |
+| `row_ask_fill` | fundo de quem aguarda resposta: na linha da lista, o azul-petróleo da pergunta (`theme::waiting()`); nas abas, no trilho e na bandeja, `theme::ask_highlight()` | sim | sim | sim | sim |
 | `collapsed_summary` | grupo recolhido mostra uma bolinha por membro, com o estado | sim | — | sim | sim |
 | `filter_chips` | chips de etiqueta de grupo e de máquina embaixo da busca | sim | — | sim | sim |
 | `row_compact` | uma linha por sessão, e a pergunta de quem espera; detalhes só na selecionada | sim | — | sim | sim |
@@ -1061,8 +1062,10 @@ regra de 30/11, porque o mock aprovado a traz assim; as opções antigas ficam n
 - **Linhas do grupo** (`ViewLayout.group_lines`): árvore, faixa ou nada. Cada linha desenha só o seu trecho
   (`grouping::group_edge`); a cor é translúcida, então os trechos se encontram sem se sobrepor.
 - **Quem espera resposta não sai do grupo.** Uma opção que a levava sozinha para o topo entrou no mesmo dia e saiu: o dono não a
-  pediu, e ela separava a sessão do grupo dela. Na ordem automática o grupo inteiro vai para "Esperando você"; na manual,
-  ninguém muda de lugar.
+  pediu, e ela separava a sessão do grupo dela. A seção "Esperando você" é uma opção da lista (`waiting_group_on_top`),
+  desligada de fábrica por pedido dele: ligada, sobe o grupo inteiro, só na ordem automática. A chave é nova para quem tinha
+  ligado a anterior (`waiting_on_top`) não a receber ligada. Nas abas ela não vale. Desligada, quem pergunta no meio do turno segue em "Trabalhando" (celular e agrupar
+  por máquina), senão a linha desceria; o cabeçalho recolhido da máquina e da seção conta quantas aguardam.
 - **O nome tem largura mínima** (`row_pieces::name_box`): ele encolhe primeiro até o mínimo, e daí em diante são as outras
   peças da faixa que encolhem e cortam (`Parts::yield_to_name`).
 - **Animação da lista abaixo de 300 ms**: deslize em qualquer agrupamento, linha nova, "certo" ao terminar e troca do texto,
