@@ -242,7 +242,9 @@ impl Installer {
             return Ok(());
         }
         self.step(generation, "wrapper");
-        if cfg!(windows) {
+        if !commands::has_wrapper(cli) {
+            self.log(generation, &format!("[wrapper] {program} não usa wrapper"));
+        } else if cfg!(windows) {
             if health::wrapper(&service.accounts.env, program, true)["ok"] != true {
                 let result = service.repair("wrapper").await.map_err(|e| e.message)?;
                 self.log(generation, &format!("$ wrapper\n{result}"));
@@ -370,5 +372,31 @@ mod tests {
             installer.log(0, "linha");
         }
         assert_eq!(installer.status()["log"].as_array().unwrap().len(), 400);
+    }
+
+    /// Dados da versão 1 sem o programa ainda são "não instalado", e a falta de wrapper não derruba a instalação.
+    #[tokio::test]
+    async fn opencode_installs_without_a_wrapper_over_leftover_data() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(home.path().join(".local/share/opencode")).unwrap();
+        std::fs::write(home.path().join(".bashrc"), "").unwrap();
+        let program = bin.join("opencode");
+        crate::write_test_executable(&bin.join("npm"), format!(
+            "#!/bin/sh\nprintf '#!/bin/sh\\necho opencode v2.6.7\\n' > '{0}'\n/bin/chmod 755 '{0}'\n", program.display()));
+        let env = crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.path().display().to_string()), ("PATH", bin.display().to_string())]);
+        let service = Service { accounts: crate::accounts::AccountService::new(env), repo: home.path().to_owned(),
+            probe: Default::default(), runtime: None, device: None };
+        assert_eq!(Installer::card(&service, "opencode").await.unwrap().unwrap()["instalado"], false);
+        let installer = Arc::new(Installer::default());
+        installer.start(service.clone(), "opencode").unwrap();
+        installer.shutdown().await;
+        let status = installer.status();
+        assert_eq!((&status["ok"], &status["erro"], &status["avisos"]), (&json!(true), &Value::Null, &json!([])), "{status}");
+        let card = Installer::card(&service, "opencode").await.unwrap().unwrap();
+        assert_eq!(card["instalado"], true);
+        assert_eq!(card["itens"][0]["codigo"], "agy_versao_ok");
     }
 }

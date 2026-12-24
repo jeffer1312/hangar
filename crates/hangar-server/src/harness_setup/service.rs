@@ -17,7 +17,7 @@ pub struct Service {
 }
 impl Service {
     pub async fn diagnose(&self) -> Result<Value, String> {
-        let names = ["claude", "codex", "pi", "omp", "kimi", "agy", "tmux"];
+        let names = ["claude", "codex", "pi", "omp", "kimi", "agy", "opencode", "tmux"];
         let versions = futures_util::future::join_all(
             names
                 .iter()
@@ -108,6 +108,9 @@ impl Service {
             cards.push(json!({"id":cli,"nome":name,"instalado":versions[index+1].is_some()||dir.is_dir(),"versao":versions[index+1],"itens":items}));
         }
         cards.push(self.antigravity(&versions[5])?);
+        // Só o programa conta: a pasta de dados pode ser a da versão 1, já desinstalada.
+        let items = versions[6].as_deref().map(health::opencode_version).into_iter().collect::<Vec<_>>();
+        cards.push(json!({"id":"opencode","nome":"OpenCode","instalado":versions[6].is_some(),"versao":versions[6],"itens":items}));
         Ok(Value::Array(cards))
     }
     /// O card é `antigravity` (o id da instalação), o programa é `agy`.
