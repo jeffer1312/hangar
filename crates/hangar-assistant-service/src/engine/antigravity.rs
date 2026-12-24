@@ -7,11 +7,12 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use hangar_api::assistant::RoundCall;
+use hangar_claude_p::Output;
+use hangar_claude_p::refresh_guard::SettlingChild;
+use hangar_core::terminal_process::{self, CommandTree};
 use serde_json::{Value, json};
 
-use super::Classified;
-use crate::claude_p::Output;
-use crate::dream::cli::Failure;
+use super::{Classified, Failure};
 
 const SERVER: &str = "assistant";
 /// A linha que o cliente acrescenta à saída no fim do turno, com o que a classificação precisa.
@@ -217,10 +218,10 @@ pub async fn run(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let failed = |e: std::io::Error| Failure::Start(format!("agy acp falhou ao iniciar: {}", e.kind()));
-    let mut tree = crate::terminal_process::CommandTree::configure(&mut command).map_err(failed)?;
+    let mut tree = CommandTree::configure(&mut command).map_err(failed)?;
     let mut child = command.spawn().map_err(failed)?;
     if let Err(e) = tree.attach(&child) {
-        crate::terminal_process::finish(&mut tree).await;
+        terminal_process::finish(&mut tree).await;
         let _ = child.wait().await;
         return Err(failed(e));
     }
@@ -230,7 +231,7 @@ pub async fn run(
         let _ = err.read_to_end(&mut bytes).await;
         bytes
     });
-    let process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
+    let process = SettlingChild::new(tree, child);
     let mut kept = Vec::new();
     let work = tokio::time::timeout(timeout, async {
         for message in driver.start() {

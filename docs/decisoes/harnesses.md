@@ -1922,7 +1922,7 @@ Assistente liga para ele) e conversa com o Assistente por voz.
   `call_voice` passou a valer só para a ligação com o dono. Sem o `agy`, não há voz para o recado: a ligação desliga com
   a frase fixa por mensagem a quem ligou e o aviso ao dono.
 
-Feito depois (ainda sem uso real): a ponte do `/agente/chamada` sobe com o ouvinte do zap (`assistant/zap.rs`) e o
+Feito depois (ainda sem uso real): a ponte do `/agente/chamada` sobe com o ouvinte do zap (`hangar-assistant-service/src/zap.rs`) e o
 motor do Assistente (`assistant/call/`) atende as duas vozes, com conversa nova a cada ligação, o `/voice live` na
 `chamada` e o fim no `fim`; o `start` grava a pasta da ligação em `trustedWorkspaces`; o texto do agente nos dois
 modos, com o recado virando pendência e aviso ao dono; o MCP da ligação no Codex; e a transcrição dos dois

@@ -99,6 +99,7 @@ serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unboun
 indexmap.workspace = true
 hangar-api.workspace = true
 hangar-assistant.workspace = true
+hangar-assistant-service.workspace = true
 hangar-codex.workspace = true
 hangar-core.workspace = true
 hangar-quota-priority.workspace = true
@@ -242,6 +243,8 @@ portable-pty.workspace = true
 
 [dev-dependencies]
 hangar-speech = { workspace = true, features = ["test-support"] }
+# `Assistant::set_dispatch`: o despachante montado pelo teste.
+hangar-assistant-service = { workspace = true, features = ["test-support"] }
 # `CallLine::standalone`: os motores da ligação do agente testados sem a ponte.
 hangar-zap = { workspace = true, features = ["test-support"] }
 hangar-pane-list = { workspace = true, features = ["test-support"] }

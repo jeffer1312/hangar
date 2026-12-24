@@ -1273,7 +1273,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O Assistente acompanha até o desfecho a sessão que abriu ou acionou.** O `send` e o `new_session` com `initial_prompt`, por
   ação direta, cartão aprovado ou Iniciar/Mandar do cartão de tarefa, gravam uma linha em `session_followups`
   (`assistant.sqlite3`), uma por sessão; a ordem nova do dono para a mesma sessão recomeça prazo e conta. O observador
-  (`assistant/followup.rs`) lê a lista daqui por evento e a das outras máquinas a cada 60 s (20 s com uma parada em
+  (`hangar-assistant-service`, `followup.rs`) lê a lista daqui por evento e a das outras máquinas a cada 60 s (20 s com uma parada em
   observação), só enquanto houver sessão acompanhada nelas, e segue a vida da sessão, não só o nome. O desfecho vale
   depois de 20 s parada (60 s no limite, na queda e no erro de turno, que se recuperam sozinhos), só quando o último turno foi pedido pelo
   Assistente (`link_return::followed_turn`): se o dono assumiu, ele para sem avisar; se o último recado veio de outra
@@ -2012,7 +2012,7 @@ testes ficam com o CI do PR, por ordem do dono.
 ## Crates do número de agente (20/12/2026)
 
 - `hangar-zap` (cliente, ouvinte, instalação, rotas `/api/zap*` e ponte de áudio) nasce sobre o `hangar-core` e o
-  `hangar-managed-binary`; o servidor só liga as rotas e o ouvinte ao despachante (`assistant/zap.rs`,
+  `hangar-managed-binary`; o servidor só liga as rotas e o ouvinte ao despachante (`hangar-assistant-service`,
   `zap_update.rs`).
 - `hangar-agy-mic` é folha só com `tokio`: o protocolo `JETSKI-AUDIO/1` do microfone falso do `agy`, que a Google não
   documenta, testado com os quadros gravados no piloto (`tests/fixtures/`).

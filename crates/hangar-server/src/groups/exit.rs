@@ -1,6 +1,6 @@
 //! Saída de um grupo e o aviso a quem está em outra máquina (`_avisar_saida`, api.py), sempre
 //! depois de soltar o lock: o disco é do `GroupService::leave`, a rede é daqui.
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+pub(crate) use hangar_core::http::path_segment as segment;
 use serde_json::{Value, json};
 
 use super::local::is_remote;
@@ -10,11 +10,6 @@ use crate::session_write::message_source::MessageContext;
 use crate::share::pair_routes::{Direct, end_pair};
 
 pub(crate) const NO_SERVER_ID: &str = "CP_SERVER_ID ausente no backend/.env — obrigatório pra pareamento cross-server (é o endereço de resposta srv::sessao)";
-
-/// Segmento de caminho como o app mandaria: só os não reservados ficam crus.
-const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'_').remove(b'.').remove(b'-').remove(b'~');
-
-pub(crate) fn segment(name: &str) -> String { utf8_percent_encode(name, SEGMENT).to_string() }
 
 /// `{sessao, erro}` de cada aviso que não saiu.
 fn failed(p: &str, code: &str, msg: String, params: Value) -> Value {

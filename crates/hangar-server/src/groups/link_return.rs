@@ -11,11 +11,13 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use hangar_api::chat::{ChatEvent, ChatKind};
 use hangar_api::session::SessionRow;
+pub(crate) use hangar_interactions::open_interaction;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::link_state::{self, LinkReturn, LinkReturns, ParentAnswer, blocking};
+pub(crate) use crate::assistant::followup::FollowedTurn;
 use crate::interactions::InteractionKind;
 use super::local::is_remote;
 use super::service::{GroupError, GroupService};
@@ -700,14 +702,6 @@ async fn record_ask(st: &AppState, child: &str, change: impl FnOnce(&mut LinkRet
 
 fn forwarded_line(child: &str) -> serde_json::Value {
     serde_json::json!({"evento": "rust.link_question_forwarded", "nivel": "ok", "sessao": child, "codigo": "link_question_forwarded"})
-}
-
-/// A interação que a filha espera: o formulário da pergunta vence o menu, que é o mesmo pedido na tela. O
-/// `child_status` publica a mesma, que é a que o aviso cita e o `/answer` confere.
-pub(crate) fn open_interaction(row: &SessionRow) -> Option<String> {
-    if row.state != "awaiting_input" { return None; }
-    row.ask_form.as_ref().and_then(|form| form["interaction_id"].as_str()).or(row.interaction_id.as_deref())
-        .filter(|id| !id.is_empty()).map(str::to_owned)
 }
 
 /// O cancelamento do aviso acabou: tirado, já fora da fila, ou recusado de vez. Falha passageira não.
@@ -1512,20 +1506,6 @@ pub(crate) fn child_turn(child: &str, provider: Provider, jsonl: &Path, reply_at
         TurnRead::Unchecked(tail) => Some((tail, false)),
         TurnRead::Unknown(_) => None,
     })
-}
-
-/// O turno em que parou uma sessão que `asker` acionou sem ser pai dela (o Assistente).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FollowedTurn {
-    /// Uma pessoa pediu o último turno.
-    NotAsked,
-    /// Pedido por `asker`, ainda sem resposta final (ou só com a de coordenação).
-    Unfinished,
-    Answered,
-    /// Pedido por `asker`, e a última resposta é um erro da API.
-    Failed,
-    /// O pedido do turno não foi achado na leitura, ou o turno veio de outra sessão (o retorno de uma filha, um recado).
-    Unknown,
 }
 
 fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {

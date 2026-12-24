@@ -1,13 +1,14 @@
 //! A rodada no `codex exec`: uma execução por rodada, sem o `config.toml` da conta (`--ignore-user-config`),
 //! com o MCP do Assistente por `-c` e o token da rodada numa variável de ambiente.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use hangar_api::assistant::RoundCall;
+use hangar_claude_p::Output;
 use serde_json::{Value, json};
 
 use super::Classified;
-use crate::claude_p::Output;
 
 /// A variável que o `bearer_token_env_var` do MCP lê: o token fica fora da linha de comando.
 pub const TOKEN_ENV: &str = "HANGAR_ASSISTANT_TOKEN";
@@ -29,8 +30,9 @@ fn codex_effort(effort: &str) -> Option<&'static str> {
 }
 
 /// Os argumentos do `codex exec` até o login da conta, que vem depois (`harness::codex_account_overrides`), e o `-` do
-/// pedido pelo stdin, que fecha a linha.
-pub fn args(model: Option<&str>, effort: Option<&str>, url: &str, dir: &Path, images: &[PathBuf]) -> Vec<String> {
+/// pedido pelo stdin, que fecha a linha. `minimal` é a configuração mínima do ditado (sem shell, pesquisa, imagem, skills,
+/// plugins, apps).
+pub fn args(minimal: BTreeMap<String, Value>, model: Option<&str>, effort: Option<&str>, url: &str, dir: &Path, images: &[PathBuf]) -> Vec<String> {
     let mut args = vec!["exec".to_owned()];
     // Antes das flags: o `--image` aceita vários valores e engoliria o `-` do fim.
     args.extend(images.iter().map(|image| format!("--image={}", image.to_string_lossy())));
@@ -41,8 +43,8 @@ pub fn args(model: Option<&str>, effort: Option<&str>, url: &str, dir: &Path, im
     if let Some(level) = effort.and_then(codex_effort) {
         args.extend(["-c".to_owned(), format!("model_reasoning_effort=\"{level}\"")]);
     }
-    // O mínimo do ditado (sem shell, pesquisa, imagem, skills, plugins, apps), menos o `mcp_servers = {}` dele.
-    let minimal = crate::dictation::catalog::codex_minimal_config().into_iter().filter(|(key, _)| key != "mcp_servers");
+    // Menos o `mcp_servers = {}` dela, que apagaria o do Assistente.
+    let minimal = minimal.into_iter().filter(|(key, _)| key != "mcp_servers");
     let round = [
         (format!("mcp_servers.{SERVER}.url"), json!(url)),
         (format!("mcp_servers.{SERVER}.bearer_token_env_var"), json!(TOKEN_ENV)),
@@ -127,6 +129,10 @@ mod tests {
     const COMPLETED: &str = r#"{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"assistant","tool":"spike_ping","arguments":{},"result":{"content":[{"type":"text","text":"pong-1"}],"structured_content":null},"error":null,"status":"completed"}}"#;
     const DONE: &str = r#"{"type":"turn.completed","usage":{"input_tokens":67622,"cached_input_tokens":44988,"cache_write_input_tokens":0,"output_tokens":81,"reasoning_output_tokens":0}}"#;
 
+    fn minimal() -> BTreeMap<String, Value> {
+        serde_json::from_str(include_str!("../../../../resources/dictation-codex-config.json")).unwrap()
+    }
+
     fn out(code: i64, stdout: &[&str], stderr: &str) -> Output {
         Output { code, stdout: stdout.join("\n"), stderr: stderr.to_owned() }
     }
@@ -159,7 +165,7 @@ mod tests {
     #[test]
     fn the_token_stays_out_of_the_arguments_and_the_shell_off() {
         let dir = Path::new("/tmp/rodada");
-        let args = args(Some("gpt-6"), None, "http://127.0.0.1:8765/mcp/assistant/", dir, &[PathBuf::from("/tmp/rodada/a.png")]);
+        let args = args(minimal(), Some("gpt-6"), None, "http://127.0.0.1:8765/mcp/assistant/", dir, &[PathBuf::from("/tmp/rodada/a.png")]);
         assert_eq!(args[..2], ["exec".to_owned(), "--image=/tmp/rodada/a.png".to_owned()]);
         for wanted in ["--ignore-user-config", "features.shell_tool=false", "web_search=\"disabled\"", "mcp_servers.assistant.bearer_token_env_var=\"HANGAR_ASSISTANT_TOKEN\""] {
             assert!(args.iter().any(|a| a == wanted), "falta {wanted}: {args:?}");
@@ -167,9 +173,9 @@ mod tests {
         assert!(!args.iter().any(|a| a.starts_with("mcp_servers={")), "o mínimo do ditado não apaga o MCP do Assistente");
         assert!(!args.iter().any(|a| a.starts_with("model_reasoning_effort=")), "sem esforço configurado não fixa o campo");
 
-        let with_high = super::args(Some("gpt-6"), Some("high"), "http://127.0.0.1:8765/mcp/assistant/", dir, &[]);
+        let with_high = super::args(minimal(), Some("gpt-6"), Some("high"), "http://127.0.0.1:8765/mcp/assistant/", dir, &[]);
         assert!(with_high.iter().any(|a| a == "model_reasoning_effort=\"high\""), "{with_high:?}");
-        let with_max = super::args(Some("gpt-6"), Some("max"), "http://127.0.0.1:8765/mcp/assistant/", dir, &[]);
+        let with_max = super::args(minimal(), Some("gpt-6"), Some("max"), "http://127.0.0.1:8765/mcp/assistant/", dir, &[]);
         assert!(with_max.iter().any(|a| a == "model_reasoning_effort=\"xhigh\""), "{with_max:?}");
     }
 }

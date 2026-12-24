@@ -1,29 +1,9 @@
-//! O que o `claude -p` da rodada escreve em `stream-json` e como o fim dele se lê.
+//! O que o `claude -p` da rodada escreve em `stream-json`; o fim dele quem lê é o servidor (`Host::claude_outcome`).
 use hangar_api::assistant::RoundCall;
-use hangar_dream::run::ModelError;
 use serde_json::Value;
-
-use super::Classified;
-use crate::claude_p::Output;
-use crate::dream::cli;
 
 /// Nome do servidor no `--mcp-config`: as ferramentas chegam ao modelo como `mcp__assistant__<nome>`.
 const MCP_PREFIX: &str = "mcp__assistant__";
-
-pub fn classify(out: &Output) -> Classified {
-    match cli::classify(out) {
-        Ok(_) => Classified::Done,
-        Err(ModelError::Limited) => Classified::Limited,
-        Err(ModelError::NotLoggedIn) => Classified::NotLoggedIn,
-        Err(ModelError::Budget { .. }) => Classified::Budget,
-        Err(ModelError::NoCredit) => Classified::Failed("a conta está sem crédito.".into()),
-        Err(ModelError::Other(reason)) if reason == "dream_unparsed_output" => {
-            Classified::Failed(format!("o claude -p saiu sem resultado (código {}): {}", out.code, cli::last_line(&out.stderr)))
-        }
-        Err(ModelError::Other(reason)) => Classified::Failed(reason),
-        Err(ModelError::Timeout { .. } | ModelError::Stopped { .. }) => Classified::Failed("foi interrompida.".into()),
-    }
-}
 
 /// O `total_cost_usd` da linha final do `claude -p`.
 pub(super) fn result_cost(line: &str) -> Option<f64> {
