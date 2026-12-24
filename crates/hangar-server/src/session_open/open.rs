@@ -1172,6 +1172,8 @@ async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prom
     if !restore { host.release_name(&spec.name).await?; }
     enqueue_first_prompt(host, spec, initial_prompt, diary).await?;
     let mut meta = super::opencode::sidecar(spec);
+    // A fila só entrega o que chegou depois de `created`: a sessão que volta mantém o dela, com o que já esperava.
+    if restore { meta["created"] = json!(spec.created_at); }
     // A conversa que já existe tem modelo e agente dela: o escolhido agora precisa ser trocado nela.
     if resume.is_some() && (spec.model.is_some() || spec.permission_mode.is_some()) { meta["apply_choices"] = json!(true); }
     let meta = meta.as_object().cloned().unwrap_or_default();

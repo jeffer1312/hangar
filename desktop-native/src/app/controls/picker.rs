@@ -110,7 +110,8 @@ fn picker_providers_for(own: &str, can_handoff: bool, accounts: Option<&[Handoff
             if provider == own { continue; }
             if list.iter().any(|a| a.provider == provider) {
                 tabs.push((provider.to_owned(), true));
-                added += 1;
+                // O OpenCode não vem das contas: só com ele, a falha da leitura delas ainda precisa de uma aba.
+                if provider != "opencode" { added += 1; }
             }
         }
     }
@@ -1125,6 +1126,11 @@ mod tests {
         assert_eq!(
             picker_providers_for("codex", true, Some(&available), false),
             vec![("codex".into(), true), ("claude".into(), true), ("antigravity".into(), true), ("kimi".into(), true), ("opencode".into(), true)]
+        );
+        assert_eq!(
+            picker_providers_for("claude", true, Some(&available[4..]), true),
+            vec![("claude".into(), true), ("opencode".into(), true), ("antigravity".into(), true)],
+            "a falha das contas segue com aba mesmo com o OpenCode à mão"
         );
         assert_eq!(
             picker_providers_for("claude", true, Some(&available[..2]), false),

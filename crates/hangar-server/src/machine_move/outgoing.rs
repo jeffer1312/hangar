@@ -196,7 +196,9 @@ impl ServerSource {
             Ok(closed) if !closed.body["warning"].is_null() => left.push(format!("o fechamento deixou avisos: {}", closed.body["warning"])),
             Ok(_) => {}
         }
-        if let Some(transcript) = rec.parked.as_ref().and_then(|p| p.transcript.clone()) {
+        // A conversa do OpenCode mora nele, e o espelho daqui é só leitura: não há arquivo a recolher.
+        if rec.origin.provider != crate::session_open::AgentProvider::OpenCode
+            && let Some(transcript) = rec.parked.as_ref().and_then(|p| p.transcript.clone()) {
             let trash = st.accounts.env.home.join(".hangar").join("trash").join("machine-moves").join(&rec.record.id);
             let provider = rec.origin.provider;
             match tokio::task::spawn_blocking(move || portable::retire(provider, Path::new(&transcript), &trash)).await {

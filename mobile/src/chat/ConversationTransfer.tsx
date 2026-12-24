@@ -303,7 +303,7 @@ export function ConversationTransfer({
           current={row.credential.id === account}
           label={row.harness === 'opencode' ? row.credential.nome : `${providerName(row.harness)} · ${row.credential.apelido || row.credential.nome}`}
           noQuota={row.harness === 'opencode'}
-          credential={row.credential}
+          credential={row.harness === 'opencode' ? undefined : row.credential}
           full={exhausted}
           noLogin={!eligible}
           disabled={busy || !eligible || exhausted}

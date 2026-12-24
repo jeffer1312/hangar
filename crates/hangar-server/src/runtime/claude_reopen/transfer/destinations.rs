@@ -605,7 +605,10 @@ impl RuntimeRegistry {
         let known = match &request.model {
             Some(model) => crate::provider_models::opencode_offers(&client, &current.spec.cwd, model, request.effort.as_deref())
                 .await
-                .map_err(|_| error("session_transfer_native_unavailable"))?,
+                .map_err(|failure| {
+                    tracing::warn!(session = %name, cause = failure.cause(), "a lista de modelos do OpenCode não veio; nada foi trocado");
+                    error("session_transfer_native_unavailable")
+                })?,
             None => request.effort.is_none(),
         };
         if !known {
