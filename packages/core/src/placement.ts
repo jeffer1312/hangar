@@ -95,6 +95,7 @@ function notBalancedText(why: string): string {
     case 'guest': return m.native_placement_not_balanced_guest();
     case 'prewarm': return m.native_placement_not_balanced_prewarm();
     case 'local_field': return m.native_placement_not_balanced_local_field();
+    case 'subagent': return m.native_placement_not_balanced_subagent();
     case 'link': return m.native_placement_not_balanced_link();
     case 'orq': return m.native_placement_not_balanced_orq();
     case 'mode_off': return m.native_placement_not_balanced_mode_off();

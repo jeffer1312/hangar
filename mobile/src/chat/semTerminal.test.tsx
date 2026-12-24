@@ -233,7 +233,7 @@ beforeEach(() => {
 });
 afterEach(() => { _limparEsfriamentoParaTestes(); _resetRotasForTests(); });
 
-const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless'> & { serverId: string })[], byServerRecord: {},
+const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by'> & { serverId: string })[], byServerRecord: {},
   holders: 0, retain: () => { sessionsState.holders++; return () => { sessionsState.holders--; }; } }));
 
 // Composer isolado: sem picker, pills, ditado nem store real — só o que decide o botão Parar.
@@ -1964,6 +1964,14 @@ describe('Orientar texto do composer com os stores reais', () => {
     act(() => button(container, 'composer_mandar_grupo')!.click());
     expect(steer(container)!.disabled).toBe(false);
     expect(realFirstInput.steer).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  it('o subagente não oferece mandar ao grupo, nem ao da sessão de mesmo nome noutra máquina', async () => {
+    sessionsState.rows = [{ serverId: 's1', name: 'sess', pair_peers: ['pai'], subagent: true, linked_by: 'pai' }, { serverId: 's2', name: 'sess', pair_peers: ['par'] }];
+    const { container, root } = await render(createElement(Composer, props));
+    act(() => button(container, 'composer_adicionar_ao_chat')!.click());
+    expect(container.querySelector('[aria-label="send-to-group"]')).toBeNull();
     act(() => root.unmount());
   });
 

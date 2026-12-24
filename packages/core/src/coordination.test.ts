@@ -284,6 +284,36 @@ describe('coordination markers and O(1) filter', () => {
     expect([feed.hiddenCount, feed.noticeCount, feed.directCount]).toEqual([3, 2, 1]);
   });
 
+  it('keeps the alert only on the last word exchanged with each child', () => {
+    const user = (id: string, text: string): ChatEvent => ({ id, kind: 'user_msg', text });
+    const asks = '[filha] pergunta (interaction_id: q1)';
+    const answer: ChatEvent = { id: '3', kind: 'tool_use', tool_name: 'mcp__hangar__child_answer', tool_use_id: 'a1', tool_input: { alvo: 'api', answers: ['sim'] } };
+    const alerts = (events: ChatEvent[]) => buildCoordinationFeed(events, new Set()).items.map((i) => [i.child, i.alert]);
+    const open = [user('1', `[de: api] ${asks}`), user('2', `[de: web] ${asks}`)];
+    expect(alerts(open)).toEqual([['api', 'question'], ['web', 'question']]);
+    expect(alerts([...open, answer])).toEqual([['api', undefined], ['web', 'question'], ['api', undefined]]);
+  });
+
+  it('follows a renamed child: the history of the old name joins the new one', () => {
+    const user = (id: string, text: string): ChatEvent => ({ id, kind: 'user_msg', text });
+    const rename = (id: string, alvo: string, new_name: string, is_error = false): ChatEvent[] => [
+      { id, kind: 'tool_use', tool_name: 'mcp__hangar__session_rename', tool_use_id: id, tool_input: { alvo, new_name } },
+      { id: `${id}r`, kind: 'tool_result', tool_use_id: id, is_error, result: '{}' },
+    ];
+    const names = (events: ChatEvent[], live: string[], seen?: Map<string, string>) =>
+      buildCoordinationFeed(events, new Set(live), undefined, seen).items.map((i) => i.child);
+    const before = user('1', '[de: a] [filha] pronto');
+    const after = user('9', '[de: c] [filha] pronto');
+    expect(names([before, ...rename('2', 'casa::a', 'b'), ...rename('3', 'b', 'c'), after], ['c'])).toEqual(['c', 'c']);
+    expect(names([before, ...rename('2', 'a', 'b', true)], ['a'])).toEqual(['a']);
+    // Troca feita no app: quem a viu foi o cliente. Nome reaproveitado por outra filha viva é dela.
+    expect(names([before, after], ['c'], new Map([['a', 'c']]))).toEqual(['c', 'c']);
+    expect(names([before, after], ['a', 'c'], new Map([['a', 'c']]))).toEqual(['a', 'c']);
+    // O recado sem etiqueta do nome antigo continua fora da conversa.
+    const known = collectKnownCoordinationChildren([user('1', '[de: a] oi'), ...rename('2', 'a', 'b')], new Set(['b']));
+    expect(isHiddenCoordinationEvent(user('1', '[de: a] oi'), known)).toBe(true);
+  });
+
   it('moves the reports of the agent own subagents to the notices', () => {
     const user = (id: string, text: string): ChatEvent => ({ id, kind: 'user_msg', text });
     const codex = (status: unknown) => `<subagent_notification>${JSON.stringify({ agent_path: '/root/revisor', status })}</subagent_notification>`;

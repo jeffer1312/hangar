@@ -898,7 +898,7 @@ impl Hangar {
             self.voice_reply(call, false, "A máquina dessa sessão não está na lista deste aparelho.");
             return;
         };
-        if let Some(session) = self.sessions_of(&key).iter().find(|s| s.name == name).cloned() {
+        if let Some(session) = self.session_named(&key, &name).cloned() {
             let ok = self.select_on(&key, session, window, cx);
             crate::voice::log(format!("switch_session ok={ok}"));
             self.voice_reply(call, ok, if ok { String::new() } else { self.machine_error(&key) });

@@ -335,7 +335,7 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     drop(held);
     let mut unrecorded = false;
     if !children.is_empty() {
-        super::link_orphans::relinked(&asked.st, &children).await;
+        super::link_orphans::relinked(&asked.st, &children, adopting).await;
         unrecorded = !record_linked(&asked.st, children.clone(), adopting).await;
         // Sem a marca `adopted` gravada, a recuperação devolveria ao pai o turno que a pessoa deu: desfaz.
         if unrecorded && adopting {

@@ -18,6 +18,7 @@ import { useSessions } from '../../stores/sessions';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { superficie } from '../../theme/superficie';
+import { isUnlisted } from '../bench/listedSessions';
 import { HeadlessSignal } from './HeadlessSignal';
 import { pickKey } from '../pair/groupPairs';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -63,10 +64,10 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
     return rows.filter((r) => own.has(r.serverId));
   }, [rows, servers]);
   const list = useMemo(() => {
-    // A da bancada entra na junção, para a entrada dela no arquivo não aparecer como fechada, e sai depois.
-    const bench = new Set(live.filter((r) => r.bench_env).map((r) => pickKey(r.serverId, r.name)));
+    // A da bancada e o subagente entram na junção, para a entrada deles no arquivo não aparecer como fechada, e saem depois.
+    const unlisted = new Set(live.filter(isUnlisted).map((r) => pickKey(r.serverId, r.name)));
     const merged = mergeConversations(live, closedByServer);
-    return bench.size ? merged.filter((r) => r.kind !== 'live' || !bench.has(pickKey(r.serverId, r.name))) : merged;
+    return unlisted.size ? merged.filter((r) => r.kind !== 'live' || !unlisted.has(pickKey(r.serverId, r.name))) : merged;
   }, [live, closedByServer]);
   // Grupo de cada conversa viva: etiqueta sempre, cor com "Cor por grupo" (o que o modo Conversas recebe da lista).
   const groupColors = useRowOptions((s) => s.options.group_colors);

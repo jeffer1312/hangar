@@ -162,6 +162,8 @@ export interface SessionInfo {
   current_tool?: CurrentTool | null; // só com `working`: a ferramenta em uso, já saneada pelo servidor
   linked_by?: string | null;    // sessão que abriu esta como filha ligada (está em pair_peers)
   orphaned_from?: string;       // pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta, sem linked_by
+  subagent?: boolean;           // filha ligada fora da lista de sessões, vista só de dentro da conversa de `linked_by`; ler por `isSubagent`
+  opened_as?: string;           // nome com que o subagente abriu (o da chamada na conversa do pai); ausente se não mudou de nome
   auto_continue_off?: boolean;  // o dono desligou o continuar sozinho depois de queda passageira; ausente = ligado
   pair_lead?: string | null;    // sessão que formou o grupo (é esta ou está em pair_peers): a principal da aba
   // Linha do orquestrador sem LLM: nome da sessão do árbitro atual, para onde o botão

@@ -389,7 +389,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       (hide ? hideSession : showSession)(server, s.name).catch((e: unknown) =>
         toast.erro((hide ? m.session_hide_failed : m.session_show_failed)({ error: mensagemDe(e) })));
     };
-    const targets = hide ? groupHideTargets(s, useSessions.getState().rows) : [s];
+    const targets = hide ? groupHideTargets(s, listedRows(useSessions.getState().rows)) : [s];
     if (targets.length < 2) { hideOne(); return; }
     // Cada sessão é ocultada no próprio servidor; as que falharem saem num aviso só.
     const hideGroup = async () => {

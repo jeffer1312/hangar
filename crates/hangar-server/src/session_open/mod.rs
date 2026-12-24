@@ -54,7 +54,11 @@ pub use hangar_session_open_policy::{
 pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Result<LinkPlan, OpenError> {
     let remote = [request.name.as_deref(), request.creator.as_deref()].into_iter().flatten().any(crate::groups::local::is_remote);
     let guest = matches!(caller, OpenCaller::Guest { .. });
-    match request.link {
+    if request.subagent && request.link == Some(false) {
+        return Err(OpenError::new(400, "erro_subagente_sem_link", "subagente é filha ligada: não combina com `link: false`"));
+    }
+    // Sem ligação o subagente sumiria da lista sem ninguém para mostrá-lo: a ligação é exigida.
+    match if request.subagent { Some(true) } else { request.link } {
         Some(false) => Ok(LinkPlan::No),
         // Sem criadora (app, CLI fora de sessão, voz), convidado, bancada ou criadora de outra máquina: solta.
         None => Ok(match request.creator.as_deref() {

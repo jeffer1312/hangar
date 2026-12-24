@@ -403,7 +403,7 @@ impl Hangar {
             session("falhou", "rolled_back", json!({"state": "failed", "code": "machine_move_git_branch_diverged"})),
             session("sem-resposta", "opening", json!({"uncertain": true})),
         ];
-        self.replace_sessions(sessions, window, cx);
+        self.replace_sessions(sessions, Vec::new(), window, cx);
         self.list_online = true;
         let target = Target::new(&self.active_key(), "enviando");
         let (hangar, runtime) = (cx.entity().downgrade(), self.runtime.clone());

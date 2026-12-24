@@ -1676,6 +1676,7 @@ impl Handler {
             let why = match why {
                 NotAsking::Gone => "a sessão não existe",
                 NotAsking::Bench => "ela é da bancada, e um recado mudaria o que se mede",
+                NotAsking::Subagent => "ela é subagente, e quem responde é a sessão que a abriu",
                 NotAsking::Busy => "a sessão trabalha, ou espera num formulário, menu ou permissão que só se responde nela",
                 NotAsking::Unreadable => "a máquina dela não respondeu",
             };

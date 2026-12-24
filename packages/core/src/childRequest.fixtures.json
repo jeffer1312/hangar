@@ -1,0 +1,23 @@
+[
+  {
+    "name": "linha simples",
+    "parent": "pai",
+    "verified": false,
+    "request": "Procure furos.\nA resposta é a que chega ao pai.",
+    "message": "Você é filha ligada de 'pai': sua resposta final volta sozinha ao pai; não a mande por `send` nem `hangar-send`. Dúvida que trava vira pergunta (AskUserQuestion), que chega ao pai. Procure furos.\nA resposta é a que chega ao pai."
+  },
+  {
+    "name": "com evidência e aviso de espera",
+    "parent": "pai-2",
+    "verified": true,
+    "request": "Revise o plano",
+    "message": "Você é filha ligada de 'pai-2': sua resposta final volta sozinha ao pai; não a mande por `send` nem `hangar-send`. Toda afirmação técnica deve citar arquivo:linha ou saída real de comando/teste; se não conferiu, diga explicitamente o que não verificou. Dúvida que trava vira pergunta (AskUserQuestion), que chega ao pai. Turno que só registra espera (build, revisão, processo) começa com `[coord-interno]` e não volta ao pai; a entrega vai sem o marcador. Revise o plano"
+  },
+  {
+    "name": "pedido comum",
+    "parent": null,
+    "verified": false,
+    "request": null,
+    "message": "Você é filha ligada de 'x': outra coisa"
+  }
+]

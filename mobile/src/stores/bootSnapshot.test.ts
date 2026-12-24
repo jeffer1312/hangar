@@ -80,6 +80,13 @@ describe('bootSnapshot', () => {
     expect(loaded!.byServer.s1[0].status_line).toBeUndefined();
   });
 
+  test('o subagente continua subagente na abertura do app, para não piscar na lista', () => {
+    const storage = memoryStorage();
+    const sessions: SessionInfo[] = [{ name: 'sub', state: 'working', linked_by: 'pai', subagent: true, opened_as: 'rever' }];
+    saveBootSnapshot(storage, [ownServer('s1')], new Map<string, Slot>([['s1', { sessions, error: null }]]), NOW);
+    expect(loadBootSnapshot(storage, NOW)!.byServer.s1[0]).toMatchObject({ linked_by: 'pai', subagent: true, opened_as: 'rever' });
+  });
+
   test('limita quantidade por servidor mantendo as mais recentes por last_activity', () => {
     const storage = memoryStorage();
     const sessions: SessionInfo[] = Array.from({ length: MAX_SNAPSHOT_SESSIONS_PER_SERVER + 15 }, (_, i) => ({

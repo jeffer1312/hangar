@@ -3766,7 +3766,7 @@ impl Hangar {
             {
                 // A lista da máquina dona da sessão, não a do servidor ativo.
                 let (server, name) = key.rsplit_once("::").unwrap_or(("", key.as_str()));
-                let working = self.sessions_of(server).iter().any(|s| s.name == name && s.state == "working");
+                let working = self.session_named(server, name).is_some_and(|s| s.state == "working");
                 if browser.read(cx).session_working != working { browser.update(cx, |panel, cx| panel.set_session_working(working, cx)); }
             }
             let detached = self.is_local_browser_detached(&key, browser.entity_id());
@@ -3916,9 +3916,9 @@ impl Hangar {
     /// (escondido, como no `hangar-preview open` fora da tela) se ainda não existir. Devolve a chave.
     #[cfg(target_os = "linux")]
     fn open_for_cdp(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<String, (u16, String)> {
-        let listed = |sessions: &[SessionInfo]| sessions.iter().any(|s| s.name == name);
-        let active = (self.active_key(), self.api.as_ref().is_some_and(Api::is_loopback), listed(&self.sessions));
-        let others = self.remote.iter().map(|(key, list)| (key.clone(), list.api.as_ref().is_some_and(Api::is_loopback), listed(&list.sessions)));
+        let listed = |key: &str, sessions: &[SessionInfo]| sessions.iter().chain(self.linked.of(key)).any(|s| s.name == name);
+        let active = (self.active_key(), self.api.as_ref().is_some_and(Api::is_loopback), listed(&self.active_key(), &self.sessions));
+        let others = self.remote.iter().map(|(key, list)| (key.clone(), list.api.as_ref().is_some_and(Api::is_loopback), listed(key, &list.sessions)));
         let key = nav_route::cdp_owner(name, std::iter::once(active).chain(others).collect::<Vec<_>>())?;
         let browser = self.browser_for(key.clone(), window, cx);
         update_browser_in_window(&browser, window, cx, |panel, window, cx| if panel.starting.is_none() && panel.engine().is_none_or(|e| !e.alive()) {

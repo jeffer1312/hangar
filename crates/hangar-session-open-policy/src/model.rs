@@ -287,6 +287,9 @@ pub struct SessionOpenRequest {
     /// Liga a sessão nova à criadora: `true` exige (a falha vira `link_error`), `false` nunca liga, omitido liga onde cabe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<bool>,
+    /// Filha ligada que não aparece na lista de sessões enquanto a criadora vive: é vista de dentro da conversa dela.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub subagent: bool,
     /// A conta pedida (`config_dir`/`codex_account`) fica mesmo com 95% ou mais de uso.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force_account: bool,

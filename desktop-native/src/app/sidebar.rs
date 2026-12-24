@@ -970,9 +970,9 @@ impl Hangar {
         if !self.hidden_open() { self.toggle_group(HIDDEN_GROUP.into(), cx); }
     }
 
-    /// A sessão da linha, lida da lista viva da máquina dela.
+    /// A sessão da linha, lida da lista viva da máquina dela; o subagente, que não está em lista, também.
     pub(super) fn target_session(&self, target: &Target) -> Option<&SessionInfo> {
-        self.sessions_of(&target.server).iter().find(|s| s.name == target.name)
+        self.session_named(&target.server, &target.name)
     }
 
     /// A aberta, com a máquina dela.
@@ -997,6 +997,9 @@ impl Hangar {
     /// O clique na linha: abre e leva o foco ao compositor.
     pub(super) fn open_target(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_hover();
+        // Clique vindo de dentro da conversa ao lado: a aberta é a principal.
+        self.leave_tab_preview_event();
+        if self.selected_target().as_ref() != Some(target) && self.target_session(target).is_some_and(SessionInfo::is_subagent) { return self.open_subagent(target, window, cx); }
         if let Some(session) = self.select_target(target, window, cx) { self.focus_composer_for(&session, window, cx); }
     }
 
@@ -1109,6 +1112,7 @@ impl Hangar {
     /// Uma lista nova chegou (a ativa ou a de outra máquina): fechadas que saíram dela deixam de ser escondidas; renomeada
     /// aberta é reaberta pelo nome novo.
     pub(super) fn sidebar_sessions_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_coord_children();
         let alive = |this: &Self, t: &Target| this.target_session(t)
             .is_some_and(|s| !this.sidebar.dismissing.contains(t) || fallen(s));
         let deleting = std::mem::take(&mut self.sidebar.deleting);
@@ -1775,7 +1779,7 @@ impl Hangar {
         // Fechar a ponta de um par externo desfaz o par para o grupo inteiro: a confirmação diz.
         let body = std::iter::once(target.name.clone())
             .chain(self.anchored_owners(&target).iter().map(|dono| tr_shared("pair_undo_anchor_body", &[("dono", dono)]))).collect::<Vec<_>>().join("\n\n");
-        let kids: Vec<Target> = close_children_of(&[(target.server.as_str(), self.sessions_of(&target.server))], &target)
+        let kids: Vec<Target> = close_children_of(&[(target.server.as_str(), self.sessions_of(&target.server)), (target.server.as_str(), self.linked.of(&target.server))], &target)
             .into_iter().filter(|kid| !self.sidebar.deleting.contains(kid)).collect();
         if !kids.is_empty() { self.confirm_delete_with_children(target, kids, body, window, cx); return; }
         chrome::confirm_alert(window, cx, tr("sidebar_close_title"), body, tr("sidebar_close"), ButtonVariant::Danger,

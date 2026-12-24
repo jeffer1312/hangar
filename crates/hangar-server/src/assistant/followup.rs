@@ -324,6 +324,8 @@ pub(super) enum NotAsking {
     Gone,
     /// Sessão da bancada: um recado muda o que ela mede.
     Bench,
+    /// A pergunta dele é de quem o abriu, e ele não está em lista nenhuma do dono.
+    Subagent,
     /// Trabalha, tem fila, ou espera num formulário, menu ou permissão: um recado não responde.
     Busy,
 }
@@ -340,6 +342,7 @@ pub(super) async fn asking(st: &Arc<AppState>, target: &str) -> Result<String, N
 
 fn asked(row: &SessionRow) -> Result<String, NotAsking> {
     if row.bench_env.is_some() { return Err(NotAsking::Bench); }
+    if row.subagent { return Err(NotAsking::Subagent); }
     look(None, row).and_then(|(_, key)| key.strip_prefix("reply:").map(str::to_owned)).ok_or(NotAsking::Busy)
 }
 
@@ -621,6 +624,7 @@ mod tests {
         for busy in [json!({"last_reply_at": 11.0, "state": "working"}), json!({"state": "awaiting_input", "ask_form": {"interaction_id": "q1"}}), json!({"state": "awaiting_input"})] {
             assert_eq!(asked(&row(busy.clone())), Err(NotAsking::Busy), "{busy}");
         }
+        assert_eq!(asked(&row(json!({"last_reply_at": 11.0, "awaiting_reply": true, "linked_by": "mae", "subagent": true}))), Err(NotAsking::Subagent));
     }
 
     #[test]
