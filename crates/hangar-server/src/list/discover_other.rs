@@ -62,7 +62,9 @@ pub struct Discovered {
 /// multiplexador, guarda de colisão e as linhas dos sidecars Codex e Claude sem terminal.
 pub fn discover_rows(panes: &[Pane], procs: &dyn ProcessView, children: &ChildrenMap, resolver: &mut Resolver, dirs: &Dirs) -> Discovered {
     let projects = dirs.claude.join("projects");
-    let skip = |name: &str| has_codex_sidecar(name, dirs);
+    // O pane do OpenCode é um cliente a mais da conversa: a linha dele é a do sidecar.
+    let skip = |name: &str| has_codex_sidecar(name, dirs)
+        || crate::runtime::codex_sidecar::path(&crate::runtime::opencode_sidecar::dir(&dirs.home), name).exists();
     let mut rows = Vec::new();
     let mut sids = HashMap::new();
     let mut agent_pids = HashMap::new();
@@ -101,6 +103,7 @@ pub fn discover_rows(panes: &[Pane], procs: &dyn ProcessView, children: &Childre
     }
     rows.extend(codex_rows(dirs, &births, procs, problems));
     rows.extend(headless_rows(dirs, procs, problems));
+    rows.extend(opencode_rows(dirs, panes, problems));
     // Na troca para o terminal o sidecar sem terminal ainda existe por um instante: o pane vale.
     let panes: std::collections::HashSet<String> = rows.iter().map(|row| row.name.clone()).collect();
     rows.extend(antigravity_rows(dirs, procs, problems).into_iter().filter(|row| !panes.contains(&row.name)));
@@ -696,6 +699,29 @@ pub fn antigravity_rows(dirs: &Dirs, procs: &dyn ProcessView, problems: &mut Pro
     out
 }
 
+/// Uma linha por sessão do OpenCode: tudo vem do sidecar; o pane de mesmo nome só diz que o terminal está aberto.
+pub fn opencode_rows(dirs: &Dirs, panes: &[Pane], problems: &mut Problems) -> Vec<SessionRow> {
+    let mut out = Vec::new();
+    let found = sidecars(&crate::runtime::opencode_sidecar::dir(&dirs.home), "sidecar do OpenCode ilegível ou torto; sessão fora da lista", problems);
+    for (file, meta) in found.iter() {
+        let (Some(name), Some(conversation)) = (text(meta, "name"), text(meta, "conversation_id").filter(|id| hangar_opencode::client::valid_id("ses_", id))) else {
+            problems.note("list_opencode_sidecar_skipped", file, "sidecar do OpenCode sem nome ou conversa; sessão fora da lista");
+            continue;
+        };
+        let mut row = links::blank_row(&name);
+        row.lifecycle_id = links::session_life(text(meta, "key").as_deref(), None);
+        row.cwd = text(meta, "cwd");
+        row.jsonl = Some(crate::runtime::opencode_launch::mirror_path(&dirs.home, &conversation).to_string_lossy().into_owned());
+        row.provider = "opencode".to_owned();
+        row.headless = !panes.iter().any(|pane| pane.session == name);
+        row.model = text(meta, "model");
+        links::fill_location(&mut row, "opencode", dirs, problems);
+        links::fill_links(&mut row, dirs, problems);
+        out.push(row);
+    }
+    out
+}
+
 /// Uma linha por sessão Claude sem terminal: a identidade vem do sidecar.
 pub fn headless_rows(dirs: &Dirs, procs: &dyn ProcessView, problems: &mut Problems) -> Vec<SessionRow> {
     let mut out = Vec::new();
@@ -952,6 +978,20 @@ mod tests {
         Dirs { home: home.to_path_buf(), claude: home.join(".claude"), codex_home: home.join(".codex"),
             pi_sessions: home.join(".pi"), omp_config: home.join(".omp"), omp_agent: home.join(".omp/agent"),
             kimi_home: home.join(".kimi-code") }
+    }
+
+    #[test]
+    fn an_opencode_session_lives_in_its_file_and_the_pane_only_says_the_terminal_is_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        write(&home.join(".hangar/opencode-sessions/oc.json"), r#"{"name":"oc","key":"k1","cwd":"/w","conversation_id":"ses_a1","model":"p/m"}"#);
+        write(&home.join(".hangar/opencode-sessions/torta.json"), r#"{"name":"torta","cwd":"/w","conversation_id":"../x"}"#);
+        let rows = |panes: &[Pane]| opencode_rows(&dirs_at(&home), panes, &mut Problems::default());
+        let closed = rows(&[]);
+        assert_eq!(closed.iter().map(|row| (row.name.as_str(), row.headless)).collect::<Vec<_>>(), [("oc", true)]);
+        assert_eq!((closed[0].provider.as_str(), closed[0].model.as_deref()), ("opencode", Some("p/m")));
+        assert!(closed[0].jsonl.as_deref().is_some_and(|path| path.ends_with("ses_a1.jsonl")));
+        assert!(!rows(&[Pane { session: "oc".into(), ..Pane::default() }])[0].headless);
     }
 
     fn sleep_rows(sidecars: &[(&str, &str)]) -> Vec<SessionRow> {

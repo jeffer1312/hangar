@@ -640,7 +640,7 @@ fn machine_cards(machines: &[Machine], now: DateTime<Utc>) -> Machines {
 fn provider_name(key: &str) -> String {
     match key {
         "claude" => "Claude".into(), "codex" => "Codex".into(), "pi" => "Pi".into(), "kimi" => "Kimi".into(),
-        "omp" => "oh-my-pi".into(), "antigravity" => "Antigravity".into(), other => other.to_owned(),
+        "omp" => "oh-my-pi".into(), "antigravity" => "Antigravity".into(), "opencode" => "OpenCode".into(), other => other.to_owned(),
     }
 }
 

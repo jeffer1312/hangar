@@ -6,7 +6,7 @@ use crate::session_open::AgentProvider;
 
 /// O recorte do `AgentProvider` que o Rust escreve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider { Claude, Codex, Pi, Omp, Kimi, Antigravity }
+pub enum Provider { Claude, Codex, Pi, Omp, Kimi, Antigravity, OpenCode }
 
 impl Provider {
     /// Nome conhecido de um provedor; modo e rota são decididos pela tabela.
@@ -18,7 +18,7 @@ impl Provider {
 
 impl From<Provider> for AgentProvider {
     fn from(provider: Provider) -> Self {
-        match provider { Provider::Claude => AgentProvider::Claude, Provider::Codex => AgentProvider::Codex, Provider::Pi=>AgentProvider::Pi, Provider::Omp=>AgentProvider::Omp, Provider::Kimi=>AgentProvider::Kimi, Provider::Antigravity=>AgentProvider::Antigravity }
+        match provider { Provider::Claude => AgentProvider::Claude, Provider::Codex => AgentProvider::Codex, Provider::Pi=>AgentProvider::Pi, Provider::Omp=>AgentProvider::Omp, Provider::Kimi=>AgentProvider::Kimi, Provider::Antigravity=>AgentProvider::Antigravity, Provider::OpenCode=>AgentProvider::OpenCode }
     }
 }
 
@@ -33,6 +33,7 @@ impl TryFrom<AgentProvider> for Provider {
             AgentProvider::Omp=>Ok(Provider::Omp),
             AgentProvider::Kimi=>Ok(Provider::Kimi),
             AgentProvider::Antigravity=>Ok(Provider::Antigravity),
+            AgentProvider::OpenCode=>Ok(Provider::OpenCode),
         }
     }
 }
@@ -66,7 +67,7 @@ pub fn decide(route: WriteRoute, provider: Provider, terminal: bool) -> Owner {
     // Pi, omp e Kimi só existem com terminal.
     if !terminal && matches!(provider,Provider::Pi|Provider::Omp|Provider::Kimi) {return Owner::Refused;}
     match route {
-        WriteRoute::CodexControl | WriteRoute::CodexPermission if matches!(provider, Provider::Claude | Provider::Antigravity) => Owner::Refused,
+        WriteRoute::CodexControl | WriteRoute::CodexPermission if matches!(provider, Provider::Claude | Provider::Antigravity | Provider::OpenCode) => Owner::Refused,
         _ => Owner::Rust,
     }
 }
@@ -79,7 +80,7 @@ impl Provider {
 /// saúde anuncia, para o Python não guardar a mesma lista.
 pub fn owned_modes() -> Vec<(Provider, bool)> {
     let mut owned = Vec::new();
-    for provider in [Provider::Claude, Provider::Codex, Provider::Pi, Provider::Omp, Provider::Kimi, Provider::Antigravity] {
+    for provider in [Provider::Claude, Provider::Codex, Provider::Pi, Provider::Omp, Provider::Kimi, Provider::Antigravity, Provider::OpenCode] {
         for headless in [true, false] {
             if decide(WriteRoute::Input, provider, !headless) == Owner::Rust { owned.push((provider, headless)); }
         }
@@ -115,7 +116,7 @@ mod tests {
 
     #[test]
     fn without_a_terminal_every_route_is_rust_too() {
-        for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity] {
+        for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity, Provider::OpenCode] {
             for route in ALL { assert_eq!(decide(route, provider, false), Owner::Rust, "{provider:?} {route:?}"); }
         }
     }
@@ -132,7 +133,7 @@ mod tests {
 
     #[test]
     fn owned_modes_come_from_the_table() {
-        assert_eq!(owned_modes(), vec![(Provider::Claude, true), (Provider::Claude, false), (Provider::Codex, true), (Provider::Codex, false), (Provider::Pi,false), (Provider::Omp,false), (Provider::Kimi,false), (Provider::Antigravity, true), (Provider::Antigravity, false)]);
+        assert_eq!(owned_modes(), vec![(Provider::Claude, true), (Provider::Claude, false), (Provider::Codex, true), (Provider::Codex, false), (Provider::Pi,false), (Provider::Omp,false), (Provider::Kimi,false), (Provider::Antigravity, true), (Provider::Antigravity, false), (Provider::OpenCode, true), (Provider::OpenCode, false)]);
     }
 
     #[test]

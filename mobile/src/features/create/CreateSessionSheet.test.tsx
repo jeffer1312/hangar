@@ -1935,14 +1935,14 @@ describe('CreateSessionSheet Codex', () => {
     root.unmount();
   });
 
-  it('menu de modelo mostra os seis agentes como abas de logo e a aba escolhe o agente', async () => {
+  it('menu de modelo mostra os agentes como abas de logo e a aba escolhe o agente', async () => {
     calls.providers.mockResolvedValue({ claude: { disponivel: true, default: true }, omp: { disponivel: false, motivo: 'nao_encontrado' } });
     const { container, root } = await renderSheet(false, false);
     try {
       await openSettings(container);
       const tabs = container.querySelector('[role="radiogroup"][aria-label="native_create_provider_aria"]')!;
       expect([...tabs.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')))
-        .toEqual(['Claude', 'Codex', 'Pi', 'Kimi', 'OMP', 'Antigravity']);
+        .toEqual(['Claude', 'Codex', 'Pi', 'Kimi', 'OMP', 'Antigravity', 'OpenCode']);
       expect(button(tabs as HTMLElement, 'Claude')!.getAttribute('aria-checked')).toBe('true');
       expect(button(tabs as HTMLElement, 'OMP')!.disabled).toBe(true);
       expect(container.textContent).toContain('native_create_provider_missing:OMP');
@@ -2338,6 +2338,21 @@ describe('CreateSessionSheet Codex', () => {
       const body = calls.create.mock.calls[0][1];
       expect(body).toEqual(expect.objectContaining({ provider: 'antigravity', config_dir: null, permission_mode: 'manual' }));
       expect(body).not.toHaveProperty('headless');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('OpenCode abre com o modelo, o esforço dele e o modo padrão gravados, sem conta nem motor', async () => {
+    calls.providers.mockResolvedValue({ opencode: { disponivel: true, default: true } });
+    calls.defaults.mockResolvedValue({ model: 'openai/gpt-x', effort: 'high', permission: 'manual' });
+    calls.models.mockResolvedValue({ kind: 'opencode', reduced: false, default: null,
+      models: [{ id: 'openai/gpt-x', name: 'GPT X', efforts: ['low', 'high'] }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(calls.models).toHaveBeenLastCalledWith(server, 'opencode', null, null, null, expect.any(AbortSignal));
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toEqual(expect.objectContaining({ provider: 'opencode', model: 'openai/gpt-x', effort: 'high',
+        permission_mode: 'manual', config_dir: null, engine: null }));
     } finally { act(() => root.unmount()); }
   });
 
@@ -3239,14 +3254,14 @@ describe('CreateSessionSheet Codex', () => {
       } finally { act(() => root.unmount()); }
     });
 
-    it('o agente é escolhido no controle segmentado com os seis à vista e o motivo do apagado embaixo', async () => {
+    it('o agente é escolhido no controle segmentado com todos à vista e o motivo do apagado embaixo', async () => {
       calls.scan.mockResolvedValue({ entries: [folder] });
       calls.providers.mockResolvedValue({ claude: { disponivel: true, default: true }, antigravity: { disponivel: false, motivo: 'sem_permissao' } });
       const { container, root } = await renderForm();
       try {
         const track = container.querySelector<HTMLElement>('[role="radiogroup"][aria-label="native_create_provider_aria"]')!;
         expect([...track.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')))
-          .toEqual(['Claude', 'Codex', 'Pi', 'Kimi', 'OMP', 'Antigravity']);
+          .toEqual(['Claude', 'Codex', 'Pi', 'Kimi', 'OMP', 'Antigravity', 'OpenCode']);
         expect(button(track, 'Antigravity')!.disabled).toBe(true);
         expect(container.textContent).toContain('native_create_provider_execution_denied:Antigravity');
         await act(async () => button(track, 'Kimi')!.click());

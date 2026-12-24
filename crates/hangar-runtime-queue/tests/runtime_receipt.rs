@@ -366,3 +366,19 @@ fn absent_file_cursor_accepts_timestamp_within_clock_slack_and_rejects_older() {
         .expect("ocorrência dentro da folga de 2 s deve confirmar cursor de arquivo ausente");
     assert!(proof.validates(&cursor, &json!({"text": "mensagem recente"})));
 }
+
+/// Duas mensagens de texto igual: no OpenCode, quem confirma é o id que o Hangar deu a cada uma.
+#[test]
+fn an_opencode_message_is_confirmed_by_its_own_id_and_not_by_equal_text() {
+    use hangar_runtime_queue::opencode_message_id;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let mut index = ReceiptIndex::new("opencode", "ses_a1");
+    let cursor = index.capture(&path).unwrap();
+    let line = json!({"type":"user","uuid":opencode_message_id("q2"),"sessionId":"ses_a1","message":{"role":"user","content":"continue"}});
+    std::fs::write(&path, format!("{line}\n")).unwrap();
+    index.scan(&path).unwrap();
+    assert!(index.match_after(&path,&cursor,&json!({"id":"q1","text":"continue"}),&BTreeMap::new()).unwrap().is_none());
+    assert!(index.match_after(&path,&cursor,&json!({"id":"q2","text":"continue"}),&BTreeMap::new()).unwrap().is_some());
+}

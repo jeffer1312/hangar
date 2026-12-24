@@ -7,6 +7,7 @@ import TerminalDom, { type TerminalDomHandle } from './TerminalDom';
 import { TerminalMirror } from './TerminalMirror';
 import { openTerminalSocket } from './terminalSocket';
 import { useServers } from '../../stores/servers';
+import { useSessions } from '../../stores/sessions';
 import { Icon, type IconName } from '../../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
@@ -15,6 +16,9 @@ export function TerminalScreen({ serverId, name, focused, aviso }: {
   serverId: string; name: string; focused: boolean; aviso?: string;
 }) {
   const server = useServers(state => state.servers.find(item => item.id === serverId) ?? null);
+  // O espelho digita por teclas e texto entregues ao agente da sessão, e o do OpenCode não recebe pelo terminal: nele fica
+  // só o terminal real.
+  const hasMirror = useSessions(state => state.rows.find(row => row.serverId === serverId && row.name === name)?.provider !== 'opencode');
   const [appState, setAppState] = useState(AppState.currentState);
   const [mirror, setMirror] = useState(false);
   const { theme } = useUnistyles();
@@ -25,11 +29,11 @@ export function TerminalScreen({ serverId, name, focused, aviso }: {
   return <View style={styles.root}>
     {aviso ? <Text style={styles.notice}>{aviso}</Text> : null}
     {!server ? <Text accessibilityRole="alert" style={styles.error}>{m.servidor_nao_existe()}</Text> : <>
-      <Pressable accessibilityRole="button" accessibilityLabel={mirror ? m.mobile_terminal_real() : m.mobile_terminal_mirror()}
+      {hasMirror ? <Pressable accessibilityRole="button" accessibilityLabel={mirror ? m.mobile_terminal_real() : m.mobile_terminal_mirror()}
         style={styles.modeButton} onPress={() => setMirror(value => !value)}>
         <Icon name={mirror ? 'Terminal' : 'ScanText'} color={theme.tokens.text.primary} />
         <Text style={styles.label}>{mirror ? m.mobile_terminal_real() : m.mobile_terminal_mirror()}</Text>
-      </Pressable>
+      </Pressable> : null}
       <RealTerminal key={`${serverId}:${server.baseUrl}:${server.token}:${name}`} server={server} name={name}
         active={!mirror && focused && appState === 'active'} />
       {mirror && focused && appState === 'active'

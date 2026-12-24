@@ -7,11 +7,12 @@
 // veio do backend.
 import type { ChatEvent } from './types';
 import { donoDaLinha } from './covers';
+import { directChat } from './sessionOptions';
 
 /** Bolha da fila durável que ainda espera a vez: é a que vai atenuada e conta no chip "na fila". */
 export function waitsInQueue(e: ChatEvent, provider?: string | null, headless = false): boolean {
-  // Codex e Claude sem terminal: a fila é do processo, entregue não conta mais como espera.
-  const filaDoProcesso = provider === 'codex' || headless;
+  // Codex, OpenCode e Claude sem terminal: a fila é do processo, entregue não conta mais como espera.
+  const filaDoProcesso = provider === 'codex' || directChat(provider, headless);
   return e.kind === 'user_msg' && e.id.startsWith('queued-') && !e.desistiu && !e.queued_consumed
     && !e.queued_confirmed && !inConversation(e) && (!filaDoProcesso || !e.queued_delivered);
 }

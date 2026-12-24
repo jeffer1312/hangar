@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 hangar-antigravity.workspace = true
 hangar-core.workspace = true
+hangar-opencode.workspace = true
 hangar-session-open-policy.workspace = true
 hangar-workspace = { path = "../hangar-workspace" }
 regex.workspace = true

@@ -393,8 +393,8 @@ impl Classifier {
             {
                 row.status_line = Some(line.to_owned());
             }
-            // Antigravity sem terminal: o estado é a vista do ator, sem marcador de hook nem pane.
-            if row.provider == "antigravity" && row.headless {
+            // OpenCode, e Antigravity sem terminal: o estado é a vista do ator, sem marcador de hook nem pane.
+            if row.provider == "opencode" || row.provider == "antigravity" && row.headless {
                 row.asleep = false;
                 row.last_activity = mtime(&row.name, row.jsonl.as_deref());
                 headless_state(row, facts.headless, None);

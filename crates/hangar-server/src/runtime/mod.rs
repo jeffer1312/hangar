@@ -17,6 +17,10 @@ pub mod codex_relaunch;
 pub mod antigravity;
 pub mod antigravity_launch;
 pub mod antigravity_sidecar;
+pub mod opencode;
+pub mod opencode_launch;
+pub mod opencode_link;
+pub mod opencode_sidecar;
 pub mod bench_isolation;
 pub mod queue {
     use std::{collections::HashMap, io, path::Path, sync::{Arc, LazyLock, Mutex, Once, Weak}};

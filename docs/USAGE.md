@@ -19,7 +19,7 @@ como PWA e operar o chat. Site: [hangar.dev.br](https://hangar.dev.br). Pra arqu
 
 - `tmux`, Python 3.14 + [`uv`](https://docs.astral.sh/uv/), Node 20+ (o instalador põe o que
   faltar).
-- Pelo menos um agente de código: Claude Code (o padrão), Codex, Pi, omp, Kimi Code ou Antigravity CLI.
+- Pelo menos um agente de código: Claude Code (o padrão), Codex, Pi, omp, Kimi Code, Antigravity CLI ou OpenCode 2.
 - Celular na **mesma rede** do PC (Wi-Fi), **ou** na mesma conta do **Hangar Connect** (de
   qualquer rede), **ou** ambos no **mesmo tailnet** (Tailscale).
 
@@ -784,6 +784,20 @@ abra o link, entre com a conta Google e cole o código (ou o endereço) que a p�
 mostrar. Na primeira sessão, o `agy` mostra os Termos do Google no terminal, e quem aceita é você.
 
 O Hangar não lê o login do Google, não consulta cota e não troca de conta sozinho.
+
+### OpenCode
+
+Com o OpenCode 2 instalado (`opencode --version`), escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o
+modelo e o esforço. Sem modelo, vale o padrão do próprio OpenCode. O Hangar não instala nem atualiza o OpenCode, e a
+versão 1 não serve. Os provedores e as chaves continuam os que você configurou nele.
+
+A conversa abre no chat, com as ferramentas, os pedidos de permissão e as perguntas em cartão. Abra **com terminal** para
+ter também a tela do OpenCode; abrir ou fechar o terminal depois não interrompe a conversa, e o que você digita num lado
+aparece no outro. **Permitir sempre** vale para o projeto inteiro no OpenCode, não só para aquela conversa.
+
+Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher, valem as regras do próprio OpenCode.
+Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
+começar do zero, abra outra sessão. Custo, cota e troca de agente ou de máquina ainda não valem para o OpenCode.
 
 ### Continuar uma sessão Claude no Codex (em validação)
 

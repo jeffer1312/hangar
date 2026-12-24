@@ -1,5 +1,5 @@
 // crates/hangar-server/src/search/agents.rs
-//! Conversas de Codex, Pi, omp, Kimi e Antigravity no índice. A descoberta é a do Arquivo (`archive_list`) e as
+//! Conversas de Codex, Pi, omp, Kimi, Antigravity e OpenCode no índice. A descoberta é a do Arquivo (`archive_list`) e as
 //! linhas passam pelo parser do histórico dele, então o trecho abre no ponto. A conversa entra na
 //! pasta do Claude do cwd dela, como no Arquivo; sem cwd, fica fora (o Arquivo também não a lista).
 
@@ -78,7 +78,7 @@ fn under_dir(path: &Path, root: &Path) -> bool {
     path.starts_with(root) || crate::list::links::resolve_lenient(path).starts_with(crate::list::links::resolve_lenient(root))
 }
 
-/// Resolve um único caminho modificado de Codex, Pi, omp, Kimi ou Antigravity sem varrer o disco inteiro.
+/// Resolve um único caminho modificado de Codex, Pi, omp, Kimi, Antigravity ou OpenCode sem varrer o disco inteiro.
 /// `Ok(None)` = arquivo fora do padrão ou sem cwd; `Err` = erro de I/O (inclui `NotFound`).
 pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::archive_list::KnownCwd) -> std::io::Result<Option<(String, Found)>> {
     use crate::session_open::{AgentProvider, archive};
@@ -109,6 +109,16 @@ pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::
                 })));
             }
         }
+    }
+
+    // OpenCode: `~/.hangar/opencode-transcripts/<ses_…>.jsonl`
+    if hangar_opencode::client::valid_id("ses_", stem) && path.parent().is_some_and(|dir| same_dir(dir, &hangar_opencode::mirror::dir(&env.home))) {
+        let cwd = known(path).unwrap_or_else(|| crate::archive_list::opencode_cwd(path));
+        let Some(project) = crate::archive_list::project_of(cwd.as_deref()) else { return Ok(None) };
+        return Ok(Some((path.to_string_lossy().into_owned(), Found {
+            project, sid: stem.to_owned(), stat: Stat::of(&md), provider: "opencode", config_dir: None,
+            account: String::new(), codex_account: None, cwd, transfer: None,
+        })));
     }
 
     // Codex: `rollout-*.jsonl` sob `sessions/` ou `archived_sessions/` de uma conta Codex.
@@ -222,7 +232,7 @@ fn metadata(provider: &'static str, path: &Path, unread: &mut Vec<Unread>) -> Op
 }
 
 /// As pastas a vigiar: a raiz do Pi, a do omp, a casa do Kimi, `sessions`/`archived_sessions` de
-/// cada conta Codex e o `brain` de cada conta do Antigravity.
+/// cada conta Codex, o `brain` de cada conta do Antigravity e os espelhos do OpenCode.
 pub(super) fn roots(env: &AccountEnvironment) -> Vec<PathBuf> {
     use crate::session_open::{AgentProvider, archive};
     let w = archive::Where { home: &env.home, env: &env.base, server_projects: std::path::Path::new(""), config_dirs: &[], live: &[] };
@@ -233,6 +243,8 @@ pub(super) fn roots(env: &AccountEnvironment) -> Vec<PathBuf> {
         out.extend(accounts.iter().flat_map(|a| [a.home.join("sessions"), a.home.join("archived_sessions")]));
     }
     out.extend(hangar_antigravity::paths::known_accounts(&env.home).iter().map(|a| a.brain_dir(&env.home)));
+    // Só existe depois da primeira conversa; vigiar a pasta do Hangar no lugar dela acordaria o índice à toa.
+    out.extend(Some(hangar_opencode::mirror::dir(&env.home)).filter(|dir| dir.is_dir()));
     out
 }
 

@@ -28,7 +28,7 @@ pub async fn facts(State(state): State<Arc<AppState>>, ConnectInfo(peer): Connec
 }
 
 /// Os agentes que a máquina pode ter, pelo nome do provider e do programa que o prova instalado.
-pub const AGENTS: [(&str, &str); 6] = [("claude", "claude"), ("codex", "codex"), ("antigravity", "agy"), ("pi", "pi"), ("omp", "omp"), ("kimi", "kimi")];
+pub const AGENTS: [(&str, &str); 7] = [("claude", "claude"), ("codex", "codex"), ("antigravity", "agy"), ("pi", "pi"), ("omp", "omp"), ("kimi", "kimi"), ("opencode", "opencode")];
 
 /// Os nomes de `AGENTS` cujo programa esta máquina tem. Lê o disco.
 pub(crate) fn installed_agents(env: &crate::accounts::environment::AccountEnvironment) -> Vec<&'static str> {

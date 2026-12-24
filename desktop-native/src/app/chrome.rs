@@ -781,6 +781,7 @@ pub fn provider_logo(provider: &str, size: f32, color: Hsla) -> Option<Svg> {
     let path = match provider {
         "claude" => "providers/claude.svg", "codex" => "providers/codex.svg", "kimi" => "providers/kimi.svg",
         "pi" => "providers/pi.svg", "omp" => "providers/omp.svg", "antigravity" => "providers/antigravity.svg",
+        "opencode" => "providers/opencode.svg",
         _ => return None,
     };
     Some(svg().path(path).size(px(size)).flex_shrink_0().text_color(color))
