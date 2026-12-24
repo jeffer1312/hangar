@@ -903,7 +903,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   da renovação dividida deixa duas renovações do mesmo login correrem juntas (relatório `szuy5pse`,
   11/12/2026: as duas contas da máquina perderam o login no mesmo dia).
 - **Antes de matar um Claude, o Hangar espera a trava de renovação do token sumir**
-  (`accounts/refresh_guard.rs`: `settle` olha `.oauth_refresh.lock` em toda pasta `.claude*` da home e no
+  (`hangar-claude-p/src/refresh_guard.rs`: `settle` olha `.oauth_refresh.lock` em toda pasta `.claude*` da home e no
   `CLAUDE_CONFIG_DIR` do servidor, ignora trava de dono morto e para em 10 s). Vale para cano, pane,
   janela de renovação e auxiliar; auxiliar cancelado ou no prazo usa `SettlingChild` ou o `finish` dela, nunca
   `terminate`/`start_kill` síncrono no `Drop`. Matar no meio da renovação apaga o login da conta. A varredura de órfãos da subida também espera.
