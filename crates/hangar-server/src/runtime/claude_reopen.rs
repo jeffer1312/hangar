@@ -793,15 +793,7 @@ impl RuntimeRegistry {
                 .await
                 .map_err(|_| refused("session_spec_read", "a leitura do registro da sessão foi interrompida"));
             match read {
-                Ok(Ok(Some(mut spec))) if spec.provider.name() == provider => {
-                    if provider == "opencode" {
-                        spec.surface = match self.opencode_pane_open(name).await {
-                            Ok(open) => if open { Surface::Terminal } else { Surface::Headless },
-                            Err(error) => return Some(Err(error)),
-                        };
-                    }
-                    return Some(Ok(spec));
-                }
+                Ok(Ok(Some(spec))) if spec.provider.name() == provider => return Some(Ok(spec)),
                 Ok(Ok(Some(_))) => {
                     return Some(Err(refused(
                         "session_spec_provider_mismatch",
@@ -1508,9 +1500,9 @@ impl RuntimeRegistry {
                 self.stop_other_for_switch(name).await.map_err(Stop::Alive)?;
                 stop_tree(lives).await.map_err(Stop::Alive)?;
             },
-            Life::OpenCode { meta, .. } => {
+            Life::OpenCode { .. } => {
                 // Sem a confirmação do serviço o turno seguiria rodando sem dono: até aqui nada fechou.
-                super::opencode_link::interrupt_all(&self.opencode_hub(), meta["conversation_id"].as_str().unwrap_or_default()).await.map_err(before)?;
+                super::opencode_link::interrupt_all(&self.opencode_hub(), &current.sid).await.map_err(before)?;
                 self.leave_opencode(name, &key).await.map_err(Stop::Alive)?;
             },
             Life::Codex { meta, headless, root, pids, .. } => {

@@ -683,7 +683,7 @@ impl RuntimeRegistry {
         store.write_runtime(&id, &private)?;
         store.save(&record)?;
 
-        let outcome = async {
+        let outcome: Result<Value, TransferError> = async {
             self.stop_claude(name, &current, Surface::Terminal)
                 .await
                 .map_err(|_| error("session_transfer_source_not_stopped"))?;
@@ -728,21 +728,7 @@ impl RuntimeRegistry {
             crate::session_open::record::write(&env.home, &next)
                 .map_err(|_| error("session_transfer_publish_failed"))?;
 
-            let mut sidecar = json!({
-                "name": name,
-                "provider": "opencode",
-                "headless": true,
-                "key": next.key,
-                "cwd": next.cwd,
-                "conversation_id": conversation,
-                "model": next.model,
-                "effort": next.effort,
-                "permission_mode": mode.name(),
-                "jev": next.jev,
-                "created": crate::accounts::quotas::now(),
-            });
-            crate::session_open::open::worktree_origin(&next, &mut sidecar);
-            self.enter_opencode(name, &sidecar, surface == Surface::Terminal)
+            self.enter_opencode(name, &crate::session_open::opencode::sidecar(&next), surface == Surface::Terminal)
                 .await
                 .map_err(destination_error)?;
 
@@ -868,10 +854,15 @@ impl RuntimeRegistry {
                     .map_err(transfer_error)?;
                 self.clear_other_state(&record.name, &spec.key).await;
             }
-            "opencode" => self
-                .leave_opencode(&record.name, &spec.key)
-                .await
-                .map_err(transfer_error)?,
+            "opencode" => {
+                // O turno roda no serviço, não no pane: sem pará-lo, ele seguiria na pasta em que a origem reabre.
+                let meta = self.opencode_meta(&record.name).await.map_err(transfer_error)?
+                    .filter(|meta| meta["key"].as_str() == Some(spec.key.as_str()));
+                if let Some(conversation) = meta.as_ref().and_then(|meta| meta["conversation_id"].as_str()) {
+                    crate::runtime::opencode_link::interrupt_all(&self.opencode_hub(), conversation).await.map_err(transfer_error)?;
+                }
+                self.leave_opencode(&record.name, &spec.key).await.map_err(transfer_error)?;
+            }
             _ => {}
         }
         Ok(())
@@ -895,7 +886,13 @@ impl RuntimeRegistry {
         crate::session_open::record::write(&self.codex_environment().home, spec)
             .map_err(|_| error("session_transfer_restore_failed"))?;
         // O terminal é só mais um cliente: sem ele, ou com o serviço fora do ar, a conversa volta no chat.
-        let terminal = spec.surface == Surface::Terminal && !self.opencode_pane_open(&record.name).await.map_err(failed)?;
+        let terminal = spec.surface == Surface::Terminal && match self.opencode_pane_open(&record.name).await {
+            Ok(open) => !open,
+            Err(cause) => {
+                tracing::warn!(session = %record.name, code = %cause.code, "a sessão do OpenCode volta sem o terminal");
+                false
+            }
+        };
         if let Err(cause) = self.enter_opencode(&record.name, &private["original"], terminal).await {
             if self.opencode_session(&record.name).await.is_none() {
                 return Err(failed(cause));

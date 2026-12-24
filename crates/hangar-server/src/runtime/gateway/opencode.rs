@@ -165,7 +165,7 @@ impl RuntimeRegistry {
     pub(crate) async fn leave_opencode(&self,name:&str,key:&str) -> Result<(),RuntimeError> {
         if self.opencode_meta(name).await?.is_none_or(|meta|meta["key"] != key) { return Ok(()); }
         if let Some((_,generation,_)) = self.opencode_session(name).await.filter(|(open,..)|open == key) { self.close(key,generation).await?; }
-        if self.opencode_pane_open(name).await? && let Some(mux) = self.opencode_mux() && mux.kill_session(name).await != Some(true) {
+        if let Some(mux) = self.opencode_mux() && mux.kill_session(name).await != Some(true) {
             return Err(RuntimeError::new("session_kill_unconfirmed","o terminal do OpenCode não fechou"));
         }
         let (dir,owned) = (self.opencode_dirs().0,name.to_owned());

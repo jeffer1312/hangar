@@ -28,6 +28,7 @@ export function SessionAccountCard({ label, context, credential, path, pct, full
   const loginReason = credential ? motivoLoginIndisponivel(credential) : null;
   const loginNote = unconfirmed ? m.mobile_account_login_unknown() : '';
   const quotaNote = pct == null ? m.conta_cota_sem_leitura() : full ? m.conta_cota_cheia({ pct }) : m.conta_cota_uso({ pct });
+  const showQuotaNote = !windows.length && !noQuota;
   const windowDetails = windows.map(window => {
     const reset = resetsIn(window.reset_ts);
     const date = window.reset_ts && Number.isFinite(window.reset_ts) ? new Date(window.reset_ts * 1000) : null;
@@ -36,7 +37,7 @@ export function SessionAccountCard({ label, context, credential, path, pct, full
   });
   const spoken = [email, folder, plan, exhausted ? m.mobile_account_exhausted() : '', noLogin ? m.conta_sem_login_rotulo() : '', loginNote,
     ...windowDetails.map(w => `${w.rotulo} ${Math.round(w.pct)}%, ${w.resetLabel}`),
-    !windows.length && !noQuota ? quotaNote : '', reason, loginReason].filter(Boolean).join(', ');
+    showQuotaNote ? quotaNote : '', reason, loginReason].filter(Boolean).join(', ');
   const body = <>
     {current ? <View style={styles.badge}><Icon name="CircleCheck" size={14} color={theme.tokens.accent.base} />
       <Text style={styles.current}>{m.mobile_account_current()}</Text></View> : null}
@@ -70,8 +71,8 @@ export function SessionAccountCard({ label, context, credential, path, pct, full
         <Text style={styles.reset}>{window.resetLabel}</Text>
       </View>;
     })}
-    {!windows.length && !noQuota ? <Text style={styles.detail}>{quotaNote}</Text> : null}
-    {!windows.length && !noQuota && (!quota || quota.estado === 'lida') ? <Text style={styles.reset}>{m.mobile_account_windows_unknown()}</Text> : null}
+    {showQuotaNote ? <Text style={styles.detail}>{quotaNote}</Text> : null}
+    {showQuotaNote && (!quota || quota.estado === 'lida') ? <Text style={styles.reset}>{m.mobile_account_windows_unknown()}</Text> : null}
     {quota?.estado === 'expirada' || quota?.estado === 'sem_credencial' ? <Text style={styles.warning}>{m.native_accounts_quota_sign_in()}</Text> : null}
     {reason ? <Text style={styles.warning}>{reason}</Text> : null}
     {loginReason ? <Text style={styles.warning}>{loginReason}</Text> : null}

@@ -230,11 +230,11 @@ impl ServerSource {
 
 impl ServerSource {
     /// Parada aqui e não reaberta: a linha caída com Reabrir, como a que o systemd derruba. Sem terminal, o
-    /// sidecar ficou e o próximo envio a sobe.
+    /// sidecar ficou e o próximo envio a sobe; o do OpenCode sai na parada.
     fn fallen(&self, rec: &Outgoing) {
         let Some(parked) = rec.parked.as_ref() else { return };
         let spec = &parked.spec;
-        if spec.surface != Surface::Terminal { return; }
+        if spec.surface != Surface::Terminal && spec.provider != crate::session_open::AgentProvider::OpenCode { return; }
         let fallen = crate::session_open::fallen::Fallen { key: spec.key.clone(), provider: spec.provider, conversation: parked.conversation.clone(),
             permission_mode: spec.permission_mode.map(|m| m.name().to_owned()), cwd: Some(spec.cwd.clone()), died_at: now(),
             cause: "machine_move".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: parked.transcript.clone(), guest: None };

@@ -1773,6 +1773,10 @@ saiu do código do OpenCode 2.0.18 e 2.6.7; nenhuma das duas versões foi exerci
   mudança de máquina.
 - **Parar é interromper a conversa e os subagentes e soltar o vínculo.** A conversa continua no OpenCode. O
   sidecar sai só se ainda for da mesma chave; com ele no lugar, abrir de novo com o mesmo nome era recusado.
+- **Desfazer também interrompe.** O turno roda no serviço, não no pane: fechar só o ator e o terminal deixaria a conversa
+  que acabou de nascer mexendo na mesma pasta em que a origem reabre.
+- **Mudança de máquina que falha não perde a sessão.** Sem o sidecar, a do OpenCode que não reabre vira linha caída com
+  Reabrir mesmo sem terminal, e a que reabre fica com o grupo. Conversa ainda sem mensagem é recusada antes da parada.
 - **O catálogo só é lido com a aba ou o cartão dele aberto**, porque a leitura sobe o serviço. Quem diz se o OpenCode está
   instalado é `/api/providers`, que não o sobe.
 - **Troca por limite fica de fora.** Ela escolhe por cota da conta, e o OpenCode não tem nenhuma das duas.

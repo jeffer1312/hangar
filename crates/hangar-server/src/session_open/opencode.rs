@@ -2,16 +2,25 @@
 //! fechar o pane não mexe na conversa nem no ator.
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::open::OpenHost;
 use super::terminal::{self, PaneSpec, Presence};
-use super::{AgentProvider, server::ServerHost};
+use super::{AgentProvider, PermissionMode, SessionSpec, server::ServerHost};
 use crate::accounts::environment::AccountEnvironment;
 use crate::routes::AppState;
 use crate::runtime::gateway::RuntimeRegistry;
 use crate::runtime::protocol::RuntimeError;
 use crate::state::capture::{MuxProcess, TIMEOUT};
+
+/// O arquivo da sessão. `headless`: o ator nunca depende de pane; o terminal é um cliente à parte.
+pub(crate) fn sidecar(spec: &SessionSpec) -> Value {
+    let mut meta = json!({"name": spec.name, "provider": "opencode", "headless": true, "key": spec.key, "cwd": spec.cwd, "conversation_id": spec.conversation,
+        "model": spec.model, "effort": spec.effort, "permission_mode": spec.permission_mode.map(PermissionMode::name), "jev": spec.jev,
+        "created": crate::accounts::quotas::now()});
+    super::open::worktree_origin(spec, &mut meta);
+    meta
+}
 
 pub(crate) fn pane(env: &AccountEnvironment, name: &str, meta: &Value) -> Result<PaneSpec, RuntimeError> {
     let text = |field: &str| meta[field].as_str().filter(|value| !value.is_empty()).map(str::to_owned)

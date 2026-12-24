@@ -728,7 +728,7 @@ async fn launch(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<V
     let mut diary = Diary::new(crate::mods::state::random_hex(8), &spec.name, spec.provider.name());
     let result = match (spec.surface, codex_home) {
         _ if spec.provider == AgentProvider::OpenCode =>
-            opencode_life(host, spec, initial_prompt, &mut diary, remember_provider, resume).await.map(|(jsonl, w)| (Some(jsonl), w, None)),
+            opencode_life(host, spec, initial_prompt, &mut diary, remember_provider, resume, restore).await.map(|(jsonl, w)| (Some(jsonl), w, None)),
         (Surface::Terminal, _) => terminal_life(host, spec, read_only.as_deref(), initial_prompt, &mut diary, remember_provider, runtime, codex_home, resume, fork, restore, orphan).await,
         (Surface::Headless, Some(home)) =>
             codex_headless_life(host, spec, home, initial_prompt, &mut diary, remember_provider, resume).await.map(|w| (None, w, None)),
@@ -1147,7 +1147,7 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
 /// O OpenCode, com ou sem terminal: o sidecar (`opencode-sessions/`), o registro e a primeira mensagem na fila durável.
 /// A conversa nasce com o id escolhido aqui, quando o ator se liga ao serviço; o terminal abre depois dela.
 async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prompt: Option<&str>, diary: &mut Diary,
-                       remember_provider: bool, resume: Option<&str>) -> Result<(String, Vec<String>), OpenError> {
+                       remember_provider: bool, resume: Option<&str>, restore: bool) -> Result<(String, Vec<String>), OpenError> {
     diary.step("validar");
     if crate::mcp::identity::sidecar_exists(host.home(), &spec.name) {
         diary.refused("aviso", "nome_ja_em_uso", None, None);
@@ -1158,26 +1158,22 @@ async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prom
     }
     name_still_free(host, spec, diary).await?;
     host.opencode_check().await?;
-    let mut warnings = host.leave_old_group(&spec.name).await?;
+    let mut warnings = if restore { Vec::new() } else { host.leave_old_group(&spec.name).await? };
     let conversation = resume.map_or_else(crate::runtime::opencode_launch::new_conversation, str::to_owned);
     spec.conversation = Some(conversation.clone());
     diary.step("gravar_sidecar");
-    host.release_name(&spec.name).await?;
+    if !restore { host.release_name(&spec.name).await?; }
     enqueue_first_prompt(host, spec, initial_prompt, diary).await?;
-    let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    // `headless`: o ator nunca depende de pane; o terminal é um cliente à parte.
-    let mut meta = json!({"name": spec.name, "provider": "opencode", "headless": true, "key": spec.key, "cwd": spec.cwd, "conversation_id": conversation,
-        "model": spec.model, "effort": spec.effort, "permission_mode": spec.permission_mode.map(PermissionMode::name), "jev": spec.jev, "created": created});
+    let mut meta = super::opencode::sidecar(spec);
     // A conversa que já existe tem modelo e agente dela: o escolhido agora precisa ser trocado nela.
     if resume.is_some() && (spec.model.is_some() || spec.permission_mode.is_some()) { meta["apply_choices"] = json!(true); }
-    worktree_origin(spec, &mut meta);
     let meta = meta.as_object().cloned().unwrap_or_default();
     if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &crate::runtime::opencode_sidecar::dir(host.home()), &meta) {
         forget_first_prompt(host, spec, initial_prompt).await;
         return Err(error);
     }
     let jsonl = crate::runtime::opencode_launch::mirror_path(host.home(), &conversation).to_string_lossy().into_owned();
-    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: Some(jsonl.clone()), conversation: Some(conversation), remember_provider, codex_terminal: None, restored: false, first_message: false };
+    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: Some(jsonl.clone()), conversation: Some(conversation), remember_provider, codex_terminal: None, restored: restore, first_message: false };
     warnings.extend(announce(host, spec, diary, &born, "sidecar_gravado").await);
     if spec.surface == Surface::Terminal {
         diary.step("criar_terminal");

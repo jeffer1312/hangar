@@ -566,7 +566,8 @@ fn restore_conversation(home: &Path, entry: &Entry) -> Option<String> {
 /// (grupo, fila e par do nome ficam).
 pub fn resolved_for(home: &Path, server_projects: &Path, key: &str, entry: &Entry) -> Result<super::Resolved, String> {
     let mut spec = spec_for_restore(home, key, entry)?;
-    if spec.surface != Surface::Terminal { return Err("restore_no_spec".into()); }
+    // A do OpenCode só chega aqui quando a mudança de máquina a parou: volta também sem terminal.
+    if spec.surface != Surface::Terminal && spec.provider != AgentProvider::OpenCode { return Err("restore_no_spec".into()); }
     spec.name = entry.name.clone();
     let conversation = restore_conversation(home, entry).ok_or("restore_no_conversation")?;
     if spec.provider == AgentProvider::Claude && !super::claude::transcript(&spec, &conversation, server_projects).is_file() {
@@ -1079,7 +1080,8 @@ pub(crate) async fn restore_one(host: &super::server::ServerHost, st: &crate::ro
         Err(code) => Err(code),
     };
     // Restaurada é o agente de pé: o `new-session` volta antes de o shell soltar o comando.
-    if result.is_ok() && entry.provider != AgentProvider::Codex {
+    // A conversa do OpenCode não mora no pane.
+    if result.is_ok() && !matches!(entry.provider, AgentProvider::Codex | AgentProvider::OpenCode) {
         match agent_up(program, &entry.name, AGENT_WAIT).await {
             Some(true) => {}
             Some(false) => { agent_problem(st, &entry.name, true); result = Err(AGENT_MISSING.into()); }
@@ -1399,6 +1401,22 @@ mod tests {
             name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
             auto_continue_off: false, scheduled_task: None, bench_env: None, bench_isolation: None };
         super::super::record::write(home, &spec).unwrap();
+    }
+
+    /// A mudança de máquina que falhou deixa a do OpenCode sem sidecar: a linha caída a reabre também sem terminal.
+    #[test]
+    fn only_an_opencode_session_comes_back_without_a_terminal() {
+        let home = tempfile::tempdir().unwrap();
+        let resolve = |provider: AgentProvider, key: &str| {
+            recorded(home.path(), key, provider, super::super::PermissionMode::Manual);
+            let mut spec = super::super::record::read(home.path(), key).unwrap().unwrap();
+            spec.surface = Surface::Headless;
+            super::super::record::write(home.path(), &spec).unwrap();
+            resolved_for(home.path(), home.path(), key, &Entry { provider, ..entry("s1", Some("ses_a1")) })
+        };
+        let back = resolve(AgentProvider::OpenCode, &"a".repeat(32)).unwrap();
+        assert_eq!((back.resume.as_deref(), back.restore), (Some("ses_a1"), true));
+        assert_eq!(resolve(AgentProvider::Pi, &"b".repeat(32)).err().as_deref(), Some("restore_no_spec"));
     }
 
     /// Servidor da fotografia vivo: nunca outro por cima. Sem servidor no socket, ele recria o socket; com

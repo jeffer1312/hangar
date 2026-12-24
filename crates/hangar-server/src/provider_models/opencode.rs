@@ -117,8 +117,12 @@ fn offered(models: &[Value], model: Option<&str>, effort: Option<&str>) -> Resul
 }
 
 /// O modelo e o esforço existem na pasta: a conversa nova com outro só falharia na primeira mensagem.
-pub(crate) async fn offers(client: &hangar_opencode::client::Client, directory: &str, model: &str, effort: Option<&str>) -> Result<bool, ModelError> {
-    Ok(offered(&models(client, directory).await?, Some(model), effort).is_ok())
+pub(crate) async fn offers(client: &hangar_opencode::client::Client, directory: &str, model: &str, effort: Option<&str>) -> Result<bool, hangar_opencode::client::CallError> {
+    let path = format!("/api/model?{}", hangar_opencode::client::directory_query(directory));
+    let has = |answer: &Value, effort: Option<&str>| offered(&public(answer, &Value::Null), Some(model), effort).is_ok();
+    // Numa pasta ainda não lida os provedores chegam aos poucos: faltar na primeira resposta não é recusa.
+    let answer = settled(client, &path, |answer| has(answer, None)).await?;
+    Ok(has(&answer, effort))
 }
 
 /// Troca o modelo, o esforço ou os dois. Só modelo: o esforço volta ao padrão dele.
