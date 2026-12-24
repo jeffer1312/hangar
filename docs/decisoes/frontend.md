@@ -2678,6 +2678,10 @@ Decisão:
 - **Conta que não recebe.** Fica de fora a cheia, a que falhou na leitura e a adicional do Antigravity, que a troca recusa. No Kimi, a
   conta é o provedor do `config.toml`, e não o começo do alias: `/api/agent-models` mandava o segundo, e a troca não achava a conta.
 - **OpenCode na barra.** Só aparece quando `/api/agent-models` diz que a máquina o tem, e recebe a conversa por `opencode:default`.
+- **O pé da conversa nova é curto.** A primeira versão publicada fugiu da proposta aprovada: provedor do Claude e motivo de cada agente
+  ausente em cima da lista, raciocínio em duas linhas, duas caixas de padrão e "Mais opções" em linha própria. Sobravam menos de duas
+  linhas de modelo. Provedores do Claude têm aba própria; o motivo só aparece na aba do agente ausente; o raciocínio traz só os níveis,
+  e o toque no marcado volta ao padrão; "Em todas as minhas máquinas" fica em "Mais opções", mas a falha dela aparece no pé.
   Essa rota é a mesma do `@` e lê o catálogo dele ao abrir o seletor, porque a busca e os favoritos juntam todos os agentes; no
   computador a leitura espera a aba do OpenCode.
 - **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.

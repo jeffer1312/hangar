@@ -211,8 +211,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const pendingAgent = handoff.pending ? providerName(handoff.pending.agent as Provider) : '';
   const footer = handoff.pending ? <>
       <EffortSection model={handoff.pending.label} effort={{ hidden: !handoff.levels.length, applying: handoff.busy,
-        items: [{ id: '', label: m.criar_padrao(), selected: !handoff.effort }, ...handoff.levels.map((level) => ({ label: level, selected: level === handoff.effort }))],
-        select: async (level) => handoff.setEffort(level) }} />
+        items: handoff.levels.map((level) => ({ label: level, selected: level === handoff.effort })),
+        select: async (level) => handoff.setEffort(level), clear: () => handoff.setEffort('') }} />
       {handoff.account && handoff.pending.agent === 'opencode' ? null
         : <Text style={styles.note}>{handoff.account ? m.mobile_picker_handoff_account({ account: handoff.account.label }) : m.mobile_picker_no_account({ agent: pendingAgent })}</Text>}
       {(handoff.account?.used_pct ?? 0) >= 95 ? <Text style={[styles.note, styles.warning]}>{m.native_session_transfer_quota_low({ pct: Math.round(handoff.account!.used_pct!) })}</Text> : null}
@@ -308,6 +308,7 @@ export function FastControl({ fast, comfortable = false }: { fast: FastView; com
   const hint = !fast.available ? m.native_ctl_fast_unavailable()
     : [speedHint(fast.tier), fast.ultrafast ? null : m.native_ctl_speed_ultrafast_unavailable()].filter(Boolean).join(' ');
   const tiers = SPEED_TIERS.map((tier) => ({ id: tier, label: speedLabel(tier), selected: fast.tier === tier,
+    hint: !fast.available ? m.native_ctl_fast_unavailable() : tier === 'ultrafast' && !fast.ultrafast ? m.native_ctl_speed_ultrafast_unavailable() : speedHint(tier),
     disabled: !fast.available || !!fast.applying || (tier === 'ultrafast' && !fast.ultrafast) || (tier === 'priority' && fast.fast === false) }));
   return <>
     <Text style={comfortable ? styles.settingText : styles.speedLabel}>{m.native_ctl_speed()}</Text>
@@ -324,7 +325,7 @@ export function FastControl({ fast, comfortable = false }: { fast: FastView; com
           </Pressable>;
         })}
       </View> : <Segments items={tiers} label={m.native_ctl_speed()} onPick={(id) => { haptic.selection(); void fast.choose(id as Tier); }} />}
-      <Text style={[styles.note, !comfortable && styles.flush]}>{hint}</Text>
+      {comfortable ? <Text style={styles.note}>{hint}</Text> : null}
     </>}
     {fast.applying ? <Skeleton rows={1} /> : null}<Notice text={fast.notice} />
   </>;
@@ -341,7 +342,6 @@ const styles = StyleSheet.create((theme) => ({
   effortOn: { color: theme.tokens.text.primary, fontWeight: theme.base.weight.semibold },
   busy: { opacity: 0.6 },
   note: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
-  flush: { paddingHorizontal: 0 },
   warning: { color: theme.tokens.status.warning },
   speedLabel: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   handoffNote: { marginBottom: theme.base.space[1.5], padding: theme.base.space[3], fontSize: theme.base.text.xs, color: theme.tokens.text.secondary,

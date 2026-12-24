@@ -16,7 +16,8 @@ import { modelItemKey } from './pills';
 /** Aba que não é de agente: os provedores do Claude, com conteúdo próprio (`pane`). */
 export const PICKER_PROVIDERS = 'providers';
 
-export interface PickerTab { id: string; disabled?: boolean }
+/** `dimmed`: agente que não pode ser usado; a aba abre e quem monta o seletor diz o motivo no `pane`. */
+export interface PickerTab { id: string; dimmed?: boolean }
 
 /** A linha do seletor de um modelo do agente. O id cru não aparece: o provedor vira o título do cartão. */
 export function pickerRow(agent: string, item: PillMenuItem): PickerRow {
@@ -91,7 +92,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
   const partial = tab === PICKER_FAVORITES && !!entries.length;
   const list = loading && !searching && !partial ? <Skeleton rows={5} />
     : error && !searching && !partial ? <Failure text={error} onRetry={() => onRetry?.()} />
-      : entries.length ? <LegendList style={styles.list} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
+      : entries.length ? <LegendList style={styles.list} contentContainerStyle={styles.listContent} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
         extraData={`${selectedKey ?? ''}|${busyKey ?? ''}|${locked}`} getItemType={(entry) => entry.kind}
         estimatedItemSize={52} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
         : <Empty text={searching ? m.native_ctl_no_results() : tab === PICKER_FAVORITES && !favorites.size ? m.native_picker_no_favorites() : emptyText ?? m.comum_nenhum_modelo()} />;
@@ -105,16 +106,18 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
     </View>
     <View style={styles.main}>
       {searching ? null : <ScrollView style={styles.rail} contentContainerStyle={styles.railContent} nestedScrollEnabled showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        {tabs.map(({ id, disabled: off }) => {
+        {tabs.map(({ id, dimmed }) => {
           const on = id === tab;
-          return <View key={id} style={id === PICKER_FAVORITES ? styles.railFirst : id === PICKER_PROVIDERS ? styles.railLast : undefined}>
-            <Pressable disabled={off || disabled} onPress={() => { if (!on) haptic.selection(); onTab(id); }}
-              accessibilityRole="button" accessibilityLabel={tabName(id)} accessibilityState={{ selected: on, disabled: !!off || disabled }}
-              style={({ pressed }) => [styles.tab, { backgroundColor: on ? theme.tokens.accent.dim : pressed ? theme.tokens.fillSubtle : 'transparent' }, off && styles.off]}>
+          return <View key={id} style={styles.railItem}>
+            {id === PICKER_PROVIDERS ? <View style={styles.railRule} /> : null}
+            <View><Pressable disabled={disabled} onPress={() => { if (!on) haptic.selection(); onTab(id); }}
+              accessibilityRole="button" accessibilityLabel={tabName(id)} accessibilityState={{ selected: on, disabled }}
+              style={({ pressed }) => [styles.tab, { backgroundColor: on ? theme.tokens.accent.dim : pressed ? theme.tokens.fillSubtle : 'transparent' }, dimmed && styles.off]}>
               {id === PICKER_FAVORITES ? <Icon name="Star" size={20} filled color={theme.tokens.status.warning} />
                 : id === PICKER_PROVIDERS ? <Icon name="Cpu" size={20} color={theme.tokens.text.secondary} /> : <ProviderGlyph provider={id} size={21} inline />}
             </Pressable>
-            {on ? <View style={styles.railMark} /> : null}
+            {on ? <View style={styles.railMark} /> : null}</View>
+            {id === PICKER_FAVORITES ? <View style={styles.railRule} /> : null}
           </View>;
         })}
       </ScrollView>}
@@ -144,8 +147,8 @@ const styles = StyleSheet.create((theme) => ({
   main: { flex: 1, minHeight: 0, flexDirection: 'row' },
   rail: { flexGrow: 0, width: 60, borderRightWidth: 1, borderColor: theme.tokens.border.default },
   railContent: { alignItems: 'center', gap: theme.base.space[1], paddingBottom: theme.base.space[2] },
-  railFirst: { paddingBottom: theme.base.space[1], borderBottomWidth: 1, borderColor: theme.tokens.border.default },
-  railLast: { paddingTop: theme.base.space[1], borderTopWidth: 1, borderColor: theme.tokens.border.default },
+  railItem: { alignItems: 'center', gap: theme.base.space[1.5] },
+  railRule: { width: 26, height: 1, backgroundColor: theme.tokens.border.default },
   railMark: { position: 'absolute', right: -7, top: 12, width: 3, height: 22, borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.accent.base },
   tab: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.md },
   pane: { flex: 1, minWidth: 0, paddingHorizontal: theme.base.space[3] },
@@ -154,6 +157,7 @@ const styles = StyleSheet.create((theme) => ({
   title: { flex: 1, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   refresh: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   list: { flex: 1, minHeight: 0 },
+  listContent: { paddingBottom: theme.base.space[4] },
   group: { paddingHorizontal: theme.base.space[1], paddingTop: theme.base.space[3], paddingBottom: theme.base.space[1.5], fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', overflow: 'hidden', backgroundColor: theme.tokens.fillSubtle },
   first: { borderTopLeftRadius: theme.base.radius.md, borderTopRightRadius: theme.base.radius.md },
@@ -172,5 +176,5 @@ const styles = StyleSheet.create((theme) => ({
   star: { width: 44, minHeight: 52, alignItems: 'center', justifyContent: 'center' },
   noStar: { width: theme.base.space[3] },
   footer: { flexGrow: 0, flexShrink: 1, maxHeight: '50%', borderTopWidth: 1, borderColor: theme.tokens.border.default },
-  footerContent: { gap: theme.base.space[2], paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[2], paddingBottom: theme.base.space[4] },
+  footerContent: { gap: theme.base.space[2], paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[2], paddingBottom: theme.base.space[6] },
 }));

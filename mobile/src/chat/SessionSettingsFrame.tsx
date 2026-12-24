@@ -24,7 +24,7 @@ export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, lock
         {([
           ['model', m.composer_modelo()], ['session', m.native_usage_card_session()], ['usage', m.live_voice_action_usage_label()],
         ] as const).map(([key, label]) => <Pressable key={key} onPress={() => onTab?.(key)} disabled={locked} accessibilityRole="tab"
-          accessibilityLabel={label} accessibilityState={{ selected: tab === key, disabled: locked }} style={[styles.tab, tab === key && styles.tabSelected]}>
+          accessibilityLabel={label} accessibilityState={{ selected: tab === key, disabled: locked }} hitSlop={{ top: 4, bottom: 4 }} style={[styles.tab, tab === key && styles.tabSelected]}>
           <Text style={[styles.tabText, tab === key && styles.tabTextSelected]}>{label}</Text>
         </Pressable>)}
       </View> : <>
@@ -71,8 +71,8 @@ const styles = StyleSheet.create(theme => ({
   title: { fontSize: theme.base.text.xl, lineHeight: 28, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   subtitle: { marginTop: theme.base.space[0.5], fontSize: theme.base.text.xxs, lineHeight: 16, color: theme.tokens.text.secondary },
   headerAction: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  tabs: { flex: 1, flexDirection: 'row', borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.fillSubtle },
-  tab: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.md },
+  tabs: { flex: 1, flexDirection: 'row', padding: theme.base.space[0.5], borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.fillSubtle },
+  tab: { flex: 1, minHeight: 36, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.sm },
   tabSelected: { backgroundColor: theme.tokens.border.strong },
   tabText: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   tabTextSelected: { color: theme.tokens.text.primary, fontWeight: theme.base.weight.semibold },

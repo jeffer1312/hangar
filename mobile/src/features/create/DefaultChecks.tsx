@@ -17,7 +17,7 @@ type Line = { serverId: string; status: ApplyResult['status'] | 'pending'; error
 const same = (a: SessionDefaults, b: SessionDefaults) => a.model === b.model && a.effort === b.effort && a.permission === b.permission;
 
 /**
- * As duas caixas do menu de modelo do PC: marcar grava a escolha de agora como padrão de criação do
+ * As duas caixas do menu de modelo do PC, a segunda em "Mais opções": marcar grava a escolha de agora como padrão de criação do
  * servidor (desmarcar apaga) e, no Claude sem motor, também no settings.json da máquina; "Em todas as
  * minhas máquinas" repete a mesma gravação nas outras máquinas próprias. Fica fora do painel para a
  * gravação e o resultado sobreviverem a fechá-lo.
@@ -111,45 +111,63 @@ const STATUS_TEXT: Record<ApplyResult['status'], (error?: string) => string> = {
   failed: (error) => m.tags_apply_failed({ reason: error ?? '' }),
 };
 
-export function DefaultChecks({ control, providerLabel, ready, disabled = false }: {
-  control: ReturnType<typeof useDefaultChecks>; providerLabel: string; ready: boolean; disabled?: boolean;
+type Control = ReturnType<typeof useDefaultChecks>;
+const failed = (line: Line) => line.status === 'offline' || line.status === 'failed';
+
+/** "Usar como padrão", no pé do seletor. */
+export function DefaultCheck({ control, providerLabel, ready, disabled = false }: {
+  control: Control; providerLabel: string; ready: boolean; disabled?: boolean;
 }) {
-  const { theme } = useUnistyles();
-  const { others, spread, spreadOn } = control;
-  // Marcada sem padrão igual à escolha, não há o que enviar; calada, pareceria aplicada.
-  const waiting = spreadOn && !spread && !control.checked;
-  return <View style={styles.root}>
-    <Check label={m.native_create_default_for_harness({ harness: providerLabel })} checked={control.checked}
-      busy={control.saving} disabled={disabled || control.saving || !ready} onPress={() => void control.toggle()} />
+  return <Check label={m.mobile_picker_use_default()} spoken={m.native_create_default_for_harness({ harness: providerLabel })} checked={control.checked}
+    busy={control.saving} disabled={disabled || control.saving || !ready} onPress={() => void control.toggle()} />;
+}
+
+/** O que não gravou, aqui ou em outra máquina: fica no pé mesmo com "Mais opções" fechado. */
+export function DefaultProblems({ control, disabled = false }: { control: Control; disabled?: boolean }) {
+  const lines = control.spread?.lines.filter(failed) ?? [];
+  if (!control.error && !lines.length) return null;
+  return <View>
     {control.error ? <Text style={[styles.note, styles.danger]} accessibilityRole="alert">{control.error}</Text> : null}
-    {others.length ? <>
-      <Check label={m.tags_apply_all()} checked={spreadOn} disabled={disabled} onPress={control.toggleSpread} />
-      {spread?.lines.map((line) => {
-        const server = others.find((s) => s.id === line.serverId);
-        if (!server) return null;
-        const bad = line.status === 'offline' || line.status === 'failed';
-        const text = line.status === 'pending' ? m.comum_carregando() : STATUS_TEXT[line.status](line.error);
-        const color = line.status === 'ok' ? theme.tokens.status.success : bad ? theme.tokens.status.error : theme.tokens.text.muted;
-        return <View key={line.serverId} style={styles.line}>
-          <Text style={[styles.note, styles.grow]} numberOfLines={2} accessibilityRole="text">
-            <Text>{`${machineLabel(server)}: `}</Text><Text style={{ color }}>{text}</Text>
-          </Text>
-          {bad ? <Pressable accessibilityRole="button" accessibilityLabel={`${m.tags_apply_retry()}, ${machineLabel(server)}`}
-            disabled={disabled} onPress={() => control.retry(line.serverId)} hitSlop={{ top: 6, bottom: 6 }} style={styles.retry}>
-            <Text style={styles.retryText}>{m.tags_apply_retry()}</Text>
-          </Pressable> : null}
-        </View>;
-      })}
-      {waiting ? <Text style={styles.note} accessibilityRole="text">{m.tags_apply_needs_default()}</Text> : null}
-    </> : null}
+    <SpreadLines control={control} lines={lines} disabled={disabled} />
   </View>;
 }
 
-function Check({ label, checked, disabled, busy = false, onPress }: {
-  label: string; checked: boolean; disabled: boolean; busy?: boolean; onPress: () => void;
+/** "Em todas as minhas máquinas" e o resultado em cada uma, em "Mais opções". */
+export function SpreadDefaults({ control, disabled = false }: { control: Control; disabled?: boolean }) {
+  const { others, spread, spreadOn } = control;
+  // Marcada sem padrão igual à escolha, não há o que enviar; calada, pareceria aplicada.
+  const waiting = spreadOn && !spread && !control.checked;
+  return others.length ? <View style={styles.root}>
+    <Check label={m.tags_apply_all()} checked={spreadOn} disabled={disabled} onPress={control.toggleSpread} />
+    <SpreadLines control={control} lines={spread?.lines ?? []} disabled={disabled} />
+    {waiting ? <Text style={styles.note} accessibilityRole="text">{m.tags_apply_needs_default()}</Text> : null}
+  </View> : null;
+}
+
+function SpreadLines({ control, lines, disabled }: { control: Control; lines: Line[]; disabled: boolean }) {
+  const { theme } = useUnistyles();
+  return <>{lines.map((line) => {
+    const server = control.others.find((s) => s.id === line.serverId);
+    if (!server) return null;
+    const text = line.status === 'pending' ? m.comum_carregando() : STATUS_TEXT[line.status](line.error);
+    const color = line.status === 'ok' ? theme.tokens.status.success : failed(line) ? theme.tokens.status.error : theme.tokens.text.muted;
+    return <View key={line.serverId} style={styles.line}>
+      <Text style={[styles.note, styles.grow]} numberOfLines={2} accessibilityRole="text">
+        <Text>{`${machineLabel(server)}: `}</Text><Text style={{ color }}>{text}</Text>
+      </Text>
+      {failed(line) ? <Pressable accessibilityRole="button" accessibilityLabel={`${m.tags_apply_retry()}, ${machineLabel(server)}`}
+        disabled={disabled} onPress={() => control.retry(line.serverId)} hitSlop={{ top: 6, bottom: 6 }} style={styles.retry}>
+        <Text style={styles.retryText}>{m.tags_apply_retry()}</Text>
+      </Pressable> : null}
+    </View>;
+  })}</>;
+}
+
+function Check({ label, spoken = label, checked, disabled, busy = false, onPress }: {
+  label: string; spoken?: string; checked: boolean; disabled: boolean; busy?: boolean; onPress: () => void;
 }) {
   const { theme } = useUnistyles();
-  return <Pressable accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked, disabled, busy }}
+  return <Pressable accessibilityRole="checkbox" accessibilityLabel={spoken} accessibilityState={{ checked, disabled, busy }}
     disabled={disabled} onPress={() => { haptic.selection(); onPress(); }}
     style={({ pressed }) => [styles.check, pressed && { backgroundColor: theme.tokens.fillSubtle }, disabled && styles.off]}>
     <View style={[styles.box, checked ? { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base }
@@ -162,13 +180,13 @@ function Check({ label, checked, disabled, busy = false, onPress }: {
 
 const styles = StyleSheet.create((theme) => ({
   root: { gap: theme.base.space[0.5], paddingVertical: theme.base.space[1] },
-  check: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm },
-  box: { width: 18, height: 18, borderRadius: theme.base.radius.xs, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  label: { flex: 1, minWidth: 0, fontSize: theme.base.text.xs, color: theme.tokens.text.primary },
+  check: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.sm },
+  box: { width: 20, height: 20, borderRadius: theme.base.radius.xs, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  label: { flexShrink: 1, minWidth: 0, fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   off: { opacity: 0.5 },
-  line: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingLeft: theme.base.space[6] },
+  line: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   grow: { flex: 1, minWidth: 0 },
-  note: { paddingHorizontal: theme.base.space[2], fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
+  note: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
   danger: { color: theme.tokens.status.error },
   retry: { minHeight: 32, justifyContent: 'center', paddingHorizontal: theme.base.space[2] },
   retryText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.medium, color: theme.tokens.accent.base },

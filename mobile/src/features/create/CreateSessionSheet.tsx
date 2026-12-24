@@ -43,7 +43,7 @@ import { loadErrorText } from './loadError';
 import { useCanceledLoadRetry } from './useCanceledLoadRetry';
 import { ProviderTrack } from './ProviderChoice';
 import { CreateModelPanel } from './CreateModelPanel';
-import { DefaultChecks, useDefaultChecks } from './DefaultChecks';
+import { DefaultCheck, DefaultProblems, SpreadDefaults, useDefaultChecks } from './DefaultChecks';
 import { BranchPicker } from './BranchPicker';
 import { CodexContextControl, useCodexContextControl } from './CodexContextControl';
 import { AttachmentSlotContext, createAttachmentSlot, NewConversation, type AttachmentSlot, type HomePresentation } from './NewConversation';
@@ -224,6 +224,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const [enginesTry, setEnginesTry] = useState(0);
   const [providersTry, setProvidersTry] = useState(0);
   const [modelsTry, setModelsTry] = useState(0);
+  const refreshCatalog = useRef(false);
   const [codexTry, setCodexTry] = useState(0);
   const startConfigsRetry = useCanceledLoadRetry(useCallback(() => setConfigsTry((n) => n + 1), []));
   const startEnginesRetry = useCanceledLoadRetry(useCallback(() => setEnginesTry((n) => n + 1), []));
@@ -357,8 +358,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const niveisEsforco = effortByModel ? esforcosDoModelo(modelo)
     : provider === 'claude' && semEsforco(modelo) ? [] : (EFFORT_LEVELS[provider] ?? []);
   const selectedModel = modelos.find((model) => valorModelo(model) === modelo || model.id === modelo);
-  const displayModel = modelo ? selectedModel : modelos.find((md) => md.id === catalogDefault || valorModelo(md) === catalogDefault)
+  const defaultModel = modelos.find((md) => md.id === catalogDefault || valorModelo(md) === catalogDefault)
     ?? modelos.find((md) => md.id === 'default');
+  const displayModel = modelo ? selectedModel : defaultModel;
   const codexFastModel = selectedModel ?? displayModel;
   const fastVisible = provider === 'codex' || (provider === 'claude' && !!engine && catalogFast);
   const fastAvailable = !modelsLoading && (provider === 'codex'
@@ -685,7 +687,10 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       if (effort && levels.includes(effort)) setEsforco(effort);
     };
     const query = [active, provider, catalogEngine, catalogConfig, catalogAccount, controller.signal] as const;
-    const request = engineAccount ? modelOptionsForServer(...query, engineAccount) : modelOptionsForServer(...query);
+    const refresh = refreshCatalog.current;
+    refreshCatalog.current = false;
+    const request = refresh ? modelOptionsForServer(...query, engineAccount, true)
+      : engineAccount ? modelOptionsForServer(...query, engineAccount) : modelOptionsForServer(...query);
     void request
       .then((r) => {
         if (!alive) return;
@@ -1055,7 +1060,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     </View>
   ) : null;
 
-  const modelLabel = displayModel?.id === 'default' ? m.criar_padrao() : displayModel?.name ?? (modelo || displayModel?.id || m.config_motores_modelo_padrao());
+  const modelLabel = displayModel?.id === 'default' && !modelo ? m.criar_padrao() : displayModel?.name ?? (modelo || displayModel?.id || m.config_motores_modelo_padrao());
   const modelContext = displayModel?.context ?? (displayModel?.context_length ? ctxWindow(displayModel.context_length).toUpperCase() : '');
   const chipLabel = retomavel ? m.criar_retomar() : [modelLabel, modelContext].filter(Boolean).join(' · ');
   const noProject = picked === NO_PROJECT_CWD;
@@ -1315,13 +1320,16 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     </View>
   ) : null;
   const codexContextField = provider === 'codex' ? <CodexContextControl control={context} /> : null;
-  const engineField = provider === 'claude' && Object.keys(motores).length ? (
+  const engineOptions = provider === 'claude' && Object.keys(motores).length
+    ? [{ value: '', label: m.criar_claude_sua_conta() }, ...Object.entries(motores).map(([k, v]) => ({ value: k, label: (v as any).label ?? k, hint: (v as any).model }))] : [];
+  const chooseEngine = (v: string) => { onTouched(); choiceTouched.current = false; awaitedModel.current = ''; setMissingModel(''); seededEngine.current = ''; setSeedPending(false); setEngine(v); };
+  const engineField = engineOptions.length ? (
     <View style={styles.field}>
       <Text style={styles.label}>{m.comum_motor()}</Text>
       <PanelSelect
         value={engine}
-        options={[{ value: '', label: m.criar_claude_sua_conta() }, ...Object.entries(motores).map(([k, v]) => ({ value: k, label: (v as any).label ?? k, hint: (v as any).model }))]}
-        onChange={(v) => { onTouched(); choiceTouched.current = false; awaitedModel.current = ''; setMissingModel(''); seededEngine.current = ''; setSeedPending(false); setEngine(v); }}
+        options={engineOptions}
+        onChange={chooseEngine}
       />
     </View>
   ) : null;
@@ -1401,6 +1409,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       {permissionField}
       {subagentField}
       {layout !== 'pair' ? resumeField : null}
+      {defaultChecksShown ? <SpreadDefaults control={defaultChecks} disabled={creating} /> : null}
     </>
   );
 
@@ -1584,12 +1593,14 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const openCodeModels = useMemo(() => provider !== 'opencode' ? [] : [{ id: '', label: m.criar_padrao(), selected: !modelo },
     ...modelos.map((md) => openCodeModelRow(md, md.id === modelo))], [provider, modelos, modelo]);
   const otherAgents = useAgentModels(active, settingsOpen);
-  const defaultModelName = displayModel && displayModel.id !== 'default' ? displayModel.name ?? displayModel.id : '';
+  const defaultModelName = defaultModel && defaultModel.id !== 'default' ? defaultModel.name ?? defaultModel.id : '';
+  const engineName = catalogEngine ? engineConfig?.label ?? catalogEngine : undefined;
   const pickerRows = useMemo((): PickerRow[] => retomavel ? [] : [
-    { agent: provider, id: '', label: m.criar_padrao(), hint: !modelo && defaultModelName ? m.mobile_picker_default_now({ model: defaultModelName }) : undefined, selected: !modelo },
-    ...modelos.filter((md) => md.id !== 'default').map((md) => ({ agent: provider, id: pickerId(md), label: md.name || md.id, group: md.provider_name || md.provider || (provider === 'opencode' ? md.id.split('/')[0] : undefined),
-      free: md.free, hint: md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : undefined), selected: valorModelo(md) === modelo })),
-  ], [retomavel, provider, modelos, modelo, defaultModelName]);
+    { agent: provider, id: '', label: m.criar_padrao(), hint: defaultModelName ? m.mobile_picker_default_now({ model: defaultModelName }) : m.mobile_picker_default_saved(), selected: !modelo },
+    // No Claude, "default" é o recomendado da conta, e o "Padrão" de cima é o que está salvo na máquina.
+    ...modelos.filter((md) => md.id !== 'default' || (provider === 'claude' && !catalogEngine)).map((md) => ({ agent: provider, id: pickerId(md), label: md.name || md.id, group: engineName ?? (md.provider_name || md.provider || (provider === 'opencode' ? md.id.split('/')[0] : undefined)),
+      free: md.free, hint: md.desc || md.context || (md.context_length ? ctxWindow(md.context_length).toUpperCase() : undefined), selected: valorModelo(md) === modelo })),
+  ], [retomavel, provider, modelos, modelo, defaultModelName, catalogEngine, engineName]);
   const pickModel = (row: PickerRow) => {
     if (row.agent === provider) {
       const own = modelos.find((md) => pickerId(md) === row.id);
@@ -1608,8 +1619,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const settingsEffort = { value: esforco, hidden: !!retomavel || provider === 'antigravity' || provider === 'kimi' || modelsLoading
       // Sem modelo escolhido, ou sem a lista, não dá para dizer que ele não tem níveis.
       || (!niveisEsforco.length && (!modelo || !!erroModelos)),
-    items: niveisEsforco.length ? [{ id: '', label: m.criar_padrao(), selected: !esforco }, ...niveisEsforco.map((lv) => ({ label: lv, selected: lv === esforco }))] : [],
-    select: async (value: string) => chooseEffort(value) };
+    items: niveisEsforco.map((lv) => ({ label: lv, selected: lv === esforco })),
+    select: async (value: string) => chooseEffort(value), clear: () => chooseEffort('') };
   const settingsFast: FastView = { hidden: !!retomavel || !fastVisible, tier: speed, available: fastAvailable, ultrafast: ultrafastAvailable, choose: chooseSpeed };
   // Agente e modelo, esforço e o resto do menu da conversa nova, também no aceite de par.
   const providerChip = (
@@ -1619,8 +1630,11 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         provider={provider} onProvider={chooseProvider} probe={providerProbe} disabled={creating}
         rows={pickerRows} accounts={(settingsOpen && otherAgents?.data?.agents) || NO_AGENTS} othersLoading={!!active && !active.invite && otherAgents?.data === undefined && !otherAgents?.error} onPick={pickModel} loading={modelsLoading} othersError={otherAgents?.error ? m.criar_modelos_erro() : null} onRetryOthers={() => { if (active) void ensureAgentModels(active, true); }}
         error={erroModelos || (missingModel && m.mobile_picker_model_missing({ model: missingModel }))}
-        modelLabel={modelLabel} effort={settingsEffort} fast={settingsFast} engine={engineField}
-        defaults={defaultChecksShown ? <DefaultChecks control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady} disabled={creating} /> : null}
+        modelLabel={modelo ? modelLabel : providerName(provider)} effort={settingsEffort} fast={settingsFast}
+        onRefresh={provider === 'claude' ? () => { refreshCatalog.current = true; setModelsTry((n) => n + 1); } : undefined}
+        engines={engineOptions.map(({ value, label, ...it }) => ({ ...it, id: value, label, selected: value === engine, disabled: creating }))} onEngine={chooseEngine}
+        defaults={defaultChecksShown ? <DefaultCheck control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady} disabled={creating} /> : null}
+        problems={defaultChecksShown ? <DefaultProblems control={defaultChecks} disabled={creating} /> : null}
         extras={options} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />
   );
 
