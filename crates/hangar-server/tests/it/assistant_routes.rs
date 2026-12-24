@@ -793,7 +793,7 @@ async fn assistant_whatsapp_routes_keep_each_number_s_watched_contacts() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_routes_serve_and_change_pendings() {
-    let scene = Scene::new().await;
+    let scene = Scene::with_sessions().await;
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
     let gh = scene.register("gh", &scene.upstream_url);
     let draft = |text: &str| json!({"title": "Corrigir login", "text": text});
@@ -812,7 +812,7 @@ async fn assistant_routes_serve_and_change_pendings() {
     let track = |key: &str| hangar_assistant::Track {
         key: key.into(), kind: hangar_api::assistant::PendingKind::Waiting, source: "slack".into(), who: None,
         title: format!("Assunto {key}"), why: "DM há 5 h".into(), quote: None, link: None, at: "2026-12-15T08:00:00Z".into(),
-        session: None, reply_card: None, task_card: None, urgent: false,
+        session: None, reply_card: None, task_card: None, ask: None, stale: None, urgent: false,
     };
     let (first, _) = store.track_pending(track("a"), at()).unwrap();
     let (second, _) = store.track_pending(track("b"), at()).unwrap();
@@ -826,6 +826,27 @@ async fn assistant_routes_serve_and_change_pendings() {
     assert_eq!(body["pendings"].as_array().unwrap().len(), 1, "{body}");
     let (status, body) = scene.call(Method::GET, "/api/assistant/pendings", None).await;
     assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "sem ids: {body}");
+    let (_, body) = scene.call(Method::GET, "/api/assistant/pendings?state=open", None).await;
+    let open: Vec<&str> = body["pendings"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(open, [second.id.as_str(), first.id.as_str()], "{body}");
+    let (status, body) = scene.call(Method::GET, "/api/assistant/pendings?state=resolved", None).await;
+    assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "{body}");
+    let answer = format!("/api/assistant/pendings/{}/answer", first.id);
+    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "Aprovo", "reply": "10"}))).await;
+    assert_eq!((status, code(&body)), (409, &json!("assistant_ask_moved")), "sem pergunta não há a quem responder: {body}");
+    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "  ", "reply": "10"}))).await;
+    assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "{body}");
+    let asked = hangar_assistant::Track {
+        ask: Some(hangar_api::assistant::PendingAsk { session: "sumiu".into(), question: "Aprova?".into(), answers: vec!["Aprovo".into()], reply: "10".into() }),
+        ..track("c")
+    };
+    let (asked, _) = store.track_pending(asked, at()).unwrap();
+    let answer = format!("/api/assistant/pendings/{}/answer", asked.id);
+    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "Aprovo", "reply": "9"}))).await;
+    assert_eq!((status, code(&body)), (409, &json!("assistant_ask_moved")), "a tela mostrava outra pergunta: {body}");
+    let (status, body) = scene.call(Method::POST, &answer, Some(json!({"text": "Aprovo", "reply": "10"}))).await;
+    assert_eq!((status, code(&body)), (409, &json!("assistant_ask_gone")), "{body}");
+    assert!(store.open_pendings(at()).unwrap().iter().any(|p| p.id == asked.id), "a recusada continua aberta");
 
     let (status, snoozed) = scene.call(Method::POST, &format!("/api/assistant/pendings/{}/snooze", first.id), Some(json!({"until": "tomorrow"}))).await;
     assert_eq!((status, &snoozed["state"]), (200, &json!("snoozed")), "{snoozed}");

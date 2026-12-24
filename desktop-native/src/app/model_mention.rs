@@ -244,7 +244,7 @@ pub(crate) fn row_face(provider: &str, account: Option<String>, used_pct: Option
         .child(div().w(px(88.)).flex_shrink_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(provider_name(provider)))
         .child(div().flex_1().min_w_0().truncate().text_color(color).child(account.unwrap_or_else(|| tr_shared("mention_model_auto", &[]))))
         .children(used_pct.map(|pct| div().flex_shrink_0().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::faint())
-            .child(chrome::ring_sized(Some(pct), 14., 12., 2.))
+            .child(chrome::context_ring(Some(chrome::ContextLevel::plain(pct)), 14., 12., 2.))
             .child(format!("{pct:.0}%"))))
         .when(selected, |el| el.child(mention_kbd("↵")))
 }
@@ -383,7 +383,7 @@ impl Hangar {
                 .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(model.label.clone()))
                 .child(div().truncate().text_size(px(12.5)).text_color(theme::muted()).child(place(model)))
                 .children(self.model_used(model, cx).map(|pct| div().mt(px(4.)).flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::faint())
-                    .child(chrome::ring_sized(Some(pct), 14., 12., 2.))
+                    .child(chrome::context_ring(Some(chrome::ContextLevel::plain(pct)), 14., 12., 2.))
                     .child(tr_shared("model_ref_used", &[("pct", &format!("{pct:.0}"))])))));
         Some(deferred(anchored().position_mode(AnchoredPositionMode::Window).anchor(Anchor::BottomLeft)
             .position(point(hover.bounds.left(), hover.bounds.top() - px(6.))).snap_to_window_with_margin(px(8.))

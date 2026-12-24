@@ -5,11 +5,11 @@ import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import { GroupGlyph } from '../pair/GroupGlyph';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
-import { groupColor, shownState, TAG_COLOR_HEX, type AggSession } from '@hangar/core';
+import { groupColor, shownState, TAG_COLOR_HEX, type AggSession, type RowMark, type RowViewLayout } from '@hangar/core';
 import { StateDot } from '../../ui/StateDot';
 import { useTourAnchor } from '../tour/TourAnchor';
 import { haptic } from '../../ui/haptics';
-import { HIDDEN_SECTION_ID, type GroupHead, type SessionSection } from './sessionSections';
+import { groupLineOf, HIDDEN_SECTION_ID, type GroupHead, type GroupLine, type SessionSection } from './sessionSections';
 import type { ListChip } from './listChips';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -126,13 +126,61 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
 }
 
 // `stripe`: cor do grupo do membro; cada cartão pinta a sua parte e a faixa sai contínua do cabeçalho ao último.
-export function SessionSectionCard({ index, total, children, stripe = null }: { index: number; total: number; children: ReactNode; stripe?: string | null }) {
+// `nested`: a linha é recuada (`GroupLineRow`), e o separador recua junto.
+export function SessionSectionCard({ index, total, children, stripe = null, nested = false }: { index: number; total: number; children: ReactNode; stripe?: string | null; nested?: boolean }) {
   const { theme } = useUnistyles();
   return (
     <View style={[styles.card, { backgroundColor: superficie(theme, 0.4) }, index === 0 && styles.first,
       index === total - 1 && styles.last]}>
       {stripe ? <View testID="group-stripe" pointerEvents="none" style={[styles.stripe, { backgroundColor: stripe }]} /> : null}
-      {index > 0 ? <View style={[styles.divider, { backgroundColor: theme.tokens.border.subtle }]} /> : null}
+      {index > 0 ? <View style={[styles.divider, nested && styles.dividerNested, { backgroundColor: theme.tokens.border.subtle }]} /> : null}
+      {children}
+    </View>
+  );
+}
+
+/** Como a linha `index` da seção se liga ao grupo dela: o que vai no cartão (`SessionSectionCard`) e na árvore (`GroupLineRow`). */
+export function groupEdge(section: SessionSection, index: number, view: Pick<RowViewLayout, 'groupLines'>, colored: boolean) {
+  const session = section.data[index];
+  const key = `${session.serverId}::${session.name}`;
+  const first = section.heads.has(key);
+  const own = section.rowGroups.get(key)?.head;
+  const line = groupLineOf(section, index);
+  const strip = view.groupLines === 'strip';
+  return {
+    card: { nested: !!line && !first && !strip, stripe: strip && colored && own ? groupHex(own) : null },
+    line: { line: line?.line ?? null, first, color: colored && line ? groupHex(line.head) : null },
+  };
+}
+
+const GROUP_INDENT = 24;
+// O eixo do ícone do cabeçalho do grupo: a linha desce dele.
+const LINE_LEFT = 18;
+const LINE_WIDTH = 1.5;
+const LINE_CURVE = 7;
+/** Do alto do conteúdo da linha ao meio da marca (ou do nome, sem marca): é onde a curva chega. */
+const MARK_MIDDLE: Record<RowMark, number> = { large: 19, small: 12, none: 11 };
+
+/**
+ * Membro do grupo recuado, com a parte dele da árvore: cada linha da lista virtualizada desenha só o próprio trecho, e
+ * os trechos se encontram na emenda. `first`: logo abaixo do cabeçalho, a linha sobe até perto do ícone dele.
+ * Em `strip` ou fora de grupo (`line` nulo), a linha sai como veio.
+ */
+export function GroupLineRow({ line, view, color = null, first = false, compact = false, children }: {
+  line: GroupLine | null; view: Pick<RowViewLayout, 'groupLines' | 'mark'>; color?: string | null; first?: boolean; compact?: boolean; children: ReactNode;
+}) {
+  const { theme } = useUnistyles();
+  if (!line || view.groupLines === 'strip') return <>{children}</>;
+  const tree = view.groupLines === 'tree';
+  const ink = color ?? theme.tokens.border.strong;
+  // O separador entre as linhas fica no meio do caminho: a curva começa por cima dele.
+  const top = first ? -theme.base.space[2] : -StyleSheet.hairlineWidth;
+  const middle = theme.base.space[compact ? 1.5 : 2] + MARK_MIDDLE[view.mark];
+  return (
+    <View style={styles.member}>
+      {tree && line !== 'through' ? <View testID="group-tree-elbow" pointerEvents="none" style={[styles.elbow, { borderColor: ink, top, height: middle - top }]} /> : null}
+      {/* Começa onde a curva se separa: a cor neutra é translúcida e escureceria na sobreposição. */}
+      {tree && line !== 'last' ? <View testID="group-tree-line" pointerEvents="none" style={[styles.trunk, { backgroundColor: ink, top: line === 'through' ? top : middle - LINE_CURVE }]} /> : null}
       {children}
     </View>
   );
@@ -179,7 +227,11 @@ const styles = StyleSheet.create((theme) => ({
   last: { borderBottomLeftRadius: theme.base.radius.lg, borderBottomRightRadius: theme.base.radius.lg },
   // O separador começa na coluna do texto, como nas listas do iOS.
   divider: { height: StyleSheet.hairlineWidth, marginLeft: theme.base.space[10] + theme.base.space[1.5] },
+  dividerNested: { marginLeft: theme.base.space[10] + theme.base.space[1.5] + GROUP_INDENT },
   stripe: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3 },
+  member: { paddingLeft: GROUP_INDENT },
+  elbow: { position: 'absolute', left: LINE_LEFT, width: 13, borderLeftWidth: LINE_WIDTH, borderBottomWidth: LINE_WIDTH, borderBottomLeftRadius: LINE_CURVE },
+  trunk: { position: 'absolute', left: LINE_LEFT, bottom: 0, width: LINE_WIDTH },
   tag: { borderWidth: 1, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[1.5], maxWidth: 120, flexShrink: 1 },
   tagText: { fontWeight: theme.base.weight.semibold },
   summary: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5], flexShrink: 1 },

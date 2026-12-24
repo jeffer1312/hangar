@@ -44,14 +44,15 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { SessionRow, type PairAction } from './SessionRow';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
-import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, withoutHiddenChildren, type SessionSection } from './sessionSections';
+import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, WAITING_SECTION_ID, withoutHiddenChildren, type SessionSection } from './sessionSections';
 import { movedOrder, orderRanks, seededOrder } from './manualOrder';
 import { isMachineSection, movedMachine, orderMachineSections } from './machineOrder';
 import { haptic } from '../../ui/haptics';
 import { setHiddenSectionOpen, useHiddenSectionOpen } from './hiddenSectionPref';
-import { FilterChips, GroupBlockHeader, groupHex, SessionSectionCard, SessionSectionHeader } from './SessionSection';
+import { FilterChips, GroupBlockHeader, groupEdge, GroupLineRow, SessionSectionCard, SessionSectionHeader } from './SessionSection';
 import { collapseAllKeys, filterByChip, listChips } from './listChips';
 import { useRowOptions } from '../../stores/rowOptions';
+import { useRowView } from '../../stores/rowLayout';
 import { GroupTagSheet, type GroupTagTarget } from '../pair/GroupTagSheet';
 import { PairInviteSheet, type PairTarget } from '../pair/PairInviteSheet';
 import { PairAcceptSheet, type PairAcceptTarget } from '../pair/PairAcceptSheet';
@@ -165,6 +166,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
   const [chip, setChip] = useState<string | null>(null);
   const rowOptions = useRowOptions((s) => s.options);
+  const waitingOnTop = rowOptions.waiting_on_top;
+  const rowView = useRowView('list');
   const deleting = useRef(new Map<string, { confirmed: boolean }>());
 
   // 1 stream por servidor via refcount compartilhado
@@ -474,9 +477,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const activeChip = chip && chips.some((c) => c.id === chip) ? chip : null;
   const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
   const sections = useMemo(() => {
-    const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks);
+    const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks, waitingOnTop);
     return modo === 'server' ? orderMachineSections(built, machineOrder) : built;
-  }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder]);
+  }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder, waitingOnTop]);
   // As máquinas na ordem da tela e, para cada uma, se pode subir e descer (toque longo no cabeçalho).
   const machineIds = useMemo(() => (modo === 'server' ? sections.filter(isMachineSection).map((s) => s.id) : []), [modo, sections]);
   const machineEdges = useMemo(() => new Map(machineIds.map((id, i) => [id, [i > 0, i < machineIds.length - 1] as const])), [machineIds]);
@@ -498,18 +501,19 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     return edges;
   }, [sections, ranks]);
   // Em ref: a função fica a mesma entre rodadas da lista e não redesenha as linhas.
-  const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks });
-  moveView.current = { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks };
+  const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop });
+  moveView.current = { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop };
   const mover = useCallback((s: AggSession, step: -1 | 1) => {
-    const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks } = moveView.current;
+    const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop } = moveView.current;
     const ap = useAparencia.getState();
     const manual = ap.sessionOrder === 'manual';
     // A ordem parte da lista inteira como ela aparece (sem busca, chip nem grupo recolhido): quem ainda não tem lugar
-    // ganha o que já tem na tela. Passando para a manual, o passo vale na lista já sem as seções do topo.
-    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined);
+    // ganha o que já tem na tela. Quem subiu por esperar você entra no lugar para onde volta, não no topo.
+    // Passando para a manual, o passo vale na lista já sem "Trabalhando".
+    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined, false);
     const order = seededOrder(ap.manualOrder, sectionBlocks(full).flat(2));
     const view = manual ? sections
-      : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));
+      : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order), waitingOnTop);
     const next = movedOrder(order, sectionBlocks(view), pickKey(s.serverId, s.name), step);
     // Nada andou: a lista fica como estava, sem trocar de modo.
     if (!next) return;
@@ -544,7 +548,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const variosServidores = servers.length > 1;
 
   // Sessão que entra ou sai do topo desliza para o lugar novo em vez de pular. A chave ignora a
-  // busca e o recolhido: digitar ou recolher um grupo não anima.
+  // busca: digitar não anima. Recolher e abrir animam no próprio toque.
   const reduced = useReducedMotion();
   const topoKey = useMemo(() => rows
     .filter((r) => !r.outside && (shownState(r) === 'awaiting_input' || r.state === 'working'))
@@ -556,7 +560,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   }
 
   const alternarGrupo = useCallback(
-    (id: string) => id === HIDDEN_SECTION_ID ? setHiddenSectionOpen(!hiddenOpen) :
+    (id: string) => {
+      if (!reduced) animarSecao();
+      if (id === HIDDEN_SECTION_ID) { setHiddenSectionOpen(!hiddenOpen); return; }
       setRecolhidos((atual) => {
         const novo = new Set(atual);
         const chave = sessionGroupKey(modo, id);
@@ -564,8 +570,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         else novo.add(chave);
         if (home) homeView.collapsedGroups = novo;
         return novo;
-      }),
-    [modo, home, hiddenOpen],
+      });
+    },
+    [modo, home, hiddenOpen, reduced],
   );
 
   // "Todas as sessões" desfaz tudo que esconde linha: filtro, chip e grupos recolhidos.
@@ -576,13 +583,14 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   }, []);
 
   const toggleAllGroups = useCallback(() => {
+    if (!reduced) animarSecao();
     setRecolhidos((atual) => {
       const novo = new Set(atual);
       for (const k of groupKeys) if (allCollapsed) novo.delete(k); else novo.add(k);
       if (home) homeView.collapsedGroups = novo;
       return novo;
     });
-  }, [groupKeys, allCollapsed, home]);
+  }, [groupKeys, allCollapsed, home, reduced]);
 
   // A etiqueta é gravada pelo servidor do membro escolhido por `groupTagEditor`; convite e sessão de fora não gravam.
   const openGroupTag = useCallback((s: AggSession, head: { gid: string; tag: GroupTagTarget['tag'] }) => {
@@ -800,12 +808,13 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
           const head = section.heads.get(key);
           const inGroup = section.rowGroups.get(key)?.head;
           const tagEditor = head ? groupTagEditor(head.members, proprios) : null;
+          const edge = groupEdge(section, index, rowView, rowOptions.group_colors);
           return (
-          <SessionSectionCard index={index} total={section.data.length} stripe={rowOptions.group_colors && inGroup ? groupHex(inGroup) : null}>
+          <SessionSectionCard index={index} total={section.data.length} {...edge.card}>
             {head ? <GroupBlockHeader head={head} onToggle={alternarGrupo} colored={rowOptions.group_colors}
               summary={rowOptions.collapsed_summary} anchorId={home && key === firstHead ? 'group-header' : null}
               onLongPress={tagEditor ? () => openGroupTag(tagEditor, head) : undefined} /> : null}
-            {head?.collapsed ? null : <TourAnchor id={home && section === sections[0] && index === 0 ? 'session-row' : null}><SessionRow
+            {head?.collapsed ? null : <GroupLineRow {...edge.line} view={rowView} compact={home}><TourAnchor id={home && section === sections[0] && index === 0 ? 'session-row' : null}><SessionRow
               session={item}
               compact={home}
               // No topo as linhas vêm de máquinas diferentes, então dizem de qual são; no bloco do grupo, a de outra máquina também.
@@ -816,7 +825,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               onWorkReview={proprios.has(item.serverId) && !item.outside ? openReview : undefined}
               onExcluir={excluir}
               onRenomear={setRenomeando}
-              onMove={moveEdges.has(key) ? mover : undefined}
+              // Quem está no topo por esperar você não tem lugar a mudar ali: a posição dela é a de quando volta.
+              onMove={moveEdges.has(key) && section.id !== WAITING_SECTION_ID ? mover : undefined}
               canMoveUp={moveEdges.get(key)?.[0]}
               canMoveDown={moveEdges.get(key)?.[1]}
               onResume={retomar}
@@ -832,9 +842,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
               inGroup={!!inGroup}
               groupCode={inGroup?.code ?? null}
+              liftedCode={section.liftedCodes.get(key) ?? null}
               hereServerId={activeId ?? undefined}
               childrenCount={childCounts.get(pickKey(item.serverId, item.name)) ?? 0}
-            /></TourAnchor>}
+            /></TourAnchor></GroupLineRow>}
           </SessionSectionCard>
           );
         }}

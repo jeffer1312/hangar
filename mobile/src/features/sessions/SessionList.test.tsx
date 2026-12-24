@@ -191,6 +191,7 @@ import { useAparencia } from '../../stores/aparencia';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
 import { SessionList } from './SessionList';
 import { useRowOptions } from '../../stores/rowOptions';
+import { useRowLayout } from '../../stores/rowLayout';
 import { groupColor, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
 import * as msg from '@hangar/core/src/paraglide/messages';
 import { anchorNode } from '../tour/anchors';
@@ -229,7 +230,7 @@ beforeEach(() => {
   calls.listeners.clear();
   calls.stream.addEventListener.mockImplementation((event: string, listener: (event: { data: string }) => void) => calls.listeners.set(event, listener));
   useServers.setState({ servers: [server], ready: true, activeId: server.id });
-  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, false])) as never });
+  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, o === 'waiting_on_top'])) as never });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -369,6 +370,39 @@ describe('SessionList', () => {
     calls.reduced = true;
     await act(async () => useSessions.setState({ rows: [{ ...row, name: 'a', state: 'awaiting_input' }, { ...row, name: 'b', state: 'idle' }] }));
     expect(calls.layoutAnimation).toHaveBeenCalledTimes(1);
+    const header = () => container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    await act(async () => header().click());
+    expect(calls.layoutAnimation, 'recolher também respeita Reduzir movimento').toHaveBeenCalledTimes(1);
+    calls.reduced = false;
+    await act(async () => useSessions.setState({ rows: [...useSessions.getState().rows] }));
+    await act(async () => header().click());
+    expect(calls.layoutAnimation).toHaveBeenCalledTimes(2);
+  });
+
+  it('na ordem manual quem espera sobe com o código do grupo, sem Mover, e mover outra não reescreve o lugar dela', async () => {
+    calls.realRow = true;
+    const setManualOrder = vi.fn();
+    useAparencia.setState({ sessionOrder: 'manual', manualOrder: ['srv1::a', 'srv1::ABC-7-x', 'srv1::ABC-7-y', 'srv1::espera', 'srv1::b'], setManualOrder } as never);
+    try {
+      await mount();
+      const row = useSessions.getState().rows[0];
+      const pair = { pair_gid: 'g7', pair_task: 'ABC-7 tela' };
+      await act(async () => useSessions.setState({ loading: false, rows: [
+        { ...row, name: 'a', state: 'idle' }, { ...row, name: 'ABC-7-x', state: 'awaiting_input', ...pair }, { ...row, name: 'ABC-7-y', state: 'working', ...pair },
+        { ...row, name: 'espera', state: 'awaiting_input' }, { ...row, name: 'b', state: 'idle' },
+      ] }));
+      const names = (id: string) => [...container.querySelectorAll(`[data-section="${id}"] button[aria-label]`)]
+        .flatMap((el) => /^(a|b|espera|ABC-7-[xy]),/.exec(el.getAttribute('aria-label')!)?.[1] ?? []);
+      expect(names('state:awaiting_input')).toEqual(['ABC-7-x', 'espera']);
+      expect(names('todas')).toEqual(['a', 'ABC-7-y', 'b']);
+      expect(container.querySelector('button[aria-label^="ABC-7-x,"]')?.textContent).toContain('ABC-7 · x');
+      const up = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('[data-action="move-up"]')]
+        .find((b) => b.parentElement!.querySelector(`button[aria-label^="${name},"]`));
+      expect(up('espera')).toBeUndefined();
+      expect(up('ABC-7-x')).toBeUndefined();
+      await act(async () => up('b')!.click());
+      expect(setManualOrder).toHaveBeenCalledExactlyOnceWith(['srv1::a', 'srv1::b', 'srv1::ABC-7-x', 'srv1::espera', 'srv1::ABC-7-y']);
+    } finally { await act(async () => useAparencia.setState({ sessionOrder: 'auto', manualOrder: [] } as never)); }
   });
 
   it.each(['home', 'drawer'] as const)('%s com uma máquina rotula as paradas só quando há sessão no topo', async (variant) => {
@@ -990,7 +1024,38 @@ describe('melhorias opcionais da lista', () => {
   ] as AggSession[];
   const head = (n: number, label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="par_grupo_titulo:${n}, ${label}"]`)!;
 
-  it('a etiqueta aparece sempre; a faixa na cor do grupo só com Cor por grupo', async () => {
+  async function withGroupLines(groupLines: 'tree' | 'strip' | 'none', body: () => Promise<void>) {
+    const saved = useRowLayout.getState().layout;
+    await act(async () => useRowLayout.setState({ layout: { ...saved, list: { ...saved.list, groupLines } } }));
+    try { await body(); } finally { await act(async () => useRowLayout.setState({ layout: saved })); }
+  }
+
+  it('árvore: cada membro tem a curva, e o último não continua a linha; a cor segue Cor por grupo', async () => {
+    const drawn = (id: string) => [...container.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)];
+    const probe = document.createElement('span');
+    const css = (value: string) => { probe.style.color = value; return probe.style.color; };
+    await mountRows(two);
+    await act(async () => only());
+    expect(container.querySelectorAll('[data-testid="group-stripe"]')).toHaveLength(0);
+    const perRow = ['beta', 'alpha', 'y', 'x', 'solo'].map((name) => {
+      // linha > peça do tour > trecho do grupo
+      const own = container.querySelector(`[data-row="srv1::${name}"]`)!.parentElement!.parentElement!.parentElement!;
+      return [name, !!own.querySelector(':scope > [data-testid="group-tree-elbow"]'), !!own.querySelector(':scope > [data-testid="group-tree-line"]')];
+    });
+    expect(perRow).toEqual([['beta', true, true], ['alpha', true, false], ['y', true, true], ['x', true, false], ['solo', false, false]]);
+    // só a primeira sobe até o cabeçalho; as outras emendam na linha de cima
+    const tops = drawn('group-tree-elbow').map((el) => parseFloat(el.style.top));
+    expect(tops[0]).toBeLessThan(tops[1]);
+    expect(css(drawn('group-tree-elbow')[0].style.borderColor)).toBe(css('#aaa'));
+    await act(async () => only('group_colors'));
+    expect(css(drawn('group-tree-elbow')[0].style.borderColor)).toBe(css(TAG_COLOR_HEX.pink));
+    expect(css(drawn('group-tree-line').at(-1)!.style.backgroundColor)).toBe(css(TAG_COLOR_HEX[groupColor('g2', null)]));
+    await withGroupLines('none', async () => {
+      expect([drawn('group-tree-elbow').length, drawn('group-tree-line').length, drawn('group-stripe').length]).toEqual([0, 0, 0]);
+    });
+  });
+
+  it('a etiqueta aparece sempre; em Faixa, a faixa na cor do grupo só com Cor por grupo', () => withGroupLines('strip', async () => {
     await mountRows(two);
     expect(head(2, 'alpha, beta').textContent).toContain('bulas');
     expect(container.querySelectorAll('[data-testid="group-stripe"]')).toHaveLength(0);
@@ -1002,7 +1067,7 @@ describe('melhorias opcionais da lista', () => {
     expect(stripes[0].style.backgroundColor).toBe(probe.style.backgroundColor);
     probe.style.backgroundColor = TAG_COLOR_HEX[groupColor('g2', null)];
     expect(stripes.at(-1)!.style.backgroundColor).toBe(probe.style.backgroundColor);
-  });
+  }));
 
   it('toque longo no cabeçalho do grupo abre a etiqueta pela sessão da máquina dela', async () => {
     await mountRows(two);

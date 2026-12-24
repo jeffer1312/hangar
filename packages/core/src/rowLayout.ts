@@ -22,6 +22,8 @@ export type RowMark = 'large' | 'small' | 'none';
 /** `auto` é o de sempre de cada vista. */
 export type RowStateShow = 'auto' | 'badge' | 'end' | 'text';
 export type RowHeight = 'fit' | 'same';
+/** Como o grupo se liga às sessões dele: árvore, a faixa de cor na borda, ou só o recuo. */
+export type RowGroupLines = 'tree' | 'strip' | 'none';
 export type RowSlots = [RowSlot, RowItem[]][];
 
 export interface RowViewLayout {
@@ -31,6 +33,8 @@ export interface RowViewLayout {
   /** Anel de contexto em volta da marca; não tem lugar nas faixas. */
   ring: boolean;
   height: RowHeight;
+  /** Só a lista desenha; as abas guardam o valor sem usar. */
+  groupLines: RowGroupLines;
 }
 
 export interface RowLayout {
@@ -136,7 +140,7 @@ function listDefault(): RowViewLayout {
       ['line4', [item('orphan'), item('limit'), item('loop')]],
       ['hidden', [item('context'), ...NEWER.filter((p) => p !== 'loop' && p !== 'limit').map((p) => item(p))]],
     ],
-    mark: 'large', state: 'auto', ring: true, height: 'fit',
+    mark: 'large', state: 'auto', ring: true, height: 'fit', groupLines: 'tree',
   };
 }
 
@@ -153,7 +157,7 @@ function tabsDefault(full: boolean): RowViewLayout {
       ['plate', [item('machine', 'icon_and_name')]],
       ['hidden', full ? hidden : [item('no_terminal'), ...belowFull(), ...hidden]],
     ],
-    mark: 'large', state: 'auto', ring: true, height: 'fit',
+    mark: 'large', state: 'auto', ring: true, height: 'fit', groupLines: 'strip',
   };
 }
 
@@ -328,6 +332,7 @@ function readView(raw: unknown, kind: RowView, fallback: RowViewLayout): RowView
     state: pickOf(value.state, ['auto', 'badge', 'end', 'text'] as const, fallback.state),
     ring: typeof value.ring === 'boolean' ? value.ring : fallback.ring,
     height: pickOf(value.height, ['fit', 'same'] as const, fallback.height),
+    groupLines: pickOf(value.groupLines, ['tree', 'strip', 'none'] as const, fallback.groupLines),
   }, kind);
 }
 
@@ -407,6 +412,46 @@ export function resetRowView(layout: RowLayout, view: RowView): RowLayout {
   return { ...layout, tabs: tabsDefault(belowVisible(layout.tabs)), tabsBelowSaved: null };
 }
 
+/** Modelos prontos da lista, do mais enxuto ao mais cheio. */
+export type RowPreset = 'lean' | 'balanced' | 'full';
+export const ROW_PRESETS: readonly RowPreset[] = ['lean', 'balanced', 'full'];
+
+/** As linhas de cada modelo, da 1ª em diante; o que não está aqui vai para Ocultos. */
+const PRESET_LINES: Record<RowPreset, readonly (readonly RowPiece[])[]> = {
+  lean: [['name', 'badges', 'spacer', 'time'], ['summary']],
+  balanced: [
+    ['name', 'badges', 'review', 'questions', 'spacer', 'time'],
+    ['summary'],
+    ['machine', 'branch', 'sync', 'diff', 'group', 'orphan'],
+  ],
+  full: [
+    ['name', 'no_terminal', 'badges', 'review', 'questions', 'spacer', 'account', 'time'],
+    ['summary'],
+    ['machine', 'folder', 'branch', 'sync', 'diff', 'dirty'],
+    ['model', 'context', 'cost', 'plan', 'working_time', 'waiting', 'queue'],
+    ['group', 'engine', 'orphan', 'children', 'loop', 'ports', 'limit'],
+  ],
+};
+const LIST_LINE_SLOTS: readonly RowSlot[] = ['line1', 'line2', 'line3', ...EXTRA_LINES];
+
+/** A lista arrumada pelo modelo: só muda as peças de lugar; o jeito de cada uma e a aparência ficam como estavam. */
+export function applyRowPreset(view: RowViewLayout, preset: RowPreset): RowViewLayout {
+  const current = new Map(view.slots.flatMap(([, items]) => items).filter((i) => i.piece !== 'spacer').map((i) => [i.piece, i]));
+  const lines = PRESET_LINES[preset];
+  const slots: RowSlots = LIST_LINE_SLOTS.slice(0, Math.max(3, lines.length))
+    .map((slot, i) => [slot, (lines[i] ?? []).map((piece) => ({ ...(current.get(piece) ?? firstItem(piece)) }))]);
+  const shown = new Set(lines.flat());
+  const hidden = [...current.values()].filter((i) => !shown.has(i.piece)).map((i) => ({ ...i }));
+  return normalizeView({ ...view, slots: [...slots, ['hidden', hidden]] }, 'list');
+}
+
+/** O modelo que a lista segue agora; `null` é "do meu jeito". Linha vazia a mais e jeito das peças não contam. */
+export function activeRowPreset(view: RowViewLayout): RowPreset | null {
+  const placed = (pieces: readonly (readonly RowPiece[])[]) => pieces.map((line) => line.join(' ')).join('\n').trimEnd();
+  const now = placed(LIST_LINE_SLOTS.map((slot) => slotItems(view, slot).map((i) => i.piece)));
+  return ROW_PRESETS.find((preset) => placed(PRESET_LINES[preset]) === now) ?? null;
+}
+
 /** O guardado no aparelho; `bad` quando o texto não é JSON (quem lê guarda o texto ao lado). */
 export function parseRowLayout(text: string | null | undefined, full: boolean): { layout: RowLayout; bad: boolean } {
   const fallback = defaultRowLayout(full);
@@ -429,7 +474,7 @@ export function parseRowLayout(text: string | null | undefined, full: boolean): 
 /** O que a pessoa vê igual: as faixas à vista e as escolhas fixas; a ordem de Ocultos e o guardado do Compacto não contam. */
 export function rowLayoutLooksLike(a: RowLayout, b: RowLayout): boolean {
   const seen = (v: RowViewLayout) => JSON.stringify([v.slots.filter(([s]) => s !== 'hidden'), v.mark, v.state, v.ring, v.height]);
-  return seen(a.list) === seen(b.list) && seen(a.tabs) === seen(b.tabs);
+  return seen(a.list) === seen(b.list) && a.list.groupLines === b.list.groupLines && seen(a.tabs) === seen(b.tabs);
 }
 
 /** Linhas da lista além das três de base, nos valores da telemetria. */
@@ -445,6 +490,7 @@ export function rowLayoutTelemetry(saved: RowLayout, full: boolean, tablet: bool
   const out: Record<string, string> = {
     row_layout: rowLayoutLooksLike(layout, defaultRowLayout(full)) ? 'default' : 'custom',
     row_list_lines: LIST_LINES[EXTRA_LINES.filter((l) => layout.list.slots.some(([s]) => s === l)).length],
+    row_list_group_lines: layout.list.groupLines,
   };
   const views: [string, RowViewLayout][] = tablet ? [['list', layout.list], ['tabs', layout.tabs]] : [['list', layout.list]];
   for (const [name, view] of views) {

@@ -38,6 +38,9 @@ pub struct ClaudeProviderSource {
 pub struct ContextUse {
     pub used: u64,
     pub window: u64,
+    /// Onde o Claude compacta sozinho; ausente sem limite configurado ou com o autocompact desligado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at: Option<u64>,
 }
 
 /// Troca de agente pedida pelo seletor de modelos (`POST /conta` com `when_idle`): espera a sessão

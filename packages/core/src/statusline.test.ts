@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { parseStatusLine } from './statusline';
+import toneCases from './contextTone.fixtures.json';
+import { compactPct, contextTone, parseStatusLine, sessionCompactPct } from './statusline';
 
 it('mostra o Git do Codex sem depender da statusline e acompanha a branch', () => {
   const session = { name: 'cx', state: 'idle' as const, provider: 'codex' as const,
@@ -48,6 +49,18 @@ it('sessão Antigravity: nome e contexto saem da lista, sem a statusline do Hang
   expect(parseStatusLine(null, { ...session, model: 'gemini-3.1-pro' })?.model).toBe('Gemini 3.1 Pro');
   // Janela desconhecida não vira contexto.
   expect(parseStatusLine(null, { ...session, model: null, context: { used: 10, 'window': 0 } })).toBeNull();
+});
+
+it('o ponto do autocompact vem da lista, também com o contexto na statusline', () => {
+  const session = { name: 'cl', state: 'idle' as const, provider: 'claude' as const, context: { used: 1, 'window': 1_000_000, compact_at: 517_000 } };
+  expect(parseStatusLine('🤖 Opus5 │ 💬 1k/2k 198k/1M', session)).toMatchObject({ ctxUsed: 198_000, ctxCompactAt: 517_000 });
+  expect(sessionCompactPct(session)).toBeCloseTo(51.7);
+  expect(sessionCompactPct({ context: { used: 1, 'window': 10 } })).toBeNull();
+  expect(compactPct(517_000, 0)).toBeNull();
+});
+
+it('com ponto de compactação, o aviso é chegar perto dele', () => {
+  for (const { pct, compact, tone } of toneCases) expect(contextTone(pct, compact), `${pct} de ${compact}`).toBe(tone);
 });
 
 it('o contexto da statusline vence o da lista', () => {

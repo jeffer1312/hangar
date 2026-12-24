@@ -140,7 +140,7 @@ pub(super) fn outcome_counts(lines: &[AgentLine]) -> Vec<(String, Hsla)> {
 }
 
 /// Quanto o que abre em `key` já abriu, de 0 a 1, indo e voltando; o primeiro desenho já nasce no lugar.
-fn fold_turn(key: String, open: bool, window: &mut Window, cx: &App) -> f32 {
+pub(super) fn fold_turn(key: String, open: bool, window: &mut Window, cx: &App) -> f32 {
     let changed = window.with_global_id(ElementId::Name(key.into()), |id, window| window.with_element_state(id, |state: Option<(bool, Option<Instant>)>, _| {
         let (was, at) = state.unwrap_or((open, None));
         let at = if was == open { at } else { Some(Instant::now()) };
@@ -158,11 +158,11 @@ fn fold_turn(key: String, open: bool, window: &mut Window, cx: &App) -> f32 {
 }
 
 /// Corpo que abre e fecha: recortado enquanto anda, solto quando termina.
-fn folding(body: Div, turn: f32, max: f32) -> Div {
+pub(super) fn folding(body: Div, turn: f32, max: f32) -> Div {
     body.when(turn < 1., |el| el.max_h(px(max * turn)).overflow_hidden().opacity(turn))
 }
 
-fn chevron(turn: f32) -> Icon {
+pub(super) fn chevron(turn: f32) -> Icon {
     chrome::small_icon(IconName::ChevronRight, 13., theme::faint()).transform(Transformation::rotate(percentage(0.25 * turn)))
 }
 

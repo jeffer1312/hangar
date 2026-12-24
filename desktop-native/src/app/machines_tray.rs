@@ -337,7 +337,7 @@ impl Hangar {
                 grouping::ListRow::Session { block: Some(b), .. } | grouping::ListRow::External { block: b, .. } if self.sidebar.is_collapsed(&b) => {}
                 grouping::ListRow::Session { row, .. } => rows.push(self.render_machine_session(row.session, key, m.invite, false, frame, window, cx)),
                 grouping::ListRow::External { gid, pair, .. } =>
-                    rows.push(self.render_external_pair_row(&gid, &pair.owner, &pair.session, &pair.alias, remote, window, cx)),
+                    rows.push(self.render_external_pair_row(&gid, &pair.owner, &pair.session, &pair.alias, remote, (crate::row_layout::GroupLines::Strip, false, None), window, cx)),
             }
         }
         // As ocultas no fim, recolhidas pelo mesmo interruptor do grupo da barra lateral.
@@ -487,7 +487,7 @@ impl Hangar {
                         .map(|m| div().flex_shrink_0().child(crate::status::model_label(m))))))
                 .children(move_line.or_else(|| line.map(|(text, color)| div().min_w_0().truncate().text_size(px(11.5)).text_color(color).child(text).into_any_element()))))
             .child(div().flex_shrink_0().flex().flex_col().items_center().gap(px(4.))
-                .when(!compact, |el| el.children(super::session_tabs::context_pct(session).map(|pct| chrome::ring_sized(Some(pct), 20., 18., 2.))))
+                .when(!compact, |el| el.children(super::session_tabs::context_level(session).map(|level| chrome::context_ring(Some(level), 20., 18., 2.))))
                 .child(chrome::icon_button(SharedString::from(format!("machines-tray-menu-{}", target.id())), IconName::Ellipsis,
                         tr("sidebar_options").replace("{n}", &session.name), cx).size(px(20.))
                     .dropdown_menu_with_anchor(Anchor::TopRight,

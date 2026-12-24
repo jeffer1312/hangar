@@ -887,6 +887,38 @@ describe('SessionRow', () => {
   });
 });
 
+describe('peso do nome', () => {
+  const nameOf = (container: HTMLElement, name: string) => Array.from(container.querySelectorAll('span')).find((el) => el.textContent === name)!;
+  it.each([
+    ['parada', { state: 'idle' }, {}, 'secondary', '400'],
+    ['trabalhando', { state: 'working' }, {}, 'primary', '400'],
+    ['esperando você', { state: 'awaiting_input' }, {}, 'primary', '500'],
+    ['com opções na resposta', { state: 'idle', awaiting_reply: true }, {}, 'primary', '500'],
+    ['aberta', { state: 'idle' }, { selected: true }, 'primary', '500'],
+  ] as const)('%s', async (_case, session, props, token, weight) => {
+    const { container, root } = await render({ ...base, name: 'api', ...session } as AggSession, props);
+    try {
+      const name = nameOf(container, 'api');
+      expect(name.style.color).toBe(useUnistyles().theme.tokens.text[token]);
+      expect(name.style.fontWeight).toBe(weight);
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('no topo, o código do grupo vem antes do nome, discreto e sem repetir', async () => {
+    const { container, root } = await render({ ...base, name: 'ABC-12-ppbi', state: 'awaiting_input' }, { liftedCode: 'ABC-12' });
+    try {
+      const name = nameOf(container, 'ABC-12 · ppbi');
+      expect(name).toBeDefined();
+      const code = name.querySelector('span')!;
+      expect(code.textContent).toBe('ABC-12 · ');
+      expect(code.style.color).toBe(useUnistyles().theme.tokens.text.muted);
+      expect(code.style.fontWeight).toBe('400');
+      // o leitor de tela segue com o nome inteiro da sessão
+      expect(container.querySelector('button[aria-label^="ABC-12-ppbi, ABC-12,"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+});
+
 describe('melhorias opcionais da linha', () => {
   const only = (...on: RowOption[]) => useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, on.includes(o)])) as never });
   afterEach(() => { only(); clearKeptRowSummaries(); });

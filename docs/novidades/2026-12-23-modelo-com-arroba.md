@@ -5,7 +5,7 @@ onde: todos
 experimente: Escreva "pede pro @opus revisar o plano" e escolha o agente e a conta na lista.
 animacao: modelo-com-arroba
 ancora: subagent-group
-app: 16
+app: 17
 ---
 
 Digite @ e duas letras de um modelo, como @opus, e escolha o agente e a conta. O nome fica na frase com o ícone e a cor do agente, e a sessão chama esse modelo para fazer a parte dele.

@@ -100,6 +100,12 @@ impl Navigation {
 
     /// As sessões numa faixa de abas, em cima ou embaixo da janela, sem barra lateral.
     pub fn tabs(self) -> bool { matches!(self, Self::Tabs | Self::BottomTabs) }
+
+    /// A vista do editor de linhas que vale nesta navegação.
+    pub fn row_view(self) -> crate::row_layout::View {
+        use crate::row_layout::View;
+        match self { Self::Tabs | Self::BottomTabs => View::Tabs, Self::Conversations => View::Conversations, Self::Sidebar => View::Sidebar }
+    }
 }
 
 /// Limites do arrasto da borda da barra, os mesmos do web.

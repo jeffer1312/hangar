@@ -11,8 +11,9 @@ import { useSessions } from '../stores/sessions';
 import { useListedRows } from '../features/sessions/useListedRows';
 import { useIdentities } from '../features/pair/identities';
 import { SessionRow } from '../features/sessions/SessionRow';
-import { GroupBlockHeader, groupHex, SessionSectionCard, SessionSectionHeader } from '../features/sessions/SessionSection';
+import { GroupBlockHeader, groupEdge, GroupLineRow, SessionSectionCard, SessionSectionHeader } from '../features/sessions/SessionSection';
 import { useRowOptions } from '../stores/rowOptions';
+import { useRowView } from '../stores/rowLayout';
 import { useAparencia } from '../stores/aparencia';
 import { orderRanks } from '../features/sessions/manualOrder';
 import { buildSessionSections, HIDDEN_SECTION_ID, sessionGroupKey } from '../features/sessions/sessionSections';
@@ -62,6 +63,8 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const hiddenOpen = useHiddenSectionOpen();
   const rowOptions = useRowOptions((s) => s.options);
+  const waitingOnTop = rowOptions.waiting_on_top;
+  const rowView = useRowView('list');
   const search = query.trim().toLowerCase();
   const liveRows = useMemo(() => rows.filter((s) => s.state !== 'dead'), [rows]);
   // Filhas ligadas por pai, como na lista: a peça "Filhas" das linhas lê daqui.
@@ -81,8 +84,8 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
     const current = liveRows.find((s) => s.name === atual && s.serverId === serverId);
     const currentServer = current?.outside?.localServerId ?? serverId;
     // Como na lista: as ocultas no fim, em "Ocultas (N)"; a aberta fica no lugar dela.
-    return buildSessionSections(liveRows, hiddenOpen ? 'expanded' : 'collapsed', 'server', search, collapsedGroups, currentServer, pairGroups, `${serverId}::${atual}`, identities, undefined, ranks);
-  }, [liveRows, atual, serverId, search, collapsedGroups, pairGroups, hiddenOpen, identities, ranks]);
+    return buildSessionSections(liveRows, hiddenOpen ? 'expanded' : 'collapsed', 'server', search, collapsedGroups, currentServer, pairGroups, `${serverId}::${atual}`, identities, undefined, ranks, waitingOnTop);
+  }, [liveRows, atual, serverId, search, collapsedGroups, pairGroups, hiddenOpen, identities, ranks, waitingOnTop]);
   const multipleServers = useMemo(() => new Set(liveRows.map((s) => s.serverId)).size > 1, [liveRows]);
   const toggleGroup = useCallback((id: string) => id === HIDDEN_SECTION_ID ? setHiddenSectionOpen(!hiddenOpen) : setCollapsedGroups((current) => {
     const next = new Set(current);
@@ -131,17 +134,19 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
           const key = `${session.serverId}::${session.name}`;
           const head = group.heads.get(key);
           const inGroup = group.rowGroups.get(key)?.head;
-          return <SessionSectionCard key={key} index={index} total={group.data.length} stripe={rowOptions.group_colors && inGroup ? groupHex(inGroup) : null}>
+          const edge = groupEdge(group, index, rowView, rowOptions.group_colors);
+          return <SessionSectionCard key={key} index={index} total={group.data.length} {...edge.card}>
             {head ? <GroupBlockHeader head={head} onToggle={toggleGroup} colored={rowOptions.group_colors} summary={rowOptions.collapsed_summary} /> : null}
-            {head?.collapsed ? null : <SessionRow session={session} compact
+            {head?.collapsed ? null : <GroupLineRow {...edge.line} view={rowView} compact><SessionRow session={session} compact
               selected={session.name === atual && session.serverId === serverId}
               hiddenBadge
               inGroup={!!inGroup}
               groupCode={inGroup?.code ?? null}
+              liftedCode={group.liftedCodes.get(key) ?? null}
               hereServerId={serverId}
               mostrarServidor={!!session.outside || (multipleServers && (group.id.startsWith('state:') || session.serverId !== group.id))}
               childrenCount={childCounts.get(`${session.serverId}::${session.name}`) ?? 0}
-              onPress={selectSession} />}
+              onPress={selectSession} /></GroupLineRow>}
           </SessionSectionCard>;
         })}
       </View>)}
