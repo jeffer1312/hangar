@@ -35,7 +35,7 @@ describe('trava de string crua', () => {
   });
 
   // Com baseLocale = 'en', chave que existe SO no pt.json nao tem para onde cair: o Paraglide
-  // compila a funcao, gera o .d.ts (entao o svelte-check e cego) e a tela em ingles mostra o ID DA
+  // compila a funcao ja tipada (entao o svelte-check e cego) e a tela em ingles mostra o ID DA
   // CHAVE na cara do usuario. Nenhuma das outras camadas da trava pega isso.
   it('pt.json e en.json tem exatamente as mesmas chaves', () => {
     const chaves = (arq: string) => {
