@@ -28,8 +28,10 @@ fn page(first: bool, scale: f32) -> Div {
     let bar = move |width: f32, height: f32, color: u32| div().w(relative(width)).h(p(height)).flex_shrink_0().rounded(p(height / 2.)).bg(rgb(color));
     let title = tr_shared(if first { "news_bench_duel_page_a" } else { "news_bench_duel_page_b" }, &[]);
     let title = div().text_size(p(17.)).line_height(p(20.)).font_weight(FontWeight::BOLD).whitespace_normal().child(title);
+    // Na miniatura do resultado a página acompanha a curva do quadro, que não a recorta.
+    let round = px(if scale < 1. { 9. } else { 0. });
     if first {
-        return div().size_full().p(p(14.)).flex().items_start().gap(p(12.)).bg(rgb(0xff6242))
+        return div().size_full().rounded(round).p(p(14.)).flex().items_start().gap(p(12.)).bg(rgb(0xff6242))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(p(10.))
                 .child(title.text_color(rgb(0x2b1038)))
                 .child(div().p(p(9.)).rounded(p(8.)).bg(rgb(0xffd23f)).flex().flex_col().gap(p(6.)).child(bar(0.4, 6., 0x2b1038)).child(bar(1., 3., 0x2b1038))))
@@ -38,8 +40,8 @@ fn page(first: bool, scale: f32) -> Div {
     }
     let plan = |chosen: bool| div().flex_1().min_w_0().p(p(8.)).rounded(p(6.)).border_1().border_color(rgb(if chosen { 0x764ba2 } else { 0xe3e1ec })).bg(rgb(0xffffff))
         .flex().flex_col().items_center().gap(p(7.)).child(bar(0.6, 4., 0x8a869c)).child(bar(0.8, 9., 0x764ba2)).child(bar(1., 9., 0x667eea));
-    div().size_full().relative().bg(rgb(0xffffff))
-        .child(div().absolute().top_0().left_0().w_full().h(relative(0.55)).bg(rgb(0x6d64c6)))
+    div().size_full().rounded(round).relative().bg(rgb(0xffffff))
+        .child(div().absolute().top_0().left_0().w_full().h(relative(0.55)).rounded_t(round).bg(rgb(0x6d64c6)))
         .child(div().relative().p(p(14.)).flex().flex_col().items_center().gap(p(14.)).child(title.text_color(rgb(0xffffff)))
             .child(div().w_full().flex().gap(p(8.)).child(plan(false)).child(plan(true)).child(plan(false))))
 }
