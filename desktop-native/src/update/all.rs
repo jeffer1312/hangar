@@ -537,7 +537,7 @@ async fn read_for_review(machine: Machine) -> (String, Result<Value, Failure>, N
     let reachable = !machine.local && machine.api.is_ok();
     let (snapshot, notes) = match &machine.api {
         Ok(api) if machine.local => {
-            let (state, notes) = confirm::load(api.clone()).await;
+            let (state, notes) = confirm::load(api.clone(), None).await;
             (state.ok_or_else(|| Failure::local(tr_shared("update_all_silent", &[]))), notes.labeled(machine.label.clone()))
         }
         _ => confirm::load_warnings(machine.api.clone(), machine.key.clone(), machine.label.clone()).await,
@@ -730,6 +730,21 @@ impl Updater {
             })).await;
         });
         if let Some(batch) = &mut self.batch { batch.prep = Some(prep); }
+        // A API guardada desta máquina pode ser de antes de ela se atualizar por fora, e é ela que libera o app.
+        if let Some(api) = self.local.clone() {
+            let (identity, running) = (api.identity(), super::read_api(&self.runtime, &api));
+            cx.spawn(async move |this, cx| {
+                let Some(running) = running.await.ok().flatten() else { return };
+                let _ = this.update(cx, |this, cx| {
+                    let Some(batch) = this.batch.as_ref().filter(|b| b.generation == generation) else { return };
+                    if this.local.as_ref().map(Api::identity) != Some(identity) { return; }
+                    let progress = batch.progress.clone();
+                    this.server_api = Some(running);
+                    let app_offer = this.plan().app;
+                    progress.update(cx, |p, cx| { p.app_offer = app_offer; cx.notify(); });
+                });
+            }).detach();
+        }
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
@@ -795,7 +810,7 @@ impl Updater {
         let local_status = local.as_ref().and_then(|m| progress.read(cx).rows.iter().find(|row| row.key == m.key).map(|row| row.status.clone()));
         // Esta máquina que vai atualizar já conta como em andamento: o modal não diz que acabou enquanto ela relê o estado.
         let local_starts = local.as_ref().filter(|_| local_status == Some(Status::Available)).map(|m| m.key.clone());
-        let plan_app = self.plan().app;
+        let (plan_app, app_later) = (self.plan().app, self.offer.is_some());
         progress.update(cx, |p, cx| {
             p.phase = Phase::Running;
             for row in &mut p.rows {
@@ -805,7 +820,7 @@ impl Updater {
                     row.status = Status::Starting;
                 }
             }
-            p.app = Some(if plan_app { AppStep::Waiting } else { AppStep::Current });
+            p.app = Some(if plan_app { AppStep::Waiting } else if app_later { AppStep::Later } else { AppStep::Current });
             cx.notify();
         });
         self.survey.prepare(&progress.read(cx).machines.clone(), aliases);

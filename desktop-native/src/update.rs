@@ -467,18 +467,27 @@ enum AppWait {
     Publishing,
     /// O servidor em uso é velho para o app e não se atualiza por este botão.
     Server,
-    /// Falta ler o servidor.
+    /// Falta ler o servidor, ou ele não conseguiu procurar a versão publicada.
     Unknown,
+}
+
+/// O servidor respondeu, mas a busca dele no remoto falhou: o `api_publicado` é o de antes.
+fn search_error(state: &Value) -> Option<String> {
+    let pre = &state["pre_voo"];
+    matches!(pre["erro"].as_str(), Some("indice_indisponivel" | "fetch_falhou")).then(|| pre["detalhe"].as_str().unwrap_or("?").to_owned())
 }
 
 /// `None`: não há app novo, ou o clique tem o que fazer. `local`: há servidor nesta máquina, e `server` é o estado dele.
 fn app_wait(need: Option<u32>, plan: &Plan, local: bool, server: Option<&Value>, run: Option<u32>) -> Option<AppWait> {
     let need = need?;
-    let acts = match &plan.server { ServerStep::Update => true, ServerStep::Held(hold) => hold.stops(), ServerStep::Skip => false };
-    if plan.app || acts { return None; }
+    if plan.visible() { return None; }
     if local {
         let Some(state) = server else { return Some(AppWait::Unknown) };
-        if need > published_api(state) { return Some(AppWait::Publishing); }
+        if need > published_api(state) {
+            if search_error(state).is_some() { return Some(AppWait::Unknown); }
+            // No modo desenvolvedor o `api_publicado` é o do servidor no ar, não o do remoto.
+            return Some(if state["modo"].as_str() == Some("desenvolvedor") { AppWait::Server } else { AppWait::Publishing });
+        }
     }
     Some(if run.is_some() { AppWait::Server } else { AppWait::Unknown })
 }
@@ -705,7 +714,7 @@ pub fn app_channel(built: Option<&str>, following: &str) -> Vec<String> {
 }
 
 /// O que a página Sobre mostra na linha do app.
-pub enum AppCheck { Never, Checking, UpToDate, Available(String), Waiting(String), Failed(String), NoRelease(String) }
+pub enum AppCheck { Never, Checking, UpToDate, Available(String), Failed(String), NoRelease(String) }
 
 pub struct Handle(pub Entity<Updater>);
 impl Global for Handle {}
@@ -840,7 +849,10 @@ impl Updater {
     }
 
     /// O canal de testes do servidor mudou pela tela: relê o estado e, com ele, a release do app.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) { self.refresh_server(cx) }
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_server(cx);
+        self.refresh_active(cx);
+    }
 
     /// "Procurar atualização": o canal vem do servidor desta máquina, e o lido ao abrir pode ser de antes de ele mudar.
     /// A releitura que trouxer outro canal refaz a procura (`receive_server`).
@@ -952,12 +964,14 @@ impl Updater {
 
     pub fn app_check(&self) -> AppCheck {
         match (&self.offer, self.checking, &self.checked) {
-            (Some(offer), false, _) => match self.app_wait() {
-                Some(AppWait::Publishing) => AppCheck::Waiting(tr("app_update_waiting_server").replace("{version}", &offer.version)
-                    .replace("{system}", match std::env::consts::OS { "windows" => "Windows", "macos" => "macOS", _ => "Linux" })),
-                Some(AppWait::Server) => AppCheck::Waiting(tr("app_update_needs_server").replace("{version}", &offer.version)),
-                Some(AppWait::Unknown) | None => AppCheck::Available(offer.version.clone()),
-            },
+            (Some(_), false, _) if matches!(self.run, Run::Searching) => AppCheck::Available(tr("app_update_searching")),
+            (Some(offer), false, _) => AppCheck::Available(match self.app_wait().filter(|_| !self.busy()) {
+                _ if let Run::Failed(reason) = &self.run => reason.clone(),
+                Some(AppWait::Publishing) => tr("app_update_waiting_server")
+                    .replace("{system}", match std::env::consts::OS { "windows" => "Windows", "macos" => "macOS", _ => "Linux" }),
+                Some(AppWait::Server) => tr("app_update_needs_server"),
+                Some(AppWait::Unknown) | None => tr("app_update_available"),
+            }.replace("{version}", &offer.version)),
             (_, true, _) => AppCheck::Checking,
             (None, _, Some(Ok(()))) => AppCheck::UpToDate,
             (None, _, Some(Err(CheckFail::Network(error)))) => AppCheck::Failed(error.clone()),
@@ -1039,17 +1053,18 @@ impl Updater {
 
     fn busy(&self) -> bool { self.run.busy() || self.all_running }
 
+    /// Sem servidor local, quem precisa entender o app novo é o servidor ativo.
+    fn running_api(&self) -> Option<u32> { if self.local.is_some() { self.server_api } else { self.active_api } }
+
     fn plan(&self) -> Plan {
         let need = self.offer.as_ref().map(|o| o.requires_api);
-        // Sem servidor local, quem precisa entender o app novo é o servidor ativo.
-        let run = if self.local.is_some() { self.server_api } else { self.active_api };
+        let run = self.running_api();
         if self.is_channel_blocked() { return Plan { server: ServerStep::Held(Hold::ChannelDraft), app: plan(need, None, run).app }; }
         plan(need, self.local.as_ref().and(self.server.as_ref()), run)
     }
 
     fn app_wait(&self) -> Option<AppWait> {
-        let run = if self.local.is_some() { self.server_api } else { self.active_api };
-        app_wait(self.offer.as_ref().map(|o| o.requires_api), &self.plan(), self.local.is_some(), self.server.as_ref(), run)
+        app_wait(self.offer.as_ref().map(|o| o.requires_api), &self.plan(), self.local.is_some(), self.server.as_ref(), self.running_api())
     }
 
     fn refresh_server(&mut self, cx: &mut Context<Self>) {
@@ -1098,12 +1113,17 @@ impl Updater {
         if self.update_all_count() >= 2 { return self.confirm_all_machines(window, cx); }
         // O estado guardado pode ser de antes de o servidor novo sair.
         if self.app_wait().is_some() { return self.recheck_server(window, cx); }
+        self.open_update(None, window, cx);
+    }
+
+    /// `searched`: o estado do servidor quando a busca no remoto acabou de sair.
+    fn open_update(&mut self, searched: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
         // Só o modal do servidor mostra avisos e novidades: com ele, busca no remoto e lê a rota antes de abrir.
         let modal = matches!(self.plan().server, ServerStep::Update);
         let Some(api) = self.local.clone().filter(|_| modal) else { return self.run_local(confirm::Notes::default(), window, cx) };
         self.run = Run::Searching;
         cx.notify();
-        confirm::load_then_open(api, &self.runtime, window, cx, |this, state, notes, window, cx| {
+        confirm::load_then_open(api, searched, &self.runtime, window, cx, |this, state, notes, window, cx| {
             this.run = Run::Idle;
             if state.is_some() { this.receive_server(state, cx); }
             cx.notify();
@@ -1113,32 +1133,38 @@ impl Updater {
 
     /// Relê o servidor na rede e refaz o plano: segue a atualização, ou deixa o motivo da espera na página Sobre.
     fn recheck_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let local = self.local.is_some();
         let Some(api) = self.local.clone().or_else(|| self.active.clone()) else { return self.fail(tr("settings_offline"), cx) };
         // Uma leitura mais velha em curso não pode chegar por cima desta.
-        self.server_seq += 1;
-        self.active_seq += 1;
+        if local { self.server_seq += 1; } else { self.active_seq += 1; }
         self.run = Run::Searching;
         cx.notify();
-        let state = self.local.as_ref().map(|api| read_state(&self.runtime, api, &[("procurar", "1")], 150));
-        let running = read_api(&self.runtime, &api);
+        let identity = api.identity();
+        let task = self.runtime.spawn(async move {
+            let state = async { if local { Some(api.server_read(&["atualizacao"], &[("procurar", "1")], 150).await) } else { None } };
+            tokio::join!(state, api.server_read(&["client-api"], &[], 20))
+        });
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
-            let state = match state {
-                Some(task) => Some(task.await.unwrap_or_else(|e| Err(Failure::local(e.to_string())))),
-                None => None,
-            };
-            let running = running.await.ok().flatten();
+            let (state, running) = task.await.unwrap_or_else(|e| (None, Err(Failure::local(e.to_string()))));
             let _ = handle.update(cx, |_, window, cx| { let _ = this.update(cx, |this, cx| {
                 this.run = Run::Idle;
-                match state {
-                    Some(Err(error)) => return this.fail(tr("update_failed").replace("{reason}", error.detail.trim_end_matches('.')), cx),
-                    Some(Ok(state)) => { this.server_api = running; this.receive_server(Some(state), cx); }
-                    None => this.active_api = running,
+                cx.notify();
+                // Outro servidor entrou no lugar durante a leitura: a resposta não é dele.
+                if this.local.is_some() != local || this.local.as_ref().or(this.active.as_ref()).map(Api::identity) != Some(identity) {
+                    return this.refresh(cx);
                 }
+                let failure = state.as_ref().and_then(|s| s.as_ref().err()).or(running.as_ref().err()).map(|e| tr(&e.detail));
+                let running = client_api(running);
+                if local { this.server_api = running; this.receive_server(state.and_then(Result::ok), cx); } else { this.active_api = running; }
                 match this.app_wait() {
-                    Some(AppWait::Unknown) => this.fail(tr("invalid_response"), cx),
-                    Some(_) => cx.notify(),
-                    None => this.run(window, cx),
+                    Some(AppWait::Unknown) => {
+                        let reason = this.server.as_ref().and_then(search_error).or(failure).unwrap_or_else(|| tr("invalid_response"));
+                        this.fail(tr("update_failed").replace("{reason}", reason.trim_end_matches('.')), cx);
+                        this.refresh(cx);
+                    }
+                    Some(_) => {}
+                    None => this.open_update(this.server.clone(), window, cx),
                 }
             }); });
         }).detach();
@@ -1833,6 +1859,11 @@ mod tests {
         let held = server(serde_json::json!({"atualizacao_disponivel": true, "api_publicado": 3, "pre_voo": {"sujo": 1}}));
         assert_eq!(wait(3, Some(&held), Some(2)), Some(AppWait::Server));
         assert_eq!(wait(3, None, None), Some(AppWait::Unknown), "servidor ainda não lido");
+        let developer = server(serde_json::json!({"modo": "desenvolvedor", "atualizacao_disponivel": true, "api_publicado": 2}));
+        assert_eq!(wait(3, Some(&developer), Some(2)), Some(AppWait::Server), "o checkout atrás se atualiza na linha do servidor");
+        let index_down = server(serde_json::json!({"api_publicado": 2, "pre_voo": {"erro": "indice_indisponivel", "detalhe": "sem rede"}}));
+        assert_eq!(wait(3, Some(&index_down), Some(2)), Some(AppWait::Unknown), "sem o índice não dá para dizer que não saiu");
+        assert_eq!(search_error(&index_down).as_deref(), Some("sem rede"));
         assert_eq!(wait(2, Some(&behind), Some(2)), None);
         assert_eq!(app_wait(None, &SKIP_NO_APP, true, Some(&behind), Some(2)), None, "sem app novo não há espera");
         assert_eq!(app_wait(Some(3), &plan(Some(3), None, Some(2)), false, None, Some(2)), Some(AppWait::Server), "só servidor remoto");
