@@ -36,7 +36,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.experimental }}
     # Teste travado não pode segurar o portão nem a publicação pelas 6 h do padrão do GitHub.
-    timeout-minutes: 90
+    # O Mac compila sem cache antes de testar e precisa de mais prazo.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 180 || 90 }}
     concurrency:
       group: server-testes-${{ inputs.branch }}-${{ matrix.platform }}
       cancel-in-progress: true
@@ -119,6 +120,9 @@ jobs:
           fi
           # Darwin exige o alias para o teste de bind público distinto do loopback privado.
           sudo ifconfig lo0 alias 127.0.0.2 up
+          # O TMPDIR do macOS passa por um atalho (/var -> /private/var): o caminho que o teste monta e o que o servidor
+          # resolve sairiam diferentes.
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Conferir tmux nos testes Unix
         if: runner.os != 'Windows'
         run: tmux -V
@@ -172,7 +176,7 @@ jobs:
         shell: pwsh
         run: Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$env:GITHUB_WORKSPACE\scripts\ci-hang-stacks.ps1", '-Out', "$env:RUNNER_TEMP\hang-stacks.txt"
       - run: cargo test --locked --workspace --no-fail-fast
-        timeout-minutes: 60
+        timeout-minutes: ${{ runner.os == 'macOS' && 120 || 60 }}
         env:
           RUST_MIN_STACK: ${{ runner.os == 'Windows' && '8388608' || '' }}
       - name: Pilha dos testes travados no Windows
@@ -228,6 +232,8 @@ jobs:
   build:
     if: inputs.branch == 'main' || inputs.branch == 'beta' || github.event_name == 'workflow_dispatch'
     name: build (${{ matrix.os }}, ${{ matrix.platform }})
+    # No Mac a rodada seguinte espera esta: um build travado seguraria a publicação pelas 6 h do padrão do GitHub.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -587,6 +593,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.cache_release) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     continue-on-error: true
     concurrency:
       group: server-cache-release-${{ inputs.branch }}-${{ matrix.os }}

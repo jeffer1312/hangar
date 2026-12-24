@@ -11,7 +11,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::{Arc, Mutex}, time::Duration};
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpSocket}, sync::Notify, task::JoinHandle};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, sync::Notify, task::JoinHandle};
 use tokio_tungstenite::tungstenite::Message;
 
 fn case(name: &str) -> Value {
@@ -243,9 +243,7 @@ async fn cmd_connection_refused() {
     let scene = Scene::new().await;
     let desktop = Desktop::new(&json!({})).await;
     let (mut client, mut events) = ready(&scene, &desktop).await;
-    let reserved = TcpSocket::new_v4().unwrap();
-    reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    write_files(&scene, &frozen["inputs"]["files"], reserved.local_addr().unwrap().port());
+    write_files(&scene, &frozen["inputs"]["files"], crate::refused_address().port());
     let before = files(&scene.nav_dir());
     send_dimensions(&mut client, &mut events, "erro").await;
     assert_eq!(events.last().unwrap(), &json!({"t":"erro","m":message}));
@@ -253,7 +251,6 @@ async fn cmd_connection_refused() {
     assert_eq!(files(&scene.nav_dir()), before);
     assert!(desktop.requests().is_empty());
     finish(scene, desktop, client).await;
-    drop(reserved);
 }
 
 struct DisconnectedServer {

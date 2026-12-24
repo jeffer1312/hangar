@@ -1059,6 +1059,12 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nada da conversa é reenviado ao vivo");
     }
 
+    /// O FSEvents (macOS) entrega com atraso as escritas anteriores à assinatura; sem o dreno, elas
+    /// passariam pela escrita que o teste espera.
+    async fn drain(wake: &Notify) {
+        while tokio::time::timeout(Duration::from_secs(1), wake.notified()).await.is_ok() {}
+    }
+
     #[tokio::test]
     async fn reading_the_transcript_does_not_wake_its_reader() {
         let dir = tempfile::tempdir().unwrap();
@@ -1067,9 +1073,7 @@ mod tests {
         let watchers = Watchers::default();
         let wake = Arc::new(Notify::new());
         assert!(watchers.subscribe(&p, &wake));
-        // O FSEvents (macOS) entrega com atraso o evento da escrita acima; chegando depois da
-        // assinatura, ele deixaria uma permissão no Notify e pareceria que a leitura acordou o leitor.
-        while tokio::time::timeout(Duration::from_secs(1), wake.notified()).await.is_ok() {}
+        drain(&wake).await;
         std::fs::read(&p).unwrap();
         let quiet = tokio::time::timeout(Duration::from_millis(300), wake.notified()).await;
         assert!(quiet.is_err(), "abrir e ler o arquivo acordou o leitor");
@@ -1098,8 +1102,8 @@ mod tests {
         assert_eq!(watchers.watched_dir_count(), 2);
 
         // Escrita em arquivo irmão não acorda `a`, escrita em `b` só acorda `b`.
-        while tokio::time::timeout(Duration::from_millis(200), wake_a.notified()).await.is_ok() {}
-        while tokio::time::timeout(Duration::from_millis(200), wake_b.notified()).await.is_ok() {}
+        drain(&wake_a).await;
+        drain(&wake_b).await;
         write(&sibling_a, 1..2, "");
         assert!(tokio::time::timeout(Duration::from_millis(200), wake_a.notified()).await.is_err());
 
@@ -1143,8 +1147,8 @@ mod tests {
         assert!(watchers.subscribe(&file_b_via_link, &wake_b));
         assert_eq!(watchers.watched_dir_count(), 1, "mesma pasta física via caminho real e symlink usa um único watch");
 
-        while tokio::time::timeout(Duration::from_millis(200), wake_a.notified()).await.is_ok() {}
-        while tokio::time::timeout(Duration::from_millis(200), wake_b.notified()).await.is_ok() {}
+        drain(&wake_a).await;
+        drain(&wake_b).await;
 
         // Escrita via caminho real acorda quem assinou pelo symlink.
         write(&file_b_real, 1..2, "");

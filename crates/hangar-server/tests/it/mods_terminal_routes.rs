@@ -124,15 +124,6 @@ async fn closing_the_terminal_forgets_only_its_own_life() {
     assert_eq!(mods.life("t"), Some(other));
 }
 
-/// O processo `pid` acabou (sumiu ou virou zumbi). `ps` e não `/proc`: o macOS não tem `/proc`, e ali
-/// todo pid parecia morto.
-#[cfg(unix)]
-fn gone(pid: &str) -> bool {
-    let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
-    let stat = String::from_utf8_lossy(&out.stdout);
-    stat.trim().is_empty() || stat.trim_start().starts_with('Z')
-}
-
 #[cfg(unix)]
 async fn wait_until(what: &str, check: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -157,9 +148,9 @@ async fn the_size_watch_is_alive_after_opening_and_stops_on_close() {
     wait_until("o vigia não subiu", || std::fs::read_to_string(&marker).is_ok_and(|pid| !pid.trim().is_empty())).await;
     let pid = std::fs::read_to_string(&marker).unwrap().trim().to_owned();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!gone(&pid), "o cliente de controle do vigia continua ligado depois de abrir");
+    assert!(!crate::gone(&pid), "o cliente de controle do vigia continua ligado depois de abrir");
     registry.close("key-t", 1).await.unwrap();
-    wait_until("o vigia continuou depois do fechar", || gone(&pid)).await;
+    wait_until("o vigia continuou depois do fechar", || crate::gone(&pid)).await;
 }
 
 /// Um clique cortado pelo fim do servidor deixa a janela com 250 linhas; a abertura seguinte, sem terminal
