@@ -1,4 +1,3 @@
-// crates/hangar-server/src/search/db.rs
 //! Abrir o banco do índice: PRAGMAs, esquema por `user_version`, arquivo corrompido apagado e refeito.
 
 use std::path::Path;

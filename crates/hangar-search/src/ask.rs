@@ -12,8 +12,9 @@ use serde_json::{Map, Value, json};
 
 use super::hits::{Hit, search_in};
 use super::Index;
-use crate::routes::{AppState, cors, gate, pass, route_failed};
-use crate::session_write::{detail_body, json_response};
+use super::host::{Admitted, Guest, Host};
+use hangar_core::edge::route_failed;
+use hangar_core::http::{cors, detail_body, json_response};
 
 /// O índice reconhece a conversa do próprio `claude -p` pelos 60 primeiros caracteres: não mudar.
 pub(crate) const SYSTEM: &str = "Você responde onde um assunto apareceu nas conversas do usuário, a partir de TRECHOS de \
@@ -127,52 +128,43 @@ fn question(bytes: &[u8]) -> Result<String, Vec<Value>> {
     }
 }
 
-pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
-    let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let guest = if owner { None } else { req.extensions().get::<crate::login_guests::gate::Login>().map(|login| login.guest.clone()) };
-    if (!owner && guest.is_none()) || req.method() != Method::POST {
-        return pass(&st, req, &forward).await;
-    }
+pub async fn route(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let Admitted { req, guest } = match host.admit(peer, req, Method::POST).await { Ok(admitted) => admitted, Err(response) => return response };
     let headers = req.headers().clone();
-    let Ok(bytes) = to_bytes(req.into_body(), BODY_LIMIT).await else { return crate::plans::routes::unprocessable_body("corpo grande demais") };
-    let mut resp = answer(&st, &headers, &bytes, guest).await;
+    let Ok(bytes) = to_bytes(req.into_body(), BODY_LIMIT).await else { return hangar_core::http::unprocessable_body("corpo grande demais") };
+    let mut resp = answer(&*host, &headers, &bytes, guest).await;
     cors(&headers, resp.headers_mut());
     resp
 }
 
 /// `guest`: o convidado com login; o Perguntar só leva ao modelo trechos de pasta dentro da dele.
-async fn answer(st: &Arc<AppState>, headers: &HeaderMap, bytes: &[u8], guest: Option<crate::login_guests::store::Guest>) -> Response {
+async fn answer(host: &dyn Host, headers: &HeaderMap, bytes: &[u8], guest: Option<Arc<dyn Guest>>) -> Response {
     let question = match question(bytes) {
         Ok(q) => q,
         Err(detail) => return json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": detail})),
     };
-    match crate::loops::automations(st) {
+    match host.automations() {
         Ok(true) => {}
         Ok(false) => return json_response(StatusCode::CONFLICT, detail_body("erro_automacoes_desligadas", "automações desligadas (kill-switch)", json!({}))),
         Err(code) => return json_response(StatusCode::SERVICE_UNAVAILABLE, detail_body(code, "a configuração das automações está inválida", json!({}))),
     }
-    let live = match super::http::live_names(st).await {
+    let live = match super::http::live_names(host).await {
         Ok(live) => live,
         Err(code) => return json_response(StatusCode::SERVICE_UNAVAILABLE,
             detail_body("erro_lista_indisponivel", "a lista de sessões está indisponível", json!({"detalhe": code}))),
     };
-    let (index, terms) = (st.search.clone(), extract_terms(&question));
-    let store = st.login_guests.store.clone();
-    let hits = match tokio::task::spawn_blocking(move || super::hits::as_viewer(&store, guest.as_ref(), |viewer| search_terms(&index, &terms, &live, viewer))).await {
+    let (index, terms) = (host.machine().index, extract_terms(&question));
+    let hits = match tokio::task::spawn_blocking(move || super::hits::as_viewer(guest.as_deref(), |viewer| search_terms(&index, &terms, &live, viewer))).await {
         Ok(Ok(hits)) => hits,
         Ok(Err(code)) => return json_response(StatusCode::SERVICE_UNAVAILABLE,
             detail_body("erro_busca_contas", "as contas Claude não puderam ser lidas", json!({"detalhe": code}))),
-        Err(_) => return route_failed(st, headers, "rust.ask_history_failed", "", "ask_history_panic", "o Perguntar caiu no servidor"),
+        Err(_) => return route_failed(&host.diag(), headers, "rust.ask_history_failed", "", "ask_history_panic", "o Perguntar caiu no servidor"),
     };
     if hits.is_empty() {
         return json_response(StatusCode::OK, json!({"answer": NOTHING, "hits": []}));
     }
     let prompt = prompt(&question, &hits);
-    let result = match &st.claude_p {
-        Some(runner) => crate::claude_p::claude_p(&prompt, runner.as_ref()).await,
-        None => crate::claude_p::claude_p(&prompt, &cli(st)).await,
-    };
-    match result {
+    match host.ask(&prompt).await {
         Ok(answer) => json_response(StatusCode::OK, json!({"answer": answer, "hits": hits})),
         Err(msg) => {
             // `msg` leva a saída do `claude -p`, montada com trechos de conversa: fora do relatório.
@@ -182,61 +174,19 @@ async fn answer(st: &Arc<AppState>, headers: &HeaderMap, bytes: &[u8], guest: Op
     }
 }
 
-/// O `claude` do servidor, com a ponte das contas para ler as cotas. Sem ponte tudo vai para a conta
-/// padrão: a falha vai ao diário quando começa.
-fn cli(st: &AppState) -> crate::claude_p::Cli {
-    let bridge = match crate::accounts::http::bridge(st) {
-        Ok(bridge) => { st.search.recovered("busca.ponte_contas_falhou", ""); Some(bridge) }
-        Err(e) => {
-            st.search.report_once("busca.ponte_contas_falhou", "", || format!("{}: {}", e.code, e.message));
-            None
-        }
-    };
-    crate::claude_p::Cli { accounts: st.accounts.clone(), bridge }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn bridge_failure_reaches_the_diary_once() {
-        // Sem a ponte as cotas não são lidas e tudo vai para a conta padrão: isso não pode ser calado.
-        if crate::config::Config::runtime_instance().is_ok_and(|i| i.is_some()) { return; }
-        let dir = tempfile::tempdir().unwrap();
-        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(),
-            auth_token: "dono".into(), internal_secret: "interno".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
-        let reports = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let diary = reports.clone();
-        st.search = super::super::Index::new(dir.path(), std::sync::Arc::new(|| Ok(Vec::new())),
-            std::sync::Arc::new(move |code, detail| diary.lock().unwrap().push((code, detail))), Default::default());
-        assert!(cli(&st).bridge.is_none());
-        assert!(cli(&st).bridge.is_none());
-        let got: Vec<_> = reports.lock().unwrap().iter().map(|(c, _)| *c).collect();
-        assert_eq!(got, ["busca.ponte_contas_falhou"]);
-    }
-
     #[test]
     fn extract_terms_matches_the_capture() {
         // ASK-10 e ASK-11: a captura do Python, mais "você" (stopword só sem acento).
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search/contract/ask/ask.json");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-server/tests/fixtures/search/contract/ask/ask.json");
         let cap: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         for (q, want) in cap["data"]["extract_terms"].as_object().unwrap() {
             assert_eq!(json!(extract_terms(q)), *want, "q={q:?}");
         }
         assert_eq!(extract_terms("você voce falou"), ["você", "falou"]);
-    }
-
-    #[test]
-    fn kill_switch_reads_cp_automations_from_the_environment() {
-        // ASK-05: sem `runtime-config.json`, `CP_AUTOMATIONS=0` desliga; o arquivo vence o ambiente.
-        let dir = tempfile::tempdir().unwrap();
-        let read = |env: &[(&str, &str)]| crate::push::watch::Settings::read(dir.path(),
-            &env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()).automations;
-        assert!(read(&[]));
-        assert!(!read(&[("CP_AUTOMATIONS", "0")]));
-        std::fs::write(dir.path().join("runtime-config.json"), r#"{"automations": true}"#).unwrap();
-        assert!(read(&[("CP_AUTOMATIONS", "0")]));
     }
 
     fn hit(session_name: Option<&str>, project: &str, live: bool) -> Hit {

@@ -22,6 +22,11 @@ pub fn detail_body(code: &str, msg: &str, params: Value) -> Value {
     json!({"detail": {"code": code, "params": params, "msg": msg}})
 }
 
+/// O 422 do FastAPI para o corpo, no formato que os clientes já leem.
+pub fn unprocessable_body(msg: &str) -> Response {
+    json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": [{"type": "value_error", "loc": ["body"], "msg": msg, "input": null}]}))
+}
+
 pub fn json_response(status: StatusCode, body: Value) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }

@@ -1,4 +1,5 @@
-// crates/hangar-server/src/search/mod.rs
+//! A busca nas conversas e o Arquivo, com as rotas dos dois; o que é do servidor entra pelo `host`.
+//!
 //! Índice SQLite (FTS5) das conversas Claude de todas as contas, porte de
 //! `backend/app/transcript_index.py`, mais as de Codex, Pi, omp, Kimi e Antigravity (`agents`). Um escritor só (o produtor ou a passada disparada pela busca,
 //! sob a mesma trava); cada leitura abre conexão própria e o WAL a deixa ler durante a escrita.
@@ -6,18 +7,24 @@
 //! mensagem), para listar sem reabrir os transcripts.
 
 mod agents;
+pub mod archive_history;
+pub mod archive_list;
 pub mod ask;
 mod db;
 pub(crate) mod hits;
+pub mod host;
 pub mod http;
 mod ingest;
+pub mod search_context;
 mod watch;
 #[cfg(test)]
 mod tests;
 
 pub use hangar_search_hits::fold;
+pub use host::{Agents, Machine};
+pub use ingest::{Line, REFINE_SYSTEM, internal_prefixes, next_line};
 pub use watch::Producer;
-pub(crate) use ingest::{FileState, Line, next_line, absorb_line, cut, internal_prefixes};
+pub(crate) use ingest::{FileState, absorb_line, cut};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::accounts::environment::AccountEnvironment;
+use hangar_account_catalog::AccountCatalog;
 
 pub const FILE_NAME: &str = "busca-rust.sqlite3";
 const PER_FILE: usize = 3;
@@ -208,7 +215,7 @@ struct Inner {
     /// Pastas que o produtor vigia agora; `None` = produtor parado ou observador fora.
     watched: Mutex<Option<watch::Targets>>,
     /// De onde saem as conversas de Codex, Pi, omp, Kimi e Antigravity; vazio = só Claude.
-    agents: std::sync::OnceLock<AccountEnvironment>,
+    agents: std::sync::OnceLock<Agents>,
     /// Falhas já no diário, por (código, chave): só a entrada no estado de falha vai para lá.
     reported: Mutex<HashSet<(&'static str, String)>>,
     /// Bancos descartados por corrupção desde a última passada boa.
@@ -248,50 +255,49 @@ impl Index {
     }
 
     /// Liga as conversas de Codex, Pi, omp, Kimi e Antigravity do ambiente ao índice (uma vez, antes do produtor).
-    pub fn with_agents(self, env: AccountEnvironment) -> Self {
-        let _ = self.inner.agents.set(env);
+    pub fn with_agents(self, agents: Agents) -> Self {
+        let _ = self.inner.agents.set(agents);
         self
     }
 
     /// O do servidor: contas do catálogo e a do processo, banco ao lado do de custos, diário do Rust.
-    pub fn server(service: crate::accounts::AccountService) -> Self {
+    pub fn server(agents: Agents) -> Self {
         let report: Reporter = Arc::new(|code, detail| {
-            crate::diag::record_blocking(crate::diag::diary_dir().as_deref(),
+            hangar_core::diag::record_blocking(hangar_core::diag::diary_dir().as_deref(),
                 &[serde_json::json!({"evento": code, "nivel": "aviso", "detalhe": detail})], "busca");
         });
-        Self::for_accounts(service, &crate::costs::index::default_dir(), report, Timing::default())
+        Self::for_accounts(agents, &hangar_costs::index::default_dir(), report, Timing::default())
     }
 
-    /// Contas do catálogo do serviço e a do processo; banco em `dir`.
-    pub fn for_accounts(service: crate::accounts::AccountService, dir: &Path, report: Reporter, timing: Timing) -> Self {
-        let server_dir = service.env.claude_base.clone();
-        let env = service.env.clone();
+    /// Contas do catálogo do ambiente e a do processo; banco em `dir`.
+    pub fn for_accounts(agents: Agents, dir: &Path, report: Reporter, timing: Timing) -> Self {
+        let env = agents.env.clone();
         let accounts: AccountSource = Arc::new(move || {
-            let rows = service.claude_catalog().map_err(|e| e.code.to_string())?;
+            let rows = AccountCatalog::new(&env).claude_catalog().map_err(|e| e.code.to_string())?;
             let dirs: Vec<String> = rows.as_array().into_iter().flatten()
                 .filter_map(|r| r["path"].as_str().filter(|p| !p.is_empty()).map(str::to_owned)).collect();
-            Ok(server_accounts(&dirs, &server_dir))
+            Ok(server_accounts(&dirs, &env.claude_base))
         });
-        Self::new(dir, accounts, report, timing).with_agents(env)
+        Self::new(dir, accounts, report, timing).with_agents(agents)
     }
 
     /// As contas que a passada varreria agora (a busca sem índice varre as mesmas).
     pub(crate) fn accounts(&self) -> Result<Vec<Account>, String> { (self.inner.accounts)() }
 
     /// De onde saem as conversas dos outros agentes; `None` = índice só do Claude.
-    pub(crate) fn agents(&self) -> Option<&AccountEnvironment> { self.inner.agents.get() }
+    pub(crate) fn agents(&self) -> Option<&Agents> { self.inner.agents.get() }
 
     /// Linha no diário do índice: código e detalhe, nunca texto de conversa.
     pub(crate) fn report(&self, code: &'static str, detail: String) { (self.inner.report)(code, detail) }
 
     /// `report` só na entrada em falha de `key`: a mesma falha a cada passada ou busca não se repete.
-    pub(crate) fn report_once(&self, code: &'static str, key: &str, detail: impl FnOnce() -> String) {
+    pub fn report_once(&self, code: &'static str, key: &str, detail: impl FnOnce() -> String) {
         let new = self.inner.reported.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((code, key.to_owned()));
         if new { self.logged(code, detail()); }
     }
 
     /// `key` voltou: a próxima falha dela volta ao diário.
-    pub(crate) fn recovered(&self, code: &'static str, key: &str) {
+    pub fn recovered(&self, code: &'static str, key: &str) {
         self.inner.reported.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(code, key.to_owned()));
     }
 
@@ -313,7 +319,7 @@ impl Index {
 
     pub fn path(&self) -> &Path { &self.inner.path }
 
-    pub(super) fn stopping(&self) -> bool { self.inner.stopping.load(Ordering::Acquire) }
+    pub(crate) fn stopping(&self) -> bool { self.inner.stopping.load(Ordering::Acquire) }
 
     /// A 1ª passada completa já terminou (`meta.built`); antes disso a busca não responde pelo índice.
     pub fn ready(&self) -> bool { self.inner.ready.load(Ordering::Acquire) }
@@ -411,7 +417,7 @@ impl Index {
         Ok(conn)
     }
 
-    pub(super) fn clear_readers(&self) {
+    pub(crate) fn clear_readers(&self) {
         let dropped = {
             let mut pool = self.inner.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             pool.generation = pool.generation.wrapping_add(1);
@@ -638,7 +644,7 @@ impl Index {
                 {
                     let rows = by_name.query_map([name.to_string_lossy()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
                         .collect::<rusqlite::Result<Vec<_>>>()?;
-                    ids.extend(rows.into_iter().filter(|(_, path)| crate::list::discover::real(path) == *real).map(|(id, _)| id));
+                    ids.extend(rows.into_iter().filter(|(_, path)| hangar_core::fs::real_text(path) == *real).map(|(id, _)| id));
                 }
                 for id in ids {
                     if let Some(c) = last.query_row([id], Candidate::from_row).optional()? { out.push(c.row); }
@@ -668,7 +674,7 @@ impl Index {
     }
 
     /// Os transcripts que o índice já marcou como internos; sem índice ou com erro, nenhum (o erro vai ao log).
-    pub(crate) fn internal_paths(&self) -> HashSet<String> {
+    pub fn internal_paths(&self) -> HashSet<String> {
         if !self.inner.path.exists() {
             return HashSet::new();
         }
@@ -728,7 +734,7 @@ pub fn server_accounts(config_dirs: &[String], server_dir: &Path) -> Vec<Account
     let dirs = config_dirs.iter().map(|d| (Some(d.clone()), PathBuf::from(d))).chain([(None, server_dir.to_owned())]);
     for (config_dir, dir) in dirs {
         let projects = dir.join("projects");
-        let key = crate::list::links::resolve_lenient(&projects);
+        let key = hangar_archive_resume::resolve_lenient(&projects);
         if seen.contains(&key) { continue; }
         seen.push(key);
         out.push(Account { config_dir, dir, projects });

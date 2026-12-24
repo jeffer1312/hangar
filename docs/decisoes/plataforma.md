@@ -8263,6 +8263,10 @@ contas, com duas tabelas FTS5: trigram (pedaço de palavra, acento e caixa ignor
 relógio; a primeira roda 90 s depois da subida. O id de cada trecho sai do mesmo filtro de reescrita
 do histórico, então todo trecho abre no contexto.
 
+O índice, a varredura e as rotas moram no crate `hangar-search`; o que é do servidor (registros de transferência,
+convidado, lista de sessões, `claude -p`) entra pelos traits de `hangar-search/src/host.rs`, implementados em
+`hangar-server/src/search_host.rs`.
+
 Ordem: conversas com todos os termos como palavra inteira primeiro, por recência, depois as só de
 pedaço (`whole` no trecho). Sem isso, buscar "tour" listava dez conversas com "estoura" à frente da
 que falava do tour, e o lote de 2000 candidatos recentes escondia a conversa antiga com a palavra

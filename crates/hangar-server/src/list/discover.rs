@@ -195,10 +195,7 @@ pub(crate) fn is_aux(argv: &[String]) -> bool {
 
 fn split(cmd: &str) -> Vec<String> { cmd.split_whitespace().map(String::from).collect() }
 
-/// `realpath` quando o arquivo existe; senão o próprio caminho.
-pub(crate) fn real(path: &str) -> String {
-    std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
-}
+pub(crate) use hangar_core::fs::real_text as real;
 
 fn mtime(path: &Path) -> Option<SystemTime> { std::fs::metadata(path).and_then(|m| m.modified()).ok() }
 

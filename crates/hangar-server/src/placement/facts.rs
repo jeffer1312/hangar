@@ -157,7 +157,7 @@ fn scan(st: &AppState) -> Result<Scan, &'static str> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "placement_facts_clock")?.as_secs_f64();
     let bases = crate::worktree_context::project_bases(st).map_err(|_| "placement_facts_config")?;
     let scan_roots = crate::worktree_context::roots(st).map_err(|_| "placement_facts_config")?;
-    let recent = crate::archive_list::worktree_activities(st, &bases, now).into_iter()
+    let recent = crate::archive_list::worktree_activities(&st.archive_machine(), &bases, now).into_iter()
         .filter(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS).map(|(cwd, _)| cwd).collect::<Vec<_>>();
     let mut roots = worktrees::main_repos(recent.iter().map(String::as_str));
     let discovery = worktrees::discover_repositories(&scan_roots);

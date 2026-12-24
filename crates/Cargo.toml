@@ -95,6 +95,7 @@ members = [
     "hangar-reviews",
     "hangar-runtime-queue",
     "hangar-scheduled-tasks",
+    "hangar-search",
     "hangar-search-hits",
     "hangar-send",
     "hangar-server",
@@ -144,6 +145,7 @@ hangar-voice = { path = "hangar-voice" }
 hangar-orq-panel = { path = "hangar-orq-panel" }
 hangar-mods = { path = "hangar-mods" }
 hangar-account-catalog = { path = "hangar-account-catalog" }
+hangar-search = { path = "hangar-search" }
 hangar-search-hits = { path = "hangar-search-hits" }
 hangar-pane-list = { path = "hangar-pane-list" }
 hangar-claude-engine = { path = "hangar-claude-engine" }

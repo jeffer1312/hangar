@@ -1,4 +1,3 @@
-// crates/hangar-server/src/search/watch.rs
 //! Produtor do índice: 1ª passada depois da subida, depois uma passada a cada rajada de escrita em
 //! `*.jsonl` das contas (observador de arquivos), relendo o catálogo a cada passada. Observador que
 //! não sobe ou cai vai ao diário, e a busca volta a disparar passada quando o índice está velho.
@@ -285,7 +284,7 @@ pub(super) fn targets(index: &Index) -> Option<Targets> {
         if !out.contains(&target) { out.push(target); }
     }
     // Raiz de agente ainda inexistente: vigia a pasta de cima até ela nascer, como `projects`.
-    for root in index.agents().map(super::agents::roots).unwrap_or_default() {
+    for root in index.agents().map(|agents| super::agents::roots(&agents.env)).unwrap_or_default() {
         let target = if root.is_dir() {
             (root, RecursiveMode::Recursive)
         } else if let Some(parent) = root.parent().filter(|p| p.is_dir()) {
@@ -296,7 +295,7 @@ pub(super) fn targets(index: &Index) -> Option<Targets> {
         if !out.contains(&target) { out.push(target); }
     }
     // A fase da transferência libera o rollout para a busca; a pasta só existe depois da primeira troca.
-    if let Some(transfers) = index.agents().map(|env| env.home.join(".hangar").join("conversation-transfers")).filter(|d| d.is_dir()) {
+    if let Some(transfers) = index.agents().map(|agents| agents.env.home.join(".hangar").join("conversation-transfers")).filter(|d| d.is_dir()) {
         let target = (transfers, RecursiveMode::NonRecursive);
         if !out.contains(&target) { out.push(target); }
     }
@@ -347,7 +346,6 @@ pub(super) fn wakes(event: &notify::Result<notify::Event>) -> Option<Wake> {
     if matches!(e.kind, EventKind::Modify(ModifyKind::Name(_)) | EventKind::Remove(_)) {
         return Some(Wake::Changed);
     }
-    crate::telemetry_hooks::terminal::changed(&jsonl_paths);
     Some(Wake::Paths(jsonl_paths))
 }
 
@@ -358,6 +356,7 @@ fn rewatch(index: &Index, tx: &Sender<Wake>, watch: &mut Watch) {
     }
     watch.watcher = None;
     let (events, roots) = (tx.clone(), wanted.clone());
+    let records = index.agents().map(|agents| agents.records.clone());
     // O notify avisa a subpasta que falhou pelo callback e ainda assim devolve `Ok` no `watch`.
     let missed: Arc<Mutex<Option<String>>> = Arc::default();
     let first_missed = missed.clone();
@@ -366,7 +365,10 @@ fn rewatch(index: &Index, tx: &Sender<Wake>, watch: &mut Watch) {
             if is_link_loop(error, &roots) { return; }
             first_missed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| error.to_string());
         }
-        if let Some(wake) = wakes(&event) { let _ = events.send(wake); }
+        if let Some(wake) = wakes(&event) {
+            if let (Wake::Paths(paths), Some(records)) = (&wake, &records) { records.transcripts_changed(paths); }
+            let _ = events.send(wake);
+        }
     });
     let result = built.and_then(|mut w| {
         for (path, mode) in &wanted {

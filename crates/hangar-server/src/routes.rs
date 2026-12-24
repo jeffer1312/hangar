@@ -367,7 +367,7 @@ impl AppState {
         let vault_requests = Arc::new(crate::vault::requests::Requests::default());
         let integrations = Arc::new(crate::integrations::IntegrationsService::system(&hangar_dir));
         let accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::capture());
-        let search = crate::search::Index::server(accounts.clone());
+        let search = crate::search::Index::server(crate::search_host::agents(&accounts.env));
         let nav_home = accounts.env.home.clone();
         let webhooks = Arc::new(hangar_webhooks::Webhooks::open(hangar_dir.join("webhooks.json")));
         // O build de demonstração já nasce com as sessões simuladas e o ritmo delas.
@@ -1185,6 +1185,7 @@ fn masked_route(path: &str) -> String {
 }
 
 fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
+    let search = state.search_host();
     session_routes(pass_registered)
         .route("/api/credenciais/cookie", axum::routing::any(crate::auxiliary::handle))
         .route("/api/credenciais/cookie/", axum::routing::any(crate::auxiliary::handle))
@@ -1238,12 +1239,12 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/archive/{project}/{session_id}/resume", axum::routing::post(crate::session_open::server::archive_resume).fallback(pass_registered))
         // Ler a conversa do Arquivo e a imagem dela: só o dono; os demais levam a recusa.
         // O Arquivo (pastas, recentes, uma pasta, um cwd): só o dono; `recent` antes da pasta.
-        .route("/api/archive", get(crate::archive_list::folders).fallback(pass_registered))
-        .route("/api/archive/recent", get(crate::archive_list::recent).fallback(pass_registered))
-        .route("/api/archive/{project}", get(crate::archive_list::folder).fallback(pass_registered))
-        .route("/api/archive-por-cwd", get(crate::archive_list::by_cwd).fallback(pass_registered))
-        .route("/api/archive/{project}/{session_id}/history", get(crate::archive_history::history).fallback(pass_registered))
-        .route("/api/archive/{project}/{session_id}/transcript-image/{uuid}/{idx}", get(crate::archive_history::image).fallback(pass_registered))
+        .route("/api/archive", get(crate::archive_list::folders).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/archive/recent", get(crate::archive_list::recent).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/archive/{project}", get(crate::archive_list::folder).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/archive-por-cwd", get(crate::archive_list::by_cwd).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/archive/{project}/{session_id}/history", get(crate::archive_history::history).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/archive/{project}/{session_id}/transcript-image/{uuid}/{idx}", get(crate::archive_history::image).with_state(search.clone()).fallback(pass_registered))
         // Broadcast do dono para as sessões escolhidas.
         .route("/api/broadcast", axum::routing::post(crate::session_write::input::broadcast).fallback(pass_registered))
         .route("/api/sessions/{name}/engine/model", axum::routing::post(crate::session_write::engine::model).fallback(pass_registered))
@@ -1253,9 +1254,9 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/costs/week/local", get(crate::costs_routes::week_machine).fallback(pass_registered))
         .route("/api/cotacao", get(crate::costs_routes::cotacao).fallback(pass_registered))
         .route("/api/uso", get(crate::costs_routes::usage).fallback(pass_registered))
-        .route("/api/search", get(crate::search::http::route).fallback(pass_registered))
-        .route("/api/ask-history", axum::routing::post(crate::search::ask::route).fallback(pass_registered))
-        .route("/api/search/context", get(crate::search_context::route).fallback(pass_registered))
+        .route("/api/search", get(crate::search::http::route).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/ask-history", axum::routing::post(crate::search::ask::route).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/search/context", get(crate::search_context::route).with_state(search.clone()).fallback(pass_registered))
         // Novidades e avisos da próxima atualização: só o dono, nunca repassado (o Python não tem a rota).
         .route("/api/update/notes", get(crate::update_notes::route))
         // O que as atualizações já trouxeram e cada aparelho ainda não viu: só o dono, nunca repassado.
@@ -2274,7 +2275,7 @@ pub(crate) async fn peek(
         .skip(count.saturating_sub(tail))
         .collect();
     let (events, char_truncated) = match max_chars {
-        Some(budget) => clip_peek_events(window, budget),
+        Some(budget) => hangar_transcript::peek::clip_peek_events(window, budget),
         None => (window, false),
     };
     let mut payload = serde_json::json!({
@@ -2288,36 +2289,6 @@ pub(crate) async fn peek(
     let mut response = crate::session_write::json_response(StatusCode::OK, payload);
     cors(req.headers(), response.headers_mut());
     response
-}
-
-pub(crate) fn clip_peek_events(
-    events: Vec<hangar_api::chat::ChatEvent>,
-    max_chars: usize,
-) -> (Vec<hangar_api::chat::ChatEvent>, bool) {
-    let mut kept_rev: Vec<hangar_api::chat::ChatEvent> = Vec::with_capacity(events.len());
-    let mut used = 0usize;
-    let mut truncated = false;
-    for mut ev in events.into_iter().rev() {
-        let trimmed = ev.text.as_deref().unwrap_or_default().trim().to_owned();
-        let len = trimmed.chars().count();
-        if used + len <= max_chars {
-            used += len;
-            ev.text = Some(trimmed);
-            kept_rev.push(ev);
-        } else if kept_rev.is_empty() {
-            let mut clipped: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-            clipped.push('…');
-            ev.text = Some(clipped);
-            kept_rev.push(ev);
-            truncated = true;
-            break;
-        } else {
-            truncated = true;
-            break;
-        }
-    }
-    kept_rev.reverse();
-    (kept_rev, truncated)
 }
 
 fn history_handoff_home(

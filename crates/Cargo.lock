@@ -2634,6 +2634,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-search"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "form_urlencoded",
+ "hangar-account-catalog",
+ "hangar-antigravity",
+ "hangar-api",
+ "hangar-archive-resume",
+ "hangar-core",
+ "hangar-costs",
+ "hangar-delegation",
+ "hangar-memory",
+ "hangar-omp-sync",
+ "hangar-opencode",
+ "hangar-search-hits",
+ "hangar-session-open-policy",
+ "hangar-transcript",
+ "hangar-workspace",
+ "md-5",
+ "notify",
+ "proptest",
+ "rayon",
+ "regex",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hangar-search-hits"
 version = "0.1.0"
 dependencies = [
@@ -2771,7 +2804,7 @@ dependencies = [
  "hangar-reviews",
  "hangar-runtime-queue",
  "hangar-scheduled-tasks",
- "hangar-search-hits",
+ "hangar-search",
  "hangar-send",
  "hangar-session-open-fields",
  "hangar-session-open-policy",
@@ -3074,6 +3107,7 @@ dependencies = [
 name = "hangar-transcript"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "hangar-antigravity",
  "hangar-api",
  "hangar-core",

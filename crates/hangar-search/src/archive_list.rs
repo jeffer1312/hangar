@@ -16,13 +16,15 @@ use axum::response::Response;
 use hangar_api::chat::{ChatEvent, ChatKind};
 use serde_json::{Value, json};
 
-use crate::accounts::Provider as AccountProvider;
-use crate::accounts::catalog::Account;
-use crate::routes::{AppState, cors, gate, pass, route_failed};
-use crate::search::ArchiveRow;
-use crate::session_open::archive::{self, PROJECT, UUID, Where};
-use crate::session_open::{AgentProvider, OpenError};
-use crate::session_write::json_response;
+use hangar_account_catalog::{Account, AccountCatalog, AccountError, Provider as AccountProvider};
+use hangar_archive_resume::{self as archive, PROJECT, UUID, Where};
+use hangar_core::account_env::AccountEnvironment;
+use hangar_core::edge::route_failed;
+use hangar_core::http::{cors, json_response};
+use hangar_session_open_policy::{AgentProvider, OpenError};
+
+use crate::ArchiveRow;
+use crate::host::{Admitted, Agents, Guest, Host, Machine};
 
 const FOLDER_CAP: usize = 100;
 const RECENT_CAP: i64 = 40;
@@ -62,17 +64,32 @@ fn py_mtime(md: &std::fs::Metadata) -> f64 {
 
 fn real(path: &Path) -> PathBuf { std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()) }
 
+#[cfg(not(test))]
+pub(crate) use hangar_archive_resume::header;
+
+#[cfg(test)]
+thread_local! {
+    /// Quantos cabeçalhos esta thread abriu: os testes conferem que transcript parado não é reaberto.
+    pub(crate) static HEADER_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn header(path: &Path, lines: usize, field: impl Fn(&Value) -> Option<String>) -> Option<String> {
+    HEADER_OPENS.with(|n| n.set(n.get() + 1));
+    hangar_archive_resume::header(path, lines, field)
+}
+
 /// `_projeto_de`: a pasta do Claude para o cwd de outro agente.
 pub(crate) fn project_of(cwd: Option<&str>) -> Option<String> {
     let project = hangar_workspace::worktrees::sanitize_cwd(cwd.filter(|c| !c.is_empty())?);
     PROJECT.is_match(&project).then_some(project)
 }
 
-fn account_error(e: crate::accounts::catalog::AccountError) -> OpenError { OpenError::new(e.status, e.code, e.message).with_params(e.params) }
+fn account_error(e: AccountError) -> OpenError { OpenError::new(e.status, e.code, e.message).with_params(e.params) }
 
 /// O pedido, com o que a máquina sabe agora.
 struct Ctx<'a> {
-    st: &'a AppState,
+    m: &'a Machine,
     /// (caminho, rótulo) das contas Claude do catálogo, na ordem dele.
     catalog: Vec<(String, String)>,
     index: HashMap<String, ArchiveRow>,
@@ -82,22 +99,22 @@ struct Ctx<'a> {
     /// A pasta do convidado com login: só entram conversas com cwd dentro dela.
     root: Option<PathBuf>,
     /// O convidado que pediu, para saber que nome de sessão ele vê.
-    viewer: Option<crate::login_guests::store::Guest>,
+    viewer: Option<Arc<dyn Guest>>,
 }
 
 impl<'a> Ctx<'a> {
-    fn new(st: &'a AppState, live: HashSet<PathBuf>, root: Option<PathBuf>, viewer: Option<crate::login_guests::store::Guest>) -> Result<Self, OpenError> {
-        let catalog = st.accounts.claude_catalog().map_err(account_error)?.as_array().into_iter().flatten()
+    fn new(m: &'a Machine, live: HashSet<PathBuf>, root: Option<PathBuf>, viewer: Option<Arc<dyn Guest>>) -> Result<Self, OpenError> {
+        let catalog = AccountCatalog::new(m.env()).claude_catalog().map_err(account_error)?.as_array().into_iter().flatten()
             .filter_map(|row| Some((row["path"].as_str()?.to_owned(), row["label"].as_str().unwrap_or("").to_owned()))).collect();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        Ok(Self { st, catalog, index: st.search.archive_rows(), live, closed: closed_names(&st.accounts.env.claude_base), now, root, viewer })
+        Ok(Self { m, catalog, index: m.index.archive_rows(), live, closed: closed_names(&m.env().claude_base), now, root, viewer })
     }
 
     /// As do convidado: o cwd de cada uma só é lido depois de quem chama filtrar o resto.
     fn mine(&self, mut files: Vec<Claude>) -> Vec<Claude> {
         if self.root.is_some() {
             files.retain(|f| f.path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|sid|
-                !hangar_memory::privacy::private_conversation(&self.st.hangar_dir, sid))
+                !hangar_memory::privacy::private_conversation(&self.m.hangar_dir, sid))
                 && self.inside(self.cwd(f).as_deref()));
         }
         files
@@ -117,7 +134,7 @@ impl<'a> Ctx<'a> {
     /// `config_dir` pedido na grafia do catálogo; `Err` = conta fora dele.
     fn config_dir(&self, dir: Option<String>) -> Result<Option<String>, OpenError> {
         let Some(dir) = dir else { return Ok(None) };
-        crate::session_open::resolve::known_config_dir(self.catalog.iter().map(|(path, _)| path.as_str()), &dir)
+        hangar_session_open_policy::known_config_dir(self.catalog.iter().map(|(path, _)| path.as_str()), &dir)
             .map(|known| Some(known.to_owned()))
             .ok_or_else(|| OpenError::new(400, "erro_config_dir_invalido", "config_dir invalido"))
     }
@@ -132,10 +149,10 @@ impl<'a> Ctx<'a> {
         let mut seen = HashSet::new();
         for (dir, label) in &self.catalog {
             let projects = Path::new(dir).join("projects");
-            if seen.insert(crate::list::links::resolve_lenient(&projects)) { out.push((Some(dir.clone()), label.clone(), projects)); }
+            if seen.insert(hangar_archive_resume::resolve_lenient(&projects)) { out.push((Some(dir.clone()), label.clone(), projects)); }
         }
-        let own = self.st.accounts.env.claude_base.join("projects");
-        if seen.insert(crate::list::links::resolve_lenient(&own)) { out.push((None, String::new(), own)); }
+        let own = self.m.env().claude_base.join("projects");
+        if seen.insert(hangar_archive_resume::resolve_lenient(&own)) { out.push((None, String::new(), own)); }
         out
     }
 
@@ -145,7 +162,7 @@ impl<'a> Ctx<'a> {
         let mut out: Vec<Claude> = Vec::new();
         let mut newest: HashMap<String, usize> = HashMap::new();
         let read_dir = |dir: &Path| std::fs::read_dir(dir).inspect_err(|e| if e.kind() != std::io::ErrorKind::NotFound {
-            self.st.search.report_once("arquivo.pasta_ilegivel", &dir.to_string_lossy(), || format!("{}: {e}", dir.display()));
+            self.m.index.report_once("arquivo.pasta_ilegivel", &dir.to_string_lossy(), || format!("{}: {e}", dir.display()));
         }).into_iter().flatten().flatten();
         for (i, (config_dir, label, base)) in self.accounts(only).into_iter().enumerate() {
             for project in read_dir(&base) {
@@ -188,7 +205,7 @@ impl<'a> Ctx<'a> {
     fn row_listed(&self, f: &Claude, row: &ArchiveRow) -> bool { (row.has_user || self.settled(f, &row.preview)) && !row.internal }
 
     fn transfer_record(&self,f:&Claude) -> std::io::Result<Option<Value>> {
-        crate::speech::history::transfer_history::native_record(&self.st.accounts.env.home,"claude",&crate::locate::session_key(&f.path.to_string_lossy()))
+        self.m.records().native_record(&self.m.env().home,"claude",&hangar_transcript::location::session_key(&f.path.to_string_lossy()))
     }
 
     /// Uma transferência concluída continua localizável quando a origem fica indisponível.
@@ -205,13 +222,13 @@ impl<'a> Ctx<'a> {
     /// Prévia, cwd, se entra no Arquivo e a última mensagem do índice; arquivo fora dele ou mudado é
     /// lido do disco (`_head_info`).
     fn facts(&self, f: &Claude) -> Facts {
-        let home = &self.st.accounts.env.home;
+        let home = &self.m.env().home;
         match self.transfer_record(f) {
             Ok(Some(record)) => {
                 if let Some(row) = self.row(f) {
                     return Facts {preview:row.preview.clone(),cwd:row.cwd.clone(),listed:true,last:Some(row.last_text.clone())};
                 }
-                let composed = crate::speech::history::transfer_history::archived_claude_tail(&record,&f.path,home,1);
+                let composed = self.m.records().archived_claude_tail(&record,&f.path,home,1);
                 return match composed {
                     Ok(events) => {
                         let preview = record["source"]["path"].as_str().map(|path|read_head(Path::new(path)).preview).unwrap_or_default();
@@ -235,7 +252,7 @@ impl<'a> Ctx<'a> {
     /// O nome da sessão fechada; ao convidado, só o de sessão que ele vê.
     fn name(&self, path: &Path) -> Value {
         match self.closed.get(&*real(path).to_string_lossy()) {
-            Some(name) if self.root.is_none() || self.viewer.as_ref().is_some_and(|g| self.st.login_guests.store.visible(Some(g), name, None)) => json!(name),
+            Some(name) if self.root.is_none() || self.viewer.as_ref().is_some_and(|guest| guest.sees(name)) => json!(name),
             _ => Value::Null,
         }
     }
@@ -268,10 +285,10 @@ impl<'a> Ctx<'a> {
     fn other_tail(&self, c: &Other) -> String {
         let provider = AgentProvider::parse(c.provider).unwrap_or(AgentProvider::Pi);
         if let Some(account) = &c.codex {
-            let home = &self.st.accounts.env.home;
-            let key = crate::locate::session_key(&c.path.to_string_lossy());
-            let composed = crate::speech::history::transfer_history::archive_record(home, &account.home, &key)
-                .and_then(|record| record.map(|r| crate::speech::history::transfer_history::archived_history(&r, &c.path, &account.home)).transpose());
+            let home = &self.m.env().home;
+            let key = hangar_transcript::location::session_key(&c.path.to_string_lossy());
+            let composed = self.m.records().archive_record(home, &account.home, &key)
+                .and_then(|record| record.map(|r| self.m.records().archived_history(&r, &c.path, &account.home)).transpose());
             match composed {
                 Ok(Some(events)) => return last_message(events.iter().rev()).unwrap_or_default(),
                 Ok(None) => {}
@@ -290,17 +307,16 @@ impl<'a> Ctx<'a> {
 
     /// `archive_providers.conversas`: o que falha sai da lista com linha no diário, sem derrubar o resto.
     fn others(&self) -> Vec<Other> {
-        let env = &self.st.accounts.env;
         let known = |path: &Path| self.agent_row(path).map(|row| row.cwd.clone());
-        let (mut out, mut unread) = agent_conversations(env, &known);
-        match codex_conversations(env, &known) {
+        let (mut out, mut unread) = agent_conversations(self.m.env(), &known);
+        match codex_conversations(&self.m.agents, &known) {
             Ok((codex, bad)) => { out.extend(codex); unread.extend(bad); }
             Err(e) => unread.push(Unread::new("codex", None, e)),
         }
         if self.root.is_some() {
-            out.retain(|c| !hangar_memory::privacy::private_conversation(&self.st.hangar_dir, &c.sid));
+            out.retain(|c| !hangar_memory::privacy::private_conversation(&self.m.hangar_dir, &c.sid));
         }
-        self.st.search.failing("arquivo.conversa_ilegivel", unread.into_iter().map(|u| (u.key(), u.error)).collect());
+        self.m.index.failing("arquivo.conversa_ilegivel", unread.into_iter().map(|u| (u.key(), u.error)).collect());
         out
     }
 
@@ -348,7 +364,7 @@ impl<'a> Ctx<'a> {
         session_id: Option<&str>) -> Result<Vec<Value>, OpenError> {
         if !PROJECT.is_match(project) { return Err(OpenError::new(400, "erro_path_invalido", "invalid path")); }
         if let Some(id) = codex_account {
-            crate::accounts::AccountService::new(self.st.accounts.env.clone()).resolve(AccountProvider::Codex, id).map_err(account_error)?;
+            AccountCatalog::new(self.m.env()).resolve(AccountProvider::Codex, id).map_err(account_error)?;
         }
         let mut others: Vec<Other> = if config_dir.is_some() || provider == Some("claude") { Vec::new() } else {
             self.others().into_iter().filter(|c| project_of(c.cwd.as_deref()).as_deref() == Some(project)
@@ -408,11 +424,6 @@ pub(crate) fn inside_root(root: &Path, cwd: &str) -> bool {
     !cwd.is_empty() && hangar_workspace::real(Path::new(cwd)).starts_with(root)
 }
 
-/// A pasta do convidado com login que fez o pedido, real; `None` = o dono.
-pub(crate) fn guest_root(req: &Request) -> Option<PathBuf> {
-    req.extensions().get::<crate::login_guests::gate::Login>().map(|login| hangar_workspace::real(&login.guest.root))
-}
-
 /// O convidado não escolhe conta: `config_dir` e `codex_account` saem do pedido dele.
 pub(crate) fn without_accounts(query: Option<&str>) -> String {
     form_urlencoded::Serializer::new(String::new())
@@ -421,25 +432,25 @@ pub(crate) fn without_accounts(query: Option<&str>) -> String {
 }
 
 /// As cópias da conversa que o Arquivo do convidado mostra (caminho real) e a conta Claude delas.
-pub(crate) struct Reached { paths: Vec<PathBuf>, pub(crate) config_dir: Option<String> }
+pub struct Reached { paths: Vec<PathBuf>, pub(crate) config_dir: Option<String> }
 
 impl Reached {
     /// O arquivo que a leitura abriu é uma das cópias autorizadas: a mesma conversa pode estar noutra
     /// conta, com a pasta de fora.
-    pub(crate) fn opens(&self, path: &Path) -> bool { self.paths.contains(&real(path)) }
+    pub fn opens(&self, path: &Path) -> bool { self.paths.contains(&real(path)) }
 }
 
 /// `None` = a conversa não aparece no Arquivo do convidado. `-` no lugar da pasta (o MCP) procura pelo id.
-pub(crate) fn guest_copy(st: &AppState, root: &Path, project: &str, sid: &str, provider: AgentProvider) -> Result<Option<Reached>, OpenError> {
+pub fn guest_copy(m: &Machine, root: &Path, project: &str, sid: &str, provider: AgentProvider) -> Result<Option<Reached>, OpenError> {
     if !PROJECT.is_match(project) { return Ok(None); }
     let any = project == "-";
-    let ctx = Ctx::new(st, HashSet::new(), Some(root.to_owned()), None)?;
+    let ctx = Ctx::new(m, HashSet::new(), Some(root.to_owned()), None)?;
     let reached = if provider == AgentProvider::Claude {
         let files = ctx.mine(ctx.claude_files(None).into_iter()
             .filter(|f| (any || f.project == project) && f.path.file_stem().is_some_and(|stem| stem == sid)).collect());
         let listed: Vec<&Claude> = files.iter().filter(|f| ctx.facts(f).listed).collect();
         // A conta do servidor fora do catálogo não tem `config_dir`: a pasta dela leva a leitura à mesma cópia.
-        let account = |f: &Claude| f.config_dir.clone().unwrap_or_else(|| st.accounts.env.claude_base.to_string_lossy().into_owned());
+        let account = |f: &Claude| f.config_dir.clone().unwrap_or_else(|| m.env().claude_base.to_string_lossy().into_owned());
         Reached { config_dir: listed.first().map(|f| account(f)), paths: listed.iter().map(|f| real(&f.path)).collect() }
     } else {
         let paths = ctx.others().into_iter().filter(|c| c.provider == provider.name() && c.sid == sid
@@ -475,13 +486,13 @@ impl Unread {
 }
 
 /// As conversas de Pi, omp, Kimi, Antigravity e OpenCode (o índice da busca lê as mesmas) e o que não pôde ser lido.
-pub(crate) fn agent_conversations(env: &crate::accounts::environment::AccountEnvironment, known: KnownCwd) -> (Vec<Other>, Vec<Unread>) {
+pub(crate) fn agent_conversations(env: &AccountEnvironment, known: KnownCwd) -> (Vec<Other>, Vec<Unread>) {
     let w = Where { home: &env.home, env: &env.base, server_projects: Path::new(""), config_dirs: &[], live: &[] };
     let sessions = archive::agent_root(&w, AgentProvider::Omp);
     agent_conversations_with(env, known, Ok((sessions,None)), false)
 }
 
-fn agent_conversations_with(env: &crate::accounts::environment::AccountEnvironment, known: KnownCwd,
+fn agent_conversations_with(env: &AccountEnvironment, known: KnownCwd,
     omp: Result<(PathBuf,Option<String>),String>, replace_bytes: bool) -> (Vec<Other>, Vec<Unread>) {
     let w = Where { home: &env.home, env: &env.base, server_projects: Path::new(""), config_dirs: &[], live: &[] };
     let lossy = |path: &Path| Some(worktree_cwd(path));
@@ -495,7 +506,7 @@ fn agent_conversations_with(env: &crate::accounts::environment::AccountEnvironme
         }
         Err(error) => unread.push(Unread::new("omp",None,error)),
     }
-    out.extend(kimi_conversations(&crate::session_open::agents::kimi_home(&env.home, &env.base), &mut unread, replace_bytes));
+    out.extend(kimi_conversations(&hangar_archive_resume::kimi_home(&env.home, &env.base), &mut unread, replace_bytes));
     // O leitor de cabeçalho das worktrees procura a linha `session`, que o transcript do agy não tem.
     out.extend(antigravity_conversations(&env.home, known, &mut unread));
     out.extend(opencode_conversations(&env.home, known, &mut unread));
@@ -519,7 +530,7 @@ fn opencode_conversations(home: &Path, known: KnownCwd, unread: &mut Vec<Unread>
 
 /// A pasta da conversa, gravada em toda linha do espelho.
 pub(crate) fn opencode_cwd(path: &Path) -> Option<String> {
-    archive::header(path, 5, |o| o["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_owned))
+    header(path, 5, |o| o["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_owned))
 }
 
 /// As conversas do Antigravity de cada conta Google (a padrão e as adicionais). O transcript não guarda a pasta: ela
@@ -591,8 +602,8 @@ fn read_worktree_cwd(path: &Path) -> Option<String> {
     }).ok()?;
     std::io::BufReader::new(file).split(b'\n').take(5).map_while(|result| {
         result.inspect_err(|error| tracing::warn!(path = %path.display(), kind = ?error.kind(), "worktrees: leitura de cabeçalho interrompida")).ok()
-    }).filter_map(|line| crate::transcript::decode_line(&line)).find_map(|value| {
-            let object = crate::orchestration::codec::ValueGuard(value);
+    }).filter_map(|line| hangar_transcript::decode_line(&line)).find_map(|value| {
+            let object = hangar_core::orq_codec::codec::ValueGuard(value);
             let value = match object["type"].as_str() {
                 Some("session") => &object["cwd"],
                 Some("session_meta") => &object["payload"]["cwd"],
@@ -604,14 +615,14 @@ fn read_worktree_cwd(path: &Path) -> Option<String> {
 
 /// `_codex_conversas`: rollouts de cada conta só na conta dona, sem transferência em andamento.
 /// Erro = catálogo de contas ilegível; rollout ambíguo ou com transferência ilegível sai sozinho.
-pub(crate) fn codex_conversations(env: &crate::accounts::environment::AccountEnvironment, known: KnownCwd) -> Result<(Vec<Other>, Vec<Unread>), String> {
-    codex_conversations_with(env, known, true)
+pub(crate) fn codex_conversations(agents: &Agents, known: KnownCwd) -> Result<(Vec<Other>, Vec<Unread>), String> {
+    codex_conversations_with(agents, known, true)
 }
 
-fn codex_conversations_with(env: &crate::accounts::environment::AccountEnvironment, known: KnownCwd,
+fn codex_conversations_with(agents: &Agents, known: KnownCwd,
     follow_directory_links: bool) -> Result<(Vec<Other>, Vec<Unread>), String> {
-    let service = crate::accounts::AccountService::new(env.clone());
-    let accounts = service.snapshot(AccountProvider::Codex).map_err(|e| e.code.to_string())?;
+    let env = &agents.env;
+    let accounts = AccountCatalog::new(env).snapshot(AccountProvider::Codex).map_err(|e| e.code.to_string())?;
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     for account in &accounts {
         let paths = if follow_directory_links { codex_rollouts_with(&account.home, &mut unread, true) }
@@ -625,12 +636,12 @@ fn codex_conversations_with(env: &crate::accounts::environment::AccountEnvironme
                 Err(_) => { unread.push(Unread::new("codex", Some(&path), "codex_account_ambiguous_rollout")); continue }
             };
             let Some(owner) = owner.filter(|o| o.id == account.id) else { continue };
-            let phase = match crate::list::local_transfers::thread_phase(&env.home, &owner.home.to_string_lossy(), &sid) {
+            let phase = match agents.records.thread_phase(&env.home, &owner.home, &sid) {
                 Ok(phase) => phase,
                 Err(e) => { unread.push(Unread::new("codex", Some(&path), e)); continue }
             };
             if phase.is_some_and(|p| p != "complete") { continue; }
-            let cwd = known(&path).unwrap_or_else(|| archive::header(&path, 5,
+            let cwd = known(&path).unwrap_or_else(|| header(&path, 5,
                 |o| (o["type"] == "session_meta").then(|| o["payload"]["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_owned)).flatten()));
             out.push(Other { provider: "codex", cwd, sid, mtime: mtime_of(&path), path, codex: Some(owner.clone()) });
         }
@@ -655,7 +666,7 @@ fn pi_conversations(root: &Path, provider: &'static str, known: KnownCwd, unread
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let sid = stem.split_once('_').map_or(stem.as_str(), |(_, s)| s).to_owned();
             if !UUID.is_match(&sid) { continue; }
-            let cwd = known(&path).unwrap_or_else(|| archive::header(&path, 5,
+            let cwd = known(&path).unwrap_or_else(|| header(&path, 5,
                 |o| (o["type"] == "session").then(|| o["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_owned)).flatten()));
             out.push(Other { provider, cwd, sid, mtime: mtime_of(&path), path, codex: None });
         }
@@ -674,9 +685,9 @@ fn kimi_conversations(kimi_home: &Path, unread: &mut Vec<Unread>, replace_bytes:
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for value in raw.split(|b| *b == b'\n').rev().filter_map(|line| {
-        if replace_bytes { crate::transcript::decode_line(line) } else { serde_json::from_slice::<Value>(line).ok() }
+        if replace_bytes { hangar_transcript::decode_line(line) } else { serde_json::from_slice::<Value>(line).ok() }
     }) {
-        let o = crate::orchestration::codec::ValueGuard(value);
+        let o = hangar_core::orq_codec::codec::ValueGuard(value);
         let (Some(sid), Some(dir)) = (o["sessionId"].as_str().filter(|s| !s.is_empty()), o["sessionDir"].as_str().filter(|s| !s.is_empty())) else { continue };
         if !seen.insert(sid.to_owned()) { continue; }
         let wire = Path::new(dir).join("agents").join("main").join("wire.jsonl");
@@ -731,7 +742,8 @@ pub(crate) fn closed_names(claude_base: &Path) -> HashMap<String, String> {
     map.into_iter().filter_map(|(k, v)| Some((k, v.get("name")?.as_str()?.to_owned()))).collect()
 }
 
-pub(crate) fn worktree_activities(st: &AppState, bases: &[PathBuf], now: f64) -> Vec<(String, f64)> {
+/// As pastas com conversa sob `bases` e nos outros agentes, com a hora da mais nova de cada uma.
+pub fn worktree_activities(m: &Machine, bases: &[PathBuf], now: f64) -> Vec<(String, f64)> {
     let mut folders: Vec<(String, Option<String>, f64)> = Vec::new();
     let mut merge = |project: String, cwd: Option<String>, mtime: f64| {
         match folders.iter_mut().find(|folder| folder.0 == project) {
@@ -758,16 +770,16 @@ pub(crate) fn worktree_activities(st: &AppState, bases: &[PathBuf], now: f64) ->
             }
         }
     }
-    let env = &st.accounts.env;
-    let omp = crate::omp_sync::agent_directory(&env.home,&env.base,false)
+    let env = m.env();
+    let omp = hangar_omp_sync::agent_directory(&env.home,&env.base,false)
         .map(|(agent,warning)|(agent.join("sessions"),warning));
     let (mut others, mut unread) = agent_conversations_with(env, &|_| None, omp, true);
     let known = |path: &Path| Some(worktree_cwd(path));
-    match codex_conversations_with(env, &known, false) {
+    match codex_conversations_with(&m.agents, &known, false) {
         Ok((codex, failures)) => { others.extend(codex); unread.extend(failures); }
         Err(error) => unread.push(Unread::new("codex", None, error)),
     }
-    st.search.failing("arquivo.conversa_ilegivel", unread.into_iter().map(|failure| (failure.key(), failure.error)).collect());
+    m.index.failing("arquivo.conversa_ilegivel", unread.into_iter().map(|failure| (failure.key(), failure.error)).collect());
     for other in others {
         if let Some(project) = project_of(other.cwd.as_deref()) { merge(project, other.cwd, other.mtime); }
     }
@@ -776,16 +788,16 @@ pub(crate) fn worktree_activities(st: &AppState, bases: &[PathBuf], now: f64) ->
 }
 
 /// `_head_info`: as primeiras linhas pelo mesmo leitor do índice, até achar prévia e cwd.
-pub(crate) fn read_head(path: &Path) -> crate::search::FileState {
-    let mut st = crate::search::FileState::default();
+pub(crate) fn read_head(path: &Path) -> crate::FileState {
+    let mut st = crate::FileState::default();
     let Ok(file) = std::fs::File::open(path) else { return st };
-    let prefixes = crate::search::internal_prefixes();
+    let prefixes = crate::internal_prefixes();
     let mut reader = std::io::BufReader::new(file);
     let mut line = Vec::new();
     for _ in 0..HEAD_LINES {
         line.clear();
         if !matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0) { break; }
-        crate::search::absorb_line(&mut st, &line, &prefixes);
+        crate::absorb_line(&mut st, &line, &prefixes);
         if st.head_done { break; }
     }
     st
@@ -799,14 +811,14 @@ fn has_user_line(path: &Path) -> bool {
     };
     std::io::BufReader::new(file).split(b'\n').map_while(Result::ok).any(|raw| {
         raw.windows(6).any(|w| w == b"\"user\"")
-            && matches!(crate::transcript::decode_line(&raw), Some(Value::Object(o)) if o.get("type").and_then(Value::as_str) == Some("user"))
+            && matches!(hangar_transcript::decode_line(&raw), Some(Value::Object(o)) if o.get("type").and_then(Value::as_str) == Some("user"))
     })
 }
 
 /// A última mensagem com texto, sem marcação e cortada.
 fn last_message<'e>(events: impl Iterator<Item = &'e ChatEvent>) -> Option<String> {
     events.into_iter().find(|e| matches!(e.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && e.text.as_deref().is_some_and(|t| !t.is_empty()))
-        .map(|e| crate::search::cut(&crate::list::reply::plain_text(e.text.as_deref().unwrap_or(""))))
+        .map(|e| crate::cut(&hangar_transcript::plain::plain_text(e.text.as_deref().unwrap_or(""))))
 }
 
 /// `_tail_info`: a última mensagem lida do fim (64 KB, depois 1 MB).
@@ -832,7 +844,7 @@ fn tail_text(path: &Path, provider: AgentProvider) -> String {
         let lines: Vec<&[u8]> = raw.split(|b| *b == b'\n').skip(usize::from(!whole)).collect();
         for line in lines.iter().rev() {
             let events = if provider == AgentProvider::Claude {
-                match crate::transcript::decode_line(line) { Some(Value::Object(o)) => crate::transcript::parse_claude_object(&o), _ => continue }
+                match hangar_transcript::decode_line(line) { Some(Value::Object(o)) => hangar_transcript::parse_claude_object(&o), _ => continue }
             } else {
                 crate::archive_history::agent_line(provider, Some(path), line)
             };
@@ -844,8 +856,8 @@ fn tail_text(path: &Path, provider: AgentProvider) -> String {
 }
 
 /// `int` do FastAPI na query; ausente é `default`.
-pub(crate) fn int_param(query: Option<&str>, name: &str, default: i64) -> Result<i64, Value> {
-    let Some(raw) = crate::auth::query_param(query, name) else { return Ok(default) };
+pub fn int_param(query: Option<&str>, name: &str, default: i64) -> Result<i64, Value> {
+    let Some(raw) = hangar_core::auth::query_param(query, name) else { return Ok(default) };
     let t = raw.trim();
     crate::search_context::PY_INT.is_match(t).then(|| t.replace('_', "").parse::<f64>().ok()).flatten().map(|n| n as i64)
         .ok_or_else(|| json!({"type": "int_parsing", "loc": ["query", name],
@@ -858,49 +870,47 @@ type Work = Box<dyn FnOnce(&Ctx) -> Result<Value, OpenError> + Send>;
 
 /// O que as quatro rotas fazem em volta da leitura: o dono ou o convidado com login (preso à pasta
 /// dele), as sessões vivas da lista, o trabalho fora do laço e o erro com o código.
-async fn serve(st: Arc<AppState>, peer: SocketAddr, req: Request, work: impl FnOnce(Option<&str>) -> Result<Work, Response>) -> Response {
-    let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let viewer = if owner { None } else { req.extensions().get::<crate::login_guests::gate::Login>().map(|login| login.guest.clone()) };
-    let root = viewer.as_ref().map(|guest| hangar_workspace::real(&guest.root));
-    if (!owner && root.is_none()) || req.method() != Method::GET { return pass(&st, req, &forward).await; }
+async fn serve(host: Arc<dyn Host>, peer: SocketAddr, req: Request, work: impl FnOnce(Option<&str>) -> Result<Work, Response>) -> Response {
+    let Admitted { req, guest: viewer } = match host.admit(peer, req, Method::GET).await { Ok(admitted) => admitted, Err(response) => return response };
+    let root = viewer.as_ref().map(|guest| hangar_workspace::real(guest.root()));
     let query = match root { Some(_) => Some(without_accounts(req.uri().query())), None => req.uri().query().map(str::to_owned) };
     let work = match work(query.as_deref()) { Ok(work) => work, Err(response) => return response };
-    let live: HashSet<PathBuf> = match st.list.snapshot().await {
-        Ok(produced) => produced.rows.iter().filter_map(|r| r.jsonl.as_deref()).map(|j| real(Path::new(j))).collect(),
-        Err(e) => return crate::archive_history::reply(OpenError::new(503, "erro_lista_indisponivel", "a lista de sessões está indisponível")
-            .with_params(json!({"detalhe": e.code}))),
+    let live: HashSet<PathBuf> = match host.live_sessions().await {
+        Ok(sessions) => sessions.iter().map(|session| real(Path::new(&session.jsonl))).collect(),
+        Err(code) => return crate::archive_history::reply(OpenError::new(503, "erro_lista_indisponivel", "a lista de sessões está indisponível")
+            .with_params(json!({"detalhe": code}))),
     };
-    let worker = st.clone();
+    let worker = host.machine();
     let done = tokio::task::spawn_blocking(move || Ctx::new(&worker, live, root, viewer).and_then(|ctx| work(&ctx))).await;
     let mut response = match done {
         Ok(Ok(body)) => json_response(StatusCode::OK, body),
         Ok(Err(error)) => crate::archive_history::reply(error),
-        Err(_) => route_failed(&st, req.headers(), "rust.archive_list_failed", "archive", "archive_list_panic", "a leitura do Arquivo caiu no servidor"),
+        Err(_) => route_failed(&host.diag(), req.headers(), "rust.archive_list_failed", "archive", "archive_list_panic", "a leitura do Arquivo caiu no servidor"),
     };
     cors(req.headers(), response.headers_mut());
     response
 }
 
-pub async fn folders(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
-    serve(st, peer, req, |_| Ok(Box::new(|ctx: &Ctx| Ok(Value::Array(ctx.folders()))))).await
+pub async fn folders(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    serve(host, peer, req, |_| Ok(Box::new(|ctx: &Ctx| Ok(Value::Array(ctx.folders()))))).await
 }
 
-pub async fn recent(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
-    serve(st, peer, req, |query| {
+pub async fn recent(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    serve(host, peer, req, |query| {
         let cap = int_param(query, "cap", RECENT_CAP).map_err(|e| unprocessable(vec![e]))?.clamp(1, FOLDER_CAP as i64) as usize;
         Ok(Box::new(move |ctx: &Ctx| Ok(Value::Array(ctx.recent(cap)))))
     }).await
 }
 
-pub async fn folder(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, RoutePath(project): RoutePath<String>, req: Request) -> Response {
-    serve(st, peer, req, |query| {
-        let codex_account = crate::auth::query_param(query, "codex_account");
+pub async fn folder(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, RoutePath(project): RoutePath<String>, req: Request) -> Response {
+    serve(host, peer, req, |query| {
+        let codex_account = hangar_core::auth::query_param(query, "codex_account");
         // Agente desconhecido é ignorado: a rota já existia sem o filtro e cliente antigo não recebe 400.
-        let provider = crate::auth::query_param(query, "provider").filter(|p| p == "claude" || PROVIDERS.contains(&p.as_str()));
+        let provider = hangar_core::auth::query_param(query, "provider").filter(|p| p == "claude" || PROVIDERS.contains(&p.as_str()));
         // Uma conversa só: a que a busca achou pode estar além das 100 mais novas.
-        let session_id = crate::auth::query_param(query, "session_id");
+        let session_id = hangar_core::auth::query_param(query, "session_id");
         // A conta pedida: a mesma conversa em duas contas mostra a cópia dela, não a mais nova.
-        let config_dir = crate::auth::query_param(query, "config_dir");
+        let config_dir = hangar_core::auth::query_param(query, "config_dir");
         Ok(Box::new(move |ctx: &Ctx| {
             let config_dir = ctx.config_dir(config_dir)?;
             let cap = if session_id.is_some() { usize::MAX } else { FOLDER_CAP };
@@ -910,16 +920,16 @@ pub async fn folder(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     }).await
 }
 
-pub async fn by_cwd(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
-    serve(st, peer, req, |query| {
-        let cwd = crate::auth::query_param(query, "cwd");
+pub async fn by_cwd(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    serve(host, peer, req, |query| {
+        let cwd = hangar_core::auth::query_param(query, "cwd");
         let mut errors = Vec::new();
         if cwd.is_none() { errors.push(json!({"type": "missing", "loc": ["query", "cwd"], "msg": "Field required", "input": null})); }
         let cap = int_param(query, "cap", BY_CWD_CAP).map_err(|e| errors.push(e)).unwrap_or(0);
         if !errors.is_empty() { return Err(unprocessable(errors)); }
-        let (cwd, config_dir) = (cwd.unwrap_or_default(), crate::auth::query_param(query, "config_dir"));
-        let provider = crate::auth::query_param(query, "provider").unwrap_or_else(|| "claude".into());
-        let codex_account = crate::auth::query_param(query, "codex_account");
+        let (cwd, config_dir) = (cwd.unwrap_or_default(), hangar_core::auth::query_param(query, "config_dir"));
+        let provider = hangar_core::auth::query_param(query, "provider").unwrap_or_else(|| "claude".into());
+        let codex_account = hangar_core::auth::query_param(query, "codex_account");
         Ok(Box::new(move |ctx: &Ctx| {
             let config_dir = ctx.config_dir(config_dir)?;
             if provider != "claude" && !PROVIDERS.contains(&provider.as_str()) {
@@ -942,6 +952,14 @@ pub async fn by_cwd(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::test_support::FakeRecords;
+
+    /// A máquina com a pasta pessoal em `home` e um índice que nunca abriu o banco.
+    fn machine_at(home: &Path) -> Machine {
+        let env = AccountEnvironment::from_map([("HOME".into(), home.to_string_lossy().into_owned())].into());
+        let index = crate::Index::new(&home.join("idx"), Arc::new(|| Ok(Vec::new())), Arc::new(|_, _| {}), Default::default());
+        Machine { agents: Agents { env, records: Arc::new(FakeRecords::default()) }, hangar_dir: home.join(".hangar"), index }
+    }
 
     #[test]
     fn a_conversation_header_is_read_once() {
@@ -989,7 +1007,7 @@ mod tests {
             ("* a\n+ b", "a b"),
             ("_ênfase_ e ~~riscado~~", "ênfase e riscado"),
         ] {
-            assert_eq!(crate::list::reply::plain_text(text), want, "{text:?}");
+            assert_eq!(hangar_transcript::plain::plain_text(text), want, "{text:?}");
         }
     }
 
@@ -1007,7 +1025,7 @@ mod tests {
             ("fim, ".repeat(30), format!("{}…", "fim, ".repeat(24).trim_end_matches([' ', ',']))),
             (format!("{}.", "z".repeat(119)), format!("{}.", "z".repeat(119))),
         ] {
-            assert_eq!(crate::search::cut(&text), want, "{text:?}");
+            assert_eq!(crate::cut(&text), want, "{text:?}");
         }
     }
 
@@ -1021,7 +1039,7 @@ mod tests {
         std::fs::create_dir(&archived).unwrap();
         let name = "rollout-2026-08-30T20-47-12-01a05511-e980-71b3-93a9-befda5704b20.jsonl";
         let target = archived.join(name);
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search/home/.codex/sessions/2026/08/30").join(name);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-server/tests/fixtures/search/home/.codex/sessions/2026/08/30").join(name);
         std::fs::copy(source,&target).unwrap();
         std::os::unix::fs::symlink(&archived,sessions.join("linked")).unwrap();
         let mut unread = Vec::new();
@@ -1033,10 +1051,7 @@ mod tests {
     fn privacy_guest_cannot_reopen_the_owners_archive_in_a_shared_root() {
         let dir = tempfile::tempdir().unwrap();
         let home = hangar_workspace::real(dir.path());
-        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
-            auth_token: "owner".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
-        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(), home.to_string_lossy().into_owned())].into()));
+        let m = machine_at(&home);
         let root = home.join("ana");
         std::fs::create_dir_all(&root).unwrap();
         let conversation = |cwd: &str, sid: &str| {
@@ -1047,15 +1062,14 @@ mod tests {
         };
         let (hers, owners) = ("22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111");
         conversation(&root.to_string_lossy(), hers);
-        st.hangar_dir = home.join(".hangar");
         conversation(&root.to_string_lossy(),owners);
-        hangar_memory::settings::set(&st.hangar_dir,true).unwrap();
-        hangar_memory::privacy::disclose(&st.hangar_dir, hangar_memory::privacy::Identity {
+        hangar_memory::settings::set(&m.hangar_dir,true).unwrap();
+        hangar_memory::privacy::disclose(&m.hangar_dir, hangar_memory::privacy::Identity {
             name:"owner",life:"k:owner",key:None,sid:Some(owners)
         }).unwrap();
-        assert!(guest_copy(&st,&root,"-",hers,AgentProvider::Claude).unwrap().is_some());
-        assert!(guest_copy(&st,&root,"-",owners,AgentProvider::Claude).unwrap().is_none());
-        let ctx = Ctx::new(&st, HashSet::new(), Some(root.clone()), None).unwrap();
+        assert!(guest_copy(&m,&root,"-",hers,AgentProvider::Claude).unwrap().is_some());
+        assert!(guest_copy(&m,&root,"-",owners,AgentProvider::Claude).unwrap().is_none());
+        let ctx = Ctx::new(&m, HashSet::new(), Some(root.clone()), None).unwrap();
         let recent = ctx.recent(10);
         assert!(json!(recent).to_string().contains(hers));
         assert!(!json!(recent).to_string().contains(owners));
@@ -1067,10 +1081,7 @@ mod tests {
         // continua sem achar a de fora.
         let dir = tempfile::tempdir().unwrap();
         let home = hangar_workspace::real(dir.path());
-        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
-            auth_token: "owner".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
-        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(), home.to_string_lossy().into_owned())].into()));
+        let m = machine_at(&home);
         let root = home.join("ana");
         std::fs::create_dir_all(&root).unwrap();
         let conversation = |cwd: &str, sid: &str| {
@@ -1082,8 +1093,8 @@ mod tests {
         let (hers, owners) = ("22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111");
         conversation(&root.to_string_lossy(), hers);
         conversation("/tmp/do-dono", owners);
-        assert!(guest_copy(&st, &root, "-", hers, AgentProvider::Claude).unwrap().is_some());
-        assert!(guest_copy(&st, &root, "-", owners, AgentProvider::Claude).unwrap().is_none());
+        assert!(guest_copy(&m, &root, "-", hers, AgentProvider::Claude).unwrap().is_some());
+        assert!(guest_copy(&m, &root, "-", owners, AgentProvider::Claude).unwrap().is_none());
     }
 
     #[test]

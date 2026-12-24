@@ -1,4 +1,3 @@
-// crates/hangar-server/src/search/hits.rs
 //! A busca por palavra (`search.search` do Python): o índice responde quando está pronto; antes disso,
 //! ou com o índice em erro, uma varredura dos transcripts no próprio processo com os tetos do antigo
 //! `rg`. Os dois caminhos usam o mesmo parser e o mesmo filtro de reescrita, então devolvem os
@@ -14,8 +13,9 @@ use rayon::prelude::*;
 
 use hangar_search_hits::{Needles, by_mtime, rank, snippet, whole_in_folded};
 
+use super::host::{Agents, Guest};
 use super::{Account, Index, Row, fold, ingest};
-use crate::session_open::AgentProvider;
+use hangar_session_open_policy::AgentProvider;
 
 pub use hangar_search_hits::Hit;
 pub(crate) use hangar_search_hits::{MAX_HITS, terms, whole};
@@ -66,23 +66,20 @@ pub(crate) fn search(index: &Index, q: &str, live: &HashMap<String, String>, lim
 
 /// O convidado com login: a pasta dele e os nomes de sessão que ele vê.
 pub(crate) struct Viewer<'a> {
-    pub(crate) root: &'a Path,
-    pub(crate) sees: &'a dyn Fn(&str) -> bool,
-    store: &'a crate::login_guests::store::Store,
+    root: &'a Path,
+    guest: &'a dyn Guest,
 }
 
 /// Roda `run` como o convidado com login `guest` (pasta real e nomes que ele vê); `None` = o dono.
-pub(crate) fn as_viewer<T>(store: &crate::login_guests::store::Store, guest: Option<&crate::login_guests::store::Guest>,
-    run: impl FnOnce(Option<&Viewer>) -> T) -> T {
+pub(crate) fn as_viewer<T>(guest: Option<&dyn Guest>, run: impl FnOnce(Option<&Viewer>) -> T) -> T {
     let Some(guest) = guest else { return run(None) };
-    let root = hangar_workspace::real(&guest.root);
-    let sees = |name: &str| store.visible(Some(guest), name, None);
-    run(Some(&Viewer { root: &root, sees: &sees, store }))
+    let root = hangar_workspace::real(guest.root());
+    run(Some(&Viewer { root: &root, guest }))
 }
 
 impl Viewer<'_> {
     fn names(&self, names: &HashMap<String, String>) -> HashMap<String, String> {
-        names.iter().filter(|(_, name)| (self.sees)(name)).map(|(k, v)| (k.clone(), v.clone())).collect()
+        names.iter().filter(|(_, name)| self.guest.sees(name)).map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 }
 
@@ -128,7 +125,7 @@ fn found(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, s
                 first = by_name(index, &mut rows, &folded, live, &closed);
                 if let Some(root) = root { rows.retain(|r| inside(root, r.cwd.as_deref())); }
             }
-            if let Some(viewer) = viewer { rows.retain(|row| !viewer.store.private_conversation(&row.session_id)); }
+            if let Some(viewer) = viewer { rows.retain(|row| !viewer.guest.private_conversation(&row.session_id)); }
             (from_rows(rows, &terms, live, &closed), considered)
         }
         // shortcut: antes do índice pronto a varredura casa só o texto; o nome entra quando ele fica pronto.
@@ -141,7 +138,7 @@ fn found(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, s
     let mut hits = rank(hits, &first, limit);
     // A conta e os caminhos das contas são do dono.
     if let Some(viewer) = viewer {
-        hits.retain(|hit| !viewer.store.private_conversation(&hit.session_id));
+        hits.retain(|hit| !viewer.guest.private_conversation(&hit.session_id));
         for hit in &mut hits { hit.conta.clear(); hit.config_dir = None; hit.codex_account = None; }
     }
     Ok((hits, considered))
@@ -165,7 +162,7 @@ fn by_name(index: &Index, rows: &mut Vec<Row>, folded: &[String], live: &HashMap
         .filter_map(|p| Some((mtime_of(p)?, p))).collect();
     named.sort_by(|a, b| b.0.total_cmp(&a.0));
     let top: HashSet<&String> = named.into_iter().take(NAMED_FIRST).map(|(_, p)| p).collect();
-    let reals: Vec<String> = rows.iter().map(|r| crate::list::discover::real(&r.path)).collect();
+    let reals: Vec<String> = rows.iter().map(|r| hangar_core::fs::real_text(&r.path)).collect();
     let mut first: HashSet<String> = rows.iter().zip(&reals).filter(|(_, p)| top.contains(p)).map(|(r, _)| r.session_id.clone()).collect();
     let missing: HashSet<String> = top.into_iter().filter(|p| !reals.contains(*p)).cloned().collect();
     match index.last_messages(&missing) {
@@ -181,7 +178,7 @@ fn by_name(index: &Index, rows: &mut Vec<Row>, folded: &[String], live: &HashMap
 
 /// Nomes das sessões fechadas, pelo mesmo leitor do Arquivo; índice sem ambiente não tem nenhum.
 fn closed_names(index: &Index, viewer: Option<&Viewer>) -> HashMap<String, String> {
-    let closed = index.agents().map(|env| crate::archive_list::closed_names(&env.claude_base)).unwrap_or_default();
+    let closed = index.agents().map(|agents| crate::archive_list::closed_names(&agents.env.claude_base)).unwrap_or_default();
     match viewer { Some(viewer) => viewer.names(&closed), None => closed }
 }
 
@@ -201,7 +198,7 @@ struct Source<'a> { path: &'a str, project: &'a str, session_id: &'a str, cwd: O
 struct Names<'a> { live: &'a HashMap<String, String>, closed: &'a HashMap<String, String> }
 
 fn hit(src: &Source, names: &Names, terms: &[String], (event_id, role, ts, text): ingest::Message) -> Hit {
-    let real = crate::list::discover::real(src.path);
+    let real = hangar_core::fs::real_text(src.path);
     let session_name = names.live.get(&real).cloned();
     let folded: Vec<String> = terms.iter().map(|t| fold(t)).collect();
     Hit {
@@ -245,7 +242,7 @@ pub(super) fn scan_with(index: &Index, accounts: &[Account], terms: &[String], l
     let (files, _, _) = ingest::discover(accounts, agents, index, &|_| None);
     // shortcut: o rollout transferido do Claude só entra pelo índice (fronteira e ids do composto); antes
     // dele pronto, a varredura não o lê.
-    let mut order: Vec<_> = files.iter().filter(|(_, f)| f.transfer.is_none() && viewer.is_none_or(|v| !v.store.private_conversation(&f.sid))).filter(|(path, f)| f.stat.size <= MAX_FILE_BYTES || {
+    let mut order: Vec<_> = files.iter().filter(|(_, f)| f.transfer.is_none() && viewer.is_none_or(|v| !v.guest.private_conversation(&f.sid))).filter(|(path, f)| f.stat.size <= MAX_FILE_BYTES || {
         index.report_once("busca.arquivo_grande", path, || format!("{path}: {} bytes, fora da varredura", f.stat.size));
         false
     }).collect();
@@ -288,8 +285,8 @@ pub(super) fn scan_with(index: &Index, accounts: &[Account], terms: &[String], l
             let Some(mtime) = mtime_of(path) else { continue };
             // Pi e omp: a credencial do modelo lido até aqui, como a passada do índice faz.
             let account = match (agent, &scanned.model, agents) {
-                (Some(AgentProvider::Pi | AgentProvider::Omp), Some(model), Some(env)) =>
-                    crate::provider_accounts::pi_account(env, Some(model.as_str())).unwrap_or_default(),
+                (Some(AgentProvider::Pi | AgentProvider::Omp), Some(model), Some(Agents { env, records })) =>
+                    records.pi_account(env, model).unwrap_or_default(),
                 _ => found.account.clone(),
             };
             let src = Source { path, project: &found.project, session_id: &found.sid, cwd: scanned.cwd, mtime,
@@ -381,8 +378,13 @@ mod tests {
 
     #[test]
     fn privacy_guest_cannot_find_a_private_transcript_in_scans_or_index() {
-        use crate::login_guests::store::{Guest, Store};
         use std::sync::Arc;
+        struct Ana { root: std::path::PathBuf, hangar: std::path::PathBuf }
+        impl Guest for Ana {
+            fn root(&self) -> &Path { &self.root }
+            fn sees(&self, _: &str) -> bool { false }
+            fn private_conversation(&self, sid: &str) -> bool { hangar_memory::privacy::private_conversation(&self.hangar, sid) }
+        }
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
         let hangar = home.join(".hangar");
@@ -392,21 +394,19 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let catalog = Account {dir, projects, config_dir:None};
         let index = Index::new(&home.join("idx"), Arc::new(move || Ok(vec![catalog.clone()])), Arc::new(|_,_|{}), Default::default());
-        let guest = Guest { id:"ana".into(), name:"ana".into(), root:home.clone(), sees_owner:false, owner_sees:false, asks_approval:false };
-        let store = Store::new(home.join("guests.json"));
-        store.bind_memory(hangar.clone());
+        let guest: &dyn Guest = &Ana { root: home.clone(), hangar: hangar.clone() };
         let sid = "00000000-0000-4000-8000-000000000003";
         let message = serde_json::json!({"type":"user", "uuid":"u1","sessionId":sid,"cwd":home,"message":{"role":"user","content":"privadoteste"}});
         std::fs::write(folder.join(format!("{sid}.jsonl")),format!("{message}\n")).unwrap();
-        let search = |viewer| as_viewer(&store, viewer, |v| search_in(&index, "privadoteste", &HashMap::new(), 10, v).unwrap());
-        assert_eq!(search(Some(&guest)).len(), 1);
+        let search = |viewer| as_viewer(viewer, |v| search_in(&index, "privadoteste", &HashMap::new(), 10, v).unwrap());
+        assert_eq!(search(Some(guest)).len(), 1);
         hangar_memory::settings::set(&hangar, true).unwrap();
         hangar_memory::privacy::disclose(&hangar, hangar_memory::privacy::Identity {
             name:"chat",life:"k:one",key:None,sid:Some(sid)
         }).unwrap();
-        assert!(search(Some(&guest)).is_empty());
+        assert!(search(Some(guest)).is_empty());
         index.pass(&mut None).unwrap();
-        assert!(search(Some(&guest)).is_empty());
+        assert!(search(Some(guest)).is_empty());
         assert_eq!(search(None).len(), 1);
     }
 
@@ -449,7 +449,7 @@ mod tests {
     fn prefilter_reads_case_accents_and_json_escapes() {
         let line = |text: &str, ascii: bool| {
             let v = serde_json::json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": text}});
-            format!("{}\n", if ascii { crate::transcript::pyjson::dumps(&v, false) } else { v.to_string() }).into_bytes()
+            format!("{}\n", if ascii { hangar_transcript::pyjson::dumps(&v, false) } else { v.to_string() }).into_bytes()
         };
         for ascii in [false, true] {
             assert!(may(&line("Configuração do Login", ascii), "configuracao login"), "ascii={ascii}");
@@ -486,7 +486,7 @@ mod tests {
             let folded: Vec<String> = terms(&q).iter().map(|t| fold(t)).collect();
             proptest::prop_assume!(!folded.is_empty());
             for (agent, v) in shapes(&t1, &t2) {
-                let text = if ascii { crate::transcript::pyjson::dumps(&v, false) } else { v.to_string() };
+                let text = if ascii { hangar_transcript::pyjson::dumps(&v, false) } else { v.to_string() };
                 let raw = format!("{text}\n").into_bytes();
                 if accepted(agent, &raw, &folded) {
                     proptest::prop_assert!(may_match(&raw, agent, &Needles::new(&folded), &mut Vec::new()), "linha {text} q={q:?}");

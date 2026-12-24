@@ -296,7 +296,7 @@ fn machine(st: Arc<AppState>) -> BoxFuture<'static, Machine> {
 fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let bases = crate::worktree_context::project_bases(st)?;
-    let mut recent = crate::archive_list::worktree_activities(st, &bases, now);
+    let mut recent = crate::archive_list::worktree_activities(&st.archive_machine(), &bases, now);
     recent.retain(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS);
     recent.sort_by(|a, b| b.1.total_cmp(&a.1));
     Ok(recent.into_iter().map(|(cwd, _)| cwd).collect())

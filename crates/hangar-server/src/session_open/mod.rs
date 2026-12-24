@@ -28,7 +28,7 @@ pub mod resolve {
     };
 
     pub(crate) use hangar_session_open_policy::{
-        creator_codex_mode, creator_mode, fit_name, folder_pattern, known_config_dir, valid_model,
+        creator_codex_mode, creator_mode, fit_name, folder_pattern, valid_model,
     };
     #[cfg(test)]
     pub(crate) use hangar_session_open_policy::folder_base;

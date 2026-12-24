@@ -82,11 +82,6 @@ fn refused(status: StatusCode, code: &'static str, msg: &str, params: Value) -> 
     crate::diag::coded(json_response(status, detail_body(code, msg, params)), code)
 }
 
-/// O 422 do FastAPI para o corpo, no formato que os clientes já leem.
-pub(crate) fn unprocessable_body(msg: &str) -> Response {
-    json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": [{"type": "value_error", "loc": ["body"], "msg": msg, "input": null}]}))
-}
-
 async fn session(st: &AppState, name: &str) -> Result<SessionRow, Response> {
     match tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, st.list.find_row(name)).await {
         Ok(Ok(Some(row))) => Ok(row),
@@ -201,7 +196,7 @@ pub(crate) async fn enter(st: &AppState, name: &str) -> Result<Option<crate::run
 async fn write(st: &Arc<AppState>, name: &str, tail: &str, bytes: &[u8]) -> Response {
     // A trava vem antes do corpo, como a dependência `_transfer_guard` antes da validação.
     let _pass = match enter(st, name).await { Ok(pass) => pass, Err(r) => return r };
-    let op = match parse_write(tail, bytes) { Ok(op) => op, Err(msg) => return unprocessable_body(&msg) };
+    let op = match parse_write(tail, bytes) { Ok(op) => op, Err(msg) => return hangar_core::http::unprocessable_body(&msg) };
     let cwd = match session_cwd(st, name).await { Ok(cwd) => cwd, Err(r) => return r };
     let at = cwd.clone();
     let Some(dirs) = (match blocking(move || plans_dirs(&at)).await { Ok(dirs) => dirs, Err(r) => return r }) else { return no_plans_dir() };

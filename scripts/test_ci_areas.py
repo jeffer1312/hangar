@@ -54,6 +54,11 @@ class WorkflowAreas(unittest.TestCase):
                 self.assertEqual(selected.get("server"), "true")
                 self.assertIn("hangar-telemetry", selected.get("rust_packages", "").split())
 
+    def test_search_fixtures_run_the_crate_that_also_reads_them(self):
+        selected = areas("crates/hangar-server/tests/fixtures/search/index_lifecycle.json").get("rust_packages", "").split()
+        self.assertIn("hangar-search", selected)
+        self.assertIn("hangar-server", selected)
+
     def test_mobile_shards_only_full_suite(self):
         self.assertEqual(areas("mobile/src/app/index.tsx").get("mobile_full"), "false")
         self.assertEqual(areas("messages/en.json").get("mobile_full"), "true")
