@@ -14,12 +14,12 @@ use super::{AgentProvider, SessionSpec, Surface};
 
 pub const CAUSE: &str = "psmux_orphan";
 
-pub(super) fn lifecycle(fallen: &super::fallen::Fallen) -> Option<String> {
+pub(super) fn lifecycle(fallen: &super::fallen_store::Fallen) -> Option<String> {
     (fallen.cause == CAUSE).then_some(())?;
     Some(format!("o:{}:{}:{}", fallen.key, fallen.orphan_pid?, fallen.orphan_birth?))
 }
 
-pub(super) fn accepts_action(fallen: &super::fallen::Fallen, requested: Option<&str>) -> bool {
+pub(super) fn accepts_action(fallen: &super::fallen_store::Fallen, requested: Option<&str>) -> bool {
     if fallen.cause == CAUSE { requested.is_some() && lifecycle(fallen).as_deref() == requested }
     else { requested.is_none() }
 }
@@ -133,7 +133,7 @@ fn proven_spec(home: &Path, orphan: &Orphan, binding: &Binding) -> Option<Sessio
 
 fn now() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
 
-fn register(home: &Path, found: &[(Orphan, Option<Binding>)], snapshot: &super::restore::Snapshot, diary: Option<&Path>, seen: u64) {
+fn register(home: &Path, found: &[(Orphan, Option<Binding>)], snapshot: &super::restore_snapshot::Snapshot, diary: Option<&Path>, seen: u64) {
     let ended = ENDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let found: Vec<_> = found.iter().filter(|(orphan, _)| ended.1.get(&orphan.name).is_none_or(|at| *at <= seen)).collect();
     let before = std::mem::replace(&mut *NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -148,17 +148,17 @@ fn register(home: &Path, found: &[(Orphan, Option<Binding>)], snapshot: &super::
             }
             continue;
         };
-        if super::fallen::get(home, &orphan.name).is_some_and(|f| {
+        if super::fallen_store::get(home, &orphan.name).is_some_and(|f| {
             f.key == binding.key && f.orphan_pid == Some(orphan.pid) && f.orphan_birth == Some(binding.birth)
         }) { continue; }
         let entry = snapshot.sessions.get(&spec.key).filter(|entry| entry.name == spec.name && entry.provider == spec.provider);
-        let fallen = super::fallen::Fallen { key: spec.key, provider: spec.provider,
+        let fallen = super::fallen_store::Fallen { key: spec.key, provider: spec.provider,
             conversation: entry.and_then(|entry| entry.conversation.clone()),
             permission_mode: entry.and_then(|entry| entry.permission_mode.clone()), cwd: Some(spec.cwd),
             died_at: now(), cause: CAUSE.into(), orphan_pid: Some(orphan.pid), orphan_birth: Some(binding.birth),
             orphan_descendants: binding.descendants.clone(), orphan_transcript: entry.and_then(|entry| entry.transcript.clone()),
             guest: entry.and_then(|entry| entry.guest.clone()) };
-        if super::fallen::insert_unless_forgotten(home, &orphan.name, since, fallen) {
+        if super::fallen_store::insert_unless_forgotten(home, &orphan.name, since, fallen) {
             tracing::warn!(code = "psmux_orphan_found", session = %orphan.name, pid = orphan.pid, "servidor do psmux sem a ficha; a sessão fica na lista para reabrir");
         }
     }
@@ -170,7 +170,7 @@ fn report(diary: Option<&Path>, name: Option<&str>, code: &'static str, detail: 
         &[serde_json::json!({"evento":"sessao.psmux_orfao", "nivel":"aviso", "sessao":name, "codigo":code, "detalhe":detail})], "varredura psmux");
 }
 
-pub async fn scan(_home: &Path, _snapshot: &super::restore::Snapshot) {
+pub async fn scan(_home: &Path, _snapshot: &super::restore_snapshot::Snapshot) {
     #[cfg(windows)]
     let seen = generation();
     #[cfg(windows)]
@@ -184,7 +184,7 @@ pub async fn scan(_home: &Path, _snapshot: &super::restore::Snapshot) {
     }
 }
 
-pub async fn end(home: &Path, name: &str, fallen: &super::fallen::Fallen) -> Result<(), &'static str> {
+pub async fn end(home: &Path, name: &str, fallen: &super::fallen_store::Fallen) -> Result<(), &'static str> {
     #[cfg(not(windows))]
     { let _ = (home, name, fallen); Err("psmux_orphan_unknown") }
     #[cfg(windows)]
@@ -195,7 +195,7 @@ pub async fn end(home: &Path, name: &str, fallen: &super::fallen::Fallen) -> Res
 }
 
 #[cfg(windows)]
-fn end_checked(home: &Path, name: &str, fallen: &super::fallen::Fallen, settle: Duration) -> Result<(), &'static str> {
+fn end_checked(home: &Path, name: &str, fallen: &super::fallen_store::Fallen, settle: Duration) -> Result<(), &'static str> {
     let (Some(pid), Some(birth)) = (fallen.orphan_pid, fallen.orphan_birth) else { return Err("psmux_orphan_unknown"); };
     let unknown = |_| "psmux_orphan_unknown";
     let mut lives: BTreeSet<_> = fallen.orphan_descendants.iter().copied().collect();
@@ -212,7 +212,7 @@ fn end_checked(home: &Path, name: &str, fallen: &super::fallen::Fallen, settle: 
         }
     }
     let mut lives: Vec<_> = lives.into_iter().collect();
-    if !super::fallen::remember_orphan_descendants(home, name, fallen, &lives) {
+    if !super::fallen_store::remember_orphan_descendants(home, name, fallen, &lives) {
         return Err("psmux_orphan_unknown");
     }
     let registry = hangar_psmux::data_dir(|key| std::env::var_os(key)).ok_or("psmux_orphan_unknown")?;
@@ -256,7 +256,7 @@ mod tests {
         let transcript = super::super::claude::transcript(&spec, conversation, &projects);
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "{}\n").unwrap();
-        let snapshot = super::super::restore::Snapshot { mux_started: None, mux_pid: None, stranded: Vec::new(), sessions: [(key.into(), super::super::restore::Entry {
+        let snapshot = super::super::restore_snapshot::Snapshot { mux_started: None, mux_pid: None, stranded: Vec::new(), sessions: [(key.into(), super::super::restore_snapshot::Entry {
             name: "hangar".into(), provider: AgentProvider::Claude, conversation: Some(conversation.into()),
             transcript: Some(transcript.to_string_lossy().into_owned()), permission_mode: Some("acceptEdits".into()), missing_since: None, unit: None,
             turn_open: false, last_line: None, guest: None,
@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(fallen.conversation.as_deref(), Some("8b190b09-d66f-4069-a5d0-331ce61c866c"));
         assert_eq!(fallen.permission_mode.as_deref(), Some("acceptEdits"));
         let mut entry = fallen.entry("hangar");
-        let resolve = |entry: &super::super::restore::Entry| super::super::restore::resolve_orphan(home.path(), &projects, key, entry);
+        let resolve = |entry: &super::super::restore_snapshot::Entry| super::super::restore::resolve_orphan(home.path(), &projects, key, entry);
         assert_eq!(resolve(&entry).err().as_deref(), Some("restore_permission_unconfirmed"), "sem registro de modo na conversa");
         std::fs::write(&transcript, "{\"type\":\"permission-mode\",\"permissionMode\":\"acceptEdits\"}\n{\"type\":\"permission-mode\",\"permissionMode\":\"plan\"}\n").unwrap();
         let resolved = resolve(&entry).unwrap();
@@ -306,7 +306,7 @@ mod tests {
     fn a_stale_scan_does_not_hold_an_ended_name() {
         let _global = GLOBAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let snapshot = super::super::restore::Snapshot::default();
+        let snapshot = super::super::restore_snapshot::Snapshot::default();
         let started = generation();
         mark_ended("velho");
         register(home.path(), &[(Orphan { name: "velho".into(), pid: 1 }, None)], &snapshot, None, started);

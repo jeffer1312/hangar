@@ -602,7 +602,7 @@ impl Watcher {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64());
         asleep.insert("asleep".into(),json!({"wake_surface":"terminal","since":since,"mode":mode}));
         // Fora da fotografia antes de fechar: depois de um reboot ela acorda pela mensagem, não pelo restore.
-        { let (home,owned) = (self.cfg.home.clone(),name.to_owned()); let _ = tokio::task::spawn_blocking(move||crate::session_open::restore::forget(&home,&owned)).await; }
+        { let (home,owned) = (self.cfg.home.clone(),name.to_owned()); let _ = tokio::task::spawn_blocking(move||crate::session_open::restore_snapshot::forget(&home,&owned)).await; }
         // Antes do kill tudo é recusa e nada mudou; depois dele, falha a registrar.
         match self.stop_terminal(registry,name,&target,&meta,turns).await {
             Ok(())=>{},

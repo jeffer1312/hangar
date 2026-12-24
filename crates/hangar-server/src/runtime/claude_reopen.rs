@@ -671,7 +671,7 @@ pub fn settle_switches(env:&crate::accounts::environment::AccountEnvironment) {
                 }
                 if terminal_switch {
                     // Com o mesmo multiplexador, a restauração comum não reabre o terminal que saiu na troca.
-                    let recorded = crate::session_open::fallen::remember_provider_switch(&env.home, &to.name, crate::session_open::fallen::Fallen {
+                    let recorded = crate::session_open::fallen_store::remember_provider_switch(&env.home, &to.name, crate::session_open::fallen_store::Fallen {
                         key: to.key.clone(), provider: to.provider, conversation: to.conversation,
                         permission_mode: to.permission_mode.map(|mode| mode.name().to_owned()), cwd: Some(to.cwd),
                         died_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
@@ -986,7 +986,7 @@ impl RuntimeRegistry {
         meta["asleep"]=json!({"wake_surface":"terminal","since":since});
         // Fora da fotografia antes de fechar: um tique no meio a daria por sumida, e depois de um reboot ela
         // acorda pela mensagem, não pelo restore. Se a sessão ficar, ela volta à fotografia em até dois tiques.
-        {let owned=name.to_owned();let _=tokio::task::spawn_blocking(move||crate::session_open::restore::forget(&home,&owned)).await;}
+        {let owned=name.to_owned();let _=tokio::task::spawn_blocking(move||crate::session_open::restore_snapshot::forget(&home,&owned)).await;}
         match self.stop_claude(name,&current,Surface::Headless).await {
             Ok(())=>{},
             // Rolando o histórico do pane: alguém está olhando.
@@ -1182,7 +1182,7 @@ impl RuntimeRegistry {
         // Para o sem terminal, fora da fotografia antes de o pane fechar, como no sono: o tique no meio a daria por caída.
         if next.surface==Surface::Headless && current.spec.surface==Surface::Terminal {
             let (home,owned)=(self.codex_environment().home,name.to_owned());
-            let _=tokio::task::spawn_blocking(move||crate::session_open::restore::forget(&home,&owned)).await;
+            let _=tokio::task::spawn_blocking(move||crate::session_open::restore_snapshot::forget(&home,&owned)).await;
         }
         match self.stop_claude(name,&current,next.surface).await {
             Ok(())=>{},
