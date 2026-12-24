@@ -395,8 +395,15 @@ impl Hangar {
                     .child(tr("bench_agent_add")));
             card_box().child(self.agent_popover("bench-agent-add-menu".into(), slot, Field::Model, trigger, cx))
         });
+        let row = || div().flex().flex_wrap().items_stretch().gap(px(14.));
+        // No duelo são sempre quatro, em duplas: onde não cabem os quatro lado a lado, dois e dois, nunca três e um.
+        let cards = if who == AgentsFor::Duel {
+            let mut cards = cards.into_iter().map(|card| card.max_w_full());
+            row().children(std::iter::from_fn(|| { let pair: Vec<Div> = cards.by_ref().take(2).collect(); (!pair.is_empty()).then_some(pair) })
+                .map(|pair| row().flex_1().min_w(px(420.)).children(pair)))
+        } else { row().children(cards).children(add) };
         div().flex().flex_col().gap(px(10.))
-            .child(div().flex().flex_wrap().items_stretch().gap(px(14.)).children(cards).children(add))
+            .child(cards)
             .children(self.bench_agent_troubles(competitors, cx))
     }
 

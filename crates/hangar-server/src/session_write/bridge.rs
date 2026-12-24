@@ -97,20 +97,7 @@ pub(crate) async fn close_session_guarded(st: &Arc<AppState>, name: &str, owner:
     if let Some(guard) = guard && !guard().await { drop(closing); return Err(refused()); }
     // Claude aberto aqui (com ou sem terminal) também fecha aqui: só matar pelo nome deixava a entrada da
     // vida morta presa ao nome, e a próxima sessão com ele herdava a conversa dela.
-    let closed = match runtime.kill_codex_terminal(name).await {
-        Some(codex) => codex,
-        None => {
-            // A conversa da vida guardada, lida antes de a entrada sair do registro.
-            let known = runtime.context_transcript(name).await.ok().map(|(_, path)| path);
-            match runtime.kill_claude(name).await {
-                Some(claude) => claude,
-                None => match runtime.kill_antigravity(name_env(st), name).await {
-                    Some(antigravity) => antigravity,
-                    None => runtime.close_by_name(name_env(st), name, known, listed_transcript(st, name)).await,
-                },
-            }
-        }
-    };
+    let closed = kill_by_name(st, &runtime, name).await;
     // Ainda com o nome reservado: atalho de uma sessão nova com o mesmo nome não pode ser alcançado.
     let mut cleanup = if closed.is_ok() { close_shortcuts(st, name).await } else { Vec::new() };
     // Também com o nome reservado: depois dele, as páginas e webhooks seriam os de uma sessão nova com o mesmo nome.
@@ -187,6 +174,17 @@ fn name_env(st: &AppState) -> Option<crate::runtime::close_name::NameEnv> {
 }
 
 /// A conversa que a lista conhece para o nome (o `_jsonl_of_session` do Python).
+/// Fecha por quem tem o ator da sessão; sem ator, pelo nome.
+async fn kill_by_name(st: &AppState, runtime: &crate::runtime::gateway::RuntimeRegistry, name: &str) -> Result<Value, crate::runtime::protocol::RuntimeError> {
+    if let Some(closed) = runtime.kill_codex_terminal(name).await { return closed; }
+    // A conversa da vida guardada, lida antes de a entrada sair do registro.
+    let known = runtime.context_transcript(name).await.ok().map(|(_, path)| path);
+    if let Some(closed) = runtime.kill_claude(name).await { return closed; }
+    if let Some(closed) = runtime.kill_antigravity(name_env(st), name).await { return closed; }
+    if let Some(closed) = runtime.kill_opencode(name_env(st), name).await { return closed; }
+    runtime.close_by_name(name_env(st), name, known, listed_transcript(st, name)).await
+}
+
 async fn listed_transcript(st: &AppState, name: &str) -> Option<std::path::PathBuf> {
     st.list.discovered_session(name).await.ok().flatten().and_then(|(row, _)| row.jsonl).map(std::path::PathBuf::from)
 }
@@ -512,19 +510,7 @@ pub(crate) async fn close_opened_local(
             };
         }
     }
-    let closed = match runtime.kill_codex_terminal(name).await {
-        Some(res) => res,
-        None => {
-            let known = runtime.context_transcript(name).await.ok().map(|(_, path)| path);
-            match runtime.kill_claude(name).await {
-                Some(res) => res,
-                None => match runtime.kill_antigravity(name_env(st), name).await {
-                    Some(res) => res,
-                    None => runtime.close_by_name(name_env(st), name, known, listed_transcript(st, name)).await,
-                },
-            }
-        }
-    };
+    let closed = kill_by_name(st, &runtime, name).await;
     if closed.is_ok() {
         let _ = close_shortcuts(st, name).await;
         forget_session_indexes(st, name);

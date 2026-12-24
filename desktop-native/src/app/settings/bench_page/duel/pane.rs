@@ -93,6 +93,8 @@ impl Pane {
     pub(super) fn set_phone(&mut self, phone: bool, cx: &mut Context<Self>) {
         if self.source.phone == phone { return; }
         self.source.phone = phone;
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if let Some(running) = &self.running { running.engine.hide_scrollbars(phone); }
         // A viva só muda de largura; a imagem é tirada de novo na outra.
         if !self.source.live { self.fetch_shot(cx); }
         cx.notify();
@@ -164,6 +166,8 @@ impl Pane {
                 if this.update(cx, |this, cx| this.event(event, cx)).is_err() { break; }
             }
         });
+        // No celular a barra não ocupa largura: com ela a página teria menos que os 390 px.
+        engine.hide_scrollbars(self.source.phone);
         // Pronta só no primeiro quadro, que vem depois de ela ocupar o lugar na tela.
         self.running = Some(Running { engine, _drain: drain, framed: false, theme_sent: None, at: None, dialog: None, _tally: None });
         cx.notify();
@@ -331,7 +335,10 @@ impl Hangar {
 }
 
 impl Render for Pane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Por cima da página: uma borda dela apareceria como moldura branca mesmo sem foco.
+        let ring = (self.focus.is_focused(window) && window.last_input_was_keyboard())
+            .then(|| div().absolute().inset_0().border(px(RING)).border_color(theme::accent_focus()));
         let label = self.source.label.clone();
         let over = |id: &'static str, role: Role, body: Div| div().id(id).absolute().inset_0().flex().items_center().justify_center().px(px(24.)).role(role).bg(theme::settings_card()).child(body).into_any_element();
         let words = |text: String| div().max_w(px(420.)).text_size(px(13.)).text_center().text_color(theme::muted()).whitespace_normal().child(text);
@@ -356,10 +363,9 @@ impl Render for Pane {
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let dialog: Option<AnyElement> = None;
         let page = div().id("bench-duel-page").relative().h_full().overflow_hidden().bg(gpui_kit::white())
-            .map(|el| if self.source.phone { el.w(px(PHONE + 2. * RING)).max_w_full() } else { el.w_full() })
-            .border(px(RING)).border_color(transparent_black()).focus_visible(|s| s.border_color(theme::accent_focus()))
+            .map(|el| if self.source.phone { el.w(px(PHONE)).max_w_full() } else { el.w_full() })
             .track_focus(&self.focus).key_context("BrowserPage").role(Role::Application).aria_label(label)
-            .child(self.surface()).children(still).children(cover).children(dialog);
+            .child(self.surface()).children(still).children(cover).children(dialog).children(ring);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         let page = page.on_key_down(cx.listener(Self::on_key)).on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {

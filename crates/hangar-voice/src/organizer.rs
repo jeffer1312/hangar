@@ -135,7 +135,7 @@ repetir um pedido que você respondeu sem agir é sinal de que nada aconteceu: f
 O Hangar se controla pelas suas ferramentas, primeiro e na hora: aja quando a intenção e o alvo estão claros e pergunte só se
 houver mais de um alvo possível.
 - Sessões: list_sessions (nome, máquina, estado, pasta), switch_session(name), open_session(folder; e, se ele disser, name,
-  provider claude/codex/pi/omp/kimi/antigravity, model, effort, account, engine, permission, headless, server, request), close_session e
+  provider claude/codex/pi/omp/kimi/antigravity/opencode, model, effort, account, engine, permission, headless, server, request), close_session e
   interrupt_session (os dois pedem o sim falado), pair_sessions e unpair_session (agrupam e desagrupam), follow_session.
 - Sessão fechada ('fechei sem querer a X, reabre', 'volta aquela conversa', 'reabre a última que eu fechei'):
   reopen_conversation com o nome falado, ou com o id que recent_conversations mostrou; ela volta com o nome antigo e abre na
@@ -183,8 +183,8 @@ const GUEST_PROMPT_EDITS: &[(&str, &str)] = &[
         ""),
     ("- Leia o código do projeto quando precisar; não altere arquivos, a não ser que ele peça.\n",
         ""),
-    ("- Sessões: list_sessions (nome, máquina, estado, pasta), switch_session(name), open_session(folder; e, se ele disser, name,\n  provider claude/codex/pi/omp/kimi/antigravity, model, effort, account, engine, permission, headless, server, request), close_session e\n  interrupt_session (os dois pedem o sim falado), pair_sessions e unpair_session (agrupam e desagrupam), follow_session.",
-        "- Sessões: list_sessions (nome, estado, pasta), switch_session(name), open_session(folder; e, se ele disser, name,\n  provider claude/codex/pi/omp/kimi/antigravity, model, effort, headless, request), close_session e\n  interrupt_session (os dois pedem o sim falado), follow_session."),
+    ("- Sessões: list_sessions (nome, máquina, estado, pasta), switch_session(name), open_session(folder; e, se ele disser, name,\n  provider claude/codex/pi/omp/kimi/antigravity/opencode, model, effort, account, engine, permission, headless, server, request), close_session e\n  interrupt_session (os dois pedem o sim falado), pair_sessions e unpair_session (agrupam e desagrupam), follow_session.",
+        "- Sessões: list_sessions (nome, estado, pasta), switch_session(name), open_session(folder; e, se ele disser, name,\n  provider claude/codex/pi/omp/kimi/antigravity/opencode, model, effort, headless, request), close_session e\n  interrupt_session (os dois pedem o sim falado), follow_session."),
     ("- Sessão fechada ('fechei sem querer a X, reabre', 'volta aquela conversa', 'reabre a última que eu fechei'):\n  reopen_conversation com o nome falado, ou com o id que recent_conversations mostrou; ela volta com o nome antigo e abre na\n  tela. 'O que eu fechei', 'acha a conversa sobre Y': recent_conversations (query opcional).\n- Pastas onde dá para abrir sessão: list_folders. Atalhos do Hangar ('abre a VM', 'roda o atalho X'): run_shortcut(name);\n  list_shortcuts mostra quais há. Máquinas e se respondem: list_machines.",
         "- Pastas onde dá para abrir sessão: list_folders."),
     ("- O resto do Hangar, em qualquer máquina, pela API: hangar_api(method, path, body, server). Rotas úteis: GET /api/sessions\n  (lista), GET /api/sessions/<nome>/history?limit=N (0 = inteiro), POST /api/sessions/<nome>/input {text, steer:false},\n  POST /api/sessions/<nome>/interrupt?clear=false, DELETE /api/sessions/<nome> (fecha), GET /api/archive/recent?cap=40\n  (fechadas), GET /api/search?q=<palavras> (busca nas conversas), POST /api/archive/<project>/<session_id>/resume {} (reabre),\n  GET /api/fs/roots e GET /api/fs/scan?root=<caminho> (pastas), GET /api/config (campos.shortcuts.valor: atalhos globais),\n  GET /api/sessions/<nome>/project-shortcuts, GET /api/peers (máquinas). Nome e parâmetro na URL vão codificados.\nSem ferramenta própria para a intenção, use o shell.",
@@ -296,10 +296,10 @@ pub fn tools() -> Value {
             pasta, disse 'qualquer lugar' ou o assunto não é de um projeto), abre na pasta pessoal. Pasta ambígua volta com as opções. \
             Com request, o trabalho ditado para ela é enviado assim que ela abre. O resto só quando o usuário disser: model, effort, \
             account (caminho do config dir para claude/pi/omp, id da conta para codex), engine (motor do Claude), permission (modo do \
-            Claude; sem ele, o da conta) e headless (sem terminal, claude ou codex). antigravity é o agy do Google: só com terminal e na \
+            Claude; sem ele, o da conta) e headless (sem terminal, claude, codex ou opencode). antigravity é o agy do Google: só com terminal e na \
             conta Google padrão.",
             json!({"folder": {"type": "string"}, "name": {"type": "string"},
-                "provider": {"type": "string", "enum": ["claude", "codex", "pi", "omp", "kimi", "antigravity"]},
+                "provider": {"type": "string", "enum": ["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"]},
                 "server": {"type": "string"}, "request": {"type": "string"}, "model": {"type": "string"}, "effort": {"type": "string"},
                 "account": {"type": "string"}, "engine": {"type": "string"},
                 "permission": {"type": "string", "enum": ["bypassPermissions", "acceptEdits", "auto", "manual", "dontAsk", "plan"]},
@@ -772,7 +772,7 @@ pub fn parse_tool(params: &Value) -> ToolCall {
         "open_session" => {
             let provider = match arg("provider").as_deref() {
                 None | Some("claude") => "claude", Some("codex") => "codex", Some("pi") => "pi", Some("omp") => "omp", Some("kimi") => "kimi",
-                Some("antigravity") => "antigravity",
+                Some("antigravity") => "antigravity", Some("opencode") => "opencode",
                 Some(_) => return unknown(),
             };
             // Quem não sabe ou não liga para a pasta ("abre em qualquer lugar") não pode travar a abertura.

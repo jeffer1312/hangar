@@ -145,7 +145,7 @@ pub(crate) async fn renamed(st: &AppState, old: &str, new: &str) {
     }
 }
 
-/// Pi, omp e Kimi não têm retorno automático: nem seguram a assinatura da lista.
+/// Pi, omp, Kimi e OpenCode não têm retorno automático: nem seguram a assinatura da lista.
 pub(crate) fn returnable(provider: &str) -> bool {
     hangar_api::session::reply_returns_to_parent(provider)
 }

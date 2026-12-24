@@ -133,6 +133,8 @@ fn overrides() -> BTreeMap<&'static str, Override> {
         ("pair__orq-alone-not-json", why("R3-D02").stderr("erro: resposta ilegível de /api/sessions/eu/pair\n")),
         ("contrato__read-not-json", why("R3-D02").stderr("erro: resposta ilegível de /api/sessions/cli/pair/contract\n")),
         ("close__delete-response-not-json", why("surpresa 16 corrigida: resposta do DELETE ilegível é ignorada").stderr("")),
+        ("new__headless-with-pi", why("o OpenCode também abre sem terminal")
+            .stderr("erro: --headless só vale com provider claude, codex, antigravity ou opencode (veio: pi)\n")),
         ("new__providers-unreadable", why("R3-D02").stderr("erro: resposta ilegível de /api/providers\n")),
         ("new__response-not-json", why("R3-D02")
             .stderr("aviso: a criação foi confirmada, mas não consegui ler os avisos da resposta\n")),

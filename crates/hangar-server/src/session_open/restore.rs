@@ -96,7 +96,7 @@ pub fn conversation_of(provider: AgentProvider, jsonl: &str) -> Option<String> {
         AgentProvider::Pi | AgentProvider::Omp => stem.rsplit_once('_')?.1.to_owned(),
         AgentProvider::Kimi => path.parent()?.parent()?.parent()?.file_name()?.to_str()?.to_owned(),
         AgentProvider::Antigravity => hangar_antigravity::paths::conversation_of_transcript(path)?,
-        AgentProvider::Codex => return None,
+        AgentProvider::Codex | AgentProvider::OpenCode => return None,
     };
     (!id.is_empty()).then_some(id)
 }
@@ -469,7 +469,8 @@ async fn alive(st: &crate::routes::AppState, home: &Path, program: &std::ffi::Os
     known.retain(|name, _| rows.iter().any(|r| !r.headless && r.name == *name));
     let mut units = super::fallen::pane_units(program).await;
     let mut out = BTreeMap::new();
-    for row in rows.iter().filter(|r| !r.headless) {
+    // A do OpenCode volta sozinha pelo sidecar; o pane dela é só um cliente da conversa.
+    for row in rows.iter().filter(|r| !r.headless && r.provider != "opencode") {
         let Some(provider) = AgentProvider::parse(&row.provider) else { continue };
         let key = match known.get(&row.name).filter(|(_, p)| *p == provider) {
             Some((key, _)) => key.clone(),
@@ -610,7 +611,7 @@ pub(super) fn resolve_orphan(home: &Path, projects: &Path, key: &str, entry: &En
             }
             resolved.spec.permission_mode = Some(super::PermissionMode::AskForApproval);
         }
-        AgentProvider::Antigravity => return Err("restore_permission_unconfirmed".into()),
+        AgentProvider::Antigravity | AgentProvider::OpenCode => return Err("restore_permission_unconfirmed".into()),
         _ => {}
     }
     Ok(resolved)

@@ -640,6 +640,12 @@ it('stateEvent.headless sobrescreve session.headless ao vivo e oculta native_del
   expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).toBeNull();
 });
 
+it('OpenCode com terminal aberto entrega pelo servidor: sem native_delivering mesmo antes do estado', () => {
+  const { container } = mount(createElement(MessageList, props([event({ queued_delivered: true })],
+    { session: { ...session, provider: 'opencode', headless: false } })));
+  expect(container.textContent).not.toContain('native_delivering');
+});
+
 describe('QueuedBubble: mandada "Na conversa"', () => {
   const sendNow = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(`[aria-label="${m.queued_conversation_send_now_message({ text: 'mensagem' })}"]`);
 

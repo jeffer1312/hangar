@@ -14,7 +14,7 @@ pub enum ConversationMode { Native, Summary(SummaryReason) }
 pub enum SummaryReason {
     /// omp e Kimi gravam o caminho absoluto da pasta na identidade da conversa.
     OtherPath,
-    /// Formato do Antigravity não documentado: a cópia não foi comprovada.
+    /// Formato do Antigravity não documentado, e conversa do OpenCode no banco dele: não há cópia comprovada.
     UnprovenFormat,
 }
 
@@ -25,6 +25,6 @@ pub fn mode(provider: AgentProvider, cwd_here: &Path, planned_cwd_there: &Path) 
         AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Pi => ConversationMode::Native,
         AgentProvider::Omp | AgentProvider::Kimi if cwd_here == planned_cwd_there => ConversationMode::Native,
         AgentProvider::Omp | AgentProvider::Kimi => ConversationMode::Summary(SummaryReason::OtherPath),
-        AgentProvider::Antigravity => ConversationMode::Summary(SummaryReason::UnprovenFormat),
+        AgentProvider::Antigravity | AgentProvider::OpenCode => ConversationMode::Summary(SummaryReason::UnprovenFormat),
     }
 }

@@ -14,6 +14,7 @@ const boundary = vi.hoisted(() => ({
   mounted: 0,
   order: [] as string[],
   servers: [{ id: 'chosen', label: 'fixture-server', baseUrl: 'https://chosen.test/prefix', token: 'chosen-secret' }],
+  rows: [] as { serverId: string; name: string; provider: string }[],
   appState: 'active',
   focused: true,
   listeners: new Set<(state: string) => void>(),
@@ -42,6 +43,9 @@ vi.mock('./TerminalDom', () => ({ default: (props: TerminalDomProps) => {
 } }));
 vi.mock('../../stores/servers', () => ({
   useServers: (select: (state: { servers: typeof boundary.servers; activeId: string }) => unknown) => select({ servers: boundary.servers, activeId: 'wrong-active' }),
+}));
+vi.mock('../../stores/sessions', () => ({
+  useSessions: (select: (state: { rows: typeof boundary.rows }) => unknown) => select({ rows: boundary.rows }),
 }));
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
@@ -92,7 +96,7 @@ beforeEach(() => {
     expect(Socket.instances.every(socket => socket.closed || socket.readyState === 3)).toBe(true);
     return { text: 'fixture-pane', scrollback: 0 };
   });
-  boundary.key.mockReset();
+  boundary.key.mockReset(); boundary.rows = [];
   boundary.servers = [{ id: 'chosen', label: 'fixture-server', baseUrl: 'https://chosen.test/prefix', token: 'chosen-secret' }];
   host = document.createElement('div'); root = createRoot(host);
 });
@@ -277,6 +281,16 @@ describe('terminal screen with native WebSocket and DOM boundary', () => {
     await act(async () => vi.advanceTimersByTimeAsync(500));
     expect(boundary.pane).toHaveBeenCalledTimes(count);
     expect(Socket.instances).toHaveLength(2);
+  });
+
+  it('OpenCode fica só com o terminal real: o espelho digitaria por um caminho que o servidor recusa', async () => {
+    boundary.rows = [{ serverId: 'chosen', name: 'fixture', provider: 'opencode' }];
+    await render(); await ready();
+    expect(button(m.mobile_terminal_mirror())).toBeNull();
+    expect(boundary.mounted).toBe(1);
+    await act(async () => Socket.instances[0].open());
+    await act(async () => boundary.dom!.onData('x', false));
+    expect([...(Socket.instances[0].sent.at(-1) as Uint8Array)]).toEqual([120]);
   });
 
   it('background/focus/sessão desmontam DOM, cancelam timer e descartam callbacks velhos; foreground reabre', async () => {

@@ -1261,6 +1261,8 @@ impl Engine {
     /// Roda um script na página sem esperar o resultado.
     pub fn evaluate(&self, expression: &str) { self.send("Runtime.evaluate", json!({"expression": expression})); }
 
+    pub fn hide_scrollbars(&self, hidden: bool) { self.send("Emulation.setScrollbarsHidden", json!({"hidden": hidden})); }
+
     /// Atualiza a cor de fundo padrão do alvo (opaca atrás do cartão, ou transparente).
     pub fn set_page_style(&self, style: crate::browser::PageStyle) {
         self.send("Emulation.setDefaultBackgroundColorOverride", style.backdrop());
