@@ -819,7 +819,12 @@ Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escol
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
 começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
 sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
-assinatura). A tela **Custos**, a cota e a troca de agente ou de máquina ainda não valem para o OpenCode.
+assinatura). A tela **Custos** e a cota ainda não valem para o OpenCode.
+
+A conversa pode sair do OpenCode para outro agente, ou vir de outro agente para ele, como nas outras trocas. No computador, abra o
+seletor de modelos e escolha a aba do agente; no celular, use **Trocar de agente** nas opções da sessão do OpenCode, ou escolha
+**OpenCode** na tela de troca das outras. O OpenCode começa uma conversa nova com o contexto da anterior, no modelo que você escolher.
+**Continuar em outra máquina** leva um resumo da conversa, e a máquina de destino precisa ter o OpenCode instalado.
 
 ### Continuar uma sessão Claude no Codex (em validação)
 

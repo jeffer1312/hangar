@@ -8,11 +8,11 @@ import { accountFolder } from './sessionAccountOptions';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = { label: string; context?: string | null; credential?: Credencial; path?: string; pct?: number | null;
-  full?: boolean; unconfirmed?: boolean; noLogin?: boolean; current?: boolean; disabled?: boolean; onPress?: () => void;
+  full?: boolean; unconfirmed?: boolean; noLogin?: boolean; noQuota?: boolean; current?: boolean; disabled?: boolean; onPress?: () => void;
   /** Lugar na ordem do dono; 0 ou ausente = automático. */
   place?: number; orderPress?: AccountOrderPress };
 
-export function SessionAccountCard({ label, context, credential, path, pct, full, unconfirmed, noLogin, current, disabled, onPress, place, orderPress }: Props) {
+export function SessionAccountCard({ label, context, credential, path, pct, full, unconfirmed, noLogin, noQuota, current, disabled, onPress, place, orderPress }: Props) {
   const { theme } = useUnistyles();
   const quota = credential?.cota;
   const windows = quota?.estado === 'lida' ? quota.janelas.filter(w => Number.isFinite(w.pct)) : [];
@@ -36,7 +36,7 @@ export function SessionAccountCard({ label, context, credential, path, pct, full
   });
   const spoken = [email, folder, plan, exhausted ? m.mobile_account_exhausted() : '', noLogin ? m.conta_sem_login_rotulo() : '', loginNote,
     ...windowDetails.map(w => `${w.rotulo} ${Math.round(w.pct)}%, ${w.resetLabel}`),
-    !windows.length ? quotaNote : '', reason, loginReason].filter(Boolean).join(', ');
+    !windows.length && !noQuota ? quotaNote : '', reason, loginReason].filter(Boolean).join(', ');
   const body = <>
     {current ? <View style={styles.badge}><Icon name="CircleCheck" size={14} color={theme.tokens.accent.base} />
       <Text style={styles.current}>{m.mobile_account_current()}</Text></View> : null}
@@ -70,8 +70,8 @@ export function SessionAccountCard({ label, context, credential, path, pct, full
         <Text style={styles.reset}>{window.resetLabel}</Text>
       </View>;
     })}
-    {!windows.length ? <Text style={styles.detail}>{quotaNote}</Text> : null}
-    {!windows.length && (!quota || quota.estado === 'lida') ? <Text style={styles.reset}>{m.mobile_account_windows_unknown()}</Text> : null}
+    {!windows.length && !noQuota ? <Text style={styles.detail}>{quotaNote}</Text> : null}
+    {!windows.length && !noQuota && (!quota || quota.estado === 'lida') ? <Text style={styles.reset}>{m.mobile_account_windows_unknown()}</Text> : null}
     {quota?.estado === 'expirada' || quota?.estado === 'sem_credencial' ? <Text style={styles.warning}>{m.native_accounts_quota_sign_in()}</Text> : null}
     {reason ? <Text style={styles.warning}>{reason}</Text> : null}
     {loginReason ? <Text style={styles.warning}>{loginReason}</Text> : null}

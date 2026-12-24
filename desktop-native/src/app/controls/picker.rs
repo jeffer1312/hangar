@@ -27,7 +27,14 @@ pub(in crate::app) struct HandoffAccount {
     pub(in crate::app) label: String,
 }
 
-pub(super) const HANDOFF_PROVIDERS: [&str; 4] = ["claude", "antigravity", "codex", "kimi"];
+pub(super) const HANDOFF_PROVIDERS: [&str; 5] = ["claude", "antigravity", "codex", "kimi", "opencode"];
+
+impl HandoffAccount {
+    /// O OpenCode não tem conta: o login é de cada provedor dele, e o modelo escolhido já diz qual.
+    pub(in crate::app) fn opencode() -> Self {
+        Self { provider: "opencode".into(), credential: "opencode:default".into(), account: String::new(), config_dir: None, label: String::new() }
+    }
+}
 
 pub(super) fn handoff_query(account: &HandoffAccount) -> Vec<(&'static str, String)> {
     match account.provider.as_str() {
@@ -88,7 +95,7 @@ fn parse_handoff_models(provider: &str, credential: &str, catalog: &Value) -> Ve
                 enabled: true,
                 provider: provider.to_owned(),
                 key: format!("{provider}:{id}"),
-                origin: None,
+                origin: (provider == "opencode").then(|| Origin::of(&id, &text(m, "provider_name"), m.get("free").and_then(Value::as_bool) == Some(true))),
                 pick: Pick::Handoff { credential: credential.to_owned(), model: id, effort },
             })
         }).collect()
@@ -125,6 +132,11 @@ fn accounts_failure_blocks(provider: Option<&str>, accounts: Option<&[HandoffAcc
 /// abertura da de uma abertura anterior que ainda volta.
 pub(in crate::app) struct HandoffCatalog { key: SessionKey, account: HandoffAccount, read: u64, catalog: Option<Result<Value, String>> }
 
+fn handoff_hint(agent: &str, account: &str) -> String {
+    let hint = if account.is_empty() { tr("picker_handoff_hint_no_account") } else { tr("picker_handoff_hint").replace("{account}", account) };
+    hint.replace("{agent}", &provider_label(agent))
+}
+
 fn provider_label(provider: &str) -> String { super::super::orchestration::provider_name(provider).to_owned() }
 
 /// Nome curto do modelo para o divisor e a faixa da troca: `claude-opus-5-5` vira "Opus 5.5", `gpt-6.2-sol` vira
@@ -134,6 +146,8 @@ pub(crate) fn model_display(provider: &str, model: &str) -> String {
     if model.is_empty() { return provider_label(provider); }
     // O Claude já tem o rótulo da linha de status; o resto ganha maiúscula por palavra, com "GPT" inteiro.
     if provider == "claude" { return crate::status::model_label(model); }
+    // No OpenCode o id começa pelo provedor.
+    let model = if provider == "opencode" { model.split_once('/').map_or(model, |(_, name)| name) } else { model };
     let (base, wide) = match model.strip_suffix("[1m]") { Some(base) => (base, true), None => (model, false) };
     let shown = base.split('-').map(|p| if p.eq_ignore_ascii_case("gpt") { "GPT".to_owned() } else { capitalized(p) }).collect::<Vec<_>>().join("-");
     if wide { format!("{shown} 1M") } else { shown }
@@ -367,7 +381,32 @@ impl Hangar {
         self.controls.favorites = read_favorites();
         self.controls.providers.reset();
         if self.provider().0 == "claude" { self.load_session_engines(cx); }
-        if self.handoff_source_now().is_some() { self.ensure_session_accounts(cx); }
+        if self.handoff_source_now().is_some() {
+            self.ensure_session_accounts(cx);
+            self.look_for_opencode();
+        }
+    }
+
+    /// O OpenCode não aparece nas contas: quem diz se ele está instalado na máquina da sessão é a lista de agentes.
+    fn look_for_opencode(&mut self) {
+        let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return };
+        if self.provider().0 == "opencode" { return; }
+        let (connection, tx) = (self.connection, self.tx.clone());
+        self.runtime.spawn(async move {
+            let result = api.server_read(&["providers"], &[], 30).await;
+            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::HandoffAgents, result) }).await;
+        });
+    }
+
+    pub(super) fn receive_handoff_agents(&mut self, key: SessionKey, result: Result<Value, Failure>) {
+        // Sem a resposta a aba aparece assim mesmo: a leitura dos modelos é que diz por que não dá.
+        let installed = result.map_or(true, |agents| agents["opencode"]["disponivel"] == true);
+        self.controls.opencode_at = installed.then_some(key);
+    }
+
+    /// A máquina da sessão tem o OpenCode para receber a conversa.
+    pub(in crate::app) fn opencode_receives(&self) -> bool {
+        self.controls.opencode_at.is_some() && self.controls.opencode_at == self.selected_key()
     }
 
     /// Lê os catálogos dos demais harnesses elegíveis quando faltam: as contas chegam depois da abertura, e quem as
@@ -389,6 +428,9 @@ impl Hangar {
         let mut spawned = false;
         for account in accounts {
             if account.provider == own || self.controls.handoffs.contains_key(&account.provider) { continue; }
+            // Ler os modelos do OpenCode sobe o serviço dele: só com a aba dele à vista.
+            let opencode = account.provider == "opencode";
+            if opencode && self.controls.picker_tab.as_deref() != Some("opencode") { continue; }
             let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let query = handoff_query(&account);
             let provider = account.provider.clone();
@@ -396,7 +438,7 @@ impl Hangar {
             let (connection, tx, api, key) = (self.connection, self.tx.clone(), api.clone(), key.clone());
             self.runtime.spawn(async move {
                 let pairs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                let result = api.server_read(&["model-options"], &pairs, 30).await;
+                let result = api.server_read(&["model-options"], &pairs, if opencode { 60 } else { 30 }).await;
                 let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::HandoffCatalog(read), result) }).await;
             });
             spawned = true;
@@ -834,9 +876,9 @@ impl Hangar {
         let handoff_state = active_handoff_provider.and_then(|p| self.handoff_catalog(p)).map(|h| (&h.catalog, h.account.label.clone()));
         let focus_handoff = focus_handoff_row.is_some();
         let hint = (handoff_tab || focus_handoff)
-            .then(|| handoff_state.as_ref().map(|(_, label)| label.clone())).flatten()
-            .map(|label| div().px(px(8.)).pb(px(4.)).text_xs().text_color(theme::muted()).whitespace_normal()
-                .child(tr("picker_handoff_hint").replace("{account}", &label)));
+            .then(|| handoff_state.as_ref().map(|(_, label)| label.clone())).flatten().zip(active_handoff_provider)
+            .map(|(label, agent)| div().px(px(8.)).pb(px(4.)).text_xs().text_color(theme::muted()).whitespace_normal()
+                .child(handoff_hint(agent, &label)));
         // A releitura das contas que falhou deixa a lista anterior valendo para a troca; o aviso só vem quando não sobra destino.
         let blocked = (handoff_tab || focus_handoff)
             && accounts_failure_blocks(active_handoff_provider, self.handoff_accounts().as_deref(), self.session_accounts().loading);
@@ -866,8 +908,8 @@ impl Hangar {
                 .child(tr(if searching { "ctl_no_results" } else if tab == FAVORITES { "picker_no_favorites" } else { "ctl_empty" })).into_any_element(),
             _ => div().id("ctl-list").flex_1().max_h(px(320.)).overflow_y_scroll().track_scroll(&self.controls.scroll).flex().flex_col()
                 .children(rows.into_iter().enumerate().map(|(n, mut c)| {
-                    // Toda linha é do OpenCode: a marca dele em cada uma não diz nada.
-                    if c.origin.is_some() { c.provider.clear(); }
+                    // Com todas as linhas do OpenCode, a marca dele em cada uma não diz nada.
+                    if c.origin.is_some() && (grouped || self.provider().0 == "opencode") { c.provider.clear(); }
                     let row = self.picker_row(n, c, n == pick, busy, !grouped, cx);
                     // O título mora junto da linha: a rolagem até a destacada conta um filho por modelo.
                     match titles.get(n).cloned().flatten() {
@@ -1013,6 +1055,7 @@ mod tests {
             account: String::new(), config_dir: None, label: "Kimi".into(),
         };
         assert_eq!(handoff_query(&kimi), vec![("provider", "kimi".into())]);
+        assert_eq!(handoff_query(&HandoffAccount::opencode()), vec![("provider", "opencode".into())]);
     }
 
     #[test]
@@ -1056,6 +1099,21 @@ mod tests {
         assert_eq!(rows[0].key, "kimi:kimi-code/k2.5");
         assert_eq!(rows[0].label, "Kimi K2.5");
         assert_eq!(rows[0].pick, Pick::Handoff { credential: "kimi:managed:kimi-code".into(), model: "kimi-code/k2.5".into(), effort: None });
+        assert_eq!(rows[0].origin, None);
+    }
+
+    #[test]
+    fn opencode_rows_carry_the_whole_id_and_the_provider_of_each_model() {
+        let catalog = json!({"kind": "opencode", "models": [
+            {"id": "openai/gpt-6.2", "name": "GPT-6.2", "efforts": ["low", "high"], "provider_name": "OpenAI", "free": false},
+            {"id": "opencode/big-pickle", "name": "Big Pickle", "efforts": [], "provider_name": "OpenCode Zen", "free": true}
+        ]});
+        let rows = parse_handoff_models("opencode", "opencode:default", &catalog);
+        assert_eq!(rows[0].pick, Pick::Handoff { credential: "opencode:default".into(), model: "openai/gpt-6.2".into(), effort: None });
+        assert_eq!(rows.iter().map(|r| r.origin.clone().unwrap()).collect::<Vec<_>>(),
+            [Origin { name: "OpenAI".into(), free: false }, Origin { name: "OpenCode Zen".into(), free: true }]);
+        assert_eq!(rows[0].key, "opencode:openai/gpt-6.2", "a mesma chave da linha própria: a estrela vale nos dois lugares");
+        assert_eq!(model_display("opencode", "openai/gpt-6.2-sol"), "GPT-6.2-Sol");
     }
 
     #[test]
@@ -1063,10 +1121,10 @@ mod tests {
         let acc = |provider: &str, id: &str| HandoffAccount {
             provider: provider.into(), credential: id.into(), account: "default".into(), config_dir: None, label: provider.into(),
         };
-        let available = vec![acc("claude", "claude:/c"), acc("antigravity", "antigravity:/g"), acc("codex", "codex:/x"), acc("kimi", "kimi:k")];
+        let available = vec![acc("claude", "claude:/c"), acc("antigravity", "antigravity:/g"), acc("codex", "codex:/x"), acc("kimi", "kimi:k"), HandoffAccount::opencode()];
         assert_eq!(
             picker_providers_for("codex", true, Some(&available), false),
-            vec![("codex".into(), true), ("claude".into(), true), ("antigravity".into(), true), ("kimi".into(), true)]
+            vec![("codex".into(), true), ("claude".into(), true), ("antigravity".into(), true), ("kimi".into(), true), ("opencode".into(), true)]
         );
         assert_eq!(
             picker_providers_for("claude", true, Some(&available[..2]), false),

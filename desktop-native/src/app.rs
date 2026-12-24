@@ -805,6 +805,8 @@ enum Reply {
     Catalog(controls::Ctl),
     /// Catálogo do Codex que recebe a conversa na troca de agente, com o número da leitura: só a da abertura atual vale.
     HandoffCatalog(u64),
+    /// Os agentes instalados na máquina da sessão, para o seletor oferecer o OpenCode.
+    HandoffAgents,
     /// Resposta ao pedido de troca de agente pelo seletor de modelos.
     Handoff,
     /// Cancelamento da troca que esperava.

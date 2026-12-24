@@ -74,6 +74,7 @@ let sessionReply: () => Promise<Response>;
 let postReply: () => Promise<Response>;
 let engineReply: () => Promise<Response>;
 let credentialsReply: () => Promise<Response>;
+let providersReply: () => Promise<Response>;
 const engineAccounts = [
   { account: 'one', credential_id: 'codex:/home/u/.codex-one', email: 'one@test', label: 'ChatGPT one' },
   { account: 'two', credential_id: 'codex:/home/u/.codex-two', email: 'two@test', label: 'ChatGPT two' },
@@ -133,6 +134,7 @@ beforeEach(() => {
   chatStore(own.id, source.name).use.setState({ stateEvent: null });
   listReply = async () => json(targets);
   sessionReply = async () => json([source]);
+  providersReply = async () => json({ opencode: { disponivel: false, motivo: null } });
   postReply = async () => json({ ok: true, config_dir: targets[0].path });
   engineReply = async () => json({ motores: { 'local-gpt': { cliproxy_accounts: engineAccounts } }, arquivo_corrompido: false, arquivo_caminho: '/engines.json' });
   credentialsReply = async () => json([...credentials, ...targets.map(t => claudeCredential(t.path, t.label)),
@@ -141,6 +143,7 @@ beforeEach(() => {
     if (url === `https://replacement.test/api/sessions/${source.name}/conta`) return init?.method === 'POST' ? postReply() : listReply();
     if (url.startsWith(`${own.baseUrl}/api/model-options?`)) return Promise.resolve(json({ models: [{ id: 'fixture-model', name: 'modelo-fixture', efforts: ['high'], default_effort: 'high' }], default: 'fixture-model' }));
     if (url === `${own.baseUrl}/api/engines`) return engineReply();
+    if (url === `${own.baseUrl}/api/providers`) return providersReply();
     if ([`${own.baseUrl}/api/credenciais`, `${own.baseUrl}/api/credenciais?proxy_accounts=true`].includes(url)) return credentialsReply();
     if (url.startsWith(`${own.baseUrl}/api/sessions/`) && url.endsWith('/conta')) return init?.method === 'POST' ? postReply() : listReply();
     if (url === `${own.baseUrl}/api/sessions`) return sessionReply();
@@ -1043,6 +1046,29 @@ describe('Transferência multi-harness e agendamento when_idle', () => {
       source_jsonl: '/codex/rollout.jsonl',
       model: 'kimi-code/k3',
       effort: null,
+    });
+  });
+
+  it('OpenCode instalado recebe a conversa sem conta, com o modelo do provedor escolhido', async () => {
+    const codexSession: AccountSession = {
+      ...source, provider: 'codex', conta: 'codex:/home/u/.codex-main', codex_account: 'main', lifecycle_id: 'k:cx:3', jsonl: '/codex/rollout.jsonl',
+    };
+    setSession(codexSession);
+    sessionReply = async () => json([codexSession]);
+    credentialsReply = async () => json([codexCredential('main', '/home/u/.codex-main', 'Codex main')]);
+    providersReply = async () => json({ opencode: { disponivel: true, motivo: null } });
+    postReply = async () => json({ ok: true, provider: 'opencode', conta: 'opencode:default', model: 'fixture-model', effort: 'high', transfer_id: 'tr-oc' });
+
+    const { container } = await mount();
+    const card = button(container, 'OpenCode');
+    expect(card).not.toBeNull();
+    expect(network.mock.calls.some(([url]) => url.includes('provider=opencode')), 'ler os modelos sobe o serviço dele: só depois de escolhido').toBe(false);
+    await act(async () => card!.click());
+    await click(container, m.provider_transfer_confirm({ agent: 'OpenCode' }));
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({
+      credential_id: 'opencode:default', source_life: 'k:cx:3', source_jsonl: '/codex/rollout.jsonl', model: 'fixture-model', effort: 'high',
     });
   });
 

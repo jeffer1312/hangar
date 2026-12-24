@@ -2,6 +2,7 @@
 //! nem cano; o terminal, quando aberto, é outro cliente da mesma conversa.
 use super::*;
 use super::super::{codex_sidecar,opencode_launch,opencode_link::{self,OpenCodeConnection},opencode_sidecar};
+use crate::state::capture::{MuxProcess,TIMEOUT};
 use hangar_opencode::{client::Client,events::Hub};
 
 /// Prazo da abertura da conversa: cobre o serviço que ainda vai subir.
@@ -132,6 +133,46 @@ impl RuntimeRegistry {
         let Some((_,_,handle)) = self.opencode_session(name).await else { return Err(failure("runtime_binding")) };
         reconnect(&handle).await?;
         self.opencode_ready(name).await
+    }
+
+    fn opencode_mux(&self) -> Option<MuxProcess> { self.watcher.get().map(|watcher|MuxProcess::new(watcher.mux_program(),TIMEOUT)) }
+
+    /// O terminal da sessão está aberto. O registro de abertura não sabe: abrir e fechar o pane não mexe nele.
+    pub async fn opencode_pane_open(&self,name:&str) -> Result<bool,RuntimeError> {
+        let Some(mux) = self.opencode_mux() else { return Ok(false) };
+        mux.has_session(name).await.ok_or_else(||RuntimeError::new("close_kill_mux","o multiplexador não respondeu; não sei se o terminal está aberto"))
+    }
+
+    /// Grava o arquivo da sessão e abre a conversa, com o terminal se `terminal`.
+    pub(crate) async fn enter_opencode(&self,name:&str,meta:&Value,terminal:bool) -> Result<(),RuntimeError> {
+        let (dir,owned,fields) = (self.opencode_dirs().0,name.to_owned(),meta.as_object().cloned().unwrap_or_default());
+        tokio::task::spawn_blocking(move||codex_sidecar::put(&dir,&owned,&fields)).await.map_err(|_|failure("sidecar_job"))?
+            .map_err(|_|RuntimeError::new("opencode_sidecar_io","o arquivo da sessão do OpenCode não foi gravado"))?;
+        self.open_opencode(name,true).await.ok_or_else(||failure("runtime_binding"))??;
+        self.opencode_ready(name).await?;
+        if !terminal { return Ok(()); }
+        let env = self.codex_environment();
+        let watcher = self.watcher.get().ok_or_else(||RuntimeError::new("runtime_binding","sem a vigia do terminal"))?;
+        let mut target = crate::session_open::terminal::TerminalEnv::local(&env.home,&env.base);
+        target.program = watcher.mux_program();
+        let pane = crate::session_open::opencode::pane(&env,name,meta)?;
+        crate::session_open::terminal::spawn(&watcher.spawn_mux(),&target,&pane).await
+            .map(drop).map_err(|error|RuntimeError::new(error.code,"o terminal do OpenCode não abriu"))
+    }
+
+    /// Tira do OpenCode a sessão que segue noutro agente ou noutra máquina: o ator, o terminal e o arquivo saem; a fila e a
+    /// conversa ficam. Quem chama já parou a conversa.
+    pub(crate) async fn leave_opencode(&self,name:&str,key:&str) -> Result<(),RuntimeError> {
+        if self.opencode_meta(name).await?.is_none_or(|meta|meta["key"] != key) { return Ok(()); }
+        if let Some((_,generation,_)) = self.opencode_session(name).await.filter(|(open,..)|open == key) { self.close(key,generation).await?; }
+        if self.opencode_pane_open(name).await? && let Some(mux) = self.opencode_mux() && mux.kill_session(name).await != Some(true) {
+            return Err(RuntimeError::new("session_kill_unconfirmed","o terminal do OpenCode não fechou"));
+        }
+        let (dir,owned) = (self.opencode_dirs().0,name.to_owned());
+        tokio::task::spawn_blocking(move||codex_sidecar::locked(&dir,&owned,|path|match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        })).await.map_err(|_|failure("sidecar_job"))?.map_err(|_|RuntimeError::new("opencode_sidecar_io","o arquivo da sessão do OpenCode não saiu"))
     }
 
     /// A vista do ator, com os subagentes em `subagents`. `None`: `name` não é sessão do OpenCode aberta aqui.
