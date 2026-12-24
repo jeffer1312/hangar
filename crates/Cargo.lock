@@ -2037,12 +2037,17 @@ dependencies = [
 name = "hangar-limit-switch"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "hangar-claude-engine",
  "hangar-core",
  "hangar-quota-priority",
+ "hangar-session-open-policy",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -2856,6 +2861,7 @@ dependencies = [
  "hangar-speech",
  "hangar-status",
  "hangar-telemetry",
+ "hangar-telemetry-marks",
  "hangar-terminal-drive",
  "hangar-terminal-launch",
  "hangar-terminal-monitor",
@@ -3047,6 +3053,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hangar-telemetry-marks"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-core",
+ "hangar-delegation",
+ "hangar-runtime-queue",
+ "hangar-telemetry",
+ "hangar-transcript",
+ "hangar-usage-diary",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
