@@ -1711,7 +1711,7 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   essa marca. Na noite de 23/12/2026 uma filha repetiu "1A, 1B ou 1C" das 00:36 às 05:37 sem resposta, com o pai parado.
   A linha leva agora `awaiting_parent`, só no servidor, e a pergunta segue a regra dos 15 minutos. A resposta à filha sai
   com a marca `[hangar] Sem resposta do pai:`, que `user_request` ignora: sem ela, o turno contaria como do dono, e o resultado da
-  filha não voltaria ao pai. O modo não responde essas letras enquanto o pai trabalha ou tem recado na fila, que ele ainda vai ler, nem
+  filha não voltaria ao pai. O modo não responde essas letras enquanto o pai trabalha ou tem recado na fila, que ele ainda vai ler (o pai noutra máquina não se vê daqui, e valem só os 15 minutos), nem
   segue pergunta de filha feita mais de uma hora antes da noite. Fica de fora a filha que acorda sozinha antes dos 15
   minutos e troca a pergunta por um "sigo esperando": as opções saem da última resposta.
 - **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
