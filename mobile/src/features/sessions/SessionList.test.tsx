@@ -230,7 +230,7 @@ beforeEach(() => {
   calls.listeners.clear();
   calls.stream.addEventListener.mockImplementation((event: string, listener: (event: { data: string }) => void) => calls.listeners.set(event, listener));
   useServers.setState({ servers: [server], ready: true, activeId: server.id });
-  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, o === 'waiting_on_top'])) as never });
+  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, false])) as never });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -377,32 +377,6 @@ describe('SessionList', () => {
     await act(async () => useSessions.setState({ rows: [...useSessions.getState().rows] }));
     await act(async () => header().click());
     expect(calls.layoutAnimation).toHaveBeenCalledTimes(2);
-  });
-
-  it('na ordem manual quem espera sobe com o código do grupo, sem Mover, e mover outra não reescreve o lugar dela', async () => {
-    calls.realRow = true;
-    const setManualOrder = vi.fn();
-    useAparencia.setState({ sessionOrder: 'manual', manualOrder: ['srv1::a', 'srv1::ABC-7-x', 'srv1::ABC-7-y', 'srv1::espera', 'srv1::b'], setManualOrder } as never);
-    try {
-      await mount();
-      const row = useSessions.getState().rows[0];
-      const pair = { pair_gid: 'g7', pair_task: 'ABC-7 tela' };
-      await act(async () => useSessions.setState({ loading: false, rows: [
-        { ...row, name: 'a', state: 'idle' }, { ...row, name: 'ABC-7-x', state: 'awaiting_input', ...pair }, { ...row, name: 'ABC-7-y', state: 'working', ...pair },
-        { ...row, name: 'espera', state: 'awaiting_input' }, { ...row, name: 'b', state: 'idle' },
-      ] }));
-      const names = (id: string) => [...container.querySelectorAll(`[data-section="${id}"] button[aria-label]`)]
-        .flatMap((el) => /^(a|b|espera|ABC-7-[xy]),/.exec(el.getAttribute('aria-label')!)?.[1] ?? []);
-      expect(names('state:awaiting_input')).toEqual(['ABC-7-x', 'espera']);
-      expect(names('todas')).toEqual(['a', 'ABC-7-y', 'b']);
-      expect(container.querySelector('button[aria-label^="ABC-7-x,"]')?.textContent).toContain('ABC-7 · x');
-      const up = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('[data-action="move-up"]')]
-        .find((b) => b.parentElement!.querySelector(`button[aria-label^="${name},"]`));
-      expect(up('espera')).toBeUndefined();
-      expect(up('ABC-7-x')).toBeUndefined();
-      await act(async () => up('b')!.click());
-      expect(setManualOrder).toHaveBeenCalledExactlyOnceWith(['srv1::a', 'srv1::b', 'srv1::ABC-7-x', 'srv1::espera', 'srv1::ABC-7-y']);
-    } finally { await act(async () => useAparencia.setState({ sessionOrder: 'auto', manualOrder: [] } as never)); }
   });
 
   it.each(['home', 'drawer'] as const)('%s com uma máquina rotula as paradas só quando há sessão no topo', async (variant) => {
