@@ -12,6 +12,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if path == "/api/memory/places" { return *method == Method::GET; }
     if path == "/api/memory/place" { return *method == Method::POST; }
     if path == "/api/memory/stats" || path == "/api/memory/activity" { return *method == Method::GET; }
+    if path == "/api/memory/habits" { return matches!(*method, Method::GET | Method::POST); }
     if path == "/api/memory/team" { return *method == Method::POST; }
     if path == "/api/memory/forget" { return *method == Method::POST; }
     if path == "/api/memory" { return *method == Method::POST; }

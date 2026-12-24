@@ -290,7 +290,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("memory_page_stats", None), ("memory_beta_title", Some("memory_beta_intro")), ("dream_enabled", Some("dream_enabled_hint")), ("dream_user_memory", Some("dream_user_memory_hint")),("dream_machine", Some("dream_machine_hint")),
         ("dream_key", Some("dream_key_hint")), ("dream_hour", None), ("dream_project_cap", Some("dream_project_cap_hint")),
         ("dream_month_cap", Some("dream_month_cap_hint")), ("dream_month_spent", None), ("dream_projects", None),
-        ("dream_suggestions", Some("dream_suggestions_hint")),
+        ("dream_suggestions", Some("dream_suggestions_hint")), ("habits_title", Some("habits_off")),
         ("memory_page_sum_title", Some("memory_page_sum_sub")), ("memory_page_search_title", Some("memory_page_search_sub")),
         ("memory_page_machines_title", Some("memory_page_machines_sub")), ("memory_page_transfer_title", Some("memory_page_transfer_sub")),
         ("memory_page_files_title", Some("memory_page_files_sub"))]),

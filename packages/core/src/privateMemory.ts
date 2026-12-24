@@ -521,3 +521,56 @@ function activityParts(item: MemoryActivityItem): { lead: string; rest: string }
     case 'owner_forgot': return { lead: m.mobile_memory_act_owner_forgot(), rest: quoted };
   }
 }
+
+/** Hábitos aprendidos com o que se repete: `GET` e `POST /api/memory/habits`, só do dono. */
+export type MemoryHabitsEngine = { kind: 'openrouter'; model: string } | { kind: 'claude' } | { kind: 'writer' };
+export interface MemoryHabit {
+  /** Id do projeto, ou `global`. */
+  place: string;
+  /** `null` = vale em todos os projetos. */
+  project: string | null;
+  id: string;
+  trigger: string;
+  text: string;
+  state: 'watching' | 'active';
+  /** De 0 a 1. */
+  confidence: number;
+  count: number;
+  sessions: number;
+  quote: string | null;
+  /** Segundos Unix. */
+  last_seen: number;
+  /** Aberturas de conversa que o receberam. */
+  delivered: number;
+  other_projects: number;
+}
+export interface MemoryHabits {
+  enabled: boolean;
+  engine: MemoryHabitsEngine;
+  default_model: string;
+  /** `null` = sem limite. */
+  month_cap_usd: number | null;
+  month_usd: number;
+  capped: boolean;
+  openrouter_available: boolean;
+  claude_available: boolean;
+  writer_available: boolean;
+  last_at: number | null;
+  problem: 'provider' | 'reply' | null;
+  habits: MemoryHabit[];
+  groups: { place: string; project: string | null; ids: string[] }[];
+}
+type HabitRef = Pick<MemoryHabit, 'place' | 'id'>;
+export type MemoryHabitsAction =
+  /** `month_cap_usd: 0` = sem limite. */
+  | { action: 'configure'; enabled?: boolean; engine?: MemoryHabitsEngine; month_cap_usd?: number }
+  | ({ action: 'edit'; trigger: string; text: string } & HabitRef)
+  | ({ action: 'approve' | 'everywhere' | 'delete' } & HabitRef);
+
+export const memoryHabits = (server: Server) => apiFetchForServer<MemoryHabits>(server, '/api/memory/habits');
+export const memoryHabitsAct = (server: Server, action: MemoryHabitsAction) =>
+  apiFetchForServer<MemoryHabits>(server, '/api/memory/habits', ownerJson(action));
+export const memoryHabitSkillDraft = (server: Server, place: string, ids: string[]) =>
+  apiFetchForServer<{ name: string; content: string }>(server, '/api/memory/habits', ownerJson({ action: 'skill_draft', place, ids }));
+export const memoryHabitSkillSave = (server: Server, skill: { place: string; ids: string[]; name: string; content: string }) =>
+  apiFetchForServer<{ path: string }>(server, '/api/memory/habits', ownerJson({ action: 'skill_save', ...skill }));

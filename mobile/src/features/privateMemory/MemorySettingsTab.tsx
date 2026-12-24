@@ -33,6 +33,8 @@ export function MemorySettingsTab() {
           <TourAnchor id="settings-memory-semantic"><Row title={m.mobile_memory_search()} chevron
             right={<Value text={config.data.semantic ? m.mobile_memory_search_meaning() : m.mobile_memory_search_words()} />}
             onPress={() => router.push(MEMORY_ROUTES.search as never)} /></TourAnchor>
+          {config.data.enabled ? <TourAnchor id="settings-memory-habits"><Row title={m.mobile_memory_habits()} description={m.mobile_memory_habits_title()} chevron
+            onPress={() => router.push(MEMORY_ROUTES.habits as never)} /></TourAnchor> : null}
         </Group>
       </Section> : null}
       {canSync ? <Section title={m.mobile_memory_between_machines()}>

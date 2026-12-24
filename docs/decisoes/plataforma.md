@@ -1057,6 +1057,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
+- **Os hábitos contam repetição, e quem conta é o Hangar, não o modelo.** `hangar-memory/src/habits*` e `memory/habits.rs`:
+  o modelo só cita os números das linhas do lote, e a contagem, a confiança e a gravação são daqui. Nascem desligados,
+  por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
+  comando e do erro, mascarados; resultado que deu certo, conteúdo gravado (patch, heredoc, `python -c`), recado de outra sessão e texto de
+  tarefa agendada nunca saem. Hábito com 0,7 ou
+  mais entra na abertura com o gatilho, até seis, no mesmo teto dela. Skill só é gravada depois de o dono ver o rascunho,
+  e nunca troca uma existente. [Motivo](#hábitos-aprendidos-com-o-que-se-repete-24122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no servidor); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
   configuração compartilhada. O `claude -p` do sonho não herda `ANTHROPIC_*`/`CLAUDE_*` e só tem
@@ -10693,3 +10700,23 @@ máquina onde a sessão roda: com as filhas escondidas, a coordenadora leva a de
   aberto, se ninguém tiver escolhido depois dela. App fechado antes disso segue o que os servidores têm. Outra falha
   tenta a próxima máquina; falhando todas, a chave volta ao que os servidores têm e mostra o erro.
 - **Arquivo ilegível é erro**, não "ninguém escolheu": gravar por cima apagaria a escolha.
+
+## Hábitos aprendidos com o que se repete (24/12/2026)
+
+O procedimento vem do ECC (`affaan-m/ECC`, licença MIT, © 2026 Affaan Mustafa), skill `continuous-learning-v2` lida no
+commit `88e768f`: observar, juntar 20 linhas, analisar no máximo a cada 5 minutos, criar com 3 repetições, entregar com
+confiança 0,7 e até seis por conversa. O código do Hangar é próprio. O que mudou de propósito, e por quê:
+
+- **As mensagens do dono entram.** No ECC só os eventos de ferramenta gravam (`observe-runner.js` ignora os demais), embora
+  a documentação dele fale em prompts: a correção "usa X" nunca chega à análise.
+- **O corte é maior.** Nos seis dias de 18 a 23/12/2026 a máquina do dono teve cerca de 13 mil usos de ferramenta e 43
+  milhões de caracteres por dia com o corte do ECC (5.000 por entrada e saída). Com 300 do comando e 200 do erro, o teto cai
+  para cerca de 9 milhões. O que se perde: hábito que só aparece no conteúdo do código.
+- **O modelo cita linhas em vez de dar a confiança.** No ECC é ele quem escreve a contagem e a nota no arquivo.
+- **A confiança cai.** A queda por discordância e por semana sem uso está na documentação do ECC, mas não no código dele.
+- **O gatilho vai junto na entrega.** O ECC manda só a ação, que sem a situação vale para qualquer hora.
+- **Leitura do transcript, sem hook por ferramenta.** Serve aos outros agentes e não custa um processo a cada chamada.
+
+Padrão: DeepSeek Flash pela OpenRouter, com provedor pelo menor preço e raciocínio desligado, e teto de US$ 5 por mês. O teto
+só existe na OpenRouter: conta de assinatura não tem custo em dólar. Por isso "O mesmo de Quem anota" só vale com conta: na API
+paga o gasto não chegaria ao teto.

@@ -21,6 +21,7 @@ use crate::mcp::identity;
 use crate::routes::AppState;
 pub(crate) mod claude_models;
 mod forget;
+pub(crate) mod habits;
 mod place;
 mod places;
 mod shared;
@@ -60,6 +61,11 @@ struct Change {
     first_prompt: Option<bool>,
 }
 
+/// Conversa que a Memória nunca lê: a de convidado e as da orquestração.
+fn unread(row: &hangar_api::session::SessionRow) -> bool {
+    row.owner.is_some() || row.guest_kind.is_some() || row.orq_arbiter.is_some() || row.provider == "orq"
+}
+
 pub(crate) fn router(st: Arc<AppState>) -> Router {
     Router::new()
         .route(
@@ -85,6 +91,7 @@ pub(crate) fn router(st: Arc<AppState>) -> Router {
         .route(place::PATH, axum::routing::post(place::route))
         .route(stats::STATS, get(stats::stats))
         .route(stats::ACTIVITY, get(stats::activity))
+        .route(habits::PATH, get(habits::view_route).post(habits::action_route))
         .route(team::PATH, axum::routing::post(team::route))
         .route("/api/memory", axum::routing::post(request))
         .with_state(st)
@@ -1000,8 +1007,9 @@ async fn execute(
                 let personal = layer_notes(&root, Layer::Personal);
                 let knowledge = layer_notes(&root, Layer::Knowledge);
                 let matched = hangar_memory::layer::detect_topics(&path);
+                let habits = habits::opening(&root, &check.project, &matched);
                 let (context, refs) =
-                    hangar_memory::brief::layered(&notes, &personal, &knowledge, &matched);
+                    hangar_memory::brief::layered(&notes, &personal, &knowledge, &matched, &habits);
                 shown = refs;
                 json!({"context":context})
             } else {
