@@ -1519,6 +1519,24 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_member_lifts_the_whole_group_and_a_folded_machine_counts_it() {
+        use super::super::sidebar::{MachineList, clustered, layout, section_awaiting, sections};
+        let (nb, mut dp, ids) = two_machines();
+        dp[0].state = "awaiting_input".into();
+        let none = std::collections::HashSet::new();
+        let shown = |waiting_on_top: bool| {
+            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", true, &none, None, waiting_on_top) },
+                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", true, &none, None, waiting_on_top) }];
+            let parts = sections(&machines, false, true, None);
+            let got = clustered(&parts, &ids);
+            (shape(&got).iter().position(|rows| rows.iter().any(|r| r.ends_with(" 4]"))), section_awaiting(&parts, &got))
+        };
+        // Por projeto: nb, Esperando dela, o projeto dela; o mesmo para dp.
+        assert_eq!(shown(true), (Some(4), vec![0, 0, 0, 1, 1, 0]), "ligada, o bloco vai para a seção de quem espera");
+        assert_eq!(shown(false), (Some(2), vec![1, 0, 1, 0, 0, 0]), "desligada, fica no lugar, e a máquina onde ele está o conta");
+    }
+
+    #[test]
     fn external_peer_row_follows_its_group() {
         let x = [SessionInfo { pair_external: Some(PairExternal { alias: "pc-ana".into(), owner: "pc-ana".into(), session: "Y".into() }),
             ..s("X", Some("g"), &["pc-ana::Y"]) }];

@@ -207,7 +207,7 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
     const collapsed = !!g.label && collapsedGroups.has(sessionGroupKey(mode, g.id));
     // o grupo recolhido ainda conta todos os membros
     const total = g.sessions.reduce((n, r) => { const h = gathered.heads.get(rowKey(r)); return n + (h?.collapsed ? h.size : 1); }, 0);
-    const awaiting = collapsed ? g.sessions.reduce((n, r) => { const h = gathered.heads.get(rowKey(r)); return n + (h?.collapsed ? h.awaiting : Number(awaits(r))); }, 0) : 0;
+    const awaiting = collapsed ? g.sessions.reduce((n, r) => { const h = gathered.heads.get(rowKey(r)); return n + (h?.collapsed ? h.awaiting : Number(!r.outside && awaits(r))); }, 0) : 0;
     return { id: g.id, label: g.label, color: g.color, total, awaiting, collapsed, data: collapsed ? [] : g.sessions, heads: gathered.heads, rowGroups: gathered.rowGroups };
   });
   if (hiddenRows !== 'collapsed' && hiddenRows !== 'expanded') return out;

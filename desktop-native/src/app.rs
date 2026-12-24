@@ -9960,7 +9960,7 @@ impl Hangar {
         // Recolhe com algum bloco à vista aberto; com todos fechados, abre.
         let fold_collapse = !fold_keys.is_empty()
             && sidebar::collapse_all_collapses(&machines, &parts, &clustered, Self::by_project(), |key| self.sidebar.is_collapsed(key));
-        let counts = sidebar::section_counts(&parts, &clustered);
+        let counts = sidebar::section_counts(&parts, &clustered).into_iter().zip(sidebar::section_awaiting(&parts, &clustered));
         let total: usize = machines.iter().map(|m| m.layout.total).sum();
         let remote_rows: usize = machines.iter().filter(|m| m.remote.is_some()).map(|m| m.layout.total).sum();
         let at_of = |head: &sidebar::Head| match head { sidebar::Head::Top(at) if by_machine => *at, sidebar::Head::Machine(_) if by_machine => "machine", sidebar::Head::Waiting => "waiting", _ => "" };
@@ -9998,7 +9998,7 @@ impl Hangar {
         }
         // "Sessões" só separa o resto de "Esperando você": sozinha, a lista já está sob o título da barra.
         let (mut hidden, mut waiting_shown, mut machine) = (false, false, "");
-        for ((part, list), count) in parts.iter().zip(&clustered).zip(counts) {
+        for ((part, list), (count, awaiting)) in parts.iter().zip(&clustered).zip(counts) {
             let at = at_of(&part.head);
             match part.head {
                 sidebar::Head::Top(which) => {
@@ -10016,7 +10016,7 @@ impl Hangar {
                     let error = self.machine_head_error(m, multi);
                     let flip_key = if by_machine { format!("machine/{}", m.key) } else { String::new() };
                     hidden = self.sidebar.is_collapsed(&format!("server:{}", m.key));
-                    let awaiting = if hidden { sidebar::machine_awaiting(&m.layout, by_machine) } else { 0 };
+                    let awaiting = if hidden { awaiting } else { 0 };
                     items.push((flip_key, format!("machine/{}", m.key), SidebarItem::ServerHead {
                         id, key: m.key.clone(), label, count, awaiting, invite, error,
                     }));
@@ -10038,7 +10038,6 @@ impl Hangar {
                 }
                 sidebar::Head::Group(i, group) => {
                     if machines[i].layout.by_project {
-                        let awaiting = list.iter().filter(|r| matches!(r, grouping::ListRow::Session { row, .. } if row.session.shown_state() == "awaiting_input")).count();
                         items.push((String::new(), format!("group/{}", group.key), SidebarItem::GroupHead {
                             key: group.key.clone(), label: group.label.clone(), count, awaiting,
                         }));

@@ -737,13 +737,6 @@ pub(super) fn machine_split<'a>(layout: &Layout<'a>) -> MachineSplit<'a> {
     MachineSplit { waiting: layout.waiting.clone(), working, rest }
 }
 
-/// Quantas aguardam a pessoa no bloco da máquina: recolhido, o cabeçalho dela as conta.
-pub(super) fn machine_awaiting(layout: &Layout, by_machine: bool) -> usize {
-    let awaits = |s: &&SessionInfo| s.shown_state() == "awaiting_input";
-    if by_machine { return machine_split(layout).rest.into_iter().filter(awaits).count(); }
-    layout.waiting.len() + layout.groups.iter().flat_map(|g| g.sessions.iter().copied()).filter(awaits).count()
-}
-
 /// O que encabeça uma seção da barra; o número é o índice em `machines`. Agrupando por projeto, cada seção é da última
 /// `Machine` antes dela (ou da única máquina); sem agrupar, com mais de uma máquina, as seções juntam todas.
 pub(super) enum Head<'b> {
@@ -763,7 +756,13 @@ pub(super) struct Section<'b> { pub(super) head: Head<'b>, pub(super) rows: Vec<
 
 /// As seções com os grupos juntados.
 pub(super) fn clustered<'b>(parts: &[Section<'b>], ids: &HashMap<String, String>) -> Vec<Vec<super::grouping::ListRow<'b>>> {
-    super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), ids)
+    // "Esperando você" escolhe primeiro: o grupo sobe inteiro mesmo com outro membro na seção de uma máquina anterior.
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|&i| !matches!(parts[i].head, Head::Waiting | Head::Top("waiting")));
+    let rows = super::grouping::cluster(&order.iter().map(|&i| parts[i].rows.clone()).collect::<Vec<_>>(), ids);
+    let mut out: Vec<(usize, Vec<super::grouping::ListRow<'b>>)> = order.into_iter().zip(rows).collect();
+    out.sort_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, rows)| rows).collect()
 }
 
 /// O que o cabeçalho de uma máquina mostra dela: o id da cor, o nome e se é de convite. Sem entrada salva (servidor só), o
@@ -815,8 +814,15 @@ pub(super) fn sections<'b>(machines: &'b [MachineList<'_>], by_machine: bool, mu
 }
 
 /// Quantas sessões cada seção mostra depois de juntar os grupos; a da máquina soma as seções dela até a próxima máquina.
-pub(super) fn section_counts(parts: &[Section], clustered: &[Vec<super::grouping::ListRow>]) -> Vec<usize> {
-    let own: Vec<usize> = clustered.iter().map(|rows| rows.iter().filter(|r| matches!(r, super::grouping::ListRow::Session { .. })).count()).collect();
+pub(super) fn section_counts(parts: &[Section], clustered: &[Vec<super::grouping::ListRow>]) -> Vec<usize> { count_rows(parts, clustered, |_| true) }
+
+/// O mesmo só de quem aguarda a pessoa: a máquina recolhida mostra este número.
+pub(super) fn section_awaiting(parts: &[Section], clustered: &[Vec<super::grouping::ListRow>]) -> Vec<usize> {
+    count_rows(parts, clustered, |s| s.shown_state() == "awaiting_input")
+}
+
+fn count_rows(parts: &[Section], clustered: &[Vec<super::grouping::ListRow>], keep: impl Fn(&SessionInfo) -> bool) -> Vec<usize> {
+    let own: Vec<usize> = clustered.iter().map(|rows| rows.iter().filter(|r| matches!(r, super::grouping::ListRow::Session { row, .. } if keep(row.session))).count()).collect();
     parts.iter().enumerate().map(|(i, part)| match part.head {
         Head::Machine(_) => own[i] + (i + 1..parts.len()).take_while(|&j| !matches!(parts[j].head, Head::Machine(_) | Head::Top(_))).map(|j| own[j]).sum::<usize>(),
         _ => own[i],
@@ -3215,15 +3221,13 @@ mod tests {
     }
 
     #[test]
-    fn a_question_in_the_middle_of_the_turn_keeps_the_place_and_a_folded_machine_counts_who_waits() {
+    fn a_question_in_the_middle_of_the_turn_keeps_the_place() {
         let list = |state: &str| [s("alfa", "working", None), s("beta", state, None), SessionInfo { awaiting_reply: true, ..s("opcoes", "idle", None) }];
         let (before, after) = (list("working"), list("awaiting_input"));
         let none = HashSet::new();
         let (before, after) = (layout(&before, "", false, &none, None, false), layout(&after, "", false, &none, None, false));
         assert_eq!(names(&machine_split(&before).working), ["alfa", "beta"]);
-        assert_eq!(names(&machine_split(&after).working), ["alfa", "beta"]);
-        assert_eq!((super::machine_awaiting(&after, true), super::machine_awaiting(&after, false)), (1, 2), "por máquina, a que pergunta está à vista em Trabalhando");
-    }
+        assert_eq!(names(&machine_split(&after).working), ["alfa", "beta"]);    }
 
     #[test]
     fn waiting_on_top_then_by_name_and_never_twice() {
