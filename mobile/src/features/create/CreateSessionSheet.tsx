@@ -688,8 +688,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       if (found) setModelo(found.alias === model ? valorModelo(found) : model);
       setMissingModel(found ? '' : awaitedModel.current);
       if (found) awaitedModel.current = '';
-      const levels = modelEfforts(provider, models, found ? valorModelo(found) : model);
-      if (effort && levels.includes(effort)) setEsforco(effort);
+      // O nível salvo é do modelo salvo: sem o modelo, sai com ele.
+      const levels = model && !found ? [] : modelEfforts(provider, models, found ? valorModelo(found) : '');
+      setEsforco(levels.includes(effort) ? effort : '');
     };
     const query = [active, provider, catalogEngine, catalogConfig, catalogAccount, controller.signal] as const;
     // Vale até a lista chegar ou o destino mudar: a repetição automática ainda é a atualização pedida.

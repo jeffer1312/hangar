@@ -26,7 +26,9 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
 
   const account = pending ? handoffAccount(accounts, pending.agent, pending.id, failed) : null;
   const model = pending && account?.models.find((it) => it.id === pending.id);
-  const levels = !pending || !model ? [] : modelEfforts(pending.agent, [model], model.id);
+  // A lista vazia não vem na resposta: se outro modelo da conta traz níveis, o que não traz é modelo sem eles.
+  const silent = !account?.models.some((it) => it.efforts?.length);
+  const levels = !pending || !model ? [] : modelEfforts(pending.agent, [silent ? model : { ...model, efforts: model.efforts ?? [] }], model.id);
 
   // A conta de destino pode mudar entre uma leitura e outra, e com ela os níveis.
   const effort = levels.includes(chosenEffort) ? chosenEffort : '';

@@ -18,10 +18,11 @@ export const EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> = {
 
 /** Níveis de esforço do provider. Os do Codex e do OpenCode são POR MODELO e vêm do provedor; sem modelo
  * escolhido a lista é vazia, porque inventar uma ofereceria nível que o modelo pode não aceitar. O Claude
- * também diz os de cada modelo, mas servidor antigo não os repassa: aí vale a lista fixa. */
+ * também diz os de cada modelo, mas servidor antigo não os repassa: aí vale a lista fixa, como no "Padrão", que abre o modelo
+ * salvo na máquina, não o da linha `default`. */
 export function effortLevels(provider: string, models: readonly ModelOption[], model: string): readonly string[] {
   if (provider === 'codex' || provider === 'opencode') return models.find((m) => m.id === model || `${m.provider}/${m.id}` === model)?.efforts ?? [];
-  const known = provider === 'claude' ? models.find((m) => m.id === (model || 'default'))?.efforts : undefined;
+  const known = provider === 'claude' ? models.find((m) => m.id === model)?.efforts : undefined;
   return known ?? EFFORT_LEVELS[provider] ?? [];
 }
 

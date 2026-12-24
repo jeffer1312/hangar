@@ -552,6 +552,19 @@ describe('Troca de conta na folha de ajustes real', () => {
     expect(await stops()).toEqual([m.criar_padrao(), 'reasoning_level_low', 'reasoning_level_high']);
   });
 
+  it('modelo do Claude sem níveis não ganha a lista fixa quando os outros da conta trazem os deles', async () => {
+    state.rows[0] = { ...state.rows[0], provider: 'codex', lifecycle_id: 'k:codex', jsonl: '/example/conversation.jsonl' };
+    api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'claude', account: '/a', label: 'Work', credential: 'claude:/a', models: [{ id: 'opus', name: 'Opus', efforts: ['low'] }, { id: 'old', name: 'Old' }] },
+    ] });
+    const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
+    const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    await act(async () => action(providerName('claude'))!.click());
+    await act(async () => action('Old')!.click());
+    expect(action(m.mobile_picker_handoff_go({ agent: providerName('claude') }))).not.toBeNull();
+    expect(reasoning(container)).toBeNull();
+  });
+
   it('a conversa vai para o OpenCode, e ele só aparece na barra quando a máquina o tem', async () => {
     api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
       { provider: 'opencode', account: null, label: 'openai', credential: null, models: [{ id: 'openai/luna', name: 'Luna' }] },
