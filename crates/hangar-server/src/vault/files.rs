@@ -4,9 +4,9 @@
 //! Cada arquivo tem ao lado um `<id>.json` com a sessão dona: some no
 //! fechamento dela, em 24 h e na varredura (subida e cada `vault_file`) quando a dona saiu da lista.
 use serde::{Deserialize, Serialize};
-use std::{io::{self, Write}, path::{Path, PathBuf}, time::Duration};
+use std::{future::Future, io::{self, Write}, path::{Path, PathBuf}, time::Duration};
 
-use crate::routes::AppState;
+use super::Service;
 
 pub const LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -55,7 +55,7 @@ pub fn write(dir: &Path, session_key: &str, session: &str, value: &[u8]) -> io::
     private_dir(dir)?;
     let id = super::new_id().map_err(|_| io::Error::other("sem aleatório"))?;
     let meta = Meta { session_key: session_key.to_owned(), session: session.to_owned(), created: super::now() };
-    crate::runtime::queue::atomic_write(&dir.join(format!("{id}.json")), &serde_json::to_vec(&meta).map_err(io::Error::other)?)?;
+    hangar_core::fs::atomic_write(&dir.join(format!("{id}.json")), &serde_json::to_vec(&meta).map_err(io::Error::other)?)?;
     let path = dir.join(&id);
     let written = private_file(&path).and_then(|mut f| { f.write_all(value)?; f.sync_all() });
     if let Err(error) = written {
@@ -128,11 +128,12 @@ pub fn sweep(dir: &Path, now: f64, alive: Option<&dyn Fn(&Meta) -> bool>) {
 /// O fechamento de uma sessão que ainda vai acontecer: a chave do pane é lida antes do kill.
 pub struct Closing { dir: PathBuf, name: String, key: Option<String> }
 
-/// `None` sem arquivo nenhum: o fechamento não paga a pergunta ao multiplexador.
-pub async fn before_close(st: &AppState, name: &str) -> Option<Closing> {
+/// `session_key` é a pergunta da chave ao multiplexador, ainda não feita. `None` sem arquivo nenhum: o
+/// fechamento não paga essa pergunta.
+pub async fn before_close(name: &str, session_key: impl Future<Output = Option<String>>) -> Option<Closing> {
     let dir = base()?;
     if std::fs::read_dir(&dir).map_or(true, |mut d| d.next().is_none()) { return None; }
-    let key = st.list.env().mux.session_env(name, "CP_SESSION_KEY").await;
+    let key = session_key.await;
     Some(Closing { dir, name: name.to_owned(), key })
 }
 
@@ -156,7 +157,7 @@ pub fn close(dir: &Path, name: &str, key: Option<&str>) {
 
 /// Linha com chave na vida só guarda o arquivo daquela chave: nome reaproveitado não prende senha de quem saiu.
 pub(super) fn row_keeps(name: &str, lifecycle: Option<&str>, m: &Meta) -> bool {
-    match crate::list::links::runtime_key(lifecycle) {
+    match hangar_api::session::runtime_key(lifecycle) {
         Some(key) => key == m.session_key,
         None => name == m.session,
     }
@@ -164,9 +165,9 @@ pub(super) fn row_keeps(name: &str, lifecycle: Option<&str>, m: &Meta) -> bool {
 
 /// A varredura contra a lista de sessões; lista que não responde ou sem fatos só apaga pelo prazo.
 // shortcut: sessão renomeada com terminal e sem chave na vida da lista conta como saída; o arquivo some antes das 24 h.
-pub async fn sweep_live(st: &AppState) {
+pub async fn sweep_live(st: &Service) {
     let Some(dir) = base() else { return };
-    let rows = st.list.snapshot().await.ok().filter(|p| !p.facts.unknown).map(|p| p.rows);
+    let rows = st.host.live_rows().await;
     blocking("sweep_live", move || {
         let alive = rows.as_ref().map(|rows| move |m: &Meta| rows.iter().any(|r| row_keeps(&r.name, r.lifecycle_id.as_deref(), m)));
         sweep(&dir, super::now(), alive.as_ref().map(|f| f as &dyn Fn(&Meta) -> bool));

@@ -6,8 +6,7 @@ use std::{collections::HashMap, path::Path, sync::{Arc, Mutex, MutexGuard}, time
 use tokio::{sync::watch, time::Instant};
 use zeroize::Zeroizing;
 
-use super::{KeyError, NewEntry, Policy, State, Vault, VaultError, remote::{UseStart, WaitStatus}, wire::{AskReq, UseKind, UseReq}};
-use crate::routes::AppState;
+use super::{KeyError, NewEntry, Policy, Service, State, Vault, VaultError, remote::{UseStart, WaitStatus}, wire::{AskReq, UseKind, UseReq}};
 
 /// Prazo para o dono responder.
 pub const EXPIRES: Duration = Duration::from_secs(10 * 60);
@@ -435,7 +434,7 @@ impl Requests {
 }
 
 /// `POST /api/vault/use` e a tool da Task 4 nesta máquina: abre o pedido e avisa o celular.
-pub async fn use_entry(st: &Arc<AppState>, req: UseReq) -> Result<UseStart, RequestError> {
+pub async fn use_entry(st: &Service, req: UseReq) -> Result<UseStart, RequestError> {
     let session = req.session.clone();
     match st.vault_requests.start_use(&st.vault, &st.hangar_dir, req).await? {
         Start::Value(value) => Ok(UseStart::Value(value)),
@@ -447,20 +446,14 @@ pub async fn use_entry(st: &Arc<AppState>, req: UseReq) -> Result<UseStart, Requ
 }
 
 /// `POST /api/vault/ask-entry` e `request_secret` nesta máquina.
-pub fn ask_entry(st: &Arc<AppState>, req: AskReq) -> Result<String, RequestError> {
+pub fn ask_entry(st: &Service, req: AskReq) -> Result<String, RequestError> {
     let session = req.session.clone();
     let card = st.vault_requests.start_ask(&st.hangar_dir, req)?;
     announce(st, &session, &card);
     Ok(card.id)
 }
 
-fn announce(st: &Arc<AppState>, session: &str, card: &Card) {
-    // Teste nunca manda aviso real ao celular do dono.
-    if cfg!(test) { return; }
+fn announce(st: &Service, session: &str, card: &Card) {
     let label = card.entry_name.clone().or_else(|| card.label.clone()).unwrap_or_default();
-    let sender = match crate::push::send::Sender::from_state(st.clone()) {
-        Ok(sender) => sender,
-        Err(code) => { st.diag.report("rust.push_config_failed", session, code, "configuração inválida impediu o aviso do cofre"); return; }
-    };
-    sender.vault_request(session, st.server_id.clone(), card.id.clone(), card.origin.clone(), label);
+    st.host.announce(session, card, label);
 }

@@ -4,6 +4,7 @@ pub mod backup;
 pub mod config;
 pub mod exec;
 pub mod files;
+pub mod host;
 pub mod http;
 pub use hangar_vault_keys as key;
 pub mod remote;
@@ -18,6 +19,8 @@ mod tests_remote;
 #[cfg(test)]
 mod tests_requests;
 #[cfg(test)]
+mod tests_support;
+#[cfg(test)]
 mod tests_tools;
 pub mod wire;
 
@@ -25,6 +28,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::{path::Path, sync::Arc};
 use zeroize::Zeroizing;
 
+pub use host::{Env, Host, ListUnavailable, Service};
 pub use key::{Key, KeyError, KeyStore};
 pub use store::{Entry, Policy};
 
@@ -149,9 +153,9 @@ fn name_ok(name: &str) -> bool { !name.trim().is_empty() && name.chars().count()
 
 fn secret_ok(password: &str) -> bool { !password.is_empty() && password.len() <= MAX_SECRET }
 
-pub(crate) fn same_name(a: &str, b: &str) -> bool { a.trim().to_lowercase() == b.trim().to_lowercase() }
+pub fn same_name(a: &str, b: &str) -> bool { a.trim().to_lowercase() == b.trim().to_lowercase() }
 
-use crate::accounts::quotas::now;
+use hangar_core::clock::wall_now as now;
 
 /// A causa do erro de disco vai ao log antes de virar código: só o tipo, sem caminho nem valor.
 pub(crate) fn io_cause<T>(code: &'static str, to: T) -> impl FnOnce(std::io::Error) -> T {
@@ -186,8 +190,8 @@ pub struct Vault {
 }
 
 // A política e a credencial ficam estáveis até a admissão de um pedido local.
-pub(crate) struct LockedEntry {
-    pub(crate) entry: Entry,
+pub struct LockedEntry {
+    pub entry: Entry,
     _slot: tokio::sync::OwnedMutexGuard<Option<Key>>,
 }
 
@@ -316,7 +320,7 @@ impl Vault {
         Ok(self.locked_entry(hangar_dir, name).await?.entry)
     }
 
-    pub(crate) async fn locked_entry(&self, hangar_dir: &Path, name: &str) -> Result<LockedEntry, VaultError> {
+    pub async fn locked_entry(&self, hangar_dir: &Path, name: &str) -> Result<LockedEntry, VaultError> {
         let path = store::path(hangar_dir);
         let mut slot = self.key.clone().lock_owned().await;
         let key = self.key_for(&mut slot, &path).await?;

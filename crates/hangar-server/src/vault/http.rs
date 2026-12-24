@@ -1,18 +1,18 @@
 //! Rotas do cofre: só o dono, nunca repassadas ao Python. Corpo malformado é recusado com código
 //! fixo, sem ecoar nada: a recusa padrão do `Json` do axum e o erro do serde podem repetir a senha.
-use axum::{extract::{ConnectInfo, Path, Request, State}, http::{HeaderMap, Method, StatusCode, header}, response::{IntoResponse, Response}};
+use axum::{Router, extract::{ConnectInfo, Path, Request, State}, http::{HeaderMap, Method, StatusCode, header}, response::{IntoResponse, Response}, routing::{MethodRouter, get, patch, post, put}};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc};
 use zeroize::Zeroizing;
 
-use super::{EntryChange, KeyError, NewEntry, Role, Status, VaultError, backup::{self, RestoreError}, config::{self, ConfigError, Placement}, remote::{Remote, RemoteError, UseStart, WaitStatus},
+use super::{EntryChange, KeyError, NewEntry, Role, Service, Status, VaultError, backup::{self, RestoreError}, config::{self, ConfigError, Placement}, remote::{Remote, RemoteError, UseStart, WaitStatus},
     requests::{Answer, RequestError}, store, wire::{AskReq, UseReply, UseReq, WAIT_HOLD, WaitReply, WaitState, own_id, request_id_ok}};
-use crate::{routes::AppState, session_write::detail};
+use hangar_core::http::detail;
 
 const MAX_BODY: usize = 64 * 1024;
 
-/// As rotas do `routes::router` daqui, para a tabela das rotas do Rust (`owned_routes::rust_route`).
+/// As rotas do `router` abaixo, para a tabela das rotas do Rust (`owned_routes::rust_route`).
 pub fn matches(method: &Method, path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/api/vault/") else { return false };
     match rest.split('/').collect::<Vec<_>>().as_slice() {
@@ -30,21 +30,39 @@ pub fn matches(method: &Method, path: &str) -> bool {
     }
 }
 
+/// `preflight` responde o `OPTIONS` de cada caminho: o servidor decide o CORS dele.
+pub fn router<S: Clone + Send + Sync + 'static>(service: Arc<Service>, preflight: MethodRouter<S>) -> Router<S> {
+    let on = |methods: MethodRouter<Arc<Service>>| methods.with_state::<S>(service.clone()).merge(preflight.clone());
+    Router::new()
+        .route("/api/vault/status", on(get(status)))
+        .route("/api/vault/config", on(put(config)))
+        .route("/api/vault/entries", on(get(entries).post(entries)))
+        .route("/api/vault/entries/{id}", on(patch(entry).delete(entry)))
+        .route("/api/vault/entries/{id}/password", on(get(password)))
+        .route("/api/vault/use", on(post(use_entry)))
+        .route("/api/vault/ask-entry", on(post(ask_entry)))
+        .route("/api/vault/requests/{id}", on(post(request).delete(request)))
+        .route("/api/vault/requests/{id}/wait", on(get(wait)))
+        .route("/api/vault/recovery", on(post(recovery)))
+        .route("/api/vault/restore", on(post(restore)))
+        .route("/api/vault/backup/{server_id}", on(get(backup_copy).put(backup_copy)))
+}
+
 fn fail(status: StatusCode, code: &str, msg: &str) -> Response { detail(status, code, msg, Value::Null) }
 
 fn invalid() -> Response { fail(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "corpo inválido") }
 
 /// Convidado nunca; sem o token do dono, 401 e a falha conta para o bloqueio. Síncrona até o
 /// `async move`: o futuro não guarda `&Request` (o corpo não é `Sync`, e o handler deixaria de ser `Send`).
-fn owner(st: &AppState, peer: SocketAddr, req: &Request) -> impl Future<Output = Result<(), Response>> + Send + use<> {
-    let guest = crate::routes::on_guest_port(req) || req.headers().contains_key("x-hangar-guest");
-    let gate = crate::routes::gate(st, peer, req);
-    let auth = st.auth.clone();
+fn owner(st: &Service, peer: SocketAddr, req: &Request) -> impl Future<Output = Result<(), Response>> + Send + use<> {
+    let guest = hangar_core::edge::on_guest_port(req) || req.headers().contains_key("x-hangar-guest");
+    let gate = st.edge.gate(peer, req);
+    let auth = st.edge.auth.clone();
     async move {
         if guest { return Err(fail(StatusCode::FORBIDDEN, "erro_cofre_so_dono", "só o dono usa o cofre")); }
-        let (fwd, owner) = gate.await.map_err(crate::auth::unavailable)?;
+        let (fwd, owner) = gate.await.map_err(hangar_core::auth::unavailable)?;
         if !owner {
-            auth.record_failure(&fwd.client_ip).await.map_err(crate::auth::unavailable)?;
+            auth.record_failure(&fwd.client_ip).await.map_err(hangar_core::auth::unavailable)?;
             return Err(fail(StatusCode::UNAUTHORIZED, "unauthorized", "token do dono ausente ou errado"));
         }
         Ok(())
@@ -68,23 +86,23 @@ async fn body<T: DeserializeOwned>(req: Request) -> Option<T> {
     serde_json::from_slice::<T>(&raw).ok()
 }
 
-fn failure(st: &AppState, error: VaultError) -> Response {
+fn failure(st: &Service, error: VaultError) -> Response {
     // Corpo fora de forma nas rotas é o código fixo, sem dizer qual campo.
     if error == VaultError::Invalid { return invalid(); }
     let (status, code, msg) = error.code_msg();
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     if matches!(error, VaultError::Key(KeyError::Bus) | VaultError::Unreadable | VaultError::Io) {
-        st.diag.report("rust.vault_failed", "", code, "o cofre não abriu ou não gravou");
+        st.edge.diag.report("rust.vault_failed", "", code, "o cofre não abriu ou não gravou");
     }
     fail(status, code, msg)
 }
 
-fn config_failure(st: &AppState, error: ConfigError) -> Response {
+fn config_failure(st: &Service, error: ConfigError) -> Response {
     let (status, code, msg) = match error {
         ConfigError::Unreadable => (StatusCode::INTERNAL_SERVER_ERROR, "erro_cofre_config_ilegivel", "o vault.json desta máquina não lê"),
         ConfigError::Io => (StatusCode::SERVICE_UNAVAILABLE, "erro_cofre_indisponivel", "não foi possível ler ou gravar o vault.json"),
     };
-    st.diag.report("rust.vault_failed", "", code, "a configuração do cofre não leu ou não gravou");
+    st.edge.diag.report("rust.vault_failed", "", code, "a configuração do cofre não leu ou não gravou");
     fail(status, code, msg)
 }
 
@@ -99,16 +117,16 @@ pub(crate) fn remote_failure(owner: &str, error: RemoteError) -> Response {
 }
 
 /// `?local=1`: o pedido veio de outra máquina e não volta a ser encaminhado.
-fn local_only(req: &Request) -> bool { crate::auth::query_param(req.uri().query(), "local").is_some_and(|v| v == "1") }
+fn local_only(req: &Request) -> bool { hangar_core::auth::query_param(req.uri().query(), "local").is_some_and(|v| v == "1") }
 
 fn done(headers: &HeaderMap, mut resp: Response) -> Response {
-    crate::routes::cors(headers, resp.headers_mut());
+    hangar_core::http::cors(headers, resp.headers_mut());
     resp
 }
 
-fn ok(body: Value) -> Response { crate::session_write::json_response(StatusCode::OK, body) }
+fn ok(body: Value) -> Response { hangar_core::http::json_response(StatusCode::OK, body) }
 
-pub async fn status(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+async fn status(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     let (allowed, local) = (owner(&st, peer, &req), local_only(&req));
     drop(req);
@@ -121,7 +139,7 @@ pub async fn status(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 
 /// O estado daqui; na máquina que aponta para uma dona, o da dona (`offline` com o motivo quando
 /// ela não responde). `local`: nunca encaminha.
-async fn status_body(st: &AppState, local: bool) -> Response {
+async fn status_body(st: &Service, local: bool) -> Response {
     let mut here = st.vault.status(&st.hangar_dir).await;
     // A chave abre, mas o arquivo não: dizer "aberto" levaria a tela a oferecer o que vai falhar.
     let unreadable = here.state == super::State::Open
@@ -177,7 +195,7 @@ struct ConfigChange {
 }
 
 /// Máquina que o `peers.json` alcança: sem isso a dona ou a cópia não teriam para onde ir.
-fn known_peer(st: &AppState, id: &str) -> Result<(), Response> {
+fn known_peer(st: &Service, id: &str) -> Result<(), Response> {
     if !config::valid_server_id(id) { return Err(invalid()); }
     if st.peers.base_url(id).is_none() {
         return Err(fail(StatusCode::CONFLICT, "erro_cofre_peer_desconhecido", "a máquina não está no peers.json (ou sem base_url/token)"));
@@ -185,7 +203,7 @@ fn known_peer(st: &AppState, id: &str) -> Result<(), Response> {
     Ok(())
 }
 
-pub async fn config(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+async fn config(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     let allowed = owner(&st, peer, &req);
     let resp = 'r: {
@@ -245,7 +263,7 @@ pub async fn config(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
                 .unwrap_or_else(|error| Err(super::join_cause("vault_config_interrupted", ConfigError::Io)(error)));
             match saved {
                 Err(_) if created => {
-                    st.diag.report("rust.vault_failed", "", "erro_cofre_indisponivel", "o cofre nasceu e o vault.json não gravou");
+                    st.edge.diag.report("rust.vault_failed", "", "erro_cofre_indisponivel", "o cofre nasceu e o vault.json não gravou");
                     break 'r fail(StatusCode::SERVICE_UNAVAILABLE, "erro_cofre_indisponivel",
                         "o cofre já existe nesta máquina, mas o vault.json não gravou; ela segue como dona");
                 }
@@ -259,7 +277,7 @@ pub async fn config(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     done(&headers, resp)
 }
 
-pub async fn entries(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+async fn entries(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     let (allowed, local, reading) = (owner(&st, peer, &req), local_only(&req), req.method() == Method::GET);
     let resp = 'r: {
@@ -289,7 +307,7 @@ pub async fn entries(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
     done(&headers, resp)
 }
 
-pub async fn entry(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
+async fn entry(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
     let (allowed, deleting) = (owner(&st, peer, &req), req.method() == Method::DELETE);
     let resp = 'r: {
@@ -315,14 +333,14 @@ struct Reveal<'a> { password: &'a str }
 /// Corpo que leva senha. `secret_len` é o tamanho do valor: cada byte escapa em até 6 no JSON, e a
 /// capacidade nasce com isso (crescer deixaria cópia sem zerar). O dono zerado faz o corpo sumir
 /// zerado quando o hyper o solta.
-fn secret_json<T: serde::Serialize>(st: &AppState, value: &T, secret_len: usize) -> Response {
+fn secret_json<T: serde::Serialize>(st: &Service, value: &T, secret_len: usize) -> Response {
     let mut body = Zeroizing::new(Vec::with_capacity(secret_len * 6 + 128));
     if serde_json::to_writer(&mut *body, value).is_err() { return failure(st, VaultError::Io); }
     (StatusCode::OK, [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")],
         axum::body::Body::from(bytes::Bytes::from_owner(body))).into_response()
 }
 
-pub async fn password(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
+async fn password(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
     let allowed = owner(&st, peer, &req);
     drop(req);
@@ -338,7 +356,7 @@ pub async fn password(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
 
 fn lost() -> Response { fail(StatusCode::NOT_FOUND, "erro_cofre_pedido_perdido", "a dona do cofre não conhece mais este pedido") }
 
-fn request_failure(st: &AppState, error: RequestError) -> Response {
+fn request_failure(st: &Service, error: RequestError) -> Response {
     match error {
         RequestError::Vault(error) => failure(st, error),
         RequestError::Lost => lost(),
@@ -351,7 +369,7 @@ fn request_failure(st: &AppState, error: RequestError) -> Response {
 
 /// `POST /api/vault/use`: senha liberada (ou já autorizada para a sessão) volta o valor; o resto
 /// abre um pedido e volta o id dele.
-pub async fn use_entry(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+async fn use_entry(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     let allowed = owner(&st, peer, &req);
     let resp = 'r: {
@@ -369,7 +387,7 @@ pub async fn use_entry(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conne
     done(&headers, resp)
 }
 
-pub async fn ask_entry(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+async fn ask_entry(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     let allowed = owner(&st, peer, &req);
     let resp = 'r: {
@@ -396,7 +414,7 @@ fn wait_reply(status: WaitStatus, server_id: &str) -> WaitReply {
 }
 
 /// `GET /api/vault/requests/{id}/wait`: segura até `WAIT_HOLD` e responde `pending` sem novidade.
-pub async fn wait(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
+async fn wait(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
     let allowed = owner(&st, peer, &req);
     drop(req);
@@ -415,7 +433,7 @@ pub async fn wait(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
 }
 
 /// `POST` responde o pedido (cartão do dono); `DELETE` é quem pediu desistindo.
-pub async fn request(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
+async fn request(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
     let (allowed, deleting) = (owner(&st, peer, &req), req.method() == Method::DELETE);
     let resp = 'r: {
@@ -444,7 +462,7 @@ struct RecoveryReq { password: Zeroizing<String> }
 const MIN_RECOVERY: usize = 12;
 
 /// `POST /api/vault/recovery`: define (ou troca) a senha de recuperação e manda uma cópia já.
-pub async fn recovery(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+async fn recovery(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     let allowed = owner(&st, peer, &req);
     let resp = 'r: {
@@ -472,7 +490,7 @@ struct RestoreReq {
     server_id: Option<String>,
 }
 
-fn restore_failure(st: &AppState, from_peer: &str, error: RestoreError) -> Response {
+fn restore_failure(st: &Service, from_peer: &str, error: RestoreError) -> Response {
     match error {
         RestoreError::RemoteOwner => fail(StatusCode::CONFLICT, "erro_cofre_dona_remota",
             "esta máquina usa o cofre de outra dona; a restauração só entra na máquina que vai ser a dona"),
@@ -489,7 +507,7 @@ fn restore_failure(st: &AppState, from_peer: &str, error: RestoreError) -> Respo
     }
 }
 
-pub async fn restore(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+async fn restore(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     let allowed = owner(&st, peer, &req);
     let resp = 'r: {
@@ -513,11 +531,11 @@ pub async fn restore(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
 
 /// `PUT /api/vault/backup/{server_id}?entries=N` guarda a cópia de outra máquina (corpo opaco, sem a
 /// chave); `GET` devolve a mais nova. Qualquer máquina do dono pode guardar.
-pub async fn backup_copy(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(server_id): Path<String>, req: Request) -> Response {
+async fn backup_copy(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(server_id): Path<String>, req: Request) -> Response {
     use http_body_util::BodyExt;
     let headers = req.headers().clone();
     let (allowed, putting) = (owner(&st, peer, &req), req.method() == Method::PUT);
-    let entries = crate::auth::query_param(req.uri().query(), "entries").and_then(|v| v.parse::<u64>().ok());
+    let entries = hangar_core::auth::query_param(req.uri().query(), "entries").and_then(|v| v.parse::<u64>().ok());
     let resp = 'r: {
         if let Err(resp) = allowed.await { break 'r resp; }
         if !config::valid_server_id(&server_id) { break 'r invalid(); }

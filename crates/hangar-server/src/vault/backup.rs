@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 use std::{io, num::NonZeroU32, path::{Path, PathBuf}, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
-use super::{Key, KeyError, Vault, VaultError, config, key::{self, KEY_LEN}, store::{self, Doc}};
-use crate::{groups::peers::{PeerClient, PeerError}, routes::AppState};
+use super::{Key, KeyError, Service, Vault, VaultError, config, key::{self, KEY_LEN}, store::{self, Doc}};
+use hangar_core::{fs::atomic_write, warn_limit};
+use hangar_peer_store::client::{PeerClient, PeerError};
 
 pub const FORMAT: u8 = 1;
 pub const SALT_LEN: usize = 16;
@@ -134,7 +135,7 @@ pub fn keep_copy(hangar_dir: &Path, server_id: &str, bytes: &[u8], entries: u64)
     let last = copy_names(&dir)?.last().and_then(|n| n.split_once('-')).and_then(|(n, _)| n.parse::<u64>().ok()).unwrap_or(0);
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
     let name = format!("{:012}-{stamp}{}", last + 1, if entries == 0 { EMPTY_SUFFIX } else { COPY_SUFFIX });
-    crate::runtime::queue::atomic_write(&dir.join(&name), bytes)?;
+    atomic_write(&dir.join(&name), bytes)?;
     for old in prune(&copy_names(&dir)?) {
         if let Err(error) = std::fs::remove_file(dir.join(&old)) && error.kind() != io::ErrorKind::NotFound {
             tracing::warn!(code = "vault_backup_prune", server_id, "uma cópia velha do cofre não saiu: {error}");
@@ -177,14 +178,14 @@ pub fn load_state(hangar_dir: &Path) -> SendState {
         Ok(raw) => raw,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return SendState::default(),
         Err(error) => {
-            if crate::warn_limit::allow(None, "vault_backup_state_read") {
+            if warn_limit::allow(None, "vault_backup_state_read") {
                 tracing::warn!(code = "vault_backup_state_read", kind = ?error.kind(), "o backup-state.json não leu; vale como nenhuma cópia aceita");
             }
             return SendState::default();
         }
     };
     serde_json::from_slice(&raw).unwrap_or_else(|_| {
-        if crate::warn_limit::allow(None, "vault_backup_state_corrupt") {
+        if warn_limit::allow(None, "vault_backup_state_corrupt") {
             tracing::warn!(code = "vault_backup_state_corrupt", "o backup-state.json está torto; vale como nenhuma cópia aceita");
         }
         SendState::default()
@@ -193,7 +194,7 @@ pub fn load_state(hangar_dir: &Path) -> SendState {
 
 fn save_state(hangar_dir: &Path, state: &SendState) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(state).map_err(io::Error::other)?;
-    crate::runtime::queue::atomic_write(&state_path(hangar_dir), &bytes)
+    atomic_write(&state_path(hangar_dir), &bytes)
 }
 
 /// `status` com o `vault.json` ilegível: a máquina da cópia é a última que o estado guardou (vazia se nenhuma).
@@ -320,18 +321,18 @@ pub async fn send_once(vault: &Vault, peers: &PeerClient, hangar_dir: &Path, ser
 /// Rodada do laço e troca da senha de recuperação: uma por vez.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub async fn run(st: &AppState) -> Sent {
+pub async fn run(st: &Service) -> Sent {
     let _one = ONE.lock().await;
     let sent = send_once(&st.vault, &st.peers, &st.hangar_dir, &st.server_id).await;
     if let Sent::Failed(why) = &sent {
         tracing::warn!(code = "vault_backup_failed", "a cópia do cofre não foi: {why}");
-        st.diag.report("rust.vault_backup_failed", "", "erro_cofre_backup", "a cópia diária do cofre não foi aceita");
+        st.edge.diag.report("rust.vault_backup_failed", "", "erro_cofre_backup", "a cópia diária do cofre não foi aceita");
     }
     sent
 }
 
 /// O laço diário: primeira rodada 5 min depois da subida. Só o `serve` liga.
-pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+pub fn spawn(st: Arc<Service>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         tokio::time::sleep(FIRST).await;
         loop {

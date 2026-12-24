@@ -1,9 +1,9 @@
 //! Cópia diária e restauração: a cifra com a senha de recuperação, a retenção de quem guarda, o envio
 //! só com revisão nova e a restauração só em cofre vazio, contra um servidor de verdade guardando.
 use super::*;
-use crate::{auth::TrustedHosts, config::Config, groups::peers::{PeerBook, PeerClient}, routes::{AppState, router}};
 use backup::{CopyError, RestoreError, Sent};
 use futures_util::future::BoxFuture;
+use hangar_peer_store::client::{PeerBook, PeerClient};
 use serde_json::json;
 use std::{net::SocketAddr, sync::Mutex};
 
@@ -47,19 +47,12 @@ fn doc_with(name: &str) -> store::Doc {
     store::Doc { entries: vec![entry], revision: 4 }
 }
 
-/// Uma máquina que guarda cópias (`server_id` "lab"), com o roteador de verdade.
+/// Uma máquina que guarda cópias (`server_id` "lab"), com as rotas do cofre.
 async fn keeper() -> (SocketAddr, tempfile::TempDir) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config { listen: addr, auth_token: TOKEN.into(),
-        internal_secret: "privado".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
-    state.hangar_dir = dir.path().to_owned();
+    let mut state = tests_support::service(TOKEN, dir.path(), Vault::new(Arc::new(Keys::default())));
     state.server_id = "lab".into();
-    state.vault = Arc::new(Vault::new(Arc::new(Keys::default())));
-    let app = router(Arc::new(state)).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (addr, dir)
+    (tests_support::serve(Arc::new(state)).await, dir)
 }
 
 fn peers_for(dir: &std::path::Path, addr: SocketAddr) -> PeerClient {

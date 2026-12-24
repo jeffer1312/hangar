@@ -1,9 +1,9 @@
 //! A dona vista de outra máquina: `vault.json`, o cliente `remote.rs` contra uma dona falsa e as
 //! rotas de estado, configuração e lista na máquina que não é dona.
 use super::*;
-use crate::{auth::TrustedHosts, config::Config, groups::peers::{PeerBook, PeerClient}, routes::{AppState, router}};
 use axum::{Router, body::Body, extract::{Path as UrlPath, RawQuery}, http::HeaderMap, response::Response, routing::{get, post}};
 use futures_util::future::BoxFuture;
+use hangar_peer_store::client::{LONG_POLL_TIMEOUT, PeerBook, PeerClient};
 use remote::{Remote, RemoteError, UseStart, WaitStatus};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::{Mutex, atomic::{AtomicU32, Ordering}}, time::Duration};
@@ -54,8 +54,8 @@ fn use_req(entry: &str) -> UseReq {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wait_rides_a_real_25s_hold_then_gets_the_value() {
-    assert!(crate::groups::peers::LONG_POLL_TIMEOUT > WAIT_HOLD,
-        "prazo longo do peer ({:?}) precisa passar do WAIT_HOLD ({WAIT_HOLD:?})", crate::groups::peers::LONG_POLL_TIMEOUT);
+    assert!(LONG_POLL_TIMEOUT > WAIT_HOLD,
+        "prazo longo do peer ({:?}) precisa passar do WAIT_HOLD ({WAIT_HOLD:?})", LONG_POLL_TIMEOUT);
     let hold = Duration::from_millis(200);
     let calls = Arc::new(AtomicU32::new(0));
     let seen = calls.clone();
@@ -178,18 +178,12 @@ struct Machine { addr: SocketAddr, dir: tempfile::TempDir }
 
 /// Uma máquina que não é dona, com `lab` no `peers.json` apontando para `owner_addr`.
 async fn machine(owner_addr: SocketAddr) -> Machine {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config { listen: addr, auth_token: OWNER.into(),
-        internal_secret: "privado".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
-    state.hangar_dir = dir.path().join("hangar");
+    let mut state = tests_support::service(OWNER, &dir.path().join("hangar"), Vault::new(Arc::new(NoKeys)));
     std::fs::create_dir_all(&state.hangar_dir).unwrap();
     state.server_id = "delphi".into();
-    state.vault = Arc::new(Vault::new(Arc::new(NoKeys)));
     state.peers = Arc::new(PeerClient::new(PeerBook::new(Some(peers_file(dir.path(), owner_addr)))));
-    let app = router(Arc::new(state)).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let addr = tests_support::serve(Arc::new(state)).await;
     Machine { addr, dir }
 }
 

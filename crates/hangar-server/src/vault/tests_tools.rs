@@ -1,7 +1,6 @@
 //! O uso pelo agente: saída mascarada, arquivo 0600 que some, negação, orçamento, nova tentativa na
 //! falha de rede e o pedido cancelado quando a chamada larga a espera.
 use super::*;
-use crate::{auth::TrustedHosts, config::Config, routes::AppState};
 use base64::Engine;
 use exec::{MASK, Owner, Pending, WaitFail, settle};
 use futures_util::future::BoxFuture;
@@ -27,14 +26,11 @@ impl KeyStore for Keys {
     }
 }
 
-async fn owner_state() -> (Arc<AppState>, tempfile::TempDir) {
+async fn owner_state() -> (Arc<Service>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config { listen: "127.0.0.1:9".parse().unwrap(),
-        auth_token: "dono".into(), internal_secret: "privado".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
-    state.hangar_dir = dir.path().join("hangar");
+    let mut state = tests_support::service("dono", &dir.path().join("hangar"), Vault::new(Arc::new(Keys::default())));
     std::fs::create_dir_all(&state.hangar_dir).unwrap();
     state.server_id = "dono".into();
-    state.vault = Arc::new(Vault::new(Arc::new(Keys::default())));
     state.vault.create(&state.hangar_dir).await.unwrap();
     (Arc::new(state), dir)
 }

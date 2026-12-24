@@ -47,7 +47,7 @@ pub fn load(hangar_dir: &Path) -> Result<Config, ConfigError> {
 pub fn save(hangar_dir: &Path, cfg: &Config) -> Result<(), ConfigError> {
     std::fs::create_dir_all(hangar_dir).map_err(super::io_cause("vault_config_dir", ConfigError::Io))?;
     let bytes = serde_json::to_vec_pretty(cfg).map_err(super::plain_cause("vault_config_format", ConfigError::Io))?;
-    crate::runtime::queue::atomic_write(&path(hangar_dir), &bytes).map_err(super::io_cause("vault_config_write", ConfigError::Io))
+    hangar_core::fs::atomic_write(&path(hangar_dir), &bytes).map_err(super::io_cause("vault_config_write", ConfigError::Io))
 }
 
 pub fn placement(hangar_dir: &Path) -> Result<Placement, ConfigError> {

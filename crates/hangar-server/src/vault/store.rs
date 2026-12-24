@@ -117,5 +117,5 @@ pub fn save(path: &Path, key: &[u8; 32], doc: &Doc) -> Result<(), StoreError> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(super::io_cause("vault_store_dir_mode", StoreError::Io))?;
     }
-    crate::runtime::queue::atomic_write(path, &seal(key, doc)?).map_err(super::io_cause("vault_store_write", StoreError::Io))
+    hangar_core::fs::atomic_write(path, &seal(key, doc)?).map_err(super::io_cause("vault_store_write", StoreError::Io))
 }

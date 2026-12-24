@@ -153,6 +153,7 @@ pub mod install_root;
 pub mod update;
 pub mod ui;
 pub mod vault;
+mod vault_host;
 pub mod voice;
 pub mod plans;
 pub mod worktree_routes;
