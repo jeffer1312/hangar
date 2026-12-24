@@ -111,11 +111,27 @@ if ! "$exe" --start-server; then
 fi
 "$exe" --show-stats || true
 
+wrapper="$exe"
+# O Cargo marca com CARGO_PRIMARY_PACKAGE os pacotes escolhidos no comando, e o sccache põe a variável na chave:
+# o `-p` do PR não acertaria o que a main grava com `--workspace`. O intermediário a tira antes do sccache.
+# Só Linux e macOS: no Windows o Cargo não executa script de shell como wrapper, e o Portão não compila lá.
+# O arquivo precisa se chamar `sccache`: o crate `cc` só aproveita o RUSTC_WRAPPER para C por esse nome.
+if [[ "$bin" == "sccache" ]]; then
+    shim="$dest/wrapper/sccache"
+    if mkdir -p "$dest/wrapper" &&
+        printf '%s\n' '#!/bin/sh' 'unset CARGO_PRIMARY_PACKAGE' 'exec "${0%/*}/../sccache" "$@"' > "$shim" &&
+        chmod +x "$shim" && "$shim" --version >/dev/null; then
+        wrapper="$shim"
+    else
+        echo "::warning::sccache: o intermediário não executa; seguindo com o sccache direto, com menos acertos no PR."
+    fi
+fi
+
 export_dest="$dest"
-export_exe="$exe"
+export_exe="$wrapper"
 if command -v cygpath >/dev/null 2>&1; then
     export_dest="$(cygpath -w "$dest")"
-    export_exe="$(cygpath -w "$exe")"
+    export_exe="$(cygpath -w "$wrapper")"
 fi
 
 if [[ -n "${GITHUB_PATH:-}" ]]; then
