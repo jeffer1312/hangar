@@ -7,9 +7,10 @@ use hangar_costs::pricing::Pricing;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::record::{self, graded};
+use crate::duel::page::REPLY_FILE;
+use crate::record::{self, Kind, graded};
 use crate::report;
-use crate::service::{Phase, RunState};
+use crate::service::{LostCost, Phase, RunState};
 use crate::standby::Paused;
 use crate::verdict::{self, Verdict};
 
@@ -21,7 +22,8 @@ pub(crate) struct Running {
     pub exec_id: String,
     pub case: String,
     pub competitor: String,
-    pub since_ts: f64,
+    /// Nulo no duelo.
+    pub since_ts: Option<f64>,
     /// A sessão aberta na tentativa de agora, para a tela abrir a conversa.
     pub session: Option<String>,
 }
@@ -40,6 +42,9 @@ pub(crate) struct CompetitorBrief {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct RunSummary {
     pub run_id: String,
+    /// `duel` no duelo de layout, `request` no pedido livre; ausente na rodada de testes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
     pub created_ts: f64,
     pub suite_name: String,
     pub suite_path: String,
@@ -48,8 +53,8 @@ pub(crate) struct RunSummary {
     pub done: usize,
     pub failed: usize,
     pub running: Vec<Running>,
-    /// Registros mais o gasto das execuções cortadas no meio.
-    pub cost_usd: f64,
+    /// Registros mais o gasto das execuções cortadas no meio; nulo no duelo.
+    pub cost_usd: Option<f64>,
     /// Parte do gasto não tem preço conhecido: `cost_usd` é só o que se sabe.
     pub cost_partial: bool,
     pub estimate_usd: Option<f64>,
@@ -252,6 +257,8 @@ pub(crate) struct Loaded {
     pub planned: Vec<Planned>,
     pub events: BTreeMap<String, ExecEvents>,
     pub records: BTreeMap<String, report::Exec>,
+    /// As tentativas que não chegaram ao registro, com as partidas que falharam com uso.
+    pub lost: Vec<LostCost>,
     /// O placar sem os casos da prova final escondida.
     pub report: report::Report,
     pub hidden: BTreeSet<String>,
@@ -306,19 +313,22 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
             let events = events.get(&exec.id)?;
             let since_ts = events.since_ts?;
             let session = events.opened.last().filter(|(ts, name, _)| *ts >= since_ts && !name.is_empty()).map(|(_, name, _)| name.clone());
-            Some(Running { exec_id: exec.id.clone(), case: exec.case.clone(), competitor: exec.competitor.clone(), since_ts, session })
+            Some(Running { exec_id: exec.id.clone(), case: exec.case.clone(), competitor: exec.competitor.clone(), since_ts: Some(since_ts), session })
         })
         .collect();
     let failed = planned.iter().filter(|exec| records.get(&exec.id).is_some_and(|record| !graded(&record.status))).count();
-    let waits = |competitor: &str| planned.iter().any(|exec| exec.competitor == competitor && !recorded(&exec.id));
+    // Registrada e com a página só na cópia também espera a pessoa.
+    let owes = |id: &str| !recorded(id) || crate::duel::page::waits(&dir.join("exec").join(id));
+    let waits = |competitor: &str| planned.iter().any(|exec| exec.competitor == competitor && owes(&exec.id));
     let paused: Vec<Paused> = saved.map(|saved| saved.paused.iter().filter(|paused| waits(&paused.competitor)).cloned().collect()).unwrap_or_default();
     let verdict = Some(verdict::verdict(&board, None)).filter(|verdict| verdict.kind != verdict::Kind::None);
     let lost = crate::service::with_failed_starts(saved.map(|saved| saved.lost.clone()).unwrap_or_default(), &events);
-    let cost_partial = lost.iter().any(crate::service::LostCost::unpriced) || records.values().any(|record| report::exec_cost(record, pricing).unpriced());
-    let lost: f64 = lost.iter().filter_map(|lost| lost.usd).sum();
-    let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost;
-    let summary = RunSummary {
+    let cost_partial = lost.iter().any(LostCost::unpriced) || records.values().any(|record| report::exec_cost(record, pricing).unpriced());
+    let lost_usd: f64 = lost.iter().filter_map(|lost| lost.usd).sum();
+    let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost_usd;
+    let mut summary = RunSummary {
         run_id: run_id.to_owned(),
+        kind: None,
         created_ts: record::created_ts(&run),
         suite_name: suite_name(&run),
         suite_path: run["suite"]["path"].as_str().unwrap_or_default().to_owned(),
@@ -327,7 +337,7 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         done,
         failed,
         running,
-        cost_usd: cost,
+        cost_usd: Some(cost),
         cost_partial,
         estimate_usd: run["estimate"]["total_usd"].as_f64(),
         competitors: board
@@ -350,7 +360,29 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         dropped,
         verdict,
     };
-    Ok(Loaded { run, summary, planned, events, records, report: board, hidden, holdout })
+    if let Some(kind) = record::kind_of(&run) {
+        blind(&mut summary, kind);
+    }
+    Ok(Loaded { run, summary, planned, events, records, lost, report: board, hidden, holdout })
+}
+
+/// O duelo antes dos votos: nada que ligue uma página a quem a fez. A sessão, o custo, o tempo e a falha contariam.
+fn blind(summary: &mut RunSummary, kind: Kind) {
+    summary.kind = Some(kind);
+    summary.suite_name = kind.name().to_owned();
+    summary.failed = 0;
+    if !kind.shows_agents() {
+        summary.running.clear();
+    }
+    for running in &mut summary.running {
+        running.since_ts = None;
+        running.session = None;
+    }
+    (summary.cost_usd, summary.cost_partial, summary.estimate_usd) = (None, false, None);
+    summary.verdict = None;
+    for competitor in &mut summary.competitors {
+        competitor.mean_pct = None;
+    }
 }
 
 /// As rodadas em disco, a mais nova primeiro.
@@ -360,14 +392,23 @@ pub(crate) fn has_run(root: &Path) -> bool {
 }
 
 pub(crate) fn run_ids(root: &Path) -> Vec<String> {
+    ids_where(root, |_| true)
+}
+
+/// As rodadas de testes, a mais nova primeiro: o duelo não tem nota e não entra em média nenhuma.
+pub(crate) fn test_run_ids(root: &Path) -> Vec<String> {
+    ids_where(root, |run| !record::is_duel(run))
+}
+
+fn ids_where(root: &Path, keep: impl Fn(&Value) -> bool) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(root.join("runs")) else { return Vec::new() };
     let mut ids: Vec<(f64, String)> = entries
         .flatten()
         .filter(|entry| entry.path().join("run.json").is_file())
         .filter_map(|entry| {
             let id = entry.file_name().to_string_lossy().into_owned();
-            let created = record::created_ts(&record::read_run_value(&entry.path().join("run.json")).ok()?);
-            Some((created, id))
+            let run = record::read_run_value(&entry.path().join("run.json")).ok()?;
+            keep(&run).then(|| (record::created_ts(&run), id))
         })
         .collect();
     ids.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
@@ -379,7 +420,7 @@ pub(crate) fn suites(runs: &[Value]) -> Vec<Value> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for run in runs {
-        let Some(path) = run["suite"]["path"].as_str() else { continue };
+        let Some(path) = run["suite"]["path"].as_str().filter(|_| !record::is_duel(run)) else { continue };
         if !seen.insert(path.to_owned()) {
             continue;
         }
@@ -445,6 +486,9 @@ fn raw_record(root: &Path, run_id: &str, exec_id: &str) -> Option<Value> {
 
 /// `GET runs/{id}`.
 pub(crate) fn detail(root: &Path, loaded: &Loaded, pricing: &Pricing) -> Value {
+    if record::is_duel(&loaded.run) {
+        return duel_detail(loaded);
+    }
     let run_id = &loaded.summary.run_id;
     // A prova final escondida não aparece caso a caso: só a nota total, em `holdout`.
     let execs: Vec<Value> = loaded
@@ -487,6 +531,38 @@ pub(crate) fn detail(root: &Path, loaded: &Loaded, pricing: &Pricing) -> Value {
     })
 }
 
+/// O detalhe do duelo, com os mesmos campos: o andamento e os pedidos. A execução que falhou aparece como pronta, porque
+/// a falha também diz de quem é a página que falta.
+fn duel_detail(loaded: &Loaded) -> Value {
+    // No pedido livre nem o andamento por agente sai: as letras mostram o de cada resposta.
+    let shown = if loaded.summary.kind.is_some_and(Kind::shows_agents) { &loaded.planned[..] } else { &[] };
+    let execs: Vec<Value> = shown
+        .iter()
+        .map(|exec| {
+            let recorded = loaded.records.contains_key(&exec.id) || loaded.events.get(&exec.id).is_some_and(|events| events.recorded);
+            let state = if recorded {
+                "done"
+            } else if loaded.summary.running.iter().any(|running| running.exec_id == exec.id) {
+                "running"
+            } else {
+                "queue"
+            };
+            json!({
+                "exec_id": exec.id, "case": exec.case, "competitor": exec.competitor, "state": state,
+                "pct": null, "ok": null, "total": null, "regressions": null, "cost_usd": null, "agent_s": null, "tokens": null,
+                "leak": false, "since_ts": null,
+            })
+        })
+        .collect();
+    let cases: Vec<Value> = loaded.run["duel"]["asks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|ask| json!({"case": ask["id"], "title": ask["title"], "repo": null, "category": null}))
+        .collect();
+    json!({"summary": loaded.summary, "report": null, "verdict": null, "execs": execs, "cases": cases, "holdout": null})
+}
+
 /// `GET runs/{id}/execs/{exec_id}`. `None`: a execução não é da rodada.
 pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str, pricing: &Pricing) -> Option<Value> {
     if !planned(run).iter().any(|exec| exec.id == exec_id) {
@@ -498,7 +574,7 @@ pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str,
     let lines: Vec<&str> = diff.lines().collect();
     let truncated = lines.len() > DIFF_LINES;
     let shown = if truncated { lines[..DIFF_LINES].join("\n") + "\n" } else { diff };
-    let reply = std::fs::read_to_string(dir.join("reply.md")).ok();
+    let reply = std::fs::read_to_string(dir.join(REPLY_FILE)).ok();
     let events = read_exec_events(&run_dir(root, run_id).join("events.jsonl"));
     let cost = report::parse_record(&raw).map(|exec| report::exec_cost(&exec, pricing).usd).unwrap_or(None);
     Some(json!({

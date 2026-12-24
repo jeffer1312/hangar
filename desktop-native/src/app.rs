@@ -160,7 +160,7 @@ pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_
 pub(crate) use session_description::{LINE_HEIGHT as DESCRIPTION_LINE_HEIGHT, description_button, description_edit_line, description_line};
 pub(crate) use controls::{SPEED_TIERS, speed_label, speed_texts};
 pub(crate) use settings::{segments_preview, settings_groups_preview};
-pub(crate) use settings::{bench_pill_view, bench_verdict_card_view};
+pub(crate) use settings::{bench_duel_view, bench_pill_view, bench_verdict_card_view};
 pub(crate) use whatsapp::{ConnectedFacts as WhatsAppConnected, connected_summary as whatsapp_connected_summary, pair_card as whatsapp_pair_card,
     qr_row as whatsapp_qr_row, risk_box as whatsapp_risk_box, usage_box as whatsapp_usage_box, agent_stat_tiles as whatsapp_agent_stat_tiles,
     agent_status_card as whatsapp_agent_status_card, call_account_button as whatsapp_call_account_button, call_card as whatsapp_call_card,
@@ -832,6 +832,14 @@ enum Reply {
 }
 
 pub struct Picked { name: String, bytes: Vec<u8> }
+
+/// Os bytes de um arquivo escolhido, ou por que ele não vai; o tamanho é conferido antes de ler.
+fn read_file(path: &std::path::Path, name: &str) -> Result<Vec<u8>, String> {
+    let failed = || tr("attach_read_failed").replace("{name}", name);
+    let size = std::fs::metadata(path).ok().filter(|file| file.is_file()).map(|file| file.len()).ok_or_else(failed)?;
+    if size > api::MAX_BYTES { return Err(tr("attach_too_big_named").replace("{name}", name)); }
+    std::fs::read(path).map_err(|_| failed())
+}
 
 type NewChatSnapshot = (u64, String, Vec<u64>);
 
@@ -5936,7 +5944,7 @@ impl Hangar {
         if self.assistant_composing() { Some(assistant::assistant_key()) } else { self.composer_key() }
     }
 
-    // Leitura do disco fora da janela; tamanho conferido antes de ler.
+    // Leitura do disco fora da janela.
     fn read_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(key) = self.attach_key() else { return; };
         if paths.is_empty() || self.uploading.contains_key(&key) { return; }
@@ -5946,10 +5954,7 @@ impl Hangar {
         self.runtime.spawn(async move {
             let files = tokio::task::spawn_blocking(move || paths.into_iter().map(|path| {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "arquivo".into());
-                let meta = std::fs::metadata(&path).map_err(|_| tr("attach_read_failed").replace("{name}", &name))?;
-                if !meta.is_file() { return Err(tr("attach_read_failed").replace("{name}", &name)); }
-                if meta.len() > api::MAX_BYTES { return Err(tr("attach_too_big_named").replace("{name}", &name)); }
-                std::fs::read(&path).map(|bytes| Picked { name: name.clone(), bytes }).map_err(|_| tr("attach_read_failed").replace("{name}", &name))
+                read_file(&path, &name).map(|bytes| Picked { name, bytes })
             }).collect()).await.unwrap_or_default();
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Files(key, owner, generation, files) }).await;
         });
@@ -12482,6 +12487,8 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::API_KEYS { self.open_settings(settings::Page::ApiKeys, window, cx); }
         if note.anchor == crate::tour::anchors::WHATSAPP_NUMBERS { self.open_settings(settings::Page::WhatsApp, window, cx); }
         if note.anchor == crate::tour::anchors::BENCH { self.open_settings(settings::Page::Bench, window, cx); }
+        if note.anchor == crate::tour::anchors::BENCH_DUEL { self.show_bench_duel(window, cx); }
+        if note.anchor == crate::tour::anchors::BENCH_REQUEST { self.show_bench_request(window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::SLACK_APP || note.anchor == crate::tour::anchors::GOOGLE_APP {
             self.open_settings(settings::Page::Integrations, window, cx);
@@ -13121,7 +13128,7 @@ impl Render for Hangar {
                 this.apply_appearance(next, true, cx);
                 this.recents_sessions_changed(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| match this.assistant_dictation_field() {
+            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| match this.assistant_dictation_field().or_else(|| this.bench_ask_field()) {
                 Some(field) => this.toggle_field_dictation(field, window, cx),
                 None => this.toggle_dictation(window, cx),
             }))

@@ -454,6 +454,8 @@ impl Drop for ClientTiming {
 
 /// Nome do dono do ditado no Assistente: fora de `[A-Za-z0-9._-]`, nenhuma sessão se chama assim.
 const ASSISTANT_OWNER: &str = ":assistant";
+/// O do "Fazer um pedido" da Bancada.
+const BENCH_OWNER: &str = ":bench-request";
 
 /// O que o microfone de um campo fora do compositor mostra: gravando, transcrevendo, se pode começar e a falha dele.
 pub(super) struct FieldMic { pub(super) recording: bool, pub(super) transcribing: bool, pub(super) ready: bool, pub(super) error: Option<String> }
@@ -733,6 +735,7 @@ impl Hangar {
     /// Dono do ditado: a sessão aberta ou, sem ela, a tela sem sessão (nome vazio) antes do Enviar.
     pub(super) fn dictation_owner(&self, cx: &App) -> Option<SessionOwner> {
         if self.assistant_dictation() { return Some((self.connection, self.assistant_api()?.identity(), ASSISTANT_OWNER.into())); }
+        if self.bench_dictation() { return Some((self.connection, self.api.as_ref()?.identity(), BENCH_OWNER.into())); }
         self.session_owner().or_else(|| {
             if !self.new_chat_screen() || self.opening.is_some() { return None; }
             Some((self.connection, self.new_chat_api(cx)?.identity(), String::new()))
@@ -772,9 +775,12 @@ impl Hangar {
     /// sem sessão. A prévia de aba desenha uma sessão, então fica de fora.
     fn assistant_dictation(&self) -> bool { !self.in_tab_preview && self.assistant_composing() }
 
-    /// Destino do ditado que começa agora: a sessão aberta, com a máquina dela. Tela sem sessão ou Assistente: nenhum.
+    /// O campo do pedido livre da Bancada está à vista: o ditado é dele, no servidor em que a bancada roda, sem sessão.
+    fn bench_dictation(&self) -> bool { !self.in_tab_preview && self.bench_ask_field().is_some() }
+
+    /// Destino do ditado que começa agora: a sessão aberta, com a máquina dela. Tela sem sessão, Assistente ou Bancada: nenhum.
     fn open_dictation_target(&self) -> Option<DictationTarget> {
-        if self.assistant_dictation() { return None; }
+        if self.assistant_dictation() || self.bench_dictation() { return None; }
         Some(DictationTarget { key: self.selected_key()?, life: self.selected.as_ref()?.lifecycle_id.clone(), api: self.session_api()? })
     }
 
@@ -855,8 +861,8 @@ impl Hangar {
     fn dictation_ready(&self, cx: &App) -> bool {
         let Some((api,_))=self.dictation_target(cx) else{return false};
         if !self.dictation.organization.as_ref().is_some_and(|(identity,_)|*identity==api.identity()){return false;}
-        // A sessão por trás da página do Assistente não conta: basta a configuração lida da máquina dona.
-        if self.assistant_dictation() { return true; }
+        // A sessão por trás da página do Assistente ou da Bancada não conta: basta a configuração lida da máquina dona.
+        if self.assistant_dictation() || self.bench_dictation() { return true; }
         if self.selected.is_none() { return self.new_chat_screen() && self.opening.is_none(); }
         self.selected_key().is_some() && self.chat_online && self.history_installed
     }
@@ -865,6 +871,7 @@ impl Hangar {
     /// No Assistente, a máquina dona dele, sem sessão.
     fn dictation_target(&self, cx: &App) -> Option<(Api, Option<String>)> {
         if self.assistant_dictation() { return Some((self.assistant_api()?, None)); }
+        if self.bench_dictation() { return Some((self.api.clone()?, None)); }
         // Sessão aberta pela porta de convidado: lá a configuração e a transcrição são fora do convite (403).
         if self.selected.as_ref().is_some_and(|s| s.guest_kind.is_some()) { return None; }
         match self.selected_key() {
@@ -976,8 +983,8 @@ impl Hangar {
 
     /// `None` sem a seleção lida desta máquina: quem grava recusa em vez de mandar sem organizar.
     fn dictation_options(&self, cx: &App)->Option<api::DictationOptions> {
-        // No Assistente o modelo, a conta e a geração não são os da sessão escondida atrás da página.
-        let session = self.selected.as_ref().filter(|_| !self.assistant_dictation());
+        // No Assistente e na Bancada o modelo, a conta e a geração não são os da sessão escondida atrás da página.
+        let session = self.selected.as_ref().filter(|_| !self.assistant_dictation() && !self.bench_dictation());
         self.dictation_selection(cx).map(|selection|selection.options(session))
     }
 
@@ -1004,7 +1011,7 @@ impl Hangar {
             }
             return;
         }
-        if self.connection_dialog || self.settings.is_some() || window.has_active_dialog(cx) { return; }
+        if self.connection_dialog || (self.settings.is_some() && !self.bench_dictation()) || window.has_active_dialog(cx) { return; }
         if !self.dictation_ready(cx) { return; }
         let Some(options) = self.dictation_options(cx) else {
             // Sem preferências desta máquina ainda: falha anterior já está no aviso, com a causa.
@@ -1063,7 +1070,8 @@ impl Hangar {
                                 this.redraw(panes::Area::Bottom, cx);
                                 return false;
                             }
-                            this.redraw(panes::Area::Dictation, cx);
+                            // A onda da Bancada mora no campo dela, dentro da página.
+                            if this.bench_dictation() { this.notify_areas(panes::AreaSet::NONE, cx); } else { this.redraw(panes::Area::Dictation, cx); }
                             if this.dictation.started.is_some_and(|start| start.elapsed() >= Duration::from_secs(this.dictation.max_seconds)) {
                                 this.stop_dictation(false, this.dictation.hands_free, cx);
                             }
@@ -1390,6 +1398,19 @@ impl Hangar {
         FieldMic { recording, transcribing, ready: recording || (!elsewhere && !transcribing && ready), error }
     }
 
+    /// Há quantos segundos este campo grava e a onda da voz, da mais velha para a mais nova; `None` sem gravação nele.
+    pub(super) fn field_wave(&self, field: &AnyInputState) -> Option<(u64, Vec<f32>)> {
+        self.dictating_into(field).then(|| (self.dictation.started.map_or(0, |at| at.elapsed().as_secs()), self.dictation.bars.iter().copied().collect()))
+    }
+
+    /// O Cancelar do campo: a gravação dele sai sem virar texto. `false` quando não há gravação nele.
+    pub(super) fn cancel_field_dictation(&mut self, field: &AnyInputState, cx: &mut Context<Self>) -> bool {
+        if !self.dictating_into(field) { return false; }
+        self.cancel_dictation();
+        cx.notify();
+        true
+    }
+
     /// Texto do ditado no fim do campo da pergunta. `set_value` não avisa mudança: quem marca a pergunta como escrita é
     /// quem chama.
     fn insert_into_field(field: &AnyInputState, text: &str, window: &mut Window, cx: &mut App) {
@@ -1414,6 +1435,7 @@ impl Hangar {
                     }
                     Self::insert_into_field(&field, &text, window, cx);
                     self.mark_ask_input_written(&field, cx);
+                    self.bench_ask_written(&field, cx);
                     field.focus_handle(cx).focus(window, cx);
                     // Organização que falhou deixa o texto cru: a causa aparece, como no compositor.
                     if let Some(warning) = organization_warning(&value) { window.push_notification(Notification::warning(warning), cx); }
@@ -1505,7 +1527,8 @@ impl Hangar {
     /// A pílula da gravação centrada acima do Composer: o rodapé da janela pode ser das abas. Sem Composer na tela, vai ao
     /// rodapé. Não intercepta clique.
     pub(super) fn render_dictation_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.dictation.recorder.as_ref()?;
+        // Na Bancada a onda aparece no próprio campo.
+        if self.dictation.recorder.is_none() || self.bench_dictation() { return None; }
         let beside = self.subagent_beside() && self.dictation_in_tab_preview(cx);
         let pill = self.pane_element(panes::Area::Dictation, StyleRefinement::default().w(px(PILL_WIDTH)).h(px(PILL_HEIGHT)));
         let anchor = || popup::anchor_bounds(crate::tour::anchors::COMPOSER);

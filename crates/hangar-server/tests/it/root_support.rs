@@ -46,6 +46,15 @@ pub unsafe fn close_inherited_fds<const N: usize>(mut keep: [libc::c_int; N]) {
     close(first, u32::MAX);
 }
 
+/// O processo `pid` acabou (sumiu ou virou zumbi). `ps` e não `/proc`: o macOS não tem `/proc`, e ali
+/// todo pid parecia morto.
+#[cfg(unix)]
+pub fn gone(pid: &str) -> bool {
+    let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    stat.trim().is_empty() || stat.trim_start().starts_with('Z')
+}
+
 /// Endereço TCP que recusa conexão: a porta 1, que o kernel nunca sorteia num bind em `:0`. Conferida uma vez
 /// por processo; se algo escutar nela, os testes que dependem da recusa param aqui, com o motivo. Soltar um
 /// listener e usar a porta dele deixava outro teste ocupá-la, e um socket com `bind` e sem `listen` não

@@ -1,5 +1,5 @@
 //! Liga a bancada (`hangar-bench`) ao servidor: as sessões da rodada abrem no próprio servidor, a rodada marcada
-//! ativa volta na subida e o fim vira aviso no celular.
+//! ativa volta na subida, o fim vira aviso no celular e o pedido livre lê os anexos enviados pelo app.
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,8 +13,14 @@ const AVAILABLE_EVERY: Duration = Duration::from_secs(30);
 /// As sessões abrem pelo loopback quando o servidor escuta em todas as interfaces. O build `bench-demo` já nasce com
 /// as sessões simuladas (`AppState::build`).
 pub(crate) fn bind(state: &AppState, local: SocketAddr) {
+    match crate::assistant::uploads(state) {
+        Ok(vault) => state.bench.bind_uploads(Box::new(move |name| {
+            vault.open(crate::assistant::UPLOADS_PROJECT, crate::assistant::UPLOADS_FOLDER, name).map(|(_, file)| file)
+        })),
+        Err(error) => tracing::warn!(code = "bench_bind_failed", %error, "bancada sem os anexos enviados"),
+    }
     #[cfg(feature = "bench-demo")]
-    let _ = (state, local);
+    let _ = local;
     #[cfg(not(feature = "bench-demo"))]
     {
         let host = match local.ip() {

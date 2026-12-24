@@ -20,7 +20,7 @@ pub(crate) mod memory_dream;
 pub(super) mod memory_page;
 mod bench_page;
 // As partes que a animação da novidade `bancada-de-agentes` desenha.
-pub(crate) use bench_page::{pill_view as bench_pill_view, verdict_card_view as bench_verdict_card_view};
+pub(crate) use bench_page::{duel_view as bench_duel_view, pill_view as bench_pill_view, verdict_card_view as bench_verdict_card_view};
 pub(super) mod page_kit;
 pub(super) mod page_seal;
 mod guide;
@@ -248,7 +248,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Shortcuts, &[("shortcuts_add", Some("shortcuts_lead")), ("shortcuts_restore", Some("shortcuts_restore_help")),
         ("keyboard_title", Some("keyboard_lead")), ("keyboard_hold_title", Some("keyboard_hold_help"))]),
     (Page::Harnesses, &[("agents_subtitle", None)]),
-    (Page::Bench, &[("bench_tab_new", Some("bench_subtitle")), ("bench_tab_runs", None), ("bench_tab_cases", None)]),
+    (Page::Bench, &[("bench_tab_new", Some("bench_subtitle")), ("bench_tab_runs", None), ("bench_tab_duel", None), ("bench_tab_cases", None)]),
     // Cada bloco da Status: a busca rola até ele, pela mesma marca do pulo da lista de atenção.
     (Page::Status, &[("status_memory", None), ("status_cpu", None), ("status_days_title", Some("status_legend_crash")),
         ("status_machines_title", Some("status_machines_hint")), ("status_sessions_title", None), ("status_slow_title", Some("status_slow_legend")),
@@ -837,6 +837,7 @@ impl Hangar {
         if left(Page::Webhooks) { self.webhooks_page_left(); }
         if left(Page::Status) { self.status_left(); }
         if left(Page::WhatsApp) { self.whatsapp_page_left(); }
+        if left(Page::Bench) { self.bench_page_left(cx); }
     }
 
     /// A página guardada, se ela é da conexão (ou da chave) atual: sair das Configurações não a descarta, trocar de

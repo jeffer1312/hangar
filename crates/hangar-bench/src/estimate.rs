@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::record::graded;
 use crate::report::{self, Exec};
 use crate::suite::Competitor;
+use crate::view;
 
 /// O que um registro anterior conta para a estimativa.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,20 +81,16 @@ impl Past {
 }
 
 /// Lê `<raiz>/runs/*/exec/*/record.json` pelo mesmo leitor do placar, menos a rodada `skip` (a que está
-/// rodando). Registro ilegível é pulado: a estimativa só fica com menos base.
+/// rodando) e os duelos de layout, que não têm nota. Registro ilegível é pulado: a estimativa só fica com menos base.
 pub(crate) fn load_history(bench_root: &Path, skip: Option<&str>) -> Vec<Past> {
     let mut out = Vec::new();
-    let Ok(runs) = std::fs::read_dir(bench_root.join("runs")) else { return out };
-    for run in runs.flatten() {
-        if skip.is_some_and(|skip| run.file_name() == skip) {
-            continue;
-        }
-        let Ok(execs) = std::fs::read_dir(run.path().join("exec")) else { continue };
+    for run_id in view::test_run_ids(bench_root).into_iter().filter(|run_id| skip != Some(run_id.as_str())) {
+        let Ok(execs) = std::fs::read_dir(view::run_dir(bench_root, &run_id).join("exec")) else { continue };
         for exec in execs.flatten() {
             let Ok(text) = std::fs::read_to_string(exec.path().join("record.json")) else { continue };
             let Ok(record) = serde_json::from_str::<Value>(&text) else { continue };
             if let Some(exec) = report::parse_record(&record) {
-                out.push(Past::of(exec, run.file_name().to_string_lossy().into_owned()));
+                out.push(Past::of(exec, run_id.clone()));
             }
         }
     }
@@ -302,6 +299,7 @@ mod tests {
             let path = dir.path().join("runs").join(run).join("exec").join(exec);
             std::fs::create_dir_all(&path).unwrap();
             std::fs::write(path.join("record.json"), record.to_string()).unwrap();
+            std::fs::write(dir.path().join("runs").join(run).join("run.json"), "{}").unwrap();
         };
         write("piloto2", "A__cc", json!({"case": "A", "status": "ok", "competitor": {"id": "cc", "model": "m"}, "cost": {"usd": 1.58},
             "tokens": {"input": 1, "cache_read": 2, "cache_write": 3, "output": 4}}));

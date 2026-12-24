@@ -33,6 +33,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   não tem a página da bancada, continua a mostrá-la, senão a sessão ficaria sem lugar onde ser vista. Na tela, a
   bancada fala em agente, tarefa, conjunto de tarefas e comparação, nunca em harness, caso, suíte ou rodada.
   [Motivo](#sessão-da-bancada-fica-na-página-da-bancada-21122026).
+- **No duelo de layout, a página do agente só abre isolada e sem rede, nenhum nome aparece antes da revelação e começar é
+  só no desktop.** No nativo ela abre num contexto próprio do motor de páginas, sem as cores do app e sem atender pedido
+  dela (abrir link, copiar); no celular, numa WebView anônima que não navega, sem token e sem canal com o app. Onde não há
+  motor (macOS) ela é a imagem que o servidor tira, e a tela diz. Votar pede as duas páginas à vista. No celular dá para
+  votar, revelar, votar de novo e ver o ranking. [Motivo](#duelo-de-layout-a-página-é-código-de-agente-23122026).
+- **No pedido livre, o celular também começa.** A escolha dos agentes é a mesma nos dois, com a última já pronta; a resposta
+  em texto passa pelo desenho de texto da conversa e a em página, pelas travas do duelo. Escolher revela os nomes na hora.
+  [Motivo](#pedido-livre-começa-também-pelo-celular-23122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
   resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
   numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
@@ -200,6 +208,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+    Se a rolagem é filha direta da folha, o cabeçalho é um único `View collapsable={false}` logo antes dela; senão, no
+    iPhone, ela cobre o cabeçalho e fica com o toque dele.
   - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
     (`SettingsHeaderAction`); o corpo não repete o título. Raiz e grupos levam o servidor embaixo do título (`SettingsHeaderTitle`).
   - Conteúdo que abre e fecha usa altura natural e anima só a opacidade: altura medida pode ficar em zero.
@@ -401,6 +411,26 @@ Terminada a tarefa, a conversa fica no Arquivo, como qualquer outra. O filtro é
 o que cada agente está fazendo. Na mesma leitura da tela, os termos do formato (harness, caso, suíte, rodada,
 competidor) foram o que mais confundiu: eles ficam no comando e em `docs/bench/formato.md`.
 
+## Duelo de layout: a página é código de agente (23/12/2026)
+
+A página do duelo foi escrita por um agente e ninguém a leu antes de abrir. Ela precisa rodar de verdade, porque botão e campo
+que respondem fazem parte do que se julga, mas não pode chegar ao app, à conta nem à rede. O cartão de página da conversa tem
+uma ponte (tamanho, link, cópia, tema) que aqui não existe: as cores do app mudariam o que está sendo julgado, e um pedido da
+página viraria ação do app.
+
+- **Nome só depois da revelação.** O servidor não manda os nomes antes, e as telas ainda ignoram `results` fora da etapa
+  `revealed`: ver o autor muda o voto. Depois de "Votar de novo" a pessoa já viu os nomes, e a tela avisa.
+- **As duas páginas à vista para votar.** Uma que não abriu perderia por não ter aparecido.
+- **Começar só no desktop**, como nas comparações: escolher quatro agentes com conta, modelo e esforço não cabe bem no celular, e
+  é o passo que gasta. O celular fica com o que se faz de qualquer lugar: acompanhar, votar e ver o resultado.
+- **A animação da novidade desenha as peças da votação e do resultado** com duas páginas de exemplo de cores próprias.
+
+## Pedido livre começa também pelo celular (23/12/2026)
+
+O duelo só começa no desktop porque pede quatro agentes montados do zero. O pedido livre nasce de uma frase, muitas vezes falada,
+e quem está com o celular na mão é quem mais a usa: os agentes da última vez já vêm escolhidos, e trocar um é uma folha.
+A escolha revela na hora, sem botão separado, porque é uma só: não há voto seguinte que o nome pudesse mudar.
+
 ## Mock de tela nativa é a folha da galeria (19/12/2026)
 
 Na implementação do assistente de instalação (PR #1096), o mock aprovado estava só em HTML
@@ -554,6 +584,12 @@ que não pode voltar; abaixo, o porquê de cada uma.
   e fechamento com e sem histórico. Eles não executam UIKit: não houve reprodução nem
   conferência desta correção no iPhone ou emulador, e a ligação entre essa limitação nativa e o
   travamento relatado permanece uma hipótese. As outras folhas não foram alteradas.
+- **O mesmo defeito na folha do modo noite (23/12/2026).** Print do dono no iPhone: os horários por cima do título, e o
+  botão Ligar/Desligar sem toque. O `RNSScreenContentWrapper` da 4.26.2 só desconta o cabeçalho quando a rolagem é o
+  segundo filho nativo. Sem `collapsable={false}`, o cabeçalho e o `GestureHandlerRootView` (uma `View` comum no iOS)
+  se desfaziam em botão, título e botão, e a biblioteca esticava a rolagem pela folha inteira. O recuo do topo também saiu
+  da raiz para o cabeçalho, que é a altura descontada. A busca de sessões entra no mesmo cabeçalho pelo mesmo motivo.
+  O teste confere só a hierarquia; a correção não foi conferida num iPhone.
 - **Escala de texto.** Eram ~230 `fontSize` numéricos, três deles abaixo de 11 pt. Todos foram para
   `theme.base.text.*` pelo mais próximo, empate para baixo (14 → 13, 16 → 15), para nenhum layout
   crescer; a trava é `mobile/src/theme/fontScaleGuard.test.ts`.

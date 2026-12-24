@@ -1364,6 +1364,7 @@ dependencies = [
  "hangar-bench-isolation",
  "hangar-core",
  "hangar-costs",
+ "hangar-pages",
  "hangar-session-open-policy",
  "hangar-transcript",
  "percent-encoding",
@@ -2221,6 +2222,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hangar-core",
+ "hangar-port-stop",
  "indexmap",
  "libc",
  "num-bigint 0.5.1",

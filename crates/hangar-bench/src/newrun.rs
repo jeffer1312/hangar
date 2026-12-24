@@ -86,10 +86,10 @@ pub(crate) fn default_max_usd(total: f64) -> f64 {
 }
 
 /// Preparo da cópia, nota e registro de uma execução: do `copy_ready` ao `recorded` menos o tempo do agente, em
-/// média, pelas rodadas gravadas.
+/// média, pelas rodadas de testes gravadas.
 fn measured_overhead(root: &Path) -> Option<f64> {
     let mut gaps = Vec::new();
-    for run_id in view::run_ids(root) {
+    for run_id in view::test_run_ids(root) {
         let dir = view::run_dir(root, &run_id);
         let Ok(text) = std::fs::read_to_string(dir.join("events.jsonl")) else { continue };
         let mut ready: BTreeMap<String, f64> = BTreeMap::new();
@@ -140,11 +140,11 @@ fn account_of(competitor: &Competitor, history: &[Past], current: &[Value]) -> O
     }
 }
 
-/// Pontos da semana por US$ de cada conta, pelas rodadas que leram a cota antes e depois: o aumento contra o custo
+/// Pontos da semana por US$ de cada conta, pelas rodadas de testes que leram a cota antes e depois: o aumento contra o custo
 /// dos competidores daquela conta.
 fn points_per_usd(root: &Path, pricing: &Pricing) -> Vec<(String, f64, f64)> {
     let mut out = Vec::new();
-    for run_id in view::run_ids(root) {
+    for run_id in view::test_run_ids(root) {
         let Ok((run, execs, unreadable)) = report::load(&view::run_dir(root, &run_id)) else { continue };
         if run["quota"]["start"].is_null() || run["quota"]["end"].is_null() {
             continue;
@@ -368,6 +368,22 @@ mod tests {
         assert_eq!(wide["time_s"], json!(200.0), "com duas execuções, paralelo acima de 2 não encurta a previsão");
         let unread = estimate(&root, &request, &pricing, Err("HTTP 503".into())).unwrap();
         assert_eq!((&unread["quota_error"], &unread["accounts"][0]["pct_after"]), (&json!("HTTP 503"), &Value::Null));
+    }
+
+    /// O duelo de layout não pesa na estimativa da rodada de testes: nem custo, nem tempo, nem preparo, nem a semana.
+    #[cfg(unix)]
+    #[test]
+    fn a_layout_duel_changes_nothing_in_the_estimate() {
+        let (_dir, root, request) = bed();
+        let pricing = Pricing::load(&root.join("pricing"));
+        let before = estimate(&root, &request, &pricing, quotas(30.0)).unwrap();
+        history(&root, &crate::cli::canonical(&request.suite).unwrap());
+        assert_ne!(estimate(&root, &request, &pricing, quotas(30.0)).unwrap(), before, "como rodada de testes, pesaria");
+        let file = view::run_dir(&root, "antiga").join("run.json");
+        let mut run = crate::record::read_run_value(&file).unwrap();
+        run["kind"] = json!(crate::duel::KIND);
+        std::fs::write(&file, run.to_string()).unwrap();
+        assert_eq!(estimate(&root, &request, &pricing, quotas(30.0)).unwrap(), before);
     }
 
     /// Rodar só parte: os casos escolhidos limitam a conta; sem escolha, a suíte inteira; caso que não existe é recusado.

@@ -48,7 +48,7 @@ async fn public(State(state): State<Arc<Http>>, peer: Result<ConnectInfo<SocketA
     response
 }
 
-fn error(failure: &ServiceError) -> Response {
+pub(crate) fn error(failure: &ServiceError) -> Response {
     match failure {
         ServiceError::Unavailable => detail(StatusCode::SERVICE_UNAVAILABLE, "bench_unavailable", "a bancada ainda não está pronta neste servidor", json!({})),
         ServiceError::Invalid(message) => detail(StatusCode::BAD_REQUEST, "bench_invalid_request", message, json!({})),
@@ -92,22 +92,38 @@ fn error(failure: &ServiceError) -> Response {
         ServiceError::NotPaused => {
             detail(StatusCode::CONFLICT, "bench_competitor_not_paused", "este agente não está pausado nesta comparação", json!({}))
         }
+        ServiceError::RequestTaken { run_id } => detail(
+            StatusCode::CONFLICT,
+            "bench_request_conflict",
+            "este pedido já começou outro tipo de rodada; releia o rascunho e comece de novo",
+            json!({"run_id": run_id}),
+        ),
+        ServiceError::DuelBlind => {
+            detail(StatusCode::CONFLICT, "bench_duel_blind", "os lados do duelo só se abrem depois dos votos", json!({}))
+        }
+        ServiceError::Duel { refusal, duel } => crate::duel::http::refused(*refusal, duel),
+        ServiceError::NoImage => detail(StatusCode::NOT_FOUND, "bench_duel_no_image", "este servidor não tem navegador para gerar a imagem da página", json!({})),
+        ServiceError::ImageFailed(message) => detail(StatusCode::SERVICE_UNAVAILABLE, "bench_duel_image_failed", message, json!({})),
         ServiceError::Io(message) => detail(StatusCode::INTERNAL_SERVER_ERROR, "bench_io_error", message, json!({})),
     }
 }
 
-/// Leitura do disco fora do laço do servidor.
-async fn read(service: &Arc<Service>, job: impl FnOnce(&Service) -> Result<Value, ServiceError> + Send + 'static) -> Response {
+/// Trabalho de disco fora do laço do servidor.
+pub(crate) async fn on_disk<T: Send + 'static>(job: impl FnOnce() -> Result<T, ServiceError> + Send + 'static) -> Result<T, ServiceError> {
+    tokio::task::spawn_blocking(job).await.unwrap_or_else(|join| Err(ServiceError::Io(join.to_string())))
+}
+
+/// O JSON que `job` lê, ou o erro dele.
+pub(crate) async fn read(service: &Arc<Service>, job: impl FnOnce(&Service) -> Result<Value, ServiceError> + Send + 'static) -> Response {
     let service = service.clone();
-    match tokio::task::spawn_blocking(move || job(&service)).await {
-        Ok(Ok(value)) => json_response(StatusCode::OK, value),
-        Ok(Err(failure)) => error(&failure),
-        Err(join) => error(&ServiceError::Io(join.to_string())),
+    match on_disk(move || job(&service)).await {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(failure) => error(&failure),
     }
 }
 
 /// O corpo JSON do pedido, ou a resposta de erro.
-async fn body<T: serde::de::DeserializeOwned>(request: Request) -> Result<T, Response> {
+pub(crate) async fn body<T: serde::de::DeserializeOwned>(request: Request) -> Result<T, Response> {
     let Ok(bytes) = to_bytes(request.into_body(), MAX_BODY).await else {
         return Err(detail(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", "corpo acima de 64 KiB", json!({})));
     };
@@ -131,7 +147,7 @@ fn continue_body(bytes: &[u8]) -> Result<ContinueRequest, String> {
 }
 
 /// Um parâmetro da query, decodificado.
-fn query_param(query: Option<&str>, name: &str) -> Option<String> {
+pub(crate) fn query_param(query: Option<&str>, name: &str) -> Option<String> {
     query?.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| {
         percent_encoding::percent_decode_str(&value.replace('+', " ")).decode_utf8_lossy().into_owned()
     })
@@ -309,6 +325,8 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
                 Err(failure) => error(&failure),
             }
         }
+        (method, ["api", "bench", "duels", rest @ ..]) => crate::duel::http::reply(service, method, rest, request).await,
+        (method, ["api", "bench", "requests", rest @ ..]) => crate::duel::http::requests(service, method, rest, request).await,
         (_, ["api", "bench", "overview" | "competitors" | "estimate" | "draft" | "cases"] | ["api", "bench", "runs"] | ["api", "bench", "runs", _] | ["api", "bench", "runs", _, "execs", _])
         | (_, ["api", "bench", "runs", _, "stop" | "continue"] | ["api", "bench", "competitors", _])
         | (_, ["api", "bench", "runs", _, "competitors", _, "retry" | "drop"])

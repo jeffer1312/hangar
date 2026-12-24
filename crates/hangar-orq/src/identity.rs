@@ -113,7 +113,11 @@ fn process_start(pid: u32) -> Option<f64> {
             }
         }
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        hangar_port_stop::start_of(pid).ok()?.map(|micros| micros as f64 / 1_000_000.)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = pid;
         None

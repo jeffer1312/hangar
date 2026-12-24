@@ -35,17 +35,10 @@ const DERIVED: &str = ":where(:root){--muted:color-mix(in srgb,var(--foreground)
 --destructive-surface:color-mix(in srgb,var(--danger) 14%,transparent);\
 --warning-surface:color-mix(in srgb,var(--warning) 14%,transparent);--code-foreground:var(--foreground)}";
 
-/// Ponte com o app: tamanho, link, cópia e troca de tema, no formato JSON-RPC do MCP Apps. Em origem opaca o
-/// armazenamento lança `SecurityError` no acesso e a página travaria no primeiro uso: ele cai para a memória, com a forma
-/// de um `Storage` (propriedade, `delete`, `Object.keys`). Cota cheia não troca nada: a página vê o erro dela. O envio de
-/// formulário navegaria a moldura para fora da página; `method="dialog"` só fecha o próprio `<dialog>`. A janela o ouve
-/// primeiro, mas só cancela no fim (ou quando a página para a propagação): cancelado antes, `defaultPrevented` faria a
-/// biblioteca de formulário da página desistir do envio dela. `form.submit()` não dispara o evento e vira nada. No app
-/// nativo, onde a conversa é que rola, `ui/reveal` diz a ela que parte da página mostrar (link para seção, foco,
-/// `scrollIntoView`), e a cópia vai direto ao app: o Chromium sem janela tem área de transferência própria e o original "daria certo" lá.
-const HOST: &str = r#"(()=>{const send=m=>{const s=JSON.stringify(m);if(window.hangarHost)window.hangarHost(s);
-else if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(s);else if(window.parent!==window)window.parent.postMessage(m,"*")};
-const mem=()=>{const m=new Map(),api={get length(){return m.size},key:i=>{const k=[...m.keys()][i];return k===undefined?null:k},
+/// O armazenamento em memória da [`HOST`], separado para a página que abre sem a ponte.
+macro_rules! memory_storage {
+    () => {
+        r#"const mem=()=>{const m=new Map(),api={get length(){return m.size},key:i=>{const k=[...m.keys()][i];return k===undefined?null:k},
 getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v))},removeItem:k=>{m.delete(String(k))},clear:()=>{m.clear()}};
 for(const k of Object.keys(api))Object.defineProperty(api,k,{enumerable:false});
 return new Proxy(Object.create(api),{get:(o,k)=>typeof k==="symbol"||k in api?api[k]:m.has(k)?m.get(k):undefined,
@@ -57,7 +50,25 @@ if(bad)try{Object.defineProperty(window,n,{configurable:true,value:mem()})}catch
 try{document.cookie}catch(_){const jar=new Map();try{Object.defineProperty(document,"cookie",{configurable:true,
 get:()=>[...jar].map(([k,v])=>k+"="+v).join("; "),set:v=>{v=String(v);const p=v.split(";")[0],i=p.indexOf("="),k=i<0?"":p.slice(0,i).trim(),
 e=/;\s*expires=([^;]*)/i.exec(v);if(/;\s*max-age=\s*(0|-)/i.test(v)||(e&&Date.parse(e[1])<Date.now()))jar.delete(k);else jar.set(k,i<0?p.trim():p.slice(i+1).trim())}})}catch(_){}}
-addEventListener("submit",e=>{const f=e.target,s=e.submitter;if((f&&f.method==="dialog")||(s&&s.formMethod==="dialog"))return;
+"#
+    };
+}
+
+/// O calço de `localStorage`, `sessionStorage` e `document.cookie` para a origem opaca; declara `mem`, e quem o usa o
+/// envolve numa função.
+pub const MEMORY_STORAGE: &str = memory_storage!();
+
+/// Ponte com o app: tamanho, link, cópia e troca de tema, no formato JSON-RPC do MCP Apps. Em origem opaca o
+/// armazenamento lança `SecurityError` no acesso e a página travaria no primeiro uso: ele cai para a memória, com a forma
+/// de um `Storage` (propriedade, `delete`, `Object.keys`). Cota cheia não troca nada: a página vê o erro dela. O envio de
+/// formulário navegaria a moldura para fora da página; `method="dialog"` só fecha o próprio `<dialog>`. A janela o ouve
+/// primeiro, mas só cancela no fim (ou quando a página para a propagação): cancelado antes, `defaultPrevented` faria a
+/// biblioteca de formulário da página desistir do envio dela. `form.submit()` não dispara o evento e vira nada. No app
+/// nativo, onde a conversa é que rola, `ui/reveal` diz a ela que parte da página mostrar (link para seção, foco,
+/// `scrollIntoView`), e a cópia vai direto ao app: o Chromium sem janela tem área de transferência própria e o original "daria certo" lá.
+const HOST: &str = concat!(r#"(()=>{const send=m=>{const s=JSON.stringify(m);if(window.hangarHost)window.hangarHost(s);
+else if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(s);else if(window.parent!==window)window.parent.postMessage(m,"*")};
+"#, memory_storage!(), r#"addEventListener("submit",e=>{const f=e.target,s=e.submitter;if((f&&f.method==="dialog")||(s&&s.formMethod==="dialog"))return;
 const stop=()=>e.preventDefault();for(const k of["stopPropagation","stopImmediatePropagation"]){const o=e[k];e[k]=function(){stop();return o.call(this)}}
 addEventListener("submit",x=>{if(x===e)stop()},{once:true})},true);
 const submit=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=function(){if(this.method==="dialog")return submit.call(this)};
@@ -89,7 +100,7 @@ if(![...s.textContent.matchAll(/--background:([^;}]+)/g)].some(m=>m[1].trim()===
 const p=document.createElement("i");p.style.color=v;d.append(p);const c=getComputedStyle(p).color;p.remove();
 for(const e of[d,b]){const g=getComputedStyle(e);if(g.backgroundImage==="none"&&g.backgroundColor===c)e.dataset.hangarBare=""}};
 document.readyState==="loading"?document.addEventListener("DOMContentLoaded",bare):bare();
-window.__hangarApply=apply;addEventListener("message",e=>{const d=e.data;if(d&&d.method==="ui/notifications/host-context-changed")apply(d.params)})})();"#;
+window.__hangarApply=apply;addEventListener("message",e=>{const d=e.data;if(d&&d.method==="ui/notifications/host-context-changed")apply(d.params)})})();"#);
 
 /// Página de tema próprio sem fundo pintado e com texto claro: no branco do navegador ela some. Ganha o fundo do tema
 /// escuro e a marca `data-hangar-fallback`, que o rascunho lê para avisar. Texto escuro sem fundo continua legível e

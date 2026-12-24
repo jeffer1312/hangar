@@ -118,6 +118,8 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
         "assistente" => if en { "Assistant" } else { "Assistente" },
         "bancada" => if en { "Agent bench" } else { "Bancada" },
         "bancada_terminou" => if en { "Bench finished." } else { "Bancada terminou." },
+        "duel_ready" => if en { "Your duel is ready to vote." } else { "Duelo pronto. Já dá para votar." },
+        "request_ready" => if en { "The answers are ready. Pick your favorite." } else { "As respostas ficaram prontas. Já dá para escolher." },
         "bancada_parada" => if en { "Bench stopped." } else { "Bancada parada." },
         "bancada_interrompida" => if en { "Bench interrupted" } else { "Bancada interrompida" },
         "bancada_sem_motivo" => if en { "unknown reason" } else { "motivo desconhecido" },
@@ -135,9 +137,15 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
 
 /// O fim da bancada no idioma da inscrição; nomes e motivo vêm do servidor como estão.
 fn bench_body(locale: &str, end: &hangar_bench::Finished) -> String {
-    use hangar_bench::{Headline, Phase};
+    use hangar_bench::{Headline, Kind, Phase};
     match end.state {
         Phase::Done => {
+            // O duelo não tem placar no fim da rodada: o resultado sai dos votos.
+            match end.kind {
+                Some(Kind::Duel) => return msg(locale, "duel_ready").to_owned(),
+                Some(Kind::Request) => return msg(locale, "request_ready").to_owned(),
+                None => {}
+            }
             let Some(headline) = &end.headline else { return msg(locale, "bancada_terminou").to_owned() };
             let sentence = match headline {
                 Headline::Win { winner, loser, points, cases } => fill_template(

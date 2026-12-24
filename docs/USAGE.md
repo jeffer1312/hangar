@@ -1129,6 +1129,8 @@ de voltar (até 12 horas) e use **Ligar**. Dá para desligar antes, a qualquer h
 
 - **Sessões:** todas entram, menos as que você desmarcar. Sessão aberta depois entra sozinha; a de convidado, nunca.
 - **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela.
+- **A lista:** em cada máquina, as mais recentes vêm primeiro. A sessão oculta entra no modo, mas só aparece ali se já
+  tiver merge liberado ou estiver desmarcada.
 - **Máquinas:** o modo liga em todas as suas que estiverem ligadas na hora.
 
 Com o modo ligado, a pergunta que tem opção recomendada espera 2 minutos e segue por ela (15 se você escreveu naquela

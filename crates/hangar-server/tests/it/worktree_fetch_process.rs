@@ -44,6 +44,8 @@ async fn fetch_process_contract() {
     std::fs::write(&executable,b"this is not an executable\n").unwrap();
     #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&executable,std::fs::Permissions::from_mode(0o755)).unwrap(); }
     for (kind,path) in [("missing",missing.as_path()),("invalid",invalid.as_path()),("timeout",missing.as_path())] {
+        // O `posix_spawnp` do macOS entrega ao `/bin/sh` o arquivo que não é executável: ele roda em vez de falhar.
+        if cfg!(target_os="macos") && kind=="invalid" { continue; }
         let home=dir.path().join(kind); std::fs::create_dir_all(home.join("tmp")).unwrap();
         let mut child=Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", &crate::exact_name(module_path!(), "fetch_process_contract"), "--nocapture"]).env_clear();

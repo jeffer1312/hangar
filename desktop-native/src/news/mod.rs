@@ -17,6 +17,8 @@ mod antigravity;
 mod auto_continue;
 mod auto_report;
 mod bench;
+mod bench_duel;
+mod bench_request;
 mod browser_downloads;
 mod browser_popout;
 mod visual_page;
@@ -272,6 +274,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "ordem-das-contas" => Some(account_order::render),
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
         "bancada-de-agentes" => Some(bench::render),
+        "duelo-de-layout" => Some(bench_duel::render),
+        "fazer-um-pedido" => Some(bench_request::render),
         "nova-coordenacao" => Some(new_coordination::render),
         "modo-noite" => Some(night_mode::render),
         "bolinha-do-trabalho" => Some(working_orb::render),
