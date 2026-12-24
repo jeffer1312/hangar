@@ -55,8 +55,10 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const server = useServers((s) => s.servers.find((row) => row.id === serverId) ?? null);
   const session = useSessions((s) => s.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
   const isSwitchableHarness = !!provider && SWITCHABLE_HARNESSES.includes(provider);
-  const canSwitchAccount = isSwitchableHarness && session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
-  const canTransferHarness = canSwitchAccount && !session?.engine && session?.state !== 'dead' && session?.handoff?.state !== 'running' && canTransferSession(session);
+  const ownSession = session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
+  const canSwitchAccount = isSwitchableHarness && ownSession;
+  // O OpenCode não tem conta para trocar, mas a conversa dele vai para outro agente.
+  const canTransferHarness = (isSwitchableHarness || provider === 'opencode') && ownSession && !session?.engine && session?.state !== 'dead' && session?.handoff?.state !== 'running' && canTransferSession(session);
   const account = session ? sessionAccountLabel(session) : null;
   const displayedAccount = account ?? (canSwitchAccount && provider ? providerName(provider as Provider) : null);
   const chat = chatStore(serverId, name);
@@ -163,8 +165,11 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   // Os modelos dos outros agentes, para levar a conversa a um deles. `null` é servidor sem a rota: ali fica só a tela da conta.
   const agentModels = useAgentModels(server, open && tab === 'model' && canTransferHarness);
   const accounts = (open && agentModels?.data?.agents) || NO_ACCOUNTS;
-  const others = useMemo(() => canTransferHarness && agentModels?.data !== null ? SWITCHABLE_HARNESSES.filter((it) => it !== own) : [],
-    [canTransferHarness, agentModels?.data === null, own]);
+  // O OpenCode só entra na barra quando a máquina o tem: ele não traz conta, e a aba vazia não diria isso.
+  const openCode = !!agentModels?.data && [...agentModels.data.agents, ...agentModels.data.loading, ...agentModels.data.failed].some((it) => it.provider === 'opencode');
+  const others = useMemo(() => canTransferHarness && agentModels?.data !== null
+    ? [...SWITCHABLE_HARNESSES, ...(openCode ? ['opencode'] : [])].filter((it) => it !== own) : [],
+    [canTransferHarness, agentModels?.data === null, openCode, own]);
   const handoff = useModelHandoff({ server, session, accounts, failed: agentModels?.data?.failed, onDone: close });
   const pendingKey = handoff.pending ? modelFavoriteKey(handoff.pending.agent, handoff.pending.id) : null;
   const pickerRows = useMemo(() => [...model.items.map((item) => pickerRow(own, item)), ...agentPickerRows(accounts, others)],
@@ -208,7 +213,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
       <EffortSection model={handoff.pending.label} effort={{ hidden: !handoff.levels.length, applying: handoff.busy,
         items: [{ id: '', label: m.criar_padrao(), selected: !handoff.effort }, ...handoff.levels.map((level) => ({ label: level, selected: level === handoff.effort }))],
         select: async (level) => handoff.setEffort(level) }} />
-      <Text style={styles.note}>{handoff.account ? m.mobile_picker_handoff_account({ account: handoff.account.label }) : m.mobile_picker_no_account({ agent: pendingAgent })}</Text>
+      {handoff.account && handoff.pending.agent === 'opencode' ? null
+        : <Text style={styles.note}>{handoff.account ? m.mobile_picker_handoff_account({ account: handoff.account.label }) : m.mobile_picker_no_account({ agent: pendingAgent })}</Text>}
       {(handoff.account?.used_pct ?? 0) >= 95 ? <Text style={[styles.note, styles.warning]}>{m.native_session_transfer_quota_low({ pct: Math.round(handoff.account!.used_pct!) })}</Text> : null}
       <Notice text={handoff.error} />
       <Pressable onPress={() => void handoff.start()} disabled={handoff.busy || !handoff.account} accessibilityRole="button"

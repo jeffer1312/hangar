@@ -1708,7 +1708,7 @@ impl LiveContext {
             let id = required(&record,"id")?;
             return Ok(Some(LiveFilter {provider:"claude".into(),id:id.into(),offset,imported:HashSet::new(),divider:handoff_divider(&record,id),strip_inline:false}));
         }
-        for provider in ["antigravity", "kimi"] {
+        for provider in ["antigravity", "kimi", "opencode"] {
             if let Some(record) = store.for_conversation(provider, &conversation).map_err(|_| invalid("A transferência está ilegível."))?
                 && record.source.is_some()
                 && matches!(record.phase, hangar_conversation_transfer::TransferPhase::Imported | hangar_conversation_transfer::TransferPhase::Publishing | hangar_conversation_transfer::TransferPhase::Complete)

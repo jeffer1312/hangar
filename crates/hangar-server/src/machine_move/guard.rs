@@ -2,7 +2,7 @@
 //! registros mora no crate (`hangar_machine_move::guard`); aqui ficam a recusa e o que só o servidor sabe.
 use std::path::Path;
 
-pub use hangar_machine_move::guard::{active, blocking, blocks, load};
+pub use hangar_machine_move::guard::{active, blocking, blocks, load, moving};
 
 use crate::runtime::protocol::RuntimeError;
 use crate::session_open::OpenError;

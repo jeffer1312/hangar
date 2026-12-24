@@ -1,6 +1,7 @@
 // A lista do seletor de modelos do celular: os modelos de vários agentes, os favoritos e a busca entre eles.
 import { fold } from './accountsList';
 import type { AgentAccount, AgentPending } from './agentModels';
+import { OPENCODE_CREDENTIAL } from './api';
 import { providerName } from './format';
 import type { SessionInfo } from './types';
 
@@ -86,6 +87,11 @@ const FULL_PCT = 99;
 /** A conta que recebe a conversa num modelo de outro agente: a de menos uso entre as que o têm. Conta cheia ou
  *  com leitura que falhou (sem login) não recebe, e a sem leitura de uso fica por último. */
 export function handoffAccount(accounts: readonly AgentAccount[], agent: string, model: string, failed: readonly AgentPending[] = []): AgentAccount | null {
+  // O OpenCode não tem conta: quem recebe é o próprio agente.
+  if (agent === 'opencode') {
+    const row = accounts.find((it) => it.provider === agent && it.models.some((known) => known.id === model));
+    return row ? { ...row, label: providerName(agent), credential: OPENCODE_CREDENTIAL } : null;
+  }
   const able = accounts.filter((row) => row.provider === agent && !!row.credential && (row.used_pct ?? 0) < FULL_PCT
     // A transferência só leva para a conta padrão do Antigravity.
     && (agent !== 'antigravity' || row.account === 'default')

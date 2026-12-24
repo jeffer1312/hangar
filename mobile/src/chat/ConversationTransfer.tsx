@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -6,16 +6,21 @@ import {
   effortLevels,
   fetchSessionsForServer,
   getCredentialsForServer,
+  getProvidersForServer,
   modelOptionsForServer,
+  openCodeModelRow,
+  OPENCODE_CREDENTIAL,
   providerName,
   transferConversation,
   type Credencial,
   type LimitSwitchHarness,
   type ModelOption,
   type Server,
+  type TransferHarness,
 } from '@hangar/core';
 import { SettingsList } from '../ui/SettingsList';
 import { effortLabel, semEsforco } from '../features/pills/pills';
+import { OpenCodeModelList } from '../features/pills/OpenCodeModelList';
 import { toast } from '../ui/Toast';
 import { SessionAccountCard } from './SessionAccountCard';
 import type { AccountSession } from './sessionAccountOptions';
@@ -35,7 +40,9 @@ export function canTransferSession(
   return !!session.jsonl || waitingFirstInput;
 }
 
-type DestinationAccount = { credential: Credencial; harness: LimitSwitchHarness };
+type DestinationAccount = { credential: Credencial; harness: TransferHarness };
+const OPENCODE: DestinationAccount = { harness: 'opencode',
+  credential: { id: OPENCODE_CREDENTIAL, tipo: 'chave', nome: 'OpenCode', nome_natural: 'opencode', ativa: true, usos: [] } };
 type Catalog = { account: string; models: ModelOption[]; loading: boolean; error: string };
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : m.native_invalid_response();
@@ -52,12 +59,12 @@ function isSameAccount(row: Credencial, harness: LimitSwitchHarness, source: Acc
 }
 
 function isEligibleLogin(dest: DestinationAccount): boolean {
-  if (dest.harness === 'kimi') return true;
+  if (dest.harness === 'kimi' || dest.harness === 'opencode') return true;
   if (dest.harness === 'antigravity') return dest.credential.login?.loggedIn !== false;
   return dest.credential.login?.loggedIn === true;
 }
 
-function modelKey(harness: LimitSwitchHarness, row: ModelOption): string {
+function modelKey(harness: TransferHarness, row: ModelOption): string {
   if (harness === 'kimi') {
     return row.alias || (row.provider ? `${row.provider}/${row.id}` : row.id);
   }
@@ -107,6 +114,8 @@ export function ConversationTransfer({
   const { theme } = useUnistyles();
   const [accounts, setAccounts] = useState<DestinationAccount[] | null>(() =>
     initialCredentials ? filterDestinations(initialCredentials, source, excludeSameHarness) : null);
+  /** O OpenCode não vem nas credenciais; `null` enquanto a máquina não disse se o tem. */
+  const [openCode, setOpenCode] = useState<boolean | null>(source.provider === 'opencode' ? false : null);
   const [account, setAccount] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
@@ -146,7 +155,18 @@ export function ConversationTransfer({
     return () => { active = false; };
   }, [identity, retry, initialCredentials]);
 
-  const chosen = accounts?.find(row => row.credential.id === account);
+  useEffect(() => {
+    if (source.provider === 'opencode') { setOpenCode(false); return; }
+    let active = true;
+    setOpenCode(null);
+    // Sem a resposta ele aparece assim mesmo: a leitura dos modelos é que diz por que não dá.
+    void getProvidersForServer(server).then(agents => agents.opencode?.disponivel === true, () => true)
+      .then(installed => { if (active) setOpenCode(installed); });
+    return () => { active = false; };
+  }, [identity, retry]);
+
+  const destinations = accounts && openCode ? [...accounts, OPENCODE] : accounts;
+  const chosen = destinations?.find(row => row.credential.id === account);
   useEffect(() => {
     if (!chosen) return;
     let active = true;
@@ -173,6 +193,7 @@ export function ConversationTransfer({
   }, [identity, account, retry]);
 
   const models = catalog.account === chosen?.credential.id ? catalog.models : [];
+  const openCodeRows = useMemo(() => catalog.models.map(row => openCodeModelRow(row, row.id === model)), [catalog.models, model]);
   const selectedModel = chosen ? models.find(row => modelKey(chosen.harness, row) === model) : undefined;
   const efforts = chosen?.harness === 'claude' && semEsforco(model)
     ? []
@@ -229,7 +250,8 @@ export function ConversationTransfer({
       if (!result.ok || result.conta !== chosen.credential.id || result.provider !== chosen.harness || !result.transfer_id) {
         throw new Error(m.native_invalid_response());
       }
-      toast.ok(m.mobile_session_account_success({ conta: chosen.credential.apelido || chosen.credential.nome }));
+      toast.ok(chosen.harness === 'opencode' ? m.mobile_session_switch_agent_success({ agent: providerName(chosen.harness) })
+        : m.mobile_session_account_success({ conta: chosen.credential.apelido || chosen.credential.nome }));
       if (mounted.current) onDone?.();
     } catch (e) {
       if (mounted.current && latestThread.current === capturedThread) setTransferFailure({ scope: capturedThread, message: errorText(e) });
@@ -242,6 +264,12 @@ export function ConversationTransfer({
   const actionLabel = chosen
     ? (scheduleWhenIdle ? m.handoff_schedule_confirm() : m.provider_transfer_confirm({ agent: providerName(chosen.harness) }))
     : '';
+
+  const pickModel = (id: string) => {
+    if (!chosen || busy) return;
+    setModel(id);
+    setEffort(models.find(row => modelKey(chosen.harness, row) === id)?.default_effort ?? '');
+  };
 
   const confirm = () => {
     if (!ready || !chosen) return;
@@ -265,16 +293,17 @@ export function ConversationTransfer({
     {visibleError ? <Text accessibilityRole="alert" style={styles.error}>{visibleError}</Text> : null}
     {!accounts && !error ? <ActivityIndicator color={theme.tokens.text.muted} /> : null}
     {!accounts && error ? <Pressable accessibilityRole="button" onPress={() => setRetry(n => n + 1)} style={styles.button}><Text style={styles.action}>{m.native_retry()}</Text></Pressable> : null}
-    {accounts?.length === 0 ? <Text style={styles.text}>{m.accounts_none()}</Text> : null}
-    {accounts?.map(row => {
+    {destinations?.length === 0 && openCode !== null ? <Text style={styles.text}>{m.accounts_none()}</Text> : null}
+    {destinations?.map(row => {
       const eligible = isEligibleLogin(row);
       const exhausted = full(row.credential);
       return (
         <SessionAccountCard
           key={row.credential.id}
           current={row.credential.id === account}
-          label={`${providerName(row.harness)} · ${row.credential.apelido || row.credential.nome}`}
-          credential={row.credential}
+          label={row.harness === 'opencode' ? row.credential.nome : `${providerName(row.harness)} · ${row.credential.apelido || row.credential.nome}`}
+          noQuota={row.harness === 'opencode'}
+          credential={row.harness === 'opencode' ? undefined : row.credential}
           full={exhausted}
           noLogin={!eligible}
           disabled={busy || !eligible || exhausted}
@@ -287,14 +316,11 @@ export function ConversationTransfer({
       {catalog.loading ? <ActivityIndicator color={theme.tokens.text.muted} /> : null}
       {catalog.error ? <><Text accessibilityRole="alert" style={styles.error}>{catalog.error}</Text><Pressable accessibilityRole="button" onPress={() => setRetry(n => n + 1)} style={styles.button}><Text style={styles.action}>{m.native_retry()}</Text></Pressable></> : null}
       {!catalog.loading && !catalog.error && models.length === 0 ? <Text style={styles.text}>{m.native_session_transfer_models_empty()}</Text> : null}
-      <SettingsList comfortable items={models.map(row => {
-        const id = modelKey(chosen.harness, row);
-        return { id, label: row.name || id, selected: id === model, disabled: busy };
-      })}
-        onPick={id => {
-          setModel(id);
-          setEffort(models.find(row => modelKey(chosen.harness, row) === id)?.default_effort ?? '');
-        }} />
+      {chosen.harness === 'opencode' ? models.length ? <OpenCodeModelList style={styles.openCodeModels} items={openCodeRows} onPick={pickModel} /> : null
+        : <SettingsList comfortable items={models.map(row => {
+          const id = modelKey(chosen.harness, row);
+          return { id, label: row.name || id, selected: id === model, disabled: busy };
+        })} onPick={pickModel} />}
       {efforts.length ? <><Text accessibilityRole="header" style={styles.label}>{m.composer_esforco()}</Text>
         <SettingsList comfortable searchable={false} items={efforts.map(id => ({ id, label: effortLabel(id), selected: id === effort, disabled: busy }))} onPick={setEffort} /></> : null}
       <Pressable accessibilityRole="button" accessibilityLabel={actionLabel} disabled={!ready} onPress={confirm} style={[styles.button, !ready && styles.disabled]}>
@@ -312,4 +338,5 @@ const styles = StyleSheet.create(theme => ({
   action: { fontSize: theme.base.text.base, color: theme.tokens.accent.base },
   button: { minHeight: 44, paddingVertical: theme.base.space[3], justifyContent: 'center' },
   disabled: { opacity: 0.5 },
+  openCodeModels: { height: 320 },
 }));

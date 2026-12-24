@@ -65,10 +65,10 @@ impl Target {
     pub(super) fn id(&self) -> String { format!("{}::{}", self.server, self.name) }
 }
 
-/// Sessão em um dos quatro harnesses suportados, legível e sem troca em curso: o que a transferência e a troca de
+/// Sessão em um dos harnesses suportados, legível e sem troca em curso: o que a transferência e a troca de
 /// agente exigem da origem, e a identidade dela (vida e transcript) que vai no pedido.
 fn transfer_identity<'a>(session: &'a SessionInfo, phases_ok: &[&str]) -> Option<(&'a str, &'a str)> {
-    if !matches!(session.provider.as_str(), "claude" | "antigravity" | "codex" | "kimi")
+    if !matches!(session.provider.as_str(), "claude" | "antigravity" | "codex" | "kimi" | "opencode")
         || session.engine.as_deref().is_some_and(|e| !e.is_empty())
         || session.uses_engine_account()
         || session.read_only()
@@ -3104,12 +3104,13 @@ mod tests {
     }
 
     #[test]
-    fn handoff_source_accepts_all_four_harnesses_and_keeps_guards() {
+    fn handoff_source_accepts_every_supported_harness_and_keeps_guards() {
         for (provider, conta) in [
             ("claude", Some("claude:/home/u/.claude")),
             ("antigravity", Some("antigravity:/home/u/.gemini")),
             ("codex", Some("codex:/home/u/.codex")),
             ("kimi", Some("kimi:managed:kimi-code")),
+            ("opencode", None),
         ] {
             let mut session = SessionInfo {
                 provider: provider.into(),

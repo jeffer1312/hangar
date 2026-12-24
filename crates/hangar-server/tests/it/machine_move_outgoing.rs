@@ -298,6 +298,7 @@ fn the_guard_blocks_only_the_named_session_between_parked_and_closing_source() {
         save(home.path(), &record("m1", phase)).unwrap();
         assert_eq!(guard::blocks(home.path(), NAME), phase.blocks_revival(), "{phase:?}");
         assert!(!guard::blocks(home.path(), "outra"));
+        assert_eq!(guard::moving(home.path()).contains(&NAME.to_owned()), !phase.is_final(), "o grupo espera a mudança: {phase:?}");
     }
     assert!(!guard::blocks(home().path(), NAME), "sem registro, nada trava");
 }

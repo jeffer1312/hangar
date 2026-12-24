@@ -2,7 +2,7 @@
 import { act, createElement, forwardRef, useImperativeHandle, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { providerName, type CodexModelsResponse, type ModelOptionsResponse, type Server, type SessionInfo, type StateEvent } from '@hangar/core';
+import { OPENCODE_CREDENTIAL, providerName, type CodexModelsResponse, type ModelOptionsResponse, type Server, type SessionInfo, type StateEvent } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { SessionSettingsButton } from '../../chat/SessionSettings';
 import { chatStore, _resetChatsForTests } from '../../stores/chat';
@@ -516,6 +516,25 @@ describe('Troca de conta na folha de ajustes real', () => {
     expect(api.transfer).toHaveBeenCalledExactlyOnceWith('sess', { credential_id: 'claude:/b', source_life: source.lifecycle_id,
       source_jsonl: source.jsonl, model: 'opus', effort: 'high', when_idle: true }, state.servers[0]);
     expect(container.querySelector('[role="tab"]')).toBeNull();
+  });
+
+  it('a conversa vai para o OpenCode, e ele só aparece na barra quando a máquina o tem', async () => {
+    api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'opencode', account: null, label: 'openai', credential: null, models: [{ id: 'openai/luna', name: 'Luna' }] },
+    ] });
+    api.transfer.mockResolvedValue({ ok: true, provider: 'opencode', conta: OPENCODE_CREDENTIAL, model: 'openai/luna', effort: null, transfer_id: 't1' });
+    state.rows[0] = { ...state.rows[0], provider: 'codex', lifecycle_id: 'k:codex', jsonl: '/example/conversation.jsonl' };
+    const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
+    const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    await act(async () => action(providerName('opencode'))!.click());
+    await act(async () => action('Luna, openai')!.click());
+    await act(async () => action(m.mobile_picker_handoff_go({ agent: providerName('opencode') }))!.click());
+    expect(api.transfer).toHaveBeenCalledExactlyOnceWith('sess', expect.objectContaining({ credential_id: OPENCODE_CREDENTIAL, model: 'openai/luna' }), state.servers[0]);
+    api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [] });
+    useAgentModelsStore.setState({ byServer: {} });
+    const without = await mount('codex', 'a', { which: 'model', n: 1 });
+    expect(without.container.querySelector(`[aria-label="${providerName('claude')}"]`)).not.toBeNull();
+    expect(without.container.querySelector(`[aria-label="${providerName('opencode')}"]`)).toBeNull();
   });
 
   it('falha ao levar a conversa fica no pé, com a escolha mantida para tentar de novo', async () => {

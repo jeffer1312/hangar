@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentAccount } from './agentModels';
+import { OPENCODE_CREDENTIAL } from './api';
 import { agentPickerRows, handoffAccount, modelFavoriteKey, PICKER_FAVORITES, pickerEntries, type PickerEntry, type PickerRow } from './modelPicker';
 
 const rows: PickerRow[] = [
@@ -58,6 +59,8 @@ describe('modelos dos outros agentes', () => {
     expect(handoffAccount([account({ label: 'A' })], 'codex', 'sol', [{ provider: 'codex', label: 'A' }])).toBeNull();
     const agy = [account({ provider: 'antigravity', account: 'extra', credential: 'agy:extra', used_pct: 5 }), account({ provider: 'antigravity', account: 'default', credential: 'agy:default', used_pct: 40 })];
     expect(handoffAccount(agy, 'antigravity', 'sol')?.credential).toBe('agy:default');
+    const openCode = account({ provider: 'opencode', account: null, label: 'openai', credential: null });
+    expect(handoffAccount([openCode], 'opencode', 'sol')?.credential).toBe(OPENCODE_CREDENTIAL);
     expect(handoffAccount(accounts, 'claude', 'sol')).toBeNull();
   });
 });

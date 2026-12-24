@@ -1,5 +1,5 @@
-//! Executores de destino inline (Antigravity e Kimi), limpeza de destino parcial e rollback
-//! das origens Codex e Kimi na transferência universal entre os 4 harnesses.
+//! Executores de destino inline (Antigravity, Kimi e OpenCode), limpeza de destino parcial e rollback
+//! das origens Codex, Kimi e OpenCode na transferência entre harnesses.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use crate::session_open::terminal::TerminalEnv;
 use crate::session_open::{Account, AccountSource, AgentProvider, PermissionMode, SessionSpec, Surface};
 
 use super::{
-    CanonicalPermission, Request, antigravity_launch_permission, destination_error, digest, error,
+    CanonicalPermission, OPENCODE_CREDENTIAL, Request, antigravity_launch_permission, destination_error, digest, error,
     map_to_antigravity_permission, map_to_kimi_permission, origin_metadata, processes,
     recorded_alive, source_root_and_original, stop_recorded, target_surface, transfer_error,
     unchanged_source,
@@ -582,6 +582,192 @@ impl RuntimeRegistry {
         outcome
     }
 
+    /// Entrar no OpenCode: conversa nova no serviço dele, com o contexto na primeira mensagem.
+    pub(super) async fn transfer_to_opencode(
+        &self,
+        name: &str,
+        request: Request,
+        store: &Store,
+        current: Current,
+        source: PathBuf,
+        canonical: CanonicalPermission,
+    ) -> Result<Value, TransferError> {
+        let env = self.codex_environment();
+        // De OpenCode para OpenCode só mudaria o modelo, que troca na própria conversa.
+        if request.credential_id != OPENCODE_CREDENTIAL || current.spec.provider == AgentProvider::OpenCode {
+            return Err(error("session_transfer_unknown_account").with_status(400));
+        }
+        // Serviço e modelo conferidos com a origem ainda de pé.
+        let client = self.opencode_client().await.map_err(|failure| {
+            tracing::warn!(session = %name, code = %failure.code, "o OpenCode não atendeu; nada foi trocado");
+            error("session_transfer_native_unavailable")
+        })?;
+        let known = match &request.model {
+            Some(model) => crate::provider_models::opencode_offers(&client, &current.spec.cwd, model, request.effort.as_deref())
+                .await
+                .map_err(|failure| {
+                    tracing::warn!(session = %name, cause = failure.cause(), "a lista de modelos do OpenCode não veio; nada foi trocado");
+                    error("session_transfer_native_unavailable")
+                })?,
+            None => request.effort.is_none(),
+        };
+        if !known {
+            return Err(error("session_transfer_invalid_model_choice"));
+        }
+        let handoff = request.when_idle && self.handoff_held(name);
+        let held = handoff || self.limit_held(name);
+        self.transfer_queue_empty(name, &current.spec.key, held).await?;
+
+        let fresh = self.transfer_current(name).await.map_err(transfer_error)?;
+        if !unchanged_source(&current, &fresh, &env) {
+            return Err(error("session_transfer_source_changed"));
+        }
+
+        let surface = target_surface(current.spec.surface, AgentProvider::OpenCode);
+        // Os modos do OpenCode têm os mesmos nomes e níveis dos do Antigravity.
+        let mode = map_to_antigravity_permission(canonical);
+        let id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
+        let conversation = crate::runtime::opencode_launch::new_conversation();
+        let mirror = crate::runtime::opencode_launch::mirror_path(&env.home, &conversation);
+
+        let mut next = current.spec.clone();
+        next.provider = AgentProvider::OpenCode;
+        next.surface = surface;
+        next.account = Account::Default;
+        next.account_source = AccountSource::Explicit;
+        next.model = request.model.clone();
+        next.effort = request.effort.clone();
+        next.service_tier = None;
+        next.permission_mode = Some(mode);
+        next.conversation = Some(conversation.clone());
+        next.subagent_model = None;
+        next.customizations = None;
+        next.code_mode = false;
+
+        let mut record = TransferRecord {
+            id: id.clone(),
+            name: name.into(),
+            source_life: request.source_life.clone(),
+            phase: TransferPhase::Preparing,
+            source: None,
+            origin_meta: origin_metadata(name, &current, &source, &env),
+            destination_meta: Some(json!({
+                "name": name,
+                "provider": "opencode",
+                "cwd": next.cwd,
+                "key": next.key,
+                "headless": surface == Surface::Headless,
+                "model": next.model,
+                "effort": next.effort,
+                "permission_mode": mode.name(),
+                "lifecycle_id": format!("k:{}", next.key),
+                "transfer_id": id,
+            })),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        };
+
+        let (root, original) = source_root_and_original(&current, &record.origin_meta);
+        let lives = if root > 0 { processes(root)? } else { json!({}) };
+        store.prepare_runtime(&id, original, lives)?;
+        let mut private = store.runtime(&id)?;
+        private["spec"] = serde_json::to_value(&current.spec)
+            .map_err(|_| error("session_transfer_invalid_record"))?;
+        private["settings"] = current.settings.clone().unwrap_or(Value::Null);
+        private["source_provider"] = json!(current.spec.provider.name());
+        private["source_path"] = json!(source);
+        if source.as_os_str().is_empty() || !source.is_file() {
+            private["source_empty"] = json!(true);
+        }
+        if root > 0 {
+            private["root_pid"] = json!(root);
+        }
+        store.write_runtime(&id, &private)?;
+        store.save(&record)?;
+
+        let outcome: Result<Value, TransferError> = async {
+            self.stop_claude(name, &current, Surface::Terminal)
+                .await
+                .map_err(|_| error("session_transfer_source_not_stopped"))?;
+            private["source_stopped"] = json!(true);
+            store.write_runtime(&id, &private)?;
+            record.phase = TransferPhase::SourceStopped;
+            store.save(&record)?;
+
+            if held {
+                let since = match &current.life {
+                    Life::Terminal { target } => target.created - 900.0,
+                    _ => 0.0,
+                };
+                self.restamp_asleep(&current.spec.key, since, true)
+                    .await
+                    .map_err(|_| error("session_transfer_queue_unavailable"))?;
+            }
+
+            let context = self
+                .prepare_portable_context(store, &mut record, &source, &current)
+                .await?;
+            let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
+            if omitted_images > 0
+                && let Some(meta) = record.destination_meta.as_mut()
+            {
+                meta["images_omitted"] = json!(true);
+            }
+            if let Some(context) = &context {
+                record.inline_pending = Some(hangar_conversation_transfer::render_inline_dossier(&id, context));
+                record.boundary = Some(ImportBoundary {
+                    thread_id: conversation.clone(),
+                    rollout_path: mirror.to_string_lossy().into_owned(),
+                    min_offset: 0,
+                    imported_item_ids: Vec::new(),
+                    prefix_digest: None,
+                });
+            }
+            record.phase = TransferPhase::Imported;
+            store.save(&record)?;
+            record.phase = TransferPhase::Publishing;
+            store.save(&record)?;
+            crate::session_open::record::write(&env.home, &next)
+                .map_err(|_| error("session_transfer_publish_failed"))?;
+
+            self.enter_opencode(name, &crate::session_open::opencode::sidecar(&next), surface == Surface::Terminal)
+                .await
+                .map_err(destination_error)?;
+
+            if held && context.is_some() {
+                // Sem a injeção o dossiê segue pendente e vai na próxima mensagem direta; a falha fica no log.
+                if let Err(cause) = self.inject_inline_pending_into_queue(name, &next.key, &id).await {
+                    tracing::warn!(session = %name, code = %cause.code, "dossiê não entrou na fila retida");
+                }
+            }
+            self.cleanup_origin_sidecar(name, &current, AgentProvider::OpenCode, surface).await;
+            // Relê para preservar a limpeza de `inline_pending` feita pela injeção na fila, se ocorreu.
+            if let Ok(Some(reloaded)) = store.load(&id) {
+                record.inline_pending = reloaded.inline_pending;
+            }
+            record.phase = TransferPhase::Complete;
+            store.save(&record)?;
+            Ok(json!({
+                "ok": true,
+                "provider": "opencode",
+                "conta": request.credential_id,
+                "model": next.model,
+                "effort": next.effort,
+                "transfer_id": id,
+                "images_omitted": omitted_images > 0,
+            }))
+        }
+        .await;
+
+        if let Err(cause) = outcome {
+            record.error_code = Some(cause.code.clone());
+            self.restore_transfer_record(store, &mut record).await?;
+            return Err(cause);
+        }
+        outcome
+    }
+
     pub(super) async fn cleanup_origin_sidecar(
         &self,
         name: &str,
@@ -671,7 +857,50 @@ impl RuntimeRegistry {
                     .map_err(transfer_error)?;
                 self.clear_other_state(&record.name, &spec.key).await;
             }
+            "opencode" => {
+                // O turno roda no serviço, não no pane: sem pará-lo, ele seguiria na pasta em que a origem reabre.
+                let meta = self.opencode_meta(&record.name).await.map_err(transfer_error)?
+                    .filter(|meta| meta["key"].as_str() == Some(spec.key.as_str()));
+                if let Some(conversation) = meta.as_ref().and_then(|meta| meta["conversation_id"].as_str()) {
+                    crate::runtime::opencode_link::interrupt_all(&self.opencode_hub(), conversation).await.map_err(transfer_error)?;
+                }
+                self.leave_opencode(&record.name, &spec.key).await.map_err(transfer_error)?;
+            }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// A conversa continua no OpenCode: voltar é regravar o arquivo da sessão e religar o ator.
+    pub(super) async fn restore_opencode_transfer(
+        &self,
+        record: &TransferRecord,
+        private: &Value,
+        spec: &SessionSpec,
+    ) -> Result<(), TransferError> {
+        let failed = |_: crate::runtime::protocol::RuntimeError| error("session_transfer_restore_failed");
+        // A parada recusada deixou a sessão como estava.
+        if private["source_stopped"] != true
+            && self.opencode_session(&record.name).await.is_some_and(|(key, ..)| key == spec.key)
+        {
+            return Ok(());
+        }
+        self.cleanup_failed_destination(record, spec).await?;
+        crate::session_open::record::write(&self.codex_environment().home, spec)
+            .map_err(|_| error("session_transfer_restore_failed"))?;
+        // O terminal é só mais um cliente: sem ele, ou com o serviço fora do ar, a conversa volta no chat.
+        let terminal = spec.surface == Surface::Terminal && match self.opencode_pane_open(&record.name).await {
+            Ok(open) => !open,
+            Err(cause) => {
+                tracing::warn!(session = %record.name, code = %cause.code, "a sessão do OpenCode volta sem o terminal");
+                false
+            }
+        };
+        if let Err(cause) = self.enter_opencode(&record.name, &private["original"], terminal).await {
+            if self.opencode_session(&record.name).await.is_none() {
+                return Err(failed(cause));
+            }
+            tracing::warn!(session = %record.name, code = %cause.code, "a sessão do OpenCode voltou sem o terminal ou à espera do serviço");
         }
         Ok(())
     }

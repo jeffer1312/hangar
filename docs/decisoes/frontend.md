@@ -2677,6 +2677,9 @@ Decisão:
 - **No aceite de par** a tela já é uma folha, então o mesmo conteúdo abre preso à pílula.
 - **Conta que não recebe.** Fica de fora a cheia, a que falhou na leitura e a adicional do Antigravity, que a troca recusa. No Kimi, a
   conta é o provedor do `config.toml`, e não o começo do alias: `/api/agent-models` mandava o segundo, e a troca não achava a conta.
+- **OpenCode na barra.** Só aparece quando `/api/agent-models` diz que a máquina o tem, e recebe a conversa por `opencode:default`.
+  Essa rota é a mesma do `@` e lê o catálogo dele ao abrir o seletor, porque a busca e os favoritos juntam todos os agentes; no
+  computador a leitura espera a aba do OpenCode.
 - **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.
 - **Pendente:** o formulário de Nova sessão segue com a lista anterior (`OpenCodeModelList`).
 - **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto e o TalkBack.

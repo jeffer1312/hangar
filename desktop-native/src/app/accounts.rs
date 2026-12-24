@@ -1058,11 +1058,13 @@ impl Hangar {
         if !self.session_accounts().loading { self.load_session_accounts(cx); }
     }
 
-    /// Melhor conta elegível por harness destino (`claude`, `antigravity`, `codex`, `kimi`): quem recebe a conversa na
-    /// troca de agente do seletor de modelos. `None` enquanto a lista não chegou; a leitura que falhou é lista vazia.
+    /// Melhor conta elegível por harness destino (`claude`, `antigravity`, `codex`, `kimi`), mais o OpenCode instalado: quem
+    /// recebe a conversa na troca de agente do seletor de modelos. `None` enquanto a lista não chegou; a leitura que falhou é lista vazia.
     pub(super) fn handoff_accounts(&self) -> Option<Vec<controls::HandoffAccount>> {
         let list = match self.session_accounts().value.as_ref()? { Ok(list) => list.as_slice(), Err(_) => &[][..] };
-        Some(select_handoff_accounts(list))
+        let mut accounts = select_handoff_accounts(list);
+        if self.opencode_receives() { accounts.push(controls::HandoffAccount::opencode()); }
+        Some(accounts)
     }
 
     /// Contas Claude e se há uma Codex, na lista do anel: o que o anel oferece para levar a conversa. `None` enquanto a lista

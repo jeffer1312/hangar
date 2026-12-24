@@ -100,8 +100,8 @@ fn summary(spec: &SessionSpec, transcript: &Path, sid: &str) -> Result<String, S
     use hangar_conversation_transfer::SourceProvider as S;
     let failed = |e: hangar_conversation_transfer::TransferError| step_failed("machine_move_summary_failed", format!("o resumo da conversa não saiu: {}", e.code));
     let raw = std::fs::read(transcript).map_err(|_| step_failed("machine_move_conversation_io", "a conversa não foi lida"))?;
-    let source = match spec.provider { A::Claude | A::OpenCode => None, A::Codex => Some(S::Codex), A::Kimi => Some(S::Kimi),
-        A::Antigravity => Some(S::Antigravity), A::Pi => Some(S::Pi), A::Omp => Some(S::Omp) };
+    let source = match spec.provider { A::Claude => None, A::Codex => Some(S::Codex), A::Kimi => Some(S::Kimi),
+        A::Antigravity => Some(S::Antigravity), A::Pi => Some(S::Pi), A::Omp => Some(S::Omp), A::OpenCode => Some(S::OpenCode) };
     let normalized = match source { None => raw, Some(p) => hangar_conversation_transfer::normalize_source(p, &raw, sid, &spec.cwd).map_err(failed)? };
     let header = crate::session_open::baton::collect_dossier_header(&spec.cwd, spec.provider.name(), &transcript.to_string_lossy());
     let context = hangar_conversation_transfer::portable_dossier(&normalized, &header, hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET).map_err(failed)?;
@@ -196,7 +196,9 @@ impl ServerSource {
             Ok(closed) if !closed.body["warning"].is_null() => left.push(format!("o fechamento deixou avisos: {}", closed.body["warning"])),
             Ok(_) => {}
         }
-        if let Some(transcript) = rec.parked.as_ref().and_then(|p| p.transcript.clone()) {
+        // A conversa do OpenCode mora nele, e o espelho daqui é só leitura: não há arquivo a recolher.
+        if rec.origin.provider != crate::session_open::AgentProvider::OpenCode
+            && let Some(transcript) = rec.parked.as_ref().and_then(|p| p.transcript.clone()) {
             let trash = st.accounts.env.home.join(".hangar").join("trash").join("machine-moves").join(&rec.record.id);
             let provider = rec.origin.provider;
             match tokio::task::spawn_blocking(move || portable::retire(provider, Path::new(&transcript), &trash)).await {
@@ -230,14 +232,18 @@ impl ServerSource {
 
 impl ServerSource {
     /// Parada aqui e não reaberta: a linha caída com Reabrir, como a que o systemd derruba. Sem terminal, o
-    /// sidecar ficou e o próximo envio a sobe.
+    /// sidecar ficou e o próximo envio a sobe; o do OpenCode sai na parada.
     fn fallen(&self, rec: &Outgoing) {
         let Some(parked) = rec.parked.as_ref() else { return };
         let spec = &parked.spec;
-        if spec.surface != Surface::Terminal { return; }
+        if spec.surface != Surface::Terminal && spec.provider != crate::session_open::AgentProvider::OpenCode { return; }
         let fallen = crate::session_open::fallen::Fallen { key: spec.key.clone(), provider: spec.provider, conversation: parked.conversation.clone(),
             permission_mode: spec.permission_mode.map(|m| m.name().to_owned()), cwd: Some(spec.cwd.clone()), died_at: now(),
             cause: "machine_move".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: parked.transcript.clone(), guest: None };
+        // O Reabrir lê o registro, e modo e modelo trocados na conversa do OpenCode só estavam no arquivo que saiu na parada.
+        if let Err(error) = crate::session_open::record::write(&self.home(), spec) {
+            tracing::warn!(session = %rec.record.session, kind = ?error.kind(), "o registro da sessão parada não foi atualizado");
+        }
         if !crate::session_open::fallen::remember_provider_switch(&self.home(), &rec.record.session, fallen) {
             tracing::warn!(session = %rec.record.session, "a sessão que não voltou depois da mudança não virou linha caída");
         }
@@ -310,6 +316,8 @@ impl Source for ServerSource {
         let name = rec.record.session.clone();
         let view = handoff_view(rec, rec.record.phase);
         let done = rec.record.phase.is_final();
+        // Antes da linha segurada, que não existe mais depois de o servidor reiniciar.
+        if rec.record.phase == Failed { self.fallen(rec); }
         let generation = match self.runtime.move_hold(&name, &rec.record.id) {
             Some(generation) => generation,
             // Depois da subida a linha segurada não existe mais: volta para a tela mostrar a fase e a fila esperar.
@@ -320,7 +328,6 @@ impl Source for ServerSource {
             None => return,
         };
         self.runtime.handoff_update(&name, generation, view);
-        if rec.record.phase == Failed { self.fallen(rec); }
         if done {
             let code = rec.record.error.as_ref().map(|e| e.code.clone());
             match (rec.record.phase, code) {

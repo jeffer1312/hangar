@@ -47,7 +47,7 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
       const accepted = 'pending' in result && result.pending ? !!result.handoff
         : result.ok && result.conta === account.credential && result.provider === pending.agent && !!result.transfer_id;
       if (!accepted) throw new Error(m.native_invalid_response());
-      toast.ok(result.ok ? m.mobile_session_account_success({ conta: account.label }) : m.handoff_waiting_agent({ agent: providerName(pending.agent as Provider) }));
+      toast.ok(result.ok ? pending.agent === 'opencode' ? m.mobile_session_switch_agent_success({ agent: account.label }) : m.mobile_session_account_success({ conta: account.label }) : m.handoff_waiting_agent({ agent: providerName(pending.agent as Provider) }));
       if (latestScope.current !== askedScope || attempt.current !== mine) return;
       setPending(null);
       onDone();

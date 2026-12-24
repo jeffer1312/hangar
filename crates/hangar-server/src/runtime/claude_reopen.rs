@@ -58,6 +58,8 @@ enum Life {
     Antigravity { transcript:PathBuf, meta:Option<Value>, root:i64 },
     Codex { rollout:PathBuf, meta:Value, codex_home:PathBuf, headless:bool, root:i64, pids:Vec<i64> },
     Kimi { transcript:PathBuf, root:i64 },
+    /// Conversa no serviço do OpenCode, sem processo próprio; `meta` é o sidecar.
+    OpenCode { transcript:PathBuf, meta:Value },
 }
 
 /// A sessão Claude como está: o spec dela (gravado ⊕ observado), a conversa, a chave, a geração da fila
@@ -773,8 +775,8 @@ impl RuntimeRegistry {
         Some(self.claude_current(name,BusyCheck::Skip,false).await.map(|current|current.spec))
     }
 
-    /// Spec da sessão `name` para qualquer um dos 4 harnesses suportados na transferência
-    /// (`Claude`, `Antigravity`, `Codex`, `Kimi`), sem exigir que esteja ociosa.
+    /// Spec da sessão `name` para qualquer um dos harnesses suportados na transferência
+    /// (`Claude`, `Antigravity`, `Codex`, `Kimi`, `OpenCode`), sem exigir que esteja ociosa.
     pub async fn session_spec_for_transfer(&self, name: &str) -> Option<Result<SessionSpec, RuntimeError>> {
         if let Some(claude) = self.claude_spec(name).await {
             return Some(claude);
@@ -783,7 +785,7 @@ impl RuntimeRegistry {
         if let Some(open) = self.writable(name).await {
             let key = open.key.clone();
             let provider = open.provider.clone();
-            if !matches!(provider.as_str(), "antigravity" | "codex" | "kimi") {
+            if !matches!(provider.as_str(), "antigravity" | "codex" | "kimi" | "opencode") {
                 return None;
             }
             let home = env.home.clone();
@@ -1273,7 +1275,7 @@ impl RuntimeRegistry {
         let (transcript, terminal_life) = match &current.life {
             Life::Terminal { target } => (PathBuf::from(&target.transcript), Some(format!("t:{}", target.binding.created))),
             Life::Headless { .. } => (super::claude_launch::transcript(&self.codex_environment(), &current.spec, &current.sid), None),
-            Life::Bare { .. } | Life::Antigravity { .. } | Life::Codex { .. } | Life::Kimi { .. } => return Err(changed()),
+            Life::Bare { .. } | Life::Antigravity { .. } | Life::Codex { .. } | Life::Kimi { .. } | Life::OpenCode { .. } => return Err(changed()),
         };
         if source.lifecycle_id != format!("k:{}", current.spec.key) && terminal_life.as_deref() != Some(source.lifecycle_id.as_str()) {
             return Err(changed());
@@ -1497,6 +1499,11 @@ impl RuntimeRegistry {
                 let lives = if *root > 0 { tree(*root).map_err(before)? } else { Vec::new() };
                 self.stop_other_for_switch(name).await.map_err(Stop::Alive)?;
                 stop_tree(lives).await.map_err(Stop::Alive)?;
+            },
+            Life::OpenCode { .. } => {
+                // Sem a confirmação do serviço o turno seguiria rodando sem dono: até aqui nada fechou.
+                super::opencode_link::interrupt_all(&self.opencode_hub(), &current.sid).await.map_err(before)?;
+                self.leave_opencode(name, &key).await.map_err(Stop::Alive)?;
             },
             Life::Codex { meta, headless, root, pids, .. } => {
                 let shared_pool = *headless && meta.get("cano").is_some_and(super::codex_pool::is_shared_cano);
