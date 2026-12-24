@@ -1,0 +1,47 @@
+import { useEffect, useRef, useState } from 'react';
+import { effortLevels, handoffAccount, providerName, transferConversation, type AgentAccount, type PickerRow, type Provider, type Server } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import type { AccountSession } from '../../chat/sessionAccountOptions';
+import { toast } from '../../ui/Toast';
+import { semEsforco } from './pills';
+
+/** Levar a conversa para um modelo de outro agente: a escolha espera a confirmação, e o servidor troca quando o turno acaba. */
+export function useModelHandoff({ server, session, accounts, onDone }: {
+  server: Server | null; session: AccountSession | null; accounts: readonly AgentAccount[]; onDone: () => void;
+}) {
+  const [pending, setPending] = useState<PickerRow | null>(null);
+  const [effort, setEffort] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const source = JSON.stringify([server?.id, server?.baseUrl, server?.token, session?.name, session?.lifecycle_id, session?.jsonl]);
+  const latest = useRef(source);
+  latest.current = source;
+  // Outra conversa no lugar: a escolha e o erro eram da anterior.
+  useEffect(() => { setPending(null); setError(null); setBusy(false); }, [source]);
+
+  const account = pending ? handoffAccount(accounts, pending.agent, pending.id) : null;
+  const model = pending && account?.models.find((it) => it.id === pending.id);
+  const levels = !pending || !model || (pending.agent === 'claude' && semEsforco(model.id)) ? []
+    : effortLevels(pending.agent, [{ id: model.id, efforts: model.efforts }], model.id);
+
+  const choose = (row: PickerRow | null) => { if (busy) return; setPending(row); setEffort(''); setError(null); };
+  const start = async () => {
+    if (busy || !pending || !account?.credential || !server || !session?.lifecycle_id) return;
+    const asked = source;
+    setBusy(true); setError(null);
+    try {
+      const result = await transferConversation(session.name, { credential_id: account.credential, source_life: session.lifecycle_id,
+        source_jsonl: session.jsonl ?? '', model: pending.id, effort: effort || null, when_idle: true }, server);
+      if (!result.ok && !result.pending) throw new Error(m.native_invalid_response());
+      toast.ok(result.ok ? m.mobile_session_account_success({ conta: account.label }) : m.handoff_waiting_agent({ agent: providerName(pending.agent as Provider) }));
+      if (latest.current !== asked) return;
+      setPending(null);
+      onDone();
+    } catch (e) {
+      if (latest.current === asked) setError(e instanceof Error ? e.message : m.native_invalid_response());
+    } finally {
+      if (latest.current === asked) setBusy(false);
+    }
+  };
+  return { pending, account, levels, effort, setEffort, busy, error, choose, start };
+}

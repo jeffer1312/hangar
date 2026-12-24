@@ -209,6 +209,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
 - **Folha de escolha no Expo é `auto` sem `scrollable`, com `SheetScroll` para lista longa, e nunca abre outra folha por cima.**
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
+- **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
+  provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
+  com rodapé fixo tem altura calculada (`pickerHeight`), nunca `scrollable`.
+  [Motivo](#seletor-de-modelos-do-celular-igual-ao-do-computador-24122026).
 - **Folha do Expo fecha com `open={false}` e só desmonta no `onDismiss`.** `{open && <Sheet open>}` deixa no iPhone uma foto parada
   dela por cima da tela. [Motivo](#folha-do-app-só-desmonta-depois-de-sair-22122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
@@ -2654,3 +2658,21 @@ Decisão:
   daquela tela aparece como "Você" enquanto ela está aberta; as outras, como "Mensagem".
 - **Sem prova ainda.** Em aparelho: o arrasto, a folha do iPhone com a lista e o detalhe montados juntos e o TalkBack.
 - **Pendente:** o nativo segue com o desenho anterior.
+
+## Seletor de modelos do celular igual ao do computador (24/12/2026)
+
+- **Caso.** A conversa nova e a aberta tinham telas diferentes, e as duas piores que a do computador: três modelos "em destaque" e
+  um toque a mais para ver o resto, o raciocínio em outra página, modelos repetidos com o id cru do lado e um "Concluir" que não
+  concluía nada. Na aberta, o rodapé passava por cima de "Trocar a conta" e "Provedores do Claude".
+- **Causa do rodapé.** Com `scrollable`, a true-sheet 3.11 no iOS estica a primeira rolagem que acha até o fim da folha
+  (`updateScrollViewHeight`), sem contar o que vem depois dela. Sem `scrollable`, com detent `auto` e altura calculada, a rolagem
+  fica entre o cabeçalho e o rodapé.
+- **Uma peça.** O dono escolheu, entre duas propostas, a barra de agentes ao lado, como no computador. A lista, os favoritos e a
+  busca moram no core (`modelPicker.ts`); o rodapé é de quem abre: raciocínio na aberta, e mais velocidade, padrão e "Mais opções"
+  na nova.
+- **Outro agente na conversa aberta.** O toque só marca; quem leva é o botão do pé, para a conta com menos uso entre as que têm o
+  modelo, e o servidor espera o turno acabar. A escolha manual da conta continua em "Trocar a conta", na aba Sessão.
+- **Favoritos.** A chave guardada é a de antes, `models.favorites.opencode`, para não perder os já marcados; os dos outros agentes
+  entram nela com o agente na frente.
+- **No aceite de par** a tela já é uma folha, então o mesmo conteúdo abre preso à pílula.
+- **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto e o TalkBack.

@@ -20,8 +20,8 @@ import { useSessions } from '../../stores/sessions';
 import { listedRows } from '../bench/listedSessions';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { AccountGlyph } from '../sessions/SessionPlate';
-import type { AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
-import { SessionSettingsControl } from '../../chat/SessionSettings';
+import type { AgentAccount, AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, PickerRow, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
+import { SessionSettingsControl, type FastView } from '../../chat/SessionSettings';
 import { permissionLabel } from '../pills/permissionLabel';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { antigravityAccountLabel } from '../accounts/antigravity';
@@ -31,6 +31,7 @@ import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
 import { semEsforco } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
 import { OpenCodeModelList } from '../pills/OpenCodeModelList';
+import { useAgentModels } from '../../stores/agentModels';
 import { useServers } from '../../stores/servers';
 import { readProject, rememberProject } from '../../stores/createPreferences';
 import { autoSessionName, NO_PROJECT_CWD, type NewConversationInput } from '../../stores/newConversation';
@@ -40,7 +41,8 @@ import { isDemoUrl } from '../../net/demo';
 import { recentCwds, recentProjects, recentWorktreeCwds, samePath } from './folderGroups';
 import { loadErrorText } from './loadError';
 import { useCanceledLoadRetry } from './useCanceledLoadRetry';
-import { ProviderLogoTabs, ProviderTrack } from './ProviderChoice';
+import { ProviderTrack } from './ProviderChoice';
+import { CreateModelPanel } from './CreateModelPanel';
 import { DefaultChecks, useDefaultChecks } from './DefaultChecks';
 import { BranchPicker } from './BranchPicker';
 import { CodexContextControl, useCodexContextControl } from './CodexContextControl';
@@ -63,6 +65,8 @@ type CreateLayout = 'conversation' | 'form' | 'pair';
 export type PairOpenBody = Omit<NewConversationInput['body'], 'cwd'> & { cwd?: string };
 // Em cima só o vão até a pílula da máquina: mais que isso roubaria o toque dela.
 const LINK_SLOP = { top: 4, bottom: 12, left: 12, right: 12 };
+
+const NO_AGENTS: AgentAccount[] = [];
 
 function valorModelo(mm: ModelOption): string {
   return mm.provider ? `${mm.provider}/${mm.id}` : mm.id;
@@ -327,6 +331,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const defaultsReady = loadedDefaultsKey === defaultsKey;
   const previousDefaults = useRef<{ key: string; engine: string | null } | null>(null);
   const choiceTouched = useRef(false);
+  // O modelo pedido veio de outro agente: a troca de escopo não pode apagá-lo.
+  const pickedElsewhere = useRef(false);
   const permissionTouched = useRef(false);
   const [listaReduzida, setListaReduzida] = useState(false);
   const [erroModelos, setErroModelos] = useState('');
@@ -601,7 +607,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     let alive = true;
     const previous = previousDefaults.current;
     previousDefaults.current = { key: defaultsKey, engine: catalogEngine };
-    if (previous && previous.key !== defaultsKey && (previous.engine || catalogEngine)) {
+    const elsewhere = pickedElsewhere.current;
+    pickedElsewhere.current = false;
+    if (!elsewhere && previous && previous.key !== defaultsKey && (previous.engine || catalogEngine)) {
       desired.current = { model: '', effort: '' };
       choiceTouched.current = false;
     }
@@ -1562,33 +1570,37 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
 
   const openCodeModels = useMemo(() => provider !== 'opencode' ? [] : [{ id: '', label: m.criar_padrao(), selected: !modelo },
     ...modelos.map((md) => openCodeModelRow(md, md.id === modelo))], [provider, modelos, modelo]);
+  const otherAgents = useAgentModels(active, settingsOpen);
+  const defaultModelName = displayModel && displayModel.id !== 'default' ? displayModel.name ?? displayModel.id : '';
+  const pickerRows = useMemo((): PickerRow[] => retomavel ? [] : [
+    { agent: provider, id: '', label: m.criar_padrao(), hint: !modelo && defaultModelName ? m.mobile_picker_default_now({ model: defaultModelName }) : undefined, selected: !modelo },
+    ...modelos.filter((md) => md.id !== 'default').map((md) => ({ agent: provider, id: valorModelo(md), label: md.name || md.id, group: md.provider_name || md.provider || (provider === 'opencode' ? md.id.split('/')[0] : undefined),
+      free: md.free, hint: md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : undefined), selected: valorModelo(md) === modelo })),
+  ], [retomavel, provider, modelos, modelo, defaultModelName]);
+  const pickModel = (row: PickerRow) => {
+    if (row.agent === provider) { chooseModel(row.id); return; }
+    // Modelo de outro agente, dos favoritos ou da busca: troca o agente, e a lista nova traz o modelo marcado.
+    chooseProvider(row.agent as Provider);
+    // O provedor escolhido no Claude não tem o catálogo da conta, de onde este modelo veio.
+    if (row.agent === 'claude') setEngine('');
+    choiceTouched.current = true;
+    pickedElsewhere.current = true;
+    desired.current = { model: row.id, effort: '' };
+  };
+  const settingsEffort = { value: esforco, hidden: !!retomavel || provider === 'antigravity' || provider === 'kimi' || modelsLoading,
+    items: niveisEsforco.length ? [{ id: '', label: m.criar_padrao(), selected: !esforco }, ...niveisEsforco.map((lv) => ({ label: lv, selected: lv === esforco }))] : [],
+    select: async (value: string) => chooseEffort(value) };
+  const settingsFast: FastView = { hidden: !!retomavel || !fastVisible, tier: speed, available: fastAvailable, ultrafast: ultrafastAvailable, choose: chooseSpeed };
   // Agente e modelo, esforço e o resto do menu da conversa nova, também no aceite de par.
   const providerChip = (
-    <SessionSettingsControl leading={retomavel ? undefined : <ProviderGlyph provider={provider} size={16} inline />} open={settingsOpen} onOpen={() => setSettingsOpen(true)} onClose={() => setSettingsOpen(false)}
-      header={<View style={styles.menuHeader}>
-        <ProviderLogoTabs value={provider} onChange={chooseProvider} probe={providerProbe} disabled={creating} />
-        {engineField ? <View style={styles.menuEngine}>{engineField}</View> : null}
-      </View>}
-      model={{ display: chipLabel, loading: modelsLoading, notice: erroModelos,
-        items: retomavel ? [] : provider === 'opencode' ? openCodeModels : [{ id: '', label: m.criar_padrao(), selected: !modelo },
-          // A dica do PC: o id quando o nome é outro, o provedor e a janela.
-          ...modelos.filter((md) => md.id !== 'default').map((md) => ({ id: valorModelo(md), label: md.name ?? md.id,
-            hint: [md.name && md.name !== md.id ? md.id : '', md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')]
-              .filter(Boolean).join(' · '), selected: valorModelo(md) === modelo }))],
-        select: async (it) => chooseModel(it.id ?? '') }}
-      effort={{ value: esforco, hidden: !!retomavel || !niveisEsforco.length,
-        items: [{ id: '', label: m.criar_padrao(), selected: !esforco }, ...niveisEsforco.map((lv) => ({ label: lv, selected: lv === esforco }))],
-        select: async (value) => chooseEffort(value) }}
-      fast={{ hidden: !!retomavel || !fastVisible, tier: speed, available: fastAvailable, ultrafast: ultrafastAvailable,
-        choose: chooseSpeed }}>
-      {defaultChecksShown ? <DefaultChecks control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady}
-        disabled={creating} /> : null}
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: extrasOpen }}
-        onPress={() => setExtrasOpen((value) => !value)} style={styles.more}>
-        <Text style={styles.hint}>{m.criar_mais_opcoes()}</Text>
-      </Pressable>
-      {extrasOpen ? <View style={styles.extras}>{options}</View> : null}
-    </SessionSettingsControl>
+    <SessionSettingsControl leading={retomavel ? undefined : <ProviderGlyph provider={provider} size={16} inline />} onOpen={() => setSettingsOpen(true)}
+      model={{ display: chipLabel }} effort={settingsEffort} fast={settingsFast}
+      panel={(anchor) => <CreateModelPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} anchor={layout === 'pair' ? anchor : undefined}
+        provider={provider} onProvider={chooseProvider} probe={providerProbe} disabled={creating}
+        rows={pickerRows} accounts={otherAgents?.data?.agents ?? NO_AGENTS} onPick={pickModel} loading={modelsLoading} error={erroModelos}
+        modelLabel={modelLabel} effort={settingsEffort} fast={settingsFast} engine={engineField}
+        defaults={defaultChecksShown ? <DefaultChecks control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady} disabled={creating} /> : null}
+        extras={options} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />
   );
 
   if (layout === 'pair') {
@@ -1857,8 +1869,6 @@ const styles = StyleSheet.create((theme) => ({
   pillAnchor: { flexShrink: 1, minWidth: 0 },
   pickerWrap: { minHeight: 380, flex: 1 },
   more: { minHeight: 36, paddingHorizontal: theme.base.space[2], justifyContent: 'center' },
-  menuHeader: { gap: theme.base.space[2], paddingBottom: theme.base.space[1] },
-  menuEngine: { paddingHorizontal: theme.base.space[1] },
   extras: { gap: theme.base.space[3], padding: theme.base.space[2] },
   input: {
     flex: 1,

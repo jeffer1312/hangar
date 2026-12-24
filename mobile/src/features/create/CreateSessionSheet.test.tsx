@@ -18,6 +18,7 @@ const calls = vi.hoisted(() => ({
   mutate: vi.fn(),
   contextFetch: vi.fn(),
   models: vi.fn(),
+  agentModels: vi.fn(),
   prepare: vi.fn(),
   preparation: vi.fn(),
   create: vi.fn(),
@@ -176,6 +177,7 @@ vi.mock('@hangar/core', async (original) => ({
     ? new Response(JSON.stringify(calls.suggestion ?? { detail: 'sem-conta-legivel' }), { status: calls.suggestion ? 200 : 404 })
     : new Response(JSON.stringify(calls.cotas))),
   getEnginesForServer: calls.engines,
+  getAgentModels: calls.agentModels,
   // Sonda de providers da folha nova: sem ela o teste fazia fetch de verdade para b.local.
   getProvidersForServer: calls.providers,
   getSessionDefaultsForServer: calls.defaults,
@@ -304,8 +306,9 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
     'native_new_chat_machine_menu_title native_new_chat_machine_demo native_new_chat_machine_demo_hint native_new_chat_machine_offline native_new_chat_machine_more ' +
     'native_new_chat_machine_suggested native_placement_rule_offer native_placement_rule_open ' +
     'native_create_copies_1 native_create_copies native_create_use_named native_where_new native_where_existing ' +
-    'composer_session_settings composer_session_settings_hint native_ctl_model_title native_ctl_search native_ctl_no_results ' +
-    'comum_nenhum_modelo native_new_chat_reasoning modelo_sem_niveis native_ctl_loading native_ctl_retry native_ctl_failed ' +
+    'composer_session_settings composer_session_settings_hint native_ctl_model_title native_ctl_no_results ' +
+    'model_picker_search native_picker_favorites native_picker_favorite native_picker_unfavorite native_picker_no_favorites native_picker_no_reasoning ' +
+    'comum_nenhum_modelo native_new_chat_reasoning native_ctl_loading native_ctl_retry native_ctl_failed ' +
     'native_ctl_fast native_ctl_fast_on native_ctl_fast_off native_ctl_fast_hint native_ctl_fast_unavailable ' +
     'native_ctl_speed native_ctl_speed_normal native_ctl_speed_ultrafast native_ctl_speed_normal_hint native_ctl_speed_fast_hint ' +
     'native_ctl_speed_ultrafast_hint native_ctl_speed_ultrafast_unavailable cliproxy_bound_account cliproxy_no_bound_account ' +
@@ -326,6 +329,7 @@ import { CreateSessionSheet } from './CreateSessionSheet';
 import { _resetNewConversationForTests } from '../../stores/newConversation';
 import { _resetCarriedForTests } from './NewConversation';
 import { retainDraftAttachment } from '../../chat/draftAttachments';
+import { useAgentModelsStore } from '../../stores/agentModels';
 import { useSessions } from '../../stores/sessions';
 import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
 
@@ -410,6 +414,8 @@ describe('CreateSessionSheet Codex', () => {
     calls.config.mockReset().mockResolvedValue({ campos: { headless_default: { valor: true, definido: true, origem: 'app' } }, somente_leitura: {} });
     calls.me.mockReset().mockResolvedValue({ role: 'owner', name: null });
     calls.models.mockReset().mockResolvedValue({ models: [], reduced: false });
+    calls.agentModels.mockReset().mockResolvedValue(null);
+    useAgentModelsStore.setState({ byServer: {} });
     calls.prepare.mockReset().mockResolvedValue({ status: 'ready', trust_pending: false, issues: [] });
     calls.preparation.mockReset();
     calls.create.mockReset().mockResolvedValue({ name: 'nova', state: 'idle' });
@@ -451,27 +457,35 @@ describe('CreateSessionSheet Codex', () => {
     for (const panel of container.querySelectorAll<HTMLElement>('[data-testid="folder-panel"][data-open="true"]')) {
       await act(async () => button(panel, 'close-panel')!.click());
     }
+    if (picker(container)) await closePanel(container, 'composer_session_settings');
     if (calls.dismiss) await flushDismiss();
     await act(async () => type(container, text));
     await act(async () => button(container, 'nova_conversa_enviar')!.click());
     for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
   }
 
+  const picker = (container: HTMLElement) => container.querySelector<HTMLElement>('[testid="model-picker"]');
+
+  // A primeira página do seletor; "Mais opções" é a segunda, com o voltar.
   async function openSettings(container: HTMLElement) {
-    if (!container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]')) {
-      await act(async () => button(container, 'composer_session_settings')!.click());
-    }
+    if (!picker(container)) await act(async () => button(container, 'composer_session_settings')!.click());
+    const back = button(picker(container)!, 'comum_voltar');
+    if (back) await act(async () => back.click());
   }
 
   async function closePanel(container: HTMLElement, label?: string) {
+    if (label === 'composer_session_settings') {
+      await act(async () => button(picker(container)!, 'native_close')!.click());
+      return;
+    }
     const panel = label ? container.querySelector(`[data-testid="folder-panel"][aria-label="${label}"]`) : container;
     await act(async () => button(panel as HTMLElement, 'close-panel')!.click());
   }
 
   async function openOptions(container: HTMLElement) {
-    await openSettings(container);
-    const more = button(container, 'criar_mais_opcoes')!;
-    if (more.getAttribute('aria-expanded') !== 'true') await act(async () => more.click());
+    if (!picker(container)) await openSettings(container);
+    const more = button(picker(container)!, 'criar_mais_opcoes');
+    if (more) await act(async () => more.click());
   }
 
   async function openFolder(container: HTMLElement) {
@@ -931,7 +945,7 @@ describe('CreateSessionSheet Codex', () => {
     });
     const { container, root } = await renderSheet(false, false);
     try {
-      await openOptions(container);
+      await openSettings(container);
       await act(async () => button(container, 'criar_claude_sua_conta')!.click());
       await act(async () => button(container, 'Proxy')!.click());
       await act(async () => button(container, 'Pi')!.click());
@@ -1709,7 +1723,7 @@ describe('CreateSessionSheet Codex', () => {
       const write = calls.contextFetch.mock.calls.find((call) => call[1]?.method === 'POST')!;
       expect(write[0]).toBe('https://b.local/api/harness/codex/opcoes');
       expect(write[1].body).toBe('{"contexto_estendido":false}');
-      if (closing === 'recolher') await act(async () => button(container, 'criar_mais_opcoes')!.click());
+      if (closing === 'recolher') await act(async () => button(container, 'comum_voltar')!.click());
       else await closePanel(container, 'composer_session_settings');
       expect((write[1].signal as AbortSignal).aborted).toBe(false);
       await act(async () => type(container, 'mensagem aguardando contexto'));
@@ -1844,18 +1858,19 @@ describe('CreateSessionSheet Codex', () => {
     root.unmount();
   });
 
-  it('Mais opções expande no mesmo painel ancorado, sem trocar o modal do modelo', async () => {
+  it('Mais opções abre como página do mesmo seletor e volta para a lista', async () => {
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
-    const panel = container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]');
+    const panel = picker(container);
+    expect(container.querySelector('[data-testid="folder-panel"]')).toBeNull();
     await act(async () => button(container, 'criar_mais_opcoes')!.click());
-    expect(container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]')).toBe(panel);
-    expect(container.querySelectorAll('[data-testid="folder-panel"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="options-sheet"]')).toBeNull();
+    expect(picker(container)).toBe(panel);
+    expect(container.querySelector('textarea[aria-label="model_picker_search"]')).toBeNull();
     expect(container.querySelector('textarea[aria-label="comum_nome"]')).not.toBeNull();
-    await act(async () => button(container, 'criar_mais_opcoes')!.click());
+    await act(async () => button(container, 'comum_voltar')!.click());
     expect(container.querySelector('textarea[aria-label="comum_nome"]')).toBeNull();
-    expect(container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]')).toBe(panel);
+    expect(container.querySelector('textarea[aria-label="model_picker_search"]')).not.toBeNull();
+    expect(picker(container)).toBe(panel);
     expect(calls.create).not.toHaveBeenCalled();
     expect(calls.mutate).not.toHaveBeenCalled();
     root.unmount();
@@ -1868,7 +1883,7 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
     await act(async () => button(container, 'criar_mais_opcoes')!.click());
-    expect(container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]')).not.toBeNull();
+    expect(picker(container)).not.toBeNull();
     await act(async () => {
       const field = container.querySelector('textarea[aria-label="comum_nome"]') as HTMLTextAreaElement;
       field.value = 'conversa-local';
@@ -1935,23 +1950,44 @@ describe('CreateSessionSheet Codex', () => {
     root.unmount();
   });
 
-  it('menu de modelo mostra os agentes como abas de logo e a aba escolhe o agente', async () => {
+  it('seletor mostra os agentes ao lado e a aba escolhe o agente', async () => {
     calls.providers.mockResolvedValue({ claude: { disponivel: true, default: true }, omp: { disponivel: false, motivo: 'nao_encontrado' } });
     const { container, root } = await renderSheet(false, false);
     try {
       await openSettings(container);
-      const tabs = container.querySelector('[role="radiogroup"][aria-label="native_create_provider_aria"]')!;
-      expect([...tabs.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')))
-        .toEqual(['Claude', 'Codex', 'Pi', 'Kimi', 'OMP', 'Antigravity', 'OpenCode']);
-      expect(button(tabs as HTMLElement, 'Claude')!.getAttribute('aria-checked')).toBe('true');
-      expect(button(tabs as HTMLElement, 'OMP')!.disabled).toBe(true);
+      const agents = ['native_picker_favorites', 'Claude', 'Codex', 'Pi', 'Kimi', 'OMP', 'Antigravity', 'OpenCode'];
+      expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? '').filter((label) => agents.includes(label))).toEqual(agents);
+      expect(button(container, 'OMP')!.disabled).toBe(true);
       expect(container.textContent).toContain('native_create_provider_missing:OMP');
       // Busca sempre à vista, mesmo com poucos modelos.
-      expect(container.querySelector('[aria-label="native_ctl_search"]')).not.toBeNull();
-      await act(async () => button(tabs as HTMLElement, 'Pi')!.click());
-      expect(button(container, 'Pi')!.getAttribute('aria-checked')).toBe('true');
+      expect(container.querySelector('[aria-label="model_picker_search"]')).not.toBeNull();
+      await act(async () => button(container, 'Pi')!.click());
       await send(container);
       expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ provider: 'pi' }));
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('modelo de outro agente achado na busca troca o agente e vai no pedido', async () => {
+    calls.providers.mockResolvedValue({ claude: { disponivel: true, default: true }, codex: { disponivel: true } });
+    calls.models.mockImplementation(async (_server, provider) => provider === 'codex'
+      ? { kind: 'codex', reduced: false, models: [{ id: 'sol', name: 'Sol', efforts: ['low', 'high'] }] }
+      : { kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }] });
+    calls.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'codex', account: 'work', label: 'Work', credential: 'codex:work', models: [{ id: 'sol', name: 'Sol' }] },
+    ] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      expect(button(container, 'Sol, Codex')).toBeUndefined();
+      await act(async () => {
+        const field = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="model_picker_search"]')!;
+        field.value = 'sol';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => button(container, 'Sol, Codex')!.click());
+      await settle();
+      await send(container);
+      expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ provider: 'codex', model: 'sol' }));
     } finally { await act(async () => root.unmount()); }
   });
 
@@ -1971,10 +2007,10 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     try {
       await openSettings(container);
-      expect(button(container, 'criar_mais_opcoes')!.getAttribute('aria-expanded')).not.toBe('true');
-      expect(button(container, 'criar_claude_sua_conta')).toBeDefined();
-      await act(async () => button(container, 'criar_mais_opcoes')!.click());
       expect([...container.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === 'criar_claude_sua_conta')).toHaveLength(1);
+      await openOptions(container);
+      expect(button(container, 'criar_claude_sua_conta')).toBeUndefined();
+      await openSettings(container);
       await act(async () => button(container, 'Codex')!.click());
       expect(button(container, 'criar_claude_sua_conta')).toBeUndefined();
     } finally { await act(async () => root.unmount()); }
@@ -2087,7 +2123,7 @@ describe('CreateSessionSheet Codex', () => {
     calls.engines.mockResolvedValue({ motores: { local: { label: 'Motor local', model: 'sol' } } });
     calls.models.mockResolvedValue({ kind, reduced: false, supports_fast: global, models: [{ id: 'sol', name: 'Sol', supports_fast: model }] });
     const { container, root } = await renderSheet(false, false);
-    await openOptions(container);
+    await openSettings(container);
     await act(async () => button(container, 'criar_claude_sua_conta')!.click());
     await act(async () => button(container, 'Motor local')!.click());
     await closePanel(container, 'composer_session_settings');
@@ -2136,7 +2172,7 @@ describe('CreateSessionSheet Codex', () => {
     calls.models.mockResolvedValue({ kind: 'engine', reduced: false, supports_fast: true, supports_ultrafast: ultrafast,
       models: [{ id: 'sol', name: 'Sol', supports_fast: true, supports_ultrafast: ultrafast }] });
     const { container, root } = await renderSheet(false, false);
-    await openOptions(container);
+    await openSettings(container);
     await act(async () => button(container, 'criar_claude_sua_conta')!.click());
     await act(async () => button(container, 'Motor local')!.click());
     await closePanel(container, 'composer_session_settings');
@@ -2162,7 +2198,7 @@ describe('CreateSessionSheet Codex', () => {
     } } });
     calls.models.mockResolvedValue({ kind: 'engine', reduced: false, models: [{ id: 'sol', name: 'Sol' }] });
     const { container, root } = await renderSheet(false, false);
-    await openOptions(container);
+    await openSettings(container);
     await act(async () => button(container, 'criar_claude_sua_conta')!.click());
     await act(async () => button(container, 'Motor local')!.click());
     expect(container.textContent).toContain('credential-unread');

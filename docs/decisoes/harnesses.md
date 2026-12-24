@@ -1765,7 +1765,7 @@ cobre as duas. Compactação concluída zera o medidor até a resposta seguinte.
 
 - **O anel "Conta" fica sem dado** fora do OpenCode Go e do Console: `/api/experimental/usage/limits` só responde por eles.
 - **Lista de modelos por provedor, com favoritos.** Um OpenCode com dois ou três provedores passa de cem modelos, e o mesmo
-  modelo pode vir de dois. Os favoritos são de cada aparelho (`favorite-models.json` no computador, `openCodeFavorites` no
+  modelo pode vir de dois. Os favoritos são de cada aparelho (`favorite-models.json` no computador, `modelFavorites` no
   celular), por decisão do dono. Na busca, o grupo Favoritos sai para não repetir o modelo.
 
 ## Hooks da memória do Codex no PowerShell (23/12/2026)
