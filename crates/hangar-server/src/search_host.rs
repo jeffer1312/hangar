@@ -127,6 +127,23 @@ fn cli(st: &AppState) -> crate::claude_p::Cli {
 mod tests {
     use super::*;
 
+    /// A busca do convidado confia nesta resposta: ela sai do cadastro ligado à memória do dono.
+    #[test]
+    fn login_guest_hides_the_conversation_that_received_the_owner_memory() {
+        let temp = tempfile::tempdir().unwrap();
+        let hangar = temp.path().join(".hangar");
+        let store = Arc::new(store::Store::new(temp.path().join("guests.json")));
+        store.bind_memory(hangar.clone());
+        let guest = LoginGuest { store, guest: store::Guest { id: "ana".into(), name: "ana".into(), root: temp.path().into(),
+            sees_owner: false, owner_sees: false, asks_approval: false } };
+        let sid = "00000000-0000-4000-8000-000000000003";
+        assert!(!guest.private_conversation(sid));
+        hangar_memory::settings::set(&hangar, true).unwrap();
+        hangar_memory::privacy::disclose(&hangar, hangar_memory::privacy::Identity { name: "chat", life: "k:one", key: None, sid: Some(sid) }).unwrap();
+        assert!(guest.private_conversation(sid));
+        assert!(!guest.private_conversation("00000000-0000-4000-8000-000000000004"));
+    }
+
     #[tokio::test]
     async fn bridge_failure_reaches_the_diary_once() {
         // Sem a ponte as cotas não são lidas e tudo vai para a conta padrão: isso não pode ser calado.
