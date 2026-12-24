@@ -506,6 +506,26 @@ mod tests {
         assert_eq!((top.item_ix, top.offset_in_item), (4, px(12.)));
     }
 
+    /// A conversa guarda no fim o espaço da pílula de coordenação: rolar até o máximo deixa a última linha acima dele.
+    #[gpui::test]
+    fn scrolling_to_the_maximum_clears_the_space_kept_at_the_end(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::{div, list, point, prelude::*, px, size, ListAlignment, ListState};
+        let cx = cx.add_empty_window();
+        let state = ListState::new(5, ListAlignment::Bottom, px(300.));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            let state = state.clone();
+            cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), move |_, _| {
+                list(state, |_, _, _| div().h(px(40.)).w_full().into_any_element()).size_full().pb(px(46.))
+            });
+        };
+        draw(cx);
+        state.scroll_to_end();
+        let content = -state.scroll_px_offset_for_scrollbar().y;
+        state.scroll_by(state.max_offset_for_scrollbar().y - content);
+        draw(cx);
+        assert_eq!(state.bounds_for_item(4).map(|row| row.bottom()), Some(px(54.)));
+    }
+
     #[test]
     fn wheel_down_at_the_bottom_leaves_nothing_pending() {
         assert_eq!(super::wheel_step(780., super::FRAME_MS, 0.), (0., 0.));
