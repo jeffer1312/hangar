@@ -10,6 +10,9 @@ export interface PillMenuItem {
   id?: string;
   hint?: string;
   selected?: boolean;
+  /** OpenCode: o provedor do modelo, que vira o grupo dele na lista, e se é de graça. */
+  provider?: string;
+  free?: boolean;
   /** Motivo de não poder escolher (modo só da criação); a linha aparece apagada e sem toque. */
   unavailable?: string;
 }

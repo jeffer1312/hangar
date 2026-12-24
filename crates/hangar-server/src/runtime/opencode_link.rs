@@ -5,7 +5,7 @@ use super::cano::{IoEvent,IoTasks,UI_CAPACITY,WireFrame};
 use super::protocol::*;
 use hangar_opencode::client::{CallError,Client};
 use hangar_opencode::events::{Hub,Signal};
-use hangar_opencode::mirror::Mirror;
+use hangar_opencode::mirror::{Mirror,model_id};
 use serde_json::{Value,json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,7 +34,9 @@ pub struct Setup {
 
 pub struct OpenCodeConnection { hub:Arc<Hub>, setup:Setup }
 
-struct Link { hub:Arc<Hub>, setup:Setup, client:Mutex<Option<Client>>, asked:AtomicBool, again:AtomicBool, retry:Notify }
+struct Link { hub:Arc<Hub>, setup:Setup, client:Mutex<Option<Client>>, asked:AtomicBool, again:AtomicBool, retry:Notify,
+    /// Janela do último modelo medido: o catálogo só é relido quando ele muda.
+    window:Mutex<Option<(String,u64)>> }
 
 enum Trouble { Gone, Mirror(String), Call(CallError) }
 
@@ -64,7 +66,7 @@ impl OpenCodeConnection {
         let (lines,events) = mpsc::channel(capacity);
         let (stop,stopped) = watch::channel(false);
         let asked = AtomicBool::new(self.setup.start);
-        let link = Arc::new(Link { hub:self.hub,setup:self.setup,client:Mutex::default(),asked,again:AtomicBool::new(false),retry:Notify::new() });
+        let link = Arc::new(Link { hub:self.hub,setup:self.setup,client:Mutex::default(),asked,again:AtomicBool::new(false),retry:Notify::new(),window:Mutex::default() });
         let reader_task = {
             let (link,lines,mut stopped) = (link.clone(),lines.clone(),stopped.clone());
             tokio::spawn(async move { tokio::select! { _ = read(link,lines) => {}, _ = stopped.changed() => {} } })
@@ -127,12 +129,27 @@ impl Link {
         Ok(out)
     }
 
-    /// Rota experimental do OpenCode: sem ela, a sessão só fica sem o medidor de contexto.
-    async fn usage(&self,client:&Client) -> Value {
-        let path = format!("/api/experimental/session/{}/context/usage",self.setup.conversation);
-        let Ok(found) = client.call_within(Duration::from_secs(5),"GET",&path,None).await else { return Value::Null };
-        let window = &found["data"]["window"];
-        if window["measured"].is_number() && window["limit"].as_u64().is_some_and(|limit|limit > 0) { json!({"used":window["measured"],"size":window["limit"]}) } else { Value::Null }
+    /// Contexto em uso e janela do modelo, com a conta da tela do próprio OpenCode. A rota de contexto dele é experimental e
+    /// falta nas versões mais antigas que o Hangar aceita. `Null`: nenhuma resposta ainda.
+    async fn usage(&self,client:&Client) -> Result<Value,CallError> {
+        let found = client.call("GET",&self.path("/message?order=desc&limit=20"),None).await?;
+        Ok(match last_use(&found["data"]) {
+            None=>Value::Null,
+            Some(Use::Compacted)=>json!({"used":0,"size":0}),
+            Some(Use::Answer { model,used })=>json!({"used":used,"size":self.window(client,&model).await?}),
+        })
+    }
+
+    /// Janela do modelo; 0 quando o catálogo não a diz. O item do catálogo traz a chave do provedor: só o limite sai daqui.
+    async fn window(&self,client:&Client,model:&str) -> Result<u64,CallError> {
+        let known = self.window.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some((_,size)) = known.filter(|(id,_)|id == model) { return Ok(size); }
+        let path = format!("/api/model?{}",hangar_opencode::client::directory_query(&self.setup.cwd.to_string_lossy()));
+        let found = client.call("GET",&path,None).await?;
+        let size = found["data"].as_array().into_iter().flatten().find(|one|model_id(one) == model).and_then(|one|one["limit"]["context"].as_u64()).unwrap_or(0);
+        // Sem a janela, a próxima medição pergunta de novo: o serviço recém-aberto lista os provedores aos poucos.
+        if size > 0 { *self.window.lock().unwrap_or_else(PoisonError::into_inner) = Some((model.to_owned(),size)); }
+        Ok(size)
     }
 
     /// Lê da mais nova até a última mensagem que já não muda e acrescenta o que faltar ao espelho.
@@ -180,6 +197,24 @@ impl Link {
     }
 }
 
+#[derive(Debug,PartialEq)]
+enum Use { Answer { model:String, used:u64 }, Compacted }
+
+/// O que a conversa ocupa, da mensagem mais nova para trás: a última resposta com consumo. Compactada depois dela, só a
+/// próxima resposta diz o tamanho novo.
+fn last_use(messages:&Value) -> Option<Use> {
+    messages.as_array()?.iter().find_map(|message|match message["type"].as_str() {
+        Some("compaction") if message["status"] == "completed" => Some(Use::Compacted),
+        Some("assistant") => {
+            let tokens = &message["tokens"];
+            let used = [&tokens["input"],&tokens["output"],&tokens["reasoning"],&tokens["cache"]["read"],&tokens["cache"]["write"]]
+                .into_iter().filter_map(Value::as_f64).sum::<f64>() as u64;
+            (used > 0).then(||Use::Answer { model:model_id(&message["model"]),used })
+        }
+        _ => None,
+    })
+}
+
 /// Eventos que não trazem linha nova ao espelho: o texto entra quando o bloco seguinte começa ou a mensagem fecha.
 fn writes_nothing(kind:&str) -> bool {
     kind.ends_with(".delta") || matches!(kind,"session.usage.updated" | "session.usage.recorded" | "session.text.ended" | "session.reasoning.ended"
@@ -204,11 +239,14 @@ async fn catch_up(link:&Link,client:&Client,mirror:&mut Mirror,behind:&mut Optio
     Some(Instant::now() + wait)
 }
 
-/// O medidor de contexto chega depois: a rota é opcional e não segura a conversa.
+/// O medidor de contexto chega depois: não segura a conversa.
 fn measure(link:&Arc<Link>,client:Client,lines:&mpsc::Sender<IoEvent>) {
     let (link,lines) = (link.clone(),lines.downgrade());
     tokio::spawn(async move {
-        let usage = link.usage(&client).await;
+        let usage = match link.usage(&client).await {
+            Ok(usage)=>usage,
+            Err(error)=>{ tracing::warn!(conversation=%link.setup.conversation,cause=error.cause(),"o contexto da conversa do OpenCode não foi lido"); return; }
+        };
         if usage.is_null() { return; }
         if let Some(lines) = lines.upgrade() { emit(&lines,json!({"type":"opencode_usage","usage":usage})).await; }
     });
@@ -385,4 +423,27 @@ pub async fn interrupt_all(hub:&Hub,conversation:&str) -> Result<(),RuntimeError
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(input:u64) -> Value {
+        json!({"type":"assistant","model":{"providerID":"venice","id":"deepseek"},"tokens":{"input":input,"output":120,"reasoning":35,"cache":{"read":0,"write":0}}})
+    }
+
+    #[test]
+    fn the_context_is_the_whole_of_the_newest_answer_that_used_tokens() {
+        let messages = json!([{"type":"idle"},{"type":"assistant","tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}},{"type":"assistant"},answer(26_327),answer(9)]);
+        assert_eq!(last_use(&messages),Some(Use::Answer { model:"venice/deepseek".into(),used:26_482 }));
+        assert_eq!(last_use(&json!([{"type":"user"}])),None);
+    }
+
+    #[test]
+    fn a_finished_compaction_empties_the_context_until_the_next_answer() {
+        let compaction = |status:&str|json!({"type":"compaction","status":status,"tokens":{"input":900}});
+        assert_eq!(last_use(&json!([compaction("completed"),answer(900)])),Some(Use::Compacted));
+        for status in ["running","failed"] { assert!(matches!(last_use(&json!([compaction(status),answer(900)])),Some(Use::Answer { .. })),"{status}"); }
+    }
 }

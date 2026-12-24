@@ -16,7 +16,7 @@ Abra **Configurações › Contas e provedores**. No computador, as contas ficam
 
 - **Assinaturas**: contas com login no Claude e no Codex.
 - **Provedores para o Claude Code**: outros modelos rodando dentro do Claude Code.
-- **Outros agentes**: chaves do Kimi, do Codex e do Pi.
+- **Outros agentes**: chaves do Codex e do Pi, e os provedores ligados no OpenCode.
 
 Cada conta mostra quanto já foi usado nas últimas 5 horas e na semana, e quando o uso reinicia. Acima
 de 80% a barra muda de cor; acima de 90%, muda de novo.
@@ -25,6 +25,9 @@ de 80% a barra muda de cor; acima de 90%, muda de novo.
 
 - No computador, **Adicionar conta…** cria uma conta nova, e **Adicionar provedor…** liga outro
   modelo ao Claude Code.
+- Para o OpenCode, escolha **Provedor para o OpenCode** em **Adicionar conta…** (no celular,
+  **+ Provedor do OpenCode**) e entre com uma chave ou com a sua assinatura. A lista vem do OpenCode
+  instalado no servidor.
 - **Entrar** numa conta faz o login dela. No computador, numa conta do Claude, você escolhe em qual
   máquina e em qual perfil do navegador autorizar.
 - Quando a conta avisa que o login vai vencer, use **Renovar login** antes do prazo.

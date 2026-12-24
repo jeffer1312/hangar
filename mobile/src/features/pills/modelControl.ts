@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { parseStatusLine, rotuloModelo, getModelOptions, getPiModels, getKimiModels, getCodexModels, getAntigravityModels, getOpenCodeModels, setModelEffort, setEngineModel, setPiModel, setKimiModel, setCodexModel, setAntigravityModel, setOpenCodeModel } from '@hangar/core';
+import { openCodeModelRow, parseStatusLine, rotuloModelo, getModelOptions, getPiModels, getKimiModels, getCodexModels, getAntigravityModels, getOpenCodeModels, setModelEffort, setEngineModel, setPiModel, setKimiModel, setCodexModel, setAntigravityModel, setOpenCodeModel } from '@hangar/core';
 import type { CodexModelsResponse } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useSessions } from '../../stores/sessions';
@@ -97,7 +97,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
       } else if (isOpenCode) {
         const res = await getOpenCodeModels(name, server);
         const active = chosen.model ?? res.current;
-        setItems(res.models.map((mo) => ({ id: mo.id, label: mo.name || mo.id, hint: mo.id, selected: mo.id === active })));
+        setItems(res.models.map((mo) => openCodeModelRow(mo, mo.id === active)));
       } else if (isCodex) {
         const res = await getCodexModels(name, server);
         catalog.current = { kind: 'codex', data: res };

@@ -2603,7 +2603,7 @@ impl Hangar {
         self.connect_reset();
         self.devices = devices::Devices::default();
         self.shared = shared_config::SharedConfig::default();
-        self.controls = std::mem::take(&mut self.controls).after_connection();
+        self.controls = controls::Controls::default();
         self.accounts = accounts::Accounts::default();
         self.resource_catalog = Default::default();
         self.orchestration = orchestration::Orchestration::default();

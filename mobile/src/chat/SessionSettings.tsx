@@ -20,6 +20,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { reportTourAction } from '../features/tour/anchors';
 import { useTourAnchor } from '../features/tour/TourAnchor';
 import { useModelControl } from '../features/pills/modelControl';
+import { OpenCodeModelList } from '../features/pills/OpenCodeModelList';
 import { useEffortControl } from '../features/pills/effortControl';
 import { SPEED_TIERS, speedHint, speedLabel, useServiceTierControl } from '../features/pills/serviceTierControl';
 import { haptic } from '../ui/haptics';
@@ -180,7 +181,11 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
         onBack={detail && (detail !== 'providers' || !providerCatalog) && !providerBusy ? () => setDetail(null) : undefined} onClose={close}
         footer={tab === 'model' && !detail && !effort.hidden ? <SessionSettingsLink label={m.native_new_chat_reasoning()}
           value={effort.value ? effortLabel(effort.value) : '—'} disabled={effort.loading || model.loading} onPress={() => setDetail('effort')} /> : undefined}>
-          {tab === 'model' ? <SessionSettingsContent title={!detail ? m.native_ctl_featured_models() : undefined}>
+          {tab === 'model' && !detail && provider === 'opencode' ? <View style={styles.modelPane}>
+            <Notice text={model.notice} />
+            {model.loading ? <Skeleton rows={3} /> : model.error ? <Failure text={model.error} onRetry={() => void model.load()} />
+              : <OpenCodeModels model={model} style={styles.grow} onSelected={() => {}} />}
+          </View> : tab === 'model' ? <SessionSettingsContent title={!detail ? m.native_ctl_featured_models() : undefined}>
             {detail === 'transfer' ? server && session
               ? <ConversationTransfer
                   server={server}
@@ -244,6 +249,10 @@ function pickModel(model: ModelView, id: string, onSelected: () => void) {
   if (item.selected) onSelected();
   else void model.select(item);
 }
+function OpenCodeModels({ model, style, onSelected }: { model: ModelView; style: { flex?: number; height?: number }; onSelected: () => void }) {
+  const rows = useMemo(() => model.items.map(item => ({ ...item, id: modelItemKey(item) })), [model.items]);
+  return <OpenCodeModelList style={style} items={rows} onPick={id => pickModel(model, id, onSelected)} />;
+}
 type EffortView = Pick<ReturnType<typeof useEffortControl>, 'items' | 'select'> &
   Partial<Pick<ReturnType<typeof useEffortControl>, 'hidden' | 'value' | 'loading' | 'applying' | 'error' | 'notice' | 'load'>>;
 export type FastView = Pick<ReturnType<typeof useServiceTierControl>, 'tier' | 'available' | 'choose'> &
@@ -290,6 +299,7 @@ export function SessionSettingsControl({ open, onOpen, onClose, model, effort, f
           <Text style={[styles.note, { color: theme.tokens.accent.base }]}>{m.native_voice_models_refresh()}</Text>
         </Pressable> : null}
         {model.loading ? <Skeleton rows={5} /> : model.error ? <Failure text={model.error} onRetry={() => void (model.refresh ?? model.load)?.()} /> :
+          model.items.some((it) => it.provider) ? <OpenCodeModels model={model} style={styles.modelMenu} onSelected={onClose} /> :
           <SettingsList searchable="always" split items={model.items.map((it) => ({ id: modelItemKey(it), label: it.label, hint: it.hint, selected: it.selected, disabled: !!it.unavailable }))}
             onPick={id => pickModel(model, id, onClose)} />}
         {effort.hidden ? null : <>
@@ -368,6 +378,8 @@ const styles = StyleSheet.create((theme) => ({
   chip: { flexShrink: 1, minWidth: 0, height: 30, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[2] },
   chipText: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   chipStrong: { fontWeight: theme.base.weight.semibold },
+  modelPane: { flex: 1, minHeight: 0, paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[3] },
+  modelMenu: { height: 320 },
   panel: { flexShrink: 1 },
   panelContent: { gap: theme.base.space[0.5] },
   title: { paddingHorizontal: theme.base.space[2], paddingTop: theme.base.space[1.5], paddingBottom: theme.base.space[1], fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.medium, letterSpacing: 0.4, textTransform: 'uppercase', color: theme.tokens.text.muted },
