@@ -70,7 +70,7 @@ pub(super) fn open(row: &SessionRow) -> Option<(String, What)> {
         let what = What::Owner(if id.is_some() { "permission" } else { "question" });
         return Some((id.unwrap_or_else(|| format!("text:{}", row.question.as_deref().unwrap_or_default())), what));
     }
-    if row.awaiting_reply {
+    if row.awaiting_reply || row.awaiting_parent {
         // O pedido declarado pela sessão se distingue pela hora dele: a resposta que ele cobre pode ser a mesma de antes.
         let id = row.owner_ask.as_ref().map_or_else(|| format!("reply:{}", row.last_reply_at.unwrap_or_default()), declared_id);
         return Some((id, What::Letters));
@@ -238,6 +238,8 @@ mod tests {
         assert_eq!(open(&row(json!({"name": "a", "state": "awaiting_input", "interaction_id": "p1"}))).unwrap().1, What::Owner("permission"));
         assert_eq!(open(&row(json!({"name": "a", "state": "idle"}))), None);
         assert_eq!(open(&row(json!({"name": "a", "state": "idle", "awaiting_reply": true, "last_reply_at": 7.0}))).unwrap().1, What::Letters);
+        let child = SessionRow { awaiting_parent: true, ..row(json!({"name": "a", "state": "idle", "linked_by": "pai", "last_reply_at": 7.0})) };
+        assert_eq!(open(&child), Some(("reply:7".into(), What::Letters)), "o pai pode não responder");
         let declared = row(json!({"name": "a", "state": "idle", "awaiting_reply": true, "last_reply_at": 7.0, "owner_ask": {"reason": "Posso abrir o PR?", "at": 9.0}}));
         assert_eq!(open(&declared), Some(("ask:9".into(), What::Letters)));
     }
