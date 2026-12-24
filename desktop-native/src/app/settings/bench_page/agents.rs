@@ -402,7 +402,11 @@ impl Hangar {
         let cards = if who == AgentsFor::Duel {
             let mut cards = cards.into_iter().chain(add).map(|card| card.max_w_full());
             row().children(std::iter::from_fn(|| { let pair: Vec<Div> = cards.by_ref().take(2).collect(); (!pair.is_empty()).then_some(pair) })
-                .map(|pair| row().flex_basis(px(2. * CARD_MIN_WIDTH + CARD_GAP)).flex_grow(1.).min_w_0().children(pair)))
+                .map(|pair| {
+                    // Sozinho na dupla, o cartão tomaria a largura dos dois.
+                    let filler = (pair.len() == 1).then(|| card_box().max_w_full());
+                    row().flex_basis(px(2. * CARD_MIN_WIDTH + CARD_GAP)).flex_grow(1.).min_w_0().children(pair).children(filler)
+                }))
         } else { row().children(cards).children(add) };
         div().flex().flex_col().gap(px(10.))
             .child(cards)
