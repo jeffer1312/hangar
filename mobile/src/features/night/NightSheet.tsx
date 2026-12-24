@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Platform, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Platform, Pressable, Switch, Text, View } from 'react-native';
 import { GestureHandlerRootView, ScrollView } from 'react-native-gesture-handler';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,10 +13,10 @@ import { superficie } from '../../theme/superficie';
 import { useSettingsColors } from '../config/colors';
 import { NightDial } from './NightDial';
 import { NightMachines } from './NightMachines';
-import { NightFailures, NightLink, NightTop } from './NightParts';
+import { NightFailures, NightLink, NightTop, useServerLabel } from './NightParts';
 import { NightSessions } from './NightSessions';
-import { nightClock, nightClosing, nightClosingFailed, nightDayLabel, nightLeftOut, nightMergeLabel, nightOn, nightRows, nightSessionsLabel, nightTonight } from './model';
-import { pickNightEnd, refreshNight, turnOffNight, turnOnNight, updateNight, useNight } from './store';
+import { nightClock, nightClosing, nightClosingFailed, nightDayLabel, nightLeftOut, nightMergeAll, nightMergeLabel, nightOn, nightReleases, nightRows, nightSessionsLabel, nightTonight } from './model';
+import { pickNightEnd, refreshNight, setNightMergeAll, turnOffNight, turnOnNight, updateNight, useNight } from './store';
 
 type Page = 'home' | 'sessions' | 'machines';
 
@@ -54,7 +54,8 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
   const c = useSettingsColors();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { machines, edits, endMinute, busy, failures } = useNight();
+  const { machines, edits, mergeAll, endMinute, busy, failures } = useNight();
+  const serverLabel = useServerLabel();
   const nowMs = useNow(true, 15_000);
   const [dragging, setDragging] = useState(false);
   const picked = useRef(false);
@@ -71,7 +72,10 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
   const reading = !answering.length && machines.some((machine) => machine.status === 'reading');
   const closing = !on && nightClosing(machines);
   const stuck = closing && nightClosingFailed(machines);
-  const rows = answering.filter((machine) => !nightLeftOut(machine, machines, nowMs)).flatMap((machine) => nightRows(machine, edits));
+  const inNight = answering.filter((machine) => !nightLeftOut(machine, machines, nowMs));
+  const rows = inNight.flatMap((machine) => nightRows(machine, edits, nightReleases(machine, mergeAll)));
+  const all = nightMergeAll(machines, mergeAll, nowMs);
+  const outdated = inNight.filter((machine) => machine.view?.merge_all == null).map((machine) => serverLabel(machine.serverId));
   const inside = on ? machines.filter((machine) => nightOn(machine, nowMs)).length : answering.length;
   // Sem hora de fim o estado da máquina não se lê: só dá para desligar.
   const readable = !on || end !== null;
@@ -133,7 +137,9 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
         </View> : (
           <View style={[styles.card, { backgroundColor: superficie(theme, 0.8), borderColor: c.border }]}>
             <NightLine first label={m.night_sessions()} value={nightSessionsLabel(rows)} disabled={!answering.length || !readable} onPress={() => onPage('sessions')} />
-            <NightLine label={m.night_can_merge()} value={nightMergeLabel(rows)} disabled={!answering.length || !readable} onPress={() => onPage('sessions')} />
+            <NightMergeAll on={all} disabled={outdated.length === inNight.length || !readable || locked}
+              hint={outdated.length ? m.night_merge_all_outdated({ machines: outdated.join(', ') }) : m.night_merge_all_hint()} />
+            <NightLine label={m.night_can_merge()} value={nightMergeLabel(rows, all)} disabled={!answering.length || !readable} onPress={() => onPage('sessions')} />
             <NightLine label={m.night_machines()} value={m.night_machines_of({ on: inside, total: machines.length })} onPress={() => onPage('machines')} />
           </View>
         )}
@@ -155,6 +161,20 @@ function NightTime({ label, value, line }: { label: string; value: string; line:
   );
 }
 
+function NightMergeAll({ on, disabled, hint }: { on: boolean; disabled: boolean; hint: string }) {
+  const c = useSettingsColors();
+  return (
+    <View style={[styles.line, { borderTopWidth: 1, borderTopColor: c.border }, disabled && { opacity: 0.5 }]}>
+      <View style={styles.lineTexts}>
+        <Text style={[styles.lineName, { color: c.text }]}>{m.night_merge_all()}</Text>
+        <Text style={[styles.lineHint, { color: c.faint }]}>{hint}</Text>
+      </View>
+      <Switch value={on} disabled={disabled} trackColor={{ true: c.accent }} accessibilityLabel={m.night_merge_all()} accessibilityHint={hint}
+        onValueChange={(next) => { haptic.selection(); setNightMergeAll(next); }} />
+    </View>
+  );
+}
+
 function NightLine({ label, value, onPress, disabled, first }: { label: string; value: string; onPress: () => void; disabled?: boolean; first?: boolean }) {
   const c = useSettingsColors();
   return (
@@ -168,7 +188,8 @@ function NightLine({ label, value, onPress, disabled, first }: { label: string; 
 }
 
 const styles = StyleSheet.create((theme) => ({
-  root: { flex: 1, paddingTop: theme.base.space[3] },
+  // Sem recuo: a folha do iPhone desconta da rolagem só a altura do cabeçalho.
+  root: { flex: 1 },
   go: { minWidth: 44, minHeight: 44, justifyContent: 'center' },
   goFace: { minHeight: 36, minWidth: 72, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[4], alignItems: 'center', justifyContent: 'center' },
   goText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
@@ -180,6 +201,9 @@ const styles = StyleSheet.create((theme) => ({
   card: { borderWidth: 1, borderRadius: theme.base.radius.lg, borderCurve: 'continuous', overflow: 'hidden' },
   line: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2] },
   lineLabel: { flex: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
+  lineTexts: { flex: 1, minWidth: 0 },
+  lineName: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
+  lineHint: { fontSize: theme.base.text.xxs },
   lineValue: { fontSize: theme.base.text.sm, flexShrink: 1, fontVariant: ['tabular-nums'] },
   state: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2] },
   stateText: { fontSize: theme.base.text.sm, flexShrink: 1, textAlign: 'center' },

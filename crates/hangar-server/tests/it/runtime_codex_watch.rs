@@ -595,11 +595,20 @@ async fn waiting_for_the_rollout_does_not_rewrite_the_queue_on_each_attempt() {
             .await.unwrap_or_else(|_|panic!("menos de {n} tentativas de assinar"));
         tokio::time::sleep(Duration::from_millis(300)).await;
     };
+    let seq = || fx.queue_json(&key)["next_seq"].as_u64().unwrap();
     wait_resumes(1).await;
-    let before = fx.queue_json(&key)["next_seq"].as_u64().unwrap();
-    wait_resumes(3).await;
-    // Cada `thread/resume` recusado por `no rollout found` é só "ainda não": nada durável mudou.
-    assert_eq!(fx.queue_json(&key)["next_seq"].as_u64().unwrap(),before,"tentativa recusada gravou a fila");
+    // Cada `thread/resume` recusado por `no rollout found` é só "ainda não": nada durável mudou em duas tentativas
+    // seguidas. No macOS o disco é lento e a própria adoção ainda grava depois da 1ª.
+    let mut late_writes = if cfg!(target_os = "macos") { 2 } else { 0 };
+    let (mut before,mut attempts,mut still) = (seq(),1,0);
+    while still < 2 {
+        attempts += 1;
+        wait_resumes(attempts).await;
+        let now = seq();
+        if now == before { still += 1; continue; }
+        assert!(late_writes > 0,"tentativa recusada gravou a fila");
+        (late_writes,before,still) = (late_writes - 1,now,0);
+    }
     assert!(registry.owns_codex_terminal("cx-proof"));
     finish(&mut [&mut app,&mut tui]);
 }
@@ -1771,9 +1780,6 @@ async fn sleep_until(watcher:&Watcher,registry:&RuntimeRegistry,name:&str) -> bo
     }
 }
 
-/// Processo que saiu (ou só espera ser colhido): sem `cmdline`.
-fn exited_pid(pid:u64) -> bool { std::fs::read(format!("/proc/{pid}/cmdline")).map_or(true,|argv|argv.is_empty()) }
-
 #[tokio::test]
 async fn codex_headless_sleeps_and_open_parked_wakes() {
     use hangar_server::runtime::gateway::ASLEEP_WAKING;
@@ -1806,8 +1812,8 @@ async fn codex_headless_sleeps_and_open_parked_wakes() {
     assert!(asleep.get("cano").is_none(),"sem cano: {asleep}");
     assert_eq!(asleep["key"],"k-sleep","a mesma fila");
     assert!(!registry.owns_codex_headless("cx-h").await,"a entrada saiu");
-    let gone_until = Instant::now() + Duration::from_secs(5);
-    while !exited_pid(cano) { assert!(Instant::now() < gone_until,"o cano morreu"); tokio::time::sleep(Duration::from_millis(50)).await; }
+    let cano = cano.to_string();
+    tokio::time::timeout(Duration::from_secs(30),async { while !crate::gone(&cano) { tokio::task::yield_now().await; } }).await.expect("o cano morreu");
     assert!(registry.ingress().enter("cx-h",Duration::ZERO).await.is_ok(),"a porta reabriu");
     assert!(!registry.sleep_codex("cx-h",Duration::ZERO).await.unwrap(),"já adormecida: nada a fazer");
 

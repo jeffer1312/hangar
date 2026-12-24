@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::duel::{self, asks::Ask};
 use crate::grade::Score;
 use crate::suite::{Category, Competitor, FORMAT, Harness};
 use crate::usage::{Cost, Tokens};
@@ -48,6 +49,11 @@ impl RunPaths {
 
     pub(crate) fn events_file(&self) -> PathBuf {
         self.run_dir().join("events.jsonl")
+    }
+
+    /// Os arquivos que a pessoa mandou com o pedido livre.
+    pub(crate) fn files_dir(&self) -> PathBuf {
+        self.run_dir().join("files")
     }
 
     pub(crate) fn exec_dir(&self, exec_id: &str) -> PathBuf {
@@ -367,6 +373,14 @@ pub(crate) struct LeakSuspect {
     pub excerpt: String,
 }
 
+/// O que o agente entregou no duelo, dentro da pasta da execução.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Artifact {
+    pub kind: &'static str,
+    pub file: &'static str,
+    pub bytes: u64,
+}
+
 /// `record.json` de uma execução.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Record {
@@ -411,6 +425,15 @@ pub(crate) struct Record {
     pub transcript: Option<String>,
     pub base_sha: Option<String>,
     pub reply_file: Option<&'static str>,
+    /// A página do duelo; ausente sem ela.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<Artifact>,
+    /// No duelo, o status que a execução teria se a sessão dela tivesse fechado: o fim da rodada ainda tenta a página.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_status: Option<&'static str>,
+    /// Por que a execução não vale, quando isso se soube antes de a página chegar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_reason: Option<&'static str>,
 }
 
 impl Record {
@@ -449,6 +472,9 @@ impl Record {
             transcript: None,
             base_sha: None,
             reply_file: None,
+            artifact: None,
+            pending_status: None,
+            pending_reason: None,
         }
     }
 
@@ -523,6 +549,12 @@ pub(crate) struct RunFile {
     /// A prova final escondida (`holdout::to_json`); ausente sem ela.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holdout: Option<Value>,
+    /// `duel` no duelo de layout; ausente na rodada de testes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    /// Os pedidos do duelo: `{"asks": […]}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duel: Option<Value>,
     /// `false` enquanto a máquina não foi conferida (versões, envelope, commit da suíte): a retomada completa.
     pub prepared: bool,
 }
@@ -563,6 +595,56 @@ pub(crate) struct SavedRun {
     pub work_root: Option<PathBuf>,
     pub versions: BTreeMap<String, Option<String>>,
     pub prepared: bool,
+    /// Os pedidos; `None` na rodada de testes.
+    pub duel: Option<Vec<Ask>>,
+}
+
+/// Se o `run.json` é de uma rodada sem nota: o duelo de layout ou o pedido livre.
+pub(crate) fn is_duel(run: &Value) -> bool {
+    run["kind"] == duel::KIND
+}
+
+/// O tipo da rodada sem nota, como as telas o veem; no `run.json` os dois são `duel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// O duelo de layout.
+    Duel,
+    /// O pedido livre.
+    Request,
+}
+
+impl Kind {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Duel => duel::NAME,
+            Self::Request => duel::REQUEST_NAME,
+        }
+    }
+
+    /// Se o andamento diz o agente de cada execução: no pedido livre as letras já aparecem durante a criação, e a lista
+    /// de quem trabalha diria de quem é cada uma.
+    pub(crate) const fn shows_agents(self) -> bool {
+        match self {
+            Self::Duel => true,
+            Self::Request => false,
+        }
+    }
+}
+
+/// O tipo como as telas o veem; nulo na rodada de testes.
+pub(crate) fn kind_of(run: &Value) -> Option<Kind> {
+    is_duel(run).then(|| if run["duel"]["asks"][0]["request"].is_object() { Kind::Request } else { Kind::Duel })
+}
+
+/// As pastas da rodada pelo `run.json` dela; o gravado antes do campo `work_root` usa a raiz de agora.
+///
+/// # Errors
+///
+/// Raiz das cópias que não se cria.
+pub(crate) fn paths_of(root: &Path, run_id: &str, run: &Value) -> Result<RunPaths, String> {
+    let work_root = run["work_root"].as_str().filter(|path| !path.is_empty()).map(PathBuf::from).map_or_else(|| work_root(root), Ok)?;
+    Ok(RunPaths { root: root.to_owned(), run_id: run_id.to_owned(), work_root })
 }
 
 /// O `run.json` inteiro, como está no disco.
@@ -599,6 +681,15 @@ pub(crate) fn read_run(path: &Path) -> Result<SavedRun, String> {
         .as_object()
         .map(|versions| versions.iter().map(|(key, value)| (key.clone(), value.as_str().map(str::to_owned))).collect())
         .unwrap_or_default();
+    let duel = if is_duel(&raw) {
+        let asks: Vec<Ask> = serde_json::from_value(raw["duel"]["asks"].clone()).map_err(|_| bad("duel.asks"))?;
+        if asks.is_empty() {
+            return Err(bad("duel.asks"));
+        }
+        Some(asks)
+    } else {
+        None
+    };
     Ok(SavedRun {
         suite_path,
         suite_commit: raw["suite"]["commit"].as_str().map(str::to_owned),
@@ -614,6 +705,7 @@ pub(crate) fn read_run(path: &Path) -> Result<SavedRun, String> {
         versions,
         // A rodada gravada antes do campo nasceu com a máquina conferida.
         prepared: raw["prepared"].as_bool().unwrap_or(true),
+        duel,
     })
 }
 

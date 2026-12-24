@@ -191,15 +191,17 @@ pub(crate) fn awaits_letters(row: &SessionRow) -> bool { row.awaiting_reply && r
 
 /// A escolha em letras é do dono só na sessão livre: parada, sem fila nem pergunta aberta, fora de filha ligada e de
 /// papel de orquestração, onde quem responde é o pai ou o condutor.
-pub fn may_await(row: &SessionRow, orq: &[String]) -> bool {
-    row.state == "idle" && row.queue_waiting == 0 && row.pending_questions == 0 && row.linked_by.is_none()
-        && row.provider != "orq" && row.orq_arbiter.is_none()
+pub fn may_await(row: &SessionRow, orq: &[String]) -> bool { row.linked_by.is_none() && at_rest(row, orq) }
+
+fn at_rest(row: &SessionRow, orq: &[String]) -> bool {
+    row.state == "idle" && row.queue_waiting == 0 && row.pending_questions == 0 && row.provider != "orq" && row.orq_arbiter.is_none()
         && !row.pair_gid.as_deref().is_some_and(|gid| orq.iter().any(|g| g == gid))
 }
 
-/// Depois de tudo que ainda mexe no estado (pergunta segurada pelo plugin, fila): fora de `may_await`, sem a marca.
+/// Depois de tudo que ainda mexe no estado (pergunta segurada pelo plugin, fila): fora de `may_await`, sem a marca; na filha, a do pai.
 pub fn only_free(rows: &mut [SessionRow], orq: &[String]) {
     for row in rows.iter_mut() {
-        if !may_await(row, orq) { row.awaiting_reply = false; }
+        let (asks, child) = (row.awaiting_reply && at_rest(row, orq), row.linked_by.is_some());
+        (row.awaiting_reply, row.awaiting_parent) = (asks && !child, asks && child);
     }
 }

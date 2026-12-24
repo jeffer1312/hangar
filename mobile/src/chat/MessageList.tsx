@@ -11,7 +11,7 @@ import { QueuedBubble } from './QueuedBubble';
 import { AssistantBubble } from './AssistantBubble';
 import { OrqTimelineEntry } from './OrqTimelineEntry';
 import { ClaudeNotice } from './ClaudeNotice';
-import { fixTracker, isFixRunningNote, isNoticeLine, type FixState } from '../features/notices/notices';
+import { fixTracker, isFixRunningNote, isNoticeLine, noticePhrase, type FixState } from '../features/notices/notices';
 import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
@@ -110,7 +110,6 @@ interface Props {
   bottomInset?: number;
   alignItemsAtEnd?: boolean;
   preserveToolGroupPosition?: boolean;
-  nestedScrollEnabled?: boolean;
   maxReading?: number;
   // Bloco "trabalhando" do fim (ausente = lista só de leitura, como a do subagente).
   stateEvent?: StateEvent | null;
@@ -163,7 +162,6 @@ export function MessageList({
   bottomInset = 0,
   alignItemsAtEnd = true,
   preserveToolGroupPosition = false,
-  nestedScrollEnabled,
   maxReading,
   stateEvent = null,
   turnSeen = null,
@@ -530,16 +528,7 @@ export function MessageList({
         }
         if (ev.kind === 'notice') {
           if (ev.orq) return <OrqTimelineEntry event={ev} serverId={serverId} sessionName={sessionName} dayTs={item.dayTs} />;
-          // Código conhecido vira frase do idioma da tela; desconhecido mostra o que veio, pra um
-          // aviso novo do harness não sumir calado.
-          const conhecido = ev.text === 'interrupted' || ev.text === 'turn_aborted';
-          const frase = conhecido ? m.notice_interrupted()
-            : ev.text === 'compacted' ? m.notice_compacted()
-            : ev.text === 'hook_prompt' || ev.text === 'hook_failed' ? [ev.text === 'hook_failed' ? m.notice_hook_failed() : m.notice_hook_prompt(), ev.hook_error].filter(Boolean).join('\n')
-            // ponytail: só a linha; abrir o SKILL.md no app nativo fica pra quando pedirem.
-            : ev.text === 'skill_loaded' && ev.skill ? m.notice_skill_loaded({ name: ev.skill.name })
-            : ev.text;
-          return <NoticeLine text={frase ?? ''} />;
+          return <NoticeLine text={noticePhrase(ev)} />;
         }
         return null;
       }
@@ -714,7 +703,6 @@ export function MessageList({
       onMomentumScrollEnd={onMomentumScrollEnd}
       onContentSizeChange={preserveExpansion ? onContentSizeChange : undefined}
       scrollEventThrottle={100}
-      nestedScrollEnabled={nestedScrollEnabled}
       data={data}
       keyExtractor={keyOf}
       renderItem={renderItem}

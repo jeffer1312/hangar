@@ -1,6 +1,6 @@
 import { isInternalCoordReply, stripCoordReplyPrefix } from './coordination';
 import { currentActivity, shownState } from './format';
-import * as m from './paraglide/messages';
+import { waitingChildrenLabel } from './linkedChildren';
 import type { SessionInfo } from './types';
 
 export type RowSummaryKind = 'reply' | 'question' | 'working';
@@ -44,7 +44,7 @@ export function freshRowSummary(
   if (session.state === 'idle') {
     const waiting = options.coordination && shownState(session) === 'idle' ? options.waitingChildren ?? 0 : 0;
     if (waiting > 0) {
-      return { text: waiting === 1 ? m.coord_row_waiting_one() : m.coord_row_waiting_many({ n: waiting }), kind: 'working' };
+      return { text: waitingChildrenLabel(waiting), kind: 'working' };
     }
     const raw = session.last_reply?.trim();
     if (raw && !options.coordination && isInternalCoordReply(raw)) return null;

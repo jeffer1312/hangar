@@ -16,15 +16,24 @@ export interface NightView {
   closing: boolean;
   /** Junto de `closing`: a última tentativa de montar o relatório falhou. */
   closing_failed: boolean;
+  /** Todas podem mesclar, também as que abrirem depois; `can_merge` de cada uma segue sendo a escolha dela. Ausente em servidor antigo. */
+  merge_all?: boolean | null;
 }
-/** `known`: os nomes que o app viu; a sessão que mudou de nome depois disso fica como estava. */
-export interface NightStart { id: string; ends_at: number; excluded: string[]; can_merge: string[]; notify: boolean; known: string[] }
+/** `known`: os nomes que o app viu; a sessão que mudou de nome depois disso fica como estava. `merge_all` nulo: a chave da
+ *  máquina fica como está. */
+export interface NightStart { id: string; ends_at: number; excluded: string[]; can_merge: string[]; merge_all: boolean | null; notify: boolean; known: string[] }
 export type NightKind = 'merge' | 'eas' | 'delete' | 'force_push' | 'restart' | 'window' | 'message' | 'vault' | 'mode' | 'question' | 'permission' | 'secret';
 export interface NightPr { number: number; state: 'open' | 'merged' | 'closed'; pipeline: string | null; url: string }
-export interface NightWaiting { id: string; key: string; session: string; kind: NightKind; detail: string; pr: NightPr | null; at: number; resolved: boolean }
+export interface NightWaiting { id: string; key: string; session: string; kind: NightKind; detail: string;
+  /** O arquivo ou a branch da ação, quando é um só. Ausente em relatório ou servidor antigo. */
+  target?: string | null; pr: NightPr | null; at: number; resolved: boolean;
+  /** A sessão não está mais na lista da máquina. Ausente quando o servidor não soube dizer. */
+  closed?: boolean | null;
+  /** O id da conversa. Ausente em relatório ou servidor antigo. */
+  conversation?: string | null }
 export interface NightChoice { id: string; key: string; session: string; at: number; question: string; answer: string | null; options: string[]; changed_to: string | null }
 /** `key` segue a sessão no rename. `pr_unchecked`: a consulta do PR falhou, e `pr` vazio não quer dizer que não há. */
-export interface NightFinished { key: string; session: string; summary: string; pr: NightPr | null; pr_unchecked: boolean }
+export interface NightFinished { key: string; session: string; summary: string; pr: NightPr | null; pr_unchecked: boolean; closed?: boolean | null; conversation?: string | null }
 export interface NightReport {
   id: string; started_at: number; ended_at: number; seen: boolean;
   waiting: NightWaiting[]; choices: NightChoice[]; finished: NightFinished[]; working: string[];
@@ -129,8 +138,34 @@ const AUTHORIZABLE: readonly NightKind[] = ['merge', 'eas', 'delete', 'force_pus
 /** Lista do que pode: tipo que este app não conhece não ganha um botão que o servidor recusaria. */
 export const canAuthorize = (w: NightWaiting) => !w.resolved && AUTHORIZABLE.includes(w.kind);
 
-export function nightKindLabel(w: Pick<NightWaiting, 'kind' | 'pr'>): string {
-  if (w.kind === 'merge') return w.pr ? m.night_kind_merge_pr({ number: w.pr.number }) : m.night_kind_merge();
+export interface NightGroup { serverId: string; session: string; closed: boolean; items: OnServer<NightWaiting>[] }
+/** Quem anotou só com o nome não tem chave. */
+const nightKeyed = (item: NightWaiting) => !!item.key && !item.key.startsWith('n:');
+/** Um grupo por sessão, na ordem do primeiro pedido; as fechadas, onde não há o que autorizar, vão para o fim. */
+export function nightGroups(waiting: readonly OnServer<NightWaiting>[]): NightGroup[] {
+  const groups: NightGroup[] = [];
+  for (const item of waiting) {
+    const { serverId, session } = item;
+    const closed = item.closed === true;
+    // O nome da que fechou pode ter sido usado de novo; a viva relançada troca de chave e segue sendo uma só.
+    const group = groups.find((other) => other.serverId === serverId && other.closed === closed && other.session === session
+      && (!closed || !nightKeyed(item) || other.items.every((mate) => !nightKeyed(mate) || mate.key === item.key)));
+    if (group) group.items.push(item);
+    else groups.push({ serverId, session, closed, items: [item] });
+  }
+  return groups.sort((a, b) => Number(a.closed) - Number(b.closed));
+}
+
+/** A conversa da sessão que fechou (`file` é o `conversation` do item). O relatório antigo não diz qual é: vale o nome, se só uma o tem. */
+export function nightConversation<T extends { session_id: string; name?: string | null }>(entries: readonly T[], session: string, file?: string | null): T | undefined {
+  const found = entries.filter((entry) => (file ? file.includes(entry.session_id) : entry.name === session));
+  return found.length === 1 ? found[0] : undefined;
+}
+
+export function nightKindLabel(w: Pick<NightWaiting, 'kind' | 'detail' | 'target' | 'pr'>): string {
+  if (w.kind === 'merge') return w.pr ? m.night_kind_merge_pr({ number: w.pr.number }) : w.target ? m.night_kind_push({ branch: w.target }) : m.night_kind_merge();
+  if (w.kind === 'delete' && w.target) return m.night_kind_delete_one({ name: w.target });
+  if (w.kind === 'window' && w.detail === 'browser_open') return m.night_kind_browser();
   const label = { eas: m.night_kind_eas, delete: m.night_kind_delete, force_push: m.night_kind_force_push, restart: m.night_kind_restart,
     'window': m.night_kind_window, message: m.night_kind_message, vault: m.night_kind_vault, mode: m.night_kind_mode,
     question: m.night_kind_question, permission: m.night_kind_permission, secret: m.night_kind_secret }[w.kind];

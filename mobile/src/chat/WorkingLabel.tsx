@@ -4,11 +4,10 @@ import { useDerivedValue } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { BAND, LitText } from '../ui/ShimmerText';
 import { WorkingOrb } from '../ui/WorkingOrb';
-import { ORB, type OrbActivity } from '../ui/orbFrame';
+import { ORB, ORB_PASS_MS, type OrbActivity } from '../ui/orbFrame';
 import { useLoop } from '../ui/useLoop';
 
-// Uma passada da luz, a mesma do app de PC: entra antes da bolinha e sai depois da palavra.
-const PASS_MS = 2600;
+// A luz entra antes da bolinha e sai depois da palavra.
 const ENTER = 40;
 const LEAVE = 50;
 
@@ -21,7 +20,7 @@ export const WorkingLabel = memo(function WorkingLabel({ text, activity, strong 
   const textAt = ORB + theme.base.space[2];
   const end = textAt + width;
   // A volta não depende da largura: rótulo que muda no meio da passada não a recomeça.
-  const { value: pass, running, reduced } = useLoop(true, PASS_MS);
+  const { value: pass, running, reduced } = useLoop(true, ORB_PASS_MS);
   const light = useDerivedValue(() => -ENTER + pass.value * (end + ENTER + LEAVE), [end]);
   const band = useDerivedValue(() => light.value - textAt - BAND / 2, [textAt]);
   return (

@@ -798,14 +798,17 @@ mod platform_tests {
         let mut guard = ChildGuard(Some(child));
         let pid = i64::from(guard.0.as_ref().unwrap().id());
         let procs = SystemProcs::default();
-        // Logo após o spawn o processo ainda pode ter o argv do pai (antes do exec).
-        let argv = tokio::time::timeout(Duration::from_secs(15), async {
+        // Logo após o spawn o processo ainda pode ter o argv do pai, e no exec o ambiente aparece depois do argv. Cada volta
+        // usa um leitor novo: o de uma rodada guarda o ambiente que leu.
+        let _ = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
-                let argv = procs.argv(pid);
-                if argv.last().is_some_and(|a| a == "300" || a == "127.0.0.1") { break argv; }
+                let probe = SystemProcs::default();
+                let ready = probe.argv(pid).last().is_some_and(|a| a == "300" || a == "127.0.0.1");
+                if ready && matches!(probe.env_var(pid, "PSMUX_SESSION"), Ok(Some(_))) { break; }
                 tokio::task::yield_now().await;
             }
-        }).await.unwrap_or_else(|_| procs.argv(pid));
+        }).await;
+        let argv = procs.argv(pid);
         let env = procs.env_var(pid, "PSMUX_SESSION");
         let absent = procs.env_var(pid, "HANGAR_PROCS_ABSENT");
         let cwd = procs.cwd(pid);

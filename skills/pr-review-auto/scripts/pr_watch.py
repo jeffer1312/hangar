@@ -24,11 +24,14 @@ query($o:String!,$r:String!,$n:Int!){viewer{login}
   reviews(last:30){nodes{databaseId author{login} state commit{oid} body url}}
   comments(last:30){nodes{databaseId author{login} url body}}
   commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount nodes{__typename
-   ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}
+   ... on CheckRun{name status conclusion title} ... on StatusContext{context state}}}}}}}}}}
 """
 BOT = "coderabbitai"
 OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
+# Titles of CodeRabbit's check on its two permanent skips: every file filtered out, or more files than its limit.
+# The check, not the comment: CodeRabbit rewrites the comment minutes later without the reason.
+UNREVIEWABLE = ("no files to review", "exceed the limit")
 TAKEOVER = re.compile(r"^pr-review-auto: assumido por \S+", re.M)
 
 # Windows pipes default to the ANSI codepage, which cannot encode emoji in bot comments.
@@ -99,7 +102,7 @@ def snapshot(me, pr):
     # Only the newest takeover line counts: whoever posted it last is the one watching.
     takeovers = [(c["author"] or {}).get("login") for c in pr["comments"]["nodes"] if TAKEOVER.search(c["body"] or "")]
     taken_over_by = takeovers[-1] if takeovers and takeovers[-1] != me else None
-    checks, coderabbit = [], None
+    checks, coderabbit, unreviewable = [], None, False
     rollup = (pr["commits"]["nodes"] or [{}])[0].get("commit", {}).get("statusCheckRollup") or {}
     contexts = rollup.get("contexts") or {}
     if contexts.get("totalCount", 0) > 100:
@@ -112,6 +115,7 @@ def snapshot(me, pr):
             name, st = c["name"], (c["conclusion"] or c["status"])
         if name == "CodeRabbit":
             coderabbit = st
+            unreviewable = any(reason in (c.get("title") or "").lower() for reason in UNREVIEWABLE)
         else:
             checks.append((name, st))
     return {
@@ -120,6 +124,7 @@ def snapshot(me, pr):
         "taken_over_by": taken_over_by,
         "viewer_permission": pr.get("viewerPermission"),
         "reviews_on_head": reviews, "bot_comments": bot_comments[-3:],
+        "unreviewable": unreviewable,
         "failed": sorted({n for n, s in checks if s not in OK and s not in PENDING}),
         "pending": sorted({n for n, s in checks if s in PENDING}), "url": pr["url"],
         "_bot_tails": bot_tails,
@@ -164,14 +169,10 @@ def locally_reviewed_head(owner, repo, pr):
     return mark.get("head") if isinstance(mark, dict) else None
 
 
-def filtered_out(s):
-    return any("path filters" in c["text"].lower() for c in s["bot_comments"])
-
-
 def ready(s, reviewed_head):
-    # NEUTRAL (rate limit) and SKIPPED by path filter: CodeRabbit concluded without reviewing this head; only a
-    # local review replaces it. Any other skip (a draft, say) still waits for CodeRabbit.
-    sem_revisao = s["coderabbit"] == "NEUTRAL" or (s["coderabbit"] == "SKIPPED" and filtered_out(s))
+    # NEUTRAL (rate limit) and SKIPPED by path filter or PR size: CodeRabbit concluded without reviewing this head;
+    # only a local review replaces it. Any other skip (a draft, say) still waits for CodeRabbit.
+    sem_revisao = s["coderabbit"] == "NEUTRAL" or (s["coderabbit"] == "SKIPPED" and s["unreviewable"])
     reviewed = s["coderabbit"] == "SUCCESS" or (sem_revisao and reviewed_head == s["head"])
     return (s["state"] == "OPEN" and not s["draft"] and not s["taken_over_by"] and s["mergeable"] == "MERGEABLE"
             and reviewed and not s["threads"] and not s["failed"] and not s["pending"])

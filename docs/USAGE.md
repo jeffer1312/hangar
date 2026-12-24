@@ -570,6 +570,9 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   sem Chromium no servidor, o diagrama fica como código com o aviso e **Tentar de novo**.
 - **Atividade / Workflows:** ícone de atividade no topo (pulsa quando há workflow/agente rodando) →
   abre o painel: tarefas + workflows → fases/agentes → prompt+resultado de cada agente (3 níveis).
+  No app do celular, cada subagente mostra a ação de agora e há quanto tempo trabalha; quem termina passa para
+  **Terminados** com o começo da resposta. Tocar abre a resposta, o pedido e as etapas numa linha do tempo, com filtro
+  por ferramenta; arrastar da borda esquerda volta para a lista.
 - **Interromper:** botão **⏹ stop** (manda `Esc`).
 - **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**; no web, a pele
   Terminal): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada
@@ -787,9 +790,14 @@ O Hangar não lê o login do Google, não consulta cota e não troca de conta so
 
 ### OpenCode
 
-Com o OpenCode 2 instalado (`opencode --version`), escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o
-modelo e o esforço. Sem modelo, vale o padrão do próprio OpenCode. O Hangar não instala nem atualiza o OpenCode, e a
-versão 1 não serve. Os provedores e as chaves continuam os que você configurou nele.
+O Hangar usa o OpenCode 2; a versão 1 não serve. Se ele não está no computador, **Configurações → Agentes** tem o botão
+**Instalar**, que roda `npm install -g @opencode/cli`. A versão 2 converte as conversas da 1, então o Hangar guarda antes uma
+cópia dos dados numa pasta `opencode-hangar-backup-N` ao lado da original, em `~/.local/share` ou no `XDG_DATA_HOME` que
+você definiu (a saída do instalador diz qual; ele nunca a apaga). Com a versão 1 instalada, remova-a primeiro (`npm uninstall -g opencode-ai`, se veio do npm) e recarregue a tela.
+O Hangar não atualiza o OpenCode sozinho.
+
+Com ele instalado, escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o modelo e o esforço. Sem modelo, vale o
+padrão do próprio OpenCode. Os provedores e as chaves continuam os que você configurou nele.
 
 A conversa abre no chat, com as ferramentas, os pedidos de permissão e as perguntas em cartão. Abra **com terminal** para
 ter também a tela do OpenCode; abrir ou fechar o terminal depois não interrompe a conversa, e o que você digita num lado
@@ -1124,7 +1132,10 @@ da barra de cima; no celular, abra o menu **…** da lista e toque em **Modo noi
 de voltar (até 12 horas) e use **Ligar**. Dá para desligar antes, a qualquer hora.
 
 - **Sessões:** todas entram, menos as que você desmarcar. Sessão aberta depois entra sozinha; a de convidado, nunca.
-- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela.
+- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela. **Liberar merge de todas**, na primeira tela,
+  vale também para as que abrirem durante a noite; desligar devolve a escolha de cada uma.
+- **A lista:** em cada máquina, as mais recentes vêm primeiro. A sessão oculta entra no modo, mas só aparece ali se você
+  tiver liberado o merge dela ou a desmarcado; **Liberar merge de todas** vale para ela sem trazê-la à lista.
 - **Máquinas:** o modo liga em todas as suas que estiverem ligadas na hora.
 
 Com o modo ligado, a pergunta que tem opção recomendada espera 2 minutos e segue por ela (15 se você escreveu naquela
@@ -1133,8 +1144,9 @@ assim: reiniciar ou atualizar o Hangar, abrir janela, apagar o que não volta, p
 nome, produção, senha, mudança de escopo e tela sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
 delas estiver aberto na tela.
 
-Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. **Autorizar**
-libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
+Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. O que espera
+vem num cartão por sessão, com o que ela faz e os pedidos dela; toque no pedido para ver o comando inteiro. Sessão que já
+fechou fica no fim e abre a conversa guardada. **Autorizar** libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
 **Noites anteriores**.
 
 ### Terminal de verdade

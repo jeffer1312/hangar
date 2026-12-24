@@ -162,7 +162,8 @@ async fn review_of(row: &SessionRow) -> Review {
 fn stop_of(events: &[(f64, ChatEvent)]) -> Option<Stop> {
     let text = |ev: &ChatEvent| ev.text.as_deref().unwrap_or_default().trim_start().to_owned();
     let (at, reply) = events.iter().rev().find(|(_, ev)| ev.kind == ChatKind::AssistantMsg && !text(ev).is_empty())?;
-    let asked = events.iter().rev().filter(|(_, ev)| user_request(ev)).map(|(_, ev)| text(ev)).next();
+    // A resposta do modo noite não é pedido, mas depois dela a parada é outra.
+    let asked = events.iter().rev().filter(|(_, ev)| user_request(ev) || ev.kind == ChatKind::UserMsg && hangar_night::is_answer(&text(ev))).map(|(_, ev)| text(ev)).next();
     Some(Stop { reply: text(reply), at: *at, told: asked.is_some_and(|t| t.starts_with(PREFIX)), review: Review::Unknown })
 }
 
@@ -291,6 +292,9 @@ mod tests {
         assert!(stop_of(&events).unwrap().told);
         events.extend([ev(ChatKind::UserMsg, "[de: f] [filha] feito"), ev(ChatKind::AssistantMsg, "[coord-interno] confiro")]);
         assert!(!stop_of(&events).unwrap().told);
+        let night = hangar_night::answer("A");
+        let answered = [ev(ChatKind::UserMsg, "[painel: espera] Aviso"), ev(ChatKind::AssistantMsg, "[coord-interno] A ou B?"), ev(ChatKind::UserMsg, &night), ev(ChatKind::AssistantMsg, "[coord-interno] feito")];
+        assert!(!stop_of(&answered).unwrap().told, "a resposta do modo noite abre outra parada");
     }
 
     #[test]

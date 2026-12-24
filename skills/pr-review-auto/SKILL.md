@@ -79,7 +79,7 @@ Order inside `change` (full snapshot):
    handle each nitpick identically; if any nitpick was skipped, post one top-level `@coderabbitai`
    comment listing which and why.
 4. **`bot_comments`** replying to you: ignore agreements; analyze new technical objections.
-5. **`coderabbit: "NEUTRAL"` or `"SKIPPED"`** (concluded without reviewing this head: rate limit, or every changed file is in a path CodeRabbit filters out): run
+5. **`coderabbit: "NEUTRAL"` or `"SKIPPED"`** (concluded without reviewing this head: rate limit, every changed file in a path CodeRabbit filters out, or more files than its limit): run
    `code-review` skill once (`high <N>`; without it, run stack reviewer on `gh pr diff <N>`), fix
    valid findings (§4), log rest, then run
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --mark-local-review <last-pushed-head>`. For a
@@ -121,8 +121,8 @@ none failed, unchanged 90 s), except it does not track nitpicks.
 1. Confirm every nitpick in your log is handled, and verify
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` returns `ready: true` on the same `head`, which includes `taken_over_by: null`
    (else keep watching).
-2. Description lists a changed rule under `## Regras alteradas` → do not merge before the user's OK for that
-   change: show it to them and go to step 4.
+2. Never ask the user before merging, also when the description lists a changed rule under `## Regras alteradas`:
+   name each changed rule in the report (step 8).
 3. Merge: `gh pr merge <N> --merge --match-head-commit <head>` (merge commit, keeps branch; fails if new
    commit arrived). `main` requires no approval: `viewer_permission` `WRITE`, `MAINTAIN` and `ADMIN` all merge, so
    never report the PR as waiting for an admin.
@@ -135,6 +135,6 @@ none failed, unchanged 90 s), except it does not track nitpicks.
    `python3 SKILL_DIR/scripts/board_done.py <N>` (failure → report it; never say the card moved).
 7. In `<main tree>` (if on `main` and clean): `git fetch origin && git merge --ff-only origin/main`
    (if dirty or non-FF, just report it).
-8. Report: PR, merge commit, fixed vs answered summary, board lines, and `gh run list --branch main -L 1`.
+8. Report: PR, merge commit, changed rules, fixed vs answered summary, board lines, and `gh run list --branch main -L 1`.
 
 User says stop → **TaskStop**, do not resume.

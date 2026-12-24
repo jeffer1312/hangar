@@ -156,9 +156,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [MCP, hooks e sandbox do Antigravity](#antigravity-mcp-hooks-e-sandbox-24112026).
 
 - **OpenCode é uma conversa no serviço local dele, e o terminal é mais um cliente dela.** Só o OpenCode 2
-  (`service::MIN_VERSION`): a linha 1 não tem a API, e o Hangar nunca o instala nem atualiza, porque a versão nova
-  converte o banco da antiga. O crate `hangar-opencode` acha o serviço pelo arquivo que ele publica (só da própria
-  pessoa, só loopback, pid conferido), fala HTTP e escuta um fluxo de eventos para todas as sessões
+  (`service::MIN_VERSION`): a linha 1 não tem a API. A versão nova converte o banco da antiga: o Hangar só o instala
+  a pedido (tela Agentes ou `harness-setup install`), depois de copiar os dados (`opencode_data.rs`), e nunca o atualiza. Ele não tem wrapper, e o card conta
+  só o programa, não a pasta de dados, que pode ser a da linha 1. O crate `hangar-opencode` acha o serviço pelo
+  arquivo que ele publica (só da própria pessoa, só loopback, pid conferido), fala HTTP e escuta um fluxo de eventos para todas as sessões
   (`events::Hub`); o ator (`runtime/opencode.rs`, `runtime/opencode_link.rs`) é o mesmo com o pane aberto ou fechado,
   sem processo próprio nem cano. Por isso o vínculo é sempre sem terminal (`locate.rs`), abrir ou fechar o terminal
   não toca na conversa, e o `headless` da linha só diz se há pane. O pane roda `opencode --session <id>` e só abre

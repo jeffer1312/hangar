@@ -217,6 +217,7 @@ mod tests {
 
     /// R3 → R4: o binário trocado passa pelo registro, que liga o MCP com o alvo cadastrado.
     #[tokio::test]
+    #[cfg_attr(target_os = "macos", ignore = "o Computer Use não existe no macOS")]
     async fn a_swapped_binary_registers_the_mcp() {
         let home = tempfile::tempdir().unwrap();
         let paths = setup::Paths::new(home.path().to_owned(), Vec::new());
@@ -272,6 +273,7 @@ mod tests {
     /// Subida com o `.claude.json` travado por uma sessão: o registro tenta de novo em 2 s, não 1 h
     /// depois, e a tentativa que parou na trava não vai ao diário.
     #[tokio::test]
+    #[cfg_attr(target_os = "macos", ignore = "o Computer Use não existe no macOS")]
     async fn a_busy_claude_json_at_startup_registers_after_a_short_wait() {
         let home = tempfile::tempdir().unwrap();
         let paths = installed(home.path());
@@ -287,6 +289,7 @@ mod tests {
 
     /// A trava que nunca sai: as esperas sobem até 5 min, e só a última tentativa vai ao diário.
     #[tokio::test]
+    #[cfg_attr(target_os = "macos", ignore = "o Computer Use não existe no macOS")]
     async fn a_claude_json_that_stays_busy_gives_up_with_one_diary_line() {
         let home = tempfile::tempdir().unwrap();
         let paths = installed(home.path());
@@ -337,6 +340,7 @@ mod tests {
     /// O registro corre sem esperar a migração do Jev: achando a chave antiga ainda no MCP, tenta de novo
     /// depois que ela termina, sem ir ao diário, e a entrada sai com a chave já migrada.
     #[tokio::test]
+    #[cfg_attr(target_os = "macos", ignore = "o Computer Use não existe no macOS")]
     async fn the_startup_register_waits_for_the_jev_key_still_migrating() {
         let home = tempfile::tempdir().unwrap();
         let paths = installed(home.path());

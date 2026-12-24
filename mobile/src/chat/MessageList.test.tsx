@@ -440,16 +440,11 @@ it('defaults preservam acompanhamento e virtualização; nested scroll é opt-in
   const { container, root } = mount(createElement(MessageList, initial));
   expandGroup(container);
   expect(latestList().maintainScrollAtEnd).toBe(true);
-  expect(latestList().nestedScrollEnabled).toBeUndefined();
   expect(latestList().onContentSizeChange).toBeUndefined();
   expect(latestList().initialScrollAtEnd).toBe(true);
   expect(latestList().maintainVisibleContentPosition).toBe(true);
   expect(latestList().recycleItems).toBe(false);
   expect(latestList().onStartReached).toBe(onLoadOlder);
-  act(() => root.render(createElement(MessageList, { ...initial, nestedScrollEnabled: true })));
-  expect(latestList().nestedScrollEnabled).toBe(true);
-  act(() => root.render(createElement(MessageList, { ...initial, nestedScrollEnabled: false })));
-  expect(latestList().nestedScrollEnabled).toBe(false);
 });
 
 it('alinhamento da conversa mantém fim por padrão e permite topo explícito', () => {

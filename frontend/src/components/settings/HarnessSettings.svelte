@@ -538,6 +538,9 @@
     fullscreen_claude_desligado: () => m.harness_fullscreen_claude_desligado(),
     fullscreen_por_escolha: () => m.harness_fullscreen_por_escolha(),
     sem_statusline: () => m.harness_sem_statusline(),
+    agy_versao_ok: (p) => m.harness_agy_versao_ok({ versao: p.versao ?? '', minimo: p.minimo ?? '' }),
+    opencode_versao_antiga: (p) => m.harness_opencode_versao_antiga({ versao: p.versao ?? '', minimo: p.minimo ?? '' }),
+    opencode_versao_ilegivel: () => m.harness_opencode_versao_ilegivel(),
   };
   const ROTULOS: Record<string, () => string> = {
     hooks: m.harness_item_hooks, contas: m.harness_item_contas, credenciais: m.harness_item_credenciais,
@@ -546,7 +549,7 @@
     bloco: m.harness_item_tmux_bloco, default_terminal: m.harness_item_tmux_term, truecolor: m.harness_item_tmux_truecolor,
     titulo: m.harness_item_tmux_titulo, mouse: m.harness_item_tmux_mouse, persistencia: m.harness_item_tmux_persist,
     skills: m.harness_item_skills, extensoes: m.harness_item_extensoes, statusline: m.harness_item_statusline,
-    wrapper: m.harness_item_wrapper,
+    wrapper: m.harness_item_wrapper, versao: m.harness_item_versao,
   };
   function texto(i: ItemHarness): string { return (TEXTOS[i.codigo] ?? (() => i.codigo))(i.params); }
   function rotulo(i: ItemHarness): string { return (ROTULOS[i.id] ?? (() => i.id))(); }
@@ -729,7 +732,7 @@
                 aria-label={m.harness_inst_progresso()}
                 ><span style="width: {pctIntegracao({ passo: inst.passo, total: inst.total, sub: null })}%"></span></span>
             {:else if inst.ok}
-              {m.harness_inst_pronto()}
+              {h.id === 'opencode' ? m.harness_inst_pronto_opencode() : m.harness_inst_pronto()}
             {:else}
               {m.harness_inst_falhou({ etapa: etapaInst(inst.etapa) })}
             {/if}
@@ -917,7 +920,7 @@
   >
     <p class="hs-conf-txt">{m.harness_inst_conf_corpo()}</p>
     <pre class="hs-conf-cmd">{comandoDe(alvo)}</pre>
-    <p class="hs-conf-txt">{m.harness_inst_conf_depois()}</p>
+    <p class="hs-conf-txt">{alvo.id === 'opencode' ? m.harness_inst_conf_depois_opencode() : m.harness_inst_conf_depois()}</p>
   </ConfirmDialog>
 {/if}
 

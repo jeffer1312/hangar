@@ -20,7 +20,8 @@ pub fn dir(home: &Path) -> PathBuf { home.join(".hangar").join("session-specs") 
 
 /// A `key` vira nome de arquivo: só o formato que o Hangar gera (hex de 32).
 pub(crate) fn path(home: &Path, key: &str) -> io::Result<PathBuf> {
-    if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+    // Só minúsculas: disco que não distingue maiúsculas (macOS, Windows) acharia o registro de outra chave.
+    if key.len() != 32 || !key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "chave de sessão fora do formato"));
     }
     Ok(dir(home).join(format!("{key}.json")))

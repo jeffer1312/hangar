@@ -77,14 +77,10 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 fn install(args: &[String]) -> ExitCode {
-    let [cli] = args else {
-        eprintln!("uso: hangar-server harness-setup install claude|codex|pi|omp|kimi|antigravity");
+    let Some(cli) = args.first().filter(|cli| args.len() == 1 && super::commands::NAMES.contains(&cli.as_str())) else {
+        eprintln!("uso: hangar-server harness-setup install {}", super::commands::NAMES.join("|"));
         return ExitCode::from(64);
     };
-    if !super::commands::NAMES.contains(&cli.as_str()) {
-        eprintln!("uso: hangar-server harness-setup install claude|codex|pi|omp|kimi|antigravity");
-        return ExitCode::from(64);
-    }
     let Some(argv) = super::commands::command(cli, cfg!(windows)) else {
         eprintln!(
             "{cli}: sem instalador conferido para este sistema; veja {}",
@@ -99,6 +95,16 @@ fn install(args: &[String]) -> ExitCode {
             return ExitCode::from(3);
         }
     };
+    if cli == "opencode" {
+        match super::opencode_data::back_up(&AccountEnvironment::capture()) {
+            Ok(Some(copy)) => println!("cópia dos dados do OpenCode em {}", copy.display()),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("{cli}: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     println!("$ {}", super::commands::display(&argv));
     match std::process::Command::new(&full[0])
         .args(&full[1..])

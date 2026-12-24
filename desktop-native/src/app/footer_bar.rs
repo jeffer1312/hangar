@@ -215,6 +215,12 @@ impl Hangar {
         }
     }
 
+    /// Quem o selo da marca mostra trabalhando pela sessão: os subagentes do próprio agente e as filhas do Hangar ativas.
+    pub(super) fn helper_of(&self, target: &super::sidebar::Target, session: &SessionInfo) -> Option<chrome::Helper> {
+        let own = (self.subagents_of(target, session).0 > 0).then_some(chrome::Helper::Bot);
+        chrome::Helper::together(own.into_iter().chain(self.active_children(target).map(|child| chrome::Helper::of(super::sidebar::session_look(child).glyph()))))
+    }
+
     /// Subagentes da sessão aberta que a gaveta Agentes lista, para a pílula do cabeçalho e o tempo da do rodapé: o
     /// clique na pílula sempre abre algo.
     pub(super) fn selected_subagents(&self) -> (usize, Option<f64>) {

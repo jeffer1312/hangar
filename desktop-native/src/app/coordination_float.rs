@@ -448,6 +448,14 @@ fn child_state_label(child: &ChildSummary) -> String {
     }
 }
 
+/// `row`, da máquina `machine`, é filha de `parent`: na mesma máquina o vínculo é o nome; de outra, `<servidor>::<pai>`, com a
+/// chave ou o identificador (`ident`) da máquina do pai.
+fn links_to(row: &SessionInfo, machine: &str, parent: &Target, ident: Option<&str>) -> bool {
+    let Some(by) = row.linked_by.as_deref() else { return false };
+    if machine == parent.server { return by == parent.name; }
+    by.rsplit_once("::").is_some_and(|(server, name)| name == parent.name && (server == parent.server || ident == Some(server)))
+}
+
 /// Traduz o nome escrito no histórico, que é o da época, para a filha de agora.
 struct ChildNames<'a> {
     known: &'a [KnownChild],
@@ -747,8 +755,8 @@ fn merge_size(now: [f32; 2], wide: bool, tall: bool) -> [f32; 2] {
     [if wide { now[0] } else { saved[0] }, if tall { now[1] } else { saved[1] }]
 }
 
-/// O último pedido veio da coordenadora `parent`: recado dela ou a abertura da filha. O retorno de uma neta e o "continue"
-/// que o Hangar manda sozinho não são pedido, como no `link_return` do servidor; sem pedido à vista, o aviso sai.
+/// O último pedido veio da coordenadora `parent`: recado dela ou a abertura da filha. O retorno de uma neta, o "continue"
+/// que o Hangar manda sozinho e a resposta do modo noite não são pedido, como no `link_return` do servidor; sem pedido à vista, o aviso sai.
 /// `here` é o id da máquina da filha: a coordenadora de lá pode assinar com ele na frente.
 fn asked_by_parent(events: &[ChatEvent], parent: &str, here: Option<&str>) -> bool {
     let is_parent = |name: &str| name == parent
@@ -756,7 +764,7 @@ fn asked_by_parent(events: &[ChatEvent], parent: &str, here: Option<&str>) -> bo
     let mut answered = false;
     for (at, event) in events.iter().enumerate().rev().filter(|(_, e)| e.kind == "user_msg" && !e.queued()) {
         let text = event.text.as_deref().unwrap_or("").trim_start();
-        if hangar_api::auto_continue::is_auto_continue(text) { continue; }
+        if hangar_api::auto_continue::is_auto_continue(text) || hangar_api::night::is_answer(text) { continue; }
         let Some(peer) = crate::cards::peer_message(text) else {
             return text.strip_prefix("Você é filha ligada de '").and_then(|rest| rest.split_once('\''))
                 .is_some_and(|(name, _)| !answered && is_parent(name));
@@ -870,27 +878,46 @@ impl Hangar {
         }).absolute().size_0()
     }
 
+    fn machine_ident(&self, key: &str) -> Option<&str> {
+        match self.identity_slot(key) { Some(grouping::IdSlot::Known(id)) => Some(id), _ => None }
+    }
+
+    /// Filhas vivas de `parent` com a máquina de cada uma: as da lista e os subagentes fora dela, daqui e de outras máquinas.
+    fn children_of(&self, parent: &Target) -> Vec<(String, &SessionInfo)> {
+        let ident = self.machine_ident(&parent.server);
+        let mut machines = self.group_machines();
+        // A máquina de convite fica fora do grupo, mas as filhas de lá são dela.
+        if !machines.contains(&parent.server) { machines.push(parent.server.clone()); }
+        machines.iter().flat_map(|machine| self.sessions_of(machine).iter().chain(self.linked.of(machine))
+            .filter(move |s| links_to(s, machine, parent, ident)).map(move |s| (machine.clone(), s))).collect()
+    }
+
+    /// As que trabalham ou esperam resposta: ainda devem algo a quem as abriu. Máquina fora do ar guarda a lista de antes, e a
+    /// filha de lá não conta; a máquina salva com dois endereços conta uma vez; pai morto não espera ninguém.
+    pub(super) fn active_children(&self, parent: &Target) -> impl Iterator<Item = &SessionInfo> {
+        let dead = self.target_session(parent).is_some_and(|session| session.state == "dead");
+        let here = parent.server.clone();
+        let mut counted = HashSet::new();
+        self.children_of(parent).into_iter().filter(move |(machine, child)| !dead && matches!(child.shown_state(), "working" | "awaiting_input")
+            && (*machine == here || self.list_fresh(machine))
+            && counted.insert((self.machine_ident(machine).unwrap_or(machine).to_owned(), child.name.as_str()))).map(|(_, child)| child)
+    }
+
+    /// "Aguardando N filhas"; nada sem filha ativa.
+    pub(super) fn waiting_children_label(&self, parent: &Target) -> Option<String> {
+        match self.active_children(parent).count() {
+            0 => None,
+            1 => Some(tr_shared("coord_row_waiting_one", &[])),
+            n => Some(tr_shared("coord_row_waiting_many", &[("n", &n.to_string())])),
+        }
+    }
+
     /// Subtítulo "Aguardando N filhas" compartilhado entre barra lateral, abas e bandeja de máquinas.
     pub(super) fn coord_waiting_subtitle(&self, server: &str, session_name: &str, state: &str) -> Option<String> {
         if !self.coordination_beta_enabled() || state != "idle" {
             return None;
         }
-        let active = self.sessions_of(server)
-            .iter()
-            .chain(self.linked.of(server))
-            .filter(|s| {
-                s.linked_by.as_deref() == Some(session_name)
-                    && matches!(s.shown_state(), "working" | "awaiting_input")
-            })
-            .count();
-        if active == 0 {
-            return None;
-        }
-        Some(if active == 1 {
-            tr_shared("coord_row_waiting_one", &[])
-        } else {
-            tr_shared("coord_row_waiting_many", &[("n", &active.to_string())])
-        })
+        self.waiting_children_label(&Target::new(server, session_name))
     }
 
     /// Limpa `[coord-interno]` ou `[coord-update]` do resumo de última resposta nas vistas de sessão.
@@ -967,20 +994,7 @@ impl Hangar {
     /// Coleta filhas vivas (locais e remotas) vinculadas à sessão selecionada.
     fn collect_live_children(&self, names: &ChildNames) -> Vec<ChildSummary> {
         let Some(selected) = &self.selected else { return Vec::new() };
-        // 1a. Filhas vivas na mesma máquina.
-        let mut children: Vec<ChildSummary> = self.sessions_of(&names.here).iter().chain(self.linked.of(&names.here))
-            .filter(|s| s.linked_by.as_deref() == Some(selected.name.as_str())).map(|s| names.live(&names.here, s)).collect();
-
-        // 1b. Filhas vivas em outras máquinas conectadas (vinculadas via `<servidor>::<pai>`).
-        let open_ident = names.idents.get(&names.here).map(String::as_str);
-        let remote_suffix = format!("::{}", selected.name);
-        for machine in self.group_machines().into_iter().filter(|m| *m != names.here) {
-            children.extend(self.sessions_of(&machine).iter()
-                .filter(|s| s.linked_by.as_deref().and_then(|parent| parent.strip_suffix(&remote_suffix))
-                    .is_some_and(|prefix| prefix == names.here || open_ident == Some(prefix)))
-                .map(|s| names.live(&machine, s)));
-        }
-        children
+        self.children_of(&Target::new(&names.here, &selected.name)).into_iter().map(|(machine, child)| names.live(&machine, child)).collect()
     }
 
     /// Coleta nomes de filhas comprovadas no histórico: mensagens marcadas com `[filha]`/`[filha-recado]`
@@ -1537,6 +1551,7 @@ impl Hangar {
                 .absolute()
                 .left(px(left))
                 .bottom(px(BOTTOM_BASE))
+                .child(self.mark_cover(super::panes::Area::Conversation))
                 .child(super::popup::anchor(div().child(floating_material(pill, 15.)), crate::tour::anchors::COORD_FLOAT));
             return Some(wrapped.into_any_element());
         }
@@ -2071,6 +2086,7 @@ impl Hangar {
             .absolute()
             .left(px(left))
             .bottom(px(panel_bottom))
+            .child(self.mark_cover(super::panes::Area::Conversation))
             .child(super::popup::anchor(panel, crate::tour::anchors::COORD_FLOAT))
             .when(self.coord_float.resize.is_some(), |el| el.child(self.coord_resize_watch(cx)));
 
@@ -2082,7 +2098,7 @@ impl Hangar {
 mod tests {
     use super::{
         ArchiveEntry, ChatEvent, ChildNames, ChildSummary, CoordinationSnapshot, HashMap, HashSet, KnownChild, SessionInfo, Target,
-        asked_by_parent, build_snapshot, closed_entry, follow_children, notice_source, order_children, solve_panel_geometry,
+        asked_by_parent, build_snapshot, closed_entry, follow_children, links_to, notice_source, order_children, solve_panel_geometry,
     };
 
     const HERE: &str = "http://casa";
@@ -2100,6 +2116,17 @@ mod tests {
 
     fn snapshot(events: &[ChatEvent], live: Vec<ChildSummary>, known: &[KnownChild], listed: bool) -> CoordinationSnapshot {
         build_snapshot(events, live, &HashSet::from(["filha".to_owned()]), &names(known), |_| listed, |_| false, true)
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_child_links_by_name_here_and_by_machine_from_elsewhere() {
+        let parent = Target::new(HERE, "mae");
+        let row = |by: &str| SessionInfo { linked_by: Some(by.into()), ..Default::default() };
+        assert!(links_to(&row("mae"), HERE, &parent, Some("casa")));
+        assert!(!links_to(&row("mae"), AWAY, &parent, Some("casa")), "o nome solto é o da máquina da filha");
+        assert!(links_to(&row("casa::mae"), AWAY, &parent, Some("casa")));
+        assert!(!links_to(&row("outra::mae"), AWAY, &parent, Some("casa")));
+        assert!(!links_to(&row("casa::mae"), AWAY, &parent, None));
     }
 
     #[::core::prelude::v1::test]
@@ -2232,6 +2259,7 @@ mod tests {
         assert!(after(&["roda o build", "[de: mae] roda o build"]));
         assert!(after(&["Você é filha ligada de 'mae': roda o build"]));
         assert!(after(&["[de: mae] faz", "[de: neta] [filha] pronto", hangar_api::auto_continue::TRANSIENT]));
+        assert!(after(&["[de: mae] faz", &hangar_api::night::answer("1A")]));
         assert!(!after(&["[de: mae] faz", "roda o build e me avisa"]));
         assert!(!after(&["[de: mae] faz", "<hangar-ref kind=\"quote\">x</hangar-ref> corrige isso"]));
         assert!(!after(&["[de: mae] faz", "[de: irma] ajusta o contrato"]));

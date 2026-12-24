@@ -2642,7 +2642,7 @@ esac
             phase:TransferPhase::SourceStopped,source:None,origin_meta:origin.clone(),destination_meta:Some(json!({"provider":"claude","key":key,"session_id":"22345678-1234-4234-8234-123456789abc"})),boundary:None,error_code:None,inline_pending:None};
         let store = store(home);store.save(&record).unwrap();store.prepare_runtime(&record.id,origin,json!({})).unwrap();
         let mut private = store.runtime(&record.id).unwrap();private["spec"] = serde_json::to_value(spec).unwrap();private["source_stopped"] = json!(true);store.write_runtime(&record.id,&private).unwrap();
-        let mut command = tokio::process::Command::new("/usr/bin/cat");
+        let mut command = tokio::process::Command::new("/bin/cat");
         command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
         let mut foreign = command.spawn().unwrap();
         let _foreign_input = foreign.stdin.take().unwrap();
@@ -2874,7 +2874,7 @@ esac
             );
             let runtime = RuntimeRegistry::new("fixture".into())
             .with_codex_environment(env);
-            let mut source=TestProcessGuard(std::process::Command::new("/usr/bin/cat").stdin(std::process::Stdio::piped())
+            let mut source=TestProcessGuard(std::process::Command::new("/bin/cat").stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
             let _input=source.0.stdin.take().unwrap();
             let root=i64::from(source.0.id());

@@ -17,7 +17,7 @@ use futures_util::future::BoxFuture;
 use hangar_session_open_policy::AgentProvider;
 
 pub use hangar_core::terminal_process::SERVER_SECRETS;
-pub use scope::{SCOPE_RETRY, SCOPE_UNIT_MISSING, runtime_dir_free, scope_unit_missing, scope_wait};
+pub use scope::{SCOPE_RETRY, SCOPE_UNIT_MISSING, runtime_dir_free, runtime_dir_full, scope_unit_missing, scope_wait};
 
 /// Variável do Code Mode experimental do Claude Code: valor `1` liga.
 pub const CODE_MODE_ENV: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
@@ -110,8 +110,13 @@ pub struct PaneSpec {
 pub struct SpawnError {
     /// O `detalhe` do diário.
     pub code: &'static str,
-    /// Última linha do stderr do multiplexador, cortada.
+    /// Última linha do stderr do multiplexador, cortada; escopo recusado com o `XDG_RUNTIME_DIR` cheio traz essa causa.
     pub stderr: String,
+}
+
+impl SpawnError {
+    /// Texto próprio, que pode ir à tela; o resto do `stderr` é saída crua.
+    pub fn runtime_dir_full(&self) -> Option<&str> { (self.stderr == scope::RUNTIME_DIR_FULL).then_some(&self.stderr) }
 }
 
 impl std::fmt::Display for SpawnError {
@@ -223,7 +228,7 @@ pub async fn spawn(mux: &dyn Mux, env: &TerminalEnv, pane: &PaneSpec) -> Result<
     let mut waits = SCOPE_RETRY.iter();
     while !scope.is_empty() && !output.ok() && scope_unit_missing(output.stderr.as_bytes()).is_some() {
         let Some(wait) = waits.next() else {
-            return Err(SpawnError { code: SCOPE_UNIT_MISSING, stderr: tail(&output.stderr) });
+            return Err(SpawnError { code: SCOPE_UNIT_MISSING, stderr: runtime_dir_full().map_or_else(|| tail(&output.stderr), str::to_owned) });
         };
         tokio::time::sleep(scope_wait(*wait)).await;
         output = mux.run(scoped.clone()).await;

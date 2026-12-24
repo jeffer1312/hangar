@@ -11,6 +11,13 @@ on:
     types: [completed]
     branches: [main, beta]
 
+# A rodada dura mais que o intervalo entre merges: cancelada a cada um, ela nunca publicaria. Uma fila para a rodada
+# inteira, para o build e os testes serem do mesmo commit; a rodada que o `if` pula fica fora, senão tomaria a vez da
+# que espera.
+concurrency:
+  group: ${{ github.event.workflow_run.conclusion == 'cancelled' && format('server-macos-pulado-{0}', github.run_id) || format('server-macos-{0}', github.event.workflow_run.head_branch) }}
+  cancel-in-progress: false
+
 jobs:
   server:
     # Run de fork nunca: o código do commit roda aqui. Run cancelado foi substituído por um push mais novo.

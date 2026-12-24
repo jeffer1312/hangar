@@ -160,7 +160,7 @@ pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_
 pub(crate) use session_description::{LINE_HEIGHT as DESCRIPTION_LINE_HEIGHT, description_button, description_edit_line, description_line};
 pub(crate) use controls::{SPEED_TIERS, speed_label, speed_texts};
 pub(crate) use settings::{segments_preview, settings_groups_preview};
-pub(crate) use settings::{bench_pill_view, bench_verdict_card_view};
+pub(crate) use settings::{bench_duel_view, bench_pill_view, bench_verdict_card_view};
 pub(crate) use whatsapp::{ConnectedFacts as WhatsAppConnected, connected_summary as whatsapp_connected_summary, pair_card as whatsapp_pair_card,
     qr_row as whatsapp_qr_row, risk_box as whatsapp_risk_box, usage_box as whatsapp_usage_box, agent_stat_tiles as whatsapp_agent_stat_tiles,
     agent_status_card as whatsapp_agent_status_card, call_account_button as whatsapp_call_account_button, call_card as whatsapp_call_card,
@@ -832,6 +832,14 @@ enum Reply {
 }
 
 pub struct Picked { name: String, bytes: Vec<u8> }
+
+/// Os bytes de um arquivo escolhido, ou por que ele não vai; o tamanho é conferido antes de ler.
+fn read_file(path: &std::path::Path, name: &str) -> Result<Vec<u8>, String> {
+    let failed = || tr("attach_read_failed").replace("{name}", name);
+    let size = std::fs::metadata(path).ok().filter(|file| file.is_file()).map(|file| file.len()).ok_or_else(failed)?;
+    if size > api::MAX_BYTES { return Err(tr("attach_too_big_named").replace("{name}", name)); }
+    std::fs::read(path).map_err(|_| failed())
+}
 
 type NewChatSnapshot = (u64, String, Vec<u64>);
 
@@ -5936,7 +5944,7 @@ impl Hangar {
         if self.assistant_composing() { Some(assistant::assistant_key()) } else { self.composer_key() }
     }
 
-    // Leitura do disco fora da janela; tamanho conferido antes de ler.
+    // Leitura do disco fora da janela.
     fn read_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(key) = self.attach_key() else { return; };
         if paths.is_empty() || self.uploading.contains_key(&key) { return; }
@@ -5946,10 +5954,7 @@ impl Hangar {
         self.runtime.spawn(async move {
             let files = tokio::task::spawn_blocking(move || paths.into_iter().map(|path| {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "arquivo".into());
-                let meta = std::fs::metadata(&path).map_err(|_| tr("attach_read_failed").replace("{name}", &name))?;
-                if !meta.is_file() { return Err(tr("attach_read_failed").replace("{name}", &name)); }
-                if meta.len() > api::MAX_BYTES { return Err(tr("attach_too_big_named").replace("{name}", &name)); }
-                std::fs::read(&path).map(|bytes| Picked { name: name.clone(), bytes }).map_err(|_| tr("attach_read_failed").replace("{name}", &name))
+                read_file(&path, &name).map(|bytes| Picked { name, bytes })
             }).collect()).await.unwrap_or_default();
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Files(key, owner, generation, files) }).await;
         });
@@ -9992,7 +9997,7 @@ impl Hangar {
             }
         }
         // "Sessões" só separa o resto de "Esperando você": sozinha, a lista já está sob o título da barra.
-        let (mut hidden, mut waiting_shown) = (false, false);
+        let (mut hidden, mut waiting_shown, mut machine) = (false, false, "");
         for ((part, list), count) in parts.iter().zip(&clustered).zip(counts) {
             let at = at_of(&part.head);
             match part.head {
@@ -10006,6 +10011,7 @@ impl Hangar {
                 }
                 sidebar::Head::Machine(i) => {
                     let m = &machines[i];
+                    machine = &m.key;
                     let (id, label, invite) = sidebar::machine_head(m, &host);
                     let error = self.machine_head_error(m, multi);
                     let flip_key = if by_machine { format!("machine/{}", m.key) } else { String::new() };
@@ -10024,7 +10030,8 @@ impl Hangar {
                 }
                 _ if hidden || list.is_empty() => {}
                 sidebar::Head::Waiting => {
-                    items.push((String::new(), "section/waiting".into(), SidebarItem::Section { label: tr("sidebar_awaiting"), count: Some(count) }));
+                    // Por projeto há um título destes por máquina: com a mesma chave, o deslize de um partiria do lugar do outro.
+                    items.push((String::new(), format!("section/waiting/{machine}"), SidebarItem::Section { label: tr("sidebar_awaiting"), count: Some(count) }));
                     push_rows(list, None, at, &mut items);
                     waiting_shown = true;
                 }
@@ -10476,6 +10483,7 @@ impl Hangar {
         let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
         let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
         let (subagents, _) = self.subagents_of(&target, &session);
+        let helper = self.helper_of(&target, &session);
         // O que só o envio daqui sabe: recusado, incerto ou na fila.
         let sent = conversations.then(|| {
             let outcome = selected.then(|| self.selected_key()).flatten().and_then(|key| self.delivery.outcome(&key));
@@ -10510,7 +10518,7 @@ impl Hangar {
         let step = self.sidebar.row_motion.borrow_mut().step(&target.id(), if limited { "limited" } else { session.shown_state() },
             sub.as_ref().map_or("", |(text, _)| text.as_str()), clock_now);
         let avatar = layout.mark.side(20., 14.).map(|size| {
-            let mut mark_look = row_pieces::look_for(layout.state, &session).subagents(subagents > 0)
+            let mut mark_look = row_pieces::look_for(layout.state, &session).helper(helper.clone())
                 .calm(if selected { selection } else { surface }, step.check, layout.state == StateShow::BadgeOnMark);
             if let Some(sent) = sent.filter(|s| !matches!(*s, "working" | "input" | "idle" | "limited" | "dead" | "unknown")) { mark_look = mark_look.ring(theme::conversation_status(sent)); }
             let mark = self.nav_avatar(format!("row-mark-{row_key}"), mark_look, size);
@@ -10644,7 +10652,7 @@ impl Hangar {
         }
         // Só o que está à vista pede quadro: na compacta o texto troca escondido.
         let text_shown = layout.shown_in(ItemKind::Summary).is_some_and(|slot| lines.iter().any(|l| l.slot == slot));
-        if (step.text < 1. && text_shown) || (step.check < 1. && avatar.is_some() && subagents == 0) { motion::request_frame(window, cx); }
+        if (step.text < 1. && text_shown) || (step.check < 1. && avatar.is_some() && helper.is_none()) { motion::request_frame(window, cx); }
         // A fase da mudança de máquina toma a linha inteira da máquina; sem ela à vista (layout ou compacta), entra sob o nome.
         if let Some(line) = move_line {
             let slot = layout.find(ItemKind::Machine).map(|(slot, _)| slot);
@@ -10668,6 +10676,7 @@ impl Hangar {
         if session.headless { spoken.push(tr("create_mode_headless")); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { spoken.push(text); }
         if subagents > 0 { spoken.push(chrome::subagents_label(subagents)); }
+        spoken.extend(self.waiting_children_label(&target));
         if conversations && let Some(folder) = folder_name(&session) { spoken.insert(1, folder); }
         // As mesmas notas do leitor de tela: a compacta e as peças ocultas não as mostram na linha.
         let folder_tip = conversations.then(|| spoken.join(" · "));
@@ -12484,6 +12493,8 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::API_KEYS { self.open_settings(settings::Page::ApiKeys, window, cx); }
         if note.anchor == crate::tour::anchors::WHATSAPP_NUMBERS { self.open_settings(settings::Page::WhatsApp, window, cx); }
         if note.anchor == crate::tour::anchors::BENCH { self.open_settings(settings::Page::Bench, window, cx); }
+        if note.anchor == crate::tour::anchors::BENCH_DUEL { self.show_bench_duel(window, cx); }
+        if note.anchor == crate::tour::anchors::BENCH_REQUEST { self.show_bench_request(window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::SLACK_APP || note.anchor == crate::tour::anchors::GOOGLE_APP {
             self.open_settings(settings::Page::Integrations, window, cx);
@@ -12809,8 +12820,8 @@ impl Render for Hangar {
         let beta_header = appearance::conversation_beta();
         // O cabeçalho é desenhado pela raiz, fora das áreas guardadas: a animação vai direto nele, numa view própria.
         let header_avatar = self.selected.as_ref().map(|s| {
-            let look = sidebar::session_look_as(s, &header_state, limited_now);
-            if look.working() { chrome::LiveAvatar::new("header-avatar", look, 26.).into_any_element() }
+            let look = sidebar::session_look_as(s, &header_state, limited_now).helper(self.selected_target().and_then(|target| self.helper_of(&target, s)));
+            if look.animated() { chrome::LiveAvatar::new("header-avatar", look, 26.).into_any_element() }
             else { chrome::session_avatar(&look, 26., None).into_any_element() }
         });
         // Subagente na tela principal não está em lista nenhuma: a volta a quem o abriu é por aqui.
@@ -13123,7 +13134,7 @@ impl Render for Hangar {
                 this.apply_appearance(next, true, cx);
                 this.recents_sessions_changed(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| match this.assistant_dictation_field() {
+            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| match this.assistant_dictation_field().or_else(|| this.bench_ask_field()) {
                 Some(field) => this.toggle_field_dictation(field, window, cx),
                 None => this.toggle_dictation(window, cx),
             }))

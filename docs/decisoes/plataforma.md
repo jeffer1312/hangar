@@ -76,6 +76,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   pausado (`paused`, com o motivo) enquanto os outros seguem. `POST …/competitors/{id}/retry` o devolve à fila e
   `…/drop` segue sem ele (`dropped`): quem saiu não entra no par do veredito enquanto sobrarem dois que ficaram.
   [Motivo](#a-rodada-da-bancada-é-do-servidor-20122026).
+- **O duelo de layout é uma rodada da bancada, sem nota, e nada liga uma página ao agente antes da revelação.** Ele usa a
+  mesma fila, pausa, Parar e retomada, e a mesma trava de uma por vez; não entra em placar, veredito nem estimativa, e o
+  resultado sai dos votos. Até o `reveal`, nenhuma resposta, evento ou aviso traz algo que diga de quem é a página: nem
+  sessão, tempo, custo ou falha, nem apelido que se repita de um pedido para o outro. Campo novo em `RunSummary`, no
+  evento `bench` ou no `GET runs/{id}` passa por `view.rs::blind`. O HTML do agente sai como texto, com política sem
+  rede na frente. Contrato: [formato da bancada](../bench/formato.md#duelo-de-layout-apibenchduels).
+  [Motivo](#duelo-de-layout-é-rodada-às-cegas-e-sem-nota-23122026).
+- **O pedido livre é um duelo de um pedido só, e a resposta dele também não diz de quem é.** O resumo sai com
+  `kind: "request"`, sem `running` nem `execs`, e a resposta só chega com todas prontas. O projeto escolhido entra por uma
+  cópia do último commit: nada do que o agente muda volta para a pasta original. Contrato:
+  [formato da bancada](../bench/formato.md#pedido-livre-apibenchrequests).
+  [Motivo](#pedido-livre-é-um-duelo-de-um-pedido-só-23122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -1466,7 +1478,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   valendo e a tela deixa desligar. Ligar só responde certo depois de instalar a guarda no
   Claude, no Codex, no Kimi e no Antigravity desta máquina, também onde ela não existia.
 - **Com o modo ligado, pergunta de rotina segue a opção marcada como recomendada depois de 2 minutos**, ou 15 quando o
-  dono escreveu naquela sessão durante a noite, ela é filha ligada ou tem papel de orquestração. Sem recomendada, a
+  dono escreveu naquela sessão durante a noite, ela é filha ligada ou tem papel de orquestração. As letras da filha
+  ainda esperam o pai parar. Sem recomendada, a
   sessão recebe "decida você", no máximo 5 vezes por noite. O pedido declarado pelo `notify_owner` segue a mesma regra
   e se encerra com a resposta; responder a um formulário não o encerra, e o que sobrar aberto vai ao relatório. Senha, token e pedido de permissão nunca são respondidos.
 - **O que espera o dono é barrado no servidor e no hook, não só pedido em texto:** merge sem a chave da sessão, EAS,
@@ -1602,6 +1615,47 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
 
+## Duelo de layout é rodada às cegas e sem nota (23/12/2026)
+
+A nota da bancada vem de teste, e teste não diz se uma página ficou bonita. O dono pediu para comparar isso pelo gosto dele:
+quatro agentes criam a mesma página e ele vota em duplas, sem saber quem fez cada uma.
+
+- **É uma rodada**, com `kind: "duel"`, porque criar páginas gasta conta e demora como qualquer comparação: a fila, a pausa
+  do agente, o Parar e a retomada na subida já existiam e já tinham custado os próprios defeitos. Uma segunda fila dividiria
+  as contas e a máquina com a primeira.
+- **Não dá nota.** Preferência e acerto são medidas diferentes: somadas, uma página bonita compensaria um teste que falhou.
+  Por isso o duelo tem lista e ranking próprios, e o gasto dele não entra na previsão das comparações.
+- **Às cegas de ponta a ponta.** O nome da sessão leva a tarefa e o agente; o tempo, o custo e a falha também entregam o autor
+  a quem viu a criação. A cegueira fica no servidor, e não em cada tela, para um cliente novo não furá-la. Um apelido fixo por
+  agente ("Agente 2") ligaria a página de um pedido à do seguinte, então o id é por página. A criação ainda mostra quais agentes
+  trabalham: sem isso não dá para decidir sobre o que pausou.
+- **Uma votação só, no servidor.** O voto dado no celular e o dado no computador caem na mesma cédula, sob trava, com
+  `revision`; o segundo aparelho recebe a votação de agora no 409 em vez de sobrescrever.
+- **O HTML é código de agente.** Aberto como página no endereço do servidor, ele rodaria na mesma origem da API. Sai como
+  texto e com `sandbox`, e a política sem rede impede que a página carregue ou mande algo para fora ao ser vista.
+- **Sem envelope de leitura o duelo roda assim mesmo** (Windows, Linux sem `bwrap`): um agente pode ler a página dos outros
+  enquanto cria a dele. O `run.json` grava `isolation: "none"`, como na rodada de testes.
+- **Conta no limite pausa o agente na primeira vez.** Na rodada de testes o limite vira execução sem nota; aqui tiraria a página
+  de um dos quatro e metade dos duelos dele, e tentar de novo sozinho na mesma conta não resolve.
+
+## Pedido livre é um duelo de um pedido só (23/12/2026)
+
+O dono pediu para escrever um pedido qualquer, como numa conversa, e receber a resposta de vários agentes, uma vez de cada,
+para escolher por gosto.
+
+- **Reusa o duelo**, e não uma terceira fila: cegueira, pausa, Parar, retomada, política da página e ranking são os mesmos.
+  Muda o que é a resposta (texto ou página) e a escolha (uma entre todas, em vez de duplas).
+- **A escolha vira uma vitória sobre cada uma das outras** no Meu ranking, que já conta por dupla. "Nenhuma serviu" não conta:
+  ela não diz quem foi melhor.
+- **A lista de quem ainda trabalha some do resumo.** No duelo há várias páginas por agente; aqui é uma só, e o nome que sai da
+  lista no instante em que uma letra fica pronta entrega o autor.
+- **As letras da escolha não são as da criação.** O aviso de agente pausado tem o nome dele, e a única letra parada seria a
+  dele: com as mesmas letras, quem tenta de novo já escolhe sabendo de quem é.
+- **A última mensagem só vale de quem terminou.** A de quem parou no limite ou no prazo é o aviso do próprio agente, que
+  apareceria como resposta e ainda diria qual agente é.
+- **Cópia do último commit, e não da pasta como está:** é o que a rodada de testes já sabe copiar e o que isola o projeto. A
+  tela diz que mudança não commitada fica de fora.
+
 ## Ordem de contas escolhida pelo dono (23/12/2026)
 
 A conta que acabou de renovar ia para o fim da escolha automática (reset semanal distante), mas tinha um reset extra que
@@ -1653,6 +1707,27 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   cobrem uma noite longa.
 - **2 e 15 minutos:** dois dão tempo a quem ainda está com o celular na mão. Quinze valem onde alguém está mesmo
   acompanhando: o dono escreveu ali durante a noite, ou a sessão responde a um pai ou orquestrador, que tem a vez dele.
+- **Letras da filha ligada:** a lista apaga nela a marca "Esperando você", porque quem responde é o pai, e o modo só olhava
+  essa marca. Na noite de 23/12/2026 uma filha repetiu "1A, 1B ou 1C" das 00:36 às 05:37 sem resposta, com o pai parado.
+  A linha leva agora `awaiting_parent`, só no servidor, e a pergunta segue a regra dos 15 minutos. Na filha, `user_request`
+  ignora a resposta do modo: contada como do dono, ela impediria o resultado de voltar ao pai. O modo não responde essas letras enquanto o pai trabalha ou tem recado na fila, que ele ainda vai ler (o pai noutra máquina não se vê daqui, e valem só os 15 minutos), nem
+  segue pergunta de filha feita mais de uma hora antes da noite. Fica de fora a filha que acorda sozinha antes dos 15
+  minutos e troca a pergunta por um "sigo esperando": as opções saem da última resposta.
+- **A resposta do modo diz que não é do dono:** ela sai com a marca `[hangar] Resposta do modo noite` (`hangar_night::answer`). Em
+  24/12/2026 o "1A 2A" do modo chegou igual a uma mensagem do dono, e a sessão o leu como autorização para mesclar três PRs
+  quando a trava acabou. A opção escolhida num formulário não tem onde levar a marca; o aviso do fim do modo diz que ela pode
+  ter vindo dele.
+- **Liberar merge de todas (`merge_all`):** vale também para as ocultas e as que abrirem durante a noite. A escolha de cada
+  sessão fica guardada à parte, e desligar a chave a devolve. A máquina que não conhece a chave fica de fora, e a tela diz
+  qual: mandar todas pelo nome gravaria isso como a escolha de cada uma, e desligar não revogaria. Um ajuste que não é da
+  chave vai sem ela, e a noite fica como estava: reenviar a última leitura religaria o que outro aparelho desligou. O app
+  antigo também não a manda, e mostra só a escolha de cada sessão.
+- **Um cartão por sessão no "Comece por aqui":** com um cartão por pedido, a mesma sessão aparecia duas vezes em 24/12/2026,
+  sem dizer do que tratava, e a fechada oferecia Autorizar, que o servidor recusa. O alvo do pedido (`target`: arquivo ou
+  branch) sai do hook, porque o comando do relatório já perdeu as aspas e um caminho com espaço viraria vários. Quem
+  diz que a sessão fechou é o servidor, pela chave (`closed`): pelo nome, outra que nasceu com ele passaria por ela. A
+  fechada abre a conversa que a noite anotou dela (`conversation`), porque o nome pode ser de outra; relatório sem esse
+  campo só abre pelo nome quando uma única conversa o tem.
 - **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
 - **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
   barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.
@@ -9960,8 +10035,8 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   não tem o job no run e precisa de um push.
 - **Quem mescla corrige (06/12/2026).** A rodada do dono corrige na branch do PR o que achar com razão
   (conversa do CodeRabbit, CI que falha por causa do PR, conflito com a `main`), publica e mescla. Só decisão
-  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` continua
-  subindo ao dono. A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
+  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` vai
+  no relato final, sem segurar o merge (24/12/2026). A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
 - **Por quê (revisão local do autor):** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
@@ -9969,10 +10044,15 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Mescla quem tem escrita (23/12/2026).** A `main` não exige aprovação (`required_approving_review_count: 0`), então
   a `pr-review-auto` mescla com permissão `WRITE`, `MAINTAIN` ou `ADMIN`, sem `--admin`. Antes ela só mesclava com
   `ADMIN` e, nas outras contas, dizia que o PR pronto esperava um administrador.
-  PR com regra em `## Regras alteradas` espera o OK da pessoa antes do merge, em qualquer permissão.
+  PR com regra em `## Regras alteradas` também mescla sem perguntar (24/12/2026, pedido do dono): o relato final diz
+  qual regra mudou. A espera anterior está em [superado.md](superado.md#ok-da-pessoa-para-pr-que-muda-regra-06-a-24122026).
 - **CodeRabbit sem cota (06/12/2026).** Check NEUTRAL por falta de cota não segura o merge: a revisão local do head
   vale no lugar dele, sem esperar a cota voltar. A espera anterior está em
   [superado.md](superado.md#espera-pela-cota-do-coderabbit-05-a-06122026).
+- **CodeRabbit que pula PR grande (24/12/2026).** Acima de 100 arquivos ele conclui em SKIPPED e não volta: vale a revisão
+  local do head, como no filtro de caminho. O #1207 nunca ficou `ready`, mesmo verde e revisado, porque a `pr_watch.py` só
+  conhecia o filtro. O motivo é lido no título do check ("N files exceed the limit of 100", "No files to review"): o aviso
+  no comentário some quando o CodeRabbit o reescreve, quatro minutos depois no #1207.
 - **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
   esperando o autor responder a achado que o revisor podia corrigir.
 

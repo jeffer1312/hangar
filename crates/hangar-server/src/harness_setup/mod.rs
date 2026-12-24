@@ -224,6 +224,7 @@ pub mod health;
 
 pub mod commands;
 mod health_details;
+mod opencode_data;
 pub mod service;
 mod repair;
 pub mod installer;

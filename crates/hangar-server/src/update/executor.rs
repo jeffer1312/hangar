@@ -222,9 +222,21 @@ pub fn executor_path(exe: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Com a unit do systemd, sem escopo próprio o `systemctl restart` mataria o executor no meio.
-fn scope_refusal(prefix_empty: bool, require: bool) -> Option<String> {
-    (prefix_empty && require).then(|| "o systemd-run --user --scope não está disponível: o reinício do serviço mataria a atualização \
-        no meio, sem volta; atualize reiniciando o serviço à mão".to_owned())
+fn scope_refusal(prefix_empty: bool, require: bool, runtime_dir_full: Option<&str>) -> Option<String> {
+    // O prefixo vazio também vem de outras recusas: a pasta cheia se soma ao motivo, não o troca.
+    (prefix_empty && require).then(|| runtime_dir_full.map(|full| format!("{full}. Além disso, ")).unwrap_or_default()
+        + "o systemd-run --user --scope não está disponível: o reinício do serviço mataria a atualização \
+        no meio, sem volta; atualize reiniciando o serviço à mão")
+}
+
+fn early_exit_error(text: &str, code: Option<i32>, runtime_dir_full: Option<&str>) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
+    if hangar_terminal_launch::scope_unit_missing(text.as_bytes()).is_none() {
+        return format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()));
+    }
+    let cause = runtime_dir_full.unwrap_or("o systemd do usuário recusou criar o processo (systemd-run --scope)");
+    format!("{cause}; nada foi trocado nem reiniciado: {tail}")
 }
 
 /// O executor saiu com erro antes de gravar o pid dele: o estado de "começando" vira a falha, com o
@@ -236,13 +248,7 @@ pub fn conclude_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: O
     let current = state.read();
     if current.get("fase").and_then(serde_json::Value::as_str) != Some("rodando") || current.get("pid").is_some_and(|p| !p.is_null()) { return; }
     let text = log.map(|(path, len)| super::startup_output::tail_from(path, len)).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
-    let erro = if hangar_terminal_launch::scope_unit_missing(text.as_bytes()).is_some() {
-        format!("o systemd do usuário recusou criar o processo (systemd-run --scope); nada foi trocado nem reiniciado: {tail}")
-    } else {
-        format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()))
-    };
+    let erro = early_exit_error(&text, code, hangar_terminal_launch::runtime_dir_full());
     // O systemd recusa o escopo quando o tmpfs do usuário enche: o espaço que sobrou diz se foi isso.
     tracing::warn!(runtime_dir_livre_mb = %hangar_terminal_launch::runtime_dir_free(), "update: {erro}");
     state.write(json!({"fase": "pronto", "ok": false, "erro": erro, "voltou": false, "no_ar": true, "pid": pid}));
@@ -277,7 +283,7 @@ impl Spawner for Detached {
         let mut command = {
             use std::os::unix::process::CommandExt;
             let prefix = crate::runtime::process::scope_prefix();
-            if let Some(why) = scope_refusal(prefix.is_empty(), self.require_scope) { return Err(std::io::Error::other(why)); }
+            if let Some(why) = scope_refusal(prefix.is_empty(), self.require_scope, hangar_terminal_launch::runtime_dir_full()) { return Err(std::io::Error::other(why)); }
             let mut command = match prefix.split_first() {
                 Some((first, rest)) => { let mut c = Command::new(first); c.args(rest).arg(&self.exe); c }
                 None => Command::new(&self.exe),
@@ -1082,9 +1088,11 @@ mod review_tests {
 
     #[test]
     fn update_systemd_without_a_scope_refuses_to_launch() {
-        assert!(scope_refusal(true, true).unwrap().contains("systemd-run"));
-        assert_eq!(scope_refusal(true, false), None, "sem a unit, o reinício não mata o executor");
-        assert_eq!(scope_refusal(false, true), None);
+        assert!(scope_refusal(true, true, None).unwrap().contains("systemd-run"));
+        let full = scope_refusal(true, true, Some("pasta cheia")).unwrap();
+        assert!(full.contains("pasta cheia") && full.contains("systemd-run"), "{full}");
+        assert_eq!(scope_refusal(true, false, None), None, "sem a unit, o reinício não mata o executor");
+        assert_eq!(scope_refusal(false, true, Some("pasta cheia")), None);
     }
 
     #[test]
@@ -1137,6 +1145,14 @@ mod review_tests {
         let erro = read["erro"].as_str().unwrap();
         assert!(erro.contains("systemd") && erro.contains("nada foi trocado nem reiniciado"), "{erro}");
         assert!(!erro.contains("antes de começar"), "{erro}");
+    }
+
+    #[test]
+    fn update_child_refused_with_the_runtime_dir_full_names_the_missing_space() {
+        let refused = "Failed to start transient scope unit: Unit run-p1-i1.scope not found.\n";
+        let full = early_exit_error(refused, Some(1), Some("pasta cheia"));
+        assert!(full.contains("pasta cheia") && full.contains("nada foi trocado nem reiniciado"), "{full}");
+        assert!(!early_exit_error("argumento inesperado\n", Some(2), Some("pasta cheia")).contains("pasta cheia"), "outra falha não culpa a pasta");
     }
 
     struct Ok1(AtomicUsize);

@@ -1,7 +1,7 @@
 //! Comandos conferidos compartilhados pelo painel e pelo instalador local.
 use crate::{accounts::environment::AccountEnvironment, cli_probe};
 use serde_json::{Value, json};
-pub const NAMES: [&str; 6] = ["claude", "codex", "pi", "omp", "kimi", "antigravity"];
+pub const NAMES: [&str; 7] = ["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"];
 /// O programa do id de instalação: o card do Antigravity se chama pelo produto, o binário é `agy`.
 pub fn program(id: &str) -> &str {
     match id {
@@ -9,6 +9,8 @@ pub fn program(id: &str) -> &str {
         other => other,
     }
 }
+/// O terminal do OpenCode é cliente do serviço dele: não há comando nosso no shell para ligar.
+pub fn has_wrapper(id: &str) -> bool { id != "opencode" }
 pub fn command(cli: &str, windows: bool) -> Option<Vec<String>> {
     let args: Vec<&str> = match cli {
         "claude" if windows => vec![
@@ -49,6 +51,8 @@ pub fn command(cli: &str, windows: bool) -> Option<Vec<String>> {
             "--ignore-scripts",
             "@earendil-works/pi-coding-agent",
         ],
+        // O pacote `opencode-ai` é o da linha antiga, que o Hangar não usa.
+        "opencode" => vec!["npm", "install", "-g", "@opencode/cli"],
         "omp" if windows => vec![
             "powershell",
             "-NoProfile",
@@ -111,7 +115,7 @@ pub fn public(windows: bool) -> Value {
     )
 }
 pub fn manual() -> Value {
-    json!({"claude":"https://code.claude.com/docs/en/setup","codex":"https://github.com/openai/codex","pi":"https://pi.dev/docs/latest","omp":"https://github.com/can1357/oh-my-pi","kimi":"https://kimi.com/code","antigravity":"https://antigravity.google/docs/getting-started"})
+    json!({"claude":"https://code.claude.com/docs/en/setup","codex":"https://github.com/openai/codex","pi":"https://pi.dev/docs/latest","omp":"https://github.com/can1357/oh-my-pi","kimi":"https://kimi.com/code","antigravity":"https://antigravity.google/docs/getting-started","opencode":"https://opencode.ai/docs/"})
 }
 
 #[cfg(test)]
@@ -129,6 +133,15 @@ mod tests {
         assert_eq!(args("antigravity", false), ["bash", "-o", "pipefail", "-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"]);
         assert_eq!(args("antigravity", true), ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://antigravity.google/cli/install.ps1 | iex"]);
         assert_eq!(manual()["antigravity"], "https://antigravity.google/docs/getting-started");
+    }
+
+    #[test]
+    fn opencode_installs_the_version_two_package_on_both_systems() {
+        for windows in [false, true] {
+            assert_eq!(args("opencode", windows), ["npm", "install", "-g", "@opencode/cli"]);
+            assert_eq!(public(windows)["opencode"], "npm install -g @opencode/cli");
+        }
+        assert_eq!(manual()["opencode"], "https://opencode.ai/docs/");
     }
 
     #[test]

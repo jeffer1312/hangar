@@ -3,10 +3,13 @@
 //! Começar manda o `request_id` desse rascunho, e dois cliques ou dois aparelhos dão uma comparação só.
 use super::*;
 use super::super::page_kit::{seg, seg_option};
-use super::agents::{AgentsUi, harness_label};
+use super::agents::{AgentsFor, AgentsUi, MAX_AGENTS, harness_label};
 use super::result::{bench_card, fill, tasks, usd};
 use crate::api::bench::{CompetitorEntry, CompetitorList, Draft, Estimate, EstimateAccount, EstimateCompetitor, NewRunChoice, Overview, Suite};
+use crate::api::bench_duel::{Ask, DuelChoice};
+use crate::api::bench_request::{self, RequestChoice};
 use gpui_kit::component::checkbox::Checkbox;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -19,17 +22,32 @@ pub(super) const DEFAULT_ENV: &str = "user_no_memory";
 const MAX_PARALLEL: usize = 4;
 /// Previsão de uso da conta a partir da qual o saldo pode acabar no meio.
 const TIGHT: f64 = 95.;
-const ASIDE_WIDTH: f32 = 312.;
+pub(super) const ASIDE_WIDTH: f32 = 312.;
+/// Quantos pedidos prontos o Novo duelo traz marcados.
+const DEFAULT_ASKS: usize = 5;
+
+/// Uma das escolhas do rascunho: a da tela (sem mudança daqui, a do servidor) e se falta gravá-la.
+#[derive(Default)]
+struct Pending<T> { value: Option<T>, dirty: bool }
+
+impl<T: Clone + Serialize> Pending<T> {
+    fn receive(&mut self, stored: &Option<T>) { if !self.dirty { self.value = stored.clone(); } }
+
+    fn set(&mut self, value: T) { *self = Self { value: Some(value), dirty: true }; }
+
+    fn write(&self, key: &str, body: &mut Value) { if self.dirty { body[key] = json!(self.value); } }
+}
 
 /// O estado da aba; o que vale está no servidor, aqui fica a cópia da tela e as esperas.
 #[derive(Default)]
 pub(in crate::app) struct NewRunUi {
-    draft: Remote<Draft>,
+    pub(super) draft: Remote<Draft>,
     draft_for: Option<u64>,
-    /// A escolha da tela; sem mudança daqui, a do rascunho.
-    choice: Option<NewRunChoice>,
-    /// Mudança ainda não gravada no servidor.
-    dirty: bool,
+    choice: Pending<NewRunChoice>,
+    /// A escolha do Novo duelo mora no mesmo rascunho: uma gravação só, sem uma aba dar conflito na outra.
+    duel: Pending<DuelChoice>,
+    /// E a do "Fazer um pedido" também.
+    request: Pending<RequestChoice>,
     save_seq: u64,
     saving: bool,
     /// A última gravação falhou; a escolha continua na tela e vai na próxima mudança.
@@ -127,14 +145,15 @@ impl NewRunUi {
         if older_draft(&mut self.draft, seq, &result) { return false; }
         if !self.draft.finish(seq, result) { return false; }
         let Some(draft) = self.draft.ok() else { return false };
-        if self.dirty { return true; }
-        self.choice = draft.new_run.clone();
-        false
+        self.choice.receive(&draft.new_run);
+        self.duel.receive(&draft.new_duel);
+        self.request.receive(&draft.new_request);
+        self.changed()
     }
 
     /// A escolha mostrada: a da tela, a do rascunho ou a padrão.
     pub(super) fn current(&self, overview: Option<&Overview>) -> Option<NewRunChoice> {
-        let base = self.choice.clone().or_else(|| default_choice(overview?))?;
+        let base = self.choice.value.clone().or_else(|| default_choice(overview?))?;
         Some(complete(base, overview))
     }
 
@@ -142,26 +161,99 @@ impl NewRunUi {
     pub(super) fn edit(&mut self, overview: Option<&Overview>, change: impl FnOnce(&mut NewRunChoice)) -> Option<u64> {
         let mut choice = self.current(overview)?;
         change(&mut choice);
-        self.choice = Some(choice);
-        self.dirty = true;
+        self.choice.set(choice);
         self.save_seq += 1;
         Some(self.save_seq)
     }
 
+    /// A escolha do Novo duelo; sem rascunho dela, os agentes da Nova comparação, completados até quatro com os outros da
+    /// bancada, e os primeiros pedidos.
+    pub(super) fn current_duel(&self, overview: Option<&Overview>, asks: &[Ask]) -> DuelChoice {
+        if let Some(choice) = &self.duel.value {
+            let mut choice = choice.clone();
+            // O agente apagado da bancada deixa a vaga aberta: no duelo não há como tirar o cartão dele.
+            choice.competitors.retain(|id| !self.gone(id));
+            choice.competitors.truncate(MAX_AGENTS);
+            return choice;
+        }
+        DuelChoice { competitors: self.default_agents(overview), asks: asks.iter().take(DEFAULT_ASKS).map(|ask| ask.id.clone()).collect(), own: String::new() }
+    }
+
+    /// Os agentes da Nova comparação, completados até quatro com os outros da bancada.
+    fn default_agents(&self, overview: Option<&Overview>) -> Vec<String> {
+        let mut competitors: Vec<String> = Vec::new();
+        let known = self.competitors.ok().into_iter().flat_map(|list| list.competitors.iter().map(|c| c.id.clone()));
+        for id in self.current(overview).map(|c| c.competitors).unwrap_or_default().into_iter().chain(known) {
+            if competitors.len() < MAX_AGENTS && !competitors.contains(&id) { competitors.push(id); }
+        }
+        competitors
+    }
+
+    /// A escolha do "Fazer um pedido"; sem agentes no rascunho dela, os mesmos do Novo duelo de fábrica.
+    pub(super) fn current_request(&self, overview: Option<&Overview>) -> RequestChoice {
+        let mut choice = self.request.value.clone().unwrap_or_default();
+        choice.competitors.retain(|id| !self.gone(id));
+        choice.competitors.truncate(bench_request::MAX_AGENTS);
+        if choice.competitors.is_empty() { choice.competitors = self.default_agents(overview); }
+        choice
+    }
+
+    /// Muda a escolha do pedido e marca para gravar, como o `edit`.
+    pub(super) fn edit_request(&mut self, overview: Option<&Overview>, change: impl FnOnce(&mut RequestChoice)) -> u64 {
+        let mut choice = self.current_request(overview);
+        change(&mut choice);
+        self.request.set(choice);
+        self.save_seq += 1;
+        self.save_seq
+    }
+
+    /// Muda a escolha do duelo e marca para gravar, como o `edit`.
+    pub(super) fn edit_duel(&mut self, overview: Option<&Overview>, asks: &[Ask], change: impl FnOnce(&mut DuelChoice)) -> u64 {
+        let mut choice = self.current_duel(overview, asks);
+        change(&mut choice);
+        self.duel.set(choice);
+        self.save_seq += 1;
+        self.save_seq
+    }
+
+    /// Os agentes de uma das telas; as outras ficam como estão.
+    pub(super) fn edit_agents(&mut self, who: AgentsFor, overview: Option<&Overview>, asks: &[Ask], change: impl FnOnce(&mut Vec<String>)) -> Option<u64> {
+        match who {
+            AgentsFor::Run => self.edit(overview, |choice| change(&mut choice.competitors)),
+            AgentsFor::Duel => Some(self.edit_duel(overview, asks, |choice| change(&mut choice.competitors))),
+            AgentsFor::Request => Some(self.edit_request(overview, |choice| change(&mut choice.competitors))),
+        }
+    }
+
+    /// O `request_id` do próximo duelo, já lido do servidor.
+    pub(super) fn duel_request(&self) -> Option<&str> { self.draft.ok().map(|draft| draft.duel_request_id.as_str()).filter(|id| !id.is_empty()) }
+
+    /// O `request_id` do próximo pedido livre, já lido do servidor.
+    pub(super) fn ask_request(&self) -> Option<&str> { self.draft.ok().map(|draft| draft.ask_request_id.as_str()).filter(|id| !id.is_empty()) }
+
+    /// A última gravação falhou, em palavras.
+    pub(super) fn save_failure(&self) -> Option<String> { self.save_error.clone().map(|e| tr("bench_new_save_failed").replace("{erro}", &e)) }
+
+    fn changed(&self) -> bool { self.choice.dirty || self.duel.dirty || self.request.dirty }
+
     /// A escolha da tela ainda não está no servidor.
-    pub(super) fn unsaved(&self) -> bool { self.dirty || self.saving }
+    pub(super) fn unsaved(&self) -> bool { self.changed() || self.saving }
 
     /// O corpo do `PUT draft`, sobre a versão lida; sem rascunho lido ou sem mudança, nada.
     pub(super) fn save_body(&self) -> Option<Value> {
-        let draft = self.draft.ok().filter(|_| self.dirty)?;
-        Some(json!({"expected_revision": draft.revision, "new_run": self.choice}))
+        let draft = self.draft.ok().filter(|_| self.changed())?;
+        let mut body = json!({"expected_revision": draft.revision});
+        self.choice.write("new_run", &mut body);
+        self.duel.write("new_duel", &mut body);
+        self.request.write("new_request", &mut body);
+        Some(body)
     }
 
     /// A gravação `seq` voltou com o rascunho novo; mudança feita depois continua pendente.
     pub(super) fn saved(&mut self, seq: u64, draft: Draft) {
         install_draft(&mut self.draft, draft);
         self.save_error = None;
-        if seq == self.save_seq { self.dirty = false; }
+        if seq == self.save_seq { (self.choice.dirty, self.duel.dirty, self.request.dirty) = (false, false, false); }
     }
 
     /// Troca a escolha pelo que a entrada de fora pediu e marca para gravar; nunca começa nada.
@@ -172,8 +264,7 @@ impl NewRunUi {
         (choice.category, choice.repeat, choice.holdout) = ("all".into(), 1, false);
         if let Some(competitors) = fill.competitors { choice.competitors = competitors; }
         if let Some(env) = fill.env.filter(|env| ENVS.contains(&env.as_str())) { choice.env = env; }
-        self.choice = Some(complete(choice, overview));
-        self.dirty = true;
+        self.choice.set(complete(choice, overview));
         self.save_seq += 1;
         self.save_seq
     }
@@ -215,7 +306,7 @@ impl NewRunUi {
 
     /// Algum desses agentes abre numa conta sem saldo: vale para prender o Começar e para a linha do saldo dizer "sem
     /// saldo". O uso da estimativa não entra: pode ser de outra conta ou de antes da renovação.
-    fn no_balance(&self, competitors: &[String], now: f64) -> bool {
+    pub(super) fn no_balance(&self, competitors: &[String], now: f64) -> bool {
         competitors.iter().filter_map(|id| self.entry(id)).any(|entry| self.agents.entry_empty(entry, now))
     }
 }
@@ -350,7 +441,12 @@ pub(super) fn option_row(check: Checkbox, title: impl IntoElement, sub: Option<S
 impl Hangar {
     pub(super) fn bench_overview(&self) -> Option<&Overview> { self.settings_ui.bench.overview.ok() }
 
-    fn load_bench_draft(&mut self, cx: &mut Context<Self>) {
+    /// O rascunho deste servidor, lido uma vez a cada abertura da página.
+    pub(super) fn ensure_bench_draft(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.bench.new_run.draft_for != Some(self.connection) { self.load_bench_draft(cx); }
+    }
+
+    pub(super) fn load_bench_draft(&mut self, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let page = &mut self.settings_ui.bench.new_run;
         page.draft_for = Some(self.connection);
@@ -381,11 +477,11 @@ impl Hangar {
                 Ok(value) => match serde_json::from_value::<Draft>(value) {
                     Ok(draft) => {
                         page.saved(seq, draft.clone());
-                        let again = page.dirty;
+                        let again = page.changed();
                         let waiting = if again { None } else { page.agents.waiting.take() };
                         this.settings_ui.bench.cases.draft_moved(draft);
                         if again { this.save_bench_draft(cx); }
-                        if let Some((old, change)) = waiting { this.swap_bench_agent(old, change, cx); }
+                        if let Some((who, old, change)) = waiting { this.swap_bench_agent(who, old, change, cx); }
                     }
                     Err(_) => (page.save_error, page.agents.waiting) = (Some(tr("invalid_response")), None),
                 },
@@ -409,7 +505,7 @@ impl Hangar {
         self.save_bench_choice_later(seq, cx);
     }
 
-    fn save_bench_choice_later(&mut self, seq: u64, cx: &mut Context<Self>) {
+    pub(super) fn save_bench_choice_later(&mut self, seq: u64, cx: &mut Context<Self>) {
         let connection = self.connection;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
@@ -481,12 +577,11 @@ impl Hangar {
 
     pub(super) fn render_bench_new_run(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let connection = self.connection;
-        if self.settings_ui.bench.new_run.draft_for != Some(connection) { self.load_bench_draft(cx); }
+        self.ensure_bench_draft(cx);
         let top = div().mt(px(22.)).flex().flex_col().gap(px(16.));
         let overview = self.bench_overview().cloned();
         let page = &self.settings_ui.bench.new_run;
-        let draft_error = page.draft.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.draft.loading).cloned();
-        if let Some(error) = draft_error.filter(|_| page.draft.ok().is_none()) {
+        if let Some(error) = page.draft.failed() {
             return top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-draft", cx))).into_any_element();
         }
         // Antes da escolha salva: sem a visão geral, ela apareceria sem nome nem contagens.
@@ -499,7 +594,7 @@ impl Hangar {
             return top.child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text)).into_any_element();
         };
         if page.competitors_for != Some((connection, choice.suite.clone())) { self.load_bench_competitors(choice.suite.clone(), cx); }
-        self.ensure_bench_agents(&choice, window, cx);
+        self.ensure_bench_agents(&choice.competitors, window, cx);
         if let Some(body) = estimate_body(&choice) && self.settings_ui.bench.new_run.estimate_for != Some((connection, body.clone())) {
             self.schedule_bench_estimate(body, cx);
         }
@@ -514,14 +609,14 @@ impl Hangar {
         let page = &self.settings_ui.bench.new_run;
         let list_error = page.competitors.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.competitors.loading).cloned();
         let list_retry = list_error.is_some().then(|| div().flex().child(self.bench_retry("bench-retry-competitors", cx)).into_any_element());
-        let save_error = page.save_error.clone().map(|e| tr("bench_new_save_failed").replace("{erro}", &e));
+        let save_error = page.save_failure();
         div().flex().flex_col().gap(px(30.))
             .children(save_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .child(div().flex().flex_col().gap(px(12.))
                 .child(section(tr("bench_new_who"), Some(tr("bench_new_who_sub"))))
                 .children(list_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
                 .children(list_retry)
-                .child(self.bench_agent_cards(choice, cx)))
+                .child(self.bench_agent_cards(AgentsFor::Run, &choice.competitors, Some(&choice.env), cx)))
             .child(div().flex().flex_col().gap(px(12.)).child(self.bench_new_tasks(choice, overview, window, cx)).children(self.bench_new_clones()))
             .child(self.bench_new_more(choice, window, cx))
     }
@@ -665,7 +760,8 @@ impl Hangar {
         } else {
             card = card.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("bench_new_calculating")));
         }
-        let active = self.settings_ui.bench.pill(server).is_some();
+        let running = self.settings_ui.bench.pill(server);
+        let active = running.is_some();
         let start_error = page.start.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.start.loading).cloned();
         let ready = page.start_body(choice).is_some() && !no_balance && !page.agents.busy();
         let button = if active {
@@ -675,7 +771,7 @@ impl Hangar {
             Button::new("bench-new-start").primary().icon(IconName::Play).label(tr("bench_new_start")).w_full().disabled(!ready || page.start.loading)
                 .on_click(cx.listener(|this, _, _, cx| this.start_bench_run(cx)))
         };
-        let (note, warn) = if active { (tr("bench_new_one_at_a_time"), false) } else if no_balance { (tr("bench_new_no_balance"), true) } else if no_clone { (tr("bench_new_no_clone"), true) } else { (tr("bench_new_isolated"), false) };
+        let (note, warn) = if let Some(run) = running { (super::one_at_a_time(run), false) } else if no_balance { (tr("bench_new_no_balance"), true) } else if no_clone { (tr("bench_new_no_clone"), true) } else { (tr("bench_new_isolated"), false) };
         card.children(start_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .child(div().flex().flex_col().gap(px(8.)).child(button)
                 .child(div().w_full().text_size(px(12.)).text_center().whitespace_normal().text_color(if warn { theme::danger_text() } else { theme::faint() }).child(note)))
@@ -743,7 +839,7 @@ mod tests {
         Overview { active: None, runs: vec![run], suites: vec![Suite { path: "/s/loja".into(), name: "loja".into(), cases: 6, front: 3, back: 3 }], ..Default::default() }
     }
 
-    fn draft(revision: u64, request_id: &str, new_run: Option<NewRunChoice>) -> Draft { Draft { revision, request_id: request_id.into(), new_run, case: None } }
+    fn draft(revision: u64, request_id: &str, new_run: Option<NewRunChoice>) -> Draft { Draft { revision, request_id: request_id.into(), new_run, ..Default::default() } }
 
     fn estimate() -> Estimate {
         Estimate { max_usd: Some(45.), unestimated: 1, ..Default::default() }
@@ -790,6 +886,31 @@ mod tests {
         assert!(page.receive_draft(seq, Ok(draft(7, "req-1", Some(NewRunChoice { suite: "/s/loja".into(), repeat: 1, ..Default::default() })))));
         assert_eq!(page.current(Some(&overview())).unwrap().repeat, 3);
         assert_eq!(page.save_body().unwrap()["expected_revision"], 7);
+    }
+
+    /// O pedido livre parte dos agentes da Nova comparação, completados até quatro, e o que se muda nele não mexe nas outras
+    /// telas do mesmo rascunho.
+    #[test]
+    fn the_request_starts_with_four_agents_and_keeps_its_own_choice() {
+        let mut page = NewRunUi::default();
+        let entry = |id: &str| CompetitorEntry { id: id.into(), ..Default::default() };
+        page.competitors.set(Ok(CompetitorList { competitors: ["a", "b", "c", "d", "e"].map(entry).to_vec(), ..Default::default() }));
+        let seq = page.draft.start();
+        page.receive_draft(seq, Ok(Draft { ask_request_id: "ask-1".into(), ..draft(3, "req-1", None) }));
+        assert_eq!(page.current_request(Some(&overview())).competitors, ["a", "b", "c", "d"]);
+        let saving = page.edit_request(Some(&overview()), |choice| { choice.text = "oi".into(); choice.competitors.push("e".into()); });
+        let body = page.save_body().unwrap();
+        assert_eq!((&body["new_request"]["text"], &body["new_request"]["competitors"]), (&json!("oi"), &json!(["a", "b", "c", "d", "e"])));
+        assert!(body.get("new_run").is_none() && body.get("new_duel").is_none());
+        assert_eq!(page.ask_request(), Some("ask-1"));
+
+        let stored = page.current_request(Some(&overview()));
+        page.saved(saving, Draft { new_request: Some(stored.clone()), ask_request_id: "ask-1".into(), ..draft(4, "req-1", None) });
+        let mut reopened = NewRunUi::default();
+        let seq = reopened.draft.start();
+        reopened.receive_draft(seq, Ok(Draft { new_request: Some(stored.clone()), ..draft(4, "req-1", None) }));
+        assert_eq!(reopened.current_request(Some(&overview())), stored, "o rascunho sobrevive a fechar a tela");
+        assert_eq!(reopened.ask_request(), None, "servidor que não mandou o id não deixa enviar");
     }
 
     /// Começar duas vezes (ou noutro aparelho com o mesmo rascunho) manda o mesmo `request_id`; o servidor devolve a
@@ -855,10 +976,10 @@ mod tests {
             let saving = page.edit(Some(&overview()), |c| c.repeat = 3).unwrap();
             let reread = page.draft.start();
             if save_first { page.saved(saving, draft(4, "req-1", None)); }
-            assert!(!page.receive_draft(reread, Ok(draft(5, "req-2", None))) || page.dirty);
+            assert!(!page.receive_draft(reread, Ok(draft(5, "req-2", None))) || page.choice.dirty);
             if !save_first { page.saved(saving, draft(4, "req-1", None)); }
             assert_eq!(page.draft.ok().map(|d| (d.revision, d.request_id.as_str())), Some((5, "req-2")), "gravação primeiro: {save_first}");
-            assert!(!page.dirty, "a edição gravada conta como gravada");
+            assert!(!page.choice.dirty, "a edição gravada conta como gravada");
         }
     }
 

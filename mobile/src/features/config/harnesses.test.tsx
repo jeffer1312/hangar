@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
+import { Alert } from 'react-native';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CodexAccount, Server } from '@hangar/core';
@@ -99,6 +100,31 @@ beforeEach(() => {
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
   roots.clear();
+});
+
+describe('instalação do OpenCode', () => {
+  const card = (instalado: boolean) => [{ id: 'opencode', nome: 'OpenCode', instalado, versao: instalado ? 'opencode v2.6.7' : null, itens: [] }];
+
+  it('avisa na confirmação que a versão 2 converte as conversas da 1', async () => {
+    const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+    calls.harnesses.mockResolvedValue(card(false));
+    calls.install.mockResolvedValue({ fase: 'ocioso', comandos: { opencode: 'npm install -g @opencode/cli' }, manual: {} });
+    const { container } = await mount();
+    const button = container.querySelector<HTMLButtonElement>(`[aria-label="${m.harness_inst_botao()}: OpenCode"]`);
+    expect(button).not.toBeNull();
+    await act(async () => button!.click());
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(alert.mock.calls[0]?.[1]).toContain('npm install -g @opencode/cli');
+    expect(alert.mock.calls[0]?.[1]).toContain(m.harness_inst_conf_depois_opencode());
+  });
+
+  it('termina sem falar do wrapper, que ele não tem', async () => {
+    calls.harnesses.mockResolvedValue(card(true));
+    calls.install.mockResolvedValue({ fase: 'pronto', harness: 'opencode', ok: true, comandos: {}, manual: {} });
+    const { container } = await mount();
+    expect(container.textContent).toContain(m.harness_inst_pronto_opencode());
+    expect(container.textContent).not.toContain(m.harness_inst_pronto());
+  });
 });
 
 describe('preferência da conta Codex nos harnesses', () => {

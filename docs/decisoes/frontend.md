@@ -33,6 +33,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   não tem a página da bancada, continua a mostrá-la, senão a sessão ficaria sem lugar onde ser vista. Na tela, a
   bancada fala em agente, tarefa, conjunto de tarefas e comparação, nunca em harness, caso, suíte ou rodada.
   [Motivo](#sessão-da-bancada-fica-na-página-da-bancada-21122026).
+- **No duelo de layout, a página do agente só abre isolada e sem rede, nenhum nome aparece antes da revelação e começar é
+  só no desktop.** No nativo ela abre num contexto próprio do motor de páginas, sem as cores do app e sem atender pedido
+  dela (abrir link, copiar); no celular, numa WebView anônima que não navega, sem token e sem canal com o app. Onde não há
+  motor (macOS) ela é a imagem que o servidor tira, e a tela diz. Votar pede as duas páginas à vista. No celular dá para
+  votar, revelar, votar de novo e ver o ranking. [Motivo](#duelo-de-layout-a-página-é-código-de-agente-23122026).
+- **No pedido livre, o celular também começa.** A escolha dos agentes é a mesma nos dois, com a última já pronta; a resposta
+  em texto passa pelo desenho de texto da conversa e a em página, pelas travas do duelo. Escolher revela os nomes na hora.
+  [Motivo](#pedido-livre-começa-também-pelo-celular-23122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
   resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
   numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
@@ -91,6 +99,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Subagente aparece na conversa do pai como linha fechada e abre com um toque, nunca sozinho.** Ao lado no nativo, em tela
   cheia no celular, com campo próprio. Os encerrados ficam na aba Contexto, em "Anteriores".
   [Motivo](plataforma.md#modelo-chamado-na-frase-vira-subagente-23122026).
+- **Sessão com filha ativa não parece parada.** Trabalhando ou esperando resposta, a filha ligada e o subagente do Hangar,
+  inclusive de outra máquina, põem no selo da marca do pai o logo do agente dela, com o anel tracejado girando quando o pai
+  está quieto. O robô fica para os subagentes do próprio agente, para filha do Claude e para agentes diferentes juntos. Não
+  depende da Nova coordenação; o estado escrito no fim da linha segue sendo o da própria sessão. A conta mora em `activeChildrenByParent` (core) e `Hangar::active_children` (nativo).
+  [Motivo](#logo-do-agente-da-filha-no-selo-24122026).
 - **No fim da conversa, uma linha só diz o que acontece agora.** Com um trecho de trabalho no fim, ela é o cabeçalho dele
   (ação, tempo, o que já foi feito, pensamento embaixo) e vira o resumo quando termina; sem esse trecho, fica sozinha no
   rodapé. A ação sai da chamada ainda sem resultado na conversa, não do `current_tool` da lista. A regra que lê a chamada
@@ -200,6 +213,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+    Se a rolagem é filha direta da folha, o cabeçalho é um único `View collapsable={false}` logo antes dela; senão, no
+    iPhone, ela cobre o cabeçalho e fica com o toque dele.
   - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
     (`SettingsHeaderAction`); o corpo não repete o título. Raiz e grupos levam o servidor embaixo do título (`SettingsHeaderTitle`).
   - Conteúdo que abre e fecha usa altura natural e anima só a opacidade: altura medida pode ficar em zero.
@@ -216,6 +231,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
     [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
+- **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
+  (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
+  redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
+  [Motivo](#atividade-do-celular-diz-o-que-cada-subagente-faz-24122026).
 - **App mobile chega por OTA (expo-updates), canal `preview`, iOS e Android.** Mudança só de
   JavaScript/assets em `mobile/`, `packages/core` ou `messages/` vai por OTA, sem build: o workflow
   `Mobile OTA` publica sozinho quando entra na main (`[skip ota]` no commit pula). À mão, de
@@ -367,6 +386,17 @@ editar, rodar, escrever). A mesma luz de 2,6 s atravessa o ícone e a palavra; n
 - **Fora daqui:** listas, abas, agentes e a barra do rodapé do desktop seguem com a marca de arcos; em 12 a 14 px os
   pontos se juntam. O consumo de CPU não foi medido.
 
+## Logo do agente da filha no selo (24/12/2026)
+
+O robô com o anel tracejado só aparecia para os subagentes do próprio agente. Uma sessão que abriu uma filha no Antigravity
+e parou para esperar ficava com o "certo" verde na lista e no cabeçalho, como se tivesse terminado.
+
+- **Logo na cor do agente.** O dono pediu para ver qual agente está rodando e escolheu, entre três desenhos, o logo colorido
+  sobre fundo escuro com contorno no destaque; o logo escuro sobre o roxo do robô e o robô para todos ficaram de fora.
+- **O anel entrou também na marca das listas do nativo**, que com subagente só trocava o selo.
+- **O subtítulo "Aguardando N filhas" passou a contar as de outra máquina**, porque sai da mesma conta do selo.
+- **Pendente:** um desenho próprio do Hangar para o robô.
+
 ## Uma linha só no fim da conversa (23/12/2026)
 
 O resumo do trabalho em curso dizia "Pensando…" e, logo abaixo, a linha de trabalho dizia o mesmo. O dono recusou o conserto
@@ -400,6 +430,26 @@ parte. A conversa abre num painel ao lado da comparação, sem caixa de mensagem
 Terminada a tarefa, a conversa fica no Arquivo, como qualquer outra. O filtro é do cliente, na entrada da lista, e não do servidor: a página da bancada precisa das mesmas linhas para mostrar
 o que cada agente está fazendo. Na mesma leitura da tela, os termos do formato (harness, caso, suíte, rodada,
 competidor) foram o que mais confundiu: eles ficam no comando e em `docs/bench/formato.md`.
+
+## Duelo de layout: a página é código de agente (23/12/2026)
+
+A página do duelo foi escrita por um agente e ninguém a leu antes de abrir. Ela precisa rodar de verdade, porque botão e campo
+que respondem fazem parte do que se julga, mas não pode chegar ao app, à conta nem à rede. O cartão de página da conversa tem
+uma ponte (tamanho, link, cópia, tema) que aqui não existe: as cores do app mudariam o que está sendo julgado, e um pedido da
+página viraria ação do app.
+
+- **Nome só depois da revelação.** O servidor não manda os nomes antes, e as telas ainda ignoram `results` fora da etapa
+  `revealed`: ver o autor muda o voto. Depois de "Votar de novo" a pessoa já viu os nomes, e a tela avisa.
+- **As duas páginas à vista para votar.** Uma que não abriu perderia por não ter aparecido.
+- **Começar só no desktop**, como nas comparações: escolher quatro agentes com conta, modelo e esforço não cabe bem no celular, e
+  é o passo que gasta. O celular fica com o que se faz de qualquer lugar: acompanhar, votar e ver o resultado.
+- **A animação da novidade desenha as peças da votação e do resultado** com duas páginas de exemplo de cores próprias.
+
+## Pedido livre começa também pelo celular (23/12/2026)
+
+O duelo só começa no desktop porque pede quatro agentes montados do zero. O pedido livre nasce de uma frase, muitas vezes falada,
+e quem está com o celular na mão é quem mais a usa: os agentes da última vez já vêm escolhidos, e trocar um é uma folha.
+A escolha revela na hora, sem botão separado, porque é uma só: não há voto seguinte que o nome pudesse mudar.
 
 ## Mock de tela nativa é a folha da galeria (19/12/2026)
 
@@ -554,6 +604,12 @@ que não pode voltar; abaixo, o porquê de cada uma.
   e fechamento com e sem histórico. Eles não executam UIKit: não houve reprodução nem
   conferência desta correção no iPhone ou emulador, e a ligação entre essa limitação nativa e o
   travamento relatado permanece uma hipótese. As outras folhas não foram alteradas.
+- **O mesmo defeito na folha do modo noite (23/12/2026).** Print do dono no iPhone: os horários por cima do título, e o
+  botão Ligar/Desligar sem toque. O `RNSScreenContentWrapper` da 4.26.2 só desconta o cabeçalho quando a rolagem é o
+  segundo filho nativo. Sem `collapsable={false}`, o cabeçalho e o `GestureHandlerRootView` (uma `View` comum no iOS)
+  se desfaziam em botão, título e botão, e a biblioteca esticava a rolagem pela folha inteira. O recuo do topo também saiu
+  da raiz para o cabeçalho, que é a altura descontada. A busca de sessões entra no mesmo cabeçalho pelo mesmo motivo.
+  O teste confere só a hierarquia; a correção não foi conferida num iPhone.
 - **Escala de texto.** Eram ~230 `fontSize` numéricos, três deles abaixo de 11 pt. Todos foram para
   `theme.base.text.*` pelo mais próximo, empate para baixo (14 → 13, 16 → 15), para nenhum layout
   crescer; a trava é `mobile/src/theme/fontScaleGuard.test.ts`.
@@ -2558,3 +2614,19 @@ Decisão:
 - **Pendente:** as duas posições são fixas no desenho da aba. O editor de layout não mostra nem move o agendamento sozinho,
   porque ele ainda faz parte dos selos.
 - No Automático a aba mostrava dois sinais de trabalho, um no avatar e outro no fim da linha. Ficou o do avatar.
+
+## Atividade do celular diz o que cada subagente faz (24/12/2026)
+
+- **O que não se entendia.** As linhas repetiam o começo do pedido, muitas vezes um caminho de pasta, e o detalhe era a
+  conversa inteira, sem dizer em que ponto o subagente estava. Agora a linha traz a ação de agora no gerúndio, e o detalhe
+  abre pelo estado, pela resposta e pelo pedido, com as etapas embaixo.
+- **Título.** É a descrição que o Claude grava no lançamento (`description` no `.meta.json`, que o servidor passou a mandar).
+  Sem ela, a primeira linha do pedido que diz o que fazer (`subagentRunTitle`, no core), sem o lugar nem "só leitura"; é
+  leitura de texto livre, e pedido fora desse formato cai na primeira linha como está. Irmãos pedidos juntos viram um lote
+  com o começo comum (`groupByTitle`).
+- **Por cima, e não no lugar.** Trocar uma pela outra perdia a rolagem da lista ao voltar. O arrasto da borda é da própria
+  tela: dentro da folha o iOS não tem o voltar dele, e no Android o gesto do sistema chega pelo `hardwareBackPress`.
+- **Mensagem de quem.** O transcript do subagente não diz se quem escreveu foi a pessoa ou o agente que o abriu. A mandada
+  daquela tela aparece como "Você" enquanto ela está aberta; as outras, como "Mensagem".
+- **Sem prova ainda.** Em aparelho: o arrasto, a folha do iPhone com a lista e o detalhe montados juntos e o TalkBack.
+- **Pendente:** o nativo segue com o desenho anterior.

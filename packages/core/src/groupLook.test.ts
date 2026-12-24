@@ -3,7 +3,7 @@ import { getGroupTag, setGroupTag } from './api';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { formataErro } from './errosApi';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
-import { currentToolLabel, currentToolMessage } from './format';
+import { currentToolLabel, currentToolMessage, currentToolParts } from './format';
 import { configureLocale } from './i18n';
 import { headerTag, trimGroupPrefix } from './pairGroups';
 import type { Server } from './servers';
@@ -48,6 +48,11 @@ describe('atividade atual', () => {
     expect(currentToolLabel({ family: 'search', name: 'Grep', target: null })).toBe('Buscando');
     configureLocale({ getLocale: () => 'en' });
     expect(currentToolLabel({ family: 'agent', name: 'Agent', target: 'Explore' })).toBe('Delegating to Explore');
+  });
+
+  it('partido em volta do alvo, o rótulo continua o mesmo', () => {
+    expect(currentToolParts({ family: 'edit', name: 'Edit', target: 'app.rs' })).toEqual({ before: 'Editando ', target: 'app.rs', after: '' });
+    expect(currentToolParts({ family: 'search', name: 'Grep', target: null })).toEqual({ before: 'Buscando', target: '', after: '' });
   });
 });
 

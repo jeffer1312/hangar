@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   agentReport, basename, editCounts, exitCode, extractEditPaths, extractEdits, extractFilePath, firstSentence, formatElapsed, hangarToolName,
   jsonEntries, lastUsefulLine, memoryPlaceName, memoryToolView, nomeFerramenta, parseToolJson, pathParts, plainMarkdown, questionAnswers,
-  summarizeToolInput, summarizeToolResult, toolResultText, toolSheetKind, webLinks, withoutExitLine, type ChatEvent, type MemoryNote,
+  summarizeToolInput, summarizeToolResult, toolCommand, toolResultText, toolSheetKind, webLinks, withoutExitLine, type ChatEvent, type MemoryNote,
   type MemorySheetNote, type MemoryToolProject, type MemoryToolView, type QuestionAnswer, type ToolPhase, type WebLink,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -114,7 +114,7 @@ export function sheetModel(use: ChatEvent, result: ChatEvent | null, phase: Tool
   if (kind === 'command') {
     const output = withoutExitLine(text);
     // O estado já está na etiqueta do cartão: em cima fica só o tempo.
-    return { ...base, kind, output, exit: exitCode(text), detail: elapsed(use, result), copyText: output || commandOf(input),
+    return { ...base, kind, output, exit: exitCode(text), detail: elapsed(use, result), copyText: output || toolCommand(input),
       longOutput: output.split('\n').length > OUTPUT_MAX };
   }
   if (kind === 'edit') {
@@ -230,18 +230,11 @@ function commandTag(phase: ToolPhase, code: number | null): { text: string; tone
   return { text: code === null ? m.mobile_tool_sheet_done() : m.mobile_tool_sheet_exit_ok({ n: code }), tone: 'ok' };
 }
 
-/** O comando da chamada: texto, ou a lista de argumentos que alguns agentes gravam (`["bash", "-lc", "…"]`). */
-function commandOf(input: Record<string, unknown>): string {
-  const c = input.command;
-  if (Array.isArray(c) && c.every((x) => typeof x === 'string')) return c.join(' ');
-  return str(c) || str(input.cmd) || str(input.code);
-}
-
 function CommandBody(p: BodyProps<'command'>) {
   const { use, phase, live, full, onFull, model: { output, exit } } = p;
   const { theme } = useUnistyles();
   const input = use.tool_input ?? {};
-  const command = commandOf(input);
+  const command = toolCommand(input);
   const tag = commandTag(phase, exit);
   const title = str(input.description) || summarizeToolInput(use.tool_name, input);
   return (

@@ -75,8 +75,8 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
     // Quem anotou só com o nome (a ferramenta do Hangar, o agente sem a chave no ambiente) é achado por ele.
     let of = |event: &Event| sessions.iter().find(|s| s.key == event.key || event.key.strip_prefix("n:") == Some(s.name.as_str()));
     let key = |event: &Event| of(event).map_or_else(|| event.key.clone(), |s| s.key.clone());
-    // O nome pode ter mudado durante a noite.
-    let name = |event: &Event| of(event).map_or_else(|| event.session.clone(), |s| s.name.clone());
+    // O nome pode ter mudado durante a noite; o da que já fechou, só a noite sabe.
+    let name = |event: &Event| of(event).map(|s| &s.name).or_else(|| night.sessions.get(&event.key).map(|member| &member.name)).unwrap_or(&event.session).clone();
     let changed: BTreeMap<&str, &str> = events.iter().filter_map(|e| match &e.kind {
         Kind::Changed { id, answer } => Some((id.as_str(), answer.as_str())),
         _ => None,
@@ -84,7 +84,7 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
     let (mut waiting, mut choices): (Vec<NightWaiting>, Vec<NightChoice>) = (Vec::new(), Vec::new());
     let mut merges = BTreeSet::new();
     for event in events {
-        let (what, detail) = match &event.kind {
+        let (what, detail, target) = match &event.kind {
             Kind::Choice { id, question, answer, options } => {
                 choices.push(NightChoice { id: id.clone(), key: key(event), session: name(event), at: event.at, question: question.clone(),
                     answer: answer.clone(), options: options.clone(), changed_to: changed.get(id.as_str()).map(|a| (*a).to_owned()) });
@@ -92,7 +92,8 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
             }
             Kind::Changed { .. } => continue,
             Kind::Open { interaction, .. } if !of(event).and_then(|s| s.open.as_ref()).is_some_and(|open| open.id == *interaction) => continue,
-            Kind::Open { what, detail, .. } | Kind::Blocked { what, detail } => (what, detail),
+            Kind::Open { what, detail, .. } => (what, detail, None),
+            Kind::Blocked { what, detail, target } => (what, detail, target.clone()),
         };
         let session = name(event);
         let merge = what == "merge";
@@ -105,7 +106,7 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
             else { waiting.iter().any(|w| w.session == session && w.kind == *what && w.detail == *detail) };
         if repeated { continue; }
         waiting.push(NightWaiting { id: format!("w{}", waiting.len() + 1), key: key(event), session, kind: what.clone(), detail: detail.clone(),
-            pr, at: event.at, resolved: false });
+            target, pr, at: event.at, ..Default::default() });
     }
     // Mesclado depois da recusa: não espera mais.
     waiting.retain(|w| w.kind != "merge" || w.pr.as_ref().is_none_or(|pr| pr.state == "open"));
@@ -115,14 +116,16 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
         let noted = |event: &Event| matches!(&event.kind, Kind::Open { interaction, .. } if *interaction == open.id) && of(event).is_some_and(|found| found.key == s.key);
         if events.iter().any(noted) { continue; }
         waiting.push(NightWaiting { id: format!("w{}-open", waiting.len() + 1), key: s.key.clone(), session: s.name.clone(), kind: open.what.clone(),
-            detail: open.detail.clone(), pr: None, at: open.since, resolved: false });
+            detail: open.detail.clone(), at: open.since, ..Default::default() });
     }
     for s in sessions.iter().filter(|s| !s.can_merge && !matches!(s.outcome, Outcome::Working)) {
         let Some(pr) = s.pr.clone().filter(|pr| pr.state == "open") else { continue };
         if waiting.iter().any(|w| w.kind == "merge" && w.session == s.name && w.pr.is_some()) { continue; }
         waiting.push(NightWaiting { id: format!("w{}-pr", waiting.len() + 1), key: s.key.clone(), session: s.name.clone(), kind: "merge".into(),
-            detail: String::new(), pr: Some(pr), at: ended_at, resolved: false });
+            pr: Some(pr), at: ended_at, ..Default::default() });
     }
+    let conversation = |key: &str| night.sessions.get(key).and_then(|member| member.conversation.clone());
+    for item in &mut waiting { item.conversation = conversation(&item.key); }
     NightReport {
         id: night.id.clone(), started_at: night.started_at, ended_at, seen: false, waiting, choices,
         finished: sessions.iter().filter_map(|s| {
@@ -132,7 +135,7 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
                 Outcome::Quiet if s.pr_unchecked && s.open.is_none() => String::new(),
                 _ => return None,
             };
-            Some(NightFinished { key: s.key.clone(), session: s.name.clone(), summary, pr: s.pr.clone(), pr_unchecked: s.pr_unchecked })
+            Some(NightFinished { key: s.key.clone(), session: s.name.clone(), summary, pr: s.pr.clone(), pr_unchecked: s.pr_unchecked, closed: None, conversation: conversation(&s.key) })
         }).collect(),
         working: sessions.iter().filter(|s| s.outcome == Outcome::Working).map(|s| s.name.clone()).collect(),
     }
@@ -163,12 +166,12 @@ mod tests {
     use super::*;
 
     fn event(key: &str, at: f64, kind: Kind) -> Event { Event { at, key: key.into(), session: "antigo".into(), kind } }
-    fn blocked(what: &str, detail: &str) -> Kind { Kind::Blocked { what: what.into(), detail: detail.into() } }
+    fn blocked(what: &str, detail: &str) -> Kind { Kind::Blocked { what: what.into(), detail: detail.into(), target: None } }
     fn finish(key: &str, name: &str, outcome: Outcome) -> Finish {
         Finish { key: key.into(), name: name.into(), can_merge: false, outcome, pr: None, pr_unchecked: false, open: None }
     }
     fn pr(state: &str) -> Option<NightPr> { Some(NightPr { number: 7, state: state.into(), ..Default::default() }) }
-    fn night() -> Night { Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 9.0, notify: false, sessions: BTreeMap::new() } }
+    fn night() -> Night { Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 9.0, notify: false, merge_all: false, sessions: BTreeMap::new() } }
 
     #[test]
     fn repeated_refusals_are_one_line_under_the_current_name() {
@@ -176,6 +179,14 @@ mod tests {
         let report = build(&night(), &events, &[finish("k", "novo", Outcome::Working)], 9.0);
         assert_eq!(report.waiting.iter().map(|w| (w.session.as_str(), w.at)).collect::<Vec<_>>(), [("novo", 1.0)]);
         assert_eq!(report.working, ["novo"]);
+    }
+
+    #[test]
+    fn a_session_renamed_before_it_closed_keeps_its_last_name() {
+        let member = crate::Member { name: "voz".into(), conversation: Some("c1".into()), ..Default::default() };
+        let night = Night { sessions: BTreeMap::from([("k".to_owned(), member)]), ..night() };
+        let report = build(&night, &[event("k", 1.0, blocked("eas", "eas build"))], &[], 9.0);
+        assert_eq!((report.waiting[0].session.as_str(), report.waiting[0].conversation.as_deref()), ("voz", Some("c1")));
     }
 
     #[test]

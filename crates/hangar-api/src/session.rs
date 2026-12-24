@@ -258,6 +258,9 @@ pub struct SessionRow {
     /// no Rust; `false` não vai ao JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_reply: bool,
+    /// O mesmo na filha ligada, que o pai responde antes do dono: o modo noite a segue quando ninguém responde. Só o servidor usa.
+    #[serde(skip)]
+    pub awaiting_parent: bool,
     /// A última resposta tem opções em letras, que a conversa mostra com botões, mesmo sem terminar nelas; só o servidor usa.
     #[serde(skip)]
     pub lettered_options: bool,

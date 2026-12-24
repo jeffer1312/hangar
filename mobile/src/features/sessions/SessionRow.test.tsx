@@ -1043,6 +1043,21 @@ describe('SessionRow · mudança de máquina', () => {
     } finally { act(() => { quiet.root.unmount(); failed.root.unmount(); }); }
   });
 
+  it('com filha ativa a marca do pai mostra o agente dela, e volta ao certo quando ela termina', async () => {
+    const parent: AggSession = { ...base, name: 'api', provider: 'claude' };
+    const kid: AggSession = { ...base, name: 'api-tela', provider: 'antigravity', state: 'working', linked_by: 'api' };
+    const track = (...rows: AggSession[]) => trackSessionSummaries(rows, new Set([base.serverId]), new Set([base.serverId]));
+    const { container, root } = await render(parent);
+    const badge = () => container.querySelector('[data-testid="session-avatar-subagents"]');
+    try {
+      expect(badge()).toBeNull();
+      act(() => track(parent, kid));
+      expect(badge()).not.toBeNull();
+      act(() => track(parent, { ...kid, state: 'idle' }));
+      expect(badge()).toBeNull();
+    } finally { act(() => { track(); root.unmount(); }); }
+  });
+
   it('linha da sessão aberta usa a conta da conversa e volta à da lista quando ela fecha', async () => {
     const { container, root } = await render({ ...base, name: 'api', subagents_running: 1 });
     const label = () => container.querySelector('button[aria-label^="api,"]')?.getAttribute('aria-label') ?? '';

@@ -179,6 +179,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   mais novo entre as fontes, para o Mac atrasado não voltá-los. O Package escuta só Server, Server Windows e CI. Outras
   branches não testam macOS. Antes, o run inteiro esperava o Mac (cerca de 1 h a 1,5 h contra 20 min do
   Linux) e o Package e as publicações de Linux e Windows ficavam presas nele.
+- **A rodada do servidor no Mac tem prazo próprio e não é cancelada por merge novo.** Os testes e o build têm 180 min no job, os
+  testes 120 no passo, e a rodada nova espera a que está em curso (`concurrency` do `server-macos.yml`; só a mais nova da fila fica).
+  A fila é da rodada inteira: com uma para o build e outra para os testes, um commit podia testar sem ter binário.
+  Entre 30/10 e 23/12/2026 nenhum binário de Mac saiu: a compilação levava 45 min, os testes outros 41, o Intel era
+  cortado aos 90 em toda rodada e cada merge cancelava a anterior. Os testes rodam com o `TMPDIR` do runner, porque o do macOS passa por um atalho
+  (`/var` → `/private/var`) e o caminho do teste sairia diferente do que o servidor resolve.
 - **O app nativo segue o canal do servidor desta máquina.** `pre_voo.alvo` fora da main → release
   `native-<branch>`, que o `native.yml` publica a cada push no canal `beta` (mesma limpeza de nome no
   workflow e no `update.rs`); a `native-latest` continua só da main. Branch sem release, ou sem o
@@ -228,6 +234,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   pid válido não inicia a espera.
 - **Criar sessão embrulha o tmux em escopo transiente do systemd, sob sonda** — um gerenciador que
   recusa escopo transiente derrubava toda criação de sessão.
+- **Escopo recusado com o `XDG_RUNTIME_DIR` cheio diz que falta espaço**, na atualização e ao abrir sessão: o
+  systemd responde só "Unit … not found", que não leva ninguém à causa ([medição](#session-creations-systemd-scope-probe)).
 - **Atualização cujo motor morreu no próprio reinício é concluída pelo backend novo.** Sem escopo
   transiente, o motor nasce no cgroup do backend e o `systemctl restart` o mata antes de gravar
   "pronto". Nas etapas `reiniciar` e `nativo`, backend com outro pid e disco no `commit_para` =
@@ -787,6 +795,11 @@ Creating a session wraps `tmux` in
   is now gated on a probe: a systemd user manager that refuses transient scopes was making **every**
   session creation fail (app and terminal both). Failing the probe, sessions are created without the
   scope and the backend logs a warning (commit `23da052`).
+
+**Runtime dir cheio (23/12/2026).** Nos relatórios `zwpyuiff` e `gqu7jdji` a atualização falhou duas vezes com
+  "Failed to start transient scope unit: Unit … not found", e nenhuma sessão abria. O tmpfs do usuário (2,4 GB)
+  estava em 100%, por um log de 2,45 GB de outro programa; todas as recusas registradas de 15 a 23/12 tinham
+  `runtime_dir_livre_mb=0`. Liberado o espaço, a atualização seguinte passou sem outra mudança.
 
 ## Atualizar pelo app
 

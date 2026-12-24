@@ -1,0 +1,132 @@
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { WebView } from 'react-native-webview';
+import { Image } from 'expo-image';
+import { benchDuelShot, benchDuelShotState, type Server } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { useSettingsColors } from '../config/colors';
+import { Button } from '../config/WhatsAppParts';
+import { withDeviceViewport } from '../../chat/tools/pageViewport';
+import { DuelCard } from './DuelParts';
+
+export type DuelDevice = 'pc' | 'phone';
+/** O que se sabe do HTML de uma página; `null` = ainda buscando. */
+export type DuelPageLoad = { html: string } | { error: string } | null;
+
+const PC_WIDTH = 1280;
+const PHONE_WIDTH = 390;
+const FRAME_HEIGHT = 430;
+
+// Só o documento inicial, e o índice dentro dele (`#precos`), que no iOS também passa pelo filtro.
+const stays = ({ url }: { url: string }) => /^about:(blank(#|$)|srcdoc)/.test(url);
+
+/** Uma página do duelo na moldura dela. */
+export function DuelPage({ load, letter, device, mark, onCrash }: {
+  load: DuelPageLoad; letter: string; device: DuelDevice; mark?: 'win' | 'lose'; onCrash?: (crashed: boolean) => void;
+}) {
+  return <DuelCard letter={letter} mark={mark}><PageFrame load={load} label={m.bench_mobile_duel_page({ letra: letter })} device={device} onCrash={onCrash} /></DuelCard>;
+}
+
+/** A página viva e isolada: chega como texto, sem token, sem canal com o app e sem rede. No computador ela é desenhada na
+ *  largura de uma janela e encolhida para caber. */
+export function PageFrame({ load, label, device, height = FRAME_HEIGHT, onCrash }: {
+  load: DuelPageLoad; label: string; device: DuelDevice; height?: number; onCrash?: (crashed: boolean) => void;
+}) {
+  const { theme } = useUnistyles();
+  const c = useSettingsColors();
+  const { width: screen } = useWindowDimensions();
+  const [measured, setMeasured] = useState(0);
+  // `opened` recomeça a página que caiu.
+  const [opened, setOpened] = useState(0);
+  const [crashed, setCrashed] = useState(false);
+  const onLayout = useCallback((e: LayoutChangeEvent) => setMeasured(e.nativeEvent.layout.width), []);
+  const crash = useCallback(() => { setCrashed(true); onCrash?.(true); }, [onCrash]);
+  const html = load && 'html' in load ? load.html : '';
+  const source = useMemo(() => ({ html: withDeviceViewport(html) }), [html]);
+  const width = measured || screen - 2 * theme.base.space[3] - 2;
+  const pageWidth = device === 'pc' ? PC_WIDTH : Math.min(PHONE_WIDTH, width);
+  const scale = device === 'pc' ? width / PC_WIDTH : 1;
+  return (
+      <View style={[styles.frame, { height, backgroundColor: c.inset }]} onLayout={onLayout} accessibilityLabel={label}>
+        {!load ? <View style={styles.center} accessibilityRole="progressbar" accessibilityLabel={m.comum_carregando()}><ActivityIndicator color={c.accent} /></View>
+          : 'error' in load ? null
+          : crashed ? <View style={styles.center} accessibilityRole="alert">
+            <Text style={[styles.note, { color: c.muted }]}>{m.bench_mobile_duel_page_crashed()}</Text>
+            <Button kind="ghost" label={m.bench_mobile_duel_page_reopen()} onPress={() => { setCrashed(false); onCrash?.(false); setOpened((n) => n + 1); }} />
+          </View>
+          : <View style={[styles.page, { width: pageWidth, height: height / scale, transform: [{ scale }], alignSelf: device === 'pc' ? 'flex-start' : 'center' }]}>
+            <WebView
+              key={opened}
+              source={source}
+              style={styles.web}
+              // Com '*' toda navegação passa pelo filtro; com uma lista menor, a própria lib abriria o resto no navegador.
+              originWhitelist={['*']}
+              onShouldStartLoadWithRequest={stays}
+              setSupportMultipleWindows={false}
+              javaScriptCanOpenWindowsAutomatically={false}
+              incognito
+              cacheEnabled={false}
+              sharedCookiesEnabled={false}
+              thirdPartyCookiesEnabled={false}
+              allowFileAccess={false}
+              allowsLinkPreview={false}
+              mediaCapturePermissionGrantType="deny"
+              nestedScrollEnabled
+              bounces={false}
+              overScrollMode="never"
+              automaticallyAdjustContentInsets={false}
+              onContentProcessDidTerminate={crash}
+              onRenderProcessGone={crash}
+              onError={crash}
+            />
+          </View>}
+      </View>
+  );
+}
+
+/** A imagem de uma página pronta. `label`: o que fica no lugar dela quando o servidor não sabe desenhar. */
+export function DuelThumb({ server, runId, page, label, onUnsupported }: {
+  server: Server; runId: string; page: string; label: string; onUnsupported: () => void;
+}) {
+  const c = useSettingsColors();
+  const [state, setState] = useState<'image' | 'unsupported' | 'failed'>('image');
+  const [attempt, setAttempt] = useState(0);
+  // Só uma repetição sozinha: imagem que o servidor entrega e o aparelho não abre giraria para sempre.
+  const retried = useRef(false);
+  const [loaded, setLoaded] = useState(false);
+  const again = () => { setState('image'); setLoaded(false); setAttempt((n) => n + 1); };
+  const failed = async () => {
+    const now = await benchDuelShotState(server, runId, page);
+    if (now === 'ready' && !retried.current) { retried.current = true; again(); return; }
+    setState(now === 'unsupported' ? 'unsupported' : 'failed');
+    if (now === 'unsupported') onUnsupported();
+  };
+  if (state === 'unsupported') return <View style={[styles.center, styles.thumb, { borderColor: c.borderStrong, backgroundColor: c.inset }]}>
+    <Text style={[styles.thumbLabel, { color: c.muted }]}>{label}</Text>
+  </View>;
+  if (state === 'failed') return <Pressable onPress={() => { retried.current = false; again(); }} accessibilityRole="button" accessibilityLabel={`${label}: ${m.bench_mobile_duel_image_failed()}`}
+    style={[styles.center, styles.thumb, { borderColor: c.borderStrong, backgroundColor: c.inset }]}>
+    <Text style={[styles.note, { color: c.muted }]}>{m.bench_mobile_duel_image_failed()}</Text>
+  </Pressable>;
+  return <View style={[styles.thumb, { borderColor: c.borderStrong, backgroundColor: c.inset }]} accessible accessibilityRole="image" accessibilityLabel={label}>
+    <Image key={attempt} source={benchDuelShot(server, runId, page)} style={styles.image} contentFit="cover"
+      transition={150} onLoad={() => setLoaded(true)} onError={() => void failed()} />
+    {loaded ? null : <View style={[StyleSheet.absoluteFill, styles.center]} accessibilityRole="progressbar" accessibilityLabel={m.comum_carregando()}>
+      <ActivityIndicator color={c.accent} />
+    </View>}
+  </View>;
+}
+
+const styles = StyleSheet.create((theme) => ({
+  frame: { overflow: 'hidden' },
+  // Fundo branco fixo: a página é julgada como foi feita, sem as cores do app.
+  page: { transformOrigin: 'top left', backgroundColor: '#ffffff' },
+  web: { flex: 1, backgroundColor: '#ffffff' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.base.space[3], padding: theme.base.space[3] },
+  note: { fontSize: theme.base.text.xs, lineHeight: 18, textAlign: 'center' },
+  // Proporção de uma janela de computador.
+  thumb: { width: '100%', aspectRatio: 1.6, flex: 0, borderWidth: 1, borderRadius: theme.base.radius.md, overflow: 'hidden' },
+  thumbLabel: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, textAlign: 'center' },
+  image: { width: '100%', height: '100%' },
+}));
