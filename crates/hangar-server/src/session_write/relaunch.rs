@@ -549,11 +549,7 @@ fn reload_ended_without_terminal(failure: &ReopenFailure) -> (StatusCode, Value)
     (StatusCode::BAD_GATEWAY, super::detail_body("erro_recarregar_sem_terminal", &shown, json!({"erro": shown, "code": error.code})))
 }
 
-/// Código do aviso e a frase dele, por ação recusada.
-pub type ClaudeAction = (&'static str, &'static str);
-pub const CLAUDE_MODE: ClaudeAction = ("erro_troca_modo", "não troquei de modo");
-pub const CLAUDE_RELOAD: ClaudeAction = ("erro_recarregar", "não recarreguei");
-pub const CLAUDE_RESUME: ClaudeAction = ("erro_retomar", "não retomei a conversa");
+pub use hangar_core::runtime_reply::{CLAUDE_MODE, CLAUDE_RELOAD, CLAUDE_RESUME, ClaudeAction};
 
 /// O `HTTPException` do `_trocar_modo`/`_reload_terminal` do Claude: ocupada é o motivo com a frase do app;
 /// o resto é 409 com o código da ação e o código de origem em `params.code`.
@@ -682,18 +678,16 @@ mod tests {
         assert!(!mode_refusal(&RuntimeError::new("erro_troca_modo", "frase")).1["detail"]["msg"].as_str().unwrap().contains("(erro_troca_modo)"));
     }
 
-    /// Recarregar e retomar dizem o que falhou com a frase deles, que o app traduz pelo código.
+    /// Recarregar e retomar dizem o que falhou com a frase deles, que o app traduz pelo código (a frase nos
+    /// idiomas é conferida em `hangar-core/tests/messages.rs`).
     #[test]
     fn reload_and_resume_refusals_name_their_own_action() {
         let failure = ReopenFailure { error: RuntimeError::new("relaunch_confirmation", "o Claude não voltou"), stopped: false, landed: None };
-        let pt = include_str!("../../../../messages/pt.json");
-        let en = include_str!("../../../../messages/en.json");
         for (action, code, verb) in [(CLAUDE_RELOAD, "erro_recarregar", "não recarreguei: "), (CLAUDE_RESUME, "erro_retomar", "não retomei a conversa: ")] {
             let body = claude_refusal(action, &failure).1;
             assert_eq!(body["detail"]["code"], code);
             assert!(body["detail"]["msg"].as_str().unwrap().starts_with(verb), "{body}");
             assert_eq!(body["detail"]["params"]["code"], "relaunch_confirmation");
-            for messages in [pt, en] { assert!(messages.contains(&format!("\"{code}\": ")), "{code} sem frase nos idiomas"); }
         }
     }
 

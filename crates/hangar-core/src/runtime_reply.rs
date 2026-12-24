@@ -32,3 +32,9 @@ impl std::fmt::Display for RuntimeError {
     }
 }
 impl std::error::Error for RuntimeError {}
+
+/// Código do aviso e a frase dele, por ação recusada numa sessão do Claude. O app traduz pelo código.
+pub type ClaudeAction = (&'static str, &'static str);
+pub const CLAUDE_MODE: ClaudeAction = ("erro_troca_modo", "não troquei de modo");
+pub const CLAUDE_RELOAD: ClaudeAction = ("erro_recarregar", "não recarreguei");
+pub const CLAUDE_RESUME: ClaudeAction = ("erro_retomar", "não retomei a conversa");
