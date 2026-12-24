@@ -497,13 +497,12 @@ mod tests {
     use core::prelude::v1::test;
     use gpui::{Context, Entity, IntoElement, Render, StyleRefinement, TestAppContext, Window, deferred, div, prelude::*};
     use gpui_kit::{point, px, Bounds, Pixels};
-    use std::{cell::Cell, rc::Rc};
 
-    struct Leaf { renders: Rc<Cell<usize>> }
+    struct Leaf { renders: usize }
 
     impl Render for Leaf {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.renders.set(self.renders.get() + 1);
+            self.renders += 1;
             div().size_full().child("leaf")
         }
     }
@@ -530,25 +529,25 @@ mod tests {
 
     #[gpui::test]
     fn a_cached_view_in_a_popover_redraws_after_its_area_was_reused(cx: &mut TestAppContext) {
-        let renders = Rc::new(Cell::new(0));
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let leaf = cx.new(|_| Leaf { renders: renders.clone() });
+            let leaf = cx.new(|_| Leaf { renders: 0 });
             Root { popover: cx.new(|_| Popover { leaf }), lines: 8 }
         });
         let popover = root.read_with(cx, |root, _| root.popover.clone());
-        let drawn = renders.get();
+        let leaf = popover.read_with(cx, |popover, _| popover.leaf.clone());
+        let drawn = leaf.read_with(cx, |leaf, _| leaf.renders);
         // A área é reusada inteira num quadro com menos texto que o anterior.
         root.update(cx, |root, cx| { root.lines = 0; cx.notify(); });
         cx.run_until_parked();
-        assert_eq!(renders.get(), drawn, "a área em cache não redesenha");
+        assert_eq!(leaf.read_with(cx, |leaf, _| leaf.renders), drawn, "a área em cache não redesenha");
         // Redesenhada, ela não pode reusar o que a view de dentro gravou dois quadros antes.
         popover.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        assert_eq!(renders.get(), drawn + 1);
+        assert_eq!(leaf.read_with(cx, |leaf, _| leaf.renders), drawn + 1);
         // Pintada no quadro anterior, volta a ser reusada.
         popover.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        assert_eq!(renders.get(), drawn + 1);
+        assert_eq!(leaf.read_with(cx, |leaf, _| leaf.renders), drawn + 1);
     }
 
     fn rect(left: f32, top: f32, right: f32, bottom: f32) -> Bounds<Pixels> {

@@ -151,7 +151,7 @@ gpui-pre-apple/-macos: só checagem de tipos para `aarch64-apple-darwin`, com o 
 
 | Ajuste | Onde | Por quê |
 |---|---|---|
-| View em cache só é reusada se pintou no quadro anterior (`ViewElementState::painted_in`, `Window::draw_count`) | gpui `view.rs`/`window.rs` | view em cache dentro de um `deferred` de um painel em cache reusava faixas de um quadro antigo e o app fechava em `reuse_layouts`; sai quando o `gpui` trouxer zed-industries/gpui#648 |
+| View em cache só é reusada se pintou no quadro anterior (`ViewElementState::painted_in`, `Window::draw_count`) | gpui `view.rs`/`window.rs` | view em cache num `deferred` reusava faixas velhas e o app fechava; sai quando o `gpui` trouxer zed-industries/gpui#648 |
 
 ## Highlighters de código
 

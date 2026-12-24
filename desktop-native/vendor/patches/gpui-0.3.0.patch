@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-0.3.0/MODIFICADO.md gpui-0.3.0/MODIFICADO.md
 --- gpui-0.3.0/MODIFICADO.md
 +++ gpui-0.3.0/MODIFICADO.md
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,95 @@
 +# Cópia modificada do gpui 0.3.0
 +
 +Origem: crate `gpui` 0.3.0 do crates.io (o oficial de zed-industries/gpui, que substituiu o `gpui-pre` 0.3.12), checksum `92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -64,14 +64,10 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +
 +- `src/window.rs`: `without_text_offset` tira o deslocamento de um tamanho lido de `text_style()` antes de ele voltar a um estilo, para quem mede e depois repassa o tamanho (o fluxo de texto do `gpui-base`).
 +
-+View em cache com faixa velha: a view guardada reusa faixas (texto, hitboxes, cena) que só valem no quadro anterior. Um
-+painel em cache reusado inteiro leva adiante o estado das views de dentro sem mover essas faixas; quando o painel
-+redesenhava, a view em cache dentro de um `deferred` (popover, menu), que é preparada fora do `refreshing` do painel,
-+reusava faixas de um quadro que já não existia e caía em `reuse_layouts` ("range start index 8 out of range for slice of
-+length 7"). `ViewElementState::painted_in` (`src/view.rs`) guarda o `Window::draw_count` (`src/window.rs`) em que a view
-+pintou, e ela só é reusada se foi no quadro anterior. Mesma ideia do segundo commit do PR #66451 de zed-industries/zed; o
-+upstream resolveu de outro jeito em zed-industries/gpui#648, então este ajuste sai quando o `gpui` trouxer aquele. Teste:
-+`app/panes.rs`.
++View em cache com faixa velha: painel em cache reusado inteiro leva adiante o estado das views de dentro sem mover as
++faixas delas, e a que está num `deferred` é preparada fora do `refreshing` do painel; ela reusava faixas de um quadro que já
++não existia e estourava em `reuse_layouts`. `ViewElementState::painted_in` (`src/view.rs`) guarda o `Window::draw_count`
++(`src/window.rs`) em que a view pintou, e ela só é reusada se foi no quadro anterior. Teste: `app/panes.rs`.
 +
 +Lugar da leitura proibida: `EntityMap::read`, `Entity::read`, `Entity::read_with`, `WeakEntity::read_with` e
 +`AppContext::read_entity` (`src/app/entity_map.rs`, `src/gpui.rs`) levam `#[track_caller]`. O pânico "cannot read X
