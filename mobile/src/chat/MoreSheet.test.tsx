@@ -63,8 +63,21 @@ async function render(serverId: string, orq = false, name = 'conversation', prov
   return { container, onClose, finishDismiss: async () => { await act(async () => { finishDismiss(); }); } };
 }
 
-const shareButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(`[aria-label="${m.compartilhar_menu()}"]`);
-const gitButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(`[aria-label="${m.sessao_git()}"]`);
+const byLabel = (container: HTMLElement, label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+/** Procura no menu e nas telas de dentro; quando acha, a tela dela fica aberta. */
+async function find(container: HTMLElement, label: string) {
+  if (byLabel(container, label)) return byLabel(container, label);
+  for (const group of [m.chat_menu_team(), m.chat_menu_session()]) {
+    const row = byLabel(container, group);
+    if (!row) continue;
+    await act(async () => { row.click(); });
+    if (byLabel(container, label)) return byLabel(container, label);
+    await act(async () => { byLabel(container, m.comum_voltar())!.click(); });
+  }
+  return null;
+}
+const shareButton = (container: HTMLElement) => find(container, m.compartilhar_menu());
+const gitButton = (container: HTMLElement) => byLabel(container, m.sessao_git());
 
 test('Codex espera o fechamento nativo e abre o destino uma única vez', async () => {
   const { container, onClose, finishDismiss } = await render(own.id, false, 'conversation', 'codex');
@@ -84,7 +97,7 @@ test('conversa só para acompanhar: o menu não traz nada que mexa na sessão', 
   const { container } = await render(own.id, false, 'conversation', 'claude', { watchOnly: true, temPergunta: true });
   expect(container.querySelector(`[aria-label="${m.arq_aba()}"]`)).not.toBeNull();
   for (const label of [m.bastao_menu(), m.par_titulo(), m.compartilhar_menu(), m.askq_sua_resposta(), m.sessao_git(), m.term_titulo()]) {
-    expect(container.querySelector(`[aria-label="${label}"]`), label).toBeNull();
+    expect(await find(container, label), label).toBeNull();
   }
 });
 
@@ -111,9 +124,9 @@ test('dispensar o menu sem escolher uma ação não abre outro destino', async (
 
 test('troca de conta: Claude no servidor próprio fecha o menu e abre a mesma conversa mesmo com convidado ativo', async () => {
   const { container, onClose, finishDismiss } = await render(own.id, false, 'same-conversation', 'claude');
-  const account = container.querySelector<HTMLButtonElement>(`[aria-label="${m.bastao_menu()}"]`);
+  const account = await find(container, m.bastao_menu());
   expect(account, 'ação de continuar em outra conta').not.toBeNull();
-  expect(account!.textContent).toContain(m.conta_mesma_conversa_sub());
+  expect(account!.getAttribute('aria-description')).toBe(m.conta_mesma_conversa_sub());
   await act(async () => { account!.click(); });
   expect(onClose).toHaveBeenCalledExactlyOnceWith();
   await finishDismiss();
@@ -136,7 +149,7 @@ test.each([
 ])('troca de conta: não oferece ação para $kind mesmo com servidor próprio ativo', async ({ serverId, orq, provider }) => {
   useServers.setState({ activeId: own.id });
   const { container, onClose } = await render(serverId, orq, 'conversation', provider);
-  expect(container.querySelector(`[aria-label="${m.bastao_menu()}"]`)).toBeNull();
+  expect(await find(container, m.bastao_menu())).toBeNull();
   expect(onClose).not.toHaveBeenCalled();
   expect(boundary.push).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
@@ -146,8 +159,7 @@ test.each([false, true])('git abre a rota da conversa e fecha o menu no servidor
   const { container, onClose, finishDismiss } = await render(own.id, orq);
   const git = gitButton(container);
   expect(git).not.toBeNull();
-  expect(git!.previousElementSibling?.getAttribute('aria-label')).toBe(m.arq_aba());
-  expect(git!.textContent).toContain(m.chat_acao_git_detalhe());
+  expect(git!.getAttribute('aria-description')).toBe(m.chat_acao_git_detalhe());
   await act(async () => { git!.click(); });
   expect(onClose).toHaveBeenCalledExactlyOnceWith();
   await finishDismiss();
@@ -166,7 +178,7 @@ test.each([
   { kind: 'orq', orq: true, name: 'orq-run' },
 ])('Time do trabalho: dono da conversa $kind abre o editor no servidor explícito', async ({ orq, name }) => {
   const { container, onClose, finishDismiss } = await render(own.id, orq, name);
-  const team = container.querySelector<HTMLButtonElement>(`[aria-label="${m.orqcfg_aba_papeis()}"]`);
+  const team = await find(container, m.orqcfg_aba_papeis());
   expect(team).not.toBeNull();
   await act(async () => { team!.click(); });
   expect(onClose).toHaveBeenCalledExactlyOnceWith();
@@ -179,7 +191,7 @@ test.each([guest.id, removed.id, 'unknown'])('Time do trabalho: servidor %s não
   useServers.setState({ activeId: own.id });
   for (const orq of [false, true]) {
     const { container } = await render(serverId, orq);
-    expect(container.querySelector(`[aria-label="${m.orqcfg_aba_papeis()}"]`)).toBeNull();
+    expect(await find(container, m.orqcfg_aba_papeis())).toBeNull();
   }
   expect(boundary.push).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
@@ -197,13 +209,12 @@ test('busca global fecha Mais e abre rota independente da sessão sem mudar aç�
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test('servidor próprio da conversa oferece compartilhar entre grupo e arquivos mesmo com convidado ativo', async () => {
+test('servidor próprio da conversa oferece compartilhar em Time e pareamento mesmo com convidado ativo', async () => {
   const { container, onClose, finishDismiss } = await render(own.id);
-  const share = shareButton(container);
+  const share = await shareButton(container);
   expect(share).not.toBeNull();
   expect(share!.textContent).toBe(m.compartilhar_menu());
-  expect(share!.previousElementSibling?.getAttribute('aria-label')).toBe(m.par_titulo());
-  expect(share!.nextElementSibling?.getAttribute('aria-label')).toBe(m.arq_aba());
+  expect(byLabel(container, m.par_titulo())).not.toBeNull();
   expect(container.textContent).not.toContain(m.mobile_share_send_link());
   await act(async () => { share!.click(); });
   expect(onClose).toHaveBeenCalledExactlyOnceWith();
@@ -216,13 +227,13 @@ test.each([guest, removed])('servidor $id da conversa não oferece compartilhar 
   useServers.setState({ activeId: own.id });
   const { container } = await render(server.id);
   expect(container.querySelector(`[aria-label="${m.par_titulo()}"]`)).not.toBeNull();
-  expect(shareButton(container)).toBeNull();
+  expect(await shareButton(container)).toBeNull();
 });
 
 test('conversa de orquestração em servidor próprio não oferece compartilhar', async () => {
   const { container } = await render(own.id, true);
   expect(container.querySelector(`[aria-label="${m.arq_aba()}"]`)).not.toBeNull();
-  expect(shareButton(container)).toBeNull();
+  expect(await shareButton(container)).toBeNull();
 });
 
 test('orquestração abre seu painel no lugar de Atividade e sessão comum mantém Atividade', async () => {
@@ -253,9 +264,9 @@ test.each([
   const onPress = vi.fn();
   const { container, onClose, finishDismiss } = await render(own.id, false, 'conversation', 'claude',
     { semTerminal, trocarModo: { bloqueado: false, onPress } });
-  const item = container.querySelector<HTMLButtonElement>(`[aria-label="${label()}"]`);
+  const item = await find(container, label());
   expect(item).not.toBeNull();
-  expect(item!.textContent).toContain(sub());
+  expect(item!.getAttribute('aria-description')).toBe(sub());
   await act(async () => { item!.click(); });
   expect(onClose).toHaveBeenCalledExactlyOnceWith();
   expect(onPress).not.toHaveBeenCalled();
@@ -268,16 +279,18 @@ test.each([
 test('troca de modo no OpenCode diz que só o terminal fecha', async () => {
   const { container } = await render(own.id, false, 'conversation', 'opencode',
     { semTerminal: false, trocarModo: { bloqueado: false, onPress: vi.fn() } });
-  const item = container.querySelector<HTMLButtonElement>(`[aria-label="${m.modo_continuar_sem_terminal()}"]`);
+  const item = await find(container, m.modo_continuar_sem_terminal());
   expect(item!.textContent).toContain(m.opencode_close_terminal_sub());
 });
 
-test('troca de modo: sessão ocupada mostra o motivo e não age', async () => {
+test('sessão ocupada: o motivo aparece uma vez para os dois itens, que não agem', async () => {
   const onPress = vi.fn();
   const { container, onClose } = await render(own.id, false, 'conversation', 'codex',
-    { semTerminal: true, trocarModo: { bloqueado: true, onPress } });
-  const item = container.querySelector<HTMLButtonElement>(`[aria-label="${m.modo_abrir_no_terminal()}"]`);
-  expect(item!.textContent).toContain(m.modo_so_ociosa());
+    { semTerminal: true, trocarModo: { bloqueado: true, onPress }, recarregar: { bloqueado: true, onPress } });
+  const item = await find(container, m.modo_abrir_no_terminal());
+  expect(container.textContent!.split(m.modo_so_ociosa())).toHaveLength(2);
+  expect(item!.disabled).toBe(true);
+  expect(byLabel(container, m.recarregar_sessao())!.disabled).toBe(true);
   await act(async () => { item!.click(); });
   expect(onClose).not.toHaveBeenCalled();
   expect(onPress).not.toHaveBeenCalled();
@@ -286,9 +299,9 @@ test('troca de modo: sessão ocupada mostra o motivo e não age', async () => {
 test('troca de modo: em andamento diz que está trocando, não que a sessão está ocupada', async () => {
   const { container } = await render(own.id, false, 'conversation', 'claude',
     { semTerminal: true, trocarModo: { bloqueado: true, trocando: true, onPress: vi.fn() } });
-  const item = container.querySelector<HTMLButtonElement>(`[aria-label="${m.modo_abrir_no_terminal()}"]`);
+  const item = await find(container, m.modo_abrir_no_terminal());
   expect(item!.textContent).toContain(m.modo_trocando());
-  expect(item!.textContent).not.toContain(m.modo_so_ociosa());
+  expect(container.textContent).not.toContain(m.modo_so_ociosa());
 });
 
 test('troca de modo: sem a ação, em orquestração ou em servidor de convite não aparece', async () => {
@@ -297,7 +310,7 @@ test('troca de modo: sem a ação, em orquestração ou em servidor de convite n
   const orq = await render(own.id, true, 'orq-run', 'claude', { semTerminal: true, trocarModo: { bloqueado: false, onPress } });
   const convidado = await render(guest.id, false, 'conversation', 'claude', { semTerminal: true, trocarModo: { bloqueado: false, onPress } });
   for (const { container } of [sem, orq, convidado]) {
-    expect(container.querySelector(`[aria-label="${m.modo_abrir_no_terminal()}"]`)).toBeNull();
+    expect(await find(container, m.modo_abrir_no_terminal())).toBeNull();
   }
 });
 
@@ -305,15 +318,15 @@ test('servidor inexistente não oferece compartilhar', async () => {
   useServers.setState({ activeId: own.id });
   const { container } = await render('unknown');
   expect(container.querySelector(`[aria-label="${m.par_titulo()}"]`)).not.toBeNull();
-  expect(shareButton(container)).toBeNull();
+  expect(await shareButton(container)).toBeNull();
 });
 
 test('Adicionar descrição só aparece com a ação e a chama depois do fechamento', async () => {
   const without = await render(own.id);
-  expect(without.container.querySelector(`[aria-label="${m.session_description_add()}"]`)).toBeNull();
+  expect(await find(without.container, m.session_description_add())).toBeNull();
   const onAddDescription = vi.fn();
   const { container, finishDismiss } = await render(own.id, false, 'conversation', null, { onAddDescription });
-  const add = container.querySelector<HTMLButtonElement>(`[aria-label="${m.session_description_add()}"]`);
+  const add = await find(container, m.session_description_add());
   expect(add).not.toBeNull();
   await act(async () => { add!.click(); });
   expect(onAddDescription).not.toHaveBeenCalled();
@@ -323,16 +336,16 @@ test('Adicionar descrição só aparece com a ação e a chama depois do fechame
 });
 
 test('mudar de máquina aparece só com outra máquina do dono no app e abre a folha da sessão', async () => {
-  const label = () => `[aria-label="${m.machine_move_menu()}"]`;
   const alone = await render(own.id);
-  expect(alone.container.querySelector(label())).toBeNull();
+  expect(await find(alone.container, m.machine_move_title())).toBeNull();
   useServers.setState({ servers: [own, guest, removed, { id: 'nb', label: 'notebook', baseUrl: 'http://nb.test:8765', token: 'nb-token' }] });
   const { container, finishDismiss } = await render(own.id);
-  await act(async () => { container.querySelector<HTMLButtonElement>(label())!.click(); });
+  const move = await find(container, m.machine_move_title());
+  await act(async () => { move!.click(); });
   await finishDismiss();
   expect(boundary.push).toHaveBeenCalledExactlyOnceWith('/s/own/conversation/machine-move');
   const asGuest = await render(guest.id);
-  expect(asGuest.container.querySelector(label())).toBeNull();
+  expect(await find(asGuest.container, m.machine_move_title())).toBeNull();
 });
 
 test('"Sua resposta" reabre a folha da pergunta pendente pelo store, sem empurrar a rota sozinho', async () => {
@@ -349,4 +362,20 @@ test('"Sua resposta" reabre a folha da pergunta pendente pelo store, sem empurra
   expect(chat.use.getState().askOpen).toBe(true);
   expect(chat.use.getState().askPayload).toBe(pending);
   expect(boundary.push).not.toHaveBeenCalled();
+});
+
+test('grupo com um item só aparece direto no menu, sem tela de dentro', async () => {
+  const { container } = await render(guest.id);
+  expect(byLabel(container, m.chat_menu_team())).toBeNull();
+  expect(byLabel(container, m.par_titulo())).not.toBeNull();
+});
+
+test('a tela de dentro volta ao menu pelo mesmo botão, sem fechar', async () => {
+  const { container, onClose } = await render(own.id, false, 'conversation', 'claude');
+  await act(async () => { byLabel(container, m.chat_menu_session())!.click(); });
+  expect(byLabel(container, m.arq_aba())).toBeNull();
+  expect(byLabel(container, m.bastao_menu())).not.toBeNull();
+  await act(async () => { byLabel(container, m.comum_voltar())!.click(); });
+  expect(byLabel(container, m.arq_aba())).not.toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
 });

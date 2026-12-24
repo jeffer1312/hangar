@@ -4,7 +4,7 @@ tipo: novo
 onde: celular
 experimente: Numa conversa longa, role para cima e depois toque em ⋯ › Esconder resumo das ferramentas.
 animacao: resumo-das-ferramentas
-app: 23
+app: 24
 ---
 
 O que o agente fez entre uma mensagem e outra agora cabe numa linha, como "Pensou 5× · 12 arquivos · 34 comandos". Ao rolar para cima, aparecem as mensagens, e não dezenas de comandos.

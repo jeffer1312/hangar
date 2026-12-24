@@ -37,15 +37,15 @@ export function Reveal({ delay = 0, children, style }: { delay?: number; childre
 }
 
 /** Botão que encolhe ao apertar (0,96 no mock); com movimento reduzido, só a cor do fundo muda. */
-export function Tap({ onPress, children, style, scale = 0.96, disabled, label, role = 'button', checked, selected, hitSlop }: {
+export function Tap({ onPress, children, style, scale = 0.96, disabled, label, role = 'button', checked, selected, hitSlop, hint }: {
   onPress?: () => void; children: ReactNode; style?: StyleProp<ViewStyle>; scale?: number; disabled?: boolean; label?: string;
-  role?: 'button' | 'radio' | 'switch'; checked?: boolean; selected?: boolean; hitSlop?: number;
+  role?: 'button' | 'radio' | 'switch'; checked?: boolean; selected?: boolean; hitSlop?: number; hint?: string;
 }) {
   const reduced = useReducedMotion();
   const s = useSharedValue(1);
   const anim = useAnimatedStyle(() => ({ transform: [{ scale: s.value }] }));
   return (
-    <Pressable onPress={onPress} disabled={disabled} hitSlop={hitSlop} accessibilityRole={role} accessibilityLabel={label}
+    <Pressable onPress={onPress} disabled={disabled} hitSlop={hitSlop} accessibilityRole={role} accessibilityLabel={label} accessibilityHint={hint}
       accessibilityState={{ disabled: !!disabled, ...(checked !== undefined ? { checked } : {}), ...(selected !== undefined ? { selected } : {}) }}
       onPressIn={() => { if (!reduced) s.value = withTiming(scale, { duration: 90 }); }}
       onPressOut={() => { s.value = withTiming(1, { duration: reduced ? 0 : 160 }); }}>
