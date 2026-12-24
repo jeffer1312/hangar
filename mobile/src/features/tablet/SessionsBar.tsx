@@ -69,6 +69,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
     return counts;
   }, [rows]);
   const [menu, setMenu] = useState<{ session: AggSession; open: boolean } | null>(null);
+  const menuNow = menu && rows.find(r => keyOf(r) === keyOf(menu.session));
   const openMenu = useCallback((session: AggSession) => setMenu({ session, open: true }), []);
   const collapsed = useTabletPrefs(s => s.collapsed);
   const toggleCollapsed = useTabletPrefs(s => s.toggleCollapsed);
@@ -147,7 +148,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
           <Icon name="Plus" size={22} color={theme.tokens.accent.base} />
         </Pressable>
       </View>
-      {menu ? <SessionMenu session={rows.find(r => keyOf(r) === keyOf(menu.session)) ?? menu.session} onWorkReview={reviewOf(menu.session)} open={menu.open}
+      {menu ? <SessionMenu session={menuNow ?? menu.session} onWorkReview={reviewOf(menu.session)} open={menu.open && !!menuNow}
         onClose={() => setMenu(x => x && { ...x, open: false })} onDismissed={() => setMenu(null)} /> : null}
     </Glass>
   );

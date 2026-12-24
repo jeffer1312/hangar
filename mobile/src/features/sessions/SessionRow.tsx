@@ -362,8 +362,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       onLongPress={openMenu}
       onPressIn={openMenu ? press.onPressIn : undefined}
       onPressOut={press.onPressOut}
-      // Desabilitada, ela perderia também o toque longo, que é por onde se fecha uma sessão travada.
-      disabled={locked && !openMenu}
+      // Desabilitada, ela perderia também o toque longo, que é por onde se fecha uma sessão travada. `undefined`, e não
+      // `false`: o `false` apagaria o "desabilitada" que o leitor de tela ouve pelo `accessibilityState`.
+      disabled={locked && !openMenu ? true : undefined}
       style={({ pressed }) => [styles.row, compact && styles.compact, fora && styles.fora,
         (selected || pressed) && { backgroundColor: superficie(theme, selected ? 0.8 : 0.6) }]}
       accessibilityState={selected === undefined && !locked ? undefined : { selected, disabled: locked }}
