@@ -182,6 +182,8 @@ pub struct SessionInfo {
     pub effort: Option<String>,
     /// Custo da sessão Claude em US$ calculado pelo backend; vence o 💵 da linha.
     pub cost_usd: Option<f64>,
+    /// Janelas de uso que valem para o modelo da sessão OpenCode; vencem as da linha.
+    #[serde(default)] pub usage_windows: Vec<hangar_api::session::UsageWindow>,
     pub codex_service_tier: Option<String>,
     pub loop_status: Option<String>,
     pub loop_iter: Option<u32>,

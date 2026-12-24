@@ -12,6 +12,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use super::{OPENING_WAIT, wait_for};
 use crate::accounts::environment::AccountEnvironment;
 use crate::groups::peers::{PeerBook, PeerClient};
 use crate::list::bridge::{ListBridge, ListEnv, parse_dirs};
@@ -50,13 +51,17 @@ impl ProcessView for NoProcesses {
 }
 
 pub(super) fn headless(home: &Path, project: &str) {
+    headless_in(home, project, SID);
+}
+
+fn headless_in(home: &Path, project: &str, sid: &str) {
     let cwd = home.join(project);
     let dir = home.join(".hangar/claude-headless");
     fs::create_dir_all(&cwd).unwrap();
     fs::create_dir_all(&dir).unwrap();
     let sidecar = json!({
         "name":NAME, "key":KEY, "provider":"claude", "headless":true,
-        "session_id":SID, "cwd":cwd
+        "session_id":sid, "cwd":cwd
     });
     // Como o servidor grava: o arquivo novo trocado de nome muda a data da pasta, que a lista usa para reler.
     hangar_core::fs::atomic_write(&dir.join(format!("{NAME}.json")), sidecar.to_string().as_bytes()).unwrap();
@@ -472,6 +477,41 @@ async fn memory_first_prompt_discards_cancelled_edited_and_unauthorized_results(
             SID
         ));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn memory_opening_after_clear_waits_for_the_new_conversation() {
+    // O hook do /clear pede com o ID novo antes de o servidor gravar a troca.
+    let mut reads = 0;
+    let waited = wait_for(OPENING_WAIT, || {
+        reads += 1;
+        let arrived = reads == 4;
+        async move { Ok(arrived) }
+    });
+    waited.await.unwrap();
+    assert_eq!(reads, 4);
+    // A troca que nunca chega solta o pedido no prazo, para a conferência de sempre recusar.
+    let start = tokio::time::Instant::now();
+    wait_for(OPENING_WAIT, || async { Ok(false) }).await.unwrap();
+    assert_eq!(start.elapsed(), OPENING_WAIT);
+    // A conferência presa também conta no prazo.
+    let start = tokio::time::Instant::now();
+    wait_for(OPENING_WAIT, std::future::pending).await.unwrap();
+    assert_eq!(start.elapsed(), OPENING_WAIT);
+}
+
+#[tokio::test]
+async fn memory_opening_is_given_only_to_the_conversation_of_the_session() {
+    const NEXT: &str = "87654321-1234-4567-8123-123456789abc";
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let list = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
+    post(&api, json!({"action":"save","scope_id":list["scope_id"],"note":{"title":"Encomendas","body":"Confirmar o pacote."}}), None, StatusCode::OK).await;
+    post(&api, json!({"action":"brief"}), Some(NEXT), StatusCode::FORBIDDEN).await;
+    headless_in(tmp.path(), "alpha", NEXT);
+    let start = post(&api, json!({"action":"brief"}), Some(NEXT), StatusCode::OK).await;
+    assert!(start["context"].as_str().unwrap().contains("Confirmar o pacote."));
 }
 
 #[tokio::test]

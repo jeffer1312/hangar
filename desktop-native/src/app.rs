@@ -28,6 +28,7 @@ mod links;
 mod browser;
 mod remote_browser;
 mod accounts;
+pub(crate) use accounts::{now as wall_now, reset_text};
 pub(crate) mod chrome;
 pub(crate) mod working_orb;
 mod computer;
@@ -8699,8 +8700,10 @@ impl Hangar {
             let account = if self.has_proxy_session() {
                 self.focused_proxy_pct()
             } else {
+                // As janelas ditas pela sessão (OpenCode) valem pela mais cheia: o cartão do anel traz as três.
                 // Sem cota na linha, vale a leitura da mesma conta pela API.
-                status.as_ref().filter(|_| readable).and_then(|s| s.five_hour_pct.or(s.weekly_pct).or(s.monthly_pct))
+                session.as_ref().and_then(|s| s.usage_windows.iter().map(|w| w.pct).max_by(f64::total_cmp))
+                    .or_else(|| status.as_ref().filter(|_| readable).and_then(|s| s.five_hour_pct.or(s.weekly_pct).or(s.monthly_pct)))
                     .or_else(|| self.focused_account().filter(|_| readable).and_then(|(_, _, window)| window.map(|(_, pct)| pct)))
             };
             // Anel, nome curto e número com a mesma geometria nos dois; o detalhe de cada um abre num cartão, não numa dica.

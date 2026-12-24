@@ -21,6 +21,10 @@ set -euo pipefail
 
 raiz="$(git rev-parse --show-toplevel)"
 trava="${HANGAR_BUILD_LOCK:-/tmp/hangar-build.lock}"
+# O aws-lc-sys usa sozinho o AWS-LC do sistema quando o acha, e pede ao link só "crypto", o mesmo nome da biblioteca do
+# OpenSSL: com /usr/lib antes na busca, entra a do OpenSSL e o link quebra com "undefined symbol: aws_lc_...".
+# Zero = sempre o código embutido. Quem quer o do sistema define a variável.
+export AWS_LC_SYS_USE_SYSTEM="${AWS_LC_SYS_USE_SYSTEM:-0}"
 registro_check=
 entrega=
 recusa_check() {

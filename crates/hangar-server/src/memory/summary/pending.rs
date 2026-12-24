@@ -144,10 +144,7 @@ pub(super) async fn enqueue(
     if scope.generation != config.generation
         || scope.transcript != row.jsonl
         || row.lifecycle_id.as_ref() != Some(&scope.life)
-        || row.orq_arbiter.is_some()
-        || row.provider == "orq"
-        || row.owner.is_some()
-        || row.guest_kind.is_some()
+        || crate::memory::unread(row)
     {
         return Err(Error::UnknownProject);
     }

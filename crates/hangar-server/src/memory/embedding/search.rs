@@ -108,13 +108,7 @@ async fn run(
             }
             // Revalida a chave central vigente sob a trava de alterações antes de admitir o POST.
             Ok(crate::api_keys::with_semantic_key_lock(&state, |fresh| {
-                let bound = fresh?;
-                let fresh_cred = super::ResolvedCredential {
-                    id: bound.id,
-                    updated_at: bound.updated_at,
-                    secret: bound.secret,
-                    _vault_lease: None,
-                };
+                let fresh_cred = super::ResolvedCredential::from(fresh?);
                 state.embeddings.observed(&super::version(&fresh_cred));
                 if !valid(&state, checked.generation, &checked.project, &expected) {
                     return None;
@@ -139,18 +133,58 @@ async fn run(
             grant,
             vector: vectors.pop()?,
         }),
-        Err(e) => {
-            // A consulta explícita não é reenviada pelo trabalhador.
-            let failure = match e {
-                openrouter::Failure::Rejected(_) | openrouter::Failure::Unconfirmed => {
-                    openrouter::Failure::Unavailable
-                }
-                other => other,
-            };
-            if failure == openrouter::Failure::Unavailable {
-                super::diagnostic(st);
-            }
-            st.embeddings.remember(&grant, failure, sending.version);
+        Err(failure) => {
+            failed(st, &grant, failure, sending.version);
+            None
+        }
+    }
+}
+
+/// Um envio avulso (consulta ou rascunho) que falhou: não é reenviado pelo trabalhador.
+fn failed(st: &AppState, grant: &SemanticGrant, failure: openrouter::Failure, version: super::Version) {
+    let failure = match failure {
+        openrouter::Failure::Rejected(_) | openrouter::Failure::Unconfirmed => openrouter::Failure::Unavailable,
+        other => other,
+    };
+    if failure == openrouter::Failure::Unavailable {
+        super::diagnostic(st);
+    }
+    st.embeddings.remember(grant, failure, version);
+}
+
+/// Os vetores dos rascunhos da revisão durável, para compará-los com as notas já indexadas. Vale a
+/// mesma permissão da indexação: gravados, eles iriam ao provedor do mesmo jeito. `None` sem a busca
+/// por significado, sem chave ou com o provedor fora do ar.
+pub(in crate::memory) async fn drafts(
+    st: &Arc<AppState>,
+    generation: u64,
+    project: &str,
+    texts: Vec<String>,
+) -> Option<Vec<Vec<f32>>> {
+    let grant = permission(st, project)?;
+    let credential = key(st).await?;
+    let sending = super::in_project(st, generation, project, &grant, move |st, store, grant| {
+        let timeout = Duration::from_secs(20);
+        let allowed = || -> Result<(), Error> {
+            valid(st, generation, store.project_id()?, grant).then_some(()).ok_or(Error::Disabled)
+        };
+        if credential._vault_lease.is_some() {
+            allowed()?;
+            return Ok(st.embeddings.start(credential, texts, timeout));
+        }
+        crate::api_keys::with_semantic_key_lock(st, |fresh| {
+            let fresh = super::ResolvedCredential::from(fresh.ok_or(Error::Disabled)?);
+            st.embeddings.observed(&super::version(&fresh));
+            allowed()?;
+            Ok(st.embeddings.start(fresh, texts, timeout))
+        })
+    })
+    .await
+    .ok()?;
+    match sending.response.await {
+        Ok(vectors) => Some(vectors),
+        Err(failure) => {
+            failed(st, &grant, failure, sending.version);
             None
         }
     }

@@ -9,7 +9,9 @@ use std::time::{Duration, SystemTime};
 use hangar_api::chat::ChatKind;
 use hangar_api::session::SessionRow;
 use hangar_memory::{
-    Error, project,
+    Error,
+    layer::{self, Layer},
+    project,
     settings::{self, Settings, SummaryMode},
     store::Store,
     summary::{self, Capture, CommitOutcome, Rejection, Role},
@@ -218,6 +220,7 @@ struct ApiLimits {
 }
 
 const SUMMARY_LIMITS: ApiLimits = ApiLimits { timeout: TIMEOUT, max_tokens: 4096 };
+const HABITS_LIMITS: ApiLimits = ApiLimits { timeout: EFFORT_TIMEOUT, max_tokens: 8_000 };
 const DREAM_LIMITS: ApiLimits = ApiLimits { timeout: DREAM_TIMEOUT, max_tokens: 16_000 };
 
 /// Modelo, esforço e prazo de uma chamada pela CLI de uma conta.
@@ -572,7 +575,7 @@ enum Step {
 }
 
 /// A vaga das chamadas de fundo ao modelo, dividida com as sugestões de nome.
-fn background_slot() -> Option<tokio::sync::SemaphorePermit<'static>> {
+pub(super) fn background_slot() -> Option<tokio::sync::SemaphorePermit<'static>> {
     rename_suggestion::BACKGROUND_LIGHT_SLOTS.try_acquire().ok()
 }
 
@@ -633,11 +636,7 @@ async fn read(
     pending: Option<&pending::Job>,
     tail: Option<&summary::Transcript>,
 ) -> Result<Step, Error> {
-    if row.owner.is_some()
-        || row.guest_kind.is_some()
-        || row.orq_arbiter.is_some()
-        || row.provider == "orq"
-    {
+    if super::unread(row) {
         return Err(Error::UnknownProject);
     }
     let authorized = match pending {
@@ -767,7 +766,7 @@ async fn read(
             let early = if (switched || (closing && !commits))
                 && batch.review_due(&directory, now, true)?
             {
-                batch.review(store, false)?
+                review_of(&batch, store, &directory, false)?
             } else {
                 None
             };
@@ -869,7 +868,7 @@ async fn read(
                 Err(error) => return Err(error),
             };
             let review = if batch.review_due(&directory, now, closing)? {
-                batch.review(store, saved)?
+                review_of(&batch, store, &directory, saved)?
             } else {
                 None
             };
@@ -933,6 +932,75 @@ fn gather(
     Ok((project, batch, boundary, switched))
 }
 
+/// A revisão do lote com a camada Pessoal à mão. A camada que falha não impede a do projeto.
+fn review_of(
+    batch: &Capture,
+    store: &Store,
+    directory: &Path,
+    with_events: bool,
+) -> Result<Option<summary::Review>, Error> {
+    let Some(mut review) = batch.review(store, with_events)? else {
+        return Ok(None);
+    };
+    let root = directory.join("memory");
+    let attached = layer::open(&root, Layer::Personal).and_then(|personal| review.attach_personal(personal));
+    layer::or_left_out(Layer::Personal, &root, attached);
+    Ok(Some(review))
+}
+
+/// Mostra ao modelo as notas parecidas com as entradas que ele criaria e pede a decisão de novo, para
+/// a nota repetida atualizar a antiga. Sem os vetores, sem parecidas ou sem uma segunda resposta que
+/// sirva, vale a primeira.
+#[allow(clippy::too_many_arguments)]
+async fn compare(
+    st: &Arc<AppState>,
+    row: &SessionRow,
+    settings: &Settings,
+    authorized: &Scope,
+    project: &Project,
+    pending: Option<&pending::Job>,
+    mut review: summary::Review,
+    first: String,
+) -> Result<(summary::Review, String), Error> {
+    let texts = review.new_texts(&first);
+    if texts.is_empty() {
+        return Ok((review, first));
+    }
+    let Some(vectors) = super::embedding::drafts(st, authorized.generation, &project.id, texts).await else {
+        return Ok((review, first));
+    };
+    let directory = st.hangar_dir.clone();
+    let (scope, expected) = (authorized.clone(), project.clone());
+    let (mut review, first, again) = tokio::task::spawn_blocking(move || {
+        let (_, store) = in_scope(&directory, &scope, Some(&expected), |store| Ok(store.clone()))?;
+        // Fora da trava da memória: a varredura dos vetores leva segundos num projeto grande. O índice é
+        // um apoio, e avariado a revisão segue como sem ele.
+        let similar = summary::Review::similar(&store, vectors).unwrap_or_default();
+        if similar.iter().all(Vec::is_empty) {
+            return Ok((review, first, false));
+        }
+        let (_, again) = in_scope(&directory, &scope, Some(&expected), |store| {
+            Ok(review.show_similar(store, &first, &similar))
+        })?;
+        Ok::<_, Error>((review, first, again))
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    if !again {
+        return Ok((review, first));
+    }
+    let second = generate(st, row, settings, authorized, project, summary::REVIEW_PROMPT, &review.input(), pending).await;
+    let chosen = match second {
+        Ok(text) if review.usable(&text) => text,
+        _ => {
+            tracing::info!(code = "memory_review_not_compared", "a revisão seguiu sem a comparação com as notas parecidas");
+            review.keep_first();
+            first
+        }
+    };
+    Ok((review, chosen))
+}
+
 /// Revisão durável: o que a sessão deixa de conhecimento sai daqui, nunca do lote da pausa.
 /// Resposta recusada tem nova tentativa limitada; a última fecha a revisão para não pagar a mesma
 /// chamada sem fim.
@@ -960,6 +1028,14 @@ async fn durable(
     )
     .await;
     revalidate(st, row, authorized, pending).await?;
+    let (review, output) = match output {
+        Ok(first) => {
+            let (review, chosen) = compare(st, row, settings, authorized, project, pending, review, first).await?;
+            revalidate(st, row, authorized, pending).await?;
+            (review, Ok(chosen))
+        }
+        Err(error) => (review, Err(error)),
+    };
     let directory = st.hangar_dir.clone();
     let provider = row.provider.clone();
     let conversation = conversation.to_owned();
@@ -2013,16 +2089,91 @@ async fn run_openrouter_chat(
     input: &str,
     limits: ApiLimits,
 ) -> Result<String, CallError> {
+    openrouter_chat(api_key, model, system_prompt, input, limits, "throughput", serde_json::Map::new()).await.text
+}
+
+/// Quanto o OpenRouter disse que a chamada custou. Sem o valor, uma conta por cima pelos tokens: o teto do mês não
+/// pode depender de um campo que não veio.
+fn openrouter_cost(body: &[u8]) -> f64 {
+    let usage = serde_json::from_slice::<Value>(body).map(|mut v| v["usage"].take()).unwrap_or_default();
+    usage["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.).unwrap_or_else(|| {
+        let tokens = |key: &str| usage[key].as_f64().unwrap_or_default();
+        (tokens("prompt_tokens") * 1. + tokens("completion_tokens") * 5.) / 1e6
+    })
+}
+
+/// Resposta de uma chamada, com o que ela custou em dólar: a cortada e a recusada também são cobradas.
+pub(super) struct Reply { pub(super) text: Result<String, CallError>, pub(super) cost_usd: f64 }
+
+impl From<Result<String, CallError>> for Reply {
+    fn from(text: Result<String, CallError>) -> Self { Self { text, cost_usd: 0. } }
+}
+
+/// Se quem anota usa conta de assinatura. O gasto da API não chega aqui, e o teto do mês não a seguraria.
+pub(super) fn writer_on_account(mode: &SummaryMode) -> bool {
+    matches!(mode, SummaryMode::Harness { .. } | SummaryMode::Account { .. })
+}
+
+/// A análise dos hábitos.
+pub(super) async fn run_habits_prompt(
+    st: &Arc<AppState>,
+    settings: &Settings,
+    engine: &hangar_memory::habits::files::Engine,
+    prompt: &str,
+    input: &str,
+) -> Reply {
+    use hangar_memory::habits::files::Engine;
+    match engine {
+        Engine::OpenRouter { model } => {
+            let state = st.clone();
+            let Some(key) = tokio::task::spawn_blocking(move || crate::api_keys::openrouter_key(&state)).await.ok().flatten() else {
+                return Err(call_failed("openrouter", model, CallError::Provider, "api_key_missing")).into();
+            };
+            let mut extra = serde_json::Map::from_iter([
+                ("response_format".into(), json!({"type": "json_object"})),
+                ("usage".into(), json!({"include": true})),
+            ]);
+            // Raciocínio é cobrado como saída, e há modelo que recusa o pedido de desligá-lo.
+            if model.contains("deepseek") {
+                extra.insert("reasoning".into(), json!({"enabled": false}));
+            }
+            // Trabalho de fundo: ninguém espera a resposta, então vale o provedor mais barato.
+            openrouter_chat(&key, model, prompt, input, HABITS_LIMITS, "price", extra).await
+        }
+        Engine::Claude => {
+            let Ok(config) = dictation::routes::configuration(st).await else {
+                return Err(call_failed("local", "", CallError::Provider, "configuration_unreadable")).into();
+            };
+            let choice = HarnessChoice { model: Some(DEFAULT_CLAUDE_ACCOUNT_MODEL), effort: None, timeout: HABITS_LIMITS.timeout };
+            run_best_harness_prompt(st, &config, "claude", choice, prompt, input).await.into()
+        }
+        Engine::Writer if !writer_on_account(&settings.summary) => Err(call_failed("local", "", CallError::Provider, "writer_paid")).into(),
+        Engine::Writer => {
+            let dream = hangar_dream::config::Config::default();
+            run_configured_prompt(st, settings, &dream, prompt, input).await
+                .unwrap_or_else(|| Err(call_failed("local", "", CallError::Provider, "writer_missing")))
+                .into()
+        }
+    }
+}
+
+async fn openrouter_chat(
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    input: &str,
+    limits: ApiLimits,
+    sort: &str,
+    extra: serde_json::Map<String, Value>,
+) -> Reply {
     let key_hash = api_key_hash(api_key);
     if api_is_paused("openrouter", &key_hash) {
-        return Err(CallError::Provider);
+        return Err(CallError::Provider).into();
     }
     let failed = |(error, reason): Failure| call_failed("openrouter", model, error, reason);
-    let client = crate::http_client()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(limits.timeout)
-        .build()
-        .map_err(|_| failed((CallError::Provider, "client_unavailable")))?;
+    let Ok(client) = crate::http_client().redirect(reqwest::redirect::Policy::none()).timeout(limits.timeout).build() else {
+        return Err(failed((CallError::Provider, "client_unavailable"))).into();
+    };
     let mut body = json!({
         "model": model,
         "max_tokens": limits.max_tokens,
@@ -2033,9 +2184,12 @@ async fn run_openrouter_chat(
         ],
     });
     if !model.contains(':') {
-        body["provider"] = json!({"sort": "throughput"});
+        body["provider"] = json!({"sort": sort});
     }
-    let response = client
+    if let Some(fields) = body.as_object_mut() {
+        fields.extend(extra);
+    }
+    let response = match client
         .post("https://openrouter.ai/api/v1/chat/completions")
         .bearer_auth(api_key)
         .header("content-type", "application/json")
@@ -2043,21 +2197,25 @@ async fn run_openrouter_chat(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|error| failed(unreachable_failure(&error)))?;
+    {
+        Ok(response) => response,
+        Err(error) => return Err(failed(unreachable_failure(&error))).into(),
+    };
     if !response.status().is_success() {
-        return Err(record_api_error("openrouter", key_hash, model, response).await);
+        return Err(record_api_error("openrouter", key_hash, model, response).await).into();
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| failed(unreachable_failure(&error)))?;
-    openrouter_text(&bytes).map_err(|failure| {
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(error) => return Err(failed(unreachable_failure(&error))).into(),
+    };
+    let text = openrouter_text(&bytes).map_err(|failure| {
         let refusal = refusal_in_body(&bytes);
         if refusal.is_some() {
             api_pause("openrouter", key_hash);
         }
         failed(refusal.map_or(failure, |refusal| (CallError::Provider, refusal.as_str())))
-    })
+    });
+    Reply { text, cost_usd: openrouter_cost(&bytes) }
 }
 
 /// Onde a posição já resumida apareceu na última leitura de cada transcript: a volta seguinte começa

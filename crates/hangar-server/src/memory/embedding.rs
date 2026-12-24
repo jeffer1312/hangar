@@ -21,7 +21,7 @@ use crate::vault;
 
 use super::AppState;
 use openrouter::Failure;
-pub(super) use search::{automatic, local_results, query, results_with_local};
+pub(super) use search::{automatic, drafts, local_results, query, results_with_local};
 
 type Answer = Result<Vec<Vec<f32>>, Failure>;
 type Version = (String, u64);
@@ -160,17 +160,23 @@ struct ResolvedCredential {
     _vault_lease: Option<vault::LockedEntry>,
 }
 
+impl From<crate::api_keys::ResolvedSemanticKey> for ResolvedCredential {
+    fn from(bound: crate::api_keys::ResolvedSemanticKey) -> Self {
+        Self {
+            id: bound.id,
+            updated_at: bound.updated_at,
+            secret: bound.secret,
+            _vault_lease: None,
+        }
+    }
+}
+
 // Prioriza a chave OpenRouter vinculada no cadastro central (`Chaves de API`) e mantém leitura
 // do Cofre legado como reserva sem copiar segredos do Cofre para texto puro.
 async fn key(st: &AppState) -> Option<ResolvedCredential> {
     let central = crate::api_keys::with_semantic_key_lock(st, |opt| {
         opt.map(|bound| {
-            let cred = ResolvedCredential {
-                id: bound.id,
-                updated_at: bound.updated_at,
-                secret: bound.secret,
-                _vault_lease: None,
-            };
+            let cred = ResolvedCredential::from(bound);
             st.embeddings.observed(&version(&cred));
             cred
         })
@@ -819,13 +825,7 @@ fn admit(
     }
     // Valida a chave central vigente e inicia o POST sob a mesma trava de alterações de vínculo.
     crate::api_keys::with_semantic_key_lock(st, |fresh| {
-        let bound = fresh.ok_or(Error::Disabled)?;
-        let fresh_cred = ResolvedCredential {
-            id: bound.id,
-            updated_at: bound.updated_at,
-            secret: bound.secret,
-            _vault_lease: None,
-        };
+        let fresh_cred = ResolvedCredential::from(fresh.ok_or(Error::Disabled)?);
         st.embeddings.observed(&version(&fresh_cred));
         if !valid(st, generation, store.project_id()?, grant) {
             return Err(Error::Disabled);

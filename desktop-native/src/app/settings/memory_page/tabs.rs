@@ -1,4 +1,4 @@
-//! As abas da página: Notas, Sonho, Projetos, Gasto e Ajustes, com as contagens, e para qual delas vai cada link, novidade e
+//! As abas da página: Notas, Sonho, Hábitos, Projetos, Gasto e Ajustes, com as contagens, e para qual delas vai cada link, novidade e
 //! resultado da busca das configurações.
 use super::*;
 use super::super::page_kit::{thousands, usd};
@@ -6,15 +6,16 @@ use super::folders::split_outside;
 use super::parts::line;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum MemoryTab { #[default] Notes, Dream, Projects, Spend, Settings }
+pub(super) enum MemoryTab { #[default] Notes, Dream, Habits, Projects, Spend, Settings }
 
 impl MemoryTab {
-    pub(super) const ALL: [MemoryTab; 5] = [MemoryTab::Notes, MemoryTab::Dream, MemoryTab::Projects, MemoryTab::Spend, MemoryTab::Settings];
+    pub(super) const ALL: [MemoryTab; 6] = [MemoryTab::Notes, MemoryTab::Dream, MemoryTab::Habits, MemoryTab::Projects, MemoryTab::Spend, MemoryTab::Settings];
 
     fn label(self) -> String {
         tr(match self {
             MemoryTab::Notes => "memory_page_tab_notes",
             MemoryTab::Dream => "memory_page_tab_dream",
+            MemoryTab::Habits => "habits_tab",
             MemoryTab::Projects => "memory_page_tab_projects",
             MemoryTab::Spend => "memory_page_tab_spend",
             MemoryTab::Settings => "memory_page_tab_settings",
@@ -26,6 +27,7 @@ impl MemoryTab {
         match target {
             TARGET_DREAM => MemoryTab::Dream,
             TARGET_EXPLORER => MemoryTab::Notes,
+            TARGET_HABITS => MemoryTab::Habits,
             _ => MemoryTab::Settings,
         }
     }
@@ -35,6 +37,7 @@ impl MemoryTab {
         Some(match row {
             "memory_beta_title" | "memory_page_stats" | "memory_page_transfer_title" | "memory_page_files_title" => MemoryTab::Notes,
             "dream_enabled" | "dream_hour" | "dream_machine" | "dream_user_memory" | "dream_suggestions" => MemoryTab::Dream,
+            "habits_title" => MemoryTab::Habits,
             "dream_projects" => MemoryTab::Projects,
             "dream_key" | "dream_project_cap" | "dream_month_cap" | "dream_month_spent" => MemoryTab::Spend,
             _ => return row_target(row).map(Self::of_target),
@@ -48,6 +51,7 @@ fn row_target(row: &str) -> Option<&'static str> {
         "memory_page_sum_title" => TARGET_SUMMARY,
         "memory_page_search_title" => TARGET_SEARCH,
         "memory_page_machines_title" => TARGET_SYNC,
+        "habits_title" => TARGET_HABITS,
         _ => return None,
     })
 }
@@ -111,6 +115,7 @@ impl Hangar {
                     .replace("{total}", &main.len().to_string())
             }),
             MemoryTab::Spend => status.map(|s| usd(s.month.key_usd)),
+            MemoryTab::Habits => page.habits.view.ok().and_then(|h| h.tab_count()),
             MemoryTab::Dream | MemoryTab::Settings => None,
         }
     }
@@ -148,7 +153,7 @@ mod tests {
     #[test]
     fn notes_come_first_and_open_first() {
         assert_eq!(MemoryTab::default(), MemoryTab::Notes);
-        assert_eq!(MemoryTab::ALL, [MemoryTab::Notes, MemoryTab::Dream, MemoryTab::Projects, MemoryTab::Spend, MemoryTab::Settings]);
+        assert_eq!(MemoryTab::ALL, [MemoryTab::Notes, MemoryTab::Dream, MemoryTab::Habits, MemoryTab::Projects, MemoryTab::Spend, MemoryTab::Settings]);
     }
 
     #[test]

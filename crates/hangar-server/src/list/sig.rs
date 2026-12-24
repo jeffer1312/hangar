@@ -106,6 +106,7 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
                 let per_dollar = if i.state == "working" { 10 } else { 100 };
                 items.push(json!({"cost": (cost * f64::from(per_dollar)).floor() as i64, "per_dollar": per_dollar}));
             }
+            if let (Value::Array(items), false) = (&mut sig, i.usage_windows.is_empty()) { items.push(json!({"usage_windows": i.usage_windows})); }
             sig
         })
         .collect();
@@ -193,6 +194,17 @@ mod tests {
         assert_eq!(working, list_sig(&[row.clone()]), "trabalhando, dentro da faixa de 10 centavos não reemite");
         row.cost_usd = Some(1.31);
         assert_ne!(working, list_sig(&[row]));
+    }
+
+    #[test]
+    fn usage_windows_change_the_signature_and_only_when_present() {
+        let mut row: SessionRow = serde_json::from_value(json!({"name": "s"})).unwrap();
+        let bare = list_sig(&[row.clone()]);
+        row.usage_windows = vec![hangar_api::session::UsageWindow { label: "5h".into(), pct: 42.0, reset_ts: None }];
+        let read = list_sig(&[row.clone()]);
+        assert_ne!(bare, read);
+        row.usage_windows[0].pct = 43.0;
+        assert_ne!(read, list_sig(&[row]));
     }
 
     #[test]

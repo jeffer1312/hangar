@@ -789,6 +789,28 @@ async fn memory_embedding_cascade_skips_remote_on_confident_local_and_escalates_
 }
 
 #[tokio::test]
+async fn memory_embedding_of_drafts_follows_the_permission_of_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(dir.path()));
+    create(&st, "alteração");
+    let send = |id: String| {
+        let st = st.clone();
+        async move {
+            let generation = settings::read(&st.hangar_dir).unwrap().generation;
+            drafts(&st, generation, &id, vec!["# outra\nrascunho".into()]).await
+        }
+    };
+    let (id, _) = switch(&st, true).await;
+    assert_eq!(send(id.clone()).await.unwrap()[0][1], 1.0);
+    assert!(send("0".repeat(64)).await.is_none(), "projeto que não existe aqui");
+    settings::pause(&st.hangar_dir.join("memory"), &id, true).unwrap();
+    assert!(send(id.clone()).await.is_none(), "projeto em pausa");
+    settings::pause(&st.hangar_dir.join("memory"), &id, false).unwrap();
+    switch(&st, false).await;
+    assert!(send(id).await.is_none(), "busca por significado desligada");
+}
+
+#[tokio::test]
 async fn one_settings_choice_turns_on_meaning_search_for_every_project_but_not_the_layers() {
     let temp = tempfile::tempdir().unwrap();
     let st = Arc::new(setup(temp.path()));

@@ -106,7 +106,10 @@ pub fn forget_local(memory_root: &Path, id: &str) -> Result<(), Error> {
     if !valid(id) {
         return Err(Error::Invalid);
     }
-    crate::project::remove(&crate::settings::private_root(memory_root)?, id)
+    let habits = crate::habits::files::forget(memory_root, id);
+    // Defeito nos hábitos não segura as notas do projeto na máquina.
+    crate::project::remove(&crate::settings::private_root(memory_root)?, id)?;
+    habits
 }
 
 #[cfg(test)]

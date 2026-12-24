@@ -308,6 +308,15 @@ impl ClaudeEngine {
         Ok(effects)
     }
 
+    /// A CLI passou para outra conversa: o ID dela vale daqui em diante e vai ao arquivo da sessão.
+    fn follow_session_id(&mut self,event:&Value,effects:&mut Vec<Effect>) {
+        let Some(sid) = event["session_id"].as_str().filter(|sid|self.metadata["session_id"].as_str() != Some(*sid)) else { return };
+        let previous = self.metadata["session_id"].clone();
+        if previous.is_string() { self.reset_conversation(effects); }
+        self.metadata["session_id"] = json!(sid); self.metadata["cleared_from"] = previous.clone(); self.clear_streams(effects);
+        effects.push(Effect::PersistClaude {operation_id:None,patch:json!({"session_id":sid,"cleared_from":previous,"permission_mode":self.permission_mode,"previous_non_plan":self.previous_non_plan})});
+    }
+
     fn reset_conversation(&mut self,effects:&mut Vec<Effect>) {
         for (id,wire) in &mut self.wires {
             self.retired_writes.insert(id.clone());
@@ -1764,13 +1773,9 @@ impl ClaudeEngine {
         }
         match subtype {
             "init" => {
-                if let Some(sid) = event["session_id"].as_str() {
-                    if self.metadata["session_id"].as_str() != Some(sid) {
-                        if self.metadata["session_id"].is_string() { self.reset_conversation(effects); }
-                        self.metadata["session_id"] = json!(sid); self.clear_streams(effects);
-                        effects.push(Effect::PersistClaude {operation_id:None,patch:json!({"session_id":sid,"permission_mode":self.permission_mode,"previous_non_plan":self.previous_non_plan})});
-                    }
-                }
+                // Religado entre o hook do `/clear` e o `init` novo, o retrato ainda traz o `init` da conversa encerrada.
+                let stale = self.replaying && event["session_id"].is_string() && event["session_id"] == self.metadata["cleared_from"];
+                if !stale { self.follow_session_id(event,effects); }
                 // Sessão com motor: o proxy pode devolver só o modelo base; a rota fixa é a escolha da sessão.
                 if let Some(model) = event["model"].as_str().filter(|_|self.metadata["engine_account"].as_str().is_none_or(str::is_empty)) { self.model = Some(model.into()); }
                 if let Some(ver) = event["claude_code_version"].as_str().and_then(parse_cli_version) {
@@ -1912,6 +1917,9 @@ impl ClaudeEngine {
                 return;
             }
             "hook_started" => {
+                // No `/clear` o `init` com o ID novo só sai quando os hooks terminam, e o da memória espera a troca
+                // para receber a abertura: o começo dele já diz qual é a conversa.
+                if event["hook_name"] == "SessionStart:clear" { self.follow_session_id(event,effects); }
                 let prompt_submit = event["hook_event"] == "UserPromptSubmit";
                 // Hooks do mesmo envio rodam juntos: um irmão de um envio ainda em curso não prova que a orientação entrou.
                 let sibling = prompt_submit && self.hooks_running.values().any(|hook|hook.prompt_submit);
@@ -2661,6 +2669,31 @@ mod tests {
         assert_eq!(record["kind"], "claude_hook_ok");
         assert_eq!(record["event"]["stderr"], "aviso");
         assert!(!record.to_string().contains("memória privada"));
+    }
+
+    #[test]
+    fn clear_follows_the_new_conversation_when_its_first_hook_starts() {
+        let mut engine = turn();
+        line(&mut engine, json!({"type":"conversation_reset","session_id":"sid"}), 12.0);
+        let hook = |name: &str| json!({"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":name,"hook_event":"SessionStart","session_id":"sid-2"});
+        // Só o `/clear` troca de conversa pelo hook: nas outras origens quem diz o ID é o `init`.
+        assert!(line(&mut engine, hook("SessionStart:startup"), 12.1).is_empty());
+        let effects = line(&mut engine, hook("SessionStart:clear"), 12.2);
+        assert!(effects.iter().any(|e| matches!(e, Effect::PersistClaude { patch, .. } if patch["session_id"] == "sid-2")), "{effects:?}");
+        assert_eq!(engine.conversation(), "sid-2");
+        // Religado antes do `init` novo, o antigo do retrato não devolve a sessão à conversa encerrada; o de outra
+        // conversa, aberta com o servidor parado, vale.
+        for (init, expected) in [("sid", "sid-2"), ("sid-3", "sid-3")] {
+            let mut again = ClaudeEngine::new(json!({"name":"session","session_id":"sid-2","cleared_from":"sid","initialized":true}), 1, clock(13.0));
+            again.hydrate(CanoSnapshot {
+                kind: "cano_snapshot".into(), versao: 2, pid: 42, aberto: false, pendentes: vec![], ultimo_result: None, rate_limit: None,
+                stderr_tail: vec![], saiu: None, inflight: Value::Null,
+                init: Some(json!({"type":"system","subtype":"init","session_id":init}).to_string()),
+            }).unwrap();
+            assert_eq!(again.conversation(), expected);
+        }
+        let init = line(&mut engine, json!({"type":"system","subtype":"init","session_id":"sid-2"}), 15.0);
+        assert!(!init.iter().any(|e| matches!(e, Effect::PersistClaude { .. })), "o init não troca de novo: {init:?}");
     }
 
     #[test]

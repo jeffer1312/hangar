@@ -329,7 +329,7 @@ pub(super) enum AccountsReply {
     ProxyUpdate(proxy_update::UpdateReply),
 }
 
-pub(super) fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.) }
+pub(crate) fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.) }
 
 /// "1 min", "12 min", "3 h", "2 d": um minuto é o piso, como no web.
 fn age(seconds: f64) -> String {
@@ -341,7 +341,7 @@ fn age(seconds: f64) -> String {
 }
 
 /// Até o reinício: na janela curta, quanto falta ("1h20", "35m"); passando de um dia, o dia ("sáb 27/09 15h").
-pub(super) fn reset_text(at: Option<f64>, now: f64) -> String {
+pub(crate) fn reset_text(at: Option<f64>, now: f64) -> String {
     let Some(at) = at.filter(|at| at.is_finite() && *at > now) else { return String::new() };
     let left = at - now;
     if left > 86_400. {

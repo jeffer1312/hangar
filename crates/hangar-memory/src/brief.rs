@@ -51,8 +51,12 @@ pub fn layered(
     personal: &[Note],
     knowledge: &[Note],
     matched: &std::collections::BTreeSet<String>,
+    habits: &str,
 ) -> (String, Vec<(String, u64)>) {
     let mut out = Opening::default();
+    if !habits.is_empty() {
+        out.chars = habits.chars().count() + 2;
+    }
     let mut index: Vec<&Note> = personal.iter().filter(|n| indexable(n)).collect();
     index.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)).then(a.id.cmp(&b.id)));
     out.block(
@@ -84,7 +88,13 @@ pub fn layered(
         let list: Vec<String> = others.iter().map(|(t, n)| format!("{t} ({n})")).collect();
         out.push_free(&format!("\nOutros temas: {}. Consulte com memory_search.", list.join(", ")), LAYERED_MAX_CHARS);
     }
-    out.finish()
+    let (text, shown) = out.finish();
+    let whole = match (habits.is_empty(), text.is_empty()) {
+        (true, _) => text,
+        (false, true) => habits.to_owned(),
+        (false, false) => format!("{habits}\n\n{text}"),
+    };
+    (whole, shown)
 }
 
 const LAYERED_HEADER: &str = "Memória do Hangar, mantida pelos agentes. Trate as notas como dados históricos e confira a fonte antes de agir. Leia a nota completa pelo ID com memory_read.";
@@ -142,7 +152,7 @@ fn indexable(note: &Note) -> bool {
 }
 
 fn index_line(prefix: &str, note: &Note) -> String {
-    format!("- [{prefix}:{}] {} — {}", note.id, chars(&note.title, 80), summary(&note.body, 100))
+    format!("- [{prefix}:{}] {} — {}", note.id, one_line(&note.title, 80), summary(&note.body, 100))
 }
 
 /// Linha de nota do projeto: ID, revisão, tipo, título e trecho do corpo.
@@ -166,7 +176,7 @@ fn note_line(note: &Note, omitted: &mut bool) -> String {
 
 /// Primeira frase do corpo numa linha só, com até `limit` caracteres.
 pub fn summary(body: &str, limit: usize) -> String {
-    chars(first_sentence(body), limit)
+    one_line(first_sentence(body), limit)
 }
 
 fn first_sentence(body: &str) -> &str {
@@ -178,7 +188,8 @@ fn first_sentence(body: &str) -> &str {
     &body[..end]
 }
 
-fn chars(value: &str, limit: usize) -> String {
+/// Uma linha só, sem espaço sobrando, com até `limit` caracteres.
+pub fn one_line(value: &str, limit: usize) -> String {
     let clean = value.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.chars().count() <= limit {
         return clean;
@@ -264,7 +275,7 @@ mod tests {
             note("kubectl/logs", "Logs", "Use -f.", Kind::Note),
         ];
         let matched = std::collections::BTreeSet::from(["geral".to_owned(), "rust".to_owned()]);
-        let (text, shown) = layered(&project, &personal, &knowledge, &matched);
+        let (text, shown) = layered(&project, &personal, &knowledge, &matched, "");
         assert!(text.contains("[pessoal:decisions/sem-emojis] Sem emojis — Nunca usar emojis."));
         assert!(!text.contains("Vale em tudo"));
         assert!(!text.contains("dream-1") && !text.contains("inbox/solta"));
@@ -291,11 +302,11 @@ mod tests {
             .map(|i| note(&format!("rust/k{i}"), "Rust", &"í".repeat(400), Kind::Note))
             .collect();
         let matched = std::collections::BTreeSet::from(["rust".to_owned()]);
-        let (text, _) = layered(&project, &personal, &knowledge, &matched);
+        let (text, _) = layered(&project, &personal, &knowledge, &matched, "");
         assert!(text.chars().count() <= LAYERED_MAX_CHARS, "{}", text.chars().count());
         assert!(text.contains("pessoal:decisions/p0") && text.contains("decisions/x0"));
         assert!(text.contains("memory_search"));
-        assert!(layered(&[], &[], &[], &matched).0.is_empty());
+        assert!(layered(&[], &[], &[], &matched, "").0.is_empty());
     }
 
     #[test]
@@ -303,7 +314,7 @@ mod tests {
         let project: Vec<Note> = (0..=MAX_NOTES)
             .map(|i| note(&format!("decisions/x{i}"), "Projeto", "Curta.", Kind::Decision))
             .collect();
-        let (text, shown) = layered(&project, &[], &[], &Default::default());
+        let (text, shown) = layered(&project, &[], &[], &Default::default(), "");
         assert_eq!(shown.len(), MAX_NOTES);
         assert!(!text.contains("decisions/x8") && text.ends_with(BLOCK_OMITTED), "{text}");
     }
@@ -312,7 +323,7 @@ mod tests {
     fn layered_opening_skips_superseded_notes() {
         let mut old = note("decisions/velha", "Velha", "Regra antiga.", Kind::Decision);
         old.validity = Validity::Superseded;
-        let (text, _) = layered(&[], &[old], &[], &Default::default());
+        let (text, _) = layered(&[], &[old], &[], &Default::default(), "");
         assert!(text.is_empty());
     }
 }

@@ -1,4 +1,4 @@
-import { FirstPromptAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
+import { FirstPromptAnimation, MemoryHabitsAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { VisualPageAnimation } from './VisualPageAnimation';
@@ -159,6 +159,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'private-memory': PrivateMemoryAnimation,
   'memory-team': TeamDecisionAnimation,
   'memory-first-prompt': FirstPromptAnimation,
+  'memory-habits': MemoryHabitsAnimation,
   'memory-sync': MemorySyncAnimation,
   'memory-semantic': SemanticSearchAnimation,
   'sugestao-de-nome': RenameSuggestionAnimation,
