@@ -1077,10 +1077,17 @@ fn forget_record(host: &dyn OpenHost, key: &str) {
 /// Registro e sidecar da sessão sem terminal; o sidecar que não grava leva o registro junto.
 fn persist(host: &dyn OpenHost, spec: &SessionSpec, diary: &mut Diary, stage: &'static str, dir: &Path,
            meta: &crate::runtime::codex_sidecar::Meta) -> Result<(), OpenError> {
+    // A sessão que volta já tem registro: sem ele, o Reabrir não teria o que ler.
+    let previous = super::record::read(host.home(), &spec.key).ok().flatten();
     write_record(host, spec, diary, stage)?;
     crate::runtime::codex_sidecar::put(dir, &spec.name, meta).map_err(|error| {
         diary.refused("erro", "sidecar_nao_gravado", Some(stage), Some(&error.kind().to_string()));
-        forget_record(host, &spec.key);
+        match previous {
+            Some(previous) => if let Err(error) = super::record::write(host.home(), &previous) {
+                tracing::warn!(session = %spec.name, kind = ?error.kind(), "o registro anterior da sessão não voltou");
+            },
+            None => forget_record(host, &spec.key),
+        }
         OpenError::new(500, "erro_criacao_sessao", format!("o arquivo da sessão não foi gravado: {error}")).because("sidecar_unwritten")
     })
 }

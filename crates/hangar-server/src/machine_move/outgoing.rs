@@ -238,6 +238,10 @@ impl ServerSource {
         let fallen = crate::session_open::fallen::Fallen { key: spec.key.clone(), provider: spec.provider, conversation: parked.conversation.clone(),
             permission_mode: spec.permission_mode.map(|m| m.name().to_owned()), cwd: Some(spec.cwd.clone()), died_at: now(),
             cause: "machine_move".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: parked.transcript.clone(), guest: None };
+        // O Reabrir lê o registro, e modo e modelo trocados na conversa do OpenCode só estavam no arquivo que saiu na parada.
+        if let Err(error) = crate::session_open::record::write(&self.home(), spec) {
+            tracing::warn!(session = %rec.record.session, kind = ?error.kind(), "o registro da sessão parada não foi atualizado");
+        }
         if !crate::session_open::fallen::remember_provider_switch(&self.home(), &rec.record.session, fallen) {
             tracing::warn!(session = %rec.record.session, "a sessão que não voltou depois da mudança não virou linha caída");
         }
@@ -310,6 +314,8 @@ impl Source for ServerSource {
         let name = rec.record.session.clone();
         let view = handoff_view(rec, rec.record.phase);
         let done = rec.record.phase.is_final();
+        // Antes da linha segurada, que não existe mais depois de o servidor reiniciar.
+        if rec.record.phase == Failed { self.fallen(rec); }
         let generation = match self.runtime.move_hold(&name, &rec.record.id) {
             Some(generation) => generation,
             // Depois da subida a linha segurada não existe mais: volta para a tela mostrar a fase e a fila esperar.
@@ -320,7 +326,6 @@ impl Source for ServerSource {
             None => return,
         };
         self.runtime.handoff_update(&name, generation, view);
-        if rec.record.phase == Failed { self.fallen(rec); }
         if done {
             let code = rec.record.error.as_ref().map(|e| e.code.clone());
             match (rec.record.phase, code) {
