@@ -143,6 +143,7 @@ gpui-pre-apple/-macos: só checagem de tipos para `aarch64-apple-darwin`, com o 
 
 | Ajuste | Onde | Por quê |
 |---|---|---|
+| `max_offset_for_scrollbar` conta o `padding` da lista | gpui `elements/list.rs` (`max_scroll_offset`) | a conversa reserva espaço embaixo para a pílula de coordenação, e a rolagem parava antes dele, com a última linha atrás da pílula |
 | Blocos fora da tela não são montados em documento sem rolagem própria | gpui-base `text/block_column.rs`, `text/document.rs`, `text/state.rs` | a linha da conversa guarda a mensagem inteira: cada quadro montava, posicionava e pintava até o que estava fora da tela |
 | `TextViewState::markdown_with_extensions` | gpui-base `text/state.rs` | criar o estado já com as extensões de Markdown evita parsear sem extensões e logo em seguida re-parsear no primeiro prepaint |
 
