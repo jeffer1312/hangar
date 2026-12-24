@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AggSession, NightSession, NightView } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { nextSkew, nightClosing, nightClosingFailed, nightDates, nightDayLabel, nightDeadline, nightLeftOut, nightListed, nightMergeLabel, nightOn, nightOtherOptions, nightPlaces, nightRowKey, nightRows, nightSessionsLabel,
+import { nextSkew, nightClosing, nightClosingFailed, nightDates, nightDayLabel, nightDeadline, nightKept, nightLeftOut, nightListed, nightMergeLabel, nightOn, nightOtherOptions, nightPlaces, nightRowKey, nightRows, nightSessionsLabel,
   nightStarts, nightStops, nightTonight, reportToOpen, ringArcs, type NightMachine } from './model';
 
 const NOW = 1_800_000_000;
@@ -124,6 +124,12 @@ describe('a lista de sessões', () => {
     const places = nightPlaces(all, all);
     const rows = [row('merge', { canMerge: true }), row('fora', { included: false }), row('nada'), row('nova')];
     expect(names(nightListed('a', rows, places))).toEqual(['nova', 'merge', 'fora']);
+  });
+
+  it('desfazer o ajuste de uma oculta não a tira da tela aberta', () => {
+    const all = [listed('nova', 30), listed('oculta', 90, { hidden_from_list: true })];
+    const places = nightKept(nightPlaces(all, all), nightRowKey('a', 'oculta'));
+    expect(names(nightListed('a', [row('oculta'), row('nova')], places))).toEqual(['nova', 'oculta']);
   });
 
   it('a sessão que a lista ainda não conhece aparece', () => {

@@ -21,6 +21,7 @@ vi.mock('../../stores/servers', () => {
   const state = { servers: [] };
   return { useServers: Object.assign((select: (value: typeof state) => unknown) => select(state), { getState: () => state }) };
 });
+vi.mock('../sessions/useListedRows', () => ({ listedNow: () => [] }));
 vi.mock('../../stores/sessions', () => ({ useSessions: { getState: () => ({ rows: [] }) } }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

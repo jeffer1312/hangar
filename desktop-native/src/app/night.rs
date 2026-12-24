@@ -215,6 +215,11 @@ impl Night {
         rows.into_iter().map(|(_, session)| session).collect()
     }
 
+    /// A oculta em que se mexeu fica à vista até a lista fechar: sumir ao desfazer poria outra linha sob o ponteiro.
+    fn keep(&mut self, target: &Target) {
+        if let Some(place @ None) = self.places.get_mut(target) { *place = Some(-1.); }
+    }
+
     /// Sessões das máquinas da noite: quantas há, quantas ficam fora e quantas podem mesclar.
     fn counts(&self) -> (usize, usize, usize) {
         self.machines.iter().filter(|machine| self.joins(machine)).flat_map(|machine| machine.sessions().iter().map(move |s| (machine, s)))
@@ -569,6 +574,9 @@ mod tests {
         night.can_merge.insert(Target::new("a", "merge"));
         let listed: Vec<&str> = night.listed(&night.machines[0]).iter().map(|s| s.name.as_str()).collect();
         assert_eq!(listed, ["new", "old", "merge", "unknown"]);
+        night.keep(&Target::new("a", "merge"));
+        night.can_merge.clear();
+        assert_eq!(night.listed(&night.machines[0]).len(), 4, "desfazer não tira a linha da lista aberta");
     }
 
     #[test]

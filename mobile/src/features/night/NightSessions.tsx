@@ -13,7 +13,7 @@ import { useSessions } from '../../stores/sessions';
 import { useSettingsColors } from '../config/colors';
 import { listedNow } from '../sessions/useListedRows';
 import { NightFailures, NightLink, NightTop, useServerLabel } from './NightParts';
-import { nightLeftOut, nightListed, nightPlaces, nightRows, type NightRow } from './model';
+import { nightLeftOut, nightKept, nightListed, nightPlaces, nightRowKey, nightRows, type NightEdits, type NightRow } from './model';
 import { editNightSession, refreshNight, useNight } from './store';
 
 type Section = { serverId: string; label: string; error: string | null; data: NightRow[] };
@@ -30,7 +30,7 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
   const nowMs = useNow(true, 15_000);
   const idents = useServerIdents();
   // Lidos uma vez: a linha que trocasse de lugar sob o dedo liberaria o merge da sessão errada.
-  const [places] = useState(() => nightPlaces(useSessions.getState().rows, listedNow(idents)));
+  const [places, setPlaces] = useState(() => nightPlaces(useSessions.getState().rows, listedNow(idents)));
   const [query, setQuery] = useState('');
   const wanted = fold(query.trim());
   const sections = useMemo(() => machines.flatMap((machine): Section[] => {
@@ -76,7 +76,10 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
           </View>
         ) : null}
         renderItem={({ item, index, section }) => (
-          <NightSessionRow row={item} serverId={section.serverId} first={index === 0} last={index === section.data.length - 1} surface={surface} />
+          <NightSessionRow row={item} onEdit={(edit) => {
+            setPlaces((now) => nightKept(now, nightRowKey(section.serverId, item.name)));
+            editNightSession(section.serverId, item.name, edit);
+          }} first={index === 0} last={index === section.data.length - 1} surface={surface} />
         )}
         ListEmptyComponent={reading ? <View style={styles.empty}><ActivityIndicator color={c.faint} /><Text style={[styles.emptyText, { color: c.muted }]}>{m.comum_carregando()}</Text></View>
           : <View style={styles.empty}>
@@ -92,7 +95,7 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
   );
 }
 
-function NightSessionRow({ row, serverId, first, last, surface }: { row: NightRow; serverId: string; first: boolean; last: boolean; surface: string }) {
+function NightSessionRow({ row, onEdit, first, last, surface }: { row: NightRow; onEdit: (edit: NightEdits[string]) => void; first: boolean; last: boolean; surface: string }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const locked = useNight((s) => s.busy === 'start' || s.busy === 'stop');
@@ -100,7 +103,7 @@ function NightSessionRow({ row, serverId, first, last, surface }: { row: NightRo
     <View style={[styles.row, { backgroundColor: surface, borderColor: c.border }, first && styles.rowFirst, last && styles.rowLast]}>
       <Pressable style={styles.pick} disabled={locked} accessibilityRole="checkbox" accessibilityLabel={row.name} accessibilityState={{ checked: row.included, disabled: locked }}
         accessibilityHint={row.included ? undefined : m.night_outside()}
-        onPress={() => { haptic.selection(); editNightSession(serverId, row.name, { included: !row.included }); }}>
+        onPress={() => { haptic.selection(); onEdit({ included: !row.included }); }}>
         <View style={[styles.box, row.included ? { backgroundColor: c.accent, borderColor: c.accent } : { borderColor: c.borderStrong }]}>
           {row.included ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
         </View>
@@ -110,7 +113,7 @@ function NightSessionRow({ row, serverId, first, last, surface }: { row: NightRo
         </View>
       </Pressable>
       {row.included ? <Switch value={row.canMerge} disabled={locked} trackColor={{ true: c.accent }} accessibilityLabel={`${row.name}, ${m.night_can_merge_row()}`}
-        onValueChange={(canMerge) => { haptic.selection(); editNightSession(serverId, row.name, { canMerge }); }} /> : null}
+        onValueChange={(canMerge) => { haptic.selection(); onEdit({ canMerge }); }} /> : null}
     </View>
   );
 }

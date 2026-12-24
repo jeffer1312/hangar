@@ -96,11 +96,13 @@ impl Hangar {
     }
 
     fn night_toggle_session(&mut self, target: Target, included: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.night.keep(&target);
         if included { self.night.excluded.remove(&target); } else { self.night.excluded.insert(target); }
         self.night_changed(window, cx);
     }
 
     fn night_toggle_merge(&mut self, target: Target, can: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.night.keep(&target);
         if can { self.night.can_merge.insert(target); } else { self.night.can_merge.remove(&target); }
         self.night_changed(window, cx);
     }

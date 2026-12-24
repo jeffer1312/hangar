@@ -88,6 +88,9 @@ export function nightListed(serverId: string, rows: readonly NightRow[], places:
     .sort((a, b) => (placeOf(b) ?? -1) - (placeOf(a) ?? -1));
 }
 
+/** A oculta que a pessoa mexeu fica à vista até a tela fechar: sumir ao desfazer poria outra linha sob o dedo. */
+export const nightKept = (places: NightPlaces, key: string): NightPlaces => (places.get(key) === null ? new Map(places).set(key, -1) : places);
+
 /** O pedido de cada máquina que responde, as já ligadas na frente; quem liga primeiro leva o aviso do fim. */
 export function nightStarts(machines: readonly NightMachine[], edits: NightEdits, id: string, endsAt: number): { serverId: string; start: NightStart }[] {
   return machines.filter((machine) => machine.status === 'ok')
