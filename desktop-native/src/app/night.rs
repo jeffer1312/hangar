@@ -289,10 +289,10 @@ impl Night {
     fn request(&self, machine: &Machine, id: &str, ends_at: f64) -> NightStart {
         let names = |pick: &dyn Fn(&str) -> bool| machine.sessions().iter().map(|s| s.name.clone()).filter(|name| pick(name)).collect();
         let picked = |name: &str| !self.excludes(&machine.key, name) && self.can_merge.contains(&Target::new(&machine.key, name));
-        // Quem entra na noite em curso segue a chave da tela; a resposta dela ainda é a de antes.
-        let joins = !machine.on() && machine.view.as_ref().is_some_and(|view| view.merge_all.is_some());
+        // Sem mexer na chave, a máquina da noite fica com a que tem: outro aparelho pode tê-la trocado. Quem entra segue a da tela.
+        let merge_all = machine.view.as_ref().and_then(|view| view.merge_all).and_then(|_| if machine.on() { self.merge_all } else { Some(self.all_released()) });
         NightStart { id: id.to_owned(), ends_at, excluded: names(&|name| self.excludes(&machine.key, name)),
-            can_merge: names(&picked), merge_all: Some(if joins { self.all_released() } else { self.releases(machine) }), notify: false, known: Some(names(&|_| true)) }
+            can_merge: names(&picked), merge_all, notify: false, known: Some(names(&|_| true)) }
     }
 }
 
@@ -610,7 +610,7 @@ mod tests {
         assert!(night.all_released());
         night.machines[1].trouble = Some(Trouble::Offline);
         assert!(!night.all_released());
-        assert_eq!(night.request(&night.machines[0], "n-1", 50.).merge_all, Some(false), "o ajuste da hora não mexe na chave");
+        assert_eq!(night.request(&night.machines[0], "n-1", 50.).merge_all, None, "o ajuste da hora não mexe na chave");
     }
 
     #[test]
@@ -619,7 +619,7 @@ mod tests {
         let lit = NightView { merge_all: Some(true), ..running(vec![session("site", true, false)]) };
         let night = Night { machines: vec![machine("a", lit), machine("b", idle(Some(false))), machine("antiga", idle(None))], ..Default::default() };
         let sent: Vec<_> = night.machines.iter().map(|machine| night.request(machine, "n-1", 50.).merge_all).collect();
-        assert_eq!(sent, [Some(true), Some(true), Some(false)]);
+        assert_eq!(sent, [None, Some(true), None]);
     }
 
     #[test]

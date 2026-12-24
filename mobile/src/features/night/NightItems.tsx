@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { canAuthorize, getArchiveRecentForServer, nightGroups, nightKindLabel, nightPrLabel, rememberEntry, type NightChoice, type NightFinished, type NightGroup, type NightPr, type NightWaiting, type OnServer } from '@hangar/core';
+import { canAuthorize, getArchiveRecentForServer, nightConversation, nightGroups, nightKindLabel, nightPrLabel, rememberEntry, type NightChoice, type NightFinished, type NightGroup, type NightPr, type NightWaiting, type OnServer } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -93,16 +93,11 @@ async function openClosed(serverId: string, session: string, at: number, wanted:
   const server = useServers.getState().servers.find((item) => item.id === serverId);
   if (!server) { toast.erro(m.chat_servidor_removido()); return; }
   try {
-    const named = (await getArchiveRecentForServer(server, 100)).filter((item) => item.name === session);
+    const entry = nightConversation(await getArchiveRecentForServer(server, 100), session, at);
     if (!wanted()) return;
-    // O nome pode ter sido usado de novo: vale a que parou mais perto do pedido.
-    const away = (item: { mtime: number }) => Math.abs(item.mtime - at);
-    const entry = named.filter((item) => !item.live).sort((a, b) => away(a) - away(b))[0];
-    // Sem nenhuma parada naquela noite, ela foi retomada e vive com outra chave.
-    const resumed = entry && away(entry) < 12 * 3600 ? undefined : named.find((item) => item.live);
-    const row = resumed && useSessions.getState().byServerRecord[serverId]?.find((item) => item.jsonl?.includes(resumed.session_id));
+    const row = entry?.live ? useSessions.getState().byServerRecord[serverId]?.find((item) => item.jsonl?.includes(entry.session_id)) : undefined;
     if (row) { openSession(serverId, row.name); return; }
-    if (!entry) { toast.erro(m.night_conversation_missing()); return; }
+    if (!entry || entry.live) { toast.erro(m.night_conversation_missing()); return; }
     rememberEntry(serverId, entry);
     router.push(`/archive/${encodeURIComponent(serverId)}/${encodeURIComponent(entry.project)}/${encodeURIComponent(entry.session_id)}` as never);
   } catch (error) { if (wanted()) toast.erro(nightErrorText(error)); }
@@ -150,7 +145,7 @@ function NightWaitingGroup({ night, group, many }: { night: string; group: Night
 /** O que ficou esperando, um cartão por sessão. */
 export function NightWaitingGroups({ night, items, many }: { night: string; items: readonly OnServer<NightWaiting>[]; many: boolean }) {
   useEffect(() => useSessions.getState().retain(), []);
-  return nightGroups(items).map((group) => <NightWaitingGroup key={`${group.serverId}\n${group.closed}\n${group.session}`} night={night} group={group} many={many} />);
+  return nightGroups(items).map((group) => <NightWaitingGroup key={`${group.serverId}\n${group.items[0].id}`} night={night} group={group} many={many} />);
 }
 
 /** Escolha feita sem o dono, com o Trocar. */
@@ -168,10 +163,10 @@ export function NightChoiceCard({ night, item, many }: { night: string; item: On
   );
 }
 
-/** `endedAt`: o fim da noite, para achar a conversa da sessão que já fechou. */
-export function NightFinishedCard({ item, many, endedAt }: { item: OnServer<NightFinished>; many: boolean; endedAt: number }) {
+/** `startedAt`: o começo da noite, para achar a conversa da sessão que já fechou. */
+export function NightFinishedCard({ item, many, startedAt }: { item: OnServer<NightFinished>; many: boolean; startedAt: number }) {
   const place = useNightPlace(many);
-  const { open, opening } = useOpenNight(item.serverId, item.session, item.closed === true, endedAt);
+  const { open, opening } = useOpenNight(item.serverId, item.session, item.closed === true, startedAt);
   return (
     <NightCard>
       <Text style={styles.title}>{place(item)}</Text>

@@ -109,12 +109,12 @@ describe('o que vai no pedido', () => {
   it('a chave de todas vai à parte da escolha de cada uma e não vale no servidor que não a conhece', () => {
     const sessions = [session('um', { can_merge: true }), session('dois'), session('fora', { included: false })];
     const starts = nightStarts([machine('nova', { view: view({ sessions, merge_all: false }) }), machine('antiga', { view: view({ sessions }) })], {}, 'n-9', NOW + 600, true);
-    expect(starts.map(({ start }) => [start.merge_all, start.can_merge])).toEqual([[true, ['um']], [false, ['um']]]);
+    expect(starts.map(({ start }) => [start.merge_all, start.can_merge])).toEqual([[true, ['um']], [null, ['um']]]);
   });
 
   it('um ajuste que não é da chave deixa cada máquina com a que tem', () => {
     const starts = nightStarts([machine('a', { view: lit({ merge_all: true }) }), machine('b', { view: lit({ merge_all: false }) })], {}, 'n-1', NOW + 600, null);
-    expect(starts.map(({ start }) => start.merge_all)).toEqual([true, false]);
+    expect(starts.map(({ start }) => start.merge_all)).toEqual([null, null]);
   });
 
   it('sem mexer aqui, a chave de todas é a da noite em curso', () => {

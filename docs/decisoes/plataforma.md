@@ -1726,7 +1726,7 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   sem dizer do que tratava, e a fechada oferecia Autorizar, que o servidor recusa. O alvo do pedido (`target`: arquivo ou
   branch) sai do hook, porque o comando do relatório já perdeu as aspas e um caminho com espaço viraria vários. Quem
   diz que a sessão fechou é o servidor, pela chave (`closed`): pelo nome, outra que nasceu com ele passaria por ela. A
-  fechada abre a conversa guardada com aquele nome que parou mais perto do pedido.
+  fechada abre a conversa guardada daquele nome que parou primeiro depois do pedido: só uma sessão usa o nome por vez.
 - **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
 - **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
   barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.

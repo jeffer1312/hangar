@@ -129,13 +129,17 @@ impl Joined {
 #[derive(Debug, PartialEq)]
 pub struct Group<'a> { pub closed: bool, pub items: Vec<&'a On<NightWaiting>> }
 
+/// A chave da sessão; quem anotou só com o nome não tem uma.
+fn keyed(on: &On<NightWaiting>) -> Option<&str> { Some(on.item.key.as_str()).filter(|key| !key.is_empty() && !key.starts_with("n:")) }
+
 /// Um grupo por sessão, na ordem do primeiro pedido, com as fechadas no fim.
 pub fn groups<'a>(waiting: impl IntoIterator<Item = &'a On<NightWaiting>>) -> Vec<Group<'a>> {
     let mut groups: Vec<Group<'a>> = Vec::new();
     for on in waiting {
         let closed = on.item.closed == Some(true);
-        // Outra sessão pode ter nascido com o nome da que fechou.
-        let same = |group: &Group| group.closed == closed && group.items[0].server == on.server && group.items[0].item.session == on.item.session;
+        // O nome da que fechou pode ter sido usado de novo; a viva relançada troca de chave e segue sendo uma só.
+        let same = |group: &Group| group.closed == closed && group.items[0].server == on.server && group.items[0].item.session == on.item.session
+            && (!closed || keyed(on).is_none() || group.items.iter().filter_map(|other| keyed(other)).all(|key| key == on.item.key));
         match groups.iter().position(same) {
             Some(at) => groups[at].items.push(on),
             None => groups.push(Group { closed, items: vec![on] }),
@@ -348,6 +352,14 @@ mod tests {
         let found: Vec<(bool, Vec<&str>)> = groups(&all).iter()
             .map(|group| (group.closed, group.items.iter().map(|on| on.item.id.as_str()).collect())).collect();
         assert_eq!(found, [(false, vec!["2", "4"]), (false, vec!["3"]), (true, vec!["1"])]);
+    }
+
+    #[test]
+    fn two_closed_sessions_with_one_name_stay_apart() {
+        let on = |key: &str, closed, id: &str| On { server: "a".into(), item: NightWaiting { session: "voz".into(), key: key.into(), closed: Some(closed), ..waiting(id, "delete", 1., false) } };
+        let all = [on("k1", true, "1"), on("k2", true, "2"), on("k1", true, "3"), on("k3", false, "4"), on("k4", false, "5")];
+        let found: Vec<Vec<&str>> = groups(&all).iter().map(|group| group.items.iter().map(|on| on.item.id.as_str()).collect()).collect();
+        assert_eq!(found, [vec!["4", "5"], vec!["1", "3"], vec!["2"]]);
     }
 
     #[test]

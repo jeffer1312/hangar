@@ -110,7 +110,7 @@ export function nightStarts(machines: readonly NightMachine[], edits: NightEdits
     .sort((a, b) => Number(b.view?.on ?? false) - Number(a.view?.on ?? false))
     .map((machine) => {
       const rows = nightRows(machine, edits);
-      return { serverId: machine.serverId, start: { id, ends_at: endsAt, notify: false, merge_all: nightReleases(machine, wanted), known: rows.map((row) => row.name),
+      return { serverId: machine.serverId, start: { id, ends_at: endsAt, notify: false, merge_all: machine.view?.merge_all == null ? null : wanted, known: rows.map((row) => row.name),
         excluded: rows.filter((row) => !row.included).map((row) => row.name), can_merge: rows.filter((row) => row.canMerge).map((row) => row.name) } };
     });
 }

@@ -19,8 +19,9 @@ export interface NightView {
   /** Todas podem mesclar, também as que abrirem depois; `can_merge` de cada uma segue sendo a escolha dela. Ausente em servidor antigo. */
   merge_all?: boolean | null;
 }
-/** `known`: os nomes que o app viu; a sessão que mudou de nome depois disso fica como estava. */
-export interface NightStart { id: string; ends_at: number; excluded: string[]; can_merge: string[]; merge_all: boolean; notify: boolean; known: string[] }
+/** `known`: os nomes que o app viu; a sessão que mudou de nome depois disso fica como estava. `merge_all` nulo: a chave da
+ *  máquina fica como está. */
+export interface NightStart { id: string; ends_at: number; excluded: string[]; can_merge: string[]; merge_all: boolean | null; notify: boolean; known: string[] }
 export type NightKind = 'merge' | 'eas' | 'delete' | 'force_push' | 'restart' | 'window' | 'message' | 'vault' | 'mode' | 'question' | 'permission' | 'secret';
 export interface NightPr { number: number; state: 'open' | 'merged' | 'closed'; pipeline: string | null; url: string }
 export interface NightWaiting { id: string; key: string; session: string; kind: NightKind; detail: string;
@@ -136,19 +137,29 @@ const AUTHORIZABLE: readonly NightKind[] = ['merge', 'eas', 'delete', 'force_pus
 export const canAuthorize = (w: NightWaiting) => !w.resolved && AUTHORIZABLE.includes(w.kind);
 
 export interface NightGroup { serverId: string; session: string; closed: boolean; items: OnServer<NightWaiting>[] }
+/** Quem anotou só com o nome não tem chave. */
+const nightKeyed = (item: NightWaiting) => !!item.key && !item.key.startsWith('n:');
 /** Um grupo por sessão, na ordem do primeiro pedido; as fechadas, onde não há o que autorizar, vão para o fim. */
 export function nightGroups(waiting: readonly OnServer<NightWaiting>[]): NightGroup[] {
-  const groups = new Map<string, NightGroup>();
+  const groups: NightGroup[] = [];
   for (const item of waiting) {
     const { serverId, session } = item;
     const closed = item.closed === true;
-    // Outra sessão pode ter nascido com o nome da que fechou.
-    const key = `${serverId}\n${closed}\n${session}`;
-    const group = groups.get(key) ?? { serverId, session, closed, items: [] };
-    group.items.push(item);
-    groups.set(key, group);
+    // O nome da que fechou pode ter sido usado de novo; a viva relançada troca de chave e segue sendo uma só.
+    const group = groups.find((other) => other.serverId === serverId && other.closed === closed && other.session === session
+      && (!closed || !nightKeyed(item) || other.items.every((mate) => !nightKeyed(mate) || mate.key === item.key)));
+    if (group) group.items.push(item);
+    else groups.push({ serverId, session, closed, items: [item] });
   }
-  return [...groups.values()].sort((a, b) => Number(a.closed) - Number(b.closed));
+  return groups.sort((a, b) => Number(a.closed) - Number(b.closed));
+}
+
+/** A conversa de quem usava o nome na hora `at`. Só uma sessão usa o nome por vez: é a primeira que parou dali em diante.
+ *  Sem nenhuma, ela foi retomada e segue viva; ou parou logo antes, e vale a última. */
+export function nightConversation<T extends { name?: string | null; live: boolean; mtime: number }>(entries: readonly T[], session: string, at: number): T | undefined {
+  const named = entries.filter((entry) => entry.name === session);
+  const closed = named.filter((entry) => !entry.live).sort((a, b) => a.mtime - b.mtime);
+  return closed.find((entry) => entry.mtime >= at) ?? named.find((entry) => entry.live) ?? closed[closed.length - 1];
 }
 
 export function nightKindLabel(w: Pick<NightWaiting, 'kind' | 'detail' | 'target' | 'pr'>): string {

@@ -277,7 +277,12 @@ fn target(what: What, name: &str, args: &[String], cwd: Option<&Path>) -> Option
         let (sub, args) = rest.split_first()?;
         match (what, sub.as_str()) {
             (What::Delete, "branch") => only(args)?,
-            (What::Merge, "push") => push_targets(&push_names(args), dir.as_deref())?.into_iter().find(|branch| PROTECTED.contains(&branch.as_str()))?,
+            (What::Merge, "push") => {
+                let names = push_names(args);
+                // O remoto e no máximo uma branch.
+                if names.len() > 2 { return None; }
+                push_targets(&names, dir.as_deref())?.into_iter().find(|branch| PROTECTED.contains(&branch.as_str()))?
+            }
             _ => return None,
         }
     } else if what == What::Delete && DELETERS.contains(&name) {
@@ -663,7 +668,7 @@ mod tests {
             ("git -C /srv/skills branch -D velha", "velha"), ("rmdir /srv/dados", "dados")] {
             assert_eq!(about(text).as_deref(), Some(target), "{text}");
         }
-        for text in ["rm -rf /srv/a /srv/b", "rm -rf /srv/a/*", "rm -rf /srv/a/.", "git branch -D a b", "git reset --hard", "gh pr merge 7"] { assert_eq!(about(text), None, "{text}"); }
+        for text in ["rm -rf /srv/a /srv/b", "rm -rf /srv/a/*", "rm -rf /srv/a/.", "git branch -D a b", "git push origin main develop", "git reset --hard", "gh pr merge 7"] { assert_eq!(about(text), None, "{text}"); }
     }
 
     #[test]

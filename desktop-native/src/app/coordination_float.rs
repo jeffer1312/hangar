@@ -531,7 +531,7 @@ fn order_children(children: &mut [ChildSummary], kept: &mut Vec<String>) {
 
 /// A conversa guardada de uma filha encerrada: a que fechou com um nome dela e parou mais perto do último recado, porque
 /// o nome pode ter sido usado de novo. A lista vem da mais nova para a mais antiga.
-pub(super) fn closed_entry(list: Vec<ArchiveEntry>, names: &[String], last: f64) -> Option<ArchiveEntry> {
+fn closed_entry(list: Vec<ArchiveEntry>, names: &[String], last: f64) -> Option<ArchiveEntry> {
     let last = if last > 0. { last } else { f64::INFINITY };
     list.into_iter()
         .filter(|e| !e.live && e.name.as_ref().is_some_and(|name| names.contains(name)))

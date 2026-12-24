@@ -1,5 +1,5 @@
 //! O relógio do modo: olha as sessões, segue a pergunta que venceu e fecha a noite na hora.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,8 +68,11 @@ async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> b
     remember(st, &night, &rows).await;
     // A sessão fechada durante a noite sai das perguntas em espera.
     super::lock(&st.night.asks).retain(|key, _| rows.iter().any(|(found, _)| found == key));
+    // Quem recebeu resposta nesta rodada voltou a trabalhar, e `rows` ainda o mostra parado.
+    let mut answered = HashSet::new();
     for (key, row) in rows.iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded) {
-        follow(st, &night, key, row, parent_reads(row, &rows)).await;
+        let held = parent_reads(row, &rows, &answered);
+        if follow(st, &night, key, row, held).await { answered.insert(row.name.as_str()); }
     }
     true
 }
@@ -111,12 +114,15 @@ async fn remember(st: &AppState, night: &Night, rows: &[(String, SessionRow)]) {
 }
 
 /// O pai trabalha ou tem recado na fila: ainda vai ler a pergunta da filha, e a escolha do modo poderia contrariar a dele.
-fn parent_reads(row: &SessionRow, rows: &[(String, SessionRow)]) -> bool {
-    row.awaiting_parent && rows.iter().any(|(_, parent)| row.linked_by.as_ref() == Some(&parent.name) && (parent.state == "working" || parent.queue_waiting > 0))
+fn parent_reads(row: &SessionRow, rows: &[(String, SessionRow)], answered: &HashSet<&str>) -> bool {
+    row.awaiting_parent && rows.iter().any(|(_, parent)| row.linked_by.as_ref() == Some(&parent.name)
+        && (parent.state == "working" || parent.queue_waiting > 0 || answered.contains(parent.name.as_str())))
 }
 
-async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, held: bool) {
-    let Some((id, what)) = asks::open(row, night.started_at) else { super::lock(&st.night.asks).remove(key); return };
+/// `true`: respondeu agora.
+async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, held: bool) -> bool {
+    let Some((id, what)) = asks::open(row, night.started_at) else { super::lock(&st.night.asks).remove(key); return false };
+    let mut sent = false;
     let known = super::lock(&st.night.asks).get(key).filter(|ask| ask.id == id).cloned();
     let mut ask = match known {
         Some(ask) => ask,
@@ -133,7 +139,7 @@ async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, 
             match asks::answer(st, night, key, row, &ask).await {
                 Ok(()) => {
                     if !ask.recommended { *super::lock(&st.night.decided).entry(key.to_owned()).or_default() += 1; }
-                    (ask.settled, ask.answered) = (true, true);
+                    (ask.settled, ask.answered, sent) = (true, true, true);
                     false
                 }
                 Err(code) => {
@@ -150,6 +156,7 @@ async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, 
         }
     }
     super::lock(&st.night.asks).insert(key.to_owned(), ask);
+    sent
 }
 
 /// A sessão no meio do turno só leria a regra no pedido seguinte, que ninguém vai fazer. Todas de uma vez: a entrega lenta
@@ -172,11 +179,13 @@ mod tests {
     fn a_child_question_waits_while_the_parent_can_still_read_it() {
         let row = |value: serde_json::Value| -> SessionRow { serde_json::from_value(value).unwrap() };
         let child = SessionRow { awaiting_parent: true, ..row(serde_json::json!({"name": "filha", "state": "idle", "linked_by": "pai"})) };
-        let reads = |parent: serde_json::Value| parent_reads(&child, &[("k".into(), row(parent))]);
+        let reads = |parent: serde_json::Value| parent_reads(&child, &[("k".into(), row(parent))], &HashSet::new());
         assert!(reads(serde_json::json!({"name": "pai", "state": "working"})));
         assert!(reads(serde_json::json!({"name": "pai", "state": "idle", "queue_waiting": 1})));
         assert!(!reads(serde_json::json!({"name": "pai", "state": "idle"})));
         assert!(!reads(serde_json::json!({"name": "outra", "state": "working"})));
+        let idle = [("k".to_owned(), row(serde_json::json!({"name": "pai", "state": "idle"})))];
+        assert!(parent_reads(&child, &idle, &HashSet::from(["pai"])), "respondido nesta rodada, ele volta a trabalhar");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { canAuthorize, defaultNightEnd, joinNights, newNightId, nightCountdown, nightEnd, nightGroups, nightKindLabel, type NightKind, type NightReport, type NightWaiting } from './night';
+import { canAuthorize, defaultNightEnd, joinNights, newNightId, nightConversation, nightCountdown, nightEnd, nightGroups, nightKindLabel, type NightKind, type NightReport, type NightWaiting } from './night';
 
 const at = (h: number, min: number) => new Date(2026, 0, 15, h, min);
 const hours = (from: Date, to: Date) => (to.getTime() - from.getTime()) / 3_600_000;
@@ -42,6 +42,19 @@ test('cada sessão aparece uma vez, com todos os pedidos dela, e a fechada vai p
   const on = (serverId: string, id: string, closed?: boolean) => ({ ...waiting({ id, session: 'voz', closed }), serverId });
   expect(nightGroups([on('a', '1', true), on('a', '2'), on('b', '3', false), on('a', '4')]).map((g) => [g.serverId, g.closed, g.items.map((i) => i.id)]))
     .toEqual([['a', false, ['2', '4']], ['b', false, ['3']], ['a', true, ['1']]]);
+});
+
+test('duas sessões fechadas com o mesmo nome não se misturam', () => {
+  const on = (key: string, closed: boolean, id: string) => ({ ...waiting({ id, key, session: 'voz', closed }), serverId: 'a' });
+  expect(nightGroups([on('k1', true, '1'), on('k2', true, '2'), on('k1', true, '3'), on('k3', false, '4'), on('k4', false, '5')]).map((g) => g.items.map((i) => i.id)))
+    .toEqual([['4', '5'], ['1', '3'], ['2']]);
+});
+
+test('o nome usado de novo abre a conversa que fez o pedido', () => {
+  const entry = (id: string, mtime: number, live = false) => ({ id, name: 'voz', mtime, live });
+  const [before, asked, after, resumed] = [entry('antes', 99), entry('pediu', 500), entry('depois', 900), entry('viva', 950, true)];
+  const found = (...list: (typeof before)[]) => nightConversation(list, 'voz', 100)?.id;
+  expect([found(after, resumed, asked, before), found(before, resumed), found(before), found()]).toEqual(['pediu', 'viva', 'antes', undefined]);
 });
 
 test('o pedido diz o alvo quando ele é um só', () => {
