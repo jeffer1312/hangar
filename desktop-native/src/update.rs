@@ -745,8 +745,8 @@ pub fn start(runtime: Arc<Runtime>, cx: &mut App) {
         cx.background_executor().timer(EVERY).await;
     }).detach();
     cx.observe(&entity, |entity, cx| {
-        // Com o modal de todas aberto, uma leitura que falhe agora apagaria a que ele acabou de fazer; ela espera ele fechar.
-        let due = { let this = entity.read(cx); this.refresh_pending && !this.busy() && this.batch.is_none() };
+        // Com o modal de todas esperando o clique, uma leitura que falhasse apagaria a que ele acabou de fazer.
+        let due = { let this = entity.read(cx); this.refresh_pending && !this.busy() && !this.reviewing(cx) };
         if due { entity.update(cx, |this, cx| this.refresh(cx)); }
         if entity.read(cx).survey.pending && !entity.read(cx).busy() { entity.update(cx, |this, cx| this.refresh_machine_updates(cx)); }
     }).detach();
@@ -982,7 +982,8 @@ impl Updater {
                 Some(AppWait::Publishing) => tr("app_update_waiting_server")
                     .replace("{system}", match std::env::consts::OS { "windows" => "Windows", "macos" => "macOS", _ => "Linux" }),
                 Some(AppWait::Server) => tr("app_update_needs_server"),
-                Some(AppWait::Unknown) => self.unread.clone().unwrap_or_else(|| tr("app_update_available")),
+                Some(AppWait::Unknown) => self.server.as_ref().and_then(search_error).or_else(|| self.unread.clone())
+                    .map_or_else(|| tr("app_update_available"), |reason| tr("app_update_search_failed").replace("{reason}", &reason)),
                 None => tr("app_update_available"),
             }.replace("{version}", &offer.version)),
             (_, true, _) => AppCheck::Checking,
@@ -1061,6 +1062,7 @@ impl Updater {
                 // Sem resposta não há o que afirmar sobre a versão: o aviso some.
                 this.active_state = result.ok();
                 this.active_api = running;
+                if running.is_some() && this.local.is_none() { this.unread = None; }
                 cx.notify();
             });
         }).detach();
@@ -1099,6 +1101,7 @@ impl Updater {
             let _ = this.update(cx, |this, cx| {
                 if this.server_seq != seq { return; }
                 this.server_api = running;
+                if running.is_some() { this.unread = None; }
                 match &result {
                     Ok(_) => this.server_failures = 0,
                     // O app que abre com o servidor reiniciando ficaria no canal do build até a leitura de 6 h.
@@ -1189,9 +1192,8 @@ impl Updater {
                 match this.app_wait() {
                     Some(AppWait::Unknown) => {
                         let reason = this.server.as_ref().and_then(search_error).or(failure).unwrap_or_else(|| tr("invalid_response"));
-                        let text = tr("update_failed").replace("{reason}", reason.trim_end_matches('.'));
-                        window.push_notification(Notification::error(text.clone()).id::<Updater>(), cx);
-                        this.unread = Some(text);
+                        window.push_notification(Notification::error(tr("app_update_search_failed").replace("{reason}", &reason)).id::<Updater>(), cx);
+                        this.unread = Some(reason);
                     }
                     Some(_) => {}
                     None => this.open_update(this.server.clone(), window, cx),
@@ -1663,9 +1665,9 @@ mod tests {
         assert!(updater.server_outdated());
         updater.unread = Some("fixture".into());
         updater.active_api = None;
-        assert!(matches!(updater.app_check(), AppCheck::Available(text) if text == "fixture"), "sem leitura, a linha diz por que falhou");
+        assert!(matches!(updater.app_check(), AppCheck::Available(text) if text.contains("fixture")), "sem leitura, a linha diz por que falhou");
         updater.active_api = Some(REQUIRED_API);
-        assert!(matches!(updater.app_check(), AppCheck::Available(text) if text != "fixture"), "o servidor voltou: a falha some");
+        assert!(matches!(updater.app_check(), AppCheck::Available(text) if !text.contains("fixture")), "o servidor voltou: a falha some");
     }
 
     #[test]

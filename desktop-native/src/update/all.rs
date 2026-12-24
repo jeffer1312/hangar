@@ -631,6 +631,8 @@ impl Updater {
     /// As entradas que o app sabe fora do ar; o "Atualizar todas" as deixa de fora sem esperar o prazo de cada uma.
     pub(crate) fn set_update_all_offline(&mut self, entries: HashSet<String>) { self.survey.offline = entries; }
 
+    pub(super) fn reviewing(&self, cx: &App) -> bool { self.batch.as_ref().is_some_and(|b| b.progress.read(cx).phase == Phase::Review) }
+
     pub(super) fn update_all_count(&self) -> usize { self.all_servers.len() }
 
     fn all_machines(&self) -> Vec<Machine> {
