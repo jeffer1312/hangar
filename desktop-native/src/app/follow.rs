@@ -509,14 +509,18 @@ mod tests {
     /// A conversa guarda no fim o espaço da pílula de coordenação: rolar até o máximo deixa a última linha acima dele.
     #[gpui::test]
     fn scrolling_to_the_maximum_clears_the_space_kept_at_the_end(cx: &mut gpui::TestAppContext) {
-        use gpui_kit::{div, list, point, prelude::*, px, size, ListAlignment, ListState};
+        use gpui_kit::{div, list, point, prelude::*, px, size, Context, ListAlignment, ListState, Window};
+        struct Conversation(ListState);
+        impl Render for Conversation {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| div().h(px(40.)).w_full().into_any_element()).size_full().pb(px(46.))
+            }
+        }
         let cx = cx.add_empty_window();
         let state = ListState::new(5, ListAlignment::Bottom, px(300.));
         let draw = |cx: &mut gpui::VisualTestContext| {
             let state = state.clone();
-            cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), move |_, _| {
-                list(state, |_, _, _| div().h(px(40.)).w_full().into_any_element()).size_full().pb(px(46.))
-            });
+            cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), move |_, cx| cx.new(|_| Conversation(state)).into_any_element());
         };
         draw(cx);
         state.scroll_to_end();
