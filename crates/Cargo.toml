@@ -58,6 +58,7 @@ members = [
     "hangar-managed-binary",
     "hangar-mcp-stdio",
     "hangar-memory",
+    "hangar-memory-service",
     "hangar-mission",
     "hangar-mods",
     "hangar-nav-client",
@@ -183,6 +184,7 @@ hangar-reviews = { path = "hangar-reviews" }
 hangar-docs = { path = "hangar-docs" }
 hangar-dream = { path = "hangar-dream" }
 hangar-memory = { path = "hangar-memory" }
+hangar-memory-service = { path = "hangar-memory-service" }
 hangar-computer-control-setup = { path = "hangar-computer-control-setup" }
 hangar-connectors = { path = "hangar-connectors" }
 hangar-mission = { path = "hangar-mission" }

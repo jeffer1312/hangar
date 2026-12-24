@@ -102,11 +102,8 @@ pub struct AppState {
     pub origins_home: std::path::PathBuf,
     /// `~/.hangar`: etapas de ferramenta e cofre de anexos; o teste troca por uma pasta temporária.
     pub hangar_dir: std::path::PathBuf,
-    pub(crate) recall: crate::memory::recall::Service,
-    pub(crate) memory_sync: crate::memory::replication::Service,
-    pub(crate) team_locks: crate::memory::team::RegistryLocks,
-    pub(crate) team_transport: crate::memory::team::transport::Service,
-    pub(crate) embeddings: crate::memory::embedding::Service,
+    /// O que a memória guarda entre os usos ([`AppState::memory_state`]).
+    pub(crate) memory: hangar_memory_service::Services,
     /// Relógio e sufixo dos nomes do cofre de anexos; o teste de contrato fixa os da referência.
     pub upload_naming: crate::uploads::store::Naming,
     /// Quadros e fala dos vídeos subidos com `media=later`.
@@ -435,11 +432,7 @@ impl AppState {
             placement_reservations: Arc::default(),
             terminal_env: Arc::default(),
             hangar_dir,
-            recall: Default::default(),
-            memory_sync: Default::default(),
-            team_locks: Default::default(),
-            team_transport: Default::default(),
-            embeddings: Default::default(),
+            memory: Default::default(),
             upload_naming: Default::default(),
             upload_media: Default::default(),
             origins: std::sync::Mutex::new(indexmap::IndexMap::new()),
@@ -599,12 +592,12 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _night = crate::AbortOnDrop(crate::night::spawn(state.clone(), restoration.clone()));
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
     let _scheduled_watch=crate::AbortOnDrop(crate::scheduled_tasks::watch::spawn(state.clone()));
-    let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
-    let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.clone()));
+    let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.memory_state()));
+    let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.memory_state()));
     let _hide_children = crate::AbortOnDrop(crate::hide_children::spawn(state.clone()));
-    let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.clone()));
-    let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.clone()));
-    let _memory_habits = crate::AbortOnDrop(crate::memory::habits::spawn(state.clone()));
+    let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.memory_state()));
+    let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.memory_state()));
+    let _memory_habits = crate::AbortOnDrop(crate::memory::habits::spawn(state.memory_state()));
     let _group_sweep = crate::groups::sweep::spawn(state.clone()).map(crate::AbortOnDrop);
     let _link_return = crate::groups::link_return::spawn(state.clone()).map(crate::AbortOnDrop);
     let _idle_parent = crate::AbortOnDrop(crate::groups::idle_parent::spawn(state.clone()));
@@ -866,7 +859,7 @@ fn guest_router_with(state: Arc<AppState>, pair: Option<Arc<PairState>>) -> Rout
     session_routes(pass_registered).fallback(pass_any).with_state(state.clone())
         .merge(crate::share::guest_routes::guest_router(share.clone(), crate::share::guest_routes::owner_name()))
         .merge(crate::share::pair_routes::guest_pair_router(pair))
-        .merge(crate::memory::team::guest_router(state.clone()))
+        .merge(crate::memory::team::guest_router(state.memory_state()))
         .layer(axum::middleware::from_fn_with_state(Arc::new(crate::share::gate::Gate::new(share)), crate::share::gate::guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::startup::guard))
         .layer(axum::middleware::from_fn_with_state(state, guest_edge_rules))
@@ -894,8 +887,8 @@ fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> R
         None => orgs.merge(webhooks),
     };
     combined
-        .merge(crate::memory::router(state.clone()))
-        .merge(crate::api_keys::routes::router(state.clone()))
+        .merge(crate::memory::router(state.memory_state()))
+        .merge(crate::api_keys::routes::router(state.memory_state()))
         .merge(crate::opencode_providers::router(state.clone()))
         .layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
@@ -1929,7 +1922,7 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
         return crate::reviews::route(st, peer, req).await;
     }
     if crate::dream::routes::matches(req.method(), req.uri().path()) {
-        return crate::dream::routes::route(st, peer, req).await;
+        return crate::dream::routes::route(st.memory_state(), peer, req).await;
     }
     if crate::computer_control::matches(req.method(), req.uri().path()) {
         return crate::computer_control::route(st, peer, req).await;

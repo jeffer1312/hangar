@@ -1061,14 +1061,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
-- **Os hábitos contam repetição, e quem conta é o Hangar, não o modelo.** `hangar-memory/src/habits*` e `memory/habits.rs`:
+- **Os hábitos contam repetição, e quem conta é o Hangar, não o modelo.** `hangar-memory/src/habits*` e `hangar-memory-service/src/memory/habits.rs`:
   o modelo só cita os números das linhas do lote, e a contagem, a confiança e a gravação são daqui. Nascem desligados,
   por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
   comando e do erro, mascarados; resultado que deu certo, conteúdo gravado (patch, heredoc, `python -c`), recado de outra sessão e texto de
   tarefa agendada nunca saem. Hábito com 0,7 ou
   mais entra na abertura com o gatilho, até seis, no mesmo teto dela. Skill só é gravada depois de o dono ver o rascunho,
   e nunca troca uma existente. [Motivo](#hábitos-aprendidos-com-o-que-se-repete-24122026).
-- **O sonho da memória é do Rust (`hangar-dream` + `dream/` no servidor); uma máquina sonha por
+- **O sonho da memória é do Rust (`hangar-dream` + `dream/` no `hangar-memory-service`); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
   configuração compartilhada. O `claude -p` do sonho não herda `ANTHROPIC_*`/`CLAUDE_*` e só tem
   ferramentas de arquivo presas à pasta de trabalho. A memória é gravada arquivo a arquivo,

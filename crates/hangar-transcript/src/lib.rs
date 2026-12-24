@@ -40,6 +40,7 @@ pub use claude::{hook_failure_reason, is_cli_note, is_command_meta, strip_meta_b
 pub use code_mode::ReplLinks;
 pub use history::{agy_seed_start, turn_seed_start};
 pub use codex::is_context_wrapper;
+pub use location::session_key;
 
 /// O histórico transferido já validou ramo e fronteira; não passa pelo filtro temporal do stream.
 pub fn parse_claude_object(object: &serde_json::Map<String, Value>) -> Vec<ChatEvent> {

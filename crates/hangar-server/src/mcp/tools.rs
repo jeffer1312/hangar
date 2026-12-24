@@ -1034,7 +1034,7 @@ impl Tools {
             "accounts" => match args(name, raw) { Ok(a) => self.accounts(headers, a).await, Err(e) => Err(e) },
             "account_order" => match args(name, raw) { Ok(a) => self.account_order(headers, a).await, Err(e) => Err(e) },
             "memory_search" | "memory_read" | "memory_save" | "memory_forget" =>
-                crate::memory::tool(self.st.clone(), headers, name, raw).await.map(dict),
+                crate::memory::tool(self.st.memory_state(), headers, name, raw).await.map(dict),
             "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
             "session_read" => match args(name, raw) { Ok(a) => super::fleet::session_read(self, headers, a).await, Err(e) => Err(e) },
             "remote_read" => match args(name, raw) { Ok(a) => super::remote_fs::remote_read(self, headers, a).await, Err(e) => Err(e) },

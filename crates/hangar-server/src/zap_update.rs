@@ -65,7 +65,7 @@ async fn assistant_here(st: &Arc<AppState>) -> bool {
             (status.settings, machine)
         }))
         .collect();
-    hangar_assistant::assistant_here(&settings, &crate::dream::this_machine(st), &peers)
+    hangar_assistant::assistant_here(&settings, &crate::dream::this_machine(&st.memory_state()), &peers)
 }
 
 /// Só a subida liga; nunca segura a subida.

@@ -21,6 +21,12 @@ pub const MAX_TICKET_AHEAD: u64 = 5 * 60;
 pub type DeviceId = String;
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
+/// Pedido de aparelho, depois da troca: as rotas que distinguem do dono de verdade leem esta extensão.
+#[derive(Clone)]
+pub struct DeviceCaller {
+    pub id: DeviceId,
+}
+
 pub use hangar_connect_client::install_code;
 
 /// Chave que junta os pedidos do mesmo celular no cartão de quem aprova, sem expor o id. Prefixo próprio: não coincide

@@ -601,7 +601,7 @@ async fn status(st: &Arc<AppState>) -> Result<Value, Error> {
     for integration in &mut integrations {
         integration.used = !settings.excluded_integrations.contains(&integration.id);
     }
-    let mut status = json!(Status { settings, machine: crate::dream::this_machine(st), running, next_run_at, integrations });
+    let mut status = json!(Status { settings, machine: crate::dream::this_machine(&st.memory_state()), running, next_run_at, integrations });
     status["settings"] = with_legacy_budget(status["settings"].take());
     Ok(status)
 }

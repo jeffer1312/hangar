@@ -42,7 +42,7 @@ impl Host for AppState {
     }
 
     fn machine_name(&self) -> String {
-        crate::dream::this_machine(self)
+        crate::dream::this_machine(&self.memory_state())
     }
 
     fn ready(&self) -> BoxFuture<'_, ()> {
