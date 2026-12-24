@@ -362,6 +362,12 @@ A rodada do dono só conferia, mesclava a `origin/main` na branch quando ela and
 comentário no PR para o autor corrigir. Saiu porque PRs prontos ficavam parados de madrugada esperando o autor
 responder a achado que o revisor podia corrigir.
 
+## OK da pessoa para PR que muda regra (06 a 24/12/2026)
+
+(Retirada em 24/12/2026 → [O PR nasce pronto para mesclar](plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).)
+A `pr-review-auto` não mesclava um PR com regra em `## Regras alteradas` antes de a pessoa aprovar a mudança. Saiu a pedido
+do dono: quem pede o acompanhamento espera o PR mesclado, sem mais nada a fazer, e o relato final já diz qual regra mudou.
+
 ## Espera pela cota do CodeRabbit (05 a 06/12/2026)
 
 (Retirada em 06/12/2026 → [O PR nasce pronto para mesclar](plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).)
