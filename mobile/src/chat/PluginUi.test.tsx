@@ -25,7 +25,7 @@ vi.mock('react-native', async importOriginal => {
     onKeyDown: (event: KeyboardEvent) => { if (event.key === 'Enter') onSubmitEditing(); },
   }) };
 });
-vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {} }) }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getNumber: () => undefined, getBoolean: () => undefined, set: () => {}, remove: () => {} }) }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => {}) }));
 const servers = vi.hoisted(() => [{ id: 'srv2', label: 'two', baseUrl: 'http://10.0.0.2:8765', token: 'two-token' }]);
 vi.mock('../stores/servers', () => ({ useServers: Object.assign((select: (s: unknown) => unknown) => select({ servers }), { getState: () => ({ servers }) }) }));

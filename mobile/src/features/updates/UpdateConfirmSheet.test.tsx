@@ -18,6 +18,7 @@ vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => React.createElement('article', null, markdown) }));
 // As animações das novidades usam linhas, bolhas e cartões reais, que puxam módulos nativos; aqui não importam.
 vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
+vi.mock('./ToolSummaryAnimation', () => ({ ToolSummaryAnimation: () => null }));
 vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => null }));
 vi.mock('./AccountOrderAnimation', () => ({ AccountOrderAnimation: () => null }));
 vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));

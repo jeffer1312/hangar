@@ -50,6 +50,8 @@ export function agruparConversa(eventos: ChatEvent[], opts: OpcoesAgrupar): Item
     if (ev.kind === 'tool_use' && (ev.tool_name === 'Agent' || isHtmlRenderTool(ev.tool_name))) { flush(); items.push({ type: 'tool', id: ev.id, ev }); continue; }
     if (ev.kind === 'tool_use') { run.push(ev); continue; }
     flush();
+    // Trecho que o servidor já resumiu: um grupo pronto, nunca uma mensagem.
+    if (ev.kind === 'work') { items.push({ type: 'group', id: `w-${ev.id}`, tools: [ev] }); continue; }
     items.push({ type: 'event', id: ev.id, ev });
   }
   flush();

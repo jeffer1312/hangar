@@ -1,6 +1,6 @@
 import {
-  agruparConversa, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
-  isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSubagentAsk, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
+  agruparConversa, asksOwner, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
+  isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSendUserFile, isSubagentAsk, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
@@ -24,6 +24,8 @@ export interface ProjectionInput {
   /** Terminal e Claude Desktop: toda sequência de chamadas vira grupo, mesmo com uma só. */
   everyRun?: boolean;
   tasksEnabled: boolean;
+  /** Os eventos vêm sem as ferramentas (`toolFilter`): a troca refaz a lista inteira. */
+  hideTools?: boolean;
   pagesEnabled: boolean;
   running: ReadonlySet<string>;
   queuePanel?: QueuePanel;
@@ -58,8 +60,8 @@ export interface ConversationProjection {
 
 const isTask = (ev: ChatEvent) => ev.kind === 'tool_use' && (ev.tool_name === 'TaskCreate' || ev.tool_name === 'TaskUpdate' || ev.tool_name === 'TodoWrite');
 
-/** Tira a conferência automática e as respostas `[coord-interno]` lendo só a cauda nova; a lista volta a mesma quando não há nenhuma. */
-export function internalReplyFilter(): (events: ChatEvent[], revision?: number) => ChatEvent[] {
+/** Tira os eventos escondidos lendo só a cauda nova; a lista volta a mesma quando não há nenhum. */
+function tailFilter(hidden: (ev: ChatEvent) => boolean): (events: ChatEvent[], revision?: number) => ChatEvent[] {
   let seen: ChatEvent[] = [];
   let seenRevision: number | undefined;
   let out: ChatEvent[] = [];
@@ -67,7 +69,7 @@ export function internalReplyFilter(): (events: ChatEvent[], revision?: number) 
     const last = seen.length - 1;
     const grew = revision !== undefined && revision === seenRevision && last >= 0 && events.length > last && events[last] === seen[last];
     const added = grew ? events.slice(seen.length) : events;
-    const kept = added.filter((ev) => !isHiddenInternalMessage(ev));
+    const kept = added.filter((ev) => !hidden(ev));
     if (kept.length === added.length && (!grew || out === seen)) out = events;
     else if (!grew) out = kept;
     else if (kept.length) out = [...out, ...kept];
@@ -76,6 +78,16 @@ export function internalReplyFilter(): (events: ChatEvent[], revision?: number) 
     return out;
   };
 }
+
+/** A conferência automática e as respostas `[coord-interno]`. */
+export const internalReplyFilter = () => tailFilter(isHiddenInternalMessage);
+
+/** Raciocínios e chamadas, menos o que a conversa desenha por conta própria: subagente, página, arquivo enviado, pergunta ou
+ *  plano e, com a lista ligada, tarefas. */
+export const toolFilter = (tasksEnabled: boolean) => tailFilter((ev) => ev.kind === 'work'
+  || (ev.kind === 'thinking' && !isProgressUpdate(ev))
+  || (ev.kind === 'tool_use' && !isAgentCall(ev) && !isSubagentAsk(ev) && !isHtmlRenderTool(ev.tool_name)
+    && !isSendUserFile(ev) && !asksOwner(ev) && !(tasksEnabled && isTask(ev))));
 
 /** Enquanto há passos abertos, a lista fica no fim absoluto da conversa, abaixo de mensagens e ações. */
 function activeTasksSlot(rows: readonly MessageRow[]): number {
@@ -139,7 +151,7 @@ const sameCalls = (a: SubagentCall[] = [], b: SubagentCall[] = []) => a.length =
 const emptyGroup = (): GroupState => ({ mode: null, count: 0, first: '' });
 
 function configKey(input: ProjectionInput): string {
-  return JSON.stringify([input.pref, input.merge, !!input.everyRun, input.tasksEnabled, input.pagesEnabled,
+  return JSON.stringify([input.pref, input.merge, !!input.everyRun, !!input.hideTools, input.tasksEnabled, input.pagesEnabled,
     [...input.running].sort(), input.queuePanel?.entries.map((e) => e.id).sort() ?? []]);
 }
 
@@ -253,7 +265,10 @@ export function projectConversation(before: ConversationProjection | null, input
       || inQueuePanel(ev, input)) continue;
     const batch = batches?.batchOf(ev);
     const g = next.group;
-    if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use' && !batch
+    if (kind === 'work') {
+      next.group = emptyGroup();
+      addFold(ev, `w-${ev.id}`, 'group', false);
+    } else if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use' && !batch
       && !isHtmlRenderTool(ev.tool_name) && entraNoPensamento(input.pref, ev.tool_name))) {
       const extend = g.mode === 'thought';
       addFold(ev, extend ? `p-${g.first}` : `p-${ev.id}`, 'pensamento', extend);
@@ -276,6 +291,7 @@ export function projectConversation(before: ConversationProjection | null, input
             lines: [...left.lines, ...right.lines], counts: left.counts.map((count, i) => count + right.counts[i]),
             calls: left.calls + right.calls, thoughts: left.thoughts + right.thoughts,
             failures: left.failures + right.failures, memories: left.memories + right.memories, live: new Set([...left.live, ...right.live]),
+            summarized: left.summarized || right.summarized,
           };
           const row: MessageRow = { type: 'fold', id: `f-g-${g.first}`, source: 'group',
             parts: [...first.parts, ...second.parts, ev],
@@ -400,7 +416,7 @@ export function projectConversation(before: ConversationProjection | null, input
 const opensTurn = (ev: ChatEvent) => ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:');
 
 // A mensagem digitada do Claude vem sem hora: o turno começa na primeira fala datada dele; sem nenhuma, não conta.
-function turnStart(rows: MessageRow[], i: number): number | null {
+export function turnStart(rows: readonly ListRow[], i: number): number | null {
   for (let j = i; j < rows.length; j++) {
     const row = rows[j];
     if (row.type !== 'event' || row.ev.id.startsWith('queued-') || row.ev.id.startsWith('held:')) continue;

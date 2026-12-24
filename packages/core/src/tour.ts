@@ -121,6 +121,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'api-keys', anchor: 'settings-api-keys', need: 'none', screen: 'settings' },
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
+  // Esconder os resumos mora no ⋯, e as marcas das próprias mensagens só aparecem ao rolar.
+  { id: 'tool-summary', anchor: 'chat-more', need: 'none', screen: 'chat' },
   { id: 'connect-email', anchor: 'connect-email', need: 'none', screen: 'settings' },
   { id: 'connect-phones', anchor: 'connect-phones', need: 'none', screen: 'settings' },
   { id: 'connect-delete-account', anchor: 'connect-delete-account', need: 'none', screen: 'settings' },

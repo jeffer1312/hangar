@@ -82,7 +82,7 @@ export const DEVICE_PAGES: SettingsPageEntry[] = [
     rows: [m.config_idioma_rotulo, m.lista_agrupar, m.delivery_mode_title] },
   { route: '/config/aparencia', page: 'appearance', scope: 'device', title: m.native_settings_page_appearance,
     rows: [m.config_tema_curto, m.native_settings_accent, m.config_fundo_curto, m.config_fundo_escolher,
-      m.config_fundo_transparencia, m.config_fundo_solidez, m.config_aparencia_pensamento_tools] },
+      m.config_fundo_transparencia, m.config_fundo_solidez, m.mobile_tools_setting, m.config_aparencia_pensamento_tools] },
   { route: '/config/sessions', page: 'sessions', scope: 'own_machines', title: m.settings_sessions_title,
     rows: [m.session_auto_hide_label] },
   { route: '/config/assistant', page: 'assistant', scope: 'assistant_server', title: m.assistant_title,

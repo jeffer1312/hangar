@@ -25,6 +25,7 @@ import { OrqFooter } from './OrqFooter';
 import { TuiPill } from './TuiPill';
 import { RecarregarPill } from './RecarregarPill';
 import { MoreSheet } from './MoreSheet';
+import { WorkDetailContext } from './tools/workDetail';
 import { DescriptionSheet } from './DescriptionSheet';
 import { PluginUi } from './PluginUi';
 import { SessionVaultRequests } from '../features/vault/VaultRequests';
@@ -62,7 +63,7 @@ const NO_SUBAGENTS: readonly SubagentRun[] = [];
 
 // A prévia e o trabalho ao vivo mudam a cada token: assinados aqui, re-renderizam só a lista,
 // não a tela com o Composer e o cabeçalho.
-type LiveListProps = Omit<ComponentProps<typeof MessageList>, 'preview' | 'previewMd' | 'previewFull' | 'pensamento' | 'ferramenta' | 'livePages' | 'visualPairs'>
+type LiveListProps = Omit<ComponentProps<typeof MessageList>, 'preview' | 'previewMd' | 'previewFull' | 'pensamento' | 'ferramenta' | 'livePages' | 'visualPairs' | 'messageRail' | 'hasOlder'>
   & { chat: ReturnType<typeof chatStore> };
 function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const preview = chat.use((s) => s.preview);
@@ -70,6 +71,9 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const previewFull = chat.use((s) => s.previewFull);
   const pensamento = chat.use((s) => s.pensamento);
   const ferramenta = chat.use((s) => s.ferramenta);
+  const hasOlder = chat.use((s) => !s.loading && !s.olderDone);
+  const details = chat.use((s) => s.workDetails);
+  const work = useMemo(() => ({ details, load: chat.loadWork }), [details, chat.loadWork]);
   // Antes do histórico inicial não há como saber se o transcript já traz o cartão.
   const livePages = chat.use((s) => (s.loading ? NO_LIVE_PAGES : s.livePages));
   // A conversa aberta lê os prints uma vez; o SSE `visual` do chat pede a releitura.
@@ -82,8 +86,8 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
     const kept = pairs.filter((p) => !hidden.has(p.id));
     return kept.length ? kept : NO_VISUAL_PAIRS;
   }, [visual.listing?.pairs, visual.dismissed]);
-  return <MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
-    visualPairs={visiblePairs} coordinationEnabled />;
+  return <WorkDetailContext.Provider value={work}><MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
+    visualPairs={visiblePairs} messageRail hasOlder={hasOlder} coordinationEnabled /></WorkDetailContext.Provider>;
 }
 const MemoChatHeader = memo(ChatHeader);
 const MemoComposer = memo(Composer);

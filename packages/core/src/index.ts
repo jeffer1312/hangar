@@ -144,3 +144,4 @@ export * from './memoryVideo';
 export * from './assistantVideo';
 export * from './newsVideo';
 export * from './viewing';
+export * from './ownMessages';

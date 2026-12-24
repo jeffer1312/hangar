@@ -8,6 +8,7 @@ import { useAfterDismiss } from '../ui/useAfterDismiss';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { isEmptyBand, subagentsCountLabel } from '@hangar/core';
 import { chatStore } from '../stores/chat';
+import { useAparencia } from '../stores/aparencia';
 import { useMods } from '../stores/mods';
 import { useSessions } from '../stores/sessions';
 import { useServers } from '../stores/servers';
@@ -54,7 +55,7 @@ type Item = {
 };
 type Page = 'menu' | 'team' | 'session';
 
-const WATCH_ROUTES = ['search', 'activity', 'files', 'attachments'];
+const WATCH_ROUTES = ['search', 'tools', 'activity', 'files', 'attachments'];
 
 export function MoreSheet(props: Props) {
   const { open, onClose, serverId, name } = props;
@@ -88,6 +89,7 @@ function MoreMenu({ open, onClose, serverId, name, recarregar, trocarModo, orq, 
   const surface = chat.use(s => s.pluginUi);
   const dead = chat.use(s => s.stateEvent?.state === 'dead');
   const visible = useMods(s => s.visible);
+  const hideTools = useAparencia(s => s.hideTools);
   const panes = surface?.panes.length ?? 0;
   const hasMods = !dead && !!surface && (!isEmptyBand(surface.above) || panes > 0);
 
@@ -115,6 +117,8 @@ function MoreMenu({ open, onClose, serverId, name, recarregar, trocarModo, orq, 
     // As portas só vêm na lista do dono.
     own && { icon: 'Network', label: m.mobile_ports_menu(), hint: m.mobile_ports_menu_sub(), route: 'ports', onPress: onPorts },
     provider === 'codex' && { icon: 'Gauge', label: m.codex_limites_titulo(), hint: m.ctx_limites(), route: 'codex-limits' },
+    !orq && { icon: 'ListTree', label: hideTools ? m.mobile_tools_show() : m.mobile_tools_hide(),
+      sub: hideTools ? m.mobile_tools_show_sub() : m.mobile_tools_hide_sub(), route: 'tools', onPress: () => useAparencia.getState().setHideTools(!hideTools) },
   );
   const team = present(
     canShare && { icon: 'Workflow', label: m.orqcfg_aba_papeis(), short: m.chat_menu_short_roles(), route: 'orchestration-team' },

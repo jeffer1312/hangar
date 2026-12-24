@@ -287,7 +287,8 @@ export interface ChatEvent {
   // `notice` = aviso de sistema (turno interrompido e afins): o `text` traz um CÓDIGO
   // (`interrupted`, `turn_aborted`), e a frase é da interface — o servidor não manda texto de tela.
   // `handoff` = divisor da troca de agente: a conversa seguiu noutro modelo a partir daqui (campos em `handoff`).
-  kind: 'user_msg' | 'assistant_msg' | 'tool_use' | 'tool_result' | 'thinking' | 'notice' | 'handoff';
+  // `work` = resumo de um trecho de ferramentas, só na página antiga pedida com resumo (campos em `work`).
+  kind: 'user_msg' | 'assistant_msg' | 'tool_use' | 'tool_result' | 'thinking' | 'notice' | 'handoff' | 'work';
   id: string;
   /** Só na sessão do orquestrador sem LLM: a linha do tempo enriquecida (recado, avanço, descarte). */
   orq?: OrqEntry | null;
@@ -330,6 +331,23 @@ export interface ChatEvent {
   compacted_tokens?: number | null;
   /** Só no divisor da troca de agente: de qual agente e modelo para qual. */
   handoff?: HandoffDivider | null;
+  /** Só em `work`: o que o trecho fez. O `id` do evento é o do primeiro item dele. */
+  work?: WorkSummary | null;
+}
+
+/** Raciocínios e chamadas de um trecho, contados pelo servidor; o detalhe vem por `getWorkDetail`. */
+export interface WorkSummary {
+  /** Id do último item do trecho. */
+  to: string;
+  thoughts: number;
+  read: number;
+  searched: number;
+  edited: number;
+  created: number;
+  ran: number;
+  other: number;
+  failures: number;
+  memories: number;
 }
 
 /** Os dois lados do divisor da troca de agente. */
