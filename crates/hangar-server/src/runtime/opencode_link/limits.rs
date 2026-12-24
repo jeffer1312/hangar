@@ -81,7 +81,8 @@ mod tests {
                 "/api/session/ses_a" => json!({"id":"ses_a","model":model}),
                 "/api/session/ses_a/message" => json!([{"type":"user"},{"type":"assistant","model":{"providerID":"opencode-go","id":"qwen"}}]),
                 "/api/provider" => json!([{"id":"opencode","integrationID":"opencode"},{"id":"opencode-go","integrationID":"opencode"},{"id":"venice","integrationID":"venice"}]),
-                "/api/model" => json!([{"providerID":"opencode","id":"astra","cost":[{"input":3.0}],"limit":{"context":1000}},{"providerID":"opencode","id":"free","cost":[{"input":0.0}]}]),
+                "/api/model" => json!([{"providerID":"opencode","id":"astra","cost":[{"input":3.0}],"limit":{"context":1000}},
+                    {"providerID":"opencode-go","id":"qwen","cost":[{"input":1.0}],"limit":{"context":1000}},{"providerID":"opencode","id":"free","cost":[{"input":0.0}]}]),
                 "/api/experimental/usage/limits" => match &info {
                     Ok(info) => info.clone(),
                     Err(status) => return Err(CallError::Refused { status:*status,tag:String::new(),message:String::new() }),
