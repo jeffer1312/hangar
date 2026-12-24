@@ -357,6 +357,12 @@ impl Hangar {
         cx.defer_in(window, |this, _, _| this.leave_tab_preview_event());
     }
 
+    /// Ação que a raiz captura antes da prévia: com o cursor no campo dela, vale para a conversa dela.
+    pub(super) fn enter_typed_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self.tab_preview.as_ref().and_then(|p| p.slot.as_ref()).is_some_and(|slot| slot.composer.read(cx).focus_handle(cx).is_focused(window));
+        if typing { self.enter_tab_preview_event(window, cx); }
+    }
+
     /// Devolve a conversa principal ao lugar; sem evento da prévia em curso, não faz nada.
     pub(super) fn leave_tab_preview_event(&mut self) {
         let Some(mut parked) = self.tab_preview_parked.take() else { return; };

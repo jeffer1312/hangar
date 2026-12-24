@@ -13171,9 +13171,11 @@ impl Render for Hangar {
                 if this.chat_page_key(&event.keystroke.key, window, cx) { cx.stop_propagation(); }
             }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::MovePageUp, window, cx| {
+                this.enter_typed_preview(window, cx);
                 if this.chat_keys_apply(window, cx) && this.chat_page_key("pageup", window, cx) { cx.stop_propagation(); }
             }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::MovePageDown, window, cx| {
+                this.enter_typed_preview(window, cx);
                 if this.chat_keys_apply(window, cx) && this.chat_page_key("pagedown", window, cx) { cx.stop_propagation(); }
             }))
             // Shift+Tab no campo de mensagem troca o modo de quem tem um; nos outros campos segue recuando.
