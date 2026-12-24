@@ -36,6 +36,8 @@ const PREVIEW = 80;
 const LABEL_MAX = 140;
 // Arredondamento da rolagem: a mensagem para a um ou dois pontos do lugar pedido.
 const SAME_PLACE = 4;
+// Dedo parado oscila um pouco; menos que isto não escolhe outra marca.
+const TREMOR = 4;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -179,7 +181,7 @@ export const MessageRail = memo(forwardRef<MessageRailHandle, Props>(function Me
               onStartShouldSetResponder={() => true}
               onResponderTerminationRequest={() => false}
               onResponderGrant={(e) => { touch.current = { y: trackTop + e.nativeEvent.locationY, page: e.nativeEvent.pageY, last: e.nativeEvent.pageY }; hold(messages[itemAt(e)].id); }}
-              onResponderMove={(e) => { if (e.nativeEvent.pageY !== touch.current.last) { touch.current.last = e.nativeEvent.pageY; hold(messages[itemAt(e)].id); } }}
+              onResponderMove={(e) => { if (Math.abs(e.nativeEvent.pageY - touch.current.last) >= TREMOR) { touch.current.last = e.nativeEvent.pageY; hold(messages[itemAt(e)].id); } }}
               onResponderRelease={release}
               onResponderTerminate={() => hold(null)}
               accessible
