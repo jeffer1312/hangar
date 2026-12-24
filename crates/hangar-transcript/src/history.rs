@@ -519,6 +519,25 @@ fn seed_agy(path: &Path, agy: &mut super::AgyStream, from: u64, to: u64) {
     }
 }
 
+/// O fim do trecho antes da janela: o tamanho da compactação pode estar nele, com o resumo já dentro da janela.
+fn seed_compact(path: &Path, compact: &mut claude::CompactSize, offset: u64) -> io::Result<()> {
+    // A linha do tamanho lista as mensagens mantidas e chega a dezenas de KB; sobra para as que a CLI grava até o resumo.
+    const REACH: u64 = 256 * 1024;
+    let from = offset.saturating_sub(REACH);
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut raw = Vec::new();
+    file.take(offset - from).read_to_end(&mut raw)?;
+    for line in raw.split(|byte| *byte == b'\n') {
+        let line = String::from_utf8_lossy(line);
+        if !line.contains("compact_boundary") && !line.contains("isCompactSummary") { continue; }
+        if let Some(Value::Object(obj)) = pyjson::loads_lossless(&line) {
+            compact.apply(&obj, &mut []);
+        }
+    }
+    Ok(())
+}
+
 /// Passa `[from, to)` só pelo fold das notas: a janela do `/history` que começa no meio do turno conta as falhas
 /// desde o começo dele, como a cauda ao vivo. O filtro de reescrita é à parte: não muda o que a janela mostra.
 fn seed_notices(path: &Path, fold: &mut claude::NoticeFold, from: u64, to: u64) {
@@ -878,6 +897,10 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         }
     }
     let mut repl = super::code_mode::ReplLinks::default();
+    let mut compact = claude::CompactSize::default();
+    if offset > 0 && req.provider.claude_lines() {
+        seed_compact(&req.jsonl, &mut compact, offset)?;
+    }
     let mut raw = Vec::new();
     let mut next_at = offset;
     let mut prev_ts = 0.0f64;
@@ -939,6 +962,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                     Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => {
                         let mut evs = claude::parse_obj(obj, peer::name_of_pid);
                         repl.apply(&mut evs, Some(&req.jsonl), line_at);
+                        compact.apply(obj, &mut evs);
                         evs
                     }
                     Provider::Codex => codex::parse_rollout_obj(&value),
@@ -1229,6 +1253,21 @@ mod tests {
         std::fs::write(&queue, format!("{row}\n")).unwrap();
         let panel = super::queue_panel_entries(&queue, 0.0).unwrap();
         assert_eq!(panel.entries[0]["text"], "Nada");
+    }
+
+    #[test]
+    fn a_window_that_opens_at_the_summary_keeps_the_compaction_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("s.jsonl");
+        let before = format!("{}\n{}\n", serde_json::json!({"type":"system","subtype":"compact_boundary","uuid":"b","compactMetadata":{"trigger":"auto","preTokens":518590}}),
+            serde_json::json!({"type":"progress","uuid":"p"}));
+        std::fs::write(&jsonl, &before).unwrap();
+        let mut compact = super::claude::CompactSize::default();
+        super::seed_compact(&jsonl, &mut compact, before.len() as u64).unwrap();
+        let summary = serde_json::json!({"type":"user","uuid":"s","isCompactSummary":true,"message":{"role":"user","content":"resumo"}});
+        let mut events = super::claude::parse_obj(summary.as_object().unwrap(), |_| None);
+        compact.apply(summary.as_object().unwrap(), &mut events);
+        assert_eq!(events[0].compacted_tokens, Some(518_590));
     }
 
     #[test]

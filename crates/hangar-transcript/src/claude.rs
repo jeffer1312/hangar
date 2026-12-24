@@ -221,6 +221,21 @@ fn parse_raw(obj: &Map<String, Value>, resolve: PeerResolver) -> Vec<ChatEvent> 
     }
 }
 
+/// O tamanho da compactação automática está na linha `compact_boundary`; o aviso nasce da linha do resumo, que vem depois.
+#[derive(Default)]
+pub(crate) struct CompactSize(Option<u64>);
+
+impl CompactSize {
+    pub(crate) fn apply(&mut self, obj: &Map<String, Value>, events: &mut [ChatEvent]) {
+        if obj.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
+            self.0 = obj.get("compactMetadata").filter(|meta| meta["trigger"] == "auto").and_then(|meta| meta["preTokens"].as_u64());
+        } else if obj.get("isCompactSummary") == Some(&Value::Bool(true)) {
+            let tokens = self.0.take();
+            if let Some(event) = events.iter_mut().find(|event| event.text.as_deref() == Some("compacted")) { event.compacted_tokens = tokens; }
+        }
+    }
+}
+
 /// Avisos da CLI que o terminal mostra e o transcript grava, como no Claude sem terminal.
 /// Só linhas `"entrypoint":"cli"`: as do sem terminal (`sdk-cli`) já viram nota pelo ator.
 #[derive(Default)]
@@ -1237,6 +1252,21 @@ mod tests {
         let mut fold = super::NoticeFold::new(false);
         fold.seed_hooks(path, to).unwrap();
         fold.hooks.get("Stop").map(|fails| (fails.id.clone(), fails.count))
+    }
+
+    #[test]
+    fn only_the_automatic_compaction_carries_its_size() {
+        let notice = |trigger: &str| {
+            let mut parser = crate::LineParser::new(crate::Provider::Claude);
+            let boundary = json!({"type":"system","subtype":"compact_boundary","uuid":"b","compactMetadata":{"trigger":trigger,"preTokens":518590}});
+            let summary = json!({"type":"user","uuid":"s","isCompactSummary":true,"message":{"role":"user","content":"resumo"}});
+            assert!(parser.feed(boundary.to_string().as_bytes(), 0).is_empty());
+            let events = parser.feed(summary.to_string().as_bytes(), 1);
+            assert_eq!(events[0].text.as_deref(), Some("compacted"));
+            events[0].compacted_tokens
+        };
+        assert_eq!(notice("auto"), Some(518_590));
+        assert_eq!(notice("manual"), None);
     }
 
     #[test]

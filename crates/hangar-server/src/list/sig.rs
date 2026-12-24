@@ -97,6 +97,7 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
             if let (Value::Array(items), Some(ask)) = (&mut sig, i.owner_ask.as_ref()) { items.push(json!({"owner_ask": ask})); }
             if let (Value::Array(items), true) = (&mut sig, i.subagents_running > 0) { items.push(json!({"subagents": i.subagents_running, "since": i.subagents_since})); }
             if let (Value::Array(items), Some(at)) = (&mut sig, i.context.and_then(|c| c.compact_at)) { items.push(json!({"compact_at": at})); }
+            if let (Value::Array(items), true) = (&mut sig, i.context.is_some_and(|c| c.compact_auto)) { items.push(json!({"compact_auto": true})); }
             // O app prefere estes à statusline: sem eles aqui, o valor velho venceria a linha nova. Custo trabalhando
             // em faixas de 10 centavos (cada resposta muda o centavo e a lista inteira sairia a cada uma); parada, no
             // centavo, para o valor final chegar.
@@ -398,13 +399,15 @@ mod tests {
             serde_json::from_value(json!({"name": "s", "context": {"used": 10, "window": 1_000_000, "compact_at": at}})).unwrap() };
         assert_ne!(list_sig([&row(None)]), list_sig([&row(Some(517_000))]));
         assert_ne!(list_sig([&row(Some(367_000))]), list_sig([&row(Some(517_000))]));
+        let auto: SessionRow = serde_json::from_value(json!({"name": "s", "context": {"used": 10, "window": 1_000_000, "compact_auto": true}})).unwrap();
+        assert_ne!(list_sig([&row(None)]), list_sig([&auto]));
     }
 
     #[test]
     fn context_sig_buckets() {
         assert_eq!(context_sig(None), None);
-        assert_eq!(context_sig(Some(&ContextUse { used: 5, window: 0, compact_at: None })), None);
-        assert_eq!(context_sig(Some(&ContextUse { used: 149_999, window: 200_000, compact_at: None })), Some(14));
-        assert_eq!(context_sig(Some(&ContextUse { used: 10, window: 1_000_000, compact_at: None })), Some(0));
+        assert_eq!(context_sig(Some(&ContextUse { used: 5, window: 0, compact_at: None, compact_auto: false })), None);
+        assert_eq!(context_sig(Some(&ContextUse { used: 149_999, window: 200_000, compact_at: None, compact_auto: false })), Some(14));
+        assert_eq!(context_sig(Some(&ContextUse { used: 10, window: 1_000_000, compact_at: None, compact_auto: false })), Some(0));
     }
 }

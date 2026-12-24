@@ -11,6 +11,8 @@ pub struct StatusFields {
     pub ctx_pct: Option<f64>,
     /// Tokens em que o Claude compacta sozinho.
     pub ctx_compact_at: Option<f64>,
+    /// Sem limite escolhido: o ponto é do Claude.
+    pub ctx_compact_auto: bool,
     pub turn_in: Option<f64>,
     pub turn_out: Option<f64>,
     pub cost_usd: Option<f64>,
@@ -241,6 +243,7 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
         out.ctx_pct = pct(c.used / c.window * 100.0);
     }
     out.ctx_compact_at = context.and_then(|c| c.compact_at);
+    out.ctx_compact_auto = context.is_some_and(|c| c.compact_auto);
     Some(out)
 }
 
@@ -258,7 +261,7 @@ mod tests {
     #[test]
     fn context_from_the_transcript_fills_a_line_without_it() {
         let session = SessionInfo { name: "s".into(), provider: "claude".into(),
-            context: Some(crate::api::dto::ContextUse { used: 250_000.0, window: 1_000_000.0, compact_at: Some(517_000.0) }), ..Default::default() };
+            context: Some(crate::api::dto::ContextUse { used: 250_000.0, window: 1_000_000.0, compact_at: Some(517_000.0), compact_auto: false }), ..Default::default() };
         let f = parse(Some(".../hangar | [main*] | Opus | 7d:99%"), Some(&session)).unwrap();
         assert_eq!((f.ctx_used, f.ctx_total, f.ctx_pct), (Some(250_000.0), Some(1_000_000.0), Some(25.0)));
         // A linha do Hangar, quando traz o contexto, vence.
