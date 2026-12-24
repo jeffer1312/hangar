@@ -29,7 +29,7 @@ impl Hangar {
     /// O avatar do agente com o estado (o giro de trabalhando é pintado fora da faixa guardada, como nas abas).
     /// `place` separa o chip do cabeçalho da linha da lista: a mesma chave faria um lugar apagar o outro.
     fn linked_avatar(&self, place: &str, target: &Target, session: &SessionInfo, size: f32) -> AnyElement {
-        self.avatar_slot(panes::Area::Bottom, format!("linked-{place}-{}", target.id()), sidebar::session_look(session), size)
+        self.avatar_slot(panes::Area::Bottom, format!("linked-{place}-{}", target.id()), sidebar::session_look(session).helper(self.helper_of(target, session)), size)
     }
 
     /// Os membros do grupo da conversa aberta que abrem daqui, por nome, e os que não abrem (máquina sem conexão aqui,

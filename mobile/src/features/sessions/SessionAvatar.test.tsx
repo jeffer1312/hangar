@@ -51,7 +51,7 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 let root: ReturnType<typeof createRoot> | null = null;
 let container: HTMLDivElement;
 const session: AggSession = { name: 'api', provider: 'claude', state: 'working', last_activity: 0, serverId: 's1', serverLabel: 'casa', serverColor: '#00f' };
-function render(paused = false, state = session.state, extra: Partial<AggSession> = {}) {
+function render(paused = false, state = session.state, extra: Partial<AggSession> & { helper?: string } = {}) {
   if (!root) {
     container = document.createElement('div');
     root = createRoot(container);
@@ -125,6 +125,16 @@ it('mudar de trabalhando para pronta cancela os ciclos', () => {
   ui.cancel.mockClear();
   render(false, 'idle');
   for (const shared of ui.shared) expect(ui.cancel).toHaveBeenCalledWith(shared);
+});
+
+it('filha de outro agente trabalhando põe o logo dela no lugar do certo; subagente do próprio agente fica no robô', () => {
+  const badge = () => container.querySelector('[testid="session-avatar-subagents"]');
+  render(false, 'idle', { helper: 'antigravity' });
+  expect(badge()!.querySelector('[data-glyph="antigravity"]')).not.toBeNull();
+  expect(container.querySelector('[testid="session-avatar-badge"]')).toBeNull();
+  expect(container.querySelector('[testid="session-avatar-subagents-ring"]')).not.toBeNull();
+  render(false, 'idle', { helper: 'antigravity', subagents_running: 1 });
+  expect(badge()!.querySelector('[data-glyph]')).toBeNull();
 });
 
 it('logo da OpenAI pinta na cor do texto do tema, não em branco fixo', () => {

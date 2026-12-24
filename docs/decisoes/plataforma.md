@@ -10034,8 +10034,8 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   não tem o job no run e precisa de um push.
 - **Quem mescla corrige (06/12/2026).** A rodada do dono corrige na branch do PR o que achar com razão
   (conversa do CodeRabbit, CI que falha por causa do PR, conflito com a `main`), publica e mescla. Só decisão
-  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` continua
-  subindo ao dono. A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
+  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` vai
+  no relato final, sem segurar o merge (24/12/2026). A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
 - **Por quê (revisão local do autor):** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
@@ -10043,10 +10043,15 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Mescla quem tem escrita (23/12/2026).** A `main` não exige aprovação (`required_approving_review_count: 0`), então
   a `pr-review-auto` mescla com permissão `WRITE`, `MAINTAIN` ou `ADMIN`, sem `--admin`. Antes ela só mesclava com
   `ADMIN` e, nas outras contas, dizia que o PR pronto esperava um administrador.
-  PR com regra em `## Regras alteradas` espera o OK da pessoa antes do merge, em qualquer permissão.
+  PR com regra em `## Regras alteradas` também mescla sem perguntar (24/12/2026, pedido do dono): o relato final diz
+  qual regra mudou. A espera anterior está em [superado.md](superado.md#ok-da-pessoa-para-pr-que-muda-regra-06-a-24122026).
 - **CodeRabbit sem cota (06/12/2026).** Check NEUTRAL por falta de cota não segura o merge: a revisão local do head
   vale no lugar dele, sem esperar a cota voltar. A espera anterior está em
   [superado.md](superado.md#espera-pela-cota-do-coderabbit-05-a-06122026).
+- **CodeRabbit que pula PR grande (24/12/2026).** Acima de 100 arquivos ele conclui em SKIPPED e não volta: vale a revisão
+  local do head, como no filtro de caminho. O #1207 nunca ficou `ready`, mesmo verde e revisado, porque a `pr_watch.py` só
+  conhecia o filtro. O motivo é lido no título do check ("N files exceed the limit of 100", "No files to review"): o aviso
+  no comentário some quando o CodeRabbit o reescreve, quatro minutos depois no #1207.
 - **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
   esperando o autor responder a achado que o revisor podia corrigir.
 

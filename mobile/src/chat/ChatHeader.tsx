@@ -11,6 +11,7 @@ import { SessionAvatar } from '../features/sessions/SessionAvatar';
 import { WorkingMark } from '../ui/WorkingMark';
 import { LiveVoiceChatButton } from '../features/voice/LiveVoiceChatButton';
 import { PairAccessChips } from '../features/pair/PairAccess';
+import { childrenSpoken, useActiveChildren } from '../stores/openSubagents';
 import { useSessions } from '../stores/sessions';
 import { SubagentsButton } from './SubagentsButton';
 import { subagentDetail } from './SubagentRow';
@@ -83,6 +84,7 @@ export function ChatHeader({
   // Parada com opções em letras na resposta: o cabeçalho diz "Esperando você", como a lista; o chat segue vendo `idle`.
   const replied = useSessions((s) => !!s.rows.find((r) => r.serverId === serverId && r.name === name)?.awaiting_reply);
   const shown = state ? shownState({ state, awaiting_reply: replied }) : state;
+  const children = useActiveChildren({ serverId: serverId ?? '', name, state });
   const corEstado = (shown && theme.tokens.pill?.[PILL[shown]]?.fg) || theme.tokens.text.muted;
   // Trabalhando, a marca girando já diz; pronta é o normal. Só o que pede atenção vira palavra, na linha de baixo.
   const aviso = shown === 'awaiting_input' || shown === 'dead' ? rotuloEstado(shown) : '';
@@ -109,7 +111,7 @@ export function ChatHeader({
           style={({ pressed }) => [styles.titulo, pressed && styles.tocado]}
           accessibilityRole="button"
           // Nome, estado e destino completos para o leitor de tela; a ação vai na dica.
-          accessibilityLabel={[title, detail, shown ? rotuloEstado(shown) : '', limited ? m.sessao_limite() : '', serverLabel, cwd].filter(Boolean).join(', ')}
+          accessibilityLabel={[title, detail, shown ? `${rotuloEstado(shown)}${childrenSpoken(children)}` : '', limited ? m.sessao_limite() : '', serverLabel, cwd].filter(Boolean).join(', ')}
           accessibilityHint={m.sessao_trocar_de()}
         >
           {/* Trabalhando, a marca do Hangar girando diz mais que o logo; parada, o agente aparece. */}
@@ -117,7 +119,7 @@ export function ChatHeader({
             ? <View style={state === 'dead' && styles.apagado}><ProviderGlyph provider={subagent.provider ?? 'claude'} size={26} /></View>
             : state === 'working'
             ? <View style={styles.marca} testID="chat-working-mark"><WorkingMark size={24} color={corEstado} /></View>
-            : <View style={state === 'dead' && styles.apagado}><SessionAvatar session={{ provider, engine, limited, state: shown }} size={30} /></View>}
+            : <View style={state === 'dead' && styles.apagado}><SessionAvatar session={{ provider, engine, limited, state: shown, subagents_running: subagents?.count, helper: children?.helper }} size={30} /></View>}
           <View style={styles.textos}>
             <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>
               {title}

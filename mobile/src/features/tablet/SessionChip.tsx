@@ -2,7 +2,7 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, tagHex, trimGroupPrefix, waitsForUser,
+  agentGlyph, alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, tagHex, trimGroupPrefix, waitsForUser,
   type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
 } from '@hangar/core';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -52,7 +52,6 @@ const REVIEW_HIT_SLOP = { top: 14, bottom: 14, left: 6, right: 6 };
 const keyOf = (s: { serverId: string; name: string }) => `${s.serverId}::${s.name}`;
 const waits = (s: AggSession) => waitsForUser(s) || !!s.limited;
 const description = (s: AggSession) => `${s.serverLabel}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${m.sessao_limite()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}`;
-const agentOf = (s: AggSession) => s.provider === 'claude' && /gpt|openai|codex/i.test(s.engine ?? '') ? 'codex' : s.provider;
 
 // O prefixo compartilhado sai só até um separador; o nome inteiro continua no toque longo.
 function shortName(name: string, names: string[]): string {
@@ -80,13 +79,13 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const grouped = members.length > 0;
   const pendingQuestions = (session.pending_questions ?? 0) + children.filter(waits).length;
   const reviewBadge = rowReviewBadge(useWorkReviewSummary(session.serverId, session.name));
-  const { subagents, shown: avatarSession } = useSessionSubagents(session);
+  const { subagents, shown: avatarSession, childrenText } = useSessionSubagents(session);
   const subagentsCount = subagents?.count ?? 0;
   const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const names = [session, ...members].map(s => s.name);
   const agents = new Map<AggSession['provider'], number>();
   for (const child of children) {
-    const agent = agentOf(child);
+    const agent = agentGlyph(child);
     agents.set(agent, (agents.get(agent) ?? 0) + 1);
   }
   const counts = [...agents].map(([provider, count]) => `${providerName(provider)}: ${count}`).join(', ');
@@ -96,7 +95,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const ahead = session.git_ahead ?? 0;
   const behind = session.git_behind ?? 0;
   const meta = doing ?? (full ? [folder && folder !== session.name ? folder : null, branch, ahead > 0 || behind > 0 ? m.git_sync_titulo({ ahead, behind }) : null].filter(Boolean).join(', ') : '');
-  const aria = `${session.name}, ${description(session)}${label ? `, ${label.trim()}` : ''}${meta ? `, ${meta}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${full && session.headless ? `, ${m.criar_modo_exec_headless()}` : ''}`;
+  const aria = `${session.name}, ${description(session)}${label ? `, ${label.trim()}` : ''}${meta ? `, ${meta}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${childrenText}${reviewBadge ? `, ${reviewBadge.text}` : ''}${full && session.headless ? `, ${m.criar_modo_exec_headless()}` : ''}`;
   const chosen = useRowLayoutNow();
   useCoordinationSummary(session);
   // O Completo/Compacto da barra manda na faixa sob o nome, como sempre mandou.
