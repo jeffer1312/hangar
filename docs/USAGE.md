@@ -823,7 +823,7 @@ assinatura). A tela **Custos** e a troca de agente ou de máquina ainda não val
 
 Quem entrou no OpenCode Console pelo OpenCode vê a cota na conversa: com um modelo do **OpenCode Go**, quanto já usou das
 5 horas, da semana e do mês; com outro modelo do Console que tenha limite de gasto, quanto já usou do limite do mês. Ela é
-lida ao abrir a sessão, no fim de cada resposta e ao trocar de modelo. Com chave de API (inclusive a do Go) ou login de
+lida ao abrir a sessão, no fim de cada resposta e ao trocar de modelo. No computador, o anel **Conta** mostra a mais cheia. Com chave de API (inclusive a do Go) ou login de
 outro provedor, o OpenCode não informa limite e o anel **Conta** fica sem dado; versão antiga do OpenCode também não informa.
 
 ### Continuar uma sessão Claude no Codex (em validação)

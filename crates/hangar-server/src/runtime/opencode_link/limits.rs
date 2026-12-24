@@ -1,11 +1,10 @@
 //! Cota do OpenCode Go e limite de gasto do OpenCode Console, só o que vale para o modelo da conversa.
 use super::*;
-use crate::provider_models::opencode_settled;
 use hangar_api::session::UsageWindow;
 
-/// As janelas que valem para o modelo em uso, pela regra da tela do próprio OpenCode; vazio quando nenhuma vale. Dos
+/// O modelo em uso e as janelas que valem para ele, pela regra da tela do próprio OpenCode; vazio quando nenhuma vale. Dos
 /// provedores só o dono do login sai daqui: o resto pode trazer a chave.
-pub(super) async fn read(link:&Link,client:&Client) -> Result<Vec<UsageWindow>,CallError> {
+pub(super) async fn read(link:&Link,client:&Client) -> Result<(String,Vec<UsageWindow>),CallError> {
     let place = hangar_opencode::client::directory_query(&link.setup.cwd.to_string_lossy());
     let mut model = client.call("GET",&link.path(""),None).await?["data"]["model"].take();
     // Sem modelo escolhido a conversa roda no padrão, e só a última resposta diz qual é.
@@ -13,22 +12,23 @@ pub(super) async fn read(link:&Link,client:&Client) -> Result<Vec<UsageWindow>,C
         let found = client.call("GET",&link.path("/message?order=desc&limit=20"),None).await?;
         model = found["data"].as_array().into_iter().flatten().find(|message|message["type"] == "assistant").map_or(Value::Null,|message|message["model"].clone());
     }
-    let Some(provider) = model["providerID"].as_str() else { return Ok(Vec::new()) };
+    let wanted = model_id(&model);
+    let Some(provider) = model["providerID"].as_str() else { return Ok((wanted,Vec::new())) };
     let listed = |found:&Value|found["data"].as_array().into_iter().flatten().find(|one|one["id"] == provider).cloned();
     let found = opencode_settled(client,&format!("/api/provider?{place}"),|found|listed(found).is_some()).await?;
     // Chave própria e login de outro provedor não têm limite a informar: nem se pergunta ao Console.
-    if listed(&found).is_none_or(|one|one["integrationID"] != "opencode") { return Ok(Vec::new()); }
+    if listed(&found).is_none_or(|one|one["integrationID"] != "opencode") { return Ok((wanted,Vec::new())); }
     let on_go = provider == "opencode-go";
-    let wanted = model_id(&model);
     let free = link.facts(client,&wanted).await?.free;
-    if free && !on_go { return Ok(Vec::new()); }
+    if free && !on_go { return Ok((wanted,Vec::new())); }
     let info = match client.call("GET",&format!("/api/experimental/usage/limits?{place}"),None).await {
         // Versão do OpenCode anterior à rota.
-        Err(error) if error.status() == Some(404) => return Ok(Vec::new()),
+        Err(error) if error.status() == Some(404) => return Ok((wanted,Vec::new())),
         found => found?["data"].take(),
     };
     let budgets = info["budgets"].as_array().filter(|_|!free).map(Vec::as_slice).unwrap_or_default();
-    Ok(windows(on_go.then_some(&info["go"]),budgets,&wanted))
+    let windows = windows(on_go.then_some(&info["go"]),budgets,&wanted);
+    Ok((wanted,windows))
 }
 
 /// `go`: a franquia, quando o modelo é do Go.
@@ -93,7 +93,7 @@ mod tests {
 
     async fn ask(client:&Client) -> Result<Vec<UsageWindow>,CallError> {
         let setup = Setup { conversation:"ses_a".into(),cwd:"/w".into(),mirror:PathBuf::new(),create:Value::Null,environment:BTreeMap::new(),start:false };
-        read(&Link::new(Arc::new(Hub::connected(client.clone())),setup),client).await
+        read(&Link::new(Arc::new(Hub::connected(client.clone())),setup),client).await.map(|(_,windows)|windows)
     }
 
     async fn shown(model:Value,info:Value) -> Vec<(String,f64)> {

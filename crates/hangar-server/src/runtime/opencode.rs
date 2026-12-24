@@ -509,6 +509,8 @@ impl Engine {
                     effects.push(Effect::StateChanged);
                 },
                 Some("opencode_usage") => { self.token_usage = line["usage"].clone(); effects.push(Effect::StateChanged); }
+                // Leitura começada antes da troca de modelo termina depois dela.
+                Some("opencode_limits") if self.model.as_deref().is_some_and(|model|line["model"] != model) => {}
                 Some("opencode_limits") => if self.limits != line["windows"] {
                     self.limits = line["windows"].clone();
                     effects.push(Effect::StateChanged);
@@ -947,13 +949,15 @@ mod tests {
         let mut engine = opened(None);
         let picked = |id:&str,variant:&str|json!({"sessionID":CONVERSATION,"model":{"providerID":"opencode-go","id":id,"variant":variant}});
         event(&mut engine,"session.model.selected",picked("qwen","low"));
-        let read = json!({"type":"opencode_limits","windows":[{"label":"5h","pct":42.0,"reset_ts":1.0}]});
+        let read = json!({"type":"opencode_limits","model":"opencode-go/qwen","windows":[{"label":"5h","pct":42.0,"reset_ts":1.0}]});
         assert!(feed(&mut engine,read.clone()).contains(&Effect::StateChanged));
         assert!(feed(&mut engine,read.clone()).is_empty(),"leitura igual não redesenha");
         event(&mut engine,"session.model.selected",picked("qwen","high"));
         assert_eq!(engine.control_view()["usage_windows"],read["windows"],"só o esforço mudou");
         event(&mut engine,"session.model.selected",picked("other","high"));
         assert!(engine.control_view()["usage_windows"].is_null());
+        assert!(feed(&mut engine,read).is_empty());
+        assert!(engine.control_view()["usage_windows"].is_null(),"leitura atrasada do modelo anterior");
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod limits;
 use children::Note;
 use super::cano::{IoEvent,IoTasks,UI_CAPACITY,WireFrame};
 use super::protocol::*;
+use crate::provider_models::opencode_settled;
 use hangar_opencode::client::{CallError,Client,segment,valid_id};
 use hangar_opencode::events::{Hub,SPENT,Signal,child_wrote};
 use hangar_opencode::mirror::{Mirror,model_id};
@@ -166,8 +167,9 @@ impl Link {
         let known = self.facts.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some((_,facts)) = known.filter(|(id,_)|id == model) { return Ok(facts); }
         let path = format!("/api/model?{}",hangar_opencode::client::directory_query(&self.setup.cwd.to_string_lossy()));
-        let found = client.call("GET",&path,None).await?;
-        let item = found["data"].as_array().into_iter().flatten().find(|one|model_id(one) == model).unwrap_or(&Value::Null);
+        fn item<'a>(found:&'a Value,model:&str) -> Option<&'a Value> { found["data"].as_array()?.iter().find(|one|model_id(one) == model) }
+        let found = opencode_settled(client,&path,|found|item(found,model).is_some()).await?;
+        let item = item(&found,model).unwrap_or(&Value::Null);
         let facts = Facts { size:item["limit"]["context"].as_u64().unwrap_or(0),
             free:item["cost"].as_array().is_some_and(|costs|!costs.is_empty() && costs.iter().all(|cost|cost["input"].as_f64() == Some(0.0))) };
         // Sem a janela, a próxima medição pergunta de novo: o serviço recém-aberto lista os provedores aos poucos.
@@ -290,7 +292,7 @@ fn measure_limits(link:&Arc<Link>,client:Client,lines:&mpsc::Sender<IoEvent>) {
     tokio::spawn(async move {
         let _turn = link.limits.lock().await;
         match limits::read(&link,&client).await {
-            Ok(windows)=>if let Some(lines) = lines.upgrade() { emit(&lines,json!({"type":"opencode_limits","windows":windows})).await; },
+            Ok((model,windows))=>if let Some(lines) = lines.upgrade() { emit(&lines,json!({"type":"opencode_limits","model":model,"windows":windows})).await; },
             Err(error)=>tracing::warn!(conversation=%link.setup.conversation,cause=error.cause(),"a cota do OpenCode não foi lida"),
         }
     });
