@@ -366,16 +366,19 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     : provider === 'claude' && semEsforco(modelo) ? [] : (EFFORT_LEVELS[provider] ?? []);
   const codexFastModel = selectedModel ?? displayModel;
   const fastVisible = provider === 'codex' || (provider === 'claude' && !!engine && catalogFast);
-  const fastAvailable = !modelsLoading && (provider === 'codex'
+  const fastOffered = provider === 'codex'
     ? codexFastModel?.id !== 'default' && codexFastModel?.service_tiers?.some((tier) => tier.id === 'priority' && tier.hidden !== true) === true
-    : fastVisible && (selectedModel ?? displayModel)?.supports_fast === true);
+    : fastVisible && (selectedModel ?? displayModel)?.supports_fast === true;
+  const fastAvailable = !modelsLoading && fastOffered;
   // Ultra Fast: tier do modelo no Codex (contas Pro); no motor, a conta fixa escolhida precisa ser Pro.
-  const ultrafastAvailable = fastAvailable && (provider === 'codex'
+  const ultrafastOffered = fastOffered && (provider === 'codex'
     ? codexFastModel?.service_tiers?.some((tier) => tier.id === 'ultrafast' && tier.hidden !== true) === true
     : (selectedModel ?? displayModel)?.supports_ultrafast === true);
-  useEffect(() => { if (!fastAvailable) setServiceTier(undefined); }, [fastAvailable]);
-  useEffect(() => { if (!ultrafastAvailable) setServiceTier((cur) => cur === 'ultrafast' ? undefined : cur); }, [ultrafastAvailable]);
-  const speed = fastAvailable && serviceTier ? serviceTier : 'default';
+  const ultrafastAvailable = !modelsLoading && ultrafastOffered;
+  // Lista em leitura não diz que a velocidade saiu: a escolha só cai com o catálogo na mão.
+  useEffect(() => { if (!modelsLoading && !fastOffered) setServiceTier(undefined); }, [modelsLoading, fastOffered]);
+  useEffect(() => { if (!modelsLoading && !ultrafastOffered) setServiceTier((cur) => cur === 'ultrafast' ? undefined : cur); }, [modelsLoading, ultrafastOffered]);
+  const speed = fastOffered && serviceTier ? serviceTier : 'default';
 
   useEffect(() => {
     mounted.current = true;
@@ -655,6 +658,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setServiceTier(undefined);
     setEsforco('');
     setSubagente('');
+    refreshCatalog.current = false;
   }, [provider, catalogEngine, catalogConfig, catalogAccount, engineAccount, active]);
 
   useEffect(() => {
@@ -690,8 +694,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       if (effort && levels.includes(effort)) setEsforco(effort);
     };
     const query = [active, provider, catalogEngine, catalogConfig, catalogAccount, controller.signal] as const;
+    // Vale até a lista chegar ou o destino mudar: a repetição automática ainda é a atualização pedida.
     const refresh = refreshCatalog.current;
-    refreshCatalog.current = false;
+    const chosen = selectedModel;
     const request = refresh ? modelOptionsForServer(...query, engineAccount, true)
       : engineAccount ? modelOptionsForServer(...query, engineAccount) : modelOptionsForServer(...query);
     void request
@@ -701,6 +706,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         setCatalogFast(r.kind === 'engine' && r.supports_fast === true);
         setCatalogDefault(r.default ?? '');
         setListaReduzida(r.reduced);
+        if (refresh) {
+          refreshCatalog.current = false;
+          const offers = (value: string) => r.models.some((md) => valorModelo(md) === value || md.id === value);
+          setSubagente((cur) => (offers(cur) ? cur : ''));
+          if (chosen && !offers(valorModelo(chosen))) { awaitedModel.current = chosen.name ?? chosen.id; setModelo(''); }
+        }
         restore(r.models);
       })
       .catch((e) => {

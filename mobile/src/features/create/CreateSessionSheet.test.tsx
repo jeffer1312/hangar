@@ -319,7 +319,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
     'codex_contexto_titulo codex_contexto_padrao codex_contexto_salvando comum_falha_aplicar config_server_tentar_de_novo home_new_conversation ' +
     'tags_apply_all tags_apply_ok tags_apply_offline tags_apply_old tags_apply_absent tags_apply_failed tags_apply_retry tags_saving tags_apply_needs_default ' +
     'native_create_provider_aria native_create_default_for_harness native_claude_provider_picker native_voice_models_refresh ' +
-    'mobile_picker_use_default mobile_picker_default_saved mobile_reasoning_extra permission_account_default subagent_section ' +
+    'mobile_picker_use_default mobile_picker_default_saved mobile_picker_model_missing mobile_reasoning_extra permission_account_default subagent_section ' +
     'criar_criar criar_agente comum_voltar comum_cancelar criar_escolher_pasta native_create_worktrees native_create_worktrees_merged native_create_worktree_session ' +
     'mobile_create_antigravity_account mobile_antigravity_default_account mobile_antigravity_signed_in mobile_antigravity_login_unknown ' +
     'mobile_antigravity_accounts_error mobile_antigravity_sign_in_first mobile_antigravity_signed_out mobile_antigravity_terms_create_hint erro_agy_ausente ' +
@@ -2050,6 +2050,50 @@ describe('CreateSessionSheet Codex', () => {
       expect(button(container, 'Opus')).toBeTruthy();
       expect(button(container, 'native_create_default_for_harness')!.disabled).toBe(false);
       expect(container.textContent).not.toContain('criar_abre_padrao');
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('atualização cancelada pelo sistema mantém lista e velocidade, também quando a repetição falha', async () => {
+    calls.engines.mockResolvedValue({ motores: { local: { label: 'Motor local', model: 'sol' } } });
+    calls.models.mockResolvedValue({ kind: 'engine', reduced: false, supports_fast: true, models: [{ id: 'sol', name: 'Sol', supports_fast: true }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'native_claude_provider_picker')!.click());
+      await act(async () => button(container, 'Motor local')!.click());
+      await closePanel(container, 'composer_session_settings');
+      await openSettings(container);
+      await act(async () => button(container, 'Sol, Motor local')!.click());
+      await openOptions(container);
+      await act(async () => speedRadio(container, 'native_ctl_fast')!.click());
+      await openSettings(container);
+      calls.models.mockRejectedValueOnce(nativeCanceled()).mockRejectedValue(new Error('catalog-offline'));
+      const reads = calls.models.mock.calls.length;
+      await act(async () => button(container, 'native_voice_models_refresh')!.click());
+      await appState('background');
+      await appState('active');
+      await settle();
+      expect(calls.models).toHaveBeenCalledTimes(reads + 2);
+      expect(picker(container)!.textContent).toContain('catalog-offline');
+      expect(button(container, 'Sol, Motor local')).toBeTruthy();
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toMatchObject({ model: 'sol', service_tier: 'priority' });
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('modelo que some na atualização deixa de ir no pedido, com aviso', async () => {
+    calls.models.mockResolvedValueOnce({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }] })
+      .mockResolvedValue({ kind: 'claude', reduced: false, models: [{ id: 'sonnet', name: 'Sonnet' }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'Opus')!.click());
+      await openSettings(container);
+      await act(async () => button(container, 'native_voice_models_refresh')!.click());
+      await settle();
+      expect(picker(container)!.textContent).toContain('mobile_picker_model_missing');
+      await send(container);
+      expect(calls.create.mock.calls[0][1].model).toBeNull();
     } finally { await act(async () => root.unmount()); }
   });
 

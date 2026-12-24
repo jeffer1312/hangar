@@ -166,7 +166,7 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
       x.value = withSpring(centerOf(done ? hover.value : rest, width.value), SETTLE);
       if (done) scheduleOnRN(commit, hover.value); else scheduleOnRN(cancel);
     });
-  const tap = Gesture.Tap().enabled(!disabled && last > 0).maxDistance(10)
+  const tap = Gesture.Tap().enabled(!disabled && stops.length > 0).maxDistance(10)
     .onEnd((e, done) => { if (done) scheduleOnRN(choose, nearest(e.x)); });
   const gesture = Gesture.Race(pan, tap);
 
