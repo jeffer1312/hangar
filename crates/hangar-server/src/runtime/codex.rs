@@ -1,4 +1,4 @@
-use super::{LiveBuffer,protocol::*};
+use super::{LiveBuffer,ended_payload,protocol::*};
 use hangar_api::state::StateEvent;
 use hangar_codex::proto::{self as wire,ClientRequest};
 use serde::Deserialize;
@@ -1591,6 +1591,15 @@ impl Engine {
         self.policy("local_output",json!({"text":format!("{title} — {detail}"),"hook_error":detail,"notice":notice}),effects);
     }
 
+    fn publish_end(&self,channel:&str,ended:String,effects:&mut Vec<Effect>) {
+        effects.push(Effect::Publish { channel:channel.into(),data:ended_payload(&self.state.session,ended) });
+    }
+
+    fn finish_live_text(&mut self,effects:&mut Vec<Effect>) {
+        if let Some(text) = self.preview.finish() { self.publish_end("preview",text,effects); }
+        if let Some(text) = self.thinking.finish() { self.publish_end("thinking",text,effects); }
+    }
+
     fn clear_preview(&mut self,effects:&mut Vec<Effect>) {
         if let Some(text) = self.preview.clear() { self.publish(text,effects); }
         if let Some(text) = self.thinking.clear() { self.publish_on("thinking",text,effects); }
@@ -2899,7 +2908,7 @@ impl Engine {
                 self.in_progress = false; self.turn_id = None; self.state_revision += 1; self.compacting = false; self.turn_known = true;
                 self.lost_requests.clear();
                 self.first_response_start = None;
-                self.state.codex_buffering = false; self.response_started = false; self.clear_preview(effects);
+                self.state.codex_buffering = false; self.response_started = false; self.finish_live_text(effects);
                 self.flush_hook_streaks(None,effects); self.hook_trust_settled = false;
                 // Só os pedidos desta conversa: o subagente segue com o dele, como no Python.
                 let ended:Vec<RequestId> = self.server_requests.iter().filter(|(_,request)|request["params"]["threadId"].as_str().is_none_or(|thread|thread == self.thread_id))
@@ -3027,9 +3036,9 @@ impl Engine {
                 }
                 match &n.item {
                     wire::ThreadItem::ContextCompaction { .. } => self.compacting = started,
-                    wire::ThreadItem::AgentMessage { .. } => self.clear_preview(effects),
+                    wire::ThreadItem::AgentMessage { .. } => self.finish_live_text(effects),
                     wire::ThreadItem::Reasoning { .. } if started => {
-                        if let Some(text) = self.thinking.clear() { self.publish_on("thinking",text,effects); }
+                        if let Some(text) = self.thinking.finish() { self.publish_end("thinking",text,effects); }
                     }
                     wire::ThreadItem::CommandExecution { id,process_id,command,command_actions } => {
                         match (started,process_id,n.turn_id.is_empty()) {

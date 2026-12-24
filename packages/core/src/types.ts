@@ -48,14 +48,10 @@ export type ToolFamily = 'read' | 'edit' | 'create' | 'search' | 'run' | 'agent'
 /** O que a sessão faz agora (`current_tool` da linha): família, nome da ferramenta e um alvo curto, nunca o argumento. */
 export interface CurrentTool { family: ToolFamily; name: string; target: string | null }
 
-/** Melhorias opcionais da lista de sessões. Os nomes valem no nativo, no Expo e na telemetria. */
+/** Melhorias opcionais da lista de sessões; todas nascem desligadas. Os nomes valem no nativo, no Expo e na telemetria. */
 export const ROW_OPTIONS = ['group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
-  'filter_chips', 'row_compact', 'collapse_all', 'current_tool', 'waiting_on_top'] as const;
+  'filter_chips', 'row_compact', 'collapse_all', 'current_tool'] as const;
 export type RowOption = typeof ROW_OPTIONS[number];
-/** Só estas nascem ligadas; opção fora daqui nasce desligada. */
-export const ROW_OPTIONS_ON_BY_DEFAULT: readonly RowOption[] = ['waiting_on_top'];
-/** As que as abas oferecem; a máquina nas abas já aparece só quando é de fora. */
-export const TABS_ROW_OPTIONS = ['group_colors', 'group_rows_trim', 'row_ask_fill', 'current_tool'] as const satisfies readonly RowOption[];
 
 export interface SessionInfo {
   /** Ambiente da comparação que abriu a sessão; preenchido, ela é da Bancada e fica fora das listas. */

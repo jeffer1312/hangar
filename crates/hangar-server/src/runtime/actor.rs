@@ -3918,7 +3918,17 @@ impl LiveOut {
     fn channel(&mut self,channel:&str,data:&Value) -> bool {
         if self.sender.is_none() { return false; }
         let text = data["text"].as_str().unwrap_or("").to_owned();
-        self.update(|state| match channel { "preview"=>state.preview = text, "thinking"=>state.thinking = text, "output"=>state.output = text, _=>state.tool = text });
+        let ended = data["ended"].as_str();
+        self.update(|state| {
+            let (slot,block) = match channel {
+                "preview"=>(&mut state.preview,Some(&mut state.preview_ended)),
+                "thinking"=>(&mut state.thinking,Some(&mut state.thinking_ended)),
+                "output"=>(&mut state.output,None),
+                _=>(&mut state.tool,None),
+            };
+            *slot = text;
+            if let (Some(block),Some(ended)) = (block,ended) { *block = super::protocol::EndedBlock::new(ended); }
+        });
         true
     }
     fn error(&mut self,error:&Option<RuntimeError>) {

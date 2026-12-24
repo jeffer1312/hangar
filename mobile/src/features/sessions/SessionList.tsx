@@ -44,7 +44,7 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { SessionRow, type PairAction } from './SessionRow';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
-import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, WAITING_SECTION_ID, withoutHiddenChildren, type SessionSection } from './sessionSections';
+import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, withoutHiddenChildren, type SessionSection } from './sessionSections';
 import { movedOrder, orderRanks, seededOrder } from './manualOrder';
 import { isMachineSection, movedMachine, orderMachineSections } from './machineOrder';
 import { haptic } from '../../ui/haptics';
@@ -166,7 +166,6 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
   const [chip, setChip] = useState<string | null>(null);
   const rowOptions = useRowOptions((s) => s.options);
-  const waitingOnTop = rowOptions.waiting_on_top;
   const rowView = useRowView('list');
   const deleting = useRef(new Map<string, { confirmed: boolean }>());
 
@@ -477,9 +476,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const activeChip = chip && chips.some((c) => c.id === chip) ? chip : null;
   const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
   const sections = useMemo(() => {
-    const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks, waitingOnTop);
+    const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks);
     return modo === 'server' ? orderMachineSections(built, machineOrder) : built;
-  }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder, waitingOnTop]);
+  }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder]);
   // As máquinas na ordem da tela e, para cada uma, se pode subir e descer (toque longo no cabeçalho).
   const machineIds = useMemo(() => (modo === 'server' ? sections.filter(isMachineSection).map((s) => s.id) : []), [modo, sections]);
   const machineEdges = useMemo(() => new Map(machineIds.map((id, i) => [id, [i > 0, i < machineIds.length - 1] as const])), [machineIds]);
@@ -501,19 +500,18 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     return edges;
   }, [sections, ranks]);
   // Em ref: a função fica a mesma entre rodadas da lista e não redesenha as linhas.
-  const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop });
-  moveView.current = { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop };
+  const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks });
+  moveView.current = { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks };
   const mover = useCallback((s: AggSession, step: -1 | 1) => {
-    const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop } = moveView.current;
+    const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks } = moveView.current;
     const ap = useAparencia.getState();
     const manual = ap.sessionOrder === 'manual';
     // A ordem parte da lista inteira como ela aparece (sem busca, chip nem grupo recolhido): quem ainda não tem lugar
-    // ganha o que já tem na tela. Quem subiu por esperar você entra no lugar para onde volta, não no topo.
-    // Passando para a manual, o passo vale na lista já sem "Trabalhando".
-    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined, false);
+    // ganha o que já tem na tela. Passando para a manual, o passo vale na lista já sem as seções do topo.
+    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined);
     const order = seededOrder(ap.manualOrder, sectionBlocks(full).flat(2));
     const view = manual ? sections
-      : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order), waitingOnTop);
+      : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));
     const next = movedOrder(order, sectionBlocks(view), pickKey(s.serverId, s.name), step);
     // Nada andou: a lista fica como estava, sem trocar de modo.
     if (!next) return;
@@ -825,8 +823,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               onWorkReview={proprios.has(item.serverId) && !item.outside ? openReview : undefined}
               onExcluir={excluir}
               onRenomear={setRenomeando}
-              // Quem está no topo por esperar você não tem lugar a mudar ali: a posição dela é a de quando volta.
-              onMove={moveEdges.has(key) && section.id !== WAITING_SECTION_ID ? mover : undefined}
+              onMove={moveEdges.has(key) ? mover : undefined}
               canMoveUp={moveEdges.get(key)?.[0]}
               canMoveDown={moveEdges.get(key)?.[1]}
               onResume={retomar}
@@ -842,7 +839,6 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
               inGroup={!!inGroup}
               groupCode={inGroup?.code ?? null}
-              liftedCode={section.liftedCodes.get(key) ?? null}
               hereServerId={activeId ?? undefined}
               childrenCount={childCounts.get(pickKey(item.serverId, item.name)) ?? 0}
             /></TourAnchor></GroupLineRow>}

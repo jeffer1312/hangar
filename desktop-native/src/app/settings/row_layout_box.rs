@@ -151,7 +151,7 @@ impl Hangar {
             let title = tr_shared(&format!("row_option_{key}"), &[]);
             div().flex().items_center().gap(px(10.)).py(px(4.))
                 .child(div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).child(title.clone()).when(option == RowOption::WaitingOnTop, |el| el.child(new_tag())))
+                    .child(div().text_size(px(12.5)).child(title.clone()))
                     .child(div().text_size(px(11.)).text_color(theme::faint()).whitespace_normal().child(tr_shared(&format!("row_option_{key}_hint"), &[]))))
                 .child(Switch::new(SharedString::from(format!("row-option-{view:?}-{key}"))).checked(current.get(option)).accessibility_label(title)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_row_option(view, option, *on, cx))))

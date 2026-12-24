@@ -109,4 +109,4 @@ pub mod claude_reopen;
 pub mod lifecycle;
 pub mod close_name;
 
-pub(crate) use hangar_claude_engine::live_buffer::{LiveBuffer, live_tool_text};
+pub(crate) use hangar_claude_engine::live_buffer::{LiveBuffer, ended_payload, live_tool_text};
