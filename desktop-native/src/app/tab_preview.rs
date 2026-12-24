@@ -301,13 +301,25 @@ impl Hangar {
         }
         if self.chat.preview.text.is_empty() {self.visible_preview=Preview::default();}
         self.sync_tab_preview_rows(cx);
+        self.follow_keep_end();
+    }
+
+    fn watch_preview_scroll(list: &ListState, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        // O handler roda com a lista emprestada: ler a posição só depois que ela soltar.
+        list.set_scroll_handler(move |_, _, cx| {
+            let view = view.clone();
+            cx.defer(move |cx| { view.update(cx, |this, cx| this.in_tab_preview_slot(cx, |this, _| this.follow_where_it_stopped())).ok(); });
+        });
     }
 
     fn reset_preview_history(&mut self,window: &Window,cx: &mut Context<Self>) {
         let Some(preview)=self.tab_preview.as_mut() else {return;};
         let Some(slot)=preview.slot.take() else {return;};
         let Some(session)=slot.selected else {return;};
-        preview.slot=Some(ConversationSlot::new(session,slot.open_api,slot.composer,window));
+        let slot=ConversationSlot::new(session,slot.open_api,slot.composer,window);
+        Self::watch_preview_scroll(&slot.list_state,cx);
+        preview.slot=Some(slot);
         preview.history_epoch+=1;
         (preview.busy,preview.loaded,preview.etag)=(false,false,None);
         self.fetch_tab_preview(cx);
@@ -526,6 +538,7 @@ impl Hangar {
         let mention = cx.observe(&composer, |this, _, cx| { this.in_tab_preview_slot(cx, |this, cx| this.refresh_mention(cx)); });
         let binding = session.clone();
         let slot = ConversationSlot::new(session, api, composer, window);
+        Self::watch_preview_scroll(&slot.list_state, cx);
         self.tab_preview_seq += 1;
         let poll = cx.spawn(async move |this, cx| loop {
             if this.update(cx, |this, cx| this.fetch_tab_preview(cx)).is_err() { break; }
@@ -703,12 +716,9 @@ impl Hangar {
                         }
                         this.selected = Some(session);
                     }
-                    // A página anterior entra sem tirar a leitura do lugar: as linhas do topo da tela para baixo, ou nenhuma no fim.
-                    let held = (std::mem::replace(&mut this.history_limit, limit) < limit).then(|| {
-                        let top = this.list_state.logical_scroll_top();
-                        let from = if this.distance_from_bottom() <= follow::AT_BOTTOM { this.row_ids.len() } else { top.item_ix };
-                        (this.row_ids.get(from..).unwrap_or_default().to_vec(), top.offset_in_item)
-                    });
+                    // As linhas do topo da tela para baixo, para a página anterior entrar sem tirar a leitura do lugar.
+                    let held = (std::mem::replace(&mut this.history_limit, limit) < limit && !this.follow_pinned())
+                        .then(|| this.row_ids.get(this.list_state.logical_scroll_top().item_ix..).unwrap_or_default().to_vec());
                     if let Some(events) = history.events {
                         this.has_older = events.len() >= limit;
                         if let Some(key) = this.selected_key() && let Some(arrived) = this.delivery.confirm_history(&key, &events) {
@@ -720,12 +730,10 @@ impl Hangar {
                     (this.loading, this.history_installed) = (false, true);
                     for (update, _) in std::mem::take(&mut this.pending_chat) {this.apply_preview_update(update,window,cx);}
                     this.sync_tab_preview_rows(cx);
-                    if let Some((rows, offset)) = held {
-                        match held_row(&rows, &this.row_ids) {
-                            Some((0, item_ix)) => this.list_state.scroll_to(ListOffset { item_ix, offset_in_item: offset }),
-                            Some((_, item_ix)) => this.list_state.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) }),
-                            None => this.list_state.scroll_to_end(),
-                        }
+                    this.follow_keep_end();
+                    // A linha do topo que continua já fica no lugar pela troca de linhas; a que saiu dá lugar à seguinte.
+                    if let Some((1.., item_ix)) = held.and_then(|rows| held_row(&rows, &this.row_ids)) {
+                        this.list_state.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
                     }
                     // Só o Claude tem o ciclo lido sem mexer no terminal; o modo do Codex vem só do SSE.
                     read_mode.then(|| this.session_api().zip(this.selected_key()).filter(|_| this.provider().0 == "claude")).flatten()
@@ -783,8 +791,16 @@ impl Hangar {
 
     fn render_preview_body(&mut self,cx: &mut Context<Self>) -> AnyElement {
         let faint=|text: String|div().size_full().flex().items_center().justify_center().text_sm().text_color(theme::faint()).child(text).into_any_element();
+        // A página anterior que falhou não apaga a conversa já lida: o aviso fica acima dela.
+        let kept=self.tab_preview.as_ref().is_some_and(|p|!p.blocked && p.slot.as_ref().is_some_and(|slot|!slot.row_ids.is_empty()));
         match self.tab_preview.as_ref().map(|p|(p.loaded,p.error.clone())) {
             None|Some((false,_))=>faint(tr("loading")),
+            Some((true,Some(error))) if kept=>div().size_full().flex().flex_col()
+                .child(div().flex_shrink_0().px_4().py_2().flex().items_center().gap_3().text_sm().text_color(theme::warning())
+                    .child(div().flex_1().min_w_0().child(error))
+                    .child(Button::new("preview-older-retry").outline().small().label(tr("retry"))
+                        .on_click(cx.listener(|this,_,_,cx|this.retry_preview_history(cx)))))
+                .child(div().flex_1().min_h_0().children(self.render_tab_preview_conversation(cx))).into_any_element(),
             Some((true,Some(error)))=>div().size_full().p_4().flex().flex_col().items_start().gap_3().text_sm().text_color(theme::warning()).child(error)
                 .when(self.tab_preview.as_ref().is_some_and(|p|!p.blocked),|el|el.child(Button::new("tickets-history-retry").outline().small().label(tr("retry"))
                     .on_click(cx.listener(|this,_,_,cx|this.retry_preview_history(cx))))).into_any_element(),
