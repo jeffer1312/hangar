@@ -6,17 +6,14 @@ use std::sync::{Arc,Mutex};
 
 use futures_util::future::BoxFuture;
 use hangar_auto_continue::{Cap,Ledger,Source,StopKind};
+pub use hangar_limit_switch::{
+    expose_claude_paths, file_auth_error_at, file_limit, file_limit_at, file_tail, is_main_line, kimi_provider_for_alias, last_main_line,
+    limit_menu_open, line_at, read_spent, spent_key, without_relogged,
+};
+use hangar_limit_switch::{claude_dir_of_key, latest_at, resolved_path};
 use hangar_session_open_policy::LOGIN_SPENT_S;
 pub use hangar_session_open_policy::{SpentAccounts, SpentMark};
 use serde_json::Value;
-
-mod kimi;
-mod spent;
-mod stop;
-pub use kimi::{kimi_alias_for as kimi_alias_in, kimi_provider_for_alias};
-pub use spent::{expose_claude_paths, read_spent, spent_key, without_relogged};
-pub use stop::{file_auth_error_at, file_limit, file_limit_at, file_tail, is_main_line, last_main_line, limit_menu_open, line_at};
-use spent::{claude_dir_of_key, latest_at, resolved_path};
 
 use crate::accounts::claude_refresh::relogin_at;
 use crate::accounts::quotas::other::kimi_alias_for;

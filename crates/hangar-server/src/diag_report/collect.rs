@@ -565,7 +565,7 @@ fn account_dir(row: &Value) -> Option<&str> {
 /// caminho da casa), o caminho, a assinatura da credencial e os créditos de reset nunca saem.
 pub(crate) fn account_fact(row: &Value, spent: &hangar_session_open_policy::SpentAccounts, s: &Scrubber, now:f64) -> AccountFact {
     let dir = account_dir(row);
-    let canonical = row["id"].as_str().map(crate::session_write::limit_switch::spent_key);
+    let canonical = row["id"].as_str().map(hangar_limit_switch::spent_key);
     let mark = canonical
         .as_deref()
         .and_then(|key| spent.get(key))
@@ -601,7 +601,7 @@ pub(crate) fn account_fact(row: &Value, spent: &hangar_session_open_policy::Spen
 pub(crate) async fn accounts(st: &crate::routes::AppState, s: &Scrubber) -> Result<Vec<AccountFact>, String> {
     let spent_path = st.accounts.quota_path().with_file_name("limit-spent.json");
     let (rows, spent) = tokio::join!(tokio::time::timeout(PROBE_WAIT, st.accounts.quotas(None, false, true)),
-        tokio::task::spawn_blocking(move ||crate::session_write::limit_switch::read_spent(&spent_path)));
+        tokio::task::spawn_blocking(move ||hangar_limit_switch::read_spent(&spent_path)));
     let rows = rows.map_err(|_| "quota_timeout".to_owned())?.map_err(|e| e.code.to_owned())?;
     let spent = spent.unwrap_or_default();
     let now = crate::accounts::quotas::now();

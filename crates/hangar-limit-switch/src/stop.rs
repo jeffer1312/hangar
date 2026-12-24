@@ -77,9 +77,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const FIVE_HOUR:&str = include_str!("../../../tests/it/fixtures/usage_limit/claude_five_hour_sdk.jsonl");
-    const SEVEN_DAY:&str = include_str!("../../../tests/it/fixtures/usage_limit/claude_seven_day_tui.jsonl");
-    const OLD_CLI:&str = include_str!("../../../tests/it/fixtures/usage_limit/claude_old_cli.jsonl");
+    const FIVE_HOUR:&str = include_str!("../../hangar-server/tests/it/fixtures/usage_limit/claude_five_hour_sdk.jsonl");
+    const SEVEN_DAY:&str = include_str!("../../hangar-server/tests/it/fixtures/usage_limit/claude_seven_day_tui.jsonl");
+    const OLD_CLI:&str = include_str!("../../hangar-server/tests/it/fixtures/usage_limit/claude_old_cli.jsonl");
 
     #[test]
     fn the_limit_line_at_the_end_of_the_transcript_gives_window_and_reset() {
@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(transcript_limit(SEVEN_DAY,1791900000.0),Some(UsageLimit { window:"seven_day".into(),resets_at:Some(1791928800.0) }));
         assert_eq!(transcript_limit(OLD_CLI,1789560000.0),Some(UsageLimit { window:"five_hour".into(),resets_at:Some(1789566600.0) }));
         // O limite semanal do CLI de 10/2026, entre `api-request` e `turn_duration`.
-        let weekly = include_str!("../../../tests/it/fixtures/usage_limit/claude_weekly_limit_tui_2026_10.jsonl");
+        let weekly = include_str!("../../hangar-server/tests/it/fixtures/usage_limit/claude_weekly_limit_tui_2026_10.jsonl");
         assert_eq!(transcript_limit(weekly,1792249428.0),Some(UsageLimit { window:"seven_day".into(),resets_at:Some(1792270800.0) }));
     }
 

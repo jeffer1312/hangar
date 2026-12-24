@@ -103,7 +103,10 @@ RUN_DEPENDENTS = {
 }
 
 # Fixtures que os testes de outro crate também leem: a pasta e o crate que a lê além do dono.
-SHARED_FIXTURES = {"crates/hangar-server/tests/fixtures/search/": "hangar-search"}
+SHARED_FIXTURES = {
+    "crates/hangar-server/tests/fixtures/search/": "hangar-search",
+    "crates/hangar-server/tests/it/fixtures/usage_limit/": "hangar-limit-switch",
+}
 
 
 def rust_members() -> dict[Path, str]:

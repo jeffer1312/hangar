@@ -857,7 +857,7 @@ impl RuntimeRegistry {
         use crate::mods::click::{PaneOp,PaneReply};
         let Some((_,handle))=self.claude_terminal_entry(name).await else { return Ok(false) };
         let PaneReply::Screen(screen)=handle.pane(PaneOp::Screen,std::time::Instant::now()+std::time::Duration::from_secs(5)).await? else { return Ok(false) };
-        if !crate::session_write::limit_switch::limit_menu_open(&screen) { return Ok(false); }
+        if !hangar_limit_switch::limit_menu_open(&screen) { return Ok(false); }
         let reply=handle.control(crate::mods::state::random_hex(16),"navigation_key".into(),json!({"key":"Escape"})).await?;
         if reply.disposition!=crate::runtime::protocol::Disposition::Accepted { return Err(refused("limit_menu_escape","o Esc não chegou ao menu do limite")); }
         Ok(true)

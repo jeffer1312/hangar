@@ -2221,7 +2221,7 @@ impl RuntimeRegistry {
         let (live,transcript)=self.context_transcript(name).await?;
         if live!=*binding {return Err(failure("plugin_conversation_mismatch"));}
         let path=transcript.clone();
-        let limit=tokio::task::spawn_blocking(move||crate::session_write::limit_switch::file_limit(&path,now)).await
+        let limit=tokio::task::spawn_blocking(move||hangar_limit_switch::file_limit(&path,now)).await
             .map_err(|_|failure("limit_transcript_read_job"))?;
         let sent=limit.clone().is_some_and(|limit|self.usage_limit(LimitHit { name:name.to_owned(),provider:"claude".into(),
             account:Some(target.metadata.config_dir.to_string_lossy().into_owned()),limit }));

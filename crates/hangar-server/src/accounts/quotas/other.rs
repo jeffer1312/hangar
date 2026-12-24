@@ -341,7 +341,7 @@ pub fn load(env: &AccountEnvironment) -> Config {
 
 /// O alias que leva o Kimi ao provedor `credential_id`, pelo `config.toml` desta máquina. Bloqueante.
 pub(crate) fn kimi_alias_for(env: &AccountEnvironment, credential_id: &str, saved: Option<&str>) -> Option<String> {
-    crate::session_write::limit_switch::kimi_alias_in(load(env).kimi_text.as_deref()?, credential_id, saved)
+    hangar_limit_switch::kimi_alias_for(load(env).kimi_text.as_deref()?, credential_id, saved)
 }
 
 pub(crate) fn falsy(value: &Value) -> bool {
