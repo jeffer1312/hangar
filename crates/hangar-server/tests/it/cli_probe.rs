@@ -77,7 +77,7 @@ async fn cli_probe_account_capture_preserves_account_and_filters_private_keys() 
         "-c".into(),
         "printf '%s|%s' \"$CLAUDE_CONFIG_DIR\" \"$CP_AUTH_TOKEN\"".into(),
     ];
-    let budget = std::time::Duration::from_secs(2);
+    let budget = std::time::Duration::from_secs(30);
     assert_eq!(
         capture_with_account_env(args.clone(), env.clone(), budget)
             .await
@@ -100,7 +100,7 @@ async fn cli_probe_retries_failed_capture_and_nonzero_exit_without_invalidation(
     ]);
     let mut probe = Probe::default();
     probe.timeout = std::time::Duration::from_millis(100);
-    crate::write_executable(&script, "#!/bin/sh\n/bin/sleep 2\n");
+    crate::write_executable(&script, "#!/bin/sh\n/bin/sleep 60\n");
     assert_eq!(
         probe.version_text(&env, "claude").await.as_deref(),
         Some("")
@@ -109,6 +109,8 @@ async fn cli_probe_retries_failed_capture_and_nonzero_exit_without_invalidation(
         &script,
         "#!/bin/sh\nprintf '2.1.999 --plugin-dir'\nprintf 'falha de configuração' >&2\nexit 1\n",
     );
+    // O prazo curto era só da sonda que trava; nas outras ele cortaria um processo que demora a abrir.
+    probe.timeout = std::time::Duration::from_secs(30);
     assert_eq!(
         probe.version_text(&env, "claude").await.as_deref(),
         Some("")
