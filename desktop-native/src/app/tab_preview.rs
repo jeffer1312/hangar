@@ -793,7 +793,7 @@ impl Hangar {
         let faint=|text: String|div().size_full().flex().items_center().justify_center().text_sm().text_color(theme::faint()).child(text).into_any_element();
         // A página anterior que falhou não apaga a conversa já lida: o aviso fica acima dela.
         let kept=self.tab_preview.as_ref().is_some_and(|p|!p.blocked && p.slot.as_ref().is_some_and(|slot|!slot.row_ids.is_empty()));
-        match self.tab_preview.as_ref().map(|p|(p.loaded,p.error.clone())) {
+        match self.tab_preview.as_ref().map(|p|(p.loaded||kept,p.error.clone())) {
             None|Some((false,_))=>faint(tr("loading")),
             Some((true,Some(error))) if kept=>div().size_full().flex().flex_col()
                 .child(div().flex_shrink_0().px_4().py_2().flex().items_center().gap_3().text_sm().text_color(theme::warning())
