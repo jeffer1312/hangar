@@ -1,16 +1,16 @@
 import { create } from 'zustand';
-import { getCoordinationBeta, type Server } from '@hangar/core';
+import { getCoordinationBeta, type ActiveChildren, type Server } from '@hangar/core';
 
 interface CoordinationBetaState {
   enabledByServer: Record<string, boolean>;
   loadedByServer: Record<string, boolean>;
   showAllBySession: Record<string, boolean>;
-  /** Filhas ligadas ativas por coordenadora (`servidor::nome`), recontadas a cada publicação da lista. */
-  waitingByParent: Record<string, number>;
+  /** Filhas ligadas ativas por quem as abriu (`servidor::nome`), recontadas a cada publicação da lista, com ou sem o Beta. */
+  activeChildren: Record<string, ActiveChildren>;
   ensureLoaded: (server: Server | undefined) => void;
   setServerEnabled: (serverId: string, enabled: boolean) => void;
   toggleShowAll: (sessionKey: string) => void;
-  setWaitingChildren: (counts: Record<string, number>) => void;
+  setActiveChildren: (children: Record<string, ActiveChildren>) => void;
 }
 
 const inFlight = new Set<string>();
@@ -22,7 +22,7 @@ export const useCoordinationBeta = create<CoordinationBetaState>((set, get) => (
   enabledByServer: {},
   loadedByServer: {},
   showAllBySession: {},
-  waitingByParent: {},
+  activeChildren: {},
   ensureLoaded: (server) => {
     if (!server) return;
     const { loadedByServer } = get();
@@ -49,11 +49,11 @@ export const useCoordinationBeta = create<CoordinationBetaState>((set, get) => (
       loadedByServer: { ...s.loadedByServer, [serverId]: true },
     }));
   },
-  setWaitingChildren: (counts) => {
-    const prev = get().waitingByParent;
-    const keys = Object.keys(counts);
-    if (keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === counts[k])) return;
-    set({ waitingByParent: counts });
+  setActiveChildren: (children) => {
+    const prev = get().activeChildren;
+    const keys = Object.keys(children);
+    if (keys.length === Object.keys(prev).length && keys.every((k) => prev[k]?.count === children[k].count && prev[k].helper === children[k].helper)) return;
+    set({ activeChildren: children });
   },
   toggleShowAll: (sessionKey) => {
     set((s) => ({

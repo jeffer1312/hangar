@@ -1,5 +1,5 @@
 import {
-  freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState,
+  activeChildrenByParent, freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState,
   type AggSession, type KeptRowSummary, type RowSummary, type RowSummaryOptions,
 } from '@hangar/core';
 import { useCoordinationBeta } from '../../stores/coordinationBeta';
@@ -16,7 +16,7 @@ let currentToolEnabled = false;
 function summaryOptions(session: Pick<AggSession, 'serverId' | 'name'>, options: { current_tool: boolean }): RowSummaryOptions {
   const beta = useCoordinationBeta.getState();
   if (beta.enabledByServer[session.serverId] !== true) return options;
-  return { ...options, coordination: true, waitingChildren: beta.waitingByParent[`${session.serverId}::${session.name}`] ?? 0 };
+  return { ...options, coordination: true, waitingChildren: beta.activeChildren[`${session.serverId}::${session.name}`]?.count ?? 0 };
 }
 
 // "Aguardando N filhas" é estado vivo: não vira a linha guardada, que segue sendo a última resposta real.
@@ -27,7 +27,7 @@ function waitingNow(session: Pick<AggSession, 'state' | 'awaiting_reply'>, optio
 /** A linha é memoizada: assina o Beta e as filhas ativas da coordenadora para redesenhar quando mudam. */
 export function useCoordinationSummary(session: Pick<AggSession, 'serverId' | 'name'>): number {
   return useCoordinationBeta((st) => (st.enabledByServer[session.serverId] === true
-    ? st.waitingByParent[`${session.serverId}::${session.name}`] ?? 0
+    ? st.activeChildren[`${session.serverId}::${session.name}`]?.count ?? 0
     : -1));
 }
 
@@ -59,7 +59,7 @@ function clearSignal(session: Pick<AggSession, 'provider' | 'tracked'>): boolean
 export type TrackedSummarySession = Pick<
   AggSession,
   'serverId' | 'name' | 'state' | 'problema' | 'question' | 'label' | 'last_reply' | 'current_tool' | 'jsonl' | 'tracked' | 'provider'
-  | 'linked_by' | 'awaiting_reply'
+  | 'linked_by' | 'awaiting_reply' | 'engine'
 > & { outside?: unknown };
 
 /**
@@ -80,20 +80,13 @@ export function trackSessionSummaries(
   rows: readonly TrackedSummarySession[],
   answeredServerIds: ReadonlySet<string>,
   knownServerIds?: ReadonlySet<string>,
-  options: { current_tool: boolean } = { current_tool: currentToolEnabled },
+  idents?: ReadonlyMap<string, string>,
 ): void {
   const live = rows.filter((row) => row.state !== 'dead' && !isFallenSession(row));
   pruneRowSummaries(kept, live, answeredServerIds, knownServerIds);
-  const waiting: Record<string, number> = {};
+  useCoordinationBeta.getState().setActiveChildren(activeChildrenByParent(live, idents));
   for (const row of live) {
-    const state = shownState(row);
-    if (!row.linked_by || (state !== 'working' && state !== 'awaiting_input')) continue;
-    const parent = `${row.serverId}::${row.linked_by}`;
-    waiting[parent] = (waiting[parent] ?? 0) + 1;
-  }
-  useCoordinationBeta.getState().setWaitingChildren(waiting);
-  for (const row of live) {
-    keepSessionSummary(row, options);
+    keepSessionSummary(row, { current_tool: currentToolEnabled });
   }
 }
 

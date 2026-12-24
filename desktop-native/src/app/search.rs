@@ -1047,8 +1047,9 @@ impl Hangar {
 
     /// O avatar da lista de sessões; a viva com o anel de aberta agora.
     fn search_avatar(&self, hit: &Hit, side: f32) -> Div {
-        let look = match hit.live_name().and_then(|name| self.target_session(&Target::new(&hit.server, name))) {
-            Some(session) => sidebar::session_look(session).ring(theme::success()),
+        let live = hit.live_name().map(|name| Target::new(&hit.server, name)).and_then(|target| Some((self.target_session(&target)?, target)));
+        let look = match live {
+            Some((session, target)) => sidebar::session_look(session).ring(theme::success()).helper(self.helper_of(&target, session)),
             None => chrome::AvatarLook::new(hit.agent(), None, "", false),
         };
         chrome::session_avatar(&look, side, None)
@@ -1248,7 +1249,7 @@ impl Hangar {
                 };
                 let (subagents, _) = self.subagents_of(&target, &s);
                 self.search_row(format!("search-session-{}", target.id()), on, entry, cx)
-                    .child(chrome::session_avatar(&sidebar::session_look(&s).subagents(subagents > 0), 22., None))
+                    .child(chrome::session_avatar(&sidebar::session_look(&s).helper(self.helper_of(&target, &s)), 22., None))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
                         .child(div().flex().items_center().gap(px(6.)).min_w_0()
                             .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(highlighted(s.name.clone(), &words)))

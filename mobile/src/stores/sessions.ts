@@ -1,8 +1,9 @@
 import { create } from 'zustand';
-import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseHideChildren, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseHideChildren, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync, knownMachineId } from '@hangar/core';
 import type { AccountSession, EventSourceLike, HideChildrenChoice, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent, LoginExpiringEvent } from '@hangar/core';
 import { RETRY_DELAYS_MS, sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
+import { serverIdents } from './serverIdents';
 import { useServers } from './servers';
 import { checkPeer } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
@@ -672,7 +673,7 @@ function recompute(set: (p: Partial<SessionsState>) => void) {
       }
     }
   }
-  trackSessionSummaries(trackedRows ?? aggCache.rows, answered, known);
+  trackSessionSummaries(trackedRows ?? aggCache.rows, answered, known, serverIdents(serversCache));
   if (answered.size > 0) scheduleSnapshotSave();
   const byServerRecord: Record<string, AggSession[]> = {};
   for (const b of aggCache.byServer) byServerRecord[b.server.id] = b.sessions;
@@ -1303,7 +1304,13 @@ function start(get: () => SessionsState, set: (p: Partial<SessionsState>) => voi
       const old = serversCache[index];
       return s.id === old?.id && s.baseUrl === old.baseUrl && s.token === old.token && s.inviteEnded === old.inviteEnded;
     });
-    if (same && state.activeId === activeId && state.ready === previousState.ready) { serversCache = state.servers.slice(); return; }
+    if (same && state.activeId === activeId && state.ready === previousState.ready) {
+      const learned = state.servers.some((s, index) => knownMachineId(s) !== knownMachineId(serversCache[index]));
+      serversCache = state.servers.slice();
+      // A filha de outra máquina acha o pai pelo id dela, que pode chegar depois da lista.
+      if (learned) recompute(set);
+      return;
+    }
     refresh(get, set);
   });
   refresh(get, set);
