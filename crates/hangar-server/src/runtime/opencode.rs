@@ -1,6 +1,6 @@
 //! Motor do OpenCode: a conversa vive no serviço local dele, que o terminal também usa. Daqui saem quadros de
 //! pedidos HTTP; o `opencode_link` os executa e devolve retrato, eventos e respostas como linhas.
-use super::LiveBuffer;
+use super::{LiveBuffer, ended_payload};
 use super::opencode_launch::{model_ref,stored_mode};
 use super::protocol::*;
 use crate::interactions::{ExpectedInteraction,InteractionBinding,InteractionError,InteractionKind,InteractionStore,native_target,runtime_error};
@@ -332,6 +332,15 @@ impl Engine {
         effects.push(Effect::Publish { channel:channel.into(),data:json!({"session":self.state.session,"text":text,"md":true,"full":true,"vivo":true}) });
     }
 
+    fn publish_end(&self,channel:&str,ended:String,effects:&mut Vec<Effect>) {
+        effects.push(Effect::Publish { channel:channel.into(),data:ended_payload(&self.state.session,ended) });
+    }
+
+    fn finish_live_text(&mut self,effects:&mut Vec<Effect>) {
+        if let Some(text) = self.preview.finish() { self.publish_end("preview",text,effects); }
+        if let Some(text) = self.thinking.finish() { self.publish_end("thinking",text,effects); }
+    }
+
     fn clear_live_text(&mut self,effects:&mut Vec<Effect>) {
         if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
         if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
@@ -638,9 +647,9 @@ impl Engine {
                 if let Some(operation_id) = data["inboxID"].as_str().and_then(|id|self.sent.remove(id)) { effects.push(Effect::InputConsumed { operation_id }); }
                 effects.push(Effect::RecheckInputs);
             }
-            "session.text.started" | "session.reasoning.started" | "session.step.ended" | "session.step.failed" => self.clear_live_text(effects),
+            "session.text.started" | "session.reasoning.started" | "session.step.ended" | "session.step.failed" => self.finish_live_text(effects),
             "session.text.delta" => {
-                if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
+                if let Some(text) = self.thinking.finish() { self.publish_end("thinking",text,effects); }
                 if let Some(text) = self.preview.append(data["delta"].as_str().unwrap_or_default(),now) { self.publish("preview",text,effects); }
                 self.resumed(effects);
             }
@@ -648,7 +657,7 @@ impl Engine {
                 if let Some(text) = self.thinking.append(data["delta"].as_str().unwrap_or_default(),now) { self.publish("thinking",text,effects); }
                 self.resumed(effects);
             }
-            "session.tool.input.started" => { self.clear_live_text(effects); self.show_tool(data,effects); }
+            "session.tool.input.started" => { self.finish_live_text(effects); self.show_tool(data,effects); }
             "session.tool.called" => self.show_tool(data,effects),
             "session.tool.success" | "session.tool.failed" => {
                 self.tools.retain(|tool|data["id"] != tool.id.as_str());
