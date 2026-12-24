@@ -1,5 +1,8 @@
 //! Cofre de senhas do dono, nesta máquina: `vault.bin` cifrado com a chave do chaveiro. O valor
 //! da senha nunca entra em log, diário, evento nem mensagem de erro.
+//! O servidor monta o [`Service`] e implementa o [`Host`].
+#![forbid(unsafe_code)]
+
 pub mod backup;
 pub mod config;
 pub mod exec;
