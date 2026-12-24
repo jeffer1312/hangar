@@ -58,6 +58,16 @@ pub struct ContextUse {
     pub compact_auto: bool,
 }
 
+/// Janela de uso que vale para o modelo da sessão, dita pelo próprio agente.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageWindow {
+    /// `5h`, `7d` ou `30d`.
+    pub label: String,
+    pub pct: f64,
+    #[serde(default)]
+    pub reset_ts: Option<f64>,
+}
+
 /// Troca de agente pedida pelo seletor de modelos (`POST /conta` com `when_idle`): espera a sessão
 /// ficar livre (`waiting`), troca (`running`) ou falhou (`failed`, com o código). Só existe no Rust.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +340,10 @@ pub struct SessionRow {
     /// Os clientes só leem o 💵 da statusline sem ele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Franquia do OpenCode Go e limite de gasto do Console (o mensal sai como `30d`); vazio em quem publica a cota na
+    /// statusline ou não a informa.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_windows: Vec<UsageWindow>,
     #[serde(default)]
     pub pair_peers: Option<Vec<String>>,
     #[serde(default)]

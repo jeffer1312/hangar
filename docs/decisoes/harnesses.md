@@ -187,6 +187,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   **O contexto da linha** é a soma dos tokens da última resposta com consumo sobre o `limit.context` do modelo, como na
   tela dele, e não a rota `/api/experimental/.../context/usage`, que falta nas versões mais antigas que o Hangar aceita.
   Leitura que falha vai ao registro, só com a causa. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
+  **A cota da linha** (`usage_windows`) é só a que vale para o modelo em uso, e só se pergunta ao Console quando o provedor
+  do modelo é do login dele. Ver [Cota do OpenCode](#cota-do-opencode-24122026).
   **Provedor, chave e login são do OpenCode** (`opencode_providers.rs`): a lista e as formas de entrar vêm de
   `/api/integration`, a chave passa direto para ele e não é gravada nem devolvida, nem no texto de uma recusa. Só o app do
   dono usa essas rotas; sessão com o MCP do Hangar é recusada. `GET /api/credential` devolve o segredo e não é chamado. A
@@ -1782,7 +1784,7 @@ saiu do código do OpenCode 2.0.18 e 2.6.7; nenhuma das duas versões foi exerci
   Reabrir mesmo sem terminal, e a que reabre fica com o grupo. Conversa ainda sem mensagem é recusada antes da parada.
 - **O catálogo só é lido com a aba ou o cartão dele aberto**, porque a leitura sobe o serviço. Quem diz se o OpenCode está
   instalado é `/api/providers`, que não o sobe.
-- **Troca por limite fica de fora.** Ela escolhe por cota da conta, e o OpenCode não tem nenhuma das duas.
+- **Troca por limite fica de fora.** Ela escolhe pela cota de cada conta, e o OpenCode só informa a do login em uso.
 
 Os testes cobrem conversão, encadeamento, captura, parada e escolha do destino. Nenhuma troca real, entre agentes ou
 entre máquinas, foi feita com o OpenCode nesta entrega.
@@ -1796,9 +1798,29 @@ cada resposta e `limit.context` em `/api/model`. Qual das duas causas valeu naqu
 cobre as duas. Compactação concluída zera o medidor até a resposta seguinte.
 
 - **O anel "Conta" fica sem dado** fora do OpenCode Go e do Console: `/api/experimental/usage/limits` só responde por eles.
+  O que ele mostra nesses dois está em [Cota do OpenCode](#cota-do-opencode-24122026).
 - **Lista de modelos por provedor, com favoritos.** Um OpenCode com dois ou três provedores passa de cem modelos, e o mesmo
   modelo pode vir de dois. Os favoritos são de cada aparelho (`favorite-models.json` no computador, `openCodeFavorites` no
   celular), por decisão do dono. Na busca, o grupo Favoritos sai para não repetir o modelo.
+
+## Cota do OpenCode (24/12/2026)
+
+Lido no código do OpenCode 2.6.7 (`core/usage-limits` e `tui/util/usage-limits`), sem prova contra uma conta do Go ou do
+Console. A rota `/api/experimental/usage/limits` não existe na 2.0.18: o 404 é tratado como "sem limite informado".
+
+- **Quem decide o que mostrar é o modelo da sessão**, como na tela dele: `opencode-go` usa a franquia do Go (5 h, 7 dias e
+  mês); outro modelo do Console usa o limite de gasto que o cobre; modelo grátis não tem limite. Vários limites viram um só
+  no mês, o de maior uso, porque a tela tem um lugar para o mês.
+- **Só o provedor com `integrationID: "opencode"` pergunta.** Cada leitura faz o OpenCode chamar o Console duas vezes, e com
+  chave própria (inclusive a do Go) a resposta seria de outra conta ou nula.
+- **A leitura é da sessão, não da tela de Contas:** ao ligar, no fim do turno e na troca de modelo. Em Contas ela obrigaria
+  a manter o serviço do OpenCode no ar só para isso. Duas sessões paradas podem mostrar leituras de horas diferentes.
+- **No nativo o anel "Conta" mostra a janela mais cheia, e o cartão dele, todas,** num bloco OpenCode no topo. Com a de 5 h
+  no anel, um mês esgotado passaria despercebido. O OpenCode não é conta da lista: fica fora dos filtros e da contagem.
+- **Falha mantém a leitura anterior** e vai ao registro só com a causa. Troca de modelo a apaga, e janela que já virou sai da
+  linha, porque a sessão parada não relê.
+- O leitor por cookie de `accounts/quotas/other.rs` continua só dos motores do `engines.json`: lê a página do site com
+  outra credencial.
 
 ## Custos do OpenCode (24/12/2026)
 

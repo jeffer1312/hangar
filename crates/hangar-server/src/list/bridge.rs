@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use hangar_core::clock::wall_now;
 use std::time::{Duration, Instant};
 
-use hangar_api::session::SessionRow;
+use hangar_api::session::{SessionRow, UsageWindow};
 use serde_json::Value;
 
 use super::classify::{CaptureSource, Classifier, Effect, Facts, MuxCapture};
@@ -1382,6 +1382,7 @@ fn decorate(env: &ListEnv, caches: &Caches, dirs: &Dirs, config_dirs: &[PathBuf]
             let live = inp.headless.as_ref().and_then(|views| views.get(&row.name)).map(|snapshot| &snapshot["view"]);
             row.context = live.and_then(super::agy_context::live_usage);
             row.cost_usd = live.and_then(|view| view["cost"].as_f64());
+            row.usage_windows = live.map(|view| live_windows(view, wall)).unwrap_or_default();
         }
         // O fim do transcript já gravado: o aviso de limite do Claude com terminal vai ao vigia daqui.
         // Antes das respostas: o vigia relê pelo mtime, e elas trocam `last_activity` pela hora da conversa.
@@ -1481,10 +1482,25 @@ fn headless_meta(path: &Path, session: &str) -> Value {
     Value::Null
 }
 
+/// As janelas de uso que o agente disse ao ator. A que já virou sai: a sessão parada não relê, e o número era do período
+/// anterior.
+fn live_windows(view: &Value, now: f64) -> Vec<UsageWindow> {
+    let mut windows: Vec<UsageWindow> = serde_json::from_value(view["usage_windows"].clone()).unwrap_or_default();
+    windows.retain(|window| window.reset_ts.is_none_or(|at| at > now));
+    windows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_usage_window_that_already_reset_leaves_the_row() {
+        let view = json!({"usage_windows": [{"label": "5h", "pct": 80.0, "reset_ts": 100.0}, {"label": "7d", "pct": 18.0, "reset_ts": 900.0}, {"label": "30d", "pct": 5.0, "reset_ts": null}]});
+        assert_eq!(live_windows(&view, 100.0).iter().map(|window| window.label.as_str()).collect::<Vec<_>>(), ["7d", "30d"]);
+        assert!(live_windows(&json!({"usage_windows": null}), 100.0).is_empty());
+    }
 
     #[test]
     fn claude_lock_dirs_are_not_account_dirs() {

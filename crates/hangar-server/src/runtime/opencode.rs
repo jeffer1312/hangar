@@ -154,6 +154,8 @@ pub struct Engine {
     /// Custo em US$ da conversa e o dos subagentes dela, como o OpenCode os calcula.
     cost:f64,
     children_cost:f64,
+    /// Cota e limite de gasto que valem para o modelo em uso; `Null` sem leitura.
+    limits:Value,
 }
 
 impl Engine {
@@ -167,7 +169,7 @@ impl Engine {
             running:false,starting:None,start_due:None,turn_id:None,retrying:None,
             state:StateEvent { session:metadata["name"].as_str().unwrap_or("").into(),state:"idle".into(),headless:true,..StateEvent::default() },
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tools:Vec::new(),calls:BTreeMap::new(),requests:Vec::new(),
-            sent:BTreeMap::new(),children:Value::Null,cost:0.0,children_cost:0.0 })
+            sent:BTreeMap::new(),children:Value::Null,cost:0.0,children_cost:0.0,limits:Value::Null })
     }
 
     pub(super) fn conversation(&self) -> &str { &self.conversation }
@@ -205,7 +207,7 @@ impl Engine {
         json!({"alive":true,"initialized":self.initialized,"ready":self.ready,"in_progress":self.in_progress(),"iniciando":self.opening,
             "headless":true,"connected":false,"conversation_id":self.conversation,"rollout_path":self.transcript,"turn_id":self.turn_id,
             "current_model":self.model,"effort":self.effort,"mode":self.agent,"permission_mode":self.shown_mode(),"models":[],
-            "token_usage":self.token_usage,"cost":self.spent(),"runtime_counter":self.counter,"deliverable":self.deliverable(),"subagents":self.children,
+            "token_usage":self.token_usage,"cost":self.spent(),"usage_windows":self.limits,"runtime_counter":self.counter,"deliverable":self.deliverable(),"subagents":self.children,
             "pending":self.requests.iter().map(|request|json!({"request_id":request.id,"request":request.raw})).collect::<Vec<_>>()})
     }
 
@@ -507,6 +509,12 @@ impl Engine {
                     effects.push(Effect::StateChanged);
                 },
                 Some("opencode_usage") => { self.token_usage = line["usage"].clone(); effects.push(Effect::StateChanged); }
+                // Leitura começada antes da troca de modelo termina depois dela.
+                Some("opencode_limits") if self.model.as_deref().is_some_and(|model|line["model"] != model) => {}
+                Some("opencode_limits") => if self.limits != line["windows"] {
+                    self.limits = line["windows"].clone();
+                    effects.push(Effect::StateChanged);
+                },
                 Some("opencode_behind") => match line["detail"].as_str() {
                     Some(detail) => effects.extend(self.set_problem(BEHIND,Some(detail.to_owned()))),
                     None => effects.extend(self.clear_problem(BEHIND)),
@@ -622,6 +630,8 @@ impl Engine {
 
     fn set_model(&mut self,model:Option<String>,effort:Option<String>,effects:&mut Vec<Effect>) {
         self.policy("session.patch_meta",json!({"model":model,"effort":effort}),effects);
+        // A cota lida era do modelo anterior.
+        if self.model != model { self.limits = Value::Null; }
         (self.model,self.effort) = (model,effort);
     }
 
@@ -932,6 +942,22 @@ mod tests {
         line["session"]["cost"] = json!(1.0);
         feed(&mut engine,line);
         assert_eq!(engine.control_view()["cost"],1.5);
+    }
+
+    #[test]
+    fn the_quota_of_the_model_before_leaves_the_screen_when_the_model_changes() {
+        let mut engine = opened(None);
+        let picked = |id:&str,variant:&str|json!({"sessionID":CONVERSATION,"model":{"providerID":"opencode-go","id":id,"variant":variant}});
+        event(&mut engine,"session.model.selected",picked("qwen","low"));
+        let read = json!({"type":"opencode_limits","model":"opencode-go/qwen","windows":[{"label":"5h","pct":42.0,"reset_ts":1.0}]});
+        assert!(feed(&mut engine,read.clone()).contains(&Effect::StateChanged));
+        assert!(feed(&mut engine,read.clone()).is_empty(),"leitura igual não redesenha");
+        event(&mut engine,"session.model.selected",picked("qwen","high"));
+        assert_eq!(engine.control_view()["usage_windows"],read["windows"],"só o esforço mudou");
+        event(&mut engine,"session.model.selected",picked("other","high"));
+        assert!(engine.control_view()["usage_windows"].is_null());
+        assert!(feed(&mut engine,read).is_empty());
+        assert!(engine.control_view()["usage_windows"].is_null(),"leitura atrasada do modelo anterior");
     }
 
     #[test]

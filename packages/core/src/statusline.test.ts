@@ -209,3 +209,10 @@ it('o custo do servidor vence o da linha e vale sem a barra do Hangar', () => {
   expect(parseStatusLine(null, session)?.costUsd).toBe(2.5);
   expect(parseStatusLine('🤖 Opus5 │ 💵 $1.00', { ...session, cost_usd: null })?.costUsd).toBe(1);
 });
+
+it('as janelas de uso da lista valem sem statusline, e a que não veio fica sem dado', () => {
+  const session = { name: 's', state: 'idle' as const, provider: 'opencode' as const,
+    usage_windows: [{ label: '5h', pct: 42 }, { label: '30d', pct: 120, reset_ts: null }] };
+  const fields = parseStatusLine(null, session);
+  expect([fields?.fiveHourPct, fields?.weeklyPct, fields?.monthlyPct]).toEqual([42, undefined, 100]);
+});

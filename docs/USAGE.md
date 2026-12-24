@@ -821,7 +821,13 @@ começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
 sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
 assinatura). A tela **Custos** soma as conversas que você abriu pelo Hangar, inclusive o que elas gastaram antes, e usa esse
 mesmo valor. Onde o OpenCode não o calcula (login por assinatura), ela estima pelas tarifas, como nos outros agentes. Conversa
-usada só no terminal, fora do Hangar, não entra. A cota ainda não vale para o OpenCode.
+usada só no terminal, fora do Hangar, não entra.
+
+Quem entrou no OpenCode Console pelo OpenCode vê a cota na conversa: com um modelo do **OpenCode Go**, quanto já usou das
+5 horas, da semana e do mês; com outro modelo do Console que tenha limite de gasto, quanto já usou do limite do mês. Ela é
+lida ao abrir a sessão, no fim de cada resposta e ao trocar de modelo. No computador, o anel **Conta** mostra a mais
+cheia, e o cartão que ele abre, todas. Com chave de API (inclusive a do Go) ou login de outro provedor, o OpenCode não
+informa limite e o anel **Conta** fica sem dado; versão antiga do OpenCode também não informa.
 
 A conversa pode sair do OpenCode para outro agente, ou vir de outro agente para ele, como nas outras trocas. No computador, abra o
 seletor de modelos e escolha a aba do agente; no celular, use **Trocar de agente** nas opções da sessão do OpenCode, ou escolha

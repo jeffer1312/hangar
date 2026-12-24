@@ -329,8 +329,7 @@ mod tests {
         fn new() -> Self {
             let (dir,service) = (tempfile::tempdir().unwrap(),Service::default());
             let setup = Setup { conversation:ROOT.into(),cwd:"/w".into(),mirror:dir.path().join("ses_root.jsonl"),create:Value::Null,environment:BTreeMap::new(),start:false };
-            let link = Arc::new(Link { hub:Arc::new(Hub::connected(service.client())),setup,client:Mutex::default(),asked:AtomicBool::new(false),
-                again:AtomicBool::new(false),retry:Notify::new(),window:Mutex::default() });
+            let link = Arc::new(Link::new(Arc::new(Hub::connected(service.client())),setup));
             let (tx,lines) = mpsc::channel(64);
             Self { _dir:dir,service,family:Family { link,lines:tx,client:None,children:BTreeMap::new(),restore:None,wait:None,spent:0.0 },lines }
         }
