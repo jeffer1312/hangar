@@ -31,13 +31,16 @@ fn in_cargo_build_dir(exe: &Path) -> bool {
 /// pasta do processo: a suíte rodada na máquina de uso não pode deixar sessão-fantasma. O teste que troca o
 /// HOME segue nele. Vale em qualquer crate, ao contrário do `cfg!(test)`.
 pub fn own_home() -> Option<PathBuf> {
-    std::env::home_dir().map(|home| own_home_from(home, cargo_test_binary(), account_home().as_deref()))
+    let home = std::env::home_dir()?;
+    // Fora dos testes não se consulta a conta: com usuário de rede, o `passwd` pode bloquear.
+    if !cargo_test_binary() { return Some(home); }
+    Some(own_home_from(home, account_home().as_deref()))
 }
 
 /// Conta que não se descobre conta como a real: na dúvida o teste não grava nela.
-fn own_home_from(home: PathBuf, test: bool, account: Option<&Path>) -> PathBuf {
+fn own_home_from(home: PathBuf, account: Option<&Path>) -> PathBuf {
     let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    if test && account.is_none_or(|account| resolved(account) == resolved(&home)) {
+    if account.is_none_or(|account| resolved(account) == resolved(&home)) {
         std::env::temp_dir().join(format!("hangar-unit-{}", std::process::id()))
     } else {
         home
@@ -182,11 +185,10 @@ mod tests {
     fn a_test_binary_never_owns_the_home_of_the_machine_account() {
         let (real, swapped) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (real, swapped) = (real.path(), swapped.path());
-        let own = |home: &Path, test, account| own_home_from(home.to_owned(), test, account);
-        assert_ne!(own(real, true, Some(real)), real, "o HOME da máquina");
-        assert_ne!(own(real, true, None), real, "conta desconhecida: não arrisca");
-        assert_eq!(own(swapped, true, Some(real)), swapped, "o teste que troca o HOME segue nele");
-        assert_eq!(own(real, false, Some(real)), real, "fora dos testes, a casa de sempre");
+        let own = |home: &Path, account| own_home_from(home.to_owned(), account);
+        assert_ne!(own(real, Some(real)), real, "o HOME da máquina");
+        assert_ne!(own(real, None), real, "conta desconhecida: não arrisca");
+        assert_eq!(own(swapped, Some(real)), swapped, "o teste que troca o HOME segue nele");
         assert_ne!(own_home(), account_home(), "este binário");
     }
 
