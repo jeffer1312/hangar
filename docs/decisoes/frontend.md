@@ -38,6 +38,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   dela (abrir link, copiar); no celular, numa WebView anônima que não navega, sem token e sem canal com o app. Onde não há
   motor (macOS) ela é a imagem que o servidor tira, e a tela diz. Votar pede as duas páginas à vista. No celular dá para
   votar, revelar, votar de novo e ver o ranking. [Motivo](#duelo-de-layout-a-página-é-código-de-agente-23122026).
+- **No pedido livre, o celular também começa.** A escolha dos agentes é a mesma nos dois, com a última já pronta; a resposta
+  em texto passa pelo desenho de texto da conversa e a em página, pelas travas do duelo. Escolher revela os nomes na hora.
+  [Motivo](#pedido-livre-começa-também-pelo-celular-23122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
   resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
   numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
@@ -421,6 +424,12 @@ página viraria ação do app.
 - **Começar só no desktop**, como nas comparações: escolher quatro agentes com conta, modelo e esforço não cabe bem no celular, e
   é o passo que gasta. O celular fica com o que se faz de qualquer lugar: acompanhar, votar e ver o resultado.
 - **A animação da novidade desenha as peças da votação e do resultado** com duas páginas de exemplo de cores próprias.
+
+## Pedido livre começa também pelo celular (23/12/2026)
+
+O duelo só começa no desktop porque pede quatro agentes montados do zero. O pedido livre nasce de uma frase, muitas vezes falada,
+e quem está com o celular na mão é quem mais a usa: os agentes da última vez já vêm escolhidos, e trocar um é uma folha.
+A escolha revela na hora, sem botão separado, porque é uma só: não há voto seguinte que o nome pudesse mudar.
 
 ## Mock de tela nativa é a folha da galeria (19/12/2026)
 

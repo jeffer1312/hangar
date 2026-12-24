@@ -1,14 +1,17 @@
 //! O começo de um duelo: os quatro agentes, os pedidos e a mesma reserva da rodada de testes.
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::{asks, suite_in};
+use super::asks::{self, Ask};
+use super::suite_in;
 use crate::cli::pick_competitors;
 use crate::driver::{self, BenchEnv};
 use crate::estimate::Estimate;
 use crate::newrun;
+use crate::record::Kind;
 use crate::service::{Service, ServiceError, check_request_id};
 use crate::start::{NewRun, Selection};
 
@@ -36,31 +39,46 @@ impl Service {
         // Numa tarefa solta, pelo mesmo motivo do `start`.
         let me = self.clone();
         let request_id = request.request_id.clone();
-        tokio::spawn(async move { me.reserve(request_id, true, move |me| select(&me.root, &request)).await })
+        tokio::spawn(async move { me.reserve(request_id, Some(Kind::Duel), move |me| select(&me.root, &request)).await })
             .await
             .map_err(|error| ServiceError::Io(error.to_string()))?
     }
 }
 
-fn select(root: &Path, request: &DuelRequest) -> Result<(NewRun, Selection, Estimate), ServiceError> {
-    check_request_id(&request.request_id)?;
-    let ids = &request.competitors;
-    if ids.len() != SIDES || ids.iter().enumerate().any(|(at, id)| ids[..at].contains(id)) {
-        return Err(ServiceError::Invalid(format!("escolha {SIDES} agentes diferentes")));
-    }
+/// O que a reserva precisa de uma rodada.
+pub(super) type Planned = (NewRun, Selection, Estimate);
+
+fn select(root: &Path, request: &DuelRequest) -> Result<Planned, ServiceError> {
+    check_agents(&request.request_id, &request.competitors, SIDES..=SIDES)?;
     let asks = asks::chosen(&request.asks, request.own.as_deref()).map_err(ServiceError::Invalid)?;
+    plan(root, &request.competitors, asks)
+}
+
+/// O `request_id` e a quantidade de agentes, todos diferentes.
+pub(super) fn check_agents(request_id: &str, ids: &[String], sides: RangeInclusive<usize>) -> Result<(), ServiceError> {
+    check_request_id(request_id)?;
+    if !sides.contains(&ids.len()) || ids.iter().enumerate().any(|(at, id)| ids[..at].contains(id)) {
+        let (least, most) = (sides.start(), sides.end());
+        let wanted = if least == most { least.to_string() } else { format!("de {least} a {most}") };
+        return Err(ServiceError::Invalid(format!("escolha {wanted} agentes diferentes")));
+    }
+    Ok(())
+}
+
+/// A rodada sem suíte: uma execução de cada pedido por agente, todos ao mesmo tempo.
+pub(super) fn plan(root: &Path, ids: &[String], asks: Vec<Ask>) -> Result<Planned, ServiceError> {
     let competitors = pick_competitors(&newrun::competitors_file(root, None), ids).map_err(ServiceError::Invalid)?;
-    // O mesmo ambiente para os quatro: um lado com as regras do dono e outro sem não seria a mesma disputa.
+    // O mesmo ambiente para todos: um lado com as regras do dono e outro sem não seria a mesma disputa.
     let clean = competitors.iter().all(|competitor| driver::env_unsupported(BenchEnv::Clean, competitor).is_none());
     let run = NewRun {
         suite: PathBuf::new(),
-        cases: request.asks.clone(),
+        cases: asks.iter().map(|ask| ask.id.clone()).collect(),
         category: None,
-        competitors: ids.clone(),
+        competitors: ids.to_vec(),
         competitors_file: None,
         env: if clean { BenchEnv::Clean } else { BenchEnv::User },
         repos: Vec::new(),
-        parallel: SIDES,
+        parallel: ids.len(),
         repeat: 1,
         max_usd: None,
         allow_unestimated: true,
@@ -69,12 +87,12 @@ fn select(root: &Path, request: &DuelRequest) -> Result<(NewRun, Selection, Esti
     };
     let cases = asks.iter().map(asks::case_of).collect();
     // A pasta da suíte é a da rodada, que ainda não tem id.
-    let selection = Selection { suite: suite_in(PathBuf::new()), cases, competitors, repos: Vec::new(), duel: Some(asks) };
+    let selection = Selection { suite: suite_in(PathBuf::new()), cases, competitors, repos: Vec::new(), duel: Some(asks), files: Vec::new() };
     Ok((run, selection, Estimate { lines: Vec::new(), total_usd: 0.0, unestimated: 0, repeat: 1 }))
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeSet;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -82,20 +100,20 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::duel::{KIND, page::PAGE_FILE};
+    use crate::duel::page::PAGE_FILE;
     use crate::runner::tests::{FAST, FakeDriver};
     use crate::service::{Feed, Finished, Phase, StartRequest};
     use crate::view;
 
     const LIMIT: Duration = Duration::from_secs(60);
 
-    struct Bed {
-        dir: tempfile::TempDir,
-        driver: Arc<FakeDriver>,
+    pub(in crate::duel) struct Bed {
+        pub dir: tempfile::TempDir,
+        pub driver: Arc<FakeDriver>,
     }
 
     /// Os agentes `a` a `d`, com o modelo que diz o que a sessão falsa de cada um faz.
-    fn bed(models: [&str; 4]) -> Bed {
+    pub(in crate::duel) fn bed(models: [&str; 4]) -> Bed {
         let dir = tempfile::tempdir().unwrap();
         let text: String = ["a", "b", "c", "d"]
             .iter()
@@ -118,18 +136,18 @@ mod tests {
     }
 
     impl Bed {
-        fn root(&self) -> PathBuf {
+        pub(in crate::duel) fn root(&self) -> PathBuf {
             self.dir.path().join("bench")
         }
 
-        fn service(&self) -> Arc<Service> {
+        pub(in crate::duel) fn service(&self) -> Arc<Service> {
             let path = self.dir.path();
             let service = Service::build(self.root(), Some(path.join("work")), FAST, false, Some(path.join("pricing")), Duration::from_millis(20));
             service.bind(self.driver.clone());
             Arc::new(service)
         }
 
-        fn record(&self, run_id: &str, exec: &str) -> Option<Value> {
+        pub(in crate::duel) fn record(&self, run_id: &str, exec: &str) -> Option<Value> {
             let text = std::fs::read_to_string(view::run_dir(&self.root(), run_id).join("exec").join(exec).join("record.json")).ok()?;
             Some(serde_json::from_str(&text).unwrap())
         }
@@ -139,12 +157,12 @@ mod tests {
         }
 
         /// Quantas vezes a sessão do agente abriu.
-        fn opens(&self, competitor: &str) -> usize {
+        pub(in crate::duel) fn opens(&self, competitor: &str) -> usize {
             let end = format!("-{competitor}");
             self.driver.opened.lock().unwrap().iter().filter(|body| body["name"].as_str().is_some_and(|name| name.ends_with(&end))).count()
         }
 
-        fn no_copies(&self, run_id: &str) -> bool {
+        pub(in crate::duel) fn no_copies(&self, run_id: &str) -> bool {
             !self.dir.path().join("work").join(run_id).exists()
         }
 
@@ -159,7 +177,7 @@ mod tests {
         }
     }
 
-    async fn finished(service: &Service, run_id: &str, phase: Phase) -> Finished {
+    pub(in crate::duel) async fn finished(service: &Service, run_id: &str, phase: Phase) -> Finished {
         let mut feed = service.subscribe();
         let wanted = |feed: &Feed| feed.finished.as_ref().is_some_and(|end| end.run_id == run_id && end.state == phase);
         let feed = tokio::time::timeout(LIMIT, feed.wait_for(wanted)).await.expect("o duelo terminou").unwrap();
@@ -174,7 +192,7 @@ mod tests {
         let service = bed.service();
         let run_id = service.start_duel(request("r", &["duel-sales", asks::OWN])).await.unwrap();
         let end = finished(&service, &run_id, Phase::Done).await;
-        assert_eq!((end.kind, end.headline, end.error), (Some(KIND), None, None));
+        assert_eq!((end.kind, end.headline, end.error), (Some(Kind::Duel), None, None));
 
         for ask in ["duel-sales", asks::OWN] {
             let found: Vec<(Value, Value, bool)> = ["a", "b", "c", "d"]
@@ -210,7 +228,7 @@ mod tests {
         let service = bed.service();
         let (run_id, feed) = bed.three_done(&service).await;
         for (place, summary) in [("overview", &service.overview()["active"]), ("evento", &feed.event["active"]), ("rodada", &service.run(&run_id).unwrap()["summary"])] {
-            assert_eq!((&summary["kind"], &summary["done"], &summary["total"], &summary["failed"]), (&json!(KIND), &json!(3), &json!(4), &json!(0)), "{place}: {summary}");
+            assert_eq!((&summary["kind"], &summary["done"], &summary["total"], &summary["failed"]), (&json!(Kind::Duel), &json!(3), &json!(4), &json!(0)), "{place}: {summary}");
             let running = &summary["running"][0];
             assert_eq!((&running["session"], &running["since_ts"], &summary["cost_usd"], &summary["verdict"]), (&Value::Null, &Value::Null, &Value::Null, &Value::Null), "{place}: {summary}");
             assert!(!summary.to_string().contains("bench-"), "{place}: nenhum nome de sessão: {summary}");

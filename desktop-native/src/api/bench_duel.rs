@@ -3,7 +3,7 @@
 use super::bench::{RunState, count, lenient, list, truthy};
 use super::{Api, Failure, SendBy, failed_response};
 use reqwest::{Method, header};
-use serde::de::Deserializer;
+use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -179,12 +179,12 @@ pub struct DuelMark {
     #[serde(deserialize_with = "lenient")] pub revision: u64,
 }
 
-/// Uma recusa da votação, com a votação de agora quando o servidor a manda junto.
+/// Uma recusa da votação, com a votação de agora quando o servidor a manda junto; no pedido livre, com o pedido.
 #[derive(Clone, Debug)]
-pub struct Refusal { pub failure: Failure, pub duel: Option<Duel> }
+pub struct Refusal<T = Duel> { pub failure: Failure, pub duel: Option<T> }
 
-impl Refusal {
-    fn read(failure: Failure, body: Option<&Value>) -> Self {
+impl<T: DeserializeOwned> Refusal<T> {
+    pub(super) fn read(failure: Failure, body: Option<&Value>) -> Self {
         let duel = body.and_then(|b| b.get("detail")?.get("params")?.get("duel")).filter(|d| d.is_object())
             .and_then(|d| serde_json::from_value(d.clone()).ok());
         Self { failure, duel }
@@ -194,10 +194,15 @@ impl Refusal {
 impl Api {
     /// Voto, desfazer, revelar e votar de novo: o `path` é o que vem depois de `bench/duels`.
     pub async fn duel_send(&self, method: Method, path: &[&str], body: Option<Value>, seconds: u64) -> Result<Duel, Box<Refusal>> {
-        let refused = |failure| Box::new(Refusal { failure, duel: None });
         let whole: Vec<&str> = ["bench", "duels"].iter().chain(path).copied().collect();
+        self.ballot_send(method, &whole, body, seconds).await
+    }
+
+    /// Uma gravação que responde com a cédula inteira; a recusa pode trazer a de agora.
+    pub(super) async fn ballot_send<T: DeserializeOwned>(&self, method: Method, path: &[&str], body: Option<Value>, seconds: u64) -> Result<T, Box<Refusal<T>>> {
+        let refused = |failure| Box::new(Refusal { failure, duel: None });
         let label = method.as_str().to_owned();
-        let target = self.server_target(&method, &whole, &[]).await;
+        let target = self.server_target(&method, path, &[]).await;
         let mut request = self.client.request(method, target).header(header::ACCEPT, "application/json");
         if let Some(body) = body { request = request.json(&body); }
         let response = request.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| refused(Failure::lost(&label, &e, true)))?;
@@ -227,7 +232,7 @@ impl Api {
 mod tests {
     use super::{Choice, Duel, DuelSummary, Ranking, Refusal, Stage};
     use crate::api::Failure;
-    use crate::api::bench::{Draft, Event, Overview};
+    use crate::api::bench::{Draft, Event, Kind, Overview};
     use serde_json::json;
 
     #[test]
@@ -257,7 +262,7 @@ mod tests {
         let draft: Draft = serde_json::from_value(json!({"revision": 2, "request_id": "r", "duel_request_id": "d", "new_duel": {"competitors": ["a"], "asks": ["duel-own"], "own": "agenda"}})).unwrap();
         assert_eq!((draft.duel_request_id.as_str(), draft.new_duel.unwrap().own.as_str()), ("d", "agenda"));
         let event: Event = serde_json::from_value(json!({"active": {"run_id": "r1", "kind": "duel"}, "duel": {"run_id": "r1", "revision": 9}})).unwrap();
-        assert!(event.active.unwrap().is_duel());
+        assert_eq!(event.active.unwrap().kind, Kind::Duel);
         assert_eq!(event.duel.map(|mark| mark.revision), Some(9));
     }
 
@@ -272,7 +277,7 @@ mod tests {
     #[test]
     fn a_refused_vote_brings_the_ballot_of_now() {
         let body = json!({"detail": {"code": "bench_duel_vote_conflict", "params": {"duel": {"run_id": "r1", "stage": "voting", "revision": 8}}}});
-        assert_eq!(Refusal::read(Failure::local("x"), Some(&body)).duel.map(|d| d.revision), Some(8));
-        assert!(Refusal::read(Failure::local("x"), Some(&json!({"detail": "texto"}))).duel.is_none());
+        assert_eq!(Refusal::<Duel>::read(Failure::local("x"), Some(&body)).duel.map(|d| d.revision), Some(8));
+        assert!(Refusal::<Duel>::read(Failure::local("x"), Some(&json!({"detail": "texto"}))).duel.is_none());
     }
 }

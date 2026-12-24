@@ -2,7 +2,7 @@
 titulo: Duelo de layout: qual agente faz a página de que você mais gosta
 tipo: novo
 onde: todos
-experimente: No computador, abra Configurações › Bancada de agentes › Duelo de layout, escolha quatro agentes e um pedido e comece; quando as páginas ficarem prontas, vote dali ou do celular.
+experimente: No computador, abra Configurações › Bancada de agentes › Duelo › Lista pronta, escolha quatro agentes e um pedido e comece; quando as páginas ficarem prontas, vote dali ou do celular.
 ancora: bench-duel
 requer: bancada
 animacao: duelo-de-layout

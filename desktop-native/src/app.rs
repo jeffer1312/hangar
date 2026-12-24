@@ -833,6 +833,14 @@ enum Reply {
 
 pub struct Picked { name: String, bytes: Vec<u8> }
 
+/// Os bytes de um arquivo escolhido, ou por que ele não vai; o tamanho é conferido antes de ler.
+fn read_file(path: &std::path::Path, name: &str) -> Result<Vec<u8>, String> {
+    let failed = || tr("attach_read_failed").replace("{name}", name);
+    let size = std::fs::metadata(path).ok().filter(|file| file.is_file()).map(|file| file.len()).ok_or_else(failed)?;
+    if size > api::MAX_BYTES { return Err(tr("attach_too_big_named").replace("{name}", name)); }
+    std::fs::read(path).map_err(|_| failed())
+}
+
 type NewChatSnapshot = (u64, String, Vec<u64>);
 
 #[derive(Clone)]
@@ -5936,7 +5944,7 @@ impl Hangar {
         if self.assistant_composing() { Some(assistant::assistant_key()) } else { self.composer_key() }
     }
 
-    // Leitura do disco fora da janela; tamanho conferido antes de ler.
+    // Leitura do disco fora da janela.
     fn read_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(key) = self.attach_key() else { return; };
         if paths.is_empty() || self.uploading.contains_key(&key) { return; }
@@ -5946,10 +5954,7 @@ impl Hangar {
         self.runtime.spawn(async move {
             let files = tokio::task::spawn_blocking(move || paths.into_iter().map(|path| {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "arquivo".into());
-                let meta = std::fs::metadata(&path).map_err(|_| tr("attach_read_failed").replace("{name}", &name))?;
-                if !meta.is_file() { return Err(tr("attach_read_failed").replace("{name}", &name)); }
-                if meta.len() > api::MAX_BYTES { return Err(tr("attach_too_big_named").replace("{name}", &name)); }
-                std::fs::read(&path).map(|bytes| Picked { name: name.clone(), bytes }).map_err(|_| tr("attach_read_failed").replace("{name}", &name))
+                read_file(&path, &name).map(|bytes| Picked { name, bytes })
             }).collect()).await.unwrap_or_default();
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Files(key, owner, generation, files) }).await;
         });
@@ -12483,6 +12488,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::WHATSAPP_NUMBERS { self.open_settings(settings::Page::WhatsApp, window, cx); }
         if note.anchor == crate::tour::anchors::BENCH { self.open_settings(settings::Page::Bench, window, cx); }
         if note.anchor == crate::tour::anchors::BENCH_DUEL { self.show_bench_duel(window, cx); }
+        if note.anchor == crate::tour::anchors::BENCH_REQUEST { self.show_bench_request(window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::SLACK_APP || note.anchor == crate::tour::anchors::GOOGLE_APP {
             self.open_settings(settings::Page::Integrations, window, cx);
@@ -13122,7 +13128,7 @@ impl Render for Hangar {
                 this.apply_appearance(next, true, cx);
                 this.recents_sessions_changed(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| match this.assistant_dictation_field() {
+            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| match this.assistant_dictation_field().or_else(|| this.bench_ask_field()) {
                 Some(field) => this.toggle_field_dictation(field, window, cx),
                 None => this.toggle_dictation(window, cx),
             }))

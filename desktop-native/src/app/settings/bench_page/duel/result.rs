@@ -6,7 +6,8 @@ use super::vote::failed_notice;
 const THUMB: f32 = 236.;
 
 /// Por que uma página não saiu, em palavras; motivo que este app não conhece sai como veio.
-const REASONS: [(&str, &str); 9] = [
+const REASONS: [(&str, &str); 10] = [
+    ("answer_missing", "bench_duel_reason_answer"),
     ("page_missing", "bench_duel_reason_missing"),
     ("page_not_file", "bench_duel_reason_not_file"),
     ("page_too_large", "bench_duel_reason_too_large"),
@@ -18,7 +19,7 @@ const REASONS: [(&str, &str); 9] = [
     ("invalid", "bench_duel_reason_invalid"),
 ];
 
-fn reason(code: &str) -> String {
+pub(super) fn reason(code: &str) -> String {
     match REASONS.iter().find(|(known, _)| *known == code) {
         Some((_, key)) => tr(key),
         None if code.trim().is_empty() => tr("bench_duel_reason_invalid"),
@@ -95,7 +96,7 @@ impl Hangar {
         let pages: Vec<String> = duel.asks.iter().find(|ask| !ask.pages.is_empty()).map(|ask| ask.pages.clone()).unwrap_or_default();
         let thumbs: Vec<Div> = pages.iter().zip(["A", "B", "C", "D"]).map(|(page, letter)| self.duel_thumb(Some(page), letter.to_owned(), 220., cx)).collect();
         let ui = &self.settings_ui.bench.duel;
-        let busy = ui.action.loading;
+        let busy = ui.ballot.action.loading;
         let error = ui.action_error();
         let voted = duel.last_vote.is_some();
         let (title, sub) = if voted { ("bench_duel_votes_in", "bench_duel_votes_in_sub") } else { ("bench_duel_nothing", "bench_duel_no_matches") };
@@ -122,7 +123,7 @@ impl Hangar {
             motion::rise_in(self.duel_row(&duel, result, &agents, cx), t)
         }).collect();
         let ui = &self.settings_ui.bench.duel;
-        let busy = ui.action.loading;
+        let busy = ui.ballot.action.loading;
         let error = ui.action_error();
         let revision = duel.revision;
         let again = (!duel.matches.is_empty()).then(|| Button::new("bench-duel-again").outline().label(tr("bench_duel_vote_again")).disabled(busy)

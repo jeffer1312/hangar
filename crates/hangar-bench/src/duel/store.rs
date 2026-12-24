@@ -4,13 +4,14 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use hangar_costs::pricing::Pricing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::asks::Ask;
 use super::ballot::{self, Ballot, Choice, Refusal, Tally};
-use super::page::{self, PAGE_FILE};
-use crate::record::{self, now_ts};
+use super::page::{self, PAGE_FILE, REPLY_FILE};
+use crate::record::{self, Kind, now_ts};
 use crate::report::{self, ExecCost};
 use crate::service::{self, LostCost, Phase, Service, ServiceError, locked};
 use crate::suite::FORMAT;
@@ -18,10 +19,11 @@ use crate::view::{self, Loaded};
 
 const FILE: &str = "duel.json";
 /// A etapa da rodada que ainda não terminou.
-const CREATING: &str = "creating";
+pub(super) const CREATING: &str = "creating";
 /// Os motivos que a tela conhece; qualquer outro sai como `invalid`.
-const REASONS: [&str; 8] = ["page_missing", "page_not_file", "page_too_large", "page_not_html", "session_not_closed", "account_limit", "agent_error", "setup_error"];
-const INVALID: &str = "invalid";
+const REASONS: [&str; 9] =
+    ["page_missing", "page_not_file", "page_too_large", "page_not_html", "answer_missing", "session_not_closed", "account_limit", "agent_error", "setup_error"];
+pub(super) const INVALID: &str = "invalid";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Votes {
@@ -31,6 +33,12 @@ pub(crate) struct Votes {
     pub revision: u64,
     /// A última é a de agora; as outras são as de antes de cada "Votar de novo".
     pub ballots: Vec<Ballot>,
+}
+
+impl Votes {
+    pub(super) const fn new(ballots: Vec<Ballot>) -> Self {
+        Self { format: FORMAT, revision: 0, ballots }
+    }
 }
 
 /// `Ok(None)`: ninguém abriu a votação ainda.
@@ -70,20 +78,20 @@ fn sides(root: &Path, loaded: &Loaded) -> Vec<Side> {
         .collect()
 }
 
-fn failure(root: &Path, loaded: &Loaded, exec_id: &str) -> Option<&'static str> {
+pub(super) fn failure(root: &Path, loaded: &Loaded, exec_id: &str) -> Option<&'static str> {
     let Some(record) = loaded.records.get(exec_id) else { return Some(INVALID) };
-    if record.artifact.as_deref() == Some(PAGE_FILE) {
-        return (!exec_dir(root, &loaded.summary.run_id, exec_id).join(PAGE_FILE).is_file()).then_some(INVALID);
+    if let Some(file) = record.artifact.as_deref().filter(|file| [PAGE_FILE, REPLY_FILE].contains(file)) {
+        return (!exec_dir(root, &loaded.summary.run_id, exec_id).join(file).is_file()).then_some(INVALID);
     }
     let reason = if record.status == "page_error" { record.invalid_reason.as_deref() } else { Some(record.status.as_str()) };
     Some(REASONS.into_iter().find(|known| reason == Some(*known)).unwrap_or(INVALID))
 }
 
-fn exec_dir(root: &Path, run_id: &str, exec_id: &str) -> PathBuf {
+pub(super) fn exec_dir(root: &Path, run_id: &str, exec_id: &str) -> PathBuf {
     view::run_dir(root, run_id).join("exec").join(exec_id)
 }
 
-fn asks_of(run: &Value) -> Result<Vec<Ask>, ServiceError> {
+pub(super) fn asks_of(run: &Value) -> Result<Vec<Ask>, ServiceError> {
     Vec::<Ask>::deserialize(&run["duel"]["asks"]).map_err(|error| ServiceError::Io(format!("os pedidos do duelo não se leem no run.json: {error}")))
 }
 
@@ -123,25 +131,64 @@ pub(crate) fn brief(root: &Path, loaded: &Loaded) -> Value {
     })
 }
 
+/// O gasto conhecido das execuções e se falta o preço de alguma parte dele.
+pub(super) fn spent(loaded: &Loaded, pricing: &Pricing, mine: impl Fn(&str) -> bool) -> (Option<f64>, bool) {
+    let costs: Vec<ExecCost> = loaded.records.iter().filter(|(id, _)| mine(id)).map(|(_, record)| report::exec_cost(record, pricing)).collect();
+    let extra: Vec<&LostCost> = loaded.lost.iter().filter(|lost| mine(&lost.exec_id)).collect();
+    let known: Vec<f64> = costs.iter().filter_map(|cost| cost.usd).chain(extra.iter().filter_map(|lost| lost.usd)).collect();
+    let partial = costs.iter().any(ExecCost::unpriced) || extra.iter().any(|lost| lost.unpriced());
+    ((!known.is_empty()).then(|| known.iter().sum()), partial)
+}
+
+/// O agente como a revelação o mostra.
+pub(super) fn unveiled(competitor: &Value) -> Value {
+    json!({
+        "id": competitor["id"], "name": competitor["name"], "harness": competitor["harness"], "engine": competitor["engine"],
+        "model": competitor["model"], "effort": competitor["effort"],
+    })
+}
+
+/// Abre outra cédula sobre a que já foi revelada; a de antes fica guardada. `revision` é a que a tela viu: o segundo
+/// toque não abre outra.
+pub(super) fn restart(votes: &mut Votes, draw: &dyn Fn() -> Ballot, revision: u64) -> Result<bool, Refusal> {
+    if votes.revision != revision {
+        return Err(Refusal::Stale);
+    }
+    if votes.ballots.last().is_some_and(|ballot| ballot.revealed_ts.is_none()) {
+        return Err(Refusal::NotRevealed);
+    }
+    votes.ballots.push(draw());
+    Ok(true)
+}
+
 impl Service {
-    fn load_duel(&self, run_id: &str) -> Result<Loaded, ServiceError> {
+    /// O tipo da rodada, sem ler os registros dela; a de testes não tem votação.
+    pub(super) fn kind_of(&self, run_id: &str) -> Result<Kind, ServiceError> {
+        if !view::safe_id(run_id) {
+            return Err(ServiceError::NotFound);
+        }
+        view::read_run(&self.root, run_id).ok().and_then(|run| record::kind_of(&run)).ok_or(ServiceError::NotFound)
+    }
+
+    /// A rodada, quando é do tipo pedido.
+    pub(super) fn load_kind(&self, run_id: &str, kind: Kind) -> Result<Loaded, ServiceError> {
         if !view::safe_id(run_id) {
             return Err(ServiceError::NotFound);
         }
         let saved = service::read_state(&self.root, run_id);
         let loaded = view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &self.pricing()).map_err(|_| ServiceError::NotFound)?;
-        if record::is_duel(&loaded.run) { Ok(loaded) } else { Err(ServiceError::NotFound) }
+        if loaded.summary.kind == Some(kind) { Ok(loaded) } else { Err(ServiceError::NotFound) }
     }
 
-    /// O duelo que já criou as páginas.
-    fn voting_duel(&self, run_id: &str) -> Result<Loaded, ServiceError> {
-        let loaded = self.load_duel(run_id)?;
+    /// A do tipo pedido, só depois de tudo pronto.
+    pub(super) fn load_done(&self, run_id: &str, kind: Kind) -> Result<Loaded, ServiceError> {
+        let loaded = self.load_kind(run_id, kind)?;
         if loaded.summary.state == Phase::Done { Ok(loaded) } else { Err(ServiceError::Duel { refusal: Refusal::NotReady, duel: Value::Null }) }
     }
 
     /// `GET duels/{run_id}`. A primeira leitura depois do fim da rodada sorteia a cédula.
     pub(crate) fn duel(&self, run_id: &str) -> Result<Value, ServiceError> {
-        let loaded = self.load_duel(run_id)?;
+        let loaded = self.load_kind(run_id, Kind::Duel)?;
         if loaded.summary.state != Phase::Done {
             return Ok(json!({
                 "run_id": run_id, "phase": loaded.summary.state, "stage": CREATING, "revision": 0, "again": false, "voted": 0, "total": 0, "last_vote": null,
@@ -165,43 +212,41 @@ impl Service {
 
     /// Muda a cédula de agora.
     fn on_ballot(&self, run_id: &str, edit: impl FnOnce(&mut Ballot) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
-        self.change(&self.voting_duel(run_id)?, |votes, _| votes.ballots.last_mut().map_or(Err(Refusal::Unknown), edit))
+        self.change(&self.load_done(run_id, Kind::Duel)?, |votes, _| votes.ballots.last_mut().map_or(Err(Refusal::Unknown), edit))
     }
 
-    /// Outra cédula, com ids, ordem e lados novos; a de antes fica guardada. `revision` é a que a tela viu: o segundo
-    /// toque não abre outra.
+    /// Outra cédula, com ids, ordem e lados novos.
     pub(crate) fn duel_restart(&self, run_id: &str, revision: u64) -> Result<Value, ServiceError> {
-        self.change(&self.voting_duel(run_id)?, |votes, draw| {
-            if votes.revision != revision {
-                return Err(Refusal::Stale);
-            }
-            if votes.ballots.last().is_some_and(|ballot| ballot.revealed_ts.is_none()) {
-                return Err(Refusal::NotRevealed);
-            }
-            votes.ballots.push(draw());
-            Ok(true)
-        })
+        self.change(&self.load_done(run_id, Kind::Duel)?, |votes, draw| restart(votes, draw, revision))
+    }
+
+    fn change(&self, loaded: &Loaded, change: impl FnOnce(&mut Votes, &dyn Fn() -> Ballot) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
+        let (asks, sides) = (asks_of(&loaded.run)?, sides(&self.root, loaded));
+        self.revise(&loaded.summary.run_id, &|| new_ballot(&asks, &sides), change, |votes| Ok(self.duel_body(loaded, &asks, &sides, votes)))
     }
 
     /// Relê, muda e grava sob a trava: dois aparelhos votando no mesmo duelo deixam um voto só. `change` recebe a votação,
-    /// já com cédula, e como sortear outra, e diz se mudou; o que recusa não muda nada.
-    fn change(&self, loaded: &Loaded, change: impl FnOnce(&mut Votes, &dyn Fn() -> Ballot) -> Result<bool, Refusal>) -> Result<Value, ServiceError> {
-        let run_id = &loaded.summary.run_id;
-        let (asks, sides) = (asks_of(&loaded.run)?, sides(&self.root, loaded));
-        let draw = || new_ballot(&asks, &sides);
+    /// já com cédula, e como sortear outra, e diz se mudou; o que recusa não muda nada. `body` é a resposta.
+    pub(super) fn revise(
+        &self,
+        run_id: &str,
+        draw: &dyn Fn() -> Ballot,
+        change: impl FnOnce(&mut Votes, &dyn Fn() -> Ballot) -> Result<bool, Refusal>,
+        body: impl FnOnce(&Votes) -> Result<Value, ServiceError>,
+    ) -> Result<Value, ServiceError> {
         let _guard = locked(&self.votes);
-        let mut votes = load(&self.root, run_id).map_err(ServiceError::Io)?.unwrap_or_else(|| Votes { format: FORMAT, revision: 0, ballots: Vec::new() });
+        let mut votes = load(&self.root, run_id).map_err(ServiceError::Io)?.unwrap_or_else(|| Votes::new(Vec::new()));
         let drawn = votes.ballots.is_empty();
         if drawn {
             votes.ballots.push(draw());
         }
-        let changed = change(&mut votes, &draw);
+        let changed = change(&mut votes, draw);
         if drawn || changed == Ok(true) {
             votes.revision += 1;
             save(&self.root, run_id, &votes).map_err(ServiceError::Io)?;
             self.note_duel(run_id, votes.revision);
         }
-        let duel = self.duel_body(loaded, &asks, &sides, &votes);
+        let duel = body(&votes)?;
         match changed {
             Ok(_) => Ok(duel),
             Err(refusal) => Err(ServiceError::Duel { refusal, duel }),
@@ -249,9 +294,7 @@ impl Service {
                 }
             }
             let records: Vec<&report::Exec> = mine.iter().filter_map(|side| loaded.records.get(&side.exec_id)).collect();
-            let costs: Vec<ExecCost> = records.iter().map(|record| report::exec_cost(record, &pricing)).collect();
-            let extra: Vec<&LostCost> = loaded.lost.iter().filter(|lost| is_mine(&lost.exec_id)).collect();
-            let known: Vec<f64> = costs.iter().filter_map(|cost| cost.usd).chain(extra.iter().filter_map(|lost| lost.usd)).collect();
+            let (usd, usd_partial) = spent(loaded, &pricing, is_mine);
             let (mut pages, mut failed) = (Vec::new(), Vec::new());
             for side in &mine {
                 match ballot.pages.iter().find(|page| page.exec_id == side.exec_id) {
@@ -262,14 +305,10 @@ impl Service {
             rows.push((
                 tally.half_points(),
                 json!({
-                    "competitor": {
-                        "id": id, "name": competitor["name"], "harness": competitor["harness"], "engine": competitor["engine"],
-                        "model": competitor["model"], "effort": competitor["effort"],
-                    },
+                    "competitor": unveiled(competitor),
                     "wins": tally.wins, "ties": tally.ties, "losses": tally.losses, "points": f64::from(tally.half_points()) / 2.0,
                     "agent_s": records.iter().filter_map(|record| record.agent_s).sum::<u64>(),
-                    "usd": (!known.is_empty()).then(|| known.iter().sum::<f64>()),
-                    "usd_partial": costs.iter().any(ExecCost::unpriced) || extra.iter().any(|lost| lost.unpriced()),
+                    "usd": usd, "usd_partial": usd_partial,
                     "thumb": pages.first().map(|page| page["page"].clone()), "pages": pages, "failed": failed,
                 }),
             ));
@@ -286,23 +325,29 @@ impl Service {
 
     /// A pasta com a página `page_id` da cédula de agora.
     pub(crate) fn duel_page_dir(&self, run_id: &str, page_id: &str) -> Result<PathBuf, ServiceError> {
-        if !view::safe_id(run_id) || !view::read_run(&self.root, run_id).is_ok_and(|run| record::is_duel(&run)) {
-            return Err(ServiceError::NotFound);
+        // No pedido livre a tela já mostra as letras: a página que fica pronta primeiro espera as outras, não sumiu.
+        if self.kind_of(run_id)? == Kind::Request && service::read_state(&self.root, run_id).is_some_and(|saved| saved.state != Phase::Done) {
+            return Err(ServiceError::Duel { refusal: Refusal::NotReady, duel: Value::Null });
         }
         let votes = load(&self.root, run_id).map_err(ServiceError::Io)?;
         let exec_id = votes.as_ref().and_then(|votes| votes.ballots.last()).and_then(|ballot| ballot.exec_of(page_id));
         exec_id.map(|exec_id| exec_dir(&self.root, run_id, exec_id)).ok_or_else(|| ServiceError::Missing("página desconhecida nesta votação".to_owned()))
     }
 
-    /// O HTML como a votação o abre.
-    pub(crate) fn duel_html(&self, run_id: &str, page_id: &str) -> Result<String, ServiceError> {
-        html_in(&self.duel_page_dir(run_id, page_id)?)
+    /// O HTML como a votação o abre; `raw`: como o agente o escreveu, para baixar.
+    pub(crate) fn duel_html(&self, run_id: &str, page_id: &str, raw: bool) -> Result<String, ServiceError> {
+        let dir = self.duel_page_dir(run_id, page_id)?;
+        if raw { written_in(&dir) } else { html_in(&dir) }
     }
 }
 
 pub(crate) fn html_in(dir: &Path) -> Result<String, ServiceError> {
+    written_in(dir).map(|html| page::served(&html))
+}
+
+fn written_in(dir: &Path) -> Result<String, ServiceError> {
     match std::fs::read_to_string(dir.join(PAGE_FILE)) {
-        Ok(html) => Ok(page::served(&html)),
+        Ok(html) => Ok(html),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(ServiceError::Missing("a página não está mais no disco".to_owned())),
         Err(error) => Err(ServiceError::Io(format!("a página não se lê: {error}"))),
     }
@@ -445,12 +490,12 @@ mod tests {
         assert_eq!((&counted["stage"], &counted["results"]), (&json!("counted"), &Value::Null));
         assert_blind("counted", &counted.to_string());
         assert_blind("overview.duels", &service.overview()["duels"].to_string());
-        assert_blind("página", &service.duel_html("r1", &sales[0]).unwrap());
+        assert_blind("página", &service.duel_html("r1", &sales[0], false).unwrap());
         // O detalhe da rodada pode dizer quem compete, mas não a página nem a sessão.
         let run = service.run("r1").unwrap().to_string();
         assert!(!run.contains("bench-segredo") && sales.iter().chain(&pricing).all(|page| !run.contains(page.as_str())), "{run}");
         assert!(matches!(service.duel("r-nada"), Err(ServiceError::NotFound)));
-        assert!(matches!(service.duel_html("r1", "pg-nada"), Err(ServiceError::Missing(_))));
+        assert!(matches!(service.duel_html("r1", "pg-nada", false), Err(ServiceError::Missing(_))));
     }
 
     #[test]

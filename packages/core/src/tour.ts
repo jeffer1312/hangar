@@ -191,6 +191,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'bench', anchor: 'settings-bench', need: 'none', screen: 'settings' },
   // O duelo começa no computador: a dica diz que o voto pode ser daqui.
   { id: 'bench-duel', anchor: 'bench-duel', need: 'none', screen: 'settings' },
+  // A caixa parece a de uma conversa: a dica diz que o pedido vai para vários agentes.
+  { id: 'bench-request', anchor: 'bench-request', need: 'none', screen: 'settings' },
   // O modo noite mora no ⋯ da inicial (no tablet, na lua da barra): ninguém procura ali o que faz as sessões seguirem sozinhas.
   { id: 'night', anchor: 'home-night', need: 'none', screen: 'home' },
   // A linha do subagente parece só o andamento: a dica diz que tocar abre a conversa dele.

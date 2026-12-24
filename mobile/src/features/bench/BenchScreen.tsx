@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   benchCaseGroups, benchCompetitorCards, benchCompetitorIds, benchCompetitorName, benchElapsed, benchMinutes, benchPct, benchReady, benchRunActive, benchTasks,
-  benchUsd, benchVerdictText, benchWhen, dropBenchCompetitor, errorText, getBenchCase, getBenchOverview, getBenchRun, getBenchSuiteCases,
-  duelAskTitle, retryBenchCompetitor, stopBenchRun,
-  type BenchCaseDetail, type BenchCaseInfo, type BenchCaseRow, type BenchCompetitor, type BenchExec, type BenchOverview, type BenchPaused, type BenchRunDetail,
+  benchUsd, benchVerdictText, benchWhen, getBenchCase, getBenchRun, getBenchSuiteCases,
+  duelAskTitle, stopBenchRun,
+  type BenchCaseDetail, type BenchCaseInfo, type BenchCaseRow, type BenchCompetitor, type BenchExec, type BenchRunDetail,
   type BenchRunning, type BenchRunSummary, type BenchSuiteCases, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -23,21 +22,23 @@ import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { readSessionSummary } from '../sessions/keptSummary';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
-import { Sheet } from '../../ui/Sheet';
 import { useNow } from '../../ui/useNow';
-import { useBenchFeed, useBenchFeedStale } from './benchFeed';
 import { AgentHead, agentDetail, DuelRow, GroupTitle, LiveCard, RunRow, Track } from './BenchParts';
-import { Notice, Status, useBenchAction, useLoad } from './benchLoad';
+import { Notice, Status, useBenchAction, useLoad, useOverview } from './benchLoad';
 import { BenchDuelView } from './DuelVote';
 import { DuelRanking } from './DuelRanking';
+import { actionFailure, PausedCard, StopSheet, type Action } from './RunActions';
 
-// O celular acompanha, para e decide sobre o agente pausado; começar comparação e escrever tarefa ficam no desktop.
-type Params = { server?: string; view?: string; run?: string; suite?: string; case?: string };
+// Só o pedido usa o compositor e a lista de mensagens: quem não o abre não carrega os dois.
+const RequestHome = lazy(() => import('./RequestHome').then((mod) => ({ default: mod.RequestHome })));
+const BenchRequestView = lazy(() => import('./RequestView').then((mod) => ({ default: mod.BenchRequestView })));
+const BenchRequestChat = lazy(() => import('./RequestChat').then((mod) => ({ default: mod.BenchRequestChat })));
+
+// O celular acompanha, para e decide sobre o agente pausado; começar comparação ou duelo de lista e escrever tarefa ficam no
+// desktop. O pedido livre também começa daqui.
+type Params = { server?: string; view?: string; run?: string; suite?: string; case?: string; answer?: string };
 
 const owned = (s: Server | null | undefined) => (s && !s.invite && !s.disabled && !s.removed && !s.ephemeral ? s : null);
-// Servidor de antes da bancada não tem a rota do overview: o texto diz para atualizar, não "falhou". Nas outras leituras
-// o 404 é da rodada ou do caso que não existe.
-const overviewFailure = (e: unknown) => ((e as { status?: number } | null)?.status === 404 ? m.native_bench_old_server() : errorText(e));
 const param = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) || undefined;
 
 export function BenchRoute() {
@@ -48,8 +49,16 @@ export function BenchRoute() {
   useEffect(() => useSessions.getState().retain(), []);
   const view = param(p.view);
   const title = view === 'result' ? m.bench_mobile_result() : view === 'review' ? m.bench_mobile_review_title()
+    : view === 'requests' ? m.native_bench_tab_duel() : view === 'request' ? m.native_bench_request_tab_ask() : view === 'request-chat' ? m.native_bench_request_chat()
     : view === 'case' ? param(p.case) ?? '' : view === 'duel' ? m.native_bench_tab_duel() : view === 'ranking' ? m.native_bench_duel_ranking()
     : m.native_settings_page_bench();
+  // O pedido sobe com o teclado, e a conversa tem a própria rolagem.
+  if (server && view === 'requests') return <><Stack.Screen options={{ title }} /><Suspense fallback={<Pagina><Waiting /></Pagina>}>
+    <RequestHome key={server.id} server={server} />
+  </Suspense></>;
+  if (server && view === 'request-chat' && p.run && p.answer) return <><Stack.Screen options={{ title }} /><Suspense fallback={<Waiting />}>
+    <BenchRequestChat server={server} runId={param(p.run)!} answerId={param(p.answer)!} />
+  </Suspense></>;
   let body: ReactNode;
   if (!server) body = <Notice text={m.lista_acesso_recusado()} error />;
   else if (view === 'result' && p.run) body = <BenchResult server={server} runId={param(p.run)!} />;
@@ -57,64 +66,26 @@ export function BenchRoute() {
   else if (view === 'case' && p.suite && p.case) body = <BenchCase server={server} suite={param(p.suite)!} id={param(p.case)!} />;
   else if (view === 'duel' && p.run) body = <BenchDuelView key={param(p.run)} server={server} runId={param(p.run)!} />;
   else if (view === 'ranking') body = <DuelRanking server={server} />;
+  else if (view === 'request' && p.run) body = <BenchRequestView key={param(p.run)} server={server} runId={param(p.run)!} />;
   else body = <BenchHome key={server.id} server={server} />;
-  return <Pagina><Stack.Screen options={{ title }} />{body}</Pagina>;
+  return <Pagina><Stack.Screen options={{ title }} /><Suspense fallback={<Waiting />}>{body}</Suspense></Pagina>;
 }
 
-type Action = 'stop' | 'retry' | 'drop';
+const Waiting = () => <MachineHelp>{m.comum_carregando()}</MachineHelp>;
 
-// O código do servidor que a tela sabe dizer; o resto sai com o texto que ele mandou.
-function actionFailure(e: unknown): string {
-  const { code, envelope } = (e ?? {}) as { code?: string; envelope?: { msg?: unknown } };
-  if (code === 'bench_run_not_active') return m.bench_mobile_stop_ended();
-  if (code === 'bench_competitor_not_paused') return m.bench_mobile_paused_gone();
-  return typeof envelope?.msg === 'string' && envelope.msg ? envelope.msg : errorText(e);
-}
-
-function StopSheet({ duel, onConfirm, onClose }: { duel: boolean; onConfirm: () => void; onClose: () => void }) {
-  const insets = useSafeAreaInsets();
-  const c = useSettingsColors();
-  return <Sheet open onDismiss={onClose}>
-    <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
-      <Text accessibilityRole="header" style={[styles.strong, { color: c.text }]}>{duel ? m.native_bench_duel_stop_title() : m.bench_mobile_stop_title()}</Text>
-      <Text style={[styles.body, { color: c.muted }]}>{duel ? m.bench_mobile_duel_stop_body() : m.bench_mobile_stop_body()}</Text>
-      <Button kind="danger" label={m.bench_mobile_stop()} onPress={onConfirm} />
-      <Button kind="ghost" label={m.comum_cancelar()} onPress={onClose} />
-    </ScrollView>
-  </Sheet>;
-}
-
-function RunningCard({ server, run, execs, reload }: { server: Server; run: BenchRunSummary; execs?: BenchExec[]; reload: () => void }) {
+function RunningCard({ server, run, execs, reload, onOpen }: { server: Server; run: BenchRunSummary; execs?: BenchExec[]; reload: () => void; onOpen?: () => void }) {
   const [asking, setAsking] = useState(false);
   const [state, act] = useBenchAction<Action>(server, `stop:${run.run_id}`, reload, { failure: actionFailure });
   const stopping = run.state === 'stopping' || state.busy === 'stop';
   return <>
     <LiveCard run={run} execs={execs} footer={<>
       {state.error ? <Notice text={state.error} error flush /> : null}
+      {onOpen ? <Button label={m.bench_request_open()} onPress={onOpen} /> : null}
       <Button kind="danger" label={stopping ? m.bench_mobile_stopping() : m.bench_mobile_stop()} loading={stopping} onPress={() => setAsking(true)} />
     </>} />
-    {asking && !stopping ? <StopSheet duel={run.kind === 'duel'} onClose={() => setAsking(false)}
+    {asking && !stopping ? <StopSheet kind={run.kind} onClose={() => setAsking(false)}
       onConfirm={() => { setAsking(false); void act('stop', () => stopBenchRun(server, run.run_id)); }} /> : null}
   </>;
-}
-
-function PausedCard({ server, run, paused, reload }: { server: Server; run: BenchRunSummary; paused: BenchPaused; reload: () => void }) {
-  const c = useSettingsColors();
-  const [state, act] = useBenchAction<Action>(server, `paused:${run.run_id}:${paused.competitor}:${paused.since_ts ?? ''}`, reload, { failure: actionFailure });
-  // Sozinho não há com quem seguir.
-  const others = run.competitors.length - run.dropped.length > 1;
-  return <SectionCard icon="TriangleAlert" tone="danger" title={m.bench_mobile_paused_title({ nome: benchCompetitorName(run, paused.competitor) })}
-    subtitle={paused.reason || undefined}>
-    <View style={styles.card}>
-      <Text style={[styles.small, { color: c.muted }]}>{run.kind === 'duel' ? m.native_bench_duel_paused_note() : m.bench_mobile_paused_note()}</Text>
-      {state.error ? <Notice text={state.error} error flush /> : null}
-      {run.capped ? <Text style={[styles.small, { color: c.muted }]}>{m.bench_mobile_continue_desktop()}</Text>
-        : <Button label={m.bench_mobile_retry()} loading={state.busy === 'retry'} disabled={state.busy === 'drop'}
-          onPress={() => void act('retry', () => retryBenchCompetitor(server, run.run_id, paused.competitor))} />}
-      {others ? <Button kind="ghost" label={m.bench_mobile_drop()} loading={state.busy === 'drop'} disabled={state.busy === 'retry'}
-        onPress={() => void act('drop', () => dropBenchCompetitor(server, run.run_id, paused.competitor))} /> : null}
-    </View>
-  </SectionCard>;
 }
 
 /** `code`: o código da tarefa, quando ele ajuda a achá-la. */
@@ -159,29 +130,20 @@ function AgentCard({ server, run, agent, titles }: { server: Server; run: BenchR
 
 export function BenchHome({ server }: { server: Server }) {
   const router = useRouter();
-  const feed = useBenchFeed(server.id);
-  // A queda do stream relê: o andamento volta a vir da leitura, não do último evento.
-  const stale = useBenchFeedStale(server.id);
-  // O fim de uma comparação muda a lista e as tarefas para revisar: relê tudo.
-  const finishedKey = feed?.finished ? `${feed.finished.run_id}:${feed.finished.state}` : '';
-  const key = `${server.id}|${server.baseUrl}`;
-  const refresh = `${finishedKey}|${feed && !feed.active ? 'idle' : 'busy'}|${stale ? 'stale' : 'live'}`;
-  // Voto dado noutro aparelho muda a contagem do duelo na lista, e mais nada desta tela.
-  const votes = feed?.duel ? `${feed.duel.run_id}:${feed.duel.revision}` : '';
-  const [overview, reload] = useLoad<BenchOverview>(() => getBenchOverview(server), key, { refresh: `${refresh}|${votes}`, failure: overviewFailure });
-  const data = overview.kind === 'ok' ? overview.data : null;
-  // O evento é mais novo que a leitura: quando chegou, é ele quem diz a rodada ativa.
-  const active = feed ? feed.active : data?.active ?? null;
+  const { overview, reload, refresh, key, data, active } = useOverview(server);
   // A interrompida vem à parte no overview e pode se repetir na lista.
   const past = [data?.interrupted, ...(data?.runs ?? [])].filter((r, i, all): r is BenchRunSummary =>
-    !!r && r.kind !== 'duel' && !benchRunActive(r.state) && r.run_id !== active?.run_id && all.findIndex((x) => x?.run_id === r.run_id) === i);
+    !!r && !r.kind && !benchRunActive(r.state) && r.run_id !== active?.run_id && all.findIndex((x) => x?.run_id === r.run_id) === i);
   const waiting = active ?? data?.interrupted ?? null;
   const duels = data?.duels?.filter((d) => d.run_id !== active?.run_id);
-  // O duelo não tem conjunto de tarefas: o caminho dele é a pasta da própria rodada.
-  const suitePath = (active && active.kind !== 'duel' ? active : past[0] ?? data?.runs.find((r) => r.kind !== 'duel'))?.suite_path ?? '';
+  const toPick = data?.requests?.some((r) => r.stage === 'choosing');
+  // O duelo e o pedido não têm conjunto de tarefas: o caminho deles é a pasta da própria rodada.
+  const suitePath = (active && !active.kind ? active : past[0] ?? data?.runs.find((r) => !r.kind))?.suite_path ?? '';
   // O resumo traz só o código da tarefa; o título vem do detalhe, e sem ele fica o código.
   // Relido a cada tarefa pronta ou agente que sai: o tempo que falta sai das que terminaram e das que restam.
-  const [detail] = useLoad<BenchRunDetail>(active ? () => getBenchRun(server, active.run_id) : null, `${key}|${active?.run_id ?? ''}`, { refresh: active ? `${active.done}/${active.total}` : '' });
+  // O detalhe do pedido livre diria de quem é cada resposta.
+  const followed = active && active.kind !== 'request' ? active : null;
+  const [detail] = useLoad<BenchRunDetail>(followed ? () => getBenchRun(server, followed.run_id) : null, `${key}|${followed?.run_id ?? ''}`, { refresh: followed ? `${followed.done}/${followed.total}` : '' });
   const titles = useMemo(() => new Map((detail.kind === 'ok' ? detail.data.cases : []).map((x) => [x.case, x.title])), [detail]);
   const [cases] = useLoad<BenchSuiteCases>(suitePath ? () => getBenchSuiteCases(server, suitePath) : null, `${key}|${suitePath}`, { refresh });
   const suite = data?.suites.find((s) => s.path === suitePath);
@@ -189,6 +151,8 @@ export function BenchHome({ server }: { server: Server }) {
   const duelGroup = duels ? <>
     <GroupTitle>{m.native_bench_tab_duel()}</GroupTitle>
     <TourAnchor id="bench-duel"><MachineGroup>
+      <MachineRow title={m.native_bench_request_tab_ask()} description={m.bench_request_ask_line()} value={toPick ? m.native_bench_request_to_pick() : undefined}
+        onPress={() => open({ view: 'requests' })} />
       {duels.map((d) => <DuelRow key={d.run_id} duel={d} stopped={data?.interrupted?.run_id === d.run_id ? data.interrupted : undefined}
         onPress={() => open({ view: 'duel', run: d.run_id })} />)}
       <MachineRow title={m.native_bench_duel_ranking()} onPress={() => open({ view: 'ranking' })} />
@@ -203,11 +167,12 @@ export function BenchHome({ server }: { server: Server }) {
     </>;
     return <>
       {active ? <><GroupTitle>{m.bench_mobile_now()}</GroupTitle><RunningCard key={active.run_id} server={server} run={active}
-        execs={detail.kind === 'ok' ? detail.data.execs : undefined} reload={reload} /></> : null}
+        execs={detail.kind === 'ok' ? detail.data.execs : undefined} reload={reload}
+        onOpen={active.kind === 'request' ? () => open({ view: 'request', run: active.run_id }) : undefined} /></> : null}
       {waiting?.paused.map((p) => <PausedCard key={`${waiting.run_id}:${p.competitor}`} server={server} run={waiting} paused={p} reload={reload} />)}
-      {active && active.competitors.length ? <>
+      {followed?.competitors.length ? <>
         <GroupTitle>{m.bench_mobile_doing()}</GroupTitle>
-        {active.competitors.map((agent) => <AgentCard key={agent.id} server={server} run={active} agent={agent} titles={titles} />)}
+        {followed.competitors.map((agent) => <AgentCard key={agent.id} server={server} run={followed} agent={agent} titles={titles} />)}
       </> : null}
       {duelGroup}
       <GroupTitle>{m.bench_mobile_runs()}</GroupTitle>
@@ -234,7 +199,8 @@ const caseCode = (info: BenchCaseInfo) => [info.title ? info.case : '', info.cat
 
 export function BenchResult({ server, runId }: { server: Server; runId: string }) {
   const [load, reload] = useLoad<BenchRunDetail>(() => getBenchRun(server, runId), `${server.id}|${runId}`);
-  return <Status load={load} retry={reload}>{(d) => (d.summary.kind === 'duel' ? <BenchDuelView server={server} runId={runId} /> : <ResultBody detail={d} />)}</Status>;
+  return <Status load={load} retry={reload}>{(d) => (d.summary.kind === 'duel' ? <BenchDuelView server={server} runId={runId} />
+    : d.summary.kind === 'request' ? <BenchRequestView server={server} runId={runId} /> : <ResultBody detail={d} />)}</Status>;
 }
 
 /** Uma tarefa: o título, o código pequeno embaixo e a nota de cada agente. `compare`: pinta a melhor e a pior. */
@@ -363,7 +329,6 @@ const styles = StyleSheet.create((theme) => ({
   strong: { flexShrink: 1, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
   body: { fontSize: theme.base.text.sm, lineHeight: 21 },
   small: { fontSize: theme.base.text.xs, lineHeight: 18 },
-  sheet: { paddingHorizontal: theme.base.space[4], gap: theme.base.space[3] },
   card: { padding: theme.base.space[4], gap: theme.base.space[2] },
   task: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[3], gap: theme.base.space[1] },
   message: { marginTop: theme.base.space[1], padding: theme.base.space[3], borderRadius: theme.base.radius.md, gap: theme.base.space[1] },

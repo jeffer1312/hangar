@@ -486,3 +486,64 @@ começa. O `request_id` que já começou uma rodada do outro tipo é 409 `bench_
 `overview.duels` lista os duelos (`run_id`, `created_ts`, `phase`, `stage`, `asks`, `agents`, `pages_done`, `pages_total`,
 `voted`, `total`). O evento `bench` ganha `duel: {run_id, revision}` a cada gravação de voto, e o outro aparelho relê a partir
 da revisão; o `finished` de um duelo leva `kind: "duel"`.
+
+## Pedido livre (`/api/bench/requests`)
+
+A pessoa escreve ou fala um pedido qualquer, cada agente responde uma vez, sem ver os outros, e ela escolhe a resposta de
+que mais gostou. Por baixo é um duelo de um pedido só (`kind: "duel"` no `run.json`, com `duel.asks[0].request`): a mesma
+fila, pausa, Parar, retomada e cegueira. O que muda é a resposta, que pode ser texto, e a escolha, que é uma só entre todas.
+Código em `crates/hangar-bench/src/duel/request.rs`.
+
+- De 2 a 6 agentes, texto de até 8000 caracteres, até 10 anexos. Prazo de 30 min. Uma rodada por vez, de qualquer tipo.
+- **Resposta:** se o agente deixou `resposta.html` na raiz da cópia, ela é uma página (`artifact.kind: "page"`, com as
+  mesmas travas do duelo). Sem ele, vale a última mensagem (`artifact.kind: "text"`, em `reply.md`); o caminho da cópia sai
+  do texto, porque diz de quem ela é. Sem as duas, a execução é `page_error` com `answer_missing`. A mensagem só vale quando o
+  agente terminou (`ok`): a última fala de quem parou no meio é um aviso, não a resposta. A página pronta vale assim mesmo. Se a
+  conversa não pôde ser lida, a execução é `setup_error`, e não "não respondeu".
+- **Projeto:** a cópia parte do último commit do projeto escolhido; o que não foi commitado fica de fora, o original some do
+  agente quando há envelope de leitura, e nada do que ele muda volta para lá. Pasta que não é um repositório git com commit é 400.
+- **Anexos:** sobem por `POST /api/assistant/uploads` e entram na cópia em `anexos/`; a rodada guarda os dela em `files/`.
+- A conversa da execução fica em `exec/<exec>/chat.json`, porque a sessão fecha no fim.
+- A escolha entra no Meu ranking como uma vitória da escolhida sobre cada uma das outras; empate, como empate entre todas;
+  "nenhuma serviu" não conta.
+
+`duel.json` guarda `pick` na cédula, sem `matches`:
+
+```json
+{"seed": "…", "pages": [{"id": "pg-…", "exec_id": "duel-own__a"}], "matches": [],
+ "pick": {"choice": "answer", "answer": "pg-…", "over": ["pg-…"], "ts": 1766500000.0}, "revealed_ts": 1766500000.0}
+```
+
+A cédula nasce na primeira leitura com tudo pronto: as letras (A, B, C…) são a ordem dos ids, sorteados. As letras da criação
+são outras, tiradas do id da rodada e nunca gravadas (`revision` 0): um agente pausado aparece pelo nome, e a única letra parada
+seria a dele. Quem sai do pedido some da lista.
+
+| Rota | O que faz |
+|---|---|
+| `POST requests` | `{request_id, competitors, text, project?, files?}`; `files` é `[{file, name}]`, com o `file` que o envio devolveu. 202 com `run_id`. |
+| `GET requests/{id}` | O pedido, abaixo. |
+| `POST requests/{id}/pick` | `{choice: "answer", answer}`, `{choice: "tie"}` ou `{choice: "none"}`. Revela os nomes na hora. A mesma escolha repetida é aceita; outra é 409 `bench_duel_vote_conflict`, com o pedido de agora em `detail.params.duel`. |
+| `POST requests/{id}/restart` | `{revision}`: escolher de novo, com letras novas. A escolha de antes vale no ranking até a nova. |
+| `GET requests/{id}/answers/{answer}/chat` | `{events}`, no formato do histórico de uma sessão, vazio para quem falhou antes de conversar. Só depois da escolha; antes é 409 `bench_duel_blind`. |
+| `GET duels/{id}/pages/{answer}` e `/shot` | Os mesmos do duelo. Com `raw=1`, a página como o agente a escreveu, para baixar. |
+
+```json
+{"run_id": "…", "phase": "running", "stage": "creating", "revision": 0, "again": false, "prompt": "…", "project": "nome da pasta",
+ "files": ["foto.png"], "pick": null,
+ "answers": [{"id": "pg-…", "state": "working", "step": "answer", "since_ts": 1766500000.0, "agent_s": null, "kind": null, "text": null,
+   "reason": null, "competitor": null, "usd": null, "usd_partial": false}]}
+```
+
+- `stage`: `creating`, `choosing` ou `revealed`.
+- `state` da resposta: `queue`, `working`, `done` ou `failed`. `step`, só enquanto trabalha: `answer`, ou `page` quando a
+  página já existe na cópia. `since_ts` e `agent_s` só saem durante a criação e depois da revelação.
+- `kind` (`page` ou `text`) e `text` só saem com todas prontas. `reason`, `competitor`, `usd` e `usd_partial` só depois da
+  escolha; `competitor` tem o formato do duelo, e os motivos são os dele e `answer_missing`.
+- `pick`: `{choice, answer}`.
+
+`overview.requests` lista os pedidos, do mais novo ao mais velho: `run_id`, `created_ts`, `phase`, `stage`, `title` (a primeira
+linha), `agents`, `answers_done` (sem as que falharam) e `picked` (`{choice, name, harness}`, nulo antes da escolha). Eles não entram em `overview.duels`.
+O resumo da rodada (`overview.active`, `interrupted` e o evento) sai com `kind: "request"` e `running` vazio, porque a lista de
+quem ainda trabalha diria de quem é cada letra; `GET runs/{id}` de um pedido devolve `execs: []` pelo mesmo motivo; `paused` continua com o nome, porque é preciso decidir. O evento `bench` avisa a
+escolha no mesmo campo `duel` da votação, e o `finished` leva `kind: "request"`. O `draft.json` ganha `new_request`
+(`{competitors, text, project, files}`) e `ask_request_id`.

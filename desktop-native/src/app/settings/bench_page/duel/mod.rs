@@ -1,9 +1,11 @@
-//! Aba Duelo de layout: quatro agentes criam as mesmas páginas, a pessoa vota em duplas sem saber de quem é cada uma e só
+//! Aba Duelo: quatro agentes criam as mesmas páginas, a pessoa vota em duplas sem saber de quem é cada uma e só
 //! depois do último voto vê os nomes. A votação é do servidor: outro aparelho pode votar no mesmo duelo, e a versão que
-//! ele manda vale sobre a da tela.
+//! ele manda vale sobre a da tela. Na mesma aba, "Fazer um pedido" (`request`) compara uma resposta de cada agente.
+mod ballot;
 mod new;
 mod pane;
 mod ranking;
+mod request;
 mod result;
 mod vote;
 pub(super) use new::ask_title;
@@ -12,13 +14,15 @@ pub(super) use new::ask_title;
 pub(crate) mod view {
     pub(crate) use super::{choice_button, thumb_frame};
     pub(crate) use super::result::result_card;
-    pub(crate) use super::vote::side_card;
+    pub(crate) use super::request::{answer_card, answer_foot, answer_text, answers_grid, like_button, made_head, marked, prompt_bubble, ready_count, request_head, waiting_card};
+    pub(crate) use super::vote::{letter_tile, side_card};
 }
 
 use super::*;
 use super::super::page_kit::{ICON_CHECK, glide, seg, seg_option, svg_icon};
 use super::live::elapsed;
 use super::result::{Agents, bench_card, cost_text, fill};
+use ballot::Ballot;
 use crate::api::bench::{Competitor, RunState};
 use crate::api::bench_duel::{Ask, Asks, Choice, Duel, DuelChoice, DuelMark, DuelResult, DuelSummary, MATCHES_PER_ASK, OWN_ASK, Ranking, Refusal, SIDES, Stage};
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -31,11 +35,13 @@ const CHOICE_HEIGHT: f32 = 54.;
 const NO_IMAGE: &str = "bench_duel_no_image";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum View { #[default] New, Ranking }
+pub(super) enum View { #[default] Request, New, Ranking }
 
 /// O que a aba mostra agora.
 #[derive(Debug, PartialEq)]
 pub(super) enum Screen {
+    /// O pedido livre, com as telas dele.
+    Request,
     New, Ranking, Loading, Failed(String),
     /// Os agentes estão criando as páginas.
     Creating(RunSummary),
@@ -50,34 +56,34 @@ enum Thumb { Loading, Ready(Arc<RenderImage>), NoImage, Failed }
 #[derive(Default)]
 pub(super) struct DuelUi {
     view: View,
-    /// O duelo aberto; sem ele, o Novo duelo ou o ranking.
-    open: Option<String>,
+    /// O duelo aberto e os votos dele; sem ele, uma das três sub-abas.
+    ballot: Ballot<Duel>,
     asks: Remote<Asks>,
     asks_for: Option<u64>,
     own: Option<(Entity<TextareaState>, Subscription)>,
     start: Remote<()>,
-    duel: Remote<Rc<Duel>>,
-    duel_for: Option<String>,
-    /// A última gravação de votos que o servidor avisou, e a revisão dela que já motivou uma leitura.
+    /// A última gravação de votos que o servidor avisou.
     heard: Option<DuelMark>,
-    read_mark: u64,
-    /// Voto, desfazer, revelar ou votar de novo, um por vez.
-    action: Remote<()>,
     ranking: Remote<Ranking>,
     ranking_for: Option<u64>,
     vote: vote::VoteUi,
     thumbs: HashMap<String, Thumb>,
+    request: request::RequestUi,
 }
 
 impl DuelUi {
-    /// Voltar à página relê os pedidos, o duelo aberto e o ranking.
-    pub(super) fn opened(&mut self) { (self.asks_for, self.duel_for, self.ranking_for) = (None, None, None); }
+    /// Voltar à página relê os pedidos, o que estiver aberto e o ranking.
+    pub(super) fn opened(&mut self) {
+        (self.asks_for, self.ranking_for) = (None, None);
+        self.run_moved();
+    }
 
     /// Outro servidor na tela. Os pedidos em voo eram do anterior: `reset` os descarta. Os painéis já foram soltos.
     pub(super) fn switched(&mut self) {
         self.opened();
         self.open(None);
-        (self.view, self.heard) = (View::New, None);
+        (self.view, self.heard) = (View::default(), None);
+        self.request.switched();
         self.asks.reset();
         self.start.reset();
         self.ranking.reset();
@@ -85,18 +91,22 @@ impl DuelUi {
 
     pub(super) fn ready_asks(&self) -> &[Ask] { self.asks.ok().map_or(&[], |asks| asks.asks.as_slice()) }
 
-    pub(super) fn is_open(&self) -> bool { self.open.is_some() }
+    /// Um duelo ou um pedido está aberto.
+    pub(super) fn is_open(&self) -> bool { self.ballot.open.is_some() || self.request.is_open() }
+
+    /// Fecha a conversa de quem fez uma resposta; falso sem nenhuma na tela.
+    pub(super) fn close_chat(&mut self) -> bool { self.request.close_chat() }
 
     /// Abre um duelo, ou volta para o Novo duelo.
     pub(super) fn open(&mut self, run_id: Option<String>) {
-        (self.view, self.open, self.duel_for, self.read_mark) = (View::New, run_id, None, 0);
+        self.view = View::New;
+        self.ballot.open(run_id);
         self.vote.reset();
-        self.duel.reset();
-        self.action.reset();
+        self.request.open(None);
     }
 
     /// O duelo aberto, quando a resposta que chegou é dele.
-    fn shown(&self) -> Option<&Rc<Duel>> { self.duel.ok().filter(|duel| Some(&duel.run_id) == self.open.as_ref()) }
+    fn shown(&self) -> Option<&Rc<Duel>> { self.ballot.shown() }
 
     /// O servidor avisou uma gravação de votos; `true` quando é notícia.
     pub(super) fn heard(&mut self, mark: DuelMark) -> bool {
@@ -106,61 +116,44 @@ impl DuelUi {
         true
     }
 
-    /// A rodada andou ou terminou: o que se leu do duelo pode ser de antes.
-    pub(super) fn run_moved(&mut self) { self.duel_for = None; }
-
-    /// Falta ler o duelo aberto, ou outro aparelho votou nele depois da versão mostrada. Com um voto daqui em voo, a
-    /// resposta dele já traz a votação inteira.
-    fn must_read(&self) -> bool {
-        let Some(id) = &self.open else { return false };
-        if self.duel.loading || self.action.loading || self.vote.holding() { return false; }
-        if self.duel_for.as_ref() != Some(id) { return true; }
-        let shown = self.shown().map_or(0, |duel| duel.revision);
-        self.heard.as_ref().is_some_and(|mark| &mark.run_id == id && mark.revision > shown.max(self.read_mark))
+    /// A rodada andou ou terminou: o que se leu do duelo ou do pedido pode ser de antes.
+    pub(super) fn run_moved(&mut self) {
+        self.ballot.stale();
+        self.request.stale();
     }
 
-    fn start_read(&mut self) -> Option<(String, u64)> {
-        let id = self.open.clone()?;
-        self.duel_for = Some(id.clone());
-        self.read_mark = self.heard.as_ref().filter(|mark| mark.run_id == id).map_or(0, |mark| mark.revision);
-        Some((id, self.duel.start()))
-    }
+    /// O voto aceito que ainda está à vista já trouxe a votação inteira.
+    fn must_read(&self) -> bool { !self.vote.holding() && self.ballot.must_read(self.heard.as_ref()) }
+
+    fn start_read(&mut self) -> Option<(String, u64)> { self.ballot.start_read(self.heard.as_ref()) }
 
     /// A leitura respondeu. Uma que falha com a votação já na tela é acompanhamento: ela fica, e a falha vai ao diário e ao log.
     /// Antes da votação não há o que manter: a falha aparece, senão a tela esperaria para sempre.
     fn receive(&mut self, seq: u64, result: Result<Duel, String>) {
-        match result {
-            Err(error) if seq == self.duel.seq && self.shown().is_some_and(|duel| !matches!(duel.stage, Stage::Creating | Stage::Unknown)) => {
-                self.duel.loading = false;
-                let line = format!("[duelo] releitura da votação falhou: {error}");
-                eprintln!("{line}");
-                crate::log_line(&line);
-            }
-            Ok(duel) if self.shown().is_some_and(|shown| shown.revision > duel.revision) => if seq == self.duel.seq { self.duel.loading = false; },
-            result => { self.duel.finish(seq, result.map(Rc::new)); }
+        let Some(error) = self.ballot.receive(seq, result) else { return };
+        if self.shown().is_some_and(|duel| matches!(duel.stage, Stage::Creating | Stage::Unknown)) {
+            self.ballot.read.set(Err(error));
+            return;
         }
+        let line = format!("[duelo] releitura da votação falhou: {error}");
+        eprintln!("{line}");
+        crate::log_line(&line);
     }
 
-    /// A votação que uma gravação devolveu. Uma mais velha que a mostrada não volta.
-    fn adopt(&mut self, duel: Duel) {
-        if Some(&duel.run_id) != self.open.as_ref() || self.shown().is_some_and(|shown| shown.revision > duel.revision) { return; }
-        self.duel.set(Ok(Rc::new(duel)));
-    }
+    /// A votação que uma gravação devolveu.
+    fn adopt(&mut self, duel: Duel) { self.ballot.adopt(duel); }
 
-    /// Uma recusa da votação: a de agora, quando veio junto, já vale; sem ela, a próxima leitura a traz. Devolve o aviso
-    /// quando quem mudou foi outro aparelho; o resto fica como erro na tela.
+    /// Uma recusa da votação; devolve o aviso quando quem mudou foi outro aparelho.
     fn refused(&mut self, seq: u64, refusal: Refusal) -> Option<String> {
         let notice = match refusal.failure.code.as_deref() {
             Some("bench_duel_vote_conflict" | "bench_duel_not_last_vote") => Some(tr("bench_duel_other_device")),
             Some("bench_duel_revealed" | "bench_duel_stale" | "bench_duel_votes_missing" | "bench_duel_not_revealed" | "bench_duel_not_ready") => Some(tr("bench_duel_changed")),
             _ => None,
         };
-        if !self.action.finish(seq, if notice.is_some() { Ok(()) } else { Err(duel_failure(&refusal.failure)) }) { return None; }
-        match refusal.duel { Some(duel) => self.adopt(duel), None => self.duel_for = None }
-        notice
+        self.ballot.refused(seq, refusal, notice, duel_failure)
     }
 
-    fn action_error(&self) -> Option<String> { self.action.failed() }
+    fn action_error(&self) -> Option<String> { self.ballot.action.failed() }
 }
 
 /// O texto de uma falha: o duelo que sumiu do servidor não é servidor antigo.
@@ -175,6 +168,26 @@ fn counted(n: usize, one: &str, many: &str) -> String { tr(if n == 1 { one } els
 
 /// "1 pedido" ou "3 pedidos".
 pub(super) fn asks_count(n: usize) -> String { counted(n, "bench_duel_asks_one", "bench_duel_asks_many") }
+
+/// O que o servidor respondeu ao Começar de um duelo ou ao envio de um pedido.
+enum Started {
+    /// Com o id da rodada, quando ele veio.
+    Run(Option<String>),
+    /// Já havia uma rodada, aqui ou noutro aparelho.
+    Running,
+    Failed,
+}
+
+impl Started {
+    /// O desfecho e o que fica no `start` da tela.
+    fn read(result: Result<serde_json::Value, Failure>, failure: fn(&Failure) -> String) -> (Self, Result<(), String>) {
+        match result {
+            Ok(run) => (Self::Run(run["run_id"].as_str().map(str::to_owned)), Ok(())),
+            Err(error) if error.code.as_deref() == Some("bench_run_active") => (Self::Running, Ok(())),
+            Err(error) => (Self::Failed, Err(failure(&error))),
+        }
+    }
+}
 
 fn note(text: String) -> Div { div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text) }
 
@@ -211,6 +224,13 @@ impl PageUi {
         self.duel.open(run_id);
     }
 
+    /// A aba no pedido livre pedido; sem ele, na tela de escrever um.
+    pub(super) fn open_request(&mut self, run_id: Option<String>) {
+        self.open_duel(None);
+        self.duel.view = View::Request;
+        self.duel.request.open(run_id);
+    }
+
     /// O ranking, relido: o duelo que acabou de ser revelado já conta nele.
     pub(super) fn show_ranking(&mut self) {
         self.open_duel(None);
@@ -242,15 +262,15 @@ impl PageUi {
 
     pub(super) fn duel_screen(&self, server: &str) -> Screen {
         let ui = &self.duel;
-        let Some(id) = &ui.open else { return match ui.view { View::New => Screen::New, View::Ranking => Screen::Ranking } };
+        let Some(id) = &ui.ballot.open else { return match ui.view { View::Request => Screen::Request, View::New => Screen::New, View::Ranking => Screen::Ranking } };
         if let Some(run) = self.live.get(server).filter(|run| &run.run_id == id) { return Screen::Creating(run.clone()); }
-        let Some(duel) = ui.shown() else { return ui.duel.failed().map_or(Screen::Loading, Screen::Failed) };
+        let Some(duel) = ui.shown() else { return ui.ballot.read.failed().map_or(Screen::Loading, Screen::Failed) };
         match duel.stage {
             Stage::Voting if duel.next_match().is_some() => Screen::Voting,
             Stage::Voting | Stage::Counted => Screen::Counted,
             Stage::Revealed => Screen::Revealed,
             // Acabou de começar ou de terminar: o evento ou a leitura nova ainda vão dizer.
-            Stage::Creating | Stage::Unknown if ui.duel.loading || duel.phase.active() => Screen::Loading,
+            Stage::Creating | Stage::Unknown if ui.ballot.read.loading || duel.phase.active() => Screen::Loading,
             Stage::Creating | Stage::Unknown => Screen::Halted,
         }
     }
@@ -273,16 +293,16 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return };
         let connection = self.connection;
         let ui = &mut self.settings_ui.bench.duel;
-        let Some(id) = ui.open.clone() else { return };
-        if ui.action.loading || ui.vote.holding() { return; }
-        let seq = ui.action.start();
+        let Some(id) = ui.ballot.open.clone() else { return };
+        if ui.ballot.action.loading || ui.vote.holding() { return; }
+        let seq = ui.ballot.action.start();
         let asked = id.clone();
         run_no_window(&self.runtime, async move {
             let path: Vec<&str> = std::iter::once(id.as_str()).chain(tail.iter().map(String::as_str)).collect();
             Ok(api.duel_send(method, &path, body, TIMEOUT).await)
         }, cx, move |this: &mut Self, answer: Result<Result<Duel, Box<Refusal>>, Failure>, cx| {
-            let ui = &this.settings_ui.bench.duel;
-            if this.connection != connection || ui.open.as_ref() != Some(&asked) || ui.action.seq != seq { return; }
+            let ballot = &this.settings_ui.bench.duel.ballot;
+            if this.connection != connection || ballot.open.as_ref() != Some(&asked) || ballot.action.seq != seq { return; }
             done(this, seq, answer.unwrap_or_else(|failure| Err(Box::new(Refusal { failure, duel: None }))), cx);
         });
         cx.notify();
@@ -293,7 +313,7 @@ impl Hangar {
         self.send_duel(method, tail, body, cx, |this, seq, answer, cx| {
             let ui = &mut this.settings_ui.bench.duel;
             let notice = match answer {
-                Ok(duel) => { ui.action.finish(seq, Ok(())); ui.adopt(duel); None }
+                Ok(duel) => { ui.ballot.action.finish(seq, Ok(())); ui.adopt(duel); None }
                 Err(refusal) => ui.refused(seq, *refusal),
             };
             if let Some(text) = notice { this.settings_ui.bench.toast.show(text, cx); }
@@ -307,9 +327,10 @@ impl Hangar {
         self.change_duel(reqwest::Method::DELETE, vec!["votes".into(), id], None, cx);
     }
 
-    /// Volta ao Novo duelo e relê a lista: os votos dados mudam o que falta.
+    /// Do duelo aberto, volta ao Novo duelo; do resto, ao "Fazer um pedido". Relê as listas: votar e escolher mudam o que falta.
     pub(super) fn leave_bench_duel(&mut self, cx: &mut Context<Self>) {
-        self.settings_ui.bench.open_duel(None);
+        let bench = &mut self.settings_ui.bench;
+        if bench.duel.ballot.open.is_some() { bench.open_duel(None); } else { bench.open_request(None); }
         self.load_bench_overview(cx);
         cx.notify();
     }
@@ -319,6 +340,8 @@ impl Hangar {
         self.settings_ui.bench.duel.settle(None);
         self.release_duel_panes(cx);
         self.release_duel_thumbs(cx);
+        self.release_request_panes(cx);
+        self.settings_ui.bench.duel.request.rest();
     }
 
     fn release_duel_thumbs(&mut self, cx: &mut Context<Self>) {
@@ -328,7 +351,7 @@ impl Hangar {
 
     fn duel_views(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let view = self.settings_ui.bench.duel.view;
-        div().flex().mb(px(22.)).child(seg([(View::New, "bench-duel-view-new", "bench_duel_new"), (View::Ranking, "bench-duel-view-ranking", "bench_duel_ranking")].into_iter().map(|(value, id, key)| {
+        div().flex().mb(px(22.)).child(seg([(View::Request, "bench-duel-view-request", "bench_request_tab_ask"), (View::New, "bench-duel-view-new", "bench_request_tab_list"), (View::Ranking, "bench-duel-view-ranking", "bench_duel_ranking")].into_iter().map(|(value, id, key)| {
             seg_option(SharedString::from(id), tr(key), view == value, false, window, cx).on_click(cx.listener(move |this, _, _, cx| {
                 let ui = &mut this.settings_ui.bench.duel;
                 if value == View::Ranking && ui.view != value { ui.ranking_for = None; }
@@ -338,7 +361,7 @@ impl Hangar {
         }).collect()))
     }
 
-    pub(super) fn render_bench_duel(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_bench_duel(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Side) {
         let top = div().mt(px(22.)).flex().flex_col();
         let bench = &self.settings_ui.bench;
         let known = bench.overview.ok().map(|o| o.duels.is_some());
@@ -349,14 +372,21 @@ impl Hangar {
                     .child(div().flex().child(self.bench_retry("bench-retry-duel-overview", cx))).into_any_element(),
                 (None, None) => note(tr("loading")).into_any_element(),
             };
-            return top.child(body).into_any_element();
+            return (top.child(body).into_any_element(), Side::None);
         }
-        let live = bench.live.get(server).is_some_and(|run| Some(&run.run_id) == bench.duel.open.as_ref());
+        let live = bench.live.get(server).is_some_and(|run| Some(&run.run_id) == bench.duel.ballot.open.as_ref());
         if !live && bench.duel.must_read() { self.load_bench_duel(cx); }
         let screen = self.settings_ui.bench.duel_screen(server);
         if screen != Screen::Voting { self.release_duel_panes(cx); }
         if !matches!(screen, Screen::Counted | Screen::Revealed) { self.release_duel_thumbs(cx); }
+        if screen != Screen::Request { self.release_request_panes(cx); }
+        let mut side = Side::None;
         let body = match screen {
+            Screen::Request => {
+                let (body, chat) = self.render_bench_request(server, window, cx);
+                side = chat;
+                body
+            }
             Screen::New => self.render_duel_new(server, window, cx),
             Screen::Ranking => self.render_duel_ranking(window, cx),
             Screen::Loading => note(tr("loading")).into_any_element(),
@@ -368,13 +398,15 @@ impl Hangar {
             Screen::Counted => self.render_duel_counted(window, cx),
             Screen::Revealed => self.render_duel_result(window, cx),
         };
-        top.child(body).into_any_element()
+        (top.child(body).into_any_element(), side)
     }
 
+    /// O caminho de volta à sub-aba de onde o que está aberto veio.
     fn duel_back(&self, cx: &mut Context<Self>) -> Div {
+        let to = if self.settings_ui.bench.duel.ballot.open.is_some() { "bench_request_tab_list" } else { "bench_request_tab_ask" };
         div().flex().child(Press::new("bench-duel-back").flex().items_center().gap(px(5.)).text_size(px(13.)).text_color(theme::muted()).cursor_pointer()
             .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()))
-            .child(chrome::small_icon(IconName::ChevronLeft, 15., theme::muted())).child(tr("bench_duel_new"))
+            .child(chrome::small_icon(IconName::ChevronLeft, 15., theme::muted())).child(tr(to))
             .on_click(cx.listener(|this, _, _, cx| this.leave_bench_duel(cx))))
     }
 
@@ -388,27 +420,41 @@ impl Hangar {
     }
 
     fn render_duel_halted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(id) = self.settings_ui.bench.duel.open.clone() else { return div().into_any_element() };
-        self.ensure_bench_run(&id, cx);
+        let Some(id) = self.settings_ui.bench.duel.ballot.open.clone() else { return div().into_any_element() };
+        let halted = self.halted_run(id, Kind::Duel, "bench-retry-duel-run", cx);
         let top = div().flex().flex_col().gap(px(16.)).child(self.duel_back(cx));
-        let Some(detail) = self.bench_detail_for(&id).cloned() else {
-            return match self.settings_ui.bench.run.failed() {
-                Some(error) => top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-duel-run", cx))),
-                None => top.child(note(tr("loading"))),
-            }.into_any_element();
-        };
-        let mut run = detail.summary.clone();
-        // A resposta de uma rodada pode vir sem o id no resumo; o Continuar precisa dele.
-        run.run_id = id;
-        run.kind = "duel".into();
-        let agents = Agents::of(&run, Some(&detail));
-        let stuck = self.render_bench_interrupted(&run, &agents, window, cx);
+        let detail = match halted { Ok(detail) => detail, Err(waiting) => return top.child(waiting).into_any_element() };
+        let run = &detail.summary;
+        let agents = Agents::of(run, Some(&detail));
+        let stuck = self.render_bench_interrupted(run, &agents, window, cx);
         let now = chrono::Utc::now().timestamp() as f64;
-        top.child(stuck).child(self.bench_live_tasks(&run, Some(&detail), &agents, now, cx)).into_any_element()
+        top.child(stuck).child(self.bench_live_tasks(run, Some(&detail), &agents, now, cx)).into_any_element()
+    }
+
+    /// A rodada que parou antes de tudo ficar pronto, para o Continuar; sem ela lida, o que mostrar no lugar.
+    fn halted_run(&mut self, id: String, kind: Kind, retry: &'static str, cx: &mut Context<Self>) -> Result<RunDetail, AnyElement> {
+        self.ensure_bench_run(&id, cx);
+        let Some(mut detail) = self.bench_detail_for(&id).cloned() else {
+            return Err(match self.settings_ui.bench.run.failed() {
+                Some(error) => div().flex().flex_col().gap(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry(retry, cx))),
+                None => note(tr("loading")),
+            }.into_any_element());
+        };
+        // A resposta de uma rodada pode vir sem o id no resumo; o Continuar precisa dele.
+        (detail.summary.run_id, detail.summary.kind) = (id, kind);
+        Ok(detail)
+    }
+
+    /// Começou, ou já havia rodada: o aviso, e o rascunho relido, que girou o `request_id` para o próximo.
+    fn bench_started(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.settings_ui.bench.toast.show(tr(text), cx);
+        self.load_bench_draft(cx);
+        self.load_bench_overview(cx);
+        cx.notify();
     }
 
     fn load_duel_thumb(&mut self, page: String, cx: &mut Context<Self>) {
-        let (Some(api), Some(run)) = (self.api.clone(), self.settings_ui.bench.duel.open.clone()) else { return };
+        let (Some(api), Some(run)) = (self.api.clone(), self.settings_ui.bench.duel.ballot.open.clone()) else { return };
         self.settings_ui.bench.duel.thumbs.insert(page.clone(), Thumb::Loading);
         let id = page.clone();
         run_no_window(&self.runtime, async move {
@@ -466,7 +512,7 @@ mod tests {
     use super::{DuelUi, Screen, duel_failure};
     use super::super::{PageUi, Tab};
     use crate::api::Failure;
-    use crate::api::bench::{Overview, RunState, RunSummary};
+    use crate::api::bench::{Kind, Overview, RunState, RunSummary};
     use crate::api::bench_duel::{Choice, Duel, DuelMark, DuelSummary, Match, Refusal, Stage};
 
     fn duel(revision: u64, stage: Stage, votes: &[Option<Choice>]) -> Duel {
@@ -487,22 +533,22 @@ mod tests {
     fn a_vote_from_another_device_is_adopted_with_a_notice() {
         crate::i18n::english_in_this_thread(false);
         let mut ui = opened(duel(1, Stage::Voting, &[None, None]));
-        let seq = ui.action.start();
+        let seq = ui.ballot.action.start();
         let failure = Failure { status: Some(409), code: Some("bench_duel_vote_conflict".into()), ..Failure::local("x") };
         let notice = ui.refused(seq, Refusal { failure, duel: Some(duel(2, Stage::Voting, &[Some(Choice::B), None])) });
         assert_eq!(notice, Some(crate::i18n::tr("bench_duel_other_device")));
-        assert_eq!((ui.shown().unwrap().next_match(), ui.action_error(), ui.action.loading), (Some(1), None, false));
+        assert_eq!((ui.shown().unwrap().next_match(), ui.action_error(), ui.ballot.action.loading), (Some(1), None, false));
     }
 
     #[test]
     fn a_failed_vote_shows_the_error_and_reads_the_ballot_again() {
         let mut ui = opened(duel(1, Stage::Voting, &[None]));
-        let seq = ui.action.start();
+        let seq = ui.ballot.action.start();
         assert_eq!(ui.refused(seq, Refusal { failure: Failure::local("caiu"), duel: None }), None);
         assert!(ui.action_error().is_some() && ui.must_read());
         assert!(ui.shown().is_some(), "a votação continua na tela");
         let (_, seq) = ui.start_read().unwrap();
-        ui.action.reset();
+        ui.ballot.action.reset();
         ui.receive(seq, Err("caiu".into()));
         assert!(ui.shown().is_some() && ui.action_error().is_none(), "uma releitura que falha não a tira nem vira aviso");
     }
@@ -525,7 +571,7 @@ mod tests {
         assert_eq!(ui.shown().map(|d| d.revision), Some(5));
         let (_, seq) = ui.start_read().unwrap();
         ui.receive(seq, Ok(duel(4, Stage::Voting, &[None, None])));
-        assert_eq!((ui.shown().map(|d| d.revision), ui.duel.loading), (Some(5), false));
+        assert_eq!((ui.shown().map(|d| d.revision), ui.ballot.read.loading), (Some(5), false));
     }
 
     /// O aviso do servidor pede uma leitura só quando fala de uma versão mais nova que a mostrada, e uma vez por versão.
@@ -536,9 +582,9 @@ mod tests {
         assert!(ui.heard(mark(3)) && !ui.must_read());
         assert!(!ui.heard(mark(3)), "repetido na reconexão");
         assert!(ui.heard(mark(4)) && ui.must_read());
-        let seq = ui.action.start();
+        let seq = ui.ballot.action.start();
         assert!(!ui.must_read(), "a resposta do voto daqui já traz a votação");
-        ui.action.finish(seq, Ok(()));
+        ui.ballot.action.finish(seq, Ok(()));
         let (_, seq) = ui.start_read().unwrap();
         ui.receive(seq, Ok(duel(3, Stage::Voting, &[None])));
         assert!(!ui.must_read(), "um servidor que ainda responde a de antes não vira laço");
@@ -551,7 +597,7 @@ mod tests {
         let mut page = PageUi::default();
         page.open_duel(Some("r1".into()));
         assert_eq!(page.duel_screen("pc"), Screen::Loading);
-        let run = RunSummary { run_id: "r1".into(), kind: "duel".into(), state: RunState::Running, ..Default::default() };
+        let run = RunSummary { run_id: "r1".into(), kind: Kind::Duel, state: RunState::Running, ..Default::default() };
         page.live.insert("pc".into(), run.clone());
         assert_eq!(page.duel_screen("pc"), Screen::Creating(run));
         page.live.clear();
@@ -562,6 +608,7 @@ mod tests {
         }
         page.open_duel(None);
         assert_eq!(page.duel_screen("pc"), Screen::New);
+        assert_eq!(PageUi::default().duel_screen("pc"), Screen::Request, "a aba abre no Fazer um pedido");
     }
 
     /// Ao abrir a página, a rodada que anda leva à aba dela, e o duelo por votar aparece no Novo duelo.
@@ -575,11 +622,11 @@ mod tests {
         ];
         let mut page = PageUi::default();
         page.opened();
-        let active = RunSummary { run_id: "r1".into(), kind: "duel".into(), state: RunState::Running, ..Default::default() };
+        let active = RunSummary { run_id: "r1".into(), kind: Kind::Duel, state: RunState::Running, ..Default::default() };
         let seq = page.overview.start();
         page.receive_overview("pc", seq, Ok(Overview { active: Some(active), duels: Some(duels), ..Default::default() }));
         page.land("pc");
-        assert_eq!((page.tab, page.duel.open.as_deref()), (Tab::Duel, Some("r1")));
+        assert_eq!((page.tab, page.duel.ballot.open.as_deref()), (Tab::Duel, Some("r1")));
         assert_eq!(page.waiting_duels("pc").iter().map(|d| d.run_id.as_str()).collect::<Vec<_>>(), ["voto", "parou"]);
         assert_eq!(page.revealed_duels().iter().map(|d| d.run_id.as_str()).collect::<Vec<_>>(), ["novo", "visto"], "o revelado reabre pelo ranking");
     }

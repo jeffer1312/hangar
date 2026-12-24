@@ -326,6 +326,7 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             }
         }
         (method, ["api", "bench", "duels", rest @ ..]) => crate::duel::http::reply(service, method, rest, request).await,
+        (method, ["api", "bench", "requests", rest @ ..]) => crate::duel::http::requests(service, method, rest, request).await,
         (_, ["api", "bench", "overview" | "competitors" | "estimate" | "draft" | "cases"] | ["api", "bench", "runs"] | ["api", "bench", "runs", _] | ["api", "bench", "runs", _, "execs", _])
         | (_, ["api", "bench", "runs", _, "stop" | "continue"] | ["api", "bench", "competitors", _])
         | (_, ["api", "bench", "runs", _, "competitors", _, "retry" | "drop"])

@@ -21,10 +21,17 @@ const FRAME_HEIGHT = 430;
 // Só o documento inicial, e o índice dentro dele (`#precos`), que no iOS também passa pelo filtro.
 const stays = ({ url }: { url: string }) => /^about:(blank(#|$)|srcdoc)/.test(url);
 
-/** Uma página do duelo, viva e isolada: chega como texto, sem token, sem canal com o app e sem rede. No computador ela é
- *  desenhada na largura de uma janela e encolhida para caber. */
+/** Uma página do duelo na moldura dela. */
 export function DuelPage({ load, letter, device, mark, onCrash }: {
   load: DuelPageLoad; letter: string; device: DuelDevice; mark?: 'win' | 'lose'; onCrash?: (crashed: boolean) => void;
+}) {
+  return <DuelCard letter={letter} mark={mark}><PageFrame load={load} label={m.bench_mobile_duel_page({ letra: letter })} device={device} onCrash={onCrash} /></DuelCard>;
+}
+
+/** A página viva e isolada: chega como texto, sem token, sem canal com o app e sem rede. No computador ela é desenhada na
+ *  largura de uma janela e encolhida para caber. */
+export function PageFrame({ load, label, device, height = FRAME_HEIGHT, onCrash }: {
+  load: DuelPageLoad; label: string; device: DuelDevice; height?: number; onCrash?: (crashed: boolean) => void;
 }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
@@ -41,15 +48,14 @@ export function DuelPage({ load, letter, device, mark, onCrash }: {
   const pageWidth = device === 'pc' ? PC_WIDTH : Math.min(PHONE_WIDTH, width);
   const scale = device === 'pc' ? width / PC_WIDTH : 1;
   return (
-    <DuelCard letter={letter} mark={mark}>
-      <View style={[styles.frame, { backgroundColor: c.inset }]} onLayout={onLayout} accessibilityLabel={m.bench_mobile_duel_page({ letra: letter })}>
+      <View style={[styles.frame, { height, backgroundColor: c.inset }]} onLayout={onLayout} accessibilityLabel={label}>
         {!load ? <View style={styles.center} accessibilityRole="progressbar" accessibilityLabel={m.comum_carregando()}><ActivityIndicator color={c.accent} /></View>
           : 'error' in load ? null
           : crashed ? <View style={styles.center} accessibilityRole="alert">
             <Text style={[styles.note, { color: c.muted }]}>{m.bench_mobile_duel_page_crashed()}</Text>
             <Button kind="ghost" label={m.bench_mobile_duel_page_reopen()} onPress={() => { setCrashed(false); onCrash?.(false); setOpened((n) => n + 1); }} />
           </View>
-          : <View style={[styles.page, { width: pageWidth, height: FRAME_HEIGHT / scale, transform: [{ scale }], alignSelf: device === 'pc' ? 'flex-start' : 'center' }]}>
+          : <View style={[styles.page, { width: pageWidth, height: height / scale, transform: [{ scale }], alignSelf: device === 'pc' ? 'flex-start' : 'center' }]}>
             <WebView
               key={opened}
               source={source}
@@ -76,7 +82,6 @@ export function DuelPage({ load, letter, device, mark, onCrash }: {
             />
           </View>}
       </View>
-    </DuelCard>
   );
 }
 
@@ -114,7 +119,7 @@ export function DuelThumb({ server, runId, page, label, onUnsupported }: {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  frame: { height: FRAME_HEIGHT, overflow: 'hidden' },
+  frame: { overflow: 'hidden' },
   // Fundo branco fixo: a página é julgada como foi feita, sem as cores do app.
   page: { transformOrigin: 'top left', backgroundColor: '#ffffff' },
   web: { flex: 1, backgroundColor: '#ffffff' },

@@ -7,8 +7,8 @@ use hangar_costs::pricing::Pricing;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::duel;
-use crate::record::{self, graded};
+use crate::duel::page::REPLY_FILE;
+use crate::record::{self, Kind, graded};
 use crate::report;
 use crate::service::{LostCost, Phase, RunState};
 use crate::standby::Paused;
@@ -42,9 +42,9 @@ pub(crate) struct CompetitorBrief {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct RunSummary {
     pub run_id: String,
-    /// `duel` no duelo de layout; ausente na rodada de testes.
+    /// `duel` no duelo de layout, `request` no pedido livre; ausente na rodada de testes.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<&'static str>,
+    pub kind: Option<Kind>,
     pub created_ts: f64,
     pub suite_name: String,
     pub suite_path: String,
@@ -360,17 +360,20 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         dropped,
         verdict,
     };
-    if record::is_duel(&run) {
-        blind(&mut summary);
+    if let Some(kind) = record::kind_of(&run) {
+        blind(&mut summary, kind);
     }
     Ok(Loaded { run, summary, planned, events, records, lost, report: board, hidden, holdout })
 }
 
 /// O duelo antes dos votos: nada que ligue uma página a quem a fez. A sessão, o custo, o tempo e a falha contariam.
-fn blind(summary: &mut RunSummary) {
-    summary.kind = Some(duel::KIND);
-    duel::NAME.clone_into(&mut summary.suite_name);
+fn blind(summary: &mut RunSummary, kind: Kind) {
+    summary.kind = Some(kind);
+    summary.suite_name = kind.name().to_owned();
     summary.failed = 0;
+    if !kind.shows_agents() {
+        summary.running.clear();
+    }
     for running in &mut summary.running {
         running.since_ts = None;
         running.session = None;
@@ -531,8 +534,9 @@ pub(crate) fn detail(root: &Path, loaded: &Loaded, pricing: &Pricing) -> Value {
 /// O detalhe do duelo, com os mesmos campos: o andamento e os pedidos. A execução que falhou aparece como pronta, porque
 /// a falha também diz de quem é a página que falta.
 fn duel_detail(loaded: &Loaded) -> Value {
-    let execs: Vec<Value> = loaded
-        .planned
+    // No pedido livre nem o andamento por agente sai: as letras mostram o de cada resposta.
+    let shown = if loaded.summary.kind.is_some_and(Kind::shows_agents) { &loaded.planned[..] } else { &[] };
+    let execs: Vec<Value> = shown
         .iter()
         .map(|exec| {
             let recorded = loaded.records.contains_key(&exec.id) || loaded.events.get(&exec.id).is_some_and(|events| events.recorded);
@@ -570,7 +574,7 @@ pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str,
     let lines: Vec<&str> = diff.lines().collect();
     let truncated = lines.len() > DIFF_LINES;
     let shown = if truncated { lines[..DIFF_LINES].join("\n") + "\n" } else { diff };
-    let reply = std::fs::read_to_string(dir.join("reply.md")).ok();
+    let reply = std::fs::read_to_string(dir.join(REPLY_FILE)).ok();
     let events = read_exec_events(&run_dir(root, run_id).join("events.jsonl"));
     let cost = report::parse_record(&raw).map(|exec| report::exec_cost(&exec, pricing).usd).unwrap_or(None);
     Some(json!({

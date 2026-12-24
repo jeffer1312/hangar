@@ -11,6 +11,8 @@ export type BenchVerdictKind = 'tie' | 'exact' | 'win' | 'none';
 export type BenchExecState = 'queue' | 'running' | 'done' | 'failed' | 'unknown';
 /** `counted`: tudo votado e os nomes ainda escondidos. */
 export type BenchDuelStage = 'creating' | 'voting' | 'counted' | 'revealed';
+export type BenchRequestStage = 'creating' | 'choosing' | 'revealed';
+export type BenchRequestChoice = 'answer' | 'tie' | 'none';
 
 /** `harness`, `effort` e `mean_pct` faltam em rodada ou servidor antigo. */
 export interface BenchCompetitor { id: string; name: string; harness: string | null; effort: string | null; mean_pct?: number | null }
@@ -20,8 +22,8 @@ export interface BenchRunning { exec_id: string; case: string; competitor: strin
 export interface BenchPaused { competitor: string; reason: string; since_ts: number | null }
 export interface BenchRunSummary {
   run_id: string; created_ts: number; suite_name: string; suite_path: string; state: BenchRunState;
-  /** Duelo de layout: sem nota, custo nem conjunto de tarefas. Ausente na comparação. */
-  kind?: 'duel';
+  /** Duelo de layout ou pedido livre: sem nota, custo nem conjunto de tarefas. Ausente na comparação. */
+  kind?: 'duel' | 'request';
   /** `done` conta tudo que terminou, com ou sem nota; `failed` é a parte dele sem nota. */
   total: number; done: number; failed: number; running: BenchRunning[]; cost_usd: number; estimate_usd: number | null;
   /** Parte do gasto não tem preço conhecido: `cost_usd` é o mínimo. */
@@ -40,6 +42,11 @@ export interface BenchDuelSummary {
   run_id: string; created_ts: number; phase: BenchRunState; stage: BenchDuelStage; asks: string[]; agents: number;
   pages_done: number; pages_total: number; voted: number; total: number;
 }
+/** Um pedido livre na lista. `picked`: a escolha, com o nome só quando ela foi de uma resposta. */
+export interface BenchRequestSummary {
+  run_id: string; created_ts: number; phase: BenchRunState; stage: BenchRequestStage; title: string; agents: number; answers_done: number;
+  picked: { choice: BenchRequestChoice; name: string; harness: string } | null;
+}
 export interface BenchSuite { path: string; name: string; cases: number; front: number; back: number }
 export interface BenchOverview {
   active: BenchRunSummary | null;
@@ -48,6 +55,8 @@ export interface BenchOverview {
   runs: BenchRunSummary[]; suites: BenchSuite[];
   /** Ausente: servidor de antes do duelo. */
   duels?: BenchDuelSummary[];
+  /** Ausente: servidor de antes do pedido livre. */
+  requests?: BenchRequestSummary[];
 }
 export interface BenchVerdict {
   kind: BenchVerdictKind; a: string; b: string; mean_a: number; mean_b: number; diff: number; margin: number;
@@ -80,19 +89,25 @@ export interface BenchEvent {
 }
 
 const RUN_STATES = ['running', 'stopping', 'interrupted', 'stopped', 'done'] as const;
+const RUN_KINDS = ['duel', 'request'] as const;
 const DUEL_STAGES = ['creating', 'voting', 'counted', 'revealed'] as const;
+const REQUEST_STAGES = ['creating', 'choosing', 'revealed'] as const;
+const REQUEST_CHOICES = ['answer', 'tie', 'none'] as const;
 const EXEC_STATES = ['queue', 'running', 'done', 'failed'] as const;
 
 export const readRunState = (v: unknown): BenchRunState => oneOf(v, RUN_STATES, 'unknown');
 export const readDuelStage = (v: unknown): BenchDuelStage => oneOf(v, DUEL_STAGES, 'creating');
+export const readRequestStage = (v: unknown): BenchRequestStage => oneOf(v, REQUEST_STAGES, 'creating');
+export const readRequestChoice = (v: unknown): BenchRequestChoice | null => (REQUEST_CHOICES.includes(v as BenchRequestChoice) ? (v as BenchRequestChoice) : null);
 
 /** Ainda é a rodada ativa do servidor: andando ou parando. A interrompida espera o dono. */
 export const benchRunActive = (state: BenchRunState) => state === 'running' || state === 'stopping';
 
 function summary(o: Obj): BenchRunSummary {
+  const kind = RUN_KINDS.find((k) => k === o.kind);
   return {
     run_id: str(o.run_id), created_ts: num(o.created_ts) ?? 0, suite_name: str(o.suite_name), suite_path: str(o.suite_path),
-    ...(o.kind === 'duel' ? { kind: 'duel' as const } : {}),
+    ...(kind ? { kind } : {}),
     state: readRunState(o.state), total: count(o.total), done: count(o.done), failed: count(o.failed),
     running: list(o.running, (r) => ({ exec_id: str(r.exec_id), case: str(r.case), competitor: str(r.competitor), since_ts: num(r.since_ts), session: str(r.session) || null })),
     cost_usd: num(o.cost_usd) ?? 0, cost_partial: o.cost_partial === true, estimate_usd: num(o.estimate_usd),
@@ -117,6 +132,17 @@ function verdict(v: unknown): BenchVerdict | null {
   };
 }
 
+function requestSummary(o: Obj): BenchRequestSummary {
+  const stage = readRequestStage(o.stage);
+  const picked = obj(o.picked);
+  const choice = readRequestChoice(picked.choice);
+  return {
+    run_id: str(o.run_id), created_ts: num(o.created_ts) ?? 0, phase: readRunState(o.phase), stage, title: str(o.title),
+    agents: count(o.agents), answers_done: count(o.answers_done),
+    picked: stage === 'revealed' && choice ? { choice, name: str(picked.name), harness: str(picked.harness) } : null,
+  };
+}
+
 export function parseBenchOverview(raw: unknown): BenchOverview {
   const o = obj(raw);
   return {
@@ -126,6 +152,7 @@ export function parseBenchOverview(raw: unknown): BenchOverview {
       run_id: str(d.run_id), created_ts: num(d.created_ts) ?? 0, phase: readRunState(d.phase), stage: readDuelStage(d.stage), asks: strs(d.asks),
       agents: count(d.agents), pages_done: count(d.pages_done), pages_total: count(d.pages_total), voted: count(d.voted), total: count(d.total),
     })).filter((d) => d.run_id) } : {}),
+    ...(Array.isArray(o.requests) ? { requests: list(o.requests, requestSummary).filter((r) => r.run_id) } : {}),
   };
 }
 
@@ -247,8 +274,10 @@ const EFFORTS = new Map<string, () => string>(Object.entries({
   low: m.reasoning_level_low, medium: m.reasoning_level_medium, high: m.reasoning_level_high,
   xhigh: m.reasoning_level_xhigh, max: m.reasoning_level_max, ultra: m.reasoning_level_ultra,
 }));
-/** "esforço alto"; nível desconhecido sai como veio. */
-export const benchEffort = (level: string | null) => (level ? m.bench_mobile_effort({ nivel: EFFORTS.get(level)?.().toLowerCase() ?? level }) : '');
+/** "Alto"; nível desconhecido sai como veio. */
+export const benchEffortName = (level: string) => EFFORTS.get(level)?.() ?? level;
+/** "esforço alto". */
+export const benchEffort = (level: string | null) => (level ? m.bench_mobile_effort({ nivel: EFFORTS.has(level) ? benchEffortName(level).toLowerCase() : level }) : '');
 
 /** Hoje, só a hora; noutro dia, dia, mês e hora. */
 export function benchWhen(ts: number, now = new Date()): string {
@@ -419,8 +448,8 @@ export function benchLiveText(run: BenchRunSummary, execs: BenchExec[], nowSecon
     done: run.done, total: run.total, progress: run.total > 0 ? Math.min(1, run.done / run.total) : 0,
     ready: run.kind === 'duel' ? benchDuelPagesReady(run.done, run.total) : benchReady(run.done, run.total),
     left: left === null ? null : left < 60 ? m.bench_mobile_left_under_min() : m.bench_mobile_left({ tempo: benchElapsed(left) }),
-    // O servidor não diz o gasto do duelo antes dos votos: "US$ 0,00" seria mentira.
-    spent: run.kind === 'duel' ? '' : estimate === null ? m.bench_mobile_spent_only({ gasto: spent })
+    // O servidor não diz o gasto do duelo nem do pedido antes da escolha: "US$ 0,00" seria mentira.
+    spent: run.kind ? '' : estimate === null ? m.bench_mobile_spent_only({ gasto: spent })
       : m.bench_mobile_spent({ gasto: spent, previsto: benchUsd(estimate) }),
     failed: run.failed === 0 ? null : run.failed === 1 ? m.bench_mobile_failed_one() : m.bench_mobile_failed_many({ n: String(run.failed) }),
   };

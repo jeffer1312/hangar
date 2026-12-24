@@ -451,12 +451,12 @@ impl Hangar {
         let stopped = (run.state == RunState::Stopped).then(|| {
             let action = &self.settings_ui.bench.action;
             let failed = action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !action.loading).cloned();
-            let (id, duel) = (run.run_id.clone(), run.is_duel());
+            let (id, kind) = (run.run_id.clone(), run.kind);
             div().flex().flex_col().gap(px(10.))
                 .child(div().flex().flex_wrap().items_center().gap(px(12.))
                     .child(settings_alert_banner(theme::Alert::Warning, tr("bench_stopped_note").replace("{prontas}", &super::runs::ready(run.done, run.total))).flex_1().min_w(px(240.)))
                     .child(Button::new("bench-continue-stopped").outline().icon(IconName::Play).label(tr("bench_continue")).disabled(action.loading)
-                        .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_continue(id.clone(), duel, None, window, cx)))))
+                        .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_continue(id.clone(), kind, None, window, cx)))))
                 .children(failed.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
         });
         let board = board(detail, &ids);
