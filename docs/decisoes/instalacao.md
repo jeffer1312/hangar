@@ -279,6 +279,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [Portão do PR compila e testa o que mudou](#portão-do-pr-compila-e-testa-o-que-mudou-24112026). Linha nova em `backend/app` com autorização do dono leva
   `HANGAR_PYTHON_AUTORIZADO: <motivo>` na mensagem de um commit. Evidência em
   [Portão de merge](#portão-de-merge-22112026).
+- **PR e `main` chegam à mesma chave do sccache.** No Linux e no macOS o `RUSTC_WRAPPER` do
+  `scripts/setup-sccache.sh` é um intermediário que tira `CARGO_PRIMARY_PACKAGE` e chama o sccache; ele se
+  chama `sccache` porque o crate `cc` só aproveita o wrapper por esse nome. Dependência de teste de um
+  crate não liga feature que o `-p hangar-server` não liga. Evidência em
+  [Chave do sccache igual no PR e na main](#chave-do-sccache-igual-no-pr-e-na-main-24122026).
 - **O workflow `CI` cancela o run substituído no PR e seleciona os jobs pelo diff com a base.**
   A seleção mora no `scripts/gate-areas.py --ci`; base ilegível aciona todos os jobs.
   O `ci-gate` confere a conclusão de cada job selecionado e o skip dos outros. Os pushes da
@@ -1947,6 +1952,29 @@ está no CI) não exercitam a atualização nem a criação de sessão.
   `hangar-api` e `hangar-workspace`, mas o desktop também depende de `hangar-local-server` e
   `hangar-video`: mudança neles não rodava o `Native`. O `gate-areas.py` segue os `path` dos
   `Cargo.toml` (inclusive os `workspace = true`), e o filtro do `native.yml` ganhou os dois.
+
+## Chave do sccache igual no PR e na main (24/12/2026)
+
+No Portão o sccache acertava 11% (126 erros em 142), mesmo em PR que não toca `crates/` (run 51668138272); na `main`,
+99%. Eram duas causas:
+
+- **`CARGO_PRIMARY_PACKAGE`.** O Cargo a define só para os pacotes escolhidos no comando, e o sccache 0.21.0 põe na
+  chave toda variável `CARGO_*` fora da lista de exceções dele. A `main` compila com `--workspace` e o PR com
+  `-p hangar-server`. Num workspace de três crates com o sccache 0.21.0, `--workspace` e depois `-p c`: direto, 1 acerto
+  e 2 erros; pelo intermediário que o script gera, 3 acertos.
+- **Features do `rcgen`.** O `hangar-connect` o pedia nos testes com as features padrão (`pem`, `ring`), e o `dimpl` só
+  com `aws_lc_rs`. A dependência de teste vale no `--workspace` e não no `-p hangar-server`, então mudavam o `rcgen` e
+  quem depende dele: `dimpl`, `str0m-proto`, `is`, `str0m-aws-lc-rs` e `str0m`. O teste agora pede só `aws_lc_rs`. Pela
+  resolução do Cargo no Linux, era a única diferença de features nos comandos dos jobs `server` e `server-prepare`, e
+  não sobrou nenhuma.
+
+O intermediário roda em bash. Com `#!/bin/sh`, o dash do Ubuntu descartava as variáveis com hífen no nome, e os testes
+que leem `CARGO_BIN_EXE_hangar-cano` ou `CARGO_BIN_EXE_hangar-fixture-mcp` não compilavam no Portão (run 51679478689).
+
+O Windows segue com o sccache direto: o Cargo não executa script de shell como wrapper, e o Portão não compila lá. Se o
+intermediário não executar ou perder variáveis, o script avisa e usa o sccache direto. A primeira execução da
+`main` depois do merge recompila tudo uma vez, e só depois dela o PR passa a acertar. A taxa no CI ainda não foi
+medida.
 
 ## LTO leve no app nativo (22/12/2026)
 
