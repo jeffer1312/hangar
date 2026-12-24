@@ -6,7 +6,7 @@ import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { PillMenuItem } from './PillMenu';
-import { pillLabels, type Chosen } from './pills';
+import { modelItemKey, pillLabels, type Chosen } from './pills';
 import { spacedModel } from '../../chat/usage';
 
 interface Args {
@@ -135,8 +135,8 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
       if (!server) { setNotice(m.chat_servidor_removido()); return; }
       const id = it.id ?? it.label;
       const applyChoice = (next: Chosen) => {
-        const key = it.id ?? it.hint ?? it.label;
-        setItems(current => current.map(item => ({ ...item, selected: (item.id ?? item.hint ?? item.label) === key })));
+        const key = modelItemKey(it);
+        setItems(current => current.map(item => ({ ...item, selected: modelItemKey(item) === key })));
         onChosen(next);
       };
       setNotice(null);

@@ -2,11 +2,11 @@
 import { act, createElement, forwardRef, useImperativeHandle, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Alert } from 'react-native';
-import { providerName, type CodexModelsResponse, type ModelOptionsResponse, type Server, type SessionInfo, type StateEvent } from '@hangar/core';
+import { OPENCODE_CREDENTIAL, providerName, type CodexModelsResponse, type ModelOptionsResponse, type Server, type SessionInfo, type StateEvent } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { SessionSettingsButton, SessionSettingsControl } from '../../chat/SessionSettings';
+import { SessionSettingsButton } from '../../chat/SessionSettings';
 import { chatStore, _resetChatsForTests } from '../../stores/chat';
+import { useAgentModelsStore } from '../../stores/agentModels';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 
@@ -16,7 +16,7 @@ const routing = vi.hoisted(() => ({ push: vi.fn() }));
 const nativeSheet = vi.hoisted(() => ({ finishDismiss: null as (() => void) | null }));
 vi.mock('expo-router', () => ({ useRouter: () => routing }));
 const api = vi.hoisted(() => ({ credentials: vi.fn(), codex: vi.fn(), models: vi.fn(), tier: vi.fn(), permissions: vi.fn(), modelWrite: vi.fn(), modeWrite: vi.fn(),
-  engines: vi.fn(), providerModels: vi.fn(), providerWrite: vi.fn(), sessions: vi.fn(), modelOptions: vi.fn(), transfer: vi.fn() }));
+  engines: vi.fn(), providerModels: vi.fn(), providerWrite: vi.fn(), sessions: vi.fn(), modelOptions: vi.fn(), transfer: vi.fn(), agentModels: vi.fn() }));
 const state = vi.hoisted(() => ({
   servers: [] as Server[], activeId: 'b',
   rows: [] as (SessionInfo & { serverId: string })[],
@@ -25,7 +25,7 @@ const state = vi.hoisted(() => ({
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   getKimiModels: async () => ({ models: [], default: null }), getCodexModels: api.codex, getModelOptions: api.models, setServiceTier: api.tier, getPermissionModes: api.permissions,
-  getCredentialsForServer: api.credentials,
+  getCredentialsForServer: api.credentials, getAgentModels: api.agentModels,
   fetchSessionsForServer: api.sessions, modelOptionsForServer: api.modelOptions, transferConversation: api.transfer,
   getEnginesForServer: api.engines, claudeProviderModels: api.providerModels, switchClaudeProvider: api.providerWrite,
   setModelEffort: api.modelWrite, setEngineModel: api.modelWrite, setCodexModel: api.modelWrite,
@@ -34,6 +34,7 @@ vi.mock('@hangar/core', async (original) => ({
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {} }) }));
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: forwardRef(function NativeSheet({ children, onDidDismiss }: { children: ReactNode; onDidDismiss?: () => void }, ref) {
   const [visible, setVisible] = useState(false);
@@ -67,8 +68,8 @@ vi.mock('@hangar/core/src/paraglide/messages', async original => ({
   ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
   ...Object.fromEntries((
     'reasoning_level_low reasoning_level_medium reasoning_level_high reasoning_level_xhigh reasoning_level_max reasoning_level_ultra '
-    + 'composer_session_settings composer_session_settings_hint composer_modelo native_close native_ctl_model_title native_ctl_search '
-    + 'native_ctl_no_results comum_nenhum_modelo native_new_chat_reasoning modelo_sem_niveis native_ctl_mode_title '
+    + 'composer_session_settings composer_session_settings_hint composer_modelo native_close native_ctl_model_title model_picker_search native_picker_no_reasoning '
+    + 'native_ctl_no_results comum_nenhum_modelo native_new_chat_reasoning native_ctl_mode_title '
     + 'native_ctl_loading native_ctl_retry native_ctl_probe native_mode_probe_hint permissao_sem_ciclo '
     + 'chat_mode_plan chat_mode_normal native_codex_permission_probe_hint composer_codex_approval '
     + 'native_kimi_mode_manual native_kimi_mode_yolo native_kimi_mode_auto native_mode_plan native_mode_auto native_mode_manual native_mode_acceptEdits native_mode_bypassPermissions native_mode_dontAsk '
@@ -76,7 +77,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async original => ({
     + 'native_ctl_speed native_ctl_speed_normal native_ctl_speed_ultrafast native_ctl_speed_normal_hint native_ctl_speed_fast_hint '
     + 'native_ctl_speed_ultrafast_hint native_ctl_speed_ultrafast_unavailable '
     + 'native_invalid_response servidor_nao_existe chat_servidor_removido cota_conta_ativa accounts_switch_title conta_padrao '
-    + 'native_ctl_all_models native_ctl_featured_models comum_voltar codex_ui_concluir native_usage_card_session live_voice_action_usage_label codex_limites_titulo '
+    + 'comum_voltar native_usage_card_session live_voice_action_usage_label codex_limites_titulo '
     + 'native_claude_provider_picker native_claude_provider_back native_claude_provider_apply native_claude_provider_confirm comum_cancelar'
   ).split(' ').map((key) => [key, () => key])),
   native_ctl_failed: ({ reason }: { reason: string }) => `native_ctl_failed ${reason}`,
@@ -140,39 +141,32 @@ const checked = (container: HTMLElement) => fastButton(container).getAttribute('
 const toggle = (container: HTMLElement) => fastButton(container) && checked(container) === 'true'
   ? speedButton(container, 'native_ctl_speed_normal') : fastButton(container);
 
-it('layout A separa as abas e mostra três modelos incluindo o atual', async () => {
+const radios = (container: HTMLElement) => [...container.querySelectorAll('[role="radio"]')].map(row => row.textContent!);
+const levels = (container: HTMLElement) => radios(container).filter(text => text.startsWith('reasoning_level_'));
+
+it('mostra as três abas e a lista inteira de modelos, sem passar por um resumo', async () => {
   const catalog = codex();
   catalog.models = ['first', 'second', 'third', 'gpt-current', 'last'].map(model => ({
     ...catalog.models[0], model, displayName: model,
   }));
   api.codex.mockResolvedValue(catalog);
   const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
-  const tabs = container.querySelectorAll('[role="tab"]');
-  expect(tabs).toHaveLength(3);
-  const models = [...container.querySelectorAll('[role="radio"]')].map(row => row.textContent);
-  expect(models).toEqual(['first', 'second', 'gpt-current']);
+  expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
+  expect(radios(container)).toEqual(['first', 'second', 'third', 'gpt-current', 'last']);
+  expect(container.querySelector('[aria-label="model_picker_search"]')).not.toBeNull();
   expect(fastButton(container)).toBeNull();
 });
 
-it('layout A abre todos os modelos e o raciocínio e volta ao resumo após aplicar', async () => {
+it('raciocínio fica no pé do seletor e troca com um toque', async () => {
   const catalog = codex();
   catalog.models[0].efforts = [{ value: 'low', description: null }, { value: 'high', description: null }];
-  catalog.models.push(...['other-a', 'other-b', 'other-c'].map(model => ({ ...catalog.models[0], model, displayName: model })));
   api.codex.mockResolvedValue(catalog);
   api.modelWrite.mockResolvedValue({ ok: true });
   const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
-  const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
-  expect(action('native_ctl_all_models')).not.toBeNull();
-  await act(async () => action('native_ctl_all_models').click());
-  expect(container.querySelectorAll('[role="radio"]')).toHaveLength(4);
-  expect(container.querySelector('[aria-label="native_ctl_search"]')).not.toBeNull();
-  await act(async () => action('comum_voltar').click());
-  expect(container.querySelectorAll('[role="radio"]')).toHaveLength(3);
-  await act(async () => action('native_new_chat_reasoning').click());
-  expect(container.querySelectorAll('[role="radio"]')).toHaveLength(2);
-  await act(async () => action('reasoning_level_low').click());
+  expect(levels(container)).toEqual(['reasoning_level_low', 'reasoning_level_high']);
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="reasoning_level_low"]')!.click());
   expect(api.modelWrite).toHaveBeenCalledExactlyOnceWith('sess', 'gpt-current', 'low', state.servers[0]);
-  expect(container.querySelectorAll('[role="radio"]')).toHaveLength(3);
+  expect(container.querySelector('[aria-label="reasoning_level_low"]')?.getAttribute('aria-checked')).toBe('true');
 });
 
 it.each([
@@ -245,8 +239,7 @@ it('layout A mantém Codex aberto e relê os níveis depois de trocar modelo', a
   const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Next"]')!.click());
   expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="native_new_chat_reasoning"]')!.click());
-  expect([...container.querySelectorAll('[role="radio"]')].map(row => row.textContent)).toEqual(['reasoning_level_medium', 'reasoning_level_max']);
+  expect(levels(container)).toEqual(['reasoning_level_medium', 'reasoning_level_max']);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="reasoning_level_max"]')!.click());
   expect(api.modelWrite.mock.calls).toEqual([
     ['sess', 'gpt-next', 'medium', state.servers[0]],
@@ -325,19 +318,20 @@ it('layout A acompanha o modelo informado pelo SSE enquanto a folha está aberta
 
 it('layout A explica quando o modelo não oferece níveis de raciocínio', async () => {
   const { container } = await mount('codex', 'a', { which: 'effort', n: 1 });
-  expect(container.textContent).toContain('modelo_sem_niveis');
-  expect(container.querySelector('[role="radio"]')).toBeNull();
+  expect(container.textContent).toContain('native_picker_no_reasoning');
+  expect(levels(container)).toEqual([]);
 });
 
-it('layout A sai do detalhe quando o modelo deixa de oferecer raciocínio', async () => {
+it('troca os níveis pelo aviso quando o modelo deixa de oferecer raciocínio', async () => {
   state.statusLine = '🤖 Opus5.5 (high)';
   api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'opus', name: 'Opus 5.5' }, { id: 'haiku', name: 'Haiku 4.5' }] });
   const { container, refresh } = await mount('claude', 'a', { which: 'effort', n: 1 });
-  expect(container.querySelector('[role="radio"]')).not.toBeNull();
+  expect(levels(container)).not.toEqual([]);
   state.statusLine = '🤖 Haiku4.5';
   await refresh();
   expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
-  expect(container.querySelector('button[aria-label="native_new_chat_reasoning"]')).toBeNull();
+  expect(levels(container)).toEqual([]);
+  expect(container.textContent).toContain('native_picker_no_reasoning');
 });
 
 it('layout A esconde raciocínio do Haiku informado pela lista antes da statusline', async () => {
@@ -345,7 +339,8 @@ it('layout A esconde raciocínio do Haiku informado pela lista antes da statusli
   api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'haiku', name: 'Haiku 4.5' }] });
   const { container } = await mount('claude', 'a', { which: 'model', n: 1 });
   expect(container.querySelector('[aria-label="Haiku 4.5"]')).not.toBeNull();
-  expect(container.querySelector('button[aria-label="native_new_chat_reasoning"]')).toBeNull();
+  expect(levels(container)).toEqual([]);
+  expect(container.textContent).toContain('native_picker_no_reasoning');
 });
 
 it('layout A relê Fast após trocar modelo mesmo antes de chegar SSE', async () => {
@@ -395,6 +390,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   nativeSheet.finishDismiss = null;
   api.credentials.mockResolvedValue([]);
+  api.agentModels.mockResolvedValue(null);
+  useAgentModelsStore.setState({ byServer: {} });
   api.engines.mockResolvedValue({ motores: {} });
   state.servers = [
     { id: 'a', label: 'A', baseUrl: 'https://a.test', token: 'a' },
@@ -495,59 +492,65 @@ describe('Troca de conta na folha de ajustes real', () => {
     expect(routing.push).not.toHaveBeenCalled();
   });
 
-  it('aba Modelo abre a transferência no próprio painel, sem navegar', async () => {
-    state.rows[0] = { ...state.rows[0], provider: 'codex', lifecycle_id: 'k:codex', jsonl: '/example/conversation.jsonl' };
-    const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
-    expect(container.querySelector('[role="tab"][aria-label="native_usage_card_session"]')?.getAttribute('aria-selected')).toBe('false');
-    const link = container.querySelector<HTMLButtonElement>('[aria-label="accounts_switch_title"]');
-    expect(link).not.toBeNull();
-    await act(async () => link!.click());
-    expect(container.querySelector('[role="tab"]')).toBeNull();
-    expect(container.querySelector('[aria-label="comum_voltar"]')).not.toBeNull();
-    expect(container.textContent).toContain(m.native_session_transfer_help());
-    expect(api.credentials).toHaveBeenCalledWith(state.servers[0]);
-    expect(routing.push).not.toHaveBeenCalled();
-    expect(container.querySelector('[aria-label="native_close"]')).not.toBeNull();
-  });
-
-  it('aba Modelo oferece troca de agente mesmo em sessão nova ainda sem jsonl', async () => {
-    state.rows[0] = { ...state.rows[0], provider: 'antigravity', lifecycle_id: 'k:agy-new', jsonl: null };
-    const { container } = await mount('antigravity', 'a', { which: 'model', n: 1 });
-    const link = container.querySelector<HTMLButtonElement>('[aria-label="accounts_switch_title"]');
-    expect(link).not.toBeNull();
-    await act(async () => link!.click());
-    expect(container.textContent).toContain(m.native_session_transfer_help());
-  });
-
-  it('resposta da transferência que volta depois de reabrir o detalhe não fecha o painel novo', async () => {
+  it('modelo de outro agente só leva a conversa depois da confirmação, na conta com menos uso', async () => {
     const source = { lifecycle_id: 'k:codex', jsonl: '/example/conversation.jsonl' };
     state.rows[0] = { ...state.rows[0], provider: 'codex', ...source };
-    const target = { id: 'claude:/home/test/.claude-other', tipo: 'claude', nome: 'Other', path: '/home/test/.claude-other',
-      login: { estado: 'ok', loggedIn: true } };
-    api.credentials.mockResolvedValue([target]);
-    api.modelOptions.mockResolvedValue({ kind: 'claude', engine: null, default: 'opus', models: [{ id: 'opus', name: 'Opus' }] });
-    api.sessions.mockResolvedValue([{ name: 'sess', state: 'idle', provider: 'codex', ...source }]);
-    const answer = deferred<{ ok: true; provider: 'claude'; conta: string; model: string; effort: null; transfer_id: string }>();
-    api.transfer.mockReturnValue(answer.promise);
-    const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
-    try {
-      const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
-      const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
-      await act(async () => action('accounts_switch_title')!.click());
-      await act(async () => action(`${providerName('claude')} · Other`)!.click());
-      await act(async () => action(m.provider_transfer_confirm({ agent: providerName('claude') }))!.click());
-      const buttons = alert.mock.calls[0][2] as { onPress?: () => void }[];
-      await act(async () => buttons[1].onPress!());
-      expect(api.transfer).toHaveBeenCalledOnce();
-      await act(async () => action('comum_voltar')!.click());
-      await act(async () => action('accounts_switch_title')!.click());
-      await act(async () => answer.resolve({ ok: true, provider: 'claude', conta: target.id, model: 'opus', effort: null, transfer_id: 't1' }));
-      expect(action('native_close')).not.toBeNull();
-      expect(action('comum_voltar')).not.toBeNull();
-      expect(container.textContent).toContain(m.native_session_transfer_help());
-    } finally {
-      alert.mockRestore();
-    }
+    const models = [{ id: 'opus', name: 'Opus 5.6', efforts: ['low', 'high'] }];
+    api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'claude', account: '/a', label: 'Busy', credential: 'claude:/a', used_pct: 90, models },
+      { provider: 'claude', account: '/b', label: 'Free', credential: 'claude:/b', used_pct: 10, models },
+    ] });
+    api.transfer.mockResolvedValue({ ok: true, provider: 'claude', conta: 'claude:/b', model: 'opus', effort: 'high', transfer_id: 't1' });
+    const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
+    const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    const go = m.mobile_picker_handoff_go({ agent: providerName('claude') });
+    await act(async () => action(providerName('claude'))!.click());
+    expect(container.textContent).toContain(m.mobile_picker_handoff_note({ agent: providerName('claude') }));
+    expect(action(go)).toBeNull();
+    await act(async () => action('Opus 5.6')!.click());
+    expect(api.transfer).not.toHaveBeenCalled();
+    expect(api.modelWrite).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(m.mobile_picker_handoff_account({ account: 'Free' }));
+    await act(async () => action('reasoning_level_high')!.click());
+    await act(async () => action(go)!.click());
+    expect(api.transfer).toHaveBeenCalledExactlyOnceWith('sess', { credential_id: 'claude:/b', source_life: source.lifecycle_id,
+      source_jsonl: source.jsonl, model: 'opus', effort: 'high', when_idle: true }, state.servers[0]);
+    expect(container.querySelector('[role="tab"]')).toBeNull();
+  });
+
+  it('a conversa vai para o OpenCode, e ele só aparece na barra quando a máquina o tem', async () => {
+    api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'opencode', account: null, label: 'openai', credential: null, models: [{ id: 'openai/luna', name: 'Luna' }] },
+    ] });
+    api.transfer.mockResolvedValue({ ok: true, provider: 'opencode', conta: OPENCODE_CREDENTIAL, model: 'openai/luna', effort: null, transfer_id: 't1' });
+    state.rows[0] = { ...state.rows[0], provider: 'codex', lifecycle_id: 'k:codex', jsonl: '/example/conversation.jsonl' };
+    const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
+    const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    await act(async () => action(providerName('opencode'))!.click());
+    await act(async () => action('Luna, openai')!.click());
+    await act(async () => action(m.mobile_picker_handoff_go({ agent: providerName('opencode') }))!.click());
+    expect(api.transfer).toHaveBeenCalledExactlyOnceWith('sess', expect.objectContaining({ credential_id: OPENCODE_CREDENTIAL, model: 'openai/luna' }), state.servers[0]);
+    api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [] });
+    useAgentModelsStore.setState({ byServer: {} });
+    const without = await mount('codex', 'a', { which: 'model', n: 1 });
+    expect(without.container.querySelector(`[aria-label="${providerName('claude')}"]`)).not.toBeNull();
+    expect(without.container.querySelector(`[aria-label="${providerName('opencode')}"]`)).toBeNull();
+  });
+
+  it('falha ao levar a conversa fica no pé, com a escolha mantida para tentar de novo', async () => {
+    state.rows[0] = { ...state.rows[0], provider: 'antigravity', lifecycle_id: 'k:agy-new', jsonl: null };
+    api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'codex', account: 'a', label: 'Work', credential: 'codex:a', models: [{ id: 'sol', name: 'Sol' }] },
+    ] });
+    api.transfer.mockRejectedValue(new Error('transfer-offline'));
+    const { container } = await mount('antigravity', 'a', { which: 'model', n: 1 });
+    const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    const go = m.mobile_picker_handoff_go({ agent: providerName('codex') });
+    await act(async () => action(providerName('codex'))!.click());
+    await act(async () => action('Sol')!.click());
+    await act(async () => action(go)!.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('transfer-offline');
+    expect(action(go)?.disabled).toBe(false);
   });
 
   it('Pi mostra ajustes sem oferecer troca de conta/agente', async () => {
@@ -576,28 +579,6 @@ describe('Modelos na folha de ajustes real', () => {
     expect(container.querySelector('[aria-label="composer_session_settings"]')?.textContent).toContain('Fable 5.2');
   });
 
-  it.each([
-    { key: 'id', items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] },
-    { key: 'hint', items: [{ label: 'Modelo', hint: 'pi/a' }, { label: 'Modelo', hint: 'omp/b' }] },
-    { key: 'label', items: [{ label: 'A' }, { label: 'B' }] },
-    { key: 'empty-id', items: [{ id: '', label: 'criar_padrao' }, { id: 'b', label: 'B' }] },
-  ])('clique na mesma linha após reordenar seleciona o modelo original por $key', async ({ items }) => {
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    roots.push(root);
-    const select = vi.fn();
-    const render = (catalog: typeof items) => createElement(SessionSettingsControl, {
-      open: true, onOpen: () => {}, onClose: () => {},
-      model: { display: 'modelo', items: catalog, select },
-      effort: { hidden: true, items: [], select: async () => {} },
-      fast: { hidden: true, tier: 'default', available: false, choose: async () => {} },
-    });
-    await act(async () => root.render(render(items)));
-    const firstModel = container.querySelector<HTMLButtonElement>('[role="radio"]')!;
-    await act(async () => root.render(render([items[1], items[0]])));
-    await act(async () => firstModel.click());
-    expect(select).toHaveBeenCalledExactlyOnceWith(items[0]);
-  });
 });
 
 describe('Fast na folha de ajustes real', () => {

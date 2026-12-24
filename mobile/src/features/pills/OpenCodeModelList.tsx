@@ -4,7 +4,7 @@ import { LegendList } from '@legendapp/list/react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { openCodeModelEntries, type OpenCodeModelEntry, type OpenCodeModelRow } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { useOpenCodeFavorites } from '../../stores/openCodeFavorites';
+import { useModelFavorites } from '../../stores/modelFavorites';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 
@@ -14,7 +14,7 @@ export function OpenCodeModelList({ items, onPick, style }: {
 }) {
   const { theme } = useUnistyles();
   const [query, setQuery] = useState('');
-  const { ids: favorites, toggle } = useOpenCodeFavorites();
+  const { ids: favorites, toggle } = useModelFavorites();
   const entries = useMemo(() => openCodeModelEntries(items, favorites, query, m.native_picker_favorites()), [items, favorites, query]);
   const renderEntry = ({ item: entry }: { item: OpenCodeModelEntry }) => {
     if (entry.kind === 'title') return <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{entry.title}</Text>;

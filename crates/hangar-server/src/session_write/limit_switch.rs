@@ -1006,7 +1006,7 @@ fn transfer_result(outcome: Result<Value, hangar_conversation_transfer::Transfer
     }
 }
 
-fn kimi_provider_for_alias(table: &toml::Table, alias: &str) -> Option<String> {
+pub(crate) fn kimi_provider_for_alias(table: &toml::Table, alias: &str) -> Option<String> {
     table
         .get("models")
         .and_then(toml::Value::as_table)
