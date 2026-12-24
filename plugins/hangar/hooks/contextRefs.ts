@@ -45,7 +45,18 @@ export type SessionRef = {
   comment: string;
 };
 
-export type ContextRef = QuoteRef | ElementRef | CodeRef | SessionRef;
+export type ModelRef = {
+  kind: "model";
+  provider: string;
+  model: string;
+  label: string;
+  account: string;
+  accountLabel: string;
+  token: string;
+  comment: string;
+};
+
+export type ContextRef = QuoteRef | ElementRef | CodeRef | SessionRef | ModelRef;
 
 export type ContextSegment = { text: string } | { ref: ContextRef };
 
@@ -146,6 +157,15 @@ const readRef = (rawAttrs: string, body: string): ContextRef | null => {
       comment: (children.get("comment") ?? "").trim(),
     };
   }
+  if (kind === "model") {
+    const children = readChildren(body, ["comment"]);
+    if (!children || !attr("provider") || !attr("model")) return null;
+    return {
+      kind, provider: attr("provider"), model: attr("model"), label: attr("label") || attr("model"), account: attr("account"),
+      accountLabel: attr("accountlabel"), token: attr("token"),
+      comment: (children.get("comment") ?? "").trim(),
+    };
+  }
   return null;
 };
 
@@ -214,6 +234,7 @@ const refLines = (ref: ContextRef): string[] => {
   if (ref.kind === "quote") return compactQuote(ref.text).map((line) => `> ${line}`);
   if (ref.kind === "code") return [`Código: ${codeLabel(ref)}`, ...compactQuote(ref.text).map((line) => `> ${line}`)];
   if (ref.kind === "session") return [`Sessão: ${sessionLabel(ref)} (${ref.target})`];
+  if (ref.kind === "model") return [`Modelo: ${ref.label} · ${ref.accountLabel.trim() || ref.provider}`];
   return [`Elemento: ${elementLabel(ref)} — ${ref.url}`];
 };
 

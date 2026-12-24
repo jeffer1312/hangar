@@ -163,7 +163,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_subagente_estado_indisponivel", "erro_subagente_inexistente", "erro_subagente_mensagem_codex_indisponivel",
     "erro_subagente_mensagem_plugin_antigo", "erro_subagente_mensagem_recusada",
     "erro_subagente_mensagem_sem_plugin", "erro_subagente_mensagem_sem_resposta",
-    "erro_subagente_mensagem_vinculo_desatualizado", "erro_subagente_so_claude",
+    "erro_subagente_mensagem_vinculo_desatualizado", "erro_subagente_sem_link", "erro_subagente_so_claude",
     "erro_subagentes_conversa_desconhecida", "erro_tarefa_sem_link", "erro_tentativa_inexistente", "erro_terminal_aberto",
     "erro_terminal_abertura_falhou", "erro_terminal_ausente", "erro_terminal_invalido", "erro_terminal_ocupado",
     "erro_terminal_saiu_cedo", "erro_termos_fora_da_tela", "erro_termos_janela_aberta", "erro_tipo",
@@ -230,7 +230,7 @@ pub const WARN_CODES: &[&str] = &[
     "bench_available_failed", "bench_bind_failed", "bench_restoration_timeout",
     "access_line_body_unreadable", "account_order_unavailable", "account_order_unreadable", "account_reconcile_warning", "account_release_kill_failed",
     "account_release_moved", "account_release_mux", "account_unlock_failed", "account_usage_task_failed",
-    "agy_account_check_failed", "agy_cli_home_failed", "agy_cli_home_not_removed", "agy_footer_unreadable", "agy_hooks_after_login_failed", "agy_live_task_failed",
+    "agent_models_unavailable", "agy_account_check_failed", "agy_cli_home_failed", "agy_cli_home_not_removed", "agy_footer_unreadable", "agy_hooks_after_login_failed", "agy_live_task_failed",
     "agy_models_failed", "agy_parent_unreadable", "agy_persona_failed", "agy_persona_truncated",
     "agy_prompt_inactive", "agy_quota_forget_failed", "agy_quota_unparsed", "agy_quota_unreadable",
     "agy_rule_failed", "agy_rule_unreadable", "agy_signed_probe_failed", "agy_statusline_not_written",
@@ -460,7 +460,7 @@ pub const WARN_CODES: &[&str] = &[
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
 pub const WARN_MODULES: &[&str] = &[
-    "account_catalog", "accounts", "agent_hooks", "agy_live", "antigravity", "api", "api_keys", "archive_history",
+    "account_catalog", "accounts", "agent_hooks", "agent_models", "agy_live", "antigravity", "api", "api_keys", "archive_history",
     "archive_list", "archive_resume", "ardia", "artifacts", "auth", "auto_continue", "auxiliary", "bench", "bench_isolation", "bench_service", "boot", "boot_version",
     "browser_host", "cano", "central", "claude_customizations", "claude_defaults", "claude_engine", "claude_p", "claude_statusline", "cli_probe",
     "cliproxy_config", "cliproxy_setup", "codex", "codex_account_sync", "codex_instructions", "codex_setup",
@@ -503,7 +503,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/archive-por-cwd", "archive_por_cwd"), ("/api/archive/recent", "archive.recent"),
     ("/api/atualizacao", "atualizacao"), ("/api/atualizacao/dev-mode", "atualizacao.dev_mode"),
     ("/api/atualizacao/iniciar", "atualizacao.iniciar"), ("/api/atualizacao/reiniciar", "atualizacao.reiniciar"),
-    ("/api/accounts/order", "accounts.order"), ("/api/auto-report", "auto_report"), ("/api/browser-host", "browser_host"),
+    ("/api/accounts/order", "accounts.order"), ("/api/agent-models", "agent_models"), ("/api/auto-report", "auto_report"), ("/api/browser-host", "browser_host"),
     ("/api/claude-configs", "claude_configs"), ("/api/claude/customizations", "claude.customizations"),
     ("/api/claude/defaults", "claude.defaults"), ("/api/codex-contas", "codex_contas"),
     ("/api/computer-control", "computer_control"), ("/api/config", "config"),

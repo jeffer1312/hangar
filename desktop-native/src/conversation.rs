@@ -260,6 +260,129 @@ pub fn hangar_tool(name: Option<&str>) -> Option<&str> {
     rest.strip_prefix("__").or_else(|| rest.strip_prefix('.')).or_else(|| rest.strip_prefix('/')).filter(|tool| !tool.is_empty())
 }
 
+/// Um subagente do Hangar aberto nesta conversa: a sessão-filha que não entra na lista (`subagentCalls` do core).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkedCall { pub name: String, pub provider: Option<String>, pub model: Option<String>, pub account: Option<String>, pub ts: Option<f64>,
+    /// A chamada já voltou: sem linha na lista, o subagente fechou; antes disso, ainda abre.
+    pub opened: bool }
+
+/// Os comandos de uma linha de shell, cada um em palavras já sem as aspas (`shellCommands` do core).
+fn shell_commands(line: &str) -> Vec<Vec<String>> {
+    let line = line.replace("\\\r\n", "").replace("\\\n", "");
+    let (mut commands, mut words, mut word, mut quote) = (Vec::new(), Vec::<String>::new(), None::<String>, None::<char>);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(open) = quote {
+            if c == open { quote = None; continue; }
+            let escaped = if c == '\\' && open == '"' { chars.next_if(|next| matches!(*next, '"' | '\\' | '$' | '`')) } else { None };
+            word.get_or_insert_default().push(escaped.unwrap_or(c));
+            continue;
+        }
+        let ends = matches!(c, ';' | '|' | '\n' | '(' | ')') || c == '&' && chars.next_if_eq(&'&').is_some();
+        if ends || c.is_whitespace() {
+            words.extend(word.take());
+            if ends { commands.push(std::mem::take(&mut words)); }
+            continue;
+        }
+        match c {
+            '#' if word.is_none() => while chars.next_if(|next| *next != '\n').is_some() {},
+            '"' | '\'' => { quote = Some(c); word.get_or_insert_default(); }
+            '\\' => word.get_or_insert_default().extend(chars.next()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    commands.push(words);
+    commands
+}
+
+/// O comando da chamada que pode abrir um subagente pelo `hangar-send`.
+fn shell_line(event: &ChatEvent) -> Option<&str> {
+    let input = event.tool_input.as_ref()?;
+    input.get("command").or_else(|| input.get("cmd")).and_then(Value::as_str).filter(|line| line.contains("--como-subagente") && line.contains("hangar-send"))
+}
+
+/// O que vem antes do programa no mesmo comando: variável, palavra do shell e `timeout 900` (`BEFORE_PROGRAM` do core).
+fn before_program(word: &str) -> bool {
+    let number = word.strip_suffix(['s', 'm', 'h']).unwrap_or(word);
+    matches!(word, "do" | "then" | "env" | "nohup" | "timeout") || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        || word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// O comando foi para o segundo plano: a saída dele chega noutra chamada (`STILL_RUNNING` do core).
+fn still_running(answer: &str) -> bool {
+    ["running in background with ID", "running with session ID", "session_id"].iter().any(|mark| answer.contains(mark))
+}
+
+/// As sessões que a linha manda o `hangar-send` abrir, na ordem, e se cada uma é subagente. Citar o comando não é rodá-lo.
+fn shell_requests(line: &str) -> Vec<(bool, LinkedCall)> {
+    shell_commands(line).into_iter().filter_map(|command| {
+        let words: Vec<String> = command.into_iter().skip_while(|word| before_program(word)).collect();
+        if words.first()?.rsplit('/').next() != Some("hangar-send") { return None; }
+        let after = |flag: &str| words.iter().position(|word| word == flag).and_then(|at| words.get(at + 1)).map(|value| value.trim())
+            .filter(|value| !value.is_empty() && !value.starts_with("--")).map(str::to_owned);
+        Some((words.iter().any(|word| word == "--como-subagente"), LinkedCall { name: after("--new")?, provider: after("--provider"), model: after("--model"),
+            account: after("--conta").filter(|account| account != "auto"), ts: None, opened: false }))
+    }).collect()
+}
+
+/// O pedido de abertura, com o nome pedido; `None` para qualquer outra chamada (`subagentAsk` do core).
+fn linked_request(event: &ChatEvent) -> Option<LinkedCall> {
+    if event.kind != "tool_use" { return None; }
+    let input = event.tool_input.as_ref()?;
+    let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+    if hangar_tool(event.tool_name.as_deref()) == Some("new_session") {
+        if input.get("subagent") != Some(&Value::Bool(true)) { return None; }
+        return Some(LinkedCall { name: text("nome")?, provider: text("provider"), model: text("model"), account: text("conta").or_else(|| text("codex_account")), ts: event.ts, opened: false });
+    }
+    shell_requests(shell_line(event)?).into_iter().find(|(subagent, _)| *subagent).map(|(_, call)| LinkedCall { ts: event.ts, ..call })
+}
+
+pub(crate) fn is_linked_call(event: &ChatEvent) -> bool { linked_request(event).is_some() }
+
+/// O nome com que a sessão de fato abriu, na resposta da ferramenta: o servidor troca o pedido quando ele já existe.
+fn opened_name(result: &str) -> Option<String> {
+    let rest = result.split_once("\"name\"")?.1.trim_start().strip_prefix(':')?;
+    let name = serde_json::Deserializer::from_str(rest).into_iter::<String>().next()?.ok()?;
+    Some(name.trim().to_owned()).filter(|name| !name.is_empty())
+}
+
+/// O nome com que o subagente da linha abriu, na saída do `hangar-send`; sem ele ali, não abriu. O servidor muda o nome:
+/// sem o pedido na saída, vale o lugar dele quando todas as sessões da linha abriram.
+fn created_name(output: &str, line: &str) -> Option<String> {
+    let asked = shell_requests(line);
+    let at = asked.iter().position(|(subagent, _)| *subagent)?;
+    let created: Vec<&str> = output.split("sessão criada: ").skip(1).filter_map(|rest| rest.lines().next()?.split(" (").next()).map(str::trim).collect();
+    created.iter().find(|name| **name == asked[at].1.name).or_else(|| created.get(at).filter(|_| created.len() == asked.len()))
+        .filter(|name| !name.is_empty()).map(|name| (*name).to_owned())
+}
+
+/// O subagente que a chamada abriu ou está abrindo. A recusada não abre nada: segue como ferramenta que falhou.
+pub fn linked_call(events: &[ChatEvent], tool: Tool) -> Option<LinkedCall> {
+    let event = events.get(tool.call)?;
+    let mut call = linked_request(event)?;
+    let Some(result) = tool.result.and_then(|at| events.get(at)) else { return Some(call) };
+    if result.is_error == Some(true) { return None; }
+    call.opened = true;
+    let answer = result.result.as_deref().or(result.text.as_deref()).unwrap_or_default();
+    match shell_line(event) {
+        Some(line) => match created_name(answer, line) {
+            Some(name) => call.name = name,
+            None if still_running(answer) => call.opened = false,
+            None => return None,
+        },
+        None => if let Some(name) = opened_name(answer) { call.name = name; },
+    }
+    Some(call)
+}
+
+/// Fica fora dos grupos de ferramenta em todo visual: o cartão abre uma conversa ou uma página, e dentro de um grupo
+/// fechado o que ainda roda ficaria escondido.
+pub(crate) fn opens_card(events: &[ChatEvent], tool: Tool) -> bool {
+    let name = events.get(tool.call).and_then(|event| event.tool_name.as_deref());
+    is_agent_call(name) || is_page_call(name) || linked_call(events, tool).is_some()
+}
+
 // Como no web: as chamadas de tarefa nunca entram no pensamento, nem no "Tudo"; o bloco de tarefas as substitui.
 // A página publicada também não: ela existe para ser vista.
 fn joins_thinking(mode: ThinkingTools, name: Option<&str>) -> bool {
@@ -319,14 +442,18 @@ fn breaks_batch(event: &ChatEvent, hidden: bool, orphan: bool) -> bool {
     }
 }
 
-/// O lote de cada subagente: a chamada e a primeira do lote dela.
+/// O lote de cada subagente: a chamada e a primeira do lote dela. `open` leva se o lote é de subagentes do Hangar, que têm
+/// linha própria e não se misturam com os do agente.
 #[derive(Default)]
-struct AgentBatches { first: HashMap<usize, usize>, open: Option<usize> }
+struct AgentBatches { first: HashMap<usize, usize>, open: Option<(usize, bool)> }
 
 impl AgentBatches {
     fn push(&mut self, i: usize, event: &ChatEvent, hidden: bool, orphan: bool) {
-        if event.kind == "tool_use" && is_agent_call(event.tool_name.as_deref()) {
-            let first = *self.open.get_or_insert(i);
+        let agent = event.kind == "tool_use" && is_agent_call(event.tool_name.as_deref());
+        let linked = !agent && is_linked_call(event);
+        if agent || linked {
+            let first = self.open.filter(|(_, kind)| *kind == linked).map_or(i, |(first, _)| first);
+            self.open = Some((first, linked));
             self.first.insert(i, first);
         } else if breaks_batch(event, hidden, orphan) { self.open = None; }
     }
@@ -339,7 +466,8 @@ impl AgentBatches {
     /// Põe o subagente no item do lote que ele continua; `false` quando ele abre um item próprio.
     fn join(&self, last: Option<&mut Item>, tool: Tool, events: &[ChatEvent]) -> bool {
         let Some(&first) = self.first.get(&tool.call).filter(|first| **first != tool.call) else { return false };
-        let same = |other: &Tool| self.first.get(&other.call) == Some(&first);
+        // A abertura recusada volta a ser ferramenta comum: ninguém se junta a ela.
+        let same = |other: &Tool| self.first.get(&other.call) == Some(&first) && opens_card(events, *other);
         match last {
             Some(Item::Agents { tools, .. }) if tools.first().is_some_and(same) => {
                 if tools.iter().all(|other| events[other.call].id != events[tool.call].id) { tools.push(tool); }
@@ -407,7 +535,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
                 tasks = Some((items.len(), id));
                 continue;
             }
-            "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) => { thinking.push(i); continue; }
+            "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) && !is_linked_call(event) => { thinking.push(i); continue; }
             _ => {}
         }
         // O que não aparece também não parte o grupo: sem isto, chamadas vizinhas na tela viravam uma linha cada.
@@ -415,9 +543,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
         flush_thinking(&mut thinking, &mut items);
         if event.kind == "tool_use" {
             let tool = Tool { call: i, result: paired.get(&i).copied() };
-            // O subagente fica fora do grupo em todo visual: o cartão dele abre a conversa própria, e dentro de um grupo
-            // fechado o que ainda roda ficaria escondido. A página publicada fica fora pelo mesmo motivo.
-            if is_agent_call(event.tool_name.as_deref()) || is_page_call(event.tool_name.as_deref()) {
+            if opens_card(events, tool) {
                 flush_run(&mut run, &mut items);
                 if !batches.join(items.last_mut(), tool, events) { items.push(Item::Tool(tool)); }
             } else { run.push(tool); }
@@ -1117,6 +1243,73 @@ mod tests {
         let events = vec![ev("thinking", "t1"), call("h", "1", PAGE)];
         let items = super::build(&events, View { thinking: ThinkingTools::All, ..View::default() }, &HashSet::new());
         assert_eq!(items[1], Item::Tool(Tool { call: 1, result: None }));
+    }
+
+    #[test]
+    fn hangar_subagents_batch_together_and_a_refused_one_is_an_ordinary_call() {
+        const NEW: &str = "mcp__hangar__new_session";
+        let open = |id: &str, name: &str| with_input(call(id, id, NEW), json!({"nome": name, "subagent": true, "provider": "claude", "model": "opus", "conta": "casa"}));
+        let refused = |id: &str, tool: &str| ChatEvent { is_error: Some(true), ..answered(id, tool, "erro") };
+        let events = vec![
+            open("a", "revisar-plano"), answered("ar", "a", r#"{"name": "revisar-plano-2"}"#),
+            with_input(call("b", "b", NEW), json!({"nome": "filha-comum"})), answered("br", "b", r#"{"name": "filha-comum"}"#),
+            open("c", "recusada"), refused("cr", "c"),
+            open("d", "abrindo"),
+            with_input(call("e", "e", "Bash"), json!({"command": "~/.local/bin/hangar-send --new procurar-furos /tmp --provider codex --como-subagente --prompt 'x'"})),
+            call("g", "g", "Agent"),
+        ];
+        let tool = |call, result| Tool { call, result };
+        let name = |at: usize, result| super::linked_call(&events, tool(at, result)).map(|call| call.name);
+        assert_eq!(name(0, Some(1)).as_deref(), Some("revisar-plano-2"), "o nome é o da resposta");
+        assert_eq!(name(0, None).as_deref(), Some("revisar-plano"), "abrindo, vale o pedido");
+        assert_eq!((name(2, Some(3)), name(4, Some(5))), (None, None), "filha comum e recusada não são subagente");
+        assert_eq!(super::linked_call(&events, tool(7, None)).map(|call| (call.name, call.provider)), Some(("procurar-furos".into(), Some("codex".into()))));
+        assert_eq!(build(&events), vec![
+            Item::Tool(tool(0, Some(1))), Item::Tool(tool(2, Some(3))), Item::Tool(tool(4, Some(5))),
+            Item::Agents { id: "a-d".into(), tools: vec![tool(6, None), tool(7, None)] },
+            Item::Tool(tool(8, None)),
+        ]);
+    }
+
+    #[test]
+    fn a_command_sent_to_the_background_is_still_opening_the_subagent() {
+        let after = |answer: &str| {
+            let events = [with_input(call("a", "a", "Bash"), json!({"command": "hangar-send --new x --como-subagente"})), answered("ar", "a", answer)];
+            super::linked_call(&events, Tool { call: 0, result: Some(1) }).map(|call| (call.name, call.opened))
+        };
+        assert_eq!(after("Command running in background with ID: b1. Output is being written to: /tmp/o"), Some(("x".into(), false)));
+        assert_eq!(after("Process running with session ID 7\nOutput:\n"), Some(("x".into(), false)));
+        assert_eq!(after("Process running with session ID 7\nOutput:\nsessão criada: x-2 (/tmp)"), Some(("x-2".into(), true)));
+    }
+
+    #[test]
+    fn only_a_command_that_runs_hangar_send_opens_a_subagent() {
+        let opens = |command: &str, output: Option<&str>| {
+            let mut events = vec![with_input(call("a", "a", "Bash"), json!({"command": command}))];
+            events.extend(output.map(|text| answered("ar", "a", text)));
+            super::linked_call(&events, Tool { call: 0, result: output.map(|_| 1) }).map(|call| (call.name, call.account))
+        };
+        let named = |name: &str| Some((name.to_owned(), None));
+        for command in ["rg -n \"hangar-send --new <nome> --como-subagente\" crates",
+            "git commit -m \"docs: hangar-send --new x --como-subagente; hangar-send --new y --como-subagente\"",
+            "echo 'a && hangar-send --new x --como-subagente'", "# hangar-send --new x --como-subagente",
+            "hangar-send --new x; echo --como-subagente", "hangar-send --new --como-subagente"] {
+            assert_eq!(opens(command, None), None, "{command}");
+        }
+        assert_eq!(opens("CP_X=1 ~/bin/hangar-send --new \"x\" --conta auto \\\n  --como-subagente", None), named("x"));
+        let piped = "hangar-send --new x --como-subagente 2>&1 | tail -3";
+        assert_eq!(opens(piped, None), named("x"));
+        for refused in ["erro: conta não encontrada", r#"{"name": "x"}"#, ""] { assert_eq!(opens(piped, Some(refused)), None, "{refused}"); }
+        assert_eq!(opens(piped, Some("sessão criada: x-2 (/tmp) — fala com ela")), named("x-2"));
+        for command in ["(cd /repo && hangar-send --new x --como-subagente)", "id=$(hangar-send --new x --como-subagente)",
+            "timeout 900 hangar-send --new x --como-subagente", "for n in 1; do hangar-send --new x --como-subagente; done"] {
+            assert_eq!(opens(command, None), named("x"), "{command}");
+        }
+        let both = "hangar-send --new a && hangar-send --new b --como-subagente";
+        assert_eq!(opens(both, None), named("b"));
+        assert_eq!(opens(both, Some("sessão criada: a (/tmp)\nsessão criada: b (/tmp)")), named("b"));
+        assert_eq!(opens(both, Some("sessão criada: a (/tmp)\nsessão criada: b-2 (/tmp)")), named("b-2"));
+        assert_eq!(opens(both, Some("sessão criada: a (/tmp)\nerro: recusada")), None, "só a outra abriu");
     }
 
     #[test]

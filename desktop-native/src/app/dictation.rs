@@ -787,7 +787,10 @@ impl Hangar {
 
     fn dictation_place(&self, target: &DictationTarget) -> Place {
         let open = self.selected.as_ref().filter(|_| self.session_server().as_deref() == Some(target.key.server.as_str()));
-        place(target, open, self.trusted_sessions(&target.key.server))
+        // O subagente fica fora da lista da máquina, e segue vivo.
+        let linked = self.linked.of(&target.key.server);
+        let list = self.trusted_sessions(&target.key.server).map(|list| if linked.iter().any(|s| s.name == target.key.name) { linked } else { list });
+        place(target, open, list)
     }
 
     /// O ditado é da tela aberta: só então barra, estado e Cancelar aparecem e o texto entra no campo.
@@ -1501,10 +1504,13 @@ impl Hangar {
 
     /// A pílula da gravação centrada acima do Composer: o rodapé da janela pode ser das abas. Sem Composer na tela, vai ao
     /// rodapé. Não intercepta clique.
-    pub(super) fn render_dictation_overlay(&self) -> Option<AnyElement> {
+    pub(super) fn render_dictation_overlay(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.dictation.recorder.as_ref()?;
+        let beside = self.subagent_beside() && self.dictation_in_tab_preview(cx);
         let pill = self.pane_element(panes::Area::Dictation, StyleRefinement::default().w(px(PILL_WIDTH)).h(px(PILL_HEIGHT)));
-        let place = match popup::anchor_bounds(crate::tour::anchors::COMPOSER) {
+        let anchor = || popup::anchor_bounds(crate::tour::anchors::COMPOSER);
+        let composer = if beside { self.with_tab_preview_slot(cx, |_, _| anchor()).flatten() } else { anchor() };
+        let place = match composer {
             Some(composer) => div().absolute().left(composer.origin.x).w(composer.size.width).top(composer.origin.y - px(PILL_HEIGHT + PILL_GAP)),
             None => div().absolute().left_0().right_0().bottom(px(PILL_GAP)),
         };

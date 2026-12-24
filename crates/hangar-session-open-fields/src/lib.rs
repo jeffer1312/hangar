@@ -55,6 +55,7 @@ pub const FIELDS: &[OpenField] = &[
     field("inherit", "inherit", &["--inherit"], false),
     // Omitido, o servidor liga a sessão à criadora quando cabe; `--no-link` é o `false` explícito.
     field("link", "link", &["--link"], true),
+    field("subagent", "subagent", &["--como-subagente"], false),
     // `auto` pede a escolha da máquina; omitido, abre nesta.
     field("machine", "machine", &["--machine", "nb"], false),
     // Omitido = sessão normal: nenhum padrão salvo transforma uma sessão em sessão de bancada.

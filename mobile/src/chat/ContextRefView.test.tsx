@@ -7,7 +7,7 @@ import { composeWithContextRefs, type ContextRef } from '@hangar/core';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries(
-  'cite_quoted cite_go_to_source cite_element cite_element_html cite_code'.split(' ').map((k) => [k, () => k]),
+  'cite_quoted cite_go_to_source cite_element cite_element_html cite_code cite_model'.split(' ').map((k) => [k, () => k]),
 ) }));
 vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 vi.mock('../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: [] }) }));
@@ -26,6 +26,10 @@ const element: ContextRef = {
 
 const code: ContextRef = {
   kind: 'code', path: 'src/a.rs', start: 7, end: 7, lang: 'rs', text: 'let x = 1;', comment: 'por quê?',
+};
+
+const model: ContextRef = {
+  kind: 'model', provider: 'claude', model: 'opus', label: 'Opus 9', account: 'casa', accountLabel: 'casa', token: 'Opus 9', comment: '',
 };
 
 function render(props: Record<string, unknown>) {
@@ -57,6 +61,23 @@ describe('ContextRefView (app)', () => {
     expect(container.textContent).toContain('let x = 1;');
     expect(container.textContent).toContain('por quê?');
     expect(container.textContent).not.toContain('<hangar-');
+    act(() => root.unmount());
+  });
+
+  it('o modelo citado vira etiqueta no lugar do nome dele na frase, uma vez só', () => {
+    const { container, root } = render({ text: composeWithContextRefs([model], 'pede pro Opus 9 revisar') });
+    const phrase = container.querySelector('[aria-label="pede pro Opus 9 revisar"]')!;
+    const chips = container.querySelectorAll('[aria-label^="cite_model: Opus 9"]');
+    expect(chips).toHaveLength(1);
+    expect(phrase.contains(chips[0])).toBe(true);
+    expect(container.textContent).toBe('pede pro Opus 9casa revisar');
+    act(() => root.unmount());
+  });
+
+  it('sem o nome na frase, a etiqueta do modelo aparece sozinha', () => {
+    const { container, root } = render({ text: composeWithContextRefs([model], 'revise') });
+    expect(container.querySelectorAll('[aria-label^="cite_model: Opus 9"]')).toHaveLength(1);
+    expect(container.textContent).toContain('revise');
     act(() => root.unmount());
   });
 

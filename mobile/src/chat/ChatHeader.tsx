@@ -1,17 +1,19 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
-import { cwdParts, isOrq, rotuloEstado, sessionHeaderDescription, shownState, type State, type SubagentsRunning, type ThemeTokens } from '@hangar/core';
+import { cwdParts, isOrq, isSubagent, rotuloEstado, sessionHeaderDescription, shownState, subagentTitle, type State, type SubagentsRunning, type ThemeTokens } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../features/tour/TourAnchor';
 import { Icon } from '../ui/Icon';
 import { EdgeButton } from '../ui/EdgeButton';
+import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { SessionAvatar } from '../features/sessions/SessionAvatar';
 import { WorkingMark } from '../ui/WorkingMark';
 import { LiveVoiceChatButton } from '../features/voice/LiveVoiceChatButton';
 import { PairAccessChips } from '../features/pair/PairAccess';
 import { useSessions } from '../stores/sessions';
 import { SubagentsButton } from './SubagentsButton';
+import { subagentDetail } from './SubagentRow';
 import { useServers } from '../stores/servers';
 import { SPACE } from '../theme/scale';
 import { moveMachines } from '../features/machineMove/machines';
@@ -84,13 +86,18 @@ export function ChatHeader({
   const corEstado = (shown && theme.tokens.pill?.[PILL[shown]]?.fg) || theme.tokens.text.muted;
   // Trabalhando, a marca girando já diz; pronta é o normal. Só o que pede atenção vira palavra, na linha de baixo.
   const aviso = shown === 'awaiting_input' || shown === 'dead' ? rotuloEstado(shown) : '';
+  // Subagente fala de quem trabalha, não de onde: o voltar leva a quem o abriu, e por isso aparece também no tablet.
+  const subagent = useSessions((s) => { const r = s.rows.find((x) => x.serverId === serverId && x.name === name); return r && isSubagent(r) ? r : null; });
+  const title = subagent ? subagentTitle(name, subagent) : name;
+  const detail = subagent ? subagentDetail(subagent) : '';
   return (
     <View style={styles.wrap}>
       <View style={styles.bar}>
-        {header === 'phone' ? <EdgeButton onPress={onBack} hitSlop={8} style={styles.back} accessibilityLabel={m.chat_voltar_sessoes()}>
+        {header === 'phone' || subagent ? <EdgeButton onPress={onBack} hitSlop={8} style={styles.back}
+          accessibilityLabel={subagent?.linked_by ? m.par_abrir_conversa_de({ nome: subagent.linked_by }) : m.chat_voltar_sessoes()}>
           <Icon name="ChevronLeft" size={22} color={theme.tokens.text.primary} />
         </EdgeButton> : null}
-        {header === 'phone' && onHome ? (
+        {header === 'phone' && onHome && !subagent ? (
           <EdgeButton onPress={onHome} hitSlop={8} style={styles.back} accessibilityLabel={m.chat_ir_inicio()}>
             <Icon name="House" size={19} color={theme.tokens.text.primary} />
           </EdgeButton>
@@ -102,18 +109,25 @@ export function ChatHeader({
           style={({ pressed }) => [styles.titulo, pressed && styles.tocado]}
           accessibilityRole="button"
           // Nome, estado e destino completos para o leitor de tela; a ação vai na dica.
-          accessibilityLabel={[name, shown ? rotuloEstado(shown) : '', limited ? m.sessao_limite() : '', serverLabel, cwd].filter(Boolean).join(', ')}
+          accessibilityLabel={[title, detail, shown ? rotuloEstado(shown) : '', limited ? m.sessao_limite() : '', serverLabel, cwd].filter(Boolean).join(', ')}
           accessibilityHint={m.sessao_trocar_de()}
         >
           {/* Trabalhando, a marca do Hangar girando diz mais que o logo; parada, o agente aparece. */}
-          {state === 'working'
+          {subagent
+            ? <View style={state === 'dead' && styles.apagado}><ProviderGlyph provider={subagent.provider ?? 'claude'} size={26} /></View>
+            : state === 'working'
             ? <View style={styles.marca} testID="chat-working-mark"><WorkingMark size={24} color={corEstado} /></View>
             : <View style={state === 'dead' && styles.apagado}><SessionAvatar session={{ provider, engine, limited, state: shown }} size={30} /></View>}
           <View style={styles.textos}>
             <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>
-              {name}
+              {title}
             </Text>
-            {destino || aviso ? (
+            {subagent ? (
+              <Text style={[styles.destino, { color: theme.tokens.text.muted }]} numberOfLines={1}>
+                {aviso ? <Text style={[styles.aviso, shown === 'awaiting_input' && { color: theme.tokens.status.warning }]}>{aviso}</Text> : null}
+                {aviso ? ' · ' : ''}{detail}
+              </Text>
+            ) : destino || aviso ? (
               <View style={styles.subtitle}>
                 {aviso || pasta ? <Text style={[styles.destino, { color: theme.tokens.text.muted }]} numberOfLines={1}>
                   {aviso ? (
@@ -134,7 +148,7 @@ export function ChatHeader({
             ) : null}
           </View>
         </Pressable>
-        {description || onEditDescription ? (
+        {!subagent && (description || onEditDescription) ? (
           <TourAnchor id={onEditDescription ? 'session-description' : null} style={styles.descriptionSlot}>
             <SessionDescriptionLine text={description} onEdit={onEditDescription} />
           </TourAnchor>
@@ -160,7 +174,7 @@ export function ChatHeader({
           </Pressable>
         </TourAnchor></TourAnchor>
       </View>
-      {chipLoop || subagents ? <View style={[styles.chips, header === 'tablet' && styles.chipsTablet, header === 'phone' && onHome && styles.chipsHome]}>
+      {chipLoop || subagents ? <View style={[styles.chips, header === 'tablet' && !subagent && styles.chipsTablet, header === 'phone' && onHome && !subagent && styles.chipsHome]}>
         {subagents ? <SubagentsButton testID="chat-subagents-pill" variant="outlined" count={subagents.count} since={subagents.since} onPress={onSubagents} /> : null}
         {chipLoop}
       </View> : null}

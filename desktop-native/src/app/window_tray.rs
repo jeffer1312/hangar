@@ -258,7 +258,7 @@ impl Hangar {
             let mut gone = std::mem::take(&mut self.window_tray.closed_sessions);
             let had_closed = !gone.is_empty();
             // Sessão encerrada e recriada com o mesmo nome na bandeja já está viva: não limpar estado dela.
-            gone.retain(|name| !self.sessions.iter().any(|s| &s.name == name));
+            gone.retain(|name| self.session_named(&self.active_key(), name).is_none());
             gone.sort();
             gone.dedup();
             self.sync_tab_focus(cx);
@@ -297,9 +297,7 @@ impl Hangar {
             for key in remote_dirty {
                 self.remote_changed(&key, window, cx);
                 if let Some(mut gone) = remote_closed.remove(&key) {
-                    if let Some(list) = self.remote.get(&key) {
-                        gone.retain(|name| !list.sessions.iter().any(|s| &s.name == name));
-                    }
+                    gone.retain(|name| self.session_named(&key, name).is_none());
                     gone.sort();
                     gone.dedup();
                     self.forget_closed(&key, &gone, cx);
@@ -314,9 +312,7 @@ impl Hangar {
             self.sync_rows(cx);
         }
         for (key, mut gone) in remote_closed {
-            if let Some(list) = self.remote.get(&key) {
-                gone.retain(|name| !list.sessions.iter().any(|s| &s.name == name));
-            }
+            gone.retain(|name| self.session_named(&key, name).is_none());
             gone.sort();
             gone.dedup();
             self.forget_closed(&key, &gone, cx);

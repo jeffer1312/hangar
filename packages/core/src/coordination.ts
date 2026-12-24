@@ -325,10 +325,33 @@ export function linkedChildrenForParent<T extends { name: string; linked_by?: st
   return out;
 }
 
+/** Nome antigo → novo das sessões que esta conversa renomeou (`session_rename`); a troca recusada não conta. */
+function childRenames(events: readonly Pick<ChatEvent, 'kind' | 'tool_name' | 'tool_input' | 'tool_use_id' | 'is_error'>[]): Map<string, string> {
+  const asked = new Map<string, [string, string]>();
+  const out = new Map<string, string>();
+  for (const ev of events) {
+    if (!ev.tool_use_id) continue;
+    if (ev.kind === 'tool_use' && hangarToolName(ev.tool_name) === 'session_rename') {
+      const input = (ev.tool_input ?? {}) as Record<string, unknown>;
+      // Só renomeia na própria máquina: o prefixo dela não faz parte do nome da filha.
+      const from = pickString(input, ['alvo']).split('::').pop() ?? '';
+      const to = pickString(input, ['new_name']);
+      if (from && to && from !== to) asked.set(ev.tool_use_id, [from, to]);
+    } else if (ev.kind === 'tool_result' && !ev.is_error) {
+      const done = asked.get(ev.tool_use_id);
+      if (!done) continue;
+      out.set(...done);
+      out.delete(done[1]);
+    }
+  }
+  return out;
+}
+
 /** Coleta nomes de filhas já identificadas no histórico somados às filhas vivas conhecidas. */
 export function collectKnownCoordinationChildren(
   events: readonly Pick<ChatEvent, 'kind' | 'text' | 'tool_name' | 'tool_input' | 'tool_use_id' | 'result' | 'is_error'>[],
   liveChildren: ReadonlySet<string>,
+  renamed: ReadonlyMap<string, string> = childRenames(events),
 ): Set<string> {
   const names = new Set(liveChildren);
   const resultsById = new Map<string, Pick<ChatEvent, 'result' | 'text' | 'is_error'>>();
@@ -356,6 +379,9 @@ export function collectKnownCoordinationChildren(
       }
     }
   }
+  const renames = [...renamed];
+  for (const [from, to] of renames) if (names.has(from)) names.add(to);
+  for (const [from, to] of renames.reverse()) if (names.has(to)) names.add(from);
   return names;
 }
 
@@ -448,8 +474,25 @@ export function buildCoordinationFeed(
   knownChildren: ReadonlySet<string>,
   /** Com o filtro ligado: se o turno está em curso. Sem ele, o texto do meio do turno está na conversa. */
   running?: boolean,
+  /** Nome antigo → novo das filhas que o cliente viu mudar de nome na lista. */
+  renamed?: ReadonlyMap<string, string>,
 ): { items: CoordinationFeedItem[]; updates: CoordinationUpdateItem[]; hiddenCount: number; directCount: number; noticeCount: number } {
-  const childNames = collectKnownCoordinationChildren(events, knownChildren);
+  const asked = childRenames(events);
+  const childNames = collectKnownCoordinationChildren(events, knownChildren, asked);
+  for (const [from, to] of renamed ?? []) if (childNames.has(to)) childNames.add(from);
+  const newer = new Map([...(renamed ?? []), ...asked]);
+  // O histórico guarda o nome da época; o nome em uso por uma filha viva é dela, e não de quem o deixou.
+  const currentName = (name: string): string => {
+    const seen = new Set([name]);
+    let now = name;
+    while (!knownChildren.has(now)) {
+      const next = newer.get(now);
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      now = next;
+    }
+    return now;
+  };
   const inner = running === undefined ? null : midTurn(events, childNames, running).texts;
 
   const items: CoordinationFeedItem[] = [];
@@ -472,7 +515,7 @@ export function buildCoordinationFeed(
         items.push({
           id: `in-${ev.id || i}`,
           kind: parsed.direct ? 'direct_from_child' : 'from_child',
-          child: parsed.sender,
+          child: currentName(parsed.sender),
           text: parsed.body,
           ts: ev.ts,
           alert: classifyChildAlert(parsed.body),
@@ -507,11 +550,19 @@ export function buildCoordinationFeed(
         id: `out-${ev.id || i}`,
         kind: 'to_child',
         outboundKind: outbound.outboundKind,
-        child: outbound.child,
+        child: currentName(outbound.child),
         text: outbound.text,
         ts: ev.ts,
       });
     }
+  }
+  // Vale a última palavra com cada filha: a resposta à pergunta ou o recado seguinte tiram o alerta.
+  const spoken = new Set<string>();
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (!item.child) continue;
+    if (spoken.has(item.child)) item.alert = undefined;
+    spoken.add(item.child);
   }
   // Mais recentes primeiro na aba Atualizações.
   updates.reverse();

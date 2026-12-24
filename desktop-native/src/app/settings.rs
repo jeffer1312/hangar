@@ -971,7 +971,7 @@ impl Hangar {
         if rows_changed || look_changed {
             self.restyle_conversation(cx);
         }
-        if !next.tab_preview || !next.navigation.tabs() { self.close_tab_preview(cx); }
+        if (!next.tab_preview || !next.navigation.tabs()) && !self.subagent_beside() { self.close_tab_preview(cx); }
         if before.keep_in_tray != next.keep_in_tray { self.sync_tray(cx); }
         // O editor das linhas acompanha a navegação: mexer na vista que não está na tela não mostra nada.
         if before.navigation != next.navigation && self.settings_ui.row_editor.is_some() {

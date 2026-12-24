@@ -1,13 +1,11 @@
-import { useContext, useEffect, useRef, useState } from 'react';
-import { AppState, View, useWindowDimensions } from 'react-native';
-import { useIsFocused } from 'expo-router';
-import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
+import { View } from 'react-native';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 import { maskPhone, type WhatsappOverview, type ZapState } from '@hangar/core';
-import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { CallCardView, NumberPicker, StatusCard } from '../config/AgentNumber';
 import { useScriptStep } from './scriptStep';
+import { useStage } from './useStage';
 import { CALL_CYCLE, CALL_STEPS, CALL_STILL, NUMBER_CYCLE, NUMBER_STEPS, NUMBER_STILL, callFrame, numberFrame } from './agentNumberScript';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -22,29 +20,6 @@ const ZAP: ZapState = {
 };
 const week = (approvals: number): WhatsappOverview =>
   ({ requests_week: approvals + 9, text_decisions_week: approvals, calls_week: 1, watched_contacts: [], ignored: [] });
-
-/** O palco e se a animação fica parada: movimento reduzido, tela coberta ou sem foco, app em segundo plano ou palco fora da tela. */
-function useStage() {
-  const paused = useContext(WorkingMarkPaused);
-  const reduced = useReducedMotion();
-  const focused = useIsFocused();
-  const stage = useRef<View>(null);
-  const window = useWindowDimensions();
-  const [inView, setInView] = useState(false);
-  const [active, setActive] = useState(AppState.currentState === 'active');
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => setActive(state === 'active'));
-    return () => sub.remove();
-  }, []);
-  useEffect(() => {
-    if (reduced || !focused || !active || paused) return;
-    const check = () => stage.current?.measureInWindow((_x, y, _w, height) => setInView(height > 0 && y < window.height && y + height > 0));
-    check();
-    const timer = setInterval(check, 500);
-    return () => clearInterval(timer);
-  }, [reduced, focused, active, paused, window.height]);
-  return { stage, still: reduced || paused || !active || !focused || !inView };
-}
 
 /** `numero-de-agente`: o seletor "Número" passa ao agente conectado e o cartão dele conta a aprovação que chega. */
 export function AgentNumberAnimation({ width }: { width: number }) {

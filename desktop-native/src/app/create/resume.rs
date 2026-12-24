@@ -18,7 +18,7 @@ mod tests {
         assert!(codex["config_dir"].is_null() && codex["engine"].is_null());
     }
 }
-use super::super::recent::{preview_lines, render_preview_lines};
+use super::super::recent::{archive_entries, preview_lines, render_preview_lines};
 
 fn resume_body(provider: &str, config: Option<&str>, engine: &str, proxy: Option<(&str, &str)>, codex_account: Option<&str>) -> Value {
     let claude = provider == "claude";
@@ -112,7 +112,7 @@ impl NewSession {
     pub(super) fn receive_archive(&mut self, reply: CreateReply, cx: &mut Context<Self>) {
         match reply {
             CreateReply::Archive(seq, result) => {
-                let list = result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value::<Vec<ArchiveEntry>>(v).map_err(|_| tr("invalid_response")));
+                let list = archive_entries(result);
                 // Falhar esconde o atalho, como no web; o motivo fica no log para não confundir "sem conversa" com "não consegui perguntar".
                 if let Err(error) = &list { eprintln!("lista de conversas retomáveis falhou: {error}"); }
                 self.archive.finish(seq, list.map(|l| l.into_iter().filter(|c| !c.live).collect()));

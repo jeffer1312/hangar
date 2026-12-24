@@ -866,9 +866,9 @@ impl Hangar {
         let mut slot = self.search.chat.as_mut()?.slot.take()?;
         self.leave_tab_preview_event();
         self.swap_conversation(&mut slot);
-        let inside = std::mem::replace(&mut self.in_tab_preview, true);
+        let inside = self.set_in_preview(true);
         let result = f(self, cx);
-        self.in_tab_preview = inside;
+        self.set_in_preview(inside);
         self.swap_conversation(&mut slot);
         if let Some(chat) = self.search.chat.as_mut() { chat.slot = Some(slot); }
         Some(result)

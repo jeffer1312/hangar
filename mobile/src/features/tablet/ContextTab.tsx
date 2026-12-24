@@ -8,9 +8,10 @@ import { useServers } from '../../stores/servers';
 import { useIdentities } from '../pair/identities';
 import { ContextBar, contextColor } from '../../chat/ContextBar';
 import { compactLine, composerStatus, usageWindows } from '../../chat/usage';
+import { isCurrent, subagentKey, SubagentRow, useSubagentList } from '../../chat/SubagentRow';
 import { ActionsGrid } from './ActionsGrid';
 import { isWorking } from './barRows';
-import { isBenchSession } from '../bench/listedSessions';
+import { isBenchSession, listedRows } from '../bench/listedSessions';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { groupLookOf, groupTagEditor } from '../sessions/sessionSections';
 import { Icon } from '../../ui/Icon';
@@ -50,6 +51,8 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
           : <Text style={styles.muted}>{m.tablet_context_empty()}</Text>}
       </View>
 
+      <Subagents serverId={serverId} name={name} onPick={onPick} />
+
       {status.cost ? <View style={styles.row}>
         <Text style={styles.label}>{m.uso_custo()}</Text>
         <Text style={styles.value}>{status.cost}</Text>
@@ -81,6 +84,21 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
   );
 }
 
+function Subagents({ serverId, name, onPick }: { serverId: string; name: string; onPick?: (session: AggSession) => void }) {
+  const events = chatStore(serverId, name).use((s) => s.events);
+  const all = useSubagentList(serverId, name, events);
+  const section = (label: string, items: typeof all, ago: boolean) => (items.length ? <View style={styles.section}>
+    <Text style={styles.label} accessibilityRole="header">{label}</Text>
+    <View style={styles.subagents}>
+      {items.map((item) => <SubagentRow key={subagentKey(item)} item={item} ago={ago} onOpen={onPick && item.row ? () => onPick(item.row!) : undefined} />)}
+    </View>
+  </View> : null);
+  return <>
+    {section(m.subagent_section(), all.filter(isCurrent), false)}
+    {section(m.subagent_section_previous(), all.filter((item) => !isCurrent(item)), true)}
+  </>;
+}
+
 const GROUP_VISIBLE_ROWS = 4;
 
 // Mesma ordem do nativo (`linked_children::rank`): o que não é pergunta, pronto nem encerrado conta como trabalhando.
@@ -98,7 +116,7 @@ function GroupCard({ session, onPick }: { session: AggSession; onPick?: (session
   const { theme } = useUnistyles();
   const groupColors = useRowOptions(s => s.options.group_colors);
   const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
-  const rows = useSessions(s => s.rows);
+  const rows = useSessions(s => listedRows(s.rows));
   const servers = useServers(s => s.servers);
   const crossMachine = !!session.pair_owner || !!session.pair_peers?.some(p => p.includes('::'));
   const identityServers = useMemo(() => crossMachine ? servers : [], [crossMachine, servers]);
@@ -171,6 +189,8 @@ const styles = StyleSheet.create((theme) => ({
   root: { flex: 1 },
   content: { padding: theme.base.space[4], gap: theme.base.space[5] },
   section: { gap: theme.base.space[2] },
+  // O recuo da linha desconta: o selo alinha com o título da seção.
+  subagents: { marginHorizontal: -9 },
   group: { gap: theme.base.space[2], padding: theme.base.space[3], borderWidth: 1,
     borderColor: theme.tokens.border.subtle, borderRadius: theme.base.radius.md },
   groupTitle: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },

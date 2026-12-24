@@ -48,6 +48,7 @@ pub struct AppState {
     pub harness_probe: crate::cli_probe::Probe,
     pub interactions: Arc<crate::interactions::InteractionStore>,
     pub dictation_models: Arc<crate::dictation::catalog::Models>,
+    pub agent_models: Arc<crate::agent_models::Store>,
     /// Vagas para processos e chamadas de organização do ditado (catálogo sem cache e execução).
     pub dictation_slots: Arc<tokio::sync::Semaphore>,
     pub transcription: Arc<crate::transcription::service::TranscriptionService>,
@@ -384,6 +385,7 @@ impl AppState {
             harness_installer: Arc::default(),
             harness_probe: Default::default(),
             dictation_models: Arc::default(),
+            agent_models: Arc::default(),
             dictation_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             transcription_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             workspace_read_slots: Arc::new(tokio::sync::Semaphore::new(8)),
@@ -1266,6 +1268,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/limit-switch/config", axum::routing::get(crate::session_write::limit_switch_routes::config).put(crate::session_write::limit_switch_routes::config))
         // Ordem das contas de cada agente: só o dono, nunca na porta 8766.
         .route("/api/accounts/order", axum::routing::get(crate::accounts::order_routes::order).put(crate::accounts::order_routes::order))
+        // Modelos de cada conta dos agentes: só o dono, nunca na porta 8766.
+        .route("/api/agent-models", get(crate::agent_models::list))
         .route("/api/placement/facts", get(crate::placement::facts::facts))
         .route("/api/placement/suggest", axum::routing::post(crate::placement::suggest::suggest))
         .route("/api/placement/clone", axum::routing::post(crate::placement::clone::clone))
