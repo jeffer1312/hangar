@@ -1017,7 +1017,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
 - **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
   depende de uma escolha própria, junto da busca por significado, que vale para todos os projetos.
-  O pedido pode ter várias linhas e qualquer tamanho: os termos saem dos primeiros 1024 bytes. Segredo ou
+  O pedido pode ter várias linhas e até 64 KB (maior, fica sem busca): os termos saem dos primeiros 1024 bytes. Segredo ou
   texto injetado em qualquer ponto recusa o pedido inteiro; endereço, atribuição, código longo e valor com
   rótulo de credencial saem da busca. O pedido com comando, caminho, código ou algum desses pedaços busca só na
   máquina: ao provedor vai apenas prosa.
@@ -1124,9 +1124,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   achar alguma que o modelo não viu (até 3 por entrada), pergunta de novo uma única vez, com as duas à
   mostra. O corte só escolhe o que mostrar; quem junta é o modelo, porque nessa faixa há notas de assuntos
   diferentes. Sem a busca por significado, sem chave ou sem uma segunda resposta que sirva, vale a primeira.
-  Regra do dono que vale em todo projeto (`layer: pessoal`, só `decision`) é gravada direto na Pessoal; o
+  Regra do dono que vale em todo projeto (`layer: pessoal`, só `decision`) é gravada direto na Pessoal quando cita uma
+  fala dele no lote; sem a fala, a nova fica no projeto, para o Sonho avaliar, e a que já está na Pessoal não muda. O
   modelo recebe as notas dela (8 com o corpo, até 150 só com o título, que ele completa mas não reescreve), e
-  sem a camada aberta a regra fica de fora em vez de virar cópia no projeto.
+  sem a camada aberta a regra fica de fora em vez de virar cópia no projeto. Se a gravação nela falhar, a revisão tenta mais uma vez.
   [Motivo](#nota-repetida-e-preferência-na-captura-24122026).
   Sem entradas é o normal (até 6; com mais, ficam as de maior confiança); cada
   uma traz `confidence`, em número ou texto numérico, e fora de 0,75 a 1 o código a descarta. Entrada

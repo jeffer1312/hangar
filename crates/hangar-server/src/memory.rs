@@ -813,11 +813,15 @@ async fn wait_for<F>(limit: Duration, mut ready: impl FnMut() -> F) -> Result<()
 where
     F: Future<Output = Result<bool, Error>>,
 {
-    let deadline = tokio::time::Instant::now() + limit;
-    while !ready().await? && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Ok(())
+    // O prazo cobre também a própria conferência, que pode esperar a trava da memória.
+    tokio::time::timeout(limit, async {
+        while !ready().await? {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or(Ok(()))
 }
 
 /// A cópia do agente na bancada é um repositório novo a cada rodada: com acesso à memória, cada uma

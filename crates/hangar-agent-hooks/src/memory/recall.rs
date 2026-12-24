@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use crate::marker;
 
-/// Do pedido maior que isto só o começo vai ao servidor, que escolhe dele os termos da busca.
+/// Pedido maior que isto fica sem busca: o servidor confere o texto inteiro, e um pedaço esconderia dele
+/// o segredo ou o texto injetado que ficou de fora.
 const PROMPT_BYTES: usize = 64 * 1024;
 
 /// Recebe o ID nativo do turno em cada evento da conversa principal.
@@ -31,8 +32,7 @@ pub fn recall(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && name == "UserPromptSubmit" => {
             let turn = turn?;
             let query = prompt?;
-            let query = &query[..query.floor_char_boundary(PROMPT_BYTES)];
-            if query.trim().is_empty() || query.contains('\0') {
+            if query.len() > PROMPT_BYTES || query.trim().is_empty() || query.contains('\0') {
                 return None;
             }
             let reply = request(json!({"action":"recall_start", "turn_id":turn, "query":query}));
@@ -158,8 +158,8 @@ mod tests {
         };
         let lines = format!("Troca de conta:\n{}", "- passo\n".repeat(500));
         assert_eq!(sent("lines", &lines), lines);
-        // O corte não parte um caractere: o A desloca as letras de dois bytes.
-        assert_eq!(sent("long", &format!("A{}", "é".repeat(PROMPT_BYTES))).len(), PROMPT_BYTES - 1);
+        assert_eq!(sent("limit", &"a".repeat(PROMPT_BYTES)).len(), PROMPT_BYTES);
+        assert_eq!(sent("over", &"a".repeat(PROMPT_BYTES + 1)), "");
     }
 
     #[test]

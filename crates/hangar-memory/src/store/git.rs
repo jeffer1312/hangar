@@ -812,8 +812,8 @@ impl PackedStamp {
     }
 }
 
-// Cada nota lida consulta as referências dela três vezes. Reler o arquivo inteiro a cada consulta
-// custava mais de um minuto por passada num projeto grande, com as travas da memória tomadas.
+// Cada nota lida consulta as referências dela mais de uma vez, com as travas da memória tomadas: reler o
+// arquivo inteiro a cada consulta pararia quem espera por elas.
 static PACKED: LazyLock<Mutex<HashMap<PathBuf, (PackedStamp, PackedRefs)>>> = LazyLock::new(Mutex::default);
 
 fn read_packed_refs(root: &Path) -> Result<PackedRefs, Error> {

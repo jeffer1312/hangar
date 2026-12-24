@@ -346,7 +346,7 @@ pub const WARN_CODES: &[&str] = &[
     "memory_pending_cleanup", "memory_pending_unavailable", "memory_sync_approval_unreadable", "memory_sync_unavailable",
     "memory_depot_file_skipped", "memory_replica_note_lost", "memory_replica_note_refused", "memory_replica_note_unread",
     "memory_sync_apply_failed", "memory_sync_link_failed", "memory_sync_links_unreadable", "memory_sync_refused",
-    "memory_review_invalid", "memory_review_skipped", "memory_pending_dropped", "memory_provider_failed",
+    "memory_review_invalid", "memory_review_not_compared", "memory_review_skipped", "memory_pending_dropped", "memory_provider_failed",
     "memory_summary_postponed", "memory_summary_rejected",
     "memory_forget_approval_kept", "memory_forget_failed", "memory_forget_links_unreadable",
     "memory_forget_unavailable", "dream_forget_failed",

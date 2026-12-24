@@ -494,6 +494,10 @@ async fn memory_opening_after_clear_waits_for_the_new_conversation() {
     let start = tokio::time::Instant::now();
     wait_for(OPENING_WAIT, || async { Ok(false) }).await.unwrap();
     assert_eq!(start.elapsed(), OPENING_WAIT);
+    // A conferência presa também conta no prazo.
+    let start = tokio::time::Instant::now();
+    wait_for(OPENING_WAIT, std::future::pending).await.unwrap();
+    assert_eq!(start.elapsed(), OPENING_WAIT);
 }
 
 #[tokio::test]

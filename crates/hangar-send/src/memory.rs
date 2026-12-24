@@ -78,7 +78,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     0
 }
 
-/// O pedido cabe inteiro, com folga para os escapes do JSON; a ponte já corta o que passa disso.
+/// O pedido cabe inteiro, com folga para os escapes do JSON; a ponte nem pede a busca do que passa disso.
 const QUERY_BYTES: usize = 64 * 1024;
 const STDIN_BYTES: usize = 4 * QUERY_BYTES;
 

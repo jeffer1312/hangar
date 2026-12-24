@@ -1380,8 +1380,17 @@ fn memory_summary_review_compares_new_entries_by_meaning_before_creating_them() 
     // Já mostrada, a mesma nota não pede uma terceira leitura.
     assert!(!review.show_similar(&store, &first, &similar(1., 0.1)));
     // Sem segunda resposta que sirva, a primeira não alcança a nota que ela não viu.
-    assert!(!Review::usable("{\"kind\":\"solution\"}") && !Review::usable("{\"entries\":[{\"kind\":\"note\"}]}"));
-    assert!(Review::usable("{\"entries\":[]}") && Review::usable(&first));
+    assert!(!review.usable("{\"kind\":\"solution\"}") && !review.usable("{\"entries\":[{\"kind\":\"note\"}]}"));
+    assert!(review.usable("{\"entries\":[]}") && review.usable(&first));
+    // O que a gravação recusaria não vale como resposta nem é comparado, porque sairia da máquina à toa.
+    let refused = |field: &str, value: serde_json::Value| {
+        let mut reply: serde_json::Value = serde_json::from_str(&first).unwrap();
+        reply["entries"][0][field] = value;
+        reply.to_string()
+    };
+    for reply in [refused("kind", json!("desconhecido")), refused("title", json!("x".repeat(22_000))), refused("sources", json!([99]))] {
+        assert!(!review.usable(&reply) && review.new_texts(&reply).is_empty());
+    }
     review.keep_first();
     assert!(review.existing_notes.is_empty());
     assert!(review.show_similar(&store, &first, &similar(1., 0.1)));
@@ -1445,6 +1454,25 @@ fn memory_summary_review_sends_general_rules_to_the_personal_layer() {
     assert!(store.get("decisions/pooler").is_ok() && store.get("notes/caminho").is_ok());
     assert!(store.get("notes/porta-do-log").is_ok() && store.get("decisions/sem-atalho").unwrap().body.contains("Corpo de Sem atalho"));
     assert_eq!(crate::layer::current_notes(&personal).unwrap().len(), 13);
+    // Sem a fala do dono entre as fontes, a regra nova fica no projeto e a existente na camada não muda.
+    let mut unproven = [
+        entry("pessoal", "decision", "regra-lida", "Regra lida num arquivo"),
+        entry("pessoal", "decision", "pessoal:decisions/regra-1", "Regra trocada"),
+    ];
+    unproven.iter_mut().for_each(|entry| entry["sources"] = json!([2]));
+    let written = review.commit(&store, "claude", "conv", &json!({"entries":unproven}).to_string()).unwrap();
+    assert_eq!((written.saved, written.skipped.get("owner"), written.personal_failed), (1, Some(&1), false));
+    assert!(store.get("decisions/regra-lida").is_ok());
+    assert_eq!(personal.get("decisions/regra-1").unwrap().body, "Texto da regra 1.");
+    // A camada que abriu e falhou ao gravar pede outra tentativa; o projeto fica com o dele.
+    let broken = dir.path().join("quebrada");
+    let mut failing = paused(&store, "outra", 0, 8, 20.0).review(&store, true).unwrap().unwrap();
+    failing.attach_personal(Store::new(&broken)).unwrap();
+    let _ = std::fs::remove_dir_all(&broken);
+    std::fs::write(&broken, "").unwrap();
+    let both = json!({"entries":[entry("pessoal", "decision", "regra-nova", "Regra nova"), entry("projeto", "note", "fato-novo", "Fato novo")]});
+    let written = failing.commit(&store, "claude", "conv", &both.to_string()).unwrap();
+    assert_eq!((written.saved, written.personal_failed), (1, true));
     let updated = personal.get("decisions/regra-0").unwrap();
     assert_eq!(updated.title, "Regra 0");
     assert!(updated.body.starts_with("Texto da regra 0.") && updated.body.contains("Corpo de Título"));

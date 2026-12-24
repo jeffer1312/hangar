@@ -56,7 +56,28 @@ fn credential(previous: Option<&str>, chunk: &str) -> bool {
     let labelled = previous.and_then(|text| text.strip_suffix(':')).is_some_and(|label| {
         digit(chunk) || words(label).last().is_some_and(|word| CREDENTIAL_LABELS.contains(&word.to_lowercase().as_str()))
     });
-    labelled || chunk.split_once('/').is_some_and(|(_, value)| !value.contains(['/', '.']) && digit(value))
+    // `login:fulano`, sem o espaço, traz rótulo e valor no mesmo pedaço.
+    let joined = chunk.split_once(':').is_some_and(|(label, value)| {
+        !value.is_empty() && words(label).last().is_some_and(|word| CREDENTIAL_LABELS.contains(&word.to_lowercase().as_str()))
+    });
+    labelled || joined || chunk.split_once('/').is_some_and(|(_, value)| !value.contains(['/', '.']) && digit(value))
+}
+
+/// Os pedaços que podem virar termo, e se o texto é só prosa.
+fn split_chunks(text: &str) -> (Vec<&str>, bool) {
+    let mut prose = !text.contains(['@', '/', '\\', '<', '>', '\x60', '=', '{', '}', '\0']);
+    let mut safe = Vec::new();
+    let mut previous = None;
+    for chunk in text.split_whitespace() {
+        let bare = chunk.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '=' | '@'));
+        if private(bare) || credential(previous, bare) {
+            prose = false;
+        } else {
+            safe.push(chunk);
+        }
+        previous = Some(chunk);
+    }
+    (safe, prose)
 }
 
 /// O começo do texto, sem a palavra que o corte partiria.
@@ -74,29 +95,17 @@ pub fn useful(text: &str) -> Option<Prompt> {
     if text.is_empty()
         || summary::injected(text)
         || text.starts_with(['/', '!', '#', '[', '<'])
+        || text.split_whitespace().flat_map(words).any(sensitive)
         || scrub(text) != text
     {
         return None;
     }
-    let text = opening(text);
-    if text.split_whitespace().flat_map(words).any(sensitive) {
-        return None;
-    }
+    // Só os termos saem do começo: um comando no fim também deixa a busca só nesta máquina.
+    let (_, prose) = split_chunks(text);
+    let (safe, _) = split_chunks(opening(text));
     let mut terms = Vec::new();
     let mut identifier = false;
     let mut ticket = false;
-    let mut prose = !text.contains(['@', '/', '\\', '<', '>', '\x60', '=', '{', '}', '\0']);
-    let mut safe = Vec::new();
-    let mut previous = None;
-    for chunk in text.split_whitespace() {
-        let bare = chunk.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '=' | '@'));
-        if private(bare) || credential(previous, bare) {
-            prose = false;
-        } else {
-            safe.push(chunk);
-        }
-        previous = Some(chunk);
-    }
     for word in safe.into_iter().flat_map(words) {
         if word.len() > 48 || word.chars().count() < 3 {
             continue;
@@ -112,7 +121,8 @@ pub fn useful(text: &str) -> Option<Prompt> {
         ticket |= is_ticket(word);
         terms.push(lower);
     }
-    terms.sort_by_key(|term| !is_identifier(term));
+    // A chave da tarefa vem primeiro: o corte não pode tirar o termo que a busca exige.
+    terms.sort_by_key(|term| (!is_ticket(term), !is_identifier(term)));
     terms.truncate(MAX_TERMS);
     if terms.is_empty() || (terms.len() == 1 && !identifier && terms[0].chars().count() < 5) {
         return None;
@@ -180,10 +190,11 @@ fn digest(note: &Note) -> String {
 pub fn select(store: &Store, prompt: &Prompt, vector: Option<&[f32]>) -> Result<Vec<Hit>, Error> {
     let mut candidates = BTreeMap::<String, (usize, f64, bool)>::new();
     for term in &prompt.terms {
+        let decisive = if prompt.ticket { is_ticket(term) } else { is_identifier(term) };
         for note in store.search(term, 12)? {
             let candidate = candidates.entry(note.id.clone()).or_default();
             candidate.0 += 1;
-            candidate.2 |= is_identifier(term)
+            candidate.2 |= decisive
                 && (note.id.eq_ignore_ascii_case(term)
                     || words(&note.title)
                         .chain(words(&note.body))

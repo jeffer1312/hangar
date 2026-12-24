@@ -994,7 +994,7 @@ async fn compare(
     }
     let second = generate(st, row, settings, authorized, project, summary::REVIEW_PROMPT, &review.input(), pending).await;
     let chosen = match second {
-        Ok(text) if summary::Review::usable(&text) => text,
+        Ok(text) if review.usable(&text) => text,
         _ => {
             tracing::info!(code = "memory_review_not_compared", "a revisão seguiu sem a comparação com as notas parecidas");
             review.keep_first();
@@ -1056,6 +1056,11 @@ async fn durable(
                             count = *count,
                             "entradas da revisão durável ficaram de fora"
                         );
+                    }
+                    // A regra que não entrou na camada Pessoal tem outra tentativa, com o mesmo teto da
+                    // resposta recusada; o que o projeto já gravou aparece na próxima e só é atualizado.
+                    if written.personal_failed {
+                        return review.failed(&directory, now);
                     }
                     review.done(&directory, now)?;
                     Ok(false)

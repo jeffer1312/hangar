@@ -3,13 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use hangar_core::fs::atomic_write;
-use hangar_dream::secrets::scrub;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    CANDIDATES, Capture, Event, ExistingHint, ExtractedEntry, Written, candidate, extract_json_object,
-    lot_query, parse_entry_kind, related, target, write_entries,
+    CANDIDATES, Capture, Event, ExistingHint, ExtractedEntry, Role, Vetted, Written, candidate, cited,
+    extract_json_object, lot_query, parse_entry_kind, related, target, vet, write_entries,
 };
 use crate::layer::{self, Layer};
 use crate::store::{Kind, Store};
@@ -45,7 +44,7 @@ Regras:
 - Correção ou preferência do dono ("não faça X", "prefiro Y", "sempre Z") vira `decision` com a regra e o motivo, mesmo dita uma vez só.
 - `decision`: regra ou preferência do dono, regra de processo ou decisão de arquitetura. `solution`: causa raiz de um bug e a correção, gotcha de ambiente, banco ou deploy e como contornar. `note`: caminho, contrato, endpoint ou convenção durável do projeto.
 - Se o assunto já tem nota em `existing_notes`, atualize essa nota em vez de criar outra: em `topic` ponha o `id` exato dela (ex.: `solutions/k8s-startup-probe`) e mantenha o `kind` dela. Reescreva o corpo inteiro integrando o que o `excerpt` já dizia; quando a nota vier com `"cut":true`, o corpo dela é maior que o trecho, e `body` leva só o que acrescentar, que o Hangar junta ao fim da nota.
-- `layer` é `pessoal` só para `decision` com regra ou preferência do dono que vale em QUALQUER projeto e agente (como responder, como trabalhar, o que nunca fazer), escrita como regra curta, sem histórico, datas nem relato de incidente. Regra que cita ou só faz sentido neste repositório, produto, cliente ou ferramenta do projeto é `projeto`. Na dúvida, `projeto`.
+- `layer` é `pessoal` só para `decision` com regra ou preferência do dono que vale em QUALQUER projeto e agente (como responder, como trabalhar, o que nunca fazer), escrita como regra curta, sem histórico, datas nem relato de incidente. Regra que cita ou só faz sentido neste repositório, produto, cliente ou ferramenta do projeto é `projeto`. Na dúvida, `projeto`. Em `sources` cite a fala do dono (evento com `role` igual a `user`) que diz a regra: sem ela, a regra fica no projeto.
 - Regra que já está em `personal_notes` não vira entrada nova, nem no projeto: se a conversa a mudou ou completou, atualize-a com o `id` dela (`pessoal:...`) em `topic`; se nada mudou, não envie.
 - Com `draft_entries`, `existing_notes` passou a incluir notas parecidas com elas. Devolva de novo a lista completa: a entrada que diz o mesmo que uma nota existente atualiza essa nota ou, sem nada a acrescentar, sai; a de outro assunto (outra tarefa, outro módulo, outra causa) continua como nota própria, mesmo com título parecido.
 - Para nota nova, `topic` é um slug curto em minúsculas com hífen (ex.: `deploy-k8s-probe`).
@@ -221,6 +220,14 @@ impl Capture {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Destination {
+    Project,
+    Personal,
+    /// Mudaria uma regra da camada Pessoal sem citar uma fala do dono.
+    Unproven,
+}
+
 pub struct Review {
     key_hash: String,
     summary: String,
@@ -314,18 +321,33 @@ impl Review {
         Ok((confident, dropped))
     }
 
-    /// A entrada vai para a camada Pessoal: aponta uma nota dela ou é regra nova do dono para todo
-    /// projeto. A que atualiza nota do projeto fica nele, senão a mesma regra passaria a ter duas.
-    fn is_personal(&self, entry: &ExtractedEntry) -> bool {
+    /// Onde a entrada é gravada. Vai para a camada Pessoal a que aponta uma nota dela ou é regra nova do dono
+    /// para todo projeto, e só citando uma fala dele: o que a conversa leu de um projeto não pode virar regra
+    /// em todos. Sem a fala, a regra nova fica no projeto. A que atualiza nota do projeto também fica nele,
+    /// senão a mesma regra passaria a ter duas.
+    fn destination(&self, entry: &ExtractedEntry) -> Destination {
         let topic = entry.topic.trim();
         let (prefix, local) = layer::split(topic);
+        let owner = cited(entry, &self.events).any(|event| event.role == Role::User);
         if prefix == Layer::Personal && self.personal_notes.iter().any(|hint| hint.id == local) {
-            return true;
+            return if owner { Destination::Personal } else { Destination::Unproven };
         }
         let asked = prefix == Layer::Personal || entry.layer.as_deref().and_then(Layer::parse) == Some(Layer::Personal);
-        asked
+        if asked
+            && owner
             && parse_entry_kind(&entry.kind) == Some(Kind::Decision)
             && target(&self.existing_notes, topic).is_none()
+        {
+            return Destination::Personal;
+        }
+        Destination::Project
+    }
+
+    /// A entrada como seria gravada; `None` quando a gravação a deixaria de fora.
+    fn vetted(&self, entry: &ExtractedEntry) -> Option<Vetted> {
+        vet(entry, &self.events, self.fallback.as_deref())
+            .ok()
+            .filter(|vetted| !vetted.slug.is_empty() || target(&self.existing_notes, entry.topic.trim()).is_some())
     }
 
     /// Os textos das entradas que criariam nota no projeto, para comparar pelo sentido com as que já
@@ -336,9 +358,11 @@ impl Review {
         };
         entries
             .iter()
-            .filter(|entry| !self.is_personal(entry) && target(&self.existing_notes, entry.topic.trim()).is_none())
-            .map(|entry| semantic::draft_text(&scrub(entry.title.trim()), &scrub(entry.body.trim())))
-            .filter(|text| !text.trim().is_empty())
+            .filter(|entry| {
+                self.destination(entry) == Destination::Project && target(&self.existing_notes, entry.topic.trim()).is_none()
+            })
+            .filter_map(|entry| self.vetted(entry))
+            .map(|vetted| semantic::draft_text(&vetted.title, &vetted.body))
             .collect()
     }
 
@@ -393,12 +417,15 @@ impl Review {
         }
     }
 
-    /// A resposta serve no lugar de outra: traz a lista e, com itens nela, ao menos um aproveitável.
-    pub fn usable(output: &str) -> bool {
+    /// A resposta serve no lugar de outra: traz a lista e, com itens nela, ao menos um que
+    /// a gravação aceitaria.
+    pub fn usable(&self, output: &str) -> bool {
         let listed = serde_json::from_str::<serde_json::Value>(extract_json_object(output))
             .ok()
             .and_then(|reply| reply["entries"].as_array().map(Vec::len));
-        listed.is_some_and(|count| count == 0 || Self::entries(output).is_ok_and(|(entries, _)| !entries.is_empty()))
+        listed.is_some_and(|count| count == 0 || Self::entries(output).is_ok_and(|(entries, _)| {
+            entries.iter().any(|entry| self.destination(entry) != Destination::Unproven && self.vetted(entry).is_some())
+        }))
     }
 
     /// Grava as entradas de `output`, cada uma na camada dela.
@@ -416,9 +443,18 @@ impl Review {
         if conversation.is_empty() || conversation.len() > 256 {
             return Err(Error::Invalid);
         }
-        let (mut personal, mut project): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| self.is_personal(entry));
-        for entry in personal.iter_mut().chain(&mut project) {
+        let (mut personal, mut project) = (Vec::new(), Vec::new());
+        for mut entry in entries {
+            let list = match self.destination(&entry) {
+                Destination::Personal => &mut personal,
+                Destination::Project => &mut project,
+                Destination::Unproven => {
+                    written.skip("owner");
+                    continue;
+                }
+            };
             entry.topic = layer::split(entry.topic.trim()).1.to_owned();
+            list.push(entry);
         }
         let write = |store: &Store, hints: &[ExistingHint], entries: &[ExtractedEntry]| -> Result<Written, Error> {
             let entries: Vec<&ExtractedEntry> = entries.iter().collect();
@@ -426,14 +462,17 @@ impl Review {
             write_entries(store, hints, &self.events, provider, conversation, fallback, &entries)
         };
         written.add(write(store, &self.existing_notes, &project)?);
-        // A camada que falha não repete a revisão, que já gravou no projeto e custa outra chamada.
+        // A falha da camada não desfaz o que o projeto já gravou.
         let general = self.personal.as_ref().filter(|_| !personal.is_empty()).and_then(|store| {
             layer::or_left_out(Layer::Personal, store.path(), write(store, &self.personal_notes, &personal))
         });
         match general {
             Some(general) => written.add(general),
             // Sem a camada a regra fica de fora: no projeto ela viraria mais uma cópia.
-            None => personal.iter().for_each(|_| written.skip("layer")),
+            None => {
+                written.personal_failed = self.personal.is_some() && !personal.is_empty();
+                personal.iter().for_each(|_| written.skip("layer"));
+            }
         }
         Ok(written)
     }
