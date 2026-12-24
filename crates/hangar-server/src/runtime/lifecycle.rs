@@ -492,9 +492,11 @@ mod tests {
         drop(held);assert!(gates.enter("session",Duration::ZERO).await.is_ok());
     }
     #[test]
-    fn the_test_binary_never_uses_the_sidecars_of_the_real_home() {
-        let real=hangar_core::process::account_home().map(|home|home.join(".hangar/claude-headless"));
-        assert_ne!(claude_sidecar_dir().ok(),real);
+    fn the_test_binary_keeps_its_sidecars_in_the_temp_folder() {
+        let resolved=|path:&std::path::Path|path.canonicalize().unwrap_or_else(|_|path.to_owned());
+        let dir=claude_sidecar_dir().unwrap();
+        let home=dir.ancestors().nth(2).unwrap();
+        assert!(home.starts_with(std::env::temp_dir())||resolved(home).starts_with(resolved(&std::env::temp_dir())),"{}",dir.display());
     }
     #[test]
     fn the_actor_can_persist_and_clear_the_problem_it_reads_from_the_sidecar() {

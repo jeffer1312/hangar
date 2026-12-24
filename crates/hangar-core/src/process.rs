@@ -27,36 +27,17 @@ fn in_cargo_build_dir(exe: &Path) -> bool {
     dir(1).is_some_and(|name| name == "deps") || (dir(1).is_some_and(|name| name == "out") && dir(4).is_some_and(|name| name == "build"))
 }
 
-/// A casa onde o servidor grava por conta própria. Binário de teste com o HOME da conta da máquina recebe uma
-/// pasta do processo: a suíte rodada na máquina de uso não pode deixar sessão-fantasma. O teste que troca o
-/// HOME segue nele. Vale em qualquer crate, ao contrário do `cfg!(test)`.
+/// A casa onde o servidor grava por conta própria. Binário de teste só grava numa casa que o próprio teste criou
+/// na pasta temporária; com qualquer outra recebe uma pasta do processo, porque a suíte rodada na máquina de uso
+/// não pode deixar sessão-fantasma. Vale em qualquer crate, ao contrário do `cfg!(test)`.
 pub fn own_home() -> Option<PathBuf> {
-    let home = std::env::home_dir()?;
-    // Fora dos testes não se consulta a conta: com usuário de rede, o `passwd` pode bloquear.
-    if !cargo_test_binary() { return Some(home); }
-    Some(own_home_from(home, account_home().as_deref()))
+    std::env::home_dir().map(|home| if cargo_test_binary() { test_home(home, &std::env::temp_dir()) } else { home })
 }
 
-/// Conta que não se descobre conta como a real: na dúvida o teste não grava nela.
-fn own_home_from(home: PathBuf, account: Option<&Path>) -> PathBuf {
+fn test_home(home: PathBuf, temp: &Path) -> PathBuf {
+    // O temporário do macOS é um link; sem resolver os dois lados, a casa do teste pareceria de fora.
     let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    if account.is_none_or(|account| resolved(account) == resolved(&home)) {
-        std::env::temp_dir().join(format!("hangar-unit-{}", std::process::id()))
-    } else {
-        home
-    }
-}
-
-/// A casa da conta do sistema, sem olhar o HOME (no Windows, `HOMEDRIVE` e `HOMEPATH`).
-pub fn account_home() -> Option<PathBuf> {
-    #[cfg(unix)]
-    { crate::user_record::user_record(None).map(|(_, home)| home) }
-    #[cfg(not(unix))]
-    {
-        let mut home = std::env::var_os("HOMEDRIVE")?;
-        home.push(std::env::var_os("HOMEPATH")?);
-        Some(home.into())
-    }
+    if resolved(&home).starts_with(resolved(temp)) { home } else { temp.join(format!("hangar-unit-{}", std::process::id())) }
 }
 
 /// O executável pelo PATH do ambiente da sessão (PATHEXT no Windows: o `hangar-engine` é `.CMD`).
@@ -182,14 +163,13 @@ mod tests {
     }
 
     #[test]
-    fn a_test_binary_never_owns_the_home_of_the_machine_account() {
-        let (real, swapped) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (real, swapped) = (real.path(), swapped.path());
-        let own = |home: &Path, account| own_home_from(home.to_owned(), account);
-        assert_ne!(own(real, Some(real)), real, "o HOME da máquina");
-        assert_ne!(own(real, None), real, "conta desconhecida: não arrisca");
-        assert_eq!(own(swapped, Some(real)), swapped, "o teste que troca o HOME segue nele");
-        assert_ne!(own_home(), account_home(), "este binário");
+    fn a_test_binary_only_owns_a_home_inside_the_temp_folder() {
+        let (temp, machine) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let swapped = temp.path().join("home");
+        std::fs::create_dir(&swapped).unwrap();
+        assert_eq!(test_home(swapped.clone(), temp.path()), swapped, "o teste que troca o HOME segue nele");
+        let own = test_home(machine.path().to_owned(), temp.path());
+        assert!(own.starts_with(temp.path()), "a casa da máquina nunca: {}", own.display());
     }
 
     #[test]

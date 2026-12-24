@@ -8495,8 +8495,9 @@ sair depois:
 - `hangar-limit-switch`: as contas gastas do `limit-spent.json`, a leitura do aviso no fim do transcript e o alias do Kimi.
   O vigia da troca e as rotas ficaram no servidor.
 
-O aviso que mudou de crate mantém o `target` antigo, escrito na chamada: ele sai na telemetria como módulo e como origem da
-linha de log, e o nome do crate novo quebraria a contagem.
+O crate de um recurso inteiro (`hangar-central`, `hangar-vault`) escreve com o próprio nome: `warn_module` tira o prefixo, e a
+contagem segue no mesmo módulo. O aviso que foi para um crate de outro nome (`hangar-limit-switch`,
+`hangar-telemetry-marks`) mantém o `target` antigo, escrito na chamada, porque ali o módulo mudaria.
 
 `crates/hangar-server/src` foi de 374.799 para 321.965 linhas. O `cargo check -p hangar-server`, uma rodada de cada
 lado na mesma máquina, foi de 1 min 26 s e 6,55 GB de pico para 1 min 2 s e 5,71 GB; a primeira rodada compilou também
