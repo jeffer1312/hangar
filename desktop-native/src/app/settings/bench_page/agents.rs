@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 pub(super) const HARNESSES: [(&str, &str); 3] = [("claude", "Claude Code"), ("codex", "Codex"), ("antigravity", "Antigravity")];
 pub(super) const MAX_AGENTS: usize = 4;
 const CARD_WIDTH: f32 = 262.;
+const CARD_MIN_WIDTH: f32 = 220.;
+const CARD_GAP: f32 = 14.;
 const MENU_WIDTH: f32 = 290.;
 
 pub(super) fn harness_label(harness: &str) -> &str {
@@ -388,12 +390,12 @@ impl Hangar {
             card_box().child(self.agent_popover("bench-agent-add-menu".into(), slot, Field::Model, trigger, cx))
         });
         let retry = (!unread.is_empty()).then(|| div().flex().child(self.bench_retry("bench-retry-agents", cx)).into_any_element());
-        let row = || div().flex().flex_wrap().items_stretch().gap(px(14.));
-        // No duelo são sempre quatro, em duplas: onde não cabem os quatro lado a lado, dois e dois, nunca três e um.
+        let row = || div().flex().flex_wrap().items_stretch().gap(px(CARD_GAP));
+        // No duelo são quatro vagas, em duplas: onde não cabem as quatro lado a lado, duas e duas, nunca três e uma.
         let cards = if who == AgentsFor::Duel {
-            let mut cards = cards.into_iter().map(|card| card.max_w_full());
+            let mut cards = cards.into_iter().chain(add).map(|card| card.max_w_full());
             row().children(std::iter::from_fn(|| { let pair: Vec<Div> = cards.by_ref().take(2).collect(); (!pair.is_empty()).then_some(pair) })
-                .map(|pair| row().flex_1().min_w(px(420.)).children(pair)))
+                .map(|pair| row().flex_basis(px(2. * CARD_MIN_WIDTH + CARD_GAP)).flex_grow(1.).min_w_0().children(pair)))
         } else { row().children(cards).children(add) };
         div().flex().flex_col().gap(px(10.))
             .child(cards)
@@ -582,7 +584,7 @@ impl Hangar {
 }
 
 /// A caixa de um cartão: encolhe até caberem três lado a lado antes de passar para a linha de baixo.
-fn card_box() -> Div { div().flex_1().min_w(px(220.)).max_w(px(CARD_WIDTH)).flex().flex_col() }
+fn card_box() -> Div { div().flex_1().min_w(px(CARD_MIN_WIDTH)).max_w(px(CARD_WIDTH)).flex().flex_col() }
 
 #[cfg(test)]
 mod tests {
