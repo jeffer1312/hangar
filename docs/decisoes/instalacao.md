@@ -228,6 +228,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   pid válido não inicia a espera.
 - **Criar sessão embrulha o tmux em escopo transiente do systemd, sob sonda** — um gerenciador que
   recusa escopo transiente derrubava toda criação de sessão.
+- **Escopo recusado com o `XDG_RUNTIME_DIR` cheio diz que falta espaço**, na atualização e ao abrir sessão: o
+  systemd responde só "Unit … not found", que não leva ninguém à causa ([medição](#session-creations-systemd-scope-probe)).
 - **Atualização cujo motor morreu no próprio reinício é concluída pelo backend novo.** Sem escopo
   transiente, o motor nasce no cgroup do backend e o `systemctl restart` o mata antes de gravar
   "pronto". Nas etapas `reiniciar` e `nativo`, backend com outro pid e disco no `commit_para` =
@@ -787,6 +789,11 @@ Creating a session wraps `tmux` in
   is now gated on a probe: a systemd user manager that refuses transient scopes was making **every**
   session creation fail (app and terminal both). Failing the probe, sessions are created without the
   scope and the backend logs a warning (commit `23da052`).
+
+**Runtime dir cheio (23/12/2026).** Nos relatórios `zwpyuiff` e `gqu7jdji` a atualização falhou duas vezes com
+  "Failed to start transient scope unit: Unit … not found", e nenhuma sessão abria. O tmpfs do usuário (2,4 GB)
+  estava em 100%, por um log de 2,45 GB de outro programa; todas as recusas registradas de 15 a 23/12 tinham
+  `runtime_dir_livre_mb=0`. Liberado o espaço, a atualização seguinte passou sem outra mudança.
 
 ## Atualizar pelo app
 

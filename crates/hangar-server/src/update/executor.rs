@@ -227,6 +227,17 @@ fn scope_refusal(prefix_empty: bool, require: bool) -> Option<String> {
         no meio, sem volta; atualize reiniciando o serviço à mão".to_owned())
 }
 
+fn early_exit_error(text: &str, code: Option<i32>, runtime_dir_full: bool) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
+    if hangar_terminal_launch::scope_unit_missing(text.as_bytes()).is_none() {
+        return format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()));
+    }
+    let cause = if runtime_dir_full { hangar_terminal_launch::RUNTIME_DIR_FULL }
+        else { "o systemd do usuário recusou criar o processo (systemd-run --scope)" };
+    format!("{cause}; nada foi trocado nem reiniciado: {tail}")
+}
+
 /// O executor saiu com erro antes de gravar o pid dele: o estado de "começando" vira a falha, com o
 /// código de saída, o fim do log e o `pid` que o `start` devolveu (a tela casa o fim por ele). Quem
 /// já gravou o pid é dono do estado e escreve o próprio desfecho. `log`: o arquivo e o tamanho dele
@@ -236,13 +247,7 @@ pub fn conclude_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: O
     let current = state.read();
     if current.get("fase").and_then(serde_json::Value::as_str) != Some("rodando") || current.get("pid").is_some_and(|p| !p.is_null()) { return; }
     let text = log.map(|(path, len)| super::startup_output::tail_from(path, len)).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
-    let erro = if hangar_terminal_launch::scope_unit_missing(text.as_bytes()).is_some() {
-        format!("o systemd do usuário recusou criar o processo (systemd-run --scope); nada foi trocado nem reiniciado: {tail}")
-    } else {
-        format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()))
-    };
+    let erro = early_exit_error(&text, code, hangar_terminal_launch::runtime_dir_full());
     // O systemd recusa o escopo quando o tmpfs do usuário enche: o espaço que sobrou diz se foi isso.
     tracing::warn!(runtime_dir_livre_mb = %hangar_terminal_launch::runtime_dir_free(), "update: {erro}");
     state.write(json!({"fase": "pronto", "ok": false, "erro": erro, "voltou": false, "no_ar": true, "pid": pid}));
@@ -1137,6 +1142,15 @@ mod review_tests {
         let erro = read["erro"].as_str().unwrap();
         assert!(erro.contains("systemd") && erro.contains("nada foi trocado nem reiniciado"), "{erro}");
         assert!(!erro.contains("antes de começar"), "{erro}");
+    }
+
+    #[test]
+    fn update_child_refused_with_the_runtime_dir_full_names_the_missing_space() {
+        let refused = "Failed to start transient scope unit: Unit run-p1-i1.scope not found.\n";
+        let full = early_exit_error(refused, Some(1), true);
+        assert!(full.contains("XDG_RUNTIME_DIR") && full.contains("nada foi trocado nem reiniciado"), "{full}");
+        assert!(!early_exit_error(refused, Some(1), false).contains("XDG_RUNTIME_DIR"), "com espaço, a causa não é a pasta");
+        assert!(!early_exit_error("argumento inesperado\n", Some(2), true).contains("XDG_RUNTIME_DIR"), "outra falha não culpa a pasta");
     }
 
     struct Ok1(AtomicUsize);

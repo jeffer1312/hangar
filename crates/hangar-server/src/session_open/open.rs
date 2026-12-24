@@ -197,6 +197,15 @@ fn allowed_root(host: &dyn OpenHost, caller: &OpenCaller, cwd: &str, runtime: &V
 
 fn creation(msg: impl Into<String>) -> OpenError { OpenError::new(409, "erro_criacao_sessao", msg) }
 
+fn terminal_refused(error: &hangar_terminal_launch::SpawnError, runtime_dir_full: bool) -> OpenError {
+    match error.code {
+        "terminal_morreu_ao_nascer" => creation(format!("o terminal fechou logo depois de abrir: {}", error.stderr)).because("terminal_died_at_birth"),
+        hangar_terminal_launch::SCOPE_UNIT_MISSING if runtime_dir_full =>
+            creation(hangar_terminal_launch::RUNTIME_DIR_FULL).because("tmux_new_session_failed"),
+        _ => creation("falha ao criar sessao no tmux").because("tmux_new_session_failed"),
+    }
+}
+
 fn name_in_use() -> OpenError { OpenError::new(409, "erro_nome_em_uso", "ja existe uma sessao com esse nome") }
 
 /// O tmux que não respondeu: não dá para saber se o nome está livre.
@@ -1341,10 +1350,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
         if first_message.is_some() && let Err(error) = crate::runtime::claude_terminal::forget_first_message(&queue_dir, &spec.key) {
             tracing::warn!(kind = ?error.kind(), "prompt inicial da abertura que não nasceu ficou na fila");
         }
-        return Err(match error.code {
-            "terminal_morreu_ao_nascer" => creation(format!("o terminal fechou logo depois de abrir: {}", error.stderr)).because("terminal_died_at_birth"),
-            _ => creation("falha ao criar sessao no tmux").because("tmux_new_session_failed"),
-        });
+        return Err(terminal_refused(&error, hangar_terminal_launch::runtime_dir_full()));
     }
     if let Some(initial) = initial { initial.commit(); }
     diary.step("limpar_estado_anterior");
@@ -1438,6 +1444,18 @@ mod telemetry_tests {
         assert!(telemetry.counters().is_empty(), "falha de convidado não conta");
         count_open_failed(Some(&*telemetry), &OpenCaller::Owner, "claude", &in_use, "s", Vec::new());
         assert_eq!(telemetry.counters().len(), 1);
+    }
+
+    #[test]
+    fn scope_refusal_with_the_runtime_dir_full_tells_the_person_to_free_space() {
+        let refused = |code| hangar_terminal_launch::SpawnError { code, stderr: "Unit run-p1.scope not found.".into() };
+        let full = terminal_refused(&refused(hangar_terminal_launch::SCOPE_UNIT_MISSING), true);
+        assert_eq!((full.status, full.code), (409, Some("erro_criacao_sessao")));
+        assert!(full.msg.contains("XDG_RUNTIME_DIR"), "{}", full.msg);
+        for (code, runtime_dir_full) in [(hangar_terminal_launch::SCOPE_UNIT_MISSING, false), ("terminal_nao_criado", true)] {
+            let other = terminal_refused(&refused(code), runtime_dir_full);
+            assert!(!other.msg.contains("XDG_RUNTIME_DIR"), "{code}: {}", other.msg);
+        }
     }
 
     #[test]
