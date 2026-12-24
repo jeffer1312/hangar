@@ -60,7 +60,7 @@ export function TrayPanel({ page, sub, header, blocks, onClose, onBack }: PanelP
 
 /** Quem usa monta na abertura e só desmonta em `onDismissed`: a entrada em sequência é de cada abertura. */
 export function ActionTray({ open, onDismissed, ...panel }: PanelProps & { open: boolean; onDismissed: () => void }) {
-  return <Sheet open={open} sizes={['auto']} onDismiss={onDismissed}><TrayPanel {...panel} /></Sheet>;
+  return <Sheet open={open} sizes={['auto']} onDismiss={onDismissed} onPresentError={onDismissed}><TrayPanel {...panel} /></Sheet>;
 }
 
 // O × gira até virar voltar: é o mesmo botão, no mesmo lugar.

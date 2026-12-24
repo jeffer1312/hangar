@@ -1170,6 +1170,14 @@ describe('SessionList · menu da sessão', () => {
     expect(calls.alert).not.toHaveBeenCalled();
   });
 
+  it('fechar conta também os subagentes, que a lista não mostra', async () => {
+    await openMenu();
+    const row = useSessions.getState().rows[0];
+    await act(async () => useSessions.setState({ rows: [row, { ...row, name: 'sub', subagent: true, linked_by: 'fixture' }] }));
+    await pick(msg.native_keyboard_close_session());
+    expect(sheet()!.textContent).toContain('session_close_with_children:1');
+  });
+
   it('a sessão some da lista: o menu fecha sozinho', async () => {
     await openMenu();
     await act(async () => useSessions.setState({ rows: [] }));

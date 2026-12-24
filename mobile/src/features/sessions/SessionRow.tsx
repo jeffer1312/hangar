@@ -350,21 +350,23 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     onMenu(s);
   } : undefined;
   const press = usePressScale(0.97, 180, 180);
+  // kimi e antigravity sem id é estado NORMAL pré-1º prompt, e codex sem thread ainda está no startup:
+  // a tela da conversa espera o vínculo sem herdar transcript de outra sessão
+  const locked = !!selected || (!!onResume && untracked && s.provider !== 'kimi' && s.provider !== 'antigravity' && s.provider !== 'codex');
 
   return (
     <Animated.View style={press.style}>
     <Pressable
       // A caída não tem conversa aberta para mostrar: só Reabrir e Dispensar.
-      onPress={fallen ? undefined : () => onPress(s)}
+      onPress={fallen || locked ? undefined : () => onPress(s)}
       onLongPress={openMenu}
       onPressIn={openMenu ? press.onPressIn : undefined}
       onPressOut={press.onPressOut}
-      // kimi e antigravity sem id é estado NORMAL pré-1º prompt, e codex sem thread ainda está no startup:
-      // a tela da conversa espera o vínculo sem herdar transcript de outra sessão
-      disabled={selected || (!!onResume && untracked && s.provider !== 'kimi' && s.provider !== 'antigravity' && s.provider !== 'codex')}
+      // Desabilitada, ela perderia também o toque longo, que é por onde se fecha uma sessão travada.
+      disabled={locked && !openMenu}
       style={({ pressed }) => [styles.row, compact && styles.compact, fora && styles.fora,
         (selected || pressed) && { backgroundColor: superficie(theme, selected ? 0.8 : 0.6) }]}
-      accessibilityState={selected === undefined ? undefined : { selected, disabled: selected }}
+      accessibilityState={selected === undefined && !locked ? undefined : { selected, disabled: locked }}
       accessibilityRole="button"
       // rótulo composto: um label explícito no pai faz o RN descartar o texto dos filhos, e o
       // estado e a pergunta sumiriam do leitor de tela.

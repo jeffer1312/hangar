@@ -491,6 +491,18 @@ describe('SessionRow', () => {
     act(() => orq.root.unmount());
   });
 
+  it('sessão sem vínculo não abre a conversa, mas o toque longo ainda abre o menu', async () => {
+    const onMenu = vi.fn();
+    const onPress = vi.fn();
+    const { container, root } = await render({ ...base, name: 'nova', provider: 'claude', tracked: false }, { onMenu, onPress });
+    const row = container.querySelector<HTMLButtonElement>('button[aria-label^="nova,"]')!;
+    await act(async () => { row.click(); });
+    expect(onPress).not.toHaveBeenCalled();
+    await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
+    expect(onMenu).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+  });
+
   it('ação que deixou de valer não age', async () => {
     const onWorkReview = vi.fn();
     const session: AggSession = { ...base, name: 'api' };

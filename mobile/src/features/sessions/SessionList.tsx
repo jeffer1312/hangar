@@ -552,6 +552,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     };
   };
   const openMenu = useCallback((session: AggSession) => setMenu({ session, open: true }), []);
+  // Pela lista inteira, como a exclusão conta: a mostrada não traz os subagentes.
+  const menuKids = useSessions((st) => (menu ? linkedChildren(st.rows, menu.session).length : 0));
   const closeMenu = useCallback(() => setMenu((x) => x && { ...x, open: false }), []);
   // A sessão do menu como está agora: a da seção traz o dono da de fora, que a lista crua não tem. Sumiu, o menu fecha.
   const menuNow = useMemo(() => {
@@ -910,7 +912,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         {home ? null : rodape}
       </View>
       {menu ? <SessionMenu {...handlersOf(menuNow ?? menu.session)} session={menuNow ?? menu.session} open={menu.open && !!menuNow} place={places.get(pickKey(menu.session.serverId, menu.session.name))}
-        kids={linkedChildren(rows, menu.session).length} onClose={closeMenu} onDismissed={() => setMenu(null)} /> : null}
+        kids={menuKids} onClose={closeMenu} onDismissed={() => setMenu(null)} /> : null}
       <RenameSheet nome={renomeando?.name ?? null} onConfirmar={renomear} onFechar={() => setRenomeando(null)} />
       <WorktreeSheet server={wt?.server ?? null} path={wt?.path ?? null} onClose={() => setWt(null)} />
       <PairInviteSheet target={convite} onClose={() => setConvite(null)} />
