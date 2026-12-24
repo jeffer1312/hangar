@@ -1,4 +1,3 @@
-// crates/hangar-server/src/search/ingest.rs
 //! Uma passada do índice (`Index._update`/`_ingest` do Python): varre as contas, tira o que sumiu e lê
 //! cada transcript mudado a partir do offset, só linhas completas, um arquivo por transação. As
 //! mensagens passam pelo mesmo filtro de reescrita e pelo mesmo parser do histórico, então o id de

@@ -1,4 +1,3 @@
-// crates/hangar-server/src/search/hits.rs
 //! A busca por palavra (`search.search` do Python): o índice responde quando está pronto; antes disso,
 //! ou com o índice em erro, uma varredura dos transcripts no próprio processo com os tetos do antigo
 //! `rg`. Os dois caminhos usam o mesmo parser e o mesmo filtro de reescrita, então devolvem os

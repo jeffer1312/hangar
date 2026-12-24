@@ -24,7 +24,7 @@ use hangar_core::http::{cors, detail_body, json_response};
 use hangar_session_open_policy::{AgentProvider, OpenError};
 use hangar_transcript::{HistoryRequest, Provider, TAIL_WINDOW, history as transcript_history};
 
-use crate::search::host::{Admitted, Host, Machine};
+use crate::host::{Admitted, Host, Machine};
 
 /// O teto do `tail` (api.py: `min(tail, 200)`).
 const TAIL_MAX: i64 = 200;

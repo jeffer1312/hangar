@@ -94,7 +94,7 @@ impl Host for ServerHost {
             let produced = self.0.list.snapshot().await.map_err(|e| e.code)?;
             Ok(produced.rows.iter()
                 .filter_map(|row| Some(LiveSession { jsonl: row.jsonl.clone()?, name: row.name.clone() }))
-                .collect())
+                .collect::<Vec<_>>())
         })
     }
 

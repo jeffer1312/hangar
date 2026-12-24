@@ -1,4 +1,3 @@
-// crates/hangar-server/src/search/http.rs
 //! `GET /api/search?q=`: o dono, e o convidado com login só nas conversas de pasta dentro da dele.
 use std::collections::HashMap;
 use std::net::SocketAddr;

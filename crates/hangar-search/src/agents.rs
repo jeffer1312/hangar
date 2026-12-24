@@ -1,4 +1,3 @@
-// crates/hangar-server/src/search/agents.rs
 //! Conversas de Codex, Pi, omp, Kimi, Antigravity e OpenCode no índice. A descoberta é a do Arquivo (`archive_list`) e as
 //! linhas passam pelo parser do histórico dele, então o trecho abre no ponto. A conversa entra na
 //! pasta do Claude do cwd dela, como no Arquivo; sem cwd, fica fora (o Arquivo também não a lista).

@@ -1,4 +1,3 @@
-// crates/hangar-server/src/search/watch.rs
 //! Produtor do índice: 1ª passada depois da subida, depois uma passada a cada rajada de escrita em
 //! `*.jsonl` das contas (observador de arquivos), relendo o catálogo a cada passada. Observador que
 //! não sobe ou cai vai ao diário, e a busca volta a disparar passada quando o índice está velho.

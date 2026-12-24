@@ -23,8 +23,8 @@ use hangar_core::edge::route_failed;
 use hangar_core::http::{cors, json_response};
 use hangar_session_open_policy::{AgentProvider, OpenError};
 
-use crate::search::ArchiveRow;
-use crate::search::host::{Admitted, Agents, Guest, Host, Machine};
+use crate::ArchiveRow;
+use crate::host::{Admitted, Agents, Guest, Host, Machine};
 
 const FOLDER_CAP: usize = 100;
 const RECENT_CAP: i64 = 40;
@@ -788,16 +788,16 @@ pub fn worktree_activities(m: &Machine, bases: &[PathBuf], now: f64) -> Vec<(Str
 }
 
 /// `_head_info`: as primeiras linhas pelo mesmo leitor do índice, até achar prévia e cwd.
-pub(crate) fn read_head(path: &Path) -> crate::search::FileState {
-    let mut st = crate::search::FileState::default();
+pub(crate) fn read_head(path: &Path) -> crate::FileState {
+    let mut st = crate::FileState::default();
     let Ok(file) = std::fs::File::open(path) else { return st };
-    let prefixes = crate::search::internal_prefixes();
+    let prefixes = crate::internal_prefixes();
     let mut reader = std::io::BufReader::new(file);
     let mut line = Vec::new();
     for _ in 0..HEAD_LINES {
         line.clear();
         if !matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0) { break; }
-        crate::search::absorb_line(&mut st, &line, &prefixes);
+        crate::absorb_line(&mut st, &line, &prefixes);
         if st.head_done { break; }
     }
     st
@@ -818,7 +818,7 @@ fn has_user_line(path: &Path) -> bool {
 /// A última mensagem com texto, sem marcação e cortada.
 fn last_message<'e>(events: impl Iterator<Item = &'e ChatEvent>) -> Option<String> {
     events.into_iter().find(|e| matches!(e.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && e.text.as_deref().is_some_and(|t| !t.is_empty()))
-        .map(|e| crate::search::cut(&hangar_transcript::plain::plain_text(e.text.as_deref().unwrap_or(""))))
+        .map(|e| crate::cut(&hangar_transcript::plain::plain_text(e.text.as_deref().unwrap_or(""))))
 }
 
 /// `_tail_info`: a última mensagem lida do fim (64 KB, depois 1 MB).
@@ -952,12 +952,12 @@ pub async fn by_cwd(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): Connec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::host::test_support::FakeRecords;
+    use crate::host::test_support::FakeRecords;
 
     /// A máquina com a pasta pessoal em `home` e um índice que nunca abriu o banco.
     fn machine_at(home: &Path) -> Machine {
         let env = AccountEnvironment::from_map([("HOME".into(), home.to_string_lossy().into_owned())].into());
-        let index = crate::search::Index::new(&home.join("idx"), Arc::new(|| Ok(Vec::new())), Arc::new(|_, _| {}), Default::default());
+        let index = crate::Index::new(&home.join("idx"), Arc::new(|| Ok(Vec::new())), Arc::new(|_, _| {}), Default::default());
         Machine { agents: Agents { env, records: Arc::new(FakeRecords::default()) }, hangar_dir: home.join(".hangar"), index }
     }
 
@@ -1025,7 +1025,7 @@ mod tests {
             ("fim, ".repeat(30), format!("{}…", "fim, ".repeat(24).trim_end_matches([' ', ',']))),
             (format!("{}.", "z".repeat(119)), format!("{}.", "z".repeat(119))),
         ] {
-            assert_eq!(crate::search::cut(&text), want, "{text:?}");
+            assert_eq!(crate::cut(&text), want, "{text:?}");
         }
     }
 
@@ -1039,7 +1039,7 @@ mod tests {
         std::fs::create_dir(&archived).unwrap();
         let name = "rollout-2026-08-30T20-47-12-01a05511-e980-71b3-93a9-befda5704b20.jsonl";
         let target = archived.join(name);
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search/home/.codex/sessions/2026/08/30").join(name);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-server/tests/fixtures/search/home/.codex/sessions/2026/08/30").join(name);
         std::fs::copy(source,&target).unwrap();
         std::os::unix::fs::symlink(&archived,sessions.join("linked")).unwrap();
         let mut unread = Vec::new();

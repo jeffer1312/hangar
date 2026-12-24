@@ -1,6 +1,5 @@
-// crates/hangar-server/src/search/tests.rs
-//! Índice da busca contra a captura do Python (`tests/fixtures/search/index_lifecycle.json`, gerada por
-//! `capture.py` sobre `tests/fixtures/search/home`) e contra os casos de `test_transcript_index.py`.
+//! Índice da busca contra a captura do Python (`../hangar-server/tests/fixtures/search/index_lifecycle.json`, gerada por
+//! `capture.py` sobre `../hangar-server/tests/fixtures/search/home`) e contra os casos de `test_transcript_index.py`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -77,7 +76,7 @@ impl Env {
     fn fixtures(timing: Timing) -> Self {
         Self::new(|root| {
             let home = root.join("home");
-            copy_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search/home"), &home);
+            copy_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hangar-server/tests/fixtures/search/home"), &home);
             // O transcript do Pi não está nesta cópia das fixtures; só os Claude contam aqui.
             for (i, rel) in MTIMES.iter().enumerate().filter(|(_, rel)| home.join(rel).exists()) {
                 set_mtime(&home.join(rel), T0 + 100 * (i as u64 + 1));
@@ -193,7 +192,7 @@ const SID2: &str = "22222222-2222-2222-2222-222222222222";
 
 /// A captura de uma etapa com as diferenças aprovadas aplicadas.
 fn expected(step: &str) -> Value {
-    let raw = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search/index_lifecycle.json")).unwrap();
+    let raw = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hangar-server/tests/fixtures/search/index_lifecycle.json")).unwrap();
     let mut v: Value = serde_json::from_str::<Value>(&raw).unwrap()["data"][step].clone();
     let msgs = v["msg"].as_array_mut().unwrap();
     // M8: o `/compact` regravado pelo `--resume` sai pelo filtro de reescrita, como no histórico.
@@ -1506,7 +1505,7 @@ fn only_a_pass_over_one_second_is_logged_at_info() {
 #[ignore = "medição"]
 fn scan_timing_synthetic() {
     let copies: usize = std::env::var("SEARCH_BENCH_COPIES").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search/home");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hangar-server/tests/fixtures/search/home");
     let sources: Vec<PathBuf> = MTIMES.iter().chain([&RESERVE]).filter(|rel| rel.starts_with(".claude"))
         .map(|rel| fixtures.join(rel)).filter(|p| p.exists()).collect();
     let env = Env::small(quiet());

@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn extract_terms_matches_the_capture() {
         // ASK-10 e ASK-11: a captura do Python, mais "você" (stopword só sem acento).
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search/contract/ask/ask.json");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-server/tests/fixtures/search/contract/ask/ask.json");
         let cap: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         for (q, want) in cap["data"]["extract_terms"].as_object().unwrap() {
             assert_eq!(json!(extract_terms(q)), *want, "q={q:?}");

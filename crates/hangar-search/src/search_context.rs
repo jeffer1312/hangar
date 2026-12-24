@@ -19,7 +19,7 @@ use hangar_core::edge::route_failed;
 use hangar_core::http::{cors, detail_body, json_response};
 use hangar_session_open_policy::AgentProvider;
 
-use crate::search::host::{Admitted, Host, Machine};
+use crate::host::{Admitted, Host, Machine};
 
 const DEFAULT_AROUND: usize = 3;
 const MAX_AROUND: f64 = 10.0;

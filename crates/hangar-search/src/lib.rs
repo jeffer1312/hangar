@@ -1,4 +1,5 @@
-// crates/hangar-server/src/search/mod.rs
+//! A busca nas conversas e o Arquivo, com as rotas dos dois; o que é do servidor entra pelo `host`.
+//!
 //! Índice SQLite (FTS5) das conversas Claude de todas as contas, porte de
 //! `backend/app/transcript_index.py`, mais as de Codex, Pi, omp, Kimi e Antigravity (`agents`). Um escritor só (o produtor ou a passada disparada pela busca,
 //! sob a mesma trava); cada leitura abre conexão própria e o WAL a deixa ler durante a escrita.
@@ -6,12 +7,15 @@
 //! mensagem), para listar sem reabrir os transcripts.
 
 mod agents;
+pub mod archive_history;
+pub mod archive_list;
 pub mod ask;
 mod db;
 pub(crate) mod hits;
 pub mod host;
 pub mod http;
 mod ingest;
+pub mod search_context;
 mod watch;
 #[cfg(test)]
 mod tests;
