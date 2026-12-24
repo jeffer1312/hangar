@@ -142,6 +142,7 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   // Toque longo na conta abre a ordem dela: gesto que ninguém descobre sozinho.
   { id: 'account-order', anchor: 'account-order', need: 'none', screen: 'settings' },
   { id: 'assistant-engines', anchor: 'settings-assistant-engines', need: 'none', screen: 'settings' },
+  { id: 'memory-habits', anchor: 'settings-memory-habits', need: 'none', screen: 'settings' },
   { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },
   { id: 'memory-first-prompt', anchor: 'settings-memory-first-prompt', need: 'none', screen: 'settings' },
   { id: 'memory-sync', anchor: 'settings-memory-sync', need: 'none', screen: 'settings' },

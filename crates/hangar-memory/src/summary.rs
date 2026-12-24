@@ -1241,7 +1241,7 @@ pub fn exclude(hangar_dir: &Path, life: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn extract_json_object(raw: &str) -> &str {
+pub(crate) fn extract_json_object(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("```") {
         let after_lang = rest

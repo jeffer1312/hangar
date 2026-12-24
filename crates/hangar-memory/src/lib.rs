@@ -4,6 +4,7 @@
 pub mod access;
 pub mod brief;
 pub mod forget;
+pub mod habits;
 pub mod layer;
 pub mod portable;
 pub mod privacy;

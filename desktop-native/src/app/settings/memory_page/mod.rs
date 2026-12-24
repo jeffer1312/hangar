@@ -1,6 +1,6 @@
 //! Configurações › Memória, no desenho aprovado pelo dono e em largura toda: o topo (estado, "Como funciona", "Sonhar
-//! agora" e o interruptor de todas as máquinas) e cinco abas: Notas (os lugares, as notas e a nota aberta), Sonho (as
-//! noites e quando sonha), Projetos (quem sonha e quem paga), Gasto (o mês e os tetos) e Ajustes (quem anota, a busca e as
+//! agora" e o interruptor de todas as máquinas) e seis abas: Notas (os lugares, as notas e a nota aberta), Sonho (as
+//! noites e quando sonha), Hábitos (o que se repete e já vale), Projetos (quem sonha e quem paga), Gasto (o mês e os tetos) e Ajustes (quem anota, a busca e as
 //! máquinas). O interruptor grava pelo `configure` do painel da memória, que vale para todas as máquinas.
 mod activity;
 mod api;
@@ -8,6 +8,7 @@ pub(in crate::app) mod detail;
 mod dream;
 mod explorer;
 mod folders;
+mod habits;
 mod hero;
 mod how;
 mod nights;
@@ -36,14 +37,16 @@ const TARGET_SEARCH: &str = "memory-search";
 const TARGET_DREAM: &str = "memory-dream";
 const TARGET_SYNC: &str = "memory-sync";
 const TARGET_EXPLORER: &str = "memory-explorer";
+const TARGET_HABITS: &str = "memory-habits";
 
 /// O cartão da peça que uma novidade aponta (`None` dentro: a peça mora no topo, sem rolar); `None` = âncora de outra página.
 fn news_place(anchor: &str) -> Option<Option<&'static str>> {
-    use crate::tour::anchors::{MEMORY_FIRST_PROMPT, MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM, PRIVATE_MEMORY};
+    use crate::tour::anchors::{MEMORY_FIRST_PROMPT, MEMORY_HABITS, MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM, PRIVATE_MEMORY};
     Some(match anchor {
         MEMORY_SEMANTIC | MEMORY_FIRST_PROMPT => Some(TARGET_SEARCH),
         MEMORY_SYNC => Some(TARGET_SYNC),
         MEMORY_TEAM => Some(TARGET_EXPLORER),
+        MEMORY_HABITS => Some(TARGET_HABITS),
         PRIVATE_MEMORY => None,
         _ => return None,
     })
@@ -86,6 +89,7 @@ pub(super) struct PageUi {
     /// O que os Ajustes e as abas do Sonho guardam.
     settings: settings::SettingsUi,
     dream: dream::DreamUi,
+    habits: habits::HabitsUi,
     /// A linha do tempo, a conexão de onde veio e se mostra todas.
     activity: Remote<Activity>,
     activity_for: Option<u64>,
@@ -111,6 +115,8 @@ impl Hangar {
         }
         (page.stats_for, page.runs_for, page.switching, page.how_motion, page.scrolling, page.flash) = (None, None, None, None, None, None);
         (page.activity_for, page.jump) = (None, None);
+        // Com um campo aberto a releitura apagaria o que está sendo escrito.
+        if page.habits.form.is_none() { page.habits.view_for = None; }
         // As posições medidas eram da visita anterior, com outra rolagem.
         page.targets.borrow_mut().clear();
         page.settings.sync_for = None;
@@ -155,6 +161,10 @@ impl Hangar {
         let body = match self.settings_ui.memory_page.tab {
             MemoryTab::Notes => self.render_memory_notes_tab(panel_ok.as_ref(), window, cx),
             MemoryTab::Dream => self.render_memory_dream_tab(dream.as_ref(), window, cx),
+            MemoryTab::Habits => {
+                let habits = self.render_memory_habits_tab(window, cx);
+                self.memory_target(TARGET_HABITS, habits, window, cx)
+            }
             MemoryTab::Projects => self.render_memory_projects_tab(dream.as_ref(), window, cx),
             MemoryTab::Spend => self.render_memory_spend_tab(dream.as_ref(), window, cx),
             MemoryTab::Settings => self.render_memory_settings_tab(panel_ok.as_ref(), window, cx),

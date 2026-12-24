@@ -198,6 +198,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
+        "memory-habits" => Some(private_memory::habits),
         "memory-team" => Some(private_memory::team),
         "memory-first-prompt" => Some(private_memory::first_prompt),
         "memory-sync" => Some(private_memory::sync),
