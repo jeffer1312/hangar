@@ -51,10 +51,10 @@ test('duas sessões fechadas com o mesmo nome não se misturam', () => {
 });
 
 test('o nome usado de novo abre a conversa que fez o pedido', () => {
-  const entry = (id: string, mtime: number, live = false) => ({ id, name: 'voz', mtime, live });
-  const [before, asked, after, resumed] = [entry('antes', 99), entry('pediu', 500), entry('depois', 900), entry('viva', 950, true)];
-  const found = (...list: (typeof before)[]) => nightConversation(list, 'voz', 100)?.id;
-  expect([found(after, resumed, asked, before), found(before, resumed), found(before), found()]).toEqual(['pediu', 'viva', 'antes', undefined]);
+  const found = (file: string | null, ...ids: string[]) => nightConversation(ids.map((session_id) => ({ session_id, name: 'voz' })), 'voz', file)?.session_id;
+  expect([found('rollout-c1', 'c2', 'c1'), found('c1', 'c2')]).toEqual(['c1', undefined]);
+  // Relatório antigo: sem saber qual, não abre a errada.
+  expect([found(null, 'c2'), found(null, 'c2', 'c1')]).toEqual(['c2', undefined]);
 });
 
 test('o pedido diz o alvo quando ele é um só', () => {

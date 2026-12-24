@@ -62,15 +62,13 @@ fn pr_link(id: String, pr: &NightPr) -> AnyElement {
         .on_click(move |event, window, cx| open_web_link(&url, event, window, cx)).into_any_element()
 }
 
-/// A conversa de quem usava `name` na hora `at`. Só uma sessão usa o nome por vez: é a primeira que parou dali em diante.
-/// Sem nenhuma, ela foi retomada e segue viva; ou parou logo antes, e vale a última.
-fn conversation(list: Vec<ArchiveEntry>, name: &str, at: f64) -> Option<ArchiveEntry> {
-    let (live, mut closed): (Vec<_>, Vec<_>) = list.into_iter().filter(|entry| entry.name.as_deref() == Some(name)).partition(|entry| entry.live);
-    closed.sort_by(|a, b| a.mtime.total_cmp(&b.mtime));
-    match closed.iter().position(|entry| entry.mtime >= at) {
-        Some(found) => Some(closed.swap_remove(found)),
-        None => live.into_iter().next().or_else(|| closed.pop()),
-    }
+/// A conversa da sessão que fechou. O relatório antigo não diz qual é: vale o nome, se só uma o tem.
+fn conversation(list: Vec<ArchiveEntry>, name: &str, file: Option<&str>) -> Option<ArchiveEntry> {
+    let mut found = list.into_iter().filter(|entry| match file {
+        Some(file) => file.contains(&entry.session_id),
+        None => entry.name.as_deref() == Some(name),
+    });
+    found.next().filter(|_| found.next().is_none())
 }
 
 /// Consulta que falhou não é sessão sem PR.
@@ -222,8 +220,8 @@ impl Hangar {
         self.open_target(&target, window, cx);
     }
 
-    /// A conversa guardada da sessão que fechou, na máquina dela; `at` é a hora do último pedido.
-    fn night_open_closed(&mut self, server: String, name: String, at: f64, window: &mut Window, cx: &mut Context<Self>) {
+    /// A conversa guardada da sessão que fechou, na máquina dela.
+    fn night_open_closed(&mut self, server: String, name: String, file: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.night.finding { return; }
         let Some(api) = self.worktree_api(&server) else {
             window.push_notification(Notification::warning(tr_shared("night_machine_offline", &[])), cx);
@@ -233,7 +231,7 @@ impl Hangar {
         let page = self.night.page.clone();
         let answer = spawn_request(&self.runtime, async move { api.server_read(&["archive", "recent"], &[("cap", "100")], 15).await });
         cx.spawn_in(window, async move |this, cx| {
-            let found = archive_entries(answer.await).map(|list| conversation(list, &name, at));
+            let found = archive_entries(answer.await).map(|list| conversation(list, &name, file.as_deref()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.night.finding = false;
                 // Quem já foi para outra página não é tirado dela.
@@ -370,12 +368,12 @@ impl Hangar {
             else { self.night_live(server, &first.item.key, session).and_then(|s| s.description.clone()).filter(|text| !text.is_empty()) };
         let machine = self.night.reports.iter().find(|shelf| shelf.key == *server).filter(|_| self.night.reports.len() > 1).map(|shelf| shelf.label.clone());
         let label = [Some(session.clone()), machine.clone(), about.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
-        let (target, key, name, at) = (server.clone(), first.item.key.clone(), session.clone(), group.items.iter().map(|on| on.item.at).fold(0., f64::max));
+        let (target, key, name, file) = (server.clone(), first.item.key.clone(), session.clone(), group.items.iter().find_map(|on| on.item.conversation.clone()));
         let head = div().id(SharedString::from(format!("night-open-{server}-{closed}-{}", first.item.id))).px(px(14.)).py(px(10.)).flex().items_center().gap(px(10.))
             .rounded_t(px(14.)).cursor_pointer().hover(|el| el.bg(theme::hover())).focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover()))
             .role(Role::Button).aria_label(label)
             .on_click(cx.listener(move |this, _, window, cx| {
-                if closed { this.night_open_closed(target.clone(), name.clone(), at, window, cx) } else { this.night_open_session(&target, &key, &name, window, cx) }
+                if closed { this.night_open_closed(target.clone(), name.clone(), file.clone(), window, cx) } else { this.night_open_session(&target, &key, &name, window, cx) }
             }))
             .child(div().flex_1().min_w_0().flex().flex_col()
                 .child(div().flex().flex_wrap().items_baseline().gap_x(px(8.))
@@ -476,14 +474,12 @@ mod tests {
 
     #[test]
     fn a_reused_name_opens_the_conversation_that_asked() {
-        let entry = |id: &str, mtime: f64, live: bool| serde_json::from_value::<ArchiveEntry>(
-            serde_json::json!({"project": "p", "session_id": id, "name": "voz", "mtime": mtime, "live": live})).unwrap();
-        let found = |list: &[ArchiveEntry]| conversation(list.to_vec(), "voz", 100.).map(|entry| entry.session_id);
-        let (before, asked, after, resumed) = (entry("antes", 99., false), entry("pediu", 500., false), entry("depois", 900., false), entry("viva", 950., true));
-        assert_eq!(found(&[after, resumed.clone(), asked, before.clone()]).as_deref(), Some("pediu"));
-        assert_eq!(found(&[before.clone(), resumed]).as_deref(), Some("viva"), "retomada");
-        assert_eq!(found(&[before]).as_deref(), Some("antes"));
-        assert!(found(&[]).is_none());
+        let entry = |id: &str| serde_json::from_value::<ArchiveEntry>(serde_json::json!({"project": "p", "session_id": id, "name": "voz"})).unwrap();
+        let found = |file, ids: &[&str]| conversation(ids.iter().map(|id| entry(id)).collect(), "voz", file).map(|entry| entry.session_id);
+        assert_eq!(found(Some("rollout-c1"), &["c2", "c1"]).as_deref(), Some("c1"));
+        assert!(found(Some("c1"), &["c2"]).is_none());
+        assert_eq!(found(None, &["c2"]).as_deref(), Some("c2"), "relatório antigo");
+        assert!(found(None, &["c2", "c1"]).is_none(), "sem saber qual, não abre a errada");
     }
 
     #[test]

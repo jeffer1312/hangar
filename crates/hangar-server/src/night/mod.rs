@@ -286,9 +286,11 @@ fn members(rows: &[(String, SessionRow)], wanted: &NightStart, previous: Option<
             (before.excluded, before.can_merge)
         } else { (wanted.excluded.contains(&row.name), wanted.can_merge.contains(&row.name)) };
         let excluded = excluded || !mine(row);
-        (key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && can_merge })
+        (key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && can_merge, conversation: conversation(row) })
     }).collect()
 }
+
+fn conversation(row: &SessionRow) -> Option<String> { Path::new(&row.jsonl).file_stem().map(|stem| stem.to_string_lossy().into_owned()) }
 
 /// Sem a trava instalada o modo não protege nada.
 async fn install_guard(st: &AppState) -> Result<(), Response> {
@@ -516,17 +518,20 @@ async fn deliver(st: &AppState, key: &str, name: &str, text: &str) -> Result<Str
     Ok(current)
 }
 
-/// Os nomes que a noite guarda acompanham o rename, e a sessão de convidado aberta depois sai do modo.
+/// O nome e a conversa que a noite guarda acompanham a sessão, e a sessão de convidado aberta depois sai do modo.
 fn refreshed(night: &Night, rows: &[(String, SessionRow)]) -> Option<Night> {
     let mut next = night.clone();
     for (key, row) in rows {
         match next.sessions.get_mut(key) {
-            Some(member) => member.name.clone_from(&row.name),
+            Some(member) => {
+                member.name.clone_from(&row.name);
+                if let Some(now) = conversation(row) { member.conversation = Some(now); }
+            }
             None => {
                 // Entrou pelo nome, quando a chave não se leu.
                 let before = next.sessions.remove(&format!("n:{}", row.name)).unwrap_or_default();
                 let excluded = before.excluded || !mine(row);
-                next.sessions.insert(key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && before.can_merge });
+                next.sessions.insert(key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && before.can_merge, conversation: conversation(row) });
             }
         }
     }
@@ -561,10 +566,12 @@ mod tests {
     #[test]
     fn a_rename_and_a_new_session_reach_the_saved_night() {
         let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false, merge_all: false,
-            sessions: [("a".to_owned(), Member { name: "velho".into(), excluded: true, can_merge: false })].into() };
+            sessions: [("a".to_owned(), Member { name: "velho".into(), excluded: true, ..Default::default() })].into() };
         let next = refreshed(&night, &[("a".to_owned(), row(json!({"name": "novo"}))), ("b".to_owned(), row(json!({"name": "b"})))]).unwrap();
         assert_eq!((next.of("a", "").name.as_str(), next.of("a", "").excluded, next.of("b", "").excluded), ("novo", true, false));
         assert!(refreshed(&next, &[("a".to_owned(), row(json!({"name": "novo"})))]).is_none());
+        let talked = refreshed(&next, &[("a".to_owned(), row(json!({"name": "novo", "jsonl": "/x/c-1.jsonl"})))]).unwrap();
+        assert_eq!(talked.sessions["a"].conversation.as_deref(), Some("c-1"));
     }
 
     #[test]
@@ -582,7 +589,7 @@ mod tests {
         let mut before = night(10.0);
         let unread = vec![("n:b".to_owned(), row(json!({"name": "b"}))), ("n:c".to_owned(), row(json!({"name": "c"})))];
         assert_eq!(settled(&before, unread).into_iter().map(|(key, _)| key).collect::<Vec<_>>(), ["b", "n:c"]);
-        before.sessions.insert("n:c".into(), Member { name: "c".into(), excluded: true, can_merge: false });
+        before.sessions.insert("n:c".into(), Member { name: "c".into(), excluded: true, ..Default::default() });
         let next = refreshed(&before, &[("k".to_owned(), row(json!({"name": "c"})))]).unwrap();
         assert!(next.sessions["k"].excluded && !next.sessions.contains_key("n:c"));
     }
@@ -611,7 +618,7 @@ mod tests {
     }
 
     fn night(ends_at: f64) -> Night {
-        let member = |name: &str, excluded| Member { name: name.into(), excluded, can_merge: false };
+        let member = |name: &str, excluded| Member { name: name.into(), excluded, ..Default::default() };
         Night { id: "noite-0001".into(), started_at: 0.0, ends_at, notify: true, merge_all: false,
             sessions: [("a".to_owned(), member("a", false)), ("b".to_owned(), member("b", true))].into() }
     }

@@ -29,6 +29,9 @@ pub struct Member {
     pub excluded: bool,
     #[serde(default)]
     pub can_merge: bool,
+    /// A conversa da sessão: depois que ela fecha, o nome pode ser de outra.
+    #[serde(default)]
+    pub conversation: Option<String>,
 }
 
 /// A noite em curso. `sessions` vai pela chave de registro, que não muda no rename.
@@ -234,7 +237,7 @@ mod tests {
     use super::*;
 
     fn night() -> Night {
-        let member = |name: &str, excluded, can_merge| Member { name: name.into(), excluded, can_merge };
+        let member = |name: &str, excluded, can_merge| Member { name: name.into(), excluded, can_merge, conversation: None };
         Night { id: "noite-0001".into(), started_at: 100.0, ends_at: 200.0, notify: false, merge_all: false, sessions: BTreeMap::from([
             ("k1".to_owned(), member("a", false, true)), ("k2".to_owned(), member("b", true, false))]) }
     }
@@ -262,7 +265,7 @@ mod tests {
     #[test]
     fn a_session_saved_by_name_is_the_same_when_its_key_shows_up() {
         let mut night = night();
-        night.sessions.insert("n:d".into(), Member { name: "d".into(), excluded: true, can_merge: false });
+        night.sessions.insert("n:d".into(), Member { name: "d".into(), excluded: true, ..Default::default() });
         assert_eq!(member(&night, Some("k4"), Some("d"), 150.0), None);
     }
 

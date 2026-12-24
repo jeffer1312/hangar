@@ -92,6 +92,8 @@ pub struct NightWaiting {
     pub resolved: bool,
     /// A sessão não está mais na lista; ausente quando o servidor não soube dizer. Só na resposta, nunca no disco.
     pub closed: Option<bool>,
+    /// O nome do arquivo da conversa: é por ele que se abre a da sessão que fechou.
+    pub conversation: Option<String>,
 }
 
 impl NightWaiting {
@@ -127,8 +129,10 @@ pub struct NightFinished {
     /// A consulta do PR falhou ou passou do prazo: `pr` vazio não quer dizer que não há PR.
     #[serde(default)]
     pub pr_unchecked: bool,
-    /// Como em `NightWaiting`.
+    /// Os dois como em `NightWaiting`.
     pub closed: Option<bool>,
+    #[serde(default)]
+    pub conversation: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

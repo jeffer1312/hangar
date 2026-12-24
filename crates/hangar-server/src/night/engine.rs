@@ -68,9 +68,11 @@ async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> b
     remember(st, &night, &rows).await;
     // A sessão fechada durante a noite sai das perguntas em espera.
     super::lock(&st.night.asks).retain(|key, _| rows.iter().any(|(found, _)| found == key));
-    // Quem recebeu resposta nesta rodada voltou a trabalhar, e `rows` ainda o mostra parado.
+    // Quem recebeu resposta nesta rodada voltou a trabalhar, e `rows` ainda o mostra parado: o pai vem antes da filha.
     let mut answered = HashSet::new();
-    for (key, row) in rows.iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded) {
+    let mut turn: Vec<_> = rows.iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded).collect();
+    turn.sort_by_key(|(_, row)| row.awaiting_parent);
+    for (key, row) in turn {
         let held = parent_reads(row, &rows, &answered);
         if follow(st, &night, key, row, held).await { answered.insert(row.name.as_str()); }
     }

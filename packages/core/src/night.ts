@@ -28,10 +28,12 @@ export interface NightWaiting { id: string; key: string; session: string; kind: 
   /** O arquivo ou a branch da ação, quando é um só. Ausente em relatório ou servidor antigo. */
   target?: string | null; pr: NightPr | null; at: number; resolved: boolean;
   /** A sessão não está mais na lista da máquina. Ausente quando o servidor não soube dizer. */
-  closed?: boolean | null }
+  closed?: boolean | null;
+  /** O nome do arquivo da conversa. Ausente em relatório ou servidor antigo. */
+  conversation?: string | null }
 export interface NightChoice { id: string; key: string; session: string; at: number; question: string; answer: string | null; options: string[]; changed_to: string | null }
 /** `key` segue a sessão no rename. `pr_unchecked`: a consulta do PR falhou, e `pr` vazio não quer dizer que não há. */
-export interface NightFinished { key: string; session: string; summary: string; pr: NightPr | null; pr_unchecked: boolean; closed?: boolean | null }
+export interface NightFinished { key: string; session: string; summary: string; pr: NightPr | null; pr_unchecked: boolean; closed?: boolean | null; conversation?: string | null }
 export interface NightReport {
   id: string; started_at: number; ended_at: number; seen: boolean;
   waiting: NightWaiting[]; choices: NightChoice[]; finished: NightFinished[]; working: string[];
@@ -154,12 +156,10 @@ export function nightGroups(waiting: readonly OnServer<NightWaiting>[]): NightGr
   return groups.sort((a, b) => Number(a.closed) - Number(b.closed));
 }
 
-/** A conversa de quem usava o nome na hora `at`. Só uma sessão usa o nome por vez: é a primeira que parou dali em diante.
- *  Sem nenhuma, ela foi retomada e segue viva; ou parou logo antes, e vale a última. */
-export function nightConversation<T extends { name?: string | null; live: boolean; mtime: number }>(entries: readonly T[], session: string, at: number): T | undefined {
-  const named = entries.filter((entry) => entry.name === session);
-  const closed = named.filter((entry) => !entry.live).sort((a, b) => a.mtime - b.mtime);
-  return closed.find((entry) => entry.mtime >= at) ?? named.find((entry) => entry.live) ?? closed[closed.length - 1];
+/** A conversa da sessão que fechou (`file` é o `conversation` do item). O relatório antigo não diz qual é: vale o nome, se só uma o tem. */
+export function nightConversation<T extends { session_id: string; name?: string | null }>(entries: readonly T[], session: string, file?: string | null): T | undefined {
+  const found = entries.filter((entry) => (file ? file.includes(entry.session_id) : entry.name === session));
+  return found.length === 1 ? found[0] : undefined;
 }
 
 export function nightKindLabel(w: Pick<NightWaiting, 'kind' | 'detail' | 'target' | 'pr'>): string {

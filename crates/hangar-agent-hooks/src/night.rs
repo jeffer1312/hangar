@@ -32,7 +32,7 @@ mod tests {
         let mut context = Context { home: Some(home.path().to_owned()), ..Context::default() };
         context.vars.insert("CP_SESSION_KEY".into(), "k1".into());
         assert_eq!(notice(&context, 5.0), None);
-        let member = Member { name: "a".into(), excluded: false, can_merge: true };
+        let member = Member { name: "a".into(), can_merge: true, ..Default::default() };
         Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false, merge_all: false, sessions: BTreeMap::from([("k1".to_owned(), member)]) }
             .save(home.path()).unwrap();
         assert_eq!(notice(&context, 5.0), Some(hangar_night::rule(true)));

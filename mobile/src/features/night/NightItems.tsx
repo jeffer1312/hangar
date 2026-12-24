@@ -89,11 +89,11 @@ function NightWaitingRow({ night, item, closed }: { night: string; item: OnServe
 }
 
 /** A conversa guardada da sessão que fechou: a tela da sessão só diria que ela acabou. */
-async function openClosed(serverId: string, session: string, at: number, wanted: () => boolean) {
+async function openClosed(serverId: string, session: string, file: string | null | undefined, wanted: () => boolean) {
   const server = useServers.getState().servers.find((item) => item.id === serverId);
   if (!server) { toast.erro(m.chat_servidor_removido()); return; }
   try {
-    const entry = nightConversation(await getArchiveRecentForServer(server, 100), session, at);
+    const entry = nightConversation(await getArchiveRecentForServer(server, 100), session, file);
     if (!wanted()) return;
     const row = entry?.live ? useSessions.getState().byServerRecord[serverId]?.find((item) => item.jsonl?.includes(entry.session_id)) : undefined;
     if (row) { openSession(serverId, row.name); return; }
@@ -104,7 +104,7 @@ async function openClosed(serverId: string, session: string, at: number, wanted:
 }
 
 /** Abre a sessão ou, se ela fechou, a conversa guardada; o segundo toque espera a busca do primeiro. */
-function useOpenNight(serverId: string, session: string, closed: boolean, at: number) {
+function useOpenNight(serverId: string, session: string, closed: boolean, file: string | null | undefined) {
   const [opening, setOpening] = useState(false);
   // Quem saiu do relatório durante a busca não é levado à conversa.
   const here = useRef(true);
@@ -112,7 +112,7 @@ function useOpenNight(serverId: string, session: string, closed: boolean, at: nu
   const open = () => {
     if (!closed) { openSession(serverId, session); return; }
     setOpening(true);
-    void openClosed(serverId, session, at, () => here.current).finally(() => setOpening(false));
+    void openClosed(serverId, session, file, () => here.current).finally(() => setOpening(false));
   };
   return { open, opening };
 }
@@ -123,7 +123,7 @@ function NightWaitingGroup({ night, group, many }: { night: string; group: Night
   const { serverId, session, closed, items } = group;
   const machine = useServerLabel()(serverId);
   const description = useSessions((s) => s.byServerRecord[serverId]?.find((row) => row.name === session)?.description);
-  const { open, opening } = useOpenNight(serverId, session, closed, items[items.length - 1].at);
+  const { open, opening } = useOpenNight(serverId, session, closed, items.find((item) => item.conversation)?.conversation);
   const about = closed ? m.night_session_closed() : description;
   return (
     <View style={[styles.group, { backgroundColor: superficie(theme, 0.8) }]}>
@@ -163,10 +163,9 @@ export function NightChoiceCard({ night, item, many }: { night: string; item: On
   );
 }
 
-/** `startedAt`: o começo da noite, para achar a conversa da sessão que já fechou. */
-export function NightFinishedCard({ item, many, startedAt }: { item: OnServer<NightFinished>; many: boolean; startedAt: number }) {
+export function NightFinishedCard({ item, many }: { item: OnServer<NightFinished>; many: boolean }) {
   const place = useNightPlace(many);
-  const { open, opening } = useOpenNight(item.serverId, item.session, item.closed === true, startedAt);
+  const { open, opening } = useOpenNight(item.serverId, item.session, item.closed === true, item.conversation);
   return (
     <NightCard>
       <Text style={styles.title}>{place(item)}</Text>

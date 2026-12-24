@@ -1720,13 +1720,14 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
 - **Liberar merge de todas (`merge_all`):** vale também para as ocultas e as que abrirem durante a noite. A escolha de cada
   sessão fica guardada à parte, e desligar a chave a devolve. A máquina que não conhece a chave fica de fora, e a tela diz
   qual: mandar todas pelo nome gravaria isso como a escolha de cada uma, e desligar não revogaria. Um ajuste que não é da
-  chave manda a cada máquina a que ela já tem, para a que caiu não religar as outras. O app antigo não manda a chave, e a
-  noite fica como estava; ele mostra só a escolha de cada sessão.
+  chave vai sem ela, e a noite fica como estava: reenviar a última leitura religaria o que outro aparelho desligou. O app
+  antigo também não a manda, e mostra só a escolha de cada sessão.
 - **Um cartão por sessão no "Comece por aqui":** com um cartão por pedido, a mesma sessão aparecia duas vezes em 24/12/2026,
   sem dizer do que tratava, e a fechada oferecia Autorizar, que o servidor recusa. O alvo do pedido (`target`: arquivo ou
   branch) sai do hook, porque o comando do relatório já perdeu as aspas e um caminho com espaço viraria vários. Quem
   diz que a sessão fechou é o servidor, pela chave (`closed`): pelo nome, outra que nasceu com ele passaria por ela. A
-  fechada abre a conversa guardada daquele nome que parou primeiro depois do pedido: só uma sessão usa o nome por vez.
+  fechada abre a conversa que a noite anotou dela (`conversation`), porque o nome pode ser de outra; relatório sem esse
+  campo só abre pelo nome quando uma única conversa o tem.
 - **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
 - **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
   barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.

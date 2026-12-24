@@ -124,6 +124,8 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
         waiting.push(NightWaiting { id: format!("w{}-pr", waiting.len() + 1), key: s.key.clone(), session: s.name.clone(), kind: "merge".into(),
             pr: Some(pr), at: ended_at, ..Default::default() });
     }
+    let conversation = |key: &str| night.sessions.get(key).and_then(|member| member.conversation.clone());
+    for item in &mut waiting { item.conversation = conversation(&item.key); }
     NightReport {
         id: night.id.clone(), started_at: night.started_at, ended_at, seen: false, waiting, choices,
         finished: sessions.iter().filter_map(|s| {
@@ -133,7 +135,7 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
                 Outcome::Quiet if s.pr_unchecked && s.open.is_none() => String::new(),
                 _ => return None,
             };
-            Some(NightFinished { key: s.key.clone(), session: s.name.clone(), summary, pr: s.pr.clone(), pr_unchecked: s.pr_unchecked, closed: None })
+            Some(NightFinished { key: s.key.clone(), session: s.name.clone(), summary, pr: s.pr.clone(), pr_unchecked: s.pr_unchecked, closed: None, conversation: conversation(&s.key) })
         }).collect(),
         working: sessions.iter().filter(|s| s.outcome == Outcome::Working).map(|s| s.name.clone()).collect(),
     }
@@ -181,9 +183,10 @@ mod tests {
 
     #[test]
     fn a_session_renamed_before_it_closed_keeps_its_last_name() {
-        let member = crate::Member { name: "voz".into(), ..Default::default() };
+        let member = crate::Member { name: "voz".into(), conversation: Some("c1".into()), ..Default::default() };
         let night = Night { sessions: BTreeMap::from([("k".to_owned(), member)]), ..night() };
-        assert_eq!(build(&night, &[event("k", 1.0, blocked("eas", "eas build"))], &[], 9.0).waiting[0].session, "voz");
+        let report = build(&night, &[event("k", 1.0, blocked("eas", "eas build"))], &[], 9.0);
+        assert_eq!((report.waiting[0].session.as_str(), report.waiting[0].conversation.as_deref()), ("voz", Some("c1")));
     }
 
     #[test]

@@ -30,7 +30,7 @@ function textOf(element: ReactElement): string {
   return text;
 }
 const shown = (more: Partial<NightFinished>) =>
-  textOf(createElement(NightFinishedCard, { item: { serverId: 'a', key: '', session: 'trabalho', summary: '', pr: null, pr_unchecked: false, ...more }, many: false, startedAt: 1 }));
+  textOf(createElement(NightFinishedCard, { item: { serverId: 'a', key: '', session: 'trabalho', summary: '', pr: null, pr_unchecked: false, ...more }, many: false }));
 const waiting = (id: string, session: string, more: Partial<NightWaiting> = {}) =>
   ({ serverId: 'a', id, key: '', session, kind: 'delete' as const, detail: 'rm x', pr: null, at: 1, resolved: false, ...more });
 const times = (text: string, part: string) => text.split(part).length - 1;

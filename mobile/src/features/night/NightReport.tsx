@@ -91,7 +91,7 @@ export function NightList({ id, kind }: { id: string; kind: NightListKind }) {
         ? waiting.length ? <NightWaitingGroups night={night.id} items={waiting} many={many} />
           : <Nothing text={m.night_nothing_waiting()} />
         : kind === 'choices' ? night.choices.map((item) => <NightChoiceCard key={nightActKey(item.serverId, night.id, item.id)} night={night.id} item={item} many={many} />)
-          : night.finished.map((item, index) => <NightFinishedCard key={`${item.serverId}:${index}`} item={item} many={many} startedAt={night.started_at} />)}
+          : night.finished.map((item, index) => <NightFinishedCard key={`${item.serverId}:${index}`} item={item} many={many} />)}
     </NightPage>
   );
 }
