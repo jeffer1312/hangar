@@ -1450,6 +1450,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-central"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "form_urlencoded",
+ "futures-util",
+ "hangar-api",
+ "hangar-connectors",
+ "hangar-core",
+ "hangar-workspace",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-claude-engine"
 version = "0.1.0"
 dependencies = [
@@ -2766,6 +2789,7 @@ dependencies = [
  "hangar-bench-isolation",
  "hangar-boot",
  "hangar-browser-host",
+ "hangar-central",
  "hangar-claude-engine",
  "hangar-claude-p",
  "hangar-claude-statusline",
