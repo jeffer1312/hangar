@@ -345,6 +345,26 @@ it('os níveis do catálogo valem mais que o nome do modelo', async () => {
   expect(api.modelWrite).toHaveBeenLastCalledWith('sess', { effort: 'max', scope: 'session' }, state.servers[0]);
 });
 
+it('o comando de raciocínio abre a folha antes de a lista dizer os níveis do Haiku', async () => {
+  state.rows[0] = { ...state.rows[0], provider: 'claude', model: 'Haiku 5.5' };
+  api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'haiku', name: 'Haiku 5.5', efforts: ['low', 'max'] }] });
+  const { container } = await mount('claude', 'a', { which: 'effort', n: 1 });
+  expect(reasoning(container)).not.toBeNull();
+});
+
+it('modelo trocado pelo terminal leva os níveis dele, mesmo com o nome repetido na lista', async () => {
+  const sonnet = { name: 'Sonnet 5.6', efforts: ['low', 'max'] };
+  state.statusLine = '🤖 Haiku4.5';
+  api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [
+    { id: 'haiku', name: 'Haiku 4.5', efforts: [] }, { id: 'sonnet', ...sonnet }, { id: 'claude-sonnet-5-6', ...sonnet }] });
+  const { container, refresh } = await mount('claude', 'a', { which: 'model', n: 1 });
+  expect(reasoning(container)).toBeNull();
+  state.statusLine = '🤖 Sonnet5.6';
+  await refresh();
+  await setReasoning(container, 'reasoning_level_max');
+  expect(api.modelWrite).toHaveBeenLastCalledWith('sess', { effort: 'max', scope: 'session' }, state.servers[0]);
+});
+
 it('layout A esconde raciocínio do Haiku informado pela lista antes da statusline', async () => {
   state.rows[0] = { ...state.rows[0], provider: 'claude', model: 'Haiku4.5' };
   api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'haiku', name: 'Haiku 4.5' }] });

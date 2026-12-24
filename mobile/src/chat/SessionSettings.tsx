@@ -107,10 +107,11 @@ export const SessionSettingsButton = memo(function SessionSettingsButton({ serve
   const approval = useCodexApproval({ serverId, name, headless, enabled: isCodex });
   const choose = useCallback((next: Chosen) => { setChosen(next); setTab('model'); }, []);
   const model = useModelControl({ serverId, name, provider, chosen, onChosen: choose, close });
-  const effort = useEffortControl({ serverId, name, provider, model: model.model, levels: model.items.find((it) => it.selected)?.efforts, headless, chosen, onChosen: choose, close });
+  const effort = useEffortControl({ serverId, name, provider, model: model.model, levels: model.efforts, headless, chosen, onChosen: choose, close });
   const fast = useServiceTierControl({ serverId, name, provider, model: model.model, open });
   useEffect(() => {
-    if (!openRequest?.n || (openRequest.which === 'effort' && effort.hidden)) return;
+    // Antes de a lista chegar, "sem níveis" é palpite: a folha abre e a barra decide depois da leitura.
+    if (!openRequest?.n || (openRequest.which === 'effort' && own === 'antigravity')) return;
     openAt(openRequest.which === 'usage' ? 'usage' : openRequest.which === 'mode' || openRequest.which === 'account' ? 'session' : 'model');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest?.n]);

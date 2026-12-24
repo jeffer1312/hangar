@@ -78,6 +78,9 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
     if (!exact) return items;
     return items.map(item => ({ ...item, selected: item === exact }));
   }, [items, model]);
+  // Pelo modelo em uso, não pela linha marcada: com nomes repetidos na lista, a marca fica na anterior.
+  const efforts = useMemo(() => model ? (items.find((it) => it.id === model) ?? items.find((it) => fullModelName(it.label) === fullModelName(model))
+    ?? items.find((it) => mesmoModelo(it.label, rotuloModelo(model))))?.efforts : undefined, [items, model]);
   // No OpenCode o modelo é `provedor/modelo`: a pílula fica com o modelo, e a lista mostra os dois.
   const display = tempError ?? (model ? (isAntigravity ? rotuloModelo(model) : isOpenCode ? model.slice(model.indexOf('/') + 1) : spacedModel(model)) : m.composer_modelo());
 
@@ -200,6 +203,6 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
   );
 
   const refresh = useCallback(() => load(true), [load]);
-  return { model, display, failed: tempError !== null, items: selectedItems, loading, error, notice, load, select,
+  return { model, efforts, display, failed: tempError !== null, items: selectedItems, loading, error, notice, load, select,
     refresh: !isCodex && !isPi && !isKimi && !isAntigravity && !isOpenCode ? refresh : undefined };
 }
