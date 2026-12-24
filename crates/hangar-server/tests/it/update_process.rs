@@ -4,21 +4,18 @@
 #[test]
 fn timeout_kills_its_descendants_without_touching_another_process() {
     use hangar_server::update::process::{ProcessError, run};
-    use std::{
-        process::Command,
-        time::{Duration, Instant},
-    };
+    use std::{process::Command, time::Duration};
     let cwd = tempfile::tempdir().unwrap();
     let mut outside = Command::new("sleep").arg("60").spawn().unwrap();
-    let start = Instant::now();
     let result = run(
         &[
             "sh".into(),
             "-c".into(),
-            "sleep 60 & echo $! > child.pid; wait".into(),
+            "(sleep 60; echo ok > child-finished) & echo $! > child.pid; wait".into(),
         ],
         cwd.path(),
-        Duration::from_millis(150),
+        // Folga para a máquina carregada: o shell precisa gravar o pid antes do prazo.
+        Duration::from_secs(5),
         &|_| {},
     );
     let outside_alive = outside.try_wait().unwrap().is_none();
@@ -26,7 +23,10 @@ fn timeout_kills_its_descendants_without_touching_another_process() {
     outside.wait().unwrap();
     assert!(outside_alive, "outro grupo não pode ser alcançado");
     assert!(matches!(result, Err(ProcessError::Timeout { .. })));
-    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(
+        !cwd.path().join("child-finished").exists(),
+        "o prazo não espera o filho terminar"
+    );
     let pid: i32 = std::fs::read_to_string(cwd.path().join("child.pid"))
         .unwrap()
         .trim()
