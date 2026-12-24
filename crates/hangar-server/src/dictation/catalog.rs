@@ -911,9 +911,7 @@ pub fn parse(
                 .unwrap_or(id == "default");
             let mut row = json!({"id":id,"name":name,"desc":description,"active":active});
             if has_levels {
-                row["efforts"] = model["supportedEffortLevels"].as_array().into_iter().flatten()
-                    .filter(|level| level.as_str().is_some_and(|level| crate::runtime::claude_launch::EFFORTS.contains(&level)))
-                    .cloned().collect();
+                row["efforts"] = json!(crate::memory::claude_models::efforts(model));
             }
             out.push(row);
         } else {
