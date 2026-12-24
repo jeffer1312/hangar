@@ -46,8 +46,12 @@ impl Paths {
 
 /// Id desta máquina no `servidor::sessao`; sem id, `local`.
 pub fn this_machine(st: &MemoryState) -> String {
-    let id = st.current_server_id();
-    if id.is_empty() { "local".into() } else { id }
+    machine_name(st.current_server_id())
+}
+
+/// [`this_machine`] para quem já tem o id do servidor.
+pub fn machine_name(server_id: String) -> String {
+    if server_id.is_empty() { "local".into() } else { server_id }
 }
 
 /// Serializa leitura, alteração e gravação de `dream/config.json` entre `/api/dream/config` e `api_keys`.
