@@ -292,6 +292,11 @@ describe('custoDesconhecido', () => {
     expect(custoDesconhecido(balde({ input: 1000, cost: 0.03 }))).toBe(false);
   });
 
+  it('zero informado pelo agente é custo conhecido, até sobrar token sem preço', () => {
+    expect(custoDesconhecido(balde({ input: 1000, free_tokens: 1000 }))).toBe(false);
+    expect(custoDesconhecido(balde({ input: 1000, output: 5, free_tokens: 1000 }))).toBe(true);
+  });
+
   it('balde sem volume nenhum não é "sem tarifa" — é dia parado, e US$ 0,00 ali é verdade', () => {
     // O gráfico preenche buraco de data com dia zerado; marcá-lo como desconhecido trocaria um
     // zero honesto por um traço.

@@ -118,7 +118,7 @@ impl Fold for ClaudeFold {
             input: py_int(usage.get("input_tokens")), output: py_int(usage.get("output_tokens")), cache_write: write,
             cache_read: py_int(usage.get("cache_read_input_tokens")), cache_write_1h: hour.max(0).min(write.max(0)),
             subagente: self.subagent, account_id: None, codex_long_context: false, fast: text(usage, "speed") == Some("fast"),
-            regravado: 0, regravado_1h: 0,
+            regravado: 0, regravado_1h: 0, reported_usd: None,
         });
     }
 
@@ -137,11 +137,19 @@ impl Fold for ClaudeFold {
 pub fn new_fold(root: &Path) -> impl Fn(&Path) -> ClaudeFold + Sync {
     let root = root.to_path_buf();
     move |path| {
-        let relative = path.strip_prefix(&root).expect("transcript dentro da raiz").with_extension("");
-        let id = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-        ClaudeFold::new(id, path.components().any(|c| c.as_os_str() == "subagents"), relative.components().any(|c| c.as_os_str() == "subagents"))
+        let id = relative_id(&root, path);
+        let subagent = of_subagent(&id);
+        ClaudeFold::new(id, path.components().any(|c| c.as_os_str() == "subagents"), subagent)
     }
 }
+
+/// O id da conversa nas linhas: `<sessão>` e, do subagente, `<sessão>/subagents/agent-<filha>`, que o relatório junta à sessão.
+pub(crate) fn relative_id(root: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(root).expect("transcript dentro da raiz").with_extension("");
+    relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
+pub(crate) fn of_subagent(id: &str) -> bool { id.split('/').any(|part| part == "subagents") }
 
 /// Linhas de custo de uma conversa (transcript e subagentes), pelo mesmo índice da varredura. `roots` são
 /// as raízes `projects/` da varredura como ela as grava: o transcript entra pelo mesmo caminho, senão um

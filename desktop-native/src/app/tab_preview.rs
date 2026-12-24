@@ -13,6 +13,8 @@ const SHOW_DELAY: Duration = Duration::from_millis(800);
 const HIDE_DELAY: Duration = Duration::from_millis(500);
 const POLL_EVERY: Duration = Duration::from_secs(2);
 const EVENTS: usize = 80;
+/// Menor que o `overdraw` da lista: acima dele, linha ainda sem altura contaria como topo.
+const OLDER_NEAR: f32 = 240.;
 const WIDTH: f32 = 1200.;
 const HEIGHT: f32 = 640.;
 /// A lista de campos é uma só: o pacote e a troca saem dela, e campo novo entra nos dois.
@@ -50,6 +52,7 @@ conversation_slot! {
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
     capsule_scrolls: HashMap<String, capsule_look::CapsuleScroll>,
+    group_anchors: HashMap<String, String>,
     orq_days: HashSet<String>,
     table_column: HashMap<String, usize>,
     tables: HashMap<String, (String, std::rc::Rc<[crate::tables::Table]>)>,
@@ -112,7 +115,7 @@ impl ConversationSlot {
             history_installed: false, replace_on_history: false, replace_retry: 0, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
             list_state: ListState::new(0, ListAlignment::Bottom, px(300.)), rail_hover: None, rail_rows: Vec::new(), follow: Default::default(),
             row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(),
-            expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
+            expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
             rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(),
             visible_preview: Preview::default(), pages: page_card::Pages::new(window.window_handle()), turn_seen: None,
             arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false,
@@ -184,16 +187,20 @@ pub(super) struct TabPreview {
     engaged: bool,
     /// Eventos pedidos ao `/history`; sobe a cada página anterior.
     limit: usize,
-    /// Chegar ao topo pede a página anterior uma vez; só rola para longe do topo arma de novo.
-    older_armed: bool,
-    /// A linha do topo antes da página anterior chegar: ela continua na tela depois.
-    older_anchor: Option<String>,
     /// O modo de permissão vem do SSE na principal; aqui, da leitura do ciclo, uma vez.
     mode_read: bool,
     _composer: Subscription,
     _mention: Subscription,
     _poll: Option<Task<()>>,
     _events: Option<tokio::task::JoinHandle<()>>,
+}
+
+fn near_top(list: &ListState) -> bool { -f32::from(list.scroll_px_offset_for_scrollbar().y) < OLDER_NEAR }
+
+/// A primeira das linhas `held` que continua em `now`, com o lugar dela nas duas. O grupo do topo troca de id quando a
+/// página anterior traz o começo dele.
+fn held_row(held: &[String], now: &[String]) -> Option<(usize, usize)> {
+    held.iter().enumerate().find_map(|(n, id)| Some((n, now.iter().position(|row| row == id)?)))
 }
 
 impl Drop for TabPreview {
@@ -220,6 +227,11 @@ impl Hangar {
     pub(super) fn beside_target(&self) -> Option<&Target> { self.tab_preview.as_ref().filter(|p| p.place == PreviewPlace::Side).map(|p| &p.target) }
 
     pub(super) fn subagent_beside(&self) -> bool { self.beside_target().is_some() }
+
+    /// A conversa no lugar da principal é a da prévia, e não a da busca.
+    pub(super) fn preview_in_place(&self) -> bool {
+        self.in_tab_preview && self.tab_preview.as_ref().is_some_and(|p| p.slot.is_none())
+    }
 
     /// A conversa no lugar da principal é a do painel. A prévia da busca também liga `in_tab_preview`, até com o painel
     /// aberto: só o pacote fora do `slot` diz qual das duas é.
@@ -296,11 +308,22 @@ impl Hangar {
         self.sync_tab_preview_rows(cx);
     }
 
+    fn watch_preview_scroll(list: &ListState, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        // O handler roda com a lista emprestada: ler a posição só depois que ela soltar.
+        list.set_scroll_handler(move |_, _, cx| {
+            let view = view.clone();
+            cx.defer(move |cx| { view.update(cx, |this, cx| this.in_tab_preview_slot(cx, |this, _| this.follow_where_it_stopped())).ok(); });
+        });
+    }
+
     fn reset_preview_history(&mut self,window: &Window,cx: &mut Context<Self>) {
         let Some(preview)=self.tab_preview.as_mut() else {return;};
         let Some(slot)=preview.slot.take() else {return;};
         let Some(session)=slot.selected else {return;};
-        preview.slot=Some(ConversationSlot::new(session,slot.open_api,slot.composer,window));
+        let slot=ConversationSlot::new(session,slot.open_api,slot.composer,window);
+        Self::watch_preview_scroll(&slot.list_state,cx);
+        preview.slot=Some(slot);
         preview.history_epoch+=1;
         (preview.busy,preview.loaded,preview.etag)=(false,false,None);
         self.fetch_tab_preview(cx);
@@ -332,6 +355,12 @@ impl Hangar {
         self.tab_preview_parked = Some(slot);
         self.set_in_preview(true);
         cx.defer_in(window, |this, _, _| this.leave_tab_preview_event());
+    }
+
+    /// Ação que a raiz captura antes da prévia: com o cursor no campo dela, vale para a conversa dela.
+    pub(super) fn enter_typed_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self.tab_preview.as_ref().and_then(|p| p.slot.as_ref()).is_some_and(|slot| slot.composer.read(cx).focus_handle(cx).is_focused(window));
+        if typing { self.enter_tab_preview_event(window, cx); }
     }
 
     /// Devolve a conversa principal ao lugar; sem evento da prévia em curso, não faz nada.
@@ -519,6 +548,7 @@ impl Hangar {
         let mention = cx.observe(&composer, |this, _, cx| { this.in_tab_preview_slot(cx, |this, cx| this.refresh_mention(cx)); });
         let binding = session.clone();
         let slot = ConversationSlot::new(session, api, composer, window);
+        Self::watch_preview_scroll(&slot.list_state, cx);
         self.tab_preview_seq += 1;
         let poll = cx.spawn(async move |this, cx| loop {
             if this.update(cx, |this, cx| this.fetch_tab_preview(cx)).is_err() { break; }
@@ -530,7 +560,7 @@ impl Hangar {
             binding, blocked:false,
             history_epoch:0,
             target, seq: self.tab_preview_seq, slot: Some(slot), etag: None, loaded: false, busy: false, error: None, hovered: false, engaged: false,
-            limit: EVENTS, older_armed: false, older_anchor: None, mode_read: false,
+            limit: EVENTS, mode_read: false,
             _composer: composer_sub, _mention: mention, _poll: Some(poll), _events:None,
         });
         self.load_tab_preview_wallpaper();
@@ -618,6 +648,7 @@ impl Hangar {
         self.chat.settle_pending_pages();
         let stable = self.chat.take_unsynced();
         let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true));
+        reconcile_group_keys(&self.conversation.items, &self.chat.events, &mut self.expanded, &mut self.capsule_filters, &mut self.group_anchors);
         self.sync_row_ids(Some(delta), cx);
         self.sync_transcript_question();
     }
@@ -681,7 +712,7 @@ impl Hangar {
         match result {
             Ok(history) => {
                 (preview.etag, preview.error, preview.loaded) = (history.etag, None, true);
-                let (limit, anchor,embedded) = (preview.limit, preview.older_anchor.take(),preview.place!=PreviewPlace::Tab);
+                let (limit, embedded) = (preview.limit, preview.place != PreviewPlace::Tab);
                 let read_mode = !std::mem::replace(&mut preview.mode_read, true);
                 // A lista é a fonte do estado ao vivo da sessão (trabalhando, aguardando), sem SSE próprio.
                 let mode = self.with_tab_preview_slot(cx, |this, cx| {
@@ -696,6 +727,9 @@ impl Hangar {
                         }
                         this.selected = Some(session);
                     }
+                    // As linhas do topo da tela para baixo, para a página anterior entrar sem tirar a leitura do lugar.
+                    let held = (std::mem::replace(&mut this.history_limit, limit) < limit && !this.follow_pinned())
+                        .then(|| this.row_ids.get(this.list_state.logical_scroll_top().item_ix..).unwrap_or_default().to_vec());
                     if let Some(events) = history.events {
                         this.has_older = events.len() >= limit;
                         if let Some(key) = this.selected_key() && let Some(arrived) = this.delivery.confirm_history(&key, &events) {
@@ -707,9 +741,9 @@ impl Hangar {
                     (this.loading, this.history_installed) = (false, true);
                     for (update, _) in std::mem::take(&mut this.pending_chat) {this.apply_preview_update(update,window,cx);}
                     this.sync_tab_preview_rows(cx);
-                    // Página anterior chegou: a linha que estava no topo continua na tela.
-                    if let Some(index) = anchor.and_then(|id| this.row_ids.iter().position(|row| *row == id)) {
-                        this.list_state.scroll_to(ListOffset { item_ix: index, offset_in_item: px(0.) });
+                    // A linha do topo que continua já fica no lugar pela troca de linhas; a que saiu dá lugar à seguinte.
+                    if let Some((1.., item_ix)) = held.and_then(|rows| held_row(&rows, &this.row_ids)) {
+                        this.list_state.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
                     }
                     // Só o Claude tem o ciclo lido sem mexer no terminal; o modo do Codex vem só do SSE.
                     read_mode.then(|| this.session_api().zip(this.selected_key()).filter(|_| this.provider().0 == "claude")).flatten()
@@ -734,19 +768,13 @@ impl Hangar {
     /// `render_row` com o pacote da prévia no lugar.
     fn render_tab_preview_conversation(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list_state = self.tab_preview.as_ref()?.slot.as_ref()?.list_state.clone();
-        // No topo, a página anterior, como a principal; uma vez por chegada ao topo.
-        let top = list_state.logical_scroll_top().item_ix;
-        if let Some(preview) = self.tab_preview.as_mut() {
-            let has_older = preview.slot.as_ref().is_some_and(|slot| slot.has_older);
-            if top > 2 { preview.older_armed = true; }
-            else if top == 0 && has_older && preview.older_armed && !preview.busy {
-                preview.older_armed = false;
-                preview.older_anchor = preview.slot.as_ref().and_then(|slot| slot.row_ids.first().cloned());
-                (preview.limit, preview.etag) = (preview.limit + EVENTS, None);
-                let view = cx.entity().downgrade();
-                cx.defer(move |cx| { let _ = view.update(cx, |this, cx| this.fetch_tab_preview(cx)); });
-            }
-        }
+        let (older_view, older_list) = (cx.entity().downgrade(), list_state.clone());
+        // Depois da lista na árvore: só com as linhas deste quadro medidas dá para saber quanto há acima da tela.
+        let older = canvas(|_, _, _| (), move |_, _, _, cx| {
+            if !near_top(&older_list) { return; }
+            let view = older_view.clone();
+            cx.defer(move |cx| { view.update(cx, |this, cx| this.fetch_older_preview(cx)).ok(); });
+        }).absolute();
         let view = cx.entity().downgrade();
         let sheet = (appearance::get().effective_reading() == appearance::Reading::Sheet).then(|| div().absolute().inset_0()
             .px(px(16.)).pt(px(4.)).pb(px(8.)).flex().justify_center()
@@ -758,13 +786,34 @@ impl Hangar {
                 view.update(cx, |this, cx| this.with_tab_preview_slot(cx, |this, cx| this.render_row(i, window, cx)))
                     .ok().flatten().unwrap_or_else(|| div().into_any_element())
             }).flex_1().min_h_0())
+            .child(older)
             .into_any_element())
+    }
+
+    /// A página anterior. O pedido dobra: um turno inteiro de ferramentas vira uma linha só, e páginas fixas pediriam
+    /// dezenas de leituras até a conversa encher a tela.
+    pub(super) fn fetch_older_preview(&mut self, cx: &mut Context<Self>) {
+        let in_place = self.preview_in_place().then_some((self.has_older, self.history_limit));
+        let Some(preview) = self.tab_preview.as_mut().filter(|p| !p.busy && !p.blocked && p.error.is_none()) else { return; };
+        let Some((true, loaded)) = in_place.or_else(|| preview.slot.as_ref().map(|slot| (slot.has_older, slot.history_limit))) else { return; };
+        // A página que falhou é pedida de novo do mesmo tamanho.
+        if loaded >= preview.limit { preview.limit *= 2; }
+        preview.etag = None;
+        self.fetch_tab_preview(cx);
     }
 
     fn render_preview_body(&mut self,cx: &mut Context<Self>) -> AnyElement {
         let faint=|text: String|div().size_full().flex().items_center().justify_center().text_sm().text_color(theme::faint()).child(text).into_any_element();
-        match self.tab_preview.as_ref().map(|p|(p.loaded,p.error.clone())) {
+        // A página anterior que falhou não apaga a conversa já lida: o aviso fica acima dela.
+        let kept=self.tab_preview.as_ref().is_some_and(|p|!p.blocked && p.slot.as_ref().is_some_and(|slot|!slot.row_ids.is_empty()));
+        match self.tab_preview.as_ref().map(|p|(p.loaded||kept,p.error.clone())) {
             None|Some((false,_))=>faint(tr("loading")),
+            Some((true,Some(error))) if kept=>div().size_full().flex().flex_col()
+                .child(div().flex_shrink_0().px_4().py_2().flex().items_center().gap_3().text_sm().text_color(theme::warning())
+                    .child(div().flex_1().min_w_0().child(error))
+                    .child(Button::new("preview-older-retry").outline().small().label(tr("retry"))
+                        .on_click(cx.listener(|this,_,_,cx|this.retry_preview_history(cx)))))
+                .child(div().flex_1().min_h_0().children(self.render_tab_preview_conversation(cx))).into_any_element(),
             Some((true,Some(error)))=>div().size_full().p_4().flex().flex_col().items_start().gap_3().text_sm().text_color(theme::warning()).child(error)
                 .when(self.tab_preview.as_ref().is_some_and(|p|!p.blocked),|el|el.child(Button::new("tickets-history-retry").outline().small().label(tr("retry"))
                     .on_click(cx.listener(|this,_,_,cx|this.retry_preview_history(cx))))).into_any_element(),
@@ -855,5 +904,43 @@ impl Hangar {
             .child(div().relative().flex_1().min_h_0().pt(px(8.)).child(body))
             .children(bottom_area.map(|area| div().relative().flex_shrink_0().child(area)));
         Some(deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(x, y)).child(content)).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{div, list, point, prelude::*, px, size, Context, ListAlignment, ListOffset, ListState, Window};
+
+    struct Conversation(ListState);
+    impl Render for Conversation {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            list(self.0.clone(), |_, _, _| div().h(px(40.)).w_full().into_any_element()).size_full()
+        }
+    }
+
+    /// Página inteira de ferramentas vira poucas linhas, que cabem na tela e nunca rolam: ainda assim pede a anterior.
+    #[gpui::test]
+    fn a_page_that_does_not_fill_the_view_asks_for_the_previous_one(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let mut near_top = |rows: usize, scroll: Option<usize>| {
+            let state = ListState::new(rows, ListAlignment::Bottom, px(300.));
+            if let Some(item_ix) = scroll { state.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) }); }
+            let drawn = state.clone();
+            cx.draw(point(px(0.), px(0.)), size(px(100.), px(400.)), move |_, cx| cx.new(|_| Conversation(drawn)).into_any_element());
+            super::near_top(&state)
+        };
+        assert!(near_top(4, None));
+        assert!(near_top(200, Some(0)));
+        assert!(!near_top(200, None));
+        assert!(!near_top(200, Some(100)));
+    }
+
+    #[test]
+    fn the_reading_place_survives_a_top_group_that_changed_id() {
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let now = ids(&["pedido", "g-1", "fala", "fim"]);
+        assert_eq!(super::held_row(&ids(&["fala", "fim"]), &now), Some((0, 2)));
+        assert_eq!(super::held_row(&ids(&["g-9", "fala", "fim"]), &now), Some((1, 2)));
+        assert_eq!(super::held_row(&[], &now), None);
     }
 }

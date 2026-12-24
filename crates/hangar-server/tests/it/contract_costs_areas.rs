@@ -398,7 +398,7 @@ impl hangar_server::costs::index::Fold for SavedAreasFold {
             provider: "".into(), model: "m".into(), project: "p".into(), session_id: "s".into(),
             input: 11, output: 7, cache_write: 5, cache_read: 3, cache_write_1h: 2,
             subagente: false, account_id: None, codex_long_context: false, fast: false,
-            regravado: 0, regravado_1h: 0,
+            regravado: 0, regravado_1h: 0, reported_usd: None,
         };
         let tool = UsoLinha { dia: "d".into(), cwd: "p".into(), model: "m".into(),
             tipo: "tool".into(), nome: "Read".into(), chamadas: 1, ..UsoLinha::default() };
