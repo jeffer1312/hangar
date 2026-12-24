@@ -35,7 +35,7 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         crate::routes::cors(headers, response.headers_mut());
         return response;
     }
-    if owner { crate::memory::summary::before_close(&st, &name).await; }
+    if owner { crate::memory::summary::before_close(&st.memory_state(), &name).await; }
     let mut response = match close_session(&st, &name, owner, Some(close_line_by(&name, owner, headers, peer))).await {
         Ok(closed) => super::json_response(StatusCode::OK, closed.body),
         Err(error) => close_refusal(&error),
@@ -70,7 +70,7 @@ pub(crate) async fn close_session_guarded(st: &Arc<AppState>, name: &str, owner:
     // Lidas antes do fechamento: o do Pi/omp/Kimi sai do grupo por dentro, e a saída apaga o `linked_by` delas.
     let (children, unchecked) = children_to_stop(st, name, owner).await;
     // A chave antes do kill (depois dele o pane não a diz mais); os arquivos do cofre saem só no sucesso.
-    let vault_files = crate::vault::files::before_close(st, name).await;
+    let vault_files = crate::vault::files::before_close(name, st.list.env().mux.session_env(name, "CP_SESSION_KEY")).await;
     // Pi/omp/Kimi fecham pelo ator, sem a reserva do nome: a conferência fica colada nele.
     if let Some(guard) = guard && !guard().await { return Err(refused()); }
     if let Some(closed) = runtime.close_other(name).await {

@@ -779,6 +779,10 @@ Task 3), `session_write::json_response` e `transcript::pyjson` (core pela Task 2
 
 ### Task 10: Refazer o grafo e planejar a segunda fase
 
+Andamento em 24/12/2026: o grafo foi refeito (159 dos 169 módulos num ciclo só) e seis crates saíram antes do nó, por
+terem poucos símbolos usados de fora. Resultado e medição em
+[Recursos que saíram do servidor](../decisoes/plataforma.md#recursos-que-saíram-do-servidor-24122026). Falta o plano do nó.
+
 Status: ready-for-agent (depois da Task 9)
 
 - [ ] **Step 1: Refazer o grafo de módulos** do que sobrou no `hangar-server`, com o mesmo método

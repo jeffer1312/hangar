@@ -4,16 +4,13 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use hangar_api::chat::{ChatEvent, ChatKind};
 use hangar_api::lettered::{self, awaits_reply};
 use hangar_api::session::SessionRow;
-use regex::Regex;
 
 use super::capped::Capped;
-use crate::transcript::py::{is_space, py_re};
 use crate::transcript::history::dated_history_capped;
 use crate::transcript::{HistoryRequest, Provider, TAIL_WINDOW};
 
@@ -24,18 +21,7 @@ const CHECK_LIMIT: usize = 200;
 pub(crate) const MAX_TAIL: u64 = 8 * 1024 * 1024;
 const MAX_CHARS: usize = 160;
 
-// archive.py:90-92
-static MD_LINK: LazyLock<Regex> = LazyLock::new(|| py_re(r"\[([^\]]+)\]\([^)]*\)"));
-static MD_MARK: LazyLock<Regex> = LazyLock::new(|| py_re(r"[*_`~]{1,3}"));
-static MD_START: LazyLock<Regex> = LazyLock::new(|| py_re(r"(?m)^\s{0,3}(?:[#>]+\s*|[-*+]\s+|\d+\.\s+)"));
-
-/// `archive._texto_simples`: tira link, início de bloco e marcação do markdown, junta os espaços.
-pub fn plain_text(text: &str) -> String {
-    let text = MD_LINK.replace_all(text, "${1}");
-    let text = MD_START.replace_all(&text, "");
-    let text = MD_MARK.replace_all(&text, "");
-    text.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
-}
+pub use hangar_transcript::plain::plain_text;
 
 pub(crate) fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>, limit: usize) -> io::Result<Vec<(f64, ChatEvent)>> {
     let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue, limit: Some(limit), tail_window: TAIL_WINDOW };

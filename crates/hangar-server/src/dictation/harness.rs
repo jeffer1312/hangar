@@ -337,7 +337,7 @@ pub fn build_command_with_prompt(
                 "--model",
                 model,
             ]);
-        if let Some(effort) = crate::memory::claude_models::accepted_effort(state, model, effort) {
+        if let Some(effort) = crate::memory::claude_models::accepted_effort(|| state.dictation_models.last_claude(&state.accounts), model, effort) {
             command.args(["--effort", effort]);
         }
         // As referências da conversa ficam fora do argv, que qualquer usuário lê no `ps`.

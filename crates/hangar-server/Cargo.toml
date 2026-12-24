@@ -32,13 +32,14 @@ bench-demo = []
 
 [dependencies]
 hangar-connect-client.workspace = true
+hangar-claude-p.workspace = true
 hangar-costs.workspace = true
 hangar-voice.workspace = true
 hangar-orq-panel.workspace = true
 hangar-mods.workspace = true
 hangar-peer-store.workspace = true
 hangar-account-catalog.workspace = true
-hangar-search-hits.workspace = true
+hangar-search.workspace = true
 hangar-pane-list.workspace = true
 hangar-config-bundle.workspace = true
 hangar-harness-hooks.workspace = true
@@ -48,7 +49,7 @@ hangar-archive-resume.workspace = true
 hangar-terminal-monitor.workspace = true
 hangar-speech.workspace = true
 hangar-plugin-state.workspace = true
-hangar-vault-keys.workspace = true
+hangar-vault.workspace = true
 hangar-restart-intent.workspace = true
 hangar-group-store.workspace = true
 hangar-resource-catalog = { path = "../hangar-resource-catalog" }
@@ -60,6 +61,7 @@ hangar-terminal-shadow.workspace = true
 hangar-scheduled-tasks.workspace = true
 hangar-dream.workspace = true
 hangar-memory.workspace = true
+hangar-memory-service.workspace = true
 hangar-placement.workspace = true
 hangar-limit-switch.workspace = true
 hangar-ext-channel.workspace = true
@@ -98,6 +100,7 @@ serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unboun
 indexmap.workspace = true
 hangar-api.workspace = true
 hangar-assistant.workspace = true
+hangar-assistant-service.workspace = true
 hangar-codex.workspace = true
 hangar-core.workspace = true
 hangar-quota-priority.workspace = true
@@ -120,6 +123,7 @@ hangar-history-cli.workspace = true
 hangar-bench.workspace = true
 hangar-bench-isolation.workspace = true
 hangar-integrations.workspace = true
+hangar-integrations-service.workspace = true
 hangar-mission.workspace = true
 # Filhas ligadas: quando delegar, as filhas que o fechamento do pai interrompe e filhas sem pai.
 hangar-delegation.workspace = true
@@ -240,11 +244,15 @@ portable-pty.workspace = true
 
 [dev-dependencies]
 hangar-speech = { workspace = true, features = ["test-support"] }
+# `Assistant::set_dispatch`: o despachante montado pelo teste.
+hangar-assistant-service = { workspace = true, features = ["test-support"] }
 # `CallLine::standalone`: os motores da ligação do agente testados sem a ponte.
 hangar-zap = { workspace = true, features = ["test-support"] }
 hangar-pane-list = { workspace = true, features = ["test-support"] }
 hangar-terminal-launch = { workspace = true, features = ["test-support"] }
 hangar-core = { workspace = true, features = ["test-support"] }
+# `api_keys::semantic_key`: a chave da busca por significado lida pela prova.
+hangar-memory-service = { workspace = true, features = ["test-support"] }
 # `Client::fake`: o serviço do OpenCode de mentira.
 hangar-opencode = { workspace = true, features = ["test-support"] }
 # `Telemetry::for_test`: o motor dos testes, sem o ambiente da máquina.

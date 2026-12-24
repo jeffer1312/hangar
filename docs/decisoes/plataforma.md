@@ -1061,14 +1061,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
-- **Os hábitos contam repetição, e quem conta é o Hangar, não o modelo.** `hangar-memory/src/habits*` e `memory/habits.rs`:
+- **Os hábitos contam repetição, e quem conta é o Hangar, não o modelo.** `hangar-memory/src/habits*` e `hangar-memory-service/src/memory/habits.rs`:
   o modelo só cita os números das linhas do lote, e a contagem, a confiança e a gravação são daqui. Nascem desligados,
   por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
   comando e do erro, mascarados; resultado que deu certo, conteúdo gravado (patch, heredoc, `python -c`), recado de outra sessão e texto de
   tarefa agendada nunca saem. Hábito com 0,7 ou
   mais entra na abertura com o gatilho, até seis, no mesmo teto dela. Skill só é gravada depois de o dono ver o rascunho,
   e nunca troca uma existente. [Motivo](#hábitos-aprendidos-com-o-que-se-repete-24122026).
-- **O sonho da memória é do Rust (`hangar-dream` + `dream/` no servidor); uma máquina sonha por
+- **O sonho da memória é do Rust (`hangar-dream` + `dream/` no `hangar-memory-service`); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
   configuração compartilhada. O `claude -p` do sonho não herda `ANTHROPIC_*`/`CLAUDE_*` e só tem
   ferramentas de arquivo presas à pasta de trabalho. A memória é gravada arquivo a arquivo,
@@ -1273,7 +1273,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O Assistente acompanha até o desfecho a sessão que abriu ou acionou.** O `send` e o `new_session` com `initial_prompt`, por
   ação direta, cartão aprovado ou Iniciar/Mandar do cartão de tarefa, gravam uma linha em `session_followups`
   (`assistant.sqlite3`), uma por sessão; a ordem nova do dono para a mesma sessão recomeça prazo e conta. O observador
-  (`assistant/followup.rs`) lê a lista daqui por evento e a das outras máquinas a cada 60 s (20 s com uma parada em
+  (`hangar-assistant-service`, `followup.rs`) lê a lista daqui por evento e a das outras máquinas a cada 60 s (20 s com uma parada em
   observação), só enquanto houver sessão acompanhada nelas, e segue a vida da sessão, não só o nome. O desfecho vale
   depois de 20 s parada (60 s no limite, na queda e no erro de turno, que se recuperam sozinhos), só quando o último turno foi pedido pelo
   Assistente (`link_return::followed_turn`): se o dono assumiu, ele para sem avisar; se o último recado veio de outra
@@ -2012,7 +2012,7 @@ testes ficam com o CI do PR, por ordem do dono.
 ## Crates do número de agente (20/12/2026)
 
 - `hangar-zap` (cliente, ouvinte, instalação, rotas `/api/zap*` e ponte de áudio) nasce sobre o `hangar-core` e o
-  `hangar-managed-binary`; o servidor só liga as rotas e o ouvinte ao despachante (`assistant/zap.rs`,
+  `hangar-managed-binary`; o servidor só liga as rotas e o ouvinte ao despachante (`hangar-assistant-service`,
   `zap_update.rs`).
 - `hangar-agy-mic` é folha só com `tokio`: o protocolo `JETSKI-AUDIO/1` do microfone falso do `agy`, que a Google não
   documenta, testado com os quadros gravados no piloto (`tests/fixtures/`).
@@ -8213,6 +8213,12 @@ HTTP, autorização, estado do cofre e formato do `vault.bin` continuam no servi
 foi movido sem alterações: atributos Linux, nomes de credenciais Windows, prazos e fila preservados.
 Os testes do Credential Manager acompanham a implementação; os testes do cofre continuam no consumidor.
 
+**Extração do cofre (24/12/2026).** O resto do cofre (rotas, autorização, pedidos, cópia diária, formato do
+`vault.bin` e uso pelo agente) saiu do servidor para o crate `hangar-vault`, sobre o `hangar-vault-keys`, sem
+mudança de comportamento. O servidor o reexporta em `vault`, monta o `Service` na hora (`AppState::vault_service`) e
+implementa o `Host` em `vault_host.rs`: lista de sessões, ambiente refeito pelo lançador e aviso no celular. O
+`OPTIONS` das rotas continua sendo do servidor.
+
 **`vault_fill`: o que a árvore de acessibilidade mostra. Medição (30/10/2026, Chromium 149.0.7827.55
 do Playwright, sem janela, perfil temporário):** página com um `input type=text` e dois
 `type=password` (um vazio, um com `value` no HTML); `Input.insertText` em cada um com o foco nele;
@@ -8256,6 +8262,10 @@ contas, com duas tabelas FTS5: trigram (pedaço de palavra, acento e caixa ignor
 (palavra inteira). A passada é disparada pelo observador de arquivos (500 ms de calma), não por
 relógio; a primeira roda 90 s depois da subida. O id de cada trecho sai do mesmo filtro de reescrita
 do histórico, então todo trecho abre no contexto.
+
+O índice, a varredura e as rotas moram no crate `hangar-search`; o que é do servidor (registros de transferência,
+convidado, lista de sessões, `claude -p`) entra pelos traits de `hangar-search/src/host.rs`, implementados em
+`hangar-server/src/search_host.rs`.
 
 Ordem: conversas com todos os termos como palavra inteira primeiro, por recência, depois as só de
 pedaço (`whole` no trecho). Sem isso, buscar "tour" listava dez conversas com "estoura" à frente da
@@ -8458,6 +8468,31 @@ um crate sozinho guarda outra cópia das dependências no `target`). A divisão 
 `runtime`/`accounts`/`list` pode exigir descer bastante coisa antes, ou uma trait no core; o plano
 da divisão mostra como cada caso foi resolvido. A estimativa de memória depois da divisão está no
 plano; o pico medido do `hangar-server` é de 8,54 GB.
+
+### Recursos que saíram do servidor (24/12/2026)
+
+**Regra.** O recurso fala com o servidor por um trait `Host` dele (`src/host.rs`), que o servidor implementa num arquivo
+`<recurso>_host.rs`. O estado é montado na hora a partir do `AppState`, porque os testes trocam os campos depois de
+criá-lo. O módulo antigo continua valendo por reexportação. O nome do crate ou do `_host` entra em `WARN_MODULES`; o
+`warn_module` tira `_service` e `_host`, e o aviso segue contado com o nome de antes.
+
+| Crate | Linhas, com testes | O que levou |
+|---|---|---|
+| `hangar-memory-service` | 30.225 | memória, Sonho e chaves de API |
+| `hangar-integrations-service` | 7.186 | integrações e as chamadas conferidas do MCP |
+| `hangar-search` | 6.923 | busca, Perguntar e Arquivo |
+| `hangar-assistant-service` | 4.971 | rodada, liga-sozinho, acompanhamento e zap do Assistente |
+| `hangar-vault` | 4.642 | cofre de senhas |
+| `hangar-claude-p` | 526 | `claude -p` avulso e a trava de renovação do token |
+
+`crates/hangar-server/src` foi de 374.799 para 321.965 linhas. O `cargo check -p hangar-server`, uma rodada de cada
+lado na mesma máquina, foi de 1 min 26 s e 6,55 GB de pico para 1 min 2 s e 5,71 GB; a primeira rodada compilou também
+parte dos crates de baixo, então a diferença de tempo não é só da divisão.
+
+No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). O nó que falta é
+`runtime`, `accounts`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.
+
+`members` do `crates/Cargo.toml` tem um crate por linha: numa linha só, dois PRs com crate novo sempre conflitavam.
 
 ## Prévia de porta pelo Connect: a 8769 é um listener próprio, fora de `hangar_auth` (07/11/2026)
 

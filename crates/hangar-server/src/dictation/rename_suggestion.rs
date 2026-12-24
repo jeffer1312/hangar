@@ -461,12 +461,7 @@ fn fallback_harnesses(accounts: &crate::accounts::AccountService) -> Vec<(&'stat
     found
 }
 
-/// A conversa que gerou a sugestão ainda é a da sessão, na mesma conta.
-pub(crate) fn same_life(before: &SessionRow, now: &SessionRow) -> bool {
-    let generation = |r: &SessionRow| r.lifecycle_id.clone().or_else(|| r.jsonl.clone());
-    generation(before) == generation(now) && before.provider == now.provider && before.conta == now.conta
-        && before.codex_home == now.codex_home
-}
+pub(crate) use hangar_api::session::same_life;
 
 /// O modelo do executor, sempre um que o catálogo da conta (motor incluído) oferece: o de organização
 /// escolhido vence; sem ele, o modelo da conta Codex e, por fim, o padrão marcado no catálogo.

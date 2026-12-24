@@ -58,7 +58,7 @@ Reprodução numa VM Windows com Claude Code 2.1.347, `expiresAt` encurtado para
   antes do pedido ao servidor: login vivo.
 
 No Windows todo término do Hangar é à força (`TerminateJobObject`, `taskkill /F`), por isso a queda aparecia
-lá. Correção: `accounts/refresh_guard.rs` espera a trava antes de qualquer término de Claude (regra em
+lá. Correção: `hangar-claude-p/src/refresh_guard.rs` espera a trava antes de qualquer término de Claude (regra em
 harnesses.md). Corrida que fica: o Claude pega a trava entre a espera e o término (milissegundos).
 
 ### Catálogo de modelos renovava o token e apagava o login (16/12/2026)

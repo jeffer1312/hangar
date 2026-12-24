@@ -322,11 +322,11 @@ pub(crate) async fn serve(st: &Arc<AppState>, req: Request) -> Response {
         st.list.nav.confirm(&name);
         return json_response(StatusCode::OK, json!({"ok": true}));
     }
-    let Ok(bytes) = to_bytes(req.into_body(), BODY_LIMIT).await else { return crate::plans::routes::unprocessable_body("corpo grande demais") };
+    let Ok(bytes) = to_bytes(req.into_body(), BODY_LIMIT).await else { return hangar_core::http::unprocessable_body("corpo grande demais") };
     let mut body = match serde_json::from_slice::<OpenBody>(&bytes) {
         Ok(b) if !b.url.is_empty() => b,
-        Ok(_) => return crate::plans::routes::unprocessable_body("url vazia"),
-        Err(e) => return crate::plans::routes::unprocessable_body(&e.to_string()),
+        Ok(_) => return hangar_core::http::unprocessable_body("url vazia"),
+        Err(e) => return hangar_core::http::unprocessable_body(&e.to_string()),
     };
     let home = st.list.env().dirs.as_ref().map(|d| d.home.clone()).or_else(std::env::home_dir).unwrap_or_default();
     let local = crate::mcp::identity::Local { home: &home, mux: &st.list.env().mux };

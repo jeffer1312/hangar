@@ -1,0 +1,39 @@
+[package]
+name = "hangar-integrations-service"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server para não duplicar dependências no target.
+[dependencies]
+hangar-account-catalog.workspace = true
+hangar-agent-hooks.workspace = true
+hangar-antigravity.workspace = true
+hangar-core.workspace = true
+hangar-integrations.workspace = true
+hangar-night.workspace = true
+hangar-peer-store.workspace = true
+hangar-projects.workspace = true
+axum = { workspace = true, features = ["matched-path"] }
+chrono.workspace = true
+form_urlencoded.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+percent-encoding.workspace = true
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
+ring.workspace = true
+rmcp = { version = "=3.5.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tracing.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[dev-dependencies]
+tempfile.workspace = true

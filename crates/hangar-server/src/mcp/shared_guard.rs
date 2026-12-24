@@ -51,7 +51,7 @@ com login que a vê, par externo, ou membro remoto compartilhado/externo no grup
     check_failed_suffix: "; a sessão não lê o WhatsApp sem saber se é compartilhada",
 };
 
-pub(super) const INTEGRATIONS: GuardMessages = GuardMessages {
+pub(crate) const INTEGRATIONS: GuardMessages = GuardMessages {
     shared_refusal: "integration_shared_session: esta sessão tem convidado ou par de fora (convite, convidado \
 com login que a vê, par externo, ou membro remoto compartilhado/externo no grupo) e não acessa integrações externas; use uma sessão só sua",
     check_failed_prefix: "integration_shared_session",
@@ -288,7 +288,7 @@ fn share_unshared(
 /// Falha fechada: grupo (ou o `fed` dele), convites, pares externos, convidados, registro da dona ou peers próprios
 /// que não se lêem também recusam. Sessões em grupo apenas entre máquinas próprias do dono (`peers.json`) passam
 /// quando a dona não tem `outside` e cada peer próprio confirma ausência de convidado/convite/par externo.
-pub(super) async fn ensure_unshared(
+pub(crate) async fn ensure_unshared(
     st: &AppState,
     api: &Router,
     me: &str,
