@@ -8469,6 +8469,31 @@ um crate sozinho guarda outra cópia das dependências no `target`). A divisão 
 da divisão mostra como cada caso foi resolvido. A estimativa de memória depois da divisão está no
 plano; o pico medido do `hangar-server` é de 8,54 GB.
 
+### Recursos que saíram do servidor (24/12/2026)
+
+**Regra.** O recurso fala com o servidor por um trait `Host` dele (`src/host.rs`), que o servidor implementa num arquivo
+`<recurso>_host.rs`. O estado é montado na hora a partir do `AppState`, porque os testes trocam os campos depois de
+criá-lo. O módulo antigo continua valendo por reexportação. O nome do crate ou do `_host` entra em `WARN_MODULES`; o
+`warn_module` tira `_service` e `_host`, e o aviso segue contado com o nome de antes.
+
+| Crate | Linhas, com testes | O que levou |
+|---|---|---|
+| `hangar-memory-service` | 30.225 | memória, Sonho e chaves de API |
+| `hangar-integrations-service` | 7.186 | integrações e as chamadas conferidas do MCP |
+| `hangar-search` | 6.923 | busca, Perguntar e Arquivo |
+| `hangar-assistant-service` | 4.971 | rodada, liga-sozinho, acompanhamento e zap do Assistente |
+| `hangar-vault` | 4.642 | cofre de senhas |
+| `hangar-claude-p` | 526 | `claude -p` avulso e a trava de renovação do token |
+
+`crates/hangar-server/src` foi de 374.799 para 321.965 linhas. O `cargo check -p hangar-server`, uma rodada de cada
+lado na mesma máquina, foi de 1 min 26 s e 6,55 GB de pico para 1 min 2 s e 5,71 GB; a primeira rodada compilou também
+parte dos crates de baixo, então a diferença de tempo não é só da divisão.
+
+No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). O nó que falta é
+`runtime`, `accounts`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.
+
+`members` do `crates/Cargo.toml` tem um crate por linha: numa linha só, dois PRs com crate novo sempre conflitavam.
+
 ## Prévia de porta pelo Connect: a 8769 é um listener próprio, fora de `hangar_auth` (07/11/2026)
 
 No Tailscale a prévia de um projeto só é vista na tailnet. Na internet ela precisa de porta própria,
