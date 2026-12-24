@@ -531,7 +531,9 @@ async fn dictation_public_without_cleanup_keeps_dictation_deadline() {
     .unwrap();
     tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(61)).await;
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), response)
+    // O prazo do ditado já venceu no relógio virtual; a resposta volta por um socket de verdade, em tempo real.
+    tokio::time::resume();
+    let response = tokio::time::timeout(ANSWER_LIMIT, response)
         .await
         .expect("a rota global usou o prazo de arquivo (120 s), não o ditado (60 s)")
         .unwrap();
@@ -540,7 +542,6 @@ async fn dictation_public_without_cleanup_keeps_dictation_deadline() {
         response.json::<Value>().await.unwrap()["detail"]["code"],
         "transcription_network_failed"
     );
-    tokio::time::resume();
 }
 
 fn directory_snapshot(root: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -695,7 +696,7 @@ async fn chunked_response(
         writer.write_all(&chunk[1..]).await?;
         writer.write_all(b"\r\n0\r\n\r\n").await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(10), ready)
+    tokio::time::timeout(ANSWER_LIMIT, ready)
         .await
         .unwrap()
         .unwrap();
