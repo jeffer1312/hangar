@@ -47,8 +47,9 @@ pub struct NightStart {
     pub excluded: Vec<String>,
     #[serde(default)]
     pub can_merge: Vec<String>,
+    /// Ausente no app que não conhece a chave: a noite em curso fica com a que tem.
     #[serde(default)]
-    pub merge_all: bool,
+    pub merge_all: Option<bool>,
     /// Só uma máquina manda o aviso do fim.
     #[serde(default)]
     pub notify: bool,

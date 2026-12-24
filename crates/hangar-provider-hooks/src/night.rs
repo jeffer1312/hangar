@@ -281,9 +281,10 @@ fn target(what: What, name: &str, args: &[String], cwd: Option<&Path>) -> Option
             _ => return None,
         }
     } else if what == What::Delete && DELETERS.contains(&name) {
-        only(args)?.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()?.to_owned()
+        // Sem a pasta, "Apagar *" não diz o que some.
+        only(args)?.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|last| !last.contains(['*', '?', '[']) && !["", ".", ".."].contains(last))?.to_owned()
     } else { return None };
-    Some(found).filter(|found| !found.is_empty())
+    Some(found)
 }
 
 /// As palavras sem a chave que fecha o bloco.
@@ -662,7 +663,7 @@ mod tests {
             ("git -C /srv/skills branch -D velha", "velha"), ("rmdir /srv/dados", "dados")] {
             assert_eq!(about(text).as_deref(), Some(target), "{text}");
         }
-        for text in ["rm -rf /srv/a /srv/b", "git branch -D a b", "git reset --hard", "gh pr merge 7"] { assert_eq!(about(text), None, "{text}"); }
+        for text in ["rm -rf /srv/a /srv/b", "rm -rf /srv/a/*", "rm -rf /srv/a/.", "git branch -D a b", "git reset --hard", "gh pr merge 7"] { assert_eq!(about(text), None, "{text}"); }
     }
 
     #[test]

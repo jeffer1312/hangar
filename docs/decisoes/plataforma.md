@@ -1718,7 +1718,10 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   quando a trava acabou. A opção escolhida num formulário não tem onde levar a marca; o aviso do fim do modo diz que ela pode
   ter vindo dele.
 - **Liberar merge de todas (`merge_all`):** vale também para as ocultas e as que abrirem durante a noite. A escolha de cada
-  sessão fica guardada à parte, e desligar a chave a devolve.
+  sessão fica guardada à parte, e desligar a chave a devolve. A máquina que não conhece a chave fica de fora, e a tela diz
+  qual: mandar todas pelo nome gravaria isso como a escolha de cada uma, e desligar não revogaria. Um ajuste que não é da
+  chave manda a cada máquina a que ela já tem, para a que caiu não religar as outras. O app antigo não manda a chave, e a
+  noite fica como estava; ele mostra só a escolha de cada sessão.
 - **Um cartão por sessão no "Comece por aqui":** com um cartão por pedido, a mesma sessão aparecia duas vezes em 24/12/2026,
   sem dizer do que tratava, e a fechada oferecia Autorizar, que o servidor recusa. O alvo do pedido (`target`: arquivo ou
   branch) sai do hook, porque o comando do relatório já perdeu as aspas e um caminho com espaço viraria vários. Quem

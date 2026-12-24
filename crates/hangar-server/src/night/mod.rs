@@ -150,7 +150,7 @@ pub(crate) async fn told(home: &Path, key: &str) {
 
 /// O dono escreveu nesta sessão com o modo ligado: a pergunta dela passa a esperar mais.
 pub(crate) fn owner_wrote(st: &AppState, name: &str, text: &str) {
-    if !crate::session_write::input::is_relay(text) { lock(&st.night.wrote).insert(name.to_owned()); }
+    if !crate::session_write::input::is_relay(text) && !hangar_night::is_answer(text) { lock(&st.night.wrote).insert(name.to_owned()); }
 }
 
 /// Recusa da ação que só o dono libera, com a linha no diário da noite. `None`: a sessão não está no modo.
@@ -327,7 +327,8 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
     let night = Night {
         id: previous.as_ref().map_or_else(|| wanted.id.clone(), |night| night.id.clone()),
         started_at: previous.as_ref().map_or(now, |night| night.started_at),
-        ends_at: wanted.ends_at, notify: wanted.notify, merge_all: wanted.merge_all, sessions: members(&rows, &wanted, previous.as_ref()),
+        ends_at: wanted.ends_at, notify: wanted.notify, sessions: members(&rows, &wanted, previous.as_ref()),
+        merge_all: wanted.merge_all.unwrap_or_else(|| previous.as_ref().is_some_and(|night| night.merge_all)),
     };
     let saved = night.clone();
     if let Err(error) = blocking(move || saved.save(&at)).await { return unreadable(&error); }
@@ -477,16 +478,17 @@ async fn renamed(st: &AppState, mut reports: Vec<NightReport>) -> Vec<NightRepor
     if reports.is_empty() { return reports; }
     let Ok(produced) = st.list.snapshot().await else { return reports };
     let live: Vec<(String, String)> = keyed(st, None, &produced.rows).await.into_iter().filter(|(_, row)| mine(row)).map(|(key, row)| (key, row.name)).collect();
-    reports.iter_mut().for_each(|report| refresh(report, &live));
+    // Logo depois de o servidor subir, a falta na lista não prova que a sessão fechou.
+    reports.iter_mut().for_each(|report| refresh(report, &live, !produced.facts.unknown));
     reports
 }
 
-/// O nome de agora de cada sessão, e quais já fecharam.
-fn refresh(report: &mut NightReport, live: &[(String, String)]) {
+/// O nome de agora de cada sessão e, com a lista completa (`whole`), quais já fecharam.
+fn refresh(report: &mut NightReport, live: &[(String, String)], whole: bool) {
     let now = |key: &str, session: &mut String| {
         let found = live.iter().find(|(k, name)| same_session((k.as_str(), name.as_str()), (key, session.as_str())));
         if let Some((_, name)) = found { session.clone_from(name); }
-        Some(found.is_none())
+        whole.then_some(found.is_none())
     };
     for w in &mut report.waiting { w.closed = now(&w.key, &mut w.session); }
     for f in &mut report.finished { f.closed = now(&f.key, &mut f.session); }
@@ -600,7 +602,10 @@ mod tests {
         let mut report = NightReport { waiting: vec![NightWaiting { key: "a".into(), session: "velho".into(), ..Default::default() }],
             finished: vec![hangar_api::night::NightFinished { key: "z".into(), session: "fechada".into(), ..Default::default() }], ..Default::default() };
         // Outra sessão nasceu com o nome da que fechou.
-        refresh(&mut report, &[("a".to_owned(), "novo".to_owned()), ("b".to_owned(), "fechada".to_owned())]);
+        let live = [("a".to_owned(), "novo".to_owned()), ("b".to_owned(), "fechada".to_owned())];
+        refresh(&mut report, &live, false);
+        assert_eq!((report.waiting[0].closed, report.finished[0].closed), (None, None), "lista incompleta não diz quem fechou");
+        refresh(&mut report, &live, true);
         assert_eq!((report.waiting[0].session.as_str(), report.waiting[0].closed), ("novo", Some(false)));
         assert_eq!((report.finished[0].session.as_str(), report.finished[0].closed), ("fechada", Some(true)));
     }

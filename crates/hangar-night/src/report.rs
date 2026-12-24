@@ -75,8 +75,8 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
     // Quem anotou só com o nome (a ferramenta do Hangar, o agente sem a chave no ambiente) é achado por ele.
     let of = |event: &Event| sessions.iter().find(|s| s.key == event.key || event.key.strip_prefix("n:") == Some(s.name.as_str()));
     let key = |event: &Event| of(event).map_or_else(|| event.key.clone(), |s| s.key.clone());
-    // O nome pode ter mudado durante a noite.
-    let name = |event: &Event| of(event).map_or_else(|| event.session.clone(), |s| s.name.clone());
+    // O nome pode ter mudado durante a noite; o da que já fechou, só a noite sabe.
+    let name = |event: &Event| of(event).map(|s| &s.name).or_else(|| night.sessions.get(&event.key).map(|member| &member.name)).unwrap_or(&event.session).clone();
     let changed: BTreeMap<&str, &str> = events.iter().filter_map(|e| match &e.kind {
         Kind::Changed { id, answer } => Some((id.as_str(), answer.as_str())),
         _ => None,
@@ -177,6 +177,13 @@ mod tests {
         let report = build(&night(), &events, &[finish("k", "novo", Outcome::Working)], 9.0);
         assert_eq!(report.waiting.iter().map(|w| (w.session.as_str(), w.at)).collect::<Vec<_>>(), [("novo", 1.0)]);
         assert_eq!(report.working, ["novo"]);
+    }
+
+    #[test]
+    fn a_session_renamed_before_it_closed_keeps_its_last_name() {
+        let member = crate::Member { name: "voz".into(), ..Default::default() };
+        let night = Night { sessions: BTreeMap::from([("k".to_owned(), member)]), ..night() };
+        assert_eq!(build(&night, &[event("k", 1.0, blocked("eas", "eas build"))], &[], 9.0).waiting[0].session, "voz");
     }
 
     #[test]

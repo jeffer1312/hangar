@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -89,26 +89,35 @@ function NightWaitingRow({ night, item, closed }: { night: string; item: OnServe
 }
 
 /** A conversa guardada da sessão que fechou: a tela da sessão só diria que ela acabou. */
-async function openClosed(serverId: string, session: string, at: number) {
+async function openClosed(serverId: string, session: string, at: number, wanted: () => boolean) {
   const server = useServers.getState().servers.find((item) => item.id === serverId);
   if (!server) { toast.erro(m.chat_servidor_removido()); return; }
   try {
-    const saved = (await getArchiveRecentForServer(server, 100)).filter((item) => !item.live && item.name === session);
+    const named = (await getArchiveRecentForServer(server, 100)).filter((item) => item.name === session);
+    if (!wanted()) return;
+    // Retomada depois da noite, ela vive com outra chave.
+    const resumed = named.find((item) => item.live);
+    const row = resumed && useSessions.getState().byServerRecord[serverId]?.find((item) => item.jsonl?.includes(resumed.session_id));
+    if (row) { openSession(serverId, row.name); return; }
+    const saved = named.filter((item) => !item.live);
     if (!saved.length) { toast.erro(m.night_conversation_missing()); return; }
     // O nome pode ter sido usado de novo: vale a que parou mais perto do pedido.
     const entry = saved.reduce((best, item) => (Math.abs(item.mtime - at) < Math.abs(best.mtime - at) ? item : best));
     rememberEntry(serverId, entry);
     router.push(`/archive/${encodeURIComponent(serverId)}/${encodeURIComponent(entry.project)}/${encodeURIComponent(entry.session_id)}` as never);
-  } catch (error) { toast.erro(nightErrorText(error)); }
+  } catch (error) { if (wanted()) toast.erro(nightErrorText(error)); }
 }
 
 /** Abre a sessão ou, se ela fechou, a conversa guardada; o segundo toque espera a busca do primeiro. */
 function useOpenNight(serverId: string, session: string, closed: boolean, at: number) {
   const [opening, setOpening] = useState(false);
+  // Quem saiu do relatório durante a busca não é levado à conversa.
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const open = () => {
     if (!closed) { openSession(serverId, session); return; }
     setOpening(true);
-    void openClosed(serverId, session, at).finally(() => setOpening(false));
+    void openClosed(serverId, session, at, () => here.current).finally(() => setOpening(false));
   };
   return { open, opening };
 }
@@ -168,7 +177,7 @@ export function NightFinishedCard({ item, many, endedAt }: { item: OnServer<Nigh
       <Text style={styles.title}>{place(item)}</Text>
       {item.summary ? <Text style={styles.sub}>{item.summary}</Text> : null}
       {item.pr ? <NightPrLink pr={item.pr} /> : item.pr_unchecked ? <Text style={styles.failed}>{m.night_pr_unchecked()}</Text> : null}
-      <View style={styles.actions}><Action label={m.night_open_session()} onPress={open} disabled={opening} /></View>
+      <View style={styles.actions}><Action label={item.closed ? m.night_see_conversation() : m.night_open_session()} onPress={open} disabled={opening} /></View>
     </NightCard>
   );
 }

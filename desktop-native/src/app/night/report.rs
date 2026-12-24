@@ -222,11 +222,22 @@ impl Hangar {
         self.night.finding = true;
         let answer = spawn_request(&self.runtime, async move { api.server_read(&["archive", "recent"], &[("cap", "100")], 15).await });
         cx.spawn_in(window, async move |this, cx| {
-            let found = archive_entries(answer.await).map(|list| closed_entry(list, &[name], at));
+            let found = archive_entries(answer.await).map(|list| {
+                let resumed = list.iter().find(|entry| entry.live && entry.name.as_ref() == Some(&name)).map(|entry| entry.session_id.clone());
+                (resumed, closed_entry(list, &[name], at))
+            });
             let _ = this.update_in(cx, |this, window, cx| {
                 this.night.finding = false;
                 if !this.night_page_open() { return; }
-                match found {
+                // Retomada depois da noite, ela vive com outra chave.
+                let resumed = found.as_ref().ok().and_then(|(resumed, _)| resumed.as_deref())
+                    .and_then(|id| this.sessions_of(&server).iter().find(|s| s.jsonl.as_ref().is_some_and(|path| path.contains(id)))).map(|s| Target::new(&server, &s.name));
+                if let Some(target) = resumed {
+                    this.close_pages(window, cx);
+                    this.open_target(&target, window, cx);
+                    return;
+                }
+                match found.map(|(_, closed)| closed) {
                     Ok(Some(entry)) => this.night_show_closed(&server, entry, window, cx),
                     Ok(None) => window.push_notification(Notification::warning(tr_shared("night_conversation_missing", &[])), cx),
                     Err(error) => window.push_notification(Notification::error(error), cx),
@@ -242,7 +253,11 @@ impl Hangar {
                 window.push_notification(Notification::warning(tr_shared("night_machine_offline", &[])), cx);
                 return;
             };
+            // O texto de cada tela fica com ela, como no `go_home`.
+            self.stash_view_draft(cx);
             self.close_open_session(window, cx);
+            self.reopen = None;
+            self.load_view_draft(window, cx);
             self.activate_server(machine, window, cx);
             if !self.is_active_key(server) { return; }
         }
@@ -346,7 +361,7 @@ impl Hangar {
         let machine = self.night.reports.iter().find(|shelf| shelf.key == *server).filter(|_| self.night.reports.len() > 1).map(|shelf| shelf.label.clone());
         let label = [Some(session.clone()), machine.clone(), about.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
         let (target, key, name, at) = (server.clone(), first.item.key.clone(), session.clone(), group.items.iter().map(|on| on.item.at).fold(0., f64::max));
-        let head = div().id(SharedString::from(format!("night-open-{server}-{session}"))).px(px(14.)).py(px(10.)).flex().items_center().gap(px(10.))
+        let head = div().id(SharedString::from(format!("night-open-{server}-{closed}-{session}"))).px(px(14.)).py(px(10.)).flex().items_center().gap(px(10.))
             .rounded_t(px(14.)).cursor_pointer().hover(|el| el.bg(theme::hover())).focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover()))
             .role(Role::Button).aria_label(label)
             .on_click(cx.listener(move |this, _, window, cx| {

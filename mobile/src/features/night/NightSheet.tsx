@@ -13,9 +13,9 @@ import { superficie } from '../../theme/superficie';
 import { useSettingsColors } from '../config/colors';
 import { NightDial } from './NightDial';
 import { NightMachines } from './NightMachines';
-import { NightFailures, NightLink, NightTop } from './NightParts';
+import { NightFailures, NightLink, NightTop, useServerLabel } from './NightParts';
 import { NightSessions } from './NightSessions';
-import { nightClock, nightClosing, nightClosingFailed, nightDayLabel, nightLeftOut, nightMergeAll, nightMergeLabel, nightOn, nightRows, nightSessionsLabel, nightTonight } from './model';
+import { nightClock, nightClosing, nightClosingFailed, nightDayLabel, nightLeftOut, nightMergeAll, nightMergeLabel, nightOn, nightReleases, nightRows, nightSessionsLabel, nightTonight } from './model';
 import { pickNightEnd, refreshNight, setNightMergeAll, turnOffNight, turnOnNight, updateNight, useNight } from './store';
 
 type Page = 'home' | 'sessions' | 'machines';
@@ -55,6 +55,7 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { machines, edits, mergeAll, endMinute, busy, failures } = useNight();
+  const serverLabel = useServerLabel();
   const nowMs = useNow(true, 15_000);
   const [dragging, setDragging] = useState(false);
   const picked = useRef(false);
@@ -71,8 +72,10 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
   const reading = !answering.length && machines.some((machine) => machine.status === 'reading');
   const closing = !on && nightClosing(machines);
   const stuck = closing && nightClosingFailed(machines);
-  const rows = answering.filter((machine) => !nightLeftOut(machine, machines, nowMs)).flatMap((machine) => nightRows(machine, edits));
+  const inNight = answering.filter((machine) => !nightLeftOut(machine, machines, nowMs));
+  const rows = inNight.flatMap((machine) => nightRows(machine, edits, nightReleases(machine, mergeAll)));
   const all = nightMergeAll(machines, mergeAll, nowMs);
+  const outdated = inNight.filter((machine) => machine.view?.merge_all == null).map((machine) => serverLabel(machine.serverId));
   const inside = on ? machines.filter((machine) => nightOn(machine, nowMs)).length : answering.length;
   // Sem hora de fim o estado da máquina não se lê: só dá para desligar.
   const readable = !on || end !== null;
@@ -134,7 +137,8 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
         </View> : (
           <View style={[styles.card, { backgroundColor: superficie(theme, 0.8), borderColor: c.border }]}>
             <NightLine first label={m.night_sessions()} value={nightSessionsLabel(rows)} disabled={!answering.length || !readable} onPress={() => onPage('sessions')} />
-            <NightMergeAll on={all} disabled={!answering.length || !readable || locked} />
+            <NightMergeAll on={all} disabled={outdated.length === inNight.length || !readable || locked}
+              hint={outdated.length ? m.night_merge_all_outdated({ machines: outdated.join(', ') }) : m.night_merge_all_hint()} />
             <NightLine label={m.night_can_merge()} value={nightMergeLabel(rows, all)} disabled={!answering.length || !readable} onPress={() => onPage('sessions')} />
             <NightLine label={m.night_machines()} value={m.night_machines_of({ on: inside, total: machines.length })} onPress={() => onPage('machines')} />
           </View>
@@ -157,15 +161,15 @@ function NightTime({ label, value, line }: { label: string; value: string; line:
   );
 }
 
-function NightMergeAll({ on, disabled }: { on: boolean; disabled: boolean }) {
+function NightMergeAll({ on, disabled, hint }: { on: boolean; disabled: boolean; hint: string }) {
   const c = useSettingsColors();
   return (
     <View style={[styles.line, { borderTopWidth: 1, borderTopColor: c.border }, disabled && { opacity: 0.5 }]}>
       <View style={styles.lineTexts}>
         <Text style={[styles.lineName, { color: c.text }]}>{m.night_merge_all()}</Text>
-        <Text style={[styles.lineHint, { color: c.faint }]}>{m.night_merge_all_hint()}</Text>
+        <Text style={[styles.lineHint, { color: c.faint }]}>{hint}</Text>
       </View>
-      <Switch value={on} disabled={disabled} trackColor={{ true: c.accent }} accessibilityLabel={m.night_merge_all()} accessibilityHint={m.night_merge_all_hint()}
+      <Switch value={on} disabled={disabled} trackColor={{ true: c.accent }} accessibilityLabel={m.night_merge_all()} accessibilityHint={hint}
         onValueChange={(next) => { haptic.selection(); setNightMergeAll(next); }} />
     </View>
   );

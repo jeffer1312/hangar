@@ -100,20 +100,26 @@ describe('o que vai no pedido', () => {
 
   it('só máquina que responde recebe, as já ligadas primeiro, todas com a mesma noite', () => {
     const starts = nightStarts([machine('a', { view: view({ sessions }) }), machine('b', { status: 'old', view: null }), machine('c', { view: lit() }),
-      machine('d', { status: 'offline' })], edits, 'n-9', NOW + 600, false);
+      machine('d', { status: 'offline' })], edits, 'n-9', NOW + 600, null);
     expect(starts.map((item) => item.serverId)).toEqual(['c', 'a']);
     for (const { start } of starts) expect(start).toMatchObject({ id: 'n-9', ends_at: NOW + 600, notify: false });
     expect(starts[1].start).toMatchObject({ excluded: ['dois', 'tres'], can_merge: ['um'] });
   });
 
-  it('a chave de todas vai à parte da escolha de cada uma; o servidor antigo recebe todas pelo nome', () => {
+  it('a chave de todas vai à parte da escolha de cada uma e não vale no servidor que não a conhece', () => {
     const sessions = [session('um', { can_merge: true }), session('dois'), session('fora', { included: false })];
     const starts = nightStarts([machine('nova', { view: view({ sessions, merge_all: false }) }), machine('antiga', { view: view({ sessions }) })], {}, 'n-9', NOW + 600, true);
-    expect(starts.map(({ start }) => [start.merge_all, start.can_merge])).toEqual([[true, ['um']], [true, ['um', 'dois']]]);
+    expect(starts.map(({ start }) => [start.merge_all, start.can_merge])).toEqual([[true, ['um']], [false, ['um']]]);
+  });
+
+  it('um ajuste que não é da chave deixa cada máquina com a que tem', () => {
+    const starts = nightStarts([machine('a', { view: lit({ merge_all: true }) }), machine('b', { view: lit({ merge_all: false }) })], {}, 'n-1', NOW + 600, null);
+    expect(starts.map(({ start }) => start.merge_all)).toEqual([true, false]);
   });
 
   it('sem mexer aqui, a chave de todas é a da noite em curso', () => {
     const night = [machine('a', { view: lit({ merge_all: true }) }), machine('b')];
+    expect(nightMergeAll([...night.slice(1), machine('c', { view: lit({ merge_all: false }) }), machine('caiu', { status: 'offline', view: lit({ merge_all: true }) })], null, MS)).toBe(false);
     expect([nightMergeAll(night, null, MS), nightMergeAll(night, false, MS), nightMergeAll([machine('b', { view: view({ merge_all: true }) })], null, MS)]).toEqual([true, false, false]);
   });
 });

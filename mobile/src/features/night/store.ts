@@ -6,7 +6,7 @@ import { actOnNight, errorClass, getNight, getNightReports, isMissingRoute, nigh
 import { errorText } from '../../net/errorText';
 import { useServers } from '../../stores/servers';
 import { errorStatus } from '../assistant/model';
-import { nextSkew, nightMergeAll, nightOn, nightRowKey, nightRows, nightStarts, nightStops, nightTonight, type NightEdits, type NightMachine } from './model';
+import { nextSkew, nightOn, nightReleases, nightRowKey, nightRows, nightStarts, nightStops, nightTonight, type NightEdits, type NightMachine } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface NightFailure { serverId: string; error: string }
@@ -118,10 +118,11 @@ async function isLit(serverId: string, id: string): Promise<boolean> {
   } catch { return false; }
 }
 
-/** Manda a mesma noite a `machines`; exatamente uma, a primeira que aceita, fica com o aviso do fim. */
-async function sendAll(machines: readonly NightMachine[], id: string, endsAt: number, edits: NightEdits, all: boolean): Promise<{ on: string[]; failures: NightFailure[] }> {
+/** `wanted`: a chave de todas mexida aqui; `null` deixa cada máquina com a que tem.
+ *  Manda a mesma noite a `machines`; exatamente uma, a primeira que aceita, fica com o aviso do fim. */
+async function sendAll(machines: readonly NightMachine[], id: string, endsAt: number, edits: NightEdits, wanted: boolean | null): Promise<{ on: string[]; failures: NightFailure[] }> {
   const failures: NightFailure[] = [];
-  const rest = nightStarts(machines, edits, id, endsAt, all);
+  const rest = nightStarts(machines, edits, id, endsAt, wanted);
   const on: string[] = [];
   // Na que já estava nesta noite, ligada não prova que o pedido chegou.
   const already = machines.filter((machine) => machine.view?.on && machine.view.id === id).map((machine) => machine.serverId);
@@ -141,7 +142,7 @@ export async function turnOnNight(endsAt: number): Promise<boolean> {
   if (get().busy) return false;
   set({ busy: 'start', failures: [] });
   try {
-    const { on, failures } = await writing(() => sendAll(get().machines, newNightId(), endsAt, get().edits, mergeAllNow()));
+    const { on, failures } = await writing(() => sendAll(get().machines, newNightId(), endsAt, get().edits, get().mergeAll));
     set((state) => ({ failures, edits: withoutServers(state.edits, on), mergeAll: on.length ? null : state.mergeAll, endMinute: on.length ? null : state.endMinute, awaitingReport: false }));
     return on.length > 0;
   } finally { set({ busy: null }); }
@@ -168,9 +169,9 @@ async function sendUpdates() {
       const endsAt = endMinute === null ? night.endsAt : nightEnd(new Date(), endMinute).getTime() / 1000;
       // A máquina que saiu da noite, ou nunca entrou, não liga por causa de um ajuste nas outras.
       const lit = get().machines.filter((machine) => nightOn(machine, Date.now()));
-      const { failures } = await writing(() => sendAll(lit, id, endsAt, edits, mergeAllNow()));
-      // A hora nova não chegou à que está na noite sem responder.
-      if (endMinute !== null) failures.push(...lit.filter((machine) => machine.status !== 'ok').map(({ serverId, error }) => ({ serverId, error: error ?? m.erro_desconhecido() })));
+      const { failures } = await writing(() => sendAll(lit, id, endsAt, edits, mergeAll));
+      // A hora ou a chave nova não chegou à que está na noite sem responder.
+      if (endMinute !== null || mergeAll !== null) failures.push(...lit.filter((machine) => machine.status !== 'ok').map(({ serverId, error }) => ({ serverId, error: error ?? m.erro_desconhecido() })));
       // Aceita ou recusada, a tela volta a mostrar o que as máquinas dizem; o que mudou no meio segue para a próxima volta.
       set((state) => ({ failures, endMinute: state.endMinute === endMinute ? null : state.endMinute,
         mergeAll: state.mergeAll === mergeAll ? null : state.mergeAll,
@@ -201,8 +202,6 @@ export async function turnOffNight(): Promise<boolean> {
   } finally { set({ busy: null }); }
 }
 
-const mergeAllNow = () => nightMergeAll(get().machines, get().mergeAll, Date.now());
-
 /** Libera o merge de todas; ao desligar, volta a escolha de cada uma. */
 export function setNightMergeAll(on: boolean) {
   set({ mergeAll: on });
@@ -213,11 +212,18 @@ export function setNightMergeAll(on: boolean) {
 export function editNightSession(serverId: string, name: string, change: { included?: boolean; canMerge?: boolean }) {
   const key = nightRowKey(serverId, name);
   // Tirar uma de "todas" deixa as outras liberadas, agora uma a uma.
-  if (change.canMerge === false && mergeAllNow()) {
-    set((state) => ({ mergeAll: false, edits: { ...state.edits, ...Object.fromEntries(state.machines.flatMap((machine) => nightRows(machine, state.edits, true)
-      .filter((row) => row.canMerge).map((row) => { const at = nightRowKey(machine.serverId, row.name); return [at, { ...state.edits[at], canMerge: true }]; }))) } }));
+  const { machines, mergeAll } = get();
+  const edits = { ...get().edits };
+  const released = machines.filter((machine) => nightReleases(machine, mergeAll));
+  const splits = change.canMerge === false && released.some((machine) => machine.serverId === serverId);
+  for (const machine of splits ? released : []) {
+    for (const row of nightRows(machine, edits, true)) {
+      const at = nightRowKey(machine.serverId, row.name);
+      if (row.canMerge) edits[at] = { ...edits[at], canMerge: true };
+    }
   }
-  set((state) => ({ edits: { ...state.edits, [key]: { ...state.edits[key], ...change } } }));
+  edits[key] = { ...edits[key], ...change };
+  set({ edits, mergeAll: splits ? false : mergeAll });
   if (nightTonight(get().machines, Date.now())) void updateNight();
 }
 export const pickNightEnd = (endMinute: number) => set({ endMinute });
