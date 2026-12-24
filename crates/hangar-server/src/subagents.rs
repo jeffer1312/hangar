@@ -919,6 +919,10 @@ fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
     let meta = std::fs::read(f.with_extension("meta.json")).ok().and_then(|b| decode_line(&b));
     acc.agent_type = meta.as_ref().and_then(|m| m.get("agentType")).and_then(Value::as_str).map(str::to_owned);
     let mut m = acc.into_map(&claude_id(f), mtime(f), tail);
+    // A frase curta que o agente deu ao lançar: o pedido inteiro raramente abre dizendo o que fazer.
+    if let Some(description) = meta.as_ref().and_then(|m| m.get("description")).and_then(Value::as_str) {
+        m.insert("description".into(), json!(description));
+    }
     // Só a falha: quem diz que terminou é o tool_result no transcript do pai.
     m.insert("failed".into(), Value::Bool(failed));
     // Interrompido não manda aviso ao pai: sem isto o agente ficaria "rodando" para sempre.
@@ -1909,15 +1913,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let own = dir.path().join("c.jsonl");
         claude_agent(dir.path(), "c", "a1", "<teammate-message from=\"lead\">\nfaz X\n</teammate-message>");
-        std::fs::write(dir.path().join("c/subagents/agent-a1.meta.json"), r#"{"agentType":"Explore"}"#).unwrap();
+        std::fs::write(dir.path().join("c/subagents/agent-a1.meta.json"), r#"{"agentType":"Explore","description":"Mapear a tela"}"#).unwrap();
         let a = &list_subagents("claude", &own)[0];
         let keys: Vec<_> = a.keys().map(String::as_str).collect();
-        assert_eq!(keys.len(), 11);
-        for k in ["agentId", "agentType", "prompt", "startedAt", "updatedAt", "mtime", "toolCalls", "tools", "recent", "lastText", "failed"] {
+        assert_eq!(keys.len(), 12);
+        for k in ["agentId", "agentType", "description", "prompt", "startedAt", "updatedAt", "mtime", "toolCalls", "tools", "recent", "lastText", "failed"] {
             assert!(keys.contains(&k), "{k}");
         }
-        assert_eq!((a["agentType"].clone(), a["prompt"].clone(), a["toolCalls"].clone(), a["lastText"].clone(), a["failed"].clone()),
-                   (json!("Explore"), json!("faz X"), json!(3), json!("feito"), json!(false)));
+        assert_eq!((a["agentType"].clone(), a["description"].clone(), a["prompt"].clone(), a["toolCalls"].clone(), a["lastText"].clone(), a["failed"].clone()),
+                   (json!("Explore"), json!("Mapear a tela"), json!("faz X"), json!(3), json!("feito"), json!(false)));
         assert_eq!(a["tools"], json!([{"name": "Bash", "count": 2}, {"name": "Read", "count": 1}]));
         assert_eq!(a["recent"][1], json!({"name": "Read", "target": "/a"}));
         assert_eq!((a["startedAt"].clone(), a["updatedAt"].clone()), (json!("2026-10-13T10:00:00Z"), json!("2026-10-13T10:00:05Z")));

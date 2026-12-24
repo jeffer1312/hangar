@@ -570,6 +570,9 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   sem Chromium no servidor, o diagrama fica como código com o aviso e **Tentar de novo**.
 - **Atividade / Workflows:** ícone de atividade no topo (pulsa quando há workflow/agente rodando) →
   abre o painel: tarefas + workflows → fases/agentes → prompt+resultado de cada agente (3 níveis).
+  No app do celular, cada subagente mostra a ação de agora e há quanto tempo trabalha; quem termina passa para
+  **Terminados** com o começo da resposta. Tocar abre a resposta, o pedido e as etapas numa linha do tempo, com filtro
+  por ferramenta; arrastar da borda esquerda volta para a lista.
 - **Interromper:** botão **⏹ stop** (manda `Esc`).
 - **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**; no web, a pele
   Terminal): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada

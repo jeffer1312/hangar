@@ -496,6 +496,8 @@ export interface SubagentRun {
   agentPath?: string | null;
   nickname?: string | null;
   agentType: string | null;
+  // A frase curta dada no lançamento (Claude). Servidor antigo não manda.
+  description?: string;
   prompt: string | null;
   startedAt: string;
   updatedAt: string;

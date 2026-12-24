@@ -1245,3 +1245,11 @@ export function currentToolLabel(tool: CurrentTool): string {
   const [withTarget, bare] = CURRENT_TOOL[familyOf(tool.family)];
   return params.target ? withTarget({ target: params.target }) : bare();
 }
+
+/** O mesmo rótulo partido em volta do alvo, para a tela destacar o alvo sem supor a ordem das palavras do idioma. */
+export function currentToolParts(tool: CurrentTool): { before: string; target: string; after: string } {
+  const { params } = currentToolMessage(tool);
+  if (!params.target) return { before: currentToolLabel(tool), target: '', after: '' };
+  const [before = '', after = ''] = currentToolLabel({ ...tool, target: '\u0001' }).split('\u0001');
+  return { before, target: params.target, after };
+}

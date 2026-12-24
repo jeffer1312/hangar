@@ -123,6 +123,7 @@ export * from './assistantSuggestion';
 export * from './sessionMentions';
 export * from './agentModels';
 export * from './subagents';
+export * from './subagentRun';
 export * from './memorySync';
 export * from './memoryTeam';
 export * from './privateMemory';

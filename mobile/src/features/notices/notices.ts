@@ -23,6 +23,19 @@ export function noticeTitle(ev: ChatEvent): string {
   return plainNotice(ev).split('\n').map((line) => line.trim()).find(Boolean) ?? '';
 }
 
+/** A frase de um aviso de sistema. Código desconhecido mostra o que veio, para um aviso novo do harness não sumir calado. */
+export function noticePhrase(ev: ChatEvent): string {
+  switch (ev.text) {
+    case 'interrupted': case 'turn_aborted': return m.notice_interrupted();
+    case 'compacted': return m.notice_compacted();
+    case 'hook_prompt': return [m.notice_hook_prompt(), ev.hook_error].filter(Boolean).join('\n');
+    case 'hook_failed': return [m.notice_hook_failed(), ev.hook_error].filter(Boolean).join('\n');
+    // ponytail: só a linha; abrir o SKILL.md no app nativo fica pra quando pedirem.
+    case 'skill_loaded': if (ev.skill) return m.notice_skill_loaded({ name: ev.skill.name });
+  }
+  return ev.text ?? '';
+}
+
 /** "12 vezes", só quando o hook falhou mais de uma. */
 export function noticeCount(ev: ChatEvent): string | null {
   const count = ev.notice_meta?.count;
