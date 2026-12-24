@@ -117,7 +117,7 @@ function renderUi(readOnly = false) {
 }
 const labeled = (container: HTMLElement, label: string) => container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 
-test('mods começam ocultos, menu mostra e oculta sem fechar painel do agente', async () => {
+test('mods começam ocultos, o interruptor do menu mostra e oculta na hora, sem fechar o menu', async () => {
   const container = renderUi();
   expect(container.textContent).toBe('');
   const menu = document.createElement('div');
@@ -126,15 +126,13 @@ test('mods começam ocultos, menu mostra e oculta sem fechar painel do agente', 
   const renderMenu = (open: boolean): ReactNode => createElement(MoreSheet, { open,
     onClose: () => root.render(renderMenu(false)), serverId: 'srv2', name: 'sess' });
   await act(async () => root.render(renderMenu(true)));
-  await act(async () => labeled(menu, m.mods_celular_mostrar_paineis({ n: '2' })).click());
-  expect(container.textContent).toBe('');
-  await act(async () => nativeSheet.finishDismiss!());
+  const mods = () => labeled(menu, m.chat_menu_mods());
+  expect(mods().getAttribute('aria-checked')).toBe('false');
+  await act(async () => mods().click());
+  expect(mods().getAttribute('aria-checked')).toBe('true');
   expect(container.textContent).toContain('band-live');
   expect(container.textContent!.indexOf('run-mod')).toBeLessThan(container.textContent!.indexOf('band-live'));
-  await act(async () => root.render(renderMenu(true)));
-  await act(async () => labeled(menu, m.mods_celular_ocultar()).click());
-  expect(container.textContent).toContain('band-live');
-  await act(async () => nativeSheet.finishDismiss!());
+  await act(async () => mods().click());
   expect(container.textContent).toBe('');
   expect(fetch).not.toHaveBeenCalled();
 });

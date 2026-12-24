@@ -211,6 +211,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
 - **Folha do Expo fecha com `open={false}` e só desmonta no `onDismiss`.** `{open && <Sheet open>}` deixa no iPhone uma foto parada
   dela por cima da tela. [Motivo](#folha-do-app-só-desmonta-depois-de-sair-22122026).
+- **Menu de ações da sessão no Expo é a `ActionTray` (`mobile/src/features/tray/`), nunca `ActionSheetIOS` nem o `MenuView` nativo.** Quem monta é a
+  lista ou a tela, não a linha; o que troca de conteúdo (Parear, Fechar) troca na mesma folha; ação que abre outra tela espera a folha sair;
+  mover e ligar não fecham. [Motivo](#menus-da-sessão-no-celular-em-folha-própria-24122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
@@ -2654,3 +2657,17 @@ Decisão:
   daquela tela aparece como "Você" enquanto ela está aberta; as outras, como "Mensagem".
 - **Sem prova ainda.** Em aparelho: o arrasto, a folha do iPhone com a lista e o detalhe montados juntos e o TalkBack.
 - **Pendente:** o nativo segue com o desenho anterior.
+
+## Menus da sessão no celular em folha própria (24/12/2026)
+
+- **Caso.** Segurar uma sessão no iPhone abria a folha padrão do sistema com 11 botões empilhados, sem ícone nem grupo: a
+  `ActionSheetIOS` não aceita nenhum dos dois. O "⋯" da conversa era outra lista comprida, sem rolagem: em tela baixa os últimos itens
+  ficavam cortados.
+- **Por que não o menu nativo.** O `MenuView` no toque longo engolia o toque simples da linha dentro da gaveta.
+- **Desenho.** Quatro atalhos no topo, linhas agrupadas, e o que é raro ou pede confirmação numa tela de dentro da mesma folha. Grupo
+  com um item só aparece direto. "Só com a sessão parada" é dito uma vez para os itens que dependem disso.
+- **Quem monta.** A lista, com a sessão relida a cada rodada. Montada pela linha, a folha saía da árvore quando a sessão mudava de
+  seção com o menu aberto. Sessão que sumiu fecha o menu.
+- **Leitor de tela.** As ações continuam também na própria linha, pela mesma regra (`useSessionActions`).
+- **Sem prova ainda.** Em aparelho: a altura da folha mudando entre as telas, o giro do × e a rolagem com texto ampliado.
+- **Só no celular.** O nativo e a web seguem com o menu deles.

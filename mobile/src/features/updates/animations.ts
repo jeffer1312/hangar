@@ -72,6 +72,7 @@ import { GroupTagsAnimation } from './GroupTagsAnimation';
 import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
 import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
+import { SessionMenuAnimation } from './SessionMenuAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { SessionTreeAnimation } from './SessionTreeAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
@@ -180,6 +181,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'descricao-da-sessao': SessionDescriptionAnimation,
   'troca-automatica-agentes': LimitSwitchAnimation,
   'letras-clicaveis': LetteredAnswersAnimation,
+  'menus-do-celular': SessionMenuAnimation,
   'ordem-manual': SessionOrderAnimation,
   'arvore-das-sessoes': SessionTreeAnimation,
   'ordem-das-contas': AccountOrderAnimation,

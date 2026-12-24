@@ -42,7 +42,9 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
-import { SessionRow, type PairAction } from './SessionRow';
+import { SessionRow } from './SessionRow';
+import { SessionMenu } from './SessionMenu';
+import type { PairAction, SessionMenuHandlers } from './sessionActions';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
 import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, withoutHiddenChildren, type SessionSection } from './sessionSections';
 import { movedOrder, orderRanks, seededOrder } from './manualOrder';
@@ -154,6 +156,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     return counts;
   }, [rows]);
   const [filtro, setFiltro] = useState('');
+  const [menu, setMenu] = useState<{ session: AggSession; open: boolean } | null>(null);
   const insets = useSafeAreaInsets();
   // chave `modo:id`: trocar o Agrupar por não herda o recolhido de um grupo de outro tipo
   const [recolhidos, setRecolhidos] = useState<ReadonlySet<string>>(() => home ? homeView.collapsedGroups : new Set());
@@ -242,7 +245,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   }, []);
 
   const excluir = useCallback(
-    (s: AggSession) => {
+    (s: AggSession, confirmed?: 'only' | 'children') => {
       const server = useServers.getState().servers.find((server) => server.id === s.serverId);
       if (server?.invite) {
         useServers.getState().remove(server.id);
@@ -288,6 +291,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       };
       // Pai com filhas ligadas abertas: fechar só ele (elas param e ficam, sem pai) ou junto com elas.
       const kids = linkedChildren(useSessions.getState().rows, s);
+      if (confirmed) {
+        close(confirmed === 'children' ? kids : []);
+        return;
+      }
       const cancelAction = { text: m.comum_cancelar(), style: 'cancel' as const, onPress: cancel };
       if (kids.length) {
         Alert.alert(m.sessao_excluir(), m.session_close_children_question({ name: s.name, n: kids.length }), [
@@ -363,9 +370,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // A linha muda quando a lista seguinte trouxer o `auto_continue_off` novo; só a falha avisa.
   const toggleAutoContinue = useCallback((s: AggSession, enabled: boolean) => {
     const server = useServers.getState().servers.find((x) => x.id === s.serverId && !x.invite);
-    if (!server) { toast.erro(m.servidor_nao_existe()); return; }
-    setSessionAutoContinue(s.name, enabled, server)
-      .catch((e: unknown) => toast.erro(m.auto_continue_toggle_failed({ why: mensagemDe(e) })));
+    if (!server) { toast.erro(m.servidor_nao_existe()); return Promise.resolve(false); }
+    return setSessionAutoContinue(s.name, enabled, server).then(() => true, (e: unknown) => {
+      toast.erro(m.auto_continue_toggle_failed({ why: mensagemDe(e) }));
+      return false;
+    });
   }, []);
 
   // A rota própria só dispensa a vida indicada pela linha, não a sessão já reaberta com o mesmo nome.
@@ -520,6 +529,45 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     if (!manual) ap.setSessionOrder('manual');
     haptic.selection();
   }, []);
+  // O que a linha e o menu dela sabem fazer com a sessão, com as mesmas funções para o memo da linha segurar.
+  const handlersOf = (item: AggSession): SessionMenuHandlers => {
+    const key = pickKey(item.serverId, item.name);
+    const own = proprios.has(item.serverId);
+    const mine = own && !item.outside;
+    return {
+      onGit: abrirGit,
+      onMachineMove: temOutraMaquina && mine ? abrirMudanca : undefined,
+      onWorkReview: mine ? openReview : undefined,
+      onExcluir: excluir,
+      onRenomear: setRenomeando,
+      onMove: moveEdges.has(key) ? mover : undefined,
+      canMoveUp: moveEdges.get(key)?.[0],
+      canMoveDown: moveEdges.get(key)?.[1],
+      onWorktree: own ? abrirWorktree : undefined,
+      onPair: own || item.outside ? fazerPar : undefined,
+      onHidden: mine ? toggleHidden : undefined,
+      onAutoContinue: mine ? toggleAutoContinue : undefined,
+      onScheduled: mine ? openScheduled : undefined,
+    };
+  };
+  const openMenu = useCallback((session: AggSession) => setMenu({ session, open: true }), []);
+  const closeMenu = useCallback(() => setMenu((x) => x && { ...x, open: false }), []);
+  // A sessão do menu como está agora: a da seção traz o dono da de fora, que a lista crua não tem. Sumiu, o menu fecha.
+  const menuNow = useMemo(() => {
+    if (!menu) return null;
+    const same = (r: AggSession) => r.serverId === menu.session.serverId && r.name === menu.session.name;
+    for (const section of sections) { const hit = section.data.find(same); if (hit) return hit; }
+    return menu.session.outside ? null : rows.find(same) ?? null;
+  }, [menu, sections, rows]);
+  const menuPlace = useMemo(() => {
+    if (!menu) return null;
+    const key = pickKey(menu.session.serverId, menu.session.name);
+    for (const blocks of sectionBlocks(sections)) {
+      const at = blocks.findIndex((block) => block.includes(key));
+      if (at >= 0) return { index: at + 1, total: blocks.length };
+    }
+    return null;
+  }, [menu, sections]);
   const groupKeys = useMemo(() => (rowOptions.collapse_all && !conversas ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, conversas, sections, modo]);
   const allCollapsed = groupKeys.size > 0 && [...groupKeys].every((k) => recolhidos.has(k));
   // O balão da etiqueta aponta só o primeiro cabeçalho desenhado que abre a etiqueta (grupo `orq` ou só de leitura não abre).
@@ -819,22 +867,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               // No topo as linhas vêm de máquinas diferentes, então dizem de qual são; no bloco do grupo, a de outra máquina também.
               mostrarServidor={todos.length > 1 && (modo !== 'server' || section.id.startsWith('state:') || item.serverId !== section.id)}
               onPress={abrir}
-              onGit={abrirGit}
-              onMachineMove={temOutraMaquina && proprios.has(item.serverId) && !item.outside ? abrirMudanca : undefined}
-              onWorkReview={proprios.has(item.serverId) && !item.outside ? openReview : undefined}
-              onExcluir={excluir}
-              onRenomear={setRenomeando}
-              onMove={moveEdges.has(key) ? mover : undefined}
-              canMoveUp={moveEdges.get(key)?.[0]}
-              canMoveDown={moveEdges.get(key)?.[1]}
+              {...handlersOf(item)}
+              onMenu={openMenu}
               onResume={retomar}
               onReopen={proprios.has(item.serverId) ? reopen : undefined}
               onDismiss={proprios.has(item.serverId) ? dismiss : undefined}
-              onWorktree={proprios.has(item.serverId) ? abrirWorktree : undefined}
-              onPair={proprios.has(item.serverId) || item.outside ? fazerPar : undefined}
-              onHidden={proprios.has(item.serverId) && !item.outside ? toggleHidden : undefined}
-              onAutoContinue={proprios.has(item.serverId) && !item.outside ? toggleAutoContinue : undefined}
-              onScheduled={proprios.has(item.serverId) && !item.outside ? openScheduled : undefined}
               scheduledAnchor={home && key === firstScheduled}
               crossBadgeText={crossBadges.get(pickKey(item.serverId, item.name))?.text}
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
@@ -880,6 +917,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         <View style={styles.corpo}>{corpo}</View>
         {home ? null : rodape}
       </View>
+      {menu ? <SessionMenu {...handlersOf(menuNow ?? menu.session)} session={menuNow ?? menu.session} open={menu.open && !!menuNow} place={menuPlace}
+        kids={linkedChildren(rows, menu.session).length} onClose={closeMenu} onDismissed={() => setMenu(null)} /> : null}
       <RenameSheet nome={renomeando?.name ?? null} onConfirmar={renomear} onFechar={() => setRenomeando(null)} />
       <WorktreeSheet server={wt?.server ?? null} path={wt?.path ?? null} onClose={() => setWt(null)} />
       <PairInviteSheet target={convite} onClose={() => setConvite(null)} />
