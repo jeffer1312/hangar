@@ -86,6 +86,7 @@ function explained(item: HarnessItem, cli: string): boolean {
 }
 const codexText = (msg: CodexMessage) => textoEtapaCodex(msg, (code, params) => tr(`harness_codex_m_${code}`, params));
 const installStep = (key?: string | null) => tr(`harness_inst_etapa_${key ?? ''}`) ?? key ?? '';
+const installText = (key: 'harness_inst_pronto' | 'harness_inst_conf_depois', cli: string) => tr(`${key}_${cli}`) ?? m[key]();
 const english = () => getLocale() === 'en';
 function codexDate(value?: string | null): string {
   if (!value) return m.harness_codex_nunca();
@@ -381,7 +382,7 @@ export default function Harnesses() {
     const s = server;
     Alert.alert(
       m.harness_inst_conf_titulo({ nome: cli.nome }),
-      `${m.harness_inst_conf_corpo()}\n\n${command}\n\n${m.harness_inst_conf_depois()}`,
+      `${m.harness_inst_conf_corpo()}\n\n${command}\n\n${installText('harness_inst_conf_depois', cli.id)}`,
       [
         { text: m.comum_cancelar(), style: 'cancel' },
         { text: m.harness_inst_botao(), onPress: () => {
@@ -796,7 +797,7 @@ export default function Harnesses() {
     const passo = install.passo ?? 0, total = install.total ?? 0;
     const [headline, color] = running
       ? [m.harness_inst_andamento({ passo, total, etapa: step }), c.muted]
-      : install.ok === true ? [m.harness_inst_pronto(), theme.tokens.status.success] : [m.harness_inst_falhou({ etapa: step }), danger];
+      : install.ok === true ? [installText('harness_inst_pronto', cli), theme.tokens.status.success] : [m.harness_inst_falhou({ etapa: step }), danger];
     const log = install.log ?? [];
     return (
       <View style={[styles.indent, styles.gap8]}>

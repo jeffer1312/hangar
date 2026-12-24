@@ -69,9 +69,9 @@ pub async fn usable(launch: &Launch) -> Result<PathBuf, Failure> {
     }
 }
 
-fn dotted(version: [u64; 3]) -> String { version.map(|part| part.to_string()).join(".") }
+pub fn dotted(version: [u64; 3]) -> String { version.map(|part| part.to_string()).join(".") }
 
-fn parse_version(text: &str) -> Option<[u64; 3]> {
+pub fn parse_version(text: &str) -> Option<[u64; 3]> {
     text.split_whitespace().find_map(|word| {
         let mut parts = word.trim_start_matches('v').split(['.', '-', '+']).map(|part| part.parse().ok());
         Some([parts.next()??, parts.next()??, parts.next()??])

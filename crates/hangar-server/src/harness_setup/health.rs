@@ -692,6 +692,19 @@ pub fn agy_version(text: &str) -> Value {
         item("versao", Some(false), "agy_versao_antiga", None, false, &params)
     }
 }
+/// Com versão antiga, ou sem versão nenhuma, a sessão não abre: o card aponta em vez de dizer "pronto".
+pub fn opencode_version(text: &str) -> Value {
+    use hangar_opencode::service::{MIN_VERSION, dotted, parse_version};
+    let Some(found) = parse_version(text) else {
+        return item("versao", Some(false), "opencode_versao_ilegivel", None, false, &[]);
+    };
+    let params = [("versao", dotted(found)), ("minimo", dotted(MIN_VERSION))];
+    if found >= MIN_VERSION {
+        item("versao", Some(true), "agy_versao_ok", None, false, &params)
+    } else {
+        item("versao", Some(false), "opencode_versao_antiga", None, false, &params)
+    }
+}
 pub fn agy_accounts(home: &Path) -> Value {
     let accounts = hangar_antigravity::paths::known_accounts(home);
     let names: Vec<String> = accounts
@@ -778,6 +791,18 @@ mod tests {
         assert_eq!((value["ok"].clone(), value["codigo"].clone()), (json!(false), json!("agy_versao_antiga")));
         assert_eq!(value["conserto"], Value::Null);
         assert_eq!(agy_version("sem versão")["codigo"], "config_ilegivel");
+    }
+
+    #[test]
+    fn opencode_version_refuses_the_first_line_and_a_mute_program() {
+        let value = opencode_version("opencode v2.6.7");
+        assert_eq!((value["ok"].clone(), value["codigo"].clone()), (json!(true), json!("agy_versao_ok")));
+        assert_eq!(value["params"]["versao"], "2.6.7");
+        let value = opencode_version("1.19.6");
+        assert_eq!((value["ok"].clone(), value["codigo"].clone()), (json!(false), json!("opencode_versao_antiga")));
+        assert_eq!(value["params"]["versao"], "1.19.6");
+        let value = opencode_version("");
+        assert_eq!((value["ok"].clone(), value["codigo"].clone()), (json!(false), json!("opencode_versao_ilegivel")));
     }
 
     #[test]

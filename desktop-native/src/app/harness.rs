@@ -320,6 +320,10 @@ fn web_with(key: &str, params: &[(&str, String)]) -> String {
     crate::i18n::tr_web(key, &params).unwrap_or_else(|| key.to_owned())
 }
 
+fn install_text(key: &str, cli: &str) -> String {
+    crate::i18n::tr_web(&format!("{key}_{cli}"), &HashMap::new()).unwrap_or_else(|| web(key))
+}
+
 /// Etapa que o app não conhece aparece pela chave crua, como no web.
 fn install_step(key: Option<&str>) -> String {
     let key = key.unwrap_or_default();
@@ -608,7 +612,7 @@ impl Hangar {
     fn confirm_install(&mut self, cli: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(command) = self.harness.install.as_ref().and_then(|i| i.comandos.get(&cli).cloned()) else { return };
         let this = cx.entity().downgrade();
-        let body = format!("{}\n\n{command}\n\n{}", web("harness_inst_conf_corpo"), web("harness_inst_conf_depois"));
+        let body = format!("{}\n\n{command}\n\n{}", web("harness_inst_conf_corpo"), install_text("harness_inst_conf_depois", &cli));
         chrome::confirm_alert(window, cx, web_with("harness_inst_conf_titulo", &[("nome", name)]), body, web("harness_inst_botao"),
             ButtonVariant::Primary, move |_, cx| { let _ = this.update(cx, |this, cx| this.start_install(cli.clone(), cx)); true });
     }
@@ -1159,7 +1163,7 @@ impl Hangar {
             (web_with("harness_inst_andamento", &[("passo", install.passo.to_string()), ("total", install.total.to_string()), ("etapa", step)]),
                 theme::muted())
         } else if install.ok == Some(true) {
-            (web("harness_inst_pronto"), theme::success())
+            (install_text("harness_inst_pronto", cli), theme::success())
         } else {
             (web_with("harness_inst_falhou", &[("etapa", step)]), theme::danger())
         };

@@ -119,6 +119,20 @@ describe('HarnessSettings — instalar um CLI que falta', () => {
     unmount(t.comp);
   });
 
+  it('OpenCode avisa que converte as conversas da versão 1, e termina sem falar do wrapper que não tem', async () => {
+    const opencode = { ...CARD_AUSENTE, id: 'opencode', nome: 'OpenCode' };
+    const t = await montar([opencode], estado({ comandos: { opencode: 'npm install -g @opencode/cli' } }));
+    t.el.querySelector<HTMLButtonElement>('.hs-btn')!.click();
+    await tick();
+    expect(document.querySelector('.confirm-card')!.textContent).toContain(m.harness_inst_conf_depois_opencode());
+    await unmount(t.comp);
+    montados = montados.filter((comp) => comp !== t.comp);
+
+    const u = await montar([{ ...opencode, instalado: true }], estado({ fase: 'pronto', ok: true, harness: 'opencode', etapa: 'ajustes' }));
+    expect(u.el.textContent).toContain(m.harness_inst_pronto_opencode());
+    expect(u.el.textContent).not.toContain(m.harness_inst_pronto());
+  });
+
   it('cancelar fecha sem instalar nada', async () => {
     const t = await montar([CARD_AUSENTE], estado());
     t.el.querySelector<HTMLButtonElement>('.hs-btn')!.click();

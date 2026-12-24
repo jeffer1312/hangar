@@ -207,7 +207,7 @@ base64.workspace = true
 # roteador público por dentro.
 rmcp = { version = "=3.5.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 tower-service = "=0.3.3"
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
 rayon.workspace = true
 reqwest = { workspace = true, features = ["rustls", "multipart"] }
 # Painel de terminal real (`term/`): PTY no Unix, ConPTY no Windows.
