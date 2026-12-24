@@ -13,6 +13,7 @@ const SHOW_DELAY: Duration = Duration::from_millis(800);
 const HIDE_DELAY: Duration = Duration::from_millis(500);
 const POLL_EVERY: Duration = Duration::from_secs(2);
 const EVENTS: usize = 80;
+/// Menor que o `overdraw` da lista: acima dele, linha ainda sem altura contaria como topo.
 const OLDER_NEAR: f32 = 240.;
 const WIDTH: f32 = 1200.;
 const HEIGHT: f32 = 640.;
@@ -51,6 +52,7 @@ conversation_slot! {
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
     capsule_scrolls: HashMap<String, capsule_look::CapsuleScroll>,
+    group_anchors: HashMap<String, String>,
     orq_days: HashSet<String>,
     table_column: HashMap<String, usize>,
     tables: HashMap<String, (String, std::rc::Rc<[crate::tables::Table]>)>,
@@ -113,7 +115,7 @@ impl ConversationSlot {
             history_installed: false, replace_on_history: false, replace_retry: 0, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
             list_state: ListState::new(0, ListAlignment::Bottom, px(300.)), rail_hover: None, rail_rows: Vec::new(), follow: Default::default(),
             row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(),
-            expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
+            expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
             rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(),
             visible_preview: Preview::default(), pages: page_card::Pages::new(window.window_handle()), turn_seen: None,
             arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false,
@@ -193,8 +195,6 @@ pub(super) struct TabPreview {
     _events: Option<tokio::task::JoinHandle<()>>,
 }
 
-/// Há pouco acima da tela: a pessoa subiu até o começo do que foi carregado, ou ele nem enche a janela. Menor que a folga
-/// que a lista mede acima da tela (`overdraw`), senão linha ainda sem altura contaria como topo.
 fn near_top(list: &ListState) -> bool { -f32::from(list.scroll_px_offset_for_scrollbar().y) < OLDER_NEAR }
 
 /// A primeira das linhas `held` que continua em `now`, com o lugar dela nas duas. O grupo do topo troca de id quando a
@@ -227,6 +227,11 @@ impl Hangar {
     pub(super) fn beside_target(&self) -> Option<&Target> { self.tab_preview.as_ref().filter(|p| p.place == PreviewPlace::Side).map(|p| &p.target) }
 
     pub(super) fn subagent_beside(&self) -> bool { self.beside_target().is_some() }
+
+    /// A conversa no lugar da principal é a da prévia, e não a da busca.
+    pub(super) fn preview_in_place(&self) -> bool {
+        self.in_tab_preview && self.tab_preview.as_ref().is_some_and(|p| p.slot.is_none())
+    }
 
     /// A conversa no lugar da principal é a do painel. A prévia da busca também liga `in_tab_preview`, até com o painel
     /// aberto: só o pacote fora do `slot` diz qual das duas é.
@@ -301,7 +306,6 @@ impl Hangar {
         }
         if self.chat.preview.text.is_empty() {self.visible_preview=Preview::default();}
         self.sync_tab_preview_rows(cx);
-        self.follow_keep_end();
     }
 
     fn watch_preview_scroll(list: &ListState, cx: &mut Context<Self>) {
@@ -638,6 +642,7 @@ impl Hangar {
         self.chat.settle_pending_pages();
         let stable = self.chat.take_unsynced();
         let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true));
+        reconcile_group_keys(&self.conversation.items, &self.chat.events, &mut self.expanded, &mut self.capsule_filters, &mut self.group_anchors);
         self.sync_row_ids(Some(delta), cx);
         self.sync_transcript_question();
     }
@@ -730,7 +735,6 @@ impl Hangar {
                     (this.loading, this.history_installed) = (false, true);
                     for (update, _) in std::mem::take(&mut this.pending_chat) {this.apply_preview_update(update,window,cx);}
                     this.sync_tab_preview_rows(cx);
-                    this.follow_keep_end();
                     // A linha do topo que continua já fica no lugar pela troca de linhas; a que saiu dá lugar à seguinte.
                     if let Some((1.., item_ix)) = held.and_then(|rows| held_row(&rows, &this.row_ids)) {
                         this.list_state.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
@@ -782,10 +786,13 @@ impl Hangar {
 
     /// A página anterior. O pedido dobra: um turno inteiro de ferramentas vira uma linha só, e páginas fixas pediriam
     /// dezenas de leituras até a conversa encher a tela.
-    fn fetch_older_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(preview) = self.tab_preview.as_mut().filter(|p| !p.busy && !p.blocked && p.error.is_none()
-            && p.slot.as_ref().is_some_and(|slot| slot.has_older)) else { return; };
-        (preview.limit, preview.etag) = (preview.limit * 2, None);
+    pub(super) fn fetch_older_preview(&mut self, cx: &mut Context<Self>) {
+        let in_place = self.preview_in_place().then_some((self.has_older, self.history_limit));
+        let Some(preview) = self.tab_preview.as_mut().filter(|p| !p.busy && !p.blocked && p.error.is_none()) else { return; };
+        let Some((true, loaded)) = in_place.or_else(|| preview.slot.as_ref().map(|slot| (slot.has_older, slot.history_limit))) else { return; };
+        // A página que falhou é pedida de novo do mesmo tamanho.
+        if loaded >= preview.limit { preview.limit *= 2; }
+        preview.etag = None;
         self.fetch_tab_preview(cx);
     }
 

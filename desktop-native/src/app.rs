@@ -3048,6 +3048,8 @@ impl Hangar {
     pub(crate) fn load_older(&mut self, cx: &mut Context<Self>) {
         // Zero é o histórico inteiro, já carregado pela busca; substituição pendente primeiro instala o histórico novo.
         if self.history_limit == 0 || self.replace_on_history { return; }
+        // O pedido em voo, o ETag e a reserva abaixo são da principal, mesmo com a prévia no lugar dela.
+        if self.in_tab_preview { return self.fetch_older_preview(cx); }
         // Ação explícita substitui eventual revalidação ou pedido em voo/retido do limite antigo (como `load_all`).
         if let Some(task) = self.history_task.take() { task.abort(); }
         self.held_history = None;
