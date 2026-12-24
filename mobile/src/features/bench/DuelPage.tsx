@@ -16,7 +16,7 @@ export type DuelPageLoad = { html: string } | { error: string } | null;
 
 const PC_WIDTH = 1280;
 const PHONE_WIDTH = 390;
-const FRAME_HEIGHT = 470;
+const FRAME_HEIGHT = 430;
 
 // Só o documento inicial, e o índice dentro dele (`#precos`), que no iOS também passa pelo filtro.
 const stays = ({ url }: { url: string }) => /^about:(blank(#|$)|srcdoc)/.test(url);
@@ -104,7 +104,7 @@ export function DuelThumb({ server, runId, page, label, onUnsupported }: {
     style={[styles.center, styles.thumb, { borderColor: c.borderStrong, backgroundColor: c.inset }]}>
     <Text style={[styles.note, { color: c.muted }]}>{m.bench_mobile_duel_image_failed()}</Text>
   </Pressable>;
-  return <View style={[styles.thumb, { borderColor: c.borderStrong }]} accessible accessibilityRole="image" accessibilityLabel={label}>
+  return <View style={[styles.thumb, { borderColor: c.borderStrong, backgroundColor: c.inset }]} accessible accessibilityRole="image" accessibilityLabel={label}>
     <Image key={attempt} source={benchDuelShot(server, runId, page)} style={styles.image} contentFit="cover"
       transition={150} onLoad={() => setLoaded(true)} onError={() => void failed()} />
     {loaded ? null : <View style={[StyleSheet.absoluteFill, styles.center]} accessibilityRole="progressbar" accessibilityLabel={m.comum_carregando()}>
@@ -123,5 +123,5 @@ const styles = StyleSheet.create((theme) => ({
   // Proporção de uma janela de computador.
   thumb: { width: '100%', aspectRatio: 1.6, flex: 0, borderWidth: 1, borderRadius: theme.base.radius.md, overflow: 'hidden' },
   thumbLabel: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, textAlign: 'center' },
-  image: { width: '100%', height: '100%', backgroundColor: '#ffffff' },
+  image: { width: '100%', height: '100%' },
 }));
