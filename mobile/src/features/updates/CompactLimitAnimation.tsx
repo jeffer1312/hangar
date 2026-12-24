@@ -26,7 +26,7 @@ export function CompactLimitAnimation({ width }: { width: number }) {
   const reduced = useReducedMotion();
   const t = useScriptStep(STEPS, CYCLE, STILL, reduced);
   const limit = LIMITS.findLast(([at]) => t >= at)?.[1] ?? null;
-  return <View style={[styles.stage, { width }]} pointerEvents="none">
+  return <View style={[styles.stage, { width }]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     <NoticeLine text={compactedText(COMPACTED, CONTEXT_K * 1000)} />
     <View style={styles.body}>
       {limit !== null ? <Animated.View entering={reduced ? undefined : FadeIn.duration(220)} exiting={reduced ? undefined : FadeOut.duration(160)} style={styles.card}>

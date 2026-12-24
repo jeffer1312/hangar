@@ -127,6 +127,7 @@ export function CompactLimitEditor({ serverId, contextK, onPick }: {
         if (mine !== turn.current) return;
         setSaved({ status: 'ready', limit: now });
         setPicked(undefined);
+        onPick?.(undefined);
         setDone(true);
       })
       .catch((e: unknown) => {

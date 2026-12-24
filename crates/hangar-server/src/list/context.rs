@@ -247,13 +247,26 @@ struct Entry {
 pub struct SourceVersion {
     transcript: Option<super::facts_files::FileKey>,
     measurement: Option<super::facts_files::FileKey>,
+    /// O settings.json da conta: o limite do autocompact mora nele, e gravado não espera o prazo da leitura.
+    settings: Option<(PathBuf, Option<super::facts_files::FileKey>)>,
+}
+
+fn file_version(path: &Path) -> Option<super::facts_files::FileKey> {
+    std::fs::metadata(path).ok().and_then(|m| super::facts_files::file_key(&m))
+}
+
+impl SourceVersion {
+    pub fn with_settings(self, account_dir: &Path) -> Self {
+        let path = account_dir.join("settings.json");
+        let version = file_version(&path);
+        Self { settings: Some((path, version)), ..self }
+    }
 }
 
 /// Capture antes de ler: uma escrita durante a leitura precisa invalidar o resultado guardado.
 pub fn source_version(jsonl: &str) -> SourceVersion {
     let path = Path::new(jsonl);
-    let key = |p: &Path| std::fs::metadata(p).ok().and_then(|m| super::facts_files::file_key(&m));
-    SourceVersion { transcript: key(path), measurement: key(&path.with_extension("context.json")) }
+    SourceVersion { transcript: file_version(path), measurement: file_version(&path.with_extension("context.json")), settings: None }
 }
 
 /// Em duas pontas para o chamador ler os transcripts vencidos em paralelo, fora do lock, como o
@@ -337,7 +350,8 @@ impl ContextCache {
             let files = source_version(jsonl);
             // A primeira resposta e a janela medida chegam sem esperar; uso já conhecido mantém
             // a cadência de leitura do transcript.
-            e.files.measurement == files.measurement && (e.ctx.is_some() || e.files.transcript == files.transcript)
+            e.files.settings.as_ref().is_none_or(|(path, version)| file_version(path) == *version)
+                && e.files.measurement == files.measurement && (e.ctx.is_some() || e.files.transcript == files.transcript)
         })
     }
 
@@ -527,6 +541,20 @@ mod tests {
         assert_eq!(cache.scan("s", path, &source_version(path)), marked, "arquivo igual não é relido");
         std::fs::write(&jsonl, r#"{"type": "assistant", "message": {"usage": {"input_tokens": 110}}}"#).unwrap();
         assert_eq!(cache.scan("s", path, &source_version(path)), Some(Some((110, None))));
+    }
+
+    #[test]
+    fn a_new_account_limit_does_not_wait_for_the_reading_to_expire() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jsonl = tmp.path().join("s.jsonl");
+        std::fs::write(&jsonl, "{}").unwrap();
+        std::fs::write(tmp.path().join("settings.json"), "{}").unwrap();
+        let path = jsonl.to_str().unwrap();
+        let mut cache = ContextCache::default();
+        cache.store("s", path, 0.0, (Some(ContextUse::default()), None), source_version(path).with_settings(tmp.path()));
+        assert!(!cache.stale("s", path, 1.0));
+        std::fs::write(tmp.path().join("settings.json"), r#"{"autoCompactWindow":600000}"#).unwrap();
+        assert!(cache.stale("s", path, 1.0));
     }
 
     #[test]
