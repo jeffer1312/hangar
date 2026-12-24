@@ -144,8 +144,21 @@ fn adjusted(row: &UsageRow, pricing: &Pricing, base: &Rate) -> Rate {
     if row.fast { pricing.rate_fast(&rate, &row.model) } else { rate }
 }
 
+/// A tarifa que valeu na linha. Com o valor informado pelo agente, a da tabela só reparte esse valor entre os tipos de token.
+fn charged_rate(row: &UsageRow, pricing: &Pricing) -> Option<Rate> {
+    let listed = pricing.rate_for(&row.model).map(|base| adjusted(row, pricing, &base));
+    let Some(total) = row.reported_usd else { return listed };
+    let priced = |rate: &Rate| pricing::custo(rate, row.input, row.output, row.cache_write, row.cache_read).iter().sum::<f64>();
+    // Sem preço na tabela: a proporção mais comum entre os provedores. O total é o informado; só a divisão é estimada.
+    let rate = listed.filter(|rate| priced(rate) > 0.0).unwrap_or_else(|| Rate { input: 1.0, output: 5.0, cache_read: 0.1, cache_write: 1.25,
+        provider: row.provider.clone(), origin: row.source.clone(), cache_estimado: false });
+    let table = priced(&rate);
+    let factor = if table > 0.0 { total / table } else { 0.0 };
+    Some(pricing::scaled_rate(&rate, factor, factor))
+}
+
 pub fn row_cost(row: &UsageRow, pricing: &Pricing) -> Option<[f64; 4]> {
-    let rate = adjusted(row, pricing, &pricing.rate_for(&row.model)?);
+    let rate = charged_rate(row, pricing)?;
     let mut cost = pricing::custo(&rate, row.input, row.output, row.cache_write, row.cache_read);
     if rate.provider == "anthropic" && rate.origin != "override" {
         cost[2] += row.cache_write_1h as f64 / 1e6 * (rate.input * 2.0 - rate.cache_write);
@@ -348,11 +361,10 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
             kinds[i].tokens += count;
             if let Some(cost) = cost { kinds[i].cost += cost[i]; }
         }
-        let Some(rate) = pricing.rate_for(&row.model) else {
+        let Some(effective) = charged_rate(row, pricing) else {
             if !pricing::IGNORADOS.contains(&canonical.as_str()) { missing_rates.insert(canonical); }
             continue;
         };
-        let effective = adjusted(row, pricing, &rate);
         let full = (row.input + row.cache_write + row.cache_read) as f64 / 1e6 * effective.input
             + row.output as f64 / 1e6 * effective.output;
         full_cost += full;
@@ -368,7 +380,10 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
             charged_equivalent += weight;
             combo.charged_equivalent += weight;
         }
-        rates.entry(canonical.clone()).or_insert_with(|| RateInfo {
+        if rates.contains_key(&canonical) { continue; }
+        // Fora da tabela, só a tarifa zero é conhecida: a que saiu do valor informado é uma média, não um preço.
+        let Some(rate) = pricing.rate_for(&row.model).or_else(|| (row.reported_usd == Some(0.0)).then_some(effective)) else { continue };
+        rates.insert(canonical.clone(), RateInfo {
             model: canonical, provider: rate.provider, input: rate.input, output: rate.output,
             cache_read: rate.cache_read, cache_write: rate.cache_write,
             origin: rate.origin, cache_estimado: rate.cache_estimado,
@@ -436,7 +451,7 @@ pub fn build_summary(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricin
     let mut missing_rates = IndexSet::new();
     for (row, cost) in rows.iter().zip(&costs) {
         total.add(row, *cost, pricing);
-        if pricing.rate_for(&row.model).is_none() {
+        if charged_rate(row, pricing).is_none() {
             let canonical = pricing.canonizar(&row.model);
             if !pricing::IGNORADOS.contains(&canonical.as_str()) { missing_rates.insert(canonical); }
         }

@@ -13,13 +13,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, atomic::{AtomicU64, AtomicUsize, Ordering}, mpsc};
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 pub const FILE_NAME: &str = "custos-rust.sqlite3";
 const TAIL_BYTES: u64 = 64;
 const BATCH_TIME: Duration = Duration::from_secs(1);
 const READ_WINDOW: usize = 64;
 const BATCH_ROWS: usize = 2048;
-const COST_FIELDS: &str = "ts, source, provider, model, project, session_id, input, output, cache_write, cache_read, subagente, account_id, codex_long_context, cache_write_1h, fast, regravado, regravado_1h";
+const COST_FIELDS: &str = "ts, source, provider, model, project, session_id, input, output, cache_write, cache_read, subagente, account_id, codex_long_context, cache_write_1h, fast, regravado, regravado_1h, reported_usd";
 macro_rules! usage_contract_fields { () => { "dia, cwd, model, tipo, nome, plugin, detalhe, origem, chamadas, ctx_chars, tokens_est, input, output, cache_write, cache_read, cache_write_1h, fast, ocupados, respostas, ocupados_eq, fonte, subagente, session_id" } }
 const USAGE_FIELDS: &str = concat!(usage_contract_fields!(), ", minuto");
 // O contrato com o leitor Python não tem o minuto.
@@ -32,7 +32,7 @@ CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, scope TEXT
 CREATE INDEX files_scope ON files(scope);
 CREATE TABLE custo(file_id INTEGER NOT NULL, dia TEXT, ts, source, provider, model, project, session_id,
     input, output, cache_write, cache_read, subagente, account_id, codex_long_context, cache_write_1h, fast,
-    regravado, regravado_1h);
+    regravado, regravado_1h, reported_usd);
 CREATE INDEX custo_file ON custo(file_id);
 CREATE TABLE uso(file_id INTEGER NOT NULL, dia, cwd, model, tipo, nome, plugin, detalhe, origem, chamadas,
     ctx_chars, tokens_est, input, output, cache_write, cache_read, cache_write_1h, fast, ocupados, respostas,
@@ -538,7 +538,7 @@ impl Index {
                 session_id: r.get(5)?, input: r.get(6)?, output: r.get(7)?, cache_write: r.get(8)?,
                 cache_read: r.get(9)?, subagente: r.get(10)?, account_id: r.get(11)?,
                 codex_long_context: r.get(12)?, cache_write_1h: r.get(13)?, fast: r.get(14)?,
-                regravado: r.get(15)?, regravado_1h: r.get(16)?,
+                regravado: r.get(15)?, regravado_1h: r.get(16)?, reported_usd: r.get(17)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -845,11 +845,11 @@ fn write_file(conn: &Connection, job: &ReadJob, scope: &str, version: &str, read
     )?;
     conn.execute("DELETE FROM custo WHERE file_id=?", [id])?;
     conn.execute("DELETE FROM uso WHERE file_id=?", [id])?;
-    let mut stmt = conn.prepare("INSERT INTO custo VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+    let mut stmt = conn.prepare("INSERT INTO custo VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
     for row in read.output.costs {
         stmt.execute(params![id, row.ts.day(), row.ts.iso(), row.source, row.provider, row.model, row.project,
             row.session_id, row.input, row.output, row.cache_write, row.cache_read, row.subagente,
-            row.account_id, row.codex_long_context, row.cache_write_1h, row.fast, row.regravado, row.regravado_1h])?;
+            row.account_id, row.codex_long_context, row.cache_write_1h, row.fast, row.regravado, row.regravado_1h, row.reported_usd])?;
     }
     write_usage(conn, id, read.output.usage)?;
     if let Some(rows) = read.area_rows {

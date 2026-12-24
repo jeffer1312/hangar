@@ -51,7 +51,7 @@ fn scopes(base: &Path) -> Scopes {
         codex: vec![CodexScope { home: base.join("codex"), account: format!("codex:{}", base.join("codex").display()), label: "Codex · default".into() }],
         pi: vec![PiScope { root: base.join("pi"), source: "pi".into() }],
         kimi: Some(KimiScope { root: base.join("kimi/sessions"), index: base.join("kimi/session_index.jsonl") }),
-        repo: base.to_path_buf(), antigravity: vec![],
+        repo: base.to_path_buf(), antigravity: vec![], opencode: None,
     }
 }
 fn collector(base: &Path, source: Arc<dyn ScopeSource>) -> Arc<Collector> {
@@ -138,7 +138,7 @@ fn usage_direct_append_preserves_scope_order_accounts_and_every_row_field() {
         std::fs::write(scope.home.join("sessions/rollout-fixture.jsonl"), "{}\n").unwrap();
     }
     let source = Fixed::new(Ok(Scopes { claude: claude.clone(), codex: codex.clone(),
-        pi: vec![], kimi: None, repo: base.clone(), antigravity: vec![] }));
+        pi: vec![], kimi: None, repo: base.clone(), antigravity: vec![], opencode: None }));
     let c = collector(&base, source);
     c.prepare(false).unwrap();
     wait_ready(&c);
@@ -657,7 +657,7 @@ fn antigravity_rows_take_the_project_from_the_history_and_the_account_as_provide
     let history = data.join("history.jsonl");
     std::fs::write(&history, format!("{}\n", serde_json::json!({"conversationId": sid, "workspace": "/tmp/agy-prova"}))).unwrap();
     let scope = AntigravityScope { root: data.join("brain"), history, account: "antigravity:/g".into(), label: "Antigravity · Google (padrão)".into() };
-    let source = Fixed::new(Ok(Scopes { claude: vec![], codex: vec![], pi: vec![], kimi: None, repo: base.clone(), antigravity: vec![scope] }));
+    let source = Fixed::new(Ok(Scopes { claude: vec![], codex: vec![], pi: vec![], kimi: None, repo: base.clone(), antigravity: vec![scope], opencode: None }));
     let c = collector(&base, source);
     c.prepare(false).unwrap();
     wait_ready(&c);
@@ -668,4 +668,27 @@ fn antigravity_rows_take_the_project_from_the_history_and_the_account_as_provide
     assert_eq!((row.project.as_str(), row.session_id.as_str(), row.account_id.as_deref()), ("/tmp/agy-prova", sid, Some("antigravity:/g")));
     assert_eq!((row.input, row.output), (10, 3));
     assert_eq!(c.label("antigravity:/g").as_deref(), Some("Antigravity · Google (padrão)"));
+}
+
+#[test]
+fn opencode_mirrors_and_their_subagents_keep_the_reported_amount_through_the_index() {
+    let d = tempfile::tempdir().unwrap();
+    let base = d.path().join("base");
+    let root = base.join("espelhos");
+    let line = |id: &str, cost: f64| format!("{}\n", serde_json::json!({"type":"assistant","uuid":format!("{id}:end"),"timestamp":"2026-12-24T12:00:00Z",
+        "cwd":"/repo/o","message":{"model":"openrouter/x","cost":cost,"usage":{"input_tokens":10,"output_tokens":3}}}));
+    let child = root.join("ses_a/subagents/agent-ses_c.jsonl");
+    std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+    std::fs::write(root.join("ses_a.jsonl"), line("msg_a", 0.25)).unwrap();
+    std::fs::write(&child, line("msg_b", 0.5)).unwrap();
+    std::fs::write(child.with_extension("meta.json"), "{}").unwrap();
+    let source = Fixed::new(Ok(Scopes { claude: vec![], codex: vec![], pi: vec![], kimi: None, repo: base.clone(), antigravity: vec![], opencode: Some(root) }));
+    let c = collector(&base, source);
+    c.prepare(false).unwrap();
+    wait_ready(&c);
+    let mut rows = c.read_costs(None).unwrap();
+    rows.sort_by_key(|row| row.subagente);
+    assert_eq!(rows.iter().map(|row| (row.session_id.as_str(), row.subagente, row.reported_usd)).collect::<Vec<_>>(),
+        [("ses_a", false, Some(0.25)), ("ses_a/subagents/agent-ses_c", true, Some(0.5))]);
+    assert!(rows.iter().all(|row| row.source == "opencode" && row.project == "/repo/o"));
 }

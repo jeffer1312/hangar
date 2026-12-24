@@ -27,7 +27,7 @@ impl Fold for Sum {
             source: "t".into(), provider: "".into(), model: "m".into(), project: "".into(),
             session_id: "s".into(), input: self.n, output: self.lines, cache_write: 0,
             cache_read: 0, subagente: false, account_id: None, codex_long_context: false,
-            cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0,
+            cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0, reported_usd: None,
         };
         // Fechar pode consumir o acumulador: esse valor não deve entrar na retomada.
         self.n = -999;

@@ -118,7 +118,7 @@ impl Fold for ClaudeFold {
             input: py_int(usage.get("input_tokens")), output: py_int(usage.get("output_tokens")), cache_write: write,
             cache_read: py_int(usage.get("cache_read_input_tokens")), cache_write_1h: hour.max(0).min(write.max(0)),
             subagente: self.subagent, account_id: None, codex_long_context: false, fast: text(usage, "speed") == Some("fast"),
-            regravado: 0, regravado_1h: 0,
+            regravado: 0, regravado_1h: 0, reported_usd: None,
         });
     }
 

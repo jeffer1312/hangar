@@ -1,4 +1,4 @@
-//! Leitores retomáveis de custo do Pi, omp, Kimi e Antigravity.
+//! Leitores retomáveis de custo do Pi, omp, Kimi, Antigravity e OpenCode.
 
 use crate::index::Fold;
 use crate::pricing::canonizar_provedor;
@@ -13,6 +13,7 @@ use std::path::Path;
 pub const PI_VERSION: &str = "pi:1";
 pub const KIMI_VERSION: &str = "kimi:1";
 pub const AGY_VERSION: &str = "antigravity:1";
+pub const OPENCODE_VERSION: &str = "opencode:1";
 /// Sufixos de esforço que o `agy` põe no id do modelo (`gemini-4-neon-high`); a tarifa é a do modelo base.
 const AGY_EFFORTS: [&str; 4] = ["-low", "-medium", "-high", "-xhigh"];
 
@@ -221,6 +222,72 @@ pub fn agy_base_model(model: &str) -> String {
     AGY_EFFORTS.iter().find_map(|suffix| model.strip_suffix(*suffix)).filter(|base| !base.is_empty()).unwrap_or(model).to_owned()
 }
 
+/// O espelho que o Hangar grava de cada conversa do OpenCode. Uma linha por dia e modelo, com as respostas de valor
+/// informado à parte das que saem da tabela de tarifas.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OpenCodeFold {
+    session_id: String,
+    subagent: bool,
+    rows: Vec<UsageRow>,
+}
+
+impl Fold for OpenCodeFold {
+    fn line(&mut self, raw: &[u8]) {
+        if !raw.windows(b"\"usage\"".len()).any(|part| part == b"\"usage\"") { return; }
+        let Some(record) = parse_obj(raw) else { return };
+        let Some(message) = record.get("message").and_then(Value::as_object) else { return };
+        let Some(usage) = message.get("usage").and_then(Value::as_object) else { return };
+        let text = |key: &str| record.get(key).and_then(Value::as_str).unwrap_or("");
+        if copied(text("uuid")) { return; }
+        let Some(ts) = LocalTs::from_iso(text("timestamp")) else { return };
+        let full = message.get("model").and_then(Value::as_str).unwrap_or("");
+        let (provider, model) = full.split_once('/').unwrap_or(("", full));
+        let provider = canonizar_provedor(provider);
+        // Zero também é login por assinatura e modelo sem preço no catálogo dele; só no provedor próprio é de graça.
+        let reported = message.get("cost").and_then(Value::as_f64).filter(|cost| *cost > 0.0 || provider == "opencode");
+        let tokens = Tokens {
+            input: py_int(usage.get("input_tokens")),
+            // O OpenCode separa o raciocínio da saída e cobra os dois pela mesma tarifa.
+            output: py_int(usage.get("output_tokens")) + py_int(usage.get("output_tokens_details").and_then(|details| details.get("thinking_tokens"))),
+            cache_read: py_int(usage.get("cache_read_input_tokens")),
+            cache_write: py_int(usage.get("cache_creation_input_tokens")),
+        };
+        if [tokens.input, tokens.output, tokens.cache_read, tokens.cache_write].iter().all(|count| *count == 0) { return; }
+        let new = UsageRow { reported_usd: reported, ..row(ts, "opencode", nonempty(&provider, "?"), nonempty(model, "?"),
+            nonempty(text("cwd"), "desconhecido"), &self.session_id, &tokens, self.subagent) };
+        let day = ts.day();
+        let same = self.rows.iter_mut().find(|row| row.model == new.model && row.provider == new.provider && row.project == new.project
+            && row.reported_usd.is_some() == reported.is_some() && row.ts.day() == day);
+        let Some(row) = same else { return self.rows.push(new) };
+        row.input += new.input;
+        row.output += new.output;
+        row.cache_read += new.cache_read;
+        row.cache_write += new.cache_write;
+        row.reported_usd = row.reported_usd.zip(reported).map(|(before, cost)| before + cost);
+    }
+
+    fn close(&mut self) -> FoldOutput {
+        FoldOutput { costs: self.rows.clone(), usage: Vec::new(), areas: None }
+    }
+}
+
+/// Conversa duplicada no OpenCode leva cópia das respostas antigas, com o id terminado em `_<posição>`: quem as pagou foi a
+/// conversa de origem.
+fn copied(uuid: &str) -> bool {
+    let id = uuid.split(':').next().unwrap_or("");
+    id.strip_prefix("msg_").and_then(|id| id.rsplit_once('_')).is_some_and(|(_, seq)| !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `<conversa>.jsonl` e, dos subagentes, `<conversa>/subagents/agent-<filha>.jsonl`: o id relativo os junta na sessão.
+pub fn new_opencode_fold(root: &Path) -> impl Fn(&Path) -> OpenCodeFold + Sync {
+    let root = root.to_path_buf();
+    move |path| {
+        let relative = path.strip_prefix(&root).expect("espelho dentro da raiz").with_extension("");
+        let parts: Vec<_> = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+        OpenCodeFold { session_id: parts.join("/"), subagent: parts.iter().any(|part| part == "subagents"), rows: Vec::new() }
+    }
+}
+
 fn nonempty<'a>(value: &'a str, fallback: &'a str) -> &'a str {
     if value.is_empty() { fallback } else { value }
 }
@@ -231,5 +298,107 @@ fn row(ts: LocalTs, source: &str, provider: &str, model: &str, project: &str,
         project: project.to_owned(), session_id: session_id.to_owned(), input: tokens.input,
         output: tokens.output, cache_write: tokens.cache_write, cache_read: tokens.cache_read,
         subagente: subagent, account_id: None, codex_long_context: false, cache_write_1h: 0,
-        fast: false, regravado: 0, regravado_1h: 0 }
+        fast: false, regravado: 0, regravado_1h: 0, reported_usd: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pricing::Pricing;
+    use crate::report_costs::{build, build_summary, row_cost};
+    use serde_json::json;
+
+    fn answer(id: &str, at: &str, model: &str, cost: Option<f64>) -> Vec<u8> {
+        let mut message = json!({"id": id, "role": "assistant", "content": [], "model": model, "usage": {"input_tokens": 1000, "output_tokens": 30,
+            "cache_read_input_tokens": 7, "cache_creation_input_tokens": 8, "output_tokens_details": {"thinking_tokens": 4}}});
+        if let Some(cost) = cost { message["cost"] = json!(cost); }
+        serde_json::to_vec(&json!({"type": "assistant", "uuid": format!("{id}:end"), "timestamp": at, "cwd": "/repo", "message": message})).unwrap()
+    }
+
+    fn fold(path: &str, lines: &[Vec<u8>]) -> Vec<UsageRow> {
+        let mut fold = new_opencode_fold(Path::new("/m"))(Path::new(path));
+        for line in lines { fold.line(line); }
+        fold.close().costs
+    }
+
+    fn pricing() -> (tempfile::TempDir, Pricing) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("models.dev.json"), json!({"modelos": {
+            "listed": {"provider": "anthropic", "input": 2.0, "output": 8.0, "cache_read": 0.2, "cache_write": 2.5}}}).to_string()).unwrap();
+        let pricing = Pricing::load(dir.path());
+        (dir, pricing)
+    }
+
+    fn close(actual: f64, expected: f64) { assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}"); }
+
+    #[test]
+    fn opencode_adds_answers_by_day_and_keeps_reported_amounts_apart_from_estimates() {
+        let lines = [
+            answer("msg_a", "2026-12-24T12:00:00Z", "openrouter/vendor/x", Some(0.25)),
+            br#"{"type":"user","uuid":"msg_u","timestamp":"2026-12-24T12:00:01Z","message":{"role":"user","content":"\"usage\""}}"#.to_vec(),
+            answer("msg_b", "2026-12-24T12:01:00Z", "openrouter/vendor/x", Some(0.5)),
+            // Espelho antigo, sem o valor.
+            answer("msg_c", "2026-12-24T12:02:00Z", "openrouter/vendor/x", None),
+            answer("msg_d", "2026-12-25T12:00:00Z", "openrouter/vendor/x", Some(1.0)),
+        ];
+        let rows = fold("/m/ses_a.jsonl", &lines);
+        assert_eq!(rows.iter().map(|row| (row.input, row.output, row.reported_usd)).collect::<Vec<_>>(),
+            [(2000, 68, Some(0.75)), (1000, 34, None), (1000, 34, Some(1.0))], "o raciocínio entra na saída");
+        let row = &rows[0];
+        assert_eq!((row.source.as_str(), row.provider.as_str(), row.model.as_str(), row.project.as_str()), ("opencode", "openrouter", "vendor/x", "/repo"));
+        assert_eq!((row.cache_read, row.cache_write, row.session_id.as_str(), row.subagente), (14, 16, "ses_a", false));
+    }
+
+    #[test]
+    fn opencode_resumes_from_the_saved_state() {
+        let mut fold = new_opencode_fold(Path::new("/m"))(Path::new("/m/ses_a.jsonl"));
+        fold.line(&answer("msg_a", "2026-12-24T12:00:00Z", "openrouter/x", Some(0.25)));
+        let mut resumed: OpenCodeFold = serde_json::from_slice(&serde_json::to_vec(&fold).unwrap()).unwrap();
+        for fold in [&mut fold, &mut resumed] { fold.line(&answer("msg_b", "2026-12-24T12:01:00Z", "openrouter/x", Some(0.5))); }
+        assert_eq!(resumed.close().costs, fold.close().costs);
+        assert_eq!(resumed.close().costs[0].reported_usd, Some(0.75));
+    }
+
+    #[test]
+    fn opencode_zero_is_a_price_only_in_its_own_provider() {
+        let rows = fold("/m/ses_a.jsonl", &[answer("msg_a", "2026-12-24T12:00:00Z", "opencode/x", Some(0.0)),
+            answer("msg_b", "2026-12-24T12:00:01Z", "anthropic/listed", Some(0.0))]);
+        assert_eq!(rows.iter().map(|row| row.reported_usd).collect::<Vec<_>>(), [Some(0.0), None]);
+    }
+
+    #[test]
+    fn opencode_joins_the_subagent_to_the_session_and_skips_answers_copied_by_a_fork() {
+        let at = "2026-12-24T12:00:00Z";
+        let rows = fold("/m/ses_a/subagents/agent-ses_c.jsonl", &[answer("msg_0199Ab_12", at, "openrouter/x", Some(9.0)), answer("msg_0199Ab", at, "openrouter/x", Some(0.5))]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].session_id.as_str(), rows[0].subagente, rows[0].reported_usd), ("ses_a/subagents/agent-ses_c", true, Some(0.5)));
+    }
+
+    #[test]
+    fn a_reported_amount_replaces_the_table_and_a_model_outside_it_still_costs() {
+        let (_dir, pricing) = pricing();
+        let at = "2026-12-24T12:00:00Z";
+        let mut rows = fold("/m/ses_a.jsonl", &[answer("msg_a", at, "anthropic/listed", Some(0.5)), answer("msg_b", at, "openrouter/unlisted", Some(0.25)),
+            answer("msg_c", at, "opencode/gift", Some(0.0)), answer("msg_d", at, "openrouter/nobody", None)]);
+        rows.extend(fold("/m/ses_a/subagents/agent-ses_c.jsonl", &[answer("msg_e", at, "openrouter/unlisted", Some(0.125))]));
+        let parts = row_cost(&rows[0], &pricing).unwrap();
+        close(parts.iter().sum(), 0.5);
+        close(parts[0] / parts[1], (1000.0 * 2.0) / (34.0 * 8.0));
+        assert_eq!(row_cost(&rows[2], &pricing), Some([0.0; 4]));
+        assert_eq!(row_cost(&rows[3], &pricing), None);
+
+        let now = LocalTs::from_iso(at).unwrap();
+        let report = build(rows.clone(), "all", now, &pricing, &|_| None);
+        close(report.totals.cost, 0.875);
+        close(report.by_kind.iter().map(|kind| kind.cost).sum(), 0.875);
+        close(report.by_model.iter().find(|model| model.key == "unlisted").unwrap().cost, 0.375);
+        assert_eq!(report.sem_tarifa, ["nobody"]);
+        assert_eq!(report.rates.iter().map(|rate| (rate.model.as_str(), rate.input)).collect::<Vec<_>>(), [("gift", 0.0), ("listed", 2.0)]);
+        let opencode: Vec<_> = report.sessoes.iter().filter(|session| session.provider == "openrouter").collect();
+        assert_eq!((opencode.len(), opencode[0].session_id.as_str(), opencode[0].subagentes), (1, "ses_a", 1));
+        close(opencode[0].cost, 0.375);
+        let summary = build_summary(rows, "all", now, &pricing);
+        close(summary.totals.cost, 0.875);
+        assert_eq!(summary.sem_tarifa, ["nobody"]);
+    }
 }

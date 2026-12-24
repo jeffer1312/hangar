@@ -138,7 +138,7 @@ pub(super) fn chart(slot: usize) -> Hsla {
 
 pub(super) fn source_name(key: &str) -> String {
     match key { "claude" => web("custos_claude_code"), "codex" => "Codex".into(), "pi" => "Pi".into(), "omp" => "oh-my-pi".into(),
-        "kimi" => "Kimi".into(), "antigravity" => "Antigravity".into(), other => other.to_owned() }
+        "kimi" => "Kimi".into(), "antigravity" => "Antigravity".into(), "opencode" => "OpenCode".into(), other => other.to_owned() }
 }
 
 /// Cor por fonte, não por posição: um dia em que o Codex passasse o Claude não troca as duas cores.
@@ -1426,7 +1426,7 @@ impl Hangar {
                 n => web_with("uso_n_de_m", &[("n", n.to_string()), ("m", options.len().to_string())]),
             };
             let items: Vec<(String, String, String, bool)> = options.iter().map(|b| {
-                let hint = if dim == Dim::Model && !report.rates.iter().any(|r| r.model == b.key) {
+                let hint = if dim == Dim::Model && b.cost == 0. && !report.rates.iter().any(|r| r.model == b.key) {
                     web(if is_free(&b.key) { "custos_gratis" } else { "custos_sem_tarifa" })
                 } else if b.unknown() { "—".into() } else { money(b.cost, rate) };
                 (b.key.clone(), Self::name_of(report, dim, &b.key), hint, selected.contains(&b.key))
@@ -2158,7 +2158,8 @@ impl Hangar {
         if list.is_empty() { return body.child(empty_state(web("custos_sem_dados_no_periodo"))); }
         for b in &list {
             let dot = colors.get(&b.key).copied().unwrap_or_else(theme::muted);
-            let priced = d.rates.contains_key(&b.key);
+            // Modelo fora da tabela, com o valor que o próprio agente informou, tem custo e não tem tarifa.
+            let priced = b.cost > 0. || d.rates.contains_key(&b.key);
             let shown_rate = d.rates.get(&b.key).cloned().flatten();
             let partial = priced && report.sem_tarifa.contains(&b.key);
             let key = b.key.clone();
@@ -2330,9 +2331,9 @@ impl Hangar {
         let mut body = panel().gap(px(6.)).child(toggle);
         if !open { return body; }
         let equivalent = if d.filtering && (!d.has_combos || d.unknown || d.empty_cut) { "—".into() } else { tok(d.equivalent) };
-        let mut notes = vec![web("custos_metodo_codex"), web("custos_metodo_standard"),
+        let mut notes = vec![web("custos_metodo_codex"), web("custos_metodo_opencode"), web("custos_metodo_standard"),
             format!("{}: {}. {}", web("custos_equivalente_cobrado"), equivalent, web("custos_equivalente_metodo")),
-            format!("{} {}.", web("custos_fontes"), ["claude", "codex", "pi", "omp", "kimi", "antigravity"].map(source_name).join(" · ")),
+            format!("{} {}.", web("custos_fontes"), ["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"].map(source_name).join(" · ")),
             format!("{}{}", web("custos_tarifas"), web("custos_tarifas_models"))];
         if let Some(rate) = rate.filter(|_| appearance::get().currency == Currency::Brl) {
             notes.push(format!("{} {}", web("custos_cotacao"), web_with("custos_usd_brl", &[("taxa", dec(rate, 2))])));
