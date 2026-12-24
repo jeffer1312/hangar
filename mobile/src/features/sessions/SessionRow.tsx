@@ -1,9 +1,9 @@
-import { memo, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 'react-native';
-import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
+import { memo, useMemo } from 'react';
+import { Pressable, Text, View, type ViewStyle } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, isOrq, loopBadge, machineMoveLine, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
@@ -11,6 +11,7 @@ import { HeadlessSignal } from './HeadlessSignal';
 import { Icon, type IconName } from '../../ui/Icon';
 import { BotMark } from '../../ui/BotMark';
 import { StateDot } from '../../ui/StateDot';
+import { usePressScale } from '../../ui/pressScale';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { SessionPlate } from './SessionPlate';
 import { superficie } from '../../theme/superficie';
@@ -19,11 +20,10 @@ import { useWorktreeStatus } from '../worktrees/worktreeStatus';
 import { groupBadge } from '../pair/groupPairs';
 import { GroupGlyph } from '../pair/GroupGlyph';
 import { listOnlyProblem, problemLabel } from '../../chat/SessionProblem';
-import { useWorkReviewSummary } from '../workReview/summaries';
 import { WorkReviewChip } from '../workReview/WorkReviewChip';
-import { useVisualStore, visualKey } from '../visual/entries';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
+import { useSessionActions, type SessionMenuHandlers } from './sessionActions';
 import { useRowOptions } from '../../stores/rowOptions';
 import { useSessionSubagents } from '../../stores/openSubagents';
 import { AskFill } from '../../ui/AskFill';
@@ -43,47 +43,19 @@ const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
   muted: 'neutral',
 };
 
-// Ações de par externo da linha: a lista decide o que cada uma faz (confirmação, servidor, folha).
-export type PairAction =
-  | { kind: 'invite' }
-  | { kind: 'accept' }
-  | { kind: 'leave' }
-  | { kind: 'undo'; pair: PairExternal }
-  | { kind: 'release'; pair: PairExternal }
-  | { kind: 'group' };
-
-interface Props {
+interface Props extends SessionMenuHandlers {
   session: AggSession;
   mostrarServidor: boolean; // false quando a lista já está agrupada por servidor
   compact?: boolean;
   selected?: boolean;
   // recebem a sessão: a lista passa a mesma função a todas as linhas, e o memo segura o render
   onPress: (s: AggSession) => void;
-  onGit?: (s: AggSession) => void;
-  // "Continuar em outra máquina…"; ausente onde não há outra máquina do dono ou a sessão não é dele.
-  onMachineMove?: (s: AggSession) => void;
-  // Abre a revisão do trabalho (folha no celular); sem ela o chip é só texto.
-  onWorkReview?: (s: AggSession) => void;
-  onExcluir?: (s: AggSession) => void;
-  onRenomear?: (s: AggSession) => void;
-  // Mover para cima (-1) ou para baixo (1) na ordem manual; `canMove*` desabilita na ponta da seção.
-  onMove?: (s: AggSession, step: -1 | 1) => void;
-  canMoveUp?: boolean;
-  canMoveDown?: boolean;
+  // Toque longo: a lista abre o menu desta sessão.
+  onMenu?: (s: AggSession) => void;
   onResume?: (s: AggSession) => void;
   // Só na linha que o sistema derrubou (`isFallenSession`). `continue`: o "Reabrir e continuar".
   onReopen?: (s: AggSession, opts?: { continue?: boolean }) => void;
   onDismiss?: (s: AggSession) => void;
-  // Ausente em servidor de convite: o backend recusa worktrees ao convidado, e o chip é só texto.
-  onWorktree?: (s: AggSession, path: string) => void;
-  // Ausente em servidor de convite: lá a pessoa é convidada, não dona do par.
-  onPair?: (s: AggSession, action: PairAction) => void;
-  // Ocultar (true) ou mostrar (false) na lista; ausente onde a pessoa não é dona da sessão.
-  onHidden?: (s: AggSession, hide: boolean) => void;
-  // Interruptor do continuar sozinho (Claude e Codex); ausente onde a pessoa não é dona da sessão.
-  onAutoContinue?: (s: AggSession, enabled: boolean) => void;
-  // Abre as tarefas agendadas na máquina da sessão; ausente onde a pessoa não é dona da sessão.
-  onScheduled?: (s: AggSession) => void;
   // O relógio desta linha é o que a dica do tour aponta (só uma linha da lista recebe).
   scheduledAnchor?: boolean;
   // Marca "Oculta" na linha, para quem mostra as ocultas no meio das outras (seletor).
@@ -104,14 +76,8 @@ interface Props {
   flash?: RowFlash | null;
 }
 
-// `id` obrigatório: só com campos opcionais o TS recusa os itens sem `attributes` (tipo fraco).
-const isDisabled = (a: { id: string; attributes?: { disabled?: boolean; destructive?: boolean } }) => !!a.attributes?.disabled;
-
-// O iOS já vibra ao abrir o menu de contexto; o PopupMenu do Android não.
-const vibrarAoAbrir =
-  Platform.OS === 'android' ? () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {}) : undefined;
-
-export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onMachineMove, onWorkReview, onExcluir, onRenomear, onMove, canMoveUp = true, canMoveDown = true, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, onScheduled, scheduledAnchor = false, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash }: Props) {
+export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onMenu, onResume, onReopen, onDismiss, scheduledAnchor = false, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash, ...handlers }: Props) {
+  const { onPair, onWorkReview } = handlers;
   const { theme } = useUnistyles();
   const chosen = useRowView('list');
   const view = layout ?? chosen;
@@ -124,116 +90,32 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const trim = options.group_rows_trim && inGroup;
   const oneLine = options.row_compact && !selected;
   const showMachine = mostrarServidor && !(options.machine_remote_only && hereServerId !== undefined && s.serverId === hereServerId);
-  // O orquestrador não se renomeia nem se fecha: o backend recusa, então a linha nem oferece.
+  const { actions, run, autoContinueOn, reviewSummary, pares, wtPath } = useSessionActions(s, handlers);
   const orq = isOrq(s);
   const fora = s.outside ?? null;
   const foraNome = fora ? pairShownName(fora) : '';
-  const pares = useMemo(() => (fora ? [] : pairExternals(s)), [s, fora]);
-  const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
   useCoordinationSummary(s);
   const reviewBadge = fora ? null : rowReviewBadge(reviewSummary);
   const subagentsCount = fora ? 0 : subagents?.count ?? 0;
   const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const canReview = !!reviewBadge && !!onWorkReview;
-  // Sem revisão do conector, as telas guardadas (e o interruptor desligado) ainda abrem a folha pelo menu.
-  // A revisão decidida sai da linha, mas a folha continua sendo dela: o item "visual" não volta por isso.
-  const visualShown = useVisualStore((st) => {
-    const listing = st.entries[visualKey(s.serverId, s.name)]?.listing;
-    return !!listing && (listing.pairs.length > 0 || listing.enabled === false);
-  }) && !reviewSummary?.badge && !fora && !!onWorkReview;
-  const parAtivo = !!onPair && !orq && !fora;
-  const wtPath = s.worktree_path ?? (s.worktree ? s.cwd ?? null : null);
   const wtNome = worktreeLabel(s);
-  // Abrir a worktree mora no toque longo; convidado não tem (o backend recusa).
-  const wtAcao = onWorktree && !fora && !s.worktree_gone && wtNome && wtPath ? wtPath : null;
-  // Vários pares: o dono sozinho não diz qual desfazer.
-  const donoDo = (p: PairExternal) => (pares.length > 1 ? `${pairShownName(p)} · ${p.session}` : pairShownName(p));
-  // Esperando você, a oculta voltaria na rodada seguinte da lista: ocultar fica desabilitado, com o motivo no título.
-  const waiting = s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0;
   const fallen = isFallenSession(s);
-  // O continuar sozinho depois de queda passageira vale para Claude e Codex; o ✓ é o que vale na sessão.
-  const autoContinue = !!onAutoContinue && !fallen && !orq && !fora && !s.serverInvite && (s.provider === 'claude' || s.provider === 'codex');
-  const autoContinueOn = !s.auto_continue_off;
   const scheduled = fora ? null : s.scheduled ?? null;
   // Sem o fuso da máquina na linha, a hora sai no fuso do aparelho.
   const scheduledTime = scheduled ? scheduledBadgeTime(scheduled.next_run_at) : null;
   const scheduledLabel = scheduled ? (scheduledTime ? m.scheduled_row_badge_next({ name: scheduled.name, time: scheduledTime }) : m.scheduled_row_badge({ name: scheduled.name })) : null;
-  const scheduledAction = !!scheduled && !!onScheduled;
   const autoContinueLabel = `${m.auto_continue_toggle()} · ${autoContinueOn ? m.comum_ligado() : m.comum_desligado()}`;
-  // Mudança já em curso, linha caída e orquestrador não se mudam (o servidor recusa).
-  const canMachineMove = !!onMachineMove && !orq && !fora && !fallen && !s.serverInvite && !s.handoff;
   // Sem assinatura nas stores: só a linha em mudança desenha a fase, e o `MachineMovePhase` é quem acompanha o nome.
   const moveLine = s.handoff?.machine ? machineMoveLine(s.handoff, machineNameOf(s.handoff.machine)) : null;
-  // Sem o arrasto, o menu é o único caminho visível pro Git: o orquestrador fica só com ele.
-  // A sessão de fora é de outra pessoa: nem renomear, nem fechar, só sair do par.
-  // A filha escondida pela opção do Beta volta por lá: o servidor não sabe dela.
-  const hiddenByOption = isHiddenRow(s) && !s.hidden_from_list;
-  const acoesMenu = useMemo(
-    () => fora ? (onPair ? [{ id: 'leave', title: m.pair_leave_outside({ dono: foraNome }), attributes: { destructive: true } }] : []) : [
-      ...(orq || !onRenomear ? [] : [{ id: 'rename', title: m.sessao_renomear(), image: Platform.select({ ios: 'pencil', android: 'ic_menu_edit' }) }]),
-      ...(onMove ? [
-        { id: 'move-up', title: m.mobile_session_move_up(), image: Platform.select({ ios: 'arrow.up' }), ...(canMoveUp ? {} : { attributes: { disabled: true } }) },
-        { id: 'move-down', title: m.mobile_session_move_down(), image: Platform.select({ ios: 'arrow.down' }), ...(canMoveDown ? {} : { attributes: { disabled: true } }) },
-      ] : []),
-      ...(onGit && s.cwd && !s.serverInvite ? [{ id: 'git', title: m.sessao_git(), image: Platform.select({ ios: 'arrow.triangle.branch' }) }] : []),
-      ...(wtAcao ? [{ id: 'worktree', title: m.sessao_worktree_abrir(), image: Platform.select({ ios: 'folder' }) }] : []),
-      ...(visualShown ? [{ id: 'visual', title: m.visual_section(), image: Platform.select({ ios: 'photo.on.rectangle' }) }] : []),
-      ...(scheduledAction ? [{ id: 'scheduled', title: m.scheduled_open_task(), image: Platform.select({ ios: 'clock' }) }] : []),
-      ...(canMachineMove ? [{ id: 'machine-move', title: m.machine_move_menu(), image: Platform.select({ ios: 'arrow.right.circle' }) }] : []),
-      ...(parAtivo ? [
-        { id: 'pair-invite', title: m.native_par_convidar(), image: Platform.select({ ios: 'link' }) },
-        { id: 'pair-accept', title: m.native_par_menu(), image: Platform.select({ ios: 'link.badge.plus' }) },
-        ...pares.map((p, i) => ({ id: `undo:${i}`, title: m.pair_undo_own({ dono: donoDo(p) }) })),
-      ] : []),
-      ...(autoContinue ? [{
-        id: 'auto-continue',
-        // A folha de ações do iOS não tem marca: o estado vai no título.
-        title: Platform.OS === 'ios' ? autoContinueLabel : m.auto_continue_toggle(),
-        state: (autoContinueOn ? 'on' : 'off') as 'on' | 'off',
-      }] : []),
-      ...(!onHidden || hiddenByOption ? [] : s.hidden_from_list
-        ? [{ id: 'show', title: m.session_show_in_list(), image: Platform.select({ ios: 'eye' }) }]
-        : [{
-          id: 'hide',
-          title: waiting ? `${m.session_hide_from_list()} · ${m.session_hide_waiting()}` : m.session_hide_from_list(),
-          image: Platform.select({ ios: 'eye.slash' }),
-          ...(waiting ? { attributes: { disabled: true } } : {}),
-        }]),
-      ...(orq || !onExcluir ? [] : [{
-        id: s.serverInvite ? 'stop-following' : 'delete',
-        title: s.serverInvite ? m.convite_parar() : m.sessao_excluir_curto(),
-        image: Platform.select({ ios: 'trash', android: 'ic_menu_delete' }),
-        attributes: { destructive: true },
-      }]),
-    ],
-    [s.cwd, s.serverInvite, s.hidden_from_list, hiddenByOption, waiting, orq, fora, parAtivo, canMachineMove, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown, visualShown, scheduledAction],
-  );
   const acao = (nome: string) => {
-    if (nome === 'rename') onRenomear?.(s);
-    else if (nome === 'move-up' && canMoveUp) onMove?.(s, -1);
-    else if (nome === 'move-down' && canMoveDown) onMove?.(s, 1);
-    else if (nome === 'hide' && !waiting) onHidden?.(s, true);
-    else if (nome === 'show') onHidden?.(s, false);
-    else if (nome === 'git') onGit?.(s);
-    else if (nome === 'worktree' && wtAcao) onWorktree?.(s, wtAcao);
-    else if (nome === 'machine-move' && canMachineMove) onMachineMove?.(s);
-    else if (nome === 'delete' || nome === 'stop-following') onExcluir?.(s);
-    else if (nome === 'leave') onPair?.(s, { kind: 'leave' });
-    else if (nome === 'pair-invite') onPair?.(s, { kind: 'invite' });
-    else if (nome === 'pair-accept') onPair?.(s, { kind: 'accept' });
-    else if (nome === 'group') onPair?.(s, { kind: 'group' });
+    if (nome === 'group') onPair?.(s, { kind: 'group' });
     else if (nome === 'work-review' && canReview) onWorkReview?.(s);
-    else if (nome === 'visual' && visualShown) onWorkReview?.(s);
-    else if (nome === 'scheduled' && scheduledAction) onScheduled?.(s);
     else if (nome === 'reopen') onReopen?.(s);
     else if (nome === 'reopen-continue') onReopen?.(s, { continue: true });
-    else if (nome === 'auto-continue' && autoContinue) onAutoContinue?.(s, !autoContinueOn);
     else if (nome === 'dismiss') onDismiss?.(s);
     else if (nome === 'machine-move-back' && moveLine?.moveId && s.handoff?.machine) void moveBackHere(s.serverId, moveLine.moveId, machineNameOf(s.handoff.machine));
-    else if (nome.startsWith('undo:')) {
-      const pair = pares[Number(nome.slice(5))];
-      if (pair) onPair?.(s, { kind: 'undo', pair });
-    }
+    else run(nome);
   };
   // Renomear/Git/Excluir moram no toque longo, gesto que o leitor de tela não alcança. Aqui elas viram ações do rotor/menu de acessibilidade da própria linha.
   // Dentro do bloco do próprio grupo o selo só repete o cabeçalho.
@@ -247,13 +129,13 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     () => [
       ...(fallen && onReopen ? [{ name: 'reopen', label: m.session_reopen() }, { name: 'reopen-continue', label: m.session_reopen_continue() }] : []),
       ...(fallen && onDismiss ? [{ name: 'dismiss', label: m.session_dismiss() }] : []),
-      // O leitor de tela ouve o estado do interruptor, que no Android só a marca do menu mostra.
-      ...acoesMenu.filter((a) => !isDisabled(a)).map((a) => ({ name: a.id, label: a.id === 'auto-continue' ? autoContinueLabel : a.title })),
+      // O leitor de tela ouve o estado do interruptor.
+      ...actions.filter((a) => !a.disabled).map((a) => ({ name: a.id, label: a.id === 'auto-continue' ? autoContinueLabel : a.title })),
       ...(groupTitle ? [{ name: 'group', label: groupTitle }] : []),
       ...(moveLine?.canBack ? [{ name: 'machine-move-back', label: m.machine_move_back() }] : []),
       ...(canReview && reviewBadge ? [{ name: 'work-review', label: reviewBadge.text }] : []),
     ],
-    [fallen, onReopen, onDismiss, acoesMenu, autoContinueLabel, groupTitle, canReview, reviewBadge, moveLine?.canBack],
+    [fallen, onReopen, onDismiss, actions, autoContinueLabel, groupTitle, canReview, reviewBadge, moveLine?.canBack],
   );
   const pendentes = pares.filter((p) => p.pending);
   const untracked = s.tracked === false;
@@ -461,69 +343,31 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const firstLine = oneLine ? visibleLines(view, (p) => !!parts[p]).find(([, items]) => items.some((i) => i.piece !== 'spacer')) : undefined;
   const lines = firstLine ? { ...view, slots: [firstLine], height: 'fit' as const } : view;
 
-  // iOS: o menu de contexto (MenuView) engolia o toque simples da linha dentro da gaveta; a folha de
-  // ações nativa abre pelo próprio toque longo e não disputa o toque. Android segue com o PopupMenu.
-  const abrirAcoesIOS = () => {
+  // A folha do menu abre pelo próprio toque longo: o menu de contexto nativo engolia o toque simples da linha na gaveta.
+  const openMenu = onMenu && actions.length > 0 ? () => {
     reportTourAction('menu');
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    const destructive = acoesMenu.findIndex((a) => a.id === 'delete' || a.id === 'stop-following');
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        title: s.name,
-        options: [...acoesMenu.map((a) => a.title), m.comum_cancelar()],
-        cancelButtonIndex: acoesMenu.length,
-        destructiveButtonIndex: destructive >= 0 ? destructive : undefined,
-        disabledButtonIndices: acoesMenu.flatMap((a, i) => (isDisabled(a) ? [i] : [])),
-      },
-      (i) => { if (i < acoesMenu.length) acao(acoesMenu[i].id); },
-    );
-  };
-  // Mantém o wrapper raiz estável no Android quando o chamador suporta menu de contexto:
-  // trocar <Pressable> por <MenuView> quando `acoesMenu.length` passa de 0 para >0 desmontava a subárvore da linha.
-  // Enquanto o popup está aberto no Android, congela `actions` para evitar que encolher `mActions`
-  // em tempo real cause `IndexOutOfBoundsException` no listener nativo do `PopupMenu` ao tocar um item.
-  const hasMenuHandlers = Boolean(
-    onRenomear || onMove || onGit || onWorktree || onWorkReview || onScheduled
-    || onMachineMove || onPair || onAutoContinue || onHidden || onExcluir,
-  );
-  const [menuOpen, setMenuOpen] = useState(false);
-  const frozenMenuActions = useRef(acoesMenu);
-  if (!menuOpen) frozenMenuActions.current = acoesMenu;
-  const displayedMenuActions = menuOpen ? frozenMenuActions.current : acoesMenu;
-  const comMenu = (linha: ReactNode) =>
-    !hasMenuHandlers || Platform.OS === 'ios' ? linha : (
-      <MenuView
-        shouldOpenOnLongPress
-        actions={displayedMenuActions}
-        onPressAction={({ nativeEvent }: NativeActionEvent) => {
-          setMenuOpen(false);
-          acao(nativeEvent.event);
-        }}
-        onOpenMenu={() => {
-          if (acoesMenu.length === 0) return;
-          frozenMenuActions.current = acoesMenu;
-          setMenuOpen(true);
-          reportTourAction('menu');
-          vibrarAoAbrir?.();
-        }}
-        onCloseMenu={() => setMenuOpen(false)}
-      >
-        {linha}
-      </MenuView>
-    );
+    onMenu(s);
+  } : undefined;
+  const press = usePressScale(0.97, 180, 180);
+  // kimi e antigravity sem id é estado NORMAL pré-1º prompt, e codex sem thread ainda está no startup:
+  // a tela da conversa espera o vínculo sem herdar transcript de outra sessão
+  const locked = !!selected || (!!onResume && untracked && s.provider !== 'kimi' && s.provider !== 'antigravity' && s.provider !== 'codex');
 
-  return comMenu(
+  return (
+    <Animated.View style={press.style}>
     <Pressable
       // A caída não tem conversa aberta para mostrar: só Reabrir e Dispensar.
-      onPress={fallen ? undefined : () => onPress(s)}
-      // no-op de propósito: soltar o dedo depois do toque longo que abriu o menu não abre a conversa
-      onLongPress={acoesMenu.length === 0 ? undefined : Platform.OS === 'ios' ? abrirAcoesIOS : () => {}}
-      // kimi e antigravity sem id é estado NORMAL pré-1º prompt, e codex sem thread ainda está no startup:
-      // a tela da conversa espera o vínculo sem herdar transcript de outra sessão
-      disabled={selected || (!!onResume && untracked && s.provider !== 'kimi' && s.provider !== 'antigravity' && s.provider !== 'codex')}
+      onPress={fallen || locked ? undefined : () => onPress(s)}
+      onLongPress={openMenu}
+      onPressIn={openMenu ? press.onPressIn : undefined}
+      onPressOut={press.onPressOut}
+      // Desabilitada, ela perderia também o toque longo, que é por onde se fecha uma sessão travada. `undefined`, e não
+      // `false`: o `false` apagaria o "desabilitada" que o leitor de tela ouve pelo `accessibilityState`.
+      disabled={locked && !openMenu ? true : undefined}
       style={({ pressed }) => [styles.row, compact && styles.compact, fora && styles.fora,
         (selected || pressed) && { backgroundColor: superficie(theme, selected ? 0.8 : 0.6) }]}
-      accessibilityState={selected === undefined ? undefined : { selected, disabled: selected }}
+      accessibilityState={selected === undefined && !locked ? undefined : { selected, disabled: locked }}
       accessibilityRole="button"
       // rótulo composto: um label explícito no pai faz o RN descartar o texto dos filhos, e o
       // estado e a pergunta sumiriam do leitor de tela.
@@ -576,7 +420,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         ) : null}
       </View>
       {selected ? <Icon name="Check" size={18} color={theme.tokens.accent.base} /> : null}
-    </Pressable>,
+    </Pressable>
+    </Animated.View>
   );
 });
 
