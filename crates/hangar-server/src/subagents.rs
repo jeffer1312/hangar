@@ -2075,7 +2075,7 @@ mod tests {
                 json!({"id": "msg_u", "type": "user", "time": {"created": 1_000}, "text": "You are a subagent spawned by another session.\nleia"}),
                 json!({"id": "msg_a", "type": "assistant", "time": {"created": 2_000, "completed": 3_000}, "finish": "stop",
                     "model": {"providerID": "fake", "id": "roteiro"}, "content": [{"type": "text", "text": "achei"}]}),
-            ]).unwrap();
+            ], 7).unwrap();
             std::fs::write(path.with_extension("meta.json"), r#"{"agentType":"explore","description":"Ler"}"#).unwrap();
         };
         for id in ["ses_again", "ses_stopped", "ses_gone"] { copy(id); }
