@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  getConfigForServer, parseTranscriptionProviders, patchConfigForServer, transcriptionProvidersMissingKey,
+  COMPACT_LIMIT_KEY, getConfigForServer, parseTranscriptionProviders, patchConfigForServer, transcriptionProvidersMissingKey,
   type CampoConfig, type Server, type VariavelEnv,
 } from '@hangar/core';
 import type { IconName } from '../../ui/Icon';
@@ -12,6 +12,7 @@ export type Kind =
   | { t: 'toggle' }
   | { t: 'number'; suffix: () => string }
   | { t: 'text' }
+  | { t: 'compact-limit' }
   // Entra mas não sai: o servidor devolve só a máscara, e o campo nunca a recebe.
   | { t: 'secret' }
   | { t: 'choice'; values: readonly string[]; empty: () => string };
@@ -34,6 +35,7 @@ const LIST: Field[] = [
   { key: 'automations', label: m.native_server_automations, help: m.native_server_automations_help, icon: 'Zap', kind: TOGGLE },
   { key: 'mostrar_pensamento', label: m.native_server_thinking, help: m.native_server_thinking_help, icon: 'Eye', kind: TOGGLE },
   { key: 'traduzir_pensamento', label: m.native_server_translate_thinking, help: m.native_server_translate_thinking_help, icon: 'Languages', kind: TOGGLE },
+  { key: COMPACT_LIMIT_KEY, label: m.native_server_compact_limit, help: m.native_server_compact_limit_help, icon: 'Gauge', kind: { t: 'compact-limit' } },
   { key: 'compactar_parada', label: m.native_server_idle_compaction, help: m.native_server_idle_compaction_help, icon: 'Hourglass', kind: TOGGLE },
   { key: 'compactar_parada_min_mil', label: m.native_server_idle_compaction_min, help: m.native_server_idle_compaction_min_help, icon: 'Hash',
     kind: { t: 'number', suffix: m.native_server_thousand_tokens } },
@@ -82,7 +84,7 @@ type Draft = Record<string, unknown>;
 
 export const PROVIDERS = 'transcription_providers';
 
-const message = (e: unknown) => (e instanceof Error && e.message ? e.message : m.erro_desconhecido());
+export const configError = (e: unknown) => (e instanceof Error && e.message ? e.message : m.erro_desconhecido());
 
 /**
  * Um rascunho por página, gravado pelo Salvar do rodapé num só `POST /api/config` (como o Rust).
@@ -133,7 +135,7 @@ export function useServerConfig() {
         setEnv(config.variaveis_env ?? []);
         setLoad({ status: 'ready' });
       })
-      .catch((e: unknown) => { if (g === gen.current) setLoad({ status: 'error', error: message(e) }); });
+      .catch((e: unknown) => { if (g === gen.current) setLoad({ status: 'error', error: configError(e) }); });
   }, []);
 
   useEffect(() => {
@@ -212,7 +214,7 @@ export function useServerConfig() {
         savedTimer.current = setTimeout(() => setSaved(false), 2500);
       })
       // Erro de validação do backend chega como veio ("stall_seconds: …").
-      .catch((e: unknown) => { if (sg === saveGen.current) setSaveError(message(e)); })
+      .catch((e: unknown) => { if (sg === saveGen.current) setSaveError(configError(e)); })
       .finally(() => {
         if (sg !== saveGen.current) return;
         savingRef.current = false;

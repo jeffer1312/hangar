@@ -129,6 +129,7 @@ pub struct LineParser {
     pi: PiStream,
     agy: AgyStream,
     repl: code_mode::ReplLinks,
+    compact: claude::CompactSize,
     coord: coord_turn::CoordTurn,
 }
 
@@ -142,7 +143,7 @@ impl LineParser {
     pub fn has_pending(&self) -> bool { self.pi.has_pending() }
     pub fn pending_offset(&self) -> Option<u64> { self.pi.pending_offset() }
     pub fn new(provider: Provider) -> Self {
-        Self { provider, rewrite: claude::RewriteFilter::default(), peer_resolver: peer::name_of_pid, run_dir: None, path: None, notices: None, pi: PiStream::default(), agy: AgyStream::for_transcript(None), repl: code_mode::ReplLinks::default(), coord: coord_turn::CoordTurn::default() }
+        Self { provider, rewrite: claude::RewriteFilter::default(), peer_resolver: peer::name_of_pid, run_dir: None, path: None, notices: None, pi: PiStream::default(), agy: AgyStream::for_transcript(None), repl: code_mode::ReplLinks::default(), compact: claude::CompactSize::default(), coord: coord_turn::CoordTurn::default() }
     }
 
     /// Com as notas dos avisos da CLI (hook que falha, nova tentativa, recusa). Só o chat as pede: quem procura
@@ -186,6 +187,7 @@ impl LineParser {
             // O fold também precisa do começo do turno que já passou: senão a 2ª falha viraria a "primeira".
             if !self.rewrite.keep(&obj) { return; }
             if let Some(fold) = self.notices.as_mut() { fold.feed_seed(&obj); }
+            self.compact.apply(&obj, &mut []);
             // O script despachado antes de o leitor começar: o resultado dele ainda vai chegar.
             if text.contains("(dispatched #") {
                 self.repl.apply(&mut claude::parse_obj(&obj, self.peer_resolver), None, offset);
@@ -224,6 +226,7 @@ impl LineParser {
                 let mut evs = claude::parse_obj(obj, self.peer_resolver);
                 if let Some(fold) = self.notices.as_mut() { fold.feed(obj, &mut evs); }
                 self.repl.apply(&mut evs, self.path.as_deref(), offset);
+                self.compact.apply(obj, &mut evs);
                 evs
             }
             _ => Vec::new(),

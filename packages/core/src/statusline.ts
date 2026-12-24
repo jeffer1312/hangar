@@ -18,6 +18,7 @@ export interface StatusFields {
   ctxTotal?: number;     // janela do modelo
   ctxPct?: number;       // 0..100, clamped
   ctxCompactAt?: number; // tokens em que o Claude compacta sozinho
+  ctxCompactAuto?: boolean; // sem limite escolhido: o ponto é do Claude
   turnIn?: number;       // tokens do TURNO: entrada (1º par do 💬)
   turnOut?: number;      // tokens do TURNO: saída
   costUsd?: number;
@@ -176,6 +177,7 @@ export function parseStatusLine(raw: string | null | undefined, session?: Sessio
   }
 
   if (listedCtx?.compact_at != null) out.ctxCompactAt = listedCtx.compact_at;
+  if (listedCtx?.compact_auto) out.ctxCompactAuto = true;
 
   const cost = raw.match(/💵\s*\$?\s*([\d.,]+)/u);
   if (cost) {

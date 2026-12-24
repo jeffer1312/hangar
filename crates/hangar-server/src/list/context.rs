@@ -110,7 +110,7 @@ fn assemble(scan: &Scan, jsonl: &Path, account_dir: &Path, model: Option<&str>, 
     });
     match found {
         Some((used, answered)) => {
-            let ctx = ContextUse { used: *used, window: measured.map_or_else(|| window(*used, account_dir, model, window_tokens, learned), |c| c.window), compact_at: None };
+            let ctx = ContextUse { used: *used, window: measured.map_or_else(|| window(*used, account_dir, model, window_tokens, learned), |c| c.window), compact_at: None, compact_auto: false };
             (Some(ctx), answered.clone())
         }
         None => (measured, None),
@@ -163,7 +163,7 @@ fn measured(jsonl: &Path) -> Option<ContextUse> {
     let value: Value = serde_json::from_slice(&raw).ok()?;
     let used = value.get("used")?.as_u64().filter(|n| *n > 0)?;
     let window = value.get("window")?.as_u64().filter(|n| *n > 0)?;
-    Some(ContextUse { used, window, compact_at: None })
+    Some(ContextUse { used, window, compact_at: None, compact_auto: false })
 }
 
 /// Id do modelo em uso: o da última resposta, senão o da abertura e por fim o `model` da conta.
@@ -247,13 +247,26 @@ struct Entry {
 pub struct SourceVersion {
     transcript: Option<super::facts_files::FileKey>,
     measurement: Option<super::facts_files::FileKey>,
+    /// O settings.json da conta: o limite do autocompact mora nele, e gravado não espera o prazo da leitura.
+    settings: Option<(PathBuf, Option<super::facts_files::FileKey>)>,
+}
+
+fn file_version(path: &Path) -> Option<super::facts_files::FileKey> {
+    std::fs::metadata(path).ok().and_then(|m| super::facts_files::file_key(&m))
+}
+
+impl SourceVersion {
+    pub fn with_settings(self, account_dir: &Path) -> Self {
+        let path = account_dir.join("settings.json");
+        let version = file_version(&path);
+        Self { settings: Some((path, version)), ..self }
+    }
 }
 
 /// Capture antes de ler: uma escrita durante a leitura precisa invalidar o resultado guardado.
 pub fn source_version(jsonl: &str) -> SourceVersion {
     let path = Path::new(jsonl);
-    let key = |p: &Path| std::fs::metadata(p).ok().and_then(|m| super::facts_files::file_key(&m));
-    SourceVersion { transcript: key(path), measurement: key(&path.with_extension("context.json")) }
+    SourceVersion { transcript: file_version(path), measurement: file_version(&path.with_extension("context.json")), settings: None }
 }
 
 /// Em duas pontas para o chamador ler os transcripts vencidos em paralelo, fora do lock, como o
@@ -288,9 +301,10 @@ impl ContextCache {
         // Motor não obedece ao limite do autocompact: compacta na janela declarada. Com a janela só presumida, o
         // ponto sairia cedo demais numa sessão de janela maior.
         let known = |window: u64| window != WINDOW_DEFAULT || learned.is_some() || inputs.declared.is_some() || measured(inputs.jsonl).is_some();
-        if let Some(ctx) = ctx.as_mut().filter(|ctx| !inputs.engine && known(ctx.window)) {
+        if let Some(ctx) = ctx.as_mut().filter(|_| !inputs.engine) {
             let settings = session_settings(inputs.account_dir, inputs.cwd);
-            ctx.compact_at = crate::config_sync::runtime::auto_compact_at(&settings, model.as_deref(), ctx.window);
+            ctx.compact_auto = crate::config_sync::runtime::claude_picks_compaction(&settings, model.as_deref());
+            if known(ctx.window) { ctx.compact_at = crate::config_sync::runtime::auto_compact_at(&settings, model.as_deref(), ctx.window); }
         }
         (ctx, model)
     }
@@ -336,7 +350,8 @@ impl ContextCache {
             let files = source_version(jsonl);
             // A primeira resposta e a janela medida chegam sem esperar; uso já conhecido mantém
             // a cadência de leitura do transcript.
-            e.files.measurement == files.measurement && (e.ctx.is_some() || e.files.transcript == files.transcript)
+            e.files.settings.as_ref().is_none_or(|(path, version)| file_version(path) == *version)
+                && e.files.measurement == files.measurement && (e.ctx.is_some() || e.files.transcript == files.transcript)
         })
     }
 
@@ -529,6 +544,20 @@ mod tests {
     }
 
     #[test]
+    fn a_new_account_limit_does_not_wait_for_the_reading_to_expire() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jsonl = tmp.path().join("s.jsonl");
+        std::fs::write(&jsonl, "{}").unwrap();
+        std::fs::write(tmp.path().join("settings.json"), "{}").unwrap();
+        let path = jsonl.to_str().unwrap();
+        let mut cache = ContextCache::default();
+        cache.store("s", path, 0.0, (Some(ContextUse::default()), None), source_version(path).with_settings(tmp.path()));
+        assert!(!cache.stale("s", path, 1.0));
+        std::fs::write(tmp.path().join("settings.json"), r#"{"autoCompactWindow":600000}"#).unwrap();
+        assert!(cache.stale("s", path, 1.0));
+    }
+
+    #[test]
     fn window_reported_for_a_model_reaches_a_new_session_of_the_same_model() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("settings.json"), r#"{"model": "opus"}"#).unwrap();
@@ -654,6 +683,11 @@ mod tests {
         assert_eq!(point(r#"{"model":"opus[1m]"}"#, WINDOW_1M, false), None, "sem limite configurado");
         assert_eq!(point(r#"{"autoCompactEnabled":false,"autoCompactWindow":550000}"#, WINDOW_1M, false), None, "desligado");
         assert_eq!(point(r#"{"model":"opus[1m]","modelSettings":{"claude-opus-5-5":{"autoCompactWindow":700000}}}"#, WINDOW_1M, false), Some(667_000));
+        let auto = |settings: &str| {
+            std::fs::write(tmp.path().join("settings.json"), settings).unwrap();
+            ContextCache::default().reading(&presumed, &scan_tail(&jsonl), true).0.unwrap().compact_auto
+        };
+        assert_eq!([auto(r#"{"model":"opus"}"#), auto(limit), auto(r#"{"autoCompactEnabled":false}"#)], [true, false, false], "só sem limite e ligado o ponto é do Claude");
     }
 
     #[test]

@@ -171,7 +171,7 @@ export interface SessionInfo {
   // parseStatusLine (modelo/contexto no composer; ⚡5h/📅7d na RateStrip). Chat usa a versão ao vivo.
   status_line?: string | null;
   // Contexto lido do transcript pela lista do Rust (Claude e Antigravity); vence a statusline no anel.
-  context?: { used: number; 'window': number; compact_at?: number } | null;
+  context?: { used: number; 'window': number; compact_at?: number; compact_auto?: boolean } | null;
   // Id do modelo em uso na sessão Claude (`claude-opus-5-5[1m]`) ou Antigravity (`gemini-4-neon-low`): dá nome à
   // pílula quando a statusline não é a do Hangar ou ainda não chegou.
   model?: string | null;
@@ -326,6 +326,8 @@ export interface ChatEvent {
   skill?: { name: string; path?: string | null; body: string } | null;
   /** Só em `thinking` do Claude: frase de andamento, que a tela mostra como fala (ver `isProgressUpdate`). */
   progress_update?: boolean | null;
+  /** Só no aviso `compacted` de compactação automática do Claude: os tokens da conversa quando ela compactou. */
+  compacted_tokens?: number | null;
   /** Só no divisor da troca de agente: de qual agente e modelo para qual. */
   handoff?: HandoffDivider | null;
 }

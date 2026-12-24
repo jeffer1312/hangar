@@ -1454,6 +1454,7 @@ fn decorate_context(cache: &mut ContextCache, row: &mut SessionRow, pid: Option<
             (None, None)
         };
         let account_dir = context::config_dir_of(row.conta.as_deref()).unwrap_or_else(|| dirs.claude.clone());
+        let version = version.with_settings(&account_dir);
         let scan = cache.scan(&row.name, &jsonl, &version);
         cache.keep_windows_at(dirs.home.join(".hangar/context-windows.json"));
         let reading = cache.reading(&ReadingInputs { jsonl: Path::new(&jsonl), account_dir: &account_dir, cwd: row.cwd.as_deref().map(Path::new),

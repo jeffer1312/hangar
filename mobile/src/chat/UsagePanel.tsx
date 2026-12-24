@@ -1,8 +1,9 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
-import { compactPct, parseStatusLine } from '@hangar/core';
+import { compactPct, compactPoint, parseStatusLine } from '@hangar/core';
+import { CompactLimitEditor, TextButton, useCompactLimitEditable } from '../features/compactLimit/CompactLimit';
 import { Icon } from '../ui/Icon';
 import { chatStore } from '../stores/chat';
 import { useSessions } from '../stores/sessions';
@@ -33,7 +34,14 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
   const turnState = chat.use((s) => s.stateEvent?.state);
   const session = useSessions((s) => s.byServerRecord?.[serverId]?.find((x) => x.name === name)
     ?? s.rows.find((x) => x.serverId === serverId && x.name === name) ?? null);
-  const f = useMemo(() => parseStatusLine(statusLine, session), [statusLine, session]);
+  const editable = useCompactLimitEditable(serverId, session);
+  const [limitOpen, setLimitOpen] = useState(false);
+  // O que o slider mostra antes de salvar: o risco anda junto.
+  const [picked, setPicked] = useState<number | null | undefined>(undefined);
+  const read = useMemo(() => parseStatusLine(statusLine, session), [statusLine, session]);
+  const contextK = read?.ctxTotal ? Math.round(read.ctxTotal / 1000) : null;
+  const f = useMemo(() => (read && picked !== undefined
+    ? { ...read, ctxCompactAt: picked === null ? undefined : compactPoint(picked, contextK) * 1000, ctxCompactAuto: picked === null } : read), [read, picked, contextK]);
   const chips = useMemo(() => statusChips(f), [f]);
   const agyWindows = useAgyUsageWindows(serverId, session, turnState === 'idle');
   const windows = useMemo(() => { const own = usageWindows(f); return own.length ? own : agyWindows; }, [f, agyWindows]);
@@ -85,9 +93,17 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
             {hasCtx ? (
               <View style={styles.ctxRow}>
                 <ContextRing pct={ctxPct} size={40} compact={compact} />
-                <View style={styles.ctxMeter}>{meter(m.ctx_contexto(), ctxPct!, [ctxTokens, compacts].filter(Boolean).join('\n') || undefined, compact)}</View>
+                <View style={styles.ctxMeter}>{meter(m.ctx_contexto(), ctxPct!, ctxTokens || undefined, compact)}</View>
               </View>
             ) : null}
+            {hasCtx && (compacts || editable) ? (
+              <View style={styles.limitLine}>
+                <Text style={[styles.sub, styles.limitText, { color: theme.tokens.text.muted }]}>{compacts ?? (f?.ctxCompactAuto ? m.ctx_compacts_auto() : '')}</Text>
+                {editable ? <TextButton label={limitOpen ? m.compact_limit_close() : m.compact_limit_change()}
+                  onPress={() => { setLimitOpen(!limitOpen); setPicked(undefined); }} /> : null}
+              </View>
+            ) : null}
+            {hasCtx && editable && limitOpen ? <CompactLimitEditor key={serverId} serverId={serverId} contextK={contextK} onPick={setPicked} /> : null}
             {rows.map((r) => (
               <View key={r.label} style={styles.row}>
                 <Text style={[styles.label, { color: theme.tokens.text.secondary }]}>{r.label}</Text>
@@ -166,6 +182,15 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.base.space[3],
   },
   ctxMeter: {
+    flex: 1,
+  },
+  limitLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.base.space[3],
+  },
+  limitText: {
     flex: 1,
   },
   row: {

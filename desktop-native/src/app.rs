@@ -103,6 +103,9 @@ mod queue;
 mod linked_children;
 mod linked_subagents;
 mod coordination_float;
+mod compact_limit;
+pub(crate) use compact_limit::{MAX as COMPACT_LIMIT_MAX, MIN as COMPACT_LIMIT_MIN, STEP as COMPACT_LIMIT_STEP, change_button as compact_change_button, compacted_line,
+    compacted_text, limit_face as compact_limit_face, point as compact_point};
 pub(crate) mod popup;
 mod rail;
 mod rows;
@@ -194,7 +197,7 @@ pub(crate) use settings::{memory_dream, news_group_heading, news_kind_icon, news
 pub(crate) use plugins::{plugin_meta, plugin_name, plugin_switch, plugin_update_button, reopen_notice as plugins_reopen_notice,
     row_box as plugin_row_box, text_block as plugin_text_block};
 pub(crate) use accounts::{AgyTermsAction, AgyTermsStage, agy_terms_buttons, agy_terms_panel, CLIPROXY_INSTALL_ITEMS, CliproxyBrand, CliproxyItem, cliproxy_account_row, cliproxy_default_name, cliproxy_fast_field,
-    UsageBarView, UsageQuotaView, UsageRowView, usage_account_row_view, usage_filter_chip, usage_footer_summary, usage_group_header, usage_order_auto_button,
+    UsageBarView, UsageQuotaView, UsageRowView, context_gauge, usage_account_row_view, usage_filter_chip, usage_footer_summary, usage_group_header, usage_order_auto_button,
     cliproxy_install_item, cliproxy_name_preview, cliproxy_steps, cliproxy_update_available_banner, cliproxy_update_button,
     cliproxy_update_done_banner, cliproxy_update_running_banner, CliproxyCardView, cliproxy_adopt_button, cliproxy_adopt_done_banner,
     cliproxy_adopt_running_banner, cliproxy_card_note, cliproxy_card_view, cliproxy_connect_button, login_heading, target_row};
@@ -1619,6 +1622,7 @@ pub struct Hangar {
     session_picker: session_picker::SessionPicker,
     harness: harness::Harnesses,
     server_config: server_config::ServerConfig,
+    compact_limit: compact_limit::CompactLimit,
     scheduled: scheduled::Scheduled,
     worktree_settings: worktree_settings::WorktreeSettings,
     limit_switch: limit_switch::LimitSwitchSettings,
@@ -2057,7 +2061,7 @@ impl Hangar {
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
-            server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
+            server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
@@ -2657,6 +2661,9 @@ impl Hangar {
         api::open_trace_start(&session.name);
         self.mention_peek = None;
         self.tag_hover = None;
+        // O limite aberto foi lido do servidor da conversa que sai: salvar depois gravaria no da que entra.
+        self.context_card = false;
+        self.compact_limit.close();
         self.coord_float.reset_view();
         self.forget_notice_actions();
         // Outra conversa escolhida no meio da criação: a mensagem segue sendo enviada, mas a bolha é da tela que ficou.
@@ -7181,6 +7188,8 @@ impl Hangar {
         if matches!(notice, Some((_, true))) {
             return div().id(SharedString::from(id)).into_any_element();
         }
+        // Compactação automática: a linha diz o tamanho e abre o limite; a pedida (`/compact`) segue como aviso comum.
+        let compacted = match self.conversation.items.get(index) { Some(Item::Event(i)) => self.chat.events.get(*i).and_then(|event| event.compacted_tokens), _ => None };
         self.tree_motion = false;
         let inner = match (id.as_str(), self.prefix_items().get(index).cloned()) {
             (PREVIEW, _) => self.render_message(index, &id, cx),
@@ -7193,9 +7202,10 @@ impl Hangar {
                 let page = self.chat.pending_pages.iter().find(|(page, _)| page.id == pending[PENDING_PAGE.len()..]).map(|(page, _)| page.clone());
                 match page { Some(page) => self.render_page_card(id.clone(), page, cx), None => div().into_any_element() }
             }
-            (_, Some(Item::Event(at))) => match notice {
-                Some((event, _)) => self.render_notice_line(event, &id, cx),
-                None => {
+            (_, Some(Item::Event(at))) => match (notice, compacted) {
+                (Some((event, _)), _) => self.render_notice_line(event, &id, cx),
+                (None, Some(tokens)) => self.render_compacted_line(&id, tokens, cx),
+                (None, None) => {
                     let message = self.render_message(index, &id, cx);
                     // Último recado do agente num turno com prints: o cartão de antes e depois logo abaixo.
                     match self.render_visual_card(at, window, cx) {
@@ -7214,7 +7224,7 @@ impl Hangar {
         };
         if self.tree_motion { motion::request_frame(window, cx); }
         // A linha de aviso tem o ritmo das linhas de ferramenta, não o de uma mensagem.
-        let message = id == PREVIEW || id == landing::OPENING || id == send_flight::LOCAL_SEND || notice.is_none() && matches!(self.prefix_items().get(index), Some(Item::Event(_)));
+        let message = id == PREVIEW || id == landing::OPENING || id == send_flight::LOCAL_SEND || notice.is_none() && compacted.is_none() && matches!(self.prefix_items().get(index), Some(Item::Event(_)));
         let card_gap = after_card(self.prefix_items(), &self.chat.events, index);
         // Conversa nova (pele Terminal): o trilho que liga os passos, interrompido em volta do ponto de cada linha.
         let rail = self.rail_dot(index).map(|dot| Rail {

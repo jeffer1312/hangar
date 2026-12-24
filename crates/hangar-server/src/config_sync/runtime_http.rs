@@ -56,13 +56,15 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
             };
             let changes = Values(values.iter().filter(|(_,value)|!value.is_null()).map(|(key,value)|(key.clone(),codec::clone_value(value))).collect());
             let remove = values.iter().filter(|(_,value)|value.is_null()).map(|(key,_)|key.clone()).collect();
-            match service.apply_checked(&changes,&remove) {
+            let applied = service.apply_checked(&changes,&remove);
+            // A publicação sonda o `claude` por até 20 s: vai depois da resposta, na vez dela. Também na falha: a chave pode
+            // ter sido gravada antes do que falhou, e a publicação lê o que ficou no disco.
+            if values.contains_key("claude_function_hooks") {
+                runtime.spawn(super::plugin_publish::publish_for_state(state.clone()));
+            }
+            match applied {
                 Ok(value) => {
                     codec::discard(Value::Object(value));
-                    // A publicação sonda o `claude` por até 20 s: vai depois da resposta, na vez dela.
-                    if values.contains_key("claude_function_hooks") {
-                        runtime.spawn(super::plugin_publish::publish_for_state(state.clone()));
-                    }
                     // Vínculo que não acompanhou a gravação manual faria a próxima rotação sobrescrevê-la.
                     if let Err(error) = crate::api_keys::reconcile_runtime_changes(&state, &changes, &remove) {
                         tracing::warn!(%error, "api_keys: falha ao reconciliar vínculos após POST /api/config");
