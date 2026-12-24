@@ -386,17 +386,10 @@ async fn invite_revives_a_published_site_left_stopped() {
     e.supervisor.stop().await;
 }
 
+/// As frases do app (`messages/`) são conferidas em `hangar-core/tests/messages.rs`.
 #[test]
 fn texts_name_the_connect_entrance_too() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    for locale in ["pt", "en"] {
-        let messages: Value = serde_json::from_str(&std::fs::read_to_string(format!("{root}/messages/{locale}.json")).unwrap()).unwrap();
-        for key in ["share_reach_failed_funnel", "erro_par_endereco_invalido", "native_par_placeholder"] {
-            assert!(!messages[key].as_str().unwrap().contains("Funnel"), "{locale} {key}");
-        }
-        assert!(messages["erro_par_endereco_invalido"].as_str().unwrap().contains("hangar.dev.br"), "{locale}");
-        assert!(!messages["native_par_placeholder"].as_str().unwrap().contains("ts.net"), "{locale}");
-    }
     for script in ["crates/hangar-send/src/help.txt", "crates/hangar-registration/src/claude_md_block.md"] {
         assert!(std::fs::read_to_string(format!("{root}/{script}")).unwrap().contains("--guest.….hangar.dev.br/par/"), "{script}");
     }

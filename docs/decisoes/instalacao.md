@@ -270,6 +270,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   dos dois, nunca como check à parte. O `scripts/gate-areas.py` decide quais travas o diff aciona;
   mexer no próprio portão aciona todas. No PR rodam os testes dos crates mudados e dos que dependem
   deles, o desktop inteiro e os testes do Expo ligados aos arquivos mudados, com o `check:app`.
+  Mudança em arquivo de cliente (`messages/`, `mobile/src/`, `mobile/app/`, `packages/core/src/`,
+  `desktop-native/src/`) roda os crates cujo código Rust cita aquele arquivo ou a pasta dele. Citação só em
+  teste (`tests/` do crate ou `#[cfg(test)] mod … { }`) não leva os que dependem do crate; em código de
+  produção, leva. Arquivo que nenhum crate cita roda todos. **Teste que lê arquivo de cliente fica no crate
+  mais baixo que tem o que ele confere, não no `hangar-server`, e escreve o caminho inteiro num texto só**
+  (`"../../messages/pt.json"`): caminho montado em pedaços o Portão não acha. Evidência em
+  [Mudança só nos clientes não compila o servidor](#mudança-só-nos-clientes-não-compila-o-servidor-24122026).
   O job `server` roda os testes de unidade do `hangar-server`. Ao lado dele, `server-prepare` compila
   a integração uma vez e envia os executáveis para cinco fatias (`scripts/rust-pr-tests.py`).
   As fatias dividem o executável `it` pelo CRC32 do nome de cada teste e distribuem os outros
@@ -1890,6 +1897,26 @@ está no CI) não exercitam a atualização nem a criação de sessão.
   executável, que só a suíte do workspace compilava. A divisão expôs um teste de log que dependia dos
   vizinhos (`connect_account_devices`, interesse do `tracing` em cache; 1 falha em 3 rodadas, 0 em 6
   depois de refazer o cache) e, rodando sobre o merge com a main, um teste que a main quebrou (#503).
+
+## Mudança só nos clientes não compila o servidor (24/12/2026)
+
+- **Caso.** 34 dos últimos 200 PRs mesclados (#1016 a #1239) não tocam `crates/` e mesmo assim compilavam e
+  testavam o `hangar-server`. O `gate-areas.py` ligava a pasta inteira do cliente a todo crate que cita algo
+  dela e, dali, a todos os que dependem dele: uma linha em `mobile/src/` acionava 8 crates, uma em
+  `packages/core/src/`, 104, por causa de testes do `hangar-telemetry` e do `hangar-api`.
+- **Escolha.** O teste de um crate não é compilado em quem depende dele, então a leitura feita só por teste
+  roda o crate leitor e mais nada. Isso dispensou o crate só de testes com `test-support` que se cogitou: os
+  testes ficam ao lado do que conferem e nada privado é exposto. O que o script não reconhece como teste
+  (`src/tests.rs`, `cfg(any(test, …))`) conta como produção, o lado seguro.
+- **Mensagens.** Dois testes do próprio `hangar-server` liam `messages/`. As conferências das frases foram para
+  `crates/hangar-core/tests/messages.rs`, e os códigos de recusa (`CLAUDE_MODE`, `CLAUDE_RELOAD`,
+  `CLAUDE_RESUME`) desceram para o `hangar_core::runtime_reply`, a mesma constante que o servidor usa.
+- **Medido** passando os arquivos dos 200 PRs pelo `gate-areas.py --null` antes e depois: PRs que acionam o
+  `hangar-server`, 185 → 151; entre os que não tocam `crates/`, 34 → 0. Esses 34 rodam agora o
+  `hangar-telemetry`, o `hangar-core` ou os dois. As áreas (`server`, `native`, `mobile`) não mudaram em nenhum.
+  O tempo de CI poupado não foi medido.
+- **Ainda acionam o servidor** `share.ts`, `installCode.fixtures.json` e `app/setup/report.rs` do desktop, lidos
+  por testes dele. Nenhum dos 34 PRs os toca.
 
 ## CI seleciona os jobs pelo diff e reaproveita a compilação (29/11/2026)
 
