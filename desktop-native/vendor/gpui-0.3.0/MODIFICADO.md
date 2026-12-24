@@ -65,6 +65,10 @@ Lugar da leitura proibida: `EntityMap::read`, `Entity::read`, `Entity::read_with
 while it is already being updated" passa a apontar a linha do app que leu, e não `entity_map.rs`; no binário publicado,
 sem símbolos, era a única pista.
 
+Fim da lista com espaço interno: `StateInner::max_scroll_offset` (`src/elements/list.rs`) soma o `padding` de cima e de
+baixo, como o layout, a roda e a barra de rolagem já faziam. Sem ele, quem rola até `max_offset_for_scrollbar` parava
+antes do fim, com a última linha dentro do espaço reservado.
+
 ## Passagem para o gpui 0.3.0 (gpui-pre 0.3.12 → gpui 0.3.0)
 
 - Desfoque de fundo, adaptado: a cena passou a dar ordem às camadas só quando a mais externa fecha (`push_layer` sem
