@@ -234,7 +234,7 @@ beforeEach(() => {
 });
 afterEach(() => { _limparEsfriamentoParaTestes(); _resetRotasForTests(); });
 
-const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by'> & { serverId: string })[], byServerRecord: {},
+const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by'> & { serverId: string; state?: SessionInfo['state'] })[], byServerRecord: {},
   holders: 0, retain: () => { sessionsState.holders++; return () => { sessionsState.holders--; }; } }));
 
 // Composer isolado: sem picker, pills, ditado nem store real — só o que decide o botão Parar.
@@ -917,6 +917,7 @@ describe('ações e atualização da conversa na rota', () => {
     }, events: [{ id: 'plan:1', kind: 'assistant_msg', text: action === 'codex' ? '<proposed_plan>\n# Plano\n</proposed_plan>' : '# Plano' }] }));
     if (action === 'recarregar') {
       await act(async () => button(container, 'navbar_mais_acoes')!.click());
+      await act(async () => button(container, m.chat_menu_session())!.click());
       await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="recarregar_sessao"]')!.click());
       await act(async () => sheetEvents.dismissed?.());
       expect(recarregarSessao).toHaveBeenCalledExactlyOnceWith('sess', target);
@@ -938,7 +939,7 @@ describe('ações e atualização da conversa na rota', () => {
 
   it('OpenCode: quem diz se há terminal é a linha da lista, e fechá-lo não pergunta nem espera o turno', async () => {
     chatRow.extra = { provider: 'opencode', headless: false };
-    const row: (typeof sessionsState.rows)[number] = { serverId: 's1', name: 'sess', provider: 'opencode', headless: false };
+    const row: (typeof sessionsState.rows)[number] = { serverId: 's1', name: 'sess', provider: 'opencode', headless: false, state: 'working' };
     sessionsState.rows = [row];
     vi.mocked(setModoExecucao).mockClear();
     const alert = vi.spyOn(Alert, 'alert');
@@ -948,6 +949,7 @@ describe('ações e atualização da conversa na rota', () => {
       act(() => chatStore('s1', 'sess').use.setState({ stateEvent: { session: 'sess', state: 'working', headless: true } }));
       await act(async () => button(container, 'navbar_mais_acoes')!.click());
       expect(button(container, 'term_titulo')).toBeTruthy();
+      await act(async () => button(container, m.chat_menu_session())!.click());
       await act(async () => button(container, m.modo_continuar_sem_terminal())!.click());
       await act(async () => sheetEvents.dismissed?.());
       expect(alert).not.toHaveBeenCalled();
@@ -957,6 +959,7 @@ describe('ações e atualização da conversa na rota', () => {
       await act(async () => root.render(createElement(ChatScreen)));
       await act(async () => button(container, 'navbar_mais_acoes')!.click());
       expect(button(container, 'term_titulo')).toBeUndefined();
+      await act(async () => button(container, m.chat_menu_session())!.click());
       expect(button(container, m.modo_abrir_no_terminal())).toBeTruthy();
     } finally {
       act(() => root.unmount());
@@ -1022,6 +1025,7 @@ describe('terminal escondido', () => {
   it('"⋯" do orquestrador não lista Terminal, resposta, anexos nem grupo', async () => {
     const { container, root } = await render(createElement(MoreSheet, { ...sheet, orq: true }));
     expect(container.querySelector('[aria-label="term_titulo"]')).toBeNull();
+    expect(button(container, m.chat_menu_team())).toBeUndefined();
     expect(container.querySelector('[aria-label="par_titulo"]')).toBeNull();
     expect(container.querySelector('[aria-label="askq_sua_resposta"]')).toBeNull();
     expect(container.querySelector('[aria-label="media_title"]')).toBeNull();
@@ -1034,6 +1038,7 @@ describe('terminal escondido', () => {
     expect(container.querySelector('[aria-label="term_titulo"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="askq_sua_resposta"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="media_title"]')).not.toBeNull();
+    act(() => button(container, m.chat_menu_team())!.click());
     expect(container.querySelector('[aria-label="par_titulo"]')).not.toBeNull();
     act(() => root.unmount());
   });
