@@ -63,7 +63,8 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
   // Na folha, voltar à primeira página só depois que ela some: antes disso o conteúdo piscaria na descida.
   const close = anchor === undefined ? onClose : dismissed;
   const footer = <>
-    <EffortSection effort={effort} />
+    {/* Na aba de um agente que falta, a barra seria a do agente escolhido antes. */}
+    {reason ? null : <EffortSection effort={effort} />}
     <View style={styles.tiles}>
       {permission ? <FootTile icon={mode?.icon ?? 'CircleUser'} small={m.criar_permissao()} label={permission.current} spoken={m.criar_permissao()} onPress={() => setChoosingMode(true)} /> : null}
       <FootTile icon="SlidersHorizontal" small={extrasNote ?? (fast.hidden ? undefined : m.native_ctl_speed())} label={m.criar_mais_opcoes()} spoken={m.criar_mais_opcoes()} onPress={() => onExtras(true)} />

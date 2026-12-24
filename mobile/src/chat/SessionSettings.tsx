@@ -15,7 +15,7 @@ import { Sheet } from '../ui/Sheet';
 import { tallSheetHeight } from '../ui/sheetHeight';
 import { UsagePanel } from './UsagePanel';
 import { SessionSettingsContent, SessionSettingsFrame, SettingsCard } from './SessionSettingsFrame';
-import { EffortSection, Empty, Failure, Notice, Probe, Skeleton, type EffortView } from './SessionSettingsParts';
+import { EffortHint, EffortSection, Empty, Failure, Notice, Probe, Skeleton, type EffortView } from './SessionSettingsParts';
 import { ModeTiles } from './ModeTiles';
 import { SegmentedPill } from '../ui/SegmentedPill';
 import { Icon, type IconName } from '../ui/Icon';
@@ -45,6 +45,8 @@ interface Props {
 const APPROVAL_ICON: Record<string, IconName> = { 'Ask for approval': 'Hand', 'Approve for me': 'Sparkles', 'Full Access': 'Zap' };
 // A descrição do Codex vem em inglês; a de um modo novo dele segue como veio.
 const APPROVAL_HINT: Record<string, () => string> = { 'Ask for approval': m.codex_approval_ask_hint, 'Approve for me': m.codex_approval_auto_hint, 'Full Access': m.codex_approval_full_hint };
+// O nível vem no id do modelo (Antigravity) ou não vai na troca (Kimi).
+const NO_HANDOFF_EFFORT = ['antigravity', 'kimi'];
 const SWITCHABLE_HARNESSES = ['claude', 'codex', 'kimi', 'antigravity'];
 const NO_ACCOUNTS: AgentAccount[] = [];
 
@@ -105,7 +107,7 @@ export const SessionSettingsButton = memo(function SessionSettingsButton({ serve
   const approval = useCodexApproval({ serverId, name, headless, enabled: isCodex });
   const choose = useCallback((next: Chosen) => { setChosen(next); setTab('model'); }, []);
   const model = useModelControl({ serverId, name, provider, chosen, onChosen: choose, close });
-  const effort = useEffortControl({ serverId, name, provider, model: model.model, chosen, onChosen: choose, close });
+  const effort = useEffortControl({ serverId, name, provider, model: model.model, levels: model.items.find((it) => it.selected)?.efforts, headless, chosen, onChosen: choose, close });
   const fast = useServiceTierControl({ serverId, name, provider, model: model.model, open });
   useEffect(() => {
     if (!openRequest?.n || (openRequest.which === 'effort' && effort.hidden)) return;
@@ -217,7 +219,9 @@ export const SessionSettingsButton = memo(function SessionSettingsButton({ serve
         style={({ pressed }) => [styles.go, (pressed || handoff.busy || !handoff.account) && styles.busy]}>
         {handoff.busy ? <ActivityIndicator size="small" color={theme.ink.onAccent} /> : <Text style={styles.goText}>{m.mobile_picker_handoff_go({ agent: pendingAgent })}</Text>}
       </Pressable>
-    </> : <EffortSection effort={{ ...effort, hidden: own === 'antigravity' }} />;
+    </> : !elsewhere ? <EffortSection effort={{ ...effort, hidden: own === 'antigravity' }} />
+      // Na aba de outro agente a barra seria a do modelo desta conversa.
+      : found && !NO_HANDOFF_EFFORT.includes(shownTab) ? <EffortHint text={m.mobile_picker_effort_pick_model()} /> : null;
   const providersPane = !source || shownTab !== PICKER_PROVIDERS ? null
     : providersReading ? <Skeleton rows={3} />
     : providersFailed ? <Failure text={m.native_claude_provider_read_failed()} onRetry={providerInventory.reload} />

@@ -882,6 +882,8 @@ pub fn parse(
         })
         .and_then(Value::as_array)
         .ok_or("Catálogo de modelos inválido.")?;
+    // Nenhuma linha com níveis é CLI ou motor que não os informa; havendo alguma, a linha sem eles é modelo sem esforço.
+    let has_levels = provider == "claude" && rows.iter().any(|row| row["supportedEffortLevels"].is_array());
     let mut out = Vec::new();
     for model in rows {
         let Some(id) = model
@@ -907,7 +909,13 @@ pub fn parse(
             let active = current
                 .map(|current| current == id || model["resolvedModel"].as_str() == Some(current))
                 .unwrap_or(id == "default");
-            out.push(json!({"id":id,"name":name,"desc":description,"active":active}));
+            let mut row = json!({"id":id,"name":name,"desc":description,"active":active});
+            if has_levels {
+                row["efforts"] = model["supportedEffortLevels"].as_array().into_iter().flatten()
+                    .filter(|level| level.as_str().is_some_and(|level| crate::runtime::claude_launch::EFFORTS.contains(&level)))
+                    .cloned().collect();
+            }
+            out.push(row);
         } else {
             let list = |key: &str| -> Result<Vec<Value>, &'static str> {
                 match model.get(key) {
@@ -1230,6 +1238,16 @@ mod parse_tests {
     }
 
     #[test]
+    fn parse_claude_keeps_the_levels_of_each_model_only_when_the_cli_reports_them() {
+        let models = parse("claude", &json!({"models":[
+            {"value":"opus","supportedEffortLevels":["low","max","level-the-server-refuses"]},{"value":"old"}]}), None).unwrap();
+        assert_eq!(models[0]["efforts"], json!(["low", "max"]));
+        assert_eq!(models[1]["efforts"], json!([]));
+        let silent = parse("claude", &json!({"models":[{"value":"opus"}]}), None).unwrap();
+        assert!(silent[0].get("efforts").is_none());
+    }
+
+    #[test]
     fn empty_catalog_is_refused_without_inventing_model_aliases() {
         assert!(parse("codex", &json!({"data":[]}), None).is_err());
         assert!(parse("claude", &json!({"models":[]}), Some("default")).is_err());
@@ -1299,7 +1317,7 @@ mod token_tests {
         let context = claude_account(&service, root.path(), EXPIRED_MS);
         saved(&service, &context, "anterior");
         let fresh = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
-        assert_eq!(fresh.unwrap().0, vec![json!({"id":"anterior"})]);
+        assert_eq!(fresh.unwrap().0[0]["id"], "anterior");
     }
 
     #[tokio::test]
@@ -1354,7 +1372,7 @@ mod token_tests {
         saved(&service, &context, "anterior");
         std::fs::write(context.home.join("settings.json"), json!({"permissions":{"allow":["Bash(ls)"]}}).to_string()).unwrap();
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
-        assert_eq!(answer.unwrap().0, vec![json!({"id":"anterior"})]);
+        assert_eq!(answer.unwrap().0[0]["id"], "anterior");
     }
 
     #[tokio::test]

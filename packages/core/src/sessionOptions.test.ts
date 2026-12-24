@@ -14,6 +14,14 @@ describe('opções de abertura', () => {
     expect(effortLevels('codex', codex, 'gpt-x')).toEqual(['low', 'ultra']);
     expect(effortLevels('codex', codex, '')).toEqual([]);
   });
+  it('esforço do Claude: os do modelo, os da linha padrão sem escolha, e a lista fixa quando o servidor não os diz', () => {
+    const claude = [{ id: 'default', efforts: ['low', 'max'] }, { id: 'opus', efforts: ['low', 'high'] }, { id: 'old', efforts: [] }, { id: 'silent' }];
+    expect(effortLevels('claude', claude, 'opus')).toEqual(['low', 'high']);
+    expect(effortLevels('claude', claude, '')).toEqual(['low', 'max']);
+    expect(effortLevels('claude', claude, 'old')).toEqual([]);
+    expect(effortLevels('claude', claude, 'silent')).toEqual(effortLevels('claude', [], ''));
+    expect(effortLevels('claude', [], '')).toContain('xhigh');
+  });
 
   it('permissão: Claude sempre, Codex só sem terminal, o resto nunca', () => {
     expect(permissionModes('claude', false)[0]).toBe('plan');

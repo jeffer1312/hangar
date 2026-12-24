@@ -120,7 +120,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
         const models = res.models;
         catalog.current = { kind: res.kind, names: new Map(models.map((mo) => [mo.id, mo.name ?? mo.id])) };
         setItems(models.map((mo) => ({
-          id: mo.id, label: mo.name ?? mo.id, hint: mo.desc ?? undefined, selected: isSelected(mo),
+          id: mo.id, label: mo.name ?? mo.id, hint: mo.desc ?? undefined, selected: isSelected(mo), efforts: mo.efforts,
         })));
       }
     } catch (e) {
