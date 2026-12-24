@@ -5,7 +5,7 @@ vi.mock('./prefs', () => ({ prefs: { getString: (key: string) => device.get(key)
 
 const open = async () => {
   vi.resetModules();
-  return (await import('./openCodeFavorites')).useOpenCodeFavorites;
+  return (await import('./modelFavorites')).useModelFavorites;
 };
 beforeEach(() => device.clear());
 

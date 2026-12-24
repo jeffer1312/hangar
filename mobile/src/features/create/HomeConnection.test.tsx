@@ -51,7 +51,14 @@ vi.mock('react-native-gesture-handler/ReanimatedDrawerLayout', () => ({
   default: ({ children }: { children: (progress: { value: number }) => ReactNode }) => children({ value: 0 }),
 }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
-vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
+vi.mock('@lodev09/react-native-true-sheet', async () => {
+  const { createElement, forwardRef, useImperativeHandle, useState } = await import('react');
+  return { TrueSheet: forwardRef(function NativeSheet({ children, onDidDismiss }: { children?: ReactNode; onDidDismiss?: () => void }, ref) {
+    const [visible, setVisible] = useState(false);
+    useImperativeHandle(ref, () => ({ present: async () => { setVisible(true); }, dismiss: async () => { setVisible(false); onDidDismiss?.(); } }));
+    return visible ? createElement('div', null, children) : null;
+  }) };
+});
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.1.0' } } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => {
@@ -158,6 +165,7 @@ beforeEach(() => {
       '/api/session-defaults': { configured: false, defaults: null },
       '/api/me': { role: 'owner', name: null },
       '/api/coordination/beta': { enabled: false },
+      '/api/agent-models': { agents: [], loading: [], failed: [] },
       // Balanceamento desligado: a conversa nova não pergunta a máquina a ninguém além do ativo.
       '/api/placement/config': { ui_mode: 'off' },
       '/api/placement/suggest': { server: 'healthy', reason: { code: 'not_balanced', why: 'mode_off' }, clone: null, warnings: [] },

@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { useOpenCodeFavorites } from '../../stores/openCodeFavorites';
+import { useModelFavorites } from '../../stores/modelFavorites';
 import { OpenCodeModelList } from './OpenCodeModelList';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -26,7 +26,7 @@ const labels = (container: HTMLElement, role: string) =>
   [...container.querySelectorAll(`[role="${role}"]`)].map((node) => node.getAttribute('aria-label') ?? node.textContent);
 const star = (container: HTMLElement, action: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${action}: Kimi K3"]`)!;
 
-beforeEach(() => useOpenCodeFavorites.setState({ ids: new Set() }));
+beforeEach(() => useModelFavorites.setState({ ids: new Set() }));
 afterEach(async () => { await act(async () => roots.splice(0).forEach((root) => root.unmount())); });
 
 it('mostra o provedor como título e escolhe pelo id do modelo', async () => {

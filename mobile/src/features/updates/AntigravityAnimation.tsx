@@ -34,7 +34,6 @@ type Newcomer = { provider: Provider; model: string; mode: Mode };
 const ANTIGRAVITY: Newcomer = { provider: 'antigravity', model: 'Gemini 4 Neon (Low)', mode: 'auto' };
 export const OPENCODE: Newcomer = { provider: 'opencode', model: 'GPT-6.2 Sol', mode: 'acceptEdits' };
 const noop = () => {};
-const none = async () => {};
 
 export type ArrivalFrame = { provider: Provider; session: boolean; mode: Mode };
 
@@ -95,12 +94,10 @@ function ArrivalAnimation({ width, agent }: { width: number; agent: Newcomer }) 
             settings={(
               <Animated.View key={session ? `session-${mode}` : `create-${provider}`} entering={enter} style={styles.chip}>
                 {/* Na criação o chip é só o logo do agente; na sessão, o modelo e o modo. Miniatura só leitura: sem painel. */}
-                <SessionSettingsControl open={false} onOpen={noop} onClose={noop} panel={false}
+                <SessionSettingsControl onOpen={noop} panel={null}
                   glyph={session ? undefined : <ProviderGlyph provider={provider} size={16} inline />}
                   plan={plan} icon={session ? MODE_ICON[mode] : undefined} modeText={session ? permissionLabel(mode) : null}
-                  model={{ display: agent.model, items: [], select: none }}
-                  effort={{ hidden: true, items: [], select: none }}
-                  fast={{ hidden: true, tier: 'default', available: false, choose: none }} />
+                  model={{ display: agent.model }} effort={{ hidden: true }} fast={{ tier: 'default' }} />
               </Animated.View>
             )} />
         )}>

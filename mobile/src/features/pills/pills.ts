@@ -60,3 +60,6 @@ export function effortLabel(level: string): string {
     default: return level.charAt(0).toUpperCase() + level.slice(1);
   }
 }
+
+/** A chave que liga a linha tocada ao modelo aplicado. */
+export const modelItemKey = (item: { id?: string; hint?: string; label: string }) => item.id ?? item.hint ?? item.label;
