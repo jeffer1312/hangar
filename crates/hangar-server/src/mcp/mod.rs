@@ -5,7 +5,6 @@ mod child_answer;
 mod fleet;
 mod help;
 pub mod identity;
-pub(crate) mod integrations;
 mod remote_fs;
 pub(crate) mod shared_guard;
 pub(crate) mod tools;
@@ -28,6 +27,8 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use subtle::ConstantTimeEq;
+
+pub(crate) use hangar_integrations_service::tools as integrations;
 
 use crate::routes::AppState;
 use crate::session_write::message_source::MessageContext;

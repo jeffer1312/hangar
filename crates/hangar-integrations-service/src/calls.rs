@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
-use crate::mcp::integrations::{
+use crate::tools::{
     Caller, PeerCaller, check_local_auth_state, checked_call, ensure_peer_allowed, load_integration,
 };
 use super::host::Host;

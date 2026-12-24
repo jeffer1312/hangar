@@ -121,6 +121,7 @@ hangar-history-cli.workspace = true
 hangar-bench.workspace = true
 hangar-bench-isolation.workspace = true
 hangar-integrations.workspace = true
+hangar-integrations-service.workspace = true
 hangar-mission.workspace = true
 # Filhas ligadas: quando delegar, as filhas que o fechamento do pai interrompe e filhas sem pai.
 hangar-delegation.workspace = true

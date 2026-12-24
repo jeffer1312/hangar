@@ -47,7 +47,7 @@ async fn entries(st: &dyn Host) -> Option<Vec<Value>> {
         .ok()?;
     let mut out = Vec::new();
     for config in configs.into_iter().filter(|config| config.enabled && config.projects.is_empty()) {
-        let status = crate::mcp::integrations::integration_status(st, &config).await;
+        let status = crate::tools::integration_status(st, &config).await;
         let status = status.ok().and_then(|status| serde_json::to_value(status).ok()).unwrap_or_else(|| json!("error"));
         out.push(entry(&config.id, &config.name, "local", &status, &json!(config.policy)));
     }

@@ -21,8 +21,8 @@ use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotation
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::integrations::host::{CallOrigin, Host};
-use crate::integrations::remote::{self, Owner};
+use crate::host::{CallOrigin, Host};
+use crate::remote::{self, Owner};
 
 const MAX_MCP_TOOL_NAME_BYTES: usize = 64;
 const LIST_TOOLS_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -30,7 +30,7 @@ const UPSTREAM_REASON_CHARS: usize = 500;
 
 /// Mapeamento em memória `(nome_mcp -> (integration_id, original_tool_name))` para rotear `int__*`.
 #[derive(Default)]
-pub(super) struct PinnedToolIndex {
+pub struct PinnedToolIndex {
     map: Mutex<HashMap<String, (String, String)>>,
 }
 
@@ -56,20 +56,20 @@ impl PinnedToolIndex {
 }
 
 #[derive(Deserialize)]
-pub(super) struct IntegrationsListArgs {
+pub struct IntegrationsListArgs {
     #[serde(default)]
     pub session: Option<String>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct IntegrationToolsArgs {
+pub struct IntegrationToolsArgs {
     pub integration: String,
     #[serde(default)]
     pub session: Option<String>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct IntegrationCallArgs {
+pub struct IntegrationCallArgs {
     pub integration: String,
     pub tool: String,
     #[serde(default)]
@@ -242,7 +242,7 @@ async fn ensure_project_allowed(
     }
 }
 
-pub(crate) fn load_integration(st: &dyn Host, id: &str) -> Result<IntegrationConfig, SendError> {
+pub fn load_integration(st: &dyn Host, id: &str) -> Result<IntegrationConfig, SendError> {
     match st.integrations().registry.get(id) {
         Ok(Some(cfg)) => Ok(cfg),
         Ok(None) => Err(SendError::Stale(format!(
@@ -259,7 +259,7 @@ pub(crate) fn load_integration(st: &dyn Host, id: &str) -> Result<IntegrationCon
 /// Por que uma chamada não foi admitida ou enviada. O Aprovar do cartão do Assistente responde diferente a cada
 /// uma; para os outros chamadores vale só o texto (`String::from`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SendError {
+pub enum SendError {
     /// A integração não aceita mais a chamada como foi admitida: removida, desligada, destino ou autenticação
     /// trocados, restrita a projeto ou em Somente leitura. Nada saiu.
     Stale(String),
@@ -270,7 +270,7 @@ pub(crate) enum SendError {
 }
 
 impl SendError {
-    pub(crate) fn message(&self) -> &str {
+    pub fn message(&self) -> &str {
         match self {
             Self::Stale(reason) | Self::Unavailable(reason) | Self::Other(reason) => reason,
         }
@@ -385,7 +385,7 @@ async fn ensure_scope_allowed(st: &dyn Host, config: &IntegrationConfig, scope: 
 }
 
 /// A recusa da escrita direta pelo Assistente: a escrita dele vira cartão.
-pub(crate) fn assistant_read_only(tool: &str, integration: &str) -> String {
+pub fn assistant_read_only(tool: &str, integration: &str) -> String {
     format!(
         "assistant_read_only: a ferramenta '{tool}' da integração '{integration}' pode alterar dados; proponha com assistant_propose_action"
     )
@@ -401,7 +401,7 @@ pub(crate) async fn integration_secrets(st: &dyn Host, config: &IntegrationConfi
 }
 
 /// O estado de uma integração para as listas: o de `compute_status`, e `Error` para a pronta cuja última chamada falhou.
-pub(crate) async fn integration_status(st: &dyn Host, config: &IntegrationConfig) -> Result<IntegrationStatus, String> {
+pub async fn integration_status(st: &dyn Host, config: &IntegrationConfig) -> Result<IntegrationStatus, String> {
     let secrets = integration_secrets(st, config).await.map_err(map_secret_store_error)?;
     let status = compute_status(config, secrets.as_ref());
     Ok(if status == IntegrationStatus::Ready && st.integrations().last_errors_snapshot().contains_key(&config.id) {
@@ -427,7 +427,7 @@ pub(crate) fn has_read_tool(st: &dyn Host, config: &IntegrationConfig) -> Option
 /// que o preenche: é o que a rodada faz (`discover_tools_checked`), então o ✓ da tela e o liga-sozinho dizem o mesmo
 /// que ela. Só a pronta sem cache fala com o servidor da integração.
 /// `discover` falso fica no cache: o `GET /api/assistant` (também chamado pelos peers) não espera o servidor da integração.
-pub(crate) async fn assistant_reads(st: &dyn Host, config: &IntegrationConfig, discover: bool) -> (Result<IntegrationStatus, String>, Result<bool, String>) {
+pub async fn assistant_reads(st: &dyn Host, config: &IntegrationConfig, discover: bool) -> (Result<IntegrationStatus, String>, Result<bool, String>) {
     let status = integration_status(st, config).await;
     if let Err(reason) = &status {
         tracing::warn!(code = "assistant_integration_secrets_unreadable", integration = %config.id, "{reason}");
@@ -484,7 +484,7 @@ fn still_failing(id: &str, failing: bool) -> bool {
 }
 
 /// Garante que integrações marcadas como expiradas localmente não sejam chamadas sem reconexão.
-pub(crate) async fn check_local_auth_state(st: &dyn Host, config: &IntegrationConfig) -> Result<(), String> {
+pub async fn check_local_auth_state(st: &dyn Host, config: &IntegrationConfig) -> Result<(), String> {
     let secrets = integration_secrets(st, config).await.map_err(map_secret_store_error)?;
     match compute_status(config, secrets.as_ref()) {
         IntegrationStatus::AuthExpired => Err(format!(
@@ -503,7 +503,7 @@ pub(crate) async fn check_local_auth_state(st: &dyn Host, config: &IntegrationCo
     }
 }
 
-pub(super) async fn integrations_list(
+pub async fn integrations_list(
     st: &dyn Host,
     api: &Router,
     headers: &HeaderMap,
@@ -579,7 +579,7 @@ pub(super) async fn integrations_list(
     Ok(json!({ "integrations": out }))
 }
 
-pub(crate) async fn discover_tools_checked(
+pub async fn discover_tools_checked(
     st: &dyn Host,
     api: &Router,
     integration_id: &str,
@@ -599,7 +599,7 @@ pub(crate) async fn discover_tools_checked(
     }
 }
 
-pub(super) async fn integration_tools(
+pub async fn integration_tools(
     st: &dyn Host,
     api: &Router,
     headers: &HeaderMap,
@@ -651,7 +651,7 @@ pub(super) async fn integration_tools(
     Ok(json!({ "tools": summaries }))
 }
 
-pub(super) async fn integration_call(
+pub async fn integration_call(
     st: &dyn Host,
     api: &Router,
     server_id: &str,
@@ -831,7 +831,7 @@ fn voice_challenge(st: &dyn Host, voice: VoiceWrite<'_>, args_value: &Value, con
     })))
 }
 
-pub(super) async fn call_pinned_tool(
+pub async fn call_pinned_tool(
     st: &dyn Host,
     api: &Router,
     server_id: &str,
@@ -986,7 +986,7 @@ impl Drop for CancelWarningGuard<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn execute_checked_call(
+pub async fn execute_checked_call(
     st: &dyn Host,
     api: &Router,
     server_id: &str,
@@ -1203,7 +1203,7 @@ pub(crate) async fn checked_call(
 /// `external_started` vira `true` quando o pedido sai para o servidor externo: erro depois disso tem efeito
 /// remoto desconhecido.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn admit_and_send(
+pub async fn admit_and_send(
     st: &dyn Host,
     api: &Router,
     target_session: Option<&str>,
@@ -1399,7 +1399,7 @@ async fn admit_and_send_scoped(
     Ok(output)
 }
 
-pub(super) async fn list_pinned_tools(
+pub async fn list_pinned_tools(
     st: &dyn Host,
     api: &Router,
     index: &PinnedToolIndex,
@@ -1689,7 +1689,7 @@ async fn resolve_approval_session_key(
     truncate_preview_chars(&format!("session:{}", caller_name.replace('\0', "")), 256)
 }
 
-pub(crate) fn map_registry_error(err: RegistryError) -> String {
+pub fn map_registry_error(err: RegistryError) -> String {
     match err {
         RegistryError::Validation(v) => format!("integration_invalid: {v}"),
         RegistryError::AlreadyExists(id) => {

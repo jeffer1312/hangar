@@ -645,12 +645,12 @@ async fn list_integrations(state: &dyn Host) -> Response {
 /// A integração gravada como a lista a mostra; a que depende de segredo que não se leu aparece com o motivo.
 async fn saved_view(state: &dyn Host, config: IntegrationConfig, errors: &HashMap<String, String>) -> IntegrationView {
     let last_error = errors.get(&config.id).cloned();
-    match crate::mcp::integrations::integration_secrets(state, &config).await {
+    match crate::tools::integration_secrets(state, &config).await {
         Ok(secrets) => build_view(config, secrets.as_ref(), last_error),
         Err(error) => {
             let mut view = build_view(config, None, None);
             view.status = IntegrationStatus::Error;
-            view.last_error = Some(crate::mcp::integrations::secret_store_reason(error).1);
+            view.last_error = Some(crate::tools::secret_store_reason(error).1);
             view
         }
     }
@@ -1599,7 +1599,7 @@ async fn list_tools(state: &dyn Host, id: &str, for_machine: Option<String>, pat
         let summaries = state.integrations().tools_cache.summaries(&config).unwrap_or_default();
         return json_response(StatusCode::OK, json!({"tools": summaries}));
     };
-    let caller = crate::mcp::integrations::PeerCaller {
+    let caller = crate::tools::PeerCaller {
         server_id: machine,
         session: String::new(),
         project_paths: paths,
@@ -1613,11 +1613,11 @@ async fn list_tools(state: &dyn Host, id: &str, for_machine: Option<String>, pat
     let tools = match state.integrations().tools_cache.get(&config.id) {
         Some(tools) => tools,
         None => {
-            if let Err(error) = crate::mcp::integrations::check_local_auth_state(state, &config).await {
+            if let Err(error) = crate::tools::check_local_auth_state(state, &config).await {
                 return super::calls::refusal(&error);
             }
             // Sem sessão daqui, o roteador interno (só da trava de sessão compartilhada) não é usado.
-            match crate::mcp::integrations::discover_tools_checked(state, &Router::new(), &config.id, None).await {
+            match crate::tools::discover_tools_checked(state, &Router::new(), &config.id, None).await {
                 Ok(tools) => tools,
                 Err(error) => return super::calls::refusal(&error),
             }

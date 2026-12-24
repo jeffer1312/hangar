@@ -8,6 +8,7 @@ pub mod http;
 pub mod keyring;
 pub mod remote;
 pub mod sync;
+pub mod tools;
 
 use std::collections::HashMap;
 use std::path::Path;
