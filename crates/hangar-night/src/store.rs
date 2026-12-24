@@ -29,6 +29,9 @@ pub struct Member {
     pub excluded: bool,
     #[serde(default)]
     pub can_merge: bool,
+    /// A conversa da sessão: depois que ela fecha, o nome pode ser de outra.
+    #[serde(default)]
+    pub conversation: Option<String>,
 }
 
 /// A noite em curso. `sessions` vai pela chave de registro, que não muda no rename.
@@ -39,6 +42,9 @@ pub struct Night {
     pub ends_at: f64,
     #[serde(default)]
     pub notify: bool,
+    /// Merge liberado para todas, também as que o arquivo ainda não conhece.
+    #[serde(default)]
+    pub merge_all: bool,
     #[serde(default)]
     pub sessions: BTreeMap<String, Member>,
 }
@@ -46,9 +52,14 @@ pub struct Night {
 impl Night {
     /// Sessão que o arquivo não conhece abriu depois: entra, sem merge liberado. A que entrou com a chave ilegível está
     /// guardada pelo nome.
-    pub fn of(&self, key: &str, name: &str) -> Member {
+    pub fn of(&self, key: &str, name: &str) -> Member { self.released(self.chosen(key, name)) }
+
+    /// A escolha guardada da sessão, sem a chave que libera todas.
+    pub fn chosen(&self, key: &str, name: &str) -> Member {
         self.sessions.get(key).or_else(|| self.sessions.get(&format!("n:{name}"))).cloned().unwrap_or_default()
     }
+
+    fn released(&self, member: Member) -> Member { Member { can_merge: !member.excluded && (member.can_merge || self.merge_all), ..member } }
 
     pub fn save(&self, home: &Path) -> io::Result<()> { write(&state_path(home), &serde_json::to_vec(self)?) }
 
@@ -79,8 +90,8 @@ pub fn member(night: &Night, key: Option<&str>, name: Option<&str>, now: f64) ->
             if member.name.is_empty() { member.name = name.unwrap_or(key).to_owned(); }
             (key.to_owned(), member)
         }
-        (None, Some(name)) => night.sessions.iter().find(|(_, m)| m.name == name).map(|(k, m)| (k.clone(), m.clone()))
-            .unwrap_or_else(|| (format!("n:{name}"), Member { name: name.to_owned(), ..Member::default() })),
+        (None, Some(name)) => night.sessions.iter().find(|(_, m)| m.name == name).map(|(k, m)| (k.clone(), night.released(m.clone())))
+            .unwrap_or_else(|| (format!("n:{name}"), night.released(Member { name: name.to_owned(), ..Member::default() }))),
         (None, None) => return None,
     };
     (!found.1.excluded).then_some(found)
@@ -112,7 +123,7 @@ pub(crate) fn untold(home: &Path, key: &str) -> bool {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Kind {
     /// Ação barrada: `what` é o `kind` do relatório.
-    Blocked { what: String, detail: String },
+    Blocked { what: String, detail: String, #[serde(default)] target: Option<String> },
     Choice { id: String, question: String, answer: Option<String>, #[serde(default)] options: Vec<String> },
     Changed { id: String, answer: String },
     /// Pergunta que só o dono responde; `interaction` diz no fim se ela segue aberta.
@@ -226,8 +237,8 @@ mod tests {
     use super::*;
 
     fn night() -> Night {
-        let member = |name: &str, excluded, can_merge| Member { name: name.into(), excluded, can_merge };
-        Night { id: "noite-0001".into(), started_at: 100.0, ends_at: 200.0, notify: false, sessions: BTreeMap::from([
+        let member = |name: &str, excluded, can_merge| Member { name: name.into(), excluded, can_merge, conversation: None };
+        Night { id: "noite-0001".into(), started_at: 100.0, ends_at: 200.0, notify: false, merge_all: false, sessions: BTreeMap::from([
             ("k1".to_owned(), member("a", false, true)), ("k2".to_owned(), member("b", true, false))]) }
     }
 
@@ -242,9 +253,19 @@ mod tests {
     }
 
     #[test]
+    fn releasing_everyone_reaches_new_sessions_but_not_the_excluded_and_keeps_each_choice() {
+        let night = Night { merge_all: true, ..night() };
+        for (key, name) in [(Some("k1"), None), (Some("k3"), Some("c")), (None, Some("a")), (None, Some("nova"))] {
+            assert!(member(&night, key, name, 150.0).unwrap().1.can_merge, "{key:?} {name:?}");
+        }
+        assert_eq!(member(&night, Some("k2"), None, 150.0), None);
+        assert!(!night.of("k2", "b").can_merge && !night.chosen("k3", "c").can_merge);
+    }
+
+    #[test]
     fn a_session_saved_by_name_is_the_same_when_its_key_shows_up() {
         let mut night = night();
-        night.sessions.insert("n:d".into(), Member { name: "d".into(), excluded: true, can_merge: false });
+        night.sessions.insert("n:d".into(), Member { name: "d".into(), excluded: true, ..Default::default() });
         assert_eq!(member(&night, Some("k4"), Some("d"), 150.0), None);
     }
 
@@ -261,7 +282,7 @@ mod tests {
     #[test]
     fn a_blocked_command_is_noted_without_its_credential() {
         let home = tempfile::tempdir().unwrap();
-        assert!(crate::block(home.path(), &night(), ("k1".into(), Member::default()), "message", "envia password=hunter2 ao grupo", 1.0));
+        assert!(crate::block(home.path(), &night(), ("k1".into(), Member::default()), "message", "envia password=hunter2 ao grupo", None, 1.0));
         let events = Journal::new(home.path(), "noite-0001").events().unwrap();
         assert!(matches!(&events[0].kind, Kind::Blocked { detail, .. } if detail.starts_with("envia") && !detail.contains("hunter2")));
     }
@@ -312,7 +333,7 @@ mod tests {
     fn a_torn_journal_line_does_not_hide_the_others() {
         let home = tempfile::tempdir().unwrap();
         let journal = Journal::new(home.path(), "noite-0001");
-        let event = Event { at: 1.0, key: "k1".into(), session: "a".into(), kind: Kind::Blocked { what: "eas".into(), detail: "eas build".into() } };
+        let event = Event { at: 1.0, key: "k1".into(), session: "a".into(), kind: Kind::Blocked { what: "eas".into(), detail: "eas build".into(), target: None } };
         journal.append(&event).unwrap();
         std::fs::OpenOptions::new().append(true).open(&journal.0).unwrap().write_all(b"{\"at\":2").unwrap();
         journal.append(&event).unwrap();
@@ -327,7 +348,7 @@ mod tests {
         assert_eq!(journal.set_aside().unwrap(), None);
         std::fs::create_dir_all(&journal.0).unwrap();
         assert!(journal.append(&event).unwrap_err().to_string().contains("noite-0001.jsonl"));
-        assert!(!crate::block(home.path(), &night(), ("k1".into(), Member::default()), "eas", "eas build", 1.0));
+        assert!(!crate::block(home.path(), &night(), ("k1".into(), Member::default()), "eas", "eas build", None, 1.0));
         std::fs::remove_dir(&journal.0).unwrap();
         journal.append(&event).unwrap();
         let kept = journal.set_aside().unwrap().unwrap();

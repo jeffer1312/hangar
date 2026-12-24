@@ -109,9 +109,10 @@ pub(crate) async fn owner_wrote(st: &Arc<AppState>, name: &str, text: &str, sent
     if let Some(auto) = st.auto_continue.get() { person_wrote(&auto.ledger, name, text); }
 }
 
-/// Recado de outra sessão (`[de: …]`, `[painel: …]`), o próprio "continue" e a regra do modo noite não são a pessoa.
+/// Recado de outra sessão (`[de: …]`, `[painel: …]`), o próprio "continue", a regra do modo noite e a resposta dele não são a pessoa.
 pub(crate) fn is_person(text: &str) -> bool {
     !crate::session_write::input::is_relay(text) && !text::is_auto_continue(text) && !hangar_night::is_rule(text)
+        && !hangar_night::is_answer(text)
 }
 
 fn person_wrote(ledger: &Mutex<Ledger>, name: &str, text: &str) {

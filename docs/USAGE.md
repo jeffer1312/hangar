@@ -1129,9 +1129,10 @@ da barra de cima; no celular, abra o menu **…** da lista e toque em **Modo noi
 de voltar (até 12 horas) e use **Ligar**. Dá para desligar antes, a qualquer hora.
 
 - **Sessões:** todas entram, menos as que você desmarcar. Sessão aberta depois entra sozinha; a de convidado, nunca.
-- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela.
-- **A lista:** em cada máquina, as mais recentes vêm primeiro. A sessão oculta entra no modo, mas só aparece ali se já
-  tiver merge liberado ou estiver desmarcada.
+- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela. **Liberar merge de todas**, na primeira tela,
+  vale também para as que abrirem durante a noite; desligar devolve a escolha de cada uma.
+- **A lista:** em cada máquina, as mais recentes vêm primeiro. A sessão oculta entra no modo, mas só aparece ali se você
+  tiver liberado o merge dela ou a desmarcado; **Liberar merge de todas** vale para ela sem trazê-la à lista.
 - **Máquinas:** o modo liga em todas as suas que estiverem ligadas na hora.
 
 Com o modo ligado, a pergunta que tem opção recomendada espera 2 minutos e segue por ela (15 se você escreveu naquela
@@ -1140,8 +1141,9 @@ assim: reiniciar ou atualizar o Hangar, abrir janela, apagar o que não volta, p
 nome, produção, senha, mudança de escopo e tela sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
 delas estiver aberto na tela.
 
-Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. **Autorizar**
-libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
+Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. O que espera
+vem num cartão por sessão, com o que ela faz e os pedidos dela; toque no pedido para ver o comando inteiro. Sessão que já
+fechou fica no fim e abre a conversa guardada. **Autorizar** libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
 **Noites anteriores**.
 
 ### Terminal de verdade

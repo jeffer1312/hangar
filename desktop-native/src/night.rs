@@ -125,6 +125,30 @@ impl Joined {
     pub fn open_count(&self) -> usize { self.waiting.iter().filter(|w| !w.item.resolved).count() }
 }
 
+/// Os pedidos de uma sessão. Fechada, não há o que autorizar nela.
+#[derive(Debug, PartialEq)]
+pub struct Group<'a> { pub closed: bool, pub items: Vec<&'a On<NightWaiting>> }
+
+/// A chave da sessão; quem anotou só com o nome não tem uma.
+fn keyed(on: &On<NightWaiting>) -> Option<&str> { Some(on.item.key.as_str()).filter(|key| !key.is_empty() && !key.starts_with("n:")) }
+
+/// Um grupo por sessão, na ordem do primeiro pedido, com as fechadas no fim.
+pub fn groups<'a>(waiting: impl IntoIterator<Item = &'a On<NightWaiting>>) -> Vec<Group<'a>> {
+    let mut groups: Vec<Group<'a>> = Vec::new();
+    for on in waiting {
+        let closed = on.item.closed == Some(true);
+        // O nome da que fechou pode ter sido usado de novo; a viva relançada troca de chave e segue sendo uma só.
+        let same = |group: &Group| group.closed == closed && group.items[0].server == on.server && group.items[0].item.session == on.item.session
+            && (!closed || keyed(on).is_none() || group.items.iter().filter_map(|other| keyed(other)).all(|key| key == on.item.key));
+        match groups.iter().position(same) {
+            Some(at) => groups[at].items.push(on),
+            None => groups.push(Group { closed, items: vec![on] }),
+        }
+    }
+    groups.sort_by_key(|group| group.closed);
+    groups
+}
+
 /// Da noite mais nova à mais antiga.
 pub fn join<'a>(by_server: impl IntoIterator<Item = (&'a str, &'a [NightReport])>) -> Vec<Joined> {
     fn on<T: Clone>(items: &[T], server: &str) -> Vec<On<T>> {
@@ -187,11 +211,19 @@ pub fn ring_shares(counts: [usize; 3]) -> Vec<(usize, f32, f32)> {
 }
 
 pub fn kind_label(waiting: &NightWaiting) -> String {
-    let key = match waiting.kind.as_str() {
-        "merge" => match &waiting.pr {
-            Some(pr) => return tr_shared("night_kind_merge_pr", &[("number", &pr.number.to_string())]),
-            None => "night_kind_merge",
-        },
+    let key = match (waiting.kind.as_str(), &waiting.pr, waiting.target.as_deref()) {
+        ("merge", Some(pr), _) => return tr_shared("night_kind_merge_pr", &[("number", &pr.number.to_string())]),
+        ("merge", None, Some(branch)) => return tr_shared("night_kind_push", &[("branch", branch)]),
+        ("delete", _, Some(name)) => return tr_shared("night_kind_delete_one", &[("name", name)]),
+        ("window", ..) if waiting.detail == "browser_open" => "night_kind_browser",
+        (kind, ..) => kind_key(kind),
+    };
+    tr_shared(key, &[])
+}
+
+fn kind_key(kind: &str) -> &'static str {
+    match kind {
+        "merge" => "night_kind_merge",
         "eas" => "night_kind_eas",
         "delete" => "night_kind_delete",
         "force_push" => "night_kind_force_push",
@@ -204,8 +236,7 @@ pub fn kind_label(waiting: &NightWaiting) -> String {
         "secret" => "night_kind_secret",
         // Tipo que este app não conhece: o detalhe que o servidor mandou diz o resto.
         _ => "night_kind_question",
-    };
-    tr_shared(key, &[])
+    }
 }
 
 pub fn pr_label(pr: &NightPr) -> String {
@@ -312,6 +343,29 @@ mod tests {
         assert_eq!((night.started_at, night.ended_at, night.open_count()), (198., 310., 1));
         assert_eq!(night.waiting.iter().map(|w| (w.server.as_str(), w.item.id.as_str())).collect::<Vec<_>>(), [("there", "a"), ("here", "b")]);
         assert_eq!(night.working, ["site"]);
+    }
+
+    #[test]
+    fn each_session_shows_once_with_all_it_asked_and_the_closed_go_last() {
+        let on = |server: &str, closed, id: &str| On { server: server.into(), item: NightWaiting { session: "voz".into(), closed, ..waiting(id, "delete", 1., false) } };
+        let all = [on("a", Some(true), "1"), on("a", None, "2"), on("b", Some(false), "3"), on("a", None, "4")];
+        let found: Vec<(bool, Vec<&str>)> = groups(&all).iter()
+            .map(|group| (group.closed, group.items.iter().map(|on| on.item.id.as_str()).collect())).collect();
+        assert_eq!(found, [(false, vec!["2", "4"]), (false, vec!["3"]), (true, vec!["1"])]);
+    }
+
+    #[test]
+    fn two_closed_sessions_with_one_name_stay_apart() {
+        let on = |key: &str, closed, id: &str| On { server: "a".into(), item: NightWaiting { session: "voz".into(), key: key.into(), closed: Some(closed), ..waiting(id, "delete", 1., false) } };
+        let all = [on("k1", true, "1"), on("k2", true, "2"), on("k1", true, "3"), on("k3", false, "4"), on("k4", false, "5")];
+        let found: Vec<Vec<&str>> = groups(&all).iter().map(|group| group.items.iter().map(|on| on.item.id.as_str()).collect()).collect();
+        assert_eq!(found, [vec!["4", "5"], vec!["1", "3"], vec!["2"]]);
+    }
+
+    #[test]
+    fn a_request_names_its_only_target() {
+        let named = |kind: &str, target: &str| kind_label(&NightWaiting { target: Some(target.into()), ..waiting("a", kind, 0., false) });
+        assert!(named("delete", "AGENTS.md").contains("AGENTS.md") && named("merge", "main").contains("main"));
     }
 
     #[test]

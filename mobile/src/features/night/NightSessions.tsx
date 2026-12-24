@@ -13,10 +13,10 @@ import { useSessions } from '../../stores/sessions';
 import { useSettingsColors } from '../config/colors';
 import { listedNow } from '../sessions/useListedRows';
 import { NightFailures, NightLink, NightTop, useServerLabel } from './NightParts';
-import { nightLeftOut, nightKept, nightListed, nightPlaces, nightRowKey, nightRows, type NightEdits, type NightRow } from './model';
+import { nightLeftOut, nightKept, nightListed, nightMergeAll, nightPlaces, nightReleases, nightRowKey, nightRows, type NightEdits, type NightRow } from './model';
 import { editNightSession, refreshNight, useNight } from './store';
 
-type Section = { serverId: string; label: string; error: string | null; data: NightRow[] };
+type Section = { serverId: string; label: string; error: string | null; released: boolean; data: NightRow[] };
 
 /** Quem entra no modo noite e quem pode mesclar, por máquina, das mais recentes. Com o modo ligado, cada toque vale na hora. */
 export function NightSessions({ onBack }: { onBack: () => void }) {
@@ -25,9 +25,11 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
   const insets = useSafeAreaInsets();
   const machines = useNight((s) => s.machines);
   const edits = useNight((s) => s.edits);
+  const wantedAll = useNight((s) => s.mergeAll);
   const failures = useNight((s) => s.failures);
   const labelOf = useServerLabel();
   const nowMs = useNow(true, 15_000);
+  const all = nightMergeAll(machines, wantedAll, nowMs);
   const idents = useServerIdents();
   // Lidos uma vez: a linha que trocasse de lugar sob o dedo liberaria o merge da sessão errada.
   const [places, setPlaces] = useState(() => nightPlaces(useSessions.getState().rows, listedNow(idents)));
@@ -36,11 +38,11 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
   const sections = useMemo(() => machines.flatMap((machine): Section[] => {
     const label = labelOf(machine.serverId);
     // Fora do ar, desatualizada e fora da noite em curso estão em Máquinas; aqui só a que respondeu com erro diz por que não tem sessões.
-    if (machine.status === 'failed') return wanted ? [] : [{ serverId: machine.serverId, label, error: machine.error, data: [] }];
+    if (machine.status === 'failed') return wanted ? [] : [{ serverId: machine.serverId, label, error: machine.error, released: false, data: [] }];
     if (nightLeftOut(machine, machines, nowMs)) return [];
     const data = nightListed(machine.serverId, nightRows(machine, edits).filter((row) => fold(row.name).includes(wanted)), places);
-    return data.length ? [{ serverId: machine.serverId, label, error: null, data }] : [];
-  }), [machines, edits, places, labelOf, wanted, nowMs]);
+    return data.length ? [{ serverId: machine.serverId, label, error: null, released: nightReleases(machine, wantedAll), data }] : [];
+  }), [machines, edits, wantedAll, places, labelOf, wanted, nowMs]);
   const reading = machines.some((machine) => machine.status === 'reading');
   const surface = superficie(theme, 0.8);
 
@@ -76,7 +78,7 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
           </View>
         ) : null}
         renderItem={({ item, index, section }) => (
-          <NightSessionRow row={item} onEdit={(edit) => {
+          <NightSessionRow row={section.released ? { ...item, canMerge: item.included } : item} onEdit={(edit) => {
             setPlaces((now) => nightKept(now, nightRowKey(section.serverId, item.name)));
             editNightSession(section.serverId, item.name, edit);
           }} first={index === 0} last={index === section.data.length - 1} surface={surface} />
@@ -87,7 +89,7 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
             {query ? <NightLink label={m.lista_filtro_limpar()} onPress={() => setQuery('')} /> : null}
           </View>}
         ListFooterComponent={<View style={styles.footer}>
-          <Text style={[styles.hint, { color: c.faint }]}>{m.night_new_sessions_hint()}</Text>
+          <Text style={[styles.hint, { color: c.faint }]}>{all ? m.night_new_sessions_merge_hint() : m.night_new_sessions_hint()}</Text>
           <NightFailures failures={failures} />
         </View>}
       />
