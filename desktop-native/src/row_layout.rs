@@ -123,14 +123,14 @@ pub enum Height { Fit, Same }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupLines { Tree, Strip, None }
 
-/// Melhoria opcional da lista (`ROW_OPTIONS` do core), e cada vista guarda as suas. Nascem desligadas, menos `WaitingOnTop`.
+/// Melhoria opcional da lista (`ROW_OPTIONS` do core), e cada vista guarda as suas. Todas nascem desligadas.
 /// As duas `HideChild*` são só do nativo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowOption { GroupColors, MachineRemoteOnly, GroupRowsTrim, RowAskFill, CollapsedSummary, FilterChips, RowCompact, CollapseAll, CurrentTool,
-    HideChildTags, HideChildCount, WaitingOnTop }
+    HideChildTags, HideChildCount }
 
 impl RowOption {
-    pub const ALL: [RowOption; 12] = [Self::WaitingOnTop, Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
+    pub const ALL: [RowOption; 11] = [Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
         Self::CollapsedSummary, Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount];
 
     /// Nome no arquivo e na telemetria; o texto na tela é `row_option_<chave>` (e `_hint`), lido por `tr_shared`.
@@ -139,7 +139,7 @@ impl RowOption {
             Self::GroupColors => "group_colors", Self::MachineRemoteOnly => "machine_remote_only", Self::GroupRowsTrim => "group_rows_trim",
             Self::RowAskFill => "row_ask_fill", Self::CollapsedSummary => "collapsed_summary", Self::FilterChips => "filter_chips",
             Self::RowCompact => "row_compact", Self::CollapseAll => "collapse_all", Self::CurrentTool => "current_tool",
-            Self::HideChildTags => "hide_child_tags", Self::HideChildCount => "hide_child_count", Self::WaitingOnTop => "waiting_on_top",
+            Self::HideChildTags => "hide_child_tags", Self::HideChildCount => "hide_child_count",
         }
     }
 
@@ -147,7 +147,7 @@ impl RowOption {
     /// etiquetas e o contador das filhas só existem na aba.
     pub fn offered(view: View) -> &'static [RowOption] {
         match view {
-            View::Sidebar | View::Conversations => &[Self::WaitingOnTop, Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill, Self::CollapsedSummary,
+            View::Sidebar | View::Conversations => &[Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill, Self::CollapsedSummary,
                 Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool],
             View::Tabs => &[Self::GroupColors, Self::GroupRowsTrim, Self::RowAskFill, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount],
         }
@@ -175,8 +175,6 @@ pub struct RowOptions {
     pub hide_child_tags: bool,
     /// Sem o contador das filhas dentro da aba do grupo.
     pub hide_child_count: bool,
-    /// Quem espera resposta vai para uma seção no topo e volta ao lugar quando é respondido.
-    pub waiting_on_top: bool,
 }
 
 impl RowOptions {
@@ -188,18 +186,14 @@ impl RowOptions {
             RowOption::RowCompact => &mut self.row_compact, RowOption::CollapseAll => &mut self.collapse_all,
             RowOption::CurrentTool => &mut self.current_tool,
             RowOption::HideChildTags => &mut self.hide_child_tags, RowOption::HideChildCount => &mut self.hide_child_count,
-            RowOption::WaitingOnTop => &mut self.waiting_on_top,
         }
     }
 
     pub fn get(mut self, option: RowOption) -> bool { *self.field(option) }
 
-    /// As de fábrica da vista.
-    pub fn for_view(view: View) -> Self { Self { waiting_on_top: view.is_list(), ..Self::default() } }
-
     /// Leitura tolerante: só o que a vista oferece e com valor booleano; o resto fica como de fábrica.
     fn read(value: Option<&Value>, view: View) -> Self {
-        let mut options = Self::for_view(view);
+        let mut options = Self::default();
         for option in RowOption::offered(view) {
             if let Some(on) = value.and_then(|v| v.get(option.key())).and_then(Value::as_bool) { *options.field(*option) = on; }
         }
@@ -327,11 +321,11 @@ impl ViewLayout {
         let line1 = vec![Number, Name, NoTerminal, Badges, Group, Review, Questions, Spacer, Account(AccountLook::DotAndName), Time(TimeLook::Short)];
         let line3 = vec![Orphan, Engine, Machine(LabelLook::IconAndName), Folder(LabelLook::IconAndName), Branch(LabelLook::IconAndName), Sync, Diff];
         Self { slots: vec![(Slot::Line1, line1), (Slot::Line2, vec![Summary(SummaryLook::OneLine)]), (Slot::Line3, line3), (Slot::Hidden, [vec![ContextPercent], newer()].concat())],
-            mark: MarkSize::Large, state: StateShow::Auto, ring: false, height: Height::Fit, group_lines: GroupLines::Tree, options: RowOptions::for_view(View::Sidebar) }
+            mark: MarkSize::Large, state: StateShow::Auto, ring: false, height: Height::Fit, group_lines: GroupLines::Tree, options: RowOptions::default() }
     }
 
     fn conversations_default() -> Self {
-        let mut layout = Self { options: RowOptions::for_view(View::Conversations), ..Self::sidebar_default() };
+        let mut layout = Self { options: RowOptions::default(), ..Self::sidebar_default() };
         layout.apply_preset(View::Conversations, Preset::Balanced);
         layout
     }
@@ -345,7 +339,7 @@ impl ViewLayout {
         let below = if full { below_full() } else { hidden.splice(0..0, [NoTerminal].into_iter().chain(below_full())); vec![] };
         Self { slots: vec![(Slot::Main, main), (Slot::Below, below), (Slot::Plate, vec![Machine(LabelLook::IconAndName), Account(AccountLook::DotAndName)]),
             (Slot::Hidden, hidden)], mark: MarkSize::Large, state: StateShow::Auto, ring: true, height: Height::Fit, group_lines: GroupLines::Strip,
-            options: RowOptions::for_view(View::Tabs) }
+            options: RowOptions::default() }
     }
 
     pub fn items(&self, slot: Slot) -> &[Item] {
@@ -571,7 +565,7 @@ impl RowLayout {
         match view {
             View::Sidebar => self.sidebar = ViewLayout::sidebar_default(),
             View::Conversations => self.conversations = ViewLayout { options: RowOptions { row_compact: self.conversations.options.row_compact,
-                ..RowOptions::for_view(View::Conversations) }, ..ViewLayout::conversations_default() },
+                ..RowOptions::default() }, ..ViewLayout::conversations_default() },
             View::Tabs => { self.tabs = ViewLayout::tabs_default(self.tabs.below_visible()); self.tabs_below_saved = None; }
         }
     }
@@ -748,7 +742,7 @@ mod tests {
         let file = tmp("conv-copy", br#"{"sidebar":{"slots":[["Line1",["Name",{"Time":"Clock"}]],["Line2",["Cost"]]],"mark":"Small","ring":true,"options":{"group_colors":true}}}"#);
         let mut layout = load_at(&file, false);
         assert_eq!(layout.conversations, layout.sidebar, "sem a chave, a vista nova copia a da barra");
-        assert!(layout.conversations.options.get(RowOption::GroupColors) && layout.conversations.options.get(RowOption::WaitingOnTop));
+        assert!(layout.conversations.options.get(RowOption::GroupColors));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         layout.conversations.show(View::Conversations, ItemKind::Branch, true).unwrap();
         let file = tmp("conv-own", &serde_json::to_vec(&layout).unwrap());
@@ -767,18 +761,12 @@ mod tests {
     }
 
     #[test]
-    fn waiting_on_top_and_tree_are_on_until_the_person_turns_them_off() {
-        for view in [View::Sidebar, View::Conversations] {
-            let on: Vec<RowOption> = RowOption::ALL.into_iter().filter(|o| RowOptions::for_view(view).get(*o)).collect();
-            assert_eq!(on, [RowOption::WaitingOnTop], "as outras melhorias seguem desligadas");
-        }
-        assert_eq!(RowOptions::for_view(View::Tabs), RowOptions::default());
-        let file = tmp("tree-off", br#"{"sidebar":{"group_lines":"Strip","options":{"waiting_on_top":false}},"conversations":{"group_lines":"Cipo"}}"#);
+    fn the_tree_is_on_until_the_person_turns_it_off() {
+        let file = tmp("tree-off", br#"{"sidebar":{"group_lines":"Strip","options":{"waiting_on_top":true}},"conversations":{"group_lines":"Cipo"}}"#);
         let read = load_at(&file, false);
         assert_eq!(read.sidebar.group_lines, GroupLines::Strip);
-        assert!(!read.sidebar.options.get(RowOption::WaitingOnTop));
+        assert_eq!(read.sidebar.options, RowOptions::default(), "a opção que saiu fica sem efeito no arquivo");
         assert_eq!(read.conversations.group_lines, GroupLines::Tree, "valor desconhecido fica com o de fábrica");
-        assert!(read.conversations.options.get(RowOption::WaitingOnTop));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
@@ -928,11 +916,11 @@ mod tests {
     fn row_options_start_off_and_old_file_reads_off() {
         let layout = RowLayout::default_for(false);
         for view in [View::Sidebar, View::Tabs] {
-            assert!(RowOption::ALL.iter().filter(|o| **o != RowOption::WaitingOnTop).all(|o| !layout.view(view).options.get(*o)), "{view:?} nasce desligada");
+            assert!(RowOption::ALL.iter().all(|o| !layout.view(view).options.get(*o)), "{view:?} nasce desligada");
         }
         let file = tmp("old-options", br#"{"sidebar":{"slots":[["Line1",["Name"]]],"mark":"Small"},"tabs":{"ring":false}}"#);
         let read = load_at(&file, false);
-        assert_eq!(read.sidebar.options, RowOptions::for_view(View::Sidebar));
+        assert_eq!(read.sidebar.options, RowOptions::default());
         assert_eq!(read.tabs.options, RowOptions::default());
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
@@ -957,7 +945,7 @@ mod tests {
         assert!(!read.tabs.options.get(RowOption::RowCompact) && read.tabs.options.get(RowOption::RowAskFill));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         let file = tmp("options-wrong", br#"{"sidebar":{"options":[true]}}"#);
-        assert_eq!(load_at(&file, false).sidebar.options, RowOptions::for_view(View::Sidebar));
+        assert_eq!(load_at(&file, false).sidebar.options, RowOptions::default());
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
@@ -981,7 +969,7 @@ mod tests {
         assert!(layout.set_option(View::Sidebar, RowOption::GroupColors, false));
         assert!(!layout.sidebar.options.get(RowOption::GroupColors) && layout.tabs.options.get(RowOption::GroupColors), "cada vista guarda a sua");
         layout.reset(View::Sidebar);
-        assert_eq!(layout.sidebar.options, RowOptions::for_view(View::Sidebar), "voltar ao padrão desliga");
+        assert_eq!(layout.sidebar.options, RowOptions::default(), "voltar ao padrão desliga");
     }
 
     #[test]

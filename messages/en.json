@@ -15724,8 +15724,6 @@
   "row_option_hide_child_tags_hint": "Removes the other sessions' names from the bottom edge of the group tab. They stay in Machines and guests. Applies to all your devices and machines.",
   "row_option_hide_child_count": "Hide child counter",
   "row_option_hide_child_count_hint": "Removes the icon with the number of sessions from inside the group tab. The +N on the edge also opens the list.",
-  "row_option_waiting_on_top": "Sessions waiting for you go to the top",
-  "row_option_waiting_on_top_hint": "A session waiting for your reply goes to the top and returns to its place once you answer.",
   "row_group_lines": "Group lines",
   "row_group_lines_tree": "Tree",
   "row_group_lines_strip": "Strip",

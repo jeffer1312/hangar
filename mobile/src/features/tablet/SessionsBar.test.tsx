@@ -74,7 +74,7 @@ beforeEach(() => {
   state.rows = [session]; state.byServer = []; state.loading = false; state.keyboardVisible = false; state.collapsed = false;
   state.tabsDetail = 'compact';
   state.tabsWorkingFirst = false; state.tabsRecentFirst = false; state.servers = []; state.activeId = 'nb';
-  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, o === 'waiting_on_top'])) as never });
+  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, false])) as never });
   clearWorkReviewSummaries();
   clearKeptRowSummaries();
   state.retain.mockReturnValue(state.release);
@@ -107,11 +107,10 @@ describe('SessionsBar', () => {
     expect(names()[0]).toBe('pergunta');
     state.tabsWorkingFirst = true;
     render(placement);
-    // na barra lateral quem espera está no topo; as abas não têm essa opção e seguem a ordem escolhida
-    expect(names()).toEqual(placement === 'left' ? ['pergunta', 'ocupada', 'limite', 'recente'] : ['ocupada', 'pergunta', 'limite', 'recente']);
+    expect(names()).toEqual(['ocupada', 'pergunta', 'limite', 'recente']);
     state.tabsWorkingFirst = false; state.tabsRecentFirst = true;
     render(placement);
-    expect(names()).toEqual(placement === 'left' ? ['pergunta', 'ocupada', 'limite', 'recente'] : ['ocupada', 'limite', 'recente', 'pergunta']);
+    expect(names()).toEqual(['ocupada', 'limite', 'recente', 'pergunta']);
   });
 
   it('não monta a barra de baixo com o teclado visível e volta ao fechar', () => {
