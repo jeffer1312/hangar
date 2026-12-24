@@ -528,8 +528,10 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 		return stopping;
 	}
 
-	function startRecall(identity: string, query: string) {
-		if (acceptedTurn || !query || Buffer.byteLength(query) > 1024 || query.includes("\0")) return;
+	function startRecall(identity: string, prompt: string) {
+		// O servidor só usa o começo do pedido; o corte não deixa meio par substituto, que o JSON recusaria.
+		const query = prompt.slice(0, 16 * 1024).replace(/[\uD800-\uDBFF]$/, "");
+		if (acceptedTurn || !query || query.includes("\0")) return;
 		const turn = randomUUID();
 		// A primeira chamada ao provedor segue sem esperar sequer a confirmação local da busca.
 		const started = requestMemory({ action: "recall_start", turn_id: turn, query });

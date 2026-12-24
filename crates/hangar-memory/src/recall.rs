@@ -15,11 +15,15 @@ const IGNORED: &str = "sim não nao oi olá ola ok boa bom dia noite tarde tudo 
 pub struct Prompt {
     query: String,
     terms: Vec<String>,
+    /// Cita uma tarefa pela chave dela: só servem as notas que também a citam.
+    ticket: bool,
+    /// O texto é só prosa. O que traz comando, caminho, código ou valor rotulado busca só nesta máquina.
+    prose: bool,
 }
 
 impl Prompt {
     pub fn remote_query(&self) -> Option<&str> {
-        (!self.terms.iter().any(|term| is_identifier(term))).then_some(&self.query)
+        (self.prose && !self.terms.iter().any(|term| is_identifier(term))).then_some(&self.query)
     }
 }
 
@@ -31,57 +35,73 @@ pub struct Hit {
     linked: bool,
 }
 
-pub fn useful(text: &str) -> Option<Prompt> {
-    if text.len() > 1024 {
-        return None;
+/// Quanto do pedido entra na busca: o assunto de um texto longo costuma vir no começo.
+const OPENING_BYTES: usize = 1024;
+
+/// Pedaço que pode ser endereço, atribuição ou segredo colado: sai da busca inteiro, sem deixar
+/// partes dele virarem termo.
+fn private(chunk: &str) -> bool {
+    chunk.contains(['@', '=', '\0'])
+        || chunk.contains("://")
+        || chunk.chars().any(|c| c.is_ascii_digit())
+            && (chunk.contains([':', '\\', '+', '$', '%', '~']) || words(chunk).any(|word| word.len() >= 24))
+}
+
+/// Rótulo cujo valor pode ser credencial, mesmo sem dígito.
+const CREDENTIAL_LABELS: [&str; 6] = ["login", "user", "username", "usuario", "usuário", "pin"];
+
+/// O pedaço depois de `rótulo:` que pode ser credencial, e o par `usuario/valor`.
+fn credential(previous: Option<&str>, chunk: &str) -> bool {
+    let digit = |text: &str| text.chars().any(|c| c.is_ascii_digit());
+    let labelled = previous.and_then(|text| text.strip_suffix(':')).is_some_and(|label| {
+        digit(chunk) || words(label).last().is_some_and(|word| CREDENTIAL_LABELS.contains(&word.to_lowercase().as_str()))
+    });
+    labelled || chunk.split_once('/').is_some_and(|(_, value)| !value.contains(['/', '.']) && digit(value))
+}
+
+/// O começo do texto, sem a palavra que o corte partiria.
+fn opening(text: &str) -> &str {
+    if text.len() <= OPENING_BYTES {
+        return text;
     }
+    let head = &text[..text.floor_char_boundary(OPENING_BYTES)];
+    head.rfind(char::is_whitespace).map_or("", |end| &head[..end])
+}
+
+pub fn useful(text: &str) -> Option<Prompt> {
     let text = text.trim();
+    // A conferência é do texto inteiro: segredo ou texto injetado no fim também recusa o pedido.
     if text.is_empty()
         || summary::injected(text)
-        || text.starts_with(['/', '!', '#', '['])
-        || text.contains([
-            '\0', '\n', '\r', ':', '@', '/', '\\', '<', '>', '\x60', '=', '{', '}',
-        ])
+        || text.starts_with(['/', '!', '#', '[', '<'])
         || scrub(text) != text
     {
         return None;
     }
+    let text = opening(text);
+    if text.split_whitespace().flat_map(words).any(sensitive) {
+        return None;
+    }
     let mut terms = Vec::new();
     let mut identifier = false;
-    for word in words(text) {
-        if word.len() > 48 || word.chars().any(|c| c.is_ascii_digit()) && word.len() >= 24 {
-            return None;
+    let mut ticket = false;
+    let mut prose = !text.contains(['@', '/', '\\', '<', '>', '\x60', '=', '{', '}', '\0']);
+    let mut safe = Vec::new();
+    let mut previous = None;
+    for chunk in text.split_whitespace() {
+        let bare = chunk.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '=' | '@'));
+        if private(bare) || credential(previous, bare) {
+            prose = false;
+        } else {
+            safe.push(chunk);
         }
-        if word.chars().count() < 3 {
+        previous = Some(chunk);
+    }
+    for word in safe.into_iter().flat_map(words) {
+        if word.len() > 48 || word.chars().count() < 3 {
             continue;
         }
         let lower = word.to_lowercase();
-        if lower.split(['_', '-']).any(|part| {
-            matches!(
-                part,
-                "senha"
-                    | "token"
-                    | "password"
-                    | "passwd"
-                    | "secret"
-                    | "chave"
-                    | "segredo"
-                    | "authorization"
-                    | "bearer"
-                    | "apikey"
-                    | "key"
-                    | "credential"
-                    | "credencial"
-            )
-        }) || lower.ends_with("token")
-            || lower.ends_with("secret")
-            || lower.ends_with("apikey")
-            || lower.ends_with("password")
-            || lower.ends_with("passwd")
-            || lower.ends_with("senha")
-        {
-            return None;
-        }
         if IGNORED.split_whitespace().any(|w| w == lower)
             || terms.contains(&lower)
             || !word.chars().any(char::is_alphabetic)
@@ -89,10 +109,8 @@ pub fn useful(text: &str) -> Option<Prompt> {
             continue;
         }
         identifier |= is_identifier(word);
+        ticket |= is_ticket(word);
         terms.push(lower);
-    }
-    if terms.iter().filter(|term| is_identifier(term)).count() > MAX_TERMS {
-        return None;
     }
     terms.sort_by_key(|term| !is_identifier(term));
     terms.truncate(MAX_TERMS);
@@ -102,7 +120,39 @@ pub fn useful(text: &str) -> Option<Prompt> {
     Some(Prompt {
         query: terms.join(" "),
         terms,
+        ticket,
+        prose,
     })
+}
+
+/// Palavra que anuncia segredo: o pedido inteiro fica fora da busca.
+fn sensitive(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    lower.split(['_', '-']).any(|part| {
+        matches!(
+            part,
+            "senha"
+                | "token"
+                | "password"
+                | "passwd"
+                | "pwd"
+                | "pass"
+                | "secret"
+                | "chave"
+                | "segredo"
+                | "authorization"
+                | "bearer"
+                | "apikey"
+                | "key"
+                | "credential"
+                | "credencial"
+        )
+    }) || lower.ends_with("token")
+        || lower.ends_with("secret")
+        || lower.ends_with("apikey")
+        || lower.ends_with("password")
+        || lower.ends_with("passwd")
+        || lower.ends_with("senha")
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -112,6 +162,13 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 
 fn is_identifier(word: &str) -> bool {
     word.contains('_') || word.contains('-') && word.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Chave de tarefa, como `LIV-498`. Nome técnico (`utf-8`, `nome_de_arquivo`) não é uma.
+fn is_ticket(word: &str) -> bool {
+    word.split_once('-').is_some_and(|(key, number)| {
+        key.len() >= 2 && key.chars().all(|c| c.is_ascii_alphabetic()) && number.len() >= 2 && number.chars().all(|c| c.is_ascii_digit())
+    })
 }
 
 fn digest(note: &Note) -> String {
@@ -145,12 +202,11 @@ pub fn select(store: &Store, prompt: &Prompt, vector: Option<&[f32]>) -> Result<
             candidates.entry(id.clone()).or_default().1 = *score;
         }
     }
-    let has_identifier = prompt.remote_query().is_none();
     let mut ranked = candidates
         .into_iter()
         .filter_map(|(id, (matches, cosine, identifier))| {
             let enough = matches >= 2 || (matches == 1 && (identifier || prompt.terms.len() == 1));
-            if (has_identifier && !identifier) || (!enough && cosine == 0.) {
+            if (prompt.ticket && !identifier) || (!enough && cosine == 0.) {
                 return None;
             }
             let score = matches as f64 / prompt.terms.len() as f64 + cosine;
