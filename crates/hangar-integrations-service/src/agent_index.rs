@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::remote;
-use crate::routes::AppState;
+use super::host::Host;
 
 /// Uma gravação por vez: a que calculou antes não sobrescreve a mais nova.
 static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -18,15 +18,15 @@ pub fn subscribe() -> tokio::sync::watch::Receiver<u64> {
 }
 
 /// Regrava o índice, só quando o conteúdo mudou. Registro ilegível deixa o arquivo como está.
-pub(crate) async fn write(st: &AppState) {
+pub async fn write(st: &dyn Host) {
     let _guard = WRITE.lock().await;
     write_locked(st).await;
     ROUNDS.send_modify(|round| *round += 1);
 }
 
-async fn write_locked(st: &AppState) {
+async fn write_locked(st: &dyn Host) {
     let Some(entries) = entries(st).await else { return };
-    let path = st.hangar_dir.join(hangar_agent_hooks::INTEGRATIONS_INDEX);
+    let path = st.hangar_dir().join(hangar_agent_hooks::INTEGRATIONS_INDEX);
     let Ok(bytes) = serde_json::to_vec_pretty(&entries) else { return };
     if hangar_core::fs::read_replaced(&path).is_ok_and(|old| old == bytes) {
         return;
@@ -38,16 +38,16 @@ async fn write_locked(st: &AppState) {
 
 /// As ligadas e sem filtro de projeto, daqui e de outras máquinas: a linha vai a toda sessão, e a presa a projeto
 /// segue no `integrations_list` de quem está nele.
-async fn entries(st: &AppState) -> Option<Vec<Value>> {
+async fn entries(st: &dyn Host) -> Option<Vec<Value>> {
     let configs = st
-        .integrations
+        .integrations()
         .registry
         .list()
         .inspect_err(|error| tracing::warn!(code = "integrations_index_registry_unreadable", ?error, "registro ilegível"))
         .ok()?;
     let mut out = Vec::new();
     for config in configs.into_iter().filter(|config| config.enabled && config.projects.is_empty()) {
-        let status = crate::mcp::integrations::integration_status(st, &config).await;
+        let status = crate::tools::integration_status(st, &config).await;
         let status = status.ok().and_then(|status| serde_json::to_value(status).ok()).unwrap_or_else(|| json!("error"));
         out.push(entry(&config.id, &config.name, "local", &status, &json!(config.policy)));
     }

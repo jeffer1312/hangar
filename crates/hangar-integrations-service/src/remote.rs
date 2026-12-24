@@ -9,14 +9,13 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use hangar_integrations::ToolSummary;
+use hangar_peer_store::client::{MAX_BODY, PeerClient, PeerError, json_body};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::fleet::FleetMachine;
-use crate::groups::peers::{MAX_BODY, PeerClient, PeerError, json_body};
-use crate::routes::AppState;
+use super::host::{Host, Machine};
 
 /// Prazo do cartão na dona (600 s), mais a chamada externa (60 s) e folga.
 pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(12 * 60);
@@ -32,7 +31,7 @@ const MAX_HIDDEN_KEY_BYTES: usize = 256;
 
 /// Por que a dona não atendeu. Nenhuma variante leva segredo: o texto vem da rede ou da recusa da dona.
 #[derive(Debug)]
-pub(crate) enum RemoteError {
+pub enum RemoteError {
     /// Rede ou prazo: vale tentar de novo. Leva o motivo.
     Unreachable(String),
     /// Recusou o token, caiu noutra porta ou respondeu fora do contrato: tentar de novo não muda. Leva o motivo.
@@ -281,7 +280,7 @@ impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Entry<T> {
             Ok(value) => return Ok(Self::Read(value)),
             Err(error) => error.to_string(),
         };
-        if crate::warn_limit::allow(Some(&reason), "integrations_remote_entry_unreadable") {
+        if hangar_core::warn_limit::allow(Some(&reason), "integrations_remote_entry_unreadable") {
             let id = raw.get("id").and_then(Value::as_str);
             tracing::warn!(code = "integrations_remote_entry_unreadable", id, error = %reason, "entrada ilegível fica de fora e intacta no arquivo");
         }
@@ -307,7 +306,7 @@ pub(super) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -
     };
     read.map_err(|error| {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
-        if crate::warn_limit::allow(Some(&file), "integrations_remote_file_unreadable") {
+        if hangar_core::warn_limit::allow(Some(&file), "integrations_remote_file_unreadable") {
             tracing::warn!(code = "integrations_remote_file_unreadable", path = %path.display(), %error, "arquivo ilegível; fica como está até ser corrigido");
         }
         std::io::Error::other(format!("não leu {file}: {error}"))
@@ -323,16 +322,16 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result
 }
 
 /// O C2 que cada máquina do `peers.json` (`keys`) respondeu nesta volta da frota.
-pub(crate) type Shared = Vec<(String, Result<Vec<Value>, RemoteError>)>;
+pub type Shared = Vec<(String, Result<Vec<Value>, RemoteError>)>;
 
 /// Busca o C2 de todas as máquinas de uma vez, em paralelo com a sonda da frota: teto de `SHARED_TIMEOUT` no total.
-pub(crate) async fn fetch_shared(st: &AppState, keys: &[String]) -> Shared {
+pub async fn fetch_shared(st: &dyn Host, keys: &[String]) -> Shared {
     let me = st.current_server_id();
     if me.is_empty() {
         return Vec::new();
     }
     join_all(keys.iter().map(|key| {
-        let owner = Owner { peers: &st.peers, key };
+        let owner = Owner { peers: st.peers(), key };
         let me = me.as_str();
         async move {
             let answer = tokio::time::timeout(SHARED_TIMEOUT, owner.shared(me)).await;
@@ -345,7 +344,7 @@ pub(crate) async fn fetch_shared(st: &AppState, keys: &[String]) -> Shared {
 
 /// Grava o que `fetch_shared` trouxe, por `server_id`, com a hora em que a máquina respondeu. Máquina que não
 /// respondeu o C2 guarda o que já se sabia dela.
-pub(crate) fn record(hangar_dir: &Path, machines: &[FleetMachine], fetched: Shared) {
+pub fn record(hangar_dir: &Path, machines: &[Machine], fetched: Shared) {
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let path = cache_path(hangar_dir);
     let _guard = DISK.lock().unwrap_or_else(PoisonError::into_inner);
@@ -388,11 +387,11 @@ pub(crate) struct RemoteMachine {
 /// As outras máquinas do último retrato da frota (sem rede), com o que a última volta viu de cada uma. A integração
 /// do mesmo grupo de login de uma que já existe aqui fica de fora: é a mesma conta, e a daqui atende. Duas donas do
 /// mesmo login aparecem uma vez só: a ligada, e no empate a de menor `server_id`.
-pub(crate) async fn machines(st: &AppState) -> Vec<RemoteMachine> {
+pub(crate) async fn machines(st: &dyn Host) -> Vec<RemoteMachine> {
     let others = super::sync::others(st).await;
-    let cache: Cache = read_json(&cache_path(&st.hangar_dir)).unwrap_or_default();
+    let cache: Cache = read_json(&cache_path(st.hangar_dir())).unwrap_or_default();
     let here: BTreeSet<String> =
-        st.integrations.registry.list().unwrap_or_default().into_iter().filter_map(|config| config.login_group).collect();
+        st.integrations().registry.list().unwrap_or_default().into_iter().filter_map(|config| config.login_group).collect();
     let copied_here = |item: &Value| item["login_group"].as_str().is_some_and(|group| here.contains(group));
     let mut machines: Vec<RemoteMachine> = others
         .into_iter()
@@ -458,8 +457,8 @@ fn hidden_unreadable(error: &std::io::Error) -> String {
 
 /// C3b na chamada: com "Usar daqui" desligado, a integração de `machine` (apelido) não é chamada daqui. Máquina que
 /// a frota ainda não identificou passa: a dona confere o resto.
-pub(crate) async fn ensure_usable_here(st: &AppState, id: &str, machine: &str) -> Result<(), String> {
-    let hidden = hidden(&st.hangar_dir)?;
+pub(crate) async fn ensure_usable_here(st: &dyn Host, id: &str, machine: &str) -> Result<(), String> {
+    let hidden = hidden(st.hangar_dir())?;
     if hidden.is_empty() {
         return Ok(());
     }
@@ -497,8 +496,8 @@ pub(crate) fn set_hidden(hangar_dir: &Path, key: &str, hide: bool) -> Option<std
 
 /// C7: as outras máquinas para os apps, cada integração com `hidden_here`. Sem ler as escondidas, todas vêm como
 /// desligadas, que é o que vale nas chamadas; ligar uma na tela responde o motivo.
-pub(crate) async fn view(st: &AppState) -> Value {
-    let hidden = hidden(&st.hangar_dir).ok();
+pub(crate) async fn view(st: &dyn Host) -> Value {
+    let hidden = hidden(st.hangar_dir()).ok();
     let machines = machines(st).await.into_iter().map(|m| {
         let integrations: Vec<Value> = m
             .integrations
@@ -523,8 +522,8 @@ pub(crate) async fn view(st: &AppState) -> Value {
 
 /// As remotas que o agente vê (`<id>@<apelido>`): sem as escondidas aqui e sem as desligadas na dona. Dona fora
 /// do ar aparece como `offline`; sem ler as escondidas, todas aparecem com erro e o motivo.
-pub(crate) async fn agent_entries(st: &AppState) -> Vec<Value> {
-    let (hidden, unread) = match hidden(&st.hangar_dir) {
+pub(crate) async fn agent_entries(st: &dyn Host) -> Vec<Value> {
+    let (hidden, unread) = match hidden(st.hangar_dir()) {
         Ok(hidden) => (hidden, None),
         Err(reason) => (BTreeSet::new(), Some(reason)),
     };
@@ -566,7 +565,7 @@ fn agent_alias(name: &str) -> String {
 /// A chave do `peers.json` de `machine`, vinda de um id do agente: o apelido como está, ou o que tem esse
 /// `agent_alias`. Nenhum casa: segue como veio, e a recusa da frota diz o motivo.
 // ponytail: dois apelidos que dão o mesmo alias ficam com o primeiro; renomear um deles resolve.
-pub(crate) async fn peer_key(st: &AppState, machine: &str) -> String {
+pub(crate) async fn peer_key(st: &dyn Host, machine: &str) -> String {
     let others = super::sync::others(st).await;
     if others.iter().any(|m| m.id == machine) {
         return machine.to_owned();

@@ -17,14 +17,16 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
-use crate::mcp::integrations::{
+use crate::tools::{
     Caller, PeerCaller, check_local_auth_state, checked_call, ensure_peer_allowed, load_integration,
 };
-use crate::routes::AppState;
-use crate::vault::wire::WAIT_HOLD;
+use super::host::Host;
 
 /// Mais que a espera máxima de quem chama (prazo do cartão + chamada externa + folga).
 const KEEP_DONE: Duration = Duration::from_secs(15 * 60);
+/// Quanto o `wait` segura sem novidade; menor que o prazo longo de quem pergunta.
+const WAIT_HOLD: Duration = Duration::from_secs(25);
+const _: () = assert!(WAIT_HOLD.as_secs() < hangar_peer_store::client::LONG_POLL_TIMEOUT.as_secs());
 const MAX_ID_BYTES: usize = 128;
 const MAX_SESSION_BYTES: usize = 256;
 const MAX_PROJECT_PATHS: usize = 64;
@@ -167,12 +169,12 @@ pub(super) fn admit_peer(config: &IntegrationConfig, caller: &PeerCaller) -> Res
 }
 
 /// `POST /api/integrations/{id}/calls`: confere o que dá para recusar já e abre a chamada numa tarefa daqui.
-pub(crate) async fn open(state: &Arc<AppState>, id: &str, request: CallRequest) -> Response {
+pub(crate) async fn open(state: &Arc<dyn Host>, id: &str, request: CallRequest) -> Response {
     if !request.is_valid() {
         return super::http::invalid_body();
     }
     let key = format!("{}\n{}", request.caller.server_id, request.call_id);
-    if let Some(request_id) = state.integrations.calls.existing(&key) {
+    if let Some(request_id) = state.integrations().calls.existing(&key) {
         return accepted(&request_id);
     }
     let config = match load_integration(state, id) {
@@ -186,7 +188,7 @@ pub(crate) async fn open(state: &Arc<AppState>, id: &str, request: CallRequest) 
         return refusal(&error);
     }
     // Sem a ferramenta no cache, a recusa por somente leitura chega pelo `wait`.
-    if let Some(tool) = state.integrations.tools_cache.get_tool(&config.id, &request.tool)
+    if let Some(tool) = state.integrations().tools_cache.get_tool(&config.id, &request.tool)
         && classify_tool_access(config.policy, &config.allowed_tools, tool.read_only_hint, &tool.name) == ToolAccess::Blocked
     {
         return refusal(&format!(
@@ -194,7 +196,7 @@ pub(crate) async fn open(state: &Arc<AppState>, id: &str, request: CallRequest) 
             tool.name
         ));
     }
-    let (request_id, phase) = match state.integrations.calls.start(key) {
+    let (request_id, phase) = match state.integrations().calls.start(key) {
         Ok(started) => started,
         Err(request_id) => return accepted(&request_id),
     };
@@ -202,7 +204,7 @@ pub(crate) async fn open(state: &Arc<AppState>, id: &str, request: CallRequest) 
     accepted(&request_id)
 }
 
-async fn run(st: Arc<AppState>, config: IntegrationConfig, request: CallRequest, phase: Arc<watch::Sender<Phase>>) {
+async fn run(st: Arc<dyn Host>, config: IntegrationConfig, request: CallRequest, phase: Arc<watch::Sender<Phase>>) {
     // A chamada de outra máquina não tem sessão daqui: o roteador interno só serve à trava de sessão compartilhada.
     let api = Router::new();
     let notify = {
@@ -251,8 +253,8 @@ fn done_reply(result: Result<CallToolResult, String>) -> Value {
 }
 
 /// `GET /api/integrations/calls/{request_id}/wait`: segura até `WAIT_HOLD` esperando novidade.
-pub(crate) async fn wait(state: &AppState, request_id: &str) -> Response {
-    let Some(mut phase) = state.integrations.calls.subscribe(request_id) else {
+pub(crate) async fn wait(state: &dyn Host, request_id: &str) -> Response {
+    let Some(mut phase) = state.integrations().calls.subscribe(request_id) else {
         return detail(StatusCode::NOT_FOUND, "call_not_found", "a dona não conhece esta chamada", json!({}));
     };
     if !matches!(*phase.borrow_and_update(), Phase::Done { .. }) {

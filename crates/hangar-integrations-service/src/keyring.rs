@@ -21,6 +21,7 @@ pub(crate) fn linux_label() -> &'static str {
 }
 
 /// Nome alvo no Gerenciador de Credenciais do Windows.
+#[cfg(any(windows, test))]
 pub(crate) fn windows_target() -> &'static str {
     "hangar/integrations-key"
 }

@@ -17,6 +17,7 @@ use hangar_integrations::{
     IntegrationConfig, IntegrationSecrets, LoginSync, OAuthTokens, RegistryError, SecretStoreError, TokenGeneration,
     Transport, ValidationError, config_fingerprint, validate_config_and_secrets,
 };
+use hangar_peer_store::client::{MAX_BODY, PeerError, json_body};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,9 +25,7 @@ use tokio::sync::watch;
 
 use super::http::{invalid_body, not_found_integration, now_unix_secs, registry_error, secret_store_error};
 use super::remote::{Entry, encode};
-use crate::fleet::FleetMachine;
-use crate::groups::peers::{MAX_BODY, PeerError, json_body};
-use crate::routes::AppState;
+use super::host::{Host, Machine};
 
 const MAX_TARGETS: usize = 64;
 /// O teto de cada `server_id` em `login_members` (`hangar_integrations::model`).
@@ -83,9 +82,9 @@ fn records_path(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("integrations").join("copy-results.json")
 }
 
-fn record_copy(st: &AppState, id: &str, server_id: &str, status: CopyStatus, message: Option<String>) {
+fn record_copy(st: &dyn Host, id: &str, server_id: &str, status: CopyStatus, message: Option<String>) {
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    change_records(&st.hangar_dir, |records| {
+    change_records(st.hangar_dir(), |records| {
         match records.entry(id.to_owned()).or_insert_with(|| Entry::Read(BTreeMap::new())) {
             Entry::Read(by_machine) => {
                 by_machine.insert(server_id.to_owned(), Entry::Read(CopyRecord { status, message, at }));
@@ -225,19 +224,16 @@ fn points_here(url: &str) -> bool {
 }
 
 /// As outras máquinas do último retrato da frota, por `server_id`.
-pub(super) async fn others(st: &AppState) -> Vec<FleetMachine> {
-    let Some(snapshot) = st.fleet.cached(&st.hangar_dir).await else {
-        return Vec::new();
-    };
+pub(super) async fn others(st: &dyn Host) -> Vec<Machine> {
     let me = st.current_server_id();
-    snapshot
-        .machines
+    st.machines()
+        .await
         .into_iter()
         .filter(|m| !m.this_machine && m.server_id.as_deref().is_some_and(|id| !id.is_empty() && id != me))
         .collect()
 }
 
-fn server_id(machine: &FleetMachine) -> &str {
+fn server_id(machine: &Machine) -> &str {
     machine.server_id.as_deref().unwrap_or_default()
 }
 
@@ -251,12 +247,12 @@ pub(crate) struct CopyBody {
 }
 
 /// `POST /api/integrations/{id}/copy {"to": [server_id]}` → `{"results": [{"server_id", "status", "message"?}]}`.
-pub(crate) async fn copy(st: &Arc<AppState>, id: &str, body: CopyBody) -> Response {
+pub(crate) async fn copy(st: &Arc<dyn Host>, id: &str, body: CopyBody) -> Response {
     let targets: BTreeSet<String> = body.to.into_iter().collect();
     if targets.is_empty() || targets.len() > MAX_TARGETS || targets.iter().any(|t| t.trim().is_empty()) {
         return invalid_body();
     }
-    let config = match st.integrations.registry.get(id) {
+    let config = match st.integrations().registry.get(id) {
         Ok(Some(config)) => config,
         Ok(None) => return not_found_integration(id),
         Err(err) => return registry_error(err),
@@ -273,8 +269,8 @@ pub(crate) async fn copy(st: &Arc<AppState>, id: &str, body: CopyBody) -> Respon
         chosen.iter().map(|m| (server_id(m).to_owned(), CopyStatus::LocalOnly, None)).collect()
     } else {
         {
-            let _guard = st.integrations.lock_integration(id).await;
-            if let Err(err) = st.integrations.registry.ensure_login_group(id, hangar_core::ids::random_hex(16)) {
+            let _guard = st.integrations().lock_integration(id).await;
+            if let Err(err) = st.integrations().registry.ensure_login_group(id, hangar_core::ids::random_hex(16)) {
                 return registry_error(err);
             }
         }
@@ -283,7 +279,7 @@ pub(crate) async fn copy(st: &Arc<AppState>, id: &str, body: CopyBody) -> Respon
             let sent = if machine.online { send_copy(st, &machine.id, id, &target).await } else { Delivery::Retry };
             match sent {
                 Delivery::Done(status, message) => (target, status, message),
-                Delivery::Retry => match enqueue(&st.hangar_dir, &target, id, Kind::Copy) {
+                Delivery::Retry => match enqueue(st.hangar_dir(), &target, id, Kind::Copy) {
                     Ok(()) => (target, CopyStatus::Queued, None),
                     Err(error) => (target, CopyStatus::Failed, Some(format!("a máquina não atendeu e o envio não ficou guardado: {error}"))),
                 },
@@ -322,8 +318,8 @@ struct ImportOut<'a> {
 
 /// Leva a configuração e os segredos de `id`, como estão agora, à máquina `key` (`target`) do `peers.json`. A cópia
 /// leva a lista de membros com esta máquina e o destino; copiada, o destino entra no grupo aqui e nos outros membros.
-async fn send_copy(st: &AppState, key: &str, id: &str, target: &str) -> Delivery {
-    let mut config = match st.integrations.registry.get(id) {
+async fn send_copy(st: &dyn Host, key: &str, id: &str, target: &str) -> Delivery {
+    let mut config = match st.integrations().registry.get(id) {
         Ok(Some(config)) => config,
         Ok(None) => return Delivery::Done(CopyStatus::Failed, Some("a integração não existe mais aqui".into())),
         Err(_) => return Delivery::Retry,
@@ -331,7 +327,7 @@ async fn send_copy(st: &AppState, key: &str, id: &str, target: &str) -> Delivery
     if local_only(&config) {
         return Delivery::Done(CopyStatus::LocalOnly, None);
     }
-    let Ok(secrets) = st.integrations.secrets.get(id).await else {
+    let Ok(secrets) = st.integrations().secrets.get(id).await else {
         return Delivery::Retry;
     };
     let secrets = secrets.unwrap_or_default();
@@ -344,7 +340,7 @@ async fn send_copy(st: &AppState, key: &str, id: &str, target: &str) -> Delivery
     let Ok(body) = serde_json::to_vec(&ImportOut { config: &config, secrets: &secrets }) else {
         return Delivery::Done(CopyStatus::Failed, Some("cópia que não se serializa".into()));
     };
-    let sent = st.peers.send_secret(false, key, Method::PUT, "/api/integrations/import", Some((body, "application/json")), MAX_BODY).await;
+    let sent = st.peers().send_secret(false, key, Method::PUT, "/api/integrations/import", Some((body, "application/json")), MAX_BODY).await;
     match sent {
         Ok(_) => Delivery::Done(CopyStatus::Copied, None),
         Err(error) => refused(&error, key),
@@ -353,10 +349,10 @@ async fn send_copy(st: &AppState, key: &str, id: &str, target: &str) -> Delivery
 
 /// Membros novos no grupo: grava aqui na hora e manda a lista final aos outros pelo próprio `token-sync`, numa tarefa
 /// à parte: quem pediu a cópia (`copy_here` de outra máquina) não espera o envio a cada membro.
-fn joined(st: &Arc<AppState>, id: &str, copied: &[String]) {
+fn joined(st: &Arc<dyn Host>, id: &str, copied: &[String]) {
     let mut members = copied.to_vec();
     members.push(st.current_server_id());
-    let config = match st.integrations.registry.add_login_members(id, &members) {
+    let config = match st.integrations().registry.add_login_members(id, &members) {
         Ok(config) => config,
         Err(error) => {
             tracing::warn!(code = "integrations_sync_members_failed", integration = %id, %error, "membro novo do login não gravou");
@@ -365,17 +361,17 @@ fn joined(st: &Arc<AppState>, id: &str, copied: &[String]) {
     };
     let st = st.clone();
     tokio::spawn(async move {
-        let _busy = st.integrations.sync.busy.lock().await;
+        let _busy = st.integrations().sync.busy.lock().await;
         send_to_members(&st, &config).await;
-        st.integrations.sync.round_done();
+        st.integrations().sync.round_done();
     });
 }
 
 /// A máquina `server_id` saiu do `peers.json` daqui, com certeza: a frota identificou cada máquina dele, nenhuma é
 /// ela, e ela já respondeu antes por um apelido daqui (a que só outro membro conhece não conta). Na dúvida (retrato
 /// vazio no boot, apelido novo ainda sem sonda, máquina com `enabled: false`), ela fica.
-async fn left_peers(st: &AppState, machines: &[FleetMachine], server_id: &str) -> bool {
-    let keys = st.peers.addressable().await;
+async fn left_peers(st: &dyn Host, machines: &[Machine], server_id: &str) -> bool {
+    let keys = st.peers().addressable().await;
     let me = st.current_server_id();
     let mut known = BTreeSet::new();
     for key in keys.iter().filter(|key| **key != me) {
@@ -384,12 +380,12 @@ async fn left_peers(st: &AppState, machines: &[FleetMachine], server_id: &str) -
             None => return false,
         };
     }
-    !keys.is_empty() && !known.contains(server_id) && super::remote::seen_here(&st.hangar_dir, server_id)
+    !keys.is_empty() && !known.contains(server_id) && super::remote::seen_here(st.hangar_dir(), server_id)
 }
 
 /// Leva o token de `config` aos outros membros do grupo; o desligado vai para a fila. Membro que saiu do
 /// `peers.json` daqui (`left_peers`) sai também do grupo; o que a frota não alcança agora fica e espera na fila.
-async fn send_to_members(st: &AppState, config: &IntegrationConfig) {
+async fn send_to_members(st: &dyn Host, config: &IntegrationConfig) {
     let me = st.current_server_id();
     let machines = others(st).await;
     let mut gone = Vec::new();
@@ -405,12 +401,12 @@ async fn send_to_members(st: &AppState, config: &IntegrationConfig) {
         };
         if matches!(sent, Delivery::Retry) {
             // Sem a fila, o membro ainda pega o token daqui antes de renovar o dele (`fetch_newer`).
-            let _ = enqueue(&st.hangar_dir, member, &config.id, Kind::Token);
+            let _ = enqueue(st.hangar_dir(), member, &config.id, Kind::Token);
         }
     }
     if !gone.is_empty() {
         tracing::warn!(code = "integrations_sync_member_gone", integration = %config.id, machines = ?gone, "máquina fora do peers.json sai do grupo de login");
-        if let Err(error) = st.integrations.registry.remove_login_members(&config.id, &gone) {
+        if let Err(error) = st.integrations().registry.remove_login_members(&config.id, &gone) {
             tracing::warn!(code = "integrations_sync_members_failed", integration = %config.id, %error, "grupo de login não gravou");
         }
     }
@@ -480,7 +476,7 @@ fn conflict(id: &str) -> Response {
 }
 
 /// `PUT /api/integrations/import`: grava a cópia. A mesma cópia de novo (mesmo grupo) só traz o token, se mais novo.
-pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
+pub(crate) async fn import(st: &dyn Host, body: ImportIn) -> Response {
     let Ok(mut config) = serde_json::from_value::<IntegrationConfig>(body.config) else {
         return old_version();
     };
@@ -508,7 +504,7 @@ pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
         }
     }
     config.normalize();
-    if !config.preset.as_deref().is_none_or(|preset| st.integrations.oauth.offers_preset(preset)) {
+    if !config.preset.as_deref().is_none_or(|preset| st.integrations().oauth.offers_preset(preset)) {
         return detail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "integration_preset_unavailable",
@@ -532,17 +528,17 @@ pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
     }
     config.login_members.sort();
     config.login_members.dedup();
-    let _guard = st.integrations.lock_integration(&id).await;
-    match st.integrations.registry.get(&id) {
+    let _guard = st.integrations().lock_integration(&id).await;
+    match st.integrations().registry.get(&id) {
         Err(err) => return registry_error(err),
         Ok(Some(existing)) if existing.login_group.as_deref() == Some(group.as_str()) => {
-            let existing = match st.integrations.registry.add_login_members(&id, &config.login_members) {
+            let existing = match st.integrations().registry.add_login_members(&id, &config.login_members) {
                 Ok(existing) => existing,
                 Err(err) => return registry_error(err),
             };
             if let Some(oauth) = body.secrets.oauth {
                 match adopt(st, &existing, oauth, false).await {
-                    Ok(true) => st.integrations.clients.invalidate(&id).await,
+                    Ok(true) => st.integrations().clients.invalidate(&id).await,
                     Ok(false) => {}
                     Err(err) => return secret_store_error(err),
                 }
@@ -553,35 +549,35 @@ pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
         Ok(None) => {}
     }
     // Nunca herda segredo órfão de uma remoção que parou no meio.
-    if let Err(err) = st.integrations.secrets.delete(&id).await {
+    if let Err(err) = st.integrations().secrets.delete(&id).await {
         return secret_store_error(err);
     }
     let now = now_unix_secs();
     config.created_at = now;
     config.updated_at = now;
-    if let Err(err) = st.integrations.registry.create(config) {
+    if let Err(err) = st.integrations().registry.create(config) {
         return match err {
             RegistryError::AlreadyExists(_) => conflict(&id),
             other => registry_error(other),
         };
     }
     if !body.secrets.is_empty()
-        && let Err(err) = st.integrations.secrets.set(&id, body.secrets).await
+        && let Err(err) = st.integrations().secrets.set(&id, body.secrets).await
     {
         // Sem o segredo a cópia nunca conecta: desfaz a configuração.
-        if let Err(error) = st.integrations.registry.delete(&id) {
+        if let Err(error) = st.integrations().registry.delete(&id) {
             tracing::warn!(code = "integrations_import_undo_failed", integration = %id, %error, "a cópia sem segredo ficou gravada");
         }
         return secret_store_error(err);
     }
-    st.integrations.clear_error(&id);
+    st.integrations().clear_error(&id);
     json_response(StatusCode::OK, json!({"status": "copied"}))
 }
 
 /// Troca o token daqui por `incoming`. Token de outra configuração (endereço, escopos, cliente) nunca entra. Sem
 /// `force`: só geração mais nova, ou qualquer uma quando o daqui já expirou. Com `force` (o provedor recusou o daqui):
 /// qualquer token diferente do daqui. `true` = trocou.
-async fn adopt(st: &AppState, config: &IntegrationConfig, incoming: OAuthTokens, force: bool) -> Result<bool, SecretStoreError> {
+async fn adopt(st: &dyn Host, config: &IntegrationConfig, incoming: OAuthTokens, force: bool) -> Result<bool, SecretStoreError> {
     let fingerprint = config_fingerprint(config);
     // Acesso vencido só serve com refresh para renovar: sem ele, a cópia ficaria com um token morto.
     let dead = incoming.expires_at.is_some_and(|at| at <= now_unix_secs())
@@ -589,7 +585,7 @@ async fn adopt(st: &AppState, config: &IntegrationConfig, incoming: OAuthTokens,
     if incoming.config_fingerprint.is_some_and(|fp| fp != fingerprint) || incoming.auth_expired || dead {
         return Ok(false);
     }
-    st.integrations
+    st.integrations()
         .secrets
         .update_with(&config.id, move |slot| {
             let secrets = slot.get_or_insert_with(IntegrationSecrets::default);
@@ -616,8 +612,8 @@ pub(crate) struct TokenSyncIn {
 }
 
 /// A integração `id` daqui, se ela é do grupo `group`.
-fn member(st: &AppState, id: &str, group: &str) -> Result<IntegrationConfig, Response> {
-    match st.integrations.registry.get(id) {
+fn member(st: &dyn Host, id: &str, group: &str) -> Result<IntegrationConfig, Response> {
+    match st.integrations().registry.get(id) {
         Ok(Some(config)) if config.login_group.as_deref() == Some(group) => Ok(config),
         Ok(Some(_)) => Err(conflict(id)),
         Ok(None) => Err(not_found_integration(id)),
@@ -627,7 +623,7 @@ fn member(st: &AppState, id: &str, group: &str) -> Result<IntegrationConfig, Res
 
 /// `PUT /api/integrations/{id}/token-sync` → `{"accepted": bool}`: só geração mais nova (ou sobre token expirado) e da
 /// mesma configuração substitui.
-pub(crate) async fn token_sync(st: &AppState, id: &str, body: TokenSyncIn) -> Response {
+pub(crate) async fn token_sync(st: &dyn Host, id: &str, body: TokenSyncIn) -> Response {
     // O mesmo teto do `login_members` gravado: a lista entra na configuração daqui.
     if body.oauth.generation.is_none()
         || body.oauth.access_token.trim().is_empty()
@@ -636,11 +632,11 @@ pub(crate) async fn token_sync(st: &AppState, id: &str, body: TokenSyncIn) -> Re
     {
         return invalid_body();
     }
-    let _guard = st.integrations.lock_integration(id).await;
+    let _guard = st.integrations().lock_integration(id).await;
     if let Err(response) = member(st, id, &body.login_group) {
         return response;
     }
-    let config = match st.integrations.registry.add_login_members(id, &body.members) {
+    let config = match st.integrations().registry.add_login_members(id, &body.members) {
         Ok(config) => config,
         Err(err) => return registry_error(err),
     };
@@ -650,8 +646,8 @@ pub(crate) async fn token_sync(st: &AppState, id: &str, body: TokenSyncIn) -> Re
     };
     if accepted {
         // A conexão aberta ainda manda o token antigo.
-        st.integrations.clients.invalidate(id).await;
-        st.integrations.clear_error(id);
+        st.integrations().clients.invalidate(id).await;
+        st.integrations().clear_error(id);
     }
     json_response(StatusCode::OK, json!({"accepted": accepted}))
 }
@@ -669,7 +665,7 @@ struct TokenLatestIn {
 /// `GET /api/integrations/{id}/token-latest?group=<login_group>&for=<server_id>` → `{"oauth": <token com a geração>}`.
 /// Só para quem é do grupo de login: a máquina que só usa por repasse nunca leva o token. O corpo sai direto em
 /// bytes: o token não passa por `Value`.
-pub(crate) async fn token_latest(st: &AppState, id: &str, group: Option<String>, asker: Option<String>) -> Response {
+pub(crate) async fn token_latest(st: &dyn Host, id: &str, group: Option<String>, asker: Option<String>) -> Response {
     let (Some(group), Some(asker)) = (group, asker) else {
         return invalid_body();
     };
@@ -685,7 +681,7 @@ pub(crate) async fn token_latest(st: &AppState, id: &str, group: Option<String>,
             json!({}),
         );
     }
-    let oauth = match st.integrations.secrets.get(id).await {
+    let oauth = match st.integrations().secrets.get(id).await {
         Ok(secrets) => secrets.and_then(|secrets| secrets.oauth).filter(|oauth| !oauth.auth_expired && !oauth.access_token.trim().is_empty()),
         Err(err) => return secret_store_error(err),
     };
@@ -704,7 +700,7 @@ pub(crate) async fn token_latest(st: &AppState, id: &str, group: Option<String>,
 
 /// Leva o token de `id` à máquina `key` (`member` no grupo). A que responde que não tem mais a integração sai do
 /// grupo e do registro das cópias; a falha que não é rede fica no log.
-async fn send_token(st: &AppState, key: &str, id: &str, member: &str) -> Delivery {
+async fn send_token(st: &dyn Host, key: &str, id: &str, member: &str) -> Delivery {
     let sent = token_delivery(st, key, id, member).await;
     if let Delivery::Done(CopyStatus::Failed, message) = &sent {
         tracing::warn!(code = "integrations_sync_token_failed", integration = %id, machine = %member, ?message, "o token não chegou à outra cópia");
@@ -712,19 +708,19 @@ async fn send_token(st: &AppState, key: &str, id: &str, member: &str) -> Deliver
     sent
 }
 
-fn drop_member(st: &AppState, id: &str, member: &str) {
-    if let Err(error) = st.integrations.registry.remove_login_members(id, &[member.to_owned()]) {
+fn drop_member(st: &dyn Host, id: &str, member: &str) {
+    if let Err(error) = st.integrations().registry.remove_login_members(id, &[member.to_owned()]) {
         tracing::warn!(code = "integrations_sync_members_failed", integration = %id, %error, "grupo de login não gravou");
     }
-    change_records(&st.hangar_dir, |records| {
+    change_records(st.hangar_dir(), |records| {
         if let Some(Entry::Read(by_machine)) = records.get_mut(id) {
             by_machine.remove(member);
         }
     });
 }
 
-async fn token_delivery(st: &AppState, key: &str, id: &str, member: &str) -> Delivery {
-    let config = match st.integrations.registry.get(id) {
+async fn token_delivery(st: &dyn Host, key: &str, id: &str, member: &str) -> Delivery {
+    let config = match st.integrations().registry.get(id) {
         Ok(Some(config)) => config,
         Ok(None) => return Delivery::Done(CopyStatus::Failed, None),
         // Não ler não é ter apagado: o token segue na fila.
@@ -733,7 +729,7 @@ async fn token_delivery(st: &AppState, key: &str, id: &str, member: &str) -> Del
     let Some(group) = config.login_group else {
         return Delivery::Done(CopyStatus::Failed, None);
     };
-    let oauth = match st.integrations.secrets.get(id).await {
+    let oauth = match st.integrations().secrets.get(id).await {
         Ok(secrets) => secrets.and_then(|secrets| secrets.oauth),
         Err(_) => return Delivery::Retry,
     };
@@ -756,7 +752,7 @@ async fn token_delivery(st: &AppState, key: &str, id: &str, member: &str) -> Del
         return Delivery::Done(CopyStatus::Failed, None);
     };
     let path = format!("/api/integrations/{}/token-sync", encode(id));
-    match st.peers.send_secret(false, key, Method::PUT, &path, Some((body, "application/json")), MAX_BODY).await {
+    match st.peers().send_secret(false, key, Method::PUT, &path, Some((body, "application/json")), MAX_BODY).await {
         Ok(_) => Delivery::Done(CopyStatus::Copied, None),
         Err(PeerError::Refused { detail, .. }) if detail.get("code").and_then(Value::as_str) == Some("integration_not_found") => {
             drop_member(st, id, member);
@@ -767,23 +763,23 @@ async fn token_delivery(st: &AppState, key: &str, id: &str, member: &str) -> Del
 }
 
 /// Depois de renovar `id` aqui: aos outros membros do grupo de login, só a eles; o desligado vai para a fila.
-async fn spread(st: &AppState, id: &str) {
-    if let Some(config) = st.integrations.registry.get(id).ok().flatten().filter(|config| config.login_group.is_some()) {
-        let _busy = st.integrations.sync.busy.lock().await;
+async fn spread(st: &dyn Host, id: &str) {
+    if let Some(config) = st.integrations().registry.get(id).ok().flatten().filter(|config| config.login_group.is_some()) {
+        let _busy = st.integrations().sync.busy.lock().await;
         send_to_members(st, &config).await;
     }
-    st.integrations.sync.round_done();
+    st.integrations().sync.round_done();
 }
 
 /// Na volta da frota: entrega o que espera cada máquina que está ligada agora.
 /// Com outra volta entregando, esta pula: a fila fica no disco e a próxima volta da frota a relê.
-pub(crate) async fn deliver_pending(st: Arc<AppState>, machines: Vec<FleetMachine>) {
-    let Ok(_busy) = st.integrations.sync.busy.try_lock() else {
+pub async fn deliver_pending(st: Arc<dyn Host>, machines: Vec<Machine>) {
+    let Ok(_busy) = st.integrations().sync.busy.try_lock() else {
         return;
     };
     // Fila ilegível: nada sai agora, e a próxima volta da frota a relê.
     let queue: BTreeSet<Pending> =
-        read_pending(&st.hangar_dir).unwrap_or_default().iter().filter_map(Entry::read).cloned().collect();
+        read_pending(st.hangar_dir()).unwrap_or_default().iter().filter_map(Entry::read).cloned().collect();
     let online: BTreeMap<&str, &str> = machines
         .iter()
         .filter(|m| m.online && !m.this_machine)
@@ -827,15 +823,15 @@ pub(crate) async fn deliver_pending(st: Arc<AppState>, machines: Vec<FleetMachin
     }
     if !delivered.is_empty() {
         // Sem gravar, o envio se repete na próxima volta: o destino aceita de novo a mesma cópia e o mesmo token.
-        let _ = change_pending(&st.hangar_dir, |queue| {
+        let _ = change_pending(st.hangar_dir(), |queue| {
             queue.retain(|item| item.read().is_none_or(|item| !delivered.contains(item)));
         });
     }
-    st.integrations.sync.round_done();
+    st.integrations().sync.round_done();
 }
 
 /// O token de `id` que cada outro membro do grupo tem agora. `only_online`: só os que a frota viu ligados.
-async fn ask_members(st: &AppState, config: &IntegrationConfig, only_online: bool) -> Vec<OAuthTokens> {
+async fn ask_members(st: &dyn Host, config: &IntegrationConfig, only_online: bool) -> Vec<OAuthTokens> {
     let Some(group) = config.login_group.as_deref() else {
         return Vec::new();
     };
@@ -852,7 +848,7 @@ async fn ask_members(st: &AppState, config: &IntegrationConfig, only_online: boo
     let asks = keys.iter().map(|key| {
         let path = path.as_str();
         async move {
-            let (_, raw) = st.peers.send_secret(false, key, Method::GET, path, json_body(None), MAX_BODY).await.ok()?;
+            let (_, raw) = st.peers().send_secret(false, key, Method::GET, path, json_body(None), MAX_BODY).await.ok()?;
             serde_json::from_slice::<TokenLatestIn>(&raw).ok().map(|answer| answer.oauth)
         }
     });
@@ -870,14 +866,14 @@ async fn ask_members(st: &AppState, config: &IntegrationConfig, only_online: boo
 /// Um token mais novo de outro membro. Antes da renovação (`refused` falso) pergunta só aos ligados e aceita só
 /// geração mais nova; depois de o provedor recusar o daqui, pergunta a todos e aceita o de maior geração entre os
 /// diferentes do daqui, mesmo de geração menor (login novo numa máquina atrasada). `true` = gravou um.
-async fn fetch_newer(st: &AppState, id: &str, refused: bool) -> bool {
-    let Some(config) = st.integrations.registry.get(id).ok().flatten().filter(|config| config.login_group.is_some()) else {
+async fn fetch_newer(st: &dyn Host, id: &str, refused: bool) -> bool {
+    let Some(config) = st.integrations().registry.get(id).ok().flatten().filter(|config| config.login_group.is_some()) else {
         return false;
     };
     let answers = ask_members(st, &config, !refused).await;
     // O token que o provedor acabou de recusar não serve, venha de quem vier.
     let refused_here = match refused {
-        true => st.integrations.secrets.get(id).await.ok().flatten().and_then(|secrets| secrets.oauth).map(|oauth| oauth.access_token),
+        true => st.integrations().secrets.get(id).await.ok().flatten().and_then(|secrets| secrets.oauth).map(|oauth| oauth.access_token),
         false => None,
     };
     let Some(newest) = answers
@@ -897,8 +893,8 @@ async fn fetch_newer(st: &AppState, id: &str, refused: bool) -> bool {
 }
 
 /// A maior geração entre os membros ligados, para o login novo daqui passar dela.
-async fn group_generation(st: &AppState, id: &str) -> Option<TokenGeneration> {
-    let config = st.integrations.registry.get(id).ok().flatten()?;
+async fn group_generation(st: &dyn Host, id: &str) -> Option<TokenGeneration> {
+    let config = st.integrations().registry.get(id).ok().flatten()?;
     ask_members(st, &config, true).await.into_iter().filter_map(|oauth| oauth.generation.clone()).max()
 }
 
@@ -914,7 +910,7 @@ pub(crate) struct CopyHereBody {
 
 /// `POST /api/integrations/remote/copy-here {"server_id": <dona>, "id"}`: pede à dona a cópia para cá e devolve o
 /// resultado dela para esta máquina (`{"server_id", "status", "message"?}`).
-pub(crate) async fn copy_here(st: &AppState, body: CopyHereBody) -> Response {
+pub(crate) async fn copy_here(st: &dyn Host, body: CopyHereBody) -> Response {
     let me = st.current_server_id();
     if me.is_empty() {
         return detail(StatusCode::CONFLICT, "integration_no_server_id", &super::remote::no_server_id(), json!({}));
@@ -926,7 +922,7 @@ pub(crate) async fn copy_here(st: &AppState, body: CopyHereBody) -> Response {
     // A dona responde depois de levar a cópia até aqui pelo canal de segredo, que sozinho pode levar 16 s: o caminho
     // longo, como o `wait`, para a resposta não estourar o prazo do `call`.
     let request = json_body(Some(&json!({"to": [me]})));
-    match st.peers.send_secret(true, &owner.id, Method::POST, &path, request, MAX_BODY).await {
+    match st.peers().send_secret(true, &owner.id, Method::POST, &path, request, MAX_BODY).await {
         Ok((_, raw)) => {
             let mine = serde_json::from_slice::<Value>(&raw)
                 .ok()
@@ -980,7 +976,7 @@ fn outdated(machine: &str) -> Response {
 }
 
 /// O que o crate de integrações avisa e pergunta, ligado a este servidor.
-struct Hooks(Weak<AppState>);
+struct Hooks(Weak<dyn Host>);
 
 impl LoginSync for Hooks {
     fn machine(&self) -> String {
@@ -1015,8 +1011,8 @@ impl LoginSync for Hooks {
 }
 
 /// Liga as cópias deste servidor ao OAuth das integrações.
-pub(crate) fn install(state: &Arc<AppState>) {
-    state.integrations.oauth.set_login_sync(Arc::new(Hooks(Arc::downgrade(state))));
+pub fn install(state: Arc<dyn Host>) {
+    state.integrations().oauth.set_login_sync(Arc::new(Hooks(Arc::downgrade(&state))));
 }
 
 #[cfg(test)]

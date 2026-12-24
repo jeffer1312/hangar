@@ -27,7 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::routes::AppState;
+use super::host::Host;
 
 const MAX_BODY: usize = 256 * 1024;
 const RESERVED_HTTP_HEADERS: [&str; 5] = [
@@ -164,7 +164,7 @@ pub fn matches(method: &Method, path: &str) -> bool {
 }
 
 /// Roteador público das rotas de integrações MCP.
-pub fn router<S: Clone + Send + Sync + 'static>(state: Arc<AppState>) -> Router<S> {
+pub fn router<S: Clone + Send + Sync + 'static>(state: Arc<dyn Host>) -> Router<S> {
     Router::new()
         .route("/api/integrations", any(public))
         .route("/api/integrations/{*rest}", any(public))
@@ -172,7 +172,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(state: Arc<AppState>) -> Router<
 }
 
 async fn public(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<dyn Host>>,
     peer: Result<ConnectInfo<SocketAddr>, axum::extract::rejection::ExtensionRejection>,
     request: Request,
 ) -> Response {
@@ -187,12 +187,12 @@ async fn public(
     // "Usar daqui" não muda integração, mas tira a remota da linha dos agentes.
     let index_changed = changed || matches!(route, Some(Route::RemoteHidden));
     if changed {
-        crate::assistant::enable::integrations_changing();
+        state.integrations_changing();
     }
     let mut response = reply(&state, peer.ok().map(|p| p.0), request, route).await;
     // A integração mudou (pronta ou não mais): o Assistente pode ligar ou se desligar sozinho.
     if changed && response.status().is_success() {
-        crate::assistant::enable::integrations_changed(state.clone());
+        state.clone().integrations_changed();
     }
     if index_changed && response.status().is_success() {
         let state = state.clone();
@@ -202,22 +202,19 @@ async fn public(
     response
 }
 
-fn is_guest_request(request: &Request) -> bool {
-    crate::routes::on_guest_port(request)
+fn is_guest_request(state: &dyn Host, request: &Request) -> bool {
+    hangar_core::edge::on_guest_port(request)
         || request.headers().contains_key("x-hangar-guest")
         || matches!(
             hangar_core::guest::caller(request),
             Some(hangar_core::guest::Caller::Guest(_))
         )
-        || request
-            .extensions()
-            .get::<crate::login_guests::gate::Login>()
-            .is_some()
+        || state.is_login_guest(request)
 }
 
-async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request, route: Option<Route>) -> Response {
+async fn reply(state: &Arc<dyn Host>, peer: Option<SocketAddr>, request: Request, route: Option<Route>) -> Response {
     // Convidado (porta convidado, cabeçalho ou login) nunca administra integrações nem acessa callback.
-    if is_guest_request(&request) {
+    if is_guest_request(state, &request) {
         return detail(
             StatusCode::FORBIDDEN,
             "integration_owner_only",
@@ -259,7 +256,7 @@ async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request
 
     match (method, route) {
         (Method::GET, Route::Catalog) => {
-            json_response(StatusCode::OK, json!({"presets": hangar_integrations::catalog_for_port(state.integrations.local_port())}))
+            json_response(StatusCode::OK, json!({"presets": hangar_integrations::catalog_for_port(state.integrations().local_port())}))
         }
         (Method::GET, Route::AgentServers) => list_agent_servers(state).await,
         (Method::GET, Route::Collection) => list_integrations(state).await,
@@ -628,13 +625,13 @@ fn apply_secrets_patch(
 // Handlers
 // ---------------------------------------------------------------------------
 
-async fn list_integrations(state: &AppState) -> Response {
-    let (configs, unread) = match state.integrations.registry.load_with_unread() {
+async fn list_integrations(state: &dyn Host) -> Response {
+    let (configs, unread) = match state.integrations().registry.load_with_unread() {
         Ok(lists) => lists,
         Err(err) => return registry_error(err),
     };
-    let errors = state.integrations.last_errors_snapshot();
-    let mut copies = super::sync::copy_records(&state.hangar_dir);
+    let errors = state.integrations().last_errors_snapshot();
+    let mut copies = super::sync::copy_records(state.hangar_dir());
     let mut views = Vec::with_capacity(configs.len() + unread.len());
     for cfg in configs {
         let mut view = saved_view(state, cfg, &errors).await;
@@ -646,14 +643,14 @@ async fn list_integrations(state: &AppState) -> Response {
 }
 
 /// A integração gravada como a lista a mostra; a que depende de segredo que não se leu aparece com o motivo.
-async fn saved_view(state: &AppState, config: IntegrationConfig, errors: &HashMap<String, String>) -> IntegrationView {
+async fn saved_view(state: &dyn Host, config: IntegrationConfig, errors: &HashMap<String, String>) -> IntegrationView {
     let last_error = errors.get(&config.id).cloned();
-    match crate::mcp::integrations::integration_secrets(state, &config).await {
+    match crate::tools::integration_secrets(state, &config).await {
         Ok(secrets) => build_view(config, secrets.as_ref(), last_error),
         Err(error) => {
             let mut view = build_view(config, None, None);
             view.status = IntegrationStatus::Error;
-            view.last_error = Some(crate::mcp::integrations::secret_store_reason(error).1);
+            view.last_error = Some(crate::tools::secret_store_reason(error).1);
             view
         }
     }
@@ -681,14 +678,14 @@ fn unread_view(entry: &UnreadIntegration) -> serde_json::Value {
 }
 
 /// Os MCPs que os agentes carregam da própria configuração, para a tela oferecer copiar.
-async fn list_agent_servers(state: &AppState) -> Response {
-    let existing = match state.integrations.registry.list() {
+async fn list_agent_servers(state: &dyn Host) -> Response {
+    let existing = match state.integrations().registry.list() {
         Ok(list) => list,
         Err(err) => return registry_error(err),
     };
-    let accounts = state.accounts.clone();
+    let env = state.account_env().clone();
     let scan = tokio::task::spawn_blocking(move || {
-        let files = super::agent_files::agent_config_files(&accounts);
+        let files = super::agent_files::agent_config_files(&env);
         hangar_integrations::agent_import::sorted(hangar_integrations::agent_import::scan(&files, &existing))
     })
     .await;
@@ -704,7 +701,7 @@ async fn list_agent_servers(state: &AppState) -> Response {
 }
 
 async fn load_google_credentials(
-    state: &AppState,
+    state: &dyn Host,
     source_id: &str,
 ) -> Result<(String, Zeroizing<String>), Response> {
     fn unavailable() -> Response {
@@ -716,16 +713,16 @@ async fn load_google_credentials(
         )
     }
 
-    let _guard = state.integrations.lock_integration(source_id).await;
+    let _guard = state.integrations().lock_integration(source_id).await;
     let source = state
-        .integrations
+        .integrations()
         .registry
         .get(source_id)
         .map_err(registry_error)?
         .filter(is_google_workspace_client)
         .ok_or_else(unavailable)?;
     let secrets = state
-        .integrations
+        .integrations()
         .secrets
         .get(source_id)
         .await
@@ -734,7 +731,7 @@ async fn load_google_credentials(
     Ok((client_id.to_owned(), secret.clone()))
 }
 
-async fn create_integration(state: &AppState, request: Request) -> Response {
+async fn create_integration(state: &dyn Host, request: Request) -> Response {
     let body: CreateIntegrationBody = match read_json_body(request).await {
         Ok(parsed) => parsed,
         Err(resp) => return resp,
@@ -792,7 +789,7 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
         initial_secrets.client_secret = Some(saved_secret);
     }
     if let Some(preset) = config.preset.as_deref()
-        && !state.integrations.oauth.offers_preset(preset)
+        && !state.integrations().oauth.offers_preset(preset)
     {
         return detail(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -814,10 +811,10 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
     }
 
     let lock_id = config.id.clone();
-    let _guard = state.integrations.lock_integration(&lock_id).await;
+    let _guard = state.integrations().lock_integration(&lock_id).await;
 
     // Confere duplicidade sob a trava antes de tocar em segredos para nunca apagar credenciais de um ID existente.
-    match state.integrations.registry.get(&lock_id) {
+    match state.integrations().registry.get(&lock_id) {
         Ok(Some(_)) => return registry_error(RegistryError::AlreadyExists(lock_id)),
         Ok(None) => {}
         Err(err) => return registry_error(err),
@@ -825,12 +822,12 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
 
     // Nunca herda segredos órfãos de um DELETE parcial anterior ao recriar um ID livre sem `secrets`.
     if initial_secrets.is_empty()
-        && let Err(err) = state.integrations.secrets.delete(&lock_id).await
+        && let Err(err) = state.integrations().secrets.delete(&lock_id).await
     {
         return secret_store_error(err);
     }
 
-    let created = match state.integrations.registry.create(config) {
+    let created = match state.integrations().registry.create(config) {
         Ok(cfg) => cfg,
         Err(err) => return registry_error(err),
     };
@@ -839,20 +836,20 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
         None
     } else {
         if let Err(err) = state
-            .integrations
+            .integrations()
             .secrets
             .set(&created.id, initial_secrets.clone())
             .await
         {
             // Desfaz gravação em config.json para nunca deixar criação parcial sem o segredo pedido.
-            let _ = state.integrations.registry.delete(&created.id);
+            let _ = state.integrations().registry.delete(&created.id);
             return secret_store_error(err);
         }
         Some(initial_secrets)
     };
 
-    state.integrations.clear_error(&created.id);
-    state.integrations.clear_cancel_warning(&created.id);
+    state.integrations().clear_error(&created.id);
+    state.integrations().clear_cancel_warning(&created.id);
     let view = build_view(created, stored_secrets.as_ref(), None);
     json_response(StatusCode::CREATED, json!({"integration": view}))
 }
@@ -895,17 +892,17 @@ fn clear_remote_endpoint_secrets(
     }
 }
 
-async fn invalidate_integration_runtime(state: &AppState, id: &str) {
-    state.integrations.clients.invalidate(id).await;
-    state.integrations.tools_cache.invalidate(id);
-    state.integrations.oauth.cancel_pending_for(id);
-    state.integrations.approvals.cancel_for_integration(id);
-    state.integrations.clear_voice_confirmations(id);
-    state.integrations.clear_error(id);
-    state.integrations.clear_cancel_warning(id);
+async fn invalidate_integration_runtime(state: &dyn Host, id: &str) {
+    state.integrations().clients.invalidate(id).await;
+    state.integrations().tools_cache.invalidate(id);
+    state.integrations().oauth.cancel_pending_for(id);
+    state.integrations().approvals.cancel_for_integration(id);
+    state.integrations().clear_voice_confirmations(id);
+    state.integrations().clear_error(id);
+    state.integrations().clear_cancel_warning(id);
 }
 
-async fn patch_integration(state: &AppState, id: &str, request: Request) -> Response {
+async fn patch_integration(state: &dyn Host, id: &str, request: Request) -> Response {
     let body: PatchIntegrationBody = match read_json_body(request).await {
         Ok(parsed) => parsed,
         Err(resp) => return resp,
@@ -932,15 +929,15 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
         }
     }
 
-    let _guard = state.integrations.lock_integration(id).await;
+    let _guard = state.integrations().lock_integration(id).await;
 
-    let existing = match state.integrations.registry.get(id) {
+    let existing = match state.integrations().registry.get(id) {
         Ok(Some(cfg)) => cfg,
         Ok(None) => return not_found_integration(id),
         Err(err) => return registry_error(err),
     };
 
-    let previous_secrets = match state.integrations.secrets.get(id).await {
+    let previous_secrets = match state.integrations().secrets.get(id).await {
         Ok(sec) => sec,
         Err(err) => return secret_store_error(err),
     };
@@ -1084,11 +1081,11 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
 
     // Invalida conexões e cartões antes de publicar novo destino/auth para impedir reutilização cruzada.
     if destination_changed || body.enabled == Some(false) {
-        state.integrations.clients.invalidate(id).await;
-        state.integrations.tools_cache.invalidate(id);
-        state.integrations.oauth.cancel_pending_for(id);
-        state.integrations.approvals.cancel_for_integration(id);
-        state.integrations.clear_voice_confirmations(id);
+        state.integrations().clients.invalidate(id).await;
+        state.integrations().tools_cache.invalidate(id);
+        state.integrations().oauth.cancel_pending_for(id);
+        state.integrations().approvals.cancel_for_integration(id);
+        state.integrations().clear_voice_confirmations(id);
     }
 
     // Troca de URL/destino limpa segredos remotos ANTES de gravar o novo destino em config.json,
@@ -1096,7 +1093,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
     let mut cleared_old_remote_secrets = false;
     if remote_url_changed && previous_secrets.is_some() {
         if let Err(err) = state
-            .integrations
+            .integrations()
             .secrets
             .update_with(id, move |slot| {
                 clear_remote_endpoint_secrets(slot, None);
@@ -1128,13 +1125,13 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
         updated_at: Some(existing.updated_at),
     };
 
-    async fn restore_secrets(state: &AppState, id: String, prev: Option<IntegrationSecrets>) {
+    async fn restore_secrets(state: &dyn Host, id: String, prev: Option<IntegrationSecrets>) {
         match prev {
             Some(sec) => {
-                let _ = state.integrations.secrets.set(&id, sec).await;
+                let _ = state.integrations().secrets.set(&id, sec).await;
             }
             None => {
-                let _ = state.integrations.secrets.delete(&id).await;
+                let _ = state.integrations().secrets.delete(&id).await;
             }
         }
     }
@@ -1156,7 +1153,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
             share: body.share,
             updated_at: None,
         };
-        match state.integrations.registry.update(id, update) {
+        match state.integrations().registry.update(id, update) {
             Ok(cfg) => {
                 did_registry_update = true;
                 cfg
@@ -1172,7 +1169,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
 
     if has_allowed_delta {
         match state
-            .integrations
+            .integrations()
             .registry
             .patch_allowed_tools(id, &add_tools, &remove_tools)
         {
@@ -1182,7 +1179,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
             }
             Err(err) => {
                 if did_registry_update {
-                    let _ = state.integrations.registry.update(id, rollback_update);
+                    let _ = state.integrations().registry.update(id, rollback_update);
                 }
                 if cleared_old_remote_secrets {
                     restore_secrets(state, id.to_owned(), previous_secrets).await;
@@ -1198,7 +1195,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
                 // Segunda limpeza pós-publicação remove segredos antigos preservando eventual OAuth já emitido para a nova configuração.
                 let published_fp = config_fingerprint(&updated);
                 match state
-                    .integrations
+                    .integrations()
                     .secrets
                     .update_with(id, move |slot| {
                         clear_remote_endpoint_secrets(slot, Some(published_fp));
@@ -1209,7 +1206,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
                     Ok(sec) => sec,
                     Err(err) => {
                         if did_registry_update {
-                            let _ = state.integrations.registry.update(id, rollback_update);
+                            let _ = state.integrations().registry.update(id, rollback_update);
                         }
                         if cleared_old_remote_secrets {
                             restore_secrets(state, id.to_owned(), previous_secrets).await;
@@ -1222,9 +1219,9 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
             }
         }
         Some(None) => {
-            if let Err(err) = state.integrations.secrets.delete(id).await {
+            if let Err(err) = state.integrations().secrets.delete(id).await {
                 if did_registry_update {
-                    let _ = state.integrations.registry.update(id, rollback_update);
+                    let _ = state.integrations().registry.update(id, rollback_update);
                 }
                 if cleared_old_remote_secrets {
                     restore_secrets(state, id.to_owned(), previous_secrets).await;
@@ -1233,10 +1230,10 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
             }
             // Sem credencial não há conta para nomear; conferido sob a trava do cofre para não apagar o
             // nome de uma reconexão que terminou logo depois da exclusão.
-            let registry = state.integrations.registry.clone();
+            let registry = state.integrations().registry.clone();
             let label_id = id.to_owned();
             let cleared = state
-                .integrations
+                .integrations()
                 .secrets
                 .update_with(id, move |slot| {
                     let reconnected = slot.as_ref().is_some_and(|secrets| secrets.oauth.is_some());
@@ -1255,7 +1252,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
             let mut patch_slot = Some(patch);
             let published_fp = config_fingerprint(&updated);
             let res = state
-                .integrations
+                .integrations()
                 .secrets
                 .update_with(id, move |slot| {
                     let patch = patch_slot.take().unwrap_or_default();
@@ -1276,7 +1273,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
                 Ok(sec) => sec,
                 Err(SecretStoreError::InvalidId) => {
                     if did_registry_update {
-                        let _ = state.integrations.registry.update(id, rollback_update);
+                        let _ = state.integrations().registry.update(id, rollback_update);
                     }
                     if cleared_old_remote_secrets {
                         restore_secrets(state, id.to_owned(), previous_secrets).await;
@@ -1285,7 +1282,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
                 }
                 Err(err) => {
                     if did_registry_update {
-                        let _ = state.integrations.registry.update(id, rollback_update);
+                        let _ = state.integrations().registry.update(id, rollback_update);
                     }
                     if cleared_old_remote_secrets {
                         restore_secrets(state, id.to_owned(), previous_secrets).await;
@@ -1296,30 +1293,30 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
         }
     };
 
-    state.integrations.clear_error(id);
+    state.integrations().clear_error(id);
     if should_invalidate {
-        state.integrations.clients.invalidate(id).await;
-        state.integrations.tools_cache.invalidate(id);
-        state.integrations.clear_voice_confirmations(id);
+        state.integrations().clients.invalidate(id).await;
+        state.integrations().tools_cache.invalidate(id);
+        state.integrations().clear_voice_confirmations(id);
     }
     if destination_changed {
-        state.integrations.oauth.cancel_pending_for(id);
-        state.integrations.clear_cancel_warning(id);
+        state.integrations().oauth.cancel_pending_for(id);
+        state.integrations().clear_cancel_warning(id);
     }
 
     let mut view = build_view(updated, secrets_after.as_ref(), None);
-    view.copies = super::sync::copy_records(&state.hangar_dir).remove(id).unwrap_or_default();
+    view.copies = super::sync::copy_records(state.hangar_dir()).remove(id).unwrap_or_default();
     json_response(StatusCode::OK, json!({"integration": view}))
 }
 
-async fn delete_integration(state: &AppState, id: &str) -> Response {
-    let _guard = state.integrations.lock_integration(id).await;
+async fn delete_integration(state: &dyn Host, id: &str) -> Response {
+    let _guard = state.integrations().lock_integration(id).await;
 
-    match state.integrations.registry.delete(id) {
+    match state.integrations().registry.delete(id) {
         Ok(_) => {
-            super::sync::forget(&state.hangar_dir, id);
+            super::sync::forget(state.hangar_dir(), id);
             invalidate_integration_runtime(state, id).await;
-            match state.integrations.secrets.delete(id).await {
+            match state.integrations().secrets.delete(id).await {
                 // A entrada ilegível pode ter um id que o cofre nem aceita: ele não guarda nada dela.
                 Ok(()) | Err(SecretStoreError::InvalidId) => {}
                 Err(err) => return secret_store_error(err),
@@ -1327,11 +1324,11 @@ async fn delete_integration(state: &AppState, id: &str) -> Response {
             json_response(StatusCode::OK, json!({"ok": true, "id": id}))
         }
         // Permite concluir DELETE anterior que removeu config.json mas falhou ao apagar o segredo.
-        Err(RegistryError::NotFound(_)) => match state.integrations.secrets.get(id).await {
+        Err(RegistryError::NotFound(_)) => match state.integrations().secrets.get(id).await {
             Ok(Some(_)) => {
-                super::sync::forget(&state.hangar_dir, id);
+                super::sync::forget(state.hangar_dir(), id);
                 invalidate_integration_runtime(state, id).await;
-                if let Err(err) = state.integrations.secrets.delete(id).await {
+                if let Err(err) = state.integrations().secrets.delete(id).await {
                     return secret_store_error(err);
                 }
                 json_response(StatusCode::OK, json!({"ok": true, "id": id}))
@@ -1343,20 +1340,20 @@ async fn delete_integration(state: &AppState, id: &str) -> Response {
     }
 }
 
-async fn oauth_start(state: &AppState, id: &str, request: Request) -> Response {
+async fn oauth_start(state: &dyn Host, id: &str, request: Request) -> Response {
     let fallback_host_port = parse_host_port(request.headers());
     let body: OAuthStartBody = match read_json_body(request).await {
         Ok(parsed) => parsed,
         Err(resp) => return resp,
     };
 
-    let local_port = match state.integrations.local_port() {
+    let local_port = match state.integrations().local_port() {
         port if port > 0 => port,
-        _ => fallback_host_port.unwrap_or_else(|| state.cfg.listen.port()),
+        _ => fallback_host_port.unwrap_or_else(|| state.listen_port()),
     };
 
     let outcome = state
-        .integrations
+        .integrations()
         .oauth
         .start(
             id,
@@ -1374,7 +1371,7 @@ async fn oauth_start(state: &AppState, id: &str, request: Request) -> Response {
             authorize_url,
             redirect_uri,
         }) => {
-            state.integrations.clear_error(id);
+            state.integrations().clear_error(id);
             json_response(
                 StatusCode::OK,
                 json!({
@@ -1389,7 +1386,7 @@ async fn oauth_start(state: &AppState, id: &str, request: Request) -> Response {
             redirect_uri,
             reason,
         }) => {
-            state.integrations.clear_error(id);
+            state.integrations().clear_error(id);
             json_response(
                 StatusCode::OK,
                 json!({
@@ -1402,15 +1399,15 @@ async fn oauth_start(state: &AppState, id: &str, request: Request) -> Response {
         }
         Err(err) => {
             if !matches!(err, OAuthError::NotFound(_)) {
-                state.integrations.record_error(id, err.to_string());
+                state.integrations().record_error(id, err.to_string());
             }
             oauth_error(err)
         }
     }
 }
 
-async fn oauth_open_on_desktop(state: &AppState, id: &str, request: Request) -> Response {
-    match state.integrations.registry.get(id) {
+async fn oauth_open_on_desktop(state: &dyn Host, id: &str, request: Request) -> Response {
+    match state.integrations().registry.get(id) {
         Ok(Some(_)) => {}
         Ok(None) => return not_found_integration(id),
         Err(err) => return registry_error(err),
@@ -1424,7 +1421,7 @@ async fn oauth_open_on_desktop(state: &AppState, id: &str, request: Request) -> 
     let authorize_url = match body.authorize_url {
         Some(url) => {
             // Nunca abre URL arbitrária no navegador do dono sem corresponder a um fluxo OAuth pendente.
-            if !state.integrations.oauth.is_pending_authorize_url(id, &url) {
+            if !state.integrations().oauth.is_pending_authorize_url(id, &url) {
                 return detail(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "erro_integracao_oauth_invalido",
@@ -1434,7 +1431,7 @@ async fn oauth_open_on_desktop(state: &AppState, id: &str, request: Request) -> 
             }
             url
         }
-        None => match state.integrations.oauth.latest_pending_authorize_url(id) {
+        None => match state.integrations().oauth.latest_pending_authorize_url(id) {
             Some(url) => url,
             None => {
                 return detail(
@@ -1447,7 +1444,7 @@ async fn oauth_open_on_desktop(state: &AppState, id: &str, request: Request) -> 
         },
     };
 
-    match state.login_browser.open_default_url(&authorize_url).await {
+    match state.open_browser(&authorize_url).await {
         Ok(()) => json_response(StatusCode::OK, json!({"ok": true})),
         Err(err) => {
             let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -1456,7 +1453,7 @@ async fn oauth_open_on_desktop(state: &AppState, id: &str, request: Request) -> 
     }
 }
 
-async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
+async fn handle_oauth_callback(state: &dyn Host, request: Request) -> Response {
     // O app que recebe o retorno hangar:// repassa o callback pedindo JSON; o navegador recebe a página.
     let wants_json = request
         .headers()
@@ -1481,7 +1478,7 @@ async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
     }
 
     let res = state
-        .integrations
+        .integrations()
         .oauth
         .handle_callback(
             oauth_state.as_deref().unwrap_or(""),
@@ -1493,8 +1490,8 @@ async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
 
     match res {
         Ok(ok) => {
-            state.integrations.clients.invalidate(&ok.integration_id).await;
-            state.integrations.clear_error(&ok.integration_id);
+            state.integrations().clients.invalidate(&ok.integration_id).await;
+            state.integrations().clear_error(&ok.integration_id);
             if wants_json {
                 return json_response(StatusCode::OK, json!({"ok": true}));
             }
@@ -1540,20 +1537,20 @@ async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
     }
 }
 
-async fn test_integration(state: &AppState, id: &str) -> Response {
-    let config = match state.integrations.registry.get(id) {
+async fn test_integration(state: &dyn Host, id: &str) -> Response {
+    let config = match state.integrations().registry.get(id) {
         Ok(Some(cfg)) => cfg,
         Ok(None) => return not_found_integration(id),
         Err(err) => return registry_error(err),
     };
 
-    let tools = match state.integrations.clients.list_tools(id).await {
+    let tools = match state.integrations().clients.list_tools(id).await {
         Ok(tools) => tools,
         Err(err) => return client_error(state, id, err),
     };
     let account_label = match config.transport {
         // Integração nativa lista as ferramentas sem falar com o provedor: o `auth.test` confere o token.
-        Transport::Builtin { service } => match state.integrations.clients.builtin_account(&config, service).await {
+        Transport::Builtin { service } => match state.integrations().clients.builtin_account(&config, service).await {
             Ok(account) => account.label(),
             // Texto nosso (código do Slack, espera do 429), sem eco do provedor: vale mostrar. Falha que passa
             // sozinha fica na resposta e no log, sem rebaixar a integração.
@@ -1562,7 +1559,7 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
                 return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
             }
             Err(ClientError::Protocol(reason)) => {
-                state.integrations.record_error(id, reason.clone());
+                state.integrations().record_error(id, reason.clone());
                 return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
             }
             Err(err) => return client_error(state, id, err),
@@ -1571,14 +1568,14 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
         Transport::RemoteHttp { .. }
             if matches!(config.auth, AuthConfig::OAuthHangarApp) && config.account_label.is_none() =>
         {
-            match state.integrations.clients.google_account_label(&config).await {
+            match state.integrations().clients.google_account_label(&config).await {
                 Ok(label) => label,
                 Err(err) => return client_error(state, id, err),
             }
         }
         _ => config.account_label.clone(),
     };
-    state.integrations.clear_error(id);
+    state.integrations().clear_error(id);
     let summaries = ToolsCache::into_tool_summaries(&config, tools);
     json_response(
         StatusCode::OK,
@@ -1592,17 +1589,17 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
 
 /// Sem `for`, só o cache, para a tela. Com `for=<server_id>` (C1b), a máquina que usa por repasse, com os caminhos
 /// do projeto da sessão em `paths` (repetido): confere repasse e projeto e descobre as ferramentas com o cache frio.
-async fn list_tools(state: &AppState, id: &str, for_machine: Option<String>, paths: Vec<String>) -> Response {
-    let config = match state.integrations.registry.get(id) {
+async fn list_tools(state: &dyn Host, id: &str, for_machine: Option<String>, paths: Vec<String>) -> Response {
+    let config = match state.integrations().registry.get(id) {
         Ok(Some(cfg)) => cfg,
         Ok(None) => return not_found_integration(id),
         Err(err) => return registry_error(err),
     };
     let Some(machine) = for_machine else {
-        let summaries = state.integrations.tools_cache.summaries(&config).unwrap_or_default();
+        let summaries = state.integrations().tools_cache.summaries(&config).unwrap_or_default();
         return json_response(StatusCode::OK, json!({"tools": summaries}));
     };
-    let caller = crate::mcp::integrations::PeerCaller {
+    let caller = crate::tools::PeerCaller {
         server_id: machine,
         session: String::new(),
         project_paths: paths,
@@ -1613,14 +1610,14 @@ async fn list_tools(state: &AppState, id: &str, for_machine: Option<String>, pat
     if let Err(response) = super::calls::admit_peer(&config, &caller) {
         return response;
     }
-    let tools = match state.integrations.tools_cache.get(&config.id) {
+    let tools = match state.integrations().tools_cache.get(&config.id) {
         Some(tools) => tools,
         None => {
-            if let Err(error) = crate::mcp::integrations::check_local_auth_state(state, &config).await {
+            if let Err(error) = crate::tools::check_local_auth_state(state, &config).await {
                 return super::calls::refusal(&error);
             }
             // Sem sessão daqui, o roteador interno (só da trava de sessão compartilhada) não é usado.
-            match crate::mcp::integrations::discover_tools_checked(state, &Router::new(), &config.id, None).await {
+            match crate::tools::discover_tools_checked(state, &Router::new(), &config.id, None).await {
                 Ok(tools) => tools,
                 Err(error) => return super::calls::refusal(&error),
             }
@@ -1631,15 +1628,15 @@ async fn list_tools(state: &AppState, id: &str, for_machine: Option<String>, pat
 
 /// C2: as integrações daqui repassadas a `for`, sem segredo. Só as locais: o que esta máquina usa por repasse
 /// nunca volta a outra (`local=1` vem por convenção e não muda nada aqui).
-async fn list_shared(state: &AppState, for_machine: Option<String>) -> Response {
+async fn list_shared(state: &dyn Host, for_machine: Option<String>) -> Response {
     let Some(machine) = for_machine.filter(|machine| !machine.trim().is_empty()) else {
         return invalid_body();
     };
-    let configs = match state.integrations.registry.list() {
+    let configs = match state.integrations().registry.list() {
         Ok(list) => list,
         Err(err) => return registry_error(err),
     };
-    let errors = state.integrations.last_errors_snapshot();
+    let errors = state.integrations().last_errors_snapshot();
     let mut out = Vec::new();
     for cfg in configs.into_iter().filter(|cfg| cfg.share.includes(&machine)) {
         let view = saved_view(state, cfg, &errors).await;
@@ -1666,12 +1663,12 @@ struct RemoteHiddenBody {
 }
 
 /// C3b: `{"key": "<id>@<server_id>", "hidden": bool}` → `{"remote_hidden": [...]}`.
-async fn set_remote_hidden(state: &AppState, request: Request) -> Response {
+async fn set_remote_hidden(state: &dyn Host, request: Request) -> Response {
     let body: RemoteHiddenBody = match read_json_body(request).await {
         Ok(body) => body,
         Err(resp) => return resp,
     };
-    match super::remote::set_hidden(&state.hangar_dir, &body.key, body.hidden) {
+    match super::remote::set_hidden(state.hangar_dir(), &body.key, body.hidden) {
         None => invalid_body(),
         Some(Ok(hidden)) => json_response(StatusCode::OK, json!({"remote_hidden": hidden})),
         Some(Err(error)) => detail(
@@ -1696,13 +1693,13 @@ fn query_values(request: &Request, key: &str) -> Vec<String> {
         .collect()
 }
 
-async fn answer_approval(state: &AppState, request_id: &str, request: Request) -> Response {
+async fn answer_approval(state: &dyn Host, request_id: &str, request: Request) -> Response {
     let body: ApprovalAnswerBody = match read_json_body(request).await {
         Ok(parsed) => parsed,
         Err(resp) => return resp,
     };
 
-    let claim = match state.integrations.approvals.claim_answer(
+    let claim = match state.integrations().approvals.claim_answer(
         request_id,
         &body.interaction_id,
         body.decision,
@@ -1713,7 +1710,7 @@ async fn answer_approval(state: &AppState, request_id: &str, request: Request) -
 
     let integration_id = claim.integration_id().to_owned();
     // Serializa gravação de `AllowAlways` com PATCH/DELETE da mesma integração.
-    let _guard = state.integrations.lock_integration(&integration_id).await;
+    let _guard = state.integrations().lock_integration(&integration_id).await;
 
     if !claim.is_live() {
         drop(claim);
@@ -1721,12 +1718,12 @@ async fn answer_approval(state: &AppState, request_id: &str, request: Request) -
     }
 
     if let Some(expected_fp) = claim.config_fingerprint() {
-        match state.integrations.registry.get(&integration_id) {
+        match state.integrations().registry.get(&integration_id) {
             Ok(Some(cfg)) if config_fingerprint(&cfg) == expected_fp => {}
             Ok(_) => {
                 drop(claim);
                 state
-                    .integrations
+                    .integrations()
                     .approvals
                     .cancel_for_integration(&integration_id);
                 return approval_error(ApprovalError::Lost);
@@ -1741,13 +1738,13 @@ async fn answer_approval(state: &AppState, request_id: &str, request: Request) -
     let mut added_allow_always_tool: Option<String> = None;
     if claim.decision() == ApprovalDecision::AllowAlways {
         let already_allowed = state
-            .integrations
+            .integrations()
             .registry
             .get(&integration_id)
             .ok()
             .flatten()
             .is_some_and(|cfg| cfg.allowed_tools.contains(claim.tool()));
-        let registry = state.integrations.registry.clone();
+        let registry = state.integrations().registry.clone();
         let target_id = integration_id.clone();
         let tool = claim.tool().to_owned();
         let tool_for_rollback = tool.clone();
@@ -1780,7 +1777,7 @@ async fn answer_approval(state: &AppState, request_id: &str, request: Request) -
         Err(err) => {
             // Se o chamador caiu durante a gravação de `AllowAlways`, desfaz a liberação para alinhar estado e resposta.
             if let Some(tool) = added_allow_always_tool {
-                let registry = state.integrations.registry.clone();
+                let registry = state.integrations().registry.clone();
                 let target_id = integration_id.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     registry.patch_allowed_tools(&target_id, &[], &[tool])
@@ -1800,8 +1797,8 @@ async fn answer_approval(state: &AppState, request_id: &str, request: Request) -
     )
 }
 
-fn cancel_approval(state: &AppState, request_id: &str) -> Response {
-    match state.integrations.approvals.try_cancel(request_id) {
+fn cancel_approval(state: &dyn Host, request_id: &str) -> Response {
+    match state.integrations().approvals.try_cancel(request_id) {
         CancelOutcome::Cancelled => json_response(StatusCode::OK, json!({"ok": true})),
         CancelOutcome::InProgress => detail(
             StatusCode::CONFLICT,
@@ -1940,7 +1937,7 @@ fn oauth_error(err: OAuthError) -> Response {
     }
 }
 
-fn client_error(state: &AppState, id: &str, err: ClientError) -> Response {
+fn client_error(state: &dyn Host, id: &str, err: ClientError) -> Response {
     match err {
         ClientError::Disabled => detail(
             StatusCode::CONFLICT,
@@ -1950,20 +1947,20 @@ fn client_error(state: &AppState, id: &str, err: ClientError) -> Response {
         ),
         // Nunca devolve HTTP 401 no /test para evitar confundir falha externa com token do Hangar.
         ClientError::AuthRequired(reason) => {
-            state.integrations.record_error(id, reason.clone());
+            state.integrations().record_error(id, reason.clone());
             detail(StatusCode::FAILED_DEPENDENCY, "auth_required", &reason, json!({}))
         }
         ClientError::AuthExpired(reason) => {
-            state.integrations.record_error(id, reason.clone());
+            state.integrations().record_error(id, reason.clone());
             detail(StatusCode::FAILED_DEPENDENCY, "auth_expired", &reason, json!({}))
         }
         ClientError::Timeout(reason) => {
-            state.integrations.record_error(id, reason.clone());
+            state.integrations().record_error(id, reason.clone());
             detail(StatusCode::GATEWAY_TIMEOUT, "integration_timeout", &reason, json!({}))
         }
         ClientError::Transport(_) => {
             let msg = "falha de transporte ao comunicar com o servidor MCP";
-            state.integrations.record_error(id, msg);
+            state.integrations().record_error(id, msg);
             detail(
                 StatusCode::BAD_GATEWAY,
                 "integration_upstream_error",
@@ -1973,7 +1970,7 @@ fn client_error(state: &AppState, id: &str, err: ClientError) -> Response {
         }
         ClientError::Protocol(_) => {
             let msg = "falha de protocolo ao comunicar com o servidor MCP";
-            state.integrations.record_error(id, msg);
+            state.integrations().record_error(id, msg);
             detail(
                 StatusCode::BAD_GATEWAY,
                 "integration_upstream_error",
@@ -1983,7 +1980,7 @@ fn client_error(state: &AppState, id: &str, err: ClientError) -> Response {
         }
         ClientError::ToolNotFound(tool) => {
             let msg = format!("ferramenta '{tool}' não encontrada no servidor MCP");
-            state.integrations.record_error(id, msg.clone());
+            state.integrations().record_error(id, msg.clone());
             detail(
                 StatusCode::BAD_GATEWAY,
                 "integration_upstream_error",
@@ -1994,7 +1991,7 @@ fn client_error(state: &AppState, id: &str, err: ClientError) -> Response {
         ClientError::RemoteError { code, .. } => {
             // Não armazena nem devolve texto bruto do servidor remoto em `last_error`/`/test` para evitar eco de segredos.
             let msg = format!("erro remoto MCP ({code}) retornado pelo servidor externo");
-            state.integrations.record_error(id, msg.clone());
+            state.integrations().record_error(id, msg.clone());
             detail(
                 StatusCode::BAD_GATEWAY,
                 "integration_upstream_error",
@@ -2006,7 +2003,7 @@ fn client_error(state: &AppState, id: &str, err: ClientError) -> Response {
         ClientError::Secrets(e) => secret_store_error(e),
         ClientError::MissingVariable(name) => {
             let msg = ClientError::MissingVariable(name.clone()).to_string();
-            state.integrations.record_error(id, msg.clone());
+            state.integrations().record_error(id, msg.clone());
             detail(
                 StatusCode::FAILED_DEPENDENCY,
                 "integration_missing_variable",

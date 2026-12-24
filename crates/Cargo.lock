@@ -1940,6 +1940,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-integrations-service"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "form_urlencoded",
+ "futures-util",
+ "hangar-account-catalog",
+ "hangar-agent-hooks",
+ "hangar-antigravity",
+ "hangar-core",
+ "hangar-integrations",
+ "hangar-night",
+ "hangar-peer-store",
+ "hangar-projects",
+ "http-body-util",
+ "percent-encoding",
+ "reqwest",
+ "ring",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
 name = "hangar-interaction-policy"
 version = "0.1.0"
 dependencies = [
@@ -2663,6 +2694,7 @@ dependencies = [
  "hangar-http-file",
  "hangar-install-setup",
  "hangar-integrations",
+ "hangar-integrations-service",
  "hangar-interaction-policy",
  "hangar-interactions",
  "hangar-jev-aux-usage",

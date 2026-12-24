@@ -1,12 +1,14 @@
 //! Serviço de integrações MCP externas no servidor (catálogo, segredos, OAuth, cliente e aprovações).
 
-pub mod agent_files;
+mod agent_files;
 pub mod agent_index;
 pub mod calls;
+pub mod host;
 pub mod http;
 pub mod keyring;
-pub(crate) mod remote;
+pub mod remote;
 pub mod sync;
+pub mod tools;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,7 +25,7 @@ const VOICE_CONFIRMATION_TTL: Duration = Duration::from_secs(120);
 
 type VoiceConfirmationKey = (String, Option<String>, String, String, String);
 
-/// Serviço compartilhado em [`crate::routes::AppState`] para gerenciar integrações MCP externas.
+/// Serviço compartilhado do servidor para gerenciar integrações MCP externas.
 pub struct IntegrationsService {
     pub registry: Arc<IntegrationRegistry>,
     pub secrets: Arc<SecretStore>,
