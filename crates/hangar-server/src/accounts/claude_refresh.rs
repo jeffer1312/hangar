@@ -312,6 +312,13 @@ pub fn login_facts(home: &Path) -> LoginFacts {
     }
 }
 
+/// Quando a credencial da conta foi gravada, se ela tem com o que subir o Claude.
+pub fn relogin_at(dir: &str) -> Option<f64> {
+    let home = Path::new(dir);
+    if !has_login(home) { return None; }
+    login_facts(home).written_at
+}
+
 fn local_time(at: f64) -> String {
     chrono::DateTime::from_timestamp(at as i64, 0)
         .map_or("?".to_owned(), |time| time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())

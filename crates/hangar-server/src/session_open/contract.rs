@@ -167,7 +167,7 @@ impl OpenFacts for Facts {
         }
         self.quotas.iter().filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex"))).cloned().collect()
     }
-    fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts { BTreeMap::new() }
+    fn spent_accounts(&self) -> hangar_session_open_policy::SpentAccounts { BTreeMap::new() }
     fn limit_switch_off(&self) -> Option<Vec<String>> { Some(Vec::new()) }
     // O Python não registrava cota desconhecida; o diário do harness segue o dele.
     fn quota_unknown(&self, _name: &str, _account: &str) {}

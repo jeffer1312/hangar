@@ -1216,7 +1216,7 @@ async fn kimi_transfer_model(
     }
     let (env, credential) = (service.env.clone(), credential_id.to_owned());
     tokio::task::spawn_blocking(move || {
-        crate::session_write::limit_switch::kimi_alias_for(&env, &credential, None)
+        crate::accounts::quotas::other::kimi_alias_for(&env, &credential, None)
     })
     .await
     .map_err(|_| error("session_transfer_account_unavailable"))?

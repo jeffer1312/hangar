@@ -470,10 +470,11 @@ impl OpenFacts for LocalFacts {
         crate::accounts::antigravity::probe_signed(self.env(), &account) == Some(false)
     }
 
-    fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts {
+    fn spent_accounts(&self) -> hangar_session_open_policy::SpentAccounts {
         // O mesmo arquivo da troca automática por limite (`limit_switch::Spent`); ilegível = nenhuma.
         let spent = crate::session_write::limit_switch::without_relogged(
             crate::session_write::limit_switch::read_spent(&self.accounts.quota_path().with_file_name("limit-spent.json")),
+            crate::accounts::claude_refresh::relogin_at,
         );
         crate::session_write::limit_switch::expose_claude_paths(spent)
     }
