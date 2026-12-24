@@ -467,14 +467,15 @@ enum AppWait {
     Publishing,
     /// O servidor em uso é velho para o app e não se atualiza por este botão.
     Server,
-    /// Falta ler o servidor, ou ele não conseguiu procurar a versão publicada.
+    /// Falta ler o servidor, ou ele respondeu com um erro no lugar da versão publicada.
     Unknown,
 }
 
-/// O servidor respondeu, mas a busca dele no remoto falhou: o `api_publicado` é o de antes.
+/// O servidor respondeu com um erro (busca que falhou, instalação inválida): o `api_publicado` dele não diz o que saiu.
 fn search_error(state: &Value) -> Option<String> {
-    let pre = &state["pre_voo"];
-    matches!(pre["erro"].as_str(), Some("indice_indisponivel" | "fetch_falhou")).then(|| pre["detalhe"].as_str().unwrap_or("?").to_owned())
+    let text = |key: &str| state["pre_voo"][key].as_str().filter(|text| !text.is_empty());
+    let error = text("erro")?;
+    Some(text("detalhe").unwrap_or(error).to_owned())
 }
 
 /// `None`: não há app novo, ou o clique tem o que fazer. `local`: há servidor nesta máquina, e `server` é o estado dele.

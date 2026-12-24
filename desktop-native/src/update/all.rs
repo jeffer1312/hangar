@@ -734,7 +734,9 @@ impl Updater {
         if let Some(api) = self.local.clone() {
             let (identity, running) = (api.identity(), super::read_api(&self.runtime, &api));
             cx.spawn(async move |this, cx| {
-                let Some(running) = running.await.ok().flatten() else { return };
+                let Some(running) = running.await.ok().flatten() else {
+                    return crate::log_line("update_all: a API do servidor desta máquina não foi lida; vale a guardada");
+                };
                 let _ = this.update(cx, |this, cx| {
                     let Some(batch) = this.batch.as_ref().filter(|b| b.generation == generation) else { return };
                     if this.local.as_ref().map(Api::identity) != Some(identity) { return; }
