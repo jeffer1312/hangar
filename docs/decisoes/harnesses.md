@@ -1784,7 +1784,7 @@ saiu do código do OpenCode 2.0.18 e 2.6.7; nenhuma das duas versões foi exerci
   Reabrir mesmo sem terminal, e a que reabre fica com o grupo. Conversa ainda sem mensagem é recusada antes da parada.
 - **O catálogo só é lido com a aba ou o cartão dele aberto**, porque a leitura sobe o serviço. Quem diz se o OpenCode está
   instalado é `/api/providers`, que não o sobe.
-- **Troca por limite fica de fora.** Ela escolhe por cota da conta, e o OpenCode não tem nenhuma das duas.
+- **Troca por limite fica de fora.** Ela escolhe pela cota de cada conta, e o OpenCode só informa a do login em uso.
 
 Os testes cobrem conversão, encadeamento, captura, parada e escolha do destino. Nenhuma troca real, entre agentes ou
 entre máquinas, foi feita com o OpenCode nesta entrega.
