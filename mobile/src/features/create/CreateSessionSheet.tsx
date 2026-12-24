@@ -1597,7 +1597,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       model={{ display: chipLabel }} effort={settingsEffort} fast={settingsFast}
       panel={(anchor) => <CreateModelPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} anchor={layout === 'pair' ? anchor : undefined}
         provider={provider} onProvider={chooseProvider} probe={providerProbe} disabled={creating}
-        rows={pickerRows} accounts={otherAgents?.data?.agents ?? NO_AGENTS} onPick={pickModel} loading={modelsLoading} error={erroModelos}
+        rows={pickerRows} accounts={(settingsOpen && otherAgents?.data?.agents) || NO_AGENTS} othersLoading={otherAgents?.data === undefined && !otherAgents?.error} onPick={pickModel} loading={modelsLoading} error={erroModelos}
         modelLabel={modelLabel} effort={settingsEffort} fast={settingsFast} engine={engineField}
         defaults={defaultChecksShown ? <DefaultChecks control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady} disabled={creating} /> : null}
         extras={options} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />

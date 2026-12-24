@@ -25,26 +25,32 @@ export const PICKER_FAVORITES = 'favorites';
 /** O id do OpenCode já é `provedor/modelo` e fica sem prefixo: é como os favoritos dele sempre foram gravados. */
 export const modelFavoriteKey = (agent: string, id: string) => (agent === 'opencode' ? id : `${agent}:${id}`);
 
+// As linhas são as mesmas entre as teclas: cada uma é normalizada uma vez.
+const searchTexts = new WeakMap<PickerRow, string>();
+function searchText(row: PickerRow): string {
+  let text = searchTexts.get(row);
+  if (text === undefined) searchTexts.set(row, text = fold(`${row.label} ${row.group ?? ''} ${row.id} ${providerName(row.agent as SessionInfo['provider'])}`));
+  return text;
+}
+
 /** As linhas à vista: a busca olha todos os agentes; sem ela, os favoritos na ordem em que foram marcados ou a aba do agente,
  *  em um cartão por provedor. Fora da aba do agente a linha diz de onde o modelo vem. */
 export function pickerEntries(rows: readonly PickerRow[], favorites: ReadonlySet<string>, tab: string, query: string): PickerEntry[] {
-  const words = fold(query).split(/\s+/).filter(Boolean);
+  const words = fold(query).split(/[\s-]+/).filter(Boolean);
   const card = (cards: readonly PickerRow[], named: boolean): PickerEntry[] => cards.map((row, n) => {
     const agent = providerName(row.agent as SessionInfo['provider']);
     const key = modelFavoriteKey(row.agent, row.id);
-    return { kind: 'model', key: `${row.agent}:${row.id}`, row, favorite: favorites.has(key), first: n === 0, last: n === cards.length - 1,
+    return { kind: 'model', key, row, favorite: favorites.has(key), first: n === 0, last: n === cards.length - 1,
       place: named ? [agent, row.group].filter(Boolean).join(' · ') : undefined };
   });
   if (words.length) {
     return card(rows.filter((row) => {
-      const text = fold(`${row.label} ${row.group ?? ''} ${row.id} ${providerName(row.agent as SessionInfo['provider'])}`);
-      return !!row.id && words.every((word) => text.includes(word));
+      return !!row.id && words.every((word) => searchText(row).includes(word));
     }), true);
   }
   if (tab === PICKER_FAVORITES) {
-    const order = [...favorites];
-    const at = (row: PickerRow) => order.indexOf(modelFavoriteKey(row.agent, row.id));
-    return card(rows.filter((row) => !!row.id && at(row) >= 0).sort((a, b) => at(a) - at(b)), true);
+    const known = new Map(rows.filter((row) => !!row.id).map((row) => [modelFavoriteKey(row.agent, row.id), row]));
+    return card([...favorites].flatMap((key) => known.get(key) ?? []), true);
   }
   const groups = new Map<string, PickerRow[]>([['', []]]);
   for (const row of rows) {
@@ -72,8 +78,11 @@ export function agentPickerRows(accounts: readonly AgentAccount[], agents: reado
   return [...rows.values()];
 }
 
-/** A conta que recebe a conversa num modelo de outro agente: a de menos uso entre as que o têm. */
+const FULL_PCT = 99;
+
+/** A conta que recebe a conversa num modelo de outro agente: a de menos uso entre as que o têm. Conta cheia não recebe, e a sem
+ *  leitura de uso fica por último. */
 export function handoffAccount(accounts: readonly AgentAccount[], agent: string, model: string): AgentAccount | null {
-  const able = accounts.filter((row) => row.provider === agent && !!row.credential && row.models.some((it) => it.id === model));
-  return able.reduce<AgentAccount | null>((best, row) => (best && (best.used_pct ?? 0) <= (row.used_pct ?? 0) ? best : row), null);
+  const able = accounts.filter((row) => row.provider === agent && !!row.credential && (row.used_pct ?? 0) < FULL_PCT && row.models.some((it) => it.id === model));
+  return able.reduce<AgentAccount | null>((best, row) => (best && (best.used_pct ?? FULL_PCT) <= (row.used_pct ?? FULL_PCT) ? best : row), null);
 }

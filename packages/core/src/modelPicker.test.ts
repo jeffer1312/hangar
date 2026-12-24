@@ -48,6 +48,8 @@ describe('modelos dos outros agentes', () => {
     const accounts = [account({ credential: 'codex:cheia', used_pct: 90 }), account({ credential: 'codex:folga', used_pct: 10 }),
       account({ credential: 'codex:sem-modelo', used_pct: 0, models: [] }), account({ credential: null, used_pct: 0 })];
     expect(handoffAccount(accounts, 'codex', 'sol')?.credential).toBe('codex:folga');
+    expect(handoffAccount([account({ credential: 'codex:sem-leitura', used_pct: null }), ...accounts], 'codex', 'sol')?.credential).toBe('codex:folga');
+    expect(handoffAccount([account({ used_pct: 100 })], 'codex', 'sol')).toBeNull();
     expect(handoffAccount(accounts, 'claude', 'sol')).toBeNull();
   });
 });

@@ -6,15 +6,14 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 export type SessionSettingsTab = 'model' | 'session' | 'usage';
 
-export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, onBack, onClose, footer, children }: {
+export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, onBack, onClose, children }: {
   height: number;
-  title: string;
+  title?: string;
   subtitle?: string;
   tab?: SessionSettingsTab;
-  onTab: (tab: SessionSettingsTab) => void;
+  onTab?: (tab: SessionSettingsTab) => void;
   onBack?: () => void;
   onClose: () => void;
-  footer?: ReactNode;
   children: ReactNode;
 }) {
   return <View testID="session-settings-sheet" style={[styles.frame, { height }]}>
@@ -22,7 +21,7 @@ export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, onBa
       {tab ? <View style={styles.tabs}>
         {([
           ['model', m.composer_modelo()], ['session', m.native_usage_card_session()], ['usage', m.live_voice_action_usage_label()],
-        ] as const).map(([key, label]) => <Pressable key={key} onPress={() => onTab(key)} accessibilityRole="tab"
+        ] as const).map(([key, label]) => <Pressable key={key} onPress={() => onTab?.(key)} accessibilityRole="tab"
           accessibilityLabel={label} accessibilityState={{ selected: tab === key }} style={[styles.tab, tab === key && styles.tabSelected]}>
           <Text style={[styles.tabText, tab === key && styles.tabTextSelected]}>{label}</Text>
         </Pressable>)}
@@ -40,7 +39,6 @@ export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, onBa
       </Pressable>
     </View>
     <View style={styles.body}>{children}</View>
-    {footer ? <View style={styles.footer}>{footer}</View> : null}
   </View>;
 }
 
@@ -79,7 +77,6 @@ const styles = StyleSheet.create(theme => ({
   body: { flex: 1, minHeight: 0 },
   content: { padding: theme.base.space[4], gap: theme.base.space[1] },
   sectionTitle: { marginTop: theme.base.space[1], marginBottom: theme.base.space[2], fontSize: theme.base.text.xxs, lineHeight: 18, color: theme.tokens.text.secondary },
-  footer: { padding: theme.base.space[4], borderTopWidth: 1, borderColor: theme.tokens.border.default },
   row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], justifyContent: 'space-between' },
   rowLabel: { flex: 1, fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   secondary: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },

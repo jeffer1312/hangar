@@ -211,7 +211,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
 - **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
   provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
-  com rodapé fixo tem altura calculada (`pickerHeight`), nunca `scrollable`.
+  com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`.
   [Motivo](#seletor-de-modelos-do-celular-igual-ao-do-computador-24122026).
 - **Folha do Expo fecha com `open={false}` e só desmonta no `onDismiss`.** `{open && <Sheet open>}` deixa no iPhone uma foto parada
   dela por cima da tela. [Motivo](#folha-do-app-só-desmonta-depois-de-sair-22122026).

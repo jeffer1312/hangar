@@ -32,7 +32,9 @@ export function useModelHandoff({ server, session, accounts, onDone }: {
     try {
       const result = await transferConversation(session.name, { credential_id: account.credential, source_life: session.lifecycle_id,
         source_jsonl: session.jsonl ?? '', model: pending.id, effort: effort || null, when_idle: true }, server);
-      if (!result.ok && !result.pending) throw new Error(m.native_invalid_response());
+      const accepted = 'pending' in result && result.pending ? !!result.handoff
+        : result.ok && result.conta === account.credential && result.provider === pending.agent && !!result.transfer_id;
+      if (!accepted) throw new Error(m.native_invalid_response());
       toast.ok(result.ok ? m.mobile_session_account_success({ conta: account.label }) : m.handoff_waiting_agent({ agent: providerName(pending.agent as Provider) }));
       if (latest.current !== asked) return;
       setPending(null);

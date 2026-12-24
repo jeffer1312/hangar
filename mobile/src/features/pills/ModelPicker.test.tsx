@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useModelFavorites } from '../../stores/modelFavorites';
-import { ModelPicker, modelItemKey, pickerRow } from './ModelPicker';
+import { ModelPicker, pickerRow } from './ModelPicker';
+import { modelItemKey } from './pills';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getBoolean: () => undefined, set: () => {} }) }));

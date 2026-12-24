@@ -4,6 +4,7 @@ import { TrueSheet, type SheetDetent } from '@lodev09/react-native-true-sheet';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useUnistyles } from 'react-native-unistyles';
 import { alphaDoVidro, useReduceTransparency } from './Glass';
+import { SHEET_HEADER } from './sheetHeight';
 import { toast } from './Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -81,7 +82,7 @@ export const Sheet = forwardRef<TrueSheet, Props>(function Sheet({ sizes = ['aut
       // A alça sobe e ganha uma faixa própria: no padrão (16 dp do topo) ela caía em cima do título
       // de toda folha, que começa logo ali.
       grabberOptions={{ topMargin: 8, color: theme.tokens.text.muted }}
-      header={<View style={{ height: 16 }} />}
+      header={<View style={{ height: SHEET_HEADER }} />}
       scrollable={scrollable}
       dismissible={dismissible}
       onDidPresent={onDidPresent}

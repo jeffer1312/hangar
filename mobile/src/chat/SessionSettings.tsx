@@ -12,6 +12,7 @@ import { SessionAccountSummary } from './SessionAccountSummary';
 import { ClaudeProviderSettings, useClaudeProviderEngines } from './ClaudeProviderSettings';
 import { canTransferSession } from './ConversationTransfer';
 import { Sheet } from '../ui/Sheet';
+import { tallSheetHeight } from '../ui/sheetHeight';
 import { UsagePanel } from './UsagePanel';
 import { SessionSettingsContent, SessionSettingsFrame, SessionSettingsLink } from './SessionSettingsFrame';
 import { EffortSection, Empty, Failure, Notice, Probe, Segments, Separator, Skeleton, Title, type EffortView } from './SessionSettingsParts';
@@ -21,7 +22,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { reportTourAction } from '../features/tour/anchors';
 import { useTourAnchor } from '../features/tour/TourAnchor';
 import { useModelControl } from '../features/pills/modelControl';
-import { ModelPicker, modelItemKey, pickerHeight, pickerRow, PICKER_PROVIDERS, type PickerTab } from '../features/pills/ModelPicker';
+import { ModelPicker, pickerRow, PICKER_PROVIDERS, type PickerTab } from '../features/pills/ModelPicker';
 import { useModelHandoff } from '../features/pills/useModelHandoff';
 import { useEffortControl } from '../features/pills/effortControl';
 import { SPEED_TIERS, speedHint, speedLabel, useServiceTierControl, type Tier } from '../features/pills/serviceTierControl';
@@ -29,7 +30,7 @@ import { haptic } from '../ui/haptics';
 import { usePermissionControl } from '../features/pills/permissionControl';
 import { approvalShortLabel, useCodexApproval } from '../features/pills/codexApproval';
 import { permissionLabel } from '../features/pills/permissionLabel';
-import { reconcileChosen, type Chosen } from '../features/pills/pills';
+import { modelItemKey, reconcileChosen, type Chosen } from '../features/pills/pills';
 
 interface Props {
   serverId: string;
@@ -107,10 +108,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const fast = useServiceTierControl({ serverId, name, provider, model: model.model, open });
   useEffect(() => {
     if (!openRequest?.n || (openRequest.which === 'effort' && effort.hidden)) return;
-    setTab(openRequest.which === 'usage' ? 'usage' : openRequest.which === 'mode' || openRequest.which === 'account' ? 'session' : 'model');
-    setDetail(null);
-    setPickerTab(own);
-    setOpen(true);
+    openAt(openRequest.which === 'usage' ? 'usage' : openRequest.which === 'mode' || openRequest.which === 'account' ? 'session' : 'model');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest?.n]);
   useEffect(() => {
@@ -164,21 +162,20 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
     </> : null;
   // Os modelos dos outros agentes, para levar a conversa a um deles. `null` é servidor sem a rota: ali fica só a tela da conta.
   const agentModels = useAgentModels(server, open && tab === 'model' && canTransferHarness);
-  const accounts = agentModels?.data?.agents ?? NO_ACCOUNTS;
+  const accounts = (open && agentModels?.data?.agents) || NO_ACCOUNTS;
   const others = useMemo(() => canTransferHarness && agentModels?.data !== null ? SWITCHABLE_HARNESSES.filter((it) => it !== own) : [],
     [canTransferHarness, agentModels?.data === null, own]);
   const handoff = useModelHandoff({ server, session, accounts, onDone: close });
   const pendingKey = handoff.pending ? modelFavoriteKey(handoff.pending.agent, handoff.pending.id) : null;
-  const pickerRows = useMemo(() => {
-    const rows = [...model.items.map((item) => pickerRow(own, item)), ...agentPickerRows(accounts, others)];
-    return pendingKey ? rows.map((row) => ({ ...row, selected: modelFavoriteKey(row.agent, row.id) === pendingKey })) : rows;
-  }, [model.items, accounts, others, own, pendingKey]);
+  const pickerRows = useMemo(() => [...model.items.map((item) => pickerRow(own, item)), ...agentPickerRows(accounts, others)],
+    [model.items, accounts, others, own]);
   const providersFailed = !!source && !!providerInventory.result?.failed;
   const tabs: PickerTab[] = [{ id: PICKER_FAVORITES }, { id: own }, ...others.map((id) => ({ id })),
     ...(providerCatalog || providersFailed ? [{ id: PICKER_PROVIDERS }] : [])];
   // A aba pode sumir com a folha aberta: outra conversa, provedor que saiu, servidor sem a rota.
   const shownTab = tabs.some((it) => it.id === pickerTab) ? pickerTab : own;
   const openTab = (id: string) => { handoff.choose(null); setPickerTab(id); };
+  const openAt = (next: typeof tab) => { setTab(next); setDetail(null); openTab(own); setOpen(true); };
   const pickRow = async (row: PickerRow) => {
     if (row.agent !== own) { handoff.choose(row); return; }
     handoff.choose(null);
@@ -192,8 +189,9 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const found = accounts.some((it) => it.provider === shownTab);
   const failed = !!agentModels?.error || !!agentModels?.data?.failed.some((it) => it.provider === shownTab);
   const status = shownTab === own ? { loading: model.loading, error: model.error, onRetry: () => void (model.refresh ?? model.load)() }
+    : shownTab === PICKER_FAVORITES ? { loading: model.loading || (!!others.length && !agentModels?.data && !agentModels?.error) }
     : !elsewhere || found ? {}
-      : failed ? { error: m.criar_modelos_erro(), onRetry: () => { if (server) void ensureAgentModels(server); } }
+      : failed ? { error: m.criar_modelos_erro(), onRetry: () => { if (server) void ensureAgentModels(server, true); } }
         : { loading: !read, emptyText: m.mobile_picker_no_account({ agent: providerName(shownTab as Provider) }) };
   const pendingAgent = handoff.pending ? providerName(handoff.pending.agent as Provider) : '';
   const footer = handoff.pending ? <>
@@ -214,7 +212,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
     : server && providerCatalog ? <ClaudeProviderSettings key={JSON.stringify([serverId, name])} server={server} name={name} source={source}
         ready={session?.state === 'idle'} inventory={providerCatalog} onBusy={setProviderBusy}
         onApplied={applyProviderModel} onCancel={() => setPickerTab(own)} reloadProviders={providerInventory.reload} /> : null;
-  return <SessionSettingsControl tourAnchor={tourAnchor} onOpen={() => { reportTourAction('model'); setTab('model'); setDetail(null); setPickerTab(own); setOpen(true); }}
+  return <SessionSettingsControl tourAnchor={tourAnchor} onOpen={() => { reportTourAction('model'); openAt('model'); }}
     model={model} effort={effort} fast={fast} plan={plan} icon={icon} modeText={modeText}
     panel={<Sheet open={open} onDismiss={() => {
       const action = afterDismiss.current;
@@ -222,12 +220,12 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
       close();
       action?.();
     }} sizes={['auto']} dismissible={!providerBusy && !handoff.busy}>
-      <SessionSettingsFrame height={pickerHeight(height)}
+      <SessionSettingsFrame height={tallSheetHeight(height)}
         title={detail === 'mode' ? m.native_ctl_mode_title() : m.composer_codex_approval()}
         tab={detail ? undefined : tab} onTab={next => { setTab(next); setDetail(null); }}
         onBack={detail ? () => setDetail(null) : undefined} onClose={close}>
           {tab === 'model' ? <ModelPicker tabs={tabs} tab={shownTab} onTab={openTab} rows={pickerRows} onPick={(row) => void pickRow(row)}
-            busyKey={applyingModel} disabled={providerBusy || handoff.busy} notice={shownTab === own ? model.notice : null} {...status}
+            selectedKey={pendingKey} busyKey={applyingModel} disabled={providerBusy || handoff.busy} notice={shownTab === own ? model.notice : null} {...status}
             onRefresh={shownTab === own && model.refresh ? () => void model.refresh?.() : undefined} pane={providersPane}
             header={elsewhere && found ? <Text style={styles.handoffNote}>{m.mobile_picker_handoff_note({ agent: providerName(shownTab as Provider) })}</Text> : null}
             footer={shownTab === PICKER_PROVIDERS ? null : footer} /> : tab === 'session' ? <SessionSettingsContent>
@@ -244,9 +242,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
     </Sheet>} />;
 }
 
-export type ModelView = Pick<ReturnType<typeof useModelControl>, 'display' | 'items' | 'select'> &
+type ModelView = Pick<ReturnType<typeof useModelControl>, 'display' | 'items' | 'select'> &
   Partial<Pick<ReturnType<typeof useModelControl>, 'failed' | 'loading' | 'error' | 'notice' | 'load' | 'refresh'>>;
-export type { EffortView };
 export type FastView = Pick<ReturnType<typeof useServiceTierControl>, 'tier' | 'available' | 'choose'> &
   Partial<Pick<ReturnType<typeof useServiceTierControl>, 'hidden' | 'fast' | 'ultrafast' | 'loading' | 'applying' | 'error' | 'notice' | 'load'>>;
 

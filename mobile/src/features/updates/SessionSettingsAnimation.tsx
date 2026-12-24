@@ -7,7 +7,6 @@ import { EffortSection } from '../../chat/SessionSettingsParts';
 import { superficie } from '../../theme/superficie';
 import { ModelPicker } from '../pills/ModelPicker';
 import { useScriptStep } from './scriptStep';
-import * as m from '@hangar/core/src/paraglide/messages';
 
 const WIDTH = 390;
 const HEIGHT = 584;
@@ -34,7 +33,7 @@ export function SessionSettingsAnimation({ width }: { width: number }) {
   return <View style={[styles.stage, { width, height: HEIGHT * scale }]} pointerEvents="none"
     accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     <View style={[styles.surface, { width: WIDTH, height: HEIGHT, transform: [{ scale }] }]}>
-      <SessionSettingsFrame height={HEIGHT} title={m.native_session_settings_title()} tab="model" onTab={noop} onClose={noop}>
+      <SessionSettingsFrame height={HEIGHT} tab="model" onClose={noop}>
         <ModelPicker tabs={TABS} tab={codex ? 'codex' : 'claude'} onTab={noop} rows={picked ? CODEX : CLAUDE} onPick={noop} avoidKeyboard={false}
           footer={<EffortSection model={picked ? 'GPT-6.2-Sol' : 'Opus 5.6'} effort={{ select: async () => {},
             items: ['low', 'medium', 'high'].map((label) => ({ label, selected: label === (t >= STEPS[2] ? 'high' : 'medium') })) }} />} />

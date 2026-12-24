@@ -11,13 +11,12 @@ import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import type { PillMenuItem } from './PillMenu';
+import { modelItemKey } from './pills';
 
 /** Aba que não é de agente: os provedores do Claude, com conteúdo próprio (`pane`). */
 export const PICKER_PROVIDERS = 'providers';
 
 export interface PickerTab { id: string; disabled?: boolean }
-
-export const modelItemKey = (item: PillMenuItem) => item.id ?? item.hint ?? item.label;
 
 /** A linha do seletor de um modelo do agente. O id cru não aparece: o provedor vira o título do cartão. */
 export function pickerRow(agent: string, item: PillMenuItem): PickerRow {
@@ -26,20 +25,16 @@ export function pickerRow(agent: string, item: PillMenuItem): PickerRow {
   return { agent, id, label: item.label, hint: item.hint === id ? undefined : item.hint, group, free: item.free, selected: !!item.selected, disabled: !!item.unavailable };
 }
 
-/** A folha do seletor ocupa quase a tela toda. A altura é fixa e a folha fica sem `scrollable`: com ele, o iOS estica a lista
- *  até o fim da folha e ela passa por cima do rodapé. */
-export const pickerHeight = (windowHeight: number) => Math.round(windowHeight * 0.88) - 16;
-
 const tabName = (id: string) => id === PICKER_FAVORITES ? m.native_picker_favorites()
   : id === PICKER_PROVIDERS ? m.native_claude_provider_picker() : providerName(id as Provider);
 
 /** O seletor de modelos: agentes ao lado, busca, lista por provedor e o rodapé de quem o abre. A altura é de quem o contém.
  *  `rows` traz os modelos de todos os agentes e precisa ser estável entre os desenhos; a aba filtra. */
-export function ModelPicker({ tabs, tab, onTab, rows, onPick, busyKey, disabled = false, loading, error, onRetry, notice, emptyText, header, pane, onRefresh, footer, avoidKeyboard = true }: {
+export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyKey, disabled = false, loading, error, onRetry, notice, emptyText, header, pane, onRefresh, footer, avoidKeyboard = true }: {
   tabs: PickerTab[]; tab: string; onTab: (id: string) => void;
   rows: PickerRow[]; onPick: (row: PickerRow) => void;
-  /** `modelFavoriteKey` da linha que está sendo aplicada. */
-  busyKey?: string | null; disabled?: boolean;
+  /** `modelFavoriteKey` da linha marcada no lugar da que está em uso, e da que está sendo aplicada. */
+  selectedKey?: string | null; busyKey?: string | null; disabled?: boolean;
   loading?: boolean; error?: string | null; onRetry?: () => void; notice?: string | null; emptyText?: string;
   header?: ReactNode; pane?: ReactNode; onRefresh?: () => void; footer?: ReactNode; avoidKeyboard?: boolean;
 }) {
@@ -52,27 +47,30 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, busyKey, disabled 
   const entries = useMemo(() => pickerEntries(rows, favorites, tab, query), [rows, favorites, tab, query]);
   const searching = !!query.trim();
   const locked = disabled || !!busyKey;
-  const pick = (row: PickerRow) => { input.current?.blur(); if (!row.selected) haptic.selection(); onPick(row); };
+  // A lista só redesenha a linha que muda: o toque passa pela ref para nunca usar o `onPick` de um desenho antigo.
+  const latestPick = useRef(onPick);
+  latestPick.current = onPick;
+  const pick = (row: PickerRow) => { input.current?.blur(); if (!row.selected) haptic.selection(); latestPick.current(row); };
 
   const renderEntry = ({ item: entry }: { item: PickerEntry }) => {
     if (entry.kind === 'title') return <Text style={styles.group} accessibilityRole="header" numberOfLines={1}>{entry.title}</Text>;
-    const { row, favorite, first, last, place } = entry;
-    const key = modelFavoriteKey(row.agent, row.id);
+    const { key, row, favorite, first, last, place } = entry;
+    const selected = selectedKey ? selectedKey === key : !!row.selected;
     const detail = place ?? row.hint;
-    return <View style={[styles.row, first && styles.first, last && styles.last, row.selected && styles.selected]}>
+    return <View style={[styles.row, first && styles.first, last && styles.last, selected && styles.selected]}>
       {first ? null : <View style={styles.hairline} />}
       <Pressable onPress={() => pick(row)} disabled={locked || row.disabled} accessibilityRole="radio"
         accessibilityLabel={[row.label, place ?? row.group, row.free ? m.model_picker_free() : null].filter(Boolean).join(', ')} accessibilityHint={row.hint}
-        accessibilityState={{ selected: !!row.selected, checked: !!row.selected, disabled: locked || !!row.disabled, busy: busyKey === key }}
+        accessibilityState={{ selected, checked: selected, disabled: locked || !!row.disabled, busy: busyKey === key }}
         style={({ pressed }) => [styles.pick, pressed && styles.pressed, row.disabled && styles.off]}>
         {place ? <ProviderGlyph provider={row.agent} size={16} inline /> : null}
         <View style={styles.name}>
-          <Text style={[styles.label, row.selected && styles.labelOn]} numberOfLines={2}>{row.label}</Text>
+          <Text style={[styles.label, selected && styles.labelOn]} numberOfLines={2}>{row.label}</Text>
           {detail ? <Text style={styles.hint} numberOfLines={2}>{detail}</Text> : null}
         </View>
         {row.free ? <Text style={styles.free}>{m.model_picker_free()}</Text> : null}
         {busyKey === key ? <ActivityIndicator size="small" color={theme.tokens.accent.base} />
-          : row.selected ? <Icon name="Check" size={18} color={theme.tokens.accent.base} /> : null}
+          : selected ? <Icon name="Check" size={18} color={theme.tokens.accent.base} /> : null}
       </Pressable>
       {row.id ? <Pressable onPress={() => { haptic.selection(); toggle(key); }} style={styles.star} accessibilityRole="button"
         accessibilityLabel={`${favorite ? m.native_picker_unfavorite() : m.native_picker_favorite()}: ${row.label}`}>
@@ -81,9 +79,10 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, busyKey, disabled 
     </View>;
   };
 
-  const list = loading && !searching ? <Skeleton rows={5} />
+  const list = loading && !searching && !(tab === PICKER_FAVORITES && entries.length) ? <Skeleton rows={5} />
     : error && !searching ? <Failure text={error} onRetry={() => onRetry?.()} />
-      : entries.length ? <LegendList style={styles.list} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry} getItemType={(entry) => entry.kind}
+      : entries.length ? <LegendList style={styles.list} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
+        extraData={`${selectedKey ?? ''}|${busyKey ?? ''}|${locked}`} getItemType={(entry) => entry.kind}
         estimatedItemSize={52} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
         : <Empty text={searching ? m.native_ctl_no_results() : tab === PICKER_FAVORITES ? m.native_picker_no_favorites() : emptyText ?? m.comum_nenhum_modelo()} />;
 

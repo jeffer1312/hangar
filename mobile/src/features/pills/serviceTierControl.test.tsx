@@ -500,7 +500,7 @@ describe('Troca de conta na folha de ajustes real', () => {
       { provider: 'claude', account: '/a', label: 'Busy', credential: 'claude:/a', used_pct: 90, models },
       { provider: 'claude', account: '/b', label: 'Free', credential: 'claude:/b', used_pct: 10, models },
     ] });
-    api.transfer.mockResolvedValue({ ok: true });
+    api.transfer.mockResolvedValue({ ok: true, provider: 'claude', conta: 'claude:/b', model: 'opus', effort: 'high', transfer_id: 't1' });
     const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
     const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
     const go = m.mobile_picker_handoff_go({ agent: providerName('claude') });
