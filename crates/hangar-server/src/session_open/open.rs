@@ -197,6 +197,13 @@ fn allowed_root(host: &dyn OpenHost, caller: &OpenCaller, cwd: &str, runtime: &V
 
 fn creation(msg: impl Into<String>) -> OpenError { OpenError::new(409, "erro_criacao_sessao", msg) }
 
+fn terminal_refused(error: &hangar_terminal_launch::SpawnError) -> OpenError {
+    match error.code {
+        "terminal_morreu_ao_nascer" => creation(format!("o terminal fechou logo depois de abrir: {}", error.stderr)).because("terminal_died_at_birth"),
+        _ => creation(error.runtime_dir_full().unwrap_or("falha ao criar sessao no tmux")).because("tmux_new_session_failed"),
+    }
+}
+
 fn name_in_use() -> OpenError { OpenError::new(409, "erro_nome_em_uso", "ja existe uma sessao com esse nome") }
 
 /// O tmux que não respondeu: não dá para saber se o nome está livre.
@@ -1341,10 +1348,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
         if first_message.is_some() && let Err(error) = crate::runtime::claude_terminal::forget_first_message(&queue_dir, &spec.key) {
             tracing::warn!(kind = ?error.kind(), "prompt inicial da abertura que não nasceu ficou na fila");
         }
-        return Err(match error.code {
-            "terminal_morreu_ao_nascer" => creation(format!("o terminal fechou logo depois de abrir: {}", error.stderr)).because("terminal_died_at_birth"),
-            _ => creation("falha ao criar sessao no tmux").because("tmux_new_session_failed"),
-        });
+        return Err(terminal_refused(&error));
     }
     if let Some(initial) = initial { initial.commit(); }
     diary.step("limpar_estado_anterior");
@@ -1438,6 +1442,15 @@ mod telemetry_tests {
         assert!(telemetry.counters().is_empty(), "falha de convidado não conta");
         count_open_failed(Some(&*telemetry), &OpenCaller::Owner, "claude", &in_use, "s", Vec::new());
         assert_eq!(telemetry.counters().len(), 1);
+    }
+
+    #[test]
+    fn a_refused_terminal_never_shows_the_raw_output() {
+        for code in [hangar_terminal_launch::SCOPE_UNIT_MISSING, "terminal_nao_criado"] {
+            let refused = terminal_refused(&hangar_terminal_launch::SpawnError { code, stderr: "Unit run-p1-i1.scope not found.".into() });
+            assert_eq!((refused.status, refused.code), (409, Some("erro_criacao_sessao")));
+            assert!(!refused.msg.contains("run-p1-i1"), "{code}: {}", refused.msg);
+        }
     }
 
     #[test]
