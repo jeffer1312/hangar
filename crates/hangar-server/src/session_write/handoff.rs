@@ -29,7 +29,7 @@ const FAILED_SHOWN: Duration = Duration::from_secs(30);
 /// Extrai o harness de destino a partir do `credential_id` (`"<harness>:<conta>"`).
 fn provider_of_credential(credential_id: &str) -> String {
     match credential_id.split_once(':').map(|(provider, _)| provider) {
-        Some(provider @ ("claude" | "antigravity" | "codex" | "kimi")) => provider.to_owned(),
+        Some(provider @ ("claude" | "antigravity" | "codex" | "kimi" | "opencode")) => provider.to_owned(),
         _ => "codex".to_owned(),
     }
 }
@@ -154,5 +154,6 @@ mod tests {
         assert_eq!(provider_of_credential("antigravity:/home/u/.gemini"), "antigravity");
         assert_eq!(provider_of_credential("codex:/home/u/.codex"), "codex");
         assert_eq!(provider_of_credential("kimi:managed:kimi-code"), "kimi");
+        assert_eq!(provider_of_credential("opencode:default"), "opencode");
     }
 }

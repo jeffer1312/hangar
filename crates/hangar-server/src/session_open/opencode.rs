@@ -2,17 +2,27 @@
 //! fechar o pane não mexe na conversa nem no ator.
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::open::OpenHost;
 use super::terminal::{self, PaneSpec, Presence};
-use super::{AgentProvider, server::ServerHost};
+use super::{AgentProvider, PermissionMode, SessionSpec, server::ServerHost};
+use crate::accounts::environment::AccountEnvironment;
 use crate::routes::AppState;
 use crate::runtime::gateway::RuntimeRegistry;
 use crate::runtime::protocol::RuntimeError;
 use crate::state::capture::{MuxProcess, TIMEOUT};
 
-fn pane(host: &dyn OpenHost, name: &str, meta: &Value) -> Result<PaneSpec, RuntimeError> {
+/// O arquivo da sessão. `headless`: o ator nunca depende de pane; o terminal é um cliente à parte.
+pub(crate) fn sidecar(spec: &SessionSpec) -> Value {
+    let mut meta = json!({"name": spec.name, "provider": "opencode", "headless": true, "key": spec.key, "cwd": spec.cwd, "conversation_id": spec.conversation,
+        "model": spec.model, "effort": spec.effort, "permission_mode": spec.permission_mode.map(PermissionMode::name), "jev": spec.jev,
+        "created": crate::accounts::quotas::now()});
+    super::open::worktree_origin(spec, &mut meta);
+    meta
+}
+
+pub(crate) fn pane(env: &AccountEnvironment, name: &str, meta: &Value) -> Result<PaneSpec, RuntimeError> {
     let text = |field: &str| meta[field].as_str().filter(|value| !value.is_empty()).map(str::to_owned)
         .ok_or_else(|| RuntimeError::new("launch_meta", &format!("sidecar sem `{field}`")));
     let conversation = text("conversation_id")?;
@@ -20,9 +30,8 @@ fn pane(host: &dyn OpenHost, name: &str, meta: &Value) -> Result<PaneSpec, Runti
     if !hangar_opencode::client::valid_id("ses_", &conversation) {
         return Err(RuntimeError::new("launch_meta", "conversa do OpenCode fora do formato no sidecar"));
     }
-    let env = crate::accounts::environment::AccountEnvironment::from_map(host.env().clone());
-    let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key| host.env().get(key).cloned());
-    let mut extra = super::claude::jev_pairs(meta["jev"] == true, &crate::runtime::codex_launch::runtime_config(&env), proxy.as_ref());
+    let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key| env.base.get(key).cloned());
+    let mut extra = super::claude::jev_pairs(meta["jev"] == true, &crate::runtime::codex_launch::runtime_config(env), proxy.as_ref());
     extra.push(("HANGAR_CLAUDE_SETTINGS".into(), String::new()));
     Ok(PaneSpec { name: name.into(), cwd: text("cwd")?, provider: AgentProvider::OpenCode, key: text("key")?, env: extra, config_dir: None,
         command: vec!["opencode".into(), "--session".into(), conversation] })
@@ -40,7 +49,7 @@ pub async fn open_terminal(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, n
         (Presence::Unknown, _) => return Err(RuntimeError::new("close_kill_mux", "o multiplexador não respondeu; o terminal não foi aberto")),
         (Presence::Absent, _) => {}
     }
-    terminal::spawn(host.mux(), host.terminal(), &pane(&host, name, &meta)?).await.map_err(|error| {
+    terminal::spawn(host.mux(), host.terminal(), &pane(&AccountEnvironment::from_map(host.env().clone()), name, &meta)?).await.map_err(|error| {
         tracing::warn!(session = %name, code = error.code, "terminal do OpenCode não criado");
         RuntimeError::new(error.code, "o terminal do OpenCode não abriu; a conversa segue no chat")
     })?;

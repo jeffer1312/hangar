@@ -120,6 +120,11 @@ pub fn active(home: &Path, name: &str) -> bool {
     with(home, |table| table.records.values().any(|e| e.session == name && !e.phase.is_final()))
 }
 
+/// As sessões com mudança em curso: paradas ou não, ainda são daqui.
+pub fn moving(home: &Path) -> Vec<String> {
+    with(home, |table| table.records.values().filter(|e| !e.phase.is_final()).map(|e| e.session.clone()).collect())
+}
+
 /// Para onde a sessão foi (`máquina::nome`), enquanto o registro da mudança existir: concluída (`true`), ou
 /// fechando com a fila daqui já fechada (o que chega depois disso ficaria numa fila que ninguém repassa). A
 /// concluída deixa de valer quando outra sessão ocupa o nome aqui.

@@ -751,7 +751,7 @@ fn invalid() -> TransferError {
     TransferError::new("session_transfer_invalid_record")
 }
 fn valid_source_provider(provider: &str) -> bool {
-    matches!(provider, "claude" | "antigravity" | "codex" | "kimi" | "pi" | "omp")
+    matches!(provider, "claude" | "antigravity" | "codex" | "kimi" | "pi" | "omp" | "opencode")
 }
 fn valid_digest(v: &str) -> bool {
     v.len() == 64

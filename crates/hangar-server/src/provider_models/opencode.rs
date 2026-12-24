@@ -108,6 +108,23 @@ pub(super) async fn read(st: &Arc<AppState>, row: &SessionRow) -> Result<Value, 
     Ok(json!({"models": models, "current": current, "effort": effort}))
 }
 
+fn offered(models: &[Value], model: Option<&str>, effort: Option<&str>) -> Result<(), &'static str> {
+    let chosen = models.iter().find(|one| one["id"].as_str() == model).ok_or("o OpenCode não oferece esse modelo nesta pasta")?;
+    match effort {
+        Some(effort) if !chosen["efforts"].as_array().is_some_and(|list| list.iter().any(|one| one == effort)) => Err("esse modelo não tem esse esforço"),
+        _ => Ok(()),
+    }
+}
+
+/// O modelo e o esforço existem na pasta: a conversa nova com outro só falharia na primeira mensagem.
+pub(crate) async fn offers(client: &hangar_opencode::client::Client, directory: &str, model: &str, effort: Option<&str>) -> Result<bool, hangar_opencode::client::CallError> {
+    let path = format!("/api/model?{}", hangar_opencode::client::directory_query(directory));
+    let has = |answer: &Value, effort: Option<&str>| offered(&public(answer, &Value::Null), Some(model), effort).is_ok();
+    // Numa pasta ainda não lida os provedores chegam aos poucos: faltar na primeira resposta não é recusa.
+    let answer = settled(client, &path, |answer| has(answer, None)).await?;
+    Ok(has(&answer, effort))
+}
+
 /// Troca o modelo, o esforço ou os dois. Só modelo: o esforço volta ao padrão dele.
 pub(super) async fn switch(st: &Arc<AppState>, row: &SessionRow, body: &Value) -> Result<Value, ModelError> {
     let asked = |field: &str| body[field].as_str().filter(|value| !value.is_empty());
@@ -118,11 +135,7 @@ pub(super) async fn switch(st: &Arc<AppState>, row: &SessionRow, body: &Value) -
     let now = read(st, row).await?;
     let wanted = model.or(now["current"].as_str());
     let invalid = |message: &str| ModelError::coded(422, "opencode_model_invalid", message, json!({"model": wanted, "effort": effort}));
-    let chosen = now["models"].as_array().into_iter().flatten().find(|one| one["id"].as_str() == wanted)
-        .ok_or_else(|| invalid("o OpenCode não oferece esse modelo nesta pasta"))?;
-    if let Some(effort) = effort && !chosen["efforts"].as_array().is_some_and(|list| list.iter().any(|one| one == effort)) {
-        return Err(invalid("esse modelo não tem esse esforço"));
-    }
+    offered(now["models"].as_array().map_or(&[], Vec::as_slice), wanted, effort).map_err(invalid)?;
     let runtime = runtime(st)?;
     runtime.opencode_awake(&row.name).await.map_err(|error| coded(409, &error.code, &error.message))?;
     let busy = || coded(409, "erro_sessao_ocupada", "a sessão está trocando de modo; tente de novo");
@@ -161,6 +174,14 @@ mod tests {
         let providers = json!({"data": [{"id": "openai", "name": "OpenAI", "settings": {"apiKey": "segredo"}}]});
         assert_eq!(public(&answer, &providers), [json!({"id": "openai/gpt-x", "name": "GPT X", "efforts": ["low", "high"], "provider_name": "OpenAI", "free": false})]);
         assert_eq!(public(&answer, &Value::Null)[0]["provider_name"], "openai", "sem o nome, fica o id");
+    }
+
+    #[test]
+    fn a_model_out_of_the_list_or_without_the_effort_is_refused() {
+        let models = [json!({"id": "openai/gpt-x", "efforts": ["low", "high"]}), json!({"id": "p/sem", "efforts": []})];
+        assert!(offered(&models, Some("openai/gpt-x"), Some("high")).is_ok() && offered(&models, Some("p/sem"), None).is_ok());
+        assert!(offered(&models, Some("openai/gpt-x"), Some("max")).is_err() && offered(&models, Some("p/sem"), Some("low")).is_err());
+        assert!(offered(&models, Some("p/outro"), None).is_err() && offered(&models, None, None).is_err());
     }
 
     #[test]

@@ -16,6 +16,8 @@ pub enum SourceProvider {
     Kimi,
     Pi,
     Omp,
+    /// O espelho que o Hangar grava, no formato do Claude mas sem o encadeamento dele.
+    OpenCode,
 }
 
 struct NormalizeState<'a> {
@@ -165,6 +167,7 @@ pub fn normalize_source(
         SourceProvider::Kimi => normalize_transcript(Provider::Kimi, raw, session, cwd),
         SourceProvider::Pi => normalize_transcript(Provider::Pi, raw, session, cwd),
         SourceProvider::Omp => normalize_transcript(Provider::Omp, raw, session, cwd),
+        SourceProvider::OpenCode => normalize_transcript(Provider::OpenCode, raw, session, cwd),
     }
 }
 
@@ -539,6 +542,23 @@ mod tests {
                 "session_transfer_no_source_context"
             );
         }
+    }
+
+    #[test]
+    fn the_opencode_mirror_becomes_a_chain_without_thinking_or_compaction_summary() {
+        let raw = concat!(
+            "{\"type\":\"user\",\"uuid\":\"msg_1\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"sessionId\":\"ses_a1\",\"cwd\":\"/w\",\"message\":{\"role\":\"user\",\"content\":\"Confira o relatório\"}}\n",
+            "{\"type\":\"assistant\",\"uuid\":\"msg_2:0\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"message\":{\"id\":\"msg_2\",\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"raciocínio interno\"}]}}\n",
+            "{\"type\":\"assistant\",\"uuid\":\"msg_2:1\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"id\":\"msg_2\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"O total é 42\"}]}}\n",
+            "{\"type\":\"user\",\"uuid\":\"msg_3:0\",\"timestamp\":\"2026-01-01T00:00:04.000Z\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":\"resumo da compactação\"}}\n",
+        );
+        assert!(crate::convert_bytes(raw.as_bytes()).is_err(), "o espelho cru não tem encadeamento");
+        let normalized = normalize_source(SourceProvider::OpenCode, raw.as_bytes(), "ses_a1", "/w").unwrap();
+        let rows: Vec<Value> = normalized.split(|b| *b == b'\n').filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap()).collect();
+        assert_eq!(rows.iter().map(|row| row["portable_text"].as_str().unwrap()).collect::<Vec<_>>(), ["Confira o relatório", "O total é 42"]);
+        assert_eq!(rows[1]["parentUuid"], rows[0]["uuid"]);
+        assert_eq!(crate::convert_bytes(&normalized).unwrap().selected_uuids.len(), 2);
     }
 
     /// Formato real do Pi (o omp grava o mesmo), anonimizado.

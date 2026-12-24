@@ -32,7 +32,14 @@ impl RuntimeRegistry {
     async fn move_current(&self, name: &str) -> Result<Current, RuntimeError> {
         match self.other_move_current(name).await {
             Some(current) => current,
-            None => self.transfer_current(name).await,
+            None => {
+                let current = self.transfer_current(name).await?;
+                // O espelho nasce com a primeira linha: sem ele não há conversa a levar, e a recusa vem antes da parada.
+                if let Life::OpenCode { transcript, .. } = &current.life && !transcript.is_file() {
+                    return Err(refused("lifecycle_conversation", "a conversa ainda não foi identificada"));
+                }
+                Ok(current)
+            }
         }
     }
 

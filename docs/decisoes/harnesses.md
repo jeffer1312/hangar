@@ -197,12 +197,17 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   passo, e o custo, nunca o texto aos pedaços. O `cost_usd` da linha é o `cost` da conversa mais o de cada filha, porque o OpenCode
   os guarda separados; zero não vai à tela. Parar vai da mais funda para cima e confere de novo no fim, porque a filha parada acorda a
   de cima. Ver [Subagentes do OpenCode](#subagentes-do-opencode-24122026).
+  **Na troca de agente ele não tem conta:** o destino é sempre `opencode:default`, com o modelo `provedor/modelo` e a variante
+  conferidos na lista dele antes de parar a origem, numa conversa nova. De OpenCode para OpenCode é recusado, e a troca
+  automática por limite não o inclui. A saída lê o espelho, só depois de ele alcançar a conversa, e o serviço parado não é subido para sair.
+  A parada apaga o sidecar da própria chave, senão a volta da troca de máquina acharia a sessão ainda aberta. Ver
+  [Troca de agente e de máquina no OpenCode](#troca-de-agente-e-de-máquina-no-opencode-24122026).
   **A tela Custos lê o espelho** (`hangar-costs/simple.rs`), que leva o `cost` de cada resposta e de cada compactação. Ele vale
   no lugar da tabela quando é maior que zero, ou zero no provedor `opencode`; nos outros casos o custo sai dos tokens.
   Ver [Custos do OpenCode](#custos-do-opencode-24122026).
 
-- **Troca entre agentes usa contexto portável nos quatro harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
-  As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
+- **Troca entre agentes usa contexto portável nos cinco harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
+  As origens dos cinco harnesses (`Claude`, `Antigravity`, `Codex`, `Kimi` e `OpenCode`) são normalizadas pelo
   `hangar-conversation-transfer`, com o mesmo leitor do chat; a seleção segue o T3 Code: itens inteiros,
   pedido original e mensagens recentes primeiro, ordem e papéis preservados, com referência à fonte
   completa. A seleção comum estima quatro bytes por token para os 16.000 tokens de referência e
@@ -220,7 +225,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (mesma chave), ele retoma a conversa original (`origin_meta.session_id`, com o arquivo copiado para a
   conta de destino quando ela muda) e só os turnos do outro agente depois do corte entram, encadeados no fim
   dela, pela mesma seleção por orçamento do dossiê (o cabeçalho anexado diz quantos itens ficaram de fora e aponta
-  a fonte completa) ([volta à conversa original](#volta-ao-claude-retoma-a-conversa-original-15122026)); Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
+  a fonte completa) ([volta à conversa original](#volta-ao-claude-retoma-a-conversa-original-15122026)); Antigravity, Kimi e OpenCode recebem a entrega inline no primeiro turno envolvida
   por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
   para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
   combina a fonte integral com os turnos novos, sem a cópia injetada. O agendamento `when_idle` vale
@@ -1757,6 +1762,30 @@ saiu do código do OpenCode 2.0.18 e 2.6.7; nenhuma das duas versões foi exerci
 - **Os três avisos de "terminou"** (celular, tarefa agendada, Assistente) olham quantos subagentes rodam, como no Claude: o
   turno da conversa principal acaba no lançamento, não na volta. O subagente que caiu com o serviço não acorda a conversa: o
   aviso do celular confere de novo enquanto houver um rodando.
+
+## Troca de agente e de máquina no OpenCode (24/12/2026)
+
+- **Entrada inline, como no Antigravity e no Kimi.** O dossiê vai na primeira mensagem da conversa nova. Não há
+  importação de histórico: a conversa nasce vazia no OpenCode, e o divisor e o histórico publicado saem do registro da troca.
+- **`opencode:default` no lugar da conta.** O login é de cada provedor, guardado pelo OpenCode, e o modelo escolhido já
+  diz qual será usado. Uma credencial por provedor faria a pessoa escolher duas vezes a mesma coisa.
+- **O esforço é nome livre.** A variante é definida por modelo no OpenCode, então a lista fixa dos outros agentes não
+  serve: o servidor confere modelo e variante na lista do próprio OpenCode antes de parar a origem.
+- **A saída usa o espelho normalizado.** Ele tem o formato do Claude sem o encadeamento entre as linhas, que a
+  montagem do contexto exige; mandado cru, era recusado (`session_transfer_unsupported_source_topology`), também no resumo da
+  mudança de máquina.
+- **Parar é interromper a conversa e os subagentes e soltar o vínculo.** A conversa continua no OpenCode. O
+  sidecar sai só se ainda for da mesma chave; com ele no lugar, abrir de novo com o mesmo nome era recusado.
+- **Desfazer também interrompe.** O turno roda no serviço, não no pane: fechar só o ator e o terminal deixaria a conversa
+  que acabou de nascer mexendo na mesma pasta em que a origem reabre.
+- **Mudança de máquina que falha não perde a sessão.** Sem o sidecar, a do OpenCode que não reabre vira linha caída com
+  Reabrir mesmo sem terminal, e a que reabre fica com o grupo. Conversa ainda sem mensagem é recusada antes da parada.
+- **O catálogo só é lido com a aba ou o cartão dele aberto**, porque a leitura sobe o serviço. Quem diz se o OpenCode está
+  instalado é `/api/providers`, que não o sobe.
+- **Troca por limite fica de fora.** Ela escolhe por cota da conta, e o OpenCode não tem nenhuma das duas.
+
+Os testes cobrem conversão, encadeamento, captura, parada e escolha do destino. Nenhuma troca real, entre agentes ou
+entre máquinas, foi feita com o OpenCode nesta entrega.
 
 ## Contexto e lista de modelos do OpenCode (24/12/2026)
 

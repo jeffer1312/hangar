@@ -10,7 +10,7 @@ use super::discover::Problems;
 use super::discover_other::Dirs;
 
 const TERMINAL: [&str; 3] = ["complete", "rejected", "rolled_back"];
-const SOURCE_PROVIDERS: [&str; 4] = ["claude", "antigravity", "codex", "kimi"];
+const SOURCE_PROVIDERS: [&str; 5] = ["claude", "antigravity", "codex", "kimi", "opencode"];
 const PHASES: [&str; 9] = ["preparing", "source_stopped", "imported", "publishing", "complete", "restoring",
     "restore_failed", "rejected", "rolled_back"];
 /// Fase do registro que não diz a dele: conta como troca em curso.
@@ -498,6 +498,7 @@ pub fn transfers(rows: &[SessionRow], dirs: &Dirs) -> Result<Transfers, String> 
         row.conta = match row.provider.as_str() {
             "codex" => row.codex_home.as_deref().map(|h| format!("codex:{}", super::links::resolve_lenient(Path::new(h)).to_string_lossy())),
             "kimi" => origin.get("config_dir").and_then(text).map(|v| if v.starts_with("kimi:") { v.to_owned() } else { format!("kimi:{v}") }),
+            "opencode" => None,
             _ => {
                 let cdir = origin.get("config_dir").and_then(text).map(PathBuf::from).unwrap_or_else(|| dirs.home.join(".claude"));
                 Some(format!("{}:{}", row.provider, super::links::resolve_lenient(&cdir).to_string_lossy()))
@@ -540,8 +541,8 @@ mod tests {
     }
 
     #[test]
-    fn decode_accepts_legacy_nine_fields_and_inline_pending_for_all_four_providers() {
-        for provider in ["claude", "antigravity", "codex", "kimi"] {
+    fn decode_accepts_legacy_nine_fields_and_inline_pending_for_every_source_provider() {
+        for provider in SOURCE_PROVIDERS {
             let legacy = sample_record(provider);
             let decoded = decode(&legacy).unwrap_or_else(|e| panic!("provedor {provider} legado deve decodificar: {e}"));
             assert_eq!(decoded.phase, "complete");
