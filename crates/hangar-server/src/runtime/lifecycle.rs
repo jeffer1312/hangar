@@ -331,7 +331,7 @@ fn patch_locked(path:&std::path::Path,target:&super::protocol::RuntimeTarget,pat
     if meta["key"]!=target.key || meta["session_id"]!=target.metadata["session_id"] || meta["name"]!=target.name
         || recorded_pid!=u64::from(target.binding.pid) {return Ok(json!({"stale":true}));}
     let fields=patch.as_object().ok_or_else(||failure("lifecycle_sidecar_patch"))?;
-    if fields.keys().any(|k|!matches!(k.as_str(),"session_id"|"permission_mode"|"previous_non_plan"|"cano"|"problema")) {return Err(failure("lifecycle_sidecar_patch"));}
+    if fields.keys().any(|k|!matches!(k.as_str(),"session_id"|"cleared_from"|"permission_mode"|"previous_non_plan"|"cano"|"problema")) {return Err(failure("lifecycle_sidecar_patch"));}
     meta.as_object_mut().ok_or_else(||failure("lifecycle_sidecar_read"))?.extend(fields.clone());
     let written=serde_json::to_vec(&meta).map_err(|_|failure("lifecycle_sidecar_write"))?;
     super::queue::atomic_write(path,&written).map_err(|_|failure("lifecycle_sidecar_write"))?;

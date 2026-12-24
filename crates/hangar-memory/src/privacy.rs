@@ -144,6 +144,9 @@ fn mark(home: &Path, group: &str, ids: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Exclusão entre quem lê e grava as marcas. É uma trava só delas: abrir, trocar de conta e receber
+/// mensagem passam por [bind] e não podem esperar o `access.lock`, que cobre o trabalho num projeto
+/// inteiro. Quem já tem o `access.lock` pega esta por dentro dele, e nada aqui pega o `access.lock`.
 fn locked(home: &Path, action: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
     let root = home.join("memory");
     if root.is_symlink() {
@@ -152,7 +155,7 @@ fn locked(home: &Path, action: impl FnOnce() -> Result<(), Error>) -> Result<(),
     if !root.try_exists()? {
         return Ok(());
     }
-    let _guard = lock_file(&root.join("access.lock"))?;
+    let _guard = lock_file(&root.join("privacy.lock"))?;
     action()
 }
 
@@ -191,16 +194,20 @@ pub fn excluded(home: &Path, identity: Identity<'_>) -> bool {
         .unwrap_or(true)
 }
 
-/// Chamar sob a trava de acesso, antes de devolver uma nota ao agente.
+/// Chamar antes de devolver uma nota ao agente. A conferência e a marca saem juntas, sob a trava das
+/// marcas: um convidado que entrou no meio da leitura faz a resposta ser recusada.
 ///
 /// # Errors
 /// Recusa uma conversa exposta a convidados ou sem identidade verificável.
 pub fn disclose(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
-    let ids = targets(home, identity, true)?;
-    if marked(home, "excluded", &ids)? {
-        return Err(Error::UnknownProject);
-    }
-    mark(home, "disclosed", &ids)
+    std::fs::create_dir_all(home.join("memory"))?;
+    locked(home, || {
+        let ids = targets(home, identity, true)?;
+        if marked(home, "excluded", &ids)? {
+            return Err(Error::UnknownProject);
+        }
+        mark(home, "disclosed", &ids)
+    })
 }
 
 /// A conversa que chega de outra máquina do dono pode ter recebido memória lá: entra marcada.
@@ -265,6 +272,33 @@ mod tests {
         bind(dir, next).unwrap();
         assert!(exclude_guest_session(dir, next).is_ok());
         assert!(!private_conversation(dir, "sid3"));
+    }
+
+    #[test]
+    fn privacy_binds_while_a_project_holds_the_memory_locks() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
+        let state = settings::set(&dir, true).unwrap();
+        let guest = identity("guest", "k:guest", Some("guest"), Some("sid-guest"));
+        exclude_guest_session(&dir, guest).unwrap();
+        let cwd = dir.join("app");
+        std::fs::create_dir_all(&cwd).unwrap();
+        crate::access::in_project(&dir, state.generation, &cwd, |store| {
+            // A pasta do projeto nasce na primeira gravação, e a trava dele mora nela.
+            store.save(crate::store::Draft { title: "Nota".into(), body: "Corpo".into(), ..Default::default() })?;
+            let _project = store.lock()?;
+            let (sender, bound) = std::sync::mpsc::channel();
+            let home = dir.clone();
+            std::thread::spawn(move || {
+                let resumed = identity("again", "k:again", Some("again"), Some("sid-guest"));
+                sender.send((bind(&home, resumed).is_ok(), disclose(&home, resumed).is_err())).unwrap();
+            });
+            // O prazo só estoura se a troca de conta voltar a esperar o trabalho do projeto.
+            let answer = bound.recv_timeout(std::time::Duration::from_secs(30));
+            assert_eq!(answer, Ok((true, true)), "vincula sem esperar e a conversa do convidado segue recusada");
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Memória privada do dono. A porta de convidados não registra estas rotas.
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::to_bytes;
@@ -33,6 +34,9 @@ pub(crate) mod recall;
 pub(crate) mod replication;
 pub(crate) mod summary;
 pub(crate) mod team;
+
+/// Espera pela troca de conversa na abertura; cabe no prazo do hook, que é de 3 s.
+const OPENING_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -793,7 +797,40 @@ pub(crate) async fn for_agent(
     {
         return Err(Error::UnknownProject);
     }
+    // Só no `/clear`: nas outras origens a conversa que não é a da sessão é recusada na hora.
+    if matches!(action, Action::Brief)
+        && headers.contains_key("x-hangar-cleared")
+        && let Some(sid) = sid.as_deref()
+    {
+        follow_conversation(&st, &name, sid).await?;
+    }
     execute(st, &name, &life, action, Caller::Agent { key, sid }).await
+}
+
+/// No `/clear` o hook pede a abertura enquanto a troca de conversa ainda está sendo gravada. Espera
+/// o servidor chegar à conversa do pedido; passado o prazo, quem recusa é a conferência de sempre.
+async fn follow_conversation(st: &AppState, name: &str, sid: &str) -> Result<(), Error> {
+    let wanted = privacy::conversation_id(sid);
+    wait_for(OPENING_WAIT, move || async move {
+        Ok(scope(st, name).await?.sid.as_deref().map(privacy::conversation_id) == Some(wanted))
+    })
+    .await
+}
+
+/// Repete `ready` até ela valer ou o prazo acabar.
+async fn wait_for<F>(limit: Duration, mut ready: impl FnMut() -> F) -> Result<(), Error>
+where
+    F: Future<Output = Result<bool, Error>>,
+{
+    // O prazo cobre também a própria conferência, que pode esperar a trava da memória.
+    tokio::time::timeout(limit, async {
+        while !ready().await? {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or(Ok(()))
 }
 
 /// A cópia do agente na bancada é um repositório novo a cada rodada: com acesso à memória, cada uma

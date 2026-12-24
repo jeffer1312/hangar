@@ -1017,6 +1017,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
 - **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
   depende de uma escolha própria, junto da busca por significado, que vale para todos os projetos.
+  O pedido pode ter várias linhas e até 64 KB (maior, fica sem busca): os termos saem dos primeiros 1024 bytes. Segredo ou
+  texto injetado em qualquer ponto recusa o pedido inteiro; endereço, atribuição, código longo e valor com
+  rótulo de credencial saem da busca. O pedido com comando, caminho, código ou algum desses pedaços busca só na
+  máquina: ao provedor vai apenas prosa.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
 - **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
   liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
@@ -1107,6 +1111,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `settings.json`: a versão anterior recusa campo desconhecido nele e a memória pararia ao voltar de versão. Entre as máquinas ele vai fora das
   escolhas (`settings-sync-effort.json`); a máquina que recusa o campo (400) recebe as demais sem ele e
   segue pendente até aceitar o esforço, e escolha que chega sem o campo mantém o esforço daqui.
+- **Abrir, trocar de conta e enviar mensagem não esperam o trabalho da memória.** As marcas de privacidade
+  (`privacy::bind`, `disclose`, `exclude_guest_session`) têm trava própria, `memory/privacy.lock`. Quem tem o
+  `access.lock` pode pegá-la por dentro; o contrário nunca, senão as duas se esperam. Conta demorada (comparar
+  vetores, ler o acervo para o Sonho) roda fora do `access.lock`, e só a leitura do índice fica sob o `store.lock`
+  do projeto; a gravação confere a revisão.
+  As referências do Git de uma nota saem de `read_packed_refs`, que só relê o arquivo quando o Git o troca.
+  [Medição](#trava-da-memória-e-troca-de-conta-24122026).
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
   varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
   só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa
@@ -1115,7 +1126,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   chama o modelo com 8 eventos e 120 s de conversa desde a anterior e recebe o resumo, os eventos do
   lote que acabou de ser resumido (o texto dos lotes anteriores não fica guardado: chega pelo resumo) e
   até 20 notas ligadas ao assunto (busca de texto pelos termos, completada por recentes), com o começo
-  do corpo (até 1200 bytes). Sem entradas é o normal (até 6; com mais, ficam as de maior confiança); cada
+  do corpo (até 1200 bytes). A entrada que criaria nota no projeto é comparada pelo sentido com as que já
+  existem: o servidor pede o vetor dela, procura as de cosseno a partir de 0,80 nos vetores gravados e, se
+  achar alguma que o modelo não viu (até 3 por entrada), pergunta de novo uma única vez, com as duas à
+  mostra. O corte só escolhe o que mostrar; quem junta é o modelo, porque nessa faixa há notas de assuntos
+  diferentes. Sem a busca por significado, sem chave ou sem uma segunda resposta que sirva, vale a primeira.
+  Regra do dono que vale em todo projeto (`layer: pessoal`, só `decision`) é gravada direto na Pessoal quando cita uma
+  fala dele no lote; sem a fala, a nova fica no projeto, para o Sonho avaliar, e a que já está na Pessoal não muda. O
+  modelo recebe as notas dela (8 com o corpo, até 150 só com o título, que ele completa mas não reescreve), e
+  sem a camada aberta, ou se a gravação nela falhar, a regra fica no projeto, de onde o Sonho a eleva.
+  [Motivo](#nota-repetida-e-preferência-na-captura-24122026).
+  Sem entradas é o normal (até 6; com mais, ficam as de maior confiança); cada
   uma traz `confidence`, em número ou texto numérico, e fora de 0,75 a 1 o código a descarta. Entrada
   malformada ou recusada pelo acervo sai sozinha, e o servidor registra só o motivo e a contagem.
   Resposta recusada inteira tem mais uma tentativa sobre a mesma atividade; na segunda a atividade é
@@ -1755,6 +1776,54 @@ Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. No Window
 só no Git Bash (Claude e Kimi); no PowerShell, no Codex e no `cmd` é `C:\tmp`, e continua barrado. Aviso guardado fica na memória: reiniciar o servidor
 no meio da noite o perde. A dona de uma integração em versão anterior a esta não conhece o modo e executa a escrita pedida
 por sessão de outra máquina. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
+
+## Nota repetida e preferência na captura (24/12/2026)
+
+Medido no acervo do dono: cerca de 11% das notas duráveis dos seis maiores projetos tinham outra com cosseno de 0,85
+ou mais, e 142 títulos em projetos citavam preferência dele, parte repetida em vários. A captura só achava
+candidatas por texto.
+
+- **Compara a entrada, não o resumo.** Das 106 repetições medidas em quatro projetos, o vetor do resumo da sessão
+  trazia a nota antiga entre as 20 primeiras em 33%, e entre as 40 em 42%. O vetor da entrada já escrita acha por
+  construção, ao custo de um envio pequeno e, só quando aparece parecida, de uma segunda chamada ao modelo.
+- **A ordem da busca ficou como estava.** A proposta era pôr as duráveis antes e no máximo 2 resumos em 10. Nas 202
+  buscas registradas, 21 leituras vieram logo depois de uma busca que trazia a nota, 8 delas de resumo. O teto
+  esconderia 5 dessas 8, e a posição média recíproca iria de 0,402 para 0,390; só reordenar, sem teto, daria 0,420,
+  diferença que 21 leituras não sustentam. Pelos títulos de 24 buscas sorteadas, as duráveis que entrariam pareciam
+  melhores em cerca de metade, mas parte delas é mais nova que a busca. Remedir com mais leituras antes de mudar.
+
+## Abertura da memória depois do /clear (24/12/2026)
+
+Nas 9 conversas dos quatro dias anteriores que recomeçaram com `/clear`, todas sem terminal, nenhuma recebeu a
+abertura, contra 224 de 264 nas que nasceram do zero. Com a CLI 2.1.358 em `stream-json` e um hook de 1,5 s, o
+`hook_started` de `SessionStart:clear` já traz o ID novo, e o `init` só sai depois que os hooks terminam. O servidor
+aprendia a conversa pelo `init`: o hook pedia com o ID novo, o servidor respondia com o antigo e recusava, sempre.
+Agora o motor segue o ID já no `hook_started` do `/clear`, e só nessa origem (`x-hangar-cleared`) a abertura espera até
+2 s a troca ser gravada, dentro do prazo de 3 s do hook. O ID anterior fica em `cleared_from`: religado antes do `init`
+novo, o motor ignora o `init` antigo do retrato. A conferência de chave, vida e conversa continua a mesma.
+
+Num dos casos o hook levou 3 s: é o prazo dele, compatível com a espera pela [trava da
+memória](#trava-da-memória-e-troca-de-conta-24122026).
+
+## Trava da memória e troca de conta (24/12/2026)
+
+Uma sessão que bateu no limite levou 2 min 24 s para trocar de conta, com o Claude novo de pé em 3 s; três trocas
+manuais levaram 34, 51 e 92 s, e uma busca na memória, 114 s. O `lslocks` mostrava até 11 threads à espera do
+`access.lock`, com o `store.lock` de um projeto de 11,7 mil notas tomado e uma thread em 95% de CPU, lendo 540 MB/s.
+
+Causa: cada nota lida consulta três vezes as referências dela, e cada consulta relia e interpretava o
+`.git/packed-refs` inteiro (1,46 MB naquele projeto, criado pelo `git gc` automático na véspera). A cada nota
+gravada, o índice por significado relê o projeto todo: 51 GB por passada, com as duas travas tomadas. A réplica
+fazia o mesmo na primeira abertura depois de cada partida. A reabertura da sessão termina em `privacy::bind`, que
+usava a mesma trava global.
+
+Num acervo sintético de 12 mil notas e 1,5 MB de `packed-refs` (compilação otimizada), antes e depois de guardar o
+arquivo interpretado: primeira indexação 61,8 s e 0,68 s; indexação depois de uma gravação 71,5 s e 0,42 s; primeira
+réplica depois de abrir 117,4 s e 0,52 s. Gravar uma nota ficou igual (0,31 e 0,34 s): o catálogo da pasta é refeito
+lendo todas.
+
+Limites: a gravação das ações do Sonho ainda segura o `access.lock` pela soma das notas alteradas, e a busca de um
+agente continua esperando a gravação em curso de outro projeto.
 
 ## Captura enxuta e faxina do Sonho (21/12/2026)
 

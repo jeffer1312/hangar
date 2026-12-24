@@ -86,9 +86,12 @@ struct Evidence {
 }
 
 // Sem `deny_unknown_fields`: um campo a mais do modelo não deve custar a revisão inteira.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct ExtractedEntry {
     kind: String,
+    /// `pessoal` para a regra do dono que vale em qualquer projeto; ausente, a entrada é do projeto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layer: Option<String>,
     #[serde(default)]
     topic: String,
     title: String,
@@ -788,9 +791,61 @@ pub struct Written {
 }
 
 impl Written {
+    fn add(&mut self, other: Self) {
+        self.saved += other.saved;
+        for (reason, count) in other.skipped {
+            *self.skipped.entry(reason).or_default() += count;
+        }
+    }
+
     fn skip(&mut self, reason: &'static str) {
         *self.skipped.entry(reason).or_default() += 1;
     }
+}
+
+/// A entrada que passou pela conferência de tipo, texto e evidência.
+struct Vetted {
+    kind: Kind,
+    title: String,
+    body: String,
+    slug: String,
+    sources: Vec<String>,
+}
+
+/// O que se confere numa entrada antes de olhar o acervo, ou o motivo de ela ficar de fora. A comparação
+/// pelo sentido usa a mesma conferência, para não mandar ao provedor texto que não viraria nota.
+fn vet(entry: &ExtractedEntry, events: &[Event], fallback: Option<&str>) -> Result<Vetted, &'static str> {
+    let kind = parse_entry_kind(&entry.kind).ok_or("kind")?;
+    let title = scrub(entry.title.trim())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body = scrub(entry.body.trim()).into_owned();
+    if title.is_empty()
+        || title.len() > 200
+        || body.is_empty()
+        || body.len() > 8_000
+        || title.contains('\0')
+        || body.contains('\0')
+        || injected(&title)
+        || injected(&body)
+    {
+        return Err("text");
+    }
+    let sources: Vec<String> = cited(entry, events).map(|event| event.source.clone()).collect();
+    // Sem fonte, só a entrada tirada do resumo vale, com a evidência dele. Fonte citada que não existe no
+    // lote deixa a entrada sem evidência própria.
+    if sources.is_empty() && (fallback.is_none() || !entry.sources.is_empty()) {
+        return Err("source");
+    }
+    let topic = entry.topic.trim();
+    let slug = normalize_topic(strip_category(if topic.is_empty() { title.as_str() } else { topic }));
+    Ok(Vetted { kind, title, body, slug, sources })
+}
+
+/// Os eventos do lote que a entrada cita.
+fn cited<'a>(entry: &'a ExtractedEntry, events: &'a [Event]) -> impl Iterator<Item = &'a Event> {
+    entry.sources.iter().take(4).filter_map(|number| events.get(number.wrapping_sub(1)))
 }
 
 struct Prepared {
@@ -825,50 +880,21 @@ fn write_entries(
     let mut batch_topics: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new();
     for entry in entries {
-        let Some(asked) = parse_entry_kind(&entry.kind) else {
-            written.skip("kind");
-            continue;
+        let Vetted { kind: asked, title, body: entry_body, slug, sources } = match vet(entry, events, fallback) {
+            Ok(vetted) => vetted,
+            Err(reason) => {
+                written.skip(reason);
+                continue;
+            }
         };
-        let title = scrub(entry.title.trim())
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let entry_body = scrub(entry.body.trim()).into_owned();
-        if title.is_empty()
-            || title.len() > 200
-            || entry_body.is_empty()
-            || entry_body.len() > 8_000
-            || title.contains('\0')
-            || entry_body.contains('\0')
-            || injected(&title)
-            || injected(&entry_body)
-        {
-            written.skip("text");
-            continue;
-        }
-        let topic = entry.topic.trim();
-        let shown = target(hints, topic);
-        let slug = normalize_topic(strip_category(if topic.is_empty() { title.as_str() } else { topic }));
+        let shown = target(hints, entry.topic.trim());
         if slug.is_empty() && shown.is_none() {
             written.skip("text");
             continue;
         }
-        let src_refs: Vec<String> = entry
-            .sources
-            .iter()
-            .take(4)
-            .filter_map(|number| events.get(number.wrapping_sub(1)))
-            .map(|event| event.source.clone())
-            .collect();
         let origin = match fallback {
-            _ if !src_refs.is_empty() => format!("{provider}/{conversation}#{}", src_refs.join(",")),
-            // Entrada tirada só do resumo leva a evidência dele.
-            Some(summary) if entry.sources.is_empty() => summary.to_owned(),
-            // Fonte citada que não existe no lote: a entrada não tem evidência própria.
-            _ => {
-                written.skip("source");
-                continue;
-            }
+            Some(summary) if sources.is_empty() => summary.to_owned(),
+            _ => format!("{provider}/{conversation}#{}", sources.join(",")),
         };
         let (mut entry_id, kind, overwrite) = match shown {
             // O tipo da nota existente fica: outro tipo mudaria a pasta e criaria outra nota.
@@ -1142,8 +1168,8 @@ fn target<'a>(hints: &'a [ExistingHint], topic: &str) -> Option<&'a ExistingHint
         .find(|hint| hint.id.rsplit_once('/').is_some_and(|(_, name)| name == slug))
 }
 
-/// Notas ligadas aos textos (busca pelos termos), completadas pelas recentes.
-fn related(store: &Store, summary_id: &str, query: &str) -> Vec<ExistingHint> {
+/// Até `limit` notas ligadas aos textos (busca pelos termos), completadas pelas recentes.
+fn related(store: &Store, summary_id: &str, query: &str, limit: usize) -> Vec<ExistingHint> {
     let hits = if query.is_empty() {
         Vec::new()
     } else {
@@ -1162,7 +1188,7 @@ fn related(store: &Store, summary_id: &str, query: &str) -> Vec<ExistingHint> {
         .filter(|note| candidate(note, summary_id))
         .chain(recent)
     {
-        if hints.len() == CANDIDATES {
+        if hints.len() == limit {
             break;
         }
         if !hints.iter().any(|hint| hint.id == note.id) {
