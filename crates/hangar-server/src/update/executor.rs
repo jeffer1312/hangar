@@ -223,8 +223,10 @@ pub fn executor_path(exe: &Path) -> std::io::Result<PathBuf> {
 
 /// Com a unit do systemd, sem escopo próprio o `systemctl restart` mataria o executor no meio.
 fn scope_refusal(prefix_empty: bool, require: bool, runtime_dir_full: Option<&str>) -> Option<String> {
-    (prefix_empty && require).then(|| runtime_dir_full.unwrap_or("o systemd-run --user --scope não está disponível: o reinício do serviço \
-        mataria a atualização no meio, sem volta; atualize reiniciando o serviço à mão").to_owned())
+    // O prefixo vazio também vem de outras recusas: a pasta cheia se soma ao motivo, não o troca.
+    (prefix_empty && require).then(|| runtime_dir_full.map(|full| format!("{full}. Além disso, ")).unwrap_or_default()
+        + "o systemd-run --user --scope não está disponível: o reinício do serviço mataria a atualização \
+        no meio, sem volta; atualize reiniciando o serviço à mão")
 }
 
 fn early_exit_error(text: &str, code: Option<i32>, runtime_dir_full: Option<&str>) -> String {
@@ -1087,7 +1089,8 @@ mod review_tests {
     #[test]
     fn update_systemd_without_a_scope_refuses_to_launch() {
         assert!(scope_refusal(true, true, None).unwrap().contains("systemd-run"));
-        assert_eq!(scope_refusal(true, true, Some("pasta cheia")).as_deref(), Some("pasta cheia"));
+        let full = scope_refusal(true, true, Some("pasta cheia")).unwrap();
+        assert!(full.contains("pasta cheia") && full.contains("systemd-run"), "{full}");
         assert_eq!(scope_refusal(true, false, None), None, "sem a unit, o reinício não mata o executor");
         assert_eq!(scope_refusal(false, true, Some("pasta cheia")), None);
     }

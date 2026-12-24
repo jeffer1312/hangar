@@ -13,7 +13,7 @@ pub fn scope_wait(base: Duration) -> Duration {
     base + base.mul_f64(spread as f64 / 65536.0)
 }
 
-/// Livre, em MiB, no sistema de arquivos de `dir`; `None` quando o `statvfs` falha (pasta ausente).
+/// Livre, em MiB, no sistema de arquivos de `dir`; `None` quando o `statvfs` falha (pasta ausente) ou não há limite.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code, clippy::unnecessary_cast)] // os campos do `statvfs` mudam de largura entre sistemas
 pub fn free_mib(dir: &std::path::Path) -> Option<u64> {
@@ -26,6 +26,8 @@ pub fn free_mib(dir: &std::path::Path) -> Option<u64> {
     }
     // SAFETY: a chamada acima devolveu 0.
     let stat = unsafe { stat.assume_init() };
+    // Sem limite de tamanho (ramfs, tmpfs `size=0`), o total e o livre vêm zerados: não é cheio.
+    if stat.f_blocks == 0 { return None; }
     Some((stat.f_frsize as u64).saturating_mul(stat.f_bavail as u64) >> 20)
 }
 
@@ -39,8 +41,9 @@ pub fn runtime_dir_free() -> String {
     runtime_dir_free_mib().map_or_else(|| "nao_lido".to_owned(), |mb| mb.to_string())
 }
 
-const RUNTIME_DIR_FULL: &str = "a pasta temporária do seu usuário (XDG_RUNTIME_DIR, em geral /run/user/<uid>) está cheia, e sem espaço nela \
-    o systemd não cria processo; libere espaço e tente de novo";
+/// Começa pela causa: o chat da web corta o detalhe em 80 caracteres.
+const RUNTIME_DIR_FULL: &str = "sem espaço em XDG_RUNTIME_DIR (em geral /run/user/<uid>): libere espaço nessa pasta e tente de novo; \
+    com ela cheia, o systemd não cria processo";
 
 /// A causa a mostrar quando sobra menos de 1 MiB no `XDG_RUNTIME_DIR`. Não lido não conta como cheio: seria chute.
 pub fn runtime_dir_full() -> Option<&'static str> { (runtime_dir_free_mib() == Some(0)).then_some(RUNTIME_DIR_FULL) }
