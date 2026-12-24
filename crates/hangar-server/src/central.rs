@@ -1303,7 +1303,7 @@ fn load_config(hangar_dir: &Path) -> Result<CentralConfig, String> {
         Err(e) => Err(e.to_string()),
     };
     let mut config = read.map_err(|reason| {
-        if crate::warn_limit::allow(None, "central_config_unreadable") {
+        if hangar_core::warn_limit::allow(None, "central_config_unreadable") {
             tracing::warn!(code = "central_config_unreadable", %reason, "configuração da Central ilegível; o arquivo fica como está");
         }
         format!("não consegui ler a configuração da Central em {}: {reason}", path.display())
