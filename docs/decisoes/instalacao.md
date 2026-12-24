@@ -133,6 +133,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `api` do servidor ativo. "Servidor desatualizado" só com `CLIENT_API` do app > `api` do servidor
   ativo, nunca por contagem de commits. Oferta republicada exigindo mais no meio do clique é
   descartada calada e o próximo ciclo refaz o plano.
+- **O Atualizar do app em Configurações › Sobre nunca fica mudo.** Com app novo que o clique não instala, a linha diz
+  o que falta (o servidor deste sistema sair, ou o servidor em uso ser atualizado), e o clique relê o servidor na rede
+  antes de decidir. [Motivo](#o-atualizar-da-página-sobre-não-fica-mudo-24122026).
 - **App só instala depois do servidor, e a ordem sobrevive a reabrir o app.** Depois do desfecho
   `Updated`, o app relê `/api/client-api` e só instala se couber; não coube (API desconhecida,
   oferta republicada, instalação manual), o servidor sai como sucesso e o app fica calado para o
@@ -1975,3 +1978,12 @@ só montou às 21:19. O Linux pronto esperou 25 minutos pelo Windows, que é exp
 existia só para o macOS (30/10/2026); a frase "Falha do Windows não segura a release do Linux" valia para falha, não
 para demora. O Windows foi para o `server-windows.yml`, run próprio com os mesmos gatilhos, e o Package passou a
 escutar os dois e a procurar os artefatos de cada sistema no workflow dele.
+
+## O Atualizar da página Sobre não fica mudo (24/12/2026)
+
+O app `0.1.0.16347` (exige a API 72) saiu às 08:00, e o servidor de Windows com a API 72 só às 08:21; até lá o
+publicado era o `16261`, com a 70. O botão do topo some nesse intervalo, mas a página Sobre oferecia o Atualizar só por
+haver app novo, e o clique caía no caso vazio do `run_local`. Às 08:28 uma pessoa ainda relatou o botão sem efeito, com o
+de baixo funcionando: o de baixo busca o alvo na hora, e o do app decidia pelo estado guardado, relido ao abrir, a cada
+6 h ou pelo "Procurar", que a linha esconde quando há app novo. A causa saiu do código e dos horários de publicação; o
+caso não foi reproduzido num Windows.

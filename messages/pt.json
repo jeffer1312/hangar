@@ -9166,6 +9166,8 @@
   "native_settings_about_update_now": "Atualizar",
   "native_app_update_now": "Atualizar",
   "native_app_update_available": "Versão {version} deste app disponível. Baixa, confere e reinicia; a anterior fica guardada.",
+  "native_app_update_waiting_server": "Versão {version} deste app esperando o servidor do {system} ser publicado.",
+  "native_app_update_needs_server": "A versão {version} deste app exige um servidor mais novo que o em uso. Atualize o servidor primeiro.",
   "native_app_update_running": "Atualizando…",
   "native_app_update_retry": "Tentar de novo",
   "native_app_update_bad_sha": "O arquivo baixado não confere com a release (sha256). Nada foi trocado.",

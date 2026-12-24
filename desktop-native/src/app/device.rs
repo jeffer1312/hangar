@@ -1134,12 +1134,13 @@ impl Hangar {
             crate::update::AppCheck::Checking => (Some(tr("settings_about_searching")), theme::muted()),
             crate::update::AppCheck::UpToDate => (Some(tr("settings_about_app_up_to_date")), theme::muted()),
             crate::update::AppCheck::Available(version) => (Some(tr("app_update_available").replace("{version}", version)), theme::text()),
+            crate::update::AppCheck::Waiting(text) => (Some(text.clone()), theme::text()),
             crate::update::AppCheck::Failed(reason) => (Some(tr("settings_about_failed").replace("{reason}", reason)), theme::danger_text()),
             // A procura respondeu, só não há app da branch: não é falha de conexão, e o app atual continua.
             crate::update::AppCheck::NoRelease(text) => (Some(text.clone()), theme::danger_text()),
         };
         let app_control = updater.map(|updater| match &check {
-            crate::update::AppCheck::Available(_) => Button::new("app-update-start").primary().small().label(tr("app_update_now")).disabled(updating)
+            crate::update::AppCheck::Available(_) | crate::update::AppCheck::Waiting(_) => Button::new("app-update-start").primary().small().label(tr("app_update_now")).disabled(updating)
                 .on_click(move |_, window, cx| updater.update(cx, |u, cx| u.start_update(window, cx))),
             _ => Button::new("app-update-search").outline().small().icon(IconName::RefreshCw)
                 .label(tr(if matches!(check, crate::update::AppCheck::Checking) { "settings_about_searching_short" } else { "settings_about_search" }))
