@@ -1008,6 +1008,8 @@ fn an_unreadable_subfolder_hands_the_passes_back_to_the_search() {
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
     let _producer = env.index.start().unwrap();
     wait_for("falha no diário", || env.reported("busca.observador_falhou") > 0);
+    // A falha é anotada antes de a 1ª passada terminar, e até lá a busca responde `None`.
+    wait_for("1ª passada", || env.index.ready());
     append(&f, line("agulha dois", "u2", "user").as_bytes());
     wait_for("busca dispara a passada", || env.ids("agulha") == ["u1", "u2"]);
     append(&f, line("agulha tres", "u3", "user").as_bytes());
