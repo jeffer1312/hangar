@@ -20,6 +20,7 @@ const SSH_VALUES: &[&str] = &["-b", "-B", "-c", "-D", "-E", "-e", "-F", "-I", "-
 const REPO_VALUES: &[&str] = &["-R", "--repo", "--hostname", "-g", "--group"];
 const PUSH_VALUES: &[&str] = &["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
 const REMOVERS: &[&str] = &["rm", "/bin/rm", "/usr/bin/rm"];
+const DELETERS: &[&str] = &["rm", "rmdir", "unlink", "shred", "del", "erase", "rd", "remove-item", "ri"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum What { Merge, Eas, Delete, ForcePush, Restart, Window, Message, Mode }
@@ -261,22 +262,27 @@ fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, 
     }
     let what = judge(&name, args, segment, whole, cwd.as_deref(), can_merge)?;
     let detail = std::iter::once(name.as_str()).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
-    Some((what, (detail, target(what, &name, args))))
+    Some((what, (detail, target(what, &name, args, cwd.as_deref()))))
 }
 
 /// O arquivo ou a branch apagada, ou a branch protegida do push; `None` com mais de um. Sai daqui porque o detalhe já
 /// perdeu as aspas, e um caminho com espaço viraria vários.
-fn target(what: What, name: &str, args: &[String]) -> Option<String> {
+fn target(what: What, name: &str, args: &[String], cwd: Option<&Path>) -> Option<String> {
     let only = |args: &[String]| {
         let mut names = args.iter().filter(|a| !a.starts_with('-'));
         names.next().filter(|_| names.next().is_none()).cloned()
     };
-    let found = match (what, args) {
-        (What::Delete, _) if REMOVERS.contains(&name) => only(args)?.trim_end_matches('/').rsplit('/').next()?.to_owned(),
-        (What::Delete, [sub, rest @ ..]) if name == "git" && sub == "branch" => only(rest)?,
-        (What::Merge, [.., last]) if name == "git" => Some(branch_name(last.rsplit(':').next()?)).filter(|branch| PROTECTED.contains(branch))?.to_owned(),
-        _ => return None,
-    };
+    let found = if name == "git" {
+        let (rest, dir) = git_place(args, cwd);
+        let (sub, args) = rest.split_first()?;
+        match (what, sub.as_str()) {
+            (What::Delete, "branch") => only(args)?,
+            (What::Merge, "push") => push_targets(&push_names(args), dir.as_deref())?.into_iter().find(|branch| PROTECTED.contains(&branch.as_str()))?,
+            _ => return None,
+        }
+    } else if what == What::Delete && DELETERS.contains(&name) {
+        only(args)?.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()?.to_owned()
+    } else { return None };
     Some(found).filter(|found| !found.is_empty())
 }
 
@@ -365,7 +371,7 @@ fn judge(name: &str, args: &[String], segment: &str, whole: &str, cwd: Option<&P
                 _ => None,
             };
         }
-        "rm" | "rmdir" | "unlink" | "shred" | "del" | "erase" | "rd" | "remove-item" | "ri" => return deletes(args, cwd).then_some(What::Delete),
+        deleter if DELETERS.contains(&deleter) => return deletes(args, cwd).then_some(What::Delete),
         "find" if has(args, &["-delete"]) || args.windows(2).any(|w| (w[0].starts_with("-exec") || w[0].starts_with("-ok")) && REMOVERS.contains(&w[1].as_str())) => {
             let mut roots: Vec<String> = args.iter().skip_while(|a| ["-H", "-L", "-P"].contains(&a.as_str()) || a.starts_with("-O"))
                 .take_while(|a| !a.starts_with(['-', '(', '!'])).cloned().collect();
@@ -445,7 +451,8 @@ fn is_hangar(pid: u32) -> bool {
     })
 }
 
-fn git(args: &[String], cwd: Option<&Path>, can_merge: bool) -> Option<What> {
+/// O subcomando em diante e a pasta em que ele roda.
+fn git_place<'a>(args: &'a [String], cwd: Option<&Path>) -> (&'a [String], Option<PathBuf>) {
     let (mut rest, mut dir) = (args, cwd.map(Path::to_path_buf));
     while let Some(first) = rest.first() {
         match first.as_str() {
@@ -455,27 +462,44 @@ fn git(args: &[String], cwd: Option<&Path>, can_merge: bool) -> Option<What> {
             _ => break,
         }
     }
+    (rest, dir)
+}
+
+/// O remoto e as referências do `git push`, sem as opções.
+fn push_names(args: &[String]) -> Vec<&str> {
+    let (mut left, mut names) = (args, Vec::new());
+    while let [name, rest @ ..] = after_options(left, PUSH_VALUES) { names.push(name.as_str()); left = rest; }
+    names
+}
+
+/// As branches que o push atualiza; `None` quando a atual não se lê.
+fn push_targets(names: &[&str], dir: Option<&Path>) -> Option<Vec<String>> {
+    let refs = names.get(1..).unwrap_or_default();
+    let target = |r: &str| branch_name(r.rsplit(':').next().unwrap_or(r)).to_owned();
+    let ask = |question: &[&str]| dir.and_then(|d| output(d, question));
+    let current = || ask(&["symbolic-ref", "--short", "HEAD"]);
+    if refs.is_empty() {
+        // A branch de tarefa pode estar configurada para publicar na protegida.
+        let upstream = ask(&["rev-parse", "--abbrev-ref", "@{push}"]).and_then(|full| full.split_once('/').map(|(_, branch)| branch.to_owned()));
+        return current().map(|branch| std::iter::once(branch).chain(upstream).collect());
+    }
+    refs.iter().map(|r| if ["HEAD", "@"].contains(r) { current() } else { Some(target(r)) }).collect()
+}
+
+fn git(args: &[String], cwd: Option<&Path>, can_merge: bool) -> Option<What> {
+    let (rest, dir) = git_place(args, cwd);
     let (sub, args) = rest.split_first()?;
     let second = args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
     match sub.as_str() {
         "push" => {
-            let (mut left, mut names) = (args, Vec::new());
-            while let [name, rest @ ..] = after_options(left, PUSH_VALUES) { names.push(name.as_str()); left = rest; }
+            let names = push_names(args);
             let refs = names.get(1..).unwrap_or_default();
             if short(args, 'f') || args.iter().any(|a| a.starts_with("--force")) || refs.iter().any(|r| r.starts_with('+')) { return Some(What::ForcePush); }
             if short(args, 'd') || has(args, &["--delete", "--mirror", "--prune"]) || refs.iter().any(|r| r.starts_with(':')) { return Some(What::Delete); }
             if can_merge { return None; }
             if has(args, &["--all", "--branches"]) { return Some(What::Merge); }
-            let target = |r: &str| branch_name(r.rsplit(':').next().unwrap_or(r)).to_owned();
-            let ask = |question: &[&str]| dir.as_deref().and_then(|d| output(d, question));
-            let current = || ask(&["symbolic-ref", "--short", "HEAD"]);
-            let targets: Option<Vec<String>> = if refs.is_empty() {
-                // A branch de tarefa pode estar configurada para publicar na protegida.
-                let upstream = ask(&["rev-parse", "--abbrev-ref", "@{push}"]).and_then(|full| full.split_once('/').map(|(_, branch)| branch.to_owned()));
-                current().map(|branch| std::iter::once(branch).chain(upstream).collect())
-            } else { refs.iter().map(|r| if ["HEAD", "@"].contains(r) { current() } else { Some(target(r)) }).collect() };
             // Branch atual ilegível pode ser a protegida, e o curinga a inclui.
-            targets.is_none_or(|targets| targets.iter().any(|t| PROTECTED.contains(&t.as_str()) || t.contains('*'))).then_some(What::Merge)
+            push_targets(&names, dir.as_deref()).is_none_or(|targets| targets.iter().any(|t| PROTECTED.contains(&t.as_str()) || t.contains('*'))).then_some(What::Merge)
         }
         "branch" | "tag" => (short(args, 'd') || short(args, 'D') || has(args, &["--delete"])).then_some(What::Delete),
         "reset" => has(args, &["--hard"]).then_some(What::Delete),
@@ -634,10 +658,11 @@ mod tests {
     fn the_report_names_what_the_action_is_about_only_when_it_is_one_thing() {
         let about = |text: &str| command(text, None, false, 0).and_then(|(_, (_, target))| target);
         for (text, target) in [("rm -f '/srv/Área de trabalho/web/AGENTS.md'", "AGENTS.md"), ("rm -rf /srv/dados/", "dados"), ("git branch -D feat/velha", "feat/velha"),
-            ("git -C /srv/skills push origin main", "main"), ("git push origin HEAD:refs/heads/master", "master")] {
+            ("git -C /srv/skills push origin main --no-verify", "main"), ("git push origin HEAD:refs/heads/master", "master"),
+            ("git -C /srv/skills branch -D velha", "velha"), ("rmdir /srv/dados", "dados")] {
             assert_eq!(about(text).as_deref(), Some(target), "{text}");
         }
-        for text in ["rm -rf /srv/a /srv/b", "git branch -D a b", "git reset --hard", "gh pr merge 7", "git push origin main extra"] { assert_eq!(about(text), None, "{text}"); }
+        for text in ["rm -rf /srv/a /srv/b", "git branch -D a b", "git reset --hard", "gh pr merge 7"] { assert_eq!(about(text), None, "{text}"); }
     }
 
     #[test]

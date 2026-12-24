@@ -267,7 +267,7 @@ impl Hangar {
         for machine in night.machines.iter().filter(|machine| night.joins(machine)) {
             let rows: Vec<AnyElement> = night.listed(machine).into_iter().filter(|s| found(&s.name, &query)).map(|session| {
                 let target = Target::new(&machine.key, &session.name);
-                let (included, can) = (!night.excluded.contains(&target), night.merge_all || night.can_merge.contains(&target));
+                let (included, can) = (!night.excluded.contains(&target), night.merges(&machine.key, &session.name));
                 let (pick, merge, id) = (target.clone(), target.clone(), target.id());
                 line().justify_between()
                     .child(Checkbox::new(SharedString::from(format!("night-in-{id}"))).flex_1().min_w_0().checked(included)

@@ -1715,13 +1715,15 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   minutos e troca a pergunta por um "sigo esperando": as opções saem da última resposta.
 - **A resposta do modo diz que não é do dono:** ela sai com a marca `[hangar] Resposta do modo noite` (`hangar_night::answer`). Em
   24/12/2026 o "1A 2A" do modo chegou igual a uma mensagem do dono, e a sessão o leu como autorização para mesclar três PRs
-  quando a trava acabou.
+  quando a trava acabou. A opção escolhida num formulário não tem onde levar a marca; o aviso do fim do modo diz que ela pode
+  ter vindo dele.
 - **Liberar merge de todas (`merge_all`):** vale também para as ocultas e as que abrirem durante a noite. A escolha de cada
   sessão fica guardada à parte, e desligar a chave a devolve.
 - **Um cartão por sessão no "Comece por aqui":** com um cartão por pedido, a mesma sessão aparecia duas vezes em 24/12/2026,
   sem dizer do que tratava, e a fechada oferecia Autorizar, que o servidor recusa. O alvo do pedido (`target`: arquivo ou
-  branch) sai do hook, porque o comando do relatório já perdeu as aspas e um caminho com espaço viraria vários. A sessão só
-  conta como fechada com a lista da máquina em dia, e abre a conversa guardada pelo nome que tinha ao fechar.
+  branch) sai do hook, porque o comando do relatório já perdeu as aspas e um caminho com espaço viraria vários. Quem
+  diz que a sessão fechou é o servidor, pela chave (`closed`): pelo nome, outra que nasceu com ele passaria por ela. A
+  fechada abre a conversa guardada com aquele nome que parou mais perto do pedido.
 - **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
 - **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
   barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.

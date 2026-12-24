@@ -1,5 +1,6 @@
 //! A página do modo noite: o relatório da volta e as noites anteriores, com as máquinas juntas pelo id da noite.
 use super::super::costs;
+use super::super::coordination_float::closed_entry;
 use super::super::recent::{ArchiveEntry, archive_entries};
 use super::*;
 use calc::{Joined, On};
@@ -204,15 +205,15 @@ impl Hangar {
 
     fn night_open_session(&mut self, server: &str, key: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.night_live(server, key, name).map(|s| Target::new(server, &s.name)) else {
-            self.night_open_closed(server.to_owned(), name.to_owned(), window, cx);
+            window.push_notification(Notification::warning(tr_shared("erro_night_session_gone", &[])), cx);
             return;
         };
         self.close_pages(window, cx);
         self.open_target(&target, window, cx);
     }
 
-    /// A conversa guardada da sessão que fechou, na máquina dela.
-    fn night_open_closed(&mut self, server: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// A conversa guardada da sessão que fechou, na máquina dela; `at` é a hora do último pedido.
+    fn night_open_closed(&mut self, server: String, name: String, at: f64, window: &mut Window, cx: &mut Context<Self>) {
         if self.night.finding { return; }
         let Some(api) = self.worktree_api(&server) else {
             window.push_notification(Notification::warning(tr_shared("night_machine_offline", &[])), cx);
@@ -221,8 +222,7 @@ impl Hangar {
         self.night.finding = true;
         let answer = spawn_request(&self.runtime, async move { api.server_read(&["archive", "recent"], &[("cap", "100")], 15).await });
         cx.spawn_in(window, async move |this, cx| {
-            // Da mais nova para a mais antiga.
-            let found = archive_entries(answer.await).map(|list| list.into_iter().find(|entry| !entry.live && entry.name.as_deref() == Some(name.as_str())));
+            let found = archive_entries(answer.await).map(|list| closed_entry(list, &[name], at));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.night.finding = false;
                 if !this.night_page_open() { return; }
@@ -315,9 +315,7 @@ impl Hangar {
         // O que acabou de ser autorizado fica à vista, com a confirmação.
         let shown = night.waiting.iter()
             .filter(|on| !on.item.resolved || self.night.acting(&on.server, &night.id, &on.item.id) == Some(&Acting::Done));
-        // Só a lista em dia prova que a sessão fechou.
-        let groups = calc::groups(shown, |on| self.list_fresh(&on.server) && self.night_live(&on.server, &on.item.key, &on.item.session).is_none());
-        let waiting: Vec<Div> = groups.iter().map(|group| self.render_night_group(&night.id, group, cx)).collect();
+        let waiting: Vec<Div> = calc::groups(shown).iter().map(|group| self.render_night_group(&night.id, group, cx)).collect();
         let choices: Vec<Div> = night.choices.iter().map(|on| self.render_night_choice(&night.id, on, cx)).collect();
         let finished: Vec<Div> = night.finished.iter().enumerate().map(|(at, on)| {
             div().min_h(px(46.)).px(px(14.)).py(px(11.)).flex().items_center().justify_between().gap(px(10.))
@@ -347,11 +345,13 @@ impl Hangar {
             else { self.night_live(server, &first.item.key, session).and_then(|s| s.description.clone()).filter(|text| !text.is_empty()) };
         let machine = self.night.reports.iter().find(|shelf| shelf.key == *server).filter(|_| self.night.reports.len() > 1).map(|shelf| shelf.label.clone());
         let label = [Some(session.clone()), machine.clone(), about.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
-        let (target, key, name) = (server.clone(), first.item.key.clone(), session.clone());
+        let (target, key, name, at) = (server.clone(), first.item.key.clone(), session.clone(), group.items.iter().map(|on| on.item.at).fold(0., f64::max));
         let head = div().id(SharedString::from(format!("night-open-{server}-{session}"))).px(px(14.)).py(px(10.)).flex().items_center().gap(px(10.))
             .rounded_t(px(14.)).cursor_pointer().hover(|el| el.bg(theme::hover())).focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover()))
             .role(Role::Button).aria_label(label)
-            .on_click(cx.listener(move |this, _, window, cx| this.night_open_session(&target, &key, &name, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if closed { this.night_open_closed(target.clone(), name.clone(), at, window, cx) } else { this.night_open_session(&target, &key, &name, window, cx) }
+            }))
             .child(div().flex_1().min_w_0().flex().flex_col()
                 .child(div().flex().flex_wrap().items_baseline().gap_x(px(8.))
                     .child(bold(session.clone()).min_w_0().when(closed, |el| el.text_color(theme::muted())))

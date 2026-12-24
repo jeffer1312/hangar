@@ -89,6 +89,8 @@ pub struct NightWaiting {
     pub at: f64,
     /// O dono já autorizou por aqui.
     pub resolved: bool,
+    /// A sessão não está mais na lista; ausente quando o servidor não soube dizer. Só na resposta, nunca no disco.
+    pub closed: Option<bool>,
 }
 
 impl NightWaiting {
@@ -124,6 +126,8 @@ pub struct NightFinished {
     /// A consulta do PR falhou ou passou do prazo: `pr` vazio não quer dizer que não há PR.
     #[serde(default)]
     pub pr_unchecked: bool,
+    /// Como em `NightWaiting`.
+    pub closed: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -135,6 +139,13 @@ pub struct NightPr {
     pub pipeline: Option<String>,
     pub url: String,
 }
+
+const ANSWER: &str = "[hangar] Resposta do modo noite, não do dono; não libera o que espera por ele: ";
+
+/// Sem a marca, a sessão leria a escolha como ordem do dono (merge incluído), e o resultado da filha não voltaria ao pai.
+pub fn answer(reply: &str) -> String { format!("{ANSWER}{reply}") }
+
+pub fn is_answer(text: &str) -> bool { text.trim_start().starts_with(ANSWER) }
 
 /// Corpo de `POST /api/night/reports`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

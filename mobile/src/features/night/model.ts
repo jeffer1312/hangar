@@ -64,16 +64,15 @@ export function reportToOpen(machines: readonly NightMachine[], opened: readonly
 
 export const nightRowKey = (serverId: string, name: string) => `${serverId}\n${name}`;
 
-const rowOf = (serverId: string, session: NightSession, edits: NightEdits): NightRow => {
+const rowOf = (serverId: string, session: NightSession, edits: NightEdits, all: boolean): NightRow => {
   const edit = edits[nightRowKey(serverId, session.name)];
   const included = edit?.included ?? session.included;
   // Fora do modo não há merge a liberar.
-  return { name: session.name, included, canMerge: included && (edit?.canMerge ?? session.can_merge) };
+  return { name: session.name, included, canMerge: included && (all || (edit?.canMerge ?? session.can_merge)) };
 };
 /** A escolha de cada sessão; com `all`, toda a que está no modo pode mesclar. */
 export const nightRows = (machine: NightMachine, edits: NightEdits, all = false): NightRow[] =>
-  machine.status === 'ok' ? (machine.view?.sessions ?? []).map((session) => rowOf(machine.serverId, session, edits))
-    .map((row) => (all ? { ...row, canMerge: row.included } : row)) : [];
+  machine.status === 'ok' ? (machine.view?.sessions ?? []).map((session) => rowOf(machine.serverId, session, edits, all)) : [];
 
 /** A chave que libera todas: a marcada aqui ou, sem ela, a da noite em curso. */
 export const nightMergeAll = (machines: readonly NightMachine[], wanted: boolean | null, nowMs: number) =>

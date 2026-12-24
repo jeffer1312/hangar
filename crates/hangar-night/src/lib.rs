@@ -9,6 +9,7 @@ mod store;
 use std::path::Path;
 
 pub use choice::{lettered, marked, pick};
+pub use hangar_api::night::{answer, is_answer};
 pub use report::{Finish, OpenAsk, Outcome, build, rejoin};
 pub use store::{Event, Journal, Kind, Member, Night, Reading, ReportStore, member, read, told, valid_id};
 
@@ -31,8 +32,10 @@ apagar arquivo, branch ou dado, push forçado, build EAS, mensagem em nome dele,
 sem mock aprovado. Se esbarrar num desses, não procure outro caminho: anote e siga com outra parte.")
 }
 
-/// O fim do modo, para a sessão que recebeu a regra.
-pub const ENDED: &str = "[hangar] O modo noite acabou: volte a perguntar ao dono o que for dele.";
+/// O fim do modo, para a sessão que recebeu a regra. A resposta de formulário não leva a marca de `answer`, então o aviso
+/// de que ela não é do dono vai aqui.
+pub const ENDED: &str = "[hangar] O modo noite acabou: volte a perguntar ao dono o que for dele. Opção de formulário escolhida durante o \
+modo pode ter vindo dele, não do dono, e não libera merge nem o que esperava pelo dono.";
 
 /// O que acompanha o pedido desta sessão: a regra enquanto o modo vale e, uma vez depois dele, o fim.
 pub fn notice(home: &Path, key: Option<&str>, name: Option<&str>, now: f64) -> Option<String> {
@@ -65,13 +68,6 @@ pub fn refusal(why: &str, noted: bool) -> String {
     let noted = if noted { "Já está anotado no relatório da volta" } else { "NÃO consegui anotar no relatório: diga isto na sua resposta final" };
     format!("{why}. {noted}. Não procure outro caminho: siga com uma parte do trabalho que não dependa disto.")
 }
-
-const ANSWER: &str = "[hangar] Resposta do modo noite, não do dono; não libera o que espera por ele: ";
-
-/// Sem a marca, a sessão leria a escolha como ordem do dono (merge incluído), e o resultado da filha não voltaria ao pai.
-pub fn answer(reply: &str) -> String { format!("{ANSWER}{reply}") }
-
-pub fn is_answer(text: &str) -> bool { text.trim_start().starts_with(ANSWER) }
 
 /// O que a sessão lê quando a pergunta dela não tem opção recomendada.
 pub const DECIDE: &str = "Modo noite: o dono está dormindo e não vai responder. Se for decisão de rotina, escolha a opção mais segura e \

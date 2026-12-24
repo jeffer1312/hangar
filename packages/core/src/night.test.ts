@@ -39,10 +39,9 @@ test('o relatório junta as máquinas da mesma noite e guarda de onde veio cada 
 });
 
 test('cada sessão aparece uma vez, com todos os pedidos dela, e a fechada vai para o fim', () => {
-  const on = (serverId: string, session: string, id: string) => ({ ...waiting({ id, session }), serverId });
-  const groups = nightGroups([on('a', 'fechada', '1'), on('a', 'voz', '2'), on('b', 'voz', '3'), on('a', 'voz', '4')], (_, session) => session === 'fechada');
-  expect(groups.map((g) => [g.serverId, g.session, g.closed, g.items.map((i) => i.id)])).toEqual([
-    ['a', 'voz', false, ['2', '4']], ['b', 'voz', false, ['3']], ['a', 'fechada', true, ['1']]]);
+  const on = (serverId: string, id: string, closed?: boolean) => ({ ...waiting({ id, session: 'voz', closed }), serverId });
+  expect(nightGroups([on('a', '1', true), on('a', '2'), on('b', '3', false), on('a', '4')]).map((g) => [g.serverId, g.closed, g.items.map((i) => i.id)]))
+    .toEqual([['a', false, ['2', '4']], ['b', false, ['3']], ['a', true, ['1']]]);
 });
 
 test('o pedido diz o alvo quando ele é um só', () => {

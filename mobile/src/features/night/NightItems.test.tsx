@@ -9,7 +9,7 @@ vi.mock('sonner-native', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn()
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 vi.mock('../../stores/sessions', () => {
-  const state = { byServer: [{ server: { id: 'a' }, loaded: true, error: null, sessions: [{ name: 'voz', description: 'Deixa a voz mais natural' }] }], retain: () => () => {} };
+  const state = { byServerRecord: { a: [{ name: 'voz', description: 'Deixa a voz mais natural' }] }, retain: () => () => {} };
   return { useSessions: Object.assign((select: (value: typeof state) => unknown) => select(state), { getState: () => state }) };
 });
 vi.mock('../worktrees/worktreeUi', () => ({ openSession: vi.fn() }));
@@ -30,7 +30,7 @@ function textOf(element: ReactElement): string {
   return text;
 }
 const shown = (more: Partial<NightFinished>) =>
-  textOf(createElement(NightFinishedCard, { item: { serverId: 'a', key: '', session: 'trabalho', summary: '', pr: null, pr_unchecked: false, ...more }, many: false }));
+  textOf(createElement(NightFinishedCard, { item: { serverId: 'a', key: '', session: 'trabalho', summary: '', pr: null, pr_unchecked: false, ...more }, many: false, endedAt: 1 }));
 const waiting = (id: string, session: string, more: Partial<NightWaiting> = {}) =>
   ({ serverId: 'a', id, key: '', session, kind: 'delete' as const, detail: 'rm x', pr: null, at: 1, resolved: false, ...more });
 const times = (text: string, part: string) => text.split(part).length - 1;
@@ -42,7 +42,7 @@ it('a sessão aparece uma vez, com a descrição dela e um Autorizar por pedido'
 });
 
 it('a sessão fechada não oferece Autorizar', () => {
-  const text = textOf(createElement(NightWaitingGroups, { night: 'n', many: false, items: [waiting('1', 'sumida')] }));
+  const text = textOf(createElement(NightWaitingGroups, { night: 'n', many: false, items: [waiting('1', 'voz', { closed: true })] }));
   expect(text).toContain(m.night_session_closed());
   expect(text).not.toContain(m.night_authorize());
 });

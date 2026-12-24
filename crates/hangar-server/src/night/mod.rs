@@ -472,20 +472,30 @@ async fn saved(st: &AppState, report: NightReport) -> std::io::Result<Value> {
     Ok(json!(renamed(st, vec![report]).await.pop()))
 }
 
-/// O relatório guarda o nome da hora em que fechou; quem o abre precisa do de agora. Sem a lista, ficam os guardados.
+/// O relatório guarda as sessões da hora em que fechou; quem o abre precisa das de agora. Sem a lista, ficam as guardadas.
 async fn renamed(st: &AppState, mut reports: Vec<NightReport>) -> Vec<NightReport> {
     if reports.is_empty() { return reports; }
     let Ok(produced) = st.list.snapshot().await else { return reports };
-    let names: HashMap<String, String> = keyed(st, None, &produced.rows).await.into_iter().map(|(key, row)| (key, row.name)).collect();
-    reports.iter_mut().for_each(|report| rename(report, &names));
+    let live: Vec<(String, String)> = keyed(st, None, &produced.rows).await.into_iter().filter(|(_, row)| mine(row)).map(|(key, row)| (key, row.name)).collect();
+    reports.iter_mut().for_each(|report| refresh(report, &live));
     reports
 }
 
-fn rename(report: &mut NightReport, names: &HashMap<String, String>) {
-    let sessions = report.waiting.iter_mut().map(|w| (&w.key, &mut w.session))
-        .chain(report.choices.iter_mut().map(|c| (&c.key, &mut c.session)))
-        .chain(report.finished.iter_mut().map(|f| (&f.key, &mut f.session)));
-    for (key, session) in sessions { if let Some(name) = names.get(key) { session.clone_from(name); } }
+/// O nome de agora de cada sessão, e quais já fecharam.
+fn refresh(report: &mut NightReport, live: &[(String, String)]) {
+    let now = |key: &str, session: &mut String| {
+        let found = live.iter().find(|(k, name)| same_session((k.as_str(), name.as_str()), (key, session.as_str())));
+        if let Some((_, name)) = found { session.clone_from(name); }
+        Some(found.is_none())
+    };
+    for w in &mut report.waiting { w.closed = now(&w.key, &mut w.session); }
+    for f in &mut report.finished { f.closed = now(&f.key, &mut f.session); }
+    for c in &mut report.choices { now(&c.key, &mut c.session); }
+}
+
+/// A sessão viva é a do relatório. O nome só vale quando uma das duas ficou sem a chave: outra pode ter nascido com ele.
+fn same_session((live_key, live_name): (&str, &str), (key, name): (&str, &str)) -> bool {
+    live_key == key || (key.is_empty() || key.starts_with("n:") || live_key.starts_with("n:")) && live_name == name
 }
 
 /// Manda à sessão pela chave, que segue o rename; devolve o nome de agora.
@@ -494,7 +504,7 @@ async fn deliver(st: &AppState, key: &str, name: &str, text: &str) -> Result<Str
         .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "erro_lista_indisponivel", "a lista de sessões não respondeu"))?.rows;
     let own: Vec<SessionRow> = rows.iter().filter(|row| mine(row)).cloned().collect();
     let current = keyed(st, None, &own).await.into_iter()
-        .find(|(k, row)| k == key || (key.is_empty() || key.starts_with("n:") || k.starts_with("n:")) && row.name == name)
+        .find(|(k, row)| same_session((k.as_str(), row.name.as_str()), (key, name)))
         .map(|(_, row)| row.name)
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "erro_night_session_gone", "a sessão foi fechada; abra outra para continuar"))?;
     crate::session_write::input::send_text(st, &current, text).await.map_err(|code| {
@@ -586,11 +596,13 @@ mod tests {
     }
 
     #[test]
-    fn the_report_shows_the_current_name_of_each_session() {
+    fn the_report_shows_the_current_name_of_each_session_and_which_closed() {
         let mut report = NightReport { waiting: vec![NightWaiting { key: "a".into(), session: "velho".into(), ..Default::default() }],
             finished: vec![hangar_api::night::NightFinished { key: "z".into(), session: "fechada".into(), ..Default::default() }], ..Default::default() };
-        rename(&mut report, &[("a".to_owned(), "novo".to_owned())].into());
-        assert_eq!((report.waiting[0].session.as_str(), report.finished[0].session.as_str()), ("novo", "fechada"));
+        // Outra sessão nasceu com o nome da que fechou.
+        refresh(&mut report, &[("a".to_owned(), "novo".to_owned()), ("b".to_owned(), "fechada".to_owned())]);
+        assert_eq!((report.waiting[0].session.as_str(), report.waiting[0].closed), ("novo", Some(false)));
+        assert_eq!((report.finished[0].session.as_str(), report.finished[0].closed), ("fechada", Some(true)));
     }
 
     fn night(ends_at: f64) -> Night {

@@ -130,13 +130,15 @@ impl Joined {
 pub struct Group<'a> { pub closed: bool, pub items: Vec<&'a On<NightWaiting>> }
 
 /// Um grupo por sessão, na ordem do primeiro pedido, com as fechadas no fim.
-pub fn groups<'a>(waiting: impl IntoIterator<Item = &'a On<NightWaiting>>, closed: impl Fn(&On<NightWaiting>) -> bool) -> Vec<Group<'a>> {
+pub fn groups<'a>(waiting: impl IntoIterator<Item = &'a On<NightWaiting>>) -> Vec<Group<'a>> {
     let mut groups: Vec<Group<'a>> = Vec::new();
     for on in waiting {
-        let same = |group: &&mut Group<'a>| group.items.iter().any(|first| first.server == on.server && first.item.session == on.item.session);
-        match groups.iter_mut().find(same) {
-            Some(group) => group.items.push(on),
-            None => groups.push(Group { closed: closed(on), items: vec![on] }),
+        let closed = on.item.closed == Some(true);
+        // Outra sessão pode ter nascido com o nome da que fechou.
+        let same = |group: &Group| group.closed == closed && group.items[0].server == on.server && group.items[0].item.session == on.item.session;
+        match groups.iter().position(same) {
+            Some(at) => groups[at].items.push(on),
+            None => groups.push(Group { closed, items: vec![on] }),
         }
     }
     groups.sort_by_key(|group| group.closed);
@@ -341,9 +343,9 @@ mod tests {
 
     #[test]
     fn each_session_shows_once_with_all_it_asked_and_the_closed_go_last() {
-        let on = |server: &str, session: &str, id: &str| On { server: server.into(), item: NightWaiting { session: session.into(), ..waiting(id, "delete", 1., false) } };
-        let all = [on("a", "fechada", "1"), on("a", "voz", "2"), on("b", "voz", "3"), on("a", "voz", "4")];
-        let found: Vec<(bool, Vec<&str>)> = groups(&all, |on| on.item.session == "fechada").iter()
+        let on = |server: &str, closed, id: &str| On { server: server.into(), item: NightWaiting { session: "voz".into(), closed, ..waiting(id, "delete", 1., false) } };
+        let all = [on("a", Some(true), "1"), on("a", None, "2"), on("b", Some(false), "3"), on("a", None, "4")];
+        let found: Vec<(bool, Vec<&str>)> = groups(&all).iter()
             .map(|group| (group.closed, group.items.iter().map(|on| on.item.id.as_str()).collect())).collect();
         assert_eq!(found, [(false, vec!["2", "4"]), (false, vec!["3"]), (true, vec!["1"])]);
     }

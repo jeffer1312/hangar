@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { canAuthorize, getArchiveRecentForServer, nightGroups, nightKindLabel, nightPrLabel, rememberEntry, type NightChoice, type NightFinished, type NightPr, type NightWaiting, type OnServer, type ServerBucket } from '@hangar/core';
+import { canAuthorize, getArchiveRecentForServer, nightGroups, nightKindLabel, nightPrLabel, rememberEntry, type NightChoice, type NightFinished, type NightGroup, type NightPr, type NightWaiting, type OnServer } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -35,10 +35,10 @@ function NightPrLink({ pr }: { pr: NightPr }) {
   );
 }
 
-function Action({ label, onPress }: { label: string; onPress: () => void }) {
+function Action({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
   const { theme } = useUnistyles();
   return (
-    <Pressable onPress={onPress} style={styles.action} accessibilityRole="button" accessibilityLabel={label}>
+    <Pressable onPress={onPress} disabled={disabled} style={styles.action} accessibilityRole="button" accessibilityLabel={label}>
       <View style={[styles.actionFace, { backgroundColor: theme.tokens.fillSubtle }]}>
         <Text style={[styles.actionText, { color: theme.tokens.text.primary }]}>{label}</Text>
       </View>
@@ -89,55 +89,59 @@ function NightWaitingRow({ night, item, closed }: { night: string; item: OnServe
 }
 
 /** A conversa guardada da sessão que fechou: a tela da sessão só diria que ela acabou. */
-async function openClosed(serverId: string, session: string) {
+async function openClosed(serverId: string, session: string, at: number) {
   const server = useServers.getState().servers.find((item) => item.id === serverId);
   if (!server) { toast.erro(m.chat_servidor_removido()); return; }
   try {
-    // Da mais nova para a mais antiga.
-    const entry = (await getArchiveRecentForServer(server, 100)).find((item) => !item.live && item.name === session);
-    if (!entry) { toast.erro(m.night_conversation_missing()); return; }
+    const saved = (await getArchiveRecentForServer(server, 100)).filter((item) => !item.live && item.name === session);
+    if (!saved.length) { toast.erro(m.night_conversation_missing()); return; }
+    // O nome pode ter sido usado de novo: vale a que parou mais perto do pedido.
+    const entry = saved.reduce((best, item) => (Math.abs(item.mtime - at) < Math.abs(best.mtime - at) ? item : best));
     rememberEntry(serverId, entry);
     router.push(`/archive/${encodeURIComponent(serverId)}/${encodeURIComponent(entry.project)}/${encodeURIComponent(entry.session_id)}` as never);
   } catch (error) { toast.erro(nightErrorText(error)); }
 }
 
-/** Só a lista em dia prova que a sessão fechou. */
-function sessionClosed(byServer: readonly ServerBucket[], serverId: string, session: string) {
-  const bucket = byServer.find((item) => item.server.id === serverId);
-  return !!bucket?.loaded && !bucket.error && !bucket.sessions.some((row) => row.name === session);
+/** Abre a sessão ou, se ela fechou, a conversa guardada; o segundo toque espera a busca do primeiro. */
+function useOpenNight(serverId: string, session: string, closed: boolean, at: number) {
+  const [opening, setOpening] = useState(false);
+  const open = () => {
+    if (!closed) { openSession(serverId, session); return; }
+    setOpening(true);
+    void openClosed(serverId, session, at).finally(() => setOpening(false));
+  };
+  return { open, opening };
 }
 
-/** O que ficou esperando, um cartão por sessão: do que ela trata em cima, os pedidos dela embaixo. */
-export function NightWaitingGroups({ night, items, many }: { night: string; items: readonly OnServer<NightWaiting>[]; many: boolean }) {
+/** Uma sessão que espera: do que ela trata em cima, os pedidos dela embaixo. */
+function NightWaitingGroup({ night, group, many }: { night: string; group: NightGroup; many: boolean }) {
   const { theme } = useUnistyles();
-  const label = useServerLabel();
-  const byServer = useSessions((s) => s.byServer);
-  const [opening, setOpening] = useState(false);
+  const { serverId, session, closed, items } = group;
+  const machine = useServerLabel()(serverId);
+  const description = useSessions((s) => s.byServerRecord[serverId]?.find((row) => row.name === session)?.description);
+  const { open, opening } = useOpenNight(serverId, session, closed, items[items.length - 1].at);
+  const about = closed ? m.night_session_closed() : description;
+  return (
+    <View style={[styles.group, { backgroundColor: superficie(theme, 0.8) }]}>
+      <Pressable onPress={open} disabled={opening} style={({ pressed }) => [styles.head, pressed && { opacity: 0.6 }]} accessibilityRole="button"
+        accessibilityLabel={[session, many ? machine : '', about].filter(Boolean).join(', ')} accessibilityHint={closed ? undefined : m.night_open_session()} accessibilityState={{ busy: opening }}>
+        <View style={styles.headBody}>
+          <Text style={[styles.title, closed && { color: theme.tokens.text.secondary }]}>
+            {session}{many ? <Text style={styles.machine}>{`  ${machine}`}</Text> : null}
+          </Text>
+          {about ? <Text style={styles.sub} numberOfLines={2}>{about}</Text> : null}
+        </View>
+        {opening ? <ActivityIndicator size="small" color={theme.tokens.text.muted} /> : <Icon name="ChevronRight" size={16} color={theme.tokens.text.muted} />}
+      </Pressable>
+      {items.map((item) => <NightWaitingRow key={item.id} night={night} item={item} closed={closed} />)}
+    </View>
+  );
+}
+
+/** O que ficou esperando, um cartão por sessão. */
+export function NightWaitingGroups({ night, items, many }: { night: string; items: readonly OnServer<NightWaiting>[]; many: boolean }) {
   useEffect(() => useSessions.getState().retain(), []);
-  return nightGroups(items, (serverId, session) => sessionClosed(byServer, serverId, session)).map(({ serverId, session, closed, items: asks }) => {
-    const about = closed ? m.night_session_closed()
-      : byServer.find((item) => item.server.id === serverId)?.sessions.find((row) => row.name === session)?.description;
-    const open = () => {
-      if (!closed) { openSession(serverId, session); return; }
-      setOpening(true);
-      void openClosed(serverId, session).finally(() => setOpening(false));
-    };
-    return (
-      <View key={`${serverId}\n${session}`} style={[styles.group, { backgroundColor: superficie(theme, 0.8) }]}>
-        <Pressable onPress={open} disabled={opening} style={({ pressed }) => [styles.head, pressed && { opacity: 0.6 }]} accessibilityRole="button"
-          accessibilityLabel={[session, many ? label(serverId) : '', about].filter(Boolean).join(', ')} accessibilityHint={closed ? undefined : m.night_open_session()}>
-          <View style={styles.headBody}>
-            <Text style={[styles.title, closed && { color: theme.tokens.text.secondary }]}>
-              {session}{many ? <Text style={styles.machine}>{`  ${label(serverId)}`}</Text> : null}
-            </Text>
-            {about ? <Text style={styles.sub} numberOfLines={2}>{about}</Text> : null}
-          </View>
-          <Icon name="ChevronRight" size={16} color={theme.tokens.text.muted} />
-        </Pressable>
-        {asks.map((item) => <NightWaitingRow key={item.id} night={night} item={item} closed={closed} />)}
-      </View>
-    );
-  });
+  return nightGroups(items).map((group) => <NightWaitingGroup key={`${group.serverId}\n${group.closed}\n${group.session}`} night={night} group={group} many={many} />);
 }
 
 /** Escolha feita sem o dono, com o Trocar. */
@@ -155,18 +159,16 @@ export function NightChoiceCard({ night, item, many }: { night: string; item: On
   );
 }
 
-export function NightFinishedCard({ item, many }: { item: OnServer<NightFinished>; many: boolean }) {
+/** `endedAt`: o fim da noite, para achar a conversa da sessão que já fechou. */
+export function NightFinishedCard({ item, many, endedAt }: { item: OnServer<NightFinished>; many: boolean; endedAt: number }) {
   const place = useNightPlace(many);
-  const open = () => {
-    if (sessionClosed(useSessions.getState().byServer, item.serverId, item.session)) void openClosed(item.serverId, item.session);
-    else openSession(item.serverId, item.session);
-  };
+  const { open, opening } = useOpenNight(item.serverId, item.session, item.closed === true, endedAt);
   return (
     <NightCard>
       <Text style={styles.title}>{place(item)}</Text>
       {item.summary ? <Text style={styles.sub}>{item.summary}</Text> : null}
       {item.pr ? <NightPrLink pr={item.pr} /> : item.pr_unchecked ? <Text style={styles.failed}>{m.night_pr_unchecked()}</Text> : null}
-      <View style={styles.actions}><Action label={m.night_open_session()} onPress={open} /></View>
+      <View style={styles.actions}><Action label={m.night_open_session()} onPress={open} disabled={opening} /></View>
     </NightCard>
   );
 }

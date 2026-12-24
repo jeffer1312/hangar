@@ -106,7 +106,7 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
             else { waiting.iter().any(|w| w.session == session && w.kind == *what && w.detail == *detail) };
         if repeated { continue; }
         waiting.push(NightWaiting { id: format!("w{}", waiting.len() + 1), key: key(event), session, kind: what.clone(), detail: detail.clone(),
-            target, pr, at: event.at, resolved: false });
+            target, pr, at: event.at, ..Default::default() });
     }
     // Mesclado depois da recusa: não espera mais.
     waiting.retain(|w| w.kind != "merge" || w.pr.as_ref().is_none_or(|pr| pr.state == "open"));
@@ -133,7 +133,7 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
                 Outcome::Quiet if s.pr_unchecked && s.open.is_none() => String::new(),
                 _ => return None,
             };
-            Some(NightFinished { key: s.key.clone(), session: s.name.clone(), summary, pr: s.pr.clone(), pr_unchecked: s.pr_unchecked })
+            Some(NightFinished { key: s.key.clone(), session: s.name.clone(), summary, pr: s.pr.clone(), pr_unchecked: s.pr_unchecked, closed: None })
         }).collect(),
         working: sessions.iter().filter(|s| s.outcome == Outcome::Working).map(|s| s.name.clone()).collect(),
     }

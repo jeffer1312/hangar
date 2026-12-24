@@ -25,10 +25,12 @@ export type NightKind = 'merge' | 'eas' | 'delete' | 'force_push' | 'restart' | 
 export interface NightPr { number: number; state: 'open' | 'merged' | 'closed'; pipeline: string | null; url: string }
 export interface NightWaiting { id: string; key: string; session: string; kind: NightKind; detail: string;
   /** O arquivo ou a branch da ação, quando é um só. Ausente em relatório ou servidor antigo. */
-  target?: string | null; pr: NightPr | null; at: number; resolved: boolean }
+  target?: string | null; pr: NightPr | null; at: number; resolved: boolean;
+  /** A sessão não está mais na lista da máquina. Ausente quando o servidor não soube dizer. */
+  closed?: boolean | null }
 export interface NightChoice { id: string; key: string; session: string; at: number; question: string; answer: string | null; options: string[]; changed_to: string | null }
 /** `key` segue a sessão no rename. `pr_unchecked`: a consulta do PR falhou, e `pr` vazio não quer dizer que não há. */
-export interface NightFinished { key: string; session: string; summary: string; pr: NightPr | null; pr_unchecked: boolean }
+export interface NightFinished { key: string; session: string; summary: string; pr: NightPr | null; pr_unchecked: boolean; closed?: boolean | null }
 export interface NightReport {
   id: string; started_at: number; ended_at: number; seen: boolean;
   waiting: NightWaiting[]; choices: NightChoice[]; finished: NightFinished[]; working: string[];
@@ -135,12 +137,14 @@ export const canAuthorize = (w: NightWaiting) => !w.resolved && AUTHORIZABLE.inc
 
 export interface NightGroup { serverId: string; session: string; closed: boolean; items: OnServer<NightWaiting>[] }
 /** Um grupo por sessão, na ordem do primeiro pedido; as fechadas, onde não há o que autorizar, vão para o fim. */
-export function nightGroups(waiting: readonly OnServer<NightWaiting>[], closed: (serverId: string, session: string) => boolean): NightGroup[] {
+export function nightGroups(waiting: readonly OnServer<NightWaiting>[]): NightGroup[] {
   const groups = new Map<string, NightGroup>();
   for (const item of waiting) {
     const { serverId, session } = item;
-    const key = `${serverId}\n${session}`;
-    const group = groups.get(key) ?? { serverId, session, closed: closed(serverId, session), items: [] };
+    const closed = item.closed === true;
+    // Outra sessão pode ter nascido com o nome da que fechou.
+    const key = `${serverId}\n${closed}\n${session}`;
+    const group = groups.get(key) ?? { serverId, session, closed, items: [] };
     group.items.push(item);
     groups.set(key, group);
   }
