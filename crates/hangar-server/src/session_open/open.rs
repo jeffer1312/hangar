@@ -70,6 +70,12 @@ pub trait OpenHost: Send + Sync {
     /// A sessão sem terminal recém-criada sobe em segundo plano (os hooks de SessionStart rodam enquanto
     /// a pessoa digita) e entrega o que está na fila. Não espera.
     fn wake(&self, spec: &SessionSpec);
+    /// O OpenCode instalado atende o Hangar. Só o servidor fala com o serviço dele.
+    fn opencode_check(&self) -> BoxFuture<'_, Result<(), OpenError>> {
+        Box::pin(async { Err(creation("sessão do OpenCode só abre com o servidor do Hangar no ar").because("opencode_needs_server")) })
+    }
+    /// O terminal da sessão do OpenCode recém-criada; o erro é a frase para os avisos da criação.
+    fn opencode_terminal<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
     /// As reservas pré-aquecidas deste servidor; `None` onde não há (comando de terminal, harness).
     fn prewarm(&self) -> Option<&crate::prewarm::Store>;
     /// A telemetria do servidor, só quando conta; `None` no comando de terminal e no harness.
@@ -150,7 +156,7 @@ pub fn refusal_diary(op: String, name: &str, provider: &'static str, error: &Ope
     let in_use = error.code == Some("erro_nome_em_uso");
     let invalid = error.code == Some("erro_criacao_sessao") && error.msg.starts_with("nome invalido");
     let agent = error.code == Some("erro_criacao_sessao")
-        && ["sessao sem terminal so vale para provider claude, codex ou antigravity", "Nome de perfil OMP inválido", "sessao sem terminal nao aceita read_only",
+        && ["sessao sem terminal so vale para provider claude, codex, antigravity ou opencode", "Nome de perfil OMP inválido", "sessao sem terminal nao aceita read_only",
             "permission_mode: use um de Ask for approval, Approve for me, Full Access"].contains(&error.msg.as_str());
     if !(in_use || invalid || agent) { return None; }
     let mut diary = Diary::new(op, if invalid { "" } else { name }, provider);
@@ -428,9 +434,9 @@ pub fn requested_provider(request: &super::SessionOpenRequest) -> &'static str {
     request.provider.as_deref().and_then(AgentProvider::parse).map_or("claude", AgentProvider::name)
 }
 
-/// O que esta abertura atende: sessão com terminal de todo provedor, e o Claude, o Codex e o Antigravity sem terminal.
+/// O que esta abertura atende: sessão com terminal de todo provedor, e o Claude, o Codex, o Antigravity e o OpenCode sem terminal.
 pub fn opens_here(spec: &SessionSpec) -> bool {
-    spec.surface == Surface::Terminal || matches!(spec.provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity)
+    spec.surface == Surface::Terminal || matches!(spec.provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode)
 }
 
 /// Abre a sessão do spec resolvido: com terminal de todo provedor, ou o Claude e o Codex sem terminal.
@@ -565,7 +571,7 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
             if timed && prewarm { crate::telemetry_hooks::speed_ready(&spec.name); }
             if spec.surface == Surface::Headless {
                 match spec.provider {
-                    AgentProvider::Claude | AgentProvider::Antigravity => host.wake(&spec),
+                    AgentProvider::Claude | AgentProvider::Antigravity | AgentProvider::OpenCode => host.wake(&spec),
                     AgentProvider::Codex => host.warm_codex(&spec.name),
                     _ => {}
                 }
@@ -714,6 +720,8 @@ async fn launch(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<V
     progress_step(&spec.name, "criando", json!({}));
     let mut diary = Diary::new(crate::mods::state::random_hex(8), &spec.name, spec.provider.name());
     let result = match (spec.surface, codex_home) {
+        _ if spec.provider == AgentProvider::OpenCode =>
+            opencode_life(host, spec, initial_prompt, &mut diary, remember_provider, resume).await.map(|(jsonl, w)| (Some(jsonl), w, None)),
         (Surface::Terminal, _) => terminal_life(host, spec, read_only.as_deref(), initial_prompt, &mut diary, remember_provider, runtime, codex_home, resume, fork, restore, orphan).await,
         (Surface::Headless, Some(home)) =>
             codex_headless_life(host, spec, home, initial_prompt, &mut diary, remember_provider, resume).await.map(|w| (None, w, None)),
@@ -750,8 +758,8 @@ pub(crate) async fn prepare_account(host: &dyn OpenHost, spec: &SessionSpec, cod
     let locks = crate::accounts::AccountLocks::new(host.home().join(".hangar").join("account-locks"));
     let key = account_key(host, spec, codex_home)?;
     let hangar_account = config_dir.as_deref().filter(|dir| claude::hangar_account(Path::new(dir)).is_some());
-    // O Kimi e o Antigravity não leem a conta Claude: nem trava nem reconciliação.
-    let reads_account = !matches!(spec.provider, AgentProvider::Kimi | AgentProvider::Antigravity);
+    // O Kimi, o Antigravity e o OpenCode não leem a conta Claude: nem trava nem reconciliação.
+    let reads_account = !matches!(spec.provider, AgentProvider::Kimi | AgentProvider::Antigravity | AgentProvider::OpenCode);
     let hangar_account = hangar_account.filter(|_| reads_account);
     // Sem login o Claude sobe e fica mudo: recusa antes de subir qualquer coisa.
     if spec.provider == AgentProvider::Claude && let Some(dir) = hangar_account
@@ -976,12 +984,10 @@ async fn headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, previous_non
                        diary: &mut Diary, remember_provider: bool, resume: Option<&str>, adopting: Option<&mut super::adopt::Adopting>)
                        -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
     diary.step("validar");
-    let sidecars = host.home().join(".hangar");
-    let taken = |kind: &str| crate::runtime::codex_sidecar::path(&sidecars.join(kind), &spec.name).exists();
     // A resolução conferiu o nome antes de conta e worktree: outra sessão pode ter nascido desde então.
     // Sem pane, o multiplexador que não responde (ou não existe) não impede, como no `_create_headless`.
     let pane = terminal::presence(host.mux(), host.terminal(), &spec.name).await.0 == terminal::Presence::Present;
-    if pane || taken("claude-headless") || taken("codex-sessions") || taken("antigravity-sessions") {
+    if pane || crate::mcp::identity::sidecar_exists(host.home(), &spec.name) {
         diary.refused("aviso", "nome_ja_em_uso", None, None);
         return Err(name_in_use());
     }
@@ -1020,7 +1026,7 @@ async fn headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, previous_non
         meta.insert("cano".into(), cano);
     }
     enqueue_first_prompt(host, spec, initial_prompt, diary).await?;
-    if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &sidecars.join("claude-headless"), &meta) {
+    if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &host.home().join(".hangar/claude-headless"), &meta) {
         forget_first_prompt(host, spec, initial_prompt).await;
         return Err(error);
     }
@@ -1101,9 +1107,7 @@ async fn name_still_free(host: &dyn OpenHost, spec: &SessionSpec, diary: &mut Di
 async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prompt: Option<&str>, diary: &mut Diary,
                                    remember_provider: bool, resume: Option<&str>) -> Result<(Option<String>, Vec<String>), OpenError> {
     diary.step("validar");
-    let sidecars = host.home().join(".hangar");
-    let taken = |kind: &str| crate::runtime::codex_sidecar::path(&sidecars.join(kind), &spec.name).exists();
-    if taken("claude-headless") || taken("codex-sessions") || taken("antigravity-sessions") {
+    if crate::mcp::identity::sidecar_exists(host.home(), &spec.name) {
         diary.refused("aviso", "nome_ja_em_uso", None, None);
         return Err(name_in_use());
     }
@@ -1130,6 +1134,48 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
     let jsonl = resume.and_then(|id| account.transcript_path(host.home(), id)).map(|p| p.to_string_lossy().into_owned());
     let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), conversation: spec.conversation.clone(), remember_provider, codex_terminal: None, restored: false, first_message: false };
     warnings.extend(announce(host, spec, diary, &born, "sidecar_gravado").await);
+    Ok((jsonl, warnings))
+}
+
+/// O OpenCode, com ou sem terminal: o sidecar (`opencode-sessions/`), o registro e a primeira mensagem na fila durável.
+/// A conversa nasce com o id escolhido aqui, quando o ator se liga ao serviço; o terminal abre depois dela.
+async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prompt: Option<&str>, diary: &mut Diary,
+                       remember_provider: bool, resume: Option<&str>) -> Result<(String, Vec<String>), OpenError> {
+    diary.step("validar");
+    if crate::mcp::identity::sidecar_exists(host.home(), &spec.name) {
+        diary.refused("aviso", "nome_ja_em_uso", None, None);
+        return Err(name_in_use());
+    }
+    if resume.is_some_and(|id| !hangar_opencode::client::valid_id("ses_", id)) {
+        return Err(creation("session_id invalido").because("session_id_invalid"));
+    }
+    name_still_free(host, spec, diary).await?;
+    host.opencode_check().await?;
+    let mut warnings = host.leave_old_group(&spec.name).await?;
+    let conversation = resume.map_or_else(crate::runtime::opencode_launch::new_conversation, str::to_owned);
+    spec.conversation = Some(conversation.clone());
+    diary.step("gravar_sidecar");
+    host.release_name(&spec.name).await?;
+    enqueue_first_prompt(host, spec, initial_prompt, diary).await?;
+    let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    // `headless`: o ator nunca depende de pane; o terminal é um cliente à parte.
+    let mut meta = json!({"name": spec.name, "provider": "opencode", "headless": true, "key": spec.key, "cwd": spec.cwd, "conversation_id": conversation,
+        "model": spec.model, "effort": spec.effort, "permission_mode": spec.permission_mode.map(PermissionMode::name), "jev": spec.jev, "created": created});
+    // A conversa que já existe tem modelo e agente dela: o escolhido agora precisa ser trocado nela.
+    if resume.is_some() && (spec.model.is_some() || spec.permission_mode.is_some()) { meta["apply_choices"] = json!(true); }
+    worktree_origin(spec, &mut meta);
+    let meta = meta.as_object().cloned().unwrap_or_default();
+    if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &crate::runtime::opencode_sidecar::dir(host.home()), &meta) {
+        forget_first_prompt(host, spec, initial_prompt).await;
+        return Err(error);
+    }
+    let jsonl = crate::runtime::opencode_launch::mirror_path(host.home(), &conversation).to_string_lossy().into_owned();
+    let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: Some(jsonl.clone()), conversation: Some(conversation), remember_provider, codex_terminal: None, restored: false, first_message: false };
+    warnings.extend(announce(host, spec, diary, &born, "sidecar_gravado").await);
+    if spec.surface == Surface::Terminal {
+        diary.step("criar_terminal");
+        if let Err(reason) = host.opencode_terminal(&spec.name).await { warnings.push(format!("o terminal não abriu, e a conversa segue no chat: {reason}")); }
+    }
     Ok((jsonl, warnings))
 }
 

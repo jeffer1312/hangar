@@ -38,6 +38,18 @@ describe('opções de abertura', () => {
     expect(hasExecutionMode('claude') && hasExecutionMode('codex')).toBe(true);
     expect(canChooseSurface('pi')).toBe(false);
   });
+
+  it('OpenCode entra na criação do Expo, com os mesmos modos com e sem terminal e esforço por modelo', () => {
+    expect(CREATE_SESSION_PROVIDERS).toContain('opencode');
+    expect(SESSION_PROVIDERS).not.toContain('opencode');
+    expect(canChooseSurface('opencode')).toBe(true);
+    expect(permissionModes('opencode', true)).toEqual(['plan', 'manual', 'acceptEdits', 'bypassPermissions']);
+    expect(permissionModes('opencode', false)).toEqual(permissionModes('opencode', true));
+    const models = [{ id: 'openai/gpt-x', efforts: ['low', 'high'] }, { id: 'local/sem-esforco', efforts: [] }];
+    expect(effortLevels('opencode', models, 'openai/gpt-x')).toEqual(['low', 'high']);
+    expect(effortLevels('opencode', models, 'local/sem-esforco')).toEqual([]);
+    expect(effortLevels('opencode', models, '')).toEqual([]);
+  });
 });
 
 describe('contextModel', () => {

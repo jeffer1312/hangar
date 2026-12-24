@@ -126,6 +126,8 @@ fn units(provider: AgentProvider, transcript: &Path) -> Result<Vec<(String, Path
         }
         AgentProvider::Antigravity => return Err(refused(409, "machine_move_conversation_not_portable",
             "a conversa do Antigravity só vai por resumo")),
+        AgentProvider::OpenCode => return Err(refused(409, "machine_move_conversation_not_portable",
+            "a conversa do OpenCode mora no banco dele e não vai para outra máquina")),
     })
 }
 
@@ -204,7 +206,7 @@ fn old_copies(provider: AgentProvider, root: &Path, sid: &str, main_name: &str) 
             let wire = session.join("agents/main/wire.jsonl");
             if session.is_dir() { vec![(wire, vec![session])] } else { Vec::new() }
         }
-        AgentProvider::Antigravity => Vec::new(),
+        AgentProvider::Antigravity | AgentProvider::OpenCode => Vec::new(),
     }
 }
 
@@ -223,7 +225,7 @@ pub fn place(provider: AgentProvider, unpacked: &Path, files: &[String], root: &
         AgentProvider::Codex => depth(n) == 5 && codex_name(&name_of(Path::new(n.as_str()))).is_some(),
         AgentProvider::Pi | AgentProvider::Omp => depth(n) == 2 && pi_id(&name_of(Path::new(n.as_str()))).is_some(),
         AgentProvider::Kimi => depth(n) == 6 && n.ends_with("/agents/main/wire.jsonl"),
-        AgentProvider::Antigravity => false,
+        AgentProvider::Antigravity | AgentProvider::OpenCode => false,
     }).ok_or_else(missing)?.clone();
     let main = unpacked.join(&main_name);
     let file = name_of(&main);
@@ -244,7 +246,7 @@ pub fn place(provider: AgentProvider, unpacked: &Path, files: &[String], root: &
             index_line = Some(line);
             (name_of(Path::new(&main_name).ancestors().nth(3).unwrap_or(Path::new(""))), false)
         }
-        AgentProvider::Antigravity => return Err(missing()),
+        AgentProvider::Antigravity | AgentProvider::OpenCode => return Err(missing()),
     };
     // Claude: o projeto do cwd de lá; os outros, o mesmo nome relativo.
     let claude_from = main_name.split('/').nth(1).unwrap_or_default().to_owned();

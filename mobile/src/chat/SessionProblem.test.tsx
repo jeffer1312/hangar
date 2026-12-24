@@ -44,6 +44,19 @@ describe('SessionProblem', () => {
     expect(await texto('terminal_died')).toBe(m.problema_terminal_died());
   });
 
+  it.each([
+    ['opencode_missing', m.opencode_missing], ['opencode_old_version', m.opencode_old_version],
+    ['opencode_service_failed', m.opencode_service_failed], ['opencode_service_refused', m.opencode_service_refused],
+    ['opencode_service_old', m.opencode_service_old], ['opencode_service_in_session', m.opencode_service_in_session],
+    ['opencode_conversation_gone', m.opencode_conversation_gone], ['opencode_conversation_failed', m.opencode_conversation_failed],
+  ])('OpenCode fora do ar diz o motivo: %s', async (code, phrase) => {
+    expect(await texto(code)).toBe(phrase());
+  });
+
+  it('falha do serviço do OpenCode mostra também o motivo que ele deu', async () => {
+    expect(await texto('opencode_service_failed', 'porta recusada')).toContain('porta recusada');
+  });
+
   it('registro da troca de conversa ilegível vem da lista e tem frase própria', async () => {
     expect(await texto('transfer_record_unreadable')).toBe(m.problema_transfer_record_unreadable());
     expect(listOnlyProblem('transfer_record_unreadable')).toBe('transfer_record_unreadable');

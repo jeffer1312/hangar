@@ -351,6 +351,8 @@ impl SessionInfo {
         self.provider == "claude" && self.engine_account.as_deref().is_some_and(|a| !a.is_empty())
     }
     pub fn readable(&self) -> bool { self.tracked != Some(false) && self.jsonl.is_some() }
+    /// No OpenCode o terminal é só mais um cliente da conversa: aberto ou não, o chat é direto.
+    pub fn direct_chat(&self) -> bool { self.headless || self.provider == "opencode" }
     /// O Kimi e o Antigravity criam o histórico no primeiro envio. A vida gerenciada já identifica o destino.
     pub fn waiting_for_first_input(&self) -> bool {
         matches!(self.provider.as_str(), "kimi" | "antigravity") && self.tracked == Some(false) && self.jsonl.is_none()
@@ -1204,6 +1206,14 @@ mod tests {
         let chat = SessionInfo { provider: "claude".into(), ..orq.clone() };
         assert!(chat.takes_messages());
         assert!(!SessionInfo { jsonl: None, ..chat }.takes_messages());
+    }
+
+    #[test]
+    fn opencode_chat_is_direct_even_with_its_terminal_open() {
+        let row = |provider: &str, headless: bool| SessionInfo { provider: provider.into(), headless, ..Default::default() };
+        assert!(row("opencode", false).direct_chat() && row("opencode", true).direct_chat());
+        assert!(!row("claude", false).direct_chat() && row("claude", true).direct_chat());
+        assert!(!row("antigravity", false).direct_chat());
     }
 
     #[test]

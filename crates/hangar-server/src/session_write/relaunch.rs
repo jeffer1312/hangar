@@ -1,6 +1,6 @@
 //! `POST /modo-execucao` e `/recarregar`: a troca de modo e o reinício rodam no Rust do começo ao fim, o
 //! Codex pela `runtime::codex_relaunch` e o Claude pela reabertura do spec (`runtime::claude_reopen`), com o
-//! corpo e os códigos da rota Python (`api.py`). Sessão que não é de nenhum dos dois (Pi,
+//! corpo e os códigos da rota Python (`api.py`). O OpenCode só abre e fecha o terminal dele. Sessão que não é de nenhum (Pi,
 //! omp, Kimi, Antigravity) recebe aqui a recusa que a rota Python dava. A recuperação da transferência é do Rust.
 use std::future::Future;
 use std::net::SocketAddr;
@@ -100,8 +100,10 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
         }
     }
     let panels = Some(st.term.clone());
+    let asks_approval = guest.as_ref().is_some_and(|guest| guest.asks_approval);
     let (st2, owned) = (st.clone(), name.clone());
     let outcome = detached_relaunch(async move {
+        if let Some(opencode) = during_life_change(&st2, &owned, opencode_switch(&st2, &runtime, &owned, terminal, asks_approval)).await { return Some(Relaunched::Codex(opencode)); }
         if let Some(agy) = during_life_change(&st2, &owned, antigravity_switch(&st2, &runtime, &owned, terminal)).await { return Some(Relaunched::Codex(agy)); }
         if let Some(codex) = during_life_change(&st2, &owned, runtime.relaunch_codex(&owned, terminal, panels)).await { return Some(Relaunched::Codex(codex)); }
         let surface = if terminal { Surface::Terminal } else { Surface::Headless };
@@ -290,6 +292,16 @@ async fn unowned_mode(st: &AppState, name: &str) -> (StatusCode, Value) {
 }
 
 enum Relaunched { Codex(Result<Value, RuntimeError>), Claude(Result<Reopened, ReopenFailure>, bool) }
+
+/// O terminal do OpenCode abre e fecha ao lado do chat: a conversa, o turno e a fila seguem. `None`: não é sessão dele.
+async fn opencode_switch(st: &Arc<AppState>, runtime: &Arc<crate::runtime::gateway::RuntimeRegistry>, name: &str, terminal: bool, asks_approval: bool)
+    -> Option<Result<Value, RuntimeError>> {
+    match runtime.opencode_meta(name).await { Ok(Some(_)) => {}, Ok(None) => return None, Err(error) => return Some(Err(error)) }
+    // Quem está no terminal responde às permissões e roda comando por conta própria.
+    if terminal && asks_approval { return Some(Err(RuntimeError::new("erro_troca_modo", "o convidado que pede aprovação usa o OpenCode só pelo chat"))); }
+    let changed = if terminal { crate::session_open::opencode::open_terminal(st, runtime, name).await } else { crate::session_open::opencode::close_terminal(st, name).await };
+    Some(changed.map(|()| json!({"ok": true, "terminal": terminal})))
+}
 
 /// A pílula do Antigravity, sob a porta de entrada exclusiva do nome. Para o sem terminal o registro faz tudo;
 /// para o terminal, o pane abre pelo caminho do restore (`agy --conversation`, grupo e fila do nome ficam), e

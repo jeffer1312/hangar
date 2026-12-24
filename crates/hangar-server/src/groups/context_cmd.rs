@@ -288,7 +288,7 @@ async fn tmux(args: &[&str]) -> Option<std::process::Output> {
 fn headless_name() -> Option<String> {
     let key = std::env::var("CP_SESSION_KEY").ok().filter(|k| !k.is_empty())?;
     let hangar = std::env::home_dir()?.join(".hangar");
-    for folder in ["claude-headless", "codex-sessions", "antigravity-sessions"] {
+    for folder in ["claude-headless", "codex-sessions", "antigravity-sessions", "opencode-sessions"] {
         let dir = hangar.join(folder);
         let found = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "json"))

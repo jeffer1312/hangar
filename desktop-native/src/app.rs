@@ -587,8 +587,11 @@ fn list_only_problem(selected: Option<&SessionInfo>) -> Option<String> {
     selected?.problema.as_deref().filter(|code| *code == "transfer_record_unreadable").and_then(problem_text)
 }
 
-/// A frase do web para o código de problema, se houver.
-fn problem_text(code: &str) -> Option<String> { crate::i18n::tr_web(&format!("problema_{code}"), &HashMap::new()) }
+/// A frase do web para o código de problema, se houver. Os do OpenCode são os mesmos códigos das recusas dele.
+fn problem_text(code: &str) -> Option<String> {
+    let key = if code.starts_with("opencode_") { code.to_owned() } else { format!("problema_{code}") };
+    crate::i18n::tr_web(&key, &HashMap::new())
+}
 
 /// Um teto do continuar sozinho barrou (`auto_continue_capped`, ou com `:<teto>`): a frase do teto, nunca o código cru.
 /// Teto sem frase própria fica com a geral.
@@ -6323,8 +6326,9 @@ impl Hangar {
         self.selected_key().is_some_and(|key| self.answered_tools.contains(&(key, id.to_owned())))
     }
 
+    /// O agente da sessão aberta e se o chat dela conversa sem terminal (`SessionInfo::direct_chat`).
     fn provider(&self) -> (&str, bool) {
-        self.selected.as_ref().map(|s| (s.provider.as_str(), s.headless)).unwrap_or(("", false))
+        self.selected.as_ref().map(|s| (s.provider.as_str(), s.direct_chat())).unwrap_or(("", false))
     }
 
     // Linha ao vivo do stream da sessão; enquanto ela não chega, a da lista (cache do backend).
@@ -10799,7 +10803,8 @@ fn pair_badges(session: &SessionInfo) -> impl Iterator<Item = Div> {
 }
 
 fn agent_name(provider: &str) -> &'static str {
-    match provider { "codex" => "Codex", "kimi" => "Kimi", "pi" => "Pi", "omp" => "OMP", "antigravity" => "Antigravity", _ => "Claude" }
+    match provider { "codex" => "Codex", "kimi" => "Kimi", "pi" => "Pi", "omp" => "OMP", "antigravity" => "Antigravity", "opencode" => "OpenCode",
+        _ => "Claude" }
 }
 
 fn human_size(bytes: u64) -> String {
@@ -13070,11 +13075,11 @@ impl Render for Hangar {
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::MovePageDown, window, cx| {
                 if this.chat_keys_apply(window, cx) && this.chat_page_key("pagedown", window, cx) { cx.stop_propagation(); }
             }))
-            // Shift+Tab no campo de mensagem é a tecla do terminal do Claude, do Antigravity e do Codex; nos outros campos segue recuando.
+            // Shift+Tab no campo de mensagem troca o modo de quem tem um; nos outros campos segue recuando.
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::OutdentInline, window, cx| {
                 if this.connection_dialog || !this.composer.read(cx).focus_handle(cx).is_focused(window) { return; }
                 match this.provider().0 {
-                    "claude" | "antigravity" | "kimi" => this.cycle_permission(cx),
+                    "claude" | "antigravity" | "kimi" | "opencode" => this.cycle_permission(cx),
                     "codex" => this.toggle_codex_mode(cx),
                     _ => return,
                 }

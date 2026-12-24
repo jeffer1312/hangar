@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { parseStatusLine, rotuloModelo, getModelOptions, getPiModels, getKimiModels, getCodexModels, getAntigravityModels, setModelEffort, setEngineModel, setPiModel, setKimiModel, setCodexModel, setAntigravityModel } from '@hangar/core';
+import { parseStatusLine, rotuloModelo, getModelOptions, getPiModels, getKimiModels, getCodexModels, getAntigravityModels, getOpenCodeModels, setModelEffort, setEngineModel, setPiModel, setKimiModel, setCodexModel, setAntigravityModel, setOpenCodeModel } from '@hangar/core';
 import type { CodexModelsResponse } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useSessions } from '../../stores/sessions';
@@ -51,6 +51,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
   const isKimi = provider === 'kimi';
   // O esforço do Antigravity vem no id do modelo (`gemini-4-neon-high`), escolhido pela mesma lista.
   const isAntigravity = provider === 'antigravity';
+  const isOpenCode = provider === 'opencode';
 
   const [tempError, setTempError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -77,7 +78,8 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
     if (!exact) return items;
     return items.map(item => ({ ...item, selected: item === exact }));
   }, [items, model]);
-  const display = tempError ?? (model ? (isAntigravity ? rotuloModelo(model) : spacedModel(model)) : m.composer_modelo());
+  // No OpenCode o modelo é `provedor/modelo`: a pílula fica com o modelo, e a lista mostra os dois.
+  const display = tempError ?? (model ? (isAntigravity ? rotuloModelo(model) : isOpenCode ? model.slice(model.indexOf('/') + 1) : spacedModel(model)) : m.composer_modelo());
 
   const load = useCallback(async (refresh = false) => {
     if (!server) { setItems([]); setError(m.chat_servidor_removido()); return; }
@@ -92,6 +94,10 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
         setItems(res.models.map((mo) => ({
           id: mo.id, label: mo.name || mo.id, hint: mo.id, selected: mo.id === active || mo.name === active,
         })));
+      } else if (isOpenCode) {
+        const res = await getOpenCodeModels(name, server);
+        const active = chosen.model ?? res.current;
+        setItems(res.models.map((mo) => ({ id: mo.id, label: mo.name || mo.id, hint: mo.id, selected: mo.id === active })));
       } else if (isCodex) {
         const res = await getCodexModels(name, server);
         catalog.current = { kind: 'codex', data: res };
@@ -122,7 +128,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
     } finally {
       setLoading(false);
     }
-  }, [name, server, isCodex, isPi, isKimi, isAntigravity, chosen.model, statusFields?.model]);
+  }, [name, server, isCodex, isPi, isKimi, isAntigravity, isOpenCode, chosen.model, statusFields?.model]);
 
   const select = useCallback(
     async (it: PillMenuItem) => {
@@ -157,6 +163,10 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
           // O id que ficou, como o da lista: a sessão solta a escolha quando a lista o confirma.
           const res = await setAntigravityModel(name, id, server);
           applyChoice({ ...chosen, model: res.current || id });
+        } else if (isOpenCode) {
+          // Trocar só o modelo volta o esforço ao padrão dele: o escolhido antes não vale mais.
+          const res = await setOpenCodeModel(name, { model: id }, server);
+          applyChoice({ model: res.current || id, effort: res.effort });
         } else if (cat.kind === 'engine') {
           // Sessão de motor: o id do provedor é o rótulo, e a troca vale só nesta sessão.
           const res = await setEngineModel(name, { model: id, effort: chosen.effort ?? statusFields?.effort ?? undefined }, server);
@@ -186,10 +196,10 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
         }
       }
     },
-    [name, server, isCodex, isPi, isKimi, isAntigravity, chosen, onChosen, statusFields?.model, statusFields?.effort, flash, close],
+    [name, server, isCodex, isPi, isKimi, isAntigravity, isOpenCode, chosen, onChosen, statusFields?.model, statusFields?.effort, flash, close],
   );
 
   const refresh = useCallback(() => load(true), [load]);
   return { model, display, failed: tempError !== null, items: selectedItems, loading, error, notice, load, select,
-    refresh: !isCodex && !isPi && !isKimi && !isAntigravity ? refresh : undefined };
+    refresh: !isCodex && !isPi && !isKimi && !isAntigravity && !isOpenCode ? refresh : undefined };
 }

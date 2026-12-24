@@ -27,7 +27,7 @@ use crate::session_write::json_response;
 const FOLDER_CAP: usize = 100;
 const RECENT_CAP: i64 = 40;
 const BY_CWD_CAP: i64 = 12;
-const PROVIDERS: [&str; 5] = ["pi", "omp", "kimi", "codex", "antigravity"];
+const PROVIDERS: [&str; 6] = ["pi", "omp", "kimi", "codex", "antigravity", "opencode"];
 // `_RESERVA_JANELA_S`: a reserva pré-aquecida vive no máximo 10 min.
 const RESERVE_WINDOW: f64 = 15.0 * 60.0;
 const TAIL_BYTES: u64 = 64 * 1024;
@@ -42,7 +42,7 @@ pub fn matches(method: &Method, path: &str) -> bool {
 /// Um transcript Claude: `(mtime, arquivo, pasta, conta, rótulo)` do `_contas`/`_folder_files`.
 struct Claude { mtime: f64, md: std::fs::Metadata, path: PathBuf, project: String, config_dir: Option<String>, label: String, account: usize }
 
-/// Uma conversa de Pi, omp, Kimi, Codex ou Antigravity (`archive_providers.Conversa`), com a conta Codex dona.
+/// Uma conversa de Pi, omp, Kimi, Codex, Antigravity ou OpenCode (`archive_providers.Conversa`), com a conta Codex dona.
 pub(crate) struct Other {
     pub(crate) provider: &'static str, pub(crate) cwd: Option<String>, pub(crate) sid: String, pub(crate) path: PathBuf,
     pub(crate) mtime: f64, pub(crate) codex: Option<Account>,
@@ -474,7 +474,7 @@ impl Unread {
     }
 }
 
-/// As conversas de Pi, omp, Kimi e Antigravity (o índice da busca lê as mesmas) e o que não pôde ser lido.
+/// As conversas de Pi, omp, Kimi, Antigravity e OpenCode (o índice da busca lê as mesmas) e o que não pôde ser lido.
 pub(crate) fn agent_conversations(env: &crate::accounts::environment::AccountEnvironment, known: KnownCwd) -> (Vec<Other>, Vec<Unread>) {
     let w = Where { home: &env.home, env: &env.base, server_projects: Path::new(""), config_dirs: &[], live: &[] };
     let sessions = archive::agent_root(&w, AgentProvider::Omp);
@@ -498,7 +498,28 @@ fn agent_conversations_with(env: &crate::accounts::environment::AccountEnvironme
     out.extend(kimi_conversations(&crate::session_open::agents::kimi_home(&env.home, &env.base), &mut unread, replace_bytes));
     // O leitor de cabeçalho das worktrees procura a linha `session`, que o transcript do agy não tem.
     out.extend(antigravity_conversations(&env.home, known, &mut unread));
+    out.extend(opencode_conversations(&env.home, known, &mut unread));
     (out, unread)
+}
+
+/// As conversas do OpenCode que nasceram no Hangar, pelo espelho de cada uma.
+fn opencode_conversations(home: &Path, known: KnownCwd, unread: &mut Vec<Unread>) -> Vec<Other> {
+    let dir = hangar_opencode::mirror::dir(home);
+    let files = match std::fs::read_dir(&dir) {
+        Ok(files) => files,
+        Err(e) => { Unread::io("opencode", None, &dir, &e, unread); return Vec::new() }
+    };
+    files.flatten().filter_map(|file| {
+        let path = file.path();
+        let sid = path.file_name()?.to_str()?.strip_suffix(".jsonl").filter(|id| hangar_opencode::client::valid_id("ses_", id))?.to_owned();
+        let cwd = known(&path).unwrap_or_else(|| opencode_cwd(&path));
+        Some(Other { provider: "opencode", cwd, sid, mtime: mtime_of(&path), path, codex: None })
+    }).collect()
+}
+
+/// A pasta da conversa, gravada em toda linha do espelho.
+pub(crate) fn opencode_cwd(path: &Path) -> Option<String> {
+    archive::header(path, 5, |o| o["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_owned))
 }
 
 /// As conversas do Antigravity de cada conta Google (a padrão e as adicionais). O transcript não guarda a pasta: ela
