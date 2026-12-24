@@ -993,7 +993,7 @@ impl Hangar {
             .map(|m| Target::new(m.server, &m.session.name));
         // A âncora da dica vai no ⋯ do primeiro cabeçalho editável que este quadro desenha.
         let anchor = options.group_colors && editable.is_some() && self.tour.tip_pending("group-tag") && frame.take_tag_anchor();
-        let look = options.group_colors.then(|| (group_look, anchor));
+        let colored = options.group_colors;
         // Recolhido, uma bolinha por membro com o estado dele.
         let summary = (!open && options.collapsed_summary).then(|| member_states(members));
         let summary_text = summary.as_ref().map(|states| {
@@ -1007,7 +1007,7 @@ impl Hangar {
         // Sem membro o cabeçalho não é alvo de soltar: um `Target` de nome vazio não é sessão nenhuma.
         let spot = members.first().map(|rep| DropSpot::Pair { gid: gid.to_owned(), rep: Target::new(rep.server, &rep.session.name) });
         let turn = crate::motion::turn(SharedString::from(format!("{id}-turn")), open, crate::motion::FADE_QUICK, window, cx);
-        let (tint, code_color) = look.as_ref().map_or((theme::accent(), theme::accent_text()), |(l, _)| (l.hsla(), l.hsla()));
+        let (tint, code_color) = if colored { (tag_color, tag_color) } else { (theme::accent(), theme::accent_text()) };
         // O ⋯ e o clique direito abrem o mesmo editor.
         let open_editor = editable.clone().map(|target| {
             let weak = cx.entity().downgrade();
@@ -1019,22 +1019,20 @@ impl Hangar {
         // O ⋯ toma o lugar da contagem com o ponteiro ou o foco no cabeçalho; com a dica apontando para ele, fica à vista.
         let hover_group = SharedString::from(format!("{id}-hover"));
         let shown_menu = anchor || (window.last_input_was_keyboard() && focus.contains_focused(window, cx));
-        let edit = look.as_ref().zip(open_editor.clone()).map(|((_, anchor), open)| {
+        let edit = open_editor.clone().filter(|_| colored).map(|open| {
             let more = Button::new(SharedString::from(format!("{id}-tag"))).ghost().xsmall()
                 .icon(chrome::small_icon(IconName::Ellipsis, 13., theme::muted())).h(px(18.)).px(px(4.)).rounded(px(5.))
                 .accessibility_label(tr_shared("group_tag_menu", &[])).tooltip(tr_shared("group_tag_menu", &[]))
                 .on_click(move |_, window, cx| open(window, cx));
             let more = div().absolute().right(px(4.)).bottom(px(5.)).rounded(px(5.)).when(!shown_menu, |el| el.opacity(0.).group_hover(hover_group.clone(), |s| s.opacity(1.))).child(more);
-            if *anchor { popup::anchor(more, crate::tour::anchors::GROUP_TAG).into_any_element() }
+            if anchor { popup::anchor(more, crate::tour::anchors::GROUP_TAG).into_any_element() }
             else { more.into_any_element() }
         });
         let weak = cx.entity().downgrade();
-        let header = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{spoken} · {}", members.len()))
-            .group(hover_group.clone())
-            .relative().flex_shrink_0().px(px(7.)).pt(px(11.)).pb(px(4.)).rounded(px(8.)).border_1().border_color(transparent_black())
-            .flex().items_center().gap(px(9.)).text_size(px(13.)).line_height(px(20.)).text_color(theme::muted()).cursor_pointer().hover(|el| el.text_color(theme::text())).focus_visible(|el| el.border_color(theme::accent_focus()))
+        let trigger = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{spoken} · {}", members.len()));
+        let header = super::sidebar::group_header_frame(trigger, turn)
+            .group(hover_group.clone()).relative().cursor_pointer().hover(|el| el.text_color(theme::text())).focus_visible(|el| el.border_color(theme::accent_focus()))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .child(chrome::fold_triangle(turn))
             .child(div().flex_1().min_w_0().flex().items_center().gap(px(7.))
                 .child(div().flex_shrink_0().max_w_full().truncate().font_weight(FontWeight::MEDIUM).text_color(code_color).child(code.to_owned()))
                 .when(!rest.is_empty(), |el| el.child(div().min_w_0().truncate().child(rest.to_owned())))
@@ -1051,8 +1049,8 @@ impl Hangar {
             .children(edit)
             // A linha do grupo começa embaixo da seta e emenda com a da primeira linha (`group_edge`), só na barra lateral.
             .when(open && frame.view.is_list(), |el| match frame.view_layout().group_lines {
-                GroupLines::Tree => el.child(div().absolute().left(px(TREE_X - 1.)).top(px(29.)).bottom(px(-2.)).w(px(TREE_LINE)).bg(tree_color(look.as_ref().map(|_| tint)))),
-                GroupLines::Strip if look.is_some() => el.child(div().absolute().left(px(8.)).top(px(29.)).bottom(px(-3.)).w(px(2.)).bg(tint)),
+                GroupLines::Tree => el.child(div().absolute().left(px(TREE_X - 1.)).top(px(29.)).bottom(px(-2.)).w(px(TREE_LINE)).bg(tree_color(colored.then_some(tint)))),
+                GroupLines::Strip if colored => el.child(div().absolute().left(px(8.)).top(px(29.)).bottom(px(-3.)).w(px(2.)).bg(tint)),
                 _ => el,
             })
             .when_some(open_editor, |el, open| el.on_mouse_down(MouseButton::Right, move |_, window, cx| open(window, cx)))

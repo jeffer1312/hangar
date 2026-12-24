@@ -1007,10 +1007,11 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 
 | Chave | O que faz | Barra lateral | Abas | Conversas | Expo |
 |---|---|---|---|---|---|
+| `waiting_group_on_top` | quem aguarda resposta sobe para "Esperando você" com o grupo inteiro; só na ordem automática | sim | — | sim | sim |
 | `group_colors` | cor do grupo (automática pelo `gid` ou a da etiqueta) no ícone, no código e nas linhas do grupo | sim | sim | sim | sim |
 | `machine_remote_only` | etiqueta da máquina na linha só quando a sessão roda em outra máquina | sim | — (já é assim) | sim | sim |
 | `group_rows_trim` | dentro do bloco: nome sem o código do grupo, branch igual ao código, conta padrão e o selo do próprio grupo saem | sim | sim | sim | sim |
-| `row_ask_fill` | fundo de quem aguarda resposta, na cor de `theme::ask_highlight()` | sim | sim | sim | sim |
+| `row_ask_fill` | fundo de quem aguarda resposta: na linha da lista, o azul-petróleo da pergunta (`theme::waiting()`); nas abas, no trilho e na bandeja, `theme::ask_highlight()` | sim | sim | sim | sim |
 | `collapsed_summary` | grupo recolhido mostra uma bolinha por membro, com o estado | sim | — | sim | sim |
 | `filter_chips` | chips de etiqueta de grupo e de máquina embaixo da busca | sim | — | sim | sim |
 | `row_compact` | uma linha por sessão, e a pergunta de quem espera; detalhes só na selecionada | sim | — | sim | sim |

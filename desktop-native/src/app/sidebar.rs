@@ -533,7 +533,7 @@ fn filter_matches(s: &SessionInfo, q: &str, by_project: bool) -> bool {
 
 /// "Quem espera sobe para o topo" ligada na vista de agora.
 pub(super) fn waiting_on_top() -> bool {
-    super::grouping::list_options(appearance::get().navigation, &crate::row_layout::get()).1.waiting_group_on_top
+    super::grouping::list_options(appearance::get().navigation, &crate::row_layout::shared()).1.waiting_group_on_top
 }
 
 pub(super) fn layout<'a>(sessions: &'a [SessionInfo], query: &str, by_project: bool, hidden: &HashSet<String>, rank: Option<&HashMap<String, usize>>, waiting_on_top: bool) -> Layout<'a> {
@@ -2160,12 +2160,17 @@ pub(crate) fn menu_item_height() -> Pixels { px(28.25) }
 
 pub(crate) fn menu_label(label: String) -> Div { popup::title(label, Some("esc")).w_full() }
 
-/// O cabeçalho de grupo da barra sem foco nem clique: ▾, rótulo, contagem e quantos aguardam. A tela o veste num
-/// `AccordionTrigger`; a miniatura da novidade, num `div`.
-pub(crate) fn group_header_look<E: Styled + ParentElement + IntoElement>(el: E, label: String, turn: f32, count: usize, awaiting: usize) -> E {
+/// A moldura e a seta que os cabeçalhos de grupo dividem.
+pub(super) fn group_header_frame<E: Styled + ParentElement>(el: E, turn: f32) -> E {
     el.flex_shrink_0().px(px(7.)).pt(px(11.)).pb(px(4.)).rounded(px(8.)).border_1().border_color(transparent_black())
         .flex().items_center().gap(px(9.)).text_size(px(13.)).line_height(px(20.)).text_color(theme::muted())
         .child(chrome::fold_triangle(turn))
+}
+
+/// O cabeçalho de grupo da barra sem foco nem clique: ▾, rótulo, contagem e quantos aguardam. A tela o veste num
+/// `AccordionTrigger`; a miniatura da novidade, num `div`.
+pub(crate) fn group_header_look<E: Styled + ParentElement + IntoElement>(el: E, label: String, turn: f32, count: usize, awaiting: usize) -> E {
+    group_header_frame(el, turn)
         .child(div().min_w_0().truncate().child(label))
         .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(count.to_string()))
         .when(awaiting > 0, |el| el.child(div().ml_auto().flex_shrink_0().text_size(px(12.)).text_color(theme::warning())

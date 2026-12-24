@@ -10459,10 +10459,9 @@ impl Hangar {
         let (surface, selection, hover_fill, _) = theme::conversation_sidebar();
         let (surface, selection, hover_fill) = if conversations { (surface, selection, hover_fill) } else { (theme::chrome(), theme::selected_row(), theme::hover()) };
         // O logo já identifica o agente; o nome do motor ainda distingue a configuração usada.
-        let engine_label = session.engine.as_deref().filter(|e| !e.is_empty() && session.provider == "claude" && !session.orq())
-            .map(|e| format!("⚙ {e}"));
-        let agent_label = (!session.orq()).then(|| match &engine_label {
-            Some(engine) => format!("{} · {engine}", agent_name(&session.provider)),
+        let engine = session.engine.clone().filter(|e| !e.is_empty() && session.provider == "claude" && !session.orq());
+        let agent_label = (!session.orq()).then(|| match &engine {
+            Some(engine) => format!("{} · ⚙ {engine}", agent_name(&session.provider)),
             None => agent_name(&session.provider).to_owned(),
         });
         let target = sidebar::Target::new(&remote.clone().unwrap_or_else(|| self.active_key()), &session.name);
@@ -10600,7 +10599,7 @@ impl Hangar {
             self.work_review_chip_button(&target, false, cx).map(|chip| chip.p_0().bg(transparent_black()).text_size(px(12.)))));
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().child(row_pieces::questions_text(questions))));
         parts.put(ItemKind::Orphan, orphan.map(|text| div().min_w_0().truncate().child(text)));
-        parts.put(ItemKind::Engine, engine_label.as_ref().and(session.engine.clone()).map(|engine| div().flex_shrink_0().child(engine)));
+        parts.put(ItemKind::Engine, engine.map(|engine| div().flex_shrink_0().child(engine)));
         // Zero não desenha: a ausência da seta é "em dia".
         parts.put(ItemKind::Sync, (ahead.is_some() || behind.is_some()).then(|| div().id(SharedString::from(format!("row-sync-{row_key}")))
             .flex_shrink_0().flex().gap(px(4.))
@@ -10683,7 +10682,7 @@ impl Hangar {
         let spoken = self.session_number_label(&target, spoken.join(" · "));
         session_row_frame(SharedString::from(row_id), selected).items_start()
             .when(selected, |el| el.bg(selection))
-            .when(row_pieces::ask_fill(options.row_ask_fill, &session, selected).is_some(), |el| el.bg(theme::waiting().opacity(0.12)))
+            .when_some(row_pieces::row_ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
             .when_some(focus.as_ref(), |el, focus| el.track_focus(focus))
             .when(focus.as_ref().is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
             .when(!selected, |el| el.hover(|el| el.bg(hover_fill)))

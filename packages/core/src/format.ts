@@ -180,11 +180,11 @@ export function pedeMarcacao(options?: string[] | null): boolean {
 }
 
 // Ordenação compartilhada das LISTAS de sessões (Sidebar + SessionList): quem aguarda resposta
-// primeiro (realce de atenção; `waitingFirst` falso tira), depois alfabético. Estável: rows só trocam de posição quando o
+// primeiro (realce de atenção), depois alfabético. Estável: rows só trocam de posição quando o
 // ESTADO muda, não a cada last_activity. O Board NÃO usa isto (colunas já separam por estado;
 // lá é por atividade recente).
-export function sortSessions<T extends { name: string; state: State; awaiting_reply?: boolean | null }>(list: T[], waitingFirst = true): T[] {
-  const waiting = (s: T) => Number(waitingFirst && shownState(s) === 'awaiting_input');
+export function sortSessions<T extends { name: string; state: State; awaiting_reply?: boolean | null }>(list: T[]): T[] {
+  const waiting = (s: T) => Number(shownState(s) === 'awaiting_input');
   return [...list].sort(
     (a, b) =>
       waiting(b) - waiting(a) ||

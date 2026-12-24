@@ -78,9 +78,9 @@ fn choice(id: String, label: String, spoken: String, on: bool, cx: &App) -> Butt
 
 /// Botão preenchido do editor ("Organizar arrastando", "+ Linha").
 fn filled_button(id: &'static str, label: String, cx: &App) -> Button {
-    Button::new(id).accessibility_label(label.clone())
+    footer_button(Button::new(id)
         .custom(ButtonCustomVariant::new(cx).color(fill_of(0.08)).foreground(theme::text()).hover(fill_of(0.12)).active(fill_of(0.16)))
-        .h(px(32.)).px(px(12.)).rounded(px(9.)).bg(fill_of(0.08)).child(div().text_size(px(14.)).child(label))
+        .bg(fill_of(0.08)), label)
 }
 
 /// Botão do rodapé, na altura do "Organizar arrastando".
@@ -196,7 +196,7 @@ impl Hangar {
     fn row_section(&self, key: &'static str, count: Option<(usize, usize)>, content: impl FnOnce(&Self, &mut Context<Self>) -> Div, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let open = self.settings_ui.row_open.contains(key);
         let title = tr(&format!("row_layout_group_{key}"));
-        let count = count.map(|(n, total)| tr("row_layout_count").replace("{n}", &n.to_string()).replace("{total}", &total.to_string()));
+        let count = count.map(|(n, total)| row_pieces::count_of(n as u32, total as u32));
         let id = SharedString::from(format!("row-section-{key}"));
         let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let spoken = match &count { Some(count) => format!("{title} · {count}"), None => title.clone() };
@@ -285,13 +285,19 @@ impl Hangar {
                 RowItem::Machine(look) => row_pieces::label(SharedString::from("row-preview-machine-look"), IconName::House, text, look, 12., theme::accent()),
                 RowItem::Folder(look) => row_pieces::label(SharedString::from("row-preview-folder-look"), IconName::Folder, text, look, 12., theme::faint()),
                 RowItem::Branch(look) => row_pieces::label(SharedString::from("row-preview-branch-look"), IconName::GitBranch, text, look, 12., theme::faint()),
-                RowItem::Questions if !view.is_list() => part(theme::warning()),
                 RowItem::Orphan if !view.is_list() => badge(text, theme::muted()).into_any_element(),
                 RowItem::Account(look) if !view.is_list() => account_part("row-preview-account-look".into(), text, theme::accent(), look),
                 RowItem::Account(look) => row_account("row-preview-account-look".into(), text, theme::accent(), look),
                 RowItem::Diff => div().flex().gap(px(4.)).child(div().text_color(theme::success()).child("+34")).child(div().text_color(theme::removed()).child("−9")).into_any_element(),
                 RowItem::Orphan => div().min_w_0().truncate().child(text).into_any_element(),
-                _ if !view.is_list() => part(theme::muted()),
+                _ if !view.is_list() => part(match kind {
+                    ItemKind::Questions | ItemKind::Dirty => theme::warning(),
+                    ItemKind::Waiting => theme::waiting(),
+                    ItemKind::Limit => theme::limited(),
+                    ItemKind::Loop | ItemKind::Ports | ItemKind::Sync | ItemKind::Engine => theme::accent(),
+                    ItemKind::Time | ItemKind::WorkingTime | ItemKind::ContextPercent => theme::faint(),
+                    _ => theme::muted(),
+                }),
                 _ => div().flex_shrink_0().child(text).into_any_element(),
             };
             parts.put(kind, Some(div().id(id).min_w_0().cursor_pointer().rounded(px(4.)).hover(|el| el.bg(theme::hover()))

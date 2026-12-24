@@ -267,8 +267,15 @@ pub(super) fn tag_pill(label: String, color: Hsla, max_w: f32) -> Div {
 
 /// Fundo de quem aguarda resposta com "Destacar quem aguarda resposta"; a aberta fica com o fundo de selecionada.
 pub(super) fn ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Option<Hsla> {
-    (on && !selected && session.shown_state() == "awaiting_input").then(|| theme::ask_highlight().opacity(0.14))
+    asks(on, session, selected).then(|| theme::ask_highlight().opacity(0.14))
 }
+
+/// O mesmo na linha da lista, na cor da pergunta que ela mostra.
+pub(super) fn row_ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Option<Hsla> {
+    asks(on, session, selected).then(|| theme::waiting().opacity(0.12))
+}
+
+fn asks(on: bool, session: &SessionInfo, selected: bool) -> bool { on && !selected && session.shown_state() == "awaiting_input" }
 
 pub(super) fn small(text: String, color: Hsla) -> Div { div().flex_shrink_0().text_size(px(10.5)).text_color(color).child(text) }
 
@@ -323,7 +330,7 @@ impl Hangar {
         // Na aba as peças têm tamanho e cor próprios; na lista seguem os da linha.
         let tab = view.slots.iter().any(|(slot, _)| *slot == Slot::Main);
         let part = |text: String, color: Hsla| if tab { small(text, color) } else { div().flex_shrink_0().child(text) };
-        let (ago_size, ago_width) = if tab { (10.5, AGO_WIDTH) } else { (12.5, AGO_WIDTH + 12.) };
+        let (size, width, height, weight) = if tab { (10.5, AGO_WIDTH, 14., FontWeight::MEDIUM) } else { (12.5, AGO_WIDTH + 12., 18., FontWeight::NORMAL) };
         let status = (shown(ItemKind::Model) || shown(ItemKind::Cost)).then(|| crate::status::parse(session.status_line.as_deref(), Some(session))).flatten();
         let model = status.as_ref().and_then(|s| s.model.clone()).or_else(|| session.model.clone());
         parts.put(ItemKind::Model, model.map(|m| {
@@ -343,8 +350,8 @@ impl Hangar {
         let since = timed.then(|| self.state_since(target, if working { "working" } else { "waiting" }));
         // O tempo é pintado fora da área guardada: a caixa reserva a largura dele.
         let elapsed = |id: String, at, prefix: &str, color: Hsla| div().flex_shrink_0().flex().items_center().gap(px(3.)).child(part(tr(prefix), color))
-            .child(div().w(px(ago_width)).h(px(if tab { 14. } else { 18. })).flex_shrink_0()
-                .child(self.ago_slot(panes::Area::Nav, id, at, None, chrome::ElapsedLook::Ago { size: ago_size, color, weight: if tab { FontWeight::MEDIUM } else { FontWeight::NORMAL } })));
+            .child(div().w(px(width)).h(px(height)).flex_shrink_0()
+                .child(self.ago_slot(panes::Area::Nav, id, at, None, chrome::ElapsedLook::Ago { size, color, weight })));
         parts.put(ItemKind::WorkingTime, since.filter(|_| working).map(|at| elapsed(format!("row-working-{key}"), at, "row_layout_working_since", theme::faint())));
         parts.put(ItemKind::Waiting, since.filter(|_| waiting && !working)
             .map(|at| elapsed(format!("row-waiting-{key}"), at, "row_layout_waiting_since", if tab { theme::waiting() } else { theme::faint() })));
