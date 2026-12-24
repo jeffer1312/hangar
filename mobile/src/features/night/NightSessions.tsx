@@ -8,14 +8,17 @@ import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useNow } from '../../ui/useNow';
 import { superficie } from '../../theme/superficie';
+import { useServerIdents } from '../../stores/serverIdents';
+import { useSessions } from '../../stores/sessions';
 import { useSettingsColors } from '../config/colors';
+import { listedNow } from '../sessions/useListedRows';
 import { NightFailures, NightLink, NightTop, useServerLabel } from './NightParts';
-import { nightLeftOut, nightRows, type NightRow } from './model';
+import { nightLeftOut, nightListed, nightPlaces, nightRows, type NightRow } from './model';
 import { editNightSession, refreshNight, useNight } from './store';
 
 type Section = { serverId: string; label: string; error: string | null; data: NightRow[] };
 
-/** Quem entra no modo noite e quem pode mesclar, por máquina. Com o modo ligado, cada toque vale na hora. */
+/** Quem entra no modo noite e quem pode mesclar, por máquina, das mais recentes. Com o modo ligado, cada toque vale na hora. */
 export function NightSessions({ onBack }: { onBack: () => void }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
@@ -25,6 +28,9 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
   const failures = useNight((s) => s.failures);
   const labelOf = useServerLabel();
   const nowMs = useNow(true, 15_000);
+  const idents = useServerIdents();
+  // Lidos uma vez: a linha que trocasse de lugar sob o dedo liberaria o merge da sessão errada.
+  const [places] = useState(() => nightPlaces(useSessions.getState().rows, listedNow(idents)));
   const [query, setQuery] = useState('');
   const wanted = fold(query.trim());
   const sections = useMemo(() => machines.flatMap((machine): Section[] => {
@@ -32,23 +38,24 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
     // Fora do ar, desatualizada e fora da noite em curso estão em Máquinas; aqui só a que respondeu com erro diz por que não tem sessões.
     if (machine.status === 'failed') return wanted ? [] : [{ serverId: machine.serverId, label, error: machine.error, data: [] }];
     if (nightLeftOut(machine, machines, nowMs)) return [];
-    const data = nightRows(machine, edits).filter((row) => fold(row.name).includes(wanted));
+    const data = nightListed(machine.serverId, nightRows(machine, edits).filter((row) => fold(row.name).includes(wanted)), places);
     return data.length ? [{ serverId: machine.serverId, label, error: null, data }] : [];
-  }), [machines, edits, labelOf, wanted, nowMs]);
+  }), [machines, edits, places, labelOf, wanted, nowMs]);
   const reading = machines.some((machine) => machine.status === 'reading');
   const surface = superficie(theme, 0.8);
 
   return (
     <>
-      <NightTop title={m.night_sessions()} back onLeft={onBack} />
-      <View style={[styles.search, { backgroundColor: surface, borderColor: c.border }]}>
-        <Icon name="Search" size={16} color={c.faint} />
-        <TextInput style={[styles.input, { color: c.text }]} value={query} onChangeText={setQuery} placeholder={m.night_pick_search()} placeholderTextColor={c.faint}
-          accessibilityLabel={m.night_pick_search()} autoCapitalize="none" autoCorrect={false} returnKeyType="search" />
-        {query ? <Pressable onPress={() => setQuery('')} style={styles.clear} accessibilityRole="button" accessibilityLabel={m.lista_filtro_limpar()}>
-          <Icon name="X" size={16} color={c.muted} />
-        </Pressable> : null}
-      </View>
+      <NightTop title={m.night_sessions()} back onLeft={onBack}>
+        <View style={[styles.search, { backgroundColor: surface, borderColor: c.border }]}>
+          <Icon name="Search" size={16} color={c.faint} />
+          <TextInput style={[styles.input, { color: c.text }]} value={query} onChangeText={setQuery} placeholder={m.night_pick_search()} placeholderTextColor={c.faint}
+            accessibilityLabel={m.night_pick_search()} autoCapitalize="none" autoCorrect={false} returnKeyType="search" />
+          {query ? <Pressable onPress={() => setQuery('')} style={styles.clear} accessibilityRole="button" accessibilityLabel={m.lista_filtro_limpar()}>
+            <Icon name="X" size={16} color={c.muted} />
+          </Pressable> : null}
+        </View>
+      </NightTop>
       <SectionList
         sections={sections}
         keyExtractor={(row, index) => `${row.name}:${index}`}

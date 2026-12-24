@@ -55,6 +55,8 @@ impl Hangar {
         match panel {
             Panel::Main => self.night_dial_focus(cx).focus(window, cx),
             Panel::Sessions => {
+                self.night.places = self.night.machines.iter().flat_map(|machine| self.sessions_of(&machine.key).iter().chain(self.linked.of(&machine.key))
+                    .map(move |s| (Target::new(&machine.key, &s.name), (!s.hidden_from_list && !s.is_subagent()).then(|| s.last_activity.unwrap_or(0.))))).collect();
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("night_pick_search", &[])).clean_on_escape());
                 self.night._search_events = Some(cx.subscribe(&input, |_, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify() }));
                 input.update(cx, |input, cx| input.focus(window, cx));
@@ -254,7 +256,7 @@ impl Hangar {
         let query = night.search.as_ref().map(|input| fold(input.read(cx).value().trim())).unwrap_or_default();
         let mut groups: Vec<AnyElement> = Vec::new();
         for machine in night.machines.iter().filter(|machine| night.joins(machine)) {
-            let rows: Vec<AnyElement> = machine.sessions().iter().filter(|s| found(&s.name, &query)).map(|session| {
+            let rows: Vec<AnyElement> = night.listed(machine).into_iter().filter(|s| found(&s.name, &query)).map(|session| {
                 let target = Target::new(&machine.key, &session.name);
                 let (included, can) = (!night.excluded.contains(&target), night.can_merge.contains(&target));
                 let (pick, merge, id) = (target.clone(), target.clone(), target.id());

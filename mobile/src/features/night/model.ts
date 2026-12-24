@@ -1,6 +1,7 @@
 // Contas do modo noite no celular, sem tela nem rede: o que cada máquina diz, o que a pessoa marcou e o que vai no pedido.
-import { intlLocale, type NightJoined, type NightSession, type NightStart, type NightView } from '@hangar/core';
+import { intlLocale, type AggSession, type NightJoined, type NightSession, type NightStart, type NightView } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { isHiddenRow } from '../sessions/sessionSections';
 
 /** `reading` = ainda sem resposta; `old` = servidor sem a rota. Fora do ar ou com erro, a última leitura fica guardada. */
 export type NightMachineStatus = 'reading' | 'ok' | 'offline' | 'old' | 'failed';
@@ -71,6 +72,21 @@ const rowOf = (serverId: string, session: NightSession, edits: NightEdits): Nigh
 };
 export const nightRows = (machine: NightMachine, edits: NightEdits): NightRow[] =>
   machine.status === 'ok' ? (machine.view?.sessions ?? []).map((session) => rowOf(machine.serverId, session, edits)) : [];
+
+/** A última atividade de cada sessão de `rows`; `null` = a lista (`listed`) não a mostra ou a tem em Ocultas. */
+export type NightPlaces = ReadonlyMap<string, number | null>;
+export function nightPlaces(rows: readonly AggSession[], listed: readonly AggSession[]): NightPlaces {
+  const places = new Map<string, number | null>(rows.map((row) => [nightRowKey(row.serverId, row.name), null]));
+  for (const row of listed) if (!isHiddenRow(row)) places.set(nightRowKey(row.serverId, row.name), row.last_activity ?? 0);
+  return places;
+}
+
+/** As mais recentes primeiro, sem as ocultas; a oculta que já tem ajuste fica no fim, para o merge liberado não sumir de vista. */
+export function nightListed(serverId: string, rows: readonly NightRow[], places: NightPlaces): NightRow[] {
+  const placeOf = (row: NightRow) => places.get(nightRowKey(serverId, row.name));
+  return rows.filter((row) => placeOf(row) !== null || row.canMerge || !row.included)
+    .sort((a, b) => (placeOf(b) ?? -1) - (placeOf(a) ?? -1));
+}
 
 /** O pedido de cada máquina que responde, as já ligadas na frente; quem liga primeiro leva o aviso do fim. */
 export function nightStarts(machines: readonly NightMachine[], edits: NightEdits, id: string, endsAt: number): { serverId: string; start: NightStart }[] {

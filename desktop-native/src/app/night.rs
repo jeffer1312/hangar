@@ -101,6 +101,9 @@ pub(super) struct Night {
     dial: Rc<Cell<Option<Bounds<Pixels>>>>,
     focus: Option<FocusHandle>,
     search: Option<Entity<InputState>>,
+    /// A última atividade de cada sessão, `None` na oculta. Lida ao abrir a lista: a linha que trocasse de lugar sob o
+    /// ponteiro liberaria o merge da sessão errada.
+    places: HashMap<Target, Option<f64>>,
     _search_events: Option<Subscription>,
 
     busy: bool,
@@ -198,6 +201,19 @@ impl Night {
     fn excludes(&self, server: &str, name: &str) -> bool { self.excluded.contains(&Target::new(server, name)) }
 
     fn merges(&self, server: &str, name: &str) -> bool { self.can_merge.contains(&Target::new(server, name)) && !self.excludes(server, name) }
+
+    /// As sessões da lista, das mais recentes, sem as ocultas; a oculta que já tem ajuste fica no fim, para o merge
+    /// liberado não sumir de vista.
+    fn listed<'a>(&self, machine: &'a Machine) -> Vec<&'a NightSession> {
+        let mut rows: Vec<(f64, &NightSession)> = machine.sessions().iter().filter_map(|session| {
+            let target = Target::new(&machine.key, &session.name);
+            let place = self.places.get(&target);
+            let shown = !matches!(place, Some(None)) || self.excluded.contains(&target) || self.can_merge.contains(&target);
+            shown.then(|| (place.copied().flatten().unwrap_or(-1.), session))
+        }).collect();
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        rows.into_iter().map(|(_, session)| session).collect()
+    }
 
     /// Sessões das máquinas da noite: quantas há, quantas ficam fora e quantas podem mesclar.
     fn counts(&self) -> (usize, usize, usize) {
@@ -542,6 +558,17 @@ mod tests {
         assert_eq!(night.counts(), (4, 1, 1));
         night.left_out.insert("b".into());
         assert_eq!(night.counts(), (2, 1, 0));
+    }
+
+    #[test]
+    fn the_list_shows_the_recent_ones_first_and_skips_the_hidden_without_a_choice() {
+        let names = ["old", "hidden", "merge", "new", "unknown"];
+        let view = NightView { sessions: names.map(|name| session(name, true, false)).to_vec(), ..Default::default() };
+        let mut night = Night { machines: vec![machine("a", view)], ..Default::default() };
+        night.places = [("old", Some(10.)), ("hidden", None), ("merge", None), ("new", Some(30.))].map(|(name, at)| (Target::new("a", name), at)).into();
+        night.can_merge.insert(Target::new("a", "merge"));
+        let listed: Vec<&str> = night.listed(&night.machines[0]).iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(listed, ["new", "old", "merge", "unknown"]);
     }
 
     #[test]

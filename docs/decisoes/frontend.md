@@ -200,6 +200,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+    Se a rolagem é filha direta da folha, o cabeçalho é um único `View collapsable={false}` logo antes dela; senão, no
+    iPhone, ela cobre o cabeçalho e fica com o toque dele.
   - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
     (`SettingsHeaderAction`); o corpo não repete o título. Raiz e grupos levam o servidor embaixo do título (`SettingsHeaderTitle`).
   - Conteúdo que abre e fecha usa altura natural e anima só a opacidade: altura medida pode ficar em zero.
@@ -554,6 +556,12 @@ que não pode voltar; abaixo, o porquê de cada uma.
   e fechamento com e sem histórico. Eles não executam UIKit: não houve reprodução nem
   conferência desta correção no iPhone ou emulador, e a ligação entre essa limitação nativa e o
   travamento relatado permanece uma hipótese. As outras folhas não foram alteradas.
+- **O mesmo defeito na folha do modo noite (23/12/2026).** Print do dono no iPhone: os horários por cima do título, e o
+  botão Ligar/Desligar sem toque. O `RNSScreenContentWrapper` da 4.26.2 só desconta o cabeçalho quando a rolagem é o
+  segundo filho nativo. Sem `collapsable={false}`, o cabeçalho e o `GestureHandlerRootView` (uma `View` comum no iOS)
+  se desfaziam em botão, título e botão, e a biblioteca esticava a rolagem pela folha inteira. O recuo do topo também saiu
+  da raiz para o cabeçalho, que é a altura descontada. A busca de sessões entra no mesmo cabeçalho pelo mesmo motivo.
+  O teste confere só a hierarquia; a correção não foi conferida num iPhone.
 - **Escala de texto.** Eram ~230 `fontSize` numéricos, três deles abaixo de 11 pt. Todos foram para
   `theme.base.text.*` pelo mais próximo, empate para baixo (14 → 13, 16 → 15), para nenhum layout
   crescer; a trava é `mobile/src/theme/fontScaleGuard.test.ts`.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { NightSession, NightView } from '@hangar/core';
+import type { AggSession, NightSession, NightView } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { nextSkew, nightClosing, nightClosingFailed, nightDates, nightDayLabel, nightDeadline, nightLeftOut, nightMergeLabel, nightOn, nightOtherOptions, nightRowKey, nightRows, nightSessionsLabel,
+import { nextSkew, nightClosing, nightClosingFailed, nightDates, nightDayLabel, nightDeadline, nightLeftOut, nightListed, nightMergeLabel, nightOn, nightOtherOptions, nightPlaces, nightRowKey, nightRows, nightSessionsLabel,
   nightStarts, nightStops, nightTonight, reportToOpen, ringArcs, type NightMachine } from './model';
 
 const NOW = 1_800_000_000;
@@ -104,6 +104,31 @@ describe('o que vai no pedido', () => {
     expect(starts.map((item) => item.serverId)).toEqual(['c', 'a']);
     for (const { start } of starts) expect(start).toMatchObject({ id: 'n-9', ends_at: NOW + 600, notify: false });
     expect(starts[1].start).toMatchObject({ excluded: ['dois', 'tres'], can_merge: ['um'] });
+  });
+});
+
+describe('a lista de sessões', () => {
+  const listed = (name: string, last_activity: number | null, more: Partial<AggSession> = {}) =>
+    ({ serverId: 'a', name, state: 'idle', last_activity, ...more }) as AggSession;
+  const row = (name: string, more: object = {}) => ({ name, included: true, canMerge: false, ...more });
+  const names = (rows: { name: string }[]) => rows.map((item) => item.name);
+
+  it('as mais recentes vêm primeiro, sem as ocultas nem as que a lista não mostra', () => {
+    const shown = [listed('velha', 10), listed('nova', 30), listed('oculta', 40, { hidden_from_list: true })];
+    const places = nightPlaces([...shown, listed('sub', 50)], shown);
+    expect(names(nightListed('a', ['velha', 'oculta', 'sub', 'nova'].map((name) => row(name)), places))).toEqual(['nova', 'velha']);
+  });
+
+  it('a oculta com merge liberado ou fora do modo continua à vista, no fim', () => {
+    const all = [listed('nova', 30), ...['merge', 'fora', 'nada'].map((name) => listed(name, 90, { hidden_from_list: true }))];
+    const places = nightPlaces(all, all);
+    const rows = [row('merge', { canMerge: true }), row('fora', { included: false }), row('nada'), row('nova')];
+    expect(names(nightListed('a', rows, places))).toEqual(['nova', 'merge', 'fora']);
+  });
+
+  it('a sessão que a lista ainda não conhece aparece', () => {
+    const other = [listed('nova', 1, { hidden_from_list: true })];
+    expect(names(nightListed('b', [row('nova')], nightPlaces(other, other)))).toEqual(['nova']);
   });
 });
 
