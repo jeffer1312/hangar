@@ -14,14 +14,14 @@ import { ModelPicker } from '../pills/ModelPicker';
 import { ProviderReasons, unavailable, type Probe } from './ProviderChoice';
 
 /** O seletor de modelos da conversa nova: o mesmo da conversa aberta, com o padrão e as outras opções no pé. */
-export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, probe, disabled, rows, accounts, othersLoading, onPick, loading, error, modelLabel, effort, fast,
+export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, probe, disabled, rows, accounts, othersLoading, othersError, onRetryOthers, onPick, loading, error, modelLabel, effort, fast,
   engine, defaults, extras, extrasOpen, onExtras }: {
   open: boolean; onClose: () => void;
   /** No aceite de par a tela já é uma folha, e folha não abre sobre folha: ali o seletor se prende à pílula. */
   anchor?: View | null;
   provider: Provider; onProvider: (p: Provider) => void; probe: Probe | null; disabled: boolean;
   /** Os modelos do agente escolhido; os dos outros vêm de `accounts` e só entram nos favoritos e na busca. */
-  rows: PickerRow[]; accounts: readonly AgentAccount[]; othersLoading: boolean; onPick: (row: PickerRow) => void;
+  rows: PickerRow[]; accounts: readonly AgentAccount[]; othersLoading: boolean; othersError: string | null; onRetryOthers: () => void; onPick: (row: PickerRow) => void;
   loading: boolean; error: string; modelLabel: string; effort: EffortView; fast: FastView;
   engine: ReactNode; defaults: ReactNode; extras: ReactNode; extrasOpen: boolean; onExtras: (open: boolean) => void;
 }) {
@@ -52,7 +52,7 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
       : <ModelPicker tabs={[{ id: PICKER_FAVORITES }, ...CREATE_SESSION_PROVIDERS.map((id) => ({ id, disabled: unavailable(probe, id) }))]}
           tab={favorites ? PICKER_FAVORITES : provider} avoidKeyboard={anchor === undefined}
           onTab={(id) => { setFavorites(id === PICKER_FAVORITES); if (id !== PICKER_FAVORITES) onProvider(id as Provider); }}
-          rows={all} onPick={onPick} disabled={disabled} loading={loading || (favorites && othersLoading)} notice={error}
+          rows={all} onPick={onPick} disabled={disabled} loading={loading || (favorites && othersLoading)} notice={error} othersError={othersError} onRetryOthers={onRetryOthers}
           header={<>{engine}<ProviderReasons probe={probe} /></>} footer={footer} />}
   </SessionSettingsFrame></View>;
   return anchor === undefined ? <Sheet open={open} sizes={['auto']} onDismiss={dismissed} onPresentError={dismissed}>{content}</Sheet>

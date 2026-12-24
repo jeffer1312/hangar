@@ -31,7 +31,7 @@ import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
 import { semEsforco } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
 import { OpenCodeModelList } from '../pills/OpenCodeModelList';
-import { useAgentModels } from '../../stores/agentModels';
+import { ensureAgentModels, useAgentModels } from '../../stores/agentModels';
 import { useServers } from '../../stores/servers';
 import { readProject, rememberProject } from '../../stores/createPreferences';
 import { autoSessionName, NO_PROJECT_CWD, type NewConversationInput } from '../../stores/newConversation';
@@ -1321,7 +1321,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       <PanelSelect
         value={engine}
         options={[{ value: '', label: m.criar_claude_sua_conta() }, ...Object.entries(motores).map(([k, v]) => ({ value: k, label: (v as any).label ?? k, hint: (v as any).model }))]}
-        onChange={(v) => { onTouched(); choiceTouched.current = false; seededEngine.current = ''; setSeedPending(false); setEngine(v); }}
+        onChange={(v) => { onTouched(); choiceTouched.current = false; awaitedModel.current = ''; setMissingModel(''); seededEngine.current = ''; setSeedPending(false); setEngine(v); }}
       />
     </View>
   ) : null;
@@ -1617,7 +1617,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       model={{ display: chipLabel }} effort={settingsEffort} fast={settingsFast}
       panel={(anchor) => <CreateModelPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} anchor={layout === 'pair' ? anchor : undefined}
         provider={provider} onProvider={chooseProvider} probe={providerProbe} disabled={creating}
-        rows={pickerRows} accounts={(settingsOpen && otherAgents?.data?.agents) || NO_AGENTS} othersLoading={!!active && !active.invite && otherAgents?.data === undefined && !otherAgents?.error} onPick={pickModel} loading={modelsLoading} error={erroModelos || (missingModel && m.mobile_picker_model_missing({ model: missingModel }))}
+        rows={pickerRows} accounts={(settingsOpen && otherAgents?.data?.agents) || NO_AGENTS} othersLoading={!!active && !active.invite && otherAgents?.data === undefined && !otherAgents?.error} onPick={pickModel} loading={modelsLoading} othersError={otherAgents?.error ? m.criar_modelos_erro() : null} onRetryOthers={() => { if (active) void ensureAgentModels(active, true); }}
+        error={erroModelos || (missingModel && m.mobile_picker_model_missing({ model: missingModel }))}
         modelLabel={modelLabel} effort={settingsEffort} fast={settingsFast} engine={engineField}
         defaults={defaultChecksShown ? <DefaultChecks control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady} disabled={creating} /> : null}
         extras={options} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />

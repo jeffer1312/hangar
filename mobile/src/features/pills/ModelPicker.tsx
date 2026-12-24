@@ -30,12 +30,14 @@ const tabName = (id: string) => id === PICKER_FAVORITES ? m.native_picker_favori
 
 /** O seletor de modelos: agentes ao lado, busca, lista por provedor e o rodapé de quem o abre. A altura é de quem o contém.
  *  `rows` traz os modelos de todos os agentes e precisa ser estável entre os desenhos; a aba filtra. */
-export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyKey, disabled = false, loading, error, onRetry, notice, emptyText, header, pane, onRefresh, footer, avoidKeyboard = true }: {
+export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyKey, disabled = false, loading, error, onRetry, othersError, onRetryOthers, notice, emptyText, header, pane, onRefresh, footer, avoidKeyboard = true }: {
   tabs: PickerTab[]; tab: string; onTab: (id: string) => void;
   rows: PickerRow[]; onPick: (row: PickerRow) => void;
   /** `modelFavoriteKey` da linha marcada no lugar da que está em uso, e da que está sendo aplicada. */
   selectedKey?: string | null; busyKey?: string | null; disabled?: boolean;
-  loading?: boolean; error?: string | null; onRetry?: () => void; notice?: string | null; emptyText?: string;
+  loading?: boolean; error?: string | null; onRetry?: () => void;
+  /** A leitura dos outros agentes falhou: aparece nos favoritos e na busca, que juntam todos. */
+  othersError?: string | null; onRetryOthers?: () => void; notice?: string | null; emptyText?: string;
   header?: ReactNode; pane?: ReactNode; onRefresh?: () => void; footer?: ReactNode; avoidKeyboard?: boolean;
 }) {
   const { theme } = useUnistyles();
@@ -102,7 +104,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
         autoCorrect={false} autoCapitalize="none" returnKeyType="search" clearButtonMode="while-editing" style={styles.searchInput} />
     </View>
     <View style={styles.main}>
-      {searching ? null : <ScrollView style={styles.rail} contentContainerStyle={styles.railContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      {searching ? null : <ScrollView style={styles.rail} contentContainerStyle={styles.railContent} nestedScrollEnabled showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         {tabs.map(({ id, disabled: off }) => {
           const on = id === tab;
           return <View key={id} style={id === PICKER_FAVORITES ? styles.railFirst : id === PICKER_PROVIDERS ? styles.railLast : undefined}>
@@ -124,7 +126,8 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
         </View>
         <Notice text={notice} />
         {pane && !searching ? <ScrollView contentContainerStyle={styles.paneContent} nestedScrollEnabled keyboardShouldPersistTaps="handled">{pane}</ScrollView>
-          : <>{searching ? null : header}{list}</>}
+          : <>{searching ? null : header}
+            {othersError && (searching || tab === PICKER_FAVORITES) ? <Failure text={othersError} onRetry={() => onRetryOthers?.()} /> : null}{list}</>}
       </View>
     </View>
     {footer && !typing ? <ScrollView style={styles.footer} contentContainerStyle={styles.footerContent} nestedScrollEnabled keyboardShouldPersistTaps="handled">{footer}</ScrollView> : null}

@@ -16,6 +16,11 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
   const source = JSON.stringify([server?.id, server?.baseUrl, server?.token, session?.name, session?.lifecycle_id, session?.jsonl]);
   const latest = useRef(source);
   latest.current = source;
+  // Sem os dados da vida: a troca muda a conversa antes de a resposta chegar.
+  const scope = JSON.stringify([server?.id, session?.name]);
+  const latestScope = useRef<string | null>(scope);
+  latestScope.current = scope;
+  useEffect(() => () => { latestScope.current = null; }, []);
   // Outra conversa no lugar: a escolha e o erro eram da anterior.
   useEffect(() => { setPending(null); setError(null); setBusy(false); }, [source]);
 
@@ -28,6 +33,7 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
   const start = async () => {
     if (busy || !pending || !account?.credential || !server || !session?.lifecycle_id) return;
     const asked = source;
+    const askedScope = scope;
     setBusy(true); setError(null);
     try {
       const result = await transferConversation(session.name, { credential_id: account.credential, source_life: session.lifecycle_id,
@@ -36,11 +42,12 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
         : result.ok && result.conta === account.credential && result.provider === pending.agent && !!result.transfer_id;
       if (!accepted) throw new Error(m.native_invalid_response());
       toast.ok(result.ok ? m.mobile_session_account_success({ conta: account.label }) : m.handoff_waiting_agent({ agent: providerName(pending.agent as Provider) }));
-      if (latest.current !== asked) return;
+      if (latestScope.current !== askedScope) return;
       setPending(null);
       onDone();
     } catch (e) {
-      if (latest.current === asked) setError(e instanceof Error ? e.message : m.native_invalid_response());
+      const message = e instanceof Error ? e.message : m.native_invalid_response();
+      if (latestScope.current !== null && latest.current === asked) setError(message); else toast.erro(message);
     } finally {
       if (latest.current === asked) setBusy(false);
     }

@@ -75,7 +75,7 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
   );
 
   return (
-      <ScrollView contentContainerStyle={styles.inner} accessibilityLabel={m.uso_aria()}>
+      <ScrollView contentContainerStyle={styles.inner} nestedScrollEnabled accessibilityLabel={m.uso_aria()}>
         {showTitle ? <Text style={[styles.title, { color: theme.tokens.text.primary }]} accessibilityRole="header">{m.uso_titulo()}</Text> : null}
 
         {empty ? <Text style={[styles.sub, { color: theme.tokens.text.muted }]}>{m.uso_vazio()}</Text> : null}

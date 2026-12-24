@@ -70,6 +70,18 @@ it('leitura que falhou mostra a causa e tenta de novo', async () => {
   expect(onRetry).toHaveBeenCalledOnce();
 });
 
+it('falha dos outros agentes aparece nos favoritos sem esconder os que vieram', async () => {
+  useModelFavorites.setState({ ids: new Set(['codex:sol']) });
+  const onRetryOthers = vi.fn();
+  const { container, render } = await mount({ tab: 'favorites', othersError: 'others-offline', onRetryOthers });
+  expect(labels(container, 'radio')).toEqual(['Sol, Codex']);
+  expect(container.textContent).toContain('others-offline');
+  await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent === m.native_ctl_retry())!.click());
+  expect(onRetryOthers).toHaveBeenCalledOnce();
+  await render({ tab: 'opencode' });
+  expect(container.textContent).not.toContain('others-offline');
+});
+
 it.each([
   { key: 'id', items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] },
   { key: 'hint', items: [{ label: 'Modelo', hint: 'x/a' }, { label: 'Modelo', hint: 'y/b' }] },

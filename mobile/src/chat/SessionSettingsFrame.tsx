@@ -45,7 +45,7 @@ export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, lock
 }
 
 export function SessionSettingsContent({ title, children }: { title?: string; children: ReactNode }) {
-  return <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+  return <ScrollView contentContainerStyle={styles.content} nestedScrollEnabled keyboardShouldPersistTaps="handled">
     {title ? <Text style={styles.sectionTitle} accessibilityRole="header">{title}</Text> : null}
     {children}
   </ScrollView>;
