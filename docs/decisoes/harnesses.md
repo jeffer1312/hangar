@@ -1783,8 +1783,8 @@ Console. A rota `/api/experimental/usage/limits` não existe na 2.0.18: o 404 é
   chave própria (inclusive a do Go) a resposta seria de outra conta ou nula.
 - **A leitura é da sessão, não da tela de Contas:** ao ligar, no fim do turno e na troca de modelo. Em Contas ela obrigaria
   a manter o serviço do OpenCode no ar só para isso. Duas sessões paradas podem mostrar leituras de horas diferentes.
-- **No nativo o anel "Conta" mostra a janela mais cheia.** O cartão que ele abre lista contas, e o OpenCode não é uma: com a
-  de 5 h no anel, um mês esgotado não apareceria na conversa nova.
+- **No nativo o anel "Conta" mostra a janela mais cheia, e o cartão dele, todas,** num bloco OpenCode no topo. Com a de 5 h
+  no anel, um mês esgotado passaria despercebido. O OpenCode não é conta da lista: fica fora dos filtros e da contagem.
 - **Falha mantém a leitura anterior** e vai ao registro só com a causa. Troca de modelo a apaga, e janela que já virou sai da
   linha, porque a sessão parada não relê.
 - O leitor por cookie de `accounts/quotas/other.rs` continua só dos motores do `engines.json`: lê a página do site com

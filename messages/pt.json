@@ -6120,6 +6120,7 @@
   "native_usage_card_proxy_title": "Contas ChatGPT e Claude",
   "native_usage_card_move_busy": "Para levar a conversa a outra conta, espere a sessão parar.",
   "native_usage_card_session": "Sessão",
+  "native_usage_card_month": "Mês",
   "native_usage_card_order_first": "Abrir primeiro nesta conta",
   "native_usage_card_order_remove": "Tirar da ordem",
   "native_usage_card_order_auto": "Automático",

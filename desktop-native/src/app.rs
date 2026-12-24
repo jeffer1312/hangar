@@ -8696,7 +8696,7 @@ impl Hangar {
             let account = if self.has_proxy_session() {
                 self.focused_proxy_pct()
             } else {
-                // As janelas ditas pela sessão (OpenCode) valem pela mais cheia: o cartão do anel não as detalha.
+                // As janelas ditas pela sessão (OpenCode) valem pela mais cheia: o cartão do anel traz as três.
                 // Sem cota na linha, vale a leitura da mesma conta pela API.
                 session.as_ref().and_then(|s| s.usage_windows.iter().map(|w| w.pct).max_by(f64::total_cmp))
                     .or_else(|| status.as_ref().filter(|_| readable).and_then(|s| s.five_hour_pct.or(s.weekly_pct).or(s.monthly_pct)))
