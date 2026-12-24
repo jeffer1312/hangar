@@ -717,6 +717,7 @@ impl Updater {
             progress.waiting_api = waiting_api;
             progress
         });
+        self.drop_older_reads();
         self.survey.generation += 1;
         let generation = self.survey.generation;
         self.batch = Some(Batch { progress, generation, prep: None });
@@ -925,10 +926,8 @@ impl Updater {
         self.all_running = batch.progress.read(cx).busy();
         cx.notify();
         if install { self.install_app(window, cx); }
-        else if !self.all_running && self.survey.rows.iter().any(|r| r.local && matches!(r.status, Status::Updated | Status::UpdatedManual)) {
-            // No meio do lote a releitura do fim da atualização local foi pulada; esta traz o que chegou.
-            self.refresh_server(cx);
-        }
+        // A rodada pode ter atualizado esta máquina ou o servidor ativo; a releitura no meio dela foi adiada.
+        else if !self.all_running { self.refresh(cx); }
     }
 
     /// A linha do app no lote em andamento; fora dele, nada.
@@ -1448,7 +1447,7 @@ mod tests {
             local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0,
             run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None,
             suspended: false, intent_lock: None, all_servers: vec![entry("local"), entry("remote")], survey: Survey::default(), batch: None, all_running: true,
-            arrived: Default::default(), server_failures: 0 });
+            arrived: Default::default(), server_failures: 0, refresh_pending: false, unread: None });
         updater.update(cx, |this, cx| {
             let machine = Machine::from_entry(&entry("remote"), None);
             this.survey.prepare(&[machine.clone()], HashMap::from([("alias".into(), machine.key.clone())]));
@@ -1469,7 +1468,7 @@ mod tests {
             local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0,
             run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None,
             suspended: false, intent_lock: None, all_servers: vec![entry("local"), entry("remote")], survey: Survey::default(), batch: None, all_running: false,
-            arrived: Default::default(), server_failures: 0 };
+            arrived: Default::default(), server_failures: 0, refresh_pending: false, unread: None };
         assert!(!updater.plan().visible());
         assert!(!updater.idle_visible(&updater.plan()));
         updater.survey.rows.push(row("remote", false, Status::Available));

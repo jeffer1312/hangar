@@ -679,6 +679,10 @@ pub struct Updater {
     arrived: ArrivedState,
     /// Leituras do servidor desta máquina que falharam em seguida; zera na primeira que responde.
     server_failures: u32,
+    /// Releitura pedida com o atualizador ocupado: sai quando ele fica livre.
+    refresh_pending: bool,
+    /// Por que o último clique não conseguiu ler o servidor.
+    unread: Option<String>,
 }
 
 /// "O que chegou para você" do servidor desta máquina: lido quando a versão dele muda, inclusive a primeira vista.
@@ -728,7 +732,7 @@ pub fn start(runtime: Arc<Runtime>, cx: &mut App) {
     let exe_stamp = exe.as_deref().and_then(modified);
     let entity = cx.new(|_| Updater { runtime, client, exe, exe_stamp, offer: None, local: None, server: None,
         server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0, run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None, suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
-        arrived: ArrivedState::default(), server_failures: 0 });
+        arrived: ArrivedState::default(), server_failures: 0, refresh_pending: false, unread: None });
     let weak = entity.downgrade();
     cx.spawn(async move |cx| loop {
         let Ok(()) = weak.update(cx, |this, cx| {
@@ -741,6 +745,9 @@ pub fn start(runtime: Arc<Runtime>, cx: &mut App) {
         cx.background_executor().timer(EVERY).await;
     }).detach();
     cx.observe(&entity, |entity, cx| {
+        // Com o modal de todas aberto, uma leitura que falhe agora apagaria a que ele acabou de fazer; ela espera ele fechar.
+        let due = { let this = entity.read(cx); this.refresh_pending && !this.busy() && this.batch.is_none() };
+        if due { entity.update(cx, |this, cx| this.refresh(cx)); }
         if entity.read(cx).survey.pending && !entity.read(cx).busy() { entity.update(cx, |this, cx| this.refresh_machine_updates(cx)); }
     }).detach();
     cx.set_global(Handle(entity));
@@ -851,6 +858,7 @@ impl Updater {
 
     /// O canal de testes do servidor mudou pela tela: relê o estado e, com ele, a release do app.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_pending = false;
         self.refresh_server(cx);
         self.refresh_active(cx);
     }
@@ -867,10 +875,12 @@ impl Updater {
     pub fn set_servers(&mut self, local: Option<Api>, active: Option<Api>, cx: &mut Context<Self>) {
         if self.local.as_ref().map(Api::identity) != local.as_ref().map(Api::identity) {
             (self.known_channel, self.arrived, self.server_failures) = (None, ArrivedState::default(), 0);
-            (self.server, self.server_api) = (None, None);
+            (self.server, self.server_api, self.unread) = (None, None, None);
+            self.server_seq += 1;
         }
         if self.active.as_ref().map(Api::identity) != active.as_ref().map(Api::identity) {
-            (self.active_state, self.active_api) = (None, None);
+            (self.active_state, self.active_api, self.unread) = (None, None, None);
+            self.active_seq += 1;
         }
         self.local = local;
         self.active = active;
@@ -972,7 +982,8 @@ impl Updater {
                 Some(AppWait::Publishing) => tr("app_update_waiting_server")
                     .replace("{system}", match std::env::consts::OS { "windows" => "Windows", "macos" => "macOS", _ => "Linux" }),
                 Some(AppWait::Server) => tr("app_update_needs_server"),
-                Some(AppWait::Unknown) | None => tr("app_update_available"),
+                Some(AppWait::Unknown) => self.unread.clone().unwrap_or_else(|| tr("app_update_available")),
+                None => tr("app_update_available"),
             }.replace("{version}", &offer.version)),
             (_, true, _) => AppCheck::Checking,
             (None, _, Some(Ok(()))) => AppCheck::UpToDate,
@@ -1036,6 +1047,8 @@ impl Updater {
     }
 
     fn refresh_active(&mut self, cx: &mut Context<Self>) {
+        // Sem servidor local, o clique em curso lê e decide por esta mesma API.
+        if self.local.is_none() && matches!(self.run, Run::Searching) { self.refresh_pending = true; return; }
         self.active_seq += 1;
         let seq = self.active_seq;
         let Some(api) = self.active.clone() else { (self.active_state, self.active_api) = (None, None); cx.notify(); return };
@@ -1075,7 +1088,7 @@ impl Updater {
     }
 
     fn refresh_server(&mut self, cx: &mut Context<Self>) {
-        if self.busy() { return; }
+        if self.busy() { self.refresh_pending = true; return; }
         self.server_seq += 1;
         let seq = self.server_seq;
         let Some(api) = self.local.clone() else { (self.server, self.server_api) = (None, None); cx.notify(); return };
@@ -1134,22 +1147,29 @@ impl Updater {
         confirm::load_then_open(api, searched, &self.runtime, window, cx, move |this, state, notes, window, cx| {
             this.run = Run::Idle;
             // Outro servidor entrou no lugar durante a busca: o estado e os avisos não são dele.
-            if this.local.as_ref().map(Api::identity) != Some(identity) { return this.refresh(cx); }
+            if this.local.as_ref().map(Api::identity) != Some(identity) { return cx.notify(); }
             if state.is_some() { this.receive_server(state, cx); }
             cx.notify();
             this.run_local(notes, window, cx);
         });
     }
 
+    /// As leituras em curso não chegam por cima da que começa agora; o que elas trariam é relido quando esta terminar.
+    fn drop_older_reads(&mut self) {
+        self.server_seq += 1;
+        self.active_seq += 1;
+        self.refresh_pending = true;
+    }
+
     /// Relê o servidor na rede e refaz o plano: segue a atualização, ou deixa o motivo da espera na página Sobre.
     fn recheck_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let local = self.local.is_some();
         let Some(api) = self.app_server() else { return self.fail(tr("settings_offline"), cx) };
-        // Uma leitura mais velha em curso não pode chegar por cima desta.
-        if local { self.server_seq += 1; } else { self.active_seq += 1; }
+        self.drop_older_reads();
+        self.unread = None;
         self.run = Run::Searching;
         cx.notify();
-        let (identity, active_seq) = (api.identity(), self.active_seq);
+        let identity = api.identity();
         let task = self.runtime.spawn(async move {
             let state = async { if local { Some(api.server_read(&["atualizacao"], &[("procurar", "1")], 150).await) } else { None } };
             tokio::join!(state, api.server_read(&["client-api"], &[], 20))
@@ -1161,19 +1181,17 @@ impl Updater {
                 this.run = Run::Idle;
                 cx.notify();
                 // Outro servidor entrou no lugar durante a leitura: a resposta não é dele.
-                if this.local.is_some() != local || this.app_server().map(|api| api.identity()) != Some(identity) {
-                    return this.refresh(cx);
-                }
+                if this.local.is_some() != local || this.app_server().map(|api| api.identity()) != Some(identity) { return; }
                 let failure = state.as_ref().and_then(|s| s.as_ref().err()).or(running.as_ref().err()).map(|e| tr(&e.detail));
                 let running = client_api(running);
-                // Sem servidor local, uma releitura começada depois desta é a que vale.
-                if local || this.active_seq == active_seq { this.set_running_api(running); }
+                this.set_running_api(running);
                 if local { this.receive_server(state.and_then(Result::ok), cx); }
                 match this.app_wait() {
                     Some(AppWait::Unknown) => {
                         let reason = this.server.as_ref().and_then(search_error).or(failure).unwrap_or_else(|| tr("invalid_response"));
-                        this.fail(tr("update_failed").replace("{reason}", reason.trim_end_matches('.')), cx);
-                        this.refresh(cx);
+                        let text = tr("update_failed").replace("{reason}", reason.trim_end_matches('.'));
+                        window.push_notification(Notification::error(text.clone()).id::<Updater>(), cx);
+                        this.unread = Some(text);
                     }
                     Some(_) => {}
                     None => this.open_update(this.server.clone(), window, cx),
@@ -1613,7 +1631,7 @@ mod tests {
             local: Some(local.clone()), server: Some(server(serde_json::json!({"atualizacao_disponivel": true}))), server_api: Some(2),
             server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0, run: Run::Idle, checking: false, checked: None,
             checked_channel: None, known_channel: None, channel_blocked: Some(local.identity()), suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
-            arrived: ArrivedState::default(), server_failures: 0 };
+            arrived: ArrivedState::default(), server_failures: 0, refresh_pending: false, unread: None };
         assert_eq!(updater.plan(), Plan { server: ServerStep::Held(Hold::ChannelDraft), app: true });
         assert!(!Hold::ChannelDraft.stops());
         updater.channel_blocked = Some("http://other-machine:8765".into());
@@ -1637,12 +1655,17 @@ mod tests {
             offer: Some(Offer { version: "9999.0.0.0".into(), url: String::new(), sha256: String::new(), channel: "main".into(), requires_api: REQUIRED_API }),
             local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: Some(REQUIRED_API), active_seq: 0,
             run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None, suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
-            arrived: ArrivedState::default(), server_failures: 0 };
+            arrived: ArrivedState::default(), server_failures: 0, refresh_pending: false, unread: None };
         assert!(updater.plan().app);
         assert!(!updater.server_outdated());
         updater.active_api = Some(REQUIRED_API - 1);
         assert!(!updater.plan().app);
         assert!(updater.server_outdated());
+        updater.unread = Some("fixture".into());
+        updater.active_api = None;
+        assert!(matches!(updater.app_check(), AppCheck::Available(text) if text == "fixture"), "sem leitura, a linha diz por que falhou");
+        updater.active_api = Some(REQUIRED_API);
+        assert!(matches!(updater.app_check(), AppCheck::Available(text) if text != "fixture"), "o servidor voltou: a falha some");
     }
 
     #[test]
@@ -1752,7 +1775,7 @@ mod tests {
             local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0,
             run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: Some("hangar-server-parte1".into()),
             channel_blocked: None, suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
-            arrived: ArrivedState::default(), server_failures: 0 };
+            arrived: ArrivedState::default(), server_failures: 0, refresh_pending: false, unread: None };
         assert_eq!(updater.channel(), "main", "sem servidor local não há canal");
         updater.local = Some(Api::new("http://127.0.0.1:8765", "synthetic-token").unwrap());
         assert_eq!(updater.channel(), "hangar-server-parte1", "leitura que falhou mantém o último canal");
