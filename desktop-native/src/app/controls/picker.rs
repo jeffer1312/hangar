@@ -1,6 +1,7 @@
 //! Seletor de modelos no estilo do T3 Code, no lugar do menu simples de modelo: trilho com os favoritos, o agente
 //! da sessão e o Codex que pode receber a conversa; busca sempre à vista; estrela de favorito e Ctrl+1…9 por linha;
-//! "Mostrar mais" quando a lista é longa; ao lado, o raciocínio do modelo em foco; embaixo, a velocidade.
+//! "Mostrar mais" quando a lista é longa, menos no OpenCode, que mostra todos por provedor; ao lado, o raciocínio do
+//! modelo em foco; embaixo, a velocidade.
 //! Escolher um modelo do Codex numa sessão Claude pede a troca de agente (`POST /conta` com `when_idle`): com a
 //! sessão trabalhando, o servidor espera o turno acabar, e o que for enviado no meio vai ao modelo novo.
 use super::*;
@@ -87,6 +88,7 @@ fn parse_handoff_models(provider: &str, credential: &str, catalog: &Value) -> Ve
                 enabled: true,
                 provider: provider.to_owned(),
                 key: format!("{provider}:{id}"),
+                origin: None,
                 pick: Pick::Handoff { credential: credential.to_owned(), model: id, effort },
             })
         }).collect()
@@ -144,6 +146,102 @@ fn jump_label(n: usize) -> String { if cfg!(target_os = "macos") { format!("⌘{
 fn jump_key(n: usize) -> Div {
     div().flex_shrink_0().h(px(20.)).min_w(px(20.)).px(px(4.)).flex().items_center().justify_center().rounded(px(4.))
         .bg(theme::text().opacity(0.07)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(jump_label(n))
+}
+
+/// De quem é um modelo do OpenCode, que junta vários provedores num catálogo só, e se ele é de graça.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct Origin { pub(in crate::app) name: String, pub(in crate::app) free: bool }
+
+impl Origin {
+    /// Servidor antigo não manda o nome do provedor: vale o que vem antes da primeira barra do id.
+    pub(in crate::app) fn of(id: &str, name: &str, free: bool) -> Self {
+        let name = if name.is_empty() { id.split_once('/').map_or(id, |(owner, _)| owner) } else { name };
+        Self { name: name.to_owned(), free }
+    }
+}
+
+/// Um bloco por provedor, na ordem em que cada um aparece: o catálogo pode vir com dois intercalados.
+pub(in crate::app) fn by_provider<T>(rows: Vec<T>, name: impl Fn(&T) -> String) -> Vec<(String, Vec<T>)> {
+    let mut groups: Vec<(String, Vec<T>)> = Vec::new();
+    for row in rows {
+        let owner = name(&row);
+        match groups.iter_mut().find(|(title, _)| *title == owner) {
+            Some((_, list)) => list.push(row),
+            None => groups.push((owner, vec![row])),
+        }
+    }
+    groups
+}
+
+/// O título do provedor na primeira linha de cada bloco.
+fn group_titles(rows: &[Choice]) -> Vec<Option<String>> {
+    let mut last: Option<&str> = None;
+    rows.iter().map(|c| {
+        let name = c.origin.as_ref().map(|o| o.name.as_str());
+        let first = name != last;
+        last = name;
+        name.filter(|_| first).map(str::to_owned)
+    }).collect()
+}
+
+/// O que a busca do seletor acha: no OpenCode, também o provedor.
+pub(in crate::app) fn search_label(provider: &str) -> String {
+    if provider == "opencode" { tr_shared("model_picker_search", &[]) } else { tr("picker_search") }
+}
+
+/// Título de um bloco da lista de modelos.
+pub(in crate::app) fn group_title(name: String) -> Div {
+    chrome::section_label(name).flex_none().px(px(8.)).pt(px(12.)).pb(px(4.)).font_weight(FontWeight::SEMIBOLD).truncate()
+}
+
+/// O nome do modelo com o selo de grátis ao lado.
+pub(in crate::app) fn with_free(name: AnyElement, free: bool) -> AnyElement {
+    if !free { return name; }
+    div().min_w_0().flex().items_center().gap(px(8.)).child(name)
+        .child(div().flex_none().px(px(6.)).rounded(px(5.)).border_1().border_color(theme::border()).text_size(px(11.)).text_color(theme::muted())
+            .child(tr_shared("model_picker_free", &[])))
+        .into_any_element()
+}
+
+/// A ponta da linha: o provedor, onde ele não é o título do bloco, e a estrela.
+pub(in crate::app) fn row_end(owner: Option<String>, star: AnyElement) -> AnyElement {
+    div().flex_none().flex().items_center().gap(px(8.))
+        .children(owner.map(|name| div().max_w(px(170.)).truncate().text_size(px(12.5)).text_color(theme::faint()).child(name)))
+        .child(star).into_any_element()
+}
+
+/// O botão da estrela de um modelo; quem desenha a linha liga o clique.
+pub(in crate::app) fn star_button(key: &str, favorite: bool) -> Button {
+    Button::new(SharedString::from(format!("picker-fav-{key}"))).ghost().xsmall()
+        .accessibility_label(tr(if favorite { "picker_unfavorite" } else { "picker_favorite" }))
+        .child(star_icon(favorite))
+}
+
+/// A última lista marcada nesta execução. O seletor da conversa e a sessão nova marcam a mesma lista: quem abre logo
+/// depois não pode ler do disco a que ainda está sendo gravada.
+static MARKED: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+fn marked() -> std::sync::MutexGuard<'static, Option<Vec<String>>> { MARKED.lock().unwrap_or_else(|e| e.into_inner()) }
+
+/// Os favoritos de agora; `None` quando o disco não leu.
+pub(in crate::app) fn read_favorites() -> Option<Vec<String>> {
+    let last = marked().clone();
+    last.or_else(crate::appearance::favorite_models)
+}
+
+/// Marca ou desmarca `key` e grava. Favoritos que não leram ficam como estão: gravar a lista desta estrela apagaria os do disco.
+pub(in crate::app) fn toggle_star(favorites: &mut Option<Vec<String>>, key: String, runtime: &tokio::runtime::Runtime) {
+    if favorites.is_none() { *favorites = read_favorites(); }
+    let Some(list) = favorites.as_mut() else { return };
+    match list.iter().position(|f| *f == key) { Some(at) => { list.remove(at); } None => list.push(key) }
+    *marked() = Some(list.clone());
+    // Estrelas rápidas gravam uma por vez, e cada gravação leva a lista mais nova.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    runtime.spawn_blocking(|| {
+        let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let list = marked().clone();
+        if let Some(list) = list { crate::appearance::save_favorite_models(&list); }
+    });
 }
 
 /// O que um desenho do seletor monta uma vez só.
@@ -245,7 +343,7 @@ fn shortened(rows: Vec<Choice>, more: bool) -> Vec<Choice> {
     }
     if hidden > 0 {
         kept.push(Choice { label: tr("picker_show_more"), detail: String::new(), path: Vec::new(), body: json!({"more": true}),
-            current: false, enabled: true, provider: String::new(), key: String::new(), pick: Pick::More });
+            current: false, enabled: true, provider: String::new(), key: String::new(), origin: None, pick: Pick::More });
     }
     kept
 }
@@ -257,15 +355,15 @@ impl Hangar {
 
     fn favorite_list(&self) -> &[String] { self.controls.favorites.as_deref().unwrap_or_default() }
 
-    /// O seletor abriu: aba e lista curta voltam ao começo, os favoritos saem do disco na primeira vez e as contas dos
-    /// outros harnesses são lidas quando a sessão pode levar a conversa para outro agente.
+    /// O seletor abriu: aba e lista curta voltam ao começo, os favoritos são os de agora e as contas dos outros
+    /// harnesses são lidas quando a sessão pode levar a conversa para outro agente.
     pub(super) fn picker_opened(&mut self, cx: &mut Context<Self>) {
         self.controls.picker_tab = None;
         self.controls.picker_more = false;
         // Cada abertura relê as contas e os catálogos de handoff: uma falha não fica presa, e a conta de mais folga é a de agora.
         self.controls.handoffs.clear();
         // Leitura que falhou não marca carregado: a próxima abertura relê, e nenhuma estrela grava por cima.
-        if self.controls.favorites.is_none() { self.controls.favorites = crate::appearance::favorite_models(); }
+        self.controls.favorites = read_favorites();
         self.controls.providers.reset();
         if self.provider().0 == "claude" { self.load_session_engines(cx); }
         if self.handoff_source_now().is_some() { self.ensure_session_accounts(cx); }
@@ -360,7 +458,8 @@ impl Hangar {
         PickerView { own, handoff, tab, has_favorites }
     }
 
-    /// As linhas do seletor: busca em todos os agentes; senão a aba, favoritos primeiro, e o "Mostrar mais".
+    /// As linhas do seletor: busca em todos os agentes; senão a aba, favoritos primeiro, e o "Mostrar mais". No OpenCode a
+    /// aba vem inteira, em blocos por provedor.
     pub(super) fn picker_rows(&self, catalog: &Value, cx: &App) -> Vec<Choice> { self.picker_rows_of(self.picker_view(catalog), cx) }
 
     fn picker_rows_of(&self, view: PickerView, cx: &App) -> Vec<Choice> {
@@ -377,6 +476,9 @@ impl Hangar {
             let mut rows = if tab != self.provider().0 {
                 handoff.into_iter().filter(|c| c.provider == tab).collect()
             } else { own };
+            if rows.iter().any(|c| c.origin.is_some()) {
+                return by_provider(rows, |c| c.origin.as_ref().map(|o| o.name.clone()).unwrap_or_default()).into_iter().flat_map(|(_, rows)| rows).collect();
+            }
             favorites_first(&mut rows, favorites);
             shortened(rows, self.controls.picker_more)
         }
@@ -390,26 +492,13 @@ impl Hangar {
     }
 
     fn toggle_favorite(&mut self, key: String, cx: &mut Context<Self>) {
-        // Favoritos que não leram: gravar a lista desta estrela apagaria os do disco.
-        if self.controls.favorites.is_none() { self.controls.favorites = crate::appearance::favorite_models(); }
-        if self.controls.favorites.is_none() { return; }
         // A aba à vista fica: a primeira estrela não leva a pessoa para os Favoritos.
         if self.controls.picker_tab.is_none() {
             let tab = self.controls.open.as_ref().and_then(|o| o.catalog.as_ref()).and_then(|c| c.as_ref().ok())
                 .map(|catalog| self.picker_view(catalog).tab);
             self.controls.picker_tab = tab;
         }
-        let Some(list) = self.controls.favorites.as_mut() else { return };
-        match list.iter().position(|f| *f == key) { Some(at) => { list.remove(at); } None => list.push(key) }
-        let saved = list.clone();
-        // Estrelas rápidas gravam em ordem: só a lista mais nova chega ao disco.
-        static LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let version = LATEST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        self.runtime.spawn_blocking(move || {
-            let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-            if LATEST.load(std::sync::atomic::Ordering::SeqCst) == version { crate::appearance::save_favorite_models(&saved); }
-        });
+        toggle_star(&mut self.controls.favorites, key, &self.runtime);
         cx.notify();
     }
 
@@ -487,20 +576,20 @@ impl Hangar {
         divider_view(route, handoff.images_omitted).into_any_element()
     }
 
-    fn picker_row(&self, n: usize, c: Choice, lit: bool, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// `named`: a linha diz o provedor do modelo, que na aba do agente é o título do bloco.
+    fn picker_row(&self, n: usize, c: Choice, lit: bool, busy: bool, named: bool, cx: &mut Context<Self>) -> AnyElement {
         let (current, enabled, more) = (c.current, c.enabled, c.pick == Pick::More);
         let id = SharedString::from(format!("ctl-choice-{}", if more { "more" } else { c.key.as_str() }));
         // O clique leva a chave da linha desenhada: a lista pode ter mudado (favorito chegando muda a aba) até ele.
         let picked = c.key.clone();
         let favorite = !c.key.is_empty() && self.favorite_list().contains(&c.key);
-        // Como no T3: a estrela só aparece acesa ou na linha em foco.
-        let star = (!c.key.is_empty() && (favorite || lit)).then(|| {
+        let owner = c.origin.as_ref().filter(|_| named).map(|o| o.name.clone());
+        // Como no T3: a estrela só aparece acesa ou na linha em foco. Ao lado do provedor ela guarda o lugar, para o nome não andar.
+        let star = (!c.key.is_empty() && (favorite || lit || owner.is_some())).then(|| {
             let key = c.key.clone();
-            Button::new(SharedString::from(format!("picker-fav-{}", c.key))).ghost().xsmall()
-                .accessibility_label(tr(if favorite { "picker_unfavorite" } else { "picker_favorite" }))
-                .child(star_icon(favorite))
-                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.toggle_favorite(key.clone(), cx); }))
-                .into_any_element()
+            row_end(owner, div().opacity(if favorite || lit { 1. } else { 0. }).child(star_button(&c.key, favorite)
+                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.toggle_favorite(key.clone(), cx); })))
+                .into_any_element())
         });
         // Só o nome na linha, como no T3; a descrição fica na dica do nome e na busca. A dica mora no nome: a linha já
         // ouve o hover para o destaque, e o GPUI não aceita dois no mesmo elemento.
@@ -509,7 +598,8 @@ impl Hangar {
             .text_color(if more { theme::muted() } else { theme::text() }).child(c.label)
             .when(!detail.is_empty(), |el| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)));
         let provider = if more { String::new() } else { c.provider.clone() };
-        row_view(id, &provider, name.into_any_element(), current, lit, star, (!more && n < 9).then_some(n + 1))
+        let name = with_free(name.into_any_element(), c.origin.is_some_and(|o| o.free));
+        row_view(id, &provider, name, current, lit, star, (!more && n < 9).then_some(n + 1))
             .disabled(busy || !enabled)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered && enabled && this.controls.highlight != Some(n) { this.controls.highlight = Some(n); cx.notify(); }
@@ -755,6 +845,11 @@ impl Hangar {
         // Linha de troca em foco com o catálogo do Codex lido: os níveis dela aparecem mesmo com o do agente em erro.
         let handoff_levels = focus_handoff && matches!(handoff_state, Some((Some(Ok(_)), _)));
         let reasoning = (matches!(catalog, Some(Ok(_))) || handoff_tab || handoff_levels).then(|| self.picker_reasoning(own, &rows, busy, cx));
+        // O provedor é título na aba do agente; nos favoritos e na busca, vem na linha.
+        let grouped = !searching && tab != FAVORITES;
+        let titles = if grouped { group_titles(&rows) } else { Vec::new() };
+        // No OpenCode, a marca do agente só entra quando há linhas de outro junto.
+        let mixed = rows.iter().any(|c| c.provider != self.provider().0);
         // Carga ou erro do catálogo do agente: acima das linhas que chegaram, nunca no lugar delas; a lista à vista é a
         // mesma que o teclado e o clique percorrem.
         let own_state = (!handoff_tab && !matches!(catalog, Some(Ok(_)))).then(|| self.ctl_load_state(Ctl::Model, catalog, cx)).flatten();
@@ -771,14 +866,22 @@ impl Hangar {
             _ if rows.is_empty() => div().px(px(8.)).py(px(24.)).text_size(px(12.)).text_color(theme::muted()).text_center()
                 .child(tr(if searching { "ctl_no_results" } else if tab == FAVORITES { "picker_no_favorites" } else { "ctl_empty" })).into_any_element(),
             _ => div().id("ctl-list").flex_1().max_h(px(320.)).overflow_y_scroll().track_scroll(&self.controls.scroll).flex().flex_col()
-                .children(rows.into_iter().enumerate().map(|(n, c)| self.picker_row(n, c, n == pick, busy, cx)))
+                .children(rows.into_iter().enumerate().map(|(n, mut c)| {
+                    if c.origin.is_some() && !mixed { c.provider.clear(); }
+                    let row = self.picker_row(n, c, n == pick, busy, !grouped, cx);
+                    // O título mora junto da linha: a rolagem até a destacada conta um filho por modelo.
+                    match titles.get(n).cloned().flatten() {
+                        Some(title) => div().flex_none().flex().flex_col().child(group_title(title)).child(row).into_any_element(),
+                        None => row,
+                    }
+                }))
                 .into_any_element(),
         };
         // Busca do T3: sem caixa, com um traço fino na cor de destaque.
         let search = div().mx(px(4.)).mb(px(6.)).border_b_1().border_color(theme::accent())
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_ctl(-1, false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_ctl(1, false, cx)))
-            .child(Input::new(&self.ctl_search).appearance(false).h(px(40.)).text_size(px(16.)).aria_label(tr("picker_search"))
+            .child(Input::new(&self.ctl_search).appearance(false).h(px(40.)).text_size(px(16.)).aria_label(search_label(self.provider().0))
                 .prefix(chrome::small_icon(IconName::Search, 16., theme::faint())));
         let center = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).px(px(4.)).child(search).children(hint).children(accounts_problem).children(own_state).child(list);
         let (speed, context) = match catalog {
@@ -821,7 +924,38 @@ mod tests {
 
     fn row(key: &str, current: bool) -> Choice {
         Choice { label: key.into(), detail: String::new(), path: Vec::new(), body: json!({"model": key}), current, enabled: true,
-            provider: "codex".into(), key: format!("codex:{key}"), pick: Pick::Apply }
+            provider: "codex".into(), key: format!("codex:{key}"), origin: None, pick: Pick::Apply }
+    }
+
+    fn opencode_row(id: &str, label: &str, owner: &str) -> Choice {
+        Choice { label: label.into(), detail: id.into(), body: json!({"model": id}), provider: "opencode".into(), key: format!("opencode:{id}"),
+            origin: Some(Origin::of(id, owner, false)), ..row(id, false) }
+    }
+
+    #[test]
+    fn a_model_without_the_provider_name_is_owned_by_the_front_of_its_id() {
+        assert_eq!(Origin::of("openai/gpt-x", "OpenAI", true), Origin { name: "OpenAI".into(), free: true });
+        assert_eq!(Origin::of("router/meta/llama", "", false).name, "router");
+    }
+
+    #[test]
+    fn interleaved_providers_become_one_titled_block_each_in_catalog_order() {
+        let rows = vec![opencode_row("go/a", "A", "OpenCode Go"), opencode_row("kimi/b", "B", "Kimi"), opencode_row("go/c", "C", "OpenCode Go")];
+        let blocks = by_provider(rows, |c| c.origin.as_ref().map(|o| o.name.clone()).unwrap_or_default());
+        assert_eq!(blocks.iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(), ["OpenCode Go", "Kimi"]);
+        let rows: Vec<Choice> = blocks.into_iter().flat_map(|(_, rows)| rows).collect();
+        assert_eq!(rows.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["A", "C", "B"]);
+        assert_eq!(group_titles(&rows), [Some("OpenCode Go".to_owned()), None, Some("Kimi".to_owned())]);
+        assert_eq!(group_titles(&[row("m", false)]), [None], "os outros agentes seguem sem título");
+    }
+
+    #[test]
+    fn search_finds_an_opencode_model_by_provider_name() {
+        let rows = || vec![opencode_row("kimi-for-coding/k3", "K3", "Kimi For Coding"), opencode_row("opencode/pickle", "Big Pickle", "OpenCode")];
+        let labels = |q: &str| keep(rows(), q).into_iter().map(|c| c.label).collect::<Vec<_>>();
+        assert_eq!(labels("for coding"), ["K3"]);
+        assert_eq!(labels("opencode big"), ["Big Pickle"]);
+        assert_eq!(labels("pickle"), ["Big Pickle"]);
     }
 
     #[test]

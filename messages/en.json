@@ -7621,6 +7621,8 @@
   "native_ctl_fast": "Fast",
   "native_picker_show_more": "Show more",
   "native_picker_favorites": "Favorites",
+  "model_picker_search": "Search model or provider",
+  "model_picker_free": "Free",
   "native_picker_favorite": "Add to favorites",
   "native_picker_unfavorite": "Remove from favorites",
   "native_picker_no_favorites": "No favorites yet. Star models to add them.",

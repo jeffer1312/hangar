@@ -182,8 +182,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O convidado abre como o dono; o marcado para pedir aprovação abre no modo que pergunta e fica só no chat, porque a TUI
   responderia por ele. "Permitir sempre" grava a regra no projeto inteiro do OpenCode, e o cartão diz isso; ao marcado, o
   servidor recusa. O texto que vem do OpenCode (recusa, saída do serviço) vai à tela, nunca ao registro.
-  `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome
-  e variantes. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
+  `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome, variantes, o nome do provedor
+  e se o modelo é de graça (custo zero só vale no provedor `opencode`: num login por assinatura ele também vem zerado).
+  **O contexto da linha** é a soma dos tokens da última resposta com consumo sobre o `limit.context` do modelo, como na
+  tela dele, e não a rota `/api/experimental/.../context/usage`, que falta nas versões mais antigas que o Hangar aceita.
+  Leitura que falha vai ao registro, só com a causa. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
   **Provedor, chave e login são do OpenCode** (`opencode_providers.rs`): a lista e as formas de entrar vêm de
   `/api/integration`, a chave passa direto para ele e não é gravada nem devolvida, nem no texto de uma recusa. Só o app do
   dono usa essas rotas; sessão com o MCP do Hangar é recusada. `GET /api/credential` devolve o segredo e não é chamado. A
@@ -1720,6 +1723,19 @@ OpenCode rodando.
 - **O serviço ocupa cerca de 417 MB**, por isso a tela de Contas não o sobe; abrir a lista para conectar, sim.
 - **Os textos do sync de chave diziam "Kimi"**, que não recebe chave desde
   [Kimi só com os provedores dele](#kimi-só-com-os-provedores-dele-24112026); agora dizem Pi e Codex.
+
+## Contexto e lista de modelos do OpenCode (24/12/2026)
+
+O rodapé de uma sessão OpenCode dizia "Contexto sem dado" enquanto a tela do próprio OpenCode mostrava 26.482 de 1.000.000
+na mesma conversa. O Hangar lia só `/api/experimental/session/{id}/context/usage`, com 5 s de prazo, e a falha sumia sem
+registro. Lido no código dele: essa rota só existe desde o 2.5.0, e o Hangar aceita desde o 2.0.18, que já traz os tokens em
+cada resposta e `limit.context` em `/api/model`. Qual das duas causas valeu naquela máquina não foi provado; a troca
+cobre as duas. Compactação concluída zera o medidor até a resposta seguinte.
+
+- **O anel "Conta" fica sem dado** fora do OpenCode Go e do Console: `/api/experimental/usage/limits` só responde por eles.
+- **Lista de modelos por provedor, com favoritos.** Um OpenCode com dois ou três provedores passa de cem modelos, e o mesmo
+  modelo pode vir de dois. Os favoritos são de cada aparelho (`favorite-models.json` no computador, `openCodeFavorites` no
+  celular), por decisão do dono. Na busca, o grupo Favoritos sai para não repetir o modelo.
 
 ## Hooks da memória do Codex no PowerShell (23/12/2026)
 

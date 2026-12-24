@@ -559,6 +559,8 @@ pub(in crate::app) struct NewSession {
     access_open: bool,
     /// A busca dos menus de lista (máquina, modelo, conta, branch); a pasta usa a `query` da lista de pastas.
     menu_query: Entity<InputState>,
+    /// Os favoritos do seletor de modelos, relidos quando o menu do OpenCode abre.
+    favorites: Option<Vec<String>>,
     servers: Remote<Vec<ServerChoice>>,
     /// Raízes, busca e lista de pastas da máquina de destino.
     pub(in crate::app) picker: Entity<FolderPicker>,
@@ -800,7 +802,7 @@ impl NewSession {
         ];
         let prewarm = prewarm::Reserve::new(link.runtime.clone());
         let mut dialog = Self {
-            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, servers: Remote::default(),
+            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, favorites: None, servers: Remote::default(),
             picker, picked: None, enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, send_waiting: false, agy_send_ready: false,
             checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
             preset: None, new_branch: false, base: String::new(), new_branch_name,
@@ -1339,6 +1341,7 @@ impl NewSession {
             self.scheduled_touch(&["provider"]);
         }
         self.set_provider(provider, window, cx);
+        self.prepare_menu_query(window, cx);
     }
 
     fn set_provider(&mut self, provider: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2661,7 +2664,10 @@ impl NewSession {
         if leaving_account && self.leave_exhausted_account() { self.build_config_pick(window, cx); self.load_models(window, cx); }
         if open && menu == Menu::Folder { self.picker.update(cx, |picker, cx| picker.focus_search(window, cx)); }
         // No menu de branch a busca só aparece nas listas internas; quem as abre põe o foco nela.
-        else if open { self.menu_query.update(cx, |input, cx| { input.set_value("", window, cx); if !matches!(menu, Menu::Branch | Menu::Mode) { input.focus(window, cx); } }); }
+        else if open {
+            self.prepare_menu_query(window, cx);
+            self.menu_query.update(cx, |input, cx| { input.set_value("", window, cx); if !matches!(menu, Menu::Branch | Menu::Mode) { input.focus(window, cx); } });
+        }
         // O menu da máquina traz também onde o agente trabalha: abre com o mesmo começo do de branch.
         if open && (menu == Menu::Branch || menu == Menu::Machine && !self.no_project()) { (self.picking, self.base_open) = (false, false); self.git_opened(cx); }
         cx.notify();

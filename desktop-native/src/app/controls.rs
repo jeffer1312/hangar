@@ -25,10 +25,11 @@ impl Ctl {
     }
 }
 
-// `provider` e `key` (`provider:id`) só nas linhas de modelo: a estrela de favorito e o trilho do seletor usam.
+// `provider` e `key` (`provider:id`) só nas linhas de modelo: a estrela de favorito e o trilho do seletor usam. `origin` só
+// nas do OpenCode, que junta modelos de vários provedores.
 #[derive(Clone)]
 struct Choice { label: String, detail: String, path: Vec<&'static str>, body: Value, current: bool, enabled: bool,
-    provider: String, key: String, pick: picker::Pick }
+    provider: String, key: String, origin: Option<picker::Origin>, pick: picker::Pick }
 
 #[derive(Debug, PartialEq)]
 pub(super) enum PlanOutcome {
@@ -447,7 +448,7 @@ fn codex_efforts(catalog: &Value, model: &str) -> Vec<Choice> {
             let value = text(e, "value");
             (!value.is_empty()).then(|| Choice { label: value.clone(), detail: text(e, "description"), path: vec!["model"],
                 body: json!({"model": model, "effort": value}), current: on(&value), enabled: true,
-                provider: "codex".into(), key: String::new(), pick: picker::Pick::Apply })
+                provider: "codex".into(), key: String::new(), origin: None, pick: picker::Pick::Apply })
         }).collect()
 }
 
@@ -457,7 +458,8 @@ fn keep(choices: Vec<Choice>, query: &str) -> Vec<Choice> {
     choices.into_iter().filter(|c| {
         // A linha da troca guarda o id do Codex em `handoff`: a busca pelo id também a acha.
         let model = c.body.get("model").or_else(|| c.body.get("handoff")).and_then(Value::as_str).unwrap_or_default();
-        format!("{}/{} {}", c.detail, model, c.label).to_lowercase().contains(&query)
+        let origin = c.origin.as_ref().map(|o| format!("{} ", o.name)).unwrap_or_default();
+        format!("{}/{} {origin}{}", c.detail, model, c.label).to_lowercase().contains(&query)
     }).collect()
 }
 
@@ -710,7 +712,7 @@ impl Hangar {
         let (provider, _) = self.provider();
         let current = self.ctl_label(ctl).unwrap_or_default();
         let choice = |label: String, detail: String, path: Vec<&'static str>, body: Value, on: bool| Choice { label, detail, path, body, current: on, enabled: true,
-            provider: provider.to_owned(), key: String::new(), pick: picker::Pick::Apply };
+            provider: provider.to_owned(), key: String::new(), origin: None, pick: picker::Pick::Apply };
         // Linha de modelo: a chave de favorito é `provider:id`.
         let keyed = |mut c: Choice, id: &str| { c.key = format!("{provider}:{id}"); c };
         let list = |v: &Value, k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -820,9 +822,9 @@ impl Hangar {
                     let id = text(m, "id");
                     if id.is_empty() { return None; }
                     let name = Some(text(m, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
-                    // Provedores diferentes repetem nome de modelo: o provedor fica na dica e na busca.
-                    let owner = id.split_once('/').map(|(owner, _)| owner.to_owned()).unwrap_or_default();
-                    let row = choice(name, owner, vec!["opencode", "model"], json!({"model": id}), id == now);
+                    // Provedores diferentes repetem nome de modelo: o id inteiro fica na dica.
+                    let mut row = choice(name, id.clone(), vec!["opencode", "model"], json!({"model": id}), id == now);
+                    row.origin = Some(picker::Origin::of(&id, &text(m, "provider_name"), m.get("free").and_then(Value::as_bool) == Some(true)));
                     Some(keyed(row, &id))
                 }).collect()
             }
@@ -1131,10 +1133,12 @@ impl Hangar {
             });
             self.controls.focus = Some((handle, out));
         }
-        self.ctl_search.update(cx, |input, cx| input.set_value("", window, cx));
+        let models = self.controls.open.as_ref().is_some_and(|o| o.ctl == Ctl::Model);
+        let hint = if models && self.provider().0 == "opencode" { picker::search_label("opencode") } else { tr("ctl_search") };
+        self.ctl_search.update(cx, |input, cx| { input.set_placeholder(hint, window, cx); input.set_value("", window, cx); });
         if let Some((handle, _)) = &self.controls.focus { handle.clone().focus(window, cx); }
         // No seletor de modelos a busca está sempre à vista: quem abre já digita.
-        if self.controls.open.as_ref().is_some_and(|o| o.ctl == Ctl::Model) { self.ctl_search.update(cx, |input, cx| input.focus(window, cx)); }
+        if models { self.ctl_search.update(cx, |input, cx| input.focus(window, cx)); }
     }
 
     /// Opções do painel aberto, quando a lista já chegou; na lista longa, só as que passam na busca.
@@ -1997,7 +2001,7 @@ mod tests {
     #[test]
     fn search_matches_name_origin_or_id_ignoring_case() {
         let row = |label: &str, detail: &str, id: &str| Choice { label: label.into(), detail: detail.into(), path: Vec::new(),
-            body: serde_json::json!({"model": id}), current: false, enabled: true, provider: String::new(), key: String::new(), pick: super::picker::Pick::Apply };
+            body: serde_json::json!({"model": id}), current: false, enabled: true, provider: String::new(), key: String::new(), origin: None, pick: super::picker::Pick::Apply };
         let rows = || vec![row("GPT-5", "openai", "gpt-5"), row("Sonnet", "anthropic", "claude-sonnet"),
             row("gpt-oss", "groq", "oss-120b"), row("Modelo sintético 05", "google", "sint-05")];
         let labels = |q: &str| keep(rows(), q).into_iter().map(|c| c.label).collect::<Vec<_>>();
