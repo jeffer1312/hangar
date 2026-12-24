@@ -2079,6 +2079,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-memory-service"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "chrono-tz",
+ "form_urlencoded",
+ "futures-util",
+ "hangar-account-catalog",
+ "hangar-api",
+ "hangar-claude-engine",
+ "hangar-claude-p",
+ "hangar-connect",
+ "hangar-connect-client",
+ "hangar-core",
+ "hangar-delegation",
+ "hangar-dream",
+ "hangar-machine-move",
+ "hangar-memory",
+ "hangar-org",
+ "hangar-peer-store",
+ "hangar-quota-priority",
+ "hangar-scheduled-tasks",
+ "hangar-transcript",
+ "iana-time-zone",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "hangar-mission"
 version = "0.1.0"
 dependencies = [
@@ -2672,6 +2712,7 @@ dependencies = [
  "hangar-managed-binary",
  "hangar-mcp-stdio",
  "hangar-memory",
+ "hangar-memory-service",
  "hangar-mission",
  "hangar-mods",
  "hangar-nav-client",
