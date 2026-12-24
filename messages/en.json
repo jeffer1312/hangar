@@ -18564,6 +18564,7 @@
   "opencode_not_ready": "The OpenCode conversation did not open in time. Try again.",
   "opencode_provider_refused": "OpenCode refused the request.",
   "opencode_old_key_kept": "The new key is in, but the old one is still in OpenCode. Disconnect the old one in the account list.",
+  "opencode_account_gone": "This account was already replaced or disconnected somewhere else. Check Accounts before adding another key.",
   "opencode_providers_add": "Provider for OpenCode",
   "opencode_providers_add_desc": "A key or sign-in for any provider OpenCode accepts, such as OpenCode Go, ChatGPT, Copilot and OpenRouter.",
   "opencode_providers_add_short": "+ OpenCode provider",

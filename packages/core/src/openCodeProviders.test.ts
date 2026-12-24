@@ -51,6 +51,13 @@ describe('provedores do OpenCode', () => {
     expect(openCodeFields(fields, { nivel: '4' }).map((one) => one.key)).toEqual(['nivel']);
   });
 
+  it('campo com nome que todo objeto já tem vale como os outros', () => {
+    const fields = [field('constructor', { hidden: true, default: 'client' }), field('__proto__')];
+    const typed = Object.fromEntries([['__proto__', 'x']]);
+    const result = openCodeAnswer(fields, typed);
+    expect('answer' in result && Object.entries(result.answer)).toEqual([['constructor', 'client'], ['__proto__', 'x']]);
+  });
+
   it('sim ou não obrigatório sem padrão vale "não" sem ninguém tocar nele', () => {
     expect(openCodeAnswer([field('ativo', { type: 'boolean', required: true })], {})).toEqual({ answer: { ativo: false } });
   });

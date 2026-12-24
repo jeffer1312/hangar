@@ -1377,7 +1377,8 @@ impl Hangar {
             _ => accounts.engines_notice.as_ref().map(|error| tr("accounts_refresh_failed").replace("{reason}", error)),
         };
         let problems = [accounts.notice.as_ref().map(|notice| tr("accounts_refresh_failed").replace("{reason}", notice)), engines_problem,
-            accounts.opencode.notice.as_ref().map(|reason| tr_shared("opencode_providers_list_failed", &[("reason", reason)]))];
+            accounts.opencode.notice.as_ref().filter(|_| accounts.opencode.list.ok().is_none_or(Vec::is_empty))
+                .map(|reason| tr_shared("opencode_providers_list_failed", &[("reason", reason)]))];
         let body = page.child(self.accounts_summary(&build_summary(&accounts.sections)))
             .children(problems.into_iter().flatten().map(|text| settings_alert_banner(theme::Alert::Danger, text)))
             .child(self.render_accounts_list(wide, compact, window, cx))

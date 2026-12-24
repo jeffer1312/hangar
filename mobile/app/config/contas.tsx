@@ -539,7 +539,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {actionError ? <Text accessibilityRole="alert" style={styles.error}>{actionError}</Text> : null}
       {agyError ? <Text accessibilityRole="alert" style={styles.error}>{m.mobile_antigravity_accounts_error()} {agyError}</Text> : null}
-      {openCodeError ? <Text accessibilityRole="alert" style={styles.error}>{openCodeError}</Text> : null}
+      {openCodeError && !openCode?.length ? <Text accessibilityRole="alert" style={styles.error}>{openCodeError}</Text> : null}
       {server ? <EngineStatus state={engines} /> : null}
       {server ? <ResetFeedback server={server} credentialIds={credentials.map(c => c.id)} onDefinitive={refreshQuota} /> : null}
 

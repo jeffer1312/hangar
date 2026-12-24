@@ -32,7 +32,7 @@ impl fmt::Display for CallError {
         match self {
             Self::NotSent(detail) | Self::Unknown(detail) => f.write_str(detail),
             Self::Refused { status, tag, message } if message.is_empty() => write!(f, "{status} {tag}"),
-            Self::Refused { message, .. } => f.write_str(message),
+            Self::Refused { message, .. } => write!(f, "{message:.500}"),
         }
     }
 }
@@ -109,8 +109,8 @@ fn failed(error: reqwest::Error) -> CallError {
 
 fn refused(status: u16, raw: &[u8]) -> CallError {
     let body = serde_json::from_slice::<Value>(raw).unwrap_or_default();
-    let text = |name: &str| body[name].as_str().unwrap_or_default().chars().take(500).collect::<String>();
-    CallError::Refused { status, tag: text("_tag"), message: text("message") }
+    let text = |name: &str| body[name].as_str().unwrap_or_default();
+    CallError::Refused { status, tag: text("_tag").chars().take(500).collect(), message: text("message").into() }
 }
 
 /// Id do OpenCode (`ses_…`, `msg_…`) que pode entrar num caminho da API ou num nome de arquivo.

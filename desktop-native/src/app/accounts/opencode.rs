@@ -2,7 +2,7 @@
 //! repassa. Aqui moram as linhas da lista de contas e o diálogo que lista os provedores, recebe a chave e acompanha o login
 //! aberto no navegador deste aparelho.
 use super::*;
-use super::keys::{field, help, initials, logo_badge, tone};
+use super::keys::{field, help, initials, logo_badge};
 use crate::app::integrations::safe_authorize_url;
 use gpui_kit::component::{IndexPath, dialog::DialogId, searchable_list::SearchableVec, select::{Select, SelectEvent, SelectState}, switch::Switch};
 use serde_json::Map;
@@ -84,7 +84,7 @@ struct Progress { status: String, message: Option<String> }
 #[derive(Default)]
 pub(super) struct OpenCodeAccounts {
     pub(super) list: Remote<Vec<Provider>>,
-    /// Falha da última leitura; as linhas da anterior ficam na tela.
+    /// Falha da última leitura; só vai à tela sem linhas da anterior.
     pub(super) notice: Option<String>,
     /// Linha sendo desconectada.
     pub(super) removing: Option<String>,
@@ -211,6 +211,12 @@ fn failure(error: &Failure) -> String {
     if error.code.as_deref().is_some_and(|code| code.starts_with("opencode_")) { error.detail.clone() } else { Hangar::setting_failure(error) }
 }
 
+/// O pedido deu certo e só o corpo não se lê: o registro das falhas HTTP não vê.
+fn unreadable(runtime: &tokio::runtime::Handle, api: &Api, route: &str) {
+    let _runtime = runtime.enter();
+    crate::api::diary::screen_line(api, json!({"evento": "leitura", "nivel": "aviso", "codigo": "json_invalido", "detalhe": route}));
+}
+
 impl Hangar {
     /// Só o que já está conectado: `start=0` não sobe o serviço parado do OpenCode.
     pub(super) fn load_opencode(&mut self, cx: &mut Context<Self>) {
@@ -228,7 +234,11 @@ impl Hangar {
             OpenCodeReply::List(seq, result) => {
                 let state = &mut self.accounts.opencode;
                 let parsed = match result {
-                    Ok(value) => serde_json::from_value::<Listing>(value).map(|listing| listing.providers).map_err(|_| tr("invalid_response")),
+                    Ok(value) => serde_json::from_value::<Listing>(value).map(|listing| listing.providers).map_err(|_| {
+                        crate::log_line("lista dos provedores do OpenCode ilegível");
+                        if let Some(api) = &self.api { unreadable(self.runtime.handle(), api, "GET /api/opencode/providers"); }
+                        tr("invalid_response")
+                    }),
                     // Servidor de antes desta rota: a página segue sem as linhas.
                     Err(error) if error.status == Some(404) => Ok(Vec::new()),
                     Err(error) => Err(failure(&error)),
@@ -337,7 +347,7 @@ impl Drop for Attempt {
         let (api, place) = (self.api.clone(), self.place.clone());
         self.runtime.spawn(async move {
             if let Err(error) = api.server_delete(&place.path(), &[], WAIT).await {
-                eprintln!("login do OpenCode sem tela não foi fechado no servidor: {}", error.detail);
+                eprintln!("login do OpenCode sem tela não foi fechado no servidor: {:?} {:?}", error.status, error.code);
             }
         });
     }
@@ -369,8 +379,6 @@ struct Login {
     paste: bool,
     input: Entity<InputState>,
     sending: Option<Task<()>>,
-    /// Falha da leitura do andamento, que segue tentando.
-    read_error: Option<String>,
     /// O passo que começou o login, com o que foi digitado nele.
     back: Box<Step>,
     _typed: Subscription,
@@ -618,7 +626,7 @@ impl OpenCodeDialog {
         if let Some(url) = &url { cx.open_url(url); }
         let back = Box::new(std::mem::replace(&mut self.step, Step::List));
         self.step = Step::Login(Login { title, attempt, url, instructions: started.instructions, notice: started.notice, output: None, code: started.code,
-            paste: started.paste, input, sending: None, read_error: None, back, _typed: typed });
+            paste: started.paste, input, sending: None, back, _typed: typed });
         self.poll(window, cx);
     }
 
@@ -637,18 +645,15 @@ impl OpenCodeDialog {
     /// Falso quando a tentativa acabou e não há mais o que ler.
     fn progress(&mut self, read: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Step::Login(login) = &mut self.step else { return false };
-        let read = read.map_err(|error| failure(&error)).and_then(|value| serde_json::from_value::<Progress>(value).map_err(|_| tr("invalid_response")));
-        let now = match read {
-            Ok(now) => now,
-            Err(error) => {
-                login.read_error = Some(error);
-                cx.notify();
-                return true;
-            }
+        // A recusa já foi ao diário no pedido, e a leitura seguinte tenta de novo.
+        let Ok(read) = read else { return true };
+        let Ok(now) = serde_json::from_value::<Progress>(read) else {
+            unreadable(&self.runtime, &self.api, "GET /api/opencode/providers/{id}/login/{kind}/{attempt}");
+            return true;
         };
         if now.status == "pending" {
             let output = now.message.filter(|text| !text.trim().is_empty());
-            if login.read_error.take().is_some() || login.output != output {
+            if login.output != output {
                 login.output = output;
                 cx.notify();
             }
@@ -861,7 +866,6 @@ impl OpenCodeDialog {
                 .child(TextView::markdown("accounts-opencode-output", crate::conversation::fenced(&text)).selectable(true).scrollable(false))))
             .children(login.notice.clone().map(|text| settings_alert_banner(theme::Alert::Info, text)))
             .child(div().flex().items_center().justify_between().gap(px(12.)).child(waiting(tr_shared("opencode_providers_login_wait", &[]))).children(again))
-            .children(login.read_error.clone().map(|text| tone(text, theme::warning_text())))
             .children(answer)
     }
 

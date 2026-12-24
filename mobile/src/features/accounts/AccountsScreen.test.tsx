@@ -361,6 +361,17 @@ describe('contas do OpenCode', () => {
     expect(calls.openCodeOff).toHaveBeenCalledWith(a, 'crd_1');
   });
 
+  it('releitura que falha mantém as linhas de antes, sem faixa', async () => {
+    vi.spyOn(Alert, 'alert');
+    calls.openCode.mockResolvedValueOnce({ installed: true, providers: list }).mockRejectedValue(new Error('serviço parado'));
+    const view = await show();
+    await click(view.container, 'Desconectar');
+    await act(async () => lastConfirmation().find(x => x.style === 'destructive')!.onPress!());
+    expect(calls.openCode).toHaveBeenCalledTimes(2);
+    expect(view.container.textContent).toContain('KIMI_API_KEY');
+    expect(view.container.textContent).not.toContain('serviço parado');
+  });
+
   it('servidor sem a rota segue sem elas; outra falha aparece sem esconder as contas', async () => {
     calls.openCode.mockRejectedValue(Object.assign(new Error('sem rota'), { status: 404 }));
     const old = await show();
