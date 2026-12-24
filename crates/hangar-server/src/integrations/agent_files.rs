@@ -1,11 +1,9 @@
 //! Liga o catálogo de contas e o ambiente do servidor à leitura dos MCPs dos agentes (`hangar-integrations`).
 use hangar_integrations::agent_import::{AgentConfigFile, AgentHomes, config_files};
 
-use crate::accounts::AccountService;
-use crate::harness_setup::files::directory;
+use hangar_core::account_env::{AccountEnvironment, directory};
 
-pub fn agent_config_files(accounts: &AccountService) -> Vec<AgentConfigFile> {
-    let env = &accounts.env;
+pub fn agent_config_files(env: &AccountEnvironment) -> Vec<AgentConfigFile> {
     let home = env.home.as_path();
     let antigravity = hangar_antigravity::paths::known_accounts(home)
         .into_iter()

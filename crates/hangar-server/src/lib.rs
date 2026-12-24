@@ -46,6 +46,7 @@ pub use hangar_core::display_env;
 pub mod fleet;
 pub mod groups;
 pub mod integrations;
+mod integrations_host;
 pub mod interactions;
 pub(crate) use hangar_core::json_envelope;
 pub mod list;

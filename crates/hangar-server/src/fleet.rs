@@ -675,10 +675,11 @@ async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) 
     let mut machines = Vec::with_capacity(1 + remotes.len());
     machines.push(local_entry);
     machines.extend(remotes);
-    let (dir, seen) = (st.hangar_dir.clone(), machines.clone());
+    let seen: Vec<_> = machines.iter().map(crate::integrations::host::Machine::from).collect();
+    let (dir, pending) = (st.hangar_dir.clone(), seen.clone());
     let _ = tokio::task::spawn_blocking(move || crate::integrations::remote::record(&dir, &seen, shared)).await;
     // O que espera uma máquina que voltou segue sem segurar a volta da frota.
-    tokio::spawn(crate::integrations::sync::deliver_pending(st.clone(), machines.clone()));
+    tokio::spawn(crate::integrations::sync::deliver_pending(st.clone(), pending));
     FleetSnapshot { updated_at: now_secs(), local_id, machines }
 }
 
