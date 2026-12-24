@@ -207,6 +207,8 @@ async function mount(props: Partial<React.ComponentProps<typeof SessionList>> = 
   });
 }
 
+const waitingOnTop = () => useRowOptions.setState({ options: { ...useRowOptions.getState().options, waiting_group_on_top: true } });
+
 function emit(sessions: SessionInfo[]) {
   calls.listeners.get('sessions')!({ data: JSON.stringify(sessions) });
 }
@@ -321,6 +323,7 @@ describe('SessionList', () => {
   it.each([
     ['home', 'server'], ['drawer', 'server'], ['home', 'none'], ['drawer', 'none'],
   ] as const)('%s sobe esperando e trabalhando para o topo e deixa o resto por servidor (preferência %s)', async (variant, agrupar) => {
+    waitingOnTop();
     useAparencia.setState({ agrupar });
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' },
       { ...server, id: 'outside', invite: true, ephemeral: true, baseUrl: 'https://outside.test' }] });
@@ -359,6 +362,7 @@ describe('SessionList', () => {
   });
 
   it('anima só quando uma sessão muda de seção, e nunca com Reduzir movimento', async () => {
+    waitingOnTop();
     await mount({ variant: 'home' });
     const row = useSessions.getState().rows[0];
     await act(async () => useSessions.setState({ loading: false, rows: [{ ...row, name: 'a', state: 'working', label: 'lendo' }, { ...row, name: 'b', state: 'idle' }] }));
@@ -390,6 +394,7 @@ describe('SessionList', () => {
   });
 
   it.each(['home', 'drawer'] as const)('%s alterna Servidor/Projeto no menu ao lado da busca e identifica servidor fora do grupo de servidor', async (variant) => {
+    waitingOnTop();
     calls.realRow = true;
     useAparencia.setState({ agrupar: 'none' });
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' }] });
@@ -584,6 +589,7 @@ describe('SessionList', () => {
   });
 
   it('home mantém grupos e filtro ao organizar por conversas sem perder ações', async () => {
+    waitingOnTop();
     useAparencia.setState({ organizar: 'conversations' });
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-machine', baseUrl: 'https://another.test' }] });
     const onClose = vi.fn();

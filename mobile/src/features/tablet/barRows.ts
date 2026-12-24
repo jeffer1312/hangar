@@ -9,11 +9,11 @@ export const isWorking = (s: AggSession) => s.state === 'working' && !s.limited;
 type TabOrder = { tabsWorkingFirst?: boolean; tabsRecentFirst?: boolean };
 
 // `manual`: posições da ordem manual; com ela a barra segue a lista, e o grupo fica onde está o primeiro membro.
-export function barRows(rows: AggSession[], identities: ReadonlyMap<string, string>, groupsFirst = true, order: TabOrder = {}, current?: { serverId: string; name: string }, manual?: ReadonlyMap<string, number> | null): BarItem[] {
+export function barRows(rows: AggSession[], identities: ReadonlyMap<string, string>, groupsFirst = true, order: TabOrder = {}, current?: { serverId: string; name: string }, manual?: ReadonlyMap<string, number> | null, waitingOnTop = true): BarItem[] {
   // Como as abas do nativo: a oculta sai da barra, menos a aberta, que fica até a pessoa trocar de sessão.
   const isCurrent = (s: AggSession) => s.serverId === current?.serverId && s.name === current?.name;
   const visible = current ? rows.map(s => isCurrent(s) ? shownRow(s) : s) : rows;
-  const ordered = buildSessionSections(visible, 'exclude', 'none', '', new Set(), undefined, [], undefined, undefined, undefined, manual).flatMap(s => s.data);
+  const ordered = buildSessionSections(visible, 'exclude', 'none', '', new Set(), undefined, [], undefined, undefined, undefined, manual, waitingOnTop).flatMap(s => s.data);
   const byKey = new Map(ordered.map(s => [keyOf(s), s]));
   type Group = { key: string | null; members: Set<AggSession> };
   const groupOf = new Map<AggSession, Group>();

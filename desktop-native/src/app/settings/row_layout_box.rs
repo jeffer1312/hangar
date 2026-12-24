@@ -38,14 +38,11 @@ fn look_name(item: RowItem) -> Option<String> {
     Some(tr(&format!("row_layout_look_{key}")))
 }
 
-fn slot_names(view: View, slot: Slot) -> (String, Option<String>) {
-    let (name, sub) = match slot {
-        Slot::Line1 => ("line1", Some("line1_sub")), Slot::Line2 => ("line2", None), Slot::Line3 => ("line3", None),
-        Slot::Line4 => ("line4", Some("extra_sub")), Slot::Line5 => ("line5", Some("extra_sub")),
-        Slot::Main => ("main", None), Slot::Below => ("below", None), Slot::Plate => ("plate", Some("plate_sub")),
-        Slot::Hidden => ("hidden", Some(if view == View::Tabs { "hidden_tabs_sub" } else { "hidden_sub" })),
-    };
-    (tr(&format!("row_layout_slot_{name}")), sub.map(|s| tr(&format!("row_layout_slot_{s}"))))
+fn slot_name(slot: Slot) -> String {
+    tr(&format!("row_layout_slot_{}", match slot {
+        Slot::Line1 => "line1", Slot::Line2 => "line2", Slot::Line3 => "line3", Slot::Line4 => "line4", Slot::Line5 => "line5",
+        Slot::Main => "main", Slot::Below => "below", Slot::Plate => "plate", Slot::Hidden => "hidden",
+    }))
 }
 
 fn refusal_text(view: View, refusal: Refusal) -> String {
@@ -58,13 +55,50 @@ fn refusal_text(view: View, refusal: Refusal) -> String {
     }
 }
 
-fn new_tag() -> Div { div().flex_shrink_0().text_size(px(11.)).text_color(theme::accent_text()).child(tr("row_layout_new")) }
+fn new_tag() -> Div { div().flex_shrink_0().text_size(px(11.5)).text_color(theme::accent_text()).child(tr("row_layout_new")) }
 
-/// Um botão pequeno de escolha, marcado quando é o de agora.
+/// Preenchimento sobre a caixa do editor, na força dada: serve no claro e no escuro.
+fn fill_of(strength: f32) -> Hsla { theme::text().opacity(strength) }
+
+/// A linha entre as seções: a borda do tema quase some sobre a caixa.
+fn separator() -> Hsla { fill_of(0.08) }
+
+/// Um botão de escolha preenchido quando é o de agora; o texto vai por dentro porque o kit ignora o tamanho no rótulo.
+fn choice_button(id: String, label: String, spoken: String, on: bool, size: f32, off: Hsla, cx: &App) -> Button {
+    let back = if on { fill_of(0.16) } else { transparent_black() };
+    let color = if on { theme::text() } else { off };
+    Button::new(SharedString::from(id)).accessibility_label(spoken).selected(on).aria_selected(on)
+        .custom(ButtonCustomVariant::new(cx).color(back).foreground(color).hover(fill_of(if on { 0.16 } else { 0.08 })).active(fill_of(0.16)))
+        .rounded(px(7.)).bg(back).child(div().text_size(px(size)).text_color(color).child(label))
+}
+
 fn choice(id: String, label: String, spoken: String, on: bool, cx: &App) -> Button {
-    Button::new(SharedString::from(id)).xsmall().label(label).accessibility_label(spoken).selected(on)
-        .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() })
-            .foreground(if on { theme::accent_text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
+    choice_button(id, label, spoken, on, 12.5, theme::faint(), cx).h(px(26.)).min_w(px(26.)).px(px(7.)).flex_shrink_0()
+}
+
+/// Botão preenchido do editor ("Organizar arrastando", "+ Linha").
+fn filled_button(id: &'static str, label: String, cx: &App) -> Button {
+    footer_button(Button::new(id)
+        .custom(ButtonCustomVariant::new(cx).color(fill_of(0.08)).foreground(theme::text()).hover(fill_of(0.12)).active(fill_of(0.16)))
+        .bg(fill_of(0.08)), label)
+}
+
+/// Botão do rodapé, na altura do "Organizar arrastando".
+fn footer_button(button: Button, label: String) -> Button {
+    button.accessibility_label(label.clone()).h(px(32.)).px(px(12.)).rounded(px(9.)).child(div().text_size(px(14.)).child(label))
+}
+
+/// A trilha de largura cheia com as escolhas do mesmo tamanho: a vista e o modelo.
+fn track(buttons: impl IntoIterator<Item = Button>) -> Div {
+    div().w_full().flex().gap(px(2.)).p(px(3.)).rounded(px(10.)).bg(fill_of(0.05))
+        .children(buttons.into_iter().map(|button| button.flex_1().min_w_0().h(px(31.)).px(px(6.))))
+}
+
+/// Uma linha do ajuste: título, exemplo ou explicação embaixo.
+fn setting_text(title: String, note: Option<String>, new: bool) -> Div {
+    div().flex_1().min_w_0().flex().flex_col()
+        .child(div().flex().items_center().gap(px(6.)).text_size(px(15.)).line_height(px(20.)).child(title).when(new, |el| el.child(new_tag())))
+        .children(note.map(|note| div().text_size(px(12.5)).line_height(px(17.)).text_color(theme::faint()).child(note)))
 }
 
 impl Hangar {
@@ -149,10 +183,8 @@ impl Hangar {
         let rows: Vec<AnyElement> = RowOption::offered(view).iter().map(|&option| {
             let key = option.key();
             let title = tr_shared(&format!("row_option_{key}"), &[]);
-            div().flex().items_center().gap(px(10.)).py(px(4.))
-                .child(div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().text_size(px(12.5)).child(title.clone()))
-                    .child(div().text_size(px(11.)).text_color(theme::faint()).whitespace_normal().child(tr_shared(&format!("row_option_{key}_hint"), &[]))))
+            div().flex().items_center().gap(px(12.)).py(px(6.))
+                .child(setting_text(title.clone(), Some(tr_shared(&format!("row_option_{key}_hint"), &[])), false))
                 .child(Switch::new(SharedString::from(format!("row-option-{view:?}-{key}"))).checked(current.get(option)).accessibility_label(title)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_row_option(view, option, *on, cx))))
                 .into_any_element()
@@ -164,26 +196,27 @@ impl Hangar {
     fn row_section(&self, key: &'static str, count: Option<(usize, usize)>, content: impl FnOnce(&Self, &mut Context<Self>) -> Div, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let open = self.settings_ui.row_open.contains(key);
         let title = tr(&format!("row_layout_group_{key}"));
-        let count = count.map(|(n, total)| tr("row_layout_count").replace("{n}", &n.to_string()).replace("{total}", &total.to_string()));
+        let count = count.map(|(n, total)| row_pieces::count_of(n as u32, total as u32));
         let id = SharedString::from(format!("row-section-{key}"));
         let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let spoken = match &count { Some(count) => format!("{title} · {count}"), None => title.clone() };
         let weak = cx.entity().downgrade();
+        let turn = motion::turn(SharedString::from(format!("{id}-turn")), open, motion::FADE_QUICK, window, cx);
         let head = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(spoken)
-            .h(px(36.)).px(px(4.)).rounded(px(8.)).border_1().border_color(transparent_black()).flex().items_center().gap(px(7.)).cursor_pointer()
-            .hover(|el| el.bg(theme::hover())).focus_visible(|el| el.border_color(theme::accent_focus()))
-            .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::faint()))
-            .child(div().flex_1().min_w_0().text_size(px(13.)).child(title))
-            .children(count.map(|count| div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(count)))
+            .h(px(43.)).px(px(1.)).rounded(px(8.)).border_1().border_color(transparent_black()).flex().items_center().gap(px(9.)).cursor_pointer()
+            .focus_visible(|el| el.border_color(theme::accent_focus()))
+            .child(chrome::fold_triangle(turn))
+            .child(div().flex_1().min_w_0().text_size(px(15.)).child(title))
+            .children(count.map(|count| div().flex_shrink_0().text_size(px(12.5)).text_color(theme::faint()).child(count)))
             .on_change(move |_, _, _, cx| { let _ = weak.update(cx, |this, cx| {
                 if !this.settings_ui.row_open.remove(key) { this.settings_ui.row_open.insert(key); }
                 cx.notify();
             }); });
         let content = open.then(|| {
             let t = if window.last_input_was_keyboard() { 1. } else { motion::enter(SharedString::from(format!("row-section-{key}-in")), motion::FADE_QUICK, window, cx) };
-            content(self, cx).pl(px(18.)).pr(px(4.)).pb(px(10.)).opacity(t)
+            content(self, cx).pl(px(18.)).pr(px(2.)).pb(px(10.)).opacity(t)
         });
-        div().border_t_1().border_color(theme::border()).py(px(2.)).child(head).children(content).into_any_element()
+        div().border_t_1().border_color(separator()).child(head).children(content).into_any_element()
     }
 
     /// O ajuste de uma peça: o interruptor, a linha onde ela fica e o jeito dela.
@@ -207,33 +240,32 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| Ok(v.find(kind).and_then(|at| v.set_item(at, look))), cx)))
         }).collect();
         let hit = self.settings_ui.row_hit.is_some_and(|(piece, at)| piece == kind && at.elapsed() < HIT);
-        div().relative().px(px(6.)).py(px(4.)).rounded(px(8.)).flex().flex_col().gap(px(2.)).when(hit, |el| el.bg(theme::accent_dim()))
+        div().relative().px(px(6.)).mx(px(-6.)).py(px(6.)).rounded(px(8.)).flex().flex_col().gap(px(2.)).when(hit, |el| el.bg(theme::accent_dim()))
             .when(hit, |el| el.child(reveal_here(self.settings_ui.row_scroll.clone(), self.settings_ui.row_reveal.clone())))
-            .child(div().flex().items_center().gap(px(10.))
-                .child(div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().text_size(px(12.5)).child(name.clone()))
-                    .child(div().min_w_0().truncate().text_size(px(11.)).text_color(theme::faint()).child(self.sample_text(item))))
+            .child(div().flex().items_center().gap(px(12.))
+                .child(setting_text(name.clone(), Some(self.sample_text(view, item)), false))
                 .child(div().flex_shrink_0().flex().gap(px(2.)).children(line_buttons))
                 .child(Switch::new(SharedString::from(format!("row-piece-{view:?}-{}", kind.key()))).checked(shown.is_some()).accessibility_label(name)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| { let on = *on; this.edit_rows(view, |v| v.show(view, kind, on).map(Some), cx) }))))
-            .when(looks.len() > 1, |el| el.child(div().flex().flex_wrap().gap(px(2.)).children(looks)))
+            .when(looks.len() > 1, |el| el.child(div().pt(px(8.)).flex().flex_wrap().gap(px(2.)).children(looks)))
             .into_any_element()
     }
 
     /// O exemplo de cada peça, na prévia e embaixo do nome dela no ajuste.
-    fn sample_text(&self, item: RowItem) -> String {
+    fn sample_text(&self, view: View, item: RowItem) -> String {
         match item {
             RowItem::Number => "7".into(), RowItem::Name => tr("row_layout_sample_name"), RowItem::NoTerminal => tr("create_mode_headless"),
             RowItem::Badges => "24/12 04:00".into(), RowItem::Group => "ABC-123".into(), RowItem::Review => tr("row_layout_sample_review"),
-            RowItem::Questions => "? 2".into(), RowItem::Orphan => orphan_label("abc-lead"), RowItem::Engine => "⚙ GLM".into(), RowItem::Sync => "↑1 ↓4".into(),
+            RowItem::Questions if !view.is_list() => "? 2".into(), RowItem::Questions => row_pieces::questions_text(2), RowItem::Orphan => orphan_label("abc-lead"), RowItem::Engine if !view.is_list() => "⚙ GLM".into(), RowItem::Engine => "GLM".into(), RowItem::Sync => "↑1 ↓4".into(),
             RowItem::Diff => "+34 −9".into(), RowItem::ContextPercent => "20%".into(), RowItem::Spacer => String::new(),
             RowItem::Account(_) => tr("row_layout_sample_account"),
             RowItem::Time(TimeLook::Short) => tr("row_layout_look_short"), RowItem::Time(TimeLook::Clock) => tr("row_layout_look_clock"),
             RowItem::Summary(_) => tr("row_layout_sample_summary"), RowItem::Machine(_) => tr("row_layout_sample_machine"),
             RowItem::Folder(_) => "hangar".into(), RowItem::Branch(_) => "fix/macos-server-tests".into(), RowItem::Model => tr("row_layout_sample_model"),
-            RowItem::Plan => "3/7".into(), RowItem::Loop => "↻ 2/10".into(), RowItem::Limit => tr("side_limited_until").replace("{reset}", "18:00"),
-            RowItem::Dirty => "● 3".into(), RowItem::WorkingTime => side::ago(480.), RowItem::Waiting => format!("? {}", side::ago(300.)),
-            RowItem::Children => tr("row_layout_children_n").replace("{n}", "3"), RowItem::Ports => ":5173".into(), RowItem::Queue => "⏳ 2".into(),
+            RowItem::Plan => row_pieces::count_of(3, 7), RowItem::Loop => row_pieces::count_of(2, 10), RowItem::Limit => tr("row_layout_limit_back").replace("{reset}", "18:00"),
+            RowItem::Dirty => tr("row_layout_dirty_n").replace("{n}", "3"),
+            RowItem::WorkingTime => format!("{} {}", tr("row_layout_working_since"), side::ago(480.)), RowItem::Waiting => format!("{} {}", tr("row_layout_waiting_since"), side::ago(300.)),
+            RowItem::Children => tr("row_layout_children_n").replace("{n}", "3"), RowItem::Ports => ":5173".into(), RowItem::Queue => tr("row_layout_queue_n").replace("{n}", "2"),
             RowItem::Cost => self.money(1.8),
         }
     }
@@ -242,28 +274,31 @@ impl Hangar {
     fn row_preview(&self, view: View, current: &ViewLayout, cx: &mut Context<Self>) -> AnyElement {
         let mut parts = row_pieces::Parts::default();
         for item in current.slots.iter().filter(|(slot, _)| *slot != Slot::Hidden).flat_map(|(_, items)| items.iter().copied()).filter(|i| *i != RowItem::Spacer) {
-            let (kind, text) = (item.kind(), self.sample_text(item));
+            let (kind, text) = (item.kind(), self.sample_text(view, item));
             let id = SharedString::from(format!("row-preview-{}", kind.key()));
             let part = |color: Hsla| row_pieces::small(text.clone(), color).into_any_element();
             let piece = match item {
-                RowItem::Name => { parts.put(kind, Some(row_pieces::name_box(&text).child(div().min_w_0().truncate().text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(text)))); continue; }
-                RowItem::Summary(_) => div().text_xs().text_color(theme::muted()).child(text).into_any_element(),
-                RowItem::NoTerminal => chrome::no_terminal_mark(12., theme::muted()).into_any_element(),
-                RowItem::Badges => div().flex().items_center().gap(px(3.)).child(chrome::small_icon(IconName::Clock, 10., theme::muted())).child(part(theme::muted())).into_any_element(),
+                RowItem::Name => { parts.put(kind, Some(row_pieces::name_box(&text).child(div().min_w_0().truncate().text_size(px(14.)).text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(text)))); continue; }
+                RowItem::Summary(_) => session_row_summary(text, theme::muted().blend(theme::accent().opacity(0.35)), 1).into_any_element(),
+                RowItem::NoTerminal => chrome::no_terminal_mark(11., theme::faint()).into_any_element(),
+                RowItem::Badges => div().flex_shrink_0().flex().items_center().gap(px(4.)).child(chrome::small_icon(IconName::Clock, 11., theme::faint())).child(text).into_any_element(),
                 RowItem::Machine(look) => row_pieces::label(SharedString::from("row-preview-machine-look"), IconName::House, text, look, 12., theme::accent()),
                 RowItem::Folder(look) => row_pieces::label(SharedString::from("row-preview-folder-look"), IconName::Folder, text, look, 12., theme::faint()),
                 RowItem::Branch(look) => row_pieces::label(SharedString::from("row-preview-branch-look"), IconName::GitBranch, text, look, 12., theme::faint()),
-                RowItem::Account(look) => account_part("row-preview-account-look".into(), text, theme::accent(), look),
-                RowItem::Diff => div().flex().gap(px(6.)).text_size(px(10.5)).child(div().text_color(theme::success()).child("+34")).child(div().text_color(theme::removed()).child("−9")).into_any_element(),
-                RowItem::Orphan => badge(text, theme::muted()).into_any_element(),
-                RowItem::Plan => div().flex().items_center().gap(px(3.)).child(chrome::small_icon(IconName::ListChecks, 11., theme::faint())).child(part(theme::muted())).into_any_element(),
-                RowItem::Engine => row_pieces::small(text, theme::accent()).font_weight(FontWeight::SEMIBOLD).into_any_element(),
-                RowItem::Questions | RowItem::Dirty => part(theme::warning()),
-                RowItem::Waiting => part(theme::waiting()),
-                RowItem::Limit => part(theme::limited()),
-                RowItem::Loop | RowItem::Ports | RowItem::Sync => part(theme::accent()),
-                RowItem::Time(_) | RowItem::WorkingTime | RowItem::ContextPercent => part(theme::faint()),
-                _ => part(theme::muted()),
+                RowItem::Orphan if !view.is_list() => badge(text, theme::muted()).into_any_element(),
+                RowItem::Account(look) if !view.is_list() => account_part("row-preview-account-look".into(), text, theme::accent(), look),
+                RowItem::Account(look) => row_account("row-preview-account-look".into(), text, theme::accent(), look),
+                RowItem::Diff => div().flex().gap(px(4.)).child(div().text_color(theme::success()).child("+34")).child(div().text_color(theme::removed()).child("−9")).into_any_element(),
+                RowItem::Orphan => div().min_w_0().truncate().child(text).into_any_element(),
+                _ if !view.is_list() => part(match kind {
+                    ItemKind::Questions | ItemKind::Dirty => theme::warning(),
+                    ItemKind::Waiting => theme::waiting(),
+                    ItemKind::Limit => theme::limited(),
+                    ItemKind::Loop | ItemKind::Ports | ItemKind::Sync | ItemKind::Engine => theme::accent(),
+                    ItemKind::Time | ItemKind::WorkingTime | ItemKind::ContextPercent => theme::faint(),
+                    _ => theme::muted(),
+                }),
+                _ => div().flex_shrink_0().child(text).into_any_element(),
             };
             parts.put(kind, Some(div().id(id).min_w_0().cursor_pointer().rounded(px(4.)).hover(|el| el.bg(theme::hover()))
                 .focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover())).role(Role::Button).aria_label(item_name(kind)).child(piece)
@@ -287,7 +322,7 @@ impl Hangar {
             .when(!view.is_list(), |el| el.max_w(px(330.)).mx_auto().mt(px(8.)).px(px(10.)).pt(px(12.)).pb(px(9.)).rounded(px(10.)).border_1().border_color(theme::border_strong())
                 .children(plate.filter(|p| !p.elements.is_empty()).map(|p| div().absolute().top(px(-9.)).left(px(12.)).h(px(18.)).px(px(6.)).rounded(px(5.)).bg(theme::raised())
                     .flex().items_center().gap(px(8.)).text_size(px(11.)).children(p.elements))));
-        div().id("row-editor-preview").role(Role::Group).aria_label(tr("row_layout_preview")).min_h(px(84.)).p(px(12.)).rounded(px(12.)).bg(theme::inset())
+        div().id("row-editor-preview").role(Role::Group).aria_label(tr("row_layout_preview")).min_h(px(96.)).p(px(12.)).rounded(px(12.)).bg(theme::inset())
             .flex().items_center().child(row).into_any_element()
     }
 
@@ -317,27 +352,29 @@ impl Hangar {
         let header = div().h(px(44.)).flex_shrink_0().pl(px(16.)).pr(px(8.)).flex().items_center().gap_2().border_b_1().border_color(theme::border())
             .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("row_layout_title")))
             .child(chrome::icon_button("row-editor-close", IconName::Close, tr("close"), cx).on_click(cx.listener(|this, _, _, cx| this.close_row_editor(cx))));
-        let views = segmented("row-editor-view", &View::ALL.map(|v| tr(match v { View::Sidebar => "row_layout_view_sidebar", View::Conversations => "row_layout_view_conversations", View::Tabs => "row_layout_view_tabs" })),
-            View::ALL.iter().position(|v| *v == view).unwrap_or(0), true,
-            |this: &mut Hangar, index, _: &mut Window, cx| { this.settings_ui.row_editor = Some(View::ALL[index]); cx.notify(); }, cx);
+        let views = track(View::ALL.into_iter().map(|v| {
+            let label = tr(match v { View::Sidebar => "row_layout_view_sidebar", View::Conversations => "row_layout_view_conversations", View::Tabs => "row_layout_view_tabs" });
+            choice_button(format!("row-editor-view-{v:?}"), label.clone(), label, v == view, 14., theme::muted(), cx)
+                .on_click(cx.listener(move |this, _, _, cx| { this.settings_ui.row_editor = Some(v); cx.notify(); }))
+        }).collect::<Vec<_>>());
         let arranging = self.settings_ui.row_arrange;
         let content = if arranging { self.row_lanes(view, &current, cx) } else { self.row_sections(view, &layout, window, cx) };
         let fixed = div().flex_shrink_0().px(px(16.)).pt(px(12.)).pb(px(8.)).flex().flex_col().gap(px(10.))
             .child(views).child(self.row_preview(view, &current, cx));
         let body = div().id("row-editor-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.row_scroll)
             // O conteúdo rola inteiro: na coluna com teto, os itens encolhiam.
-            .child(content.px(px(16.)).pb(px(12.)));
+            .child(div().px(px(16.)).pb(px(12.)).flex().flex_col().child(self.row_presets(view, &current, cx)).child(content));
         let notice = self.settings_ui.row_notice.as_ref().filter(|(_, at)| at.elapsed() < NOTICE).map(|(text, _)| text.clone());
-        let footer = div().flex_shrink_0().px(px(16.)).py(px(10.)).flex().flex_col().gap(px(8.)).border_t_1().border_color(theme::border())
+        let footer = div().flex_shrink_0().px(px(16.)).py(px(10.)).flex().flex_col().gap(px(8.)).border_t_1().border_color(separator())
             .child(div().text_size(px(11.5)).text_color(if notice.is_some() { theme::warning() } else { theme::faint() })
                 .child(notice.unwrap_or_else(|| tr("row_layout_device"))))
             .child(div().flex().items_center().gap_2()
-                .child(Button::new("row-editor-arrange").outline().small().label(tr(if arranging { "row_layout_arrange_back" } else { "row_layout_arrange" }))
+                .child(filled_button("row-editor-arrange", tr(if arranging { "row_layout_arrange_back" } else { "row_layout_arrange" }), cx)
                     .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.row_arrange = !this.settings_ui.row_arrange; cx.notify(); })))
                 .child(div().flex_1())
-                .child(Button::new("row-editor-reset").ghost().small().label(tr("row_layout_reset"))
+                .child(footer_button(Button::new("row-editor-reset").ghost(), tr("row_layout_reset"))
                     .on_click(cx.listener(move |this, _, _, cx| { let mut next = row_layout::get(); next.reset(view); this.apply_row_layout(next, None, cx); this.redraw(panes::Area::Nav, cx); })))
-                .child(Button::new("row-editor-done").primary().small().label(tr("row_layout_done"))
+                .child(footer_button(Button::new("row-editor-done").primary(), tr("row_layout_done"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_row_editor(cx)))));
         div().id("row-editor").absolute().top(px(top)).right(px(16.)).w(px(WIDTH)).max_w_full().max_h(px(height))
             // Opaca: a conversa atrás não pode atravessar as faixas.
@@ -347,19 +384,27 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// O ajuste peça a peça: os modelos prontos, as peças por assunto, a aparência e o jeito da lista.
+    /// Os modelos prontos, à vista também ao arrastar.
+    fn row_presets(&self, view: View, current: &ViewLayout, cx: &mut Context<Self>) -> Div {
+        let preset = current.preset(view).and_then(|p| Preset::ALL.iter().position(|x| *x == p)).unwrap_or(Preset::ALL.len());
+        let presets = track(["lean", "balanced", "full", "own"].into_iter().enumerate().map(|(at, key)| {
+            let label = tr_shared(&format!("row_preset_{key}"), &[]);
+            let button = choice_button(format!("row-editor-preset-{key}"), label.clone(), label, at == preset, 14., theme::muted(), cx);
+            match Preset::ALL.get(at).copied() {
+                Some(preset) => button.on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| { v.apply_preset(view, preset); Ok(None) }, cx))),
+                None => button.disabled(at != preset).tooltip(tr("row_layout_own_hint")),
+            }
+        }).collect::<Vec<_>>());
+        div().pt(px(6.)).pb(px(12.)).flex().flex_col().gap(px(6.)).child(div().text_size(px(13.)).text_color(theme::faint()).child(tr_shared("row_preset_title", &[]))).child(presets)
+    }
+
+    /// O ajuste peça a peça: as peças por assunto, a aparência e o jeito da lista.
     fn row_sections(&self, view: View, layout: &row_layout::RowLayout, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let current = layout.view(view);
-        let preset = current.preset(view).and_then(|p| Preset::ALL.iter().position(|x| *x == p)).unwrap_or(Preset::ALL.len());
-        let presets = segments_where("row-editor-preset", &["lean", "balanced", "full", "own"].map(|key| tr_shared(&format!("row_preset_{key}"), &[])), &[], preset,
-            &[true, true, true, preset == Preset::ALL.len()], false, tr("row_layout_own_hint"),
-            move |this: &mut Hangar, index, _: &mut Window, cx| if let Some(preset) = Preset::ALL.get(index).copied() { this.edit_rows(view, |v| { v.apply_preset(view, preset); Ok(None) }, cx) }, cx);
-        let mut out = div().flex().flex_col()
-            .child(div().pb(px(8.)).text_size(px(12.5)).text_color(theme::muted()).child(tr("row_layout_desc")))
-            .child(div().pb(px(10.)).flex().flex_col().gap(px(6.)).child(div().text_size(px(12.)).text_color(theme::muted()).child(tr_shared("row_preset_title", &[]))).child(div().flex().child(presets)));
+        let mut out = div().flex().flex_col();
         for (key, kinds) in PIECE_GROUPS {
             let count = (kinds.iter().filter(|k| current.shown_in(**k).is_some()).count(), kinds.len());
-            out = out.child(self.row_section(key, Some(count), |this, cx| div().flex().flex_col().gap(px(2.)).children(kinds.iter().map(|kind| this.piece_setting(view, *kind, current, cx)).collect::<Vec<_>>()), window, cx));
+            out = out.child(self.row_section(key, Some(count), |this, cx| div().flex().flex_col().children(kinds.iter().map(|kind| this.piece_setting(view, *kind, current, cx)).collect::<Vec<_>>()), window, cx));
         }
         out.child(self.row_section("appearance", None, |this, cx| this.row_appearance(view, current, cx), window, cx))
             .child(self.row_section("list", None, |this, cx| this.row_options_section(view, layout, cx), window, cx))
@@ -367,82 +412,58 @@ impl Hangar {
 
     /// As faixas de arrastar, com "+ Linha" e "+ Espaço".
     fn row_lanes(&self, view: View, current: &ViewLayout, cx: &mut Context<Self>) -> Div {
-        let add_spacer = Button::new("row-editor-spacer").outline().xsmall().label(tr("row_layout_add_spacer"))
+        let add_spacer = filled_button("row-editor-spacer", tr("row_layout_add_spacer"), cx)
             .on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| { v.add_spacer(view.slots()[0]); Ok(Some(ItemKind::Spacer)) }, cx)));
         // Só a lista ganha linha: a barra de abas tem altura fixa.
         let can_add_line = view.is_list() && row_layout::EXTRA_LINES.iter().any(|l| !current.slots.iter().any(|(s, _)| s == l));
-        let add_line = can_add_line.then(|| Button::new("row-editor-line").outline().xsmall().label(tr("row_layout_add_line"))
+        let add_line = can_add_line.then(|| filled_button("row-editor-line", tr("row_layout_add_line"), cx)
             .on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| { v.add_line(); Ok(None) }, cx))));
         let slots: Vec<AnyElement> = current.slots.iter().map(|(slot, items)| self.render_row_slot(view, *slot, items, cx)).collect();
         div().flex().flex_col().gap(px(10.))
-            .child(div().flex().items_center().gap_2()
-                .child(div().flex_1().min_w_0().text_size(px(11.5)).text_color(theme::faint()).child(tr("row_layout_hint")))
-                .children(add_line)
-                .child(add_spacer))
+            .child(div().pt(px(4.)).flex().items_center().gap(px(8.)).children(add_line).child(add_spacer))
             .child(div().flex().flex_col().children(slots))
     }
 
     fn row_appearance(&self, view: View, current: &ViewLayout, cx: &mut Context<Self>) -> Div {
-        let marks = [MarkSize::Large, MarkSize::Small, MarkSize::None];
-        let states = [StateShow::Auto, StateShow::BadgeOnMark, StateShow::IconAtEnd, StateShow::Text];
-        let lines = [GroupLines::Tree, GroupLines::Strip, GroupLines::None];
-        let mark = segmented("row-editor-mark", &[tr("row_layout_mark_large"), tr("row_layout_mark_small"), tr("row_layout_mark_none")],
-            marks.iter().position(|m| *m == current.mark).unwrap_or(0), true,
-            move |this: &mut Hangar, index, _: &mut Window, cx| this.edit_rows(view, |v| { v.mark = marks[index]; Ok(None) }, cx), cx);
-        let state = segmented("row-editor-state", &[tr("row_layout_state_auto"), tr("row_layout_state_badge"), tr("row_layout_state_end"), tr("row_layout_state_text")],
-            states.iter().position(|s| *s == current.state).unwrap_or(0), true,
-            move |this: &mut Hangar, index, _: &mut Window, cx| this.edit_rows(view, |v| { v.state = states[index]; Ok(None) }, cx), cx);
-        let ring = segmented("row-editor-ring", &[tr("row_layout_ring_off"), tr("row_layout_ring_on")], current.ring as usize, true,
-            move |this: &mut Hangar, index, _: &mut Window, cx| this.edit_rows(view, |v| { v.ring = index == 1; Ok(None) }, cx), cx);
+        let marks = [(MarkSize::Large, "large"), (MarkSize::Small, "small"), (MarkSize::None, "none")];
+        let states = [(StateShow::Auto, "auto"), (StateShow::BadgeOnMark, "badge"), (StateShow::IconAtEnd, "end"), (StateShow::Text, "text")];
+        let lines = [(GroupLines::Tree, "tree"), (GroupLines::Strip, "strip"), (GroupLines::None, "none")];
+        let line = |title: String, new: bool, buttons: Vec<Button>| div().py(px(7.)).flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(2.))
+            .child(setting_text(title, None, new).min_w(px(130.))).child(div().flex().flex_wrap().gap(px(2.)).children(buttons));
+        let pick = |id: String, title: &str, label: String, on: bool, cx: &mut Context<Self>, set: Rc<dyn Fn(&mut ViewLayout)>| choice(id, label.clone(), format!("{title}: {label}"), on, cx)
+            .on_click(cx.listener(move |this, _, _, cx| if !on { let set = set.clone(); this.edit_rows(view, |v| { set(v); Ok(None) }, cx) }));
+        let title = tr("row_layout_mark");
+        let mark = marks.into_iter().map(|(value, key)| pick(format!("row-editor-mark-{key}"), &title, tr(&format!("row_layout_mark_{key}")), value == current.mark, cx, Rc::new(move |v| v.mark = value))).collect();
+        let mark = line(title, false, mark);
+        let title = tr("row_layout_state");
+        let state = states.into_iter().map(|(value, key)| pick(format!("row-editor-state-{key}"), &title, tr(&format!("row_layout_state_{key}")), value == current.state, cx, Rc::new(move |v| v.state = value))).collect();
+        let state = line(title, false, state);
+        let title = tr("row_layout_ring");
+        let ring = [(false, "off"), (true, "on")].into_iter().map(|(value, key)| pick(format!("row-editor-ring-{key}"), &title, tr(&format!("row_layout_ring_{key}")), value == current.ring, cx, Rc::new(move |v| v.ring = value))).collect();
+        let ring = line(title, false, ring);
+        let title = tr("row_layout_height");
+        let height = [(Height::Fit, "fit"), (Height::Same, "same")].into_iter().map(|(value, key)| pick(format!("row-editor-height-{key}"), &title, tr(&format!("row_layout_height_{key}")), value == current.height, cx, Rc::new(move |v| v.height = value))).collect();
+        let height = line(title, false, height);
         // As abas não têm cabeçalho de grupo de onde a linha desceria.
-        let group = view.is_list().then(|| segmented("row-editor-group-lines", &["tree", "strip", "none"].map(|key| tr_shared(&format!("row_group_lines_{key}"), &[])),
-            lines.iter().position(|l| *l == current.group_lines).unwrap_or(0), true,
-            move |this: &mut Hangar, index, _: &mut Window, cx| this.edit_rows(view, |v| { v.group_lines = lines[index]; Ok(None) }, cx), cx));
-        let line = |label: String, new: bool, control: AnyElement| div().flex().flex_wrap().items_center().gap_2()
-            .child(div().w(px(120.)).flex_shrink_0().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted()).child(label).when(new, |el| el.child(new_tag())))
-            .child(control);
-        div().flex().flex_col().gap(px(8.))
-            .child(line(tr("row_layout_mark"), false, mark)).child(line(tr("row_layout_state"), false, state)).child(line(tr("row_layout_ring"), false, ring))
-            .children(group.map(|group| line(tr_shared("row_group_lines", &[]), true, group)))
-            .child(div().text_size(px(12.)).text_color(theme::muted()).child(tr("row_layout_height")))
-            .child(div().flex().gap_2()
-                .child(self.height_card(view, Height::Fit, current.height, cx))
-                .child(self.height_card(view, Height::Same, current.height, cx)))
-    }
-
-    fn height_card(&self, view: View, height: Height, current: Height, cx: &mut Context<Self>) -> AnyElement {
-        let on = height == current;
-        let (title, hint) = match height { Height::Fit => ("row_layout_height_fit", "row_layout_height_fit_hint"), Height::Same => ("row_layout_height_same", "row_layout_height_same_hint") };
-        let bar = |w: f32, faint: bool| div().h(px(3.)).w(px(w)).rounded(px(2.)).bg(theme::faint()).when(faint, |el| el.opacity(0.35));
-        let art = div().w(px(40.)).flex_shrink_0().flex().flex_col().gap(px(3.)).child(bar(36., false)).child(bar(24., false))
-            .when(height == Height::Same, |el| el.child(bar(16., true))).child(bar(30., false));
-        // Botão do kit por dentro: recebe foco pelo Tab e escolhe com Enter ou Espaço, como as miniaturas da Aparência.
-        div().flex_1().min_w_0().rounded(px(11.)).border_1().border_color(if on { theme::accent() } else { theme::border() })
-            .child(Button::new(SharedString::from(format!("row-editor-height-{}", height == Height::Same)))
-                .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() })
-                    .foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-                .w_full().h_auto().p(px(10.)).rounded(px(10.)).accessibility_label(tr(title)).selected(on)
-                .child(div().w_full().flex().items_center().gap(px(10.))
-                    .child(art)
-                    .child(div().min_w_0().flex().flex_col().items_start()
-                        .child(div().text_size(px(12.5)).child(tr(title)))
-                        .child(div().text_size(px(11.)).text_color(theme::faint()).child(tr(hint)))))
-                .on_click(cx.listener(move |this, _, _, cx| if !on { this.edit_rows(view, |v| { v.height = height; Ok(None) }, cx) })))
-            .into_any_element()
+        let group = view.is_list().then(|| {
+            let title = tr_shared("row_group_lines", &[]);
+            let group = lines.into_iter().map(|(value, key)| pick(format!("row-editor-group-lines-{key}"), &title, tr_shared(&format!("row_group_lines_{key}"), &[]), value == current.group_lines, cx, Rc::new(move |v| v.group_lines = value))).collect();
+            line(title, true, group)
+        });
+        div().flex().flex_col().child(mark).child(state).child(ring).child(height).children(group)
     }
 
     fn render_row_slot(&self, view: View, slot: Slot, items: &[RowItem], cx: &mut Context<Self>) -> AnyElement {
-        let (name, sub) = slot_names(view, slot);
+        let name = slot_name(slot);
         let chips: Vec<AnyElement> = items.iter().enumerate().map(|(at, item)| self.row_chip(view, slot, at, *item, cx)).collect();
         let end = items.len();
-        div().flex().items_start().gap(px(10.)).py(px(6.)).border_t_1().border_color(theme::border())
-            .child(div().w(px(96.)).flex_shrink_0().pt(px(6.)).flex().flex_col()
-                .child(div().flex().items_center().gap(px(4.)).text_size(px(12.5)).text_color(theme::muted()).child(name)
+        div().flex().items_start().gap(px(10.)).py(px(9.)).border_t_1().border_color(separator())
+            .child(div().w(px(84.)).flex_shrink_0().pt(px(5.))
+                .child(div().flex().items_center().gap(px(4.)).text_size(px(13.)).line_height(px(20.)).text_color(theme::muted()).child(name)
                     .when(row_layout::EXTRA_LINES.contains(&slot), |el| el.child(Button::new(SharedString::from(format!("row-line-remove-{slot:?}"))).ghost().xsmall()
                         .icon(IconName::Close).accessibility_label(tr("row_layout_remove_line"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| { v.remove_line(slot); Ok(None) }, cx))))))
-                .children(sub.map(|s| div().text_size(px(10.5)).text_color(theme::faint()).child(s))))
-            .child(div().id(SharedString::from(format!("row-slot-{slot:?}"))).flex_1().min_w_0().min_h(px(36.)).p(px(4.)).rounded(px(9.))
+                        .on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| { v.remove_line(slot); Ok(None) }, cx)))))))
+            .child(div().id(SharedString::from(format!("row-slot-{slot:?}"))).flex_1().min_w_0().min_h(px(30.)).rounded(px(8.))
                 .flex().flex_wrap().gap(px(6.)).border_1().border_dashed().border_color(transparent_black())
                 .drag_over::<RowDrag>(|style, _, _, _| style.border_color(theme::accent()).bg(theme::accent_dim()))
                 .on_drop(cx.listener(move |this, drag: &RowDrag, _, cx| {
@@ -459,8 +480,7 @@ impl Hangar {
         let weak = cx.entity().downgrade();
         let id = format!("row-chip-{view:?}-{slot:?}-{at}");
         // Mover pelo menu é a alternativa ao arrasto para quem não consegue arrastar.
-        let look = look_name(item);
-        let menu = Button::new(SharedString::from(format!("{id}-menu"))).ghost().xsmall().icon(IconName::ChevronDown)
+        let menu = Button::new(SharedString::from(format!("{id}-menu"))).ghost().xsmall().icon(chrome::small_icon(IconName::ChevronDown, 11., theme::faint())).w(px(18.))
             .accessibility_label(tr("row_layout_piece_menu").replace("{piece}", &label))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                 let mut menu = super::sidebar::menu_style(menu);
@@ -475,7 +495,7 @@ impl Hangar {
                 }
                 for target in row_layout::get().view(view).slots.iter().map(|(s, _)| *s).filter(|s| *s != slot) {
                     let weak = weak.clone();
-                    let text = tr("row_layout_move_to").replace("{slot}", &slot_names(view, target).0);
+                    let text = tr("row_layout_move_to").replace("{slot}", &slot_name(target));
                     menu = menu.item(PopupMenuItem::new(text).on_click(move |_, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             let end = row_layout::get().view(view).items(target).len();
@@ -491,20 +511,15 @@ impl Hangar {
                 }
                 menu
             });
-        div().id(SharedString::from(id)).flex().items_center().gap(px(4.)).h(px(28.)).pl(px(4.)).pr(px(2.)).rounded(px(8.)).border_1()
-            .border_color(if kind == ItemKind::Name { theme::accent().opacity(0.5) } else { theme::border() })
-            .when(item == RowItem::Spacer, |el| el.border_dashed())
-            .bg(theme::hover()).cursor_grab().text_size(px(12.5))
-            .when(slot == Slot::Hidden, |el| el.opacity(0.6))
+        div().id(SharedString::from(id)).flex().items_center().h(px(28.)).pl(px(10.)).pr(px(2.)).rounded(px(8.)).border_1().border_color(transparent_black())
+            .bg(fill_of(0.08)).cursor_grab().text_size(px(13.)).when(slot == Slot::Hidden, |el| el.text_color(theme::faint()))
             .on_drag(RowDrag { view, from: (slot, at), label: label.clone() }, |drag, _, _, cx| cx.new(|_| RowDragChip { label: drag.label.clone() }))
             .drag_over::<RowDrag>(|style, _, _, _| style.border_color(theme::accent()))
             .on_drop(cx.listener(move |this, drag: &RowDrag, _, cx| {
                 cx.stop_propagation();
                 if drag.view == view { let from = drag.from; this.edit_rows(view, |v| v.move_item(from, (slot, at)).map(Some), cx); }
             }))
-            .child(chrome::small_icon(IconName::GripVertical, 13., theme::faint()))
-            .child(div().child(label))
-            .children(look.map(|look| div().text_size(px(11.5)).text_color(theme::faint()).child(look)))
+            .child(label)
             .child(menu)
             .into_any_element()
     }

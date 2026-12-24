@@ -49,7 +49,7 @@ export type ToolFamily = 'read' | 'edit' | 'create' | 'search' | 'run' | 'agent'
 export interface CurrentTool { family: ToolFamily; name: string; target: string | null }
 
 /** Melhorias opcionais da lista de sessões; todas nascem desligadas. Os nomes valem no nativo, no Expo e na telemetria. */
-export const ROW_OPTIONS = ['group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
+export const ROW_OPTIONS = ['waiting_group_on_top', 'group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
   'filter_chips', 'row_compact', 'collapse_all', 'current_tool'] as const;
 export type RowOption = typeof ROW_OPTIONS[number];
 

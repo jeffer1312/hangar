@@ -54,6 +54,7 @@ type SectionKey = 'theme' | 'color' | 'background' | 'reading' | 'text' | 'conve
 
 // Mapa explícito, nunca `m[key]`: o acesso dinâmico perde o tipo gerado pelo Paraglide.
 const ROW_OPTION_TEXT: Record<RowOption, () => { title: string; hint: string }> = {
+  waiting_group_on_top: () => ({ title: m.row_option_waiting_group_on_top(), hint: m.row_option_waiting_group_on_top_hint() }),
   group_colors: () => ({ title: m.row_option_group_colors(), hint: m.row_option_group_colors_hint() }),
   machine_remote_only: () => ({ title: m.row_option_machine_remote_only(), hint: m.row_option_machine_remote_only_hint() }),
   group_rows_trim: () => ({ title: m.row_option_group_rows_trim(), hint: m.row_option_group_rows_trim_hint() }),

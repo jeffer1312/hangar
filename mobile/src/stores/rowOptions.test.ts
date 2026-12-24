@@ -10,7 +10,7 @@ vi.mock('./prefs', () => ({ prefs: {
 describe('melhorias da lista', () => {
   beforeEach(() => { mem.clear(); vi.resetModules(); });
 
-  it('as nove nascem desligadas', async () => {
+  it('todas nascem desligadas', async () => {
     const { useRowOptions } = await import('./rowOptions');
     expect(Object.keys(useRowOptions.getState().options).sort()).toEqual([...ROW_OPTIONS].sort());
     expect(Object.values(useRowOptions.getState().options).every((on) => on === false)).toBe(true);
@@ -25,7 +25,7 @@ describe('melhorias da lista', () => {
     expect(again.getState().options).toMatchObject({ group_colors: true, current_tool: false });
   });
 
-  it('Ligar tudo liga e grava as nove', async () => {
+  it('Ligar tudo liga e grava todas', async () => {
     const { useRowOptions } = await import('./rowOptions');
     useRowOptions.getState().enableAll();
     expect(Object.values(useRowOptions.getState().options).every(Boolean)).toBe(true);
