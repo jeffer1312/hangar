@@ -152,13 +152,13 @@ const NO_OWN: readonly OwnMessage[] = [];
 const keyOf = (row: ListRow) => row.id;
 
 /** A mensagem no alto da tela, ou a última acima dela, com a distância até o alto. */
-function topMessage(list: LegendListRef | null, rows: readonly ListRow[], padding: number): { id: string; offset: number } | null {
+function topMessage(list: LegendListRef | null, rows: readonly ListRow[], padding: number, header: number): { id: string; offset: number } | null {
   const state = list?.getState?.();
   if (!state) return null;
   let above: string | null = null;
   for (let i = 0; i < rows.length; i++) {
     if (rows[i].type !== 'event') continue;
-    const top = state.positionAtIndex(i) + padding - state.scroll;
+    const top = state.positionAtIndex(i) + padding + header - state.scroll;
     if (!Number.isFinite(top) || top >= state.scrollLength) break;
     if (top + (state.sizeAtIndex(i) ?? 0) > 0) return { id: rows[i].id, offset: top };
     above = rows[i].id;
@@ -406,12 +406,14 @@ export function MessageList({
   // Com o dedo na lista ou o impulso andando, nada a leva ao fim: a posição lida chega com atraso
   // e, logo depois de abrir a conversa, ainda diz "no fim".
   const dragging = useRef(false);
+  const rail = useRef<MessageRailHandle>(null);
   const skippedWhileDragging = useRef(false);
   const coasting = useRef(false);
   const releaseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(releaseTimer.current), []);
   // Rolagem do próprio app interrompe o impulso sem aviso de fim: o gesto acaba ali.
   const stopGesture = useCallback(() => {
+    rail.current?.stopWaiting();
     clearTimeout(releaseTimer.current);
     dragging.current = false;
     coasting.current = false;
@@ -419,12 +421,15 @@ export function MessageList({
   }, []);
   const dataRef = useRef(data);
   const topPadding = theme.base.space[3];
+  // O aviso do topo fica acima das linhas, e a posição delas na lista não o conta.
+  const headerHeight = useRef(0);
+  const onMetricsChange = useCallback(({ headerSize }: { headerSize: number }) => { headerHeight.current = headerSize; }, []);
   // Esconder ou mostrar as ferramentas tira e põe linhas: a mensagem que estava sendo lida fica onde estava.
   const toolsHidden = useRef(hideTools);
   const heldMessage = useRef<{ message: ReturnType<typeof topMessage> } | null>(null);
   if (toolsHidden.current !== hideTools) {
     toolsHidden.current = hideTools;
-    heldMessage.current = { message: topMessage(lista.current, dataRef.current, topPadding) };
+    heldMessage.current = { message: topMessage(lista.current, dataRef.current, topPadding, headerHeight.current) };
   }
   useEffect(() => { dataRef.current = data; }, [data]);
   useEffect(() => {
@@ -487,7 +492,6 @@ export function MessageList({
     void lista.current.scrollToIndex({ index: i, animated, viewPosition: 0, viewOffset: layoutRef.current.quoteGap });
     return true;
   }, [stopGesture]);
-  const rail = useRef<MessageRailHandle>(null);
   const lastOwn = useRef(NO_OWN);
   const ownMessages = useMemo(() => {
     if (!messageRail) return NO_OWN;
@@ -502,7 +506,7 @@ export function MessageList({
   }, [messageRail, data]);
   const measureRows = useCallback(() => {
     const state = lista.current?.getState?.();
-    return state ? (index: number) => state.positionAtIndex(index) + topPadding - state.scroll : null;
+    return state ? (index: number) => state.positionAtIndex(index) + topPadding + headerHeight.current - state.scroll : null;
   }, [topPadding]);
   // Sem animação: de uma mensagem a outra pode haver centenas de linhas que a lista nunca mediu.
   const goToOwn = useCallback((id: string) => { reading.current.atEnd = false; goToEvent(id, false); }, [goToEvent]);
@@ -679,7 +683,7 @@ export function MessageList({
     coasting.current = false;
     dragging.current = true;
     reading.current.atEnd = false;
-    rail.current?.dragStarted();
+    rail.current?.stopWaiting();
   }, []);
   // O impulso, quando há, começa logo depois de soltar; só sem ele o gesto termina aqui.
   const onScrollEndDrag = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -813,6 +817,7 @@ export function MessageList({
       scrollsChildToFocus={false}
       // Sem isto o teclado aberto não tinha como fechar no chat.
       keyboardDismissMode="on-drag"
+      onMetricsChange={onMetricsChange}
       onStartReached={onLoadOlder}
       onStartReachedThreshold={1}
       contentContainerStyle={[styles.content, recuo > 0 && { paddingHorizontal: theme.base.space[4] + recuo }]}

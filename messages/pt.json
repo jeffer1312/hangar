@@ -8314,6 +8314,7 @@
   "native_settings_tool_calls": "Chamadas de ferramenta",
   "native_settings_tool_calls_tree": "Árvore",
   "native_settings_thinking_tree": "Na Árvore, o raciocínio e todas as chamadas já ficam no mesmo grupo.",
+  "native_tree_thoughts": "{n} raciocínios",
   "native_settings_tool_calls_classic": "Clássico",
   "native_settings_tool_calls_chips": "Chips",
   "native_settings_tool_calls_terminal": "Terminal",

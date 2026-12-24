@@ -8314,6 +8314,7 @@
   "native_settings_tool_calls": "Tool calls",
   "native_settings_tool_calls_tree": "Tree",
   "native_settings_thinking_tree": "In Tree, thinking and every call already share one group.",
+  "native_tree_thoughts": "{n} thoughts",
   "native_settings_tool_calls_classic": "Classic",
   "native_settings_tool_calls_chips": "Chips",
   "native_settings_tool_calls_terminal": "Terminal",

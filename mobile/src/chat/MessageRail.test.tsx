@@ -34,7 +34,7 @@ function setup(patch: Partial<ComponentProps<typeof MessageRail>> = {}) {
   const draw = (next: Partial<ComponentProps<typeof MessageRail>> = {}) => act(() => root.render(createElement(MessageRail, { ...base, ...patch, ...next, ref })));
   draw();
   const press = (label: string) => act(() => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
-  return { ref, onJump, onLoadOlder, draw, press, scroll: () => act(() => ref.current!.scrolled()), drag: () => act(() => ref.current!.dragStarted()) };
+  return { ref, onJump, onLoadOlder, draw, press, scroll: () => act(() => ref.current!.scrolled()), leave: () => act(() => ref.current!.stopWaiting()) };
 }
 const rail = () => container.querySelector('[data-testid="message-rail"], [testid="message-rail"]');
 
@@ -81,13 +81,13 @@ it('sem mensagem anterior carregada, busca a parte antiga até achar uma e só e
   }
 });
 
-it('arrastar a conversa desiste da mensagem que ainda vem', () => {
+it('ir para outro lugar da conversa desiste da mensagem que ainda vem', () => {
   const start = { messages: [messages[1]], measure: () => () => GAP, hasOlder: true };
-  const { scroll, press, drag, onJump, draw } = setup(start);
+  const { scroll, press, leave, onJump, draw } = setup(start);
   scroll();
   press(m.mobile_rail_previous());
   draw({ ...start, olderLoading: true });
-  drag();
+  leave();
   draw({ ...start, messages: [messages[0], messages[1]] });
   act(() => { vi.runOnlyPendingTimers(); });
   expect(onJump).not.toHaveBeenCalled();

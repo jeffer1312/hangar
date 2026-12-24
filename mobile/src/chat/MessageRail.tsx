@@ -11,7 +11,7 @@ import { Icon } from '../ui/Icon';
 
 /** Mensagem da pessoa na conversa: `index` é a linha dela na lista, e `at`, a hora em ms. */
 export interface OwnMessage { id: string; index: number; at: number | null; text: string }
-export interface MessageRailHandle { scrolled: () => void; dragStarted: () => void }
+export interface MessageRailHandle { scrolled: () => void; stopWaiting: () => void }
 
 interface Props {
   messages: readonly OwnMessage[];
@@ -65,12 +65,14 @@ export const MessageRail = memo(forwardRef<MessageRailHandle, Props>(function Me
   // Pelo id, e não pelo número: a parte antiga entra no começo da lista. `chosen`: a pessoa foi até ela, e o salto pode parar
   // antes, no fim da conversa; até a próxima rolagem vale a escolhida, e não a posição.
   const [place, setPlace] = useState<{ id: string | null; exact: boolean; chosen: boolean }>({ id: null, exact: false, chosen: false });
-  const [held, setHeld] = useState<number | null>(null);
+  // Também pelo id: a parte antiga pode entrar com o dedo parado na marca.
+  const [heldId, setHeldId] = useState<string | null>(null);
+  const holding = useRef<string | null>(null);
   // Primeira mensagem carregada quando a pessoa pediu a anterior a ela ('' = nenhuma); a página antiga ainda vem.
   const [waiting, setWaiting] = useState<string | null>(null);
   const busy = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  busy.current = held !== null || waiting !== null;
+  busy.current = heldId !== null || waiting !== null;
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const wake = useCallback(() => {
@@ -86,8 +88,8 @@ export const MessageRail = memo(forwardRef<MessageRailHandle, Props>(function Me
     return top ? placeOf(messages, top, gap) : { current: -1, exact: false };
   }, [messages, measure, gap]);
   useImperativeHandle(ref, () => ({
-    // Só um arrasto novo desiste da mensagem pedida: o impulso que ainda anda não.
-    dragStarted: () => setWaiting(null),
+    // Quem foi para outro lugar desiste da mensagem pedida; o impulso que ainda anda, não.
+    stopWaiting: () => setWaiting(null),
     scrolled: () => {
       const { current, exact } = locate();
       const id = messages[current]?.id ?? null;
@@ -98,6 +100,7 @@ export const MessageRail = memo(forwardRef<MessageRailHandle, Props>(function Me
 
   const go = useCallback((item: number) => {
     const { id } = messages[item];
+    setWaiting(null);
     setPlace({ id, exact: true, chosen: true });
     onJump(id);
     wake();
@@ -125,21 +128,29 @@ export const MessageRail = memo(forwardRef<MessageRailHandle, Props>(function Me
   const room = height > 0 ? Math.max(1, Math.floor((height - 2 * (AXIS + SPACING)) / TICK)) : MAX_TICKS;
   const ticks = Math.min(count, MAX_TICKS, room);
   const tickOf = (item: number) => Math.floor((item * ticks) / count);
-  const touch = useRef({ y: 0, page: 0 });
+  const trackTop = (height - ticks * TICK) / 2;
+  // `y` conta do alto da área: a trilha cresce e se recentra quando a parte antiga entra.
+  const touch = useRef({ y: 0, page: 0, last: 0 });
   const itemAt = (e: GestureResponderEvent) =>
-    clamp(Math.floor(((touch.current.y + e.nativeEvent.pageY - touch.current.page) / (ticks * TICK)) * count), 0, count - 1);
-  const hold = (item: number) => {
-    if (item !== held) haptic.selection();
-    setHeld(item);
+    clamp(Math.floor(((touch.current.y + e.nativeEvent.pageY - touch.current.page - trackTop) / (ticks * TICK)) * count), 0, count - 1);
+  const hold = (id: string | null) => {
+    if (id !== null && id !== holding.current) haptic.selection();
+    holding.current = id;
+    setHeldId(id);
+  };
+  const release = () => {
+    const item = messages.findIndex((message) => message.id === holding.current);
+    hold(null);
+    if (item >= 0) go(item);
   };
   const onAction = (e: AccessibilityActionEvent) => step(e.nativeEvent.actionName === 'increment' ? 1 : -1);
 
   if (count < 2 && !hasOlder) return null;
   const canPrevious = hasOlder || at > 0 || (at === 0 && !place.exact);
   const canNext = at + 1 < count;
-  const lit = held ?? at;
-  const preview = held === null ? null : messages[held];
-  const trackTop = (height - ticks * TICK) / 2;
+  const held = heldId === null ? -1 : messages.findIndex((message) => message.id === heldId);
+  const lit = held >= 0 ? held : at;
+  const preview = held >= 0 ? messages[held] : null;
   const arrow = (side: -1 | 1, enabled: boolean) => (
     <Pressable
       onPress={() => step(side)}
@@ -167,10 +178,10 @@ export const MessageRail = memo(forwardRef<MessageRailHandle, Props>(function Me
               hitSlop={{ left: SPACING }}
               onStartShouldSetResponder={() => true}
               onResponderTerminationRequest={() => false}
-              onResponderGrant={(e) => { touch.current = { y: e.nativeEvent.locationY, page: e.nativeEvent.pageY }; hold(itemAt(e)); }}
-              onResponderMove={(e) => hold(itemAt(e))}
-              onResponderRelease={(e) => { const item = itemAt(e); setHeld(null); go(item); }}
-              onResponderTerminate={() => setHeld(null)}
+              onResponderGrant={(e) => { touch.current = { y: trackTop + e.nativeEvent.locationY, page: e.nativeEvent.pageY, last: e.nativeEvent.pageY }; hold(messages[itemAt(e)].id); }}
+              onResponderMove={(e) => { if (e.nativeEvent.pageY !== touch.current.last) { touch.current.last = e.nativeEvent.pageY; hold(messages[itemAt(e)].id); } }}
+              onResponderRelease={release}
+              onResponderTerminate={() => hold(null)}
               accessible
               accessibilityRole="adjustable"
               accessibilityLabel={m.mobile_rail_label()}
@@ -189,7 +200,7 @@ export const MessageRail = memo(forwardRef<MessageRailHandle, Props>(function Me
         </Animated.View>
       ) : null}
       {shown && preview ? (
-        <View style={[styles.previewBox, { top: clamp(trackTop + (tickOf(held!) + 0.5) * TICK - PREVIEW / 2, 0, Math.max(0, height - PREVIEW)) }]} pointerEvents="none">
+        <View style={[styles.previewBox, { top: clamp(trackTop + (tickOf(held) + 0.5) * TICK - PREVIEW / 2, 0, Math.max(0, height - PREVIEW)) }]} pointerEvents="none">
           <View style={styles.preview}>
             <Text style={styles.previewText} numberOfLines={2}>
               <Text style={styles.previewWho}>{[m.native_you(), preview.at === null ? '' : nightClock(preview.at / 1000)].filter(Boolean).join(' · ')}</Text>
