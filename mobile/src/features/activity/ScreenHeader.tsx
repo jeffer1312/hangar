@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { HeaderBack } from '../../ui/glassHeader';
 import { Icon } from '../../ui/Icon';
-import { PressScale } from './ActivityParts';
+import { Tap } from '../assistant/AssistantPageParts';
 
 /** Cabeçalho de cada tela da folha. `collapsable` desligado: o iOS mede a folha pelas views que existem de fato. */
 export function ScreenHeader({ title, subtitle, badge, onBack, onClose }: {
@@ -20,9 +20,9 @@ export function ScreenHeader({ title, subtitle, badge, onBack, onClose }: {
       </View>
       {badge}
       {onClose ? (
-        <PressScale onPress={onClose} accessibilityLabel={m.native_close()} style={styles.close}>
+        <Tap onPress={onClose} label={m.native_close()} style={styles.close}>
           <Icon name="X" size={20} color={theme.tokens.text.secondary} />
-        </PressScale>
+        </Tap>
       ) : null}
     </View>
   );

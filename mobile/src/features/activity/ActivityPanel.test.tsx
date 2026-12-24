@@ -38,7 +38,7 @@ vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: () =>
 vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
 vi.mock('@legendapp/list/react-native', () => ({ LegendList: () => null }));
 // As etapas do detalhe trazem a bolha da conversa, com áudio e imagem nativos.
-vi.mock('./SubagentSteps', () => ({ StepRow: () => null, Markdown: () => null, stepOpens: () => false }));
+vi.mock('./SubagentSteps', () => ({ StepRow: () => null, StepClock: () => null, stepOpens: () => false }));
 
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ActivityPanel } from './ActivityPanel';

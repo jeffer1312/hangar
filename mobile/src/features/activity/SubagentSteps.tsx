@@ -1,19 +1,17 @@
-import { memo, useContext, useMemo, useState } from 'react';
+import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
-import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  clipLongLines, currentTool, currentToolParts, DETAIL_LINE_MAX_CHARS, extractEdits, extractFilePath, familiaTool, firstSentence, formatDuration, nomeFerramenta, parseImageMessage, plainMarkdown,
-  resumoPensamento, rotuloDeComando, summarizeText, summarizeToolInput, summarizeToolResult, toolCommand, toolResultText, toolVerbo, withoutExitLine,
-  type ChatEvent, type SubagentStep,
+  currentTool, currentToolParts, extractEdits, extractFilePath, familiaTool, firstSentence, formatDuration, nomeFerramenta, parseImageMessage, plainMarkdown,
+  resumoPensamento, summarizeText, summarizeToolInput, summarizeToolResult, toolCommand, toolSheetKind, toolVerbo, toolResultText, withoutExitLine,
+  type ChatEvent, type SubagentStep, type ToolSheetKind,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { mkMarkdownStyle } from '../../chat/AssistantBubble';
-import { onMarkdownLinkPress } from '../../chat/openTextLink';
+import { stepTarget } from '../../chat/agentLines';
 import { EditDiff } from '../../chat/tools/EditDiff';
-import { callTarget } from '../../chat/tools/fold';
-import { Mono, OutputBlock } from '../../chat/tools/ToolSheetParts';
+import { SheetBody, sheetModel } from '../../chat/tools/ToolSheetBodies';
+import { Mono, OutputBlock, Prose } from '../../chat/tools/ToolSheetParts';
 import { UserBubble } from '../../chat/UserBubble';
 import { superficie } from '../../theme/superficie';
 import { DisclosureChevron } from '../../ui/DisclosureChevron';
@@ -23,33 +21,26 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { withAlpha } from '../config/colors';
 import { noticePhrase } from '../notices/notices';
 import { Elapsed } from './ActivityParts';
+import { endClock } from './SubagentRows';
 
 const LINE_MAX = 200;
 const OUTPUT_MAX = 14;
 
-/** Texto em markdown no tamanho desta tela, menor que o da conversa. */
-export function Markdown({ children, muted = false }: { children: string; muted?: boolean }) {
-  const { theme } = useUnistyles();
-  const style = useMemo(() => {
-    const base = mkMarkdownStyle(theme);
-    const size = { fontSize: theme.base.text.sm, lineHeight: 22 };
-    const color = muted ? theme.tokens.text.secondary : theme.tokens.text.primary;
-    return { ...base, paragraph: { ...base.paragraph, ...size, color }, list: { ...base.list, ...size, color } };
-  }, [theme, muted]);
-  return <EnrichedMarkdownText markdown={clipLongLines(children, DETAIL_LINE_MAX_CHARS)} markdownStyle={style} flavor="github" onLinkPress={onMarkdownLinkPress} />;
-}
-
 /** A linha fechada: o começo em destaque, o alvo em mono e se há mais o que abrir. */
 interface StepLine { before: string; target: string; after: string; tool: string; more: boolean }
 
+const FILE_FAMILIES = new Set<string>(['read', 'edit', 'create']);
+
 function toolTarget(event: ChatEvent): string {
-  const name = event.tool_name;
+  const name = event.tool_name ?? '';
   const input = event.tool_input ?? {};
-  const command = familiaTool(name) === 'rodou' && name !== 'REPL' ? toolCommand(input) : '';
-  return command ? summarizeText(rotuloDeComando(command), LINE_MAX) : callTarget(name, summarizeToolInput(name, input));
+  const { family } = currentTool(name, input);
+  // O caminho e o comando inteiros: o resumo os corta no meio, antes de virarem nome de arquivo e comando enxuto.
+  const whole = FILE_FAMILIES.has(family) ? extractFilePath(input) : family === 'run' && name !== 'REPL' ? toolCommand(input) : '';
+  return summarizeText(stepTarget(name, whole || summarizeToolInput(name, input)), LINE_MAX);
 }
 
-function stepLine({ kind, event, phase }: SubagentStep, mine: boolean): StepLine {
+function stepLine({ kind, event, phase }: Pick<SubagentStep, 'kind' | 'event' | 'phase'>, mine: boolean): StepLine {
   const text = event.text?.trim() ?? '';
   const said = (line: string): StepLine => ({ before: line, target: '', after: '', tool: '', more: plainMarkdown(text) !== line });
   if (kind === 'thought') return said(summarizeText(resumoPensamento(text), LINE_MAX));
@@ -71,13 +62,14 @@ function stepLine({ kind, event, phase }: SubagentStep, mine: boolean): StepLine
   return { before: target ? `${verb} ` : verb, target, after: '', tool: known || phase === 'error' ? nomeFerramenta(name) : '', more: true };
 }
 
-export const stepOpens = (step: SubagentStep): boolean => stepLine(step, false).more;
+/** Chamada sempre tem o que abrir; do texto, só ele sabe se a linha já o mostrou inteiro. */
+export const stepOpens = (step: SubagentStep): boolean => step.kind === 'tool' || stepLine(step, false).more;
 
 const ICONS: Record<SubagentStep['kind'], IconName> = { tool: 'Check', thought: 'Brain', speech: 'MessageSquare', message: 'CornerDownLeft', notice: 'Info' };
 
-/** Uma etapa. Em `memo`: a leitura a cada poucos segundos devolve os mesmos eventos para o que não mudou. */
-export const StepRow = memo(function StepRow({ step, open, onToggle, live, mine, sessionName, serverId }: {
-  step: SubagentStep; open: boolean; onToggle: (id: string) => void;
+/** Uma etapa. Em `memo` com os campos soltos: o objeto da etapa nasce a cada leitura, os eventos dentro dele não. */
+export const StepRow = memo(function StepRow({ id, kind, event, result, phase, open, onToggle, live, mine, sessionName, serverId }: SubagentStep & {
+  open: boolean; onToggle: (id: string) => void;
   /** O subagente ainda roda: as horas contam a partir de agora. */
   live: boolean;
   /** Mensagem mandada desta tela. */
@@ -85,8 +77,7 @@ export const StepRow = memo(function StepRow({ step, open, onToggle, live, mine,
 }) {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
-  const line = useMemo(() => stepLine(step, mine), [step, mine]);
-  const { kind, phase, event } = step;
+  const line = useMemo(() => stepLine({ kind, event, phase }, mine), [kind, event, phase, mine]);
   const pending = kind === 'tool' && phase === 'pending';
   const failed = kind === 'tool' && phase === 'error';
   const accent = theme.tokens.accent.base;
@@ -98,7 +89,7 @@ export const StepRow = memo(function StepRow({ step, open, onToggle, live, mine,
   return (
     <View style={[styles.step, edge ? { backgroundColor: withAlpha(edge, 0.08, 'transparent') } : undefined]}>
       {edge ? <View style={[styles.strip, { backgroundColor: edge }]} /> : null}
-      <Pressable onPress={line.more ? () => onToggle(step.id) : undefined} disabled={!line.more} accessibilityRole={line.more ? 'button' : undefined}
+      <Pressable onPress={line.more ? () => onToggle(id) : undefined} disabled={!line.more} accessibilityRole={line.more ? 'button' : undefined}
         accessibilityLabel={said} accessibilityState={line.more ? { expanded: open } : undefined}
         style={({ pressed }) => [styles.head, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
         <View style={[styles.icon, { backgroundColor: icon.bg }]}>
@@ -116,51 +107,67 @@ export const StepRow = memo(function StepRow({ step, open, onToggle, live, mine,
         {line.more ? <View style={styles.chevron}><DisclosureChevron open={open} size={14} color={theme.tokens.text.muted} /></View> : null}
       </Pressable>
       {open && line.more ? (
-        <Animated.View entering={reduced ? undefined : FadeIn.duration(160)} style={[styles.body, kind === 'message' ? undefined : [styles.bodyBox, { backgroundColor: superficie(theme, 0.4), borderColor: theme.tokens.border.subtle }]]}>
-          {kind === 'tool' ? <ToolOutput step={step} />
+        <Animated.View entering={reduced ? undefined : FadeIn.duration(160)} style={styles.body}>
+          {kind === 'tool' ? <ToolOutput event={event} result={result} phase={phase} />
             : kind === 'message' ? <UserBubble text={event.text ?? ''} sessionName={sessionName} serverId={serverId} ts={event.ts} eventId={event.id} imageCount={event.image_count ?? 0} />
-              : <Markdown muted>{event.text ?? ''}</Markdown>}
+              : <Box><Prose compact color={theme.tokens.text.secondary} markdown={event.text ?? ''} /></Box>}
         </Animated.View>
       ) : null}
     </View>
   );
 });
 
+function Box({ children }: { children: ReactNode }) {
+  const { theme } = useUnistyles();
+  return <View style={[styles.box, { backgroundColor: superficie(theme, 0.4), borderColor: theme.tokens.border.subtle }]}>{children}</View>;
+}
+
 // "há 45s" não precisa mudar a cada segundo.
 const AGO_MS = 5000;
+const AgoClock = createContext(0);
+
+/** Um relógio só para o "há" de todas as etapas. */
+export function StepClock({ running, children }: { running: boolean; children: ReactNode }) {
+  const now = useNow(!useContext(WorkingMarkPaused) && running, AGO_MS) / 1000;
+  return <AgoClock.Provider value={now}>{children}</AgoClock.Provider>;
+}
 
 function StepTime({ ts, pending, live }: { ts: number | null; pending: boolean; live: boolean }) {
   const { theme } = useUnistyles();
-  const paused = useContext(WorkingMarkPaused);
-  const now = useNow(live && !pending && !paused, AGO_MS) / 1000;
+  const now = useContext(AgoClock);
   if (!ts) return null;
   const style = [styles.time, { color: theme.tokens.text.muted }];
   if (pending) return <Elapsed since={ts} style={style} />;
-  if (live) return <Text style={style}>{now - ts < AGO_MS / 1000 ? m.tempo_agora() : m.atividade_shell_ha({ t: formatDuration(now - ts) })}</Text>;
-  const date = new Date(ts * 1000);
-  return <Text style={style}>{`${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`}</Text>;
+  const ago = now - ts;
+  return <Text style={style}>{!live ? endClock(ts * 1000) : ago < AGO_MS / 1000 ? m.tempo_agora() : m.atividade_shell_ha({ t: formatDuration(ago) })}</Text>;
 }
 
+const NOT_LIVE = { text: null, error: null };
+// O que cabe enxuto aqui; o resto tem corpo próprio na folha da conversa.
+const PLAIN = new Set<ToolSheetKind>(['command', 'script', 'read']);
+
 /** O que a chamada pediu e o que voltou. */
-function ToolOutput({ step: { event, result, phase } }: { step: SubagentStep }) {
+function ToolOutput({ event, result, phase }: Pick<SubagentStep, 'event' | 'result' | 'phase'>) {
   const { theme } = useUnistyles();
   const [full, setFull] = useState(false);
-  const edits = useMemo(() => extractEdits(event.tool_name, event.tool_input), [event]);
+  const kind = toolSheetKind(event.tool_name);
+  const edits = useMemo(() => (kind === 'edit' ? extractEdits(event.tool_name, event.tool_input) : null), [kind, event]);
+  const edit = edits?.length === 1 ? edits[0] : null;
+  const model = useMemo(() => (PLAIN.has(kind) || edit ? null : sheetModel(event, result, phase)), [kind, edit, event, result, phase]);
   const output = useMemo(() => withoutExitLine(toolResultText(result?.result)).trim(), [result]);
+  if (model) return <SheetBody model={model} use={event} result={result} phase={phase} live={NOT_LIVE} full={full} onFull={() => setFull(true)} />;
   const input = event.tool_input ?? {};
-  const script = event.tool_name === 'REPL';
   const command = toolCommand(input);
-  const asked = command ? (script ? command : `$ ${command}`)
-    : edits ? '' : extractFilePath(input) || (Object.keys(input).length ? JSON.stringify(input, null, 2) : '');
+  const asked = edit ? '' : kind === 'script' ? command : command ? `$ ${command}` : extractFilePath(input);
   // Da edição que deu certo só interessa o diff.
-  const shown = edits && phase !== 'error' ? '' : output;
+  const shown = edit && phase !== 'error' ? '' : output;
   return (
-    <>
+    <Box>
       {asked ? <Mono accent>{asked}</Mono> : null}
-      {edits?.map((edit, i) => <EditDiff key={i} oldText={edit.oldText} newText={edit.newText} />)}
+      {edit ? <EditDiff oldText={edit.oldText} newText={edit.newText} /> : null}
       {shown ? <OutputBlock text={shown} full={full} onFull={() => setFull(true)} max={OUTPUT_MAX} color={phase === 'error' ? theme.tokens.status.error : undefined} />
-        : edits && result ? null : <Text style={[styles.tool, { color: theme.tokens.text.muted }]}>{result ? summarizeToolResult(result, event.tool_name) : phase === 'pending' ? m.mobile_tool_sheet_running() : m.native_tool_no_result()}</Text>}
-    </>
+        : edit && result ? null : <Text style={[styles.tool, { color: theme.tokens.text.muted }]}>{result ? summarizeToolResult(result, event.tool_name) : phase === 'pending' ? m.mobile_tool_sheet_running() : m.native_tool_no_result()}</Text>}
+    </Box>
   );
 }
 
@@ -179,5 +186,5 @@ const styles = StyleSheet.create((theme) => ({
   time: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxxs, lineHeight: 18, fontVariant: ['tabular-nums'] },
   chevron: { height: 18, justifyContent: 'center' },
   body: { marginLeft: theme.base.space[10], marginRight: theme.base.space[3], marginBottom: theme.base.space[2] },
-  bodyBox: { borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], gap: theme.base.space[2] },
+  box: { borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], gap: theme.base.space[2] },
 }));

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { LegendList } from '@legendapp/list/react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -10,17 +10,20 @@ import {
 import type { ChatEvent, CodexSubagents, Server, SubagentRun, SubagentStep } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { callsLabel } from '../../chat/tools/fold';
+import { Prose } from '../../chat/tools/ToolSheetParts';
 import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 import { superficie } from '../../theme/superficie';
 import { DisclosureChevron } from '../../ui/DisclosureChevron';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
+import { PauseOffScreen, ScrollWatch, useScrollWatch } from '../../ui/onScreen';
+import { Tap } from '../assistant/AssistantPageParts';
 import { withAlpha } from '../config/colors';
-import { ActionText, Elapsed, LiveOrb, OutcomeIcon, PressScale, Section } from './ActivityParts';
+import { ActionText, Elapsed, LiveOrb, OutcomeIcon, outcomeColors, Section } from './ActivityParts';
 import { ActivityTimeout, useActivityRequest } from './useActivityRequest';
-import { subagentStatus, type SubagentStatus } from './agentModel';
+import { endOrLastNews, knownCalls, lastNews, outcomeOf, subagentStatus, type SubagentStatus } from './agentModel';
 import { endClock, liveAction } from './SubagentRows';
-import { Markdown, StepRow, stepOpens } from './SubagentSteps';
+import { StepClock, StepRow, stepOpens } from './SubagentSteps';
 
 export { subagentStatus };
 
@@ -56,9 +59,10 @@ function keepEvents(before: ChatEvent[] | undefined, next: ChatEvent[]): ChatEve
   return kept.length === before.length && kept.every((event, i) => event === before[i]) ? before : kept;
 }
 
-export function SubagentLive(props: Props) {
+/** Em `memo`: a conversa de quem o abriu segue recebendo eventos por trás, e nenhum deles muda isto. */
+export const SubagentLive = memo(function SubagentLive(props: Props) {
   return <SubagentConversation key={JSON.stringify([props.server.id, props.sessionName, props.agentId])} {...props} />;
-}
+});
 
 function SubagentConversation({ server, sessionName, agentId, paiRodando = null, states, readOnly = false }: Props) {
   const { theme } = useUnistyles();
@@ -73,19 +77,10 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const [limit, setLimit] = useState(200);
-  const [text, setText] = useState('');
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState('');
   const [sent, setSent] = useState<ReadonlySet<string>>(NOTHING);
   const [filter, setFilter] = useState<string | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<string>>(NOTHING);
-  const alive = useRef(true);
-  const sendPending = useRef(false);
-
-  useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
+  const scrollWatch = useScrollWatch();
 
   useEffect(() => {
     setLoading(true);
@@ -139,38 +134,6 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
     };
   }, [server, sessionName, agentId, paiRodando, lifecycle, retry, limit, readActivity]);
 
-  async function send() {
-    if (readOnly || !detail?.canMessage || !text.trim() || sendPending.current) return;
-    if (!hasAiConsent() && !(await ensureAiConsent())) return;
-    sendPending.current = true;
-    setSending(true);
-    setSendError('');
-    try {
-      await sendSubagentMessage(sessionName, agentId, text, server);
-      if (!alive.current) return;
-      setSent(before => new Set(before).add(text.trim()));
-      setText('');
-      setRetry(value => value + 1);
-    } catch (e) {
-      if (alive.current) {
-        const failure = e as { code?: string; envelope?: { params?: Record<string, unknown> } };
-        const code = failure?.code;
-        if (code === 'erro_subagente_mensagem_recusada') {
-          setSendError(m.erro_subagente_mensagem_recusada({ reason: String(failure.envelope?.params?.reason ?? '') }));
-        } else {
-          const translatedError = code ? subagentProblemText(code) : '';
-          setSendError(code && translatedError !== code ? translatedError
-            : e instanceof Error ? e.message : String(e));
-        }
-      }
-    } finally {
-      if (alive.current) {
-        sendPending.current = false;
-        setSending(false);
-      }
-    }
-  }
-
   const status = detail ? subagentStatus(detail, paiRodando, Date.now()) : null;
   const running = status === 'running';
   const ended = status === 'finished' || status === 'failed' ? status : null;
@@ -184,9 +147,11 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
     return next;
   }), []);
   const renderStep = useCallback(({ item }: { item: SubagentStep }) => (
-    <StepRow step={item} open={opened.has(item.id)} onToggle={toggle} live={running} mine={item.kind === 'message' && sent.has(item.event.text?.trim() ?? '')}
+    <StepRow {...item} open={opened.has(item.id)} onToggle={toggle} live={running} mine={item.kind === 'message' && sent.has(item.event.text?.trim() ?? '')}
       sessionName={sessionName} serverId={server.id} />
   ), [opened, toggle, running, sent, sessionName, server.id]);
+
+  const openable = useMemo(() => shown.filter(stepOpens), [shown]);
 
   const errorNotice = error ? (
     <View style={styles.notice}>
@@ -214,10 +179,8 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
   const blockedLabel = blocked && blocked !== detail.messageBlocked ? blocked
     : ended === 'finished' ? m.activity_read_only_done() : ended ? m.activity_read_only_failed() : m.native_subagent_message_unavailable();
   const answer = reply || (ended ? detail.lastText.trim() : '');
-  const openable = shown.filter(stepOpens);
   const allOpen = openable.length > 0 && openable.every(step => opened.has(step.id));
   const older = (events?.length ?? 0) >= limit;
-  const composer = m.native_subagent_composer({ agent: detail.agentType || m.atividade_subagente() });
   // Sem etapa nenhuma, diz por quê; parado com a resposta à vista, não falta nada.
   const empty = shown.length ? '' : filter ? m.activity_filter_empty({ tool: nomeFerramenta(filter) })
     : detail.ilegivel ? m.atividade_sub_ilegivel()
@@ -227,6 +190,8 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
   return (
     <KeyboardAvoidingView style={styles.wrap} behavior="padding" automaticOffset>
       {errorNotice}
+      <ScrollWatch.Provider value={scrollWatch.value}>
+      <StepClock running={running}>
       <LegendList
         style={styles.list}
         data={shown}
@@ -241,9 +206,11 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         contentContainerStyle={styles.content}
+        onScroll={scrollWatch.onScroll}
+        scrollEventThrottle={100}
         ListHeaderComponent={
           <View style={styles.head}>
-            <StatusCard detail={detail} status={status} />
+            <PauseOffScreen><StatusCard detail={detail} status={status} /></PauseOffScreen>
             {detail.tools.length > 0 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filters} contentContainerStyle={styles.filtersRow} accessibilityLabel={m.activity_filter_label()}>
                 <FilterChip label={m.activity_filter_all()} count={String(detail.toolCalls)} active={!filter} onPress={() => setFilter(null)} />
@@ -256,11 +223,11 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
                 ? { borderColor: withAlpha(theme.tokens.status.error, 0.3), backgroundColor: withAlpha(theme.tokens.status.error, 0.08, 'transparent') }
                 : { borderColor: theme.tokens.border.default, backgroundColor: superficie(theme) }]}>
                 <Text style={[styles.eyebrow, { color: theme.tokens.text.muted }]} accessibilityRole="header">{status === 'failed' ? m.activity_what_happened() : m.activity_reply()}</Text>
-                <Markdown>{answer}</Markdown>
+                <Prose compact markdown={answer} />
               </View>
             ) : null}
             {prompt ? <Request text={prompt} /> : null}
-            {steps.length || filter || empty ? (
+            {shown.length || empty ? (
               <Section title={filter ? nomeFerramenta(filter) : m.activity_steps()} action={openable.length ? (
                 <Pressable style={styles.textAction} accessibilityRole="button" onPress={() => setOpened(before => {
                   const next = new Set(before);
@@ -282,25 +249,13 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
           </View>
         }
       />
-      {sendError ? <Text accessibilityRole="alert" style={[styles.err, { color: theme.tokens.status.error }]}>{sendError}</Text> : null}
-      {readOnly ? null : detail.canMessage ? (
-        <View style={[styles.composer, { borderTopColor: theme.tokens.border.subtle }]}>
-          <TextInput
-            style={[styles.input, { color: theme.tokens.text.primary, borderColor: theme.tokens.border.default, backgroundColor: superficie(theme, 0.4) }]}
-            value={text}
-            onChangeText={setText}
-            editable={!sending}
-            multiline
-            placeholder={composer}
-            placeholderTextColor={theme.tokens.text.muted}
-            accessibilityLabel={composer}
-          />
-          <Pressable accessibilityRole="button" accessibilityLabel={sending ? m.native_sending() : m.native_send()} disabled={sending || !text.trim()} onPress={() => void send()}
-            style={[styles.send, sending || !text.trim() ? { borderColor: theme.tokens.border.subtle } : { borderColor: withAlpha(theme.tokens.accent.base, 0.35), backgroundColor: theme.tokens.accent.dim }]}>
-            <Icon name="Send" color={sending || !text.trim() ? theme.tokens.text.muted : theme.tokens.pill.working.fg} />
-          </Pressable>
-        </View>
-      ) : <Text style={[styles.readOnly, { color: theme.tokens.text.muted, borderTopColor: theme.tokens.border.subtle }]}>{blockedLabel}</Text>}
+      </StepClock>
+      </ScrollWatch.Provider>
+      {readOnly ? null : (
+        <Composer agent={detail.agentType || m.atividade_subagente()} canMessage={!!detail.canMessage} blocked={blockedLabel}
+          onSend={(text) => sendSubagentMessage(sessionName, agentId, text, server)}
+          onSent={(text) => { setSent(before => new Set(before).add(text)); setRetry(value => value + 1); }} />
+      )}
     </KeyboardAvoidingView>
   );
 }
@@ -308,24 +263,97 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
 const NOTHING: ReadonlySet<string> = new Set();
 const keyOf = (step: SubagentStep) => step.id;
 
+/** O campo de mensagem. Guarda o próprio rascunho: digitar não redesenha as etapas, e ele volta se o envio ficou bloqueado
+ *  por um tempo. */
+function Composer({ agent, canMessage, blocked, onSend, onSent }: {
+  agent: string; canMessage: boolean; blocked: string; onSend: (text: string) => Promise<unknown>; onSent: (text: string) => void;
+}) {
+  const { theme } = useUnistyles();
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const alive = useRef(true);
+  const sendPending = useRef(false);
+  const label = m.native_subagent_composer({ agent });
+  const idle = sending || !text.trim();
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  async function send() {
+    if (!canMessage || !text.trim() || sendPending.current) return;
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
+    sendPending.current = true;
+    setSending(true);
+    setSendError('');
+    try {
+      await onSend(text);
+      if (!alive.current) return;
+      onSent(text.trim());
+      setText('');
+    } catch (e) {
+      if (alive.current) setSendError(sendFailure(e));
+    } finally {
+      if (alive.current) {
+        sendPending.current = false;
+        setSending(false);
+      }
+    }
+  }
+
+  return (
+    <>
+      {sendError ? <Text accessibilityRole="alert" style={[styles.err, { color: theme.tokens.status.error }]}>{sendError}</Text> : null}
+      {canMessage ? (
+        <View style={[styles.composer, { borderTopColor: theme.tokens.border.subtle }]}>
+          <TextInput
+            style={[styles.input, { color: theme.tokens.text.primary, borderColor: theme.tokens.border.default, backgroundColor: superficie(theme, 0.4) }]}
+            value={text}
+            onChangeText={setText}
+            editable={!sending}
+            multiline
+            placeholder={label}
+            placeholderTextColor={theme.tokens.text.muted}
+            accessibilityLabel={label}
+          />
+          <Pressable accessibilityRole="button" accessibilityLabel={sending ? m.native_sending() : m.native_send()} disabled={idle} onPress={() => void send()}
+            style={[styles.send, idle ? { borderColor: theme.tokens.border.subtle } : { borderColor: withAlpha(theme.tokens.accent.base, 0.35), backgroundColor: theme.tokens.accent.dim }]}>
+            <Icon name="Send" color={idle ? theme.tokens.text.muted : theme.tokens.pill.working.fg} />
+          </Pressable>
+        </View>
+      ) : <Text style={[styles.readOnly, { color: theme.tokens.text.muted, borderTopColor: theme.tokens.border.subtle }]}>{blocked}</Text>}
+    </>
+  );
+}
+
+function sendFailure(e: unknown): string {
+  const failure = e as { code?: string; envelope?: { params?: Record<string, unknown> } } | null;
+  const code = failure?.code;
+  if (code === 'erro_subagente_mensagem_recusada') return m.erro_subagente_mensagem_recusada({ reason: String(failure?.envelope?.params?.reason ?? '') });
+  const translated = code ? subagentProblemText(code) : '';
+  return code && translated !== code ? translated : e instanceof Error ? e.message : String(e);
+}
+
 /** O estado em uma olhada: a ação de agora, ou como e quando terminou. */
 function StatusCard({ detail, status }: { detail: SubagentRun; status: SubagentStatus }) {
   const { theme } = useUnistyles();
   const running = status === 'running';
   const failed = status === 'failed';
-  const outcome = failed ? 'failed' : status === 'finished' ? 'ok' : 'unsure';
-  const tone = running ? theme.tokens.accent.base : failed ? theme.tokens.status.error : outcome === 'ok' ? theme.tokens.status.success : null;
+  const outcome = outcomeOf(status);
+  const tone = running ? theme.tokens.accent.base : outcome === 'unsure' ? null : outcomeColors(theme, outcome).fg;
   const mono = [styles.statusTime, { color: tone ?? theme.tokens.text.muted }];
   const started = Date.parse(detail.startedAt);
-  const updated = Date.parse(detail.updatedAt) || detail.mtime * 1000;
-  const at = Date.parse(detail.endedAt ?? '') || updated;
+  const at = endOrLastNews(detail);
   const label = failed ? m.subagent_row_failed() : status === 'finished' ? m.native_agent_done()
-    : status === 'silent' ? m.atividade_sem_noticia({ t: formatElapsed((Date.now() - updated) / 1000) }) : m.atividade_estado_indisponivel();
-  const calls = detail.ilegivel ? '' : callsLabel(detail.toolCalls);
-  const midnight = new Date().setHours(0, 0, 0, 0);
-  const clock = at ? endClock(at, midnight) : '';
+    : status === 'silent' ? m.atividade_sem_noticia({ t: formatElapsed((Date.now() - lastNews(detail)) / 1000) }) : m.atividade_estado_indisponivel();
+  const known = knownCalls(detail);
+  const calls = known === null ? '' : callsLabel(known);
+  const dot = calls ? '· ' : '';
+  const clock = at ? endClock(at) : '';
   // Com a data na frente ("23/12 23:59"), o "às" não cabe.
-  const when = failed || at < midnight ? clock : m.activity_ended_at({ h: clock });
+  const when = failed || clock.includes(' ') ? clock : m.activity_ended_at({ h: clock });
   const problem = detail.problema ? subagentProblemText(detail.problema) : '';
   return (
     <View style={[styles.card, tone ? { borderColor: withAlpha(tone, 0.3), backgroundColor: withAlpha(tone, 0.1, 'transparent') }
@@ -338,8 +366,8 @@ function StatusCard({ detail, status }: { detail: SubagentRun; status: SubagentS
       </View>
       <View style={styles.statusFoot}>
         {calls ? <Text style={[styles.footText, { color: theme.tokens.text.secondary }]}>{calls}</Text> : null}
-        {running ? <Elapsed since={updated / 1000} style={[styles.footText, { color: theme.tokens.text.secondary }]} format={(t) => (calls ? `· ${m.activity_updated_ago({ t })}` : m.activity_updated_ago({ t }))} />
-          : outcome !== 'unsure' && clock ? <Text style={[styles.footText, { color: theme.tokens.text.secondary }]}>{[calls && '·', when].filter(Boolean).join(' ')}</Text> : null}
+        {running ? <Elapsed since={lastNews(detail) / 1000} style={[styles.footText, { color: theme.tokens.text.secondary }]} format={(t) => dot + m.activity_updated_ago({ t })} />
+          : outcome !== 'unsure' && clock ? <Text style={[styles.footText, { color: theme.tokens.text.secondary }]}>{dot + when}</Text> : null}
       </View>
       {problem ? <Text style={[styles.err, styles.start, { color: theme.tokens.status.error }]} accessibilityRole="alert">{problem}</Text> : null}
     </View>
@@ -350,12 +378,12 @@ function FilterChip({ label, count, active, onPress }: { label: string; count: s
   const { theme } = useUnistyles();
   const accent = theme.tokens.accent.base;
   return (
-    <PressScale onPress={() => { haptic.selection(); onPress(); }} accessibilityLabel={`${label} ${count}`} selected={active} style={styles.chipTouch}>
+    <Tap onPress={() => { haptic.selection(); onPress(); }} label={`${label} ${count}`} selected={active} style={styles.chipTouch}>
       <View style={[styles.chip, active ? { backgroundColor: theme.tokens.accent.dim, borderColor: withAlpha(accent, 0.35) } : { backgroundColor: theme.tokens.fillSubtle, borderColor: 'transparent' }]}>
         <Text style={[styles.chipText, { color: active ? theme.tokens.text.primary : theme.tokens.text.secondary }]}>{label}</Text>
         <Text style={[styles.chipCount, { color: theme.tokens.text.muted }]}>{count}</Text>
       </View>
-    </PressScale>
+    </Tap>
   );
 }
 
@@ -375,7 +403,7 @@ function Request({ text }: { text: string }) {
         </View>
         {open ? null : <Text style={[styles.requestText, { color: theme.tokens.text.muted }]} numberOfLines={2}>{preview}</Text>}
       </Pressable>
-      {open ? <View style={styles.requestBody}><Markdown muted>{text}</Markdown></View> : null}
+      {open ? <View style={styles.requestBody}><Prose compact color={theme.tokens.text.secondary} markdown={text} /></View> : null}
     </View>
   );
 }

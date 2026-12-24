@@ -2621,9 +2621,10 @@ Decisão:
 - **O que não se entendia.** As linhas repetiam o começo do pedido, muitas vezes um caminho de pasta, e o detalhe era a
   conversa inteira, sem dizer em que ponto o subagente estava. Agora a linha traz a ação de agora no gerúndio, e o detalhe
   abre pelo estado, pela resposta e pelo pedido, com as etapas embaixo.
-- **Título.** Sai da primeira linha do pedido que diz o que fazer (`subagentRunTitle`, no core), sem o lugar nem "só leitura".
-  Irmãos pedidos juntos viram um lote com o começo comum (`groupByTitle`). É leitura de texto livre: pedido fora desse
-  formato cai na primeira linha como está.
+- **Título.** É a descrição que o Claude grava no lançamento (`description` no `.meta.json`, que o servidor passou a mandar).
+  Sem ela, a primeira linha do pedido que diz o que fazer (`subagentRunTitle`, no core), sem o lugar nem "só leitura"; é
+  leitura de texto livre, e pedido fora desse formato cai na primeira linha como está. Irmãos pedidos juntos viram um lote
+  com o começo comum (`groupByTitle`).
 - **Por cima, e não no lugar.** Trocar uma pela outra perdia a rolagem da lista ao voltar. O arrasto da borda é da própria
   tela: dentro da folha o iOS não tem o voltar dele, e no Android o gesto do sistema chega pelo `hardwareBackPress`.
 - **Mensagem de quem.** O transcript do subagente não diz se quem escreveu foi a pessoa ou o agente que o abriu. A mandada

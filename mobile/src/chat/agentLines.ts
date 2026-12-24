@@ -29,7 +29,7 @@ export interface AgentLine {
 const STEPS = 3;
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
-const seconds = (iso: string | null | undefined): number | null => {
+export const seconds = (iso: string | null | undefined): number | null => {
   const ms = Date.parse(iso ?? '');
   return Number.isFinite(ms) ? ms / 1000 : null;
 };
@@ -37,9 +37,12 @@ const seconds = (iso: string | null | undefined): number | null => {
 /** O alvo de uma ação como cabe na linha: o nome do arquivo, o comando enxuto ou a descrição do script. */
 export function stepTarget(name: string, target: string): string {
   const clean = oneLine(target);
-  const family = familiaTool(name);
-  if (!clean || family === 'buscou' || family === 'outra' || name === 'REPL') return clean;
-  return family === 'rodou' ? rotuloDeComando(clean) : basename(clean);
+  if (!clean || name === 'REPL') return clean;
+  switch (currentTool(name, {}).family) {
+    case 'run': return rotuloDeComando(clean);
+    case 'read': case 'edit': case 'create': return basename(clean);
+    default: return clean;
+  }
 }
 
 /** Uma ação do subagente em uma linha: verbo e arquivo, o comando enxuto ou a descrição do script. */

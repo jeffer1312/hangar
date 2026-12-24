@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDuration, groupByTitle, subagentRunTitle, subagentSteps } from './subagentRun';
+import { formatDuration, groupByTitle, subagentRunTitle, subagentRunTitles, subagentSteps } from './subagentRun';
 import type { ChatEvent } from './types';
 
 const run = (prompt: string | null, patch: { agentPath?: string; nickname?: string } = {}) => ({ prompt, agentId: 'agent-1', ...patch });
@@ -14,6 +14,16 @@ describe('subagentRunTitle', () => {
     ['# Só um título', 'Só um título'],
   ])('%j vira %j', (prompt, title) => {
     expect(subagentRunTitle(run(prompt))).toBe(title);
+  });
+
+  it('a descrição do lançamento vence o pedido', () => {
+    expect(subagentRunTitle({ ...run('Worktree: /srv/repo/app. Revise o diff.'), description: ' Revisar o PR ' })).toBe('Revisar o PR');
+  });
+
+  it('o mesmo pedido repartido entre vários leva o id; com descrição, a hora já os distingue', () => {
+    const item = (agentId: string, description?: string) => ({ agentId, prompt: 'Resuma o arquivo', description });
+    expect([...subagentRunTitles([item('a1'), item('a2')]).values()]).toEqual(['Resuma o arquivo · a1', 'Resuma o arquivo · a2']);
+    expect([...subagentRunTitles([item('a1', 'Resumir'), item('a2', 'Resumir'), item('a3')]).values()]).toEqual(['Resumir', 'Resumir', 'Resuma o arquivo']);
   });
 
   it('sem pedido, vale o nome que o agente deu, e por último o id', () => {

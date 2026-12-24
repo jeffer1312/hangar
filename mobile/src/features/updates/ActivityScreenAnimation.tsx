@@ -43,7 +43,7 @@ export function ActivityScreenAnimation({ width }: { width: number }) {
         {ended ? (
           <Section title={m.activity_section_finished()} count={1}>
             <Card quiet>
-              <EndedRow divided={false} item={{ run: first, title: m.news_codex_agent_explore(), model: '', outcome: 'ok', at: now * 1000, midnight: new Date(now * 1000).setHours(0, 0, 0, 0),
+              <EndedRow divided={false} item={{ run: first, title: m.news_codex_agent_explore(), model: '', outcome: 'ok', at: now * 1000,
                 note: '', problem: '', arrived: !still, onOpen: noop, trailing: null, stopping: false }} />
             </Card>
           </Section>

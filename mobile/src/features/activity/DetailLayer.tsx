@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated';
@@ -16,7 +16,8 @@ const PROJECTION_S = 0.25;
 const CLOSE_AT = 0.36;
 
 /** O detalhe por cima da lista, que continua montada e guarda a rolagem. Entra pela direita e volta pelo cabeçalho ou
- *  pelo arrasto da borda; `onClosed` só chega com ele já fora da tela. `sliding` desligado: troca sem movimento. */
+ *  pelo arrasto da borda; `onClosed` só chega com ele já fora da tela. Quem muda `open` para falso sem `hide` tira o
+ *  detalhe na hora. `sliding` desligado: troca sem movimento. */
 export function useDetailSlide({ open, sliding, onClosed }: { open: boolean; sliding: boolean; onClosed: () => void }) {
   const still = useReducedMotion() || !sliding;
   const screen = useWindowDimensions().width;
@@ -34,20 +35,13 @@ export function useDetailSlide({ open, sliding, onClosed }: { open: boolean; sli
   const finish = useCallback(() => { closing.current = false; shown.current = false; closed.current(); }, []);
   const release = useCallback(() => { closing.current = false; }, []);
 
-  /** Sem movimento, quando a tela já nasce num dos dois lados. */
-  const place = useCallback((open: boolean) => {
+  useLayoutEffect(() => {
+    if (open === shown.current) return;
     closing.current = false;
     shown.current = open;
-    x.value = open ? 0 : width.value;
-  }, [width, x]);
-  const show = useCallback(() => {
-    if (still) return place(true);
-    // Reaberto no meio da saída: parte de onde está.
-    if (!closing.current) x.value = width.value;
-    closing.current = false;
-    shown.current = true;
-    x.value = withSpring(0, SPRING);
-  }, [place, still, width, x]);
+    x.value = open && still ? 0 : width.value;
+    if (open && !still) x.value = withSpring(0, SPRING);
+  }, [open, still, width, x]);
   const hide = useCallback((velocity = 0) => {
     if (closing.current) return;
     if (still) {
@@ -75,17 +69,17 @@ export function useDetailSlide({ open, sliding, onClosed }: { open: boolean; sli
   const list = useAnimatedStyle(() => ({ transform: [{ translateX: sliding ? -LIST_SHIFT * (1 - Math.min(1, x.value / width.value)) : 0 }] }), [sliding]);
   const dim = useAnimatedStyle(() => ({ opacity: sliding ? LIST_DIM * (1 - Math.min(1, x.value / width.value)) : 0 }), [sliding]);
   const detail = useAnimatedStyle(() => ({ transform: [{ translateX: sliding ? x.value : 0 }] }), [sliding]);
-  return { onLayout, place, show, hide, pan, list, dim, detail };
+  return { sliding, onLayout, hide, pan, list, dim, detail };
 }
 
 /** `swipe`: o arrasto da borda volta; desligado quando o voltar não leva à lista. */
-export function DetailLayer({ slide, swipe, opaque, children }: { slide: ReturnType<typeof useDetailSlide>; swipe: boolean; opaque: boolean; children: ReactNode }) {
+export function DetailLayer({ slide, swipe, children }: { slide: ReturnType<typeof useDetailSlide>; swipe: boolean; children: ReactNode }) {
   const { theme } = useUnistyles();
   return (
     <>
       <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: theme.ink.scrim }, slide.dim]} />
-      <GestureDetector gesture={slide.pan.enabled(swipe)}>
-        <Animated.View style={[StyleSheet.absoluteFill, opaque && { backgroundColor: theme.tokens.bg.base }, slide.detail]}>{children}</Animated.View>
+      <GestureDetector gesture={slide.pan.enabled(slide.sliding && swipe)}>
+        <Animated.View style={[StyleSheet.absoluteFill, slide.sliding && { backgroundColor: theme.tokens.bg.base }, slide.detail]}>{children}</Animated.View>
       </GestureDetector>
     </>
   );

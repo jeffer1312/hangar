@@ -110,7 +110,6 @@ interface Props {
   bottomInset?: number;
   alignItemsAtEnd?: boolean;
   preserveToolGroupPosition?: boolean;
-  nestedScrollEnabled?: boolean;
   maxReading?: number;
   // Bloco "trabalhando" do fim (ausente = lista só de leitura, como a do subagente).
   stateEvent?: StateEvent | null;
@@ -163,7 +162,6 @@ export function MessageList({
   bottomInset = 0,
   alignItemsAtEnd = true,
   preserveToolGroupPosition = false,
-  nestedScrollEnabled,
   maxReading,
   stateEvent = null,
   turnSeen = null,
@@ -705,7 +703,6 @@ export function MessageList({
       onMomentumScrollEnd={onMomentumScrollEnd}
       onContentSizeChange={preserveExpansion ? onContentSizeChange : undefined}
       scrollEventThrottle={100}
-      nestedScrollEnabled={nestedScrollEnabled}
       data={data}
       keyExtractor={keyOf}
       renderItem={renderItem}

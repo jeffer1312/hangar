@@ -22,12 +22,35 @@ function readable(line: string): string {
   return '';
 }
 
-/** O pedido em uma linha: a primeira que diz o que fazer. Sem pedido, o nome que o agente deu. */
-export function subagentRunTitle(run: Pick<SubagentRun, 'prompt' | 'agentPath' | 'nickname' | 'agentId'>): string {
+type Titled = Pick<SubagentRun, 'description' | 'prompt' | 'agentPath' | 'nickname' | 'agentId'>;
+
+/** O que ele faz em uma linha: a descrição do lançamento ou, sem ela, a primeira linha do pedido que diz o que fazer. */
+export function subagentRunTitle(run: Titled): string {
+  const given = run.description?.trim();
+  if (given) return summarizeText(given, TITLE_MAX);
   const lines = (run.prompt ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
-  const useful = lines.filter((line) => !SKIPPED_LINE.test(line));
-  const said = useful.map(readable).find(Boolean) ?? useful[0] ?? lines[0]?.replace(/^#+\s*/, '');
+  let first = '';
+  let said = '';
+  for (const line of lines) {
+    if (SKIPPED_LINE.test(line)) continue;
+    first ||= line;
+    said = readable(line);
+    if (said) break;
+  }
+  said ||= first || (lines[0] ?? '').replace(/^#+\s*/, '');
   return said ? summarizeText(said.replace(/\.$/, ''), TITLE_MAX) : run.agentPath?.split('/').filter(Boolean).at(-1) ?? run.nickname ?? run.agentId;
+}
+
+/** Os títulos de uma lista. Sem descrição, o mesmo pedido repartido entre vários daria linhas iguais: elas levam o id. */
+export function subagentRunTitles(runs: readonly Titled[]): Map<string, string> {
+  const titles = new Map(runs.map((run) => [run.agentId, subagentRunTitle(run)]));
+  const count = new Map<string, number>();
+  for (const title of titles.values()) count.set(title, (count.get(title) ?? 0) + 1);
+  for (const { agentId, description } of runs) {
+    const title = titles.get(agentId)!;
+    if (!description?.trim() && count.get(title)! > 1) titles.set(agentId, `${title} · ${agentId}`);
+  }
+  return titles;
 }
 
 export interface TitleGroup<T> { title: string; items: { item: T; label: string }[] }

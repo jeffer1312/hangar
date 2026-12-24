@@ -9,7 +9,9 @@ import { workActivity } from '../../chat/liveWork';
 import { callsLabel } from '../../chat/tools/fold';
 import { Icon } from '../../ui/Icon';
 import { PauseOffScreen } from '../../ui/onScreen';
-import { ActionText, actionText, Card, EASE_OUT, Elapsed, LiveOrb, OutcomeIcon, outcomeColors, type LiveAction, type Outcome } from './ActivityParts';
+import { EASE_OUT } from '../assistant/AssistantPageParts';
+import { ActionText, actionText, Card, Elapsed, LiveOrb, OutcomeIcon, outcomeColors, type LiveAction } from './ActivityParts';
+import { knownCalls, type Outcome } from './agentModel';
 
 /** Papel que não diz nada: é o padrão de quem não pediu um. */
 const PLAIN_ROLE = 'general-purpose';
@@ -19,17 +21,19 @@ export const roleOf = (kind: string | null | undefined) => (kind && kind !== PLA
 export function liveAction(run: SubagentRun | undefined): LiveAction {
   const last = run?.recent.at(-1);
   if (!last) return { before: run?.toolCalls ? m.native_working_line() : m.native_agent_starting(), target: '', after: '', activity: 'think' };
-  const tool = currentTool(last.name, {});
-  // Nas outras ferramentas quem identifica a ação é o nome, não o argumento.
-  const target = tool.family === 'mcp' || tool.family === 'other' ? null : stepTarget(last.name, last.target);
+  // Da web interessa o site; nas demais o alvo já veio resumido pelo servidor.
+  const tool = currentTool(last.name, { url: last.target });
+  // O alvo de quem delega é o pedido inteiro, e fora das famílias conhecidas quem identifica a ação é o nome.
+  const named = tool.family === 'agent' || tool.family === 'mcp' || tool.family === 'other';
+  const target = tool.target ?? (named ? null : stepTarget(last.name, last.target));
   return { ...currentToolParts({ ...tool, target }), activity: workActivity(tool.family, false) };
 }
 
 /** Hora do fim; de outro dia leva a data. */
-export function endClock(at: number, midnight: number): string {
+export function endClock(at: number): string {
   const date = new Date(at);
   const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-  return at < midnight ? `${date.toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' })} ${clock}` : clock;
+  return at < new Date().setHours(0, 0, 0, 0) ? `${date.toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' })} ${clock}` : clock;
 }
 
 export interface RunningItem {
@@ -79,7 +83,7 @@ function RunningRow({ item, title, fullTitle, hideModel = false, divided }: { it
   const { run, role, onOpen } = item;
   const action = liveAction(run);
   const model = hideModel ? '' : item.model;
-  const calls = run && !item.problem ? run.toolCalls : 0;
+  const calls = (run && knownCalls(run)) ?? 0;
   const doing = item.problem || actionText(action);
   return (
     <PauseOffScreen>
@@ -108,9 +112,8 @@ export interface EndedItem {
   title: string;
   model: string;
   outcome: Outcome;
-  /** Epoch em ms do fim ou da última notícia; sem hora legível, NaN. */
+  /** Epoch em ms do fim ou da última notícia. */
   at: number;
-  midnight: number;
   /** "sem notícia há 10 min", ou por que o registro não foi lido. */
   note: string;
   problem: string;
@@ -130,10 +133,10 @@ export function EndedRow({ item, divided }: { item: EndedItem; divided: boolean 
   const role = roleOf(run.agentType);
   const failed = outcome === 'failed';
   const ended = outcome !== 'unsure';
-  const clock = Number.isFinite(item.at) ? endClock(item.at, item.midnight) : '';
+  const clock = Number.isFinite(item.at) ? endClock(item.at) : '';
   const took = (item.at - Date.parse(run.startedAt)) / 1000;
-  const unread = !!run.ilegivel || !!item.problem;
-  const calls = unread ? '' : callsLabel(run.toolCalls);
+  const known = knownCalls(run);
+  const calls = known === null ? '' : callsLabel(known);
   // Dado cru (JSON, código) não vira prévia.
   const reply = ended && endingText(run.lastText) ? plainMarkdown(run.lastText.slice(0, 600)) : '';
   const word = failed ? m.formato_tool_falhou() : ended ? m.native_agent_done() : '';
@@ -210,13 +213,13 @@ function RowTop({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-export function Problem({ text }: { text: string }) {
+function Problem({ text }: { text: string }) {
   const { theme } = useUnistyles();
   return <Text style={[styles.reply, { color: theme.tokens.status.warning }]} accessibilityRole="alert">{text}</Text>;
 }
 
 /** Papel em etiqueta e o resto separado por ponto. */
-export function Meta({ role, parts }: { role: string; parts: readonly string[] }) {
+function Meta({ role, parts }: { role: string; parts: readonly string[] }) {
   const { theme } = useUnistyles();
   const shown = parts.filter(Boolean).join(' · ');
   if (!role && !shown) return null;
