@@ -125,7 +125,7 @@ mod tests {
     async fn a_question_opened_just_before_the_end_reaches_the_report_unless_the_mode_answered_it() {
         let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 100.0, notify: false, sessions: Default::default() };
         let row: SessionRow = serde_json::from_value(json!({"name": "a", "state": "awaiting_input", "interaction_id": "p1", "question": "Rodar?"})).unwrap();
-        let ask = |answered| asks::Ask { id: "p1".into(), since: 40.0, wait: 120.0, tries: 0, settled: answered, answered, recommended: false,
+        let ask = |answered| asks::Ask { id: "p1".into(), since: 40.0, wait: 120.0, tries: 0, settled: answered, answered, held: false, recommended: false,
             what: asks::What::Owner("permission") };
         let mut found = Vec::new();
         for known in [None, Some(ask(false)), Some(ask(true))] {

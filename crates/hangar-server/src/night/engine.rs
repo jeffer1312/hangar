@@ -122,11 +122,12 @@ async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, 
         Some(ask) => ask,
         None => {
             let reply = if what == What::Letters { asks::last_reply(row).await.ok().flatten() } else { None };
-            Ask { id, since: wall_now(), wait: 0.0, tries: 0, settled: false, answered: false, recommended: asks::has_recommended(&what, reply.as_deref()), what }
+            Ask { id, since: wall_now(), wait: 0.0, tries: 0, settled: false, answered: false, held, recommended: asks::has_recommended(&what, reply.as_deref()), what }
         }
     };
     ask.wait = asks::wait_of(row, super::lock(&st.night.wrote).contains(&row.name));
-    if !held && ask.due(wall_now()) {
+    ask.held = held;
+    if ask.due(wall_now()) {
         let tired = !ask.recommended && super::lock(&st.night.decided).get(key).is_some_and(|n| *n >= MAX_DECIDES);
         let refused = if tired || matches!(ask.what, What::Owner(_)) { true } else {
             match asks::answer(st, night, key, row, &ask).await {

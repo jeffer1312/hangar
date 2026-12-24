@@ -47,14 +47,16 @@ pub(super) struct Ask {
     pub settled: bool,
     /// O modo respondeu: não espera o dono, mesmo que a lista ainda a mostre.
     pub answered: bool,
+    /// O pai ainda vai ler: sem contagem na tela até ele parar.
+    pub held: bool,
     pub recommended: bool,
     pub what: What,
 }
 
 impl Ask {
     pub(super) fn deadline(&self) -> f64 { self.since + self.wait }
-    pub(super) fn counts_down(&self) -> bool { !self.settled && !matches!(self.what, What::Owner(_)) }
-    pub(super) fn due(&self, now: f64) -> bool { !self.settled && now >= self.deadline() + f64::from(self.tries) * RETRY }
+    pub(super) fn counts_down(&self) -> bool { !self.settled && !self.held && !matches!(self.what, What::Owner(_)) }
+    pub(super) fn due(&self, now: f64) -> bool { !self.settled && !self.held && now >= self.deadline() + f64::from(self.tries) * RETRY }
 }
 
 /// A pergunta que a linha mostra agora, com o id que a distingue da seguinte.
@@ -268,10 +270,11 @@ mod tests {
 
     #[test]
     fn an_ask_is_due_at_its_hour_and_each_refusal_delays_the_next_try() {
-        let ask = Ask { id: "q".into(), since: 100.0, wait: WAIT, tries: 0, settled: false, answered: false, recommended: true, what: What::Letters };
+        let ask = Ask { id: "q".into(), since: 100.0, wait: WAIT, tries: 0, settled: false, answered: false, held: false, recommended: true, what: What::Letters };
         assert!(!ask.due(219.0) && ask.due(220.0));
         let refused = Ask { tries: 1, ..ask.clone() };
         assert!(!refused.due(249.0) && refused.due(250.0));
+        assert!(!Ask { held: true, ..ask.clone() }.due(1e9) && !Ask { held: true, ..ask.clone() }.counts_down());
         assert!(!Ask { settled: true, ..ask }.due(1e9));
     }
 
