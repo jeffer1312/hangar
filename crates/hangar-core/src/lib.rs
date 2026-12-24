@@ -4,6 +4,7 @@
 pub mod account_env;
 pub mod agent_headers;
 pub mod auth;
+pub mod claude_compaction;
 pub mod clock;
 pub mod config;
 pub mod config_lock;
@@ -27,6 +28,7 @@ pub mod http_route_response;
 pub mod ids;
 pub mod install_root;
 pub mod json_envelope;
+pub mod list_notes;
 pub mod llm_url;
 pub mod log_rotate;
 pub mod net;
@@ -47,12 +49,14 @@ pub mod secrets;
 pub mod session_dirs;
 pub mod queue_row;
 pub mod runtime_reply;
+pub mod startup;
 pub mod terminal_delivery;
 pub mod terminal_lock;
 // Grupo de processos e job object do Windows: chamadas de `libc` e `windows-sys`.
 #[allow(unsafe_code)]
 pub mod terminal_process;
 pub mod terminal_state;
+pub mod terminal_status;
 pub mod user_data;
 pub mod value_coercion;
 pub mod warn_cause;

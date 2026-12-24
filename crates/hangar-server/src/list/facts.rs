@@ -1,10 +1,9 @@
 //! Projeções locais do estado da lista e diagnósticos compartilhados.
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 
 use hangar_api::session::SessionRow;
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 pub const UNAVAILABLE: &str = "list_facts_unavailable";
 /// O registro da troca de conversa desta sessão não pôde ser lido: a linha fica, e as escritas que dependem dele recusam.
@@ -101,45 +100,9 @@ pub fn mark_stale(rows: &mut [SessionRow], facts: &ListFacts, ok: bool) {
     }
 }
 
-/// Falha vista em código síncrono (arquivo lido dentro do `spawn_blocking`) a caminho do diário:
-/// a produção esvazia e manda pelo `diag`. Uma por minuto por (sessão, código); fila com teto.
-/// `fields`: o que diagnostica a falha (`Value::Null` sem nada); com ele a nota vai por `report_with`.
-pub struct Note { pub event: &'static str, pub session: String, pub code: String, pub reason: &'static str, pub fields: Value }
-
-#[cfg(not(test))]
-const MAX_NOTES: usize = 64;
-// Nos testes ninguém esvazia a fila.
+pub use hangar_core::list_notes::{Note, note, note_with, take_notes};
 #[cfg(test)]
-const MAX_NOTES: usize = 100_000;
-static NOTES: LazyLock<Mutex<Vec<Note>>> = LazyLock::new(Default::default);
-/// Nos testes, tudo o que entrou na fila: a rodada da lista de outro teste a esvazia em paralelo.
-#[cfg(test)]
-static NOTED: LazyLock<Mutex<Vec<(String, String)>>> = LazyLock::new(Default::default);
-
-pub fn note(event: &'static str, session: &str, code: String, reason: &'static str) { note_with(event, session, code, reason, Value::Null) }
-
-pub fn note_with(event: &'static str, session: &str, code: String, reason: &'static str, fields: Value) {
-    let mut q = NOTES.lock().unwrap_or_else(|e| e.into_inner());
-    // Cheia (ninguém produzindo para esvaziar): o aviso vai ao log, e o teto por minuto não é gasto.
-    if q.len() >= MAX_NOTES {
-        if crate::warn_limit::allow(None, "list_notes_full") {
-            tracing::warn!(event, code, reason, "fila do diário da lista cheia; esta falha fica só no log");
-        }
-        return;
-    }
-    if crate::warn_limit::allow(Some(session), &format!("note:{event}:{code}")) {
-        #[cfg(test)]
-        NOTED.lock().unwrap_or_else(|e| e.into_inner()).push((session.to_owned(), code.clone()));
-        q.push(Note { event, session: session.to_owned(), code, reason, fields });
-    }
-}
-
-pub fn take_notes() -> Vec<Note> { std::mem::take(&mut *NOTES.lock().unwrap_or_else(|e| e.into_inner())) }
-
-#[cfg(test)]
-pub fn notes_for(session: &str) -> Vec<String> {
-    NOTED.lock().unwrap().iter().filter(|(noted, _)| noted == session).map(|(_, code)| code.clone()).collect()
-}
+pub use hangar_core::list_notes::notes_for;
 
 /// Fatos sobre as linhas descobertas. Devolve as que vão à classificação e à decoração e as postas
 /// de lado (transferência em curso, orquestração), que saem como o Python as deu, no fim da lista.

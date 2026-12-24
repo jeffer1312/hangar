@@ -148,9 +148,7 @@ fn json_object(bytes: Option<Vec<u8>>, invalid: &'static str, problems: &mut Vec
 }
 
 /// `str.strip()` do Python: também tira os separadores U+001C–U+001F, que o `trim` não tira.
-pub fn py_strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-}
+pub use hangar_core::pycompat::py::strip as py_strip;
 
 pub(crate) fn kimi_config(env: &AccountEnvironment) -> PathBuf {
     env_value(env, "KIMI_CODE_HOME").map(PathBuf::from).unwrap_or_else(|| env.home.join(".kimi-code")).join("config.toml")

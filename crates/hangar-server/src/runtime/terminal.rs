@@ -16,9 +16,8 @@ pub struct TerminalTarget {
     pub plugin_key:Option<String>,
     pub metadata:crate::terminal_facts::TerminalMetadata,
 }
-/// A âncora da faixa dos mods (`mods::tree::anchor`, o começo do primeiro texto dela): o elo do `Mods` a
-/// escreve a cada `/ui` do plugin, e o executor a lê para reconhecer na tela a faixa inteira focada.
-pub type ModsAnchor=Arc<std::sync::Mutex<Option<String>>>;
+pub use hangar_mods::ModsAnchor;
+
 /// `stall_notice`: entrega adiada sem escrita por mais que isso aparece na vista e no log. `focus_return`:
 /// com uma entrada esperando e o foco num painel ou na faixa de um mod há mais que isso, sem clique em curso,
 /// o executor devolve o teclado ao prompt e escreve. `clear_wait`: quanto a trava do `/clear` espera a

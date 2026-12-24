@@ -90,14 +90,7 @@ pub trait OpenHost: Send + Sync {
 /// para sempre.
 pub(crate) const RECONCILE_LIMIT: Duration = Duration::from_secs(120);
 
-/// UUID v4 de 16 bytes aleatórios em hexadecimal.
-pub fn uuid4(hex: &str) -> String {
-    let mut h: Vec<char> = hex.chars().take(32).collect();
-    h[12] = '4';
-    h[16] = ['8', '9', 'a', 'b'][h[16].to_digit(16).unwrap_or(0) as usize % 4];
-    let s: String = h.into_iter().collect();
-    format!("{}-{}-{}-{}-{}", &s[..8], &s[8..12], &s[12..16], &s[16..20], &s[20..32])
-}
+pub use hangar_core::ids::uuid4;
 
 /// Um id de conversa novo.
 pub(crate) fn new_session_id() -> String { uuid4(&crate::mods::state::random_hex(16)) }

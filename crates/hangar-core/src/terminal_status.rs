@@ -14,7 +14,7 @@ pub struct TerminalStatus {
 pub type StatusSender = watch::Sender<TerminalStatus>;
 pub type StatusReceiver = watch::Receiver<TerminalStatus>;
 
-pub(crate) fn publish_snapshot(sender: &StatusSender, data: &Value) {
+pub fn publish_snapshot(sender: &StatusSender, data: &Value) {
     let error = data["error"].as_str().map(str::to_owned);
     let input_stalled = data["view"]["input_stalled"].as_str().map(str::to_owned);
     sender.send_if_modified(|current| {
@@ -26,7 +26,7 @@ pub(crate) fn publish_snapshot(sender: &StatusSender, data: &Value) {
     });
 }
 
-pub(crate) fn publish_problem(sender: &StatusSender, code: &str, message: &str) {
+pub fn publish_problem(sender: &StatusSender, code: &str, message: &str) {
     sender.send_if_modified(|current| {
         if current.error.as_deref() == Some(code) && current.message.as_deref() == Some(message) { return false; }
         current.error = Some(code.to_owned());
@@ -36,7 +36,7 @@ pub(crate) fn publish_problem(sender: &StatusSender, code: &str, message: &str) 
 }
 
 /// Tira o problema `code`, se ainda for ele: outro que chegou depois fica.
-pub(crate) fn clear_problem(sender: &StatusSender, code: &str) {
+pub fn clear_problem(sender: &StatusSender, code: &str) {
     sender.send_if_modified(|current| {
         if current.error.as_deref() != Some(code) { return false; }
         current.error = None;
@@ -45,7 +45,7 @@ pub(crate) fn clear_problem(sender: &StatusSender, code: &str) {
     });
 }
 
-pub(crate) fn publish_limit(sender: &StatusSender, limit: Option<(String, String)>) {
+pub fn publish_limit(sender: &StatusSender, limit: Option<(String, String)>) {
     sender.send_if_modified(|current| {
         if current.limit == limit { return false; }
         current.limit = limit;
@@ -54,7 +54,7 @@ pub(crate) fn publish_limit(sender: &StatusSender, limit: Option<(String, String
 }
 
 /// Uma saída inesperada não pode deixar o monitor mostrando o último estado saudável.
-pub(crate) struct PanicMark(pub Option<StatusSender>);
+pub struct PanicMark(pub Option<StatusSender>);
 
 impl Drop for PanicMark {
     fn drop(&mut self) {

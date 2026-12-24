@@ -3,8 +3,11 @@
 
 mod compose;
 mod error;
+pub mod files;
+mod limit;
 pub mod projects;
 pub mod toml;
 
 pub use compose::render;
 pub use error::Error;
+pub use limit::limit;

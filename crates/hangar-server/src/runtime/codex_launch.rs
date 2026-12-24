@@ -6,16 +6,13 @@ pub mod recall;
 
 use super::{codex_sidecar,protocol::RuntimeError};
 use crate::accounts::{AccountService,Provider,environment::AccountEnvironment};
+use hangar_codex::permission::MODES;
+pub use hangar_codex::permission::{least,mode_of,policy_of};
+pub use hangar_core::account_env::runtime_config;
 use serde_json::{Value,json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// `PERMISSION_POLICIES` do `lancador.py`: (nome na tela, approval_policy, sandbox_mode).
-static MODES:[(&str,&str,&str);3] = [
-    ("Ask for approval","on-request","read-only"),
-    ("Approve for me","on-request","workspace-write"),
-    ("Full Access","never","danger-full-access"),
-];
 /// `MODO_PADRAO`: o que a abertura grava (`null`) quando ninguém escolheu modo.
 const DEFAULT_MODE:usize = 2;
 
@@ -46,22 +43,6 @@ fn stored(meta:&Value) -> Result<&'static (&'static str,&'static str,&'static st
     };
     MODES.iter().find(|(name,..)|name.eq_ignore_ascii_case(wanted)).ok_or_else(||refused("launch_permission_mode",
         &format!("modo de permissão desconhecido no sidecar: {wanted:?}; a sessão não foi aberta")))
-}
-
-/// (aprovação, sandbox) do modo do app pelo nome (sem caixa nem espaço nas pontas); fora da lista, nenhum.
-pub fn policy_of(mode:&str) -> Option<(&'static str,&'static str)> {
-    MODES.iter().find(|(name,..)|name.eq_ignore_ascii_case(mode.trim())).map(|&(_,approval,sandbox)|(approval,sandbox))
-}
-
-/// O inverso de `policy_of`: o modo do app de uma (aprovação, sandbox); fora dos três, nenhum.
-pub fn mode_of(approval:&str,sandbox:&str) -> Option<&'static str> {
-    MODES.iter().find(|&&(_,a,s)|a == approval && s == sandbox).map(|&(name,..)|name)
-}
-
-/// O menos permissivo de dois modos do app (a lista vai de Ask a Full Access); fora dela, nenhum.
-pub fn least(a:&str,b:&str) -> Option<&'static str> {
-    let rank = |mode:&str|MODES.iter().position(|(name,..)|name.eq_ignore_ascii_case(mode.trim()));
-    Some(MODES[rank(a)?.min(rank(b)?)].0)
 }
 
 /// `politica` sobre o modo gravado.
@@ -114,13 +95,6 @@ pub fn jev_env(on:bool,config:&Value,proxy:Option<&hangar_jev_aux_usage::ProxyAc
     env.extend(crate::jev_aux::session_env(config,proxy));
     if let Some(command) = text("jev_texto_cmd") { env.insert("JEV_TEXTO_CMD".to_owned(),command); }
     env
-}
-
-/// `runtime_config._carregar`: `<CLAUDE_CONFIG_DIR ou ~/.claude>/runtime-config.json`; ausente,
-/// quebrado ou não-objeto vale `{}`, como no Python.
-pub fn runtime_config(base:&AccountEnvironment) -> Value {
-    std::fs::read(base.claude_base.join("runtime-config.json")).ok()
-        .and_then(|raw|serde_json::from_slice::<Value>(&raw).ok()).filter(Value::is_object).unwrap_or_else(||json!({}))
 }
 
 /// `sem_terminal._ambiente`: conta resolvida pelo id (apagada depois da criação falha aqui, com o
