@@ -211,7 +211,7 @@ fn judged(info:&Value,active:bool) -> (&'static str,Option<i64>,Option<i64>) {
     (state,busy,idle.filter(|_|!cut).or_else(||ms("updated")))
 }
 
-/// O `.meta.json` é gravado depois da última leitura: mais velho que o fim, a cópia parou antes dele.
+/// O `.meta.json` é gravado depois da última leitura: mais velho que o fim, a cópia parou antes dele ou ainda deve um aviso.
 fn copied(meta:&Path,end:Option<i64>) -> bool {
     let at = std::fs::metadata(meta).and_then(|meta|meta.modified()).ok().and_then(|at|at.duration_since(std::time::UNIX_EPOCH).ok());
     at.is_some_and(|at|end.is_none_or(|end|at.as_millis() as i64 >= end))
@@ -264,19 +264,25 @@ impl Link {
             let (file,session,cwd) = (path.clone(),id.to_owned(),self.setup.cwd.clone());
             let opened = blocking(move||{ let mirror = Mirror::open(&file,&session,&cwd)?; mirror.create()?; Ok(mirror) }).await?;
             // Encerrada, a ficha espera a leitura: a hora dela diz até onde a cópia foi.
-            if !ended { self.describe(client,id,&path).await?; }
+            if !ended { self.describe(client,id,&path,false).await?; }
             *slot = Some(opened);
         }
-        if let Some(mirror) = slot { self.sync(client,id,mirror).await?; }
-        if ended { self.describe(client,id,&path).await?; *slot = None; }
+        let Some(mirror) = slot else { return Ok(()) };
+        self.sync(client,id,mirror).await?;
+        if ended { self.describe(client,id,&path,mirror.waits()).await?; *slot = None; }
         Ok(())
     }
 
-    async fn describe(&self,client:&Client,id:&str,path:&Path) -> Result<(),Trouble> {
+    /// `waits`: um subagente dela espera trabalho de fundo, que pode se perder com o serviço. Cada volta confere de novo.
+    async fn describe(&self,client:&Client,id:&str,path:&Path,waits:bool) -> Result<(),Trouble> {
         let found = client.call("GET",&format!("/api/session/{id}"),None).await.map_err(missing)?;
         let meta = json!({"agentType":found["data"]["agent"],"description":found["data"]["title"]}).to_string();
         let path = path.with_extension("meta.json");
-        Ok(blocking(move||super::super::queue::atomic_write(&path,meta.as_bytes())).await?)
+        Ok(blocking(move||{
+            super::super::queue::atomic_write(&path,meta.as_bytes())?;
+            if waits { std::fs::File::options().write(true).open(&path)?.set_modified(std::time::UNIX_EPOCH)?; }
+            Ok(())
+        }).await?)
     }
 }
 
@@ -443,6 +449,22 @@ mod tests {
         assert_eq!(states(&bench.line().unwrap())["ses_c"],"running");
         bench.family.take(Note::Lost).await.unwrap();
         assert_eq!(states(&bench.line().unwrap())["ses_c"],"stopped");
+    }
+
+    /// A neta esperava trabalho de fundo quando a filha acabou: só a volta do serviço diz se ele se perdeu.
+    #[tokio::test(start_paused = true)]
+    async fn an_ended_child_with_a_waiting_one_is_checked_again_when_the_service_comes_back() {
+        let mut bench = Bench::new();
+        let waiting = json!({"id":"msg_s","time":{"created":5_000},"type":"synthetic","text":"<background-result kind=\"subagent\" sessionID=\"ses_d\" state=\"running\" description=\"Ler\">\nesperando\n</background-result>",
+            "metadata":{"source":"subagent","childID":"ses_d","agent":"explore","state":"completed"}});
+        bench.service.data(&children_path(ROOT),json!([{"id":"ses_c","outcome":"succeeded","time":{"created":1,"idle":9}},{"id":"ses_e","outcome":"succeeded","time":{"created":1,"idle":9}}]));
+        bench.service.messages("ses_c",json!([waiting,asked()]));
+        bench.service.messages("ses_e",json!([asked()]));
+        for _ in 0..2 {
+            bench.up().await;
+            while bench.family.next().is_some_and(|at|at <= Instant::now()) { bench.work().await; }
+        }
+        assert_eq!((bench.service.reads("ses_c"),bench.service.reads("ses_e")),(2,1));
     }
 
     #[tokio::test(start_paused = true)]

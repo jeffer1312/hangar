@@ -1745,12 +1745,15 @@ saiu do código do OpenCode 2.0.18 e 2.6.7; nenhuma das duas versões foi exerci
   o fim ser dito. O `.meta.json` é gravado depois dessa leitura, e a hora dele diz se a cópia parou antes do fim.
 - **Depois de uma queda**, a lista vem de `GET /api/session?parentID=`, que só traz as diretas e pagina: é preciso descer nível a
   nível. Filha rodando na queda faz o serviço voltar; se ele não volta, ela sai de "rodando". Quem esperava o próprio trabalho de
-  fundo só é dado como perdido quando outro processo do serviço responde: queda da ligação e reinício do Hangar não o param.
+  fundo só é dado como perdido quando outro processo do serviço responde: queda da ligação e reinício do Hangar não o param. O
+  aviso de espera guarda o processo de onde foi lido, e a filha encerrada que ainda tem alguém esperando é conferida a cada volta.
 - **Parar** interrompe a de cima, depois as mais fundas, nível a nível, e repete até três conferências seguidas sem ninguém
   rodando, com teto de 10 s e erro na tela. A mesma rotina fecha a sessão. Os 100 ms entre conferências são dedução do código:
-  se a 2.0.18 demorar mais para avisar, a de cima ainda pode acordar depois.
+  se a 2.0.18 demorar mais para avisar, a de cima ainda pode acordar depois. O ■ vale para qualquer subagente rodando: a trava
+  de "só o de segundo plano" é do Claude.
 - **Os três avisos de "terminou"** (celular, tarefa agendada, Assistente) olham quantos subagentes rodam, como no Claude: o
-  turno da conversa principal acaba no lançamento, não na volta.
+  turno da conversa principal acaba no lançamento, não na volta. O subagente que caiu com o serviço não acorda a conversa: o
+  aviso do celular confere de novo enquanto houver um rodando.
 
 ## Contexto e lista de modelos do OpenCode (24/12/2026)
 

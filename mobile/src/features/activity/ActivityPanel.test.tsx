@@ -290,11 +290,33 @@ it('■ aparece na sessão do OpenCode', async () => {
   }
 });
 
+const sub = (agentId: string, prompt: string): SubagentRun => ({ agentId, agentType: null, prompt, startedAt: '2026-11-13T08:00:00Z',
+  updatedAt: new Date().toISOString(), endedAt: null, mtime: 0, toolCalls: 1, tools: [], recent: [], lastText: '', state: 'running' });
+const launch = (id: string, background: boolean): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: 'Agent',
+  tool_input: { description: id, prompt: id, ...(background ? { run_in_background: true } : {}) } });
+
+it('■ no OpenCode para todo subagente rodando: o de primeiro plano e o que outro subagente abriu', async () => {
+  data.events = [launch('call-fg', false)];
+  data.activity = { ...data.activity, runningAgents: 1, agents: [{ id: 'call-fg', kind: 'agent', description: 'diag-fg', prompt: 'diag-fg', running: true }] };
+  const { getSubagents, stopTask } = await import('@hangar/core');
+  vi.mocked(getSubagents).mockResolvedValue([sub('ses_fg', 'diag-fg'), sub('ses_deep', 'diag-deep')]);
+  vi.mocked(stopTask).mockClear();
+  const { useSessions } = await import('../../stores/sessions');
+  const before = useSessions.getState().rows;
+  useSessions.setState({ rows: [{ serverId: 'a', name: 'sess', provider: 'opencode' }] as never });
+  try {
+    const el = await mount();
+    for (const title of ['diag-fg', 'diag-deep']) {
+      await act(async () => el.querySelector<HTMLElement>(`[aria-label="${m.atividade_desktop_parar()}: ${title}"]`)!.click());
+    }
+    expect(vi.mocked(stopTask).mock.calls.map(([, id]) => id).sort()).toEqual(['ses_deep', 'ses_fg']);
+  } finally {
+    useSessions.setState({ rows: before });
+    vi.mocked(getSubagents).mockResolvedValue([]);
+  }
+});
+
 it('■ só em Agent de fundo: nem no de primeiro plano nem no subagente sem lançamento de fundo', async () => {
-  const sub = (agentId: string, prompt: string): SubagentRun => ({ agentId, agentType: null, prompt, startedAt: '2026-11-13T08:00:00Z',
-    updatedAt: new Date().toISOString(), endedAt: null, mtime: 0, toolCalls: 1, tools: [], recent: [], lastText: '', state: 'running' });
-  const launch = (id: string, background: boolean): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: 'Agent',
-    tool_input: { description: id, prompt: id, ...(background ? { run_in_background: true } : {}) } });
   data.events = [launch('call-fg', false), launch('call-bg', true), launch('call-bg2', true),
     { id: 'r-bg', kind: 'tool_result', tool_use_id: 'call-bg', bg_agent_id: 'ag-bg', result: 'Async agent launched' },
     { id: 'r-bg2', kind: 'tool_result', tool_use_id: 'call-bg2', bg_agent_id: 'ag-bg2', result: 'Async agent launched' }];

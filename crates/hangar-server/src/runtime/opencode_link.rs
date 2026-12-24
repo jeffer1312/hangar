@@ -123,7 +123,6 @@ impl Link {
             tracing::warn!(conversation=%self.setup.conversation,cause=error.cause(),"o OpenCode não aceitou o ambiente da sessão; as ferramentas rodam no ambiente do serviço");
         }
         self.sync(client,&self.setup.conversation,mirror).await?;
-        mirror.served_by(client.service())?;
         let place = hangar_opencode::client::directory_query(&self.setup.cwd.to_string_lossy());
         let (permissions,forms) = (format!("/api/permission/request?{place}"),format!("/api/form?{place}"));
         let (permissions,forms,active) = tokio::try_join!(client.call("GET",&permissions,None),client.call("GET",&forms,None),client.call("GET","/api/session/active",None))?;
@@ -181,7 +180,7 @@ impl Link {
             path = format!("/api/session/{session}/message?limit=50&cursor={}",segment(next));
         }
         found.reverse();
-        mirror.append(&found)?;
+        mirror.append(&found,client.service())?;
         Ok(())
     }
 

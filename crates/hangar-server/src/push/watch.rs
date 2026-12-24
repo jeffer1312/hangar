@@ -328,7 +328,7 @@ pub fn scan(jsonl: &Path, now: f64) -> std::io::Result<Scan> {
     Ok(Scan { open, last_reply: reply, answered })
 }
 
-/// Conversa do OpenCode parada com subagente dela rodando: o fim dele a acorda, e o "terminou" é o de depois.
+/// Conversa do OpenCode parada com subagente dela rodando: o "terminou" é o de depois dele.
 pub(crate) fn opencode_working(row: &hangar_api::session::SessionRow) -> bool { row.provider == "opencode" && row.subagents_running > 0 }
 
 /// Provedores cujo fim de turno e vínculo são conduzidos no Rust.
@@ -542,7 +542,19 @@ impl Watch {
         let raw = scanned.then(|| reply.as_deref().filter(|_| !answered));
         let choice = row.as_ref().is_some_and(|row| turn_notices(&row.provider) && awaits_choice(row, raw, &orq));
         // Monitor ou build em segundo plano segura o "Terminou", nunca o pedido ao dono.
-        if open && !choice { return; }
+        if open && !choice {
+            if !subagents { return; }
+            // O fim do subagente acorda a conversa, e a série segue no turno dela. O que caiu com o serviço não acorda ninguém.
+            while row.as_ref().is_some_and(opencode_working) {
+                source.sleep(FINISH_SETTLE).await;
+                if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) || !same(&self) { return; }
+                row = match source.row(&sid).await {
+                    Ok(row) => row,
+                    Err(code) => { source.failure(&sid, &code); return; }
+                };
+            }
+            source.sleep(FINISH_SETTLE).await;
+        }
         // A leitura da conversa pode demorar: se a sessão voltou a trabalhar, a série segue para a parada seguinte.
         if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { return; }
         // Sem espera entre a conferência do marcador e a retirada da série.

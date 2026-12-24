@@ -3,7 +3,7 @@
 
 use crate::client::valid_id;
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -27,9 +27,9 @@ struct Launch { #[serde(rename = "agentId")] child: String }
 
 /// Subagente que voltou, ou que parou só para esperar o próprio trabalho de fundo.
 #[derive(serde::Deserialize, serde::Serialize)]
-struct Notice { child: String, waiting: bool, service: Option<u32> }
+struct Notice { child: String, waiting: bool, service: u32 }
 
-enum Extra { Launch(String), Notice(Notice) }
+enum Extra { Launch(String), Notice { child: String, waiting: bool } }
 
 struct Row { uuid: String, ms: i64, role: &'static str, message: Value, mark: Option<&'static str>, extra: Option<Extra> }
 
@@ -40,18 +40,17 @@ pub struct Mirror {
     seen: HashSet<String>,
     last_ms: i64,
     anchor: Option<String>,
-    /// Subagentes que a conversa lançou em segundo plano, e os que esperam o próprio trabalho de fundo.
+    /// Subagentes que a conversa lançou em segundo plano.
     launched: HashSet<String>,
-    waiting: HashSet<String>,
-    /// Processo do OpenCode em que esses trabalhos rodam.
-    service: Option<u32>,
+    /// Os que esperam o próprio trabalho de fundo, com o processo do OpenCode em que ele roda.
+    waiting: BTreeMap<String, u32>,
 }
 
 impl Mirror {
     /// Relê o que já foi gravado e apara a linha que uma queda deixou pela metade.
     pub fn open(path: &Path, session: &str, cwd: &Path) -> io::Result<Self> {
         let mut mirror = Self { path: path.into(), session: session.into(), cwd: cwd.into(), seen: HashSet::new(), last_ms: 0, anchor: None,
-            launched: HashSet::new(), waiting: HashSet::new(), service: None };
+            launched: HashSet::new(), waiting: BTreeMap::new() };
         let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(mirror),
@@ -70,7 +69,7 @@ impl Mirror {
             let Ok(Head { uuid: Some(uuid), timestamp, anchor, launch, notice }) = serde_json::from_slice(&raw) else { continue };
             mirror.anchor = anchor;
             if let Some(launch) = launch { mirror.launched.insert(launch.child); }
-            if let Some(notice) = notice { note(&mut mirror.waiting, &notice); mirror.service = notice.service.or(mirror.service); }
+            if let Some(notice) = notice { note(&mut mirror.waiting, &notice.child, notice.waiting, notice.service); }
             if let Some(ms) = timestamp.and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok()) {
                 mirror.last_ms = mirror.last_ms.max(ms.timestamp_millis());
             }
@@ -85,8 +84,12 @@ impl Mirror {
     /// Nada desta conversa foi gravado: ela pode ainda não existir no OpenCode.
     pub fn is_empty(&self) -> bool { self.seen.is_empty() }
 
-    /// `messages` em ordem de conversa, da que segue a âncora (ou de antes dela) em diante. Devolve quantas linhas entraram.
-    pub fn append(&mut self, messages: &[Value]) -> io::Result<usize> {
+    /// Algum subagente ainda espera o próprio trabalho de fundo.
+    pub fn waits(&self) -> bool { !self.waiting.is_empty() }
+
+    /// `messages` em ordem de conversa, da que segue a âncora (ou de antes dela) em diante, lidas do processo `service` do
+    /// OpenCode. Devolve quantas linhas entraram.
+    pub fn append(&mut self, messages: &[Value], service: u32) -> io::Result<usize> {
         let (mut out, mut added, mut settled, mut anchor) = (Vec::new(), HashSet::new(), true, None::<String>);
         let mut last_ms = self.last_ms;
         let (mut launched, mut waiting) = (self.launched.clone(), self.waiting.clone());
@@ -98,16 +101,25 @@ impl Mirror {
                 last_ms = row.ms.max(last_ms + 1);
                 match &row.extra {
                     Some(Extra::Launch(child)) => { launched.insert(child.clone()); }
-                    Some(Extra::Notice(notice)) => note(&mut waiting, notice),
+                    Some(Extra::Notice { child, waiting: waits }) => note(&mut waiting, child, *waits, service),
                     None => {}
                 }
                 added.insert(row.uuid.clone());
                 // De onde a reabertura busca: a resposta ainda aberta pode não ter linha nenhuma que a denuncie.
-                self.line(&mut out, row, last_ms, anchor.as_ref().or(self.anchor.as_ref()))?;
+                self.line(&mut out, row, last_ms, anchor.as_ref().or(self.anchor.as_ref()), service)?;
             }
             settled &= closed;
             if settled { anchor = message["id"].as_str().map(str::to_owned); }
         }
+        // Outra execução do serviço: o trabalho de fundo que o subagente esperava foi com a anterior, e o aviso do fim não vem
+        // mais. Se ele voltar a rodar, quem mostra é o estado dele.
+        for child in waiting.iter().filter(|(_, of)| **of != service).map(|(child, _)| child) {
+            last_ms += 1;
+            let row = notice(format!("{child}:lost:{last_ms}"), child, last_ms, "killed", "", false);
+            added.insert(row.uuid.clone());
+            self.line(&mut out, row, last_ms, anchor.as_ref().or(self.anchor.as_ref()), service)?;
+        }
+        waiting.retain(|_, of| *of == service);
         self.write(&out)?;
         self.last_ms = last_ms;
         let count = added.len();
@@ -117,23 +129,7 @@ impl Mirror {
         Ok(count)
     }
 
-    /// Outra execução do serviço: o trabalho de fundo que o subagente esperava foi com a anterior, e o aviso do fim não vem
-    /// mais. Se ele voltar a rodar, quem mostra é o estado dele.
-    pub fn served_by(&mut self, service: u32) -> io::Result<()> {
-        if self.service == Some(service) || self.waiting.is_empty() { self.service = Some(service); return Ok(()); }
-        let (mut out, mut last_ms) = (Vec::new(), self.last_ms);
-        for child in &self.waiting {
-            last_ms += 1;
-            let row = notice(format!("{child}:lost:{last_ms}"), child, last_ms, "killed", "", false);
-            self.line(&mut out, row, last_ms, self.anchor.as_ref())?;
-        }
-        self.write(&out)?;
-        (self.last_ms, self.service) = (last_ms, Some(service));
-        self.waiting.clear();
-        Ok(())
-    }
-
-    fn line(&self, out: &mut Vec<u8>, row: Row, ms: i64, anchor: Option<&String>) -> io::Result<()> {
+    fn line(&self, out: &mut Vec<u8>, row: Row, ms: i64, anchor: Option<&String>, service: u32) -> io::Result<()> {
         let mut line = Map::new();
         line.insert("type".into(), json!(row.role));
         line.insert("uuid".into(), json!(row.uuid));
@@ -143,7 +139,7 @@ impl Mirror {
         if let Some(mark) = row.mark { line.insert(mark.into(), json!(true)); }
         match row.extra {
             Some(Extra::Launch(child)) => { line.insert("toolUseResult".into(), json!({"status":"async_launched","agentId":child})); }
-            Some(Extra::Notice(notice)) => { line.insert("notice".into(), json!(Notice { service: self.service, ..notice })); }
+            Some(Extra::Notice { child, waiting }) => { line.insert("notice".into(), json!(Notice { child, waiting, service })); }
             None => {}
         }
         if let Some(anchor) = anchor { line.insert("anchor".into(), json!(anchor)); }
@@ -180,8 +176,8 @@ impl Mirror {
     }
 }
 
-fn note(waiting: &mut HashSet<String>, notice: &Notice) {
-    if notice.waiting { waiting.insert(notice.child.clone()); } else { waiting.remove(&notice.child); }
+fn note(waiting: &mut BTreeMap<String, u32>, child: &str, waits: bool, service: u32) {
+    if waits { waiting.insert(child.into(), service); } else { waiting.remove(child); }
 }
 
 fn iso(ms: i64) -> String {
@@ -246,7 +242,7 @@ fn notice(uuid: String, child: &str, ms: i64, status: &str, result: &str, waitin
     let summary = if waiting { "Agent is waiting on its own background work".to_owned() } else { format!("Agent {status}") };
     let text = format!("<task-notification>\n<task-id>{child}</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n\
         <result>{result}</result>\n</task-notification>");
-    Row { uuid, ms, role: "user", message: json!({"role":"user","content":text}), mark: None, extra: Some(Extra::Notice(Notice { child: child.into(), waiting, service: None })) }
+    Row { uuid, ms, role: "user", message: json!({"role":"user","content":text}), mark: None, extra: Some(Extra::Notice { child: child.into(), waiting }) }
 }
 
 /// O texto sem a marca que o OpenCode põe em volta da resposta do subagente.
@@ -450,11 +446,11 @@ mod tests {
         let (_dir, path) = fixture();
         let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
         let text = json!([{"type":"text","text":"oi"}]);
-        assert_eq!(mirror.append(&[user("msg_u", "olá"), reply("msg_a", text.clone(), false)]).unwrap(), 1);
+        assert_eq!(mirror.append(&[user("msg_u", "olá"), reply("msg_a", text.clone(), false)], 7).unwrap(), 1);
         assert_eq!(mirror.anchor(), Some("msg_u"));
         let done = [user("msg_u", "olá"), reply("msg_a", text, true)];
-        assert_eq!(mirror.append(&done).unwrap(), 2);
-        assert_eq!(mirror.append(&done).unwrap(), 0);
+        assert_eq!(mirror.append(&done, 7).unwrap(), 2);
+        assert_eq!(mirror.append(&done, 7).unwrap(), 0);
         assert_eq!(mirror.anchor(), Some("msg_a"));
         let rows = lines(&path);
         assert_eq!(rows[0]["uuid"], "msg_u");
@@ -466,7 +462,7 @@ mod tests {
         // Outra vida do servidor continua de onde parou.
         let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
         assert_eq!(again.anchor(), Some("msg_u"));
-        assert_eq!(again.append(&done).unwrap(), 0);
+        assert_eq!(again.append(&done, 7).unwrap(), 0);
     }
 
     #[test]
@@ -479,10 +475,10 @@ mod tests {
             let (_dir, path) = fixture();
             let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
             assert!(mirror.is_empty());
-            mirror.append(&[user("msg_1", "um"), user("msg_2", "dois"), reply("msg_a", json!([open]), false), user("msg_3", "três")]).unwrap();
+            mirror.append(&[user("msg_1", "um"), user("msg_2", "dois"), reply("msg_a", json!([open]), false), user("msg_3", "três")], 7).unwrap();
             let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
             assert_eq!((again.anchor(), again.is_empty()), (Some("msg_2"), false));
-            assert_eq!(again.append(&[reply("msg_a", json!([closed]), true), user("msg_3", "três")]).unwrap(), 2);
+            assert_eq!(again.append(&[reply("msg_a", json!([closed]), true), user("msg_3", "três")], 7).unwrap(), 2);
         }
     }
 
@@ -491,15 +487,15 @@ mod tests {
         let (_dir, path) = fixture();
         let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
         let input = json!({"command":"ls","description":"lista"});
-        assert_eq!(mirror.append(&[reply("msg_a", json!([tool(json!({"status":"streaming","input":{}}))]), false)]).unwrap(), 0);
-        assert_eq!(mirror.append(&[reply("msg_a", json!([tool(json!({"status":"running","input":input}))]), false)]).unwrap(), 1);
+        assert_eq!(mirror.append(&[reply("msg_a", json!([tool(json!({"status":"streaming","input":{}}))]), false)], 7).unwrap(), 0);
+        assert_eq!(mirror.append(&[reply("msg_a", json!([tool(json!({"status":"running","input":input}))]), false)], 7).unwrap(), 1);
         let done = tool(json!({"status":"completed","input":input,"content":[{"type":"text","text":"a.txt"}]}));
-        assert_eq!(mirror.append(&[reply("msg_a", json!([done]), false)]).unwrap(), 1);
+        assert_eq!(mirror.append(&[reply("msg_a", json!([done]), false)], 7).unwrap(), 1);
         let failed = tool(json!({"status":"error","input":input,"error":{"type":"permission.rejected","message":"não"}}));
-        mirror.append(&[reply("msg_b", json!([failed]), true)]).unwrap();
+        mirror.append(&[reply("msg_b", json!([failed]), true)], 7).unwrap();
         // Servidor caiu com a ferramenta aberta: a conversa seguiu e ela não fica rodando para sempre.
         let idle = json!({"id":"msg_i","time":{"created":9_000},"type":"idle","outcome":"interrupted"});
-        mirror.append(&[reply("msg_c", json!([tool(json!({"status":"running","input":input}))]), false), idle]).unwrap();
+        mirror.append(&[reply("msg_c", json!([tool(json!({"status":"running","input":input}))]), false), idle], 7).unwrap();
         let rows = lines(&path);
         let results: Vec<_> = rows.iter().map(|row| &row["message"]["content"][0]).filter(|block| block["type"] == "tool_result").collect();
         assert_eq!(results.iter().map(|block| block["tool_use_id"].as_str().unwrap()).collect::<Vec<_>>(), ["msg_a:call_0", "msg_b:call_0", "msg_c:call_0"]);
@@ -513,7 +509,7 @@ mod tests {
     fn failed_turn_shows_the_provider_message() {
         let (_dir, path) = fixture();
         let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        mirror.append(&[json!({"id":"msg_i","time":{"created":9_000},"type":"idle","outcome":"failed","error":{"type":"provider.free-limit","message":"limite"}})]).unwrap();
+        mirror.append(&[json!({"id":"msg_i","time":{"created":9_000},"type":"idle","outcome":"failed","error":{"type":"provider.free-limit","message":"limite"}})], 7).unwrap();
         let rows = lines(&path);
         assert_eq!(rows[0]["isApiErrorMessage"], true);
         assert_eq!(rows[0]["message"]["content"][0]["text"], "limite");
@@ -523,11 +519,11 @@ mod tests {
     fn torn_tail_is_trimmed_and_written_again() {
         let (_dir, path) = fixture();
         let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        mirror.append(&[user("msg_1", "um"), user("msg_2", "dois")]).unwrap();
+        mirror.append(&[user("msg_1", "um"), user("msg_2", "dois")], 7).unwrap();
         let whole = std::fs::read(&path).unwrap();
         std::fs::write(&path, &whole[..whole.len() - 5]).unwrap();
         let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        assert_eq!(again.append(&[user("msg_1", "um"), user("msg_2", "dois")]).unwrap(), 1);
+        assert_eq!(again.append(&[user("msg_1", "um"), user("msg_2", "dois")], 7).unwrap(), 1);
         assert_eq!(lines(&path).iter().map(|row| row["uuid"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), ["msg_1", "msg_2"]);
     }
 
@@ -563,7 +559,7 @@ mod tests {
             let input = json!({"agent":"explore","description":"Ler","prompt":"leia","model":"fake/roteiro#high","sessionID":""});
             let failed = format!("{opening} state=\"error\" description=\"Ler state=\"running\"\">\nquebrou\n</{tag}>");
             let done = format!("{opening} state=\"completed\" description=\"Ler\">\nachei\nisto\n</{tag}>");
-            mirror.append(&[reply("msg_a", json!([launched("call_0", input)]), true), back("msg_s", &failed, "error"), back("msg_t", &done, "completed")]).unwrap();
+            mirror.append(&[reply("msg_a", json!([launched("call_0", input)]), true), back("msg_s", &failed, "error"), back("msg_t", &done, "completed")], 7).unwrap();
             let rows = lines(&path);
             let calls = calls(&rows);
             assert_eq!((&calls[0]["name"], &calls[0]["input"]), (&json!("Agent"), &json!({"description":"Ler","prompt":"leia",
@@ -581,24 +577,34 @@ mod tests {
     fn a_subagent_waiting_for_its_own_work_stays_open_until_another_service_answers() {
         let (_dir, path) = fixture();
         let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        mirror.served_by(7).unwrap();
+        // Lido já depois de o Hangar voltar: quem respondeu é o processo em que o trabalho roda.
         let waiting = "<background-result kind=\"subagent\" sessionID=\"ses_c\" state=\"running\" description=\"Ler\">\nesperando\n</background-result>";
-        mirror.append(&[back("msg_s", waiting, "completed")]).unwrap();
+        mirror.append(&[back("msg_s", waiting, "completed")], 7).unwrap();
+        assert!(mirror.waits());
         assert!(notices(&lines(&path))[0].contains("<summary>Agent is waiting on its own background work</summary>"));
         let mut again = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
         // Só o Hangar reiniciou: o trabalho segue no mesmo serviço.
-        again.served_by(7).unwrap();
-        assert_eq!(lines(&path).len(), 1);
-        again.served_by(8).unwrap();
-        again.served_by(9).unwrap();
-        let rows = lines(&path);
-        let notices = notices(&rows);
-        assert_eq!(notices.len(), 2, "o fim perdido se escreve uma vez");
-        assert!(notices[1].contains("<task-id>ses_c</task-id>\n<status>killed</status>"));
+        assert_eq!(again.append(&[], 7).unwrap(), 0);
+        assert_eq!(again.append(&[], 8).unwrap(), 1);
+        assert_eq!(again.append(&[], 9).unwrap(), 0, "o fim perdido se escreve uma vez");
+        assert!(!again.waits());
+        assert!(notices(&lines(&path))[1].contains("<task-id>ses_c</task-id>\n<status>killed</status>"));
         // Quem já recebeu o aviso do fim não ganha outro.
         let mut third = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        third.served_by(10).unwrap();
-        assert_eq!(lines(&path).len(), 2);
+        assert_eq!(third.append(&[], 10).unwrap(), 0);
+    }
+
+    #[test]
+    fn an_end_written_while_nobody_was_reading_is_not_a_lost_one() {
+        let (_dir, path) = fixture();
+        let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
+        let tagged = |state: &str| format!("<background-result kind=\"subagent\" sessionID=\"ses_c\" state=\"{state}\" description=\"Ler\">\nachei\n</background-result>");
+        mirror.append(&[back("msg_s", &tagged("running"), "completed")], 7).unwrap();
+        mirror.append(&[back("msg_t", &tagged("completed"), "completed")], 8).unwrap();
+        let rows = lines(&path);
+        let notices = notices(&rows);
+        assert_eq!(notices.len(), 2);
+        assert!(notices[1].contains("<status>completed</status>"));
     }
 
     #[test]
@@ -607,15 +613,15 @@ mod tests {
         let again = json!({"agent":"explore","description":"Mais","prompt":"continue","sessionID":"ses_c"});
         let mut mirror = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
         // Lançado antes do espelho existir ou em primeiro plano: cartão novo, que passa a ser o conhecido.
-        mirror.append(&[reply("msg_a", json!([launched("call_0", again.clone())]), true)]).unwrap();
+        mirror.append(&[reply("msg_a", json!([launched("call_0", again.clone())]), true)], 7).unwrap();
         let mut reopened = Mirror::open(&path, "ses_a", Path::new("/w")).unwrap();
-        reopened.append(&[reply("msg_b", json!([launched("call_0", again.clone())]), true)]).unwrap();
+        reopened.append(&[reply("msg_b", json!([launched("call_0", again.clone())]), true)], 7).unwrap();
         // Retomada em primeiro plano: a resposta vem na própria chamada, e o aviso de fim vai junto.
         let foreground = subagent("call_0", again, json!({"status":"completed","metadata":{"sessionID":"ses_c","status":"completed"},
             "content":[{"type":"text","text":"<subagent sessionID=\"ses_c\" state=\"completed\">\npronto\n</subagent>"}]}));
         let last = [reply("msg_c", json!([foreground]), true)];
-        reopened.append(&last).unwrap();
-        assert_eq!(reopened.append(&last).unwrap(), 0);
+        reopened.append(&last, 7).unwrap();
+        assert_eq!(reopened.append(&last, 7).unwrap(), 0);
         let rows = lines(&path);
         let calls = calls(&rows);
         assert_eq!(calls.iter().map(|call| call["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Agent", "SendMessage", "SendMessage"]);
@@ -634,7 +640,7 @@ mod tests {
         let failed = subagent("call_0", input.clone(), json!({"status":"error","metadata":{"sessionID":"ses_c","status":"running"},
             "error":{"type":"tool","message":"Subagent cancelled"}}));
         let cut = subagent("call_1", input, json!({"status":"running","metadata":{"sessionID":"ses_d","status":"running"}}));
-        mirror.append(&[reply("msg_a", json!([failed, cut]), true)]).unwrap();
+        mirror.append(&[reply("msg_a", json!([failed, cut]), true)], 7).unwrap();
         let rows = lines(&path);
         let results: Vec<_> = rows.iter().map(|row| &row["message"]["content"][0]).filter(|block| block["type"] == "tool_result").collect();
         assert_eq!(results[0]["content"], "Subagent cancelled\nagentId: ses_c");
@@ -647,7 +653,7 @@ mod tests {
     fn the_first_request_of_a_subagent_is_the_one_the_conversation_wrote() {
         let (_dir, path) = fixture();
         let mut mirror = Mirror::open(&path, "ses_c", Path::new("/w")).unwrap();
-        mirror.append(&[user("msg_u", "You are a subagent spawned by another session.\nleia o arquivo")]).unwrap();
+        mirror.append(&[user("msg_u", "You are a subagent spawned by another session.\nleia o arquivo")], 7).unwrap();
         assert_eq!(lines(&path)[0]["message"]["content"], "leia o arquivo");
     }
 
