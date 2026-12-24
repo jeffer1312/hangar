@@ -99,6 +99,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Subagente aparece na conversa do pai como linha fechada e abre com um toque, nunca sozinho.** Ao lado no nativo, em tela
   cheia no celular, com campo próprio. Os encerrados ficam na aba Contexto, em "Anteriores".
   [Motivo](plataforma.md#modelo-chamado-na-frase-vira-subagente-23122026).
+- **Sessão com filha ativa não parece parada.** Trabalhando ou esperando resposta, a filha ligada e o subagente do Hangar,
+  inclusive de outra máquina, põem no selo da marca do pai o logo do agente dela, com o anel tracejado girando quando o pai
+  está quieto. O robô fica para os subagentes do próprio agente, para filha do Claude e para agentes diferentes juntos. Não
+  depende da Nova coordenação; o estado escrito no fim da linha segue sendo o da própria sessão. A conta mora em `activeChildrenByParent` (core) e `Hangar::active_children` (nativo).
+  [Motivo](#logo-do-agente-da-filha-no-selo-24122026).
 - **No fim da conversa, uma linha só diz o que acontece agora.** Com um trecho de trabalho no fim, ela é o cabeçalho dele
   (ação, tempo, o que já foi feito, pensamento embaixo) e vira o resumo quando termina; sem esse trecho, fica sozinha no
   rodapé. A ação sai da chamada ainda sem resultado na conversa, não do `current_tool` da lista. A regra que lê a chamada
@@ -376,6 +381,17 @@ editar, rodar, escrever). A mesma luz de 2,6 s atravessa o ícone e a palavra; n
   círculos animados. Sem pacote nativo novo, sai por OTA.
 - **Fora daqui:** listas, abas, agentes e a barra do rodapé do desktop seguem com a marca de arcos; em 12 a 14 px os
   pontos se juntam. O consumo de CPU não foi medido.
+
+## Logo do agente da filha no selo (24/12/2026)
+
+O robô com o anel tracejado só aparecia para os subagentes do próprio agente. Uma sessão que abriu uma filha no Antigravity
+e parou para esperar ficava com o "certo" verde na lista e no cabeçalho, como se tivesse terminado.
+
+- **Logo na cor do agente.** O dono pediu para ver qual agente está rodando e escolheu, entre três desenhos, o logo colorido
+  sobre fundo escuro com contorno no destaque; o logo escuro sobre o roxo do robô e o robô para todos ficaram de fora.
+- **O anel entrou também na marca das listas do nativo**, que com subagente só trocava o selo.
+- **O subtítulo "Aguardando N filhas" passou a contar as de outra máquina**, porque sai da mesma conta do selo.
+- **Pendente:** um desenho próprio do Hangar para o robô.
 
 ## Uma linha só no fim da conversa (23/12/2026)
 

@@ -796,10 +796,26 @@ pub fn agent_mark(glyph: &str, size: f32) -> Svg {
 
 /// O que o avatar da sessão mostra: o agente dentro do círculo e o estado no anel, como o `SessionAvatar` do app.
 #[derive(Clone, Debug, PartialEq)]
-pub struct AvatarLook { glyph: SharedString, state: AvatarState, limited: bool, ring: Option<Hsla>, subagents: bool, calm: Option<calm::Calm> }
+pub struct AvatarLook { glyph: SharedString, state: AvatarState, limited: bool, ring: Option<Hsla>, helper: Option<Helper>, calm: Option<calm::Calm> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AvatarState { Working, Waiting, Ready, Other }
+
+/// Quem trabalha pela sessão, no selo da marca: o robô para os subagentes do próprio agente e para filha do Claude; o logo
+/// do agente para as outras filhas do Hangar (`activeChildrenByParent` no core).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Helper { Bot, Agent(SharedString) }
+
+impl Helper {
+    pub fn of(glyph: &str) -> Self {
+        if glyph != "claude" && super::create::PROVIDERS.contains(&glyph) { Self::Agent(glyph.to_owned().into()) } else { Self::Bot }
+    }
+
+    /// O selo é um só: agentes diferentes juntos ficam no robô.
+    pub fn together(all: impl IntoIterator<Item = Self>) -> Option<Self> {
+        all.into_iter().reduce(|kept, next| if kept == next { kept } else { Self::Bot })
+    }
+}
 
 impl AvatarLook {
     pub fn new(provider: &str, engine: Option<&str>, state_name: &str, limited: bool) -> Self {
@@ -809,18 +825,24 @@ impl AvatarLook {
         let state = match state_name { "working" => AvatarState::Working, "awaiting_input" => AvatarState::Waiting, "idle" => AvatarState::Ready, _ => AvatarState::Other };
         // Sessão morta fica com o anel vermelho: sem ele pareceria só parada.
         let ring = (state_name == "dead").then(theme::danger);
-        Self { glyph: glyph.to_owned().into(), state, limited, ring, subagents: false, calm: None }
+        Self { glyph: glyph.to_owned().into(), state, limited, ring, helper: None, calm: None }
     }
 
-    /// Subagente rodando: o selo vira o robô e, com a sessão fora do trabalho, um anel tracejado gira em volta.
-    pub fn subagents(mut self, running: bool) -> Self { self.subagents = running; self }
+    /// Alguém trabalhando por ela: o selo diz quem e, com a sessão quieta, um anel tracejado gira em volta.
+    pub fn helper(mut self, helper: Option<Helper>) -> Self { self.helper = helper; self }
 
     /// Anel numa cor própria, para um estado que o app não tem (envio recusado, problema da sessão).
     pub fn ring(mut self, color: Hsla) -> Self { self.ring = Some(color); self }
 
     pub fn working(&self) -> bool { self.state == AvatarState::Working }
-    /// Tem o que animar: o trabalho da sessão ou o robô dos subagentes.
-    pub fn animated(&self) -> bool { self.spins() || self.subagents }
+    /// Tem o que animar: o trabalho da sessão, o robô ou o anel de quem trabalha por ela.
+    pub fn animated(&self) -> bool {
+        // No limite a ampulheta cobre o robô.
+        self.spins() || self.orbits() || self.helper == Some(Helper::Bot) && !(self.limited && self.state == AvatarState::Ready)
+    }
+    /// O anel segue sendo da sessão: trabalhando fica o giro do trabalho, esperando e no limite ficam no laranja. Sem estado
+    /// (mostrado no fim da linha) não se sabe se ela trabalha, e fica sem ele.
+    fn orbits(&self) -> bool { self.helper.is_some() && self.ring.is_none() && self.state == AvatarState::Ready && !self.limited }
     pub fn glyph(&self) -> &str { &self.glyph }
 }
 
@@ -830,6 +852,11 @@ const AVATAR_TURN: Duration = Duration::from_millis(1400);
 const SUBAGENT_ORBIT: Duration = Duration::from_millis(7000);
 const ORBIT_DASHES: usize = 10;
 
+/// Os traços do anel de quem trabalha pela sessão, com a volta em `turn` (0 a 1).
+fn orbit_dashes(turn: f32) -> [(f32, f32, Hsla); ORBIT_DASHES] {
+    std::array::from_fn(|i| (turn + i as f32 / ORBIT_DASHES as f32, 0.55 / ORBIT_DASHES as f32, theme::accent()))
+}
+
 /// O avatar parado, ou num quadro da animação (`motion` = respiro 0..1 e giro em graus). Trabalhando sem `motion` é o
 /// movimento reduzido: anel no destaque, brilho fixo e a bolinha no alto.
 pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) -> Div {
@@ -838,8 +865,7 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
     let working = look.working();
     let ready = look.state == AvatarState::Ready;
     let limited_badge = ready && look.limited;
-    // O anel segue sendo da sessão: trabalhando fica o giro do trabalho, esperando e limite ficam no laranja.
-    let orbit = look.subagents && !working && look.state != AvatarState::Waiting && look.ring.is_none() && !limited_badge;
+    let orbit = look.orbits();
     let (orbit_turn, antenna) = match motion {
         Some(_) => (pulse_phase(SUBAGENT_ORBIT), antenna_angle(pulse_phase(ANTENNA_SWING))),
         None => (0., 0.),
@@ -864,8 +890,7 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
             }
             let d = side - 2.;
             if orbit {
-                let dashes: [_; ORBIT_DASHES] = std::array::from_fn(|i| (orbit_turn + i as f32 / ORBIT_DASHES as f32, 0.55 / ORBIT_DASHES as f32, accent));
-                paint_ring_on(bounds, d, 1.6, transparent_black(), &dashes, window);
+                paint_ring_on(bounds, d, 1.6, transparent_black(), &orbit_dashes(orbit_turn), window);
             } else {
                 window.paint_quad(quad(circle(d), px(d / 2.), transparent_black(), px(1.5), ring, BorderStyle::Solid));
             }
@@ -878,11 +903,21 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
             }
         }).absolute().inset_0())
         .child(inner)
-        .when(ready && (!look.subagents || limited_badge), |el| el.child(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(badge)).rounded_full()
+        .when(ready && (look.helper.is_none() || limited_badge), |el| el.child(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(badge)).rounded_full()
             .bg(if look.limited { theme::warning() } else { theme::success() }).flex().items_center().justify_center()
             .child(small_icon(if look.limited { IconName::Hourglass } else { IconName::Check }, badge * 0.72, theme::surface()))))
-        .when(look.subagents && !limited_badge, |el| el.child(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(badge)).rounded_full()
-            .bg(accent).flex().items_center().justify_center().child(bot_glyph(badge * 0.7, theme::surface(), antenna))))
+        .children(look.helper.as_ref().filter(|_| !limited_badge).map(|helper|
+            helper_badge(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(badge)), helper, badge, theme::surface(), antenna)))
+}
+
+/// O selo de quem trabalha pela sessão, na caixa redonda `at` de lado `side`: o robô cheio no destaque, ou o logo do agente
+/// na cor dele sobre `back`, com o contorno no destaque.
+fn helper_badge(at: Div, helper: &Helper, side: f32, back: Hsla, antenna: f32) -> Div {
+    let at = at.rounded_full().flex().items_center().justify_center();
+    match helper {
+        Helper::Bot => at.bg(theme::accent()).child(bot_glyph(side * 0.7, theme::surface(), antenna)),
+        Helper::Agent(glyph) => at.bg(back).border_1().border_color(theme::accent()).child(agent_mark(glyph, side * 0.62)),
+    }
 }
 
 /// O robô dos agentes com a antena no ângulo dado; quem anima (a `BotMark`, o avatar vivo) decide o ângulo.
@@ -1477,6 +1512,21 @@ mod tests {
         assert_eq!(AvatarLook::new("pi", None, "reconnecting", false).ring, None);
         // Limitada trabalhando continua animando, como no app.
         assert!(AvatarLook::new("claude", None, "working", true).working());
+    }
+
+    #[test]
+    fn the_badge_names_the_child_agent_and_falls_back_to_the_bot() {
+        let together = |glyphs: &[&str]| Helper::together(glyphs.iter().map(|g| Helper::of(g)));
+        assert_eq!(together(&[]), None);
+        assert_eq!(together(&["antigravity", "antigravity"]), Some(Helper::Agent("antigravity".into())));
+        assert_eq!(together(&["claude"]), Some(Helper::Bot));
+        assert_eq!(together(&["codex", "opencode", "opencode"]), Some(Helper::Bot));
+        // Quieta com filha rodando, a marca gira; trabalhando ou esperando a pessoa, o anel segue sendo da sessão.
+        let look = |state: &str| AvatarLook::new("claude", None, state, false).helper(together(&["codex"]));
+        assert!(look("idle").orbits() && look("idle").animated());
+        assert!(!look("working").orbits() && !look("").orbits());
+        assert!(!look("awaiting_input").animated());
+        assert!(!AvatarLook::new("claude", None, "idle", true).helper(Some(Helper::Bot)).animated());
     }
 
     #[test]

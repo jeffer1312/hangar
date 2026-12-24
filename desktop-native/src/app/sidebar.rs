@@ -2791,7 +2791,8 @@ impl Hangar {
         if let Some(phase) = self.move_phase(&session) { tip.push_str(&format!(" · {}", phase.text)); }
         let (subagents, _) = self.subagents_of(&target, &session);
         if subagents > 0 { tip.push_str(&format!(" · {}", chrome::subagents_label(subagents))); }
-        let status = self.nav_avatar(format!("rail-mark-{row_key}"), session_look(&session).subagents(subagents > 0), 24.);
+        if let Some(text) = self.waiting_children_label(&target) { tip.push_str(&format!(" · {text}")); }
+        let status = self.nav_avatar(format!("rail-mark-{row_key}"), session_look(&session).helper(self.helper_of(&target, &session)), 24.);
         let tip_text = tip.clone();
         let el = div().id(SharedString::from(format!("rail-{row_key}"))).relative().flex_shrink_0().w_full().min_h(px(44.)).pt(px(3.))
             .flex().flex_col().items_center().gap(px(2.)).rounded(px(8.)).cursor_pointer()

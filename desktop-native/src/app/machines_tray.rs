@@ -429,6 +429,7 @@ impl Hangar {
         if let Some(text) = &orphan { tip.push_str(&format!(" · {text}")); }
         let (subagents, _) = self.subagents_of(&target, session);
         if subagents > 0 { tip.push_str(&format!(" · {}", chrome::subagents_label(subagents))); }
+        if let Some(text) = self.waiting_children_label(&target) { tip.push_str(&format!(" · {text}")); }
         let review = self.work_review_badge(key, &session.name);
         if let Some((text, _)) = &review { tip.push_str(&format!(" · {text}")); }
         let pick = target.clone();
