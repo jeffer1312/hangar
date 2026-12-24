@@ -7,7 +7,7 @@ pub mod accounts;
 pub use hangar_memory_service::{api_keys, dream};
 pub mod auto_continue;
 mod auxiliary;
-pub mod central;
+pub use hangar_central as central;
 pub use hangar_search::{archive_history, archive_list, search_context};
 pub mod assistant;
 pub mod agent_call;

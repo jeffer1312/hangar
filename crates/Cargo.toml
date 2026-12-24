@@ -17,6 +17,7 @@ members = [
     "hangar-boot",
     "hangar-browser-host",
     "hangar-cano",
+    "hangar-central",
     "hangar-claude-engine",
     "hangar-claude-p",
     "hangar-claude-statusline",
@@ -186,6 +187,7 @@ hangar-dream = { path = "hangar-dream" }
 hangar-memory = { path = "hangar-memory" }
 hangar-memory-service = { path = "hangar-memory-service" }
 hangar-computer-control-setup = { path = "hangar-computer-control-setup" }
+hangar-central = { path = "hangar-central" }
 hangar-connectors = { path = "hangar-connectors" }
 hangar-mission = { path = "hangar-mission" }
 hangar-delegation = { path = "hangar-delegation" }
