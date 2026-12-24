@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::sync::Mutex;
 
@@ -123,12 +123,7 @@ pub fn disable_open_network_read() { OPEN_READ_OFFLINE.store(true, std::sync::at
 
 pub fn open_network_read() -> bool { !OPEN_READ_OFFLINE.load(std::sync::atomic::Ordering::Relaxed) }
 
-pub fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
-}
+pub use hangar_core::clock::wall_now as now;
 
 pub fn timestamp(value: &Value) -> Option<f64> {
     chrono::DateTime::parse_from_rfc3339(value.as_str()?)
