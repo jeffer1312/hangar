@@ -1708,7 +1708,9 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   acompanhando: o dono escreveu ali durante a noite, ou a sessão responde a um pai ou orquestrador, que tem a vez dele.
 - **Letras da filha ligada:** a lista apaga nela a marca "Esperando você", porque quem responde é o pai, e o modo só olhava
   essa marca. Na noite de 23/12/2026 uma filha repetiu "1A, 1B ou 1C" das 00:36 às 05:37 sem resposta, com o pai parado.
-  A linha leva agora `awaiting_parent`, só no servidor, e a pergunta segue a regra dos 15 minutos.
+  A linha leva agora `awaiting_parent`, só no servidor, e a pergunta segue a regra dos 15 minutos. A resposta à filha sai
+  com a marca `[hangar] Modo noite:`, que `user_request` ignora: sem ela, o turno contaria como do dono, e o resultado da
+  filha não voltaria ao pai.
 - **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
 - **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
   barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.
