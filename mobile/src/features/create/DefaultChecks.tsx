@@ -124,7 +124,7 @@ export function DefaultCheck({ control, providerLabel, disabled = false }: {
 
 /** O que não gravou, aqui ou em outra máquina: fica no pé mesmo com "Mais opções" fechado. */
 export function DefaultProblems({ control, disabled = false }: { control: Control; disabled?: boolean }) {
-  const lines = control.spread?.lines.filter(failed) ?? [];
+  const lines = control.spread?.lines.filter((line) => failed(line) || line.status === 'old') ?? [];
   if (!control.error && !lines.length) return null;
   return <View>
     {control.error ? <Text style={[styles.note, styles.danger]} accessibilityRole="alert">{control.error}</Text> : null}

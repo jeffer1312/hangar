@@ -52,7 +52,7 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
   const tiles: { icon: IconName; value: string; label: string }[] = [];
   if (cost) tiles.push({ icon: 'CircleDollarSign', value: cost, label: m.usage_tile_cost() });
   if (f?.sessionTime) tiles.push({ icon: 'Clock', value: f.sessionTime, label: m.usage_tile_time() });
-  if (stats) tiles.push({ icon: 'MessageCircle', value: String(stats.turns), label: m.uso_num_turnos() });
+  if (stats) tiles.push({ icon: 'MessageCircle', value: String(stats.turns), label: stats.turns === 1 ? m.usage_tile_turn() : m.uso_num_turnos() });
   if (stats?.cache_pct != null) tiles.push({ icon: 'Database', value: `${stats.cache_pct}%`, label: m.usage_tile_cache() });
   const more: UsageNumber[] = stats ? usageNumbers(stats) : [];
   if (f?.model) more.push({ label: m.composer_modelo(), value: settingsLabel(f.model, f.effort) });

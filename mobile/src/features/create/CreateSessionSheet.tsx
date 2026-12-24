@@ -936,7 +936,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     choice: { model: modelo, effort: esforco, permission: defaultPermission },
     saved: savedDefault?.key === defaultsKey ? savedDefault.value : null, onSaved: onDefaultSaved });
   // Como no PC: só com a lista de modelos lida e o padrão do servidor conhecido.
-  const defaultsUsable = !retomavel && defaultsReady && !modelsLoading && !erroModelos && !bindingBlocked;
+  const defaultsUsable = !retomavel && defaultsReady && !modelsLoading && (!erroModelos || !!modelos.length) && !bindingBlocked;
   // No pé a caixa fica no lugar, apagada, para a lista não mudar de altura enquanto carrega.
   const defaultCheckShown = !retomavel && !bindingBlocked;
 
@@ -1300,7 +1300,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       {!retomavel && !bindingBlocked && engineConfig?.cliproxy_warning ? <Text style={styles.hint} accessibilityRole="alert">{engineConfig.cliproxy_warning}</Text> : null}
       {!retomavel && !bindingBlocked && missingModel && !erroModelos ? <Text style={styles.hint} accessibilityRole="alert">{m.mobile_picker_model_missing({ model: missingModel })}</Text> : null}
       {!retomavel && !bindingBlocked && erroModelos ? <Text style={styles.hint} accessibilityRole="alert">
-        {boundAccount ? erroModelos : m.criar_abre_padrao({ erro: erroModelos } as any)}
+        {boundAccount || modelos.length ? erroModelos : m.criar_abre_padrao({ erro: erroModelos } as any)}
       </Text> : null}
       {contextBusy ? <Text style={styles.hint} accessibilityLiveRegion="polite">{m.comum_carregando()}</Text> : null}
       {!contextOpen && context.error ? <Text style={styles.error} accessibilityRole="alert">{context.error}</Text> : null}

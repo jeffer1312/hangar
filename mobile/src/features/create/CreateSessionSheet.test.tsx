@@ -2048,6 +2048,8 @@ describe('CreateSessionSheet Codex', () => {
       await settle();
       expect(picker(container)!.textContent).toContain('catalog-offline');
       expect(button(container, 'Opus')).toBeTruthy();
+      expect(button(container, 'native_create_default_for_harness')!.disabled).toBe(false);
+      expect(container.textContent).not.toContain('criar_abre_padrao');
     } finally { await act(async () => root.unmount()); }
   });
 

@@ -53,6 +53,7 @@
   "usage_see_all": "Ver tudo",
   "usage_tile_time": "de sessão",
   "usage_tile_cost": "custo",
+  "usage_tile_turn": "turno",
   "usage_tile_cache": "de cache",
   "compact_limit_at": "Compactar em",
   "compact_limit_everywhere": "Vale para todas as contas Claude deste servidor.",

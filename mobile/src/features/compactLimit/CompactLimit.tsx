@@ -172,7 +172,7 @@ export function CompactLimitEditor({ serverId, contextK, onPick, short = false }
     <View>
       {short ? <>
         <StopSlider unset label={m.compact_limit_at()} stops={stops.map((it) => ({ id: String(it), label: limitLabel(it) }))} index={stops.indexOf(limit)}
-          disabled={saving} onMove={(i) => onPick?.(stops[i])} onChange={(i) => pick(stops[i])} />
+          disabled={saving} onMove={(i) => onPick?.(stops[i] === saved.limit ? undefined : stops[i])} onChange={(i) => pick(stops[i])} />
         <View style={styles.short}><Text style={[styles.end, styles.grow]}>{m.compact_limit_everywhere()}</Text>{action}</View>
       </> : <CompactLimitControl limit={limit} contextK={contextK} disabled={saving} onChange={pick} action={action} />}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
