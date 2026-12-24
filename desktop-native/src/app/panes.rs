@@ -415,9 +415,16 @@ fn mark_place(places: MarkPlaces, area: Area, key: SharedString, draw: Floating)
 }
 
 /// O que sobra de `clip` para a marca em `at` com `cover` por cima, ou `None`. O recorte é um retângulo só: com a
-/// cobertura num canto da marca, fica a maior das faixas livres em volta dela.
+/// cobertura num canto da marca, fica a faixa livre que mostra mais do começo dela.
 fn uncovered(at: Bounds<Pixels>, clip: Bounds<Pixels>, cover: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
     if !at.intersects(&cover) { return Some(clip); }
+    // Toda marca é uma linha centrada que começa à esquerda; o resto da caixa costuma ser vazio e não decide o recorte.
+    let middle = at.center().y;
+    let start = at.intersect(&Bounds::from_corners(point(at.left(), middle - px(9.)), point(at.left() + px(120.), middle + px(9.))));
+    let seen = |strip: &Bounds<Pixels>, part: &Bounds<Pixels>| {
+        let size = strip.intersect(part).size;
+        f32::from(size.width) * f32::from(size.height)
+    };
     let strip = |left, top, right, bottom| clip.intersect(&Bounds::from_corners(point(left, top), point(right, bottom)));
     [
         strip(clip.left(), clip.top(), cover.left(), clip.bottom()),
@@ -425,13 +432,8 @@ fn uncovered(at: Bounds<Pixels>, clip: Bounds<Pixels>, cover: Bounds<Pixels>) ->
         strip(clip.left(), clip.top(), clip.right(), cover.top()),
         strip(clip.left(), cover.bottom(), clip.right(), clip.bottom()),
     ].into_iter()
-        .map(|strip| {
-            let seen = strip.intersect(&at).size;
-            (strip, f32::from(seen.width) * f32::from(seen.height))
-        })
-        .filter(|(_, seen)| *seen > 0.)
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(strip, _)| strip)
+        .filter(|strip| seen(strip, &at) > 0.)
+        .max_by(|a, b| seen(a, &start).total_cmp(&seen(b, &start)).then(seen(a, &at).total_cmp(&seen(b, &at))))
 }
 
 /// Desenha, em cada lugar da área, o que ele pede, no recorte gravado neste quadro pela área, ou no último desenho dela
@@ -507,6 +509,16 @@ mod tests {
         assert_eq!(uncovered(rect(40., 200., 240., 220.), area, panel), Some(rect(0., 0., 50., 600.)));
         assert_eq!(uncovered(rect(60., 50., 240., 70.), area, panel), Some(rect(0., 0., 1000., 60.)));
         assert_eq!(uncovered(rect(60., 490., 240., 510.), area, panel), Some(rect(0., 500., 1000., 600.)));
+    }
+
+    #[test]
+    fn the_empty_rest_of_a_line_does_not_cut_its_text() {
+        // A busca no canto direito: fica o texto à esquerda dela, não a faixa vazia de baixo.
+        assert_eq!(uncovered(rect(0., 20., 500., 58.), rect(0., 0., 500., 600.), rect(140., 8., 500., 42.)), Some(rect(0., 0., 140., 600.)));
+        // A pílula só encosta no pé da linha: o começo do texto continua inteiro acima dela.
+        assert_eq!(uncovered(rect(50., 440., 1000., 478.), rect(0., 0., 1000., 600.), rect(50., 473., 250., 505.)), Some(rect(0., 0., 1000., 473.)));
+        // Título mais largo que o painel: sobra o fim dele, à direita.
+        assert_eq!(uncovered(rect(60., 200., 700., 220.), rect(0., 0., 1000., 600.), rect(50., 60., 450., 500.)), Some(rect(450., 0., 1000., 600.)));
     }
 
     #[test]
