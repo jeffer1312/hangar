@@ -1,0 +1,19 @@
+{"note":"Família de cada ferramenta no resumo do trabalho, lida por workSummary.test.ts e por crates/hangar-transcript/src/work_summary.rs.","cases":[
+    {"name":"Read","family":"read"},
+    {"name":"NotebookRead","family":"read"},
+    {"name":"Grep","family":"searched"},
+    {"name":"Glob","family":"searched"},
+    {"name":"WebSearch","family":"searched"},
+    {"name":"WebFetch","family":"searched"},
+    {"name":"Edit","family":"edited"},
+    {"name":"MultiEdit","family":"edited"},
+    {"name":"NotebookEdit","family":"edited"},
+    {"name":"Write","family":"created"},
+    {"name":"Bash","family":"ran"},
+    {"name":"PowerShell","family":"ran"},
+    {"name":"exec","family":"ran"},
+    {"name":"exec_command","family":"ran"},
+    {"name":"REPL","family":"ran"},
+    {"name":"mcp__hangar__sessions","family":"other"},
+    {"name":"apply_patch","family":"other"}
+  ]}

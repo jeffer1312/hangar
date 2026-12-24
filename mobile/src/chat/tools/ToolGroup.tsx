@@ -2,25 +2,24 @@ import { memo, useCallback, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ChatEvent } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { WorkingMark } from '../../ui/WorkingMark';
 import { ToolCard } from './ToolCard';
 import { TerminalToolGroup } from './TerminalToolGroup';
 import { DesktopToolGroup } from './DesktopToolGroup';
+import { LINES_SHOWN, MoreLines } from './MoreLines';
+import { WorkRun } from './WorkRun';
 import { ThinkingBlock } from '../ThinkingBlock';
 import { WorkingLine, type Work } from '../LiveWork';
 import { PauseOffScreen } from '../../ui/onScreen';
 import { appendFoldSummary, callsLabel, doneSoFar, failedLabel, memoriesLabel, summaryTitle, type FoldSummary } from './fold';
 import type { Ferramentas } from '../../stores/aparencia';
-import * as m from '@hangar/core/src/paraglide/messages';
 
-// Um trecho inteiro é UMA linha da lista virtualizada: abrir 300 linhas de uma vez monta 300 views
-// num único item. Mostra as primeiras e deixa o resto atrás de um toque.
-const TETO = 40;
 // Grupo pequeno nasce aberto nos Chips, como no Rust (CHIPS_OPEN_UP_TO).
 const CHIPS_ABERTO_ATE = 5;
 
-// Trecho de trabalho dobrado como no nativo: "› 3 raciocínios · rodou 2 comandos · 1 falhou".
+// Trecho de trabalho dobrado numa linha: "› Pensou 3× · 2 comandos · 1 falhou".
 // Aberto, as linhas ficam num fio vertical à esquerda (nos Chips, numa tabela com borda). Fechado,
 // a marca de trabalho no cabeçalho diz que algo roda, como no nativo: uma linha por chamada em voo
 // surgia e sumia a cada comando (no Code Mode, a cada chamada do script) e fazia a conversa pular.
@@ -50,7 +49,9 @@ export const ToolGroup = memo(function ToolGroup({
   const folded = summary ?? appendFoldSummary(undefined, parts, resultOf);
   const linhas = folded.lines;
   const calls = folded.calls;
-  const chips = look === 'chips';
+  // Trecho que veio resumido do servidor: só a linha de resumo, em qualquer estilo, até a pessoa abrir.
+  const { summarized } = folded;
+  const chips = look === 'chips' && !summarized;
   const [virado, setVirado] = useState(false);
   const aberto = (chips && calls <= CHIPS_ABERTO_ATE) !== virado;
   const [tudo, setTudo] = useState(false);
@@ -61,12 +62,14 @@ export const ToolGroup = memo(function ToolGroup({
   const cardLook: Ferramentas = look === 'claudeDesktop' ? 'tree' : look;
   // Estável entre renders: o DesktopToolGroup a recebe como prop e fica em `memo`.
   const linha = useCallback((p: ChatEvent) =>
-    p.kind === 'thinking'
+    p.kind === 'work'
+      ? <WorkRun key={p.id} summary={p} look={cardLook} onOpen={onAbrir} onExpand={onExpand} />
+      : p.kind === 'thinking'
       ? <ThinkingBlock key={p.id} ev={p} />
-      : <ToolCard key={p.id} use={p} result={resultOf(p)} onPress={onAbrir} look={cardLook} />, [resultOf, onAbrir, cardLook]);
+      : <ToolCard key={p.id} use={p} result={resultOf(p)} onPress={onAbrir} look={cardLook} />, [resultOf, onAbrir, onExpand, cardLook]);
 
-  if (look === 'terminal') return <TerminalToolGroup parts={parts} resultOf={resultOf} onExpand={onExpand} onOpen={onAbrir} pluginServers={pluginServers} />;
-  if (look === 'claudeDesktop') return <DesktopToolGroup parts={parts} resultOf={resultOf} onExpand={onExpand} onOpen={onAbrir} renderOther={linha} />;
+  if (look === 'terminal' && !summarized) return <TerminalToolGroup parts={parts} resultOf={resultOf} onExpand={onExpand} onOpen={onAbrir} pluginServers={pluginServers} />;
+  if (look === 'claudeDesktop' && !summarized) return <DesktopToolGroup parts={parts} resultOf={resultOf} onExpand={onExpand} onOpen={onAbrir} renderOther={linha} />;
   // Tabela dos Chips: caixa com borda e divisória entre as linhas (chip_table do Rust).
   const tabela = (ls: ChatEvent[]) => (
     <View style={[styles.tabela, { borderColor: theme.tokens.border.subtle }]}>
@@ -77,11 +80,11 @@ export const ToolGroup = memo(function ToolGroup({
   );
 
   if (linhas.length === 0 && !work) return null;
-  if (linhas.length === 1 && !work) return chips && linhas[0].kind === 'tool_use' ? tabela(linhas) : linha(linhas[0]);
+  if (linhas.length === 1 && !work && !summarized) return chips && linhas[0].kind === 'tool_use' ? tabela(linhas) : linha(linhas[0]);
 
   const titulo = summaryTitle(folded);
   const chamadas = chips && calls ? ` · ${callsLabel(calls)}` : '';
-  const visiveis = aberto ? (tudo ? linhas : linhas.slice(0, TETO)) : [];
+  const visiveis = aberto ? (tudo ? linhas : linhas.slice(0, LINES_SHOWN)) : [];
   const virar = () => {
     if (!aberto) onExpand?.();
     setVirado((v) => !v);
@@ -109,11 +112,7 @@ export const ToolGroup = memo(function ToolGroup({
         <View style={chips ? undefined : [styles.fio, { borderLeftColor: theme.tokens.border.default }]}>
           {chips ? tabela(visiveis) : visiveis.map(linha)}
           {work?.writing ? <ToolCard use={work.writing} result={null} onPress={onAbrir} look={cardLook} escrevendo /> : null}
-          {!tudo && linhas.length > TETO ? (
-            <Pressable onPress={() => { onExpand?.(); setTudo(true); }} style={({ pressed }) => [styles.mais, pressed && { backgroundColor: theme.tokens.bg.hover }]} accessibilityRole="button">
-              <Text style={[styles.maisTxt, { color: theme.tokens.text.secondary }]}>{m.tool_mostrar_todas({ n: linhas.length })}</Text>
-            </Pressable>
-          ) : null}
+          {!tudo && linhas.length > LINES_SHOWN ? <MoreLines label={m.tool_mostrar_todas({ n: linhas.length })} onPress={() => { onExpand?.(); setTudo(true); }} /> : null}
         </View>
       ) : null}
     </View>
@@ -136,6 +135,4 @@ const styles = StyleSheet.create((theme) => ({
   fio: { marginLeft: theme.base.space[2], paddingLeft: theme.base.space[2], borderLeftWidth: 1 },
   // Os Chips são a exceção pedida: tabela só com borda, sem fundo, para seguir o papel de parede.
   tabela: { borderWidth: 1, borderRadius: theme.base.radius.sm, overflow: 'hidden' },
-  mais: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
-  maisTxt: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
 }));

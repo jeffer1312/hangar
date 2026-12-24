@@ -64,6 +64,7 @@ const K_SOLIDEZ_FOLHA = 'aparencia.solidezFolha';
 const K_CONTRASTE = 'aparencia.contraste';
 const K_CONVERSA = 'aparencia.conversa';
 const K_FERRAMENTAS = 'aparencia.ferramentas';
+const K_HIDE_TOOLS = 'aparencia.hideTools';
 const K_TAREFAS = 'aparencia.tarefas';
 const K_GRAFICO = 'aparencia.graficoTabela';
 const K_DESTAQUE_PERGUNTA = 'aparencia.destaquePergunta';
@@ -248,6 +249,9 @@ interface Aparencia {
   setConversa: (v: Partial<Conversa>) => void;
   ferramentas: Ferramentas;
   setFerramentas: (v: Ferramentas) => void;
+  /** Tira da conversa os resumos das ferramentas; vale para todas as conversas deste aparelho. */
+  hideTools: boolean;
+  setHideTools: (v: boolean) => void;
   tarefas: boolean;
   setTarefas: (v: boolean) => void;
   graficoTabela: boolean;
@@ -315,6 +319,7 @@ function readInitialState() {
     contraste: lerFaixa(K_CONTRASTE, 0, 1, CONTRASTE_PADRAO),
     conversa: lerConversa(),
     ferramentas: lerOpcao(K_FERRAMENTAS, FERRAMENTAS, 'tree'),
+    hideTools: lerBool(K_HIDE_TOOLS, false),
     tarefas: lerBool(K_TAREFAS, false),
     graficoTabela: lerBool(K_GRAFICO, true),
     destaquePergunta: lerOpcao(K_DESTAQUE_PERGUNTA, DESTAQUES, 'accent'),
@@ -444,6 +449,8 @@ export const useAparencia = create<Aparencia>((set, get) => {
     },
     ferramentas: lerOpcao(K_FERRAMENTAS, FERRAMENTAS, 'tree'),
     setFerramentas: (v) => { prefs.set(K_FERRAMENTAS, v); set({ ferramentas: v }); },
+    hideTools: lerBool(K_HIDE_TOOLS, false),
+    setHideTools: (v) => { prefs.set(K_HIDE_TOOLS, v); set({ hideTools: v }); },
     hideChildSessions: lerBool(K_HIDE_CHILDREN, false),
     setHideChildSessions: (v) => { prefs.set(K_HIDE_CHILDREN, v); set({ hideChildSessions: v }); },
     tarefas: lerBool(K_TAREFAS, false),

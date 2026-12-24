@@ -2502,11 +2502,12 @@ async function fetchHistory(
 }
 
 /** Os `limit` eventos logo antes do evento `before`. `null`: servidor antigo, que ignora o cursor e
- *  devolveria a cauda (o chamador cai no histórico inteiro). `'cursor-missing'`: o evento saiu do transcript. */
+ *  devolveria a cauda (o chamador cai no histórico inteiro). `'cursor-missing'`: o evento saiu do transcript.
+ *  Cada trecho de ferramentas vem num evento `work`; servidor que não conhece o pedido manda as chamadas. */
 export async function getHistoryPage(
   name: string, before: string, limit: number, signal?: AbortSignal, server?: Server,
 ): Promise<ChatEvent[] | null | 'cursor-missing'> {
-  const q = new URLSearchParams({ before, limit: String(limit) });
+  const q = new URLSearchParams({ before, limit: String(limit), work: 'summary' });
   const res = await fetchHistory(name, `?${q}`, signal, 45_000, server, { pass: 409 });
   if (res.status === 409) {
     // Só o 409 do cursor é queda para o histórico inteiro; outro conflito é erro de verdade.
@@ -2515,6 +2516,14 @@ export async function getHistoryPage(
     if (server) await throwForServer(res, server); else await ensureOk(res);
   }
   if (res.headers.get('x-hangar-history-page') !== 'before') return null;
+  return res.json() as Promise<ChatEvent[]>;
+}
+
+/** Os primeiros `limit` raciocínios e chamadas de um trecho resumido, a partir de `from`, com os resultados no fim. */
+export async function getWorkDetail(name: string, from: string, to: string, limit: number, signal?: AbortSignal, server?: Server): Promise<ChatEvent[]> {
+  const res = await fetchHistory(name, `?${new URLSearchParams({ work_from: from, work_to: to, limit: String(limit) })}`, signal, 45_000, server);
+  // Servidor que voltou de versão ignora o pedido e devolve a conversa inteira.
+  if (res.headers.get('x-hangar-history-page') !== 'work') throw new Error('work_detail_unavailable');
   return res.json() as Promise<ChatEvent[]>;
 }
 
@@ -3119,7 +3128,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 22;
+export const NEWS_APP_LEVEL = 23;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */

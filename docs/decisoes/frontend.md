@@ -240,6 +240,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
     [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
+  - A página antiga é pedida com `work=summary`: cada trecho de raciocínios e chamadas chega num evento `work` já contado, e
+    o detalhe vem por `work_from`/`work_to`, 40 chamadas por vez, quando a pessoa abre a linha. O que a conversa desenha fora do trecho
+    (subagente, página, arquivo enviado, tarefa, pergunta) continua inteiro: ferramenta nova com cartão próprio entra em
+    `SHOWN_WHOLE` (`work_summary.rs`) e, se deve sobrar com as ferramentas escondidas, em `toolFilter`.
+    [Motivo](#ferramentas-em-resumo-e-marcas-das-próprias-mensagens-no-celular-24122026).
+  - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
+  - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
 - **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
   (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
@@ -2683,3 +2690,24 @@ Decisão:
 - **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.
 - **Pendente:** o formulário de Nova sessão segue com a lista anterior (`OpenCodeModelList`).
 - **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto e o TalkBack.
+
+## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
+
+- **Caso.** Na sessão da migração para o Bun, subir a conversa no celular só trazia chamadas de ferramenta. O transcript tinha
+  27.903 eventos: 37 mensagens do dono, 428 textos do agente, 1.492 raciocínios e 25.946 chamadas e resultados. Em páginas de
+  400 eventos são 70 páginas, 58 delas sem mensagem do dono e 6 sem texto nenhum.
+- **Esconder só na tela não resolve.** A página que só tem ferramentas não muda a altura da lista, e a lista não pede a
+  seguinte: a pessoa continuaria presa no topo. Por isso o resumo é do servidor, e cada página traz conversa.
+- **Cursor.** O evento `work` leva o id do primeiro item do trecho, que é um cursor válido. O resultado de ferramenta mantida que
+  cai no meio de um trecho sai depois do resumo, e a página nunca começa por resultado: o corte ali contaria o trecho duas vezes.
+  Os resultados são lidos da conversa inteira, porque o de uma chamada pode estar depois do cursor.
+- **Resumo, e não sumiço.** Esconder tudo sem deixar rastro foi recusado: a pessoa quer saber que o agente pensou, leu e editou. A
+  linha fica sempre, e esconder é opção, para todas as conversas do aparelho. Começa em mostrar.
+- **Outros estilos.** Clássico, Chips, Terminal e Claude Desktop desenham as chamadas recentes como antes; a parte antiga vem em
+  resumo em todos.
+- **Onde ficam as próprias mensagens.** Foram recusadas a pílula com texto, as setas sobre a conversa e uma faixa. As marcas na
+  margem não cobrem o texto, porque só existem durante a rolagem.
+- **Máquina com Hangar antigo** ignora o parâmetro e manda as chamadas, como antes.
+- **Pendente:** o desktop nativo passa a pedir a página resumida, com a mesma aparência de hoje.
+- **Sem prova ainda.** Em aparelho: quantas páginas a conversa do Bun pede agora, a posição ao esconder e ao mostrar, o deslizar
+  nas marcas dentro da lista e o TalkBack.

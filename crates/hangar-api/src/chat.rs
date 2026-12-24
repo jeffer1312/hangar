@@ -90,6 +90,23 @@ pub struct HandoffDivider {
     pub images_omitted: bool,
 }
 
+/// O que um trecho de raciocínios e chamadas fez, no lugar dele na parte antiga da conversa. O `id` do evento é o do
+/// primeiro item do trecho: serve de cursor da página seguinte.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkSummary {
+    /// Id do último item do trecho.
+    pub to: String,
+    pub thoughts: u32,
+    pub read: u32,
+    pub searched: u32,
+    pub edited: u32,
+    pub created: u32,
+    pub ran: u32,
+    pub other: u32,
+    pub failures: u32,
+    pub memories: u32,
+}
+
 /// Campos na ordem de models.py: o JSON sai com as chaves na ordem do `model_dump_json`.
 /// Contagens sem sinal porque o Python nunca manda negativo, e são os tipos que o desktop já lia.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -137,6 +154,9 @@ pub struct ChatEvent {
     /// Só no aviso `compacted` de compactação automática do Claude: os tokens da conversa quando ela compactou.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacted_tokens: Option<u64>,
+    /// Só no resumo de um trecho de ferramentas (`kind: work`), que a página antiga traz a quem pede.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkSummary>,
     /// Byte logo após a linha do transcript: vira o `id:` do SSE e nunca vai no JSON (`exclude=True`).
     #[serde(skip)]
     pub offset: Option<u64>,

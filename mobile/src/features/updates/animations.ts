@@ -29,6 +29,7 @@ import { CompactIdleAnimation } from './CompactIdleAnimation';
 import { CompactLimitAnimation } from './CompactLimitAnimation';
 import { WorkingOrbAnimation } from './WorkingOrbAnimation';
 import { LiveLineAnimation } from './LiveLineAnimation';
+import { ToolSummaryAnimation } from './ToolSummaryAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
 import { DrawerRedoAnimation } from './DrawerRedoAnimation';
@@ -137,6 +138,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'limite-do-autocompact': CompactLimitAnimation,
   'bolinha-do-trabalho': WorkingOrbAnimation,
   'linha-ao-vivo': LiveLineAnimation,
+  'resumo-das-ferramentas': ToolSummaryAnimation,
   'estilo-claude-desktop': DesktopToolLookAnimation,
   'etiquetas-maquina-conta': TagsPlateAnimation,
   'galeria-da-conversa': ConversationGalleryAnimation,

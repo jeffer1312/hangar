@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { agruparConversa, entraNoPensamento, htmlPageFromResult, parseVisualPair, type ChatEvent, type VisualPair } from '@hangar/core';
-import { foldConversation, summaryTitle, foldTitle } from './tools/fold';
-import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ProjectionInput } from './conversationProjection';
+import { appendFoldSummary, foldConversation, summaryTitle } from './tools/fold';
+import { internalReplyFilter, placeVisualRows, projectConversation, toolFilter, type ConversationProjection, type ProjectionInput } from './conversationProjection';
 
 const tool = (id: string, name = 'Bash', input = {}): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: name, tool_input: input });
 const result = (id: string, text = 'ok', error = false): ChatEvent => ({ id: `r-${id}`, kind: 'tool_result', tool_use_id: id, result: text, is_error: error });
@@ -32,9 +32,36 @@ describe.each([[true, false], [false, false], [false, true]])('contrato do agrup
       const expected = foldConversation(agruparConversa(prefix, { entraNoPensamento: (name) => entraNoPensamento(pref, name), groupMin: everyRun ? 1 : 3 }), merge,
         (ev) => { const r = results.get(ev.tool_use_id); return r && !r.is_error ? htmlPageFromResult(ev.tool_name, r.result) : null; });
       expect(plainRows(state.data), `prefix=${n}`).toEqual(expected);
-      for (const row of state.data) if (row.type === 'fold') expect(summaryTitle(row.summary!)).toBe(foldTitle(row.parts));
+      for (const row of state.data) if (row.type === 'fold') expect(summaryTitle(row.summary!)).toBe(summaryTitle(appendFoldSummary(undefined, row.parts, row.resultOf!)));
     }
   });
+});
+
+const summary = (id: string, ran = 3): ChatEvent => ({ id, kind: 'work', work: {
+  to: `${id}-end`, thoughts: 0, read: 0, searched: 0, edited: 0, created: 0, ran, other: 0, failures: 0, memories: 0 } });
+
+it('o trecho resumido da página antiga se junta às chamadas seguintes e a cauda continua crescendo', () => {
+  const old = [message('a'), summary('w'), tool('t1')];
+  const first = projectConversation(null, input(old));
+  expect(first.data.map((row) => row.id)).toEqual(['a', 'f-w-w']);
+  const next = projectConversation(first, input([...old, tool('t2'), message('b')]));
+  expect(next.data.map((row) => row.id)).toEqual(['a', 'f-w-w', 'b']);
+  const fold = next.data[1];
+  expect(fold.type === 'fold' && fold.summary?.counts[4]).toBe(5);
+  // Fora da Árvore o resumo é uma linha própria, antes das chamadas recentes.
+  expect(projectConversation(null, input(old, { merge: false })).data.map((row) => row.type)).toEqual(['event', 'fold', 'fold']);
+});
+
+it('com as ferramentas escondidas sobra a conversa e o que ela desenha por conta própria', () => {
+  const events: ChatEvent[] = [
+    message('a'), summary('w'), { id: 'thought', kind: 'thinking', text: 'x' }, tool('t1'), result('t1'),
+    { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('agent', 'Agent'),
+    tool('html', 'mcp__hangar__html_render'), pageResult('html'), tool('file', 'SendUserFile', { files: ['/a.png'] }),
+    tool('child', 'mcp__hangar__new_session', { nome: 'x', subagent: true }), tool('task', 'TaskCreate', { subject: 'x' }),
+  ];
+  const kept = (tasks: boolean) => toolFilter(tasks)(events, 0).filter((ev) => ev.kind !== 'tool_result').map((ev) => ev.id);
+  expect(kept(false)).toEqual(['a', 'update', 'agent', 'html', 'file', 'child']);
+  expect(kept(true)).toEqual(['a', 'update', 'agent', 'html', 'file', 'child', 'task']);
 });
 
 it('tira a resposta interna lendo só a cauda e relê tudo quando o meio muda', () => {

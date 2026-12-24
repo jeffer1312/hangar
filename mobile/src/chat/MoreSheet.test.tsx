@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { MoreSheet } from './MoreSheet';
 import { _resetChatsForTests } from '../stores/chat';
+import { useAparencia } from '../stores/aparencia';
 import { useMods } from '../stores/mods';
 import { useServers } from '../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -13,7 +14,7 @@ const boundary = vi.hoisted(() => ({ push: vi.fn(), finishDismiss: null as (() =
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: boundary.push }) }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
-vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {} }) }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getNumber: () => undefined, getBoolean: () => undefined, set: () => {}, remove: () => {} }) }));
 vi.mock('expo-blur', async () => ({ BlurView: (await import('react-native')).View }));
 vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));
 vi.mock('sonner-native', () => ({ toast: Object.assign(() => {}, { success: () => {}, error: () => {}, dismiss: () => {} }), Toaster: () => null }));
@@ -38,6 +39,7 @@ beforeEach(() => {
   boundary.finishDismiss = null;
   useServers.setState({ servers: [own, guest, removed], activeId: guest.id, ready: true, vaultReadable: true, aviso: null });
   useMods.setState({ visible: false });
+  useAparencia.setState({ hideTools: false });
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('unexpected-network'); }));
 });
 afterEach(async () => {
@@ -84,6 +86,20 @@ test('conversa só para acompanhar: o menu não traz nada que mexa na sessão', 
   for (const label of [m.bastao_menu(), m.par_titulo(), m.compartilhar_menu(), m.askq_sua_resposta(), m.sessao_git(), m.term_titulo()]) {
     expect(container.querySelector(`[aria-label="${label}"]`), label).toBeNull();
   }
+});
+
+test('esconde o resumo das ferramentas ao fechar o menu, e o item passa a oferecer a volta', async () => {
+  const item = (container: HTMLElement, label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+  const first = await render(own.id, false, 'conversation', 'claude', { watchOnly: true });
+  await act(async () => { item(first.container, m.mobile_tools_hide())!.click(); });
+  await first.finishDismiss();
+  expect(useAparencia.getState().hideTools).toBe(true);
+  expect(boundary.push).not.toHaveBeenCalled();
+
+  const second = await render(own.id, false, 'conversation', 'claude');
+  await act(async () => { item(second.container, m.mobile_tools_show())!.click(); });
+  await second.finishDismiss();
+  expect(useAparencia.getState().hideTools).toBe(false);
 });
 
 test('dispensar o menu sem escolher uma ação não abre outro destino', async () => {

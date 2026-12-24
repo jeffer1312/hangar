@@ -89,6 +89,7 @@ export default function Aparencia() {
   const contraste = useAparencia((s) => s.contraste);
   const conversa = useAparencia((s) => s.conversa);
   const ferramentas = useAparencia((s) => s.ferramentas);
+  const hideTools = useAparencia((s) => s.hideTools);
   const tarefas = useAparencia((s) => s.tarefas);
   const graficoTabela = useAparencia((s) => s.graficoTabela);
   const destaquePergunta = useAparencia((s) => s.destaquePergunta);
@@ -161,6 +162,10 @@ export default function Aparencia() {
     { v: 'tree', label: m.native_settings_tool_calls_tree() },
     { v: 'terminal', label: m.native_settings_tool_calls_terminal(), aria: m.config_aparencia_terminal_aria() },
     { v: 'claudeDesktop', label: m.native_settings_tool_calls_claude_desktop() },
+  ];
+  const TOOLS_IN_CONVERSATION: ReadonlyArray<Option<'show' | 'hide'>> = [
+    { v: 'show', label: m.mobile_tools_setting_show() },
+    { v: 'hide', label: m.mobile_tools_setting_hide() },
   ];
   const TAREFAS: ReadonlyArray<Option<'off' | 'on'>> = [
     { v: 'off', label: m.native_settings_task_list_hide() },
@@ -479,6 +484,14 @@ export default function Aparencia() {
             art={(v) => <ToolsArt look={v} />}
           />
         </View>
+        <SettingsRow title={m.mobile_tools_setting()} description={m.mobile_tools_setting_desc()}>
+          <Segmented
+            options={TOOLS_IN_CONVERSATION}
+            value={hideTools ? 'hide' : 'show'}
+            onChange={(v) => ap().setHideTools(v === 'hide')}
+            label={m.mobile_tools_setting()}
+          />
+        </SettingsRow>
         {/* Na Árvore o raciocínio já entra no grupo com todas as chamadas: a escolha fica sem efeito. */}
         <SettingsRow
           title={m.config_aparencia_pensamento_tools()}

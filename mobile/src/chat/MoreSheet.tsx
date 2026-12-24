@@ -9,6 +9,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../theme/superficie';
 import { isEmptyBand } from '@hangar/core';
 import { chatStore } from '../stores/chat';
+import { useAparencia } from '../stores/aparencia';
 import { useMods } from '../stores/mods';
 import { useSessions } from '../stores/sessions';
 import { useServers } from '../stores/servers';
@@ -46,7 +47,7 @@ type Item = {
   disabled?: boolean;
 };
 
-const WATCH_ROUTES = ['search', 'mods', 'activity', 'files', 'attachments'];
+const WATCH_ROUTES = ['search', 'tools', 'mods', 'activity', 'files', 'attachments'];
 
 export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarModo, orq, provider, semTerminal, temPergunta, watchOnly, onAddDescription }: Props) {
   const { theme } = useUnistyles();
@@ -62,6 +63,7 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
   const surface = chat.use(s => s.pluginUi);
   const dead = chat.use(s => s.stateEvent?.state === 'dead');
   const visible = useMods(s => s.visible);
+  const hideTools = useAparencia(s => s.hideTools);
   const panes = surface?.panes.length ?? 0;
   const hasMods = !dead && !!surface && (!isEmptyBand(surface.above) || panes > 0);
   const modsLabel = visible ? m.mods_celular_ocultar() : panes === 1 ? m.mods_celular_mostrar_um()
@@ -70,6 +72,8 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
   const all: Item[] = [
     { icon: 'Search', label: m.switcher_buscar_conversas(), route: 'search', onPress: () => router.push('/search' as never) },
     ...(onAddDescription ? [{ icon: 'Pencil' as IconName, label: m.session_description_add(), route: 'description', onPress: onAddDescription }] : []),
+    ...(orq ? [] : [{ icon: 'ListTree' as IconName, label: hideTools ? m.mobile_tools_show() : m.mobile_tools_hide(),
+      sub: hideTools ? m.mobile_tools_show_sub() : m.mobile_tools_hide_sub(), route: 'tools', onPress: () => useAparencia.getState().setHideTools(!hideTools) }]),
     ...(hasMods ? [{ icon: 'PanelsTopLeft' as IconName, label: modsLabel, sub: m.mods_celular_sub(), route: 'mods',
       onPress: () => useMods.getState().setVisible(!visible) }] : []),
     ...(recarregar ? [{

@@ -105,6 +105,11 @@ describe('coordination markers and O(1) filter', () => {
       expect(inner([notice, text, ran('s', 'ToolSearch'), ran('b', call), end])).toEqual([]);
     }
     expect(inner([notice, text, ran('b', 'Bash'), notice, end])).toEqual([text.id]);
+    // O resumo da página antiga vale pelas chamadas que tem dentro; só raciocínio não separa as falas.
+    const summary = (ran: number): ChatEvent => ({ id: 'w', kind: 'work', work: {
+      to: 'w', thoughts: 1, read: 0, searched: 0, edited: 0, created: 0, ran, other: 0, failures: 0, memories: 0 } });
+    expect(inner([notice, text, summary(2), end])).toEqual([text.id]);
+    expect(inner([notice, text, summary(0), end])).toEqual([]);
     expect(inner([notice, ran('q', 'AskUserQuestion'), text, ran('b', 'Bash'), end])).toEqual([]);
     expect(inner([notice, said('p', 'user_msg', 'e aí?'), text, ran('b', 'Bash'), end])).toEqual([]);
     expect(inner([said('p', 'user_msg', 'confere'), ran('c', 'Read'), notice, text, ran('b', 'Bash'), end])).toEqual([]);

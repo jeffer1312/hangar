@@ -2038,8 +2038,8 @@ pub(crate) async fn history(
         },
     };
     // Página anterior a um evento: o celular sobe a conversa aos poucos, sem baixar o transcript inteiro.
-    let before = auth::query_param(req.uri().query(), "before").filter(|id| !id.is_empty());
-    let read_limit = if before.is_some() { None } else { limit };
+    let cut = HistoryCut::from_query(req.uri().query());
+    let read_limit = if cut == HistoryCut::Tail { limit } else { None };
     let Ok(info) = st.info(&name).await else {
         return route_failed(&st, req.headers(), "rust.history_failed", &name, "internal_info", INFO_REASON);
     };
@@ -2071,10 +2071,10 @@ pub(crate) async fn history(
                 return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
             }
         };
-        let Some(events) = page_before(events, before.as_deref(), limit) else { return history_cursor_missing(req.headers()) };
+        let Some(events) = cut.apply(events, limit) else { return history_cursor_missing(req.headers()) };
         let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(events));
         cors(req.headers(), response.headers_mut());
-        if before.is_some() { mark_history_page(req.headers(), response.headers_mut()); }
+        if let Some(mark) = cut.mark() { mark_history_page(req.headers(), response.headers_mut(), mark); }
         return response;
     }
     if info.jsonl.as_ref().is_none_or(|path| path.as_os_str().is_empty()) { return missing(req.headers()) }
@@ -2095,11 +2095,11 @@ pub(crate) async fn history(
         hreq.provider,
         st.state.runtime.get().map(|runtime| runtime.codex_environment().home),
     );
-    let paged = before.is_some();
-    // `None` = o evento de `before` não está no histórico.
+    let mark = cut.mark();
+    // `None` = o evento do cursor não está no histórico.
     let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>)>> {
         // A página depende do cursor, que o ETag não cobre.
-        let etag = if before.is_some() { None } else { history_etag(&hreq) };
+        let etag = if cut == HistoryCut::Tail { history_etag(&hreq) } else { None };
         if etag.is_some() && etag == inm {
             return Ok(Some((etag, None)));
         }
@@ -2115,7 +2115,7 @@ pub(crate) async fn history(
             etag = None;
         }
         tail::log_skipped(&log_name, skipped);
-        let Some(evs) = page_before(evs, before.as_deref(), limit) else { return Ok(None) };
+        let Some(evs) = cut.apply(evs, limit) else { return Ok(None) };
         Ok(Some((etag, Some(serde_json::to_vec(&evs)?))))
     })
     .await;
@@ -2146,7 +2146,7 @@ pub(crate) async fn history(
         resp.headers_mut().insert(header::ETAG, v);
     }
     cors(req.headers(), resp.headers_mut());
-    if paged { mark_history_page(req.headers(), resp.headers_mut()); }
+    if let Some(mark) = mark { mark_history_page(req.headers(), resp.headers_mut(), mark); }
     resp
 }
 
@@ -2330,13 +2330,51 @@ fn history_handoff_home(
     crate::speech::history::transfer_history::is_agent(provider).then_some(home).flatten()
 }
 
-/// Diz ao cliente que a página veio pelo cursor: servidor antigo ignora `before` e devolveria a cauda.
+/// Diz ao cliente que a resposta é a parte pedida: servidor antigo ignora o parâmetro e devolveria a cauda ou tudo.
 const HISTORY_PAGE_HEADER: &str = "x-hangar-history-page";
 
-/// Os `limit` eventos logo antes do de id `before`; sem cursor, os eventos como vieram (o corte da cauda já foi
-/// feito na leitura). `None` quando o evento não está no histórico.
-fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: Option<&str>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
-    let Some(before) = before else { return Some(events) };
+/// A parte do histórico pedida na rota.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HistoryCut {
+    /// A cauda, já cortada na leitura.
+    Tail,
+    /// O que vem antes do evento `id`; com `summary`, cada trecho de ferramentas vira um resumo.
+    Before { id: String, summary: bool },
+    /// As chamadas de um trecho resumido, a partir de `from`.
+    Work { from: String, to: String },
+}
+
+impl HistoryCut {
+    fn from_query(query: Option<&str>) -> Self {
+        let param = |name| auth::query_param(query, name).filter(|value| !value.is_empty());
+        if let (Some(from), Some(to)) = (param("work_from"), param("work_to")) {
+            return Self::Work { from, to };
+        }
+        param("before").map_or(Self::Tail, |id| Self::Before { id, summary: param("work").as_deref() == Some("summary") })
+    }
+
+    fn apply(&self, events: Vec<hangar_api::chat::ChatEvent>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
+        use crate::transcript::work_summary::{summarized_page, work_detail};
+        match self {
+            Self::Tail => Some(events),
+            Self::Before { id, summary: false } => page_before(events, id, limit),
+            Self::Before { id, summary: true } => summarized_page(&events, id, limit),
+            Self::Work { from, to } => work_detail(&events, from, to, limit),
+        }
+    }
+
+    /// Valor do `HISTORY_PAGE_HEADER`.
+    fn mark(&self) -> Option<&'static str> {
+        match self {
+            Self::Tail => None,
+            Self::Before { .. } => Some("before"),
+            Self::Work { .. } => Some("work"),
+        }
+    }
+}
+
+/// Os `limit` eventos logo antes do de id `before`. `None` quando o evento não está no histórico.
+fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: &str, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
     let end = events.iter().position(|event| event.id == before)?;
     events.truncate(end);
     if let Some(limit) = limit {
@@ -2346,8 +2384,8 @@ fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: Option<&str
 }
 
 /// Depois do `cors`: o navegador de outra origem só lê o cabeçalho exposto.
-fn mark_history_page(req: &HeaderMap, resp: &mut HeaderMap) {
-    resp.insert(HISTORY_PAGE_HEADER, HeaderValue::from_static("before"));
+fn mark_history_page(req: &HeaderMap, resp: &mut HeaderMap, mark: &'static str) {
+    resp.insert(HISTORY_PAGE_HEADER, HeaderValue::from_static(mark));
     if req.contains_key(header::ORIGIN) {
         resp.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("ETag, X-Hangar-History-Page"));
     }
@@ -2557,12 +2595,23 @@ mod tests {
     fn page_before_takes_the_events_just_before_the_cursor() {
         let events: Vec<_> = (0..6).map(|i| hangar_api::chat::ChatEvent { id: format!("e{i}"), ..Default::default() }).collect();
         let ids = |page: Option<Vec<hangar_api::chat::ChatEvent>>| page.map(|p| p.into_iter().map(|e| e.id).collect::<Vec<_>>());
-        assert_eq!(ids(page_before(events.clone(), Some("e4"), Some(2))), Some(vec!["e2".to_owned(), "e3".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), Some("e1"), Some(5))), Some(vec!["e0".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), Some("e0"), Some(5))), Some(vec![]));
-        assert_eq!(ids(page_before(events.clone(), Some("e3"), None)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), Some("sumiu"), Some(5))), None);
-        assert_eq!(ids(page_before(events, None, Some(2))).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
+        assert_eq!(ids(page_before(events.clone(), "e4", Some(2))), Some(vec!["e2".to_owned(), "e3".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), "e1", Some(5))), Some(vec!["e0".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), "e0", Some(5))), Some(vec![]));
+        assert_eq!(ids(page_before(events.clone(), "e3", None)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), "sumiu", Some(5))), None);
+        assert_eq!(ids(HistoryCut::Tail.apply(events, Some(2))).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
+    }
+
+    #[test]
+    fn the_history_query_picks_tail_page_summary_or_one_run() {
+        let before = |summary| HistoryCut::Before { id: "a b".into(), summary };
+        assert_eq!(HistoryCut::from_query(Some("limit=400")), HistoryCut::Tail);
+        assert_eq!(HistoryCut::from_query(Some("before=&work=summary")), HistoryCut::Tail);
+        assert_eq!(HistoryCut::from_query(Some("before=a%20b&limit=400")), before(false));
+        assert_eq!(HistoryCut::from_query(Some("before=a%20b&work=summary")), before(true));
+        assert_eq!(HistoryCut::from_query(Some("work_from=x&work_to=y")), HistoryCut::Work { from: "x".into(), to: "y".into() });
+        assert_eq!((before(true).mark(), HistoryCut::Tail.mark()), (Some("before"), None));
     }
 
     /// B-08: a porta do convidado (e as do Connect) abre com `SO_REUSEADDR` só fora do Windows; lá a
