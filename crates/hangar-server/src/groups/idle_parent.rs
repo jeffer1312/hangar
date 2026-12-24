@@ -292,6 +292,9 @@ mod tests {
         assert!(stop_of(&events).unwrap().told);
         events.extend([ev(ChatKind::UserMsg, "[de: f] [filha] feito"), ev(ChatKind::AssistantMsg, "[coord-interno] confiro")]);
         assert!(!stop_of(&events).unwrap().told);
+        let night = hangar_night::answer("A");
+        let answered = [ev(ChatKind::UserMsg, "[painel: espera] Aviso"), ev(ChatKind::AssistantMsg, "[coord-interno] A ou B?"), ev(ChatKind::UserMsg, &night), ev(ChatKind::AssistantMsg, "[coord-interno] feito")];
+        assert!(!stop_of(&answered).unwrap().told, "a resposta do modo noite abre outra parada");
     }
 
     #[test]
