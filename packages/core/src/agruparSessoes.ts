@@ -19,8 +19,8 @@ export function grupoDaSessao(r: AggSession, modo: GroupBy): Omit<GrupoSessoes, 
 // Agrupamento da lista de sessões (toggle Nenhum|Servidor|Projeto). Ordena UMA vez com
 // sortSessions e depois só reparte: assim a ordem dentro de cada grupo e a ordem dos próprios
 // grupos (nascem na posição do 1º membro) saem da mesma regra da lista lisa.
-export function agruparSessoes(rows: AggSession[], modo: GroupBy): GrupoSessoes[] {
-  const ordenadas = sortSessions(rows);
+export function agruparSessoes(rows: AggSession[], modo: GroupBy, waitingFirst = true): GrupoSessoes[] {
+  const ordenadas = sortSessions(rows, waitingFirst);
   if (modo === 'none') return [{ id: 'todas', label: '', color: null, sessions: ordenadas }];
   const por = new Map<string, GrupoSessoes>();
   for (const r of ordenadas) {

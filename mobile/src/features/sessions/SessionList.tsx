@@ -166,6 +166,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
   const [chip, setChip] = useState<string | null>(null);
   const rowOptions = useRowOptions((s) => s.options);
+  const waitingOnTop = rowOptions.waiting_group_on_top;
   const rowView = useRowView('list');
   const deleting = useRef(new Map<string, { confirmed: boolean }>());
 
@@ -476,9 +477,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const activeChip = chip && chips.some((c) => c.id === chip) ? chip : null;
   const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
   const sections = useMemo(() => {
-    const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks);
+    const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks, waitingOnTop);
     return modo === 'server' ? orderMachineSections(built, machineOrder) : built;
-  }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder]);
+  }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder, waitingOnTop]);
   // As máquinas na ordem da tela e, para cada uma, se pode subir e descer (toque longo no cabeçalho).
   const machineIds = useMemo(() => (modo === 'server' ? sections.filter(isMachineSection).map((s) => s.id) : []), [modo, sections]);
   const machineEdges = useMemo(() => new Map(machineIds.map((id, i) => [id, [i > 0, i < machineIds.length - 1] as const])), [machineIds]);
@@ -500,15 +501,15 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     return edges;
   }, [sections, ranks]);
   // Em ref: a função fica a mesma entre rodadas da lista e não redesenha as linhas.
-  const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks });
-  moveView.current = { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks };
+  const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop });
+  moveView.current = { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop };
   const mover = useCallback((s: AggSession, step: -1 | 1) => {
-    const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks } = moveView.current;
+    const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop } = moveView.current;
     const ap = useAparencia.getState();
     const manual = ap.sessionOrder === 'manual';
     // A ordem parte da lista inteira como ela aparece (sem busca, chip nem grupo recolhido): quem ainda não tem lugar
     // ganha o que já tem na tela. Passando para a manual, o passo vale na lista já sem as seções do topo.
-    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined);
+    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined, waitingOnTop);
     const order = seededOrder(ap.manualOrder, sectionBlocks(full).flat(2));
     const view = manual ? sections
       : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));

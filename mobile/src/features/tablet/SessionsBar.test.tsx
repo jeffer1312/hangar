@@ -93,6 +93,7 @@ const click = (label: string) => {
 
 describe('SessionsBar', () => {
   it.each(['left', 'bottom', 'top'] as const)('%s aplica as preferências de ordem ao vivo', placement => {
+    useRowOptions.setState({ options: { ...useRowOptions.getState().options, waiting_group_on_top: true } });
     state.rows = [
       { ...session, name: 'pergunta', state: 'awaiting_input', last_reply_at: 2 },
       { ...session, name: 'ocupada', state: 'working', last_reply_at: 1 },

@@ -1061,8 +1061,9 @@ regra de 30/11, porque o mock aprovado a traz assim; as opções antigas ficam n
 - **Linhas do grupo** (`ViewLayout.group_lines`): árvore, faixa ou nada. Cada linha desenha só o seu trecho
   (`grouping::group_edge`); a cor é translúcida, então os trechos se encontram sem se sobrepor.
 - **Quem espera resposta não sai do grupo.** Uma opção que a levava sozinha para o topo entrou no mesmo dia e saiu: o dono não a
-  pediu, e ela separava a sessão do grupo dela. Na ordem automática o grupo inteiro vai para "Esperando você"; na manual,
-  ninguém muda de lugar.
+  pediu, e ela separava a sessão do grupo dela. A seção "Esperando você" é uma opção da lista (`waiting_group_on_top`),
+  desligada de fábrica por pedido dele: ligada, sobe o grupo inteiro, só na ordem automática. A chave é nova para quem tinha
+  ligado a anterior (`waiting_on_top`) não a receber ligada. Nas abas ela não vale.
 - **O nome tem largura mínima** (`row_pieces::name_box`): ele encolhe primeiro até o mínimo, e daí em diante são as outras
   peças da faixa que encolhem e cortam (`Parts::yield_to_name`).
 - **Animação da lista abaixo de 300 ms**: deslize em qualquer agrupamento, linha nova, "certo" ao terminar e troca do texto,

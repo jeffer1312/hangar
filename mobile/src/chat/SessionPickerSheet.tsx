@@ -63,6 +63,7 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const hiddenOpen = useHiddenSectionOpen();
   const rowOptions = useRowOptions((s) => s.options);
+  const waitingOnTop = rowOptions.waiting_group_on_top;
   const rowView = useRowView('list');
   const search = query.trim().toLowerCase();
   const liveRows = useMemo(() => rows.filter((s) => s.state !== 'dead'), [rows]);
@@ -83,8 +84,8 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
     const current = liveRows.find((s) => s.name === atual && s.serverId === serverId);
     const currentServer = current?.outside?.localServerId ?? serverId;
     // Como na lista: as ocultas no fim, em "Ocultas (N)"; a aberta fica no lugar dela.
-    return buildSessionSections(liveRows, hiddenOpen ? 'expanded' : 'collapsed', 'server', search, collapsedGroups, currentServer, pairGroups, `${serverId}::${atual}`, identities, undefined, ranks);
-  }, [liveRows, atual, serverId, search, collapsedGroups, pairGroups, hiddenOpen, identities, ranks]);
+    return buildSessionSections(liveRows, hiddenOpen ? 'expanded' : 'collapsed', 'server', search, collapsedGroups, currentServer, pairGroups, `${serverId}::${atual}`, identities, undefined, ranks, waitingOnTop);
+  }, [liveRows, atual, serverId, search, collapsedGroups, pairGroups, hiddenOpen, identities, ranks, waitingOnTop]);
   const multipleServers = useMemo(() => new Set(liveRows.map((s) => s.serverId)).size > 1, [liveRows]);
   const toggleGroup = useCallback((id: string) => id === HIDDEN_SECTION_ID ? setHiddenSectionOpen(!hiddenOpen) : setCollapsedGroups((current) => {
     const next = new Set(current);

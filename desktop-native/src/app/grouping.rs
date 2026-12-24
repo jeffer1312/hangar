@@ -1502,8 +1502,8 @@ mod tests {
         let (nb, dp, ids) = two_machines();
         let none = std::collections::HashSet::new();
         for by_project in [false, true] {
-            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None) },
-                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None) }];
+            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None, true) },
+                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None, true) }];
             // Por máquina: Aguardando, Trabalhando, nb, dp. Por projeto: nb, Aguardando dela, o grupo dela; o mesmo para dp.
             // Sem agrupar: Aguardando e Sessões de todas as máquinas, com o bloco do grupo uma vez só.
             for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, if by_project { vec![5, 0, 5, 1, 0, 1] } else { vec![0, 6] })] {
