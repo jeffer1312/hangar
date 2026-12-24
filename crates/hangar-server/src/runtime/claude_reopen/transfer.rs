@@ -1172,7 +1172,7 @@ async fn check_target(
         .filter(|o| o.status.success())
         .ok_or_else(|| error("session_transfer_native_unavailable"))?;
     // O mesmo leitor do catálogo: os dois pedem a lista de modelos com a mesma versão.
-    let version = crate::codex_tui::update::cli_version(&String::from_utf8_lossy(&output.stdout))
+    let version = hangar_codex::version::cli_version(&String::from_utf8_lossy(&output.stdout))
         .ok_or_else(|| error("session_transfer_native_unavailable"))?;
     Ok((account, version))
 }

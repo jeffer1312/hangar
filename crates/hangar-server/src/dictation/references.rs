@@ -1,8 +1,5 @@
 //! Referências de grafia: só texto da conversa, limitado e congelado por tentativa.
-use super::{
-    context,
-    model::{OrganizationRequest, ReferenceMessage},
-};
+use super::model::{OrganizationRequest, ReferenceMessage};
 use crate::{
     routes::AppState,
     transcript::{HistoryRequest, Provider, TAIL_WINDOW},
@@ -23,7 +20,7 @@ pub async fn read(
         }
         return Ok(snapshot.clone());
     }
-    let context = context::resolve(state, request).await?;
+    let context = super::target::resolve(state, request).await?;
     let Some(jsonl) = context.jsonl else {
         return Ok(Vec::new());
     };

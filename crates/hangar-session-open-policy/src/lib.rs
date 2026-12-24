@@ -3,6 +3,7 @@
 
 mod description;
 mod model;
+pub mod model_catalog;
 mod names;
 mod quota;
 mod resolve;
