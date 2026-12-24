@@ -245,7 +245,7 @@ async function ensureOk(res: Response, server?: Server | null): Promise<void> {
 //    `/api/claude-configs/<nome>` é o rótulo da conta. O diário promete, no topo do lib/diag.ts,
 //    não guardar caminho de arquivo do projeto — e sem `archive` nesta lista ele guardava, em toda
 //    retomada de conversa arquivada (é POST, então entra mesmo dando certo).
-const SEGMENTOS_OPACOS = /\/(sessions|servers|agents|archive|claude-configs|projects|codex-contas|antigravity-contas|conta-estado)\/[^/]+/g;
+const SEGMENTOS_OPACOS = /\/(sessions|servers|agents|archive|claude-configs|projects|codex-contas|antigravity-contas|conta-estado|credentials|login\/(?:oauth|command))\/[^/]+/g;
 
 // Id de entrada da fila; `reorder` é rota fixa e fica.
 const ID_DA_FILA = /\/queue\/(?!reorder(?:\/|$))[^/]+/g;
@@ -1685,6 +1685,9 @@ export interface ModelOption {
   service_tiers?: { id: string; hidden?: boolean }[];
   supports_fast?: boolean;
   supports_ultrafast?: boolean;
+  // OpenCode: o nome do provedor do modelo, e se o próprio OpenCode o dá de graça.
+  provider_name?: string;
+  free?: boolean;
 }
 
 export type ServiceTier = 'default' | 'priority' | 'ultrafast';
@@ -4917,7 +4920,7 @@ export function setAntigravityModel(name: string, model: string, server?: Server
 // ── Modelo e esforço de uma sessão OpenCode ──────────────────────────────────────────────────
 // `id` é `provedor/modelo`; `efforts` são as variantes daquele modelo. Sem cache: a escolha também muda no terminal.
 
-export interface OpenCodeModel { id: string; name: string; efforts: string[] }
+export interface OpenCodeModel { id: string; name: string; efforts: string[]; provider_name?: string; free?: boolean }
 
 export function getOpenCodeModels(name: string, server?: Server | null): Promise<{ models: OpenCodeModel[]; current: string | null; effort: string | null }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/opencode/models`);

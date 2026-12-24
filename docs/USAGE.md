@@ -797,7 +797,16 @@ você definiu (a saída do instalador diz qual; ele nunca a apaga). Com a versã
 O Hangar não atualiza o OpenCode sozinho.
 
 Com ele instalado, escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o modelo e o esforço. Sem modelo, vale o
-padrão do próprio OpenCode. Os provedores e as chaves continuam os que você configurou nele.
+padrão do próprio OpenCode. A lista agrupa os modelos pelo provedor, a busca acha pelos dois, e a estrela põe o modelo em
+**Favoritos**, no topo. Os favoritos ficam no aparelho em que você os marcou. **Grátis** é o modelo que o próprio OpenCode
+oferece sem custo.
+
+Para ligar um provedor, abra **Configurações → Contas**: no computador, **Adicionar conta… → Provedor para o OpenCode**; no
+celular, **+ Provedor do OpenCode**. A lista e as formas de entrar (chave ou login) vêm do OpenCode instalado no servidor. A
+chave fica guardada nele, e o Hangar não guarda cópia. O que já está ligado aparece na lista de contas, em **Outros**, com
+**Trocar chave** e **Desconectar**; o que vem de variável de ambiente do servidor só se tira de lá. O OpenCode Go só entra na
+lista com uma chave própria dele guardada no OpenCode; ligado só pela variável de ambiente, ele não aparece. Quem prefere o
+terminal continua podendo usar `/connect` no próprio OpenCode.
 
 A conversa abre no chat, com as ferramentas, os pedidos de permissão e as perguntas em cartão. Abra **com terminal** para
 ter também a tela do OpenCode; abrir ou fechar o terminal depois não interrompe a conversa, e o que você digita num lado

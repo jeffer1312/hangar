@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { AccessibilityInfo, ActivityIndicator, AppState, BackHandler, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -7,7 +7,7 @@ import { useRouter } from 'expo-router';
 import { resetCreatedChat } from '../../stores/chat';
 import { getArchivePorCwd, getCodexAccountsForServer, defaultCodexAccount, getAntigravityAccountsForServer,
   getEnginesForServer, readSessionDefaultsForServer, getConfigForServer, getMeForServer, fetchSessionsForServer, listClaudeConfigsForServer, probeServerResponse,
-  modelOptionsForServer, resumeArchivedConversation, getProvidersForServer, createSessionForServer, sanitizeSessionName, getWorktreesForServer,
+  modelOptionsForServer, openCodeModelRow, resumeArchivedConversation, getProvidersForServer, createSessionForServer, sanitizeSessionName, getWorktreesForServer,
   commitsLeftOut, folderGitActionForServer, freshBase, getFolderBranchesForServer,
   PrewarmReserve, prewarmSessionForServer, releasePrewarmForServer, getHistory, getRootsForServer, pickFolderRoot,
   isOwnMachine, ownUpdatableServers, placementSuggestionFor, placementRuleOfferFor, placementElsewhereBody,
@@ -30,6 +30,7 @@ import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
 import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
 import { semEsforco } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
+import { OpenCodeModelList } from '../pills/OpenCodeModelList';
 import { useServers } from '../../stores/servers';
 import { readProject, rememberProject } from '../../stores/createPreferences';
 import { autoSessionName, NO_PROJECT_CWD, type NewConversationInput } from '../../stores/newConversation';
@@ -202,7 +203,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const basePicked = useRef<string | null>(null);
   const [branchTaken, setBranchTaken] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
-  const [folderOpen, setFolderOpen] = useState(false);
+  const [subscreen, setSubscreen] = useState<'folder' | 'model' | null>(null);
+  const folderOpen = subscreen === 'folder';
+  const setFolderOpen = (open: boolean) => setSubscreen(open ? 'folder' : null);
   const [creating, setCreating] = useState(false);
   const [repos, setRepos] = useState<WorktreeRepo[]>([]);
   const [hasSameFolder, setHasSameFolder] = useState(false);
@@ -788,7 +791,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const clearPick = useCallback(() => {
     resetPick();
     setPicked(null);
-    setFolderOpen(false);
+    setSubscreen(null);
   }, [resetPick]);
 
   // O formulário abre na última pasta usada nesta máquina, como a conversa nova. Uma vez por montagem:
@@ -812,12 +815,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     return () => controller.abort();
   }, [enabled, active.id]);
 
-  // Android: o voltar do aparelho sai da subtela de pasta antes de fechar o formulário.
+  // Android: o voltar do aparelho sai da subtela de pasta ou de modelo antes de fechar o formulário.
   useEffect(() => {
-    if (!folderOpen || Platform.OS !== 'android') return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setFolderOpen(false); return true; });
+    if (!subscreen || Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setSubscreen(null); return true; });
     return () => sub.remove();
-  }, [folderOpen]);
+  }, [subscreen]);
 
   // Nome em branco: o store gera projeto + sufixo da tentativa.
   const canHeadless = canChooseSurface(provider);
@@ -1557,6 +1560,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     }
   };
 
+  const openCodeModels = useMemo(() => provider !== 'opencode' ? [] : [{ id: '', label: m.criar_padrao(), selected: !modelo },
+    ...modelos.map((md) => openCodeModelRow(md, md.id === modelo))], [provider, modelos, modelo]);
   // Agente e modelo, esforço e o resto do menu da conversa nova, também no aceite de par.
   const providerChip = (
     <SessionSettingsControl leading={retomavel ? undefined : <ProviderGlyph provider={provider} size={16} inline />} open={settingsOpen} onOpen={() => setSettingsOpen(true)} onClose={() => setSettingsOpen(false)}
@@ -1565,7 +1570,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         {engineField ? <View style={styles.menuEngine}>{engineField}</View> : null}
       </View>}
       model={{ display: chipLabel, loading: modelsLoading, notice: erroModelos,
-        items: retomavel ? [] : [{ id: '', label: m.criar_padrao(), selected: !modelo },
+        items: retomavel ? [] : provider === 'opencode' ? openCodeModels : [{ id: '', label: m.criar_padrao(), selected: !modelo },
           // A dica do PC: o id quando o nome é outro, o provedor e a janela.
           ...modelos.filter((md) => md.id !== 'default').map((md) => ({ id: valorModelo(md), label: md.name ?? md.id,
             hint: [md.name && md.name !== md.id ? md.id : '', md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')]
@@ -1592,7 +1597,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         <Text style={styles.label}>{m.company_inbox_new_folder()}</Text>
         {recentLine}
         <View style={styles.pairFolder}>
-          <Pressable onPress={() => setFolderOpen((open) => !open)} style={styles.pairFolderMain} accessibilityRole="button"
+          <Pressable onPress={() => setFolderOpen(!folderOpen)} style={styles.pairFolderMain} accessibilityRole="button"
             accessibilityLabel={`${m.native_new_chat_folder()}: ${picked ? folderLabel : m.company_inbox_new_no_folder()}`}
             accessibilityState={{ expanded: folderOpen }}>
             <Icon name="Folder" size={18} color={theme.tokens.accent.base} />
@@ -1603,7 +1608,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
               <Icon name="X" size={16} color={theme.tokens.text.muted} />
             </Pressable>
           ) : null}
-          <Pressable onPress={() => setFolderOpen((open) => !open)} hitSlop={8} style={styles.pairFolderIcon} accessibilityRole="button"
+          <Pressable onPress={() => setFolderOpen(!folderOpen)} hitSlop={8} style={styles.pairFolderIcon} accessibilityRole="button"
             accessible={false} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
             <Icon name={folderOpen ? 'ChevronUp' : 'ChevronDown'} size={16} color={theme.tokens.text.muted} />
           </Pressable>
@@ -1632,19 +1637,19 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   if (layout === 'form') {
     const modelActions = [{ id: '', title: m.criar_padrao(), state: on(!modelo) },
       ...modelos.filter((md) => md.id !== 'default').map((md) => ({ id: valorModelo(md), title: md.name ?? md.id, state: on(valorModelo(md) === modelo),
-        subtitle: [provider === 'opencode' ? md.id : md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')].filter(Boolean).join(' · ') || undefined }))];
+        subtitle: [md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')].filter(Boolean).join(' · ') || undefined }))];
     const accountLabel = provider === 'claude' ? m.comum_conta_claude()
       : provider === 'antigravity' ? m.mobile_create_antigravity_account() : m.native_create_codex_account();
     return (
       <View style={styles.form}>
         <View style={styles.navbar}>
-          <Pressable onPress={folderOpen ? () => setFolderOpen(false) : onClose} hitSlop={8} style={[styles.navSide, creating && styles.primaryDis]}
+          <Pressable onPress={subscreen ? () => setSubscreen(null) : onClose} hitSlop={8} style={[styles.navSide, creating && styles.primaryDis]}
             disabled={creating} accessibilityState={{ disabled: creating }}
-            accessibilityRole="button" accessibilityLabel={folderOpen ? m.comum_voltar() : m.comum_cancelar()}>
-            {folderOpen ? <Icon name="ChevronLeft" size={22} color={theme.tokens.accent.base} /> : <Text style={styles.navAction}>{m.comum_cancelar()}</Text>}
+            accessibilityRole="button" accessibilityLabel={subscreen ? m.comum_voltar() : m.comum_cancelar()}>
+            {subscreen ? <Icon name="ChevronLeft" size={22} color={theme.tokens.accent.base} /> : <Text style={styles.navAction}>{m.comum_cancelar()}</Text>}
           </Pressable>
-          <Text style={styles.navTitle} accessibilityRole="header" numberOfLines={1}>{folderOpen ? m.native_new_chat_folder() : m.sessao_nova()}</Text>
-          {folderOpen ? <View style={styles.navSide} /> : (
+          <Text style={styles.navTitle} accessibilityRole="header" numberOfLines={1}>{folderOpen ? m.native_new_chat_folder() : subscreen ? m.composer_modelo() : m.sessao_nova()}</Text>
+          {subscreen ? <View style={styles.navSide} /> : (
             <Pressable onPress={() => void createSession()} disabled={!canCreate} hitSlop={8} style={[styles.navSide, styles.navRight]}
               accessibilityRole="button" accessibilityLabel={m.criar_criar()} accessibilityState={{ disabled: !canCreate, busy: creating }}>
               {creating ? <ActivityIndicator /> : <Text style={[styles.navAction, styles.navStrong, !canCreate && styles.primaryDis]}>{m.criar_criar()}</Text>}
@@ -1654,6 +1659,10 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         {folderOpen ? (
           <View style={styles.folderScreen}>
             <CwdPicker server={active} onPick={pickByHand} selected={picked} autoSelect={false} onDone={() => setFolderOpen(false)} repos={repos} />
+          </View>
+        ) : subscreen ? (
+          <View style={styles.folderScreen}>
+            <OpenCodeModelList style={styles.form} items={openCodeModels} onPick={(id) => { chooseModel(id); setSubscreen(null); }} />
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.formScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
@@ -1684,7 +1693,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
                   menuTitle={accountChoice.menuTitle} onAction={accountChoice.onAction} />
               </TourAnchor> : null}
               {!retomavel ? <SettingRow icon="Sparkles" label={m.composer_modelo()} disabled={modelsLoading}
-                value={modelsLoading ? m.comum_carregando() : chipLabel} actions={modelActions} onAction={chooseModel} /> : null}
+                value={modelsLoading ? m.comum_carregando() : chipLabel} actions={provider === 'opencode' ? undefined : modelActions} onAction={chooseModel}
+                onPress={() => setSubscreen('model')} /> : null}
               {!retomavel && niveisEsforco.length ? <SettingRow icon="Gauge" label={m.composer_esforco()} value={esforco || m.criar_padrao()}
                 actions={[{ id: '', title: m.criar_padrao(), state: on(!esforco) }, ...niveisEsforco.map((lv) => ({ id: lv, title: lv, state: on(lv === esforco) }))]}
                 onAction={chooseEffort} /> : null}

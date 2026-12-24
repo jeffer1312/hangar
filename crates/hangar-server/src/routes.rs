@@ -887,6 +887,7 @@ fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> R
     combined
         .merge(crate::memory::router(state.clone()))
         .merge(crate::api_keys::routes::router(state.clone()))
+        .merge(crate::opencode_providers::router(state.clone()))
         .layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
 

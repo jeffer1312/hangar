@@ -3216,6 +3216,23 @@ describe('CreateSessionSheet Codex', () => {
       } finally { act(() => root.unmount()); }
     });
 
+    it('OpenCode: a linha do modelo abre a lista por provedor e a escolha vai na criação', async () => {
+      calls.scan.mockResolvedValue({ entries: [folder] });
+      calls.providers.mockResolvedValue({ opencode: { disponivel: true, default: true } });
+      calls.models.mockResolvedValue({ kind: 'opencode', reduced: false, default: null,
+        models: [{ id: 'kimi/k3', name: 'Kimi K3', efforts: [], provider_name: 'Kimi' }] });
+      const { container, root } = await renderForm();
+      try {
+        for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+        await pickFolder(container);
+        await act(async () => container.querySelector<HTMLButtonElement>('[aria-label^="composer_modelo: "]')!.click());
+        await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Kimi K3, Kimi"]')!.click());
+        await act(async () => button(container, 'criar_criar')!.click());
+        await act(async () => Promise.resolve());
+        expect(calls.create.mock.calls[0][1]).toMatchObject({ provider: 'opencode', model: 'kimi/k3' });
+      } finally { act(() => root.unmount()); }
+    });
+
     it('pasta com regra para outra máquina: sem clique fica aqui; com "Abrir na", o servidor daqui encaminha para lá', async () => {
       calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
       calls.scan.mockResolvedValue({ entries: [folder] });

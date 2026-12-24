@@ -286,6 +286,9 @@ describe('padrões de criação do servidor', () => {
 describe('rotaGenerica — o que pode ir pro diário de uso', () => {
   it('apaga o nome da sessão (agrupa, e não interessa: o campo `sessao` existe pra isso)', () => {
     expect(rotaGenerica('/api/sessions/api-front/select')).toBe('/api/sessions/*/select');
+    expect(rotaGenerica('/api/opencode/providers/openai/login/oauth/atm_1/code')).toBe('/api/opencode/providers/openai/login/oauth/*/code');
+    expect(rotaGenerica('/api/opencode/credentials/crd_1')).toBe('/api/opencode/credentials/*');
+    expect(rotaGenerica('/api/integrations/x/oauth/start')).toBe('/api/integrations/x/oauth/start');
     expect(rotaGenerica('/api/sessions/api-front/history?limit=40')).toBe('/api/sessions/*/history');
   });
 
