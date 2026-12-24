@@ -55,7 +55,7 @@ fn from_catalog(rows: &[Value]) -> Vec<Value> {
     newest.chain(pinned).collect()
 }
 
-pub(crate) fn efforts(row: &Value) -> Vec<&str> {
+pub fn efforts(row: &Value) -> Vec<&str> {
     row["supportedEffortLevels"]
         .as_array()
         .into_iter()
