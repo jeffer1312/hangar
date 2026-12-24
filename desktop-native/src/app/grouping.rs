@@ -300,17 +300,10 @@ impl ListRow<'_> {
 /// vira um bloco só, com o cabeçalho no lugar do primeiro membro seguido de todos os membros (de qualquer máquina e seção),
 /// que saem de onde estariam. O rótulo é a tarefa ou os nomes; só membro de máquina sem conexão aqui entra depois da seta.
 // ponytail: busca dos membros quadrática no número de linhas; a lista de sessões é curta.
-pub(super) fn cluster<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, String>) -> Vec<Vec<ListRow<'a>>> { cluster_lifted(sections, ids, false) }
-
-/// `cluster` com quem espera resposta fora do bloco quando `lift`: a primeira vez que ela aparece é a linha dela, na seção do
-/// topo; a segunda, só o lugar que ela tinha, onde o bloco do grupo continua. O cabeçalho segue contando todos.
-pub(super) fn cluster_lifted<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, String>, lift: bool) -> Vec<Vec<ListRow<'a>>> {
-    let lifted = |row: &Row| lift && row.session.shown_state() == "awaiting_input";
-    let mut up: HashSet<(&str, &str)> = HashSet::new();
-    let seats: Vec<bool> = sections.iter().flatten().map(|r| lifted(r) && !up.insert((r.server, r.session.name.as_str()))).collect();
-    let all: Vec<Row<'a>> = sections.iter().flatten().zip(&seats).filter(|(_, seat)| !**seat).map(|(r, _)| *r).collect();
+pub(super) fn cluster<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, String>) -> Vec<Vec<ListRow<'a>>> {
+    let all: Vec<Row<'a>> = sections.iter().flatten().copied().collect();
     let groups = global_groups(&all, ids);
-    let of: Vec<Option<usize>> = sections.iter().flatten().map(|r| groups.iter().position(|g| g.members.iter()
+    let of: Vec<Option<usize>> = all.iter().map(|r| groups.iter().position(|g| g.members.iter()
         .any(|m| matches!(m, Member::Here { server, name } if server == r.server && *name == r.session.name)))).collect();
     let mut done = vec![false; groups.len()];
     let mut at = 0;
@@ -318,16 +311,11 @@ pub(super) fn cluster_lifted<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String
         let mut out = Vec::new();
         for row in section {
             at += 1;
-            let seat = seats[at - 1];
-            if lifted(row) && !seat { out.push(ListRow::Session { row: *row, block: None }); continue; }
-            let Some(g) = of[at - 1] else {
-                if !seat { out.push(ListRow::Session { row: *row, block: None }); }
-                continue;
-            };
-            if done[g] { continue; }
+            let Some(g) = of[at - 1] else { out.push(ListRow::Session { row: *row, block: None }); continue };
+            if std::mem::replace(&mut done[g], true) { continue; }
             let group = &groups[g];
             let block = format!("pair:{}", group.key);
-            let members: Vec<Row<'a>> = sections.iter().flatten().zip(&of).zip(&seats).filter(|((_, of), seat)| **of == Some(g) && !**seat).map(|((r, _), _)| *r).collect();
+            let members: Vec<Row<'a>> = all.iter().zip(&of).filter(|(_, o)| **o == Some(g)).map(|(r, _)| *r).collect();
             let gid = members.iter().find_map(|m| m.session.pair_gid.clone().filter(|g| !g.is_empty())).unwrap_or_else(|| group.key.clone());
             let mut outside: Vec<(&'a str, PairExternalEntry)> = Vec::new();
             for m in &members {
@@ -335,14 +323,11 @@ pub(super) fn cluster_lifted<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String
                     if !outside.iter().any(|(_, o)| o.alias == p.alias && o.session == p.session) { outside.push((m.server, p.clone())); }
                 }
             }
-            // Todos subiram e não há par de fora: não sobra linha para o cabeçalho encabeçar.
-            if members.iter().all(lifted) && outside.is_empty() { continue; }
-            done[g] = true;
             let missing: Vec<String> = group.members.iter().filter_map(|m| match m {
                 Member::Missing { server_id, name } => Some(format!("{server_id}::{name}")), _ => None }).collect();
             let pairs: Vec<PairExternalEntry> = outside.iter().map(|(_, p)| p.clone()).collect();
             out.push(ListRow::Header { key: block.clone(), gid: gid.clone(), label: pair_header_label(&group.label, &missing, &pairs), members: members.clone() });
-            out.extend(members.into_iter().filter(|row| !lifted(row)).map(|row| ListRow::Session { row, block: Some(block.clone()) }));
+            out.extend(members.into_iter().map(|row| ListRow::Session { row, block: Some(block.clone()) }));
             out.extend(outside.into_iter().map(|(own, pair)| ListRow::External { block: block.clone(), gid: gid.clone(), own, pair }));
         }
         out
@@ -433,8 +418,6 @@ pub(super) fn list_options(navigation: Navigation, layout: &RowLayout) -> (View,
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum RowPlace {
     Loose,
-    /// Levada para "Esperando você".
-    Lifted,
     /// Dentro do bloco do grupo; `last` fecha a árvore, e `color` só vem com "Cor por grupo".
     Member { last: bool, color: Option<Hsla> },
 }
@@ -966,7 +949,7 @@ impl Hangar {
         let target = Target::new(&remote.map(str::to_owned).unwrap_or_else(|| self.active_key()), &session.name);
         let el = match place {
             RowPlace::Member { last, color } => group_edge(el, frame.view_layout().group_lines, last, color, session.shown_state() == "awaiting_input"),
-            RowPlace::Loose | RowPlace::Lifted => el,
+            RowPlace::Loose => el,
         };
         self.draggable_row(el, target, radius, cx)
     }
@@ -1343,7 +1326,7 @@ pub(super) fn fill_group(menu: PopupMenu, hangar: &WeakEntity<Hangar>, origin: &
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` do gpui_kit, que o `super::*` traz, esconderia o `#[test]` da linguagem.
-    use super::{GlobalGroup, Grant, IdSlot, ListRow, Member, Refusal, Row, SessionInfo, can_leave, can_pair, candidates, cluster, cluster_lifted, existing_group, full_grants,
+    use super::{GlobalGroup, Grant, IdSlot, ListRow, Member, Refusal, Row, SessionInfo, can_leave, can_pair, candidates, cluster, existing_group, full_grants,
         global_groups, group_hide_targets, group_show_targets, header_tag, id_slot, identity_settled, memo, pair_header_label, qualified, seal_text, split_code};
     use crate::api::dto::{OutsideMark, PairExternal, PairExternalEntry, PairResult};
     use serde_json::Value;
@@ -1471,30 +1454,6 @@ mod tests {
         assert!(matches!(&cluster(&[on("h", &tasked)], &ids)[0][0], ListRow::Header { label, .. } if label == "ABC-1 tela"));
     }
 
-    fn asking(name: &str, gid: Option<&str>, peers: &[&str]) -> SessionInfo { SessionInfo { state: "awaiting_input".into(), ..s(name, gid, peers) } }
-
-    #[test]
-    fn a_waiting_member_goes_up_and_the_block_stays_where_it_was() {
-        let ids = HashMap::new();
-        let all = [asking("a", Some("g"), &["z"]), s("m", None, &[]), s("z", Some("g"), &["a"])];
-        // A primeira seção é a do topo; a segunda guarda o lugar de quem subiu.
-        let sections = [on("h", &all[..1]), on("h", &all)];
-        assert_eq!(shape(&cluster_lifted(&sections, &ids, true)), [vec!["h:a"], vec!["[a, z 2]", "h:z", "h:m"]], "o bloco fica no lugar de `a`, e o cabeçalho conta os dois");
-        let rows = cluster_lifted(&sections, &ids, true);
-        assert_eq!((rows[0][0].block(), rows[1][1].block()), (None, Some("pair:local:h/g")));
-    }
-
-    #[test]
-    fn a_group_with_everyone_waiting_keeps_the_header_only_for_an_outside_session() {
-        let ids = HashMap::new();
-        let alone = [asking("a", Some("g"), &["b"]), asking("b", Some("g"), &["a"])];
-        assert_eq!(shape(&cluster_lifted(&[on("h", &alone), on("h", &alone)], &ids, true)), [vec!["h:a", "h:b"], vec![]]);
-        let shared = [SessionInfo { pair_external: Some(PairExternal { alias: "pc-ana".into(), owner: "pc-ana".into(), session: "Y".into() }),
-            ..asking("X", Some("g"), &["pc-ana::Y"]) }];
-        let got = shape(&cluster_lifted(&[on("h", &shared), on("h", &shared)], &ids, true));
-        assert_eq!((got[0].clone(), got[1].last().cloned(), got[1].len()), (vec!["h:X".to_owned()], Some("ext Y".to_owned()), 2));
-    }
-
     // O grupo g1 do relato: duas sessões em cada máquina, dono lab.
     fn fed(name: &str, peers: &[&str]) -> SessionInfo {
         SessionInfo { pair_owner: Some("lab".into()), ..s(name, Some("g1"), peers) }
@@ -1538,11 +1497,11 @@ mod tests {
         let (nb, dp, ids) = two_machines();
         let none = std::collections::HashSet::new();
         for by_project in [false, true] {
-            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None, true) },
-                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None, true) }];
-            // Por máquina: Aguardando, Trabalhando, nb, dp. Por projeto: Aguardando de todas, nb e o grupo dela, dp e o grupo dela.
+            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None) },
+                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None) }];
+            // Por máquina: Aguardando, Trabalhando, nb, dp. Por projeto: nb, Aguardando dela, o grupo dela; o mesmo para dp.
             // Sem agrupar: Aguardando e Sessões de todas as máquinas, com o bloco do grupo uma vez só.
-            for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, if by_project { vec![0, 5, 5, 1, 1] } else { vec![0, 6] })] {
+            for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, if by_project { vec![5, 0, 5, 1, 0, 1] } else { vec![0, 6] })] {
                 let parts = sections(&machines, by_machine, true, None);
                 let got = cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &ids);
                 let mode = format!("por máquina {by_machine}, por projeto {by_project}");

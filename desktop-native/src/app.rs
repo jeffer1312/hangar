@@ -9932,7 +9932,6 @@ impl Hangar {
                     }
                     grouping::ListRow::Session { row, block } => {
                         let place = if block.is_some() { grouping::RowPlace::Member { last, color } }
-                            else if options.waiting_on_top && row.session.shown_state() == "awaiting_input" { grouping::RowPlace::Lifted }
                             else { grouping::RowPlace::Loose };
                         (row.session.clone(), remote_of(row.server), place)
                     }
@@ -9956,7 +9955,7 @@ impl Hangar {
         let multi = self.multi_server();
         let parts = sidebar::sections(&machines, by_machine, multi, self.order_ranks().as_ref());
         let merged = parts.iter().any(|p| matches!(p.head, sidebar::Head::Sessions));
-        let clustered = sidebar::clustered(&parts, &self.identities(), options.waiting_on_top);
+        let clustered = sidebar::clustered(&parts, &self.identities());
         let fold_keys = if options.collapse_all { sidebar::collapse_all_keys(&parts, &clustered, Self::by_project()) } else { Vec::new() };
         // Recolhe com algum bloco à vista aberto; com todos fechados, abre.
         let fold_collapse = !fold_keys.is_empty()
@@ -9998,7 +9997,7 @@ impl Hangar {
             }
         }
         // "Sessões" só separa o resto de "Esperando você": sozinha, a lista já está sob o título da barra.
-        let (mut hidden, mut waiting_shown) = (false, false);
+        let (mut hidden, mut waiting_shown, mut machine) = (false, false, "");
         for ((part, list), count) in parts.iter().zip(&clustered).zip(counts) {
             let at = at_of(&part.head);
             match part.head {
@@ -10012,6 +10011,7 @@ impl Hangar {
                 }
                 sidebar::Head::Machine(i) => {
                     let m = &machines[i];
+                    machine = &m.key;
                     let (id, label, invite) = sidebar::machine_head(m, &host);
                     let error = self.machine_head_error(m, multi);
                     let flip_key = if by_machine { format!("machine/{}", m.key) } else { String::new() };
@@ -10030,12 +10030,11 @@ impl Hangar {
                 }
                 _ if hidden || list.is_empty() => {}
                 sidebar::Head::Waiting => {
-                    items.push((String::new(), "section/waiting".into(), SidebarItem::Section { label: tr("sidebar_awaiting"), count: Some(count) }));
+                    // Por projeto há um título destes por máquina: com a mesma chave, o deslize de um partiria do lugar do outro.
+                    items.push((String::new(), format!("section/waiting/{machine}"), SidebarItem::Section { label: tr("sidebar_awaiting"), count: Some(count) }));
                     push_rows(list, None, at, &mut items);
                     waiting_shown = true;
                 }
-                // Todas as sessões dele subiram: o título ficaria sozinho.
-                sidebar::Head::Group(_, group) if group.sessions.is_empty() && list.is_empty() => {}
                 sidebar::Head::Group(i, group) => {
                     if machines[i].layout.by_project {
                         let awaiting = list.iter().filter(|r| matches!(r, grouping::ListRow::Session { row, .. } if row.session.shown_state() == "awaiting_input")).count();
@@ -10475,8 +10474,6 @@ impl Hangar {
         let look = frame.member_look(&target, &session);
         let in_block = matches!(place, grouping::RowPlace::Member { .. });
         let trim = row_pieces::GroupTrim::of(options.group_rows_trim, in_block, look.as_deref());
-        // Longe do cabeçalho do grupo, o código dele vem antes do nome.
-        let code = look.as_ref().and_then(|l| l.code.clone()).filter(|_| place == grouping::RowPlace::Lifted);
         let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
         let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
         let (subagents, _) = self.subagents_of(&target, &session);
@@ -10563,15 +10560,11 @@ impl Hangar {
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_session_rename(window, cx)))
                 .child(Input::new(&input).xsmall().aria_label(tr("sidebar_new_name"))).into_any_element(),
             None => {
-                let shown = match &code { Some(code) => theme::trim_group_prefix(&name, Some(code)).to_owned(), None => trim.map_or_else(|| name.clone(), |t| t.name(&name).to_owned()) };
-                // Sessão com o nome igual ao código: ele não aparece duas vezes.
-                let code = code.filter(|code| !shown.eq_ignore_ascii_case(code));
+                let shown = trim.map_or_else(|| name.clone(), |t| t.name(&name).to_owned());
                 let strong = selected || asking;
                 let color = if strong { theme::text() } else if working { theme::muted().blend(theme::text().opacity(0.6)) } else { theme::muted() };
                 row_pieces::name_box(&shown).when(untracked, |el| el.opacity(0.45))
-                    .child(div().min_w_0().truncate().text_color(color).when(strong, |el| el.font_weight(FontWeight::MEDIUM))
-                        .when_some(code, |el, code| el.flex().child(div().flex_shrink_0().text_color(theme::faint()).font_weight(FontWeight::NORMAL).child(format!("{code} · "))))
-                        .child(div().min_w_0().truncate().child(shown)))
+                    .child(div().min_w_0().truncate().text_color(color).when(strong, |el| el.font_weight(FontWeight::MEDIUM)).child(shown))
                     .when(untracked, |el| el.child(badge(tr("untracked_badge"), theme::faint()))).into_any_element()
             }
         };

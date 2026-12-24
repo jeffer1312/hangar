@@ -15727,8 +15727,6 @@
   "row_option_hide_child_tags_hint": "Tira da borda de baixo da aba do grupo os nomes das outras sessões. Elas continuam em Máquinas e convidados. Vale em todos os seus aparelhos e máquinas.",
   "row_option_hide_child_count": "Esconder contador de filhas",
   "row_option_hide_child_count_hint": "Tira de dentro da aba do grupo o ícone com o número de sessões. O +N da borda também abre a lista.",
-  "row_option_waiting_on_top": "Quem espera sobe para o topo",
-  "row_option_waiting_on_top_hint": "A sessão que espera sua resposta vai para o topo e volta para o lugar quando você responde.",
   "row_group_lines": "Linhas do grupo",
   "row_group_lines_tree": "Árvore",
   "row_group_lines_strip": "Faixa",

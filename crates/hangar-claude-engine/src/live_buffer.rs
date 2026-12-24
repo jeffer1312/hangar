@@ -27,9 +27,21 @@ impl LiveBuffer {
         self.text.clear(); self.last = None; self.dirty = false; self.blocked = false;
         if std::mem::take(&mut self.visible) { Some(String::new()) } else { None }
     }
+    /// Fim normal do bloco: limpa e devolve o texto inteiro, inclusive o rabo que ainda esperava o próximo envio.
+    pub fn finish(&mut self) -> Option<String> {
+        let text = std::mem::take(&mut self.text);
+        self.clear();
+        (!text.is_empty()).then_some(text)
+    }
     pub fn block(&mut self) { self.clear(); self.blocked = true; }
     pub fn unblock(&mut self) { if self.blocked { self.clear(); } }
     pub fn deadline(&self) -> Option<f64> { if self.dirty && !self.blocked { self.last.map(|last|last+0.15) } else { None } }
+}
+
+/// Publicação do fim de um bloco: o texto sai vazio, como sempre, e o completo vai em `ended`, que o ator guarda para o
+/// feed não perder o rabo.
+pub fn ended_payload(session: &str, ended: String) -> serde_json::Value {
+    serde_json::json!({"session": session, "text": "", "ended": ended, "md": true, "full": true, "vivo": true})
 }
 
 /// A ferramenta ao vivo como os clientes a leem (`{"nome","input"}`): texto em outro formato derruba o chat deles.
