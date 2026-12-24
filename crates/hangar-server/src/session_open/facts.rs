@@ -415,7 +415,7 @@ impl OpenFacts for LocalFacts {
     }
 
     fn defaults(&self) -> ServerDefaults {
-        let runtime = crate::runtime::codex_launch::runtime_config(self.env());
+        let runtime = hangar_core::account_env::runtime_config(self.env());
         let field = |name: &str, env: &str, default: bool| Some(&runtime[name]).filter(|v| !v.is_null()).map(crate::list::discover_other::truthy).or_else(|| env_bool(&self.env().base, env)).unwrap_or(default);
         ServerDefaults { headless: field("headless_default", "CP_HEADLESS_DEFAULT", true), jev: field("jev_padrao", "CP_JEV_PADRAO", false) }
     }

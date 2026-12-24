@@ -23,7 +23,7 @@ pub fn message_fits(text: &str) -> bool {
 }
 
 pub(super) fn message_id_from(hex: &str) -> String {
-    crate::session_open::open::uuid4(hex).replace('-', "")
+    hangar_core::ids::uuid4(hex).replace('-', "")
 }
 fn message_id() -> String {
     message_id_from(&crate::mods::state::random_hex(16))

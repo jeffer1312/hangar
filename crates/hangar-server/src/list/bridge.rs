@@ -830,7 +830,7 @@ impl ListBridge {
             let active = share.store.active_sessions();
             list_facts::mark_shared(&mut rows, &active);
             list_facts::mark_shared(&mut aside, &active);
-            super::links::mark_pair_levels(rows.iter_mut().chain(aside.iter_mut()), share);
+            super::pair_levels::mark_pair_levels(rows.iter_mut().chain(aside.iter_mut()), share);
         }
         let mut targets = pane_targets(&panes, &agent_pids, &children);
         if let Some(registry) = self.plugin_runtime.get() {

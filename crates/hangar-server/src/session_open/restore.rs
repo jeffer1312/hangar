@@ -607,7 +607,7 @@ pub(super) fn resolve_orphan(home: &Path, projects: &Path, key: &str, entry: &En
             let stored = meta.get("permission_mode").and_then(serde_json::Value::as_str).ok_or("restore_permission_unconfirmed")?;
             let (turn, _) = crate::runtime::codex_relaunch::rollout_mode(Path::new(transcript)).ok().flatten()
                 .ok_or("restore_permission_unconfirmed")?;
-            if crate::runtime::codex_launch::least(turn, stored) != Some("Ask for approval") {
+            if hangar_codex::permission::least(turn, stored) != Some("Ask for approval") {
                 return Err("restore_permission_unconfirmed".into());
             }
             resolved.spec.permission_mode = Some(super::PermissionMode::AskForApproval);
@@ -1314,7 +1314,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
 }
 
 /// A restauração da subida decidiu: libera quem espera e conta a etapa uma vez por vida.
-fn finish(readiness: &crate::startup::Readiness, restored: u64) {
+fn finish(readiness: &hangar_core::startup::Readiness, restored: u64) {
     readiness.finish();
     crate::diag::count_restored(restored);
 }

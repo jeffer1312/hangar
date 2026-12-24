@@ -1440,7 +1440,7 @@ impl RuntimeRegistry {
             return Err(error("session_transfer_source_changed"));
         }
         let origin = origin_metadata(name, &current, &source, &env);
-        let id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
+        let id = hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
         let mut record = TransferRecord {
             id,
             name: name.into(),
@@ -1490,7 +1490,7 @@ impl RuntimeRegistry {
             let (thread_id, rollout_path, effective_model, effective_effort) = if let Some(context) = context {
                 let context_overrides = crate::runtime::codex_launch::context_overrides(
                     &account.home,
-                    &crate::runtime::codex_launch::runtime_config(&service.env),
+                    &hangar_core::account_env::runtime_config(&service.env),
                 );
                 let options = ImportOptions {
                     cwd: current.spec.cwd.clone(),

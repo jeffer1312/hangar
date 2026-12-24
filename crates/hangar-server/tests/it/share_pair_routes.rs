@@ -1314,7 +1314,7 @@ fn share_on_disk(e: &Env, id: &str) -> Value {
 fn listed_pair(share: &ShareState, name: &str) -> Value {
     let mut row: hangar_api::session::SessionRow = serde_json::from_value(json!({"name": name, "pair_externals": [
         {"alias": "pc-ana", "owner": "pc-ana", "session": "Y", "address": ADDR, "level": "view", "pending": false}]})).unwrap();
-    hangar_server::list::links::mark_pair_levels([&mut row], share);
+    hangar_server::list::pair_levels::mark_pair_levels([&mut row], share);
     serde_json::to_value(&row.pair_externals.unwrap()[0]).unwrap()
 }
 

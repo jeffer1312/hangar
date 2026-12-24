@@ -63,7 +63,7 @@ fn sync_once(
         }
         Err(e) => return Err(e.to_string()),
     };
-    let mut data: Value = if crate::accounts::quotas::other::py_strip(&raw).is_empty() {
+    let mut data: Value = if hangar_core::pycompat::py::strip(&raw).is_empty() {
         json!({})
     } else {
         match serde_json::from_str(&raw) {

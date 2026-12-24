@@ -1,6 +1,7 @@
 //! Ciclo de vida Claude, sob a barreira e a lease já usadas pelo registro.
 use crate::{interactions::InteractionBinding,list::procs::{ProcessView,ProcessRecipe},terminal_input::{TerminalBinding,TerminalIo,CommandRequest}};
 use super::protocol::RuntimeError;
+pub use super::process::process_absent;
 use std::time::Duration;
 impl crate::state::live::Lifecycle for super::gateway::RuntimeRegistry {
     fn dead<'a>(&'a self,name:&'a str,key:&'a str,conversation:&'a str,generation:u64)->std::pin::Pin<Box<dyn std::future::Future<Output=Result<crate::state::facts::Dead,String>>+Send+'a>> {
@@ -108,17 +109,6 @@ pub async fn pane(io:&dyn TerminalIo,binding:&TerminalBinding)->Result<Pane,Runt
     let binary=|at:usize|match fields[at] {"0"=>Ok(false),"1"=>Ok(true),_=>Err(failure("lifecycle_capture"))};
     let pid=fields[3].parse::<i64>().ok().filter(|p|*p>0).ok_or_else(||failure("lifecycle_capture"))?;
     Ok(Pane {pid,dead:binary(4)?,copy:binary(5)?,alternate:binary(6)?})
-}
-pub fn process_absent(procs:&dyn ProcessView,pid:i64,birth:f64)->Result<bool,RuntimeError> {
-    match procs.recipe(pid) {
-        Ok(recipe)=>Ok(!crate::terminal_facts::same_birth(recipe.birth,birth)),
-        Err(error) if crate::list::procs::exited(&error)=>Ok(true),
-        Err(error) if error.kind()==std::io::ErrorKind::NotFound=> {
-            let children=procs.children(Duration::ZERO).map_err(|_|failure("lifecycle_process_read"))?;
-            Ok(!children.values().any(|pids|pids.contains(&pid)))
-        },
-        Err(_)=>Err(failure("lifecycle_process_read")),
-    }
 }
 /// O agente desta vida morreu (pid com o mesmo nascimento ausente). Tabela de processos ilegível não prova
 /// morte: conta como vivo e vai ao log com o código.

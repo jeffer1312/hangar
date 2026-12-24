@@ -4,7 +4,7 @@ pub use hangar_terminal_monitor::edges::{Edges, deliverable, is_runtime_problem}
 
 /// O que o ator de entrada terminal publica: `error` é o código do canal `problem` ou do retrato,
 /// `message` a frase dele, `input_stalled` o código do escritor parado.
-pub use crate::runtime::terminal_status::TerminalStatus as RuntimeView;
+pub use hangar_core::terminal_status::TerminalStatus as RuntimeView;
 
 /// `runtime_adapter.runtime_problem`: `(código, detalhe)` do runtime para o `problema` do estado.
 pub fn runtime_problem(view: &RuntimeView) -> Option<(String, String)> {

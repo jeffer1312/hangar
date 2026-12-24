@@ -355,7 +355,7 @@ impl RuntimeRegistry {
                 // prova de sempre; enquanto o pane não está pronto, ela adia e a próxima volta tenta de novo.
                 if opening.spec.provider == crate::session_open::AgentProvider::Antigravity
                     && !self.queue_held(name)
-                    && crate::push::watch::undelivered(&opening.dirs.claude, name)
+                    && hangar_runtime_queue::undelivered(&opening.dirs.claude, name)
                 {
                     match super::super::other_terminal::storage::open((&opening).into()).await {
                         Ok((store, lease)) => {

@@ -86,7 +86,7 @@ const INGRESS_CLOSE_WAIT:Duration = Duration::from_secs(60);
 /// Teto da espera pela vigia do Codex na janela da subida (`wait_watcher`).
 const WATCHER_WAIT:Duration = Duration::from_secs(10);
 pub struct RuntimeRegistry {
-    startup: crate::startup::Readiness,
+    startup: hangar_core::startup::Readiness,
     other:std::sync::OnceLock<other::OtherConfiguration>,
     interactions:Option<Arc<crate::interactions::InteractionStore>>,
     entries:Arc<Mutex<BTreeMap<String,Entry>>>,
@@ -1486,7 +1486,7 @@ impl RuntimeRegistry {
             return;
         };
         SETTINGS_UNREADABLE.store(false,std::sync::atomic::Ordering::Relaxed);
-        let Some(min_tokens)=crate::config_sync::runtime::idle_compaction(&settings) else {return};
+        let Some(min_tokens)=hangar_core::claude_compaction::idle_compaction(&settings) else {return};
         // Uma tarefa por sessão: o ator lento de uma não atrasa as outras nem o estacionamento. A porta e a barreira
         // dela ficam presas até o ator responder, como no estacionamento.
         // Ator travado não acumula tarefas: a sessão com uma em curso fica de fora da rodada.
@@ -1994,7 +1994,7 @@ impl RuntimeRegistry {
     /// Interface dos mods: sessão Claude sem terminal aberta aqui vira superfície remota e publica no `Mods`.
     pub fn with_mods(mut self,mods:crate::mods::state::Mods) -> Self { self.mods = Some(mods); self }
     /// A linha de status do ator lê a cota direto do módulo de contas.
-    pub fn with_startup(mut self, startup: crate::startup::Readiness) -> Self { self.startup = startup; self }
+    pub fn with_startup(mut self, startup: hangar_core::startup::Readiness) -> Self { self.startup = startup; self }
     pub fn with_accounts(mut self,accounts:crate::accounts::AccountService) -> Self { self.policy = self.policy.with_accounts(accounts); self }
     /// A ponte do plugin que o Claude sem terminal subido aqui recebe no ambiente.
     pub fn with_plugin_bridge(mut self,bridge:crate::session_open::claude::PluginBridge) -> Self { self.policy = self.policy.with_plugin_bridge(bridge); self }
@@ -3895,7 +3895,7 @@ async fn authorize(State(state):State<Gateway>,request:Request,next:Next) -> Res
     if !local || secret.ct_eq(state.secret.as_bytes()).unwrap_u8() != 1 || instance.ct_eq(state.instance.as_bytes()).unwrap_u8() != 1 {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !state.registry.startup.is_ready() { return crate::startup::unavailable(); }
+    if !state.registry.startup.is_ready() { return hangar_core::startup::unavailable(); }
     next.run(request).await
 }
 

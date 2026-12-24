@@ -303,8 +303,8 @@ impl ContextCache {
         let known = |window: u64| window != WINDOW_DEFAULT || learned.is_some() || inputs.declared.is_some() || measured(inputs.jsonl).is_some();
         if let Some(ctx) = ctx.as_mut().filter(|_| !inputs.engine) {
             let settings = session_settings(inputs.account_dir, inputs.cwd);
-            ctx.compact_auto = crate::config_sync::runtime::claude_picks_compaction(&settings, model.as_deref());
-            if known(ctx.window) { ctx.compact_at = crate::config_sync::runtime::auto_compact_at(&settings, model.as_deref(), ctx.window); }
+            ctx.compact_auto = hangar_core::claude_compaction::claude_picks_compaction(&settings, model.as_deref());
+            if known(ctx.window) { ctx.compact_at = hangar_core::claude_compaction::auto_compact_at(&settings, model.as_deref(), ctx.window); }
         }
         (ctx, model)
     }
@@ -697,7 +697,7 @@ mod tests {
         std::fs::write(account.path().join("settings.json"), r#"{"env":{"OUTRA":"1","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"550000"}}"#).unwrap();
         let point = |name: &str, text: &str| {
             std::fs::write(project.path().join(".claude").join(name), text).unwrap();
-            crate::config_sync::runtime::auto_compact_at(&session_settings(account.path(), Some(project.path())), None, WINDOW_1M)
+            hangar_core::claude_compaction::auto_compact_at(&session_settings(account.path(), Some(project.path())), None, WINDOW_1M)
         };
         assert_eq!(point("settings.json", r#"{"env":{"X":"1"}}"#), Some(517_000));
         assert_eq!(point("settings.json", r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000"}}"#), Some(367_000));

@@ -496,7 +496,7 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
             .map_err(|_| creation("a conferência do envelope da bancada não terminou").because("task_panic"))?
             .map_err(|why| OpenError::new(409, "bench_isolation_unavailable", why))?;
     }
-    let runtime =crate::runtime::codex_launch::runtime_config(&crate::accounts::environment::AccountEnvironment::from_map(host.env().clone()));
+    let runtime =hangar_core::account_env::runtime_config(&crate::accounts::environment::AccountEnvironment::from_map(host.env().clone()));
     let codex_home = match &spec.account {
         Account::Codex { account_id } => Some(super::codex::home(host.env(), account_id)?),
         _ => None,

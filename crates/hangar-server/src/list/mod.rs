@@ -20,6 +20,7 @@ pub mod login_expiring;
 pub mod local_shortcuts;
 pub mod local_transfers;
 pub mod mux;
+pub mod pair_levels;
 pub mod plan;
 pub mod plugin_tools;
 pub mod ports;

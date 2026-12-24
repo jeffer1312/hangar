@@ -178,7 +178,7 @@ pub fn update_if(dir:&Path,name:&str,expect:&[(&str,Value)],patch:&Meta) -> io::
 /// Only") fica em `permission_unknown`, e a sessão não adormece enquanto ele estiver lá; o gravado antes não
 /// pode valer por ele. `false`: o arquivo já é de outra vida.
 pub fn remember_permission(dir:&Path,name:&str,key:&str,app_pid:u32,confirmed:&str) -> io::Result<bool> {
-    let known = super::codex_launch::policy_of(confirmed).and_then(|(approval,sandbox)|super::codex_launch::mode_of(approval,sandbox));
+    let known = hangar_codex::permission::policy_of(confirmed).and_then(|(approval,sandbox)|hangar_codex::permission::mode_of(approval,sandbox));
     let patch:Meta = match known {
         Some(mode) => [("permission_mode".to_owned(),json!(mode)),(PERMISSION_UNKNOWN.to_owned(),Value::Null)].into_iter().collect(),
         None => std::iter::once((PERMISSION_UNKNOWN.to_owned(),json!(confirmed))).collect(),
