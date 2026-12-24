@@ -16,7 +16,7 @@ const CHASE_MAX_LEAD: f32 = 32.;
 const MAX_STEP: f32 = 20.;
 /// Parada há mais que isso, a mola esquece a velocidade do texto que chegava.
 const SETTLE_GRACE: Duration = Duration::from_millis(500);
-const AT_BOTTOM: f32 = 2.;
+pub(super) const AT_BOTTOM: f32 = 2.;
 /// Distância do topo, em px, em que a rolagem para cima já busca o histórico anterior.
 const OLDER_BAND: f32 = 300.;
 /// Descendo por gesto a menos disso do fim, a lista volta a acompanhar.
@@ -139,7 +139,7 @@ impl Hangar {
         });
     }
 
-    fn distance_from_bottom(&self) -> f32 {
+    pub(super) fn distance_from_bottom(&self) -> f32 {
         let max = f32::from(self.list_state.max_offset_for_scrollbar().y);
         (max + f32::from(self.list_state.scroll_px_offset_for_scrollbar().y)).max(0.)
     }

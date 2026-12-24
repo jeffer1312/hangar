@@ -13,6 +13,7 @@ const SHOW_DELAY: Duration = Duration::from_millis(800);
 const HIDE_DELAY: Duration = Duration::from_millis(500);
 const POLL_EVERY: Duration = Duration::from_secs(2);
 const EVENTS: usize = 80;
+const OLDER_NEAR: f32 = 240.;
 const WIDTH: f32 = 1200.;
 const HEIGHT: f32 = 640.;
 /// A lista de campos é uma só: o pacote e a troca saem dela, e campo novo entra nos dois.
@@ -184,10 +185,6 @@ pub(super) struct TabPreview {
     engaged: bool,
     /// Eventos pedidos ao `/history`; sobe a cada página anterior.
     limit: usize,
-    /// Chegar ao topo pede a página anterior uma vez; só rola para longe do topo arma de novo.
-    older_armed: bool,
-    /// A linha do topo antes da página anterior chegar: ela continua na tela depois.
-    older_anchor: Option<String>,
     /// O modo de permissão vem do SSE na principal; aqui, da leitura do ciclo, uma vez.
     mode_read: bool,
     _composer: Subscription,
@@ -195,6 +192,10 @@ pub(super) struct TabPreview {
     _poll: Option<Task<()>>,
     _events: Option<tokio::task::JoinHandle<()>>,
 }
+
+/// Há pouco acima da tela: a pessoa subiu até o começo do que foi carregado, ou ele nem enche a janela. Menor que a folga
+/// que a lista mede acima da tela (`overdraw`), senão linha ainda sem altura contaria como topo.
+fn near_top(list: &ListState) -> bool { -f32::from(list.scroll_px_offset_for_scrollbar().y) < OLDER_NEAR }
 
 impl Drop for TabPreview {
     fn drop(&mut self) {if let Some(task)=self._events.take() {task.abort();}}
@@ -530,7 +531,7 @@ impl Hangar {
             binding, blocked:false,
             history_epoch:0,
             target, seq: self.tab_preview_seq, slot: Some(slot), etag: None, loaded: false, busy: false, error: None, hovered: false, engaged: false,
-            limit: EVENTS, older_armed: false, older_anchor: None, mode_read: false,
+            limit: EVENTS, mode_read: false,
             _composer: composer_sub, _mention: mention, _poll: Some(poll), _events:None,
         });
         self.load_tab_preview_wallpaper();
@@ -681,7 +682,7 @@ impl Hangar {
         match result {
             Ok(history) => {
                 (preview.etag, preview.error, preview.loaded) = (history.etag, None, true);
-                let (limit, anchor,embedded) = (preview.limit, preview.older_anchor.take(),preview.place!=PreviewPlace::Tab);
+                let (limit, embedded) = (preview.limit, preview.place != PreviewPlace::Tab);
                 let read_mode = !std::mem::replace(&mut preview.mode_read, true);
                 // A lista é a fonte do estado ao vivo da sessão (trabalhando, aguardando), sem SSE próprio.
                 let mode = self.with_tab_preview_slot(cx, |this, cx| {
@@ -696,6 +697,8 @@ impl Hangar {
                         }
                         this.selected = Some(session);
                     }
+                    // Medido antes de as linhas mudarem: página anterior que entra com a conversa no fim a deixa no fim.
+                    let keep_end = std::mem::replace(&mut this.history_limit, limit) < limit && this.distance_from_bottom() <= follow::AT_BOTTOM;
                     if let Some(events) = history.events {
                         this.has_older = events.len() >= limit;
                         if let Some(key) = this.selected_key() && let Some(arrived) = this.delivery.confirm_history(&key, &events) {
@@ -707,10 +710,7 @@ impl Hangar {
                     (this.loading, this.history_installed) = (false, true);
                     for (update, _) in std::mem::take(&mut this.pending_chat) {this.apply_preview_update(update,window,cx);}
                     this.sync_tab_preview_rows(cx);
-                    // Página anterior chegou: a linha que estava no topo continua na tela.
-                    if let Some(index) = anchor.and_then(|id| this.row_ids.iter().position(|row| *row == id)) {
-                        this.list_state.scroll_to(ListOffset { item_ix: index, offset_in_item: px(0.) });
-                    }
+                    if keep_end { this.list_state.scroll_to_end(); }
                     // Só o Claude tem o ciclo lido sem mexer no terminal; o modo do Codex vem só do SSE.
                     read_mode.then(|| this.session_api().zip(this.selected_key()).filter(|_| this.provider().0 == "claude")).flatten()
                 }).flatten();
@@ -734,19 +734,13 @@ impl Hangar {
     /// `render_row` com o pacote da prévia no lugar.
     fn render_tab_preview_conversation(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list_state = self.tab_preview.as_ref()?.slot.as_ref()?.list_state.clone();
-        // No topo, a página anterior, como a principal; uma vez por chegada ao topo.
-        let top = list_state.logical_scroll_top().item_ix;
-        if let Some(preview) = self.tab_preview.as_mut() {
-            let has_older = preview.slot.as_ref().is_some_and(|slot| slot.has_older);
-            if top > 2 { preview.older_armed = true; }
-            else if top == 0 && has_older && preview.older_armed && !preview.busy {
-                preview.older_armed = false;
-                preview.older_anchor = preview.slot.as_ref().and_then(|slot| slot.row_ids.first().cloned());
-                (preview.limit, preview.etag) = (preview.limit + EVENTS, None);
-                let view = cx.entity().downgrade();
-                cx.defer(move |cx| { let _ = view.update(cx, |this, cx| this.fetch_tab_preview(cx)); });
-            }
-        }
+        let (older_view, older_list) = (cx.entity().downgrade(), list_state.clone());
+        // Depois da lista na árvore: só com as linhas deste quadro medidas dá para saber quanto há acima da tela.
+        let older = canvas(|_, _, _| (), move |_, _, _, cx| {
+            if !near_top(&older_list) { return; }
+            let view = older_view.clone();
+            cx.defer(move |cx| { view.update(cx, |this, cx| this.fetch_older_preview(cx)).ok(); });
+        }).absolute();
         let view = cx.entity().downgrade();
         let sheet = (appearance::get().effective_reading() == appearance::Reading::Sheet).then(|| div().absolute().inset_0()
             .px(px(16.)).pt(px(4.)).pb(px(8.)).flex().justify_center()
@@ -758,7 +752,17 @@ impl Hangar {
                 view.update(cx, |this, cx| this.with_tab_preview_slot(cx, |this, cx| this.render_row(i, window, cx)))
                     .ok().flatten().unwrap_or_else(|| div().into_any_element())
             }).flex_1().min_h_0())
+            .child(older)
             .into_any_element())
+    }
+
+    /// A página anterior. O pedido dobra: um turno inteiro de ferramentas vira uma linha só, e páginas fixas pediriam
+    /// dezenas de leituras até a conversa encher a tela.
+    fn fetch_older_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = self.tab_preview.as_mut().filter(|p| !p.busy && !p.blocked && p.error.is_none()
+            && p.slot.as_ref().is_some_and(|slot| slot.has_older)) else { return; };
+        (preview.limit, preview.etag) = (preview.limit * 2, None);
+        self.fetch_tab_preview(cx);
     }
 
     fn render_preview_body(&mut self,cx: &mut Context<Self>) -> AnyElement {
@@ -855,5 +859,34 @@ impl Hangar {
             .child(div().relative().flex_1().min_h_0().pt(px(8.)).child(body))
             .children(bottom_area.map(|area| div().relative().flex_shrink_0().child(area)));
         Some(deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(x, y)).child(content)).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{div, list, point, prelude::*, px, size, Context, ListAlignment, ListOffset, ListState, Window};
+
+    struct Conversation(ListState);
+    impl Render for Conversation {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            list(self.0.clone(), |_, _, _| div().h(px(40.)).w_full().into_any_element()).size_full()
+        }
+    }
+
+    /// Página inteira de ferramentas vira poucas linhas, que cabem na tela e nunca rolam: ainda assim pede a anterior.
+    #[gpui::test]
+    fn a_page_that_does_not_fill_the_view_asks_for_the_previous_one(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let mut near_top = |rows: usize, scroll: Option<usize>| {
+            let state = ListState::new(rows, ListAlignment::Bottom, px(300.));
+            if let Some(item_ix) = scroll { state.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) }); }
+            let drawn = state.clone();
+            cx.draw(point(px(0.), px(0.)), size(px(100.), px(400.)), move |_, cx| cx.new(|_| Conversation(drawn)).into_any_element());
+            super::near_top(&state)
+        };
+        assert!(near_top(4, None));
+        assert!(near_top(200, Some(0)));
+        assert!(!near_top(200, None));
+        assert!(!near_top(200, Some(100)));
     }
 }
