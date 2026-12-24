@@ -760,8 +760,8 @@ pub fn rebooted(mux_started: Option<u64>, boot: u64) -> Option<u64> {
 fn turn_mark(provider: AgentProvider, state: &str, jsonl: Option<&str>) -> (bool, Option<String>) {
     if state != "working" { return (false, None); }
     let last = jsonl.filter(|_| provider == AgentProvider::Claude)
-        .and_then(|j| crate::session_write::limit_switch::file_tail(Path::new(j)))
-        .and_then(|tail| crate::session_write::limit_switch::last_main_line(&tail))
+        .and_then(|j| hangar_limit_switch::file_tail(Path::new(j)))
+        .and_then(|tail| hangar_limit_switch::last_main_line(&tail))
         .and_then(|line| line["uuid"].as_str().map(str::to_owned));
     (true, last)
 }
@@ -784,7 +784,7 @@ fn closes_turn(line: &Value) -> bool {
 /// fim lido (o turno escreveu muito depois dela), decide a última linha da conversa principal.
 fn claude_turn_open(tail: &str, last_line: Option<&str>) -> bool {
     let main: Vec<Value> = tail.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(crate::session_write::limit_switch::is_main_line).collect();
+        .filter(hangar_limit_switch::is_main_line).collect();
     if main.is_empty() { return false; }
     let after = match last_line.and_then(|id| main.iter().rposition(|line| line["uuid"] == id)) {
         Some(at) => &main[at + 1..],
@@ -909,7 +909,7 @@ fn reboot_skip(home: &Path, server_projects: &Path, key: &str, entry: &Entry) ->
     if spec.auto_continue_off { return Some("off"); }
     if entry.provider == AgentProvider::Claude {
         let Some(conversation) = entry.conversation.as_deref() else { return Some("no_conversation") };
-        let tail = crate::session_write::limit_switch::file_tail(&super::claude::transcript(&spec, conversation, server_projects));
+        let tail = hangar_limit_switch::file_tail(&super::claude::transcript(&spec, conversation, server_projects));
         if !tail.is_some_and(|tail| claude_turn_open(&tail, entry.last_line.as_deref())) { return Some("turn_ended"); }
     }
     None

@@ -184,7 +184,7 @@ fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Sou
 fn kimi_accounts(table: Option<&toml::Table>, row: AgentAccount) -> Vec<AgentAccount> {
     let mut out: Vec<AgentAccount> = vec![];
     for model in &row.models {
-        let id = table.and_then(|table| crate::session_write::limit_switch::kimi_provider_for_alias(table, &model.id))
+        let id = table.and_then(|table| hangar_limit_switch::kimi_provider_for_alias(table, &model.id))
             .unwrap_or_else(|| format!("kimi:{}", row.label));
         match out.iter_mut().find(|known| known.credential.as_ref() == Some(&id)) {
             Some(known) => known.models.push(model.clone()),

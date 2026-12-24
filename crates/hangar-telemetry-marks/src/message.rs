@@ -1,15 +1,16 @@
+//! O aceite de mensagem na fila, contado só com a coleta autorizada antes do envio.
 use hangar_telemetry::Telemetry;
 use hangar_telemetry::events::{Dims, Event, MessageSource, Provider, SenderOrigin, Surface};
 
 /// Capture antes do envio, só com a telemetria autorizada para a operação.
-pub(crate) fn message_epoch(telemetry: Option<&Telemetry>) -> Option<u64> {
+pub fn message_epoch(telemetry: Option<&Telemetry>) -> Option<u64> {
     let telemetry = telemetry?;
     let epoch = telemetry.consent_epoch();
     telemetry.enabled().then_some(epoch)
 }
 
 /// O aceite da fila já conta. Entregas e confirmações posteriores não passam aqui.
-pub(crate) fn count_message_accepted(
+pub fn count_message_accepted(
     telemetry: Option<&Telemetry>, epoch: Option<u64>, source: MessageSource,
     provider: Provider, surface: Surface, steer: bool, origin: Option<SenderOrigin>,
 ) {

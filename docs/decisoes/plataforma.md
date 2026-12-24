@@ -8486,6 +8486,18 @@ criá-lo. O módulo antigo continua valendo por reexportação. O nome do crate 
 | `hangar-vault` | 4.642 | cofre de senhas |
 | `hangar-claude-p` | 526 | `claude -p` avulso e a trava de renovação do token |
 
+**Marcas que o núcleo usa (24/12/2026).** Duas partes sem `AppState` desceram para o `runtime`, a lista e as contas poderem
+sair depois:
+
+- `hangar-telemetry-marks`: o motor desta vida (`installed`), o relógio de velocidade, as falhas de saúde e as entradas do
+  terminal. O estado global existe só nele; o servidor o liga uma vez em `telemetry_hooks::spawn` e responde pelo `Host`.
+  `telemetry_hooks` segue reexportando tudo.
+- `hangar-limit-switch`: as contas gastas do `limit-spent.json`, a leitura do aviso no fim do transcript e o alias do Kimi.
+  O vigia da troca e as rotas ficaram no servidor.
+
+O aviso que mudou de crate mantém o `target` antigo, escrito na chamada: ele sai na telemetria como módulo e como origem da
+linha de log, e o nome do crate novo quebraria a contagem.
+
 `crates/hangar-server/src` foi de 374.799 para 321.965 linhas. O `cargo check -p hangar-server`, uma rodada de cada
 lado na mesma máquina, foi de 1 min 26 s e 6,55 GB de pico para 1 min 2 s e 5,71 GB; a primeira rodada compilou também
 parte dos crates de baixo, então a diferença de tempo não é só da divisão.

@@ -519,7 +519,7 @@ fn append_to_original(mut out: Vec<u8>, rows: &[u8], sid: &str) -> Result<Vec<u8
     // O erro de API que parou a conversa fica num galho: os turnos novos seguem a última mensagem de verdade.
     let mut parent = String::from_utf8_lossy(&out).lines().rev()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|line| crate::session_write::limit_switch::is_main_line(line) && line["isApiErrorMessage"] != true)
+        .find(|line| hangar_limit_switch::is_main_line(line) && line["isApiErrorMessage"] != true)
         .map_or(Value::Null, |line| line["uuid"].clone());
     // Uma volta que falhou sem desfazer já deixou estes turnos: os uuids vêm da ida e não entram de novo.
     let present: std::collections::HashSet<String> = String::from_utf8_lossy(&out).lines()

@@ -110,6 +110,7 @@ members = [
     "hangar-speech",
     "hangar-status",
     "hangar-telemetry",
+    "hangar-telemetry-marks",
     "hangar-terminal-drive",
     "hangar-terminal-launch",
     "hangar-terminal-monitor",
@@ -223,6 +224,7 @@ hangar-integrations = { path = "hangar-integrations" }
 hangar-integrations-service = { path = "hangar-integrations-service" }
 hangar-orq = { path = "hangar-orq" }
 hangar-telemetry = { path = "hangar-telemetry" }
+hangar-telemetry-marks = { path = "hangar-telemetry-marks" }
 hangar-placement = { path = "hangar-placement" }
 hangar-nav-client = { path = "hangar-nav-client" }
 hangar-preview = { path = "hangar-preview" }

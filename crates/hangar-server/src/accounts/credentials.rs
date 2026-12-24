@@ -373,7 +373,7 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     let pins = service.account_pins();
     if !pins.is_empty() {
         for item in &mut out {
-            let pin = item["id"].as_str().and_then(|id| pins.get(&crate::session_write::limit_switch::spent_key(id)));
+            let pin = item["id"].as_str().and_then(|id| pins.get(&hangar_limit_switch::spent_key(id)));
             if let Some(pin) = pin { item["pin"] = json!(pin); }
         }
     }

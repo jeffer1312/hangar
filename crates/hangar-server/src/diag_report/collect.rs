@@ -563,9 +563,9 @@ fn account_dir(row: &Value) -> Option<&str> {
 
 /// Só rótulo, provedor, ativa, estado, janelas, vencimento do login e quando gasta. O `id` (tem o
 /// caminho da casa), o caminho, a assinatura da credencial e os créditos de reset nunca saem.
-pub(crate) fn account_fact(row: &Value, spent: &crate::session_write::limit_switch::SpentAccounts, s: &Scrubber, now:f64) -> AccountFact {
+pub(crate) fn account_fact(row: &Value, spent: &hangar_session_open_policy::SpentAccounts, s: &Scrubber, now:f64) -> AccountFact {
     let dir = account_dir(row);
-    let canonical = row["id"].as_str().map(crate::session_write::limit_switch::spent_key);
+    let canonical = row["id"].as_str().map(hangar_limit_switch::spent_key);
     let mark = canonical
         .as_deref()
         .and_then(|key| spent.get(key))
@@ -580,7 +580,7 @@ pub(crate) fn account_fact(row: &Value, spent: &crate::session_write::limit_swit
     let is_claude = row["provedor"] == "claude";
     let spent_until = mark.and_then(|mark| mark.blocking_until(None, now));
     let spent_cleared = spent_until.is_some() && mark.is_some_and(|mark| mark.blocking_until(Some(row), now).is_none()
-        || (is_claude && dir.is_some_and(|dir| mark.relogged(|| crate::session_write::limit_switch::relogin_at(dir)))));
+        || (is_claude && dir.is_some_and(|dir| mark.relogged(|| crate::accounts::claude_refresh::relogin_at(dir)))));
     let text = |v: &Value, max: usize| clean(s, v.as_str().unwrap_or("?"), max);
     let windows = row["janelas"].as_array().map(|w| w.iter().filter(|w| w["por_modelo"] != true)
         .map(|w| (text(&w["rotulo"], 20), w["pct"].as_f64(), w["reset_ts"].as_f64())).collect()).unwrap_or_default();
@@ -601,7 +601,7 @@ pub(crate) fn account_fact(row: &Value, spent: &crate::session_write::limit_swit
 pub(crate) async fn accounts(st: &crate::routes::AppState, s: &Scrubber) -> Result<Vec<AccountFact>, String> {
     let spent_path = st.accounts.quota_path().with_file_name("limit-spent.json");
     let (rows, spent) = tokio::join!(tokio::time::timeout(PROBE_WAIT, st.accounts.quotas(None, false, true)),
-        tokio::task::spawn_blocking(move ||crate::session_write::limit_switch::read_spent(&spent_path)));
+        tokio::task::spawn_blocking(move ||hangar_limit_switch::read_spent(&spent_path)));
     let rows = rows.map_err(|_| "quota_timeout".to_owned())?.map_err(|e| e.code.to_owned())?;
     let spent = spent.unwrap_or_default();
     let now = crate::accounts::quotas::now();
