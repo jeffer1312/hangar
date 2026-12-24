@@ -95,6 +95,14 @@ it('login abre o navegador, aceita o endereço colado e fecha quando o OpenCode 
   expect(calls.cancel).not.toHaveBeenCalled();
 });
 
+it('login só com campo escondido começa direto, com o padrão dele', async () => {
+  const hidden = { key: 'server', type: 'string' as const, hidden: true, default: 'https://conta.example' };
+  calls.list.mockResolvedValue({ installed: true, providers: [provider('opencode', [{ ...oauth, fields: [hidden] }])] });
+  const view = await show();
+  await press(view, m.opencode_providers_connect_title({ name: 'OPENCODE' }));
+  expect(calls.start).toHaveBeenCalledWith(server, 'opencode', { method: 'chatgpt', answer: { server: 'https://conta.example' } });
+});
+
 it('o que o programa do provedor escreve aparece enquanto o login espera', async () => {
   calls.list.mockResolvedValue({ installed: true, providers: [provider('empresa', [{ type: 'command', id: 'login', label: 'Log in', fields: [] }])] });
   calls.start.mockResolvedValue({ ...attempt, kind: 'command', url: null, paste: false });

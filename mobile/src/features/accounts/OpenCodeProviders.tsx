@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, Switch, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import * as Linking from 'expo-linking';
 import { canConnectOpenCode, cancelOpenCodeLogin, connectOpenCodeKey, finishOpenCodeLogin, getOpenCodeLogin, getOpenCodeProviders, groupOpenCodeProviders,
-  openCodeAnswer, openCodeFields, startOpenCodeLogin, type OpenCodeAnswers, type OpenCodeConnection, type OpenCodeField, type OpenCodeLogin,
+  openCodeAnswer, openCodeFields, openCodeNeedsForm, startOpenCodeLogin, type OpenCodeAnswers, type OpenCodeConnection, type OpenCodeField, type OpenCodeLogin,
   type OpenCodeMethod, type OpenCodeProvider, type OpenCodeProviders, type Server } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
@@ -105,10 +105,11 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
 
   const pick = (provider: OpenCodeProvider, method: OpenCodeMethod) => {
     setKey(''); setTyped({});
-    if (method.type === 'key' || method.fields.length) { go({ at: 'form', provider, method }); return; }
+    if (openCodeNeedsForm(method)) { go({ at: 'form', provider, method }); return; }
     // É aqui que a recusa do login aparece, com o botão para tentar de novo.
     go({ at: 'methods', provider });
-    void begin(provider, method, {});
+    const defaults = openCodeAnswer(method.fields, {});
+    void begin(provider, method, 'answer' in defaults ? defaults.answer : {});
   };
   const open = (provider: OpenCodeProvider) => {
     if (provider.methods.length === 1) pick(provider, provider.methods[0]);
@@ -150,7 +151,7 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
         if (now.status !== 'pending') {
           turn.current++; live.current = null;
           setBusy(false); haptic.error();
-          go(step.method.fields.length ? { at: 'form', provider: step.provider, method: step.method } : { at: 'methods', provider: step.provider });
+          go(openCodeNeedsForm(step.method) ? { at: 'form', provider: step.provider, method: step.method } : { at: 'methods', provider: step.provider });
           setError(now.status === 'expired' ? m.opencode_providers_login_expired() : [m.opencode_providers_login_failed(), now.message].filter(Boolean).join('\n'));
           return;
         }

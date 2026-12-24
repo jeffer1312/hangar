@@ -146,6 +146,9 @@ export function openCodeFields(fields: readonly OpenCodeField[], typed: OpenCode
   });
 }
 
+/** O login sem campo para desenhar começa direto, com o padrão dos escondidos. */
+export const openCodeNeedsForm = (method: OpenCodeMethod) => method.type === 'key' || method.fields.some((field) => !field.hidden);
+
 /** Só com a variável de ambiente do servidor ainda dá para ligar uma chave ou um login. */
 export const canConnectOpenCode = (provider: OpenCodeProvider) =>
   provider.methods.length > 0 && provider.connections.every((one) => one.type === 'env');

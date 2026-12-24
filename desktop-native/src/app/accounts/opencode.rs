@@ -526,10 +526,11 @@ impl OpenCodeDialog {
     }
 
     fn pick(&mut self, provider: Provider, method: Method, window: &mut Window, cx: &mut Context<Self>) {
-        if method.kind != "key" && method.fields.is_empty() {
+        if method.kind != "key" && method.fields.iter().all(|one| one.hidden) {
             // É aqui que uma recusa do login aparece, com o botão para tentar de novo.
             self.go(Step::Methods(provider.clone()), cx);
-            return self.sign_in(provider, method, Map::new(), window, cx);
+            let defaults = collect(&method.fields, &HashMap::new()).unwrap_or_default();
+            return self.sign_in(provider, method, defaults, window, cx);
         }
         let form = Form::new(provider, method, window, cx);
         if form.by_key() { focus_soon(&form.key, window); }
