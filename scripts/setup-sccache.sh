@@ -116,14 +116,16 @@ wrapper="$exe"
 # o `-p` do PR não acertaria o que a main grava com `--workspace`. O intermediário a tira antes do sccache.
 # Só Linux e macOS: no Windows o Cargo não executa script de shell como wrapper, e o Portão não compila lá.
 # O arquivo precisa se chamar `sccache`: o crate `cc` só aproveita o RUSTC_WRAPPER para C por esse nome.
+# Em bash, e não em sh: o dash do Ubuntu descarta variável com hífen no nome, e o Cargo passa CARGO_BIN_EXE_<bin>.
 if [[ "$bin" == "sccache" ]]; then
     shim="$dest/wrapper/sccache"
     if mkdir -p "$dest/wrapper" &&
-        printf '%s\n' '#!/bin/sh' 'unset CARGO_PRIMARY_PACKAGE' 'exec "${0%/*}/../sccache" "$@"' > "$shim" &&
-        chmod +x "$shim" && "$shim" --version >/dev/null; then
+        printf '%s\n' '#!/usr/bin/env bash' 'unset CARGO_PRIMARY_PACKAGE' 'exec "${0%/*}/../sccache" "$@"' > "$shim" &&
+        chmod +x "$shim" && "$shim" --version >/dev/null &&
+        [[ "$(env 'HANGAR_TESTE-hifen=1' bash -c 'exec env')" == *'HANGAR_TESTE-hifen=1'* ]]; then
         wrapper="$shim"
     else
-        echo "::warning::sccache: o intermediário não executa; seguindo com o sccache direto, com menos acertos no PR."
+        echo "::warning::sccache: o intermediário não executa ou perde variáveis; seguindo com o sccache direto, com menos acertos no PR."
     fi
 fi
 

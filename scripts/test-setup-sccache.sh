@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Confere o RUSTC_WRAPPER que o scripts/setup-sccache.sh exporta, com um sccache falso no lugar do baixado:
-# no Linux ele tira CARGO_PRIMARY_PACKAGE e repassa argumentos e código de saída; no Windows vai o sccache
+# no Linux ele tira CARGO_PRIMARY_PACKAGE e repassa as outras variáveis, argumentos e código de saída; no Windows vai o sccache
 # direto; e sccache que não sobe ou intermediário que não grava não derrubam o passo.
 # Usage: ./scripts/test-setup-sccache.sh
 set -uo pipefail
@@ -21,6 +21,7 @@ prepara() {
 [[ "${1:-}" == --start-server ]] && exit "${FAKE_START:-0}"
 echo "primary=${CARGO_PRIMARY_PACKAGE-ausente} args=$*"
 [[ "${1:-}" == rustc ]] && exit 7
+[[ "${1:-}" == hifen ]] && { env | grep '^CARGO_BIN_EXE_a-b='; exit; }
 exit 0
 EOF
     chmod +x "$dest/$2"
@@ -39,6 +40,7 @@ confere "nome que o crate cc reconhece" "$(basename "$wrapper")" sccache
 saida="$(CARGO_PRIMARY_PACKAGE=1 "$wrapper" rustc "a b")"; codigo=$?
 confere "variável e argumentos" "$saida" "primary=ausente args=rustc a b"
 confere "código de saída" "$codigo" 7
+confere "variável com hífen no nome" "$(env 'CARGO_BIN_EXE_a-b=/x' "$wrapper" hifen | tail -n 1)" "CARGO_BIN_EXE_a-b=/x"
 confere "--show-stats" "$("$wrapper" --show-stats)" "primary=ausente args=--show-stats"
 
 prepara windows sccache.exe; roda Windows
