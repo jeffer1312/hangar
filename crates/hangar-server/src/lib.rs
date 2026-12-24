@@ -125,6 +125,7 @@ pub mod provider_accounts;
 pub mod provider_info;
 pub mod provider_models;
 pub mod omp_sync;
+mod opencode_providers;
 pub mod orchestration;
 pub mod terminal_input;
 pub mod permission_control;

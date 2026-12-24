@@ -164,7 +164,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sem processo próprio nem cano. Por isso o vínculo é sempre sem terminal (`locate.rs`), abrir ou fechar o terminal
   não toca na conversa, e o `headless` da linha só diz se há pane. O pane roda `opencode --session <id>` e só abre
   depois da conversa pronta: com id desconhecido o OpenCode criaria outra.
-  O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos),
+  O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos, conectar provedor),
   fora do cgroup do servidor, sem variável de sessão e sem os segredos do servidor, que chegariam às ferramentas; o que nasceu dentro de uma sessão é recusado
   (`opencode_service_in_session`). O chat lê um espelho no formato do Claude
   (`~/.hangar/opencode-transcripts/<ses_…>.jsonl`), que também alimenta o Arquivo e a busca, nunca o banco do OpenCode.
@@ -182,8 +182,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O convidado abre como o dono; o marcado para pedir aprovação abre no modo que pergunta e fica só no chat, porque a TUI
   responderia por ele. "Permitir sempre" grava a regra no projeto inteiro do OpenCode, e o cartão diz isso; ao marcado, o
   servidor recusa. O texto que vem do OpenCode (recusa, saída do serviço) vai à tela, nunca ao registro.
-  `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome
-  e variantes. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
+  `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome,
+  variantes, nome do provedor e se é grátis. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
+  **Provedor, chave e login são do OpenCode** (`opencode_providers.rs`): a lista e as formas de entrar vêm de
+  `/api/integration`, a chave passa direto para ele e não é gravada nem devolvida, nem no texto de uma recusa. Só o app do
+  dono usa essas rotas; sessão com o MCP do Hangar é recusada. `GET /api/credential` devolve o segredo e não é chamado. A
+  tela de Contas não sobe o serviço: parado, mostra os conectados da última leitura
+  (`~/.hangar/opencode-providers.json`, sem segredo). Ver [Provedores do OpenCode em Contas](#provedores-do-opencode-em-contas-24122026).
 
 - **Troca entre agentes usa contexto portável nos quatro harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
   As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
@@ -1697,6 +1702,22 @@ banco dele.
   a máquina; a conversa volta no chat.
 - **Sem prova:** Windows e macOS, e o caminho inteiro com o servidor do Hangar no ar. As provas acima são da API, com o
   provedor falso.
+
+## Provedores do OpenCode em Contas (24/12/2026)
+
+Lido na documentação da API e nos tipos do `@opencode/client` 2.6.7, sem prova contra um OpenCode rodando.
+
+- **A lista é a dele.** `GET /api/integration` traz cada provedor com as formas de entrar (`key`, `oauth`, `external`,
+  `command`, `env`) e as conexões. Uma lista fixa no Hangar envelheceria a cada provedor novo. A API não diz quais são os
+  populares: a ordem deles é fixa no servidor (`POPULAR`).
+- **Campos extras.** Uma forma de entrar pode pedir um formulário. Os apps desenham texto, número, sim ou não, opção e
+  link; a que exige seleção múltipla sai da lista em vez de falhar no envio.
+- **Trocar a chave** grava a nova e só depois tira a antiga. Login refeito pode entrar ao lado do vencido: o servidor tira o
+  antigo se ele continuar pedindo login.
+- **Grátis** vale só para o provedor `opencode` com custo zero: num login por assinatura o custo também vem zerado.
+- **O serviço ocupa cerca de 417 MB**, por isso a tela de Contas não o sobe; abrir a lista para conectar, sim.
+- **Os textos do sync de chave diziam "Kimi"**, que não recebe chave desde
+  [Kimi só com os provedores dele](#kimi-só-com-os-provedores-dele-24112026); agora dizem Pi e Codex.
 
 ## Hooks da memória do Codex no PowerShell (23/12/2026)
 

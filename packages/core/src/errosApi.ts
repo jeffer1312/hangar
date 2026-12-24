@@ -47,7 +47,7 @@ function fmtParam(v: unknown): string {
 }
 
 // Falhas do serviço do OpenCode: só o motivo que ele deu diz o que houve. Igual ao app de PC.
-const OPENCODE_WITH_REASON = new Set(['opencode_service_failed', 'opencode_service_refused', 'opencode_conversation_failed']);
+const OPENCODE_WITH_REASON = new Set(['opencode_service_failed', 'opencode_service_refused', 'opencode_conversation_failed', 'opencode_provider_refused']);
 
 /**
  * Formata um erro que pode ser string crua (endpoint antigo) OU envelope {code, params, msg}.
@@ -586,6 +586,8 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   opencode_sidecar_unreadable: () => m.opencode_sidecar_unreadable(),
   opencode_entry_conflict: () => m.opencode_entry_conflict(),
   opencode_not_ready: () => m.opencode_not_ready(),
+  opencode_provider_refused: () => m.opencode_provider_refused(),
+  opencode_old_key_kept: () => m.opencode_old_key_kept(),
   erro_rota_so_opencode: () => m.erro_rota_so_opencode(),
   erro_nome_conta_invalido: () => m.erro_nome_conta_invalido(),
   erro_conta_existe: () => m.erro_conta_existe(),

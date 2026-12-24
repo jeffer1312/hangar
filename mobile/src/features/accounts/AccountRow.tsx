@@ -2,7 +2,7 @@ import { memo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown, FadeOut, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
-import { accountMatchRange, type AccountOrderProvider, type AntigravityAccount, type CodexAccount, type Credencial, type Server } from '@hangar/core';
+import { accountMatchRange, type AccountOrderProvider, type AntigravityAccount, type CodexAccount, type Credencial, type OpenCodeConnection, type Server } from '@hangar/core';
 import { Pill } from '../config/PageHeader';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
@@ -28,6 +28,8 @@ export type AccountRowData = {
   engineName?: string;
   /** Conta Google do Antigravity (`/api/antigravity-contas`); `canSignIn` já diz se o agy está instalado. */
   antigravity?: AntigravityAccount | null;
+  /** Conta que vive no OpenCode (`/api/opencode/providers`), sem credencial do Hangar. */
+  openCode?: { provider: string; glyph: string; connection: OpenCodeConnection };
   /** Lugar na ordem do dono; 0 ou ausente = automático. */
   place?: number;
   canSignIn: boolean;
@@ -44,6 +46,8 @@ export type AccountRowHandlers = {
   antigravityRemove: (account: AntigravityAccount) => void;
   /** Abre uma sessão do agy na conta padrão: os Termos chegam ao chat e quem escolhe é a pessoa. */
   antigravityTerms: (account: AntigravityAccount) => void;
+  openCodeOpen: (provider: string, connection: OpenCodeConnection) => void;
+  openCodeDisconnect: (name: string, connection: OpenCodeConnection) => void;
   saveOrder: (provider: AccountOrderProvider, order: string[]) => void;
 };
 
@@ -63,7 +67,8 @@ function Highlight({ text, term, style, markColor }: { text: string; term: strin
 
 function Avatar({ row }: { row: AccountRowData }) {
   const c = useSettingsColors();
-  if (row.provider) return <ProviderGlyph provider={row.provider} size={36} />;
+  const glyph = row.openCode?.glyph || row.provider;
+  if (glyph) return <ProviderGlyph provider={glyph} size={36} />;
   const initial = [...row.title].find((ch) => ch.toLowerCase() !== ch.toUpperCase() || /\d/.test(ch))?.toUpperCase() ?? '?';
   return (
     <View style={[styles.initial, { backgroundColor: c.hover }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -109,6 +114,7 @@ export const AccountRow = memo(function AccountRow({ row, term, enterIndex, serv
       </View>
       {row.email ? <Highlight text={row.email} term={term} style={[styles.email, { color: c.muted }]} markColor={c.accentDim} /> : null}
       {row.description ? <Text style={[styles.desc, { color: c.muted }]}>{row.description}</Text> : null}
+      {row.openCode?.connection.problem ? <Text style={[styles.desc, styles.warning]}>{m.opencode_providers_needs_auth()}</Text> : null}
     </View>
   </>;
   return (
@@ -155,6 +161,15 @@ export const AccountRow = memo(function AccountRow({ row, term, enterIndex, serv
               ? <Pill icon="FileText" label={m.mobile_antigravity_accept_terms()} onPress={() => handlers.antigravityTerms(row.antigravity!)} disabled={busy} /> : null}
           </View>
         ) : null}
+        {row.openCode?.connection.id ? (
+          <View style={styles.actions}>
+            {row.openCode.connection.type === 'key'
+              ? <Pill label={m.opencode_providers_change_key()} onPress={() => handlers.openCodeOpen(row.openCode!.provider, row.openCode!.connection)} disabled={busy} />
+              : row.openCode.connection.problem
+                ? <Pill icon="LogIn" label={m.opencode_providers_sign_in()} onPress={() => handlers.openCodeOpen(row.openCode!.provider, row.openCode!.connection)} disabled={busy} /> : null}
+            <Pill label={m.opencode_providers_disconnect()} onPress={() => handlers.openCodeDisconnect(row.title, row.openCode!.connection)} disabled={busy} />
+          </View>
+        ) : null}
         {row.antigravity?.padrao && !row.antigravity.termos_aceitos
           ? <Text style={[styles.desc, { color: c.muted }]}>{m.mobile_antigravity_accept_terms_hint()}</Text> : null}
         {account && (row.canSignIn || !account.is_default) ? (
@@ -181,6 +196,7 @@ const styles = StyleSheet.create((theme) => ({
   inUse: { fontSize: theme.base.text.xxxs, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[2], overflow: 'hidden' },
   email: { fontSize: theme.base.text.xs },
   desc: { fontSize: theme.base.text.xs },
+  warning: { color: theme.tokens.status.warning },
   mark: { borderRadius: 3 },
   body: { gap: theme.base.space[2], paddingLeft: AVATAR + theme.base.space[3] },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },

@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { groupOpenCodeProviders, openCodeAnswer, openCodeFields, type OpenCodeField, type OpenCodeProvider } from './openCodeProviders';
+
+const provider = (id: string, popular = false, connected = false): OpenCodeProvider => ({
+  id, name: id.toUpperCase(), popular, methods: [],
+  connections: connected ? [{ id: 'crd', type: 'key', label: 'k', problem: null }] : [],
+});
+const field = (key: string, extra: Partial<OpenCodeField> = {}): OpenCodeField => ({ key, type: 'string', ...extra });
+
+describe('provedores do OpenCode', () => {
+  it('separa conectados, populares e o resto, e a busca vale nos três', () => {
+    const list = [provider('openai', true, true), provider('google', true), provider('abacus'), provider('groq')];
+    const ids = (term: string) => Object.values(groupOpenCodeProviders(list, term)).map((part) => part.map((one) => one.id));
+    expect(ids('')).toEqual([['openai'], ['google'], ['abacus', 'groq']]);
+    expect(ids(' GO ')).toEqual([[], ['google'], []]);
+  });
+
+  it('campo condicionado só aparece com a resposta que o pede', () => {
+    const fields = [field('tipo', { default: 'nuvem' }), field('url', { required: true, when: [{ key: 'tipo', op: 'eq', value: 'local' }] })];
+    expect(openCodeFields(fields, {}).map((one) => one.key)).toEqual(['tipo']);
+    expect(openCodeAnswer(fields, {})).toEqual({ answer: { tipo: 'nuvem' } });
+    expect(openCodeAnswer(fields, { tipo: 'local' })).toEqual({ missing: fields[1] });
+    expect(openCodeAnswer(fields, { tipo: 'local', url: ' http://x ' })).toEqual({ answer: { tipo: 'local', url: 'http://x' } });
+  });
+
+  it('número digitado vai como número, e o que não é número não vai', () => {
+    const fields = [field('porta', { type: 'integer' })];
+    expect(openCodeAnswer(fields, { porta: '8080' })).toEqual({ answer: { porta: 8080 } });
+    expect(openCodeAnswer(fields, { porta: 'abc' })).toEqual({ missing: fields[0] });
+    expect(openCodeAnswer(fields, {})).toEqual({ answer: {} });
+  });
+});

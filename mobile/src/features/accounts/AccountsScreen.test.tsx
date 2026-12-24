@@ -10,7 +10,7 @@ import { useServers } from '../../stores/servers';
 import Contas from '../../../app/config/contas';
 
 const calls = vi.hoisted(() => ({ accounts: vi.fn(), credentials: vi.fn(), engines: vi.fn(), deleteAccount: vi.fn(), deleteEngine: vi.fn(), consume: vi.fn(),
-  claudeStart: vi.fn(), claudeRead: vi.fn(), claudeCancel: vi.fn(), createClaude: vi.fn(), logoutClaude: vi.fn() }));
+  claudeStart: vi.fn(), claudeRead: vi.fn(), claudeCancel: vi.fn(), createClaude: vi.fn(), logoutClaude: vi.fn(), openCode: vi.fn(), openCodeOff: vi.fn() }));
 vi.mock('@hangar/core', async original => ({ ...await original<typeof import('@hangar/core')>(),
   getCodexAccountsForServer: calls.accounts, getCredentialsForServer: calls.credentials, getEnginesForServer: calls.engines,
   deleteCodexAccountForServer: calls.deleteAccount, deleteEngineForServer: calls.deleteEngine, consumeCodexRateLimitResetForServer: calls.consume,
@@ -18,6 +18,7 @@ vi.mock('@hangar/core', async original => ({ ...await original<typeof import('@h
   cancelClaudeAccountLoginForServer: calls.claudeCancel, criarConta: calls.createClaude, sairConta: calls.logoutClaude,
   // A lista das contas Google é outra leitura; sem o agy na máquina do teste ela vem vazia.
   getAntigravityAccountsForServer: async () => ({ instalado: false, contas: [] }),
+  getOpenCodeProviders: calls.openCode, disconnectOpenCode: calls.openCodeOff,
 }));
 // A casca da tela depende do fundo nativo e da navegação; as linhas, cabeçalho e ações são reais.
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
@@ -61,6 +62,7 @@ beforeEach(() => {
   calls.claudeRead.mockResolvedValue({ etapa: 'aguardando', url: 'https://auth.example/authorize', email: null, plano: null });
   calls.createClaude.mockResolvedValue({ path: '/home/user/.claude-new', label: 'Returned', active: false });
   calls.logoutClaude.mockResolvedValue(undefined);
+  calls.openCode.mockResolvedValue({ installed: false, running: false, providers: [] }); calls.openCodeOff.mockResolvedValue({ ok: true });
   useServers.setState({ servers: [a, b], activeId: a.id });
 });
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); vi.restoreAllMocks(); });
@@ -337,5 +339,36 @@ describe('contas com motores e cota integrados', () => {
     await act(async () => done({ motores: { custom: engine }, arquivo_corrompido: false, arquivo_caminho: '/a/engines.json' }));
     expect(buttons(view.container, 'Editar motor')).toHaveLength(0);
     expect(view.container.textContent).toContain('Nenhum motor configurado');
+  });
+});
+
+describe('contas do OpenCode', () => {
+  const list = [
+    { id: 'opencode-go', name: 'OpenCode Go', popular: false, methods: [], connections: [{ id: 'crd_1', type: 'key', label: 'k', problem: null }] },
+    { id: 'kimi', name: 'Kimi For Coding', popular: false, methods: [], connections: [{ id: null, type: 'env', label: 'KIMI_API_KEY', problem: null }] },
+  ];
+
+  it('entram na lista sem subir o serviço, e só a credencial se desconecta', async () => {
+    vi.spyOn(Alert, 'alert');
+    calls.openCode.mockResolvedValue({ installed: true, running: false, providers: list });
+    const view = await show();
+    expect(calls.openCode).toHaveBeenCalledWith(a, false);
+    expect(view.container.textContent).toContain('KIMI_API_KEY');
+    expect(buttons(view.container, 'Desconectar')).toHaveLength(1);
+    await click(view.container, 'Desconectar');
+    expect(calls.openCodeOff).not.toHaveBeenCalled();
+    await act(async () => lastConfirmation().find(x => x.style === 'destructive')!.onPress!());
+    expect(calls.openCodeOff).toHaveBeenCalledWith(a, 'crd_1');
+  });
+
+  it('servidor sem a rota segue sem elas; outra falha aparece sem esconder as contas', async () => {
+    calls.openCode.mockRejectedValue(Object.assign(new Error('sem rota'), { status: 404 }));
+    const old = await show();
+    expect(old.container.textContent).not.toContain('sem rota');
+    expect(buttons(old.container, '+ Provedor do OpenCode')).toHaveLength(0);
+    calls.openCode.mockRejectedValue(new Error('serviço parado'));
+    const broken = await show();
+    expect(broken.container.textContent).toContain('serviço parado');
+    expect(broken.container.textContent).toContain('Trabalho');
   });
 });

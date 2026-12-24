@@ -4,8 +4,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { ACCOUNT_FILTERS, accountInFilter, accountMatches, codexCliAusente, credentialAuth, credentialGroup, deleteCodexAccountForServer,
   getCodexAccountsForServer, getCredentialsForServer, accountDeletedNotice, motivoLoginIndisponivel, parseAccountSort, sortAccounts,
-  getAntigravityAccountsForServer, deleteAntigravityAccountForServer, signOutAntigravityAccountForServer, providerName, createSessionForServer, orderedAccounts, withAccountOrder,
-  type AccountFilter, type AccountOrderProvider, type AccountSort, type AntigravityAccount, type AntigravityAccounts, type CodexAccount, type Credencial, type Server } from '@hangar/core';
+  getOpenCodeProviders, disconnectOpenCode, getAntigravityAccountsForServer, deleteAntigravityAccountForServer, signOutAntigravityAccountForServer, providerName, createSessionForServer, orderedAccounts, withAccountOrder,
+  type AccountFilter, type AccountOrderProvider, type AccountSort, type AntigravityAccount, type AntigravityAccounts, type CodexAccount, type Credencial, type OpenCodeProvider, type Server } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { PageHeader, Pill, type PageAction } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
@@ -15,6 +15,7 @@ import { keptGet, serverScope, useKept, useKeptPage } from '../../src/features/c
 import { AntigravityContaLogin, abandonAntigravityLogin } from '../../src/features/config/AntigravityContaLogin';
 import { AntigravityTermos } from '../../src/features/config/AntigravityTermos';
 import { antigravityAccountLabel, antigravityLoginText } from '../../src/features/accounts/antigravity';
+import { OpenCodeProviderSheet, openCodeGlyph, openCodeVia, type OpenCodeTarget } from '../../src/features/accounts/OpenCodeProviders';
 import { ResetFeedback } from '../../src/features/accounts/CodexReset';
 import { EngineStatus, useEngines } from '../../src/features/accounts/Engines';
 import { ProxyCard, managedVersion, useProxyUpdate } from '../../src/features/accounts/ProxyUpdate';
@@ -77,6 +78,11 @@ function ServerAccounts({ server }: { server: Server | null }) {
   const [agyTerms, setAgyTerms] = useState<AntigravityAccount | null>(null);
   const termsAfterLogin = useRef(false);
   const agyGeneration = useRef(0);
+  // Provedores ligados no OpenCode; `null` = servidor sem a rota ou convidado, e a tela segue sem eles.
+  const [openCode, setOpenCode] = useState<OpenCodeProvider[] | null>(null);
+  const [openCodeError, setOpenCodeError] = useState('');
+  const [openCodeTarget, setOpenCodeTarget] = useState<OpenCodeTarget | null>(null);
+  const openCodeGeneration = useRef(0);
   const [deleting, setDeleting] = useKept<ReadonlySet<string>>(k('deleting'), NONE);
   // Leitura síncrona: dois alertas abertos antes do primeiro sim ainda veem o `deleting` do render.
   const deletingNow = (id: string) => keptGet(k('deleting'), NONE).has(id);
@@ -105,6 +111,8 @@ function ServerAccounts({ server }: { server: Server | null }) {
     antigravitySignOut: (account) => handlersNow.current?.antigravitySignOut(account),
     antigravityRemove: (account) => handlersNow.current?.antigravityRemove(account),
     antigravityTerms: (account) => handlersNow.current?.antigravityTerms(account),
+    openCodeOpen: (provider, connection) => handlersNow.current?.openCodeOpen(provider, connection),
+    openCodeDisconnect: (name, connection) => handlersNow.current?.openCodeDisconnect(name, connection),
     saveOrder: (provider, order) => handlersNow.current?.saveOrder(provider, order),
   }), []);
   // Gravadas com uma leitura a caminho: ela pode trazer a ordem de antes.
@@ -145,6 +153,23 @@ function ServerAccounts({ server }: { server: Server | null }) {
     }
   }, []);
 
+  const loadOpenCode = useCallback(async (target: Server | null) => {
+    const generationNow = ++openCodeGeneration.current;
+    if (!target || target.invite) { setOpenCode(null); setOpenCodeError(''); return; }
+    try {
+      const next = await getOpenCodeProviders(target, false);
+      if (!alive.current || generationNow !== openCodeGeneration.current) return;
+      setOpenCode(next.providers);
+      setOpenCodeError('');
+    } catch (cause: unknown) {
+      if (!alive.current || generationNow !== openCodeGeneration.current) return;
+      if ((cause as { status?: number } | null)?.status === 404) { setOpenCode(null); setOpenCodeError(''); return; }
+      // A lista de antes fica: a falha não quer dizer que as contas saíram.
+      setOpenCode((now) => now ?? []);
+      setOpenCodeError(m.opencode_providers_list_failed({ reason: cause instanceof Error ? cause.message : String(cause) }));
+    }
+  }, []);
+
   const load = useCallback(async (target: typeof server, force = false, propagate = false) => {
     if (!alive.current) return;
     const generationNow = ++generation.current;
@@ -154,6 +179,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
     savedOrders.current = [];
     setError('');
     void loadAgy(target);
+    void loadOpenCode(target);
     if (!target) {
       setLoading(false);
       return;
@@ -177,7 +203,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
     } finally {
       if (generationNow === generation.current && !nextController.signal.aborted) setLoading(false);
     }
-  }, [loadAgy]);
+  }, [loadAgy, loadOpenCode]);
 
   const engines = useEngines(server, () => load(server));
   const proxy = useProxyUpdate(server);
@@ -331,6 +357,24 @@ function ServerAccounts({ server }: { server: Server | null }) {
       Alert.alert(m.mobile_antigravity_accept_terms(), error instanceof Error ? error.message : String(error));
     }
   };
+  const disconnectOpenCodeAccount = (name: string, id: string) => {
+    if (!server) return;
+    const s = server, key = `opencode:${id}`;
+    Alert.alert(m.opencode_providers_disconnect_ask({ name }), m.opencode_providers_disconnect_note(), [
+      { text: m.comum_cancelar(), style: 'cancel' },
+      { text: m.opencode_providers_disconnect(), style: 'destructive', onPress: () => {
+        if (deletingNow(key)) return;
+        setActionError('');
+        setDeleting((prev) => new Set(prev).add(key));
+        disconnectOpenCode(s, id)
+          .catch((cause: unknown) => { setActionError(cause instanceof Error ? cause.message : String(cause)); })
+          .finally(() => {
+            setDeleting((prev) => { const next = new Set(prev); next.delete(key); return next; });
+            if (alive.current) void loadOpenCode(s);
+          });
+      } },
+    ]);
+  };
   // Outra conta no lugar da folha aberta: a tentativa da anterior ficaria sem quem a lesse ou cancelasse.
   const openAgyLogin = (next: { accountId?: string }) => {
     const was = keptGet<{ accountId?: string } | null>(k('agyLogin'), null);
@@ -404,6 +448,12 @@ function ServerAccounts({ server }: { server: Server | null }) {
         email: '', plan: '', description: [m.accounts_list_runs_in_claude_code(), proxyNote(name), engine.model, engine.base_url].filter(Boolean).join(' · '),
         provider: '', active: false, account: null, credential: null, engineName: name, canSignIn: false,
         subject: { tipo: 'chave', nome: engine.label || name, nome_natural: name, ativa: false, cota: null, login: null } })) : []),
+    ...(openCode ?? []).flatMap((provider) => provider.connections.map((connection): IdentityRow => ({
+      key: `opencode:${provider.id}:${connection.id ?? connection.label}`, group: 'api_key', title: provider.name, email: '', plan: '',
+      description: m.opencode_providers_row({ how: openCodeVia(connection) }), provider: '', active: false, account: null, credential: null, canSignIn: false,
+      openCode: { provider: provider.id, glyph: openCodeGlyph(provider.id), connection },
+      subject: { tipo: 'chave', nome: provider.name, nome_natural: provider.id, ativa: false, cota: null, login: null },
+    }))),
   ];
   // Linha que não mudou mantém o mesmo objeto: o memo do AccountRow só redesenha a que mudou.
   const nextCache = new Map<string, { sig: string; row: IdentityRow }>();
@@ -442,6 +492,8 @@ function ServerAccounts({ server }: { server: Server | null }) {
     antigravitySignOut: (account) => signOutAgy(account),
     antigravityRemove: (account) => removeAgy(account),
     antigravityTerms: (account) => setAgyTerms(account),
+    openCodeOpen: (provider, connection) => setOpenCodeTarget({ provider, connection }),
+    openCodeDisconnect: (name, connection) => { if (connection.id) disconnectOpenCodeAccount(name, connection.id); },
     saveOrder,
   };
   // Mesma lista enquanto a ordem não muda: a linha memorizada não redesenha.
@@ -463,6 +515,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
     actions.push({ label: m.mobile_accounts_claude_add(), onPress: () => setNewClaude(true), disabled: loading });
     // A folha pergunta: entrar na padrão ou criar uma adicional.
     if (agy?.instalado) actions.push({ label: m.mobile_accounts_antigravity_add(), onPress: () => openAgyLogin({}) });
+    if (openCode) actions.push({ label: m.opencode_providers_add_short(), onPress: () => setOpenCodeTarget({}) });
   }
 
   return (
@@ -478,6 +531,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {actionError ? <Text accessibilityRole="alert" style={styles.error}>{actionError}</Text> : null}
       {agyError ? <Text accessibilityRole="alert" style={styles.error}>{m.mobile_antigravity_accounts_error()} {agyError}</Text> : null}
+      {openCodeError ? <Text accessibilityRole="alert" style={styles.error}>{openCodeError}</Text> : null}
       {server ? <EngineStatus state={engines} /> : null}
       {server ? <ResetFeedback server={server} credentialIds={credentials.map(c => c.id)} onDefinitive={refreshQuota} /> : null}
 
@@ -494,7 +548,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
         <SectionCard>
           {visible.map((row, index) => (
             <AccountRow key={row.key} row={row} term={term} enterIndex={firstPaint ? index : null} server={server} order={orderFor(row.credential)} tour={row === tourRow}
-              busy={(!!row.account && deleting.has(row.account.id)) || (!!row.antigravity && deleting.has(agyBusyKey(row.antigravity)))}
+              busy={(!!row.account && deleting.has(row.account.id)) || (!!row.openCode && deleting.has(`opencode:${row.openCode.connection.id}`)) || (!!row.antigravity && deleting.has(agyBusyKey(row.antigravity)))}
               engineReady={!!row.engineName && engines.ready && !!engines.data?.motores[row.engineName]}
               engineBusy={!!row.engineName && engines.deleting.has(row.engineName)} handlers={handlers} />
           ))}
@@ -511,6 +565,10 @@ function ServerAccounts({ server }: { server: Server | null }) {
             if (accountId === 'default') termsAfterLogin.current = true;
             void load(server);
           }} onClose={() => { setAgyLogin(null); void load(server); }} />
+      ) : null}
+      {server && openCodeTarget ? (
+        <OpenCodeProviderSheet server={server} target={openCodeTarget} onChanged={() => void loadOpenCode(server)} onClose={() => setOpenCodeTarget(null)}
+          onOpenAgents={() => { setOpenCodeTarget(null); router.push('/config/harnesses' as never); }} />
       ) : null}
       {server && agyTerms ? (
         <AntigravityTermos key={JSON.stringify([server.id, server.baseUrl, server.token])} server={server}

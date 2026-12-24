@@ -21,15 +21,22 @@ fn runtime(st: &Arc<AppState>) -> Result<Arc<RuntimeRegistry>, ModelError> {
 }
 
 /// O que o app mostra de cada modelo. O item do OpenCode traz a chave da API em `settings`: só estes campos saem.
-fn public(answer: &Value) -> Vec<Value> {
+fn public(answer: &Value, providers: &Value) -> Vec<Value> {
+    let named = |id: &str| providers["data"].as_array().into_iter().flatten().find(|one| one["id"] == id).and_then(|one| one["name"].as_str()).unwrap_or(id).to_owned();
     answer["data"].as_array().into_iter().flatten()
         .filter(|model| model["enabled"] != false)
         .filter_map(|model| {
-            let id = full_id(model)?;
+            let (id, provider) = (full_id(model)?, model["providerID"].as_str()?);
             let efforts: Vec<&str> = model["variants"].as_array().into_iter().flatten().filter_map(|one| one["id"].as_str()).collect();
-            Some(json!({"id": id, "name": model["name"].as_str().unwrap_or(&id), "efforts": efforts}))
+            Some(json!({"id": id, "name": model["name"].as_str().unwrap_or(&id), "efforts": efforts, "provider_name": named(provider), "free": free(model)}))
         })
         .collect()
+}
+
+/// Só no provedor do próprio OpenCode: num login por assinatura o custo também vem zerado, e o modelo não é de graça.
+fn free(model: &Value) -> bool {
+    model["providerID"] == "opencode" && model["cost"].as_array().is_some_and(|tiers| !tiers.is_empty()
+        && tiers.iter().all(|tier| tier["input"].as_f64() == Some(0.0) && tier["output"].as_f64() == Some(0.0)))
 }
 
 fn full_id(model: &Value) -> Option<String> {
@@ -43,8 +50,15 @@ async fn models(client: &hangar_opencode::client::Client, directory: &str) -> Re
     loop {
         let answer = client.call("GET", &path, None).await
             .map_err(|error| coded(502, "opencode_service_failed", &format!("o OpenCode não listou os modelos: {error}")))?;
-        let found = public(&answer);
-        if !found.is_empty() || tokio::time::Instant::now() >= end { return Ok(found); }
+        if answer["data"].as_array().is_some_and(|list| !list.is_empty()) || tokio::time::Instant::now() >= end {
+            // Sem os nomes, a lista vale com o id do provedor.
+            let path = format!("/api/provider?{}", hangar_opencode::client::directory_query(directory));
+            let providers = client.call("GET", &path, None).await.unwrap_or_else(|error| {
+                tracing::warn!(cause = error.cause(), "nomes dos provedores do OpenCode não vieram");
+                Value::Null
+            });
+            return Ok(public(&answer, &providers));
+        }
         tokio::time::sleep(LIST_POLL).await;
     }
 }
@@ -131,6 +145,17 @@ mod tests {
                 "variants": [{"id": "low", "settings": {"apiKey": "segredo"}}, {"id": "high"}]},
             {"id": "velho", "providerID": "openai", "name": "Velho", "enabled": false},
         ]});
-        assert_eq!(public(&answer), [json!({"id": "openai/gpt-x", "name": "GPT X", "efforts": ["low", "high"]})]);
+        let providers = json!({"data": [{"id": "openai", "name": "OpenAI", "settings": {"apiKey": "segredo"}}]});
+        assert_eq!(public(&answer, &providers), [json!({"id": "openai/gpt-x", "name": "GPT X", "efforts": ["low", "high"], "provider_name": "OpenAI", "free": false})]);
+    }
+
+    #[test]
+    fn only_a_model_the_opencode_gives_away_is_free() {
+        let model = |provider: &str, cost: Value| json!({"id": "m", "providerID": provider, "cost": cost});
+        let zero = json!([{"input": 0, "output": 0}]);
+        let answer = json!({"data": [model("opencode", zero.clone()), model("openai", zero), model("opencode", json!([{"input": 0, "output": 2}])), model("opencode", json!([]))]});
+        let found = public(&answer, &Value::Null);
+        assert_eq!(found.iter().map(|one| one["free"] == true).collect::<Vec<_>>(), [true, false, false, false]);
+        assert_eq!(found[1]["provider_name"], "openai", "sem o nome, fica o id");
     }
 }
