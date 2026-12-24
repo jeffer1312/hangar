@@ -5,9 +5,10 @@ pub mod claude;
 pub mod codex;
 
 use hangar_api::assistant::{EngineProvider, RoundCall, Settings};
+use hangar_claude_p::Output;
 use serde_json::Value;
 
-use crate::claude_p::Output;
+use super::Host;
 
 /// O motor de uma tentativa. `account` `None` é a conta padrão; `model` `None` é o padrão do motor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +28,13 @@ impl Engine {
             other => format!("{}:{account}", other.as_str()),
         }
     }
+}
+
+/// Por que a tentativa não chegou a ter saída.
+pub enum Failure {
+    Start(String),
+    Timeout,
+    Stopped,
 }
 
 /// O desfecho de uma tentativa que terminou com saída.
@@ -94,7 +102,7 @@ pub fn candidates(settings: &Settings, rows: &[Value], installed: Option<&[Strin
 /// Sem lista do dono: as contas Claude na ordem de `claude_p::order` com o modelo de `Settings::model`, depois as
 /// Codex e as Antigravity que a leitura de cota conhece, no modelo padrão de cada uma.
 fn automatic(settings: &Settings, rows: &[Value]) -> Vec<Engine> {
-    let mut out: Vec<Engine> = crate::claude_p::order(rows)
+    let mut out: Vec<Engine> = hangar_claude_p::order(rows)
         .into_iter()
         .map(|account| Engine { provider: EngineProvider::Claude, account, model: Some(settings.model.clone()) })
         .collect();
@@ -161,9 +169,9 @@ pub fn cost(provider: EngineProvider, line: &str) -> Option<f64> {
     }
 }
 
-pub fn classify(provider: EngineProvider, out: &Output) -> Classified {
+pub fn classify(st: &dyn Host, provider: EngineProvider, out: &Output) -> Classified {
     match provider {
-        EngineProvider::Claude => claude::classify(out),
+        EngineProvider::Claude => st.claude_outcome(out),
         EngineProvider::Codex => codex::classify(out),
         EngineProvider::Antigravity => antigravity::classify(out),
     }

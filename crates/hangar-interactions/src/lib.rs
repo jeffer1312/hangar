@@ -4,9 +4,18 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use hangar_api::session::SessionRow;
 use http::StatusCode;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
+
+/// A interação que a sessão espera: o formulário da pergunta vence o menu, que é o mesmo pedido na tela. O
+/// `child_status` publica a mesma, que é a que o aviso ao pai cita e o `/answer` confere.
+pub fn open_interaction(row: &SessionRow) -> Option<String> {
+    if row.state != "awaiting_input" { return None; }
+    row.ask_form.as_ref().and_then(|form| form["interaction_id"].as_str()).or(row.interaction_id.as_deref())
+        .filter(|id| !id.is_empty()).map(str::to_owned)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InteractionBinding {

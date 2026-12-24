@@ -1,7 +1,6 @@
 //! O observador das sessões que o Assistente abriu ou acionou: pede uma rodada quando uma delas termina, espera resposta,
 //! bate no limite ou cai. A fila e o prazo ficam no banco (`Store::track_session`).
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -9,15 +8,16 @@ use hangar_api::assistant::FollowUpEvent;
 use hangar_api::chat::ChatEvent;
 use hangar_api::session::{SessionRow, runtime_key};
 use hangar_assistant::{FollowUp, JournalEntry, JournalStatus, NewFollowUp};
+use hangar_core::clock::wall_now;
+use hangar_core::http::path_segment;
+use hangar_interactions::open_interaction;
+use hangar_peer_store::client::PeerError;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::with_store;
-use crate::groups::link_return::{self, FollowedTurn};
-use crate::list::hub::InternalSubscription;
-use crate::mcp::identity::ASSISTANT;
-use crate::routes::AppState;
+use super::host::RowFeed;
+use super::{SharedHost, with_store};
 
 const TICK: Duration = Duration::from_secs(5);
 /// Pausa depois de o banco não se deixar ler.
@@ -44,32 +44,46 @@ const PROBLEM: &str = "problem:";
 /// O Codex não marca `limited` na lista.
 const LIMIT_PROBLEM: &str = "codex_limite_uso";
 
+/// O turno em que parou uma sessão que o Assistente acionou sem ser pai dela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowedTurn {
+    /// Uma pessoa pediu o último turno.
+    NotAsked,
+    /// Pedido pelo Assistente, ainda sem resposta final (ou só com a de coordenação).
+    Unfinished,
+    Answered,
+    /// Pedido pelo Assistente, e a última resposta é um erro da API.
+    Failed,
+    /// O pedido do turno não foi achado na leitura, ou o turno veio de outra sessão (o retorno de uma filha, um recado).
+    Unknown,
+}
+
 /// O acompanhamento que a rodada atende.
 #[derive(Clone, Debug)]
-pub(crate) struct Followed {
+pub struct Followed {
     pub follow: FollowUp,
     pub journal: Option<JournalEntry>,
 }
 
 impl Followed {
-    pub(crate) fn event(&self) -> FollowUpEvent {
+    pub fn event(&self) -> FollowUpEvent {
         self.follow.event.unwrap_or(FollowUpEvent::Unknown)
     }
 
     /// Um recado responde: a pergunta é texto de um turno que terminou. Formulário, menu e permissão só se respondem na sessão.
-    pub(crate) fn answered_by_message(&self) -> bool {
+    pub fn answered_by_message(&self) -> bool {
         self.follow.event_key.as_deref().is_some_and(|key| key.starts_with("reply:"))
     }
 
     /// `alvo` é a sessão desta rodada, com ou sem o id desta máquina na frente.
-    pub(crate) fn is_target(&self, alvo: &str, own_server: &str) -> bool {
+    pub fn is_target(&self, alvo: &str, own_server: &str) -> bool {
         let alvo = alvo.trim();
         let own = alvo.split_once("::").filter(|(server, _)| !own_server.is_empty() && *server == own_server).map(|(_, name)| name);
         own.unwrap_or(alvo) == self.follow.target()
     }
 
     /// A frase do servidor para a rodada que não escreveu nada, e o corpo do push dela.
-    pub(crate) fn headline(&self) -> String {
+    pub fn headline(&self) -> String {
         let session = self.follow.target();
         match self.event() {
             FollowUpEvent::Finished => format!("A sessão {session} terminou."),
@@ -122,7 +136,7 @@ fn look(base_reply: Option<f64>, row: &SessionRow) -> Option<(FollowUpEvent, Str
     if row.state == "awaiting_input" || asks {
         // A pergunta que deixa o turno andar também tem id: sem ele, a chave mudaria quando a sessão parasse.
         let form = || row.ask_form.as_ref().and_then(|form| form["interaction_id"].as_str()).filter(|id| !id.is_empty()).map(str::to_owned);
-        let key = link_return::open_interaction(row).or_else(form)
+        let key = open_interaction(row).or_else(form)
             .map_or_else(|| format!("{MENU}{}", row.question.as_deref().unwrap_or_default()), |id| format!("ask:{id}"));
         return Some((if asks { FollowUpEvent::Question } else { FollowUpEvent::Permission }, key));
     }
@@ -238,26 +252,8 @@ fn verdict(turn: FollowedTurn, key: &str) -> Verdict {
     }
 }
 
-async fn local_verdict(st: &Arc<AppState>, follow: &FollowUp, row: &SessionRow, event: FollowUpEvent, key: &str) -> Verdict {
-    if matches!(event, FollowUpEvent::Finished | FollowUpEvent::Limited | FollowUpEvent::Unknown) && link_return::continues_alone(st, row).await {
-        return Verdict::Wait;
-    }
-    let (row, server, opened, beta) = (row.clone(), st.current_server_id(), follow.opened, crate::coordination_beta::enabled(st));
-    let read = tokio::task::spawn_blocking(move || {
-        if event == FollowUpEvent::Finished && crate::scheduled_tasks::watch::background_open(&row, crate::accounts::quotas::now()).unwrap_or(false) {
-            return None;
-        }
-        Some(link_return::followed_turn(&row, ASSISTANT, &server, opened, beta))
-    })
-    .await;
-    match read {
-        Ok(None) | Err(_) => Verdict::Wait,
-        Ok(Some(Ok(turn))) => verdict(turn, key),
-        Ok(Some(Err(error))) => {
-            tracing::warn!(code = "assistant_followup_unread", kind = ?error.kind(), "conversa da sessão acompanhada ilegível; a rodada só propõe cartão");
-            verdict(FollowedTurn::Unknown, key)
-        }
-    }
+async fn local_verdict(st: &SharedHost, follow: &FollowUp, row: &SessionRow, event: FollowUpEvent, key: &str) -> Verdict {
+    st.clone().local_turn(row.clone(), event, follow.opened).await.map_or(Verdict::Wait, |turn| verdict(turn, key))
 }
 
 #[derive(Deserialize)]
@@ -269,37 +265,36 @@ struct Peek {
     truncated: bool,
 }
 
-async fn remote_verdict(st: &Arc<AppState>, server: &str, follow: &FollowUp, row: &SessionRow, key: &str) -> Verdict {
-    let path = format!("/api/sessions/{}/peek?tail=50&max_chars=40000", crate::groups::exit::segment(&row.name));
-    let body = match tokio::time::timeout(REMOTE_WAIT, st.peers.call(server, reqwest::Method::GET, &path, None)).await {
+async fn remote_verdict(st: &SharedHost, server: &str, follow: &FollowUp, row: &SessionRow, key: &str) -> Verdict {
+    let path = format!("/api/sessions/{}/peek?tail=50&max_chars=40000", path_segment(&row.name));
+    let body = match tokio::time::timeout(REMOTE_WAIT, st.peers().call(server, reqwest::Method::GET, &path, None)).await {
         Ok(Ok(body)) => body.unwrap_or(Value::Null),
         // Respondeu, mas não tem a leitura (versão antiga): segue sem saber quem pediu o turno.
-        Ok(Err(crate::groups::peers::PeerError::Refused { .. })) => return verdict(FollowedTurn::Unknown, key),
+        Ok(Err(PeerError::Refused { .. })) => return verdict(FollowedTurn::Unknown, key),
         Ok(Err(_)) | Err(_) => return Verdict::Wait,
     };
     let Ok(peek) = serde_json::from_value::<Peek>(body) else { return verdict(FollowedTurn::Unknown, key) };
     let whole = !peek.has_more && !peek.truncated;
-    let turn = link_return::followed_events(peek.events, whole, ASSISTANT, &st.current_server_id(), follow.opened, crate::coordination_beta::enabled(st));
+    let turn = st.remote_turn(peek.events, whole, follow.opened);
     if turn != FollowedTurn::Answered {
         return verdict(turn, key);
     }
     // A prévia só traz texto: é o fim do histórico que mostra o turno interrompido ou parado em ferramenta.
-    let path = format!("/api/sessions/{}/history?limit=20&no_reopen=1", crate::groups::exit::segment(&row.name));
-    let events = match tokio::time::timeout(REMOTE_WAIT, st.peers.call(server, reqwest::Method::GET, &path, None)).await {
+    let path = format!("/api/sessions/{}/history?limit=20&no_reopen=1", path_segment(&row.name));
+    let events = match tokio::time::timeout(REMOTE_WAIT, st.peers().call(server, reqwest::Method::GET, &path, None)).await {
         Ok(Ok(events)) => serde_json::from_value::<Vec<ChatEvent>>(events.unwrap_or(Value::Null)).ok(),
         Ok(Err(error)) if error.is_transport() && !error.is_unreadable_answer() => return Verdict::Wait,
         Ok(Err(_)) => None,
         Err(_) => return Verdict::Wait,
     };
-    verdict(events.map_or(FollowedTurn::Unknown, |events| match link_return::final_answer(&events) {
-        Some(_) => FollowedTurn::Answered,
-        None => FollowedTurn::Unfinished,
+    verdict(events.map_or(FollowedTurn::Unknown, |events| {
+        if st.answered(&events) { FollowedTurn::Answered } else { FollowedTurn::Unfinished }
     }), key)
 }
 
 /// A lista de outra máquina; `Err` = o tipo da falha, e nada se conclui dela.
-pub(super) async fn remote_rows(st: &Arc<AppState>, server: &str) -> Result<Vec<SessionRow>, &'static str> {
-    match tokio::time::timeout(REMOTE_WAIT, st.peers.call(server, reqwest::Method::GET, "/api/sessions", None)).await {
+pub async fn remote_rows(st: &SharedHost, server: &str) -> Result<Vec<SessionRow>, &'static str> {
+    match tokio::time::timeout(REMOTE_WAIT, st.peers().call(server, reqwest::Method::GET, "/api/sessions", None)).await {
         Ok(Ok(rows)) => serde_json::from_value(rows.unwrap_or(Value::Null)).map_err(|_| "unreadable_list"),
         Ok(Err(error)) => Err(error.code()),
         Err(_) => Err("timeout"),
@@ -308,17 +303,17 @@ pub(super) async fn remote_rows(st: &Arc<AppState>, server: &str) -> Result<Vec<
 
 /// A linha de agora da sessão acompanhada; `None` = não deu para ler, ou ela saiu da lista. O retrato pronto não serve:
 /// com segundos de idade, ainda mostra a pergunta que o dono acabou de responder.
-async fn row_now(st: &Arc<AppState>, follow: &FollowUp) -> Option<SessionRow> {
+async fn row_now(st: &SharedHost, follow: &FollowUp) -> Option<SessionRow> {
     let rows = match &follow.server {
         Some(server) => remote_rows(st, server).await.ok()?,
-        None => return locate(follow, &st.list.refresh().await.ok()?.rows).cloned(),
+        None => return locate(follow, &st.rows().await?).cloned(),
     };
     locate(follow, &rows).cloned()
 }
 
 /// Por que a sessão não aceita agora a resposta pronta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NotAsking {
+pub enum NotAsking {
     /// A lista desta ou da outra máquina não respondeu.
     Unreadable,
     Gone,
@@ -331,12 +326,12 @@ pub(super) enum NotAsking {
 }
 
 /// A última resposta da sessão parada que um recado responde (`PendingAsk::reply`). `target` já é o canônico
-/// (`suggest::session_target`).
-pub(super) async fn asking(st: &Arc<AppState>, target: &str) -> Result<String, NotAsking> {
+/// (`Host::session_target`).
+pub async fn asking(st: &SharedHost, target: &str) -> Result<String, NotAsking> {
     let find = |rows: &[SessionRow], name: &str| rows.iter().find(|row| row.name == name).ok_or(NotAsking::Gone).and_then(asked);
     match target.split_once("::") {
         Some((server, name)) => find(&remote_rows(st, server).await.map_err(|_| NotAsking::Unreadable)?, name),
-        None => find(&st.list.refresh().await.map_err(|_| NotAsking::Unreadable)?.rows, target),
+        None => find(&st.rows().await.ok_or(NotAsking::Unreadable)?, target),
     }
 }
 
@@ -348,7 +343,7 @@ fn asked(row: &SessionRow) -> Result<String, NotAsking> {
 
 /// O desfecho na fila ainda vale; o que mudou na espera (o dono respondeu, a sessão voltou a trabalhar) volta ao
 /// observador, e a sessão renomeada é relida da fila com o nome novo.
-pub(super) async fn still_waiting(st: &Arc<AppState>, follow: &FollowUp) -> bool {
+pub(super) async fn still_waiting(st: &SharedHost, follow: &FollowUp) -> bool {
     let Some(row) = row_now(st, follow).await else { return true };
     if row.name != follow.session {
         return !seen_as(st, follow, &row).await;
@@ -360,26 +355,26 @@ pub(super) async fn still_waiting(st: &Arc<AppState>, follow: &FollowUp) -> bool
     let id = follow.id.clone();
     let released = write(st, move |store| store.release_followup(&id)).await;
     if released {
-        st.assistant.mark_followups_changed();
+        st.assistant().mark_followups_changed();
     }
     !released
 }
 
 /// Grava o nome e a vida que a lista mostra agora.
-async fn seen_as(st: &Arc<AppState>, follow: &FollowUp, row: &SessionRow) -> bool {
+async fn seen_as(st: &SharedHost, follow: &FollowUp, row: &SessionRow) -> bool {
     let (id, name, life) = (follow.id.clone(), row.name.clone(), runtime_key(row.lifecycle_id.as_deref()).map(str::to_owned));
     write(st, move |store| store.followup_seen(&id, &name, life.as_deref(), Utc::now())).await
 }
 
 /// A sessão ainda está parada no desfecho que pediu a rodada; devolve a última resposta dela.
-pub(crate) async fn still_finished(st: &Arc<AppState>, follow: &FollowUp) -> Option<f64> {
+pub async fn still_finished(st: &SharedHost, follow: &FollowUp) -> Option<f64> {
     let row = row_now(st, follow).await?;
     let (event, key) = look(follow.base_reply, &row)?;
     (event == FollowUpEvent::Finished && follow.event_key.as_ref() == Some(&key)).then_some(row.last_reply_at).flatten()
 }
 
 /// O que acompanhar de uma ação do Hangar, visto antes de ela sair.
-pub(crate) enum Order {
+pub enum Order {
     Sent(NewFollowUp),
     Opens,
     Untracked,
@@ -387,7 +382,7 @@ pub(crate) enum Order {
 
 impl Order {
     /// `seen`: o dono viu como a sessão está ao aprovar o cartão; na ordem direta, a pergunta já aberta ainda é novidade.
-    pub(crate) async fn before(st: &Arc<AppState>, tool: &str, raw: &serde_json::Map<String, Value>, seen: bool) -> Self {
+    pub async fn before(st: &SharedHost, tool: &str, raw: &serde_json::Map<String, Value>, seen: bool) -> Self {
         let text = |field: &str| raw.get(field).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
         match tool {
             // Sem pedido inicial não há desfecho a esperar.
@@ -402,7 +397,7 @@ impl Order {
 
     /// O pedido saiu: passa a acompanhar a sessão. `opened` é a que abriu; o item do diário vem direto ou pelo cartão. A
     /// falha só perde o acompanhamento.
-    pub(crate) async fn done(self, st: &Arc<AppState>, opened: Option<&str>, journal_id: Option<String>, card_id: Option<String>) {
+    pub async fn done(self, st: &SharedHost, opened: Option<&str>, journal_id: Option<String>, card_id: Option<String>) {
         let new = match (self, opened) {
             (Self::Sent(new), _) => new,
             (Self::Opens, Some(target)) => match session_of(st, target).await {
@@ -413,7 +408,7 @@ impl Order {
         };
         let new = NewFollowUp { journal_id, card_id, ..new };
         match with_store(st, move |store| store.track_session(new, Utc::now())).await {
-            Ok(Some(_)) => st.assistant.mark_followups_changed(),
+            Ok(Some(_)) => st.assistant().mark_followups_changed(),
             Ok(None) => {}
             Err(error) => tracing::warn!(code = error.code, detail = ?error.detail, "a sessão acionada pelo Assistente ficou sem acompanhamento"),
         }
@@ -421,8 +416,8 @@ impl Order {
 }
 
 /// A máquina (`None` = esta) e o nome da sessão; `None` para o que não é sessão das máquinas do dono.
-async fn session_of(st: &Arc<AppState>, alvo: &str) -> Option<(Option<String>, String)> {
-    let target = super::suggest::session_target(st, alvo).await
+async fn session_of(st: &SharedHost, alvo: &str) -> Option<(Option<String>, String)> {
+    let target = st.clone().session_target(alvo.to_owned()).await
         .inspect_err(|_| tracing::warn!(code = "assistant_followup_unread", kind = "target", "a sessão acionada pelo Assistente ficou sem acompanhamento"))
         .ok()?;
     Some(match target.split_once("::") {
@@ -432,11 +427,11 @@ async fn session_of(st: &Arc<AppState>, alvo: &str) -> Option<(Option<String>, S
 }
 
 /// Lido antes do recado: a resposta que já existe não conta como a dele.
-async fn sent_to(st: &Arc<AppState>, alvo: &str, seen: bool) -> Option<NewFollowUp> {
+async fn sent_to(st: &SharedHost, alvo: &str, seen: bool) -> Option<NewFollowUp> {
     let (server, session) = session_of(st, alvo).await?;
     let row = match &server {
         Some(server) => remote_rows(st, server).await.ok().and_then(|rows| rows.into_iter().find(|row| row.name == session)),
-        None => st.list.find_row(&session).await.ok().flatten(),
+        None => st.find_row(&session).await,
     };
     let life = row.as_ref().and_then(|row| runtime_key(row.lifecycle_id.as_deref())).map(str::to_owned);
     // A pergunta ou o limite que o dono já viu ao aprovar não pede outra rodada.
@@ -445,7 +440,7 @@ async fn sent_to(st: &Arc<AppState>, alvo: &str, seen: bool) -> Option<NewFollow
         .map(|(_, key)| key);
     // Trabalhando ou esperando, a linha não traz a última resposta: a hora do último movimento, ou o relógio daqui, separa
     // a velha da nova.
-    let base_reply = row.and_then(|row| row.last_reply_at.or(row.last_activity)).or_else(|| Some(crate::accounts::quotas::now()));
+    let base_reply = row.and_then(|row| row.last_reply_at.or(row.last_activity)).or_else(|| Some(wall_now()));
     Some(NewFollowUp { server, session, life, base_reply, event_key, ..NewFollowUp::default() })
 }
 
@@ -455,19 +450,19 @@ struct Remote {
 }
 
 /// O laço do observador. Sem acompanhamento em curso ele dorme até o próximo.
-pub(super) async fn watch(st: Arc<AppState>) {
-    st.startup.wait().await;
+pub(super) async fn watch(st: SharedHost) {
+    st.ready().await;
     let started = Instant::now();
-    let mut changed = st.assistant.followups_changed();
+    let mut changed = st.assistant().followups_changed();
     let mut watches: HashMap<String, Watch> = HashMap::new();
     let mut remotes: HashMap<String, Remote> = HashMap::new();
-    let mut local: Option<InternalSubscription> = None;
+    let mut local: Option<Box<dyn RowFeed>> = None;
     loop {
         changed.borrow_and_update();
         let all = match with_store(&st, |store| Ok((store.expire_followups(Utc::now())?, store.followups()?))).await {
             Ok((expired, all)) => {
                 if expired > 0 {
-                    st.assistant.mark_changed();
+                    st.assistant().mark_changed();
                 }
                 all
             }
@@ -488,7 +483,7 @@ pub(super) async fn watch(st: Arc<AppState>) {
             continue;
         }
         if watched.iter().any(|follow| follow.server.is_none()) {
-            let lists = local.get_or_insert_with(|| st.hub.subscribe_internal(&st.list, &st.devices, &st.diag));
+            let lists = local.get_or_insert_with(|| st.row_feed());
             if lists.rows().is_none() {
                 lists.wait_rows(TICK).await;
             }
@@ -503,7 +498,7 @@ pub(super) async fn watch(st: Arc<AppState>) {
                 Some(server) => if let Some(Remote { rows: Ok(rows), read_at }) = remotes.get(server) {
                     step(&st, follow, rows, watch, *read_at).await;
                 },
-                None => if let Some(rows) = local.as_ref().and_then(InternalSubscription::rows) {
+                None => if let Some(rows) = local.as_ref().and_then(|lists| lists.rows()) {
                     step(&st, follow, &rows, watch, started.elapsed()).await;
                 },
             }
@@ -516,7 +511,7 @@ pub(super) async fn watch(st: Arc<AppState>) {
 }
 
 /// Relê, em paralelo, as listas das máquinas vencidas.
-async fn poll_remotes(st: &Arc<AppState>, watched: &[&FollowUp], watches: &HashMap<String, Watch>, remotes: &mut HashMap<String, Remote>, started: Instant) {
+async fn poll_remotes(st: &SharedHost, watched: &[&FollowUp], watches: &HashMap<String, Watch>, remotes: &mut HashMap<String, Remote>, started: Instant) {
     let now = started.elapsed();
     let mut due: HashMap<&str, Duration> = HashMap::new();
     for follow in watched {
@@ -538,7 +533,7 @@ async fn poll_remotes(st: &Arc<AppState>, watched: &[&FollowUp], watches: &HashM
     }
 }
 
-async fn step(st: &Arc<AppState>, follow: &FollowUp, rows: &[SessionRow], watch: &mut Watch, now: Duration) {
+async fn step(st: &SharedHost, follow: &FollowUp, rows: &[SessionRow], watch: &mut Watch, now: Duration) {
     let row = locate(follow, rows);
     if let Some(row) = row
         && (row.name != follow.session || (follow.life.is_none() && runtime_key(row.lifecycle_id.as_deref()).is_some()))
@@ -575,15 +570,15 @@ async fn step(st: &Arc<AppState>, follow: &FollowUp, rows: &[SessionRow], watch:
     }
 }
 
-async fn queue(st: &Arc<AppState>, id: String, event: FollowUpEvent, key: String, direct: bool) {
+async fn queue(st: &SharedHost, id: String, event: FollowUpEvent, key: String, direct: bool) {
     write(st, move |store| store.queue_followup(&id, event, &key, direct, Utc::now()).map(drop)).await;
-    if let Some(dispatch) = st.assistant.dispatch() {
+    if let Some(dispatch) = st.assistant().dispatch() {
         dispatch.followup_queued();
     }
 }
 
 /// `false` = não gravou.
-async fn write(st: &Arc<AppState>, run: impl FnOnce(&hangar_assistant::Store) -> Result<(), hangar_assistant::Error> + Send + 'static) -> bool {
+async fn write(st: &SharedHost, run: impl FnOnce(&hangar_assistant::Store) -> Result<(), hangar_assistant::Error> + Send + 'static) -> bool {
     match with_store(st, move |store| run(store)).await {
         Ok(()) => true,
         Err(error) => {

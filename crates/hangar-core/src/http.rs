@@ -1,11 +1,17 @@
 //! Respostas HTTP do próprio Rust com o formato que os clientes já conhecem do Python.
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 
 /// Mesmo teto do middleware de corpo do Python (`uploads.MAX_BYTES`), que recusa antes da rota.
 pub const BODY_LIMIT: usize = 100 * 1024 * 1024;
 const BUSY_MSG: &str = "A sessão está trocando de agente; tente novamente quando terminar.";
+
+/// Segmento de caminho como o app mandaria: só os não reservados ficam crus.
+const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'_').remove(b'.').remove(b'-').remove(b'~');
+
+pub fn path_segment(name: &str) -> String { utf8_percent_encode(name, SEGMENT).to_string() }
 
 /// Envelope do `HTTPException(detail=erro(...))` do Python (`mensagens.py`).
 pub fn detail(status: StatusCode, code: &str, msg: &str, params: Value) -> Response {
