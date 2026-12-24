@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const api = vi.hoisted(() => ({ saved: 550 as number | null, sent: [] as unknown[] }));
+const api = vi.hoisted(() => ({ saved: 550 as number | null, sent: [] as unknown[], missed: '' }));
 const native = vi.hoisted(() => ({ change: (_: number) => {} }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(),
   getConfigForServer: async () => ({ campos: { auto_compact_thousands: { valor: api.saved } } }),
   patchConfigForServer: async (_: unknown, body: { auto_compact_thousands: number | null }) => {
     api.sent.push(body);
+    if (api.missed) { api.saved = body.auto_compact_thousands; throw new Error(api.missed); }
     return { campos: { auto_compact_thousands: { valor: body.auto_compact_thousands } } };
   } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
@@ -36,6 +37,8 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   api.sent.length = 0;
+  api.saved = 550;
+  api.missed = '';
   useServers.setState({ servers: [] });
   useSessions.setState({ rows: [] });
 });
@@ -61,6 +64,19 @@ describe('aviso de compactação automática', () => {
     await act(async () => native.change(800));
     await press(m.native_server_save());
     expect(api.sent).toEqual([{ auto_compact_thousands: 800 }]);
+    expect(container.textContent).toContain(m.native_server_saved());
+  });
+
+  it('conta que não recebeu fica na tela, e o mesmo valor pode ser reenviado', async () => {
+    api.missed = 'limite salvo, mas não chegou a todas as contas: b';
+    const { container, press } = await render();
+    await press(m.compact_limit_change_limit());
+    await act(async () => native.change(800));
+    await press(m.native_server_save());
+    expect(container.textContent).toContain(api.missed);
+    api.missed = '';
+    await press(m.native_server_save());
+    expect(api.sent).toEqual([{ auto_compact_thousands: 800 }, { auto_compact_thousands: 800 }]);
     expect(container.textContent).toContain(m.native_server_saved());
   });
 

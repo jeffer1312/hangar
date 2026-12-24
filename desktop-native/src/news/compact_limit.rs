@@ -37,7 +37,7 @@ pub(super) fn render(started: Instant, _: Pixels, window: &mut Window, cx: &mut 
         div().w(px(340.)).max_w_full().p(px(10.)).rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::popup_content_fill()).flex().flex_col()
             .child(app::context_gauge(Some(level), Some(tr("side_ctx_of").replace("{used}", "198k").replace("{total}", "1M")), Some(line), None))
             .child(div().mx(px(8.)).pt(px(10.)).border_t_1().border_color(theme::border())
-                .child(app::compact_limit_face(Some(limit), Some(WINDOW), Slider::new(&slider).bg(theme::accent()).text_color(theme::text()).into_any_element())))
+                .child(app::compact_limit_face(Some(limit), Some(WINDOW), Slider::new(&slider).tab_stop(false).bg(theme::accent()).text_color(theme::text()).into_any_element())))
     });
     // Altura fixa no quadro com o cartão: a novidade não pula quando ele abre.
     div().id("news-compact-limit").relative().w_full().h(px(300.)).p(px(12.)).rounded(px(9.)).border_1().border_color(theme::border().alpha(0.08)).overflow_hidden()

@@ -305,6 +305,7 @@ impl Hangar {
         self.command_panel = false;
         self.accounts.card = false;
         self.context_card = false;
+        if self.compact_limit.open_at(&compact_limit::Place::Card) { self.compact_limit.close(); }
         self.close_recent();
         open
     }

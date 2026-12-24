@@ -7,11 +7,12 @@ export const COMPACT_LIMIT = { min: 100, max: 1000, step: 50 } as const;
 const RESERVE = 33;
 
 /** Onde o Claude compacta com esse limite, que a janela do modelo (`contextK`, em milhares) corta. */
-export const compactPoint = (limit: number, contextK?: number | null): number => (contextK ? Math.min(limit, contextK) : limit) - RESERVE;
+export const compactPoint = (limit: number, contextK?: number | null): number => 
+  Math.max(0, (contextK ? Math.min(limit, contextK) : limit) - RESERVE);
 
 /** O mínimo da compactação da conversa parada que nunca chega a valer: a conversa é compactada antes de alcançá-lo. */
 export const idleNeverRuns = (idleMin: number, limit: number | null): boolean => limit !== null && idleMin >= compactPoint(limit);
 
 /** Só a sessão Claude do dono, com conta do Claude: motor tem limite próprio, e a máquina de outra pessoa não se configura. */
-export const compactLimitEditable = (s: Pick<SessionInfo, 'provider' | 'engine' | 'engine_account' | 'guest_kind'> | null | undefined): boolean =>
-  s?.provider === 'claude' && !s.engine && !s.engine_account && !s.guest_kind;
+export const compactLimitEditable = (s: Pick<SessionInfo, 'provider' | 'engine' | 'engine_account' | 'guest_kind' | 'owner'> | null | undefined): boolean =>
+  s?.provider === 'claude' && !s.engine && !s.engine_account && !s.guest_kind && !s.owner;

@@ -6,6 +6,7 @@ describe('limite do autocompact', () => {
     expect(compactPoint(600, 1000)).toBe(567);
     expect(compactPoint(600, 200)).toBe(167);
     expect(compactPoint(600)).toBe(567);
+    expect(compactPoint(100, 20)).toBe(0);
   });
 
   it('o mínimo da conversa parada só conflita quando o limite chega antes', () => {
@@ -19,5 +20,6 @@ describe('limite do autocompact', () => {
     expect(compactLimitEditable({ provider: 'claude', engine: 'deepseek' })).toBe(false);
     expect(compactLimitEditable({ provider: 'codex' })).toBe(false);
     expect(compactLimitEditable({ provider: 'claude', guest_kind: 'pair' })).toBe(false);
+    expect(compactLimitEditable({ provider: 'claude', owner: 'ana' })).toBe(false);
   });
 });

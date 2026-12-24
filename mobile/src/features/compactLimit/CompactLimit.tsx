@@ -87,6 +87,8 @@ export function CompactLimitEditor({ serverId, contextK, onPick }: {
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState('');
+  // O último Salvar falhou: o valor pode estar no servidor sem ter chegado a todas as contas, e segue podendo ser reenviado.
+  const [undelivered, setUndelivered] = useState(false);
   // Resposta de uma leitura ou gravação que já não é a última, ou de tela fechada, não entra.
   const turn = useRef(0);
 
@@ -128,12 +130,14 @@ export function CompactLimitEditor({ serverId, contextK, onPick }: {
         setSaved({ status: 'ready', limit: now });
         setPicked(undefined);
         onPick?.(undefined);
+        setUndelivered(false);
         setDone(true);
       })
       .catch(async (e: unknown) => {
         // Controle fechado com o Salvar no caminho: a falha ainda precisa chegar.
         if (mine !== turn.current) { (await import('../../ui/Toast')).toast.erro(configError(e)); return; }
         setError(configError(e));
+        setUndelivered(true);
         // O limite pode ter valido no servidor sem chegar a todas as contas, e o Salvar compara com ele.
         getConfigForServer(server)
           .then((config) => { const now = savedLimit(config); if (mine === turn.current) setSaved({ status: 'ready', limit: now }); })
@@ -145,7 +149,7 @@ export function CompactLimitEditor({ serverId, contextK, onPick }: {
   return (
     <View>
       <CompactLimitControl limit={limit} contextK={contextK} disabled={saving} onChange={pick}
-        action={dirty ? (
+        action={dirty || undelivered ? (
           <Pressable onPress={save} disabled={saving} accessibilityRole="button" accessibilityState={{ disabled: saving, busy: saving }}
             style={({ pressed }) => [styles.save, (pressed || saving) && styles.dim]}>
             <Text style={styles.saveText}>{saving ? m.native_server_saving() : m.native_server_save()}</Text>

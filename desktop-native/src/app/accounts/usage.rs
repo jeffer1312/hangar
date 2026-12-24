@@ -176,7 +176,6 @@ impl Hangar {
     pub(in crate::app) fn toggle_context_card(&mut self, cx: &mut Context<Self>) {
         let open = !self.context_card;
         self.close_popups();
-        if self.compact_limit.open_at(&compact_limit::Place::Card) { self.compact_limit.close(); }
         self.context_card = open;
         cx.notify();
     }

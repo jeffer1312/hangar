@@ -22,6 +22,8 @@ pub(super) struct CompactLimit {
     picked: Option<Option<i64>>,
     saving: bool,
     save_seq: u64,
+    /// O último Salvar falhou: o valor pode estar no servidor sem ter chegado a todas as contas, e segue podendo ser reenviado.
+    undelivered: bool,
     done: bool,
     error: Option<String>,
     slider: Option<(Entity<SliderState>, FocusHandle, Subscription)>,
@@ -31,11 +33,12 @@ impl CompactLimit {
     pub(super) fn open_at(&self, place: &Place) -> bool { self.place.as_ref() == Some(place) }
     fn current(&self) -> Option<i64> { self.picked.unwrap_or_else(|| self.saved.ok().copied().flatten()) }
     fn dirty(&self) -> bool { self.saved.ok().zip(self.picked.as_ref()).is_some_and(|(saved, picked)| saved != picked) }
+    fn can_save(&self) -> bool { self.dirty() || self.undelivered }
     /// Fecha e esquece o que não foi salvo; a resposta em voo é descartada.
     pub(super) fn close(&mut self) {
         self.saved.reset();
         self.save_seq += 1;
-        (self.place, self.picked, self.saving, self.done, self.error) = (None, None, false, false, None);
+        (self.place, self.picked, self.saving, self.undelivered, self.done, self.error) = (None, None, false, false, false, None);
     }
 }
 
@@ -123,7 +126,7 @@ pub(crate) fn change_button(id: impl Into<ElementId>, key: &str) -> Button { But
 impl Hangar {
     /// Só a sessão Claude do dono, com conta do Claude: motor tem limite próprio, e a máquina de outra pessoa não se configura.
     pub(super) fn compact_limit_editable(&self) -> bool {
-        !self.in_tab_preview && self.selected.as_ref().is_some_and(|session| session.provider == "claude" && session.guest_kind.is_none()
+        !self.in_tab_preview && self.selected.as_ref().is_some_and(|session| session.provider == "claude" && session.guest_kind.is_none() && session.owner.is_none()
             && !session.uses_engine_account() && session.engine.as_deref().is_none_or(str::is_empty))
     }
 
@@ -194,7 +197,7 @@ impl Hangar {
     fn save_compact_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(api) = self.session_api() else { return };
         let s = &mut self.compact_limit;
-        let Some(picked) = s.picked.filter(|_| !s.saving && s.dirty()) else { return };
+        let Some(picked) = s.picked.filter(|_| !s.saving && s.can_save()) else { return };
         s.save_seq += 1;
         (s.saving, s.error) = (true, None);
         let seq = s.save_seq;
@@ -212,11 +215,11 @@ impl Hangar {
                 match result {
                     Ok(saved) => {
                         s.saved.set(Ok(saved));
-                        (s.picked, s.done) = (None, true);
+                        (s.picked, s.undelivered, s.done) = (None, false, true);
                         this.show_compact_limit(window, cx);
                         this.reload_server_config_if_loaded(cx);
                     }
-                    Err(error) => { s.error = Some(error); this.reread_compact_limit(seq, window, cx); }
+                    Err(error) => { (s.undelivered, s.error) = (true, Some(error)); this.reread_compact_limit(seq, window, cx); }
                 }
                 this.compact_limit_changed(cx);
             });
@@ -260,7 +263,7 @@ impl Hangar {
                 this.pick_compact_limit(limit.is_none().then_some(MAX), cx);
                 this.show_compact_limit(window, cx);
             }));
-        let state = if s.dirty() || s.saving {
+        let state = if s.can_save() || s.saving {
             Some(Button::new("compact-limit-save").primary().small().label(tr(if s.saving { "server_saving" } else { "server_save" }))
                 .disabled(s.saving).on_click(cx.listener(|this, _, window, cx| this.save_compact_limit(window, cx))).into_any_element())
         } else {
@@ -329,7 +332,11 @@ mod tests {
         s.picked = Some(None);
         assert!(s.dirty());
         assert_eq!(s.current(), None);
+        // O principal ficou com o valor, mas uma conta não: o mesmo valor pode ser reenviado.
+        s.saved.set(Ok(None));
+        s.undelivered = true;
+        assert!(!s.dirty() && s.can_save());
         s.close();
-        assert!(!s.dirty());
+        assert!(!s.can_save());
     }
 }
