@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { composeWithContextRefs } from '@hangar/core';
 import { describe, expect, it, vi } from 'vitest';
+import childRequests from '@hangar/core/src/childRequest.fixtures.json';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -41,6 +42,19 @@ async function render(text: string) {
   await act(async () => root.render(createElement(UserBubble, { text, serverId: 'route', sessionName: 'sess' })));
   return { container, root };
 }
+
+it('o primeiro pedido do subagente mostra quem pediu e esconde as instruções da filha', async () => {
+  const [{ message, parent, request }] = childRequests;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const show = (text: string) => act(async () => root.render(createElement(UserBubble, { text, serverId: 'route', sessionName: 'sess', requestFrom: parent! })));
+  await show(message);
+  expect(container.textContent).toBe(`${m.subagent_request_from({ name: parent! })}${request}`);
+  // O que o dono escreve depois é dele.
+  await show('continue');
+  expect(container.textContent).toBe('continue');
+  act(() => root.unmount());
+});
 
 describe('recados na bolha', () => {
   it('toque longo no link junto da citação mantém o menu de cópia', async () => {

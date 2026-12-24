@@ -28,6 +28,16 @@ use std::{future::Future, pin::Pin, rc::Rc};
 /// Anexo da primeira mensagem: nome, bytes e se vai como imagem. Sobe depois que a sessão nasce, que é quem tem pasta.
 pub(super) type FirstFile = (String, Arc<Vec<u8>>, bool);
 
+/// O Enviar da tela sem sessão. `text` fica como digitado, que é o que volta ao campo na falha; `ids` diz de que máquina
+/// as menções são vistas depois que a conversa nasce.
+pub(super) struct FirstMessage {
+    pub(super) selection: u64,
+    pub(super) text: String,
+    pub(super) refs: Vec<crate::context_refs::ContextRef>,
+    pub(super) ids: HashMap<String, String>,
+    pub(super) files: Vec<FirstFile>,
+}
+
 /// Chave dos anexos da tela sem sessão (`composer_key`); nenhuma sessão real tem nome vazio.
 pub(super) fn new_chat_key() -> SessionKey { SessionKey { server: String::new(), name: String::new(), jsonl: String::new() } }
 
@@ -1662,7 +1672,7 @@ impl NewSession {
         }
     }
 
-    pub(super) fn create(&mut self, first: Option<(u64, String, Vec<FirstFile>)>, cx: &mut Context<Self>) {
+    pub(super) fn create(&mut self, mut first: Option<FirstMessage>, cx: &mut Context<Self>) {
         if !self.can_create(cx) || self.compact != first.is_some() { return; }
         if self.scheduled {
             let Some(cwd) = self.picked.clone() else { return };
@@ -1777,6 +1787,14 @@ impl NewSession {
         if let Some((server, _)) = &there { super::placement::elsewhere(&mut body, server); }
         if let Some(task) = self.assistant.as_mut() { task.sent = Some(body.clone()); }
         self.born_on = there.as_ref().map(|(_, api)| api.identity());
+        if let Some(first) = first.as_mut() {
+            let born = super::servers::norm(&self.born_on.clone().unwrap_or_else(|| self.link.api.identity()));
+            let moved = born != super::servers::norm(self.link.api.identity_str());
+            for r in &mut first.refs {
+                super::quotes::seen_from(r, super::grouping::identity_of(&born, &first.ids));
+                if moved { super::quotes::drop_account(r); }
+            }
+        }
         let there = there.map(|(_, api)| api);
         // A renovação para antes do POST: atrasada, ela subiria outra reserva depois da adoção.
         self.prewarm.stop();
@@ -1850,7 +1868,7 @@ impl NewSession {
                 }
             };
             match (first, opened) {
-                (Some((selection, text, files)), Ok(mut opened)) => {
+                (Some(FirstMessage { selection, text, refs, files, .. }), Ok(mut opened)) => {
                     // Os anexos sobem pela rota do servidor, na sessão que acabou de nascer; um que falhe segura a mensagem.
                     let mut uploads = Vec::new();
                     let mut failed = None;
@@ -1865,7 +1883,7 @@ impl NewSession {
                             Err(error) => { failed = Some(Failure::local(format!("{file}: {}", Hangar::failure(&error)))); break; }
                         }
                     }
-                    let message = composer::compose_prompt(&text, &uploads, |speech| tr("attach_video_speech").replace("{texto}", speech));
+                    let message = composer::compose_prompt(&super::quotes::compose_refs(&refs, &text), &uploads, |speech| tr("attach_video_speech").replace("{texto}", speech));
                     let result = match failed { Some(error) => Err(error), None => born.send(&opened.session.name, &message).await };
                     // Como no campo da conversa: o vídeo que foi sem quadros nem fala fica dito, senão o agente o recebe calado.
                     if result.is_ok() && !gaps.is_empty() {
@@ -3935,7 +3953,7 @@ impl Hangar {
         match reply {
             TransferReply::Canceled => {}
             TransferReply::Requested(request) => {
-                if !self.sessions_of(&request.target.server).iter().any(|s| request.source_matches(s)) {
+                if !self.target_session(&request.target).is_some_and(|s| request.source_matches(s)) {
                     entity.update(cx, |d, cx| {
                         d.creating = false;
                         d.transfer_blocked = true;
@@ -3957,7 +3975,7 @@ impl Hangar {
                 self.sidebar.moving.remove(&request.target);
                 let result = result.and_then(|session| {
                     // O mesmo nome recriado durante o pedido não recebe a resposta da vida anterior.
-                    let current = self.sessions_of(&request.target.server).iter().find(|s| s.name == request.target.name);
+                    let current = self.target_session(&request.target);
                     if current.is_some_and(|s| !(s.lifecycle_id.as_deref() == Some(request.source_life.as_str())
                         && s.jsonl.as_deref().unwrap_or("") == request.source_jsonl.as_str()) && s.transfer_id != session.transfer_id) {
                         return Err(Failure::local("session_transfer_source_changed"));
@@ -4006,7 +4024,7 @@ impl Hangar {
     /// Sem sessão escolhida e com servidor: a faixa de baixo vira a tela de nova conversa.
     pub(super) fn new_chat_screen(&self) -> bool { self.selected.is_none() && self.api.is_some() }
 
-    /// Onde o compositor guarda anexos: a sessão aberta ou, na tela sem sessão antes do Enviar, a conversa por nascer.
+    /// Onde o compositor guarda anexos e menções: a sessão aberta ou, na tela sem sessão antes do Enviar, a conversa por nascer.
     /// Com a criação em voo não há onde pôr: o que já foi anexado segue com ela.
     pub(super) fn composer_key(&self) -> Option<SessionKey> {
         composer_key_for(
@@ -4130,11 +4148,18 @@ impl Hangar {
                 view
             }));
             cx.observe(self.new_chat.as_ref().unwrap(), |this, _, cx| {
+                this.follow_new_chat_machine(cx);
                 this.check_dictation_owner(cx);
                 this.redraw(panes::Area::Bottom, cx);
             }).detach();
         }
+        self.follow_new_chat_machine(cx);
         self.new_chat.clone().unwrap()
+    }
+
+    fn follow_new_chat_machine(&mut self, cx: &App) {
+        let Some(server) = self.new_chat.as_ref().map(|view| super::servers::norm(view.read(cx).link.api.identity_str())) else { return };
+        self.new_chat_refs_on(server);
     }
 
     fn new_session_link(&self, api: Api, servers: Vec<ServerChoice>) -> Link {
@@ -4300,6 +4325,11 @@ impl Hangar {
         self.clear_input_history(&server, &session.name);
         if let Some((_, text, _, result)) = first.as_ref() && result.is_ok() {
             self.record_input_history(&server, &session.name, text);
+        }
+        // A sessão sem transcript também tem campo: a chave é a que o compositor dela usa.
+        if let Some((_, _, message, result)) = first.as_ref() {
+            let key = SessionKey::for_open_chat(&server, &session).unwrap_or_else(new_chat_key);
+            self.settle_first_refs(key, &target, result.is_ok().then_some(message.as_str()));
         }
         // Sessão ainda sem transcript não tem chave: a primeira mensagem que falhou não tem onde esperar.
         let unkeyed = first.as_ref().filter(|_| SessionKey::new(&server, &session).is_none())

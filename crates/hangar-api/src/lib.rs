@@ -1,6 +1,7 @@
 //! Formatos da conversa que o backend manda aos aparelhos (`backend/app/models.py`), lidos e escritos
 //! como o pydantic: mesmos nomes e ordem de campos, `null` no que falta, e leitura que ignora campo
 //! desconhecido.
+pub mod agent_models;
 pub mod ask;
 pub mod assistant;
 pub mod auto_continue;
@@ -17,4 +18,4 @@ pub mod status;
 pub mod workspace;
 
 /// Versão da API que o servidor fala; o app nativo compilado exige essa mesma. Suba ao mudar o que o app consome.
-pub const CLIENT_API: u32 = 71;
+pub const CLIENT_API: u32 = 72;

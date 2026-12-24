@@ -4,18 +4,19 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InlineText } from './InlineText';
 import type { MediaItem } from './ImageThumb';
 import { AttachmentGallery, uploadedMedia } from './AttachmentGallery';
-import { fileKind, hasContextRefs, parseImageMessage, parsePeerMessage, parseRealtimeDelegation, transcriptImageUrlNative, uploadUrlNative, userMessageFiles, fileAuthHeader, withoutSubagentTag, type QuoteRef } from '@hangar/core';
+import { childRequest, fileKind, hasContextRefs, parseImageMessage, parsePeerMessage, parseRealtimeDelegation, transcriptImageUrlNative, uploadUrlNative, userMessageFiles, fileAuthHeader, withoutSubagentTag, type QuoteRef } from '@hangar/core';
 import { ContextRefView } from './ContextRefView';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { BubbleActions } from './BubbleActions';
 import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
+import { Icon } from '../ui/Icon';
 import { useRouteBase } from '../net/routeBase';
 
 // Bolha do usuário: pequena, à direita, no fundo superficie(0.8) — o mesmo degrau da bolha do nativo,
 // e por isso acompanha Transparência e Solidez. Se parseImageMessage(text) não nulo → legenda +
 // miniaturas. As ações (copiar, compartilhar) não ficam à mostra: o toque longo abre a linha embaixo.
-export const UserBubble = memo(function UserBubble({ text, sessionName, serverId, ts, eventId, imageCount = 0, onQuoteClick, bubbleRef }: {
+export const UserBubble = memo(function UserBubble({ text, sessionName, serverId, ts, eventId, imageCount = 0, onQuoteClick, bubbleRef, requestFrom }: {
   text: string;
   sessionName?: string;
   serverId?: string;
@@ -27,6 +28,8 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   onQuoteClick?: (ref: QuoteRef) => void;
   /** A caixa da bolha, para quem precisa saber onde ela está na tela. */
   bubbleRef?: Ref<View>;
+  /** Na conversa do subagente: quem o abriu, dono do primeiro pedido. */
+  requestFrom?: string;
 }) {
   const { theme } = useUnistyles();
   const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
@@ -77,8 +80,8 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   // já está lá.
   // `largo`: o card de arquivo tem width 100%; numa bolha que encolhe ao conteúdo, ele a esticava
   // além da coluna e ela vazava pela esquerda. Com card, a bolha ocupa a coluna inteira.
-  const bolha = (conteudo: ReactNode, textoAcoes: string, voz = false, largo = false) => (
-    <View style={[styles.col, voz && styles.colVoz, largo && styles.colLarga]}>
+  const bolha = (conteudo: ReactNode, textoAcoes: string, voz = false, largo = false, isRequest = false) => (
+    <View style={[styles.col, (voz || isRequest) && styles.colVoz, largo && styles.colLarga]}>
       <Pressable
         ref={bubbleRef}
         onLongPress={alternar}
@@ -92,9 +95,22 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
         </View> : null}
         {conteudo}
       </Pressable>
-      {acoes ? <BubbleActions text={emptyPeer ? text : textoAcoes} ts={ts} ouvir={false} defaultOpen align={voz ? 'start' : 'end'} /> : null}
+      {acoes ? <BubbleActions text={emptyPeer ? text : textoAcoes} ts={ts} ouvir={false} defaultOpen align={voz || isRequest ? 'start' : 'end'} /> : null}
     </View>
   );
+
+  const request = requestFrom ? childRequest(text) : null;
+  if (request !== null) {
+    return (
+      <View style={styles.request}>
+        <View style={styles.requestFrom}>
+          <Icon name="Bot" size={13} color={theme.tokens.text.muted} />
+          <Text style={[styles.requestText, { color: theme.tokens.text.muted }]} numberOfLines={1}>{m.subagent_request_from({ name: requestFrom! })}</Text>
+        </View>
+        {bolha(renderCaption(request), request, false, false, true)}
+      </View>
+    );
+  }
 
   if (voice) {
     return bolha(
@@ -146,6 +162,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.base.space[1],
   },
   colVoz: { alignSelf: 'flex-start', alignItems: 'flex-start' },
+  request: { gap: theme.base.space[2] },
+  requestFrom: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
+  requestText: { flexShrink: 1, fontSize: theme.base.text.xs },
   colLarga: { width: '82%' },
   bubbleLarga: { alignSelf: 'stretch' },
   bubble: {

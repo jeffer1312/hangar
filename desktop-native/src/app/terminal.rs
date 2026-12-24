@@ -313,7 +313,7 @@ impl Hangar {
         let server = servers::norm(server);
         let open_here = self.open_server() == server && self.selected.as_ref().is_some_and(|s| s.name == owner);
         if !open_here {
-            let Some(session) = self.sessions_of(&server).iter().find(|s| s.name == owner).cloned() else {
+            let Some(session) = self.session_named(&server, owner).cloned() else {
                 window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", owner)), cx);
                 return;
             };

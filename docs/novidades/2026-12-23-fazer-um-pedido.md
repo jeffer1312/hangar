@@ -6,7 +6,7 @@ experimente: Abra Configurações › Bancada de agentes › Duelo › Fazer um 
 ancora: bench-request
 requer: bancada
 animacao: fazer-um-pedido
-app: 19
+app: 20
 ---
 
 Escreva ou fale um pedido do jeito que você faria numa conversa, e de dois a seis agentes respondem, uma vez cada um. Você escolhe a resposta de que mais gostou sem saber quem fez, e só então os nomes aparecem.

@@ -27,6 +27,8 @@ function colorOf(provider: string, dark: boolean): [string, string] {
   }
 }
 
+export const providerColor = (provider: string, dark: boolean): string => colorOf(provider, dark)[0];
+
 // Na linha do nome, a marca fica sem o fundo do selo.
 export function ProviderGlyph({ provider, size = 16, inline = false, color: tint }: { provider: string; size?: number; inline?: boolean; color?: string }) {
   const { rt, theme } = useUnistyles();

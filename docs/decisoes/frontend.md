@@ -91,6 +91,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `mobile/src/ui/orbFrame.ts` repetem os mesmos números, presos pelos quadros de `packages/core/src/workingOrb.fixtures.json`:
   mudou um, mude o outro e os quadros. A atividade sai da ferramenta em uso, nunca do texto do rótulo.
   [Motivo](#bolinha-da-linha-trabalhando-22122026).
+- **Modelo chamado com `@` é etiqueta dentro da frase, no campo e na mensagem: ícone e cor do agente, nome e conta.** A lista
+  abre com duas letras, agrupa pelo nome do modelo e mostra agente e conta em cada linha, com "Automática" antes quando o
+  agente tem mais de uma conta. A busca e o agrupamento moram em `packages/core/src/agentModels.ts` e se repetem em
+  `desktop-native/src/app/model_mention.rs`. No nativo as marcas do campo são derivadas da bandeja a cada mudança, porque
+  trocar o texto inteiro as apaga. [Motivo](plataforma.md#modelo-chamado-na-frase-vira-subagente-23122026).
+- **Subagente aparece na conversa do pai como linha fechada e abre com um toque, nunca sozinho.** Ao lado no nativo, em tela
+  cheia no celular, com campo próprio. Os encerrados ficam na aba Contexto, em "Anteriores".
+  [Motivo](plataforma.md#modelo-chamado-na-frase-vira-subagente-23122026).
 - **No fim da conversa, uma linha só diz o que acontece agora.** Com um trecho de trabalho no fim, ela é o cabeçalho dele
   (ação, tempo, o que já foi feito, pensamento embaixo) e vira o resumo quando termina; sem esse trecho, fica sozinha no
   rodapé. A ação sai da chamada ainda sem resultado na conversa, não do `current_tool` da lista. A regra que lê a chamada

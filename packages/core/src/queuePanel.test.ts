@@ -73,6 +73,9 @@ describe('queuePanel', () => {
     // Mensagem só com citação: o campo fica vazio na edição, e a citação basta para gravar.
     const cit = { kind: 'quote' as const, source: 'ev', before: '', after: '', text: 'trecho', comment: '' };
     expect(canUpdateQueueEdit('  ', [cit])).toBe(true);
+    // O modelo sai junto com o nome dele: sozinho, não basta para gravar.
+    const model = { kind: 'model' as const, provider: 'claude', model: 'opus', label: 'Opus 5', account: '', accountLabel: '', token: 'Opus 5', comment: '' };
+    expect(canUpdateQueueEdit('  ', [model])).toBe(false);
     expect(canUpdateQueueEdit('ok')).toBe(true);
   });
   it('a entrada que saiu da fila durante a edição vira rascunho só com o rascunho vazio', () => {

@@ -121,6 +121,8 @@ export * from './zap';
 export * from './assistantPending';
 export * from './assistantSuggestion';
 export * from './sessionMentions';
+export * from './agentModels';
+export * from './subagents';
 export * from './memorySync';
 export * from './memoryTeam';
 export * from './privateMemory';

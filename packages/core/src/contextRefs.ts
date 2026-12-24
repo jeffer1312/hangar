@@ -21,6 +21,9 @@ export const CODE_NOTE =
 export const SESSION_NOTE =
   'Sessão do Hangar referenciada pelo usuário (não é arquivo do projeto). Use exatamente o target informado ao interagir com ela pelas ferramentas do Hangar (send, session_read, pair, close_session).';
 
+export const MODEL_NOTE =
+  'Modelo escolhido pelo usuário para um subagente. Abra um com new_session e subagent: true, usando o provider e o model deste bloco; com account, passe-a em conta (codex_account no Codex) junto de forcar_conta: true. Em initial_prompt vai a tarefa que a mensagem dá a ele. Sem essa ferramenta: hangar-send --new <nome> --como-subagente.';
+
 export interface QuoteRef {
   kind: 'quote';
   /** `ChatEvent.id` da resposta citada; vazio quando não serve como id. */
@@ -65,7 +68,19 @@ export interface SessionRef {
   comment: string;
 }
 
-export type ContextRef = QuoteRef | ElementRef | CodeRef | SessionRef;
+/** Modelo escolhido com `@` para um subagente; `account` vazio deixa o servidor escolher a conta. */
+export interface ModelRef {
+  kind: 'model';
+  provider: string;
+  model: string;
+  label: string;
+  account: string;
+  accountLabel: string;
+  token: string;
+  comment: string;
+}
+
+export type ContextRef = QuoteRef | ElementRef | CodeRef | SessionRef | ModelRef;
 export type ContextSegment = { text: string } | { ref: ContextRef };
 
 const SOURCE_RE = /^[A-Za-z0-9:_.-]{1,200}$/;
@@ -143,6 +158,12 @@ export function serializeContextRef(ref: ContextRef): string {
     if (ref.machineLabel) attrs.push(['machinelabel', ref.machineLabel]);
     if (ref.token) attrs.push(['token', ref.token]);
     body.push(SESSION_NOTE);
+  } else if (ref.kind === 'model') {
+    attrs.push(['provider', ref.provider], ['model', ref.model], ['label', ref.label]);
+    if (ref.account) attrs.push(['account', ref.account]);
+    if (ref.accountLabel) attrs.push(['accountlabel', ref.accountLabel]);
+    if (ref.token) attrs.push(['token', ref.token]);
+    body.push(MODEL_NOTE);
   } else {
     attrs.push(['url', ref.url]);
     if (ref.title) attrs.push(['title', ref.title]);
@@ -166,9 +187,45 @@ export function composeWithContextRefs(refs: readonly ContextRef[], typed: strin
   return t ? `${blocks}\n\n${t}` : blocks;
 }
 
-/** Citações que acompanham o texto digitado: nenhuma em comando de barra, e menções de sessão só se o `@token` completo continuar no texto. */
-export function refsForMessage<T extends ContextRef>(refs: readonly T[], typed: string): T[] {
-  if (typed.trim().startsWith('/')) return [];
+const WORD_RE = /[\p{L}\p{N}_]/u;
+
+/** Onde `token` aparece inteiro a partir de `from`: `Opus 5` não é o começo de `Opus 5.6` nem de `Opus 5-mini`. */
+function wholeToken(text: string, token: string, from: number): number {
+  for (let at = text.indexOf(token, from); at >= 0; at = text.indexOf(token, at + 1)) {
+    const end = at + token.length;
+    const next = text[end] ?? '';
+    const goesOn = WORD_RE.test(next) || ((next === '.' || next === '-') && WORD_RE.test(text[end + 1] ?? ''));
+    if (!goesOn && !WORD_RE.test(text[at - 1] ?? '')) return at;
+  }
+  return -1;
+}
+
+/** Onde cada modelo citado aparece em `text`, em ordem e sem sobrepor; no mesmo lugar vence o token mais longo. */
+export function modelRefSpans<T extends ContextRef>(text: string, refs: readonly T[]): { start: number; end: number; ref: T & ModelRef }[] {
+  const models = refs.filter((r): r is T & ModelRef => r.kind === 'model' && Boolean(r.token)).sort((a, b) => b.token.length - a.token.length);
+  const out: { start: number; end: number; ref: T & ModelRef }[] = [];
+  for (let from = 0; models.length;) {
+    let first: (typeof out)[number] | null = null;
+    for (const ref of models) {
+      const start = wholeToken(text, ref.token, from);
+      if (start >= 0 && (!first || start < first.start)) first = { start, end: start + ref.token.length, ref };
+    }
+    if (!first) break;
+    out.push(first);
+    from = first.end;
+  }
+  return out;
+}
+
+/** Citações que acompanham o texto digitado: nenhuma em comando de barra. */
+export function refsForMessage<T extends ContextRef>(all: readonly T[], typed: string): T[] {
+  return typed.trim().startsWith('/') ? [] : citedRefs(all, typed);
+}
+
+/** As citações que valem para o texto: menção de sessão ou de modelo só enquanto o token completo continua nele. */
+export function citedRefs<T extends ContextRef>(all: readonly T[], typed: string): T[] {
+  const citedModels = new Set<T>(modelRefSpans(typed, all).map((s) => s.ref));
+  const refs = all.filter((r) => r.kind !== 'model' || !r.token || citedModels.has(r));
   const sessionMentions = refs
     .filter((r): r is T & SessionRef => r.kind === 'session' && Boolean(r.token))
     .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
@@ -186,7 +243,7 @@ const ATTR_RE = / ([a-z]+)="([^"]*)"/g;
 // Cada filho começa no `\n` que o separa do anterior (ou da nota): sem sobra entre eles.
 const CHILD_RE = /\n<hangar-([a-z]+)>\n([\s\S]*?)\n<\/hangar-\1>/y;
 const CHILDREN: Record<ContextRef['kind'], readonly string[]> = {
-  quote: ['text', 'comment'], element: ['html', 'comment'], code: ['text', 'comment'], session: ['comment'],
+  quote: ['text', 'comment'], element: ['html', 'comment'], code: ['text', 'comment'], session: ['comment'], model: ['comment'],
 };
 // Número de linha: inteiro positivo sem zero à esquerda nem sinal; nove dígitos cabem em qualquer leitor.
 const LINE_RE = /^[1-9][0-9]{0,8}$/;
@@ -216,7 +273,7 @@ function parseBlock(attrText: string, body: string): ContextRef | null {
     attrs.set(m[1], unescapeAttr(m[2]));
   }
   const kind = attrs.get('kind');
-  if (attrs.get('v') !== '1' || (kind !== 'quote' && kind !== 'element' && kind !== 'code' && kind !== 'session')) return null;
+  if (attrs.get('v') !== '1' || (kind !== 'quote' && kind !== 'element' && kind !== 'code' && kind !== 'session' && kind !== 'model')) return null;
   const children = readChildren(body, CHILDREN[kind]);
   if (!children) return null;
   const comment = (children.get('comment') ?? '').trim();
@@ -243,6 +300,15 @@ function parseBlock(attrText: string, body: string): ContextRef | null {
     return {
       kind: 'session', target, name, machine: attrs.get('machine') ?? '',
       machineLabel: attrs.get('machinelabel') ?? '', token: attrs.get('token') ?? '', comment,
+    };
+  }
+  if (kind === 'model') {
+    const provider = attrs.get('provider');
+    const model = attrs.get('model');
+    if (!provider || !model) return null;
+    return {
+      kind: 'model', provider, model, label: attrs.get('label') || model, account: attrs.get('account') ?? '',
+      accountLabel: attrs.get('accountlabel') ?? '', token: attrs.get('token') ?? '', comment,
     };
   }
   const html = children.get('html');
@@ -298,6 +364,7 @@ export function hasContextRefs(text: string): boolean {
 export function contextRefLabel(ref: ContextRef): string {
   if (ref.kind === 'code') return codeLabel(ref);
   if (ref.kind === 'session') return sessionRefLabel(ref);
+  if (ref.kind === 'model') return modelRefLabel(ref);
   const comment = ref.comment.trim();
   if (comment) return comment;
   if (ref.kind === 'quote') {
@@ -311,6 +378,11 @@ export function contextRefLabel(ref: ContextRef): string {
 export function sessionRefLabel(ref: Pick<SessionRef, 'name' | 'machine' | 'machineLabel'>): string {
   const place = ref.machineLabel.trim() || ref.machine.trim();
   return place ? `@${ref.name} · ${place}` : `@${ref.name}`;
+}
+
+/** Rótulo de um modelo citado: `Opus 5 · Conta`, ou o agente quando a conta ficou para o servidor. */
+export function modelRefLabel(ref: Pick<ModelRef, 'label' | 'accountLabel' | 'provider'>): string {
+  return `${ref.label} · ${ref.accountLabel.trim() || ref.provider}`;
 }
 
 /** Papel e nome do elemento, ou a tag quando falta um deles (sem olhar o comentário). */
@@ -327,7 +399,12 @@ export function codeLabel(ref: CodeRef): string {
 /** Texto de uma linha para lugares sem espaço para o bloco (fila, prévia de conversa, título). */
 export function contextRefsPlainText(text: string): string {
   if (!text.includes('<hangar-ref ')) return text;
-  let out = parseContextRefs(text)
+  const segments = parseContextRefs(text);
+  const typed = segments.map((s) => ('text' in s ? s.text : '')).join('\n');
+  const inText = new Set<ContextRef>(modelRefSpans(typed, segments.flatMap((s) => ('ref' in s ? [s.ref] : []))).map((s) => s.ref));
+  let out = segments
+    // O modelo citado já está escrito na frase.
+    .filter((s) => !('ref' in s && inText.has(s.ref)))
     .map((s) => ('ref' in s ? (s.ref.kind === 'quote' ? `“${contextRefLabel(s.ref)}”` : `[${contextRefLabel(s.ref)}]`) : s.text))
     .join(' ');
   // Prévia que o servidor cortou no meio de um bloco: o pedaço sem fechamento vira reticências.

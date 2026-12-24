@@ -7,7 +7,7 @@ use std::ops::Range;
 use gpui_kit::base::{TextSelection, text::RangeHighlight};
 
 use super::*;
-use crate::context_refs::{self, ContextRef, Quote, Segment};
+use crate::context_refs::{self, ContextRef, Model, Quote, Segment};
 
 /// Quanto o trecho de origem fica realçado depois de voltar a ele.
 const FLASH: Duration = Duration::from_millis(2400);
@@ -35,6 +35,10 @@ pub(super) struct Quotes {
     flash_seq: u64,
     /// A bandeja de antes de editar uma mensagem da fila; volta quando a edição acaba.
     saved: Option<(SessionKey, Vec<Held>)>,
+    /// As referências do Enviar da tela sem sessão, fora da bandeja até a criação responder.
+    first: Vec<Held>,
+    /// A máquina da tela sem sessão, de onde são as contas dos modelos citados nela.
+    new_chat_server: Option<String>,
 }
 
 /// O elemento sem o comentário: o mesmo elemento escolhido de novo é igual a ele mesmo comentado.
@@ -53,12 +57,43 @@ fn window_selection_chars(window: &mut Window, cx: &mut App) -> usize {
 /// Só marcadores de anexo, sem legenda: o que `compose_prompt` cola depois dos blocos com " — ".
 fn attachments_only(typed: &str) -> bool { !typed.trim().is_empty() && composer::caption(typed).is_empty() }
 
+/// Os nomes de `models` que estão escritos em `text`.
+fn cited_models<'a>(text: &str, models: &[&'a Model]) -> HashSet<&'a str> {
+    context_refs::model_spans(text, models).into_iter().map(|(_, ix)| models[ix].token.as_str()).collect()
+}
+
+/// As referências que acompanham o texto digitado: a menção de sessão e a de modelo, só com o nome delas ainda nele.
+fn refs_for<'a>(refs: impl Iterator<Item = &'a ContextRef> + Clone, typed: &str) -> Vec<&'a ContextRef> {
+    let tokens: Vec<(String, String)> = refs.clone().filter_map(|r| match r {
+        ContextRef::Session(s) if !s.token.is_empty() => Some((s.token.clone(), s.target.clone())),
+        _ => None,
+    }).collect();
+    let present = super::mention::present_session_targets(typed, &tokens);
+    let models: Vec<&Model> = refs.clone().filter_map(|r| match r { ContextRef::Model(m) => Some(m), _ => None }).collect();
+    let cited = cited_models(typed, &models);
+    refs.filter(|r| match r {
+        ContextRef::Session(s) => s.token.is_empty() || present.contains(s.target.as_str()),
+        ContextRef::Model(m) => m.token.is_empty() || cited.contains(m.token.as_str()),
+        _ => true,
+    }).collect()
+}
+
 /// O texto que sai: os blocos antes do digitado. Sem referência, o digitado como está. Com só anexos depois dos blocos,
 /// a mesma junção do `compose_prompt`, para a mensagem da fila editada sem mudança voltar igual.
 pub(super) fn compose_refs(refs: &[ContextRef], typed: &str) -> String {
     if refs.is_empty() { return typed.to_owned(); }
     if attachments_only(typed) { return format!("{} — {}", context_refs::compose(refs, ""), typed.trim()); }
     context_refs::compose(refs, typed)
+}
+
+/// O alvo da sessão visto de `machine`, onde a mensagem vai ser lida: a de lá fica só com o nome.
+pub(super) fn seen_from(r: &mut ContextRef, machine: Option<&str>) {
+    if let ContextRef::Session(s) = r && machine == Some(s.machine.as_str()) { s.target = s.name.clone(); }
+}
+
+/// A conta de um modelo citado só existe na máquina em que ele foi escolhido: noutra, quem escolhe é o servidor.
+pub(super) fn drop_account(r: &mut ContextRef) {
+    if let ContextRef::Model(m) = r { m.account.clear(); m.account_label.clear(); }
 }
 
 /// O texto digitado e as referências de uma mensagem já montada (a da fila que volta ao campo para editar); o inverso
@@ -95,17 +130,23 @@ pub(super) fn ref_message(body: &str) -> Option<RefMessage> {
     if !segments.iter().any(|s| matches!(s, Segment::Ref(_))) { return None; }
     // Longa: o digitado ou alguma citação passa do limite de linhas.
     let typed: String = segments.iter().filter_map(|s| match s { Segment::Text(t) => Some(t.as_str()), _ => None }).collect();
+    // O modelo citado na frase é desenhado dentro dela; o que não está nela aparece pelo rótulo.
+    let models: Vec<Model> = segments.iter().filter_map(|s| match s { Segment::Ref(ContextRef::Model(m)) => Some(m.clone()), _ => None }).collect();
+    let models: Vec<&Model> = models.iter().collect();
+    let cited = cited_models(&typed, &models);
     let long = long_message(typed.trim()) || segments.iter().any(|s| match s {
         Segment::Ref(ContextRef::Quote(Quote { text, .. }) | ContextRef::Code(context_refs::Code { text, .. })) => long_message(text),
         _ => false,
     });
     let pieces = segments.into_iter().enumerate().filter_map(|(n, segment)| Some((n, match segment {
         Segment::Text(text) if text.trim().is_empty() => return None,
-        Segment::Text(text) => Piece::Text(safe_markdown(text.trim())),
+        Segment::Text(text) => Piece::Text(safe_markdown(&super::model_mention::tagged_markdown(text.trim(), &models))),
         Segment::Ref(ContextRef::Quote(quote)) => { let markdown = safe_markdown(&quote.text); Piece::Quote(quote, markdown) }
         Segment::Ref(ContextRef::Element(element)) => Piece::Element(element),
         Segment::Ref(ContextRef::Code(code)) => { let markdown = code_markdown(&code); Piece::Code(code, markdown) }
         Segment::Ref(ContextRef::Session(session)) => Piece::Session(session),
+        Segment::Ref(ContextRef::Model(model)) if cited.contains(model.token.as_str()) => return None,
+        Segment::Ref(ContextRef::Model(model)) => Piece::Text(safe_markdown(&model.label())),
     }))).collect();
     Some(RefMessage { pieces, long })
 }
@@ -113,11 +154,17 @@ pub(super) fn ref_message(body: &str) -> Option<RefMessage> {
 /// Texto de uma linha só (fila, trilho, prévias): cada bloco vira o rótulo curto dele, nunca o bloco cru.
 pub(super) fn summary(text: &str) -> String {
     if !context_refs::has_refs(text) { return text.to_owned(); }
-    context_refs::parse(text).into_iter().filter_map(|segment| match segment {
+    let segments = context_refs::parse(text);
+    let typed: String = segments.iter().filter_map(|s| match s { Segment::Text(t) => Some(t.as_str()), _ => None }).collect();
+    let models: Vec<&Model> = segments.iter().filter_map(|s| match s { Segment::Ref(ContextRef::Model(m)) => Some(m), _ => None }).collect();
+    let cited: HashSet<String> = cited_models(&typed, &models).into_iter().map(str::to_owned).collect();
+    segments.into_iter().filter_map(|segment| match segment {
+        // O nome do modelo já está na frase.
+        Segment::Ref(ContextRef::Model(m)) if cited.contains(&m.token) => None,
         Segment::Text(t) => Some(t.trim().to_owned()).filter(|t| !t.is_empty()),
         Segment::Ref(r @ ContextRef::Quote(_)) => Some(tr("ref_quote_short").replace("{label}", &r.label())),
         Segment::Ref(r @ ContextRef::Code(_)) => Some(tr("ref_code_short").replace("{label}", &r.label())),
-        Segment::Ref(r @ ContextRef::Session(_)) => Some(r.label()),
+        Segment::Ref(r @ (ContextRef::Session(_) | ContextRef::Model(_))) => Some(r.label()),
         Segment::Ref(r) => Some(tr("ref_element_short").replace("{label}", &r.label())),
     }).collect::<Vec<_>>().join("\n")
 }
@@ -207,12 +254,12 @@ impl Hangar {
 
     /// O texto que sai: os blocos da bandeja antes do digitado. Sem bandeja, o digitado como está.
     pub(super) fn compose_with_refs(&self, key: &SessionKey, typed: &str) -> String {
-        compose_refs(&self.context_refs_snapshot(key), typed)
+        compose_refs(&self.context_refs_snapshot(key, typed), typed)
     }
 
     /// A bandeja como está agora: o que vai na mensagem do Enter, mesmo que ela só saia depois dos anexos subirem.
-    pub(super) fn context_refs_snapshot(&self, key: &SessionKey) -> Vec<ContextRef> {
-        self.quotes.context_refs.get(key).map(|list| list.iter().map(|h| h.r.clone()).collect()).unwrap_or_default()
+    pub(super) fn context_refs_snapshot(&self, key: &SessionKey, typed: &str) -> Vec<ContextRef> {
+        self.quotes.context_refs.get(key).map(|list| refs_for(list.iter().map(|h| &h.r), typed).into_iter().cloned().collect()).unwrap_or_default()
     }
 
     /// O elemento já está na bandeja (com ou sem comentário).
@@ -237,20 +284,30 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Mantém na bandeja apenas as menções de sessão cujo `@token` completo continua reconhecido no texto.
-    pub(super) fn reconcile_session_refs(&mut self, key: &SessionKey, text: &str) -> bool {
+    /// Põe um modelo escolhido na bandeja; a mesma escolha de novo é a que já está nela.
+    pub(super) fn add_model_ref(&mut self, key: &SessionKey, model: Model, cx: &mut Context<Self>) {
+        let list = self.quotes.context_refs.entry(key.clone()).or_default();
+        if !list.iter().any(|h| matches!(&h.r, ContextRef::Model(m) if m.token == model.token)) {
+            list.push(Held { r: ContextRef::Model(model), shot: None });
+        }
+        cx.notify();
+    }
+
+    /// Os modelos da bandeja, na ordem em que entraram.
+    pub(super) fn held_models(&self, key: &SessionKey) -> Vec<&Model> {
+        self.quotes.context_refs.get(key).into_iter().flatten().filter_map(|h| match &h.r { ContextRef::Model(m) => Some(m), _ => None }).collect()
+    }
+
+    /// Mantém na bandeja apenas as menções de sessão e de modelo cujo nome completo continua no texto.
+    pub(super) fn reconcile_mention_refs(&mut self, key: &SessionKey, text: &str) -> bool {
         let Some(list) = self.quotes.context_refs.get_mut(key) else { return false };
-        let tokens: Vec<(String, String)> = list.iter().filter_map(|h| match &h.r {
-            ContextRef::Session(s) if !s.token.is_empty() => Some((s.token.clone(), s.target.clone())),
-            _ => None,
-        }).collect();
-        if tokens.is_empty() { return false; }
-        let present = super::mention::present_session_targets(text, &tokens);
+        if !list.iter().any(|h| matches!(h.r, ContextRef::Session(_) | ContextRef::Model(_))) { return false; }
+        // Roda a cada aviso do campo: marca por endereço, sem copiar as referências.
+        let refs = refs_for(list.iter().map(|h| &h.r), text);
+        let kept: Vec<bool> = list.iter().map(|h| refs.iter().any(|r| std::ptr::eq(*r, &h.r))).collect();
         let before = list.len();
-        list.retain(|h| match &h.r {
-            ContextRef::Session(s) if !s.token.is_empty() => present.contains(s.target.as_str()),
-            _ => true,
-        });
+        let mut kept = kept.into_iter();
+        list.retain(|_| kept.next().unwrap_or(true));
         let changed = list.len() != before;
         if list.is_empty() { self.quotes.context_refs.remove(key); }
         changed
@@ -272,7 +329,7 @@ impl Hangar {
         }).collect()
     }
 
-    pub(super) fn has_context_refs(&self, key: &SessionKey) -> bool { self.quotes.context_refs.get(key).is_some_and(|l| !l.is_empty()) }
+    pub(super) fn has_context_refs(&self, key: &SessionKey) -> bool { self.quotes.context_refs.get(key).is_some_and(|l| l.iter().any(|h| !matches!(h.r, ContextRef::Session(_) | ContextRef::Model(_)))) }
 
     /// Envio confirmado: saem da bandeja só as referências que foram nele, pelo conteúdo; uma posta depois continua.
     pub(super) fn sent_context_refs(&mut self, key: &SessionKey, text: &str) {
@@ -293,6 +350,37 @@ impl Hangar {
     /// `/clear` trocou o transcript: a bandeja segue para a chave nova, como os anexos.
     pub(super) fn rekey_context_refs(&mut self, from: &SessionKey, to: &SessionKey) {
         if let Some(list) = self.quotes.context_refs.remove(from) { self.quotes.context_refs.insert(to.clone(), list); }
+    }
+
+    /// A tela sem sessão está na máquina `server` (chave): se é outra, os modelos já citados perdem a conta da de antes.
+    pub(super) fn new_chat_refs_on(&mut self, server: String) {
+        if self.quotes.new_chat_server.as_ref() == Some(&server) { return; }
+        self.quotes.new_chat_server = Some(server);
+        for held in self.quotes.context_refs.get_mut(&super::create::new_chat_key()).into_iter().flatten() { drop_account(&mut held.r); }
+    }
+
+    /// O Enviar da tela sem sessão saiu: a bandeja dela fica livre para outro rascunho enquanto a conversa nasce.
+    pub(super) fn hold_first_refs(&mut self) {
+        self.quotes.first = self.quotes.context_refs.remove(&super::create::new_chat_key()).unwrap_or_default();
+    }
+
+    /// A criação falhou e o texto voltou ao campo: as referências voltam com ele.
+    pub(super) fn restore_first_refs(&mut self) {
+        let list = std::mem::take(&mut self.quotes.first);
+        if !list.is_empty() { self.quotes.context_refs.insert(super::create::new_chat_key(), list); }
+    }
+
+    /// A conversa nasceu em `server`: o que a mensagem entregue (`sent`) não levou segue para o campo dela.
+    pub(super) fn settle_first_refs(&mut self, key: SessionKey, server: &str, sent: Option<&str>) {
+        let mut list = std::mem::take(&mut self.quotes.first);
+        let ids = self.identities();
+        let moved = self.quotes.new_chat_server.as_deref() != Some(server);
+        for held in &mut list {
+            seen_from(&mut held.r, super::grouping::identity_of(server, &ids));
+            if moved { drop_account(&mut held.r); }
+        }
+        list.retain(|h| sent.is_none_or(|text| !text.contains(&h.r.serialize())));
+        if !list.is_empty() { self.quotes.context_refs.insert(key, list); }
     }
 
     // ── Editar mensagem da fila: as referências dela vão para a bandeja, e a bandeja de antes volta no fim ──
@@ -483,6 +571,7 @@ impl Hangar {
             ContextRef::Element(element) => format!("**{}**  \n`{}`", element.label(), element.url),
             ContextRef::Code(code) => format!("**{}**\n\n{}", code.label(), code_markdown(code)),
             ContextRef::Session(session) => format!("**{}** (`{}`)", session.label(), session.target),
+            ContextRef::Model(model) => format!("**{}**", model.label()),
         };
         let excerpt = cx.new(|cx| TextViewState::markdown(&shown, cx));
         // Enter, "Comentar e continuar" e "Finalizar" gravam do mesmo jeito; `finish` diz para onde o foco vai depois.
@@ -589,17 +678,19 @@ impl Hangar {
 
     /// Referências acima do campo, no padrão da bandeja de anexos: rótulo, lápis para o comentário e o X.
     pub(super) fn render_context_tray(&self, key: &SessionKey, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let list = self.quotes.context_refs.get(key).filter(|list| !list.is_empty())?;
+        // O modelo citado já é a etiqueta dentro do campo.
+        let list = self.quotes.context_refs.get(key).filter(|list| list.iter().any(|h| !matches!(h.r, ContextRef::Model(_))))?;
         // Com o envio delas em voo, a bandeja fica como está até a resposta.
         let busy = self.uploading.contains_key(key) || self.delivery.pending(key);
         let editing = self.quotes.editing.as_ref().filter(|(k, _, _)| k == key).map(|(_, at, input)| (*at, input.clone()));
-        let chips = list.iter().map(|h| &h.r).enumerate().map(|(at, r)| {
+        let chips = list.iter().map(|h| &h.r).enumerate().filter(|(_, r)| !matches!(r, ContextRef::Model(_))).map(|(at, r)| {
             let label = r.label();
             let (icon, kind, editable) = match r {
                 ContextRef::Quote(_) => (IconName::TextQuote, tr("ref_quote_title"), true),
                 ContextRef::Element(_) => (IconName::Globe, tr_shared("cite_element", &[]), true),
                 ContextRef::Code(_) => (IconName::Code, tr_shared("cite_code", &[]), true),
                 ContextRef::Session(_) => (IconName::SquareTerminal, tr_shared("cite_session", &[]), false),
+                ContextRef::Model(_) => (IconName::Bot, tr_shared("cite_model", &[]), false),
             };
             let on = editing.as_ref().is_some_and(|(i, _)| *i == at);
             let (edit_key, remove_key) = (key.clone(), key.clone());
@@ -864,8 +955,39 @@ pub(crate) fn ref_chip(id: SharedString, icon: IconName, label: String, on: bool
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
-    use super::{as_shown, code_markdown, rendered_range, split_refs, summary};
-    use crate::context_refs::{self, Code, ContextRef, Quote};
+    use super::{Piece, as_shown, code_markdown, compose_refs, ref_message, refs_for, rendered_range, seen_from, split_refs, summary};
+    use crate::context_refs::{self, Code, ContextRef, Model, Quote, Session};
+
+    #[test]
+    fn mention_target_is_relative_to_the_machine_where_the_chat_is_born() {
+        let target_from = |machine: Option<&str>| {
+            let mut r = ContextRef::Session(Session { target: "casa::api".into(), name: "api".into(), machine: "casa".into(),
+                machine_label: "PC Casa".into(), token: "@api".into(), comment: String::new() });
+            seen_from(&mut r, machine);
+            let (refs, typed) = split_refs(&compose_refs(&[r], "compara com @api"));
+            assert_eq!(typed, "compara com @api");
+            match refs.as_slice() { [ContextRef::Session(s)] => s.target.clone(), other => panic!("{other:?}") }
+        };
+        assert_eq!(target_from(Some("casa")), "api");
+        assert_eq!(target_from(Some("lab")), "casa::api");
+        assert_eq!(target_from(None), "casa::api");
+    }
+
+    #[test]
+    fn a_cited_model_lives_inside_the_sentence() {
+        let model = ContextRef::Model(Model { provider: "claude".into(), model: "opus".into(), label: "Opus 5.6".into(), account: String::new(),
+            account_label: String::new(), token: "Opus 5.6".into(), comment: String::new() });
+        let refs = [model.clone()];
+        assert!(refs_for(refs.iter(), "sem o nome").is_empty());
+        let message = compose_refs(&refs, "pede pro Opus 5.6 revisar");
+        assert_eq!(split_refs(&message), (vec![model.clone()], "pede pro Opus 5.6 revisar".to_owned()));
+        assert_eq!(summary(&message), "pede pro Opus 5.6 revisar");
+        let drawn = ref_message(&message).unwrap();
+        assert!(matches!(drawn.pieces.as_slice(), [(_, Piece::Text(text))] if text.contains("(hangar-model:")));
+        // Fora da frase (mensagem mexida noutro lugar), o rótulo aparece em vez de sumir.
+        let drawn = ref_message(&compose_refs(&refs, "revisa")).unwrap();
+        assert!(matches!(drawn.pieces.as_slice(), [(_, Piece::Text(label)), (_, Piece::Text(typed))] if label.contains("Opus 5.6") && typed == "revisa"));
+    }
 
     #[test]
     fn rendered_range_skips_markup_and_keeps_the_repetition() {

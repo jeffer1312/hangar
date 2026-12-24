@@ -484,7 +484,7 @@ impl Hangar {
         if self.selected_target().as_ref() == Some(target) {
             return;
         }
-        let Some(session) = self.sessions_of(&target.server).iter().find(|s| s.name == target.name).cloned() else {
+        let Some(session) = self.target_session(target).cloned() else {
             return;
         };
         if !session.readable() || sidebar::fallen(&session) {
