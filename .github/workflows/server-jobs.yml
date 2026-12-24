@@ -36,7 +36,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.experimental }}
     # Teste travado não pode segurar o portão nem a publicação pelas 6 h do padrão do GitHub.
-    # O Mac compila sem cache por uns 45 min e roda os testes em outros 40.
+    # O Mac compila sem cache antes de testar e precisa de mais prazo.
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 180 || 90 }}
     concurrency:
       group: server-testes-${{ inputs.branch }}-${{ matrix.platform }}
@@ -232,7 +232,7 @@ jobs:
   build:
     if: inputs.branch == 'main' || inputs.branch == 'beta' || github.event_name == 'workflow_dispatch'
     name: build (${{ matrix.os }}, ${{ matrix.platform }})
-    # O `dist` leva até uns 90 min no Mac, e lá a rodada seguinte espera esta: travado, seguraria a publicação por 6 h.
+    # No Mac a rodada seguinte espera esta: um build travado seguraria a publicação pelas 6 h do padrão do GitHub.
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -368,7 +368,6 @@ jobs:
     needs: [testes, build]
     if: ${{ !cancelled() && (inputs.branch == 'main' || inputs.branch == 'beta') }}
     name: publicar (${{ matrix.platform }})
-    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

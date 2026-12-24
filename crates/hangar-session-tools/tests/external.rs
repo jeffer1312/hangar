@@ -289,22 +289,13 @@ mod unix {
     #[tokio::test]
     async fn emulator_starts_in_its_own_unix_session() {
         let fixture = Fixture::new();
-        // O `ps` do macOS não mostra a sessão; o grupo próprio é o que ele deixa conferir.
-        let field = if cfg!(target_os = "macos") { "pgid" } else { "sid" };
-        fixture.program(
-            "kitty",
-            &format!("printf '%s\\n' \"$$\" > \"$RESULT\"; /bin/ps -o {field}= -p $$ >> \"$RESULT\""),
-        );
+        // O `s` do estado marca o líder de sessão; o `ps` do macOS não tem a coluna `sid`.
+        fixture.program("kitty", "/bin/ps -o stat= -p $$ > \"$RESULT\"");
         external::open("session", &fixture.env, vec![])
             .await
             .unwrap();
-        let result = fixture.result().await;
-        let ids: Vec<u32> = result
-            .split_whitespace()
-            .map(|part| part.parse().unwrap())
-            .collect();
-        assert_eq!(ids.len(), 2);
-        assert_eq!(ids[0], ids[1]);
+        let state = fixture.result().await;
+        assert!(state.contains('s'), "o emulador não lidera a própria sessão: {state:?}");
     }
 
     #[tokio::test]
