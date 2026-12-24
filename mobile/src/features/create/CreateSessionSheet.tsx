@@ -23,7 +23,7 @@ import { AccountGlyph } from '../sessions/SessionPlate';
 import type { AgentAccount, AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, PickerRow, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
 import { SessionSettingsControl, type FastView } from '../../chat/SessionSettings';
 import type { ModeTile } from '../../chat/ModeTiles';
-import { permissionHint, permissionIcon, permissionLabel, permissionRisky, sortModes } from '../pills/permissionLabel';
+import { permissionLabel, permissionTiles } from '../pills/permissionLabel';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { antigravityAccountLabel } from '../accounts/antigravity';
 import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
@@ -936,7 +936,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     choice: { model: modelo, effort: esforco, permission: defaultPermission },
     saved: savedDefault?.key === defaultsKey ? savedDefault.value : null, onSaved: onDefaultSaved });
   // Como no PC: só com a lista de modelos lida e o padrão do servidor conhecido.
-  const defaultChecksShown = !retomavel && defaultsReady && !modelsLoading && !erroModelos && !bindingBlocked;
+  const defaultsUsable = !retomavel && defaultsReady && !modelsLoading && !erroModelos && !bindingBlocked;
   // No pé a caixa fica no lugar, apagada, para a lista não mudar de altura enquanto carrega.
   const defaultCheckShown = !retomavel && !bindingBlocked;
 
@@ -1339,12 +1339,13 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       />
     </View>
   ) : null;
-  const modeTile = (id: string): ModeTile => ({ id, label: permissionLabel(id, provider), icon: permissionIcon(id), hint: permissionHint(id, provider), risky: permissionRisky(id) });
-  const permissionChoice: PermissionChoice | null = provider === 'claude' ? { value: permissao, current: permissao ? permissionLabel(permissao, provider) : m.criar_padrao(), onPick: choosePermission,
-    modes: [{ id: '', label: m.permission_account_default(), icon: 'CircleUser', hint: m.permission_account_default_hint() }, ...sortModes(CLAUDE_PERMISSION_MODES).map(modeTile)] }
-    : provider === 'kimi' ? { value: permissao, current: permissao ? permissionLabel(permissao, provider) : m.criar_padrao(), onPick: choosePermission, modes: [{ id: '', label: m.criar_padrao(), icon: 'CircleUser' }, ...KIMI_OPEN_PERMISSION_MODES.map(modeTile)] }
-    : provider === 'antigravity' || provider === 'opencode' ? { value: agyPermission, current: agyPermission ? permissionLabel(agyPermission) : agyDefaultLabel, onPick: choosePermission,
-      modes: [{ id: '', label: agyDefaultLabel, icon: 'CircleUser' }, ...sortModes(agyModes).map(modeTile)] } : null;
+  const permissionModesOf = provider === 'claude' ? CLAUDE_PERMISSION_MODES : provider === 'kimi' ? KIMI_OPEN_PERMISSION_MODES : provider === 'antigravity' || provider === 'opencode' ? agyModes : null;
+  const permissionValue = permissionModesOf === agyModes ? agyPermission : permissao;
+  const noMode: ModeTile = { id: '', label: permissionModesOf === agyModes ? agyDefaultLabel : m.criar_padrao(), icon: 'CircleUser' };
+  const permissionChoice: PermissionChoice | null = permissionModesOf && {
+    value: permissionValue, current: permissionValue ? permissionLabel(permissionValue, provider) : noMode.label, onPick: choosePermission,
+    modes: [provider === 'claude' ? { ...noMode, label: m.permission_account_default(), hint: m.permission_account_default_hint() } : noMode, ...permissionTiles(permissionModesOf, provider)],
+  };
   const subagentField = provider === 'claude' && !engine && modelos.length > 0 && (
     <View style={styles.field}>
       <Text style={styles.label}>{m.criar_subagente()}</Text>
@@ -1394,7 +1395,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       {codexContextField}
       {subagentField}
       {layout !== 'pair' ? resumeField : null}
-      {defaultChecksShown ? <SpreadDefaults control={defaultChecks} disabled={creating} /> : null}
+      {defaultsUsable ? <SpreadDefaults control={defaultChecks} disabled={creating} /> : null}
     </>
   );
 
@@ -1618,9 +1619,11 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         effort={settingsEffort} fast={settingsFast}
         onRefresh={provider === 'claude' ? () => { refreshCatalog.current = true; setModelsTry((n) => n + 1); } : undefined}
         engines={engineOptions.map(({ value, label, ...it }) => ({ ...it, id: value, label, selected: value === engine, disabled: creating }))} onEngine={chooseEngine}
-        defaults={defaultCheckShown ? <DefaultCheck control={defaultChecks} providerLabel={providerName(provider)} ready={defaultChecksShown} disabled={creating} /> : null}
-        problems={defaultChecksShown ? <DefaultProblems control={defaultChecks} disabled={creating} /> : null}
-        permission={permissionChoice} extras={options} extrasNote={subagentField ? m.mobile_subagents() : undefined} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />
+        defaults={defaultCheckShown ? <>
+          <DefaultProblems control={defaultChecks} disabled={creating} />
+          <DefaultCheck control={defaultChecks} providerLabel={providerName(provider)} disabled={creating || !defaultsUsable} />
+        </> : null}
+        permission={permissionChoice} extras={options} extrasNote={subagentField ? m.subagent_section() : undefined} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />
   );
 
   if (layout === 'pair') {

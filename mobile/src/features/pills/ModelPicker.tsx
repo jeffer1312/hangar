@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Keyboard, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { LegendList } from '@legendapp/list/react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { modelFavoriteKey, PICKER_FAVORITES, pickerEntries, providerName, type PickerEntry, type PickerRow, type Provider } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -10,6 +10,7 @@ import { Empty, Failure, Notice, Skeleton } from '../../chat/SessionSettingsPart
 import { useModelFavorites } from '../../stores/modelFavorites';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
+import { EASE_OUT } from '../../ui/motion';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import type { PillMenuItem } from './PillMenu';
 import { modelItemKey } from './pills';
@@ -54,8 +55,12 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
     return () => { shown.remove(); hidden.remove(); };
   }, []);
   // Pé que cabe inteiro não rola nem corta: a barra dele se arrasta sem disputar o gesto, e as faíscas dela sobem livres.
-  const [footerSize, setFooterSize] = useState({ box: 0, content: 0 });
-  const footerScrolls = footerSize.content > footerSize.box + 1;
+  const [footerScrolls, setFooterScrolls] = useState(false);
+  const footerSize = useRef({ box: 0, content: 0 });
+  const measureFooter = (part: Partial<typeof footerSize.current>) => {
+    const { box, content } = Object.assign(footerSize.current, part);
+    if (box && content) setFooterScrolls(content > box + 1);
+  };
   const { ids: favorites, toggle } = useModelFavorites();
   const entries = useMemo(() => pickerEntries(rows, favorites, tab, query), [rows, favorites, tab, query]);
   const searching = !!query.trim();
@@ -133,8 +138,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
       </View>
     </View>
     {footer && !typing ? <ScrollView style={[styles.footer, !footerScrolls && styles.footerOpen]} contentContainerStyle={styles.footerContent} scrollEnabled={footerScrolls}
-      onLayout={(e) => { const box = e.nativeEvent.layout.height; setFooterSize((cur) => (cur.box === box ? cur : { ...cur, box })); }}
-      onContentSizeChange={(_w, content) => setFooterSize((cur) => (cur.content === content ? cur : { ...cur, content }))}
+      onLayout={(e) => measureFooter({ box: e.nativeEvent.layout.height })} onContentSizeChange={(_w, content) => measureFooter({ content })}
       nestedScrollEnabled keyboardShouldPersistTaps="handled">{footer}</ScrollView> : null}
   </>;
   return avoidKeyboard ? <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>{body}</KeyboardAvoidingView> : <View style={styles.root}>{body}</View>;
@@ -162,7 +166,7 @@ function RefreshButton({ disabled, onPress }: { disabled?: boolean; onPress: () 
   const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${turns.value * 360}deg` }] }));
   return <Pressable disabled={disabled} accessibilityRole="button" accessibilityLabel={m.native_voice_models_refresh()} style={({ pressed }) => [styles.refresh, pressed && styles.pressed]}
     onPress={() => {
-      if (!reduced) turns.value = withTiming(Math.ceil(turns.value) + 1, { duration: 600, easing: Easing.bezier(0.23, 1, 0.32, 1) });
+      if (!reduced) turns.value = withTiming(Math.ceil(turns.value) + 1, { duration: 600, easing: EASE_OUT });
       onPress();
     }}>
     <Animated.View style={spin}><Icon name="RefreshCw" size={18} color={theme.tokens.text.muted} /></Animated.View>

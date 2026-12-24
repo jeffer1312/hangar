@@ -8,6 +8,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { prefs } from '../stores/prefs';
 import { haptic } from './haptics';
+import { EASE_OUT } from './motion';
 import { Icon } from './Icon';
 
 export interface Stop { id: string; label: string }
@@ -17,7 +18,6 @@ const EDGE = HEIGHT / 2;
 const THUMB = 42;
 const BRAIN = 25;
 const SWEEP = 90;
-const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const SETTLE = { duration: 380, dampingRatio: 0.75 };
 const TOP = ['#a9b0ff', '#c79af0', '#f3ad7c'];
 const SPARK_TOP = ['#ee9a63', '#f6cf7a', '#c79af0', '#a9b0ff', '#ffffff'];
@@ -46,11 +46,7 @@ export function stopStrength(index: number, count: number, unset: boolean): numb
 function hintDone(): boolean { try { return prefs.getBoolean(HINT_KEY) === true; } catch { return true; } }
 function finishHint() { try { if (!hintDone()) prefs.set(HINT_KEY, true); } catch { /* sem disco, o empurrãozinho só se repete */ } }
 
-function mix(a: string, b: string, t: number): string {
-  const at = (hex: string, i: number) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
-  return `rgb(${[0, 1, 2].map((i) => Math.round(at(a, i) + (at(b, i) - at(a, i)) * t)).join(',')})`;
-}
-const topColor = (t: number) => (t < 0.5 ? mix(TOP[0], TOP[1], t * 2) : mix(TOP[1], TOP[2], t * 2 - 1));
+const topColor = (t: number) => interpolateColor(t, [0, 0.5, 1], TOP, 'RGB', { gamma: 1 });
 
 /** Barra com um ponto em cada parada. O valor só sobe ao soltar; `onMove` avisa cada parada no caminho. */
 export function StopSlider({ label, stops, index, onChange, onMove, disabled = false, unset = false, brain = false }: {
@@ -180,7 +176,7 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
   const dotStyle = useAnimatedStyle(() => ({ transform: [{ scale: 1 + (grip.value - 1) * 3.5 }] }));
   const sweepStyle = useAnimatedStyle(() => ({ opacity: sweep.value > 0 && sweep.value < 1 ? shine.value : 0, transform: [{ translateX: -SWEEP + sweep.value * (width.value + SWEEP) }] }));
 
-  const text = shown < 0 ? '—' : stops[shown]?.label ?? '—';
+  const text = stops[shown]?.label ?? '—';
   // O nome novo entra do lado para onde a bolinha foi: de baixo ao subir, de cima ao descer.
   const before = useRef(place);
   const Enter = place >= before.current ? FadeInDown : FadeInUp;
@@ -244,7 +240,6 @@ function Burst({ strength, at, onDone }: { strength: number; at: number; onDone:
   const fx = EFFECTS[strength];
   const top = strength === 5;
   const p = useSharedValue(0);
-  const ring = useSharedValue(0);
   const sparks = useMemo(() => Array.from({ length: fx.sparks }, (_, i): Spark => {
     // Para cima; no fim da barra, mais para a esquerda, onde há espaço.
     const angle = fx.sparks === 1 ? Math.PI * 1.35 : Math.PI * (1.04 + (top ? 0.62 : 0.88) * ((i + Math.random() * 0.6) / fx.sparks));
@@ -253,20 +248,22 @@ function Burst({ strength, at, onDone }: { strength: number; at: number; onDone:
     return { dx: Math.cos(angle) * reach, dy: Math.sin(angle) * reach, size: (top ? 4 : 3) + Math.random() * 2.5, color: colors[i % colors.length] };
   }), [fx, top]);
   useEffect(() => {
-    ring.value = withTiming(1, { duration: top ? 700 : 460, easing: EASE_OUT });
-    if (top) second.value = withDelay(130, withTiming(1, { duration: 700, easing: EASE_OUT }));
     p.value = withTiming(1, { duration: top ? 900 : 580, easing: Easing.out(Easing.quad) }, (done) => { if (done) scheduleOnRN(onDone); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const second = useSharedValue(0);
-  const [from, to] = top ? ['#ee9a63', '#a873dc'] : ['#8f98f0', '#8f98f0'];
-  const ringStyle = useAnimatedStyle(() => ({ opacity: 0.6 * (1 - ring.value), borderColor: interpolateColor(ring.value, [0, 1], [from, to]), transform: [{ scale: 1 + (fx.ring - 1) * ring.value }] }));
-  const secondStyle = useAnimatedStyle(() => ({ opacity: second.value > 0 ? 0.6 * (1 - second.value) : 0, borderColor: interpolateColor(second.value, [0, 1], [from, to]), transform: [{ scale: 1 + (fx.ring - 1) * second.value }] }));
   return <View pointerEvents="none" style={[styles.burst, { left: at }]}>
-    {fx.ring ? <Animated.View style={[styles.ring, ringStyle]} /> : null}
-    {top ? <Animated.View style={[styles.ring, secondStyle]} /> : null}
+    {fx.ring ? <Ring scale={fx.ring} top={top} /> : null}
+    {top ? <Ring scale={fx.ring} top delay={130} /> : null}
     {sparks.map((spark, i) => <SparkDot key={i} spark={spark} p={p} fall={top ? 30 : 10} />)}
   </View>;
+}
+
+function Ring({ scale, top, delay = 0 }: { scale: number; top: boolean; delay?: number }) {
+  const p = useSharedValue(0);
+  const [from, to] = top ? ['#ee9a63', '#a873dc'] : ['#8f98f0', '#8f98f0'];
+  useEffect(() => { p.value = withDelay(delay, withTiming(1, { duration: top ? 700 : 460, easing: EASE_OUT })); }, [delay, p, top]);
+  const style = useAnimatedStyle(() => ({ opacity: p.value > 0 ? 0.6 * (1 - p.value) : 0, borderColor: interpolateColor(p.value, [0, 1], [from, to]), transform: [{ scale: 1 + (scale - 1) * p.value }] }));
+  return <Animated.View style={[styles.ring, style]} />;
 }
 
 function SparkDot({ spark, p, fall }: { spark: Spark; p: SharedValue<number>; fall: number }) {

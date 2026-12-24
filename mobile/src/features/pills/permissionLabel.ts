@@ -1,4 +1,5 @@
 import * as m from '@hangar/core/src/paraglide/messages';
+import type { ModeTile } from '../../chat/ModeTiles';
 import type { IconName } from '../../ui/Icon';
 
 // Nomes dos modos como o app de PC escreve. Modo que o app não conhece (CLI novo) sai como o id cru:
@@ -30,18 +31,17 @@ const HINT: Record<string, () => string> = {
   dontAsk: m.permission_dont_ask_hint,
 };
 
-/** O que o modo faz, em uma frase. Só os do Claude: nos outros agentes o mesmo nome pode agir diferente. */
-export const permissionHint = (mode: string, provider: string) => (provider === 'claude' ? HINT[mode]?.() : undefined);
-
 const ICON: Record<string, IconName> = {
   yolo: 'ShieldCheck', manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'ClipboardList', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
 };
 const ORDER = ['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions', 'dontAsk'];
-/** Do mais contido ao mais livre; modo desconhecido vai para o fim. */
-export const sortModes = (modes: readonly string[]) => {
-  const at = (mode: string) => { const i = ORDER.indexOf(mode); return i < 0 ? ORDER.length : i; };
-  return [...modes].sort((a, b) => at(a) - at(b));
-};
 export const permissionIcon = (mode: string): IconName | undefined => ICON[mode];
-/** Modo que quase não pergunta: o ícone sai em cor de aviso. */
-export const permissionRisky = (mode: string) => mode === 'bypassPermissions';
+
+const rank = (mode: string) => { const i = ORDER.indexOf(mode); return i < 0 ? ORDER.length : i; };
+
+/** Os blocos dos modos, do mais contido ao mais livre; os do Kimi são outros e ficam na ordem dele.
+ *  A frase é só dos modos do Claude: em outro agente o mesmo nome pode agir diferente. */
+export const permissionTiles = (modes: readonly string[], provider: string): ModeTile[] =>
+  (provider === 'kimi' ? modes : [...modes].sort((a, b) => rank(a) - rank(b))).map((id) => ({
+    id, label: permissionLabel(id, provider), icon: permissionIcon(id), hint: provider === 'claude' ? HINT[id]?.() : undefined, risky: id === 'bypassPermissions',
+  }));

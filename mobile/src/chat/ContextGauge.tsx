@@ -1,9 +1,10 @@
 import { useEffect } from 'react';
 import { View } from 'react-native';
 import Svg, { Circle, G, Text as SvgText } from 'react-native-svg';
-import Animated, { Easing, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { EASE_OUT } from '../ui/motion';
 import { contextColor } from './ContextBar';
 
 const SIZE = 120;
@@ -20,7 +21,7 @@ export function ContextGauge({ pct, compact }: { pct: number; compact: number | 
   const reduced = useReducedMotion();
   const value = Math.min(100, Math.max(0, pct));
   const at = useSharedValue(reduced ? value : 0);
-  useEffect(() => { at.value = reduced ? value : withTiming(value, { duration: 550, easing: Easing.bezier(0.23, 1, 0.32, 1) }); }, [at, value, reduced]);
+  useEffect(() => { at.value = reduced ? value : withTiming(value, { duration: 550, easing: EASE_OUT }); }, [at, value, reduced]);
   const arc = useAnimatedProps(() => ({ strokeDashoffset: ARC * (1 - at.value / 100) }));
   const shown = useSharedValue(compact == null ? 0 : 1);
   const angle = useSharedValue(compact ?? 100);

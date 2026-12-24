@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
-import Animated, { Easing, FadeInDown, LinearTransition, useReducedMotion } from 'react-native-reanimated';
+import Animated, { FadeInDown, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 import { Icon, type IconName } from '../ui/Icon';
+import { EASE_OUT, SLIDE } from '../ui/motion';
 import { SegmentedPill } from '../ui/SegmentedPill';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -51,13 +52,11 @@ export function SessionSettingsContent({ title, cards = false, children }: { tit
   </ScrollView>;
 }
 
-const EASE = Easing.bezier(0.23, 1, 0.32, 1);
-
 /** Um assunto da aba. Os cartões sobem um atrás do outro ao abrir, na ordem de `order`. */
 export function SettingsCard({ title, order = 0, children }: { title?: string; order?: number; children: ReactNode }) {
   const reduced = useReducedMotion();
-  return <Animated.View style={styles.card} layout={reduced ? undefined : LinearTransition.duration(280).easing(EASE)}
-    entering={reduced ? undefined : FadeInDown.duration(300).delay(order * 40).easing(EASE).withInitialValues({ transform: [{ translateY: 10 }] })}>
+  return <Animated.View style={styles.card} layout={reduced ? undefined : SLIDE}
+    entering={reduced ? undefined : FadeInDown.duration(300).delay(order * 40).easing(EASE_OUT).withInitialValues({ transform: [{ translateY: 10 }] })}>
     {title ? <Text style={styles.cardTitle} accessibilityRole="header">{title}</Text> : null}
     {children}
   </Animated.View>;

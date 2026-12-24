@@ -1,11 +1,12 @@
 import { useEffect } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { haptic } from './haptics';
+import { EASE_OUT } from './motion';
 
 export interface Segment { id: string; label: string; selected: boolean; disabled?: boolean; hint?: string }
 
-const EASE = Easing.bezier(0.23, 1, 0.32, 1);
 // Faixa de 36: o toque completa os 44.
 const HIT = { top: 4, bottom: 4 };
 
@@ -17,7 +18,7 @@ export function SegmentedPill({ items, onPick, label, disabled = false, role = '
   const reduced = useReducedMotion();
   const index = items.findIndex((it) => it.selected);
   const at = useSharedValue(Math.max(0, index));
-  useEffect(() => { if (index >= 0) at.value = reduced ? index : withTiming(index, { duration: 240, easing: EASE }); }, [at, index, reduced]);
+  useEffect(() => { if (index >= 0) at.value = reduced ? index : withTiming(index, { duration: 240, easing: EASE_OUT }); }, [at, index, reduced]);
   const slide = useAnimatedStyle(() => ({ transform: [{ translateX: `${at.value * 100}%` as const }] }));
   return <View style={styles.track} accessibilityRole={role === 'tab' ? 'tablist' : 'radiogroup'} accessibilityLabel={label}>
     <View style={styles.inner}>
@@ -25,7 +26,11 @@ export function SegmentedPill({ items, onPick, label, disabled = false, role = '
         backgroundColor: tone === 'accent' ? theme.tokens.accent.press : theme.tokens.border.strong }, slide]} /> : null}
       {items.map((it) => {
         const off = disabled || !!it.disabled;
-        return <Pressable key={it.id} disabled={off} hitSlop={HIT} onPress={() => onPick(it.id)}
+        return <Pressable key={it.id} disabled={off} hitSlop={HIT} onPress={() => {
+            if (it.selected) return;
+            if (role === 'radio') haptic.selection();
+            onPick(it.id);
+          }}
           accessibilityRole={role} accessibilityLabel={it.label} accessibilityHint={it.hint}
           accessibilityState={role === 'tab' ? { selected: it.selected, disabled: off } : { selected: it.selected, checked: it.selected, disabled: off }}
           style={[styles.segment, off && !it.selected && styles.off]}>

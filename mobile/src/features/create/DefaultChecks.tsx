@@ -115,11 +115,11 @@ type Control = ReturnType<typeof useDefaultChecks>;
 const failed = (line: Line) => line.status === 'offline' || line.status === 'failed';
 
 /** "Usar como padrão", no pé do seletor. */
-export function DefaultCheck({ control, providerLabel, ready, disabled = false }: {
-  control: Control; providerLabel: string; ready: boolean; disabled?: boolean;
+export function DefaultCheck({ control, providerLabel, disabled = false }: {
+  control: Control; providerLabel: string; disabled?: boolean;
 }) {
   return <Check centered label={m.mobile_picker_use_default()} spoken={m.native_create_default_for_harness({ harness: providerLabel })} checked={control.checked}
-    busy={control.saving} disabled={disabled || control.saving || !ready} onPress={() => void control.toggle()} />;
+    busy={control.saving} disabled={disabled || control.saving} onPress={() => void control.toggle()} />;
 }
 
 /** O que não gravou, aqui ou em outra máquina: fica no pé mesmo com "Mais opções" fechado. */

@@ -37,7 +37,7 @@ export function SessionAccountSummary({ server, session, label, onPress }: {
       {state.loading ? <ActivityIndicator size="small" color={theme.tokens.text.muted} />
         : <Text style={styles.quota}>{detail}</Text>}
     </View>
-    {onPress ? <View style={styles.switch}><Text style={styles.switchText}>{m.mobile_account_switch_short()}</Text></View> : null}
+    {onPress ? <View style={styles.switch}><Text style={styles.switchText}>{m.native_run_switch()}</Text></View> : null}
   </>;
   return <View>
     {onPress ? <Pressable accessibilityRole="button" accessibilityLabel={m.accounts_switch_title()} accessibilityValue={{ text: `${accountName}, ${detail}` }} onPress={onPress}

@@ -15,13 +15,13 @@ export function EffortSection({ effort }: { effort: EffortView }) {
   if (effort.hidden) return null;
   const levels = effort.items.map((it) => ({ id: it.id ?? it.label, label: it.label === 'xhigh' ? m.mobile_reasoning_extra() : effortLabel(it.label), selected: !!it.selected }));
   const { clear } = effort;
+  const first = clear ? 1 : 0;
   const at = levels.findIndex((it) => it.selected);
   return <View style={styles.section}>
     {effort.loading ? <Skeleton rows={1} /> : effort.error ? <Failure text={effort.error} onRetry={() => void effort.load?.()} />
       : !levels.length ? <View style={styles.none}><Text style={styles.noneText}>{m.native_picker_no_reasoning()}</Text></View>
-        : clear ? <StopSlider brain unset label={m.native_new_chat_reasoning()} stops={[{ id: '', label: m.criar_padrao() }, ...levels]} index={at + 1} disabled={effort.applying}
-          onChange={(i) => (i ? effort.select(levels[i - 1].id) : clear())} />
-          : <StopSlider brain label={m.native_new_chat_reasoning()} stops={levels} index={at} disabled={effort.applying} onChange={(i) => effort.select(levels[i].id)} />}
+        : <StopSlider brain unset={!!clear} label={m.native_new_chat_reasoning()} stops={clear ? [{ id: '', label: m.criar_padrao() }, ...levels] : levels} index={at + first}
+          disabled={effort.applying} onChange={(i) => (i < first ? clear?.() : effort.select(levels[i - first].id))} />}
     <Notice text={effort.notice} />
   </View>;
 }

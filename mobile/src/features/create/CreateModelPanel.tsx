@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, Text, View, useWindowDimensions } from 'react-native';
-import Animated, { Easing, FadeInRight, useReducedMotion } from 'react-native-reanimated';
+import Animated, { FadeInRight, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { agentPickerRows, CREATE_SESSION_PROVIDERS, PICKER_FAVORITES, type AgentAccount, type PickerRow, type Provider } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -12,6 +12,7 @@ import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { haptic } from '../../ui/haptics';
 import { Icon, type IconName } from '../../ui/Icon';
 import { SettingsList, type SettingsItem } from '../../ui/SettingsList';
+import { EASE_OUT } from '../../ui/motion';
 import { Sheet } from '../../ui/Sheet';
 import { tallSheetHeight } from '../../ui/sheetHeight';
 import { ModelPicker, PICKER_PROVIDERS } from '../pills/ModelPicker';
@@ -24,7 +25,7 @@ const BACK_MS = 260;
 
 /** O seletor de modelos da conversa nova: o mesmo da conversa aberta, com o padrão e as outras opções no pé. */
 export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, probe, disabled, rows, accounts, othersLoading, othersError, onRetryOthers, onPick, onRefresh, loading, error, effort, fast,
-  engines, onEngine, permission, defaults, problems, extras, extrasNote, extrasOpen, onExtras }: {
+  engines, onEngine, permission, defaults, extras, extrasNote, extrasOpen, onExtras }: {
   open: boolean; onClose: () => void;
   /** No aceite de par a tela já é uma folha, e folha não abre sobre folha: ali o seletor se prende à pílula. */
   anchor?: View | null;
@@ -36,8 +37,8 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
   engines: SettingsItem[]; onEngine: (id: string) => void;
   /** `null`: agente que não abre com um modo escolhido. */
   permission: PermissionChoice | null;
-  /** `problems` é o que falhou ao gravar o padrão; `extrasNote`, o que "Mais opções" guarda de mais procurado. */
-  defaults: ReactNode; problems: ReactNode; extras: ReactNode; extrasNote?: string; extrasOpen: boolean; onExtras: (open: boolean) => void;
+  /** `extrasNote`: o que "Mais opções" guarda de mais procurado. */
+  defaults: ReactNode; extras: ReactNode; extrasNote?: string; extrasOpen: boolean; onExtras: (open: boolean) => void;
 }) {
   const { height } = useWindowDimensions();
   // Aba aberta sem trocar o agente da conversa: favoritos, provedores ou agente que falta na máquina.
@@ -67,7 +68,6 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
       {permission ? <FootTile icon={mode?.icon ?? 'CircleUser'} small={m.criar_permissao()} label={permission.current} spoken={m.criar_permissao()} onPress={() => setChoosingMode(true)} /> : null}
       <FootTile icon="SlidersHorizontal" small={extrasNote ?? (fast.hidden ? undefined : m.native_ctl_speed())} label={m.criar_mais_opcoes()} spoken={m.criar_mais_opcoes()} onPress={() => onExtras(true)} />
     </View>
-    {problems}
     {defaults}
   </>;
   const page = choosingMode && permission ? { title: m.criar_permissao(), onBack: leaveModes, body: <ModeList choice={permission} onPick={(id) => {
@@ -98,7 +98,7 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
 
 function SlideIn({ children }: { children: ReactNode }) {
   const reduced = useReducedMotion();
-  return <Animated.View entering={reduced ? undefined : FadeInRight.duration(260).easing(Easing.bezier(0.23, 1, 0.32, 1)).withInitialValues({ transform: [{ translateX: 28 }] })}><View style={styles.page}>{children}</View></Animated.View>;
+  return <Animated.View entering={reduced ? undefined : FadeInRight.duration(260).easing(EASE_OUT).withInitialValues({ transform: [{ translateX: 28 }] })}><View style={styles.page}>{children}</View></Animated.View>;
 }
 
 function FootTile({ icon, small, label, spoken, onPress }: { icon: IconName; small?: string; label: string; spoken: string; onPress: () => void }) {
