@@ -65,7 +65,18 @@ pub struct RuntimeFeed {
 enum Parked { Absent, State(StateEvent), Hold }
 
 #[derive(Default)]
-struct Sent { generation: Option<u64>, question: Option<String>, state: Option<String>, preview: Option<String>, thinking: Option<String>, tool: Option<String>, output: Option<String>, suggestion: Option<String> }
+struct Sent { generation: Option<u64>, question: Option<String>, state: Option<String>, preview: Option<String>, thinking: Option<String>, tool: Option<String>, output: Option<String>, suggestion: Option<String>,
+    /// Blocos terminados já vistos (prévia, pensamento); sem valor, o primeiro retrato só marca o que é antigo.
+    ended: Option<(u64, u64)> }
+
+/// A prévia, ou vazio quando a resposta gravada já a contém.
+fn uncommitted(hub: &Hub, preview: String) -> String {
+    match hub.committed() {
+        Some(committed) if super::preview::is_committed(&preview, &committed) => String::new(),
+        Some(committed) if { let n = super::preview::norm(&preview); !n.is_empty() && committed.starts_with(&n) } => String::new(),
+        _ => preview,
+    }
+}
 
 /// Problema do ator, como o `runtime_problem` do Python: `<código>: <frase>` com teto de 300.
 fn actor_problem(code: &str, message: &str) -> String {
@@ -296,6 +307,8 @@ impl RuntimeFeed {
             if cause.is_some() { return unproven("state_feed_binding_unavailable", cause, "o estado não prova a vida desta conversa"); }
         }
         let preview_flags = value.as_ref().and_then(|live| live.as_ref()).and_then(|live| live.preview_flags).unwrap_or((true, true, true));
+        // Só a vista comprovada do ator traz blocos terminados: rodada que mostra parada ou erro não publica texto.
+        let mut ended = None;
         let (mut state, texts) = match &value {
             None => return unproven("runtime_absent", None, "o servidor não tem o runtime ligado"),
             // Sessão parada (não aberta no Rust, encerrada, ou abrindo): `idle`, como o Python. Abertura
@@ -337,6 +350,7 @@ impl RuntimeFeed {
                         state.problema_detalhe = Some(actor_problem(code, message));
                     }
                 }
+                ended = Some((live.preview_ended.clone(), live.thinking_ended.clone()));
                 (state, [live.preview.clone(), live.thinking.clone(), live.tool.clone(), live.output.clone()])
             }
         };
@@ -356,11 +370,7 @@ impl RuntimeFeed {
         // mesma lida antes do commit, em qualquer tamanho.
         let preview = if other {
             if !hub.committed_known() || matches!(state.state.as_str(), "idle" | "dead") { String::new() } else { preview }
-        } else { match hub.committed() {
-            Some(committed) if super::preview::is_committed(&preview, &committed) => String::new(),
-            Some(committed) if { let n = super::preview::norm(&preview); !n.is_empty() && committed.starts_with(&n) } => String::new(),
-            _ => preview,
-        }};
+        } else { uncommitted(&hub, preview) };
         // A sugestão só muda por fato novo; vazia desde o início não é mudança.
         let suggestion = self.plugin_reading.as_ref().and_then(|r| r.facts.as_ref().ok()).map(|r| r.suggestion.clone());
         if let Some(text) = suggestion.filter(|t| t != self.sent.suggestion.as_deref().unwrap_or("")) {
@@ -377,9 +387,27 @@ impl RuntimeFeed {
                 move || published.set(owner, &name, sid, Arc::new(state))).await { return hub.generation().is_some(); }
         }
         let (md, full, vivo) = preview_flags;
-        let preview = serde_json::to_string(&PreviewEvent { session: self.name.clone(), text: preview, md, full, vivo }).unwrap_or_default();
+        let session = self.name.clone();
+        let preview_event = |text: String| serde_json::to_string(&PreviewEvent { session: session.clone(), text, md, full, vivo }).unwrap_or_default();
+        let thinking_event = |text: &str| serde_json::json!({"text": text}).to_string();
+        if let Some((preview_ended, thinking_ended)) = ended {
+            let counts = (preview_ended.count, thinking_ended.count);
+            let seen = self.sent.ended.unwrap_or(counts);
+            if counts.0 != seen.0 {
+                let text = uncommitted(&hub, preview_ended.text.to_string());
+                if !text.is_empty() && !self.emit_ended(&hub, &source, runtime_binding.as_ref(), "preview", [preview_event(text), preview_event(String::new())], |s| &mut s.preview).await {
+                    return hub.generation().is_some();
+                }
+            }
+            if counts.1 != seen.1 && !thinking_ended.text.is_empty()
+                && !self.emit_ended(&hub, &source, runtime_binding.as_ref(), "pensamento", [&*thinking_ended.text, ""].map(thinking_event), |s| &mut s.thinking).await {
+                return hub.generation().is_some();
+            }
+            self.sent.ended = Some(counts);
+        }
+        let preview = preview_event(preview);
         let sent = self.emit(&hub, &source, runtime_binding.as_ref(), "preview", preview, |s| &mut s.preview).await
-            && self.emit(&hub, &source, runtime_binding.as_ref(), "pensamento", serde_json::json!({"text": thinking}).to_string(), |s| &mut s.thinking).await
+            && self.emit(&hub, &source, runtime_binding.as_ref(), "pensamento", thinking_event(&thinking), |s| &mut s.thinking).await
             && self.emit(&hub, &source, runtime_binding.as_ref(), "ferramenta", serde_json::json!({"text": tool}).to_string(), |s| &mut s.tool).await
             // Só quem já teve comando rodando recebe `saida`; o `{}` limpa o último rabo.
             && (output.is_empty() && self.sent.output.is_none()
@@ -391,6 +419,16 @@ impl RuntimeFeed {
     async fn emit(&mut self, hub: &Hub, source: &(u64, crate::side::Binding), binding: Option<&crate::interactions::InteractionBinding>,
         event: &str, data: String, slot: impl Fn(&mut Sent) -> &mut Option<String>) -> bool {
         self.emit_with(hub, source, binding, event, data, slot, || {}).await
+    }
+
+    /// Bloco que acabou entre duas rodadas: sai inteiro e depois vazio. Só o vazio deixaria o cliente parado no
+    /// último pedaço até a resposta gravada chegar, o que o Claude só faz ao terminar a mensagem toda.
+    async fn emit_ended(&mut self, hub: &Hub, source: &(u64, crate::side::Binding), binding: Option<&crate::interactions::InteractionBinding>,
+        event: &str, whole_then_empty: [String; 2], slot: impl Fn(&mut Sent) -> &mut Option<String>) -> bool {
+        for data in whole_then_empty {
+            if !self.emit(hub, source, binding, event, data, &slot).await { return false; }
+        }
+        true
     }
 
     async fn emit_with(&mut self, hub: &Hub, source: &(u64, crate::side::Binding), binding: Option<&crate::interactions::InteractionBinding>,
@@ -789,6 +827,30 @@ mod tests {
         assert_eq!(previews[0].2["vivo"], true);
         assert!(previews[0].0 - start >= Duration::from_millis(30), "rajada coalesce dentro da janela");
         assert!(of(&got, "state").is_empty(), "o estado não mudou");
+    }
+
+    /// O texto completo e o vazio do fim chegam juntos, antes de o feed ler: o cliente recebe o completo mesmo assim.
+    #[tokio::test(start_paused = true)]
+    async fn block_that_ends_between_rounds_is_published_whole_before_the_empty_end() {
+        use crate::runtime::protocol::EndedBlock;
+        let f = fixture();
+        let mut rx = f.lease.hub.tx.subscribe();
+        let old = EndedBlock { count: 3, text: "bloco antigo".into() };
+        let (tx, live_rx) = channel(Some(LiveState { preview_ended: old.clone(), ..live("working") }));
+        let _feed = spawn(&f, Some(live_rx));
+        let first = collect(&mut rx, Duration::from_millis(80)).await;
+        assert!(of(&first, "preview").iter().all(|e| e.2["text"] == ""), "bloco de antes do feed não volta: {first:?}");
+        tx.send_replace(Some(Arc::new(LiveState { preview: "Sim, est".into(), thinking: "Pen".into(), preview_ended: old, ..live("working") })));
+        collect(&mut rx, Duration::from_millis(5)).await;
+        tx.send_replace(Some(Arc::new(LiveState { preview_ended: EndedBlock { count: 4, text: "Sim, está pronto.".into() },
+            thinking_ended: EndedBlock { count: 1, text: "Pensei nisso.".into() }, ..live("working") })));
+        let got = collect(&mut rx, Duration::from_millis(120)).await;
+        let texts = |event: &str| of(&got, event).iter().map(|e| e.2["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(texts("preview"), ["Sim, está pronto.", ""]);
+        assert_eq!(texts("pensamento"), ["Pensei nisso.", ""]);
+        tx.send_modify(|live| Arc::make_mut(live.as_mut().unwrap()).tool = "{}".into());
+        let later = collect(&mut rx, Duration::from_millis(120)).await;
+        assert!(of(&later, "preview").is_empty() && of(&later, "pensamento").is_empty(), "o mesmo fim não sai duas vezes: {later:?}");
     }
 
     #[tokio::test(start_paused = true)]

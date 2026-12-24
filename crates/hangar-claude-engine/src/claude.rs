@@ -1,4 +1,4 @@
-use crate::live_buffer::{LiveBuffer, live_tool_text};
+use crate::live_buffer::{LiveBuffer, ended_payload, live_tool_text};
 use crate::protocol::*;
 use crate::{model::{ModsCall,ModsError,SurfaceEffect,missing},surface::Surface};
 use hangar_interactions::{ExpectedInteraction,InteractionBinding,InteractionError,InteractionKind,InteractionStore,native_target};
@@ -569,6 +569,10 @@ impl ClaudeEngine {
     fn publish(&self,channel:&str,text:String,effects:&mut Vec<Effect>) {
         effects.push(Effect::Publish { channel:channel.into(),data:json!({"session":self.state.session,
             "text":text,"md":true,"full":true,"vivo":true}) });
+    }
+
+    fn publish_end(&self,channel:&str,ended:String,effects:&mut Vec<Effect>) {
+        effects.push(Effect::Publish { channel:channel.into(),data:ended_payload(&self.state.session,ended) });
     }
 
     fn clear_streams(&mut self,effects:&mut Vec<Effect>) {
@@ -1382,8 +1386,8 @@ impl ClaudeEngine {
                     if let Some(blocks) = event["message"]["content"].as_array() {
                         for block in blocks {
                             match block["type"].as_str() {
-                                Some("text") => { if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); } }
-                                Some("thinking") => { if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); } }
+                                Some("text") => { if let Some(text) = self.preview.finish() { self.publish_end("preview",text,effects); } }
+                                Some("thinking") => { if let Some(text) = self.thinking.finish() { self.publish_end("thinking",text,effects); } }
                                 Some("tool_use") => {
                                     self.set_tool(block["name"].as_str().unwrap_or("tool"),&block["input"]);
                                     self.clear_tool(effects);
