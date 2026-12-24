@@ -26,7 +26,17 @@ describe('provedores do OpenCode', () => {
   it('número digitado vai como número, e o que não é número não vai', () => {
     const fields = [field('porta', { type: 'integer' })];
     expect(openCodeAnswer(fields, { porta: '8080' })).toEqual({ answer: { porta: 8080 } });
-    expect(openCodeAnswer(fields, { porta: 'abc' })).toEqual({ missing: fields[0] });
+    for (const bad of ['abc', '80.5']) expect(openCodeAnswer(fields, { porta: bad })).toEqual({ missing: fields[0] });
     expect(openCodeAnswer(fields, {})).toEqual({ answer: {} });
+  });
+
+  it('condição sobre número compara o número, não o texto digitado', () => {
+    const fields = [field('nivel', { type: 'number' }), field('extra', { when: [{ key: 'nivel', op: 'eq', value: 3 }] })];
+    expect(openCodeFields(fields, { nivel: '3' }).map((one) => one.key)).toEqual(['nivel', 'extra']);
+    expect(openCodeFields(fields, { nivel: '4' }).map((one) => one.key)).toEqual(['nivel']);
+  });
+
+  it('sim ou não obrigatório sem padrão vale "não" sem ninguém tocar nele', () => {
+    expect(openCodeAnswer([field('ativo', { type: 'boolean', required: true })], {})).toEqual({ answer: { ativo: false } });
   });
 });

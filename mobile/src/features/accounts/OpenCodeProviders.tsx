@@ -56,6 +56,7 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [readError, setReadError] = useState('');
   const live = useRef<{ provider: string; login: LiveLogin } | null>(null);
   // Muda a cada login começado, abandonado ou terminado: a resposta de um anterior não vale mais.
   const turn = useRef(0);
@@ -69,7 +70,7 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
   };
   const done = () => { turn.current++; live.current = null; haptic.success(); onChanged(); onClose(); };
 
-  const go = (next: Step) => { setError(''); setCode(''); setStep(next); };
+  const go = (next: Step) => { setError(''); setReadError(''); setCode(''); setStep(next); };
 
   /** Um pedido por vez; a resposta que chega depois de a pessoa sair do passo não mexe na tela. */
   const run = async (work: (mine: () => boolean) => Promise<void>, failed?: () => void) => {
@@ -89,7 +90,7 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
   const begin = (provider: OpenCodeProvider, method: OpenCodeMethod, answer: Record<string, string | number | boolean>) => {
     abandon();
     return run(async (mine) => {
-      const login = await startOpenCodeLogin(server, provider.id, { method: method.id ?? '', answer, renew: target.connection?.id ?? undefined });
+      const login = await startOpenCodeLogin(server, provider.id, { method: method.id ?? '', answer });
       if (!mine()) { if (!login.done) cancel(provider.id, login); return; }
       if (login.done) { done(); return; }
       live.current = { provider: provider.id, login };
@@ -100,8 +101,10 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
 
   const pick = (provider: OpenCodeProvider, method: OpenCodeMethod) => {
     setKey(''); setTyped({});
-    if (method.type === 'key' || method.fields.length) go({ at: 'form', provider, method });
-    else void begin(provider, method, {});
+    if (method.type === 'key' || method.fields.length) { go({ at: 'form', provider, method }); return; }
+    // É aqui que a recusa do login aparece, com o botão para tentar de novo.
+    go({ at: 'methods', provider });
+    void begin(provider, method, {});
   };
   const open = (provider: OpenCodeProvider) => {
     if (provider.methods.length === 1) pick(provider, provider.methods[0]);
@@ -137,21 +140,22 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
       try {
-        const now = await getOpenCodeLogin(server, step.provider.id, step.login.kind, step.login.attempt, target.connection?.id ?? undefined);
+        const now = await getOpenCodeLogin(server, step.provider.id, step.login.kind, step.login.attempt);
         if (mine !== turn.current) return;
         if (now.status === 'complete') { done(); return; }
         if (now.status !== 'pending') {
           turn.current++; live.current = null;
-          haptic.error();
+          setBusy(false); haptic.error();
           go(step.method.fields.length ? { at: 'form', provider: step.provider, method: step.method } : { at: 'methods', provider: step.provider });
           setError(now.status === 'expired' ? m.opencode_providers_login_expired() : [m.opencode_providers_login_failed(), now.message].filter(Boolean).join('\n'));
           return;
         }
+        setReadError('');
         timer = setTimeout(() => void read(), POLL_MS);
       } catch (e) {
         if (mine !== turn.current) return;
         // O login pode estar terminando no navegador: a leitura insiste, com o motivo à vista.
-        setError(fail(e));
+        setReadError(fail(e));
         timer = setTimeout(() => void read(), POLL_MS * 3);
       }
     };
@@ -167,7 +171,8 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
     if (method.type !== 'key') { await begin(provider, method, result.answer); return; }
     if (!key.trim()) { setError(m.opencode_providers_field_missing({ field: m.opencode_providers_key_label() })); haptic.error(); return; }
     await run(async (mine) => {
-      await connectOpenCodeKey(server, provider.id, { key: key.trim(), answer: result.answer, replace: target.connection?.id ?? undefined });
+      await connectOpenCodeKey(server, provider.id, { key: key.trim(), answer: result.answer,
+        replace: provider.id === target.provider ? target.connection?.id ?? undefined : undefined });
       if (mine()) done(); else onChanged();
       // A chave pode ter entrado mesmo com a resposta de erro (a antiga que ficou): a lista diz o que vale.
     }, onChanged);
@@ -218,7 +223,7 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
       {step.at === 'login' ? <LoginStep login={step.login} code={code} onCode={setCode} busy={busy} onSend={() => void sendCode(step.provider, step.login)}
         onOpen={(url) => void Linking.openURL(url).catch((e: unknown) => setError(fail(e)))} /> : null}
 
-      <Notice text={error} error />
+      <Notice text={error || readError} error />
       {!data && error ? <View style={styles.actions}><Pill label={m.lista_tentar_novamente()} onPress={() => void load()} /></View> : null}
       {step.at !== 'list' ? <View style={styles.actions}>
         <Pill label={step.at === 'login' ? m.comum_cancelar() : m.comum_voltar()} onPress={back} disabled={busy && step.at === 'form' && step.method.type === 'key'} />

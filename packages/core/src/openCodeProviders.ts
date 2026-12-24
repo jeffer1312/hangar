@@ -70,28 +70,27 @@ export interface OpenCodeLoginStatus { status: 'pending' | 'complete' | 'failed'
 const WAIT = 60_000;
 const enc = encodeURIComponent;
 const send = <T>(server: Server, path: string, method: string, body?: unknown) =>
-  apiFetchForServer<T>(server, `/api/opencode/${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, WAIT);
+  apiFetchForServer<T>(server, path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, WAIT);
 
 /** `start` falso traz só os conectados e não sobe o serviço parado. */
 export function getOpenCodeProviders(server: Server, start: boolean): Promise<OpenCodeProviders> {
-  return send(server, `providers${start ? '' : '?start=0'}`, 'GET');
+  return send(server, `/api/opencode/providers${start ? '' : '?start=0'}`, 'GET');
 }
 
 export function connectOpenCodeKey(server: Server, provider: string,
   body: { key: string; answer?: Record<string, OpenCodeFieldValue>; replace?: string }): Promise<{ ok: true }> {
-  return send(server, `providers/${enc(provider)}/key`, 'POST', body);
+  return send(server, `/api/opencode/providers/${enc(provider)}/key`, 'POST', body);
 }
 
 export function startOpenCodeLogin(server: Server, provider: string,
-  body: { method: string; answer?: Record<string, OpenCodeFieldValue>; renew?: string }): Promise<OpenCodeLogin> {
-  return send(server, `providers/${enc(provider)}/login`, 'POST', body);
+  body: { method: string; answer?: Record<string, OpenCodeFieldValue> }): Promise<OpenCodeLogin> {
+  return send(server, `/api/opencode/providers/${enc(provider)}/login`, 'POST', body);
 }
 
-const attemptPath = (provider: string, kind: string, attempt: string) => `providers/${enc(provider)}/login/${enc(kind)}/${enc(attempt)}`;
+const attemptPath = (provider: string, kind: string, attempt: string) => `/api/opencode/providers/${enc(provider)}/login/${enc(kind)}/${enc(attempt)}`;
 
-/** `renew`: a credencial que pediu novo login; terminado, o servidor tira a antiga se ela sobrou. */
-export function getOpenCodeLogin(server: Server, provider: string, kind: string, attempt: string, renew?: string): Promise<OpenCodeLoginStatus> {
-  return send(server, `${attemptPath(provider, kind, attempt)}${renew ? `?renew=${enc(renew)}` : ''}`, 'GET');
+export function getOpenCodeLogin(server: Server, provider: string, kind: string, attempt: string): Promise<OpenCodeLoginStatus> {
+  return send(server, attemptPath(provider, kind, attempt), 'GET');
 }
 
 export function finishOpenCodeLogin(server: Server, provider: string, kind: string, attempt: string, code: string): Promise<{ ok: true }> {
@@ -103,7 +102,7 @@ export function cancelOpenCodeLogin(server: Server, provider: string, kind: stri
 }
 
 export function disconnectOpenCode(server: Server, credential: string): Promise<{ ok: true }> {
-  return send(server, `credentials/${enc(credential)}`, 'DELETE');
+  return send(server, `/api/opencode/credentials/${enc(credential)}`, 'DELETE');
 }
 
 /** Conectados, populares e o resto, já com a busca; o provedor conectado que aceita outra conta aparece só em cima. */
@@ -117,8 +116,17 @@ export function groupOpenCodeProviders(list: readonly OpenCodeProvider[], term: 
 
 export type OpenCodeAnswers = Record<string, OpenCodeFieldValue | undefined>;
 
-/** O valor que vale para o campo: o digitado, senão o padrão do provedor. */
-const valueOf = (field: OpenCodeField, typed: OpenCodeAnswers) => typed[field.key] ?? field.default;
+const numeric = (field: OpenCodeField) => field.type === 'number' || field.type === 'integer';
+
+/** O valor que vale para o campo, no tipo dele: o digitado, senão o padrão. Número que não se lê segue como texto. */
+function valueOf(field: OpenCodeField, typed: OpenCodeAnswers): OpenCodeFieldValue | undefined {
+  // O interruptor desligado já é uma resposta.
+  const raw = typed[field.key] ?? field.default ?? (field.type === 'boolean' && field.required ? false : undefined);
+  if (typeof raw !== 'string') return raw;
+  const text = raw.trim();
+  const number = numeric(field) && text ? Number(text) : NaN;
+  return (field.type === 'integer' ? Number.isInteger(number) : Number.isFinite(number)) ? number : text;
+}
 
 /** Os campos que se aplicam ao que já foi respondido. */
 export function openCodeFields(fields: readonly OpenCodeField[], typed: OpenCodeAnswers): OpenCodeField[] {
@@ -131,14 +139,12 @@ export function openCodeAnswer(fields: readonly OpenCodeField[], typed: OpenCode
   const answer: Record<string, OpenCodeFieldValue> = {};
   for (const field of openCodeFields(fields, typed)) {
     if (field.type === 'external') continue;
-    const raw = valueOf(field, typed);
-    const text = typeof raw === 'string' ? raw.trim() : raw;
-    const numeric = field.type === 'number' || field.type === 'integer';
-    const value = numeric && typeof text === 'string' && text ? Number(text) : text;
-    if (value === undefined || value === '' || (typeof value === 'number' && !Number.isFinite(value))) {
-      if (field.required || (value !== undefined && value !== '')) return { missing: field };
+    const value = valueOf(field, typed);
+    if (value === undefined || value === '') {
+      if (field.required) return { missing: field };
       continue;
     }
+    if (numeric(field) && typeof value === 'string') return { missing: field };
     answer[field.key] = value;
   }
   return { answer };

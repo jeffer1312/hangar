@@ -82,7 +82,7 @@ it('login abre o navegador, aceita o endereço colado e fecha quando o OpenCode 
   const view = await show();
   await press(view, m.opencode_providers_connect_title({ name: 'OPENAI' }));
   await press(view, m.opencode_providers_sign_in());
-  expect(calls.start).toHaveBeenCalledWith(server, 'openai', { method: 'chatgpt', answer: {}, renew: undefined });
+  expect(calls.start).toHaveBeenCalledWith(server, 'openai', { method: 'chatgpt', answer: {} });
   expect(calls.open).toHaveBeenCalledWith(attempt.url);
   await type(view, m.opencode_providers_paste(), 'https://localhost/fim');
   await press(view, m.opencode_providers_send_address());
@@ -105,6 +105,51 @@ it('login que falhou mostra o motivo e para de perguntar', async () => {
   const asked = calls.read.mock.calls.length;
   await tick(5000);
   expect(calls.read).toHaveBeenCalledTimes(asked);
+});
+
+it('login recusado mostra o motivo e o botão para tentar de novo, sem a lista inteira', async () => {
+  calls.list.mockResolvedValue({ installed: true, providers: [provider('xai', [oauth]), provider('groq', [key])] });
+  calls.start.mockRejectedValueOnce(new Error('fora do ar'));
+  const view = await show();
+  await press(view, m.opencode_providers_connect_title({ name: 'XAI' }));
+  expect(view.querySelector('[role="alert"]')?.textContent).toContain('fora do ar');
+  expect(view.textContent).not.toContain('GROQ');
+  await press(view, m.opencode_providers_sign_in());
+  expect(calls.start).toHaveBeenCalledTimes(2);
+});
+
+it('login que falha com o código a caminho devolve os botões', async () => {
+  calls.finish.mockReturnValue(new Promise(() => {}));
+  const view = await show();
+  await press(view, m.opencode_providers_connect_title({ name: 'OPENAI' }));
+  await press(view, m.opencode_providers_sign_in());
+  await type(view, m.opencode_providers_paste(), 'errado');
+  await press(view, m.opencode_providers_send_address());
+  calls.read.mockResolvedValue({ status: 'failed', message: null });
+  await tick(1000);
+  await press(view, m.opencode_providers_sign_in());
+  expect(calls.start).toHaveBeenCalledTimes(2);
+});
+
+it('leitura que falhou uma vez não deixa o erro na tela depois da seguinte', async () => {
+  const view = await show();
+  await press(view, m.opencode_providers_connect_title({ name: 'OPENAI' }));
+  await press(view, m.opencode_providers_sign_in());
+  calls.read.mockRejectedValueOnce(new Error('sem rede'));
+  await tick(1000);
+  expect(view.querySelector('[role="alert"]')?.textContent).toContain('sem rede');
+  await tick(3000);
+  expect(view.textContent).not.toContain('sem rede');
+});
+
+it('chave de outro provedor não substitui a da linha que abriu a folha', async () => {
+  const connection = { id: 'crd_1', type: 'oauth' as const, label: 'k', problem: 'entre de novo' };
+  calls.list.mockResolvedValue({ installed: true, providers: [provider('groq', [key])] });
+  const view = await show({ provider: 'openai', connection });
+  await press(view, m.opencode_providers_connect_title({ name: 'GROQ' }));
+  await type(view, m.opencode_providers_key_label(), 'nova');
+  await press(view, m.opencode_providers_connect());
+  expect(calls.key).toHaveBeenCalledWith(server, 'groq', { key: 'nova', answer: {}, replace: undefined });
 });
 
 it('fechar a folha com o login aberto cancela a tentativa no servidor', async () => {

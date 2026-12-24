@@ -1705,15 +1705,18 @@ banco dele.
 
 ## Provedores do OpenCode em Contas (24/12/2026)
 
-Lido na documentação da API e nos tipos do `@opencode/client` 2.6.7, sem prova contra um OpenCode rodando.
+Lido no código do OpenCode 2.6.7 (`core/integration`, `core/credential` e a tela de integrações dele), sem prova contra um
+OpenCode rodando.
 
 - **A lista é a dele.** `GET /api/integration` traz cada provedor com as formas de entrar (`key`, `oauth`, `external`,
   `command`, `env`) e as conexões. Uma lista fixa no Hangar envelheceria a cada provedor novo. A API não diz quais são os
-  populares: a ordem deles é fixa no servidor (`POPULAR`).
+  populares: a ordem é a da tela dele, fixa no servidor (`POPULAR`).
 - **Campos extras.** Uma forma de entrar pode pedir um formulário. Os apps desenham texto, número, sim ou não, opção e
   link; a que exige seleção múltipla sai da lista em vez de falhar no envio.
-- **Trocar a chave** grava a nova e só depois tira a antiga. Login refeito pode entrar ao lado do vencido: o servidor tira o
-  antigo se ele continuar pedindo login.
+- **Servidor MCP também é integração** (`metadata.source: "mcp"`): fica fora, como na tela dele. O OpenCode Go só aparece
+  para quem já tem chave própria dele, porque se liga pelo OpenCode.
+- **Trocar a chave** grava a nova, que ganha outro id, e só depois tira a antiga, se ela for mesmo deste provedor. Login
+  refeito não precisa disso: desde o 2.6.7 o OpenCode tira sozinho a conta vencida; antes, ela fica na lista e se desconecta.
 - **O serviço ocupa cerca de 417 MB**, por isso a tela de Contas não o sobe; abrir a lista para conectar, sim.
 - **Os textos do sync de chave diziam "Kimi"**, que não recebe chave desde
   [Kimi só com os provedores dele](#kimi-só-com-os-provedores-dele-24112026); agora dizem Pi e Codex.

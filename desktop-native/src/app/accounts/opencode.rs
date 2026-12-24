@@ -1,4 +1,4 @@
-//! Provedores do OpenCode (`/api/opencode`): a chave e o login ficam no serviço dele, no servidor; o Hangar só os mostra e
+//! Provedores do OpenCode (`/api/opencode/providers`): a chave e o login ficam no serviço dele, no servidor; o Hangar só os mostra e
 //! repassa. Aqui moram as linhas da lista de contas e o diálogo que lista os provedores, recebe a chave e acompanha o login
 //! aberto no navegador deste aparelho.
 use super::*;
@@ -274,7 +274,7 @@ impl Hangar {
         let dialog = cx.new(|cx| {
             let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("opencode_providers_search", &[])));
             let searched = cx.subscribe_in(&search, window, |_: &mut OpenCodeDialog, _, event: &InputEvent, _, cx| if matches!(event, InputEvent::Change) { cx.notify(); });
-            let mut dialog = OpenCodeDialog { hangar, api, runtime, connection, id: None, renew: None, change_key: false, list: None, search,
+            let mut dialog = OpenCodeDialog { hangar, api, runtime, connection, id: None, from_row: None, change_key: false, list: None, search,
                 step: Step::List, busy: false, error: None, task: None, _searched: searched };
             dialog.start(target, window, cx);
             dialog
@@ -358,8 +358,8 @@ struct OpenCodeDialog {
     /// A conexão do app quando o diálogo abriu.
     connection: u64,
     id: Option<DialogId>,
-    /// Credencial da linha que abriu o diálogo: a chave nova a substitui, o login novo a renova.
-    renew: Option<String>,
+    /// Credencial da linha que abriu o diálogo: a chave nova a substitui.
+    from_row: Option<String>,
     change_key: bool,
     list: Option<Listing>,
     search: Entity<InputState>,
@@ -443,7 +443,7 @@ impl OpenCodeDialog {
 
     fn start(&mut self, target: Option<Target>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Target { provider, credential, change_key }) = target else { return self.load(window, cx) };
-        (self.renew, self.change_key) = (Some(credential), change_key);
+        (self.from_row, self.change_key) = (Some(credential), change_key);
         match provider.methods.iter().find(|method| change_key && method.kind == "key").cloned() {
             Some(method) => self.pick(provider, method, window, cx),
             None => self.open(provider, window, cx),
@@ -533,7 +533,7 @@ impl OpenCodeDialog {
         }
         let mut body = json!({"key": key});
         if !answer.is_empty() { body["answer"] = Value::Object(answer); }
-        if let Some(old) = &self.renew { body["replace"] = json!(old); }
+        if let Some(old) = &self.from_row { body["replace"] = json!(old); }
         let api = self.api.clone();
         self.ask(async move { api.server_send(reqwest::Method::POST, &["opencode", "providers", &provider.id, "key"], Some(body), WAIT).await }, window, cx,
             move |this, result, window, cx| {
@@ -556,7 +556,6 @@ impl OpenCodeDialog {
     fn sign_in(&mut self, provider: Provider, method: Method, answer: Map<String, Value>, window: &mut Window, cx: &mut Context<Self>) {
         let mut body = json!({"method": method.id});
         if !answer.is_empty() { body["answer"] = Value::Object(answer); }
-        if let Some(old) = &self.renew { body["renew"] = json!(old); }
         let title = method.label.clone().unwrap_or_else(|| connect_title(&provider));
         let (api, runtime) = (self.api.clone(), self.runtime.clone());
         self.ask(async move {
@@ -597,14 +596,11 @@ impl OpenCodeDialog {
     /// Lê o andamento a cada segundo. Leitura que falha não encerra o login, que pode estar terminando no navegador.
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Step::Login(login) = &self.step else { return };
-        let (api, runtime, place, renew) = (self.api.clone(), self.runtime.clone(), login.attempt.place.clone(), self.renew.clone());
+        let (api, runtime, place) = (self.api.clone(), self.runtime.clone(), login.attempt.place.clone());
         self.task = Some(cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let (api, place, renew) = (api.clone(), place.clone(), renew.clone());
-            let read = runtime.spawn(async move {
-                let query: Vec<(&str, &str)> = renew.iter().map(|old| ("renew", old.as_str())).collect();
-                api.server_read(&place.path(), &query, WAIT).await
-            }).await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let (api, place) = (api.clone(), place.clone());
+            let read = runtime.spawn(async move { api.server_read(&place.path(), &[], WAIT).await }).await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             if !this.update_in(cx, |this, window, cx| this.progress(read, window, cx)).unwrap_or(false) { break; }
         }));
     }
@@ -675,13 +671,13 @@ impl OpenCodeDialog {
         let previous = match &self.step {
             Step::Login(_) => return self.leave_login(cx),
             Step::Form(form) if form.provider.methods.len() > 1 && !self.change_key => Some(Step::Methods(form.provider.clone())),
-            Step::Methods(_) | Step::Form(_) if self.renew.is_none() => Some(Step::List),
+            Step::Methods(_) | Step::Form(_) if self.from_row.is_none() => Some(Step::List),
             _ => None,
         };
         if let Some(step) = previous { return self.go(step, cx); }
         self.close(window, cx);
         // Aberto por uma linha da lista de contas, é para ela que se volta.
-        if self.renew.is_none() { let _ = self.hangar.update(cx, |hangar, cx| hangar.open_add_account(window, cx)); }
+        if self.from_row.is_none() { let _ = self.hangar.update(cx, |hangar, cx| hangar.open_add_account(window, cx)); }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {

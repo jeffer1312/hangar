@@ -23,8 +23,10 @@ type Reply = Result<Response, Response>;
 
 const PREFIX: &str = "/api/opencode/";
 const BODY_LIMIT: usize = 32 * 1024;
-/// Os que vêm antes dos outros, nesta ordem: a API do OpenCode não diz quais são.
-const POPULAR: [&str; 7] = ["opencode", "openai", "github-copilot", "anthropic", "google", "openrouter", "vercel"];
+/// Os que vêm antes dos outros, na ordem da tela do próprio OpenCode: a API não diz quais são.
+const POPULAR: [&str; 8] = ["opencode", "opencode-go", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
+/// Menor que isto não é segredo, e trocá-lo por "…" estragaria a frase.
+const SECRET_MIN: usize = 4;
 
 pub(crate) fn matches(method: &Method, path: &str) -> bool {
     let Some(rest) = path.strip_prefix(PREFIX) else { return false };
@@ -72,7 +74,7 @@ fn unavailable(failure: Failure) -> Response {
 /// O motivo é texto do OpenCode e vai à tela; o que a pessoa digitou não volta nele nem vai ao registro.
 fn failed(error: CallError, typed: &[&str]) -> Response {
     tracing::warn!(cause = error.cause(), "provedores do OpenCode: pedido recusado");
-    let message = typed.iter().filter(|text| !text.is_empty()).fold(error.to_string(), |shown, text| shown.replace(text, "…"));
+    let message = typed.iter().filter(|text| text.len() >= SECRET_MIN).fold(error.to_string(), |shown, text| shown.replace(text, "…"));
     match error.status() {
         Some(400..=499) => refuse(StatusCode::UNPROCESSABLE_ENTITY, "opencode_provider_refused", &message),
         _ => refuse(StatusCode::BAD_GATEWAY, "opencode_service_failed", &message),
@@ -124,10 +126,14 @@ fn fields(form: &Value) -> Option<Vec<Value>> {
 
 fn public(found: &Value) -> Option<Value> {
     let id = found["id"].as_str()?;
-    let methods: Vec<Value> = found["methods"].as_array().into_iter().flatten()
+    let own_key = found["connections"].as_array().into_iter().flatten().any(|one| one["type"] == "credential");
+    // Servidor MCP também é integração lá. O Go se liga pelo OpenCode: só aparece para quem já tem chave própria dele.
+    if found["metadata"]["source"] == "mcp" || (id == "opencode-go" && !own_key) { return None; }
+    let mut methods: Vec<Value> = found["methods"].as_array().into_iter().flatten()
         .filter(|method| matches!(method["type"].as_str(), Some("key" | "oauth" | "external" | "command")))
         .filter_map(|method| Some(json!({"type": method["type"], "id": method["id"], "label": method["label"], "fields": fields(&method["form"])?})))
         .collect();
+    methods.sort_by_key(|method| method["type"] == "key");
     let connections: Vec<Value> = found["connections"].as_array().into_iter().flatten().map(|one| {
         let env = one["type"] == "env";
         json!({
@@ -196,24 +202,34 @@ struct KeyBody {
     replace: Option<String>,
 }
 
-fn with_answer(mut sent: Value, answer: Map<String, Value>) -> Value {
-    if !answer.is_empty() { sent["answer"] = Value::Object(answer); }
+fn with_answer(mut sent: Value, answer: &Map<String, Value>) -> Value {
+    if !answer.is_empty() { sent["answer"] = Value::Object(answer.clone()); }
     sent
 }
+
+/// O que a pessoa digitou: um campo extra também pode ser segredo.
+fn typed<'a>(answer: &'a Map<String, Value>, key: &'a str) -> Vec<&'a str> { answer.values().filter_map(Value::as_str).chain([key]).collect() }
 
 async fn connect_key(State(st): State<Arc<AppState>>, Path(id): Path<String>, req: Request) -> Reply {
     let asked: KeyBody = body(req).await?;
     let key = asked.key.trim();
     if key.is_empty() { return Err(invalid()); }
     let client = started(&st).await?;
-    client.call("POST", &integration(&st, &id, "/connect/key"), Some(&with_answer(json!({"key": key}), asked.answer))).await
-        .map_err(|error| failed(error, &[key]))?;
+    client.call("POST", &integration(&st, &id, "/connect/key"), Some(&with_answer(json!({"key": key}), &asked.answer))).await
+        .map_err(|error| failed(error, &typed(&asked.answer, key)))?;
     // A antiga só sai depois de a nova entrar.
-    if let Some(old) = asked.replace.filter(|old| !old.is_empty()) && let Err(error) = drop_credential(&client, &old).await {
+    if let Some(old) = asked.replace.filter(|old| !old.is_empty()) && let Err(error) = drop_replaced(&st, &client, &id, &old).await {
         tracing::warn!(cause = error.cause(), "chave antiga do OpenCode não saiu");
         return Err(refuse(StatusCode::BAD_GATEWAY, "opencode_old_key_kept", "a chave nova entrou, mas a antiga continua no OpenCode"));
     }
     done()
+}
+
+/// O id vem do app: só sai a credencial que é mesmo deste provedor.
+async fn drop_replaced(st: &AppState, client: &Client, id: &str, old: &str) -> Result<(), CallError> {
+    let found = client.call("GET", &integration(st, id, ""), None).await?;
+    if found["data"]["connections"].as_array().into_iter().flatten().any(|one| one["id"] == old) { drop_credential(client, old).await?; }
+    Ok(())
 }
 
 async fn drop_credential(client: &Client, id: &str) -> Result<Value, CallError> { client.call("DELETE", &format!("/api/credential/{}", segment(id)), None).await }
@@ -225,21 +241,6 @@ struct LoginBody {
     method: String,
     #[serde(default)]
     answer: Map<String, Value>,
-    /// Credencial que pediu novo login.
-    renew: Option<String>,
-}
-
-/// O login novo pode entrar no lugar do antigo ou ao lado dele: ao lado, o que não vale mais sai. Falhando, ele segue na
-/// lista com o próprio aviso.
-async fn drop_stale(st: &AppState, client: &Client, id: &str, renew: Option<&str>) {
-    let Some(old) = renew.filter(|old| !old.is_empty()) else { return };
-    let gone = async {
-        let found = client.call("GET", &integration(st, id, ""), None).await?;
-        let stale = found["data"]["connections"].as_array().into_iter().flatten().any(|one| one["id"] == old && one["status"]["status"] == "needs_auth");
-        if stale { drop_credential(client, old).await?; }
-        Ok::<_, CallError>(())
-    };
-    if let Err(error) = gone.await { tracing::warn!(cause = error.cause(), "login antigo do OpenCode não saiu"); }
 }
 
 /// O endereço que o app abre no navegador da pessoa.
@@ -254,12 +255,12 @@ async fn start_login(State(st): State<Arc<AppState>>, Path(id): Path<String>, re
     if !matches!(kind.as_str(), "oauth" | "external" | "command") {
         return Err(refuse(StatusCode::UNPROCESSABLE_ENTITY, "opencode_provider_refused", "o OpenCode não oferece mais essa forma de entrar"));
     }
-    let sent = with_answer(json!({"methodID": asked.method}), if kind == "command" { Map::new() } else { asked.answer });
-    let started = client.call("POST", &integration(&st, &id, &format!("/connect/{kind}")), Some(&sent)).await.map_err(|error| failed(error, &[]))?;
-    if kind == "external" {
-        drop_stale(&st, &client, &id, asked.renew.as_deref()).await;
-        return Ok(json_response(StatusCode::OK, json!({"done": true})));
-    }
+    // O comando não aceita formulário.
+    let none = Map::new();
+    let sent = with_answer(json!({"methodID": asked.method}), if kind == "command" { &none } else { &asked.answer });
+    let started = client.call("POST", &integration(&st, &id, &format!("/connect/{kind}")), Some(&sent)).await
+        .map_err(|error| failed(error, &typed(&asked.answer, "")))?;
+    if kind == "external" { return Ok(json_response(StatusCode::OK, json!({"done": true}))); }
     let attempt = &started["data"];
     let url = attempt["url"].as_str();
     if attempt["attemptID"].as_str().is_none() || url.is_some_and(|url| !web_url(url)) || (kind == "oauth" && url.is_none()) {
@@ -273,10 +274,7 @@ fn attempt_path(st: &AppState, id: &str, kind: &str, attempt: &str, tail: &str) 
     matches!(kind, "oauth" | "command").then(|| integration(st, id, &format!("/connect/{kind}/{}{tail}", segment(attempt))))
 }
 
-#[derive(Deserialize)]
-struct StatusQuery { renew: Option<String> }
-
-async fn login_status(State(st): State<Arc<AppState>>, Path((id, kind, attempt)): Path<(String, String, String)>, Query(asked): Query<StatusQuery>) -> Reply {
+async fn login_status(State(st): State<Arc<AppState>>, Path((id, kind, attempt)): Path<(String, String, String)>) -> Reply {
     let path = attempt_path(&st, &id, &kind, &attempt, "").ok_or_else(invalid)?;
     let answer = |status: &Value, message: &Value| Ok(json_response(StatusCode::OK, json!({"status": status, "message": message})));
     let expired = || answer(&json!("expired"), &Value::Null);
@@ -287,7 +285,6 @@ async fn login_status(State(st): State<Arc<AppState>>, Path((id, kind, attempt))
         Err(error) if error.status() == Some(404) => return expired(),
         Err(error) => return Err(failed(error, &[])),
     };
-    if found["data"]["status"] == "complete" { drop_stale(&st, &client, &id, asked.renew.as_deref()).await; }
     answer(&found["data"]["status"], &found["data"]["message"])
 }
 
@@ -331,6 +328,8 @@ mod tests {
                 "connections": [{"type": "credential", "id": "crd_1", "label": "ChatGPT", "method": "oauth", "status": {"status": "needs_auth", "message": "entre de novo"}}]},
             {"id": "kimi", "name": "Kimi", "methods": [{"type": "env", "names": ["KIMI_API_KEY"]}], "connections": [{"type": "env", "name": "KIMI_API_KEY"}]},
             {"id": "so-ambiente", "name": "Só ambiente", "methods": [{"type": "env", "names": ["X"]}], "connections": []},
+            {"id": "arquivos", "name": "Arquivos", "metadata": {"source": "mcp"}, "methods": [{"type": "oauth", "id": "mcp"}], "connections": [{"type": "credential", "id": "crd_9", "label": "x", "method": "oauth"}]},
+            {"id": "opencode-go", "name": "OpenCode Go", "methods": [{"type": "key"}], "connections": [{"type": "env", "name": "OPENCODE_API_KEY"}]},
             {"id": "dificil", "name": "Difícil", "methods": [{"type": "key", "form": [{"key": "a", "type": "multiselect", "required": true}]}], "connections": []},
         ]})
     }
@@ -338,7 +337,7 @@ mod tests {
     fn ids(found: &[Value]) -> Vec<&str> { found.iter().filter_map(|one| one["id"].as_str()).collect() }
 
     #[test]
-    fn popular_providers_come_first_and_one_without_a_way_in_is_left_out() {
+    fn popular_providers_come_first_and_what_is_not_a_provider_to_connect_is_left_out() {
         let found = providers(&answer());
         assert_eq!(ids(&found), ["openai", "abacus", "kimi", "zeta"]);
         assert_eq!(ids(&connected(&found)), ["openai", "kimi"]);
@@ -366,6 +365,8 @@ mod tests {
         let shown: Value = serde_json::from_slice(&raw).unwrap();
         assert_eq!(shown["detail"]["code"], "opencode_provider_refused");
         assert!(!shown["detail"]["msg"].as_str().unwrap().contains("chave-de-teste"));
+        let extra = Map::from_iter([("token".to_owned(), json!("segredo-extra")), ("porta".to_owned(), json!(8080))]);
+        assert_eq!(typed(&extra, "chave-de-teste"), ["segredo-extra", "chave-de-teste"]);
     }
 
     #[test]
