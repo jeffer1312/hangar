@@ -95,14 +95,14 @@ async function openClosed(serverId: string, session: string, at: number, wanted:
   try {
     const named = (await getArchiveRecentForServer(server, 100)).filter((item) => item.name === session);
     if (!wanted()) return;
-    // Retomada depois da noite, ela vive com outra chave.
-    const resumed = named.find((item) => item.live);
+    // O nome pode ter sido usado de novo: vale a que parou mais perto do pedido.
+    const away = (item: { mtime: number }) => Math.abs(item.mtime - at);
+    const entry = named.filter((item) => !item.live).sort((a, b) => away(a) - away(b))[0];
+    // Sem nenhuma parada naquela noite, ela foi retomada e vive com outra chave.
+    const resumed = entry && away(entry) < 12 * 3600 ? undefined : named.find((item) => item.live);
     const row = resumed && useSessions.getState().byServerRecord[serverId]?.find((item) => item.jsonl?.includes(resumed.session_id));
     if (row) { openSession(serverId, row.name); return; }
-    const saved = named.filter((item) => !item.live);
-    if (!saved.length) { toast.erro(m.night_conversation_missing()); return; }
-    // O nome pode ter sido usado de novo: vale a que parou mais perto do pedido.
-    const entry = saved.reduce((best, item) => (Math.abs(item.mtime - at) < Math.abs(best.mtime - at) ? item : best));
+    if (!entry) { toast.erro(m.night_conversation_missing()); return; }
     rememberEntry(serverId, entry);
     router.push(`/archive/${encodeURIComponent(serverId)}/${encodeURIComponent(entry.project)}/${encodeURIComponent(entry.session_id)}` as never);
   } catch (error) { if (wanted()) toast.erro(nightErrorText(error)); }

@@ -224,7 +224,10 @@ impl Hangar {
         cx.spawn_in(window, async move |this, cx| {
             let found = archive_entries(answer.await).map(|list| {
                 let resumed = list.iter().find(|entry| entry.live && entry.name.as_ref() == Some(&name)).map(|entry| entry.session_id.clone());
-                (resumed, closed_entry(list, &[name], at))
+                let closed = closed_entry(list, &[name], at);
+                // Outra conversa retomada pode ter o mesmo nome: a que parou naquela noite vem antes.
+                let that_night = closed.as_ref().is_some_and(|entry| (entry.mtime - at).abs() < 12. * 3600.);
+                (resumed.filter(|_| !that_night), closed)
             });
             let _ = this.update_in(cx, |this, window, cx| {
                 this.night.finding = false;
