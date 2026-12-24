@@ -16,6 +16,8 @@ use crate::state::monitor::wall_now;
 const WAIT: f64 = 120.0;
 /// Ele escreveu nesta sessão durante a noite, ou quem responde primeiro é outra sessão (o pai, o condutor).
 const LONG_WAIT: f64 = 900.0;
+/// Quanto antes da noite a filha ainda pode ter perguntado: na mais antiga o pai já seguiu sem a resposta.
+const CHILD_RECENT: f64 = 3600.0;
 const RETRY: f64 = 30.0;
 const MAX_TRIES: u8 = 3;
 const QUESTION_CHARS: usize = 300;
@@ -56,7 +58,7 @@ impl Ask {
 }
 
 /// A pergunta que a linha mostra agora, com o id que a distingue da seguinte.
-pub(super) fn open(row: &SessionRow) -> Option<(String, What)> {
+pub(super) fn open(row: &SessionRow, started_at: f64) -> Option<(String, What)> {
     if let Some(form) = &row.ask_form {
         let id = form["interaction_id"].as_str().filter(|id| !id.is_empty());
         let secret = form["questions"].as_array().is_some_and(|qs| qs.iter().any(|q| q["isSecret"] == true));
@@ -70,7 +72,7 @@ pub(super) fn open(row: &SessionRow) -> Option<(String, What)> {
         let what = What::Owner(if id.is_some() { "permission" } else { "question" });
         return Some((id.unwrap_or_else(|| format!("text:{}", row.question.as_deref().unwrap_or_default())), what));
     }
-    if row.awaiting_reply || row.awaiting_parent {
+    if row.awaiting_reply || (row.awaiting_parent && row.last_reply_at.is_some_and(|at| at >= started_at - CHILD_RECENT)) {
         // O pedido declarado pela sessão se distingue pela hora dele: a resposta que ele cobre pode ser a mesma de antes.
         let id = row.owner_ask.as_ref().map_or_else(|| format!("reply:{}", row.last_reply_at.unwrap_or_default()), declared_id);
         return Some((id, What::Letters));
@@ -177,7 +179,7 @@ pub(super) async fn answer(st: &Arc<AppState>, night: &Night, key: &str, row: &S
         What::Letters => {
             let text = last_reply(row).await.map_err(|_| "night_reply_unreadable")?.ok_or("night_reply_missing")?;
             let (reply, choice) = lettered(&text, declared(row));
-            let reply = if row.linked_by.is_some() { hangar_night::child_answer(&reply) } else { reply };
+            let reply = if row.awaiting_parent { hangar_night::child_answer(&reply) } else { reply };
             let sent_at = wall_now();
             crate::session_write::input::send_text(st, &row.name, &reply).await?;
             // Sem isto o pedido declarado seria respondido de novo na parada seguinte. O formulário não o encerra: é outra pergunta.
@@ -233,16 +235,17 @@ mod tests {
     #[test]
     fn a_form_is_answered_and_permission_or_secret_stays_with_the_owner() {
         let asked = form(json!([{"question": "Qual?", "options": [{"label": "A"}]}]));
-        assert_eq!(open(&row(json!({"name": "a", "state": "awaiting_input", "ask_form": asked}))), Some(("q1".into(), What::Form(asked))));
+        assert_eq!(open(&row(json!({"name": "a", "state": "awaiting_input", "ask_form": asked})), 0.0), Some(("q1".into(), What::Form(asked))));
         let secret = form(json!([{"question": "Token?", "isSecret": true}]));
-        assert_eq!(open(&row(json!({"name": "a", "state": "awaiting_input", "ask_form": secret}))).unwrap().1, What::Owner("secret"));
-        assert_eq!(open(&row(json!({"name": "a", "state": "awaiting_input", "interaction_id": "p1"}))).unwrap().1, What::Owner("permission"));
-        assert_eq!(open(&row(json!({"name": "a", "state": "idle"}))), None);
-        assert_eq!(open(&row(json!({"name": "a", "state": "idle", "awaiting_reply": true, "last_reply_at": 7.0}))).unwrap().1, What::Letters);
+        assert_eq!(open(&row(json!({"name": "a", "state": "awaiting_input", "ask_form": secret})), 0.0).unwrap().1, What::Owner("secret"));
+        assert_eq!(open(&row(json!({"name": "a", "state": "awaiting_input", "interaction_id": "p1"})), 0.0).unwrap().1, What::Owner("permission"));
+        assert_eq!(open(&row(json!({"name": "a", "state": "idle"})), 0.0), None);
+        assert_eq!(open(&row(json!({"name": "a", "state": "idle", "awaiting_reply": true, "last_reply_at": 7.0})), 0.0).unwrap().1, What::Letters);
         let child = SessionRow { awaiting_parent: true, ..row(json!({"name": "a", "state": "idle", "linked_by": "pai", "last_reply_at": 7.0})) };
-        assert_eq!(open(&child), Some(("reply:7".into(), What::Letters)), "o pai pode não responder");
+        assert_eq!(open(&child, 0.0), Some(("reply:7".into(), What::Letters)), "o pai pode não responder");
+        assert_eq!(open(&child, 86_400.0), None, "a pergunta de dias atrás fica como está");
         let declared = row(json!({"name": "a", "state": "idle", "awaiting_reply": true, "last_reply_at": 7.0, "owner_ask": {"reason": "Posso abrir o PR?", "at": 9.0}}));
-        assert_eq!(open(&declared), Some(("ask:9".into(), What::Letters)));
+        assert_eq!(open(&declared, 0.0), Some(("ask:9".into(), What::Letters)));
     }
 
     #[test]

@@ -198,10 +198,10 @@ fn at_rest(row: &SessionRow, orq: &[String]) -> bool {
         && !row.pair_gid.as_deref().is_some_and(|gid| orq.iter().any(|g| g == gid))
 }
 
-/// Depois de tudo que ainda mexe no estado (pergunta segurada pelo plugin, fila): fora de `may_await`, sem a marca.
+/// Depois de tudo que ainda mexe no estado (pergunta segurada pelo plugin, fila): fora de `may_await`, sem a marca; na filha, a do pai.
 pub fn only_free(rows: &mut [SessionRow], orq: &[String]) {
     for row in rows.iter_mut() {
-        row.awaiting_parent = row.awaiting_reply && row.linked_by.is_some() && at_rest(row, orq);
-        if !may_await(row, orq) { row.awaiting_reply = false; }
+        let (asks, child) = (row.awaiting_reply && at_rest(row, orq), row.linked_by.is_some());
+        (row.awaiting_reply, row.awaiting_parent) = (asks && !child, asks && child);
     }
 }

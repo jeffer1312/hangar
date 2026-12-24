@@ -65,10 +65,10 @@ pub fn refusal(why: &str, noted: bool) -> String {
     format!("{why}. {noted}. Não procure outro caminho: siga com uma parte do trabalho que não dependa disto.")
 }
 
-const CHILD_ANSWER: &str = "[hangar] Modo noite: ";
+const CHILD_ANSWER: &str = "[hangar] Sem resposta do pai: ";
 
 /// A resposta do modo a uma filha. Sem a marca, o turno passaria a ser de quem escreveu, e o resultado não voltaria ao pai.
-pub fn child_answer(reply: &str) -> String { format!("{CHILD_ANSWER}{}", reply.trim_start_matches("Modo noite: ")) }
+pub fn child_answer(reply: &str) -> String { format!("{CHILD_ANSWER}{reply}") }
 
 pub fn is_child_answer(text: &str) -> bool { text.trim_start().starts_with(CHILD_ANSWER) }
 

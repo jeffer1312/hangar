@@ -69,7 +69,7 @@ async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> b
     // A sessão fechada durante a noite sai das perguntas em espera.
     super::lock(&st.night.asks).retain(|key, _| rows.iter().any(|(found, _)| found == key));
     for (key, row) in rows.iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded) {
-        follow(st, &night, key, row).await;
+        follow(st, &night, key, row, parent_reads(row, &rows)).await;
     }
     true
 }
@@ -110,8 +110,13 @@ async fn remember(st: &AppState, night: &Night, rows: &[(String, SessionRow)]) {
     if let Err(error) = written { tracing::warn!(code = "night_state_write_failed", %error, "modo noite: as sessões novas não foram gravadas"); }
 }
 
-async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow) {
-    let Some((id, what)) = asks::open(row) else { super::lock(&st.night.asks).remove(key); return };
+/// O pai trabalha ou tem recado na fila: ainda vai ler a pergunta da filha, e a escolha do modo poderia contrariar a dele.
+fn parent_reads(row: &SessionRow, rows: &[(String, SessionRow)]) -> bool {
+    row.awaiting_parent && rows.iter().any(|(_, parent)| row.linked_by.as_ref() == Some(&parent.name) && (parent.state == "working" || parent.queue_waiting > 0))
+}
+
+async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, held: bool) {
+    let Some((id, what)) = asks::open(row, night.started_at) else { super::lock(&st.night.asks).remove(key); return };
     let known = super::lock(&st.night.asks).get(key).filter(|ask| ask.id == id).cloned();
     let mut ask = match known {
         Some(ask) => ask,
@@ -121,7 +126,7 @@ async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow) 
         }
     };
     ask.wait = asks::wait_of(row, super::lock(&st.night.wrote).contains(&row.name));
-    if ask.due(wall_now()) {
+    if !held && ask.due(wall_now()) {
         let tired = !ask.recommended && super::lock(&st.night.decided).get(key).is_some_and(|n| *n >= MAX_DECIDES);
         let refused = if tired || matches!(ask.what, What::Owner(_)) { true } else {
             match asks::answer(st, night, key, row, &ask).await {
@@ -161,6 +166,17 @@ pub(super) async fn tell(st: &AppState, busy: Vec<(String, String, bool)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_question_waits_while_the_parent_can_still_read_it() {
+        let row = |value: serde_json::Value| -> SessionRow { serde_json::from_value(value).unwrap() };
+        let child = SessionRow { awaiting_parent: true, ..row(serde_json::json!({"name": "filha", "state": "idle", "linked_by": "pai"})) };
+        let reads = |parent: serde_json::Value| parent_reads(&child, &[("k".into(), row(parent))]);
+        assert!(reads(serde_json::json!({"name": "pai", "state": "working"})));
+        assert!(reads(serde_json::json!({"name": "pai", "state": "idle", "queue_waiting": 1})));
+        assert!(!reads(serde_json::json!({"name": "pai", "state": "idle"})));
+        assert!(!reads(serde_json::json!({"name": "outra", "state": "working"})));
+    }
 
     #[test]
     fn the_journal_tells_how_many_times_each_session_decided_alone() {

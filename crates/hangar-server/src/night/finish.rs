@@ -39,7 +39,7 @@ async fn pr_of(row: &SessionRow) -> Result<Option<NightPr>, Failure> {
 }
 
 async fn snapshot(night: &Night, key: String, row: SessionRow, noted: bool, known: Option<asks::Ask>) -> Finish {
-    let asked = asks::open(&row);
+    let asked = asks::open(&row, night.started_at);
     // O pedido declarado que a linha não mostra como pergunta: a sessão ainda trabalha ou tem outra pergunta aberta.
     let declared = row.owner_ask.as_ref().map(|ask| OpenAsk { id: asks::declared_id(ask), what: "question".to_owned(), detail: asks::cut(&ask.reason), since: ask.at })
         .filter(|open| !known.as_ref().is_some_and(|ask| ask.answered && ask.id == open.id));
