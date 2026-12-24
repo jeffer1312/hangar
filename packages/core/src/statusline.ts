@@ -7,7 +7,7 @@
 // reconciled on top of this (Slice 1B). Everything here is best-effort and defensive — a field
 // that is not present just stays undefined; the ring/metrics then render an indeterminate state.
 
-import { basename } from './format';
+import { basename, resetsIn } from './format';
 import { directChat } from './sessionOptions';
 import type { SessionInfo } from './types';
 
@@ -111,7 +111,8 @@ export function parseStatusLine(raw: string | null | undefined, session?: Sessio
   const listedCost = typeof session?.cost_usd === 'number' && isFinite(session.cost_usd) ? session.cost_usd : null;
   // `window` entre aspas: a trava de fronteira lê a palavra solta como o global do DOM.
   const listedCtx = session?.context && session.context['window'] > 0 ? session.context : null;
-  if (!raw && !git && !listed && !listedCtx && !listedEffort && listedCost === null) return null;
+  const listedWindows = session?.usage_windows ?? [];
+  if (!raw && !git && !listed && !listedCtx && !listedEffort && listedCost === null && !listedWindows.length) return null;
   raw ??= '';
   const out: StatusFields = { raw };
 
@@ -207,6 +208,14 @@ export function parseStatusLine(raw: string | null | undefined, session?: Sessio
   if (monthly) {
     out.monthlyPct = clampPct(parseInt(monthly[1], 10));
     if (monthly[2]) out.monthlyReset = monthly[2].trim();
+  }
+
+  for (const w of listedWindows) {
+    const pct = clampPct(w.pct);
+    const reset = resetsIn(w.reset_ts) || undefined;
+    if (w.label === '5h') { out.fiveHourPct = pct; out.fiveHourReset = reset; }
+    else if (w.label === '7d') { out.weeklyPct = pct; out.weeklyReset = reset; }
+    else if (w.label === '30d') { out.monthlyPct = pct; out.monthlyReset = reset; }
   }
 
   const sess = raw.match(/⏱\s*([0-9hms:]+)/u);

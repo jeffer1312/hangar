@@ -2617,7 +2617,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                     live.update(|state| {
                                         state.binding=view["conversation"].as_str().filter(|conversation|!conversation.is_empty()).map(|conversation|crate::interactions::InteractionBinding {key:target.key.clone(),generation:target.generation,conversation:conversation.into()});
                                         state.public_state = view["public_state"].clone();
-                                        state.usage = json!({"current_model": view["current_model"], "token_usage": view["token_usage"], "cost": view["cost"]});
+                                        state.usage = json!({"current_model": view["current_model"], "token_usage": view["token_usage"], "cost": view["cost"], "usage_windows": view["usage_windows"]});
                                         state.subagent_states = crate::list::subagents_count::actor_states(&view);
                                     });
                                     // Só o uso de contexto mudou: a lista lê da vista, e o estado igual não redesenha os aparelhos.
@@ -3619,7 +3619,7 @@ const VIEW_SAVE_EVERY:f64 = 2.0;
 
 /// Medição que muda a cada mensagem do agente. Do disco ela só é relida na reabertura, para mostrar o
 /// contexto; `context_window` fica de fora porque o patch do sidecar o confere com a vista salva.
-const MEASURED_VIEW:[&str;5] = ["usage","cost","idle_compact_tokens","token_usage","rate_limits"];
+const MEASURED_VIEW:[&str;6] = ["usage","cost","idle_compact_tokens","token_usage","rate_limits","usage_windows"];
 
 /// As duas vistas são iguais fora dos campos de `skip`. Compara no lugar: a vista leva o catálogo de comandos.
 fn same_outside(written:&Value,next:&Value,skip:&[&[&str]]) -> bool {

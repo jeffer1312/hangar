@@ -28,6 +28,7 @@ mod links;
 mod browser;
 mod remote_browser;
 mod accounts;
+pub(crate) use accounts::{now as wall_now, reset_text};
 pub(crate) mod chrome;
 pub(crate) mod working_orb;
 mod computer;

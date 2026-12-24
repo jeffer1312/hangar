@@ -2,6 +2,7 @@
 //! O leitor mantém o espelho da conversa em dia e entrega eventos e retratos como linhas; o escritor executa os
 //! pedidos na ordem e devolve sempre uma resposta. O serviço parado não encerra o transporte: a sessão espera por ele.
 mod children;
+mod limits;
 use children::Note;
 use super::cano::{IoEvent,IoTasks,UI_CAPACITY,WireFrame};
 use super::protocol::*;
@@ -43,7 +44,9 @@ pub struct OpenCodeConnection { hub:Arc<Hub>, setup:Setup }
 
 struct Link { hub:Arc<Hub>, setup:Setup, client:Mutex<Option<Client>>, asked:AtomicBool, again:AtomicBool, retry:Notify,
     /// Janela do último modelo medido: o catálogo só é relido quando ele muda.
-    window:Mutex<Option<(String,u64)>> }
+    window:Mutex<Option<(String,u64)>>,
+    /// Uma leitura de cota por vez: a resposta velha não chega depois da nova.
+    limits:tokio::sync::Mutex<()> }
 
 enum Trouble { Gone, Mirror(String), Call(CallError) }
 
@@ -74,7 +77,7 @@ impl OpenCodeConnection {
         let (lines,events) = mpsc::channel(capacity);
         let (stop,stopped) = watch::channel(false);
         let asked = AtomicBool::new(self.setup.start);
-        let link = Arc::new(Link { hub:self.hub,setup:self.setup,client:Mutex::default(),asked,again:AtomicBool::new(false),retry:Notify::new(),window:Mutex::default() });
+        let link = Arc::new(Link { hub:self.hub,setup:self.setup,client:Mutex::default(),asked,again:AtomicBool::new(false),retry:Notify::new(),window:Mutex::default(),limits:tokio::sync::Mutex::default() });
         let reader_task = {
             let (link,lines,mut stopped) = (link.clone(),lines.clone(),stopped.clone());
             let (notes,heard) = mpsc::unbounded_channel();
@@ -271,6 +274,18 @@ fn measure(link:&Arc<Link>,client:Client,lines:&mpsc::Sender<IoEvent>) {
     });
 }
 
+/// A cota que vale para o modelo em uso. Leitura que falha deixa a anterior na tela.
+fn measure_limits(link:&Arc<Link>,client:Client,lines:&mpsc::Sender<IoEvent>) {
+    let (link,lines) = (link.clone(),lines.downgrade());
+    tokio::spawn(async move {
+        let _turn = link.limits.lock().await;
+        match limits::read(&client,&link.setup.conversation,&link.setup.cwd).await {
+            Ok(windows)=>if let Some(lines) = lines.upgrade() { emit(&lines,json!({"type":"opencode_limits","windows":windows})).await; },
+            Err(error)=>tracing::warn!(conversation=%link.setup.conversation,cause=error.cause(),"a cota do OpenCode não foi lida"),
+        }
+    });
+}
+
 async fn emit(lines:&mpsc::Sender<IoEvent>,line:Value) -> Option<()> { lines.send(IoEvent::Line(line)).await.ok() }
 
 async fn sleep_until(at:Option<Instant>) { match at { Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await } }
@@ -330,7 +345,7 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>,notes:mpsc::UnboundedSe
                         if child_wrote(kind) || kind == SPENT { continue; }
                     }
                     if own && kind == "session.execution.started" { busy = true; }
-                    let (ended,gone) = (own && ends_turn(kind),own && kind == "session.deleted");
+                    let (ended,gone,picked) = (own && ends_turn(kind),own && kind == "session.deleted",own && kind == "session.model.selected");
                     if ended { busy = false; }
                     if own && !writes_nothing(kind) {
                         // O fim do bloco limpa a prévia: o texto definitivo tem de estar no espelho antes.
@@ -343,6 +358,7 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>,notes:mpsc::UnboundedSe
                     let mut line = json!({"type":"opencode_event"});
                     line["event"] = Arc::unwrap_or_clone(event);
                     emit(&lines,line).await?;
+                    if ended || picked { measure_limits(&link,client.clone(),&lines); }
                     if ended { measure(&link,client,&lines); }
                     // Só outro pedido da pessoa volta a procurá-la.
                     else if gone { link.set_client(None); (waiting,dirty) = (Some(client),None); notes.send(Note::Lost).ok()?; }
@@ -379,6 +395,7 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>,notes:mpsc::UnboundedSe
                 link.set_client(Some(client.clone()));
                 emit(&lines,line).await?;
                 notes.send(Note::Up(client.clone())).ok()?;
+                measure_limits(&link,client.clone(),&lines);
                 measure(&link,client,&lines);
             }
             Err(trouble)=>{

@@ -179,6 +179,8 @@ export interface SessionInfo {
   effort?: string | null;
   // Custo da sessão Claude ou OpenCode em US$ dito pelo servidor; vence o 💵 da statusline.
   cost_usd?: number | null;
+  // Janelas de uso que valem para o modelo da sessão OpenCode (Go ou limite de gasto do Console); vencem as da statusline.
+  usage_windows?: { label: string; pct: number; reset_ts?: number | null }[];
   // Feature loop runner (Task 9+): estado de um loop autônomo por sessão
   loop_status?: LoopState['status'] | null;
   loop_iter?: number | null;    // iteração atual dentro do loop

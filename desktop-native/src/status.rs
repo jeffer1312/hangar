@@ -149,7 +149,9 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
     let model = session.and_then(|s| s.model.as_deref()).map(str::trim).filter(|m| !m.is_empty());
     let listed_effort = session.and_then(|s| s.effort.as_deref()).map(str::trim).filter(|e| !e.is_empty());
     let listed_cost = session.and_then(|s| s.cost_usd).filter(|c| c.is_finite());
-    if raw.is_empty() && git.is_none() && context.is_none() && model.is_none() && listed_effort.is_none() && listed_cost.is_none() { return None; }
+    let listed_windows = session.map(|s| s.usage_windows.as_slice()).unwrap_or_default();
+    if raw.is_empty() && git.is_none() && context.is_none() && model.is_none() && listed_effort.is_none() && listed_cost.is_none()
+        && listed_windows.is_empty() { return None; }
     let mut out = StatusFields::default();
 
     if let Some(i) = raw.find('🤖') {
@@ -210,6 +212,16 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
     if let Some((value, reset)) = window(raw, '📅', &['🕐', '🗓', '⚡']) { out.weekly_pct = Some(value); out.weekly_reset = reset; }
     if let Some((value, reset)) = window(raw, '🗓', &['🕐', '⚡', '📅']) { out.monthly_pct = Some(value); out.monthly_reset = reset; }
 
+    for w in listed_windows {
+        let reset = Some(crate::app::reset_text(w.reset_ts, crate::app::wall_now())).filter(|text| !text.is_empty());
+        match w.label.as_str() {
+            "5h" => (out.five_hour_pct, out.five_hour_reset) = (pct(w.pct), reset),
+            "7d" => (out.weekly_pct, out.weekly_reset) = (pct(w.pct), reset),
+            "30d" => (out.monthly_pct, out.monthly_reset) = (pct(w.pct), reset),
+            _ => {}
+        }
+    }
+
     if let Some(i) = raw.find('⏱') {
         let rest = raw[i + '⏱'.len_utf8()..].trim_start();
         let end = rest.find(|c: char| !(c.is_ascii_digit() || "hms:".contains(c))).unwrap_or(rest.len());
@@ -253,6 +265,14 @@ mod tests {
     fn codex(branch: Option<&str>, dirty: Option<i64>) -> SessionInfo {
         SessionInfo { name: "cx".into(), provider: "codex".into(), cwd: Some("C:\\Projetos\\hangar".into()),
             branch: branch.map(str::to_owned), git_dirty: dirty, ..Default::default() }
+    }
+
+    #[test]
+    fn usage_windows_of_the_list_fill_the_rings_without_a_line() {
+        let window = |label: &str, pct: f64| hangar_api::session::UsageWindow { label: label.into(), pct, reset_ts: None };
+        let session = SessionInfo { name: "s".into(), provider: "opencode".into(), usage_windows: vec![window("5h", 42.0), window("30d", 120.0)], ..Default::default() };
+        let f = parse(None, Some(&session)).unwrap();
+        assert_eq!((f.five_hour_pct, f.weekly_pct, f.monthly_pct, f.monthly_reset), (Some(42.0), None, Some(100.0), None));
     }
 
     #[test]

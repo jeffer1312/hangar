@@ -1382,6 +1382,7 @@ fn decorate(env: &ListEnv, caches: &Caches, dirs: &Dirs, config_dirs: &[PathBuf]
             let live = inp.headless.as_ref().and_then(|views| views.get(&row.name)).map(|snapshot| &snapshot["view"]);
             row.context = live.and_then(super::agy_context::live_usage);
             row.cost_usd = live.and_then(|view| view["cost"].as_f64());
+            row.usage_windows = live.map(|view| super::agy_context::live_windows(view, wall)).unwrap_or_default();
         }
         // O fim do transcript já gravado: o aviso de limite do Claude com terminal vai ao vigia daqui.
         // Antes das respostas: o vigia relê pelo mtime, e elas trocam `last_activity` pela hora da conversa.

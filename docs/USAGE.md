@@ -819,7 +819,12 @@ Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escol
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
 começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
 sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
-assinatura). A tela **Custos**, a cota e a troca de agente ou de máquina ainda não valem para o OpenCode.
+assinatura). A tela **Custos** e a troca de agente ou de máquina ainda não valem para o OpenCode.
+
+Quem entrou no OpenCode Console pelo OpenCode vê a cota na conversa: com um modelo do **OpenCode Go**, quanto já usou das
+5 horas, da semana e do mês; com outro modelo do Console que tenha limite de gasto, quanto já usou do limite do mês. Ela é
+lida ao abrir a sessão, no fim de cada resposta e ao trocar de modelo. Com chave de API (inclusive a do Go) ou login de
+outro provedor, o OpenCode não informa limite e o anel **Conta** fica sem dado; versão antiga do OpenCode também não informa.
 
 ### Continuar uma sessão Claude no Codex (em validação)
 
