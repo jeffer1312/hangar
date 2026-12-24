@@ -302,6 +302,10 @@ describe('contas Google do Antigravity por servidor', () => {
     const codex = ok({ kind: 'codex', reduced: false, models: [] });
     await modelOptionsForServer(server, 'codex', null, null, 'work');
     expect(call(codex).url).toBe('https://b.test/api/model-options?provider=codex&codex_account=work');
+    codex.mockRestore();
+    const opencode = ok({ kind: 'opencode', reduced: false, models: [], default: null });
+    await modelOptionsForServer(server, 'opencode', null, null, null);
+    expect(call(opencode).url).toBe('https://b.test/api/model-options?provider=opencode');
   });
 
   it('o diário não guarda o nome da conta Google', () => {

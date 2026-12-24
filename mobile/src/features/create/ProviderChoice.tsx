@@ -52,7 +52,7 @@ export function ProviderLogoTabs({ value, onChange, probe, disabled = false }: {
   </View>;
 }
 
-/** O seletor de agente do formulário: controle segmentado com logo e nome, em duas linhas de três. */
+/** O seletor de agente do formulário: controle segmentado com logo e nome, três por linha. */
 export function ProviderTrack({ value, onChange, probe, disabled = false }: {
   value: Provider; onChange: (p: Provider) => void; probe?: Probe | null; disabled?: boolean;
 }) {

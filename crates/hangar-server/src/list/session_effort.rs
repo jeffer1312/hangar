@@ -77,8 +77,8 @@ impl SessionEfforts {
         let jobs = self.jobs();
         let mut live = HashSet::new();
         let mut live_pids = HashSet::new();
-        for row in rows.iter_mut().filter(|row| row.provider == "claude") {
-            if row.headless {
+        for row in rows.iter_mut().filter(|row| matches!(row.provider.as_str(), "claude" | "opencode")) {
+            if super::bridge::from_runtime(row) {
                 // Sem terminal o esforço é o da vista viva; statusline e transcript seriam de outra hora.
                 row.effort = headless.and_then(|views| views.get(&row.name))
                     .and_then(|snapshot| snapshot["view"]["effort"].as_str()).filter(|e| !e.is_empty()).map(str::to_owned);

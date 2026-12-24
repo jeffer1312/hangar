@@ -603,7 +603,7 @@ impl RuntimeRegistry {
                     self.finish_leave_headless(name, &current.spec.key).await;
                 }
             }
-            AgentProvider::Codex | AgentProvider::Kimi | AgentProvider::Pi | AgentProvider::Omp => {}
+            AgentProvider::Codex | AgentProvider::Kimi | AgentProvider::Pi | AgentProvider::Omp | AgentProvider::OpenCode => {}
         }
     }
 

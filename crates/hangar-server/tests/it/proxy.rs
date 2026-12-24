@@ -28,7 +28,8 @@ async fn health_answers_without_token_and_with_cors() {
         {"provider": "codex", "headless": true}, {"provider": "codex", "headless": false},
         {"provider": "pi", "headless": false}, {"provider": "omp", "headless": false},
         {"provider": "kimi", "headless": false},
-        {"provider": "antigravity", "headless": true}, {"provider": "antigravity", "headless": false}]));
+        {"provider": "antigravity", "headless": true}, {"provider": "antigravity", "headless": false},
+        {"provider": "opencode", "headless": true}, {"provider": "opencode", "headless": false}]));
     assert!(v.get("terminal_address").is_none(), "{v}");
     assert!(v["groups"].is_boolean(), "{v}");
 }

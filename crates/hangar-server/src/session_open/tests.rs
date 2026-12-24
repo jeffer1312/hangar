@@ -957,6 +957,32 @@ fn antigravity_without_a_choice_follows_the_claude_default_mode() {
     assert!(resolved.warnings.iter().any(|w| w.contains("modo padrão do Claude")));
 }
 
+/// Sem escolha, valem as regras do próprio OpenCode, também para o convidado; o marcado abre no modo que pergunta e só no chat.
+#[test]
+fn opencode_opens_with_its_own_rules_and_the_marked_guest_with_the_mode_that_asks() {
+    let open = |caller: &resolve::OpenCaller, extra: Value| resolve_as("create_claude_terminal_default", caller, |body| {
+        body["provider"] = json!("opencode");
+        for (key, value) in extra.as_object().unwrap() { body[key] = value.clone(); }
+    }, |f| f);
+    let spec = open(&OWNER, json!({"model": "openai/gpt-x", "effort": "high", "headless": false})).unwrap().spec;
+    assert_eq!((spec.provider, spec.surface, spec.account.clone()), (AgentProvider::OpenCode, Surface::Terminal, Account::Default));
+    assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), None));
+    assert_eq!(open(&OWNER, json!({"permission_mode": "plan"})).unwrap().spec.permission_mode, Some(PermissionMode::Plan));
+    assert!(open(&OWNER, json!({"permission_mode": "dontAsk"})).is_err(), "modo que o OpenCode não tem");
+    // Sem o provedor, ou só com o esforço, a conversa abriria no modelo padrão sem avisar.
+    for choice in [json!({"model": "sonnet"}), json!({"model": "fake/"}), json!({"effort": "high"})] {
+        assert_eq!(open(&OWNER, choice.clone()).err().map(|e| e.code), Some(Some("opencode_model_invalid")), "{choice}");
+    }
+    // Nome que o provedor ou a pessoa deu, fora do que a linha de comando dos outros agentes aceita.
+    for (model, effort) in [("fake/x", "high"), ("vertex/claude-x@20250514", "high-fast"), ("fake/x", "16k")] {
+        assert!(open(&OWNER, json!({"model": model, "effort": effort})).is_ok(), "{model} {effort}");
+    }
+    let guest = |asks_approval| resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval };
+    assert_eq!(open(&guest(false), json!({})).unwrap().spec.permission_mode, None);
+    let marked = open(&guest(true), json!({"headless": false})).unwrap().spec;
+    assert_eq!((marked.permission_mode, marked.surface), (Some(PermissionMode::Manual), Surface::Headless));
+}
+
 /// O `agy` com terminal só lê `~/.gemini`: a conta adicional abre só sem terminal, e escolhê-la sem dizer a
 /// superfície já abre sem terminal. A padrão (sem pasta) abre nas duas.
 #[test]

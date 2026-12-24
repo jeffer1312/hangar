@@ -1592,10 +1592,12 @@ impl Hangar {
         self.open_git_panel(window, cx);
     }
 
-    /// Terminal ⇄ sem terminal na mesma conversa: reinicia o processo da sessão, então pergunta antes, como o web.
+    /// Terminal ⇄ sem terminal na mesma conversa: reinicia o processo da sessão, então pergunta antes, como o web. O
+    /// OpenCode só abre ou fecha a janela do terminal, sem nada a perder: troca direto.
     pub(super) fn confirm_mode(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.target_session(&target) else { return };
         let terminal = session.headless;
+        if session.provider == "opencode" { self.write(target, Write::Mode(terminal), cx); return; }
         let label = web(if terminal { "modo_abrir_no_terminal" } else { "modo_continuar_sem_terminal" });
         let message = web(if terminal { "modo_confirmar_terminal_msg" } else { "modo_confirmar_sem_terminal_msg" });
         self.focus_origin(&target, window, cx);
@@ -2357,10 +2359,11 @@ fn fill_menu(menu: PopupMenu, hangar: &WeakEntity<Hangar>, target: &Target, sess
     // "Com resumo" abre o criar, travado na máquina dela; "A mesma conversa" leva esta conversa para a conta escolhida.
     let (baton_weak, baton_target, baton_cwd) = (hangar.clone(), target.clone(), session.cwd.clone());
     let (same_weak, same_target, idle) = (hangar.clone(), target.clone(), session.state == "idle");
-    // Só quem tem as duas superfícies troca de modo, e só parado (o backend responde 409 fora disso); o rótulo é o destino.
+    // Só quem tem as duas superfícies troca de modo, e só parado (o backend responde 409 fora disso), menos o OpenCode, que
+    // não reinicia nada; o rótulo é o destino.
     let mode = super::create::has_surfaces(&session.provider).then(|| {
         let label = web(if session.headless { "modo_abrir_no_terminal" } else { "modo_continuar_sem_terminal" });
-        let idle = session.state == "idle";
+        let idle = session.state == "idle" || session.provider == "opencode";
         let label = if idle { label } else { format!("{label} · {}", web("modo_so_ociosa")) };
         item(label, |this, target, window, cx| this.confirm_mode(target, window, cx)).disabled(!idle)
     });

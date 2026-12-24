@@ -7,16 +7,16 @@ use crate::OpenFacts;
 /// Agente da sessão. O `session_write::Provider` (Claude e Codex) é o recorte que o Rust escreve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum AgentProvider { Claude, Codex, Pi, Omp, Kimi, Antigravity }
+pub enum AgentProvider { Claude, Codex, Pi, Omp, Kimi, Antigravity, OpenCode }
 
 impl AgentProvider {
     /// Também a ordem de preferência do provedor padrão (`session_defaults.choose_provider`).
-    pub const ALL: [AgentProvider; 6] = [Self::Claude, Self::Codex, Self::Pi, Self::Omp, Self::Kimi, Self::Antigravity];
+    pub const ALL: [AgentProvider; 7] = [Self::Claude, Self::Codex, Self::Pi, Self::Omp, Self::Kimi, Self::Antigravity, Self::OpenCode];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude", Self::Codex => "codex", Self::Pi => "pi", Self::Omp => "omp", Self::Kimi => "kimi",
-            Self::Antigravity => "antigravity",
+            Self::Antigravity => "antigravity", Self::OpenCode => "opencode",
         }
     }
 
@@ -61,6 +61,8 @@ impl PermissionMode {
     /// Os modos do `agy` com os nomes do Claude: `manual` é o `default` dele, `bypassPermissions` o
     /// `--dangerously-skip-permissions`.
     pub const ANTIGRAVITY: [Self; 5] = [Self::Manual, Self::AcceptEdits, Self::Auto, Self::Plan, Self::BypassPermissions];
+    /// Os modos que o Hangar traduz em regras de permissão da conversa do OpenCode.
+    pub const OPENCODE: [Self; 4] = [Self::Manual, Self::AcceptEdits, Self::Plan, Self::BypassPermissions];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -97,6 +99,7 @@ impl PermissionMode {
             AgentProvider::Codex => Some(Self::AskForApproval),
             AgentProvider::Antigravity if surface == Surface::Headless => Some(Self::Manual),
             AgentProvider::Antigravity => Some(Self::Plan),
+            AgentProvider::OpenCode => Some(Self::Manual),
             AgentProvider::Pi | AgentProvider::Omp | AgentProvider::Kimi => None,
         }
     }
@@ -106,6 +109,8 @@ impl PermissionMode {
         let name = match name { "default" => "manual", "accept-edits" => "acceptEdits", other => other };
         Self::ANTIGRAVITY.into_iter().find(|m| m.name() == name)
     }
+
+    pub fn opencode(name: &str) -> Option<Self> { Self::OPENCODE.into_iter().find(|m| m.name() == name) }
 
     /// Sem diferenciar maiúscula nem espaço nas pontas, como o `sem_terminal.MODOS` do Python.
     pub fn codex(name: &str) -> Option<Self> {

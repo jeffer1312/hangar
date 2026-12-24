@@ -1008,6 +1008,16 @@ async fn public_global_catalog_routes_match_python_success_absence_and_failure()
     }
 }
 
+/// Esta rota roda antes da do catálogo: o agente que ela não deixa passar fica sem lista de modelos na criação.
+#[tokio::test]
+async fn agents_with_their_own_catalog_pass_the_account_route() {
+    let st = state();
+    for provider in ["pi", "omp", "kimi", "antigravity", "opencode"] {
+        let query = format!("provider={provider}");
+        assert!(crate::engines::model_http::response(&st, &Method::GET, "/api/model-options", Some(&query)).await.is_none(), "{provider}");
+    }
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_catalog_cmd_uses_pathext_resolved_argv_and_provider_errors() {

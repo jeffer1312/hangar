@@ -19,8 +19,10 @@ fn text<'a>(meta:&'a Meta,field:&str) -> Option<&'a str> { meta.get(field).and_t
 
 /// Campo fora do catálogo é erro; valor diferente da vista salva volta `stale` (a conversa da vista é
 /// `conversation`); sidecar ausente, de outra chave ou já de terminal é erro.
-pub fn patch(dir:&Path,name:&str,key:&str,payload:&Value,view:&Value) -> Result<Value,RuntimeError> {
-    let fields = catalog_fields_in(payload,CATALOG)?;
+pub fn patch(dir:&Path,name:&str,key:&str,payload:&Value,view:&Value) -> Result<Value,RuntimeError> { patch_fields(dir,name,key,payload,view,CATALOG,io_error) }
+
+pub(super) fn patch_fields(dir:&Path,name:&str,key:&str,payload:&Value,view:&Value,catalog:&[&str],io_error:fn(io::Error) -> RuntimeError) -> Result<Value,RuntimeError> {
+    let fields = catalog_fields_in(payload,catalog)?;
     let stale = fields.iter().any(|(field,value)| {
         let source = if field == "conversation_id" { "conversation" } else { field.as_str() };
         view.get(source).is_some_and(|saved|!saved.is_null() && saved != value)

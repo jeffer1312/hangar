@@ -10,6 +10,7 @@ it('mostra o Git do Codex sem depender da statusline e acompanha a branch', () =
     .toMatchObject({ model: 'gpt-6-astra', ctxPct: 20, branch: 'fix', dirty: false });
   expect(parseStatusLine(null, { ...session, branch: null })).toBeNull();
   expect(parseStatusLine(null, { ...session, provider: 'claude' })).toBeNull();
+  expect(parseStatusLine(null, { ...session, provider: 'opencode', headless: false })).toMatchObject({ repo: 'hangar', branch: 'main', dirty: true });
 });
 
 it('mostra o Git do Claude headless sem depender da statusline', () => {

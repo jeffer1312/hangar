@@ -578,7 +578,7 @@ impl Hangar {
         // (rótulo, ligado, ação): a ação aplica o esforço no agente da sessão ou pede a troca com ele.
         let mut levels: Vec<(String, bool, Pick, Vec<&'static str>, Value)> = Vec::new();
         let mut header = String::new();
-        // Nível de outro modelo troca o modelo junto (Claude e Codex): a resposta precisa refazer o catálogo de modelos.
+        // Nível de outro modelo troca o modelo junto (Claude, Codex e OpenCode): a resposta precisa refazer o catálogo de modelos.
         let ctl = if focus.is_some_and(|f| !f.current) { Ctl::Model } else { Ctl::Effort };
         if let Some(focus) = focus {
             header = focus.label.clone();
@@ -625,6 +625,16 @@ impl Hangar {
                         }
                     }
                 }
+                // OpenCode: cada modelo tem os próprios níveis; no que não é o atual, o nível leva o modelo junto.
+                Pick::Apply if provider == "opencode" => {
+                    let now = self.ctl_label(Ctl::Effort).unwrap_or_default();
+                    let model = focus.body.get("model").and_then(Value::as_str).unwrap_or_default();
+                    for effort in opencode_efforts(catalog, model) {
+                        let on = focus.current && effort.eq_ignore_ascii_case(now.trim());
+                        let body = if focus.current { json!({"effort": effort}) } else { json!({"model": model, "effort": effort}) };
+                        levels.push((effort, on, Pick::Apply, vec!["opencode", "model"], body));
+                    }
+                }
                 Pick::Apply if focus.current && self.ctl_list().contains(&Ctl::Effort) => {
                     let now = self.ctl_label(Ctl::Effort).unwrap_or_default();
                     for c in self.choices(Ctl::Effort, catalog) {
@@ -661,7 +671,7 @@ impl Hangar {
         let shown = match (self.provider().0, ctl) {
             ("claude", Ctl::Mode) => tr(&format!("mode_{value}")),
             ("codex", Ctl::Mode) => tr(&format!("codex_mode_{value}")),
-            ("antigravity" | "kimi", Ctl::Mode) => shown(self.provider().0, Ctl::Mode, value),
+            ("antigravity" | "kimi" | "opencode", Ctl::Mode) => shown(self.provider().0, Ctl::Mode, value),
             _ => value,
         };
         Some(Button::new("picker-access").ghost().small().disabled(!self.chat_online)

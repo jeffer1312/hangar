@@ -10,6 +10,7 @@ const LOGO: Record<string, string> = {
   pi: 'M1.167 1.167H17.417V12H12V6.584H1.167ZM1.167 6.584H6.584V12H12V17.417H6.584V22.833H1.167ZM17.417 12H22.833V22.833H17.417Z',
   omp: 'M1.286 4.071H22.714V6.643H1.286ZM4.5 6.643H7.071V19.929H4.5ZM15.214 6.643H17.786V16.286H15.214ZM14.357 14.143H18.643V17.571H14.357Z',
   antigravity: 'M20.553 21.436C21.743 22.329 23.527 21.734 21.891 20.098C16.984 15.34 18.025 2.254 11.928 2.254C5.832 2.254 6.873 15.34 1.966 20.098C0.181 21.882 2.114 22.329 3.304 21.436C7.914 18.314 7.616 12.812 11.928 12.812C16.241 12.812 15.943 18.314 20.553 21.436Z',
+  opencode: 'M22 24H2V0h20zM17 4.8H7v14.4h10z',
 };
 
 function colorOf(provider: string, dark: boolean): [string, string] {
@@ -21,6 +22,7 @@ function colorOf(provider: string, dark: boolean): [string, string] {
     case 'pi': return ['#8b5cf6', 'π'];
     case 'omp': return ['#f59e0b', 'Ω'];
     case 'antigravity': return ['#6ea8ff', 'A'];
+    case 'opencode': return [dark ? '#e8e8e8' : '#3c3c3c', 'O'];
     default: return ['#8d8489', '?'];
   }
 }

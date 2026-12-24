@@ -517,6 +517,19 @@ test('Antigravity segue o contrato do desktop: respeita isOther, omite conversar
   expect(container.querySelector('input')).not.toBeNull();
 });
 
+test('OpenCode: texto livre com isOther também na múltipla escolha, sem "Conversar sobre isso"', async () => {
+  const typeAnswer = semEmoji(m.askq_digitar_resposta());
+  const question = { id: 'q1', header: '', question: 'Qual banco usar?', multiSelect: true, options: [{ label: 'Postgres', description: '' }] };
+  for (const isOther of [true, false]) {
+    await act(async () => root.render(React.createElement(AskStepper, {
+      scope: 'srv/sess', payload: { provider: 'opencode', form: true, interaction_id: `oc-${isOther}`, questions: [{ ...question, isOther }] },
+      onSubmit: vi.fn(),
+    })));
+    expect(container.textContent!.includes(typeAnswer)).toBe(isOther);
+    expect(container.textContent).not.toContain(semEmoji(m.askq_conversar_sobre()));
+  }
+});
+
 test('fechar e reabrir a folha volta na mesma pergunta com as escolhas feitas', async () => {
   const two: AskQuestionPayload = {
     provider: 'antigravity', interaction_id: 'draft-1',

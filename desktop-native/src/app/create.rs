@@ -69,8 +69,8 @@ impl NewSession {
     }
 }
 
-/// Os providers do web, na ordem dele, e o Antigravity no fim.
-pub(in crate::app) const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "kimi", "omp", "antigravity"];
+/// Os providers do web, na ordem dele, e o Antigravity e o OpenCode no fim.
+pub(in crate::app) const PROVIDERS: [&str; 7] = ["claude", "codex", "pi", "kimi", "omp", "antigravity", "opencode"];
 /// Os modos do `agy` com terminal: o `--mode` dele não abre no que pergunta antes de agir (`manual`).
 pub(super) const AGY_TERMINAL_PERMISSIONS: [&str; 4] = ["acceptEdits", "auto", "plan", "bypassPermissions"];
 /// Sem terminal o `agy` também abre no `manual`.
@@ -81,11 +81,12 @@ const STEP_POLL: Duration = Duration::from_millis(800);
 const DIALOG_TOP: f32 = 40.;
 
 pub(super) fn provider_name(p: &str) -> &'static str {
-    match p { "codex" => "Codex", "pi" => "Pi", "kimi" => "Kimi", "omp" => "OMP", "antigravity" => "Antigravity", _ => "Claude" }
+    match p { "codex" => "Codex", "pi" => "Pi", "kimi" => "Kimi", "omp" => "OMP", "antigravity" => "Antigravity", "opencode" => "OpenCode",
+        _ => "Claude" }
 }
 
 /// O agente que escolhe entre com e sem terminal.
-pub(crate) fn has_surfaces(provider: &str) -> bool { matches!(provider, "claude" | "codex" | "antigravity") }
+pub(crate) fn has_surfaces(provider: &str) -> bool { matches!(provider, "claude" | "codex" | "antigravity" | "opencode") }
 
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1642,7 +1643,7 @@ impl NewSession {
                 if self.engine.is_empty() && !self.subagent.is_empty() { body["subagent_model"] = json!(self.subagent); }
             }
             "codex" => { body["codex_account"] = json!(self.codex_account); },
-            "antigravity" | "kimi" => {
+            "antigravity" | "kimi" | "opencode" => {
                 if !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); }
                 // A adicional vai pela pasta dela (e sem terminal, abaixo); sem `config_dir` é a padrão.
                 if let Some(dir) = self.agy_requested_dir() { body["config_dir"] = json!(dir); }
@@ -1754,7 +1755,7 @@ impl NewSession {
             body = json!({"name": name, "cwd": cwd, "provider": provider, "model": text(&self.model), "effort": text(&self.effort),
                 "config_dir": if claude { self.requested_config() } else { json!(self.agy_requested_dir()) },
                 "engine": if claude { text(&self.engine) } else { Value::Null },
-                "permission_mode": if claude || provider == "kimi" { text(&self.permission) } else { Value::Null },
+                "permission_mode": if claude || matches!(provider, "kimi" | "opencode") { text(&self.permission) } else { Value::Null },
                 "omp_profile": if provider == "omp" { text(&omp) } else { Value::Null },
                 "headless": has_surfaces(provider) && self.headless_on(),
                 "resumo_por_modelo": self.baton_by_model});
@@ -2410,10 +2411,11 @@ impl NewSession {
         let probe_error = self.providers.value.as_ref().and_then(|v| v.as_ref().err()).cloned();
         let missing = ready == Some(false);
         let busy = self.creating;
-        let providers = provider_track()
+        // Largura pelo nome e quebra de linha: em partes iguais, os nomes longos não cabem com todos os agentes na trilha.
+        let providers = provider_track().flex_wrap()
             .children(PROVIDERS.iter().map(|&p| {
                 let available = self.providers.ok().and_then(|m| m.get(p)).is_none_or(|probe| probe.disponivel);
-                provider_segment(p, self.provider == p, cx).disabled(!available || busy)
+                provider_segment(p, self.provider == p, cx).flex_auto().px(px(6.)).disabled(!available || busy)
                     .on_click(cx.listener(move |this, _, window, cx| this.choose_provider(p, window, cx)))
             }));
         let target = self.target().cloned();
@@ -2431,6 +2433,7 @@ impl NewSession {
             let help = match (self.provider, self.headless_on()) {
                 ("codex", false) => "create_mode_tmux_help_codex", ("codex", true) => "create_mode_headless_help_codex",
                 ("antigravity", false) => "create_mode_tmux_help_agy", ("antigravity", true) => "create_mode_headless_help_agy",
+                ("opencode", false) => "create_mode_tmux_help_opencode", ("opencode", true) => "create_mode_headless_help_opencode",
                 (_, false) => "create_mode_tmux_help", (_, true) => "create_mode_headless_help",
             };
             let this = cx.entity().downgrade();
@@ -4429,7 +4432,7 @@ mod tests {
         assert!(super::default_agy_account(&[]).is_none());
         assert!(super::AGY_TERMINAL_PERMISSIONS.iter().all(|mode| *mode != "manual"), "com terminal o agy não abre no que pergunta");
         assert!(super::AGY_HEADLESS_PERMISSIONS.contains(&"manual"), "sem terminal o agy abre no que pergunta");
-        assert!(super::has_surfaces("antigravity") && super::has_surfaces("claude") && super::has_surfaces("codex"));
+        assert!(super::has_surfaces("antigravity") && super::has_surfaces("claude") && super::has_surfaces("codex") && super::has_surfaces("opencode"));
         assert!(!super::has_surfaces("pi") && !super::has_surfaces("kimi") && !super::has_surfaces("omp"));
     }
 

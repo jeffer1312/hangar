@@ -178,7 +178,8 @@ fn by_key(home: &Path, key: &str) -> Option<String> {
     let claude = sidecars(&hangar.join("claude-headless"), "claude", &mut problems);
     let codex = sidecars(&hangar.join("codex-sessions"), "codex", &mut problems);
     let agy = sidecars(&hangar.join("antigravity-sessions"), "antigravity", &mut problems);
-    claude.iter().filter(|(_, m)| text(m, "session_id").is_some()).chain(codex.iter()).chain(agy.iter())
+    let opencode = sidecars(&hangar.join("opencode-sessions"), "opencode", &mut problems);
+    claude.iter().filter(|(_, m)| text(m, "session_id").is_some()).chain(codex.iter()).chain(agy.iter()).chain(opencode.iter())
         .find(|(_, m)| m.get("key").and_then(Value::as_str) == Some(key) && text(m, "name").is_some())
         .and_then(|(_, m)| text(m, "name"))
 }
@@ -188,9 +189,9 @@ fn record_exists(home: &Path, key: &str) -> bool {
     crate::session_open::record::path(home, key).is_ok_and(|path| path.is_file())
 }
 
-fn sidecar_exists(home: &Path, name: &str) -> bool {
+pub(crate) fn sidecar_exists(home: &Path, name: &str) -> bool {
     let file = format!("{}.json", crate::list::discover_other::sanitize_session_name(name));
-    ["claude-headless", "codex-sessions", "antigravity-sessions"].iter().any(|dir| home.join(".hangar").join(dir).join(&file).exists())
+    ["claude-headless", "codex-sessions", "antigravity-sessions", "opencode-sessions"].iter().any(|dir| home.join(".hangar").join(dir).join(&file).exists())
 }
 
 #[cfg(test)]

@@ -132,6 +132,13 @@ pub fn select_headless_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answ
         Err(error) if error.code == INVALID_ANSWER => {
             failure("erro_codex_resposta_invalida", &error.message, json!({}))
         }
+        Err(error) if error.code == "opencode_answer_invalid" => {
+            failure("opencode_answer_invalid", &error.message, json!({}))
+        }
+        Err(error) if error.code == "erro_convidado_modo_permissao" => (
+            StatusCode::FORBIDDEN,
+            detail_body("erro_convidado_modo_permissao", &error.message, json!({})),
+        ),
         Err(error) => not_answered(&error.to_string()),
         Ok(reply) => match reply.disposition {
             Disposition::Accepted => ok(),

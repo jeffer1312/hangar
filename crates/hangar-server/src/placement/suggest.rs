@@ -536,7 +536,7 @@ fn from_creator(request: &SessionOpenRequest, creator: &CreatorFacts) -> forward
     };
     let agy_extra = provider == Some(AgentProvider::Antigravity)
         && request.config_dir.as_deref().is_some_and(|dir| !on_peer::is_antigravity_default(dir));
-    let surfaces = matches!(provider, Some(AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity));
+    let surfaces = matches!(provider, Some(AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode));
     let headless = (request.headless.is_none() && surfaces && !agy_extra && !request.read_only).then_some(creator.headless);
     // Com `inherit: true` o modo da criadora vem antes do padrão salvo; sem ele vale o padrão de lá.
     let asked = request.inherit == Some(true) && matches!(creator.provider, AgentProvider::Claude | AgentProvider::Codex);

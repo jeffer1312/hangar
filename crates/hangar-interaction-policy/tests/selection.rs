@@ -161,6 +161,17 @@ fn submit_answers_match_the_python_golden() {
 }
 
 #[test]
+fn opencode_refusals_keep_their_own_code_instead_of_a_failure_to_answer() {
+    for (code, status) in [
+        ("opencode_answer_invalid", StatusCode::CONFLICT),
+        ("erro_convidado_modo_permissao", StatusCode::FORBIDDEN),
+    ] {
+        let (answered, body) = select_headless_answer(&Err(RuntimeError::new(code, "motivo")));
+        assert_eq!((answered, body["detail"]["code"].as_str()), (status, Some(code)));
+    }
+}
+
+#[test]
 fn invalid_codex_option_is_a_bad_answer_not_a_failure_to_answer() {
     let invalid = Err(RuntimeError::new(
         hangar_interaction_policy::reply::INVALID_ANSWER,

@@ -22,7 +22,7 @@ vi.mock('../../chat/SessionSettings', () => ({
   (done: (x: number, y: number, w: number, h: number) => void) => done(0, 0, 340, 400);
 overwriteGetLocale(() => 'pt');
 
-import { AntigravityAnimation, frameAt } from './AntigravityAnimation';
+import { AntigravityAnimation, OPENCODE, frameAt } from './AntigravityAnimation';
 
 it('movimento reduzido para na sessão do Antigravity com o modelo e o modo Automático', () => {
   const container = document.createElement('div');
@@ -45,4 +45,5 @@ it('o roteiro escolhe o Antigravity, abre a sessão em Plano e troca para Autom�
   expect(frameAt(2)).toEqual({ provider: 'antigravity', session: false, mode: 'plan' });
   expect(frameAt(3.5)).toEqual({ provider: 'antigravity', session: true, mode: 'plan' });
   expect(frameAt(5)).toEqual({ provider: 'antigravity', session: true, mode: 'auto' });
+  expect(frameAt(5, OPENCODE)).toEqual({ provider: 'opencode', session: true, mode: 'acceptEdits' });
 });

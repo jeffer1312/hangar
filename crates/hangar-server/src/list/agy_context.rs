@@ -82,6 +82,12 @@ fn same_model(status: Option<&str>, row: Option<&str>) -> bool {
     }
 }
 
+/// O contexto e a janela que o agente disse ao ator, no retrato dele.
+pub fn live_usage(view: &Value) -> Option<ContextUse> {
+    let usage = &view["token_usage"];
+    Some(ContextUse { used: usage["used"].as_u64().filter(|used| *used > 0)?, window: usage["size"].as_u64()?, compact_at: None })
+}
+
 /// Uma leitura por versão do arquivo: a lista roda a cada 1,5 s e o transcript só muda por resposta.
 #[derive(Default)]
 pub struct AgyContextCache {
@@ -108,13 +114,12 @@ impl AgyContextCache {
         if let Some(model) = live.and_then(|view| view["current_model"].as_str()).filter(|m| !m.is_empty()) {
             row.model = Some(model.to_owned());
         }
-        let usage = live.map(|view| &view["token_usage"]);
-        let acp = usage.and_then(|u| Some((u["used"].as_u64().filter(|used| *used > 0)?, u["size"].as_u64()?)));
+        let acp = live.and_then(live_usage);
         // Com modelo e contexto do ACP, o rabo do transcript não acrescenta nada.
         if acp.is_none() || row.model.is_none() {
             if let Some(jsonl) = row.jsonl.clone().filter(|jsonl| !jsonl.is_empty()) { self.from_transcript(row, pricing_dir, jsonl); }
         }
-        if let Some((used, window)) = acp { row.context = Some(ContextUse { used, window, compact_at: None }); }
+        if acp.is_some() { row.context = acp; }
     }
 
     /// A janela que a statusline do `agy` gravou para a conversa do transcript (`brain/<id>/…` →

@@ -1,6 +1,6 @@
 # Hangar
 
-Drive live Claude Code, Codex, Pi, omp, Kimi, and Antigravity sessions from your phone over LAN/VPN. Terminal
+Drive live Claude Code, Codex, Pi, omp, Kimi, Antigravity, and OpenCode sessions from your phone over LAN/VPN. Terminal
 sessions run in `tmux`; Claude and Codex can instead run as Hangar-managed headless processes.
 Single-user, LAN/VPN-only by design. Server: Rust `hangar-server` (`crates/`); `backend/` keeps only test
 fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Frontend: Svelte 5 PWA (`frontend/`).
@@ -166,10 +166,10 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 (lista de sessões, fila, envio, terminal, padrões de criação, i18n, quatro estados), [Desktop nativo](docs/decisoes/frontend.md#desktop-nativo),
 [App Expo](docs/decisoes/frontend.md#app-expo), [Navegador embutido](docs/decisoes/frontend.md#navegador-embutido) e [Web](docs/decisoes/frontend.md#web) (o que a web aceita, estrutura e eventos SSE).
 
-### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
+### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity, OpenCode → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
 
 **Antes de mexer em** `crates/hangar-server/src/harness_setup/`,
-`crates/hangar-antigravity/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
+`crates/hangar-antigravity/`, `crates/hangar-opencode/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
 `crates/hangar-server/src/session_write/limit_switch.rs`,
 `crates/hangar-server/src/runtime/` (atores Claude/Codex,
 lançamento, relançamento e religação ao mesmo cano em `cano_reconnect.rs`), statusline/prévia, hooks de estado, ou em sessão sem terminal:

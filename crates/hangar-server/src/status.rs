@@ -1160,7 +1160,7 @@ fn diary_readable(dir: Option<&Path>, log_base: Option<&Path>) -> Result<(), &'s
 /// compartilhado não é raiz de sessão nenhuma: vai a `pools`, com a chave de cada sessão dele.
 fn sidecar_roots(hangar: &Path, roots: &mut HashMap<String, Vec<Root>>, bound: &mut HashSet<u32>, pools: &mut HashMap<u32, SharedPool>) {
     let mut problems = crate::list::discover::Problems::default();
-    for (dir, provider) in [("claude-headless", "claude"), ("codex-sessions", "codex"), ("antigravity-sessions", "antigravity")] {
+    for (dir, provider) in [("claude-headless", "claude"), ("codex-sessions", "codex"), ("antigravity-sessions", "antigravity"), ("opencode-sessions", "opencode")] {
         let found = crate::list::discover_other::sidecars(&hangar.join(dir), "sidecar lido pela tela Status", &mut problems);
         for (_, meta) in found.iter() {
             let Some(name) = meta.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) else { continue };

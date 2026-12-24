@@ -17,6 +17,7 @@ pub mod fallen;
 pub mod legacy_restore;
 pub mod local;
 pub mod open;
+pub mod opencode;
 pub mod orphans;
 pub mod record;
 /// Reúne as regras que o servidor usa na abertura e em seus demais fluxos.

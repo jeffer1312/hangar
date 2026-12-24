@@ -161,7 +161,7 @@ fn parse_options(args: &[String], err: &mut dyn Write) -> Result<Options, u8> {
                     "--engine" => (&mut options.engine, "uso: --engine <motor>"),
                     "--profile" => (&mut options.profile, "uso: --profile <nome>"),
                     "--conta" => (&mut options.account, "uso: --conta <nome>"),
-                    "--provider" => (&mut options.provider, "uso: --provider <claude|codex|pi|omp|kimi|antigravity>"),
+                    "--provider" => (&mut options.provider, "uso: --provider <claude|codex|pi|omp|kimi|antigravity|opencode>"),
                     "--model" => (&mut options.model, "uso: --model <id>"),
                     "--effort" => (&mut options.effort, "uso: --effort <nivel>"),
                     "--machine" => (&mut options.machine, "uso: --machine <id|auto>"),
@@ -296,8 +296,8 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
             _ => return fail(err, "erro: --customizations precisa ser um objeto JSON", 2),
         }
     };
-    if options.headless == "true" && !matches!(options.provider.as_str(), "" | "claude" | "codex" | "antigravity") {
-        return fail(err, &format!("erro: --headless só vale com provider claude, codex ou antigravity (veio: {})", options.provider), 2);
+    if options.headless == "true" && !matches!(options.provider.as_str(), "" | "claude" | "codex" | "antigravity" | "opencode") {
+        return fail(err, &format!("erro: --headless só vale com provider claude, codex, antigravity ou opencode (veio: {})", options.provider), 2);
     }
     // Com --machine quem procura a conta é o servidor daqui, na lista da máquina pedida: vai o nome, nunca a pasta desta máquina.
     let machine = options.machine.as_str();

@@ -100,7 +100,7 @@ fn summary(spec: &SessionSpec, transcript: &Path, sid: &str) -> Result<String, S
     use hangar_conversation_transfer::SourceProvider as S;
     let failed = |e: hangar_conversation_transfer::TransferError| step_failed("machine_move_summary_failed", format!("o resumo da conversa não saiu: {}", e.code));
     let raw = std::fs::read(transcript).map_err(|_| step_failed("machine_move_conversation_io", "a conversa não foi lida"))?;
-    let source = match spec.provider { A::Claude => None, A::Codex => Some(S::Codex), A::Kimi => Some(S::Kimi),
+    let source = match spec.provider { A::Claude | A::OpenCode => None, A::Codex => Some(S::Codex), A::Kimi => Some(S::Kimi),
         A::Antigravity => Some(S::Antigravity), A::Pi => Some(S::Pi), A::Omp => Some(S::Omp) };
     let normalized = match source { None => raw, Some(p) => hangar_conversation_transfer::normalize_source(p, &raw, sid, &spec.cwd).map_err(failed)? };
     let header = crate::session_open::baton::collect_dossier_header(&spec.cwd, spec.provider.name(), &transcript.to_string_lossy());

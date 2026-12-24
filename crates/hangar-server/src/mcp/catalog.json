@@ -202,7 +202,7 @@
  },
  {
   "name": "new_session",
-  "description": "Cria outra sessão (`claude`, `codex`, `pi`, `omp`, `kimi` ou `antigravity`), local ou remota (`servidor::nome`/`machine`). Suporta worktree (`branch`/`new_branch`/`base`), `resume` e `initial_prompt`. Nasce filha sua por padrão: tarefa sua, que você acompanha (`child_status`/`child_answer`); sessão sem relação com o seu trabalho: `link: false`. Delegar: subtarefa longa; busca curta vai no subagente nativo. Use o `target` retornado. Herança, cota e ligação: `hangar_help(topic=\"new_session\")`.",
+  "description": "Cria outra sessão (`claude`, `codex`, `pi`, `omp`, `kimi`, `opencode` ou `antigravity`), local ou remota (`servidor::nome`/`machine`). Suporta worktree (`branch`/`new_branch`/`base`), `resume` e `initial_prompt`. Nasce filha sua por padrão: tarefa sua, que você acompanha (`child_status`/`child_answer`); sessão alheia ao seu trabalho: `link: false`. Delegar: subtarefa longa; busca curta vai no subagente nativo. Use o `target` retornado. Herança, cota e ligação: `hangar_help(topic=\"new_session\")`.",
   "inputSchema": {
    "properties": {
     "nome": {

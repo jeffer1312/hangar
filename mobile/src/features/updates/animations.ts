@@ -20,7 +20,7 @@ import { CliproxyWizardAnimation } from './CliproxyWizardAnimation';
 import { SpeedChoiceAnimation } from './SpeedChoiceAnimation';
 import { ProxyUpdateAnimation } from './ProxyUpdateAnimation';
 import { AdoptProxyAnimation } from './AdoptProxyAnimation';
-import { AntigravityAnimation } from './AntigravityAnimation';
+import { AntigravityAnimation, OpenCodeAnimation } from './AntigravityAnimation';
 import { AntigravityTermsAnimation } from './AntigravityTermsAnimation';
 import { AntigravityExtraAccountAnimation } from './AntigravityExtraAccountAnimation';
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
@@ -108,6 +108,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'assistente-motores': AssistantEnginesAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,
+  opencode: OpenCodeAnimation,
   'termos-antigravity': AntigravityTermsAnimation,
   'antigravity-outra-conta': AntigravityExtraAccountAnimation,
   'provedores-do-claude': ClaudeProvidersAnimation,

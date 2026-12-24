@@ -21,7 +21,7 @@ interface Props {
   name: string;
   /** Recicla o processo da sessão Claude sem terminal (relê MCP/hooks/settings). Ausente = não se aplica. */
   recarregar?: { bloqueado: boolean; onPress: () => void };
-  /** Terminal ⇄ sem terminal na mesma conversa (Claude e Codex); o rótulo é o destino, tirado de `semTerminal`. */
+  /** Terminal ⇄ sem terminal na mesma conversa (quem tem os dois); o rótulo é o destino, tirado de `semTerminal`. */
   trocarModo?: { bloqueado: boolean; trocando?: boolean; onPress: () => void };
   /** Linha do orquestrador: sem pane nem entrada, então Terminal, resposta e anexos não têm o que abrir;
    *  o grupo é montado pelo orq, então parear à mão também sai. */
@@ -98,7 +98,8 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
       icon: (semTerminal ? 'Terminal' : 'Cloud') as IconName,
       label: semTerminal ? m.modo_abrir_no_terminal() : m.modo_continuar_sem_terminal(),
       sub: trocarModo.trocando ? m.modo_trocando() : trocarModo.bloqueado ? m.modo_so_ociosa()
-        : semTerminal ? m.modo_abrir_no_terminal_detalhe() : m.modo_continuar_sem_terminal_detalhe(),
+        : semTerminal ? m.modo_abrir_no_terminal_detalhe()
+          : provider === 'opencode' ? m.opencode_close_terminal_sub() : m.modo_continuar_sem_terminal_detalhe(),
       route: 'modo',
       onPress: trocarModo.onPress,
       disabled: trocarModo.bloqueado,

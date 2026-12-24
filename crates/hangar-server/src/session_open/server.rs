@@ -442,20 +442,20 @@ impl OpenHost for ServerHost {
             tracing::warn!(session = %spec.name, "sem o registro do runtime: a sessão sem terminal sobe no primeiro envio");
             return;
         };
-        let (name, key, cwd, config_dir, antigravity) = (
+        let (name, key, cwd, config_dir, provider) = (
             spec.name.clone(),
             spec.key.clone(),
             PathBuf::from(&spec.cwd),
             spec.account.config_dir().map(str::to_owned),
-            spec.provider == super::AgentProvider::Antigravity,
+            spec.provider,
         );
         // A falha fica no canal da sessão (`open_inner`); a fila espera a próxima subida.
         // A abertura acabou de reconciliar esta conta nesta pasta: `open_claude_headless_reconciled` pula o segundo `reconcile_account`.
         tokio::spawn(async move {
-            let opened = if antigravity {
-                runtime.open_antigravity_headless(&name).await
-            } else {
-                runtime.open_claude_headless_reconciled(&name, key, cwd, config_dir).await
+            let opened = match provider {
+                super::AgentProvider::Antigravity => runtime.open_antigravity_headless(&name).await,
+                super::AgentProvider::OpenCode => runtime.open_opencode(&name, true).await,
+                _ => runtime.open_claude_headless_reconciled(&name, key, cwd, config_dir).await,
             };
             match opened {
                 Some(Ok(())) => {}
@@ -463,6 +463,22 @@ impl OpenHost for ServerHost {
                 None => tracing::warn!(session = %name, "a sessão sem terminal criada sumiu antes de subir"),
             }
         });
+    }
+
+    fn opencode_check(&self) -> BoxFuture<'_, Result<(), OpenError>> {
+        Box::pin(async move {
+            let Some(runtime) = self.st.state.runtime.get() else {
+                return Err(OpenError::new(503, "opencode_service_failed", "o servidor ainda está subindo; tente de novo em instantes"));
+            };
+            runtime.opencode_hub().check().await.map_err(|failure| OpenError::new(409, failure.code, failure.detail))
+        })
+    }
+
+    fn opencode_terminal<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let Some(runtime) = self.st.state.runtime.get() else { return Err("o servidor ainda está subindo".into()) };
+            super::opencode::open_terminal(&self.st, runtime, name).await.map_err(|error| error.message)
+        })
     }
 
     fn prewarm(&self) -> Option<&crate::prewarm::Store> { Some(&self.st.prewarm) }

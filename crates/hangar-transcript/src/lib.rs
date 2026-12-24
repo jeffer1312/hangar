@@ -53,6 +53,8 @@ pub enum Provider {
     Omp,
     Kimi,
     Antigravity,
+    /// O espelho que o Hangar grava da conversa do OpenCode, no formato do Claude.
+    OpenCode,
     Orq,
 }
 
@@ -66,6 +68,7 @@ impl Provider {
             "omp" => Some(Self::Omp),
             "kimi" => Some(Self::Kimi),
             "antigravity" => Some(Self::Antigravity),
+            "opencode" => Some(Self::OpenCode),
             "orq" => Some(Self::Orq),
             _ => None,
         }
@@ -80,8 +83,14 @@ impl Provider {
             Self::Omp => "omp",
             Self::Kimi => "kimi",
             Self::Antigravity => "antigravity",
+            Self::OpenCode => "opencode",
             Self::Orq => "orq",
         }
+    }
+
+    /// Conversas em linhas no formato do Claude, as três lidas pelo mesmo leitor.
+    pub(crate) fn claude_lines(self) -> bool {
+        matches!(self, Self::Claude | Self::ClaudeHeadless | Self::OpenCode)
     }
 }
 
@@ -168,7 +177,7 @@ impl LineParser {
             }
             return;
         }
-        if !matches!(self.provider, Provider::Claude | Provider::ClaudeHeadless) {
+        if !self.provider.claude_lines() {
             return;
         }
         self.at_line(offset);
@@ -211,7 +220,7 @@ impl LineParser {
             (Provider::Kimi, _) => parse_kimi_object(&value),
             (Provider::Antigravity, _) => self.agy.feed(&value),
             (Provider::Orq, _) => parse_orq(&value, self.run_dir.as_deref()),
-            (Provider::Claude | Provider::ClaudeHeadless, Value::Object(obj)) if self.rewrite.keep(obj) => {
+            (Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode, Value::Object(obj)) if self.rewrite.keep(obj) => {
                 let mut evs = claude::parse_obj(obj, self.peer_resolver);
                 if let Some(fold) = self.notices.as_mut() { fold.feed(obj, &mut evs); }
                 self.repl.apply(&mut evs, self.path.as_deref(), offset);

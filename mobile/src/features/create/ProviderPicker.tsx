@@ -14,7 +14,7 @@ export function ProviderPicker({
   value: Provider;
   onChange: (p: Provider) => void;
   disabledMap?: Record<string, { disponivel: boolean; motivo?: string | null }>;
-  /** A criação de sessão oferece também o Antigravity; a orquestração fica com os de sempre. */
+  /** A criação de sessão oferece também o Antigravity e o OpenCode; a orquestração fica com os de sempre. */
   providers?: readonly Provider[];
 }) {
   return (

@@ -576,7 +576,7 @@ pub fn headless_answer(codex: bool, sent: &Result<RuntimeReply, RuntimeError>) -
     match sent {
         Err(error) if error.code == ACTOR_REFUSAL && !codex => invalid(),
         // Resposta que não serve à pergunta é erro de quem respondeu, não do envio (o `ValueError` do Python).
-        Err(error) if codex && error.code == INVALID_ANSWER => invalid(),
+        Err(error) if codex && error.code == INVALID_ANSWER || error.code == "opencode_answer_invalid" => invalid(),
         Err(_) => unsent(),
         Ok(reply) => match reply.disposition {
             Disposition::Accepted => success(),

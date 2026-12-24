@@ -3,7 +3,7 @@ use std::{net::SocketAddr,sync::Arc};
 use axum::{extract::{ConnectInfo,Request,State},body::to_bytes,http::StatusCode,response::Response};
 use serde::Deserialize;
 use serde_json::{Value,json};
-use crate::{routes::{AppState,who,cors},runtime::{gateway::EntryHandle,protocol::{OperationKind,RuntimeCommand,Disposition}}};
+use crate::{routes::{AppState,who,cors},session_open::PermissionMode,runtime::{gateway::EntryHandle,protocol::{OperationKind,RuntimeCommand,Disposition}}};
 use super::{BODY_LIMIT,enter_then_find,json_response,detail_body,session_name};
 // A ordem do `MODOS_PERMISSAO_CLAUDE` do Python: é a que os clientes recebiam.
 const MODES:[&str;6]=["acceptEdits","auto","bypassPermissions","manual","dontAsk","plan"];
@@ -94,12 +94,12 @@ async fn serve(st:Arc<AppState>,peer:SocketAddr,req:Request,set:bool)->Response 
     };
     let target=match found {
         // O Antigravity com terminal troca pelo rodapé e pelo shift+tab, no ator dele.
-        Ok(Some((held,target))) if target.provider=="claude" || target.provider=="antigravity" || target.provider=="kimi"=>(held,target),
+        Ok(Some((held,target))) if target.provider=="claude" || target.provider=="antigravity" || target.provider=="kimi" || target.provider=="opencode"=>(held,target),
         Ok(Some(_))=>return reply(StatusCode::CONFLICT,detail_body(ONLY_CLAUDE,ONLY_CLAUDE_MSG,json!({}))),
         // Sem entrada aqui: a linha da lista diz se a sessão existe e de quem é; nunca Shift+Tab por fora.
         Ok(None)=>return match listed(&st,&name).await {
             Ok(None)=>reply(StatusCode::NOT_FOUND,detail_body("erro_sessao_inexistente","sessao nao encontrada",json!({}))),
-            Ok(Some((provider,_))) if provider!="claude" && provider!="antigravity" && provider!="kimi"=>reply(StatusCode::CONFLICT,detail_body(ONLY_CLAUDE,ONLY_CLAUDE_MSG,json!({}))),
+            Ok(Some((provider,_))) if provider!="claude" && provider!="antigravity" && provider!="kimi" && provider!="opencode"=>reply(StatusCode::CONFLICT,detail_body(ONLY_CLAUDE,ONLY_CLAUDE_MSG,json!({}))),
             // Sem terminal parado que nada religou: repetir não muda; só reabrir a sessão.
             Ok(Some((_,true)))=>reply(StatusCode::CONFLICT,detail_body("erro_permissao_sessao_parada","a sessão está parada; reabra-a para trocar o modo de permissão",json!({}))),
             Ok(Some(_))=>reply(StatusCode::SERVICE_UNAVAILABLE,detail_body("runtime_unhealthy","o terminal desta sessão não está com o servidor; tente de novo",json!({}))),
@@ -120,7 +120,7 @@ async fn serve(st:Arc<AppState>,peer:SocketAddr,req:Request,set:bool)->Response 
     };
     // A tarefa carrega o passe só pelo comando; o freeze nunca espera o próprio pedido.
     if let Some(mode)=mode.as_deref() {
-        let valid=if target.provider=="kimi" {["manual","yolo","auto"].contains(&mode)} else {mode!="yolo"};
+        let valid=match target.provider.as_str() {"kimi"=>["manual","yolo","auto"].contains(&mode),"opencode"=>PermissionMode::opencode(mode).is_some(),_=>mode!="yolo"};
         if !valid {return reply(StatusCode::CONFLICT,detail_body("erro_permissao_invalida","modo de permissão inválido",json!({})));}
     }
     let life_st=st.clone();
@@ -151,6 +151,7 @@ async fn serve(st:Arc<AppState>,peer:SocketAddr,req:Request,set:bool)->Response 
             },
             EntryHandle::Headless(handle) if set=> {
                 if target.provider=="antigravity" {crate::runtime::gateway::RuntimeRegistry::antigravity_ready(handle).await?;}
+                if target.provider=="opencode" {runtime.opencode_awake(&name).await?;}
                 let mut reply=handle.command(RuntimeCommand {operation_id:id.clone(),kind:OperationKind::SetPermissionMode,payload:json!({"mode":mode})}).await?;
                 if reply.disposition==Disposition::Accepted && reply.payload["reopened"]!=true {
                     let view=handle.view().await?;
@@ -160,7 +161,7 @@ async fn serve(st:Arc<AppState>,peer:SocketAddr,req:Request,set:bool)->Response 
             },
             EntryHandle::Headless(handle)=> {
                 let view=handle.view().await?;
-                let modes:&[&str]=if target.provider=="antigravity" {&AGY_HEADLESS_MODES} else {&MODES};
+                let modes=match target.provider.as_str() {"antigravity"=>AGY_HEADLESS_MODES.to_vec(),"opencode"=>PermissionMode::OPENCODE.map(PermissionMode::name).to_vec(),_=>MODES.to_vec()};
                 return Ok((StatusCode::OK,json!({"current":view["permission_mode"],"modes":modes,"sondavel":false,"previous_non_plan":view["previous_non_plan"]})));
             },
             _=>return Err(crate::runtime::protocol::RuntimeError::new("lifecycle_provider","sessão não é Claude")),

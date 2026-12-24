@@ -155,6 +155,15 @@ pub struct Resolved {
 static MODEL_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9._:~/\[\]-]{1,128}\z").unwrap());
 /// O id de modelo que pode ir à linha de comando: a regex e sem `-` na frente.
 pub fn valid_model(model: &str) -> bool { MODEL_OK.is_match(model) && !model.starts_with('-') }
+
+/// Modelo e variante do OpenCode têm o nome que o provedor ou a pessoa deu, e vão em JSON à API dele, nunca a um comando.
+fn opencode_name(name: &str) -> bool { !name.is_empty() && name.chars().count() <= 200 && !name.chars().any(char::is_control) }
+
+/// O modelo na forma que o agente aceita; o do OpenCode leva o provedor junto.
+pub fn valid_model_of(provider: AgentProvider, model: &str) -> bool {
+    if provider != AgentProvider::OpenCode { return valid_model(model); }
+    opencode_name(model) && model.split_once('/').is_some_and(|(owner, id)| !owner.is_empty() && !id.is_empty())
+}
 static CODEX_EFFORT_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[a-z]{2,32}\z").unwrap());
 const EFFORT_CLAUDE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_PI: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -327,7 +336,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
                 }
                 // A conta adicional do Antigravity já decide sem terminal: a superfície da criadora não conta.
                 let agy_extra = provider == AgentProvider::Antigravity && config_dir.is_some();
-                if headless.is_none() && !agy_extra && matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && !request.read_only {
+                if headless.is_none() && !agy_extra && matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode) && !request.read_only {
                     headless = Some(info.headless);
                 }
                 // O 1º recado de uma criadora em bypass para uma irmã em Manual fica retido no receptor.
@@ -432,10 +441,12 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         warnings.push(format!("A conta Codex padrão não está conectada; a sessão usa a conta {account}."));
     }
 
+    // No terminal do OpenCode quem está nele responde às permissões e roda comando: o convidado que pede aprovação fica no chat.
+    if provider == AgentProvider::OpenCode && asks_approval { headless = Some(true); }
     // A conta adicional do Antigravity só existe sem terminal: escolher a conta já decide a superfície.
     let headless = headless.unwrap_or_else(|| {
         !request.read_only && ((provider == AgentProvider::Antigravity && config_dir.is_some())
-            || (matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && facts.defaults().headless))
+            || (matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode) && facts.defaults().headless))
     });
     // Com terminal o `agy` só abre a conta padrão: a ordem do dono vale na sessão que já nasce sem ele.
     if provider == AgentProvider::Antigravity && headless && !guest && !explicit_account && !request.resume_existing
@@ -476,6 +487,8 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         // Sem escolha, o `agy` abre no modo padrão dele. Com terminal não há como abrir no modo que pergunta
         // (`--mode` só aceita accept-edits, auto e plan): um `manual` salvo como padrão não vale ali.
         AgentProvider::Kimi => permission.as_deref().and_then(PermissionMode::kimi),
+        // Sem escolha valem as regras da configuração do próprio OpenCode.
+        AgentProvider::OpenCode => permission.as_deref().and_then(PermissionMode::opencode).or(guest_mode),
         // O `manual` salvo que não vale com terminal cai no mesmo padrão que a tela mostra (`account_permission`).
         AgentProvider::Antigravity => permission.as_deref().and_then(PermissionMode::antigravity)
             .filter(|mode| headless || *mode != PermissionMode::Manual)
@@ -505,6 +518,8 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     };
     let account = match (provider, engine) {
         (AgentProvider::Antigravity, _) => Account::Antigravity { gemini_home: config_dir.clone() },
+        // Provedores e chaves são os que o próprio OpenCode tem.
+        (AgentProvider::OpenCode, _) => Account::Default,
         (AgentProvider::Codex, _) => Account::Codex { account_id: codex_account.unwrap_or_else(|| "default".into()) },
         (_, Some(engine)) => Account::Engine {
             name: engine.into(), account: request.engine_account.clone(), binding: engine_binding, config_dir: config_dir.clone(), context_window,
@@ -858,7 +873,7 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
         }
     }
     // O Codex sem terminal aceita o modo dele (vira sandbox e aprovação).
-    if permission.is_some() && !claude && !(provider == AgentProvider::Codex && headless) && provider != AgentProvider::Antigravity && provider != AgentProvider::Kimi {
+    if permission.is_some() && !claude && !(provider == AgentProvider::Codex && headless) && !matches!(provider, AgentProvider::Antigravity | AgentProvider::Kimi | AgentProvider::OpenCode) {
         return Err(OpenError::new(409, "erro_permissao_so_claude", "modo de permissao so vale para claude"));
     }
     if request.code_mode == Some(true) && !claude {
@@ -956,8 +971,11 @@ fn codex_fits(request: &SessionOpenRequest, account: &str, facts: &dyn OpenFacts
 pub fn check_effort(provider: AgentProvider, effort: &str) -> Result<(), OpenError> {
     let levels: &[&str] = match provider {
         AgentProvider::Codex if CODEX_EFFORT_OK.is_match(effort) => return Ok(()),
+        AgentProvider::OpenCode if opencode_name(effort) => return Ok(()),
         AgentProvider::Codex => return Err(OpenError::plain(400,
             "effort: use letras minúsculas (2 a 32) — os níveis do Codex variam por modelo e vêm do provedor")),
+        AgentProvider::OpenCode => return Err(OpenError::plain(400,
+            "effort: até 200 caracteres; as variantes do OpenCode variam por modelo e vêm do provedor")),
         AgentProvider::Claude => &EFFORT_CLAUDE,
         AgentProvider::Pi | AgentProvider::Omp => &EFFORT_PI,
         // `agy --effort` aceita os mesmos níveis do Claude.
@@ -975,16 +993,22 @@ pub fn check_effort(provider: AgentProvider, effort: &str) -> Result<(), OpenErr
 
 /// `model_args.validar`: a regex é a barreira do shell, e cada binário tem a própria flag de esforço.
 fn validate_choice(provider: AgentProvider, model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> Result<(), OpenError> {
-    if let Some(model) = model && (!MODEL_OK.is_match(model) || model.starts_with('-')) {
+    if provider != AgentProvider::OpenCode && model.is_some_and(|model| !valid_model(model)) {
         return Err(OpenError::plain(400, "model: use letras, números e . _ : / - ~ [ ] (até 128 caracteres, sem começar com -)"));
     }
     if let Some(effort) = effort {
         check_effort(provider, effort)?;
     }
+    // Fora desta forma a conversa abriria no modelo padrão, sem avisar.
+    if provider == AgentProvider::OpenCode && (model.is_some() || effort.is_some()) && !model.is_some_and(|model| valid_model_of(provider, model)) {
+        return Err(OpenError::new(400, "opencode_model_invalid", "model: no OpenCode use provedor/modelo; o esforço exige o modelo junto"));
+    }
     let (known, modes): (fn(&str) -> Option<PermissionMode>, &[PermissionMode]) = if provider == AgentProvider::Antigravity {
         (PermissionMode::antigravity, &PermissionMode::ANTIGRAVITY)
     } else if provider == AgentProvider::Kimi {
         (PermissionMode::kimi, &[PermissionMode::Yolo, PermissionMode::Auto])
+    } else if provider == AgentProvider::OpenCode {
+        (PermissionMode::opencode, &PermissionMode::OPENCODE)
     } else {
         (PermissionMode::claude, &PermissionMode::CLAUDE)
     };
@@ -1011,13 +1035,17 @@ fn validate_name(raw: &str, provider: AgentProvider, headless: bool, request: &S
         return Err(OpenError::new(409, "session_transfer_busy", "A sessão está trocando de agente; tente novamente quando terminar."));
     }
     if headless {
-        if !matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) {
-            return Err(conflict("sessao sem terminal so vale para provider claude, codex ou antigravity").because("headless_provider_unsupported"));
+        if !matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode) {
+            return Err(conflict("sessao sem terminal so vale para provider claude, codex, antigravity ou opencode").because("headless_provider_unsupported"));
         }
         // O prompt inicial é entregue em todo provedor; só leitura continua exigindo terminal.
         if request.read_only {
             return Err(conflict("sessao sem terminal nao aceita read_only").because("headless_read_only"));
         }
+    }
+    // As ferramentas rodam no serviço do OpenCode, fora do envelope que protege a pasta.
+    if provider == AgentProvider::OpenCode && request.read_only {
+        return Err(conflict("sessao do opencode nao aceita read_only").because("headless_read_only"));
     }
     if provider == AgentProvider::Omp && let Some(profile) = request.omp_profile.as_deref().filter(|p| !p.is_empty()) {
         // A mesma regra do omp: o valor vai para o ambiente do pane como `OMP_PROFILE`.

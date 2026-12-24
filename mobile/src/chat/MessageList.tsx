@@ -33,7 +33,7 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { collectKnownCoordinationChildren, currentTool, currentToolLabel, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, midTurn, linkedChildrenForParent, needsCoordPrefixBuffer, pendingTool, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { collectKnownCoordinationChildren, currentTool, currentToolLabel, directChat, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, midTurn, linkedChildrenForParent, needsCoordPrefixBuffer, pendingTool, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
 import { useShallow } from 'zustand/shallow';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
@@ -462,7 +462,7 @@ export function MessageList({
     // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
   }, [filteredEvents, eventsRevision, canQuote, working]);
   const problem = stateEvent?.problema;
-  const headless = stateEvent?.headless ?? session?.headless;
+  const headless = stateEvent?.headless ?? directChat(session?.provider, session?.headless);
   const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes }), [letteredId, working, canQuote, problem, headless, fixes]);
   const ferramentaEv = useMemo<ChatEvent | null>(
     () => (ferramenta ? { kind: 'tool_use', id: 'ferramenta-viva', tool_name: ferramenta.nome, tool_input: ferramenta.input } : null),

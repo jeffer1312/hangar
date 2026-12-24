@@ -1576,7 +1576,7 @@ export function createSession(
                            model: model ?? null, effort: effort ?? null, codex_account: codexAccount, remember_provider: true };
   if (permissionMode) body.permission_mode = permissionMode;
   if (ompProfile) body.omp_profile = ompProfile;
-  if (headless !== undefined && (provider === 'claude' || provider === 'codex' || provider === 'antigravity')) body.headless = headless;
+  if (headless !== undefined && (provider === 'claude' || provider === 'codex' || provider === 'antigravity' || provider === 'opencode')) body.headless = headless;
   if (subagentModel && provider === 'claude') body.subagent_model = subagentModel;
   if (jev) body.jev = true;
   if (worktree?.branch) Object.assign(body, worktree);
@@ -1757,8 +1757,8 @@ function modelOptionsPath(provider: string, engine?: string | null, configDir?: 
 
 export function modelOptionsForServer(server: Server, provider: string, engine?: string | null,
   configDir?: string | null, account?: string | null, signal?: AbortSignal, engineAccount?: string | null): ReturnType<typeof modelOptions> {
-  // O `agy models` da conta leva até 20 s no servidor antes de desistir.
-  const timeout = provider === 'antigravity' ? 30_000 : 8000;
+  // O `agy models` da conta demora a desistir no servidor; o OpenCode pode precisar subir o serviço dele antes.
+  const timeout = provider === 'opencode' ? 60_000 : provider === 'antigravity' ? 30_000 : 8000;
   return apiFetchForServer(server, modelOptionsPath(provider, engine, configDir, account, engineAccount), { signal: comTeto(signal, timeout) }, timeout);
 }
 
@@ -2445,7 +2445,7 @@ export function isNoResponse(e: unknown): boolean {
 // Lista fechada: a fila da sessão que ainda abre grava e depois pode falhar com o código do ator, e reenviar duplicaria.
 const INPUT_REFUSED_BEFORE_WRITE = new Set(['server_starting', 'runtime_unhealthy', 'runtime_unavailable', 'runtime_watcher',
   'orq_runs_unavailable', 'codex_terminal_unadopted', 'codex_sidecar_invalid', 'claude_sidecar_invalid',
-  'antigravity_sidecar_invalid', 'erro_lista_indisponivel', 'erro_mux_indisponivel']);
+  'antigravity_sidecar_invalid', 'opencode_sidecar_unreadable', 'erro_lista_indisponivel', 'erro_mux_indisponivel']);
 
 /** O `/input` que com certeza não gravou: recusa 4xx (408 é prazo no meio, incerto) ou 503 de código anterior à
  *  escrita. `runtime_reply_lost`, 5xx sem código e queda de rede ficam incertos. Regra igual à `settle_input_refusal`
@@ -3116,7 +3116,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 17;
+export const NEWS_APP_LEVEL = 18;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */
@@ -4911,6 +4911,25 @@ export function setAntigravityModel(name: string, model: string, server?: Server
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/antigravity/model`, {
     method: 'POST',
     body: JSON.stringify({ model }),
+  });
+}
+
+// ── Modelo e esforço de uma sessão OpenCode ──────────────────────────────────────────────────
+// `id` é `provedor/modelo`; `efforts` são as variantes daquele modelo. Sem cache: a escolha também muda no terminal.
+
+export interface OpenCodeModel { id: string; name: string; efforts: string[] }
+
+export function getOpenCodeModels(name: string, server?: Server | null): Promise<{ models: OpenCodeModel[]; current: string | null; effort: string | null }> {
+  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/opencode/models`);
+}
+
+/** Só `model` volta o esforço ao padrão do modelo; só `effort` mantém o modelo. */
+export function setOpenCodeModel(
+  name: string, body: { model?: string; effort?: string }, server?: Server | null,
+): Promise<{ ok: boolean; current: string | null; effort: string | null }> {
+  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/opencode/model`, {
+    method: 'POST',
+    body: JSON.stringify(body),
   });
 }
 

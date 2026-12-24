@@ -124,6 +124,36 @@ impl RuntimeRegistry {
     }
 }
 
+impl RuntimeRegistry {
+    /// Sessão do OpenCode, aberta aqui ou parada: a conversa e os subagentes param, o ator sai, e o terminal dela,
+    /// sidecar, fila e shell marcado saem. O serviço fica: é de todas. `None`: não há sessão dele com esse nome.
+    pub async fn kill_opencode(&self,fallback:Option<NameEnv>,name:&str) -> Option<Result<Value,RuntimeError>> {
+        let env = match self.watcher_ref() {
+            Some(watcher)=>NameEnv { home:watcher.cfg.home.clone(),queue_dir:watcher.cfg.queue_dir.clone(),mux_program:watcher.cfg.mux_program.clone() },
+            None=>fallback?,
+        };
+        let dir = super::opencode_sidecar::dir(&env.home);
+        let meta = match read(&dir,name).await { Ok(meta)=>meta?, Err(error)=>return Some(Err(error)) };
+        Some(async {
+            let _ingress = ClosedIngress::acquire_unless_transfer(self.ingress(),name).await?;
+            let conversation = meta.get("conversation_id").and_then(Value::as_str).unwrap_or_default();
+            // Antes de o ator sair: sem a confirmação do serviço a sessão fica, e o turno não segue rodando sem dono.
+            super::opencode_link::interrupt_all(&self.opencode_hub(),conversation).await?;
+            if let Some((key,generation,_)) = self.opencode_session(name).await { self.close_with_kill(&key,generation).await?; }
+            let mux = MuxProcess::new(&env.mux_program,TIMEOUT);
+            let present = mux.has_session(name).await.ok_or_else(mux_silent)?;
+            kill_pane(&mux,name,present).await?;
+            stop_parked(&dir,name,&env.queue_dir).await?;
+            forget(&env.queue_dir,name).await?;
+            let mut value = json!({"closed":true,"killed":true});
+            if hangar_opencode::client::valid_id("ses_",conversation) {
+                value["transcript"] = json!(super::opencode_launch::mirror_path(&env.home,conversation).to_string_lossy());
+            }
+            Ok::<_,RuntimeError>(value)
+        }.await)
+    }
+}
+
 /// `kill-session` confirmado e o shell `term-<nome>` só com a nossa marca; ausente não mata nada.
 async fn kill_pane(mux:&MuxProcess,name:&str,present:bool) -> Result<(),RuntimeError> {
     if present {

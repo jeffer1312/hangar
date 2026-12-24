@@ -1,0 +1,136 @@
+//! Modelos do OpenCode: a lista e a troca são da API do serviço dele, com e sem terminal.
+use super::{ModelError, routes::coded};
+use crate::{
+    routes::AppState,
+    runtime::{
+        gateway::RuntimeRegistry,
+        protocol::{Disposition, OperationKind, RuntimeCommand},
+    },
+};
+use hangar_api::session::SessionRow;
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+
+const LIST_WAIT: Duration = Duration::from_secs(10);
+const LIST_POLL: Duration = Duration::from_millis(300);
+const SWITCH_WAIT: Duration = Duration::from_secs(40);
+
+fn runtime(st: &Arc<AppState>) -> Result<Arc<RuntimeRegistry>, ModelError> {
+    st.state.runtime.get().cloned()
+        .ok_or_else(|| coded(503, "runtime_unhealthy", "o runtime do servidor ainda não subiu"))
+}
+
+/// O que o app mostra de cada modelo. O item do OpenCode traz a chave da API em `settings`: só estes campos saem.
+fn public(answer: &Value) -> Vec<Value> {
+    answer["data"].as_array().into_iter().flatten()
+        .filter(|model| model["enabled"] != false)
+        .filter_map(|model| {
+            let id = full_id(model)?;
+            let efforts: Vec<&str> = model["variants"].as_array().into_iter().flatten().filter_map(|one| one["id"].as_str()).collect();
+            Some(json!({"id": id, "name": model["name"].as_str().unwrap_or(&id), "efforts": efforts}))
+        })
+        .collect()
+}
+
+fn full_id(model: &Value) -> Option<String> {
+    Some(format!("{}/{}", model["providerID"].as_str()?, model["id"].as_str()?))
+}
+
+/// Numa pasta que o serviço ainda não abriu, a primeira resposta vem vazia enquanto ele lê a configuração.
+async fn models(client: &hangar_opencode::client::Client, directory: &str) -> Result<Vec<Value>, ModelError> {
+    let path = format!("/api/model?{}", hangar_opencode::client::directory_query(directory));
+    let end = tokio::time::Instant::now() + LIST_WAIT;
+    loop {
+        let answer = client.call("GET", &path, None).await
+            .map_err(|error| coded(502, "opencode_service_failed", &format!("o OpenCode não listou os modelos: {error}")))?;
+        let found = public(&answer);
+        if !found.is_empty() || tokio::time::Instant::now() >= end { return Ok(found); }
+        tokio::time::sleep(LIST_POLL).await;
+    }
+}
+
+async fn client(runtime: &RuntimeRegistry) -> Result<hangar_opencode::client::Client, ModelError> {
+    runtime.opencode_client().await.map_err(|error| coded(502, &error.code, &error.message))
+}
+
+/// Os modelos para uma sessão nova. A pasta é a do Hangar: a do usuário inteira custaria caro ao OpenCode.
+pub(super) async fn catalog(st: &Arc<AppState>) -> Result<Value, ModelError> {
+    let client = client(&*runtime(st)?).await?;
+    let directory = st.origins_home.join(".hangar").to_string_lossy().into_owned();
+    let models = models(&client, &directory).await?;
+    let path = format!("/api/model/default?{}", hangar_opencode::client::directory_query(&directory));
+    // Sem o padrão o app só não marca nenhum: a lista continua valendo.
+    let default = client.call("GET", &path, None).await.ok().and_then(|answer| full_id(&answer["data"]));
+    Ok(json!({"kind": "opencode", "reduced": false, "models": models, "default": default}))
+}
+
+/// Os modelos da pasta da sessão e o que ela usa agora.
+pub(super) async fn read(st: &Arc<AppState>, row: &SessionRow) -> Result<Value, ModelError> {
+    let runtime = runtime(st)?;
+    let models = models(&client(&runtime).await?, row.cwd.as_deref().unwrap_or_default()).await?;
+    let (current, effort) = match runtime.opencode_session(&row.name).await {
+        Some((_, _, handle)) => {
+            let view = handle.view().await.map_err(|error| coded(409, &error.code, &error.message))?;
+            (view["current_model"].clone(), view["effort"].clone())
+        }
+        None => {
+            let meta = runtime.opencode_meta(&row.name).await.map_err(|error| coded(409, &error.code, &error.message))?.unwrap_or_default();
+            (meta["model"].clone(), meta["effort"].clone())
+        }
+    };
+    Ok(json!({"models": models, "current": current, "effort": effort}))
+}
+
+/// Troca o modelo, o esforço ou os dois. Só modelo: o esforço volta ao padrão dele.
+pub(super) async fn switch(st: &Arc<AppState>, row: &SessionRow, body: &Value) -> Result<Value, ModelError> {
+    let asked = |field: &str| body[field].as_str().filter(|value| !value.is_empty());
+    let (model, effort) = (asked("model"), asked("effort"));
+    if model.is_none() && effort.is_none() {
+        return Err(coded(422, "erro_model_effort_faltando", "informe model e/ou effort"));
+    }
+    let now = read(st, row).await?;
+    let wanted = model.or(now["current"].as_str());
+    let invalid = |message: &str| ModelError::coded(422, "opencode_model_invalid", message, json!({"model": wanted, "effort": effort}));
+    let chosen = now["models"].as_array().into_iter().flatten().find(|one| one["id"].as_str() == wanted)
+        .ok_or_else(|| invalid("o OpenCode não oferece esse modelo nesta pasta"))?;
+    if let Some(effort) = effort && !chosen["efforts"].as_array().is_some_and(|list| list.iter().any(|one| one == effort)) {
+        return Err(invalid("esse modelo não tem esse esforço"));
+    }
+    let runtime = runtime(st)?;
+    runtime.opencode_awake(&row.name).await.map_err(|error| coded(409, &error.code, &error.message))?;
+    let busy = || coded(409, "erro_sessao_ocupada", "a sessão está trocando de modo; tente de novo");
+    let Some((pass, target)) = crate::session_write::enter_then_find(&runtime, &row.name, st.write_gate_wait).await.map_err(|_| busy())?
+        .filter(|(_, target)| target.provider == "opencode") else {
+        return Err(coded(409, "erro_sessao_parada", "a sessão não está aberta aqui"));
+    };
+    let crate::runtime::gateway::EntryHandle::Headless(handle) = &target.handle else { return Err(busy()) };
+    let command = RuntimeCommand {
+        operation_id: crate::mods::state::random_hex(16),
+        kind: OperationKind::SetModel,
+        payload: json!({"model": model, "effort": effort}),
+    };
+    let reply = tokio::time::timeout(SWITCH_WAIT, handle.command(command)).await
+        .map_err(|_| coded(504, "erro_modelo_sem_confirmacao", "o OpenCode não respondeu à troca de modelo"))?
+        .map_err(|error| coded(409, &error.code, &error.message))?;
+    drop(pass);
+    if reply.disposition != Disposition::Accepted {
+        let detail = reply.payload["error"].as_str().unwrap_or("sem detalhe");
+        return Err(coded(409, reply.payload["code"].as_str().unwrap_or("opencode_service_refused"), detail));
+    }
+    Ok(json!({"ok": true, "current": reply.payload["model"], "effort": reply.payload["effort"]}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_api_key_of_a_model_never_leaves_the_server() {
+        let answer = json!({"data": [
+            {"id": "gpt-x", "providerID": "openai", "name": "GPT X", "enabled": true, "settings": {"apiKey": "segredo"},
+                "variants": [{"id": "low", "settings": {"apiKey": "segredo"}}, {"id": "high"}]},
+            {"id": "velho", "providerID": "openai", "name": "Velho", "enabled": false},
+        ]});
+        assert_eq!(public(&answer), [json!({"id": "openai/gpt-x", "name": "GPT X", "efforts": ["low", "high"]})]);
+    }
+}

@@ -14,11 +14,12 @@ interface Args {
   serverId: string;
   name: string;
   // null: provider sem modo de permissão (Pi, omp, motores) — nada é lido.
-  provider: 'claude' | 'codex' | 'antigravity' | 'kimi' | null;
+  provider: 'claude' | 'codex' | 'antigravity' | 'kimi' | 'opencode' | null;
 }
 
 // Modo da sessão: no Claude é o modo de permissão (ciclo lido da própria sessão), no Codex é
-// Normal/Planejar. O Antigravity usa o campo e as rotas do Claude, com ciclo fixo. O valor segue o SSE.
+// Normal/Planejar. O Antigravity usa o campo e as rotas do Claude, com ciclo fixo; o OpenCode também, com os modos que
+// o servidor diz. O valor segue o SSE.
 export function usePermissionControl({ serverId, name, provider }: Args) {
   const chat = chatStore(serverId, name);
   // Servidor da rota, não o ativo: o ativo pode ser outra máquina sem esta sessão. Sem ele (lista
@@ -28,7 +29,7 @@ export function usePermissionControl({ serverId, name, provider }: Args) {
   const isClaude = provider === 'claude';
   const isAntigravity = provider === 'antigravity';
   const isKimi = provider === 'kimi';
-  const claudeRoutes = isClaude || isAntigravity || isKimi;
+  const claudeRoutes = isClaude || isAntigravity || isKimi || provider === 'opencode';
   const sseClaude = chat.use((s) => s.stateEvent?.claude_permission_mode ?? null);
   const sseCodex = chat.use((s) => s.stateEvent?.codex_mode ?? null);
   const sessionState = chat.use((s) => s.stateEvent?.state ?? null);
@@ -150,7 +151,7 @@ export function usePermissionControl({ serverId, name, provider }: Args) {
   const cycleUnknown = isClaude && modes.length === 0;
 
   return {
-    enabled: isClaude || isCodex || isAntigravity || isKimi,
+    enabled: claudeRoutes || isCodex,
     current,
     options,
     // Ciclo ainda não lido: o botão "Ler do terminal" aparece; sem sonda possível, o aviso de dontAsk.
