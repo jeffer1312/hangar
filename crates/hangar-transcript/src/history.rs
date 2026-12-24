@@ -521,8 +521,8 @@ fn seed_agy(path: &Path, agy: &mut super::AgyStream, from: u64, to: u64) {
 
 /// O fim do trecho antes da janela: o tamanho da compactação pode estar nele, com o resumo já dentro da janela.
 fn seed_compact(path: &Path, compact: &mut claude::CompactSize, offset: u64) -> io::Result<()> {
-    // Cobre a linha do tamanho e as que a CLI grava entre ela e o resumo.
-    const REACH: u64 = 64 * 1024;
+    // A linha do tamanho lista as mensagens mantidas e chega a dezenas de KB; sobra para as que a CLI grava até o resumo.
+    const REACH: u64 = 256 * 1024;
     let from = offset.saturating_sub(REACH);
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(from))?;
