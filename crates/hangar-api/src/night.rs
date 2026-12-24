@@ -83,6 +83,8 @@ pub struct NightWaiting {
     /// `permission` ou `secret`.
     pub kind: String,
     pub detail: String,
+    /// O arquivo ou a branch da ação, quando é um só: o app diz "Apagar x" no lugar do tipo.
+    pub target: Option<String>,
     pub pr: Option<NightPr>,
     pub at: f64,
     /// O dono já autorizou por aqui.

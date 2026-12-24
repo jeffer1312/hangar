@@ -125,6 +125,24 @@ impl Joined {
     pub fn open_count(&self) -> usize { self.waiting.iter().filter(|w| !w.item.resolved).count() }
 }
 
+/// Os pedidos de uma sessão. Fechada, não há o que autorizar nela.
+#[derive(Debug, PartialEq)]
+pub struct Group<'a> { pub closed: bool, pub items: Vec<&'a On<NightWaiting>> }
+
+/// Um grupo por sessão, na ordem do primeiro pedido, com as fechadas no fim.
+pub fn groups<'a>(waiting: impl IntoIterator<Item = &'a On<NightWaiting>>, closed: impl Fn(&On<NightWaiting>) -> bool) -> Vec<Group<'a>> {
+    let mut groups: Vec<Group<'a>> = Vec::new();
+    for on in waiting {
+        let same = |group: &&mut Group<'a>| group.items.iter().any(|first| first.server == on.server && first.item.session == on.item.session);
+        match groups.iter_mut().find(same) {
+            Some(group) => group.items.push(on),
+            None => groups.push(Group { closed: closed(on), items: vec![on] }),
+        }
+    }
+    groups.sort_by_key(|group| group.closed);
+    groups
+}
+
 /// Da noite mais nova à mais antiga.
 pub fn join<'a>(by_server: impl IntoIterator<Item = (&'a str, &'a [NightReport])>) -> Vec<Joined> {
     fn on<T: Clone>(items: &[T], server: &str) -> Vec<On<T>> {
@@ -187,11 +205,19 @@ pub fn ring_shares(counts: [usize; 3]) -> Vec<(usize, f32, f32)> {
 }
 
 pub fn kind_label(waiting: &NightWaiting) -> String {
-    let key = match waiting.kind.as_str() {
-        "merge" => match &waiting.pr {
-            Some(pr) => return tr_shared("night_kind_merge_pr", &[("number", &pr.number.to_string())]),
-            None => "night_kind_merge",
-        },
+    let key = match (waiting.kind.as_str(), &waiting.pr, waiting.target.as_deref()) {
+        ("merge", Some(pr), _) => return tr_shared("night_kind_merge_pr", &[("number", &pr.number.to_string())]),
+        ("merge", None, Some(branch)) => return tr_shared("night_kind_push", &[("branch", branch)]),
+        ("delete", _, Some(name)) => return tr_shared("night_kind_delete_one", &[("name", name)]),
+        ("window", ..) if waiting.detail == "browser_open" => "night_kind_browser",
+        (kind, ..) => kind_key(kind),
+    };
+    tr_shared(key, &[])
+}
+
+fn kind_key(kind: &str) -> &'static str {
+    match kind {
+        "merge" => "night_kind_merge",
         "eas" => "night_kind_eas",
         "delete" => "night_kind_delete",
         "force_push" => "night_kind_force_push",
@@ -204,8 +230,7 @@ pub fn kind_label(waiting: &NightWaiting) -> String {
         "secret" => "night_kind_secret",
         // Tipo que este app não conhece: o detalhe que o servidor mandou diz o resto.
         _ => "night_kind_question",
-    };
-    tr_shared(key, &[])
+    }
 }
 
 pub fn pr_label(pr: &NightPr) -> String {
@@ -312,6 +337,21 @@ mod tests {
         assert_eq!((night.started_at, night.ended_at, night.open_count()), (198., 310., 1));
         assert_eq!(night.waiting.iter().map(|w| (w.server.as_str(), w.item.id.as_str())).collect::<Vec<_>>(), [("there", "a"), ("here", "b")]);
         assert_eq!(night.working, ["site"]);
+    }
+
+    #[test]
+    fn each_session_shows_once_with_all_it_asked_and_the_closed_go_last() {
+        let on = |server: &str, session: &str, id: &str| On { server: server.into(), item: NightWaiting { session: session.into(), ..waiting(id, "delete", 1., false) } };
+        let all = [on("a", "fechada", "1"), on("a", "voz", "2"), on("b", "voz", "3"), on("a", "voz", "4")];
+        let found: Vec<(bool, Vec<&str>)> = groups(&all, |on| on.item.session == "fechada").iter()
+            .map(|group| (group.closed, group.items.iter().map(|on| on.item.id.as_str()).collect())).collect();
+        assert_eq!(found, [(false, vec!["2", "4"]), (false, vec!["3"]), (true, vec!["1"])]);
+    }
+
+    #[test]
+    fn a_request_names_its_only_target() {
+        let named = |kind: &str, target: &str| kind_label(&NightWaiting { target: Some(target.into()), ..waiting("a", kind, 0., false) });
+        assert!(named("delete", "AGENTS.md").contains("AGENTS.md") && named("merge", "main").contains("main"));
     }
 
     #[test]

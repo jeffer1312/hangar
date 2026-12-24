@@ -60,17 +60,20 @@ pub(crate) fn verdict(tool: &str, input: &Value, cwd: Option<&str>) -> Option<St
     let can_merge = found.as_ref().is_some_and(|(_, (_, member))| member.can_merge);
     // No Windows só estes rodam a tool `Bash` no Git Bash; a do Codex é PowerShell.
     let git_bash = cfg!(windows) && tool == "Bash" && matches!(context.var("CP_PROVIDER"), Some("claude" | "kimi"));
-    let (what, detail) = classify(tool, input, cwd, can_merge, git_bash)?;
+    let (what, (detail, target)) = classify(tool, input, cwd, can_merge, git_bash)?;
     let Some((night, who)) = found else {
         return Some(format!("MODO NOITE: o estado do modo está ilegível, então a ação fica barrada ({}).", what.why()));
     };
-    let noted = hangar_night::block(home, &night, who, what.key(), &detail, now);
+    let noted = hangar_night::block(home, &night, who, what.key(), &detail, target.as_deref(), now);
     Some(hangar_night::refusal(&format!("MODO NOITE: {}", what.why()), noted))
 }
 
-fn classify(tool: &str, input: &Value, cwd: Option<&str>, can_merge: bool, git_bash: bool) -> Option<(What, String)> {
+/// O comando para o relatório e, quando a ação é numa coisa só, o nome dela.
+type Said = (String, Option<String>);
+
+fn classify(tool: &str, input: &Value, cwd: Option<&str>, can_merge: bool, git_bash: bool) -> Option<(What, Said)> {
     if let Some(action) = tool.strip_prefix(SCREEN) {
-        return (!["ver_tela", "estado"].contains(&action)).then(|| (What::Window, action.to_owned()));
+        return (!["ver_tela", "estado"].contains(&action)).then(|| (What::Window, (action.to_owned(), None)));
     }
     if tool.starts_with(CONNECTORS) {
         let action = tool.rsplit("__").next().unwrap_or(tool);
@@ -81,7 +84,7 @@ fn classify(tool: &str, input: &Value, cwd: Option<&str>, can_merge: bool, git_b
             "duplicate", "publish"];
         let words = action_words(action);
         let any = |wanted: &[&str]| words.split(['_', '-']).any(|word| wanted.contains(&word));
-        return (any(WRITES) || !any(READS)).then(|| (What::Message, action.to_owned()));
+        return (any(WRITES) || !any(READS)).then(|| (What::Message, (action.to_owned(), None)));
     }
     let text = input["command"].as_str()?;
     // No PowerShell `\` só separa pasta: lido como escape, `"C:\obra\"; …` esconderia o resto.
@@ -202,7 +205,7 @@ fn heredoc_len(body: &[char], word: &str, indented: bool) -> Option<usize> {
 }
 
 /// `git_bash`: ali `/tmp` é a pasta temporária do usuário; no PowerShell e no `cmd`, `C:\tmp`.
-fn commands(text: &str, mut cwd: Option<PathBuf>, can_merge: bool, depth: u8, git_bash: bool) -> Option<(What, String)> {
+fn commands(text: &str, mut cwd: Option<PathBuf>, can_merge: bool, depth: u8, git_bash: bool) -> Option<(What, Said)> {
     let text = plain(text);
     // A pasta de fora de cada subshell aberto: o `cd` de dentro não sai dele.
     let mut outside = Vec::new();
@@ -224,7 +227,7 @@ fn user_temp(word: &mut String) {
 }
 
 /// Um comando simples, já em palavras. `whole` é o texto inteiro de onde ele veio.
-fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, can_merge: bool, depth: u8, git_bash: bool) -> Option<(What, String)> {
+fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, can_merge: bool, depth: u8, git_bash: bool) -> Option<(What, Said)> {
     let (name, args) = head(program_words(words));
     let name = name.to_ascii_lowercase();
     if name.is_empty() { return None; }
@@ -257,7 +260,24 @@ fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, 
         }
     }
     let what = judge(&name, args, segment, whole, cwd.as_deref(), can_merge)?;
-    Some((what, std::iter::once(name.as_str()).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")))
+    let detail = std::iter::once(name.as_str()).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    Some((what, (detail, target(what, &name, args))))
+}
+
+/// O arquivo ou a branch apagada, ou a branch protegida do push; `None` com mais de um. Sai daqui porque o detalhe já
+/// perdeu as aspas, e um caminho com espaço viraria vários.
+fn target(what: What, name: &str, args: &[String]) -> Option<String> {
+    let only = |args: &[String]| {
+        let mut names = args.iter().filter(|a| !a.starts_with('-'));
+        names.next().filter(|_| names.next().is_none()).cloned()
+    };
+    let found = match (what, args) {
+        (What::Delete, _) if REMOVERS.contains(&name) => only(args)?.trim_end_matches('/').rsplit('/').next()?.to_owned(),
+        (What::Delete, [sub, rest @ ..]) if name == "git" && sub == "branch" => only(rest)?,
+        (What::Merge, [.., last]) if name == "git" => Some(branch_name(last.rsplit(':').next()?)).filter(|branch| PROTECTED.contains(branch))?.to_owned(),
+        _ => return None,
+    };
+    Some(found).filter(|found| !found.is_empty())
 }
 
 /// As palavras sem a chave que fecha o bloco.
@@ -588,7 +608,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn command(text: &str, cwd: Option<PathBuf>, can_merge: bool, depth: u8) -> Option<(What, String)> {
+    fn command(text: &str, cwd: Option<PathBuf>, can_merge: bool, depth: u8) -> Option<(What, Said)> {
         commands(text, cwd, can_merge, depth, cfg!(windows))
     }
 
@@ -608,6 +628,16 @@ mod tests {
             ("sudo bash -lc 'rm -rf /srv/x'", What::Delete), ("eval 'rm -rf /srv/x'", What::Delete),
             ("pwsh -NoProfile -Command Remove-Item /srv/x", What::Delete), ("cmd /c start notas.txt", What::Window),
         ] { assert_eq!(seen(text, false), Some(what), "{text}"); }
+    }
+
+    #[test]
+    fn the_report_names_what_the_action_is_about_only_when_it_is_one_thing() {
+        let about = |text: &str| command(text, None, false, 0).and_then(|(_, (_, target))| target);
+        for (text, target) in [("rm -f '/srv/Área de trabalho/web/AGENTS.md'", "AGENTS.md"), ("rm -rf /srv/dados/", "dados"), ("git branch -D feat/velha", "feat/velha"),
+            ("git -C /srv/skills push origin main", "main"), ("git push origin HEAD:refs/heads/master", "master")] {
+            assert_eq!(about(text).as_deref(), Some(target), "{text}");
+        }
+        for text in ["rm -rf /srv/a /srv/b", "git branch -D a b", "git reset --hard", "gh pr merge 7", "git push origin main extra"] { assert_eq!(about(text), None, "{text}"); }
     }
 
     #[test]

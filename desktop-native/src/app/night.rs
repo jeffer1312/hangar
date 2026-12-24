@@ -131,6 +131,10 @@ pub(super) struct Night {
     shown: HashSet<String>,
     /// Por máquina, relatório e item: o servidor numera os itens de novo em cada relatório.
     acting: HashMap<(String, String, String), Acting>,
+    /// Os pedidos com o comando à mostra inteiro.
+    unfolded: HashSet<String>,
+    /// Uma conversa guardada sendo procurada.
+    finding: bool,
     _change_events: Option<Subscription>,
 
     /// As áreas que o relógio da contagem redesenha no segundo seguinte; vazio, ele está parado.

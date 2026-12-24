@@ -23,7 +23,9 @@ export interface NightView {
 export interface NightStart { id: string; ends_at: number; excluded: string[]; can_merge: string[]; merge_all: boolean; notify: boolean; known: string[] }
 export type NightKind = 'merge' | 'eas' | 'delete' | 'force_push' | 'restart' | 'window' | 'message' | 'vault' | 'mode' | 'question' | 'permission' | 'secret';
 export interface NightPr { number: number; state: 'open' | 'merged' | 'closed'; pipeline: string | null; url: string }
-export interface NightWaiting { id: string; key: string; session: string; kind: NightKind; detail: string; pr: NightPr | null; at: number; resolved: boolean }
+export interface NightWaiting { id: string; key: string; session: string; kind: NightKind; detail: string;
+  /** O arquivo ou a branch da ação, quando é um só. Ausente em relatório ou servidor antigo. */
+  target?: string | null; pr: NightPr | null; at: number; resolved: boolean }
 export interface NightChoice { id: string; key: string; session: string; at: number; question: string; answer: string | null; options: string[]; changed_to: string | null }
 /** `key` segue a sessão no rename. `pr_unchecked`: a consulta do PR falhou, e `pr` vazio não quer dizer que não há. */
 export interface NightFinished { key: string; session: string; summary: string; pr: NightPr | null; pr_unchecked: boolean }
@@ -131,8 +133,24 @@ const AUTHORIZABLE: readonly NightKind[] = ['merge', 'eas', 'delete', 'force_pus
 /** Lista do que pode: tipo que este app não conhece não ganha um botão que o servidor recusaria. */
 export const canAuthorize = (w: NightWaiting) => !w.resolved && AUTHORIZABLE.includes(w.kind);
 
-export function nightKindLabel(w: Pick<NightWaiting, 'kind' | 'pr'>): string {
-  if (w.kind === 'merge') return w.pr ? m.night_kind_merge_pr({ number: w.pr.number }) : m.night_kind_merge();
+export interface NightGroup { serverId: string; session: string; closed: boolean; items: OnServer<NightWaiting>[] }
+/** Um grupo por sessão, na ordem do primeiro pedido; as fechadas, onde não há o que autorizar, vão para o fim. */
+export function nightGroups(waiting: readonly OnServer<NightWaiting>[], closed: (serverId: string, session: string) => boolean): NightGroup[] {
+  const groups = new Map<string, NightGroup>();
+  for (const item of waiting) {
+    const { serverId, session } = item;
+    const key = `${serverId}\n${session}`;
+    const group = groups.get(key) ?? { serverId, session, closed: closed(serverId, session), items: [] };
+    group.items.push(item);
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => Number(a.closed) - Number(b.closed));
+}
+
+export function nightKindLabel(w: Pick<NightWaiting, 'kind' | 'detail' | 'target' | 'pr'>): string {
+  if (w.kind === 'merge') return w.pr ? m.night_kind_merge_pr({ number: w.pr.number }) : w.target ? m.night_kind_push({ branch: w.target }) : m.night_kind_merge();
+  if (w.kind === 'delete' && w.target) return m.night_kind_delete_one({ name: w.target });
+  if (w.kind === 'window' && w.detail === 'browser_open') return m.night_kind_browser();
   const label = { eas: m.night_kind_eas, delete: m.night_kind_delete, force_push: m.night_kind_force_push, restart: m.night_kind_restart,
     'window': m.night_kind_window, message: m.night_kind_message, vault: m.night_kind_vault, mode: m.night_kind_mode,
     question: m.night_kind_question, permission: m.night_kind_permission, secret: m.night_kind_secret }[w.kind];

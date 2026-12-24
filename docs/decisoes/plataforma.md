@@ -1718,6 +1718,10 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   quando a trava acabou.
 - **Liberar merge de todas (`merge_all`):** vale também para as ocultas e as que abrirem durante a noite. A escolha de cada
   sessão fica guardada à parte, e desligar a chave a devolve.
+- **Um cartão por sessão no "Comece por aqui":** com um cartão por pedido, a mesma sessão aparecia duas vezes em 24/12/2026,
+  sem dizer do que tratava, e a fechada oferecia Autorizar, que o servidor recusa. O alvo do pedido (`target`: arquivo ou
+  branch) sai do hook, porque o comando do relatório já perdeu as aspas e um caminho com espaço viraria vários. A sessão só
+  conta como fechada com a lista da máquina em dia, e abre a conversa guardada pelo nome que tinha ao fechar.
 - **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
 - **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
   barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.

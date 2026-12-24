@@ -120,7 +120,7 @@ pub(crate) fn untold(home: &Path, key: &str) -> bool {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Kind {
     /// Ação barrada: `what` é o `kind` do relatório.
-    Blocked { what: String, detail: String },
+    Blocked { what: String, detail: String, #[serde(default)] target: Option<String> },
     Choice { id: String, question: String, answer: Option<String>, #[serde(default)] options: Vec<String> },
     Changed { id: String, answer: String },
     /// Pergunta que só o dono responde; `interaction` diz no fim se ela segue aberta.
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn a_blocked_command_is_noted_without_its_credential() {
         let home = tempfile::tempdir().unwrap();
-        assert!(crate::block(home.path(), &night(), ("k1".into(), Member::default()), "message", "envia password=hunter2 ao grupo", 1.0));
+        assert!(crate::block(home.path(), &night(), ("k1".into(), Member::default()), "message", "envia password=hunter2 ao grupo", None, 1.0));
         let events = Journal::new(home.path(), "noite-0001").events().unwrap();
         assert!(matches!(&events[0].kind, Kind::Blocked { detail, .. } if detail.starts_with("envia") && !detail.contains("hunter2")));
     }
@@ -330,7 +330,7 @@ mod tests {
     fn a_torn_journal_line_does_not_hide_the_others() {
         let home = tempfile::tempdir().unwrap();
         let journal = Journal::new(home.path(), "noite-0001");
-        let event = Event { at: 1.0, key: "k1".into(), session: "a".into(), kind: Kind::Blocked { what: "eas".into(), detail: "eas build".into() } };
+        let event = Event { at: 1.0, key: "k1".into(), session: "a".into(), kind: Kind::Blocked { what: "eas".into(), detail: "eas build".into(), target: None } };
         journal.append(&event).unwrap();
         std::fs::OpenOptions::new().append(true).open(&journal.0).unwrap().write_all(b"{\"at\":2").unwrap();
         journal.append(&event).unwrap();
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(journal.set_aside().unwrap(), None);
         std::fs::create_dir_all(&journal.0).unwrap();
         assert!(journal.append(&event).unwrap_err().to_string().contains("noite-0001.jsonl"));
-        assert!(!crate::block(home.path(), &night(), ("k1".into(), Member::default()), "eas", "eas build", 1.0));
+        assert!(!crate::block(home.path(), &night(), ("k1".into(), Member::default()), "eas", "eas build", None, 1.0));
         std::fs::remove_dir(&journal.0).unwrap();
         journal.append(&event).unwrap();
         let kept = journal.set_aside().unwrap().unwrap();

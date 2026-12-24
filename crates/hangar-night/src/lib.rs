@@ -50,10 +50,11 @@ pub fn notice(home: &Path, key: Option<&str>, name: Option<&str>, now: f64) -> O
 const DETAIL_CHARS: usize = 200;
 
 /// Anota a ação barrada no diário da noite; `false` quando a linha não foi gravada.
-pub fn block(home: &Path, night: &Night, (key, member): (String, Member), what: &str, detail: &str, now: f64) -> bool {
+pub fn block(home: &Path, night: &Night, (key, member): (String, Member), what: &str, detail: &str, target: Option<&str>, now: f64) -> bool {
     // A credencial sai antes do corte, que a deixaria irreconhecível pela metade.
-    let detail = hangar_core::secrets::scrub(detail).chars().take(DETAIL_CHARS).collect();
-    let event = Event { at: now, key, session: member.name, kind: Kind::Blocked { what: what.to_owned(), detail } };
+    let clean = |text: &str| -> String { hangar_core::secrets::scrub(text).chars().take(DETAIL_CHARS).collect() };
+    let kind = Kind::Blocked { what: what.to_owned(), detail: clean(detail), target: target.map(clean) };
+    let event = Event { at: now, key, session: member.name, kind };
     let written = Journal::new(home, &night.id).append(&event);
     if let Err(error) = &written { tracing::warn!(code = "night_journal_failed", session = %event.session, %error, "modo noite: a ação barrada não foi anotada"); }
     written.is_ok()

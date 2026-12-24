@@ -164,7 +164,7 @@ pub(crate) async fn refuse(st: &AppState, session: &str, what: &'static str, det
         };
         let now = wall_now();
         let Some(who) = hangar_night::member(&night, None, Some(&name), now) else { return Ok(None) };
-        Ok(Some(hangar_night::block(&home, &night, who, what, &detail, now)))
+        Ok(Some(hangar_night::block(&home, &night, who, what, &detail, None, now)))
     }).await.unwrap_or(Some(false))?;
     Some(hangar_night::refusal("night_mode: o dono está dormindo e isto espera por ele", noted))
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { canAuthorize, defaultNightEnd, joinNights, newNightId, nightCountdown, nightEnd, type NightKind, type NightReport, type NightWaiting } from './night';
+import { canAuthorize, defaultNightEnd, joinNights, newNightId, nightCountdown, nightEnd, nightGroups, nightKindLabel, type NightKind, type NightReport, type NightWaiting } from './night';
 
 const at = (h: number, min: number) => new Date(2026, 0, 15, h, min);
 const hours = (from: Date, to: Date) => (to.getTime() - from.getTime()) / 3_600_000;
@@ -36,6 +36,19 @@ test('o relatório junta as máquinas da mesma noite e guarda de onde veio cada 
   expect(nights.map((n) => n.id)).toEqual(['n-1', 'n-0']);
   expect(nights[0]).toMatchObject({ started_at: 8, seen: false, serverIds: ['a', 'b'], working: [{ session: 'x', serverId: 'b' }] });
   expect(nights[0].waiting.map((w) => w.serverId)).toEqual(['b', 'a']);
+});
+
+test('cada sessão aparece uma vez, com todos os pedidos dela, e a fechada vai para o fim', () => {
+  const on = (serverId: string, session: string, id: string) => ({ ...waiting({ id, session }), serverId });
+  const groups = nightGroups([on('a', 'fechada', '1'), on('a', 'voz', '2'), on('b', 'voz', '3'), on('a', 'voz', '4')], (_, session) => session === 'fechada');
+  expect(groups.map((g) => [g.serverId, g.session, g.closed, g.items.map((i) => i.id)])).toEqual([
+    ['a', 'voz', false, ['2', '4']], ['b', 'voz', false, ['3']], ['a', 'fechada', true, ['1']]]);
+});
+
+test('o pedido diz o alvo quando ele é um só', () => {
+  expect(nightKindLabel(waiting({ kind: 'delete', target: 'AGENTS.md' }))).toContain('AGENTS.md');
+  expect(nightKindLabel(waiting({ kind: 'merge', target: 'main' }))).toContain('main');
+  expect(nightKindLabel(waiting({ kind: 'delete' }))).not.toContain('undefined');
 });
 
 test('só o que o servidor barrou se autoriza pelo relatório', () => {
