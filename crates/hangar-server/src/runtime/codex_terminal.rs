@@ -427,7 +427,7 @@ fn pending_projection(queue_dir:&Path,name:&str) -> Result<Vec<Value>,RuntimeErr
 
 impl Watcher {
     pub fn new(cfg:WatchConfig) -> Self {
-        Self { cfg,misses:Default::default(),death_after:DEATH_AFTER,shared_age:crate::list::hub::TICK,legacy_failures:Default::default(),scope_probe:crate::session_open::terminal::systemd_scope }
+        Self { cfg,misses:Default::default(),death_after:DEATH_AFTER,shared_age:crate::list::bridge::TICK,legacy_failures:Default::default(),scope_probe:crate::session_open::terminal::systemd_scope }
     }
     pub fn with_scope_probe(mut self,probe:fn()->Vec<String>) -> Self { self.scope_probe = probe; self }
     /// O multiplexador que cria panes, com o escopo desta vigia.

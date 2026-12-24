@@ -54,7 +54,7 @@ pub fn new_loop(goal: &str, check_cmd: Option<&str>, max_iters: i64, require_bra
 }
 
 /// O `_sanitize` do Python: o mesmo nome de arquivo que ele usa.
-pub fn file_stem(name: &str) -> String { crate::groups::store::file_stem(name) }
+pub fn file_stem(name: &str) -> String { hangar_group_store::file_stem(name) }
 
 fn remove(path: &Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
@@ -92,10 +92,10 @@ impl Store {
 
     pub fn set(&self, name: &str, d: &Loop) -> io::Result<()> {
         let path = self.loop_file(name);
-        let value=Value::Object(d.iter().map(|(key,value)|(key.clone(),crate::orchestration::codec::clone_value(value))).collect());
-        let value=crate::orchestration::codec::scrub_surrogates(value);
-        let body=crate::transcript::pyjson::dumps_unicode(&value, false).into_bytes();
-        crate::orchestration::codec::discard(value);
+        let value=Value::Object(d.iter().map(|(key,value)|(key.clone(),hangar_core::orq_codec::codec::clone_value(value))).collect());
+        let value=hangar_core::orq_codec::codec::scrub_surrogates(value);
+        let body=hangar_core::pycompat::pyjson::dumps_unicode(&value, false).into_bytes();
+        hangar_core::orq_codec::codec::discard(value);
         write_atomic(&path, &path.with_extension("tmp"), &body)
     }
 

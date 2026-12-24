@@ -13,67 +13,16 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use hangar_auto_continue::{Facts, Ledger, Source, StopKind};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{AgentProvider, OpenCaller, Surface};
 use crate::auto_continue::EVENT as CONTINUE_EVENT;
+pub use super::restore_snapshot::{Entry, FILE, Snapshot, Stranded, forget, read};
+use super::restore_snapshot::{CLOSED, drop_names, write};
 
-pub const FILE: &str = "session-restore.json";
 /// Ausente por mais que isto com o servidor de pé: fechada de propósito.
 pub const ABSENT: f64 = 120.0;
 const EVERY: Duration = Duration::from_secs(30);
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Snapshot {
-    /// Quando o servidor do multiplexador subiu (segundos desde a época), na última vez que o Rust olhou.
-    #[serde(default)]
-    pub mux_started: Option<u64>,
-    /// O pid desse servidor: acha o antigo vivo sem confundir com o de agora nem depender do relógio.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mux_pid: Option<u32>,
-    /// Pela chave do spec.
-    pub sessions: BTreeMap<String, Entry>,
-    /// Servidores antigos vivos fora do alcance, com outro já no socket: as sessões deles ficam à parte, fora
-    /// da contagem de ausência, e voltam a ser restauradas quando ele acabar (`unstrand`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stranded: Vec<Stranded>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Stranded {
-    pub mux_started: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mux_pid: Option<u32>,
-    pub sessions: BTreeMap<String, Entry>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Entry {
-    pub name: String,
-    pub provider: AgentProvider,
-    pub conversation: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transcript: Option<String>,
-    /// O modo de permissão que o Rust viu por último (o Claude troca de modo por teclas, sem regravar o spec).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub missing_since: Option<f64>,
-    /// A unidade do systemd do pane (`tmux-spawn-….scope`): depois que ele morre, o journal dela diz se o
-    /// systemd o derrubou (`fallen`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unit: Option<String>,
-    /// Trabalhando na última fotografia: o reboot pegou o turno no meio.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub turn_open: bool,
-    /// No Claude, a última linha da conversa principal vista com o turno aberto.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_line: Option<String>,
-    /// O convidado com login dono da sessão nesta vida: ela volta com ele, nunca com o dono.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guest: Option<String>,
-}
 
 /// O spec com que a sessão volta: o gravado, com o modo da hora em que caiu. No Codex o modo
 /// é o que a TUI gravou no sidecar (`record::live`); no Claude, o que a fotografia viu.
@@ -321,48 +270,6 @@ async fn mux_now(program: &std::ffi::OsStr) -> (MuxStart, Option<u64>) {
     (MuxStart::Started(born.unwrap_or_else(sysinfo::System::boot_time)), sessions)
 }
 
-fn path(home: &Path) -> PathBuf { home.join(".hangar").join(FILE) }
-
-/// Ausente = vazia; ilegível também, com aviso: a próxima fotografia a refaz.
-pub fn read(home: &Path) -> Snapshot {
-    match std::fs::read(path(home)) {
-        Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|error| {
-            tracing::warn!(code = "session_restore_unreadable", error = &error as &dyn std::error::Error, "fotografia das sessões ilegível; o restore desta subida não tem o que reabrir");
-            Snapshot::default()
-        }),
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(code = "session_restore_unreadable", kind = ?error.kind(), "fotografia das sessões ilegível");
-            }
-            Snapshot::default()
-        }
-    }
-}
-
-fn write(home: &Path, snap: &Snapshot) -> std::io::Result<()> {
-    std::fs::create_dir_all(home.join(".hangar"))?;
-    crate::runtime::queue::atomic_write(&path(home), &serde_json::to_vec_pretty(snap)?)
-}
-
-/// Os nomes fechados de propósito desde a última fotografia: o laço os tira da que ele tem na memória antes
-/// de gravar, sob esta mesma trava, para não regravar a entrada que `forget` acabou de tirar.
-static CLOSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// A sessão fechada de propósito (o `DELETE`) sai da fotografia na hora: não volta no próximo reboot.
-pub fn forget(home: &Path, name: &str) {
-    let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    closed.push(name.to_owned());
-    let mut snap = read(home);
-    let before = snap.clone();
-    drop_names(&mut snap, &[name.to_owned()]);
-    if snap != before && let Err(error) = write(home, &snap) {
-        tracing::warn!(code = "session_restore_unwritten", kind = ?error.kind(), "a sessão fechada ficou na fotografia até o próximo tique");
-    }
-    drop(closed);
-    super::fallen::mark_forgotten(name);
-    super::fallen::remove(home, name);
-}
-
 /// As que ficaram ausentes nesta fotografia sem terem sido fechadas pelo dono: chave e entrada.
 fn vanished(prev: &Snapshot, next: &Snapshot, closed: &[String]) -> Vec<(String, Entry)> {
     next.sessions.iter()
@@ -416,12 +323,6 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
 fn drop_closed(snap: &mut Snapshot, closed: &mut Vec<String>) {
     drop_names(snap, closed);
     closed.clear();
-}
-
-fn drop_names(snap: &mut Snapshot, names: &[String]) {
-    snap.sessions.retain(|_, entry| !names.contains(&entry.name));
-    for old in &mut snap.stranded { old.sessions.retain(|_, entry| !names.contains(&entry.name)); }
-    snap.stranded.retain(|old| !old.sessions.is_empty());
 }
 
 /// Os nomes que o restore ainda pode reabrir: a varredura de grupos os conta como vivos, senão tiraria os
@@ -607,7 +508,7 @@ pub(super) fn resolve_orphan(home: &Path, projects: &Path, key: &str, entry: &En
             let stored = meta.get("permission_mode").and_then(serde_json::Value::as_str).ok_or("restore_permission_unconfirmed")?;
             let (turn, _) = crate::runtime::codex_relaunch::rollout_mode(Path::new(transcript)).ok().flatten()
                 .ok_or("restore_permission_unconfirmed")?;
-            if crate::runtime::codex_launch::least(turn, stored) != Some("Ask for approval") {
+            if hangar_codex::permission::least(turn, stored) != Some("Ask for approval") {
                 return Err("restore_permission_unconfirmed".into());
             }
             resolved.spec.permission_mode = Some(super::PermissionMode::AskForApproval);
@@ -1314,7 +1215,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
 }
 
 /// A restauração da subida decidiu: libera quem espera e conta a etapa uma vez por vida.
-fn finish(readiness: &crate::startup::Readiness, restored: u64) {
+fn finish(readiness: &hangar_core::startup::Readiness, restored: u64) {
     readiness.finish();
     crate::diag::count_restored(restored);
 }

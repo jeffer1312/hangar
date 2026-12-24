@@ -415,7 +415,7 @@ impl OpenFacts for LocalFacts {
     }
 
     fn defaults(&self) -> ServerDefaults {
-        let runtime = crate::runtime::codex_launch::runtime_config(self.env());
+        let runtime = hangar_core::account_env::runtime_config(self.env());
         let field = |name: &str, env: &str, default: bool| Some(&runtime[name]).filter(|v| !v.is_null()).map(crate::list::discover_other::truthy).or_else(|| env_bool(&self.env().base, env)).unwrap_or(default);
         ServerDefaults { headless: field("headless_default", "CP_HEADLESS_DEFAULT", true), jev: field("jev_padrao", "CP_JEV_PADRAO", false) }
     }
@@ -436,7 +436,7 @@ impl OpenFacts for LocalFacts {
     fn quotas(&self, network: bool) -> Vec<Value> {
         // Nos testes a rede iria à Anthropic com o token falso das fixtures; o comando `open` dos testes
         // de integração é outro processo e desliga pelo ambiente.
-        let offline = cfg!(test) || !crate::accounts::quotas::open_network_read()
+        let offline = hangar_core::process::cargo_test_binary() || !crate::accounts::quotas::open_network_read()
             || self.env().base.get("HANGAR_QUOTA_NETWORK").is_some_and(|v| v == "0");
         let (rows, timed_out) = if network && !offline {
             self.runtime.block_on(self.accounts.quotas_within(None, false, std::time::Duration::from_secs(5), None))

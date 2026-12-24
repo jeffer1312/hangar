@@ -18,10 +18,7 @@ pub fn command(program: &Path, mode: &str, windows: bool, guard: bool) -> String
     }
 }
 
-/// `base` já vem com o programa entre aspas; o Windows PowerShell 5.1 não tem `||`.
-pub fn never_blocks(base: &str, windows: bool) -> String {
-    if windows { format!("& {base} ; exit 0") } else { format!("{base} || exit 0") }
-}
+pub use hangar_harness_hooks::never_blocks;
 
 /// `home` = pasta da conta Codex; `user_home` = casa do usuário, onde mora o lançador estável.
 pub fn sync(home: &Path, user_home: &Path, windows: bool) -> Result<Vec<String>, String> {
@@ -66,7 +63,7 @@ fn sync_once(
         }
         Err(e) => return Err(e.to_string()),
     };
-    let mut data: Value = if crate::accounts::quotas::other::py_strip(&raw).is_empty() {
+    let mut data: Value = if hangar_core::pycompat::py::strip(&raw).is_empty() {
         json!({})
     } else {
         match serde_json::from_str(&raw) {

@@ -2,8 +2,8 @@
 use super::{Service, tail};
 use crate::update::stop_intent::{Marked, RestartIntent};
 
-/// Prazo do `Restart-HangarTasks`; curto no teste, que o vê estourar.
-const WINDOWS_RESTART_SECONDS: u64 = if cfg!(test) { 2 } else { 180 };
+/// Prazo do `Restart-HangarTasks`.
+pub(super) const WINDOWS_RESTART_SECONDS: u64 = 180;
 impl Service {
     pub fn command(&self, args: &[&str], seconds: u64) -> Result<super::ProcessOutput, String> {
         self.run(
@@ -116,7 +116,7 @@ impl Service {
                 let front = self.frontend_port();
                 let command = crate::update::restart::guarded_ps(&format!(". '{helper}'; Restart-HangarTasks '{root}' {port} {front}"));
                 let args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &command].map(String::from);
-                let output = match self.run_raw(&args, &self.root, WINDOWS_RESTART_SECONDS) {
+                let output = match self.run_raw(&args, &self.root, self.windows_restart_seconds) {
                     Ok(output) => output,
                     // Preso depois de o backend subir: desfazer derrubaria uma versão de pé; a resposta
                     // do servidor, conferida em seguida, decide.

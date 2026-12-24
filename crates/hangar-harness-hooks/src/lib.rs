@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+pub mod program;
 pub mod status_line;
 
 pub fn tokens(command: &str, windows: bool) -> Vec<String> {
@@ -298,6 +299,12 @@ pub fn safe_command(program: &Path, mode: &str, event: &str) -> String {
         format!("{command} || exit 0")
     }
 }
+
+/// `base` já vem com o programa entre aspas; o Windows PowerShell 5.1 não tem `||`.
+pub fn never_blocks(base: &str, windows: bool) -> String {
+    if windows { format!("& {base} ; exit 0") } else { format!("{base} || exit 0") }
+}
+
 /// Os hooks do Hangar num `settings.json` já lido. `program` é o binário dos hooks; `pair_dir`, a pasta
 /// dos grupos. O guarda entra quando pedido ou quando o arquivo já tem um (o Python antigo ou o
 /// subcomando com outro programa): a subida conserta o que existe, mas não instala o que não havia.

@@ -4,6 +4,7 @@ pub mod access_requests;
 pub mod pairs;
 pub mod tunnel;
 pub mod life;
+pub mod life_probe;
 pub mod caller;
 pub mod gate;
 pub mod owner_routes;

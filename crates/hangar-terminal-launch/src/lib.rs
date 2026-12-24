@@ -38,6 +38,22 @@ impl MuxOutput {
     fn ok(&self) -> bool { self.code == Some(0) }
 }
 
+/// Programa da abertura, pelo PATH do servidor e sem os segredos dele no ambiente.
+pub async fn run_program(env: &std::collections::BTreeMap<String, String>, argv: Vec<String>, timeout: Duration) -> MuxOutput {
+    let failed = |stderr: String| MuxOutput { code: None, stdout: String::new(), stderr };
+    let Some((program, args)) = argv.split_first() else { return failed("comando vazio".into()) };
+    let Some(exe) = hangar_core::process::resolve_program(program, env) else { return failed(format!("{program} não está no PATH")) };
+    let mut command = tokio::process::Command::new(exe);
+    command.args(args).env_clear().stdin(std::process::Stdio::null()).kill_on_drop(true)
+        .envs(env.iter().filter(|(k, _)| !matches!(k.as_str(), "CP_AUTH_TOKEN" | "HANGAR_INTERNAL_SECRET" | "HANGAR_RUNTIME_INSTANCE" | "HANGAR_AUTH_CONTEXT")));
+    match tokio::time::timeout(timeout, command.output()).await {
+        Ok(Ok(out)) => MuxOutput { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned() },
+        Ok(Err(e)) => failed(e.to_string()),
+        Err(_) => failed(format!("{program} não respondeu no prazo")),
+    }
+}
+
 /// O pane pedido pode estar de pé, mas o multiplexador não respondeu: quem chama não desfaz nada em volta dele.
 pub const UNCERTAIN: &str = "terminal_incerto";
 

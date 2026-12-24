@@ -9,7 +9,7 @@
 //! Entre os tiques, o produtor observa as pastas de estado das contas (marcador, registro nativo,
 //! pergunta aberta): escrita nelas reclassifica só a sessão do arquivo e publica na hora, com a
 //! rajada juntada em 150 ms. O observador que falha vai ao diário e o tique continua valendo.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -22,14 +22,14 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
 use hangar_api::status::{ConnectStage, ConnectStep};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use super::bridge::{ListBridge, ListError, Partial, Produced};
+pub use super::bridge::HeadlessSource;
+use super::bridge::{ListBridge, ListError, Partial, Produced, TICK};
 use super::facts_files;
 use super::sig;
 use crate::connect::supervisor::{Status as ConnectStatus, Supervisor};
@@ -41,8 +41,6 @@ use crate::share::access_requests::{AccessRequests, Request as AccessRequest};
 use crate::share::store::{Guest, Kind};
 use crate::tail::{comment_frame, ping_frame, sse_frame};
 
-/// O tique do `_ListRefresher`, contado do fim do trabalho.
-pub(crate) const TICK: Duration = Duration::from_millis(1500);
 const PING_EVERY: Duration = Duration::from_secs(8);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
 /// Envio preso por 30 s fecha a conexão, como o `send_timeout` do Python.
@@ -51,15 +49,6 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const COALESCE: Duration = Duration::from_millis(150);
 /// Avisos de arquivo entre duas rodadas; cheia, os avisos se perdem e a rodada é a inteira.
 const WAKE_QUEUE: usize = 256;
-
-/// Retrato do runtime das sessões sem terminal, por chave da sessão.
-pub trait HeadlessSource: Send + Sync {
-    fn snapshots(&self) -> BoxFuture<'_, BTreeMap<String, Value>>;
-}
-
-impl HeadlessSource for crate::runtime::gateway::RuntimeRegistry {
-    fn snapshots(&self) -> BoxFuture<'_, BTreeMap<String, Value>> { Box::pin(self.list_snapshots_readonly()) }
-}
 
 /// O que o produtor publicou por último, em quadros prontos: cada conexão só clona o `Bytes`.
 /// Os `*_seq` andam quando o quadro deve sair de novo.

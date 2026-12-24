@@ -27,6 +27,35 @@ fn in_cargo_build_dir(exe: &Path) -> bool {
     dir(1).is_some_and(|name| name == "deps") || (dir(1).is_some_and(|name| name == "out") && dir(4).is_some_and(|name| name == "build"))
 }
 
+/// A casa onde o servidor grava por conta própria. Binário de teste com o HOME da conta da máquina recebe uma
+/// pasta do processo: a suíte rodada na máquina de uso não pode deixar sessão-fantasma. O teste que troca o
+/// HOME segue nele. Vale em qualquer crate, ao contrário do `cfg!(test)`.
+pub fn own_home() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| own_home_from(home, cargo_test_binary(), account_home().as_deref()))
+}
+
+/// Conta que não se descobre conta como a real: na dúvida o teste não grava nela.
+fn own_home_from(home: PathBuf, test: bool, account: Option<&Path>) -> PathBuf {
+    let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    if test && account.is_none_or(|account| resolved(account) == resolved(&home)) {
+        std::env::temp_dir().join(format!("hangar-unit-{}", std::process::id()))
+    } else {
+        home
+    }
+}
+
+/// A casa da conta do sistema, sem olhar o HOME (no Windows, `HOMEDRIVE` e `HOMEPATH`).
+pub fn account_home() -> Option<PathBuf> {
+    #[cfg(unix)]
+    { crate::user_record::user_record(None).map(|(_, home)| home) }
+    #[cfg(not(unix))]
+    {
+        let mut home = std::env::var_os("HOMEDRIVE")?;
+        home.push(std::env::var_os("HOMEPATH")?);
+        Some(home.into())
+    }
+}
+
 /// O executável pelo PATH do ambiente da sessão (PATHEXT no Windows: o `hangar-engine` é `.CMD`).
 /// No Windows, sem achar ali, procura também no PATH atual do registro: o instalador de um CLI grava a
 /// pasta dele lá, e o ambiente capturado na subida do servidor não a vê até reiniciar.
@@ -147,6 +176,18 @@ mod tests {
     #[test]
     fn this_test_binary_is_recognized_in_the_layout_cargo_gave_it() {
         assert!(cargo_test_binary(), "{}", std::env::current_exe().unwrap().display());
+    }
+
+    #[test]
+    fn a_test_binary_never_owns_the_home_of_the_machine_account() {
+        let (real, swapped) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (real, swapped) = (real.path(), swapped.path());
+        let own = |home: &Path, test, account| own_home_from(home.to_owned(), test, account);
+        assert_ne!(own(real, true, Some(real)), real, "o HOME da máquina");
+        assert_ne!(own(real, true, None), real, "conta desconhecida: não arrisca");
+        assert_eq!(own(swapped, true, Some(real)), swapped, "o teste que troca o HOME segue nele");
+        assert_eq!(own(real, false, Some(real)), real, "fora dos testes, a casa de sempre");
+        assert_ne!(own_home(), account_home(), "este binário");
     }
 
     #[test]

@@ -224,7 +224,7 @@ impl Host for ServerHost {
             harness_allowed: true,
             ..Default::default()
         };
-        Ok(self.writer(dictation::context::for_row(&self.0, row, &request)?))
+        Ok(self.writer(dictation::target::for_row(&self.0, row, &request)?))
     }
 
     fn external_prompt<'a>(&'a self, config: &'a WriterConfig, system_prompt: &'a str, input: &'a str, timeout: Duration)

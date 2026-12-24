@@ -6,6 +6,7 @@
 //! código. O modo vem do spec e do que o Rust observou da sessão, nunca de uma leitura do rodapé feita na
 //! hora: sem modo conhecido, recusa.
 pub(crate) mod transfer;
+pub mod dossier;
 mod machine_move;
 
 use super::gateway::RuntimeRegistry;
@@ -573,7 +574,7 @@ fn spec_of(procs:&dyn ProcessView,pid:i64,key:&str,name:&str,cwd:String,created:
         model:flag("--model"),effort:flag("--effort"),service_tier:tier,
         permission_mode:flag("--permission-mode").as_deref().and_then(PermissionMode::claude),
         subagent_model:if engine {None} else {env("CLAUDE_CODE_SUBAGENT_MODEL")},customizations:None,
-        jev:env("HANGAR_JEV").as_deref()==Some("on"),code_mode:env(crate::session_open::claude::CODE_MODE_ENV).is_some_and(|v|crate::config_sync::runtime::env_value_on(&Value::from(v))),
+        jev:env("HANGAR_JEV").as_deref()==Some("on"),code_mode:env(crate::session_open::claude::CODE_MODE_ENV).is_some_and(|v|hangar_core::claude_compaction::env_value_on(&Value::from(v))),
         read_only:env("HANGAR_ORQ_READ_ONLY").as_deref()==Some("1"),
         worktree:None,creator:None,created_at:created,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None,bench_env:None,bench_isolation:None };
     Ok((spec,settings))
@@ -671,7 +672,7 @@ pub fn settle_switches(env:&crate::accounts::environment::AccountEnvironment) {
                 }
                 if terminal_switch {
                     // Com o mesmo multiplexador, a restauração comum não reabre o terminal que saiu na troca.
-                    let recorded = crate::session_open::fallen::remember_provider_switch(&env.home, &to.name, crate::session_open::fallen::Fallen {
+                    let recorded = crate::session_open::fallen_store::remember_provider_switch(&env.home, &to.name, crate::session_open::fallen_store::Fallen {
                         key: to.key.clone(), provider: to.provider, conversation: to.conversation,
                         permission_mode: to.permission_mode.map(|mode| mode.name().to_owned()), cwd: Some(to.cwd),
                         died_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
@@ -986,7 +987,7 @@ impl RuntimeRegistry {
         meta["asleep"]=json!({"wake_surface":"terminal","since":since});
         // Fora da fotografia antes de fechar: um tique no meio a daria por sumida, e depois de um reboot ela
         // acorda pela mensagem, não pelo restore. Se a sessão ficar, ela volta à fotografia em até dois tiques.
-        {let owned=name.to_owned();let _=tokio::task::spawn_blocking(move||crate::session_open::restore::forget(&home,&owned)).await;}
+        {let owned=name.to_owned();let _=tokio::task::spawn_blocking(move||crate::session_open::restore_snapshot::forget(&home,&owned)).await;}
         match self.stop_claude(name,&current,Surface::Headless).await {
             Ok(())=>{},
             // Rolando o histórico do pane: alguém está olhando.
@@ -1182,7 +1183,7 @@ impl RuntimeRegistry {
         // Para o sem terminal, fora da fotografia antes de o pane fechar, como no sono: o tique no meio a daria por caída.
         if next.surface==Surface::Headless && current.spec.surface==Surface::Terminal {
             let (home,owned)=(self.codex_environment().home,name.to_owned());
-            let _=tokio::task::spawn_blocking(move||crate::session_open::restore::forget(&home,&owned)).await;
+            let _=tokio::task::spawn_blocking(move||crate::session_open::restore_snapshot::forget(&home,&owned)).await;
         }
         match self.stop_claude(name,&current,next.surface).await {
             Ok(())=>{},
@@ -1380,7 +1381,7 @@ impl RuntimeRegistry {
         spec.surface=Surface::Terminal;
         if spec.permission_mode.is_none() {spec.permission_mode=Some(super::claude_launch::account_mode(&env,spec.account.config_dir())?);}
         let generation=self.queue_generation(&spec.key).await?;
-        let sid=crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
+        let sid=hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
         Ok(Current { spec,sid,generation,life:Life::Bare { pane_pid:bare.pane_pid },previous_non_plan:None,settings })
     }
 
@@ -1448,7 +1449,7 @@ impl RuntimeRegistry {
             Surface::Terminal=>{
                 let read_only=if next.read_only {
                     let run=|argv:Vec<String>,timeout:Duration|->futures_util::future::BoxFuture<'_,crate::session_open::terminal::MuxOutput> {
-                        let base=env.base.clone();Box::pin(async move {crate::session_open::server::run_program(&base,argv,timeout).await})
+                        let base=env.base.clone();Box::pin(async move {hangar_terminal_launch::run_program(&base,argv,timeout).await})
                     };
                     Some(crate::session_open::open::read_only_envelope(&env.base,&env.home,&next.cwd,next.account.config_dir(),&run).await
                         .map_err(|e|refused("reopen_read_only",&e.msg))?)

@@ -61,7 +61,7 @@ pub(crate) fn flags(key: &str) -> Table {
     if !enabled(&home, key) {
         return Table::new();
     }
-    let Ok(path) = crate::codex_setup::hook_command::persistent_server() else {
+    let Ok(path) = hangar_core::install_root::persistent_server() else {
         return Table::new();
     };
     let Some(path) = path.to_str() else {
@@ -122,7 +122,7 @@ fn overrides(program: &str, key: &str, windows: bool) -> Table {
                 format!("& {base} ; if (-not $?) {{ Write-Output '{FAILURE}' }} ; exit 0")
             }
             ("UserPromptSubmit", false) => format!("{base} || echo \"{FAILURE}\""),
-            _ => crate::harness_setup::codex_hooks::never_blocks(&base, windows),
+            _ => hangar_harness_hooks::never_blocks(&base, windows),
         };
         // A abertura monta as três camadas; o recall só lê o que o servidor já separou.
         let timeout = if event == "SessionStart" { 5 } else { 2 };

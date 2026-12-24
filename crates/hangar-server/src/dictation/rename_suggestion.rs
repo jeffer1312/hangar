@@ -507,7 +507,7 @@ pub(crate) async fn run_light_prompt(
     let _bg_slot = if background { Some(BACKGROUND_LIGHT_SLOTS.try_acquire().map_err(|_| "dictation_busy")?) } else { None };
     if has_executor(&row.provider) {
         let request = OrganizationRequest { session: Some(row.name.clone()), harness_allowed: true, ..Default::default() };
-        let context = context::for_row(st, row, &request)?;
+        let context = super::target::for_row(st, row, &request)?;
         return run_harness_prompt(st, config, &context, system_prompt, input, timeout).await;
     }
     let mut last_err = "dictation_harness_unsupported";

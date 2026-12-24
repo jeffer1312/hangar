@@ -1915,7 +1915,10 @@ name = "hangar-harness-hooks"
 version = "0.1.0"
 dependencies = [
  "hangar-core",
+ "hangar-package",
  "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

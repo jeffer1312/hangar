@@ -136,7 +136,7 @@ pub fn pane(name: &str, key: &str, launch: &Launch, jev: bool, runtime_config: &
     // Sem sincronização a TUI pula o preparo; o limite temporário continua sendo da abertura.
     if !launch.imported_resume && launch.account == "default" && server_env.get("CP_CODEX_SYNC_ENABLED")
         .is_some_and(|value| matches!(value.to_lowercase().as_str(), "0" | "false" | "no")) {
-        let limit = crate::codex_setup::instructions::limit(Path::new(&launch.codex_home))
+        let limit = hangar_codex_instructions::limit(Path::new(&launch.codex_home))
             .unwrap_or_else(|error| { tracing::warn!(%error, "limite das instruções do Codex não pôde ser lido"); json!(1048576) });
         command.extend(["--config".into(), format!("project_doc_max_bytes={limit}")]);
     }

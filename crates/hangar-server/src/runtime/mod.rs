@@ -100,7 +100,7 @@ pub mod gateway;
 pub mod ingress;
 pub mod terminal;
 pub mod other_terminal;
-pub mod terminal_status;
+pub use hangar_core::terminal_status;
 pub mod local_policy;
 pub mod process;
 pub mod claude_relaunch;

@@ -341,12 +341,7 @@ pub fn resume_candidates(rows: &[SweepRow], notices: &[(String, Notice)], first:
     notices.iter().filter_map(|(n, x)| match x { Notice::Limited(Some(r)) => Some((n.clone(), r.clone())), _ => None }).collect()
 }
 
-/// Fila com entrada não entregue (`_has_undelivered_queue`): sem ela o drain não tem o que fazer.
-pub fn undelivered(claude: &Path, name: &str) -> bool {
-    std::fs::read(crate::locate::queue_path(claude, name)).is_ok_and(|raw| raw.split(|b| *b == b'\n')
-        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-        .any(|e| e.get("delivered") == Some(&Value::Bool(false))))
-}
+pub use hangar_runtime_queue::undelivered;
 
 /// Fim de turno que espera a escolha do dono. No Claude decide só o transcript lido agora (`scanned`: a resposta crua ainda
 /// sem pedido depois), porque a linha pode ser de antes da resposta do dono; nos outros, a marca da lista. `orq`: os grupos
