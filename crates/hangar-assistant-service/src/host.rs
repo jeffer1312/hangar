@@ -87,7 +87,7 @@ pub struct Attachments {
 
 impl Attachments {
     /// O motivo do anexo que não abriu, inclusive com o cofre ilegível.
-    pub const UNOPENED: &str = "o arquivo não abriu";
+    pub const UNOPENED: &'static str = "o arquivo não abriu";
 
     /// Nenhum de `names` abriu.
     #[must_use]

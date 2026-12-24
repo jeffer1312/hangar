@@ -1,5 +1,7 @@
 //! O Assistente de uma máquina: o banco (`hangar-assistant`), as rodadas em curso, o liga-sozinho, as sessões
 //! acompanhadas, o WhatsApp do agente e o despachante. O que é do servidor (motores, lista, push, MCP) entra pelo `Host`.
+#![forbid(unsafe_code)]
+
 pub mod enable;
 pub mod engine;
 pub mod followup;
@@ -344,7 +346,7 @@ impl Assistant {
     }
 
     /// O despachante que o teste monta no lugar do da subida; `false` com um já ligado.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_dispatch(&self, handle: DispatchHandle) -> bool {
         self.dispatch.set(handle).is_ok()
     }

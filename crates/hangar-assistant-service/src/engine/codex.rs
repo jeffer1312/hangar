@@ -130,7 +130,7 @@ mod tests {
     const DONE: &str = r#"{"type":"turn.completed","usage":{"input_tokens":67622,"cached_input_tokens":44988,"cache_write_input_tokens":0,"output_tokens":81,"reasoning_output_tokens":0}}"#;
 
     fn minimal() -> BTreeMap<String, Value> {
-        serde_json::from_str(include_str!("../../../../../../resources/dictation-codex-config.json")).unwrap()
+        serde_json::from_str(include_str!("../../../../resources/dictation-codex-config.json")).unwrap()
     }
 
     fn out(code: i64, stdout: &[&str], stderr: &str) -> Output {

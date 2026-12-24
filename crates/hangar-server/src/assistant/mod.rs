@@ -1,4 +1,5 @@
-//! O Assistente neste servidor: as rotas, o MCP das rodadas, os motores e o que o serviço (`service`) usa daqui.
+//! O Assistente neste servidor: as rotas, o MCP das rodadas, os motores e o que o serviço
+//! (`hangar-assistant-service`) usa daqui.
 mod call;
 pub mod enable;
 mod help;
@@ -8,7 +9,6 @@ pub mod mcp;
 mod media;
 mod memory;
 pub mod round;
-mod service;
 pub mod suggest;
 mod web;
 pub mod zap;
@@ -16,6 +16,7 @@ pub mod zap;
 use std::sync::Arc;
 
 use hangar_assistant::{Error, Store};
+use hangar_assistant_service as service;
 use hangar_integrations::{IntegrationConfig, config_fingerprint};
 
 use crate::routes::AppState;
