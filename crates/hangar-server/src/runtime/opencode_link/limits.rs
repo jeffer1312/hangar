@@ -1,58 +1,54 @@
 //! Cota do OpenCode Go e limite de gasto do OpenCode Console, só o que vale para o modelo da conversa.
 use super::*;
-use hangar_opencode::client::directory_query;
-use std::path::Path;
+use crate::provider_models::opencode_settled;
+use hangar_api::session::UsageWindow;
 
 /// As janelas que valem para o modelo em uso, pela regra da tela do próprio OpenCode; vazio quando nenhuma vale. Dos
-/// provedores e modelos só saem daqui o dono do login e o preço: o resto pode trazer a chave.
-pub(super) async fn read(client:&Client,conversation:&str,cwd:&Path) -> Result<Vec<Value>,CallError> {
-    let place = directory_query(&cwd.to_string_lossy());
-    let session = client.call("GET",&format!("/api/session/{conversation}"),None).await?;
-    let mut model = session["data"]["model"].clone();
+/// provedores só o dono do login sai daqui: o resto pode trazer a chave.
+pub(super) async fn read(link:&Link,client:&Client) -> Result<Vec<UsageWindow>,CallError> {
+    let place = hangar_opencode::client::directory_query(&link.setup.cwd.to_string_lossy());
+    let mut model = client.call("GET",&link.path(""),None).await?["data"]["model"].take();
     // Sem modelo escolhido a conversa roda no padrão, e só a última resposta diz qual é.
     if model.is_null() {
-        let found = client.call("GET",&format!("/api/session/{conversation}/message?order=desc&limit=20"),None).await?;
+        let found = client.call("GET",&link.path("/message?order=desc&limit=20"),None).await?;
         model = found["data"].as_array().into_iter().flatten().find(|message|message["type"] == "assistant").map_or(Value::Null,|message|message["model"].clone());
     }
     let Some(provider) = model["providerID"].as_str() else { return Ok(Vec::new()) };
-    let providers = client.call("GET",&format!("/api/provider?{place}"),None).await?;
+    let listed = |found:&Value|found["data"].as_array().into_iter().flatten().find(|one|one["id"] == provider).cloned();
+    let found = opencode_settled(client,&format!("/api/provider?{place}"),|found|listed(found).is_some()).await?;
     // Chave própria e login de outro provedor não têm limite a informar: nem se pergunta ao Console.
-    if !providers["data"].as_array().into_iter().flatten().any(|one|one["id"] == provider && one["integrationID"] == "opencode") { return Ok(Vec::new()); }
+    if listed(&found).is_none_or(|one|one["integrationID"] != "opencode") { return Ok(Vec::new()); }
+    let on_go = provider == "opencode-go";
+    let wanted = model_id(&model);
+    let free = link.facts(client,&wanted).await?.free;
+    if free && !on_go { return Ok(Vec::new()); }
     let info = match client.call("GET",&format!("/api/experimental/usage/limits?{place}"),None).await {
         // Versão do OpenCode anterior à rota.
         Err(error) if error.status() == Some(404) => return Ok(Vec::new()),
         found => found?["data"].take(),
     };
-    let budgets = info["budgets"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let budgets = if budgets.is_empty() { budgets } else {
-        let models = client.call("GET",&format!("/api/model?{place}"),None).await?;
-        let wanted = model_id(&model);
-        let free = models["data"].as_array().into_iter().flatten().find(|one|model_id(one) == wanted).and_then(|one|one["cost"].as_array())
-            .is_some_and(|costs|!costs.is_empty() && costs.iter().all(|cost|cost["input"].as_f64() == Some(0.0)));
-        if free { &[] } else { budgets }
-    };
-    Ok(windows(&info["go"],budgets,&model))
+    let budgets = info["budgets"].as_array().filter(|_|!free).map(Vec::as_slice).unwrap_or_default();
+    Ok(windows(on_go.then_some(&info["go"]),budgets,&wanted))
 }
 
-fn windows(go:&Value,budgets:&[Value],model:&Value) -> Vec<Value> {
-    let on_go = model["providerID"] == "opencode-go";
-    let mut out:Vec<(&str,f64,&Value)> = [("5h","rolling"),("7d","weekly"),("30d","monthly")].into_iter().filter(|_|on_go).filter_map(|(label,name)|{
-        let meter = &go[name];
-        Some((label,if meter["limited"] == true { 100.0 } else { meter["percent"].as_f64()? },&meter["resetsAt"]))
-    }).collect();
+/// `go`: a franquia, quando o modelo é do Go.
+fn windows(go:Option<&Value>,budgets:&[Value],model:&str) -> Vec<UsageWindow> {
+    let window = |label:&str,pct:f64,at:&Value|UsageWindow { label:label.into(),pct:pct.clamp(0.0,100.0),reset_ts:at.as_f64().map(|ms|ms / 1000.0) };
+    let meter = |label:&str,name:&str|{
+        let meter = &go?[name];
+        Some(window(label,if meter["limited"] == true { 100.0 } else { meter["percent"].as_f64()? },&meter["resetsAt"]))
+    };
     // Um mês só na tela: vale o que está mais perto de parar o modelo.
-    let month = budgets.iter().filter_map(|budget|Some(("30d",budget_used(budget,model,on_go)?,&budget["resetsAt"])))
-        .chain(out.pop_if(|(label,..)|*label == "30d")).max_by(|a,b|a.1.total_cmp(&b.1));
-    out.extend(month);
-    out.into_iter().map(|(label,pct,at)|json!({"label":label,"pct":pct.clamp(0.0,100.0),"reset_ts":at.as_f64().map(|ms|ms / 1000.0)})).collect()
+    let month = budgets.iter().filter_map(|budget|Some(window("30d",budget_used(budget,model,go.is_some())?,&budget["resetsAt"])))
+        .chain(meter("30d","monthly")).max_by(|a,b|a.pct.total_cmp(&b.pct));
+    [meter("5h","rolling"),meter("7d","weekly"),month].into_iter().flatten().collect()
 }
 
 /// Quanto do limite de gasto o modelo já usou, em %; `None` quando o limite não é dele. O Go tem franquia própria e fica
 /// fora do limite geral.
-fn budget_used(budget:&Value,model:&Value,on_go:bool) -> Option<f64> {
+fn budget_used(budget:&Value,model:&str,on_go:bool) -> Option<f64> {
     let spent = if budget["coverage"] == "all" { if on_go { return None; } budget["spent"].as_f64()? } else {
-        let id = model["id"].as_str().or(model["modelID"].as_str())?;
-        let entry = budget["models"].as_array()?.iter().find(|one|one["providerID"] == model["providerID"] && one["modelID"] == id)?;
+        let entry = budget["models"].as_array()?.iter().find(|one|model_id(one) == model)?;
         if budget["per"] == "model" { entry["spent"].as_f64().unwrap_or(0.0) } else { budget["spent"].as_f64()? }
     };
     let limit = budget["limit"].as_f64()?;
@@ -84,7 +80,7 @@ mod tests {
                 "/api/session/ses_a" => json!({"id":"ses_a","model":model}),
                 "/api/session/ses_a/message" => json!([{"type":"user"},{"type":"assistant","model":{"providerID":"opencode-go","id":"qwen"}}]),
                 "/api/provider" => json!([{"id":"opencode","integrationID":"opencode"},{"id":"opencode-go","integrationID":"opencode"},{"id":"venice","integrationID":"venice"}]),
-                "/api/model" => json!([{"providerID":"opencode","id":"astra","cost":[{"input":3.0}]},{"providerID":"opencode","id":"free","cost":[{"input":0.0}]}]),
+                "/api/model" => json!([{"providerID":"opencode","id":"astra","cost":[{"input":3.0}],"limit":{"context":1000}},{"providerID":"opencode","id":"free","cost":[{"input":0.0}]}]),
                 "/api/experimental/usage/limits" => match &info {
                     Ok(info) => info.clone(),
                     Err(status) => return Err(CallError::Refused { status:*status,tag:String::new(),message:String::new() }),
@@ -95,11 +91,16 @@ mod tests {
         (client,asked)
     }
 
+    async fn ask(client:&Client) -> Result<Vec<UsageWindow>,CallError> {
+        let setup = Setup { conversation:"ses_a".into(),cwd:"/w".into(),mirror:PathBuf::new(),create:Value::Null,environment:BTreeMap::new(),start:false };
+        read(&Link::new(Arc::new(Hub::connected(client.clone())),setup),client).await
+    }
+
     async fn shown(model:Value,info:Value) -> Vec<(String,f64)> {
         let (client,_) = service(model,Ok(info));
-        read(&client,"ses_a",Path::new("/w")).await.unwrap().iter().map(|one|{
-            assert_eq!(one["reset_ts"],RESET / 1000.0);
-            (one["label"].as_str().unwrap().to_owned(),one["pct"].as_f64().unwrap())
+        ask(&client).await.unwrap().into_iter().map(|one|{
+            assert_eq!(one.reset_ts,Some(RESET / 1000.0));
+            (one.label,one.pct)
         }).collect()
     }
 
@@ -125,12 +126,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn another_provider_never_asks_the_console_and_an_older_opencode_has_no_limits() {
-        let (client,asked) = service(json!({"providerID":"venice","id":"x"}),Err(500));
-        assert!(read(&client,"ses_a",Path::new("/w")).await.unwrap().is_empty());
-        assert!(!asked.lock().unwrap().iter().any(|path|path.contains("usage")));
+    async fn another_provider_or_a_free_model_never_asks_the_console_and_an_older_opencode_has_no_limits() {
+        for model in [json!({"providerID":"venice","id":"x"}),json!({"providerID":"opencode","id":"free"})] {
+            let (client,asked) = service(model,Err(500));
+            assert!(ask(&client).await.unwrap().is_empty());
+            assert!(!asked.lock().unwrap().iter().any(|path|path.contains("usage")));
+        }
         let model = json!({"providerID":"opencode","id":"astra"});
-        for info in [Err(404),Ok(Value::Null)] { assert!(read(&service(model.clone(),info).0,"ses_a",Path::new("/w")).await.unwrap().is_empty()); }
-        assert_eq!(read(&service(model,Err(503)).0,"ses_a",Path::new("/w")).await.unwrap_err().status(),Some(503));
+        for info in [Err(404),Ok(Value::Null)] { assert!(ask(&service(model.clone(),info).0).await.unwrap().is_empty()); }
+        assert_eq!(ask(&service(model,Err(503)).0).await.unwrap_err().status(),Some(503));
     }
 }

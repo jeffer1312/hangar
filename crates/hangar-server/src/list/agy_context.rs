@@ -8,7 +8,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use hangar_api::session::{ContextUse, SessionRow, UsageWindow};
+use hangar_api::session::{ContextUse, SessionRow};
 use serde_json::Value;
 
 use super::capped::Capped;
@@ -86,14 +86,6 @@ fn same_model(status: Option<&str>, row: Option<&str>) -> bool {
 pub fn live_usage(view: &Value) -> Option<ContextUse> {
     let usage = &view["token_usage"];
     Some(ContextUse { used: usage["used"].as_u64().filter(|used| *used > 0)?, window: usage["size"].as_u64()?, compact_at: None })
-}
-
-/// As janelas de uso que o agente disse ao ator. A que já virou sai: a sessão parada não relê, e o número era do período
-/// anterior.
-pub fn live_windows(view: &Value, now: f64) -> Vec<UsageWindow> {
-    view["usage_windows"].as_array().into_iter().flatten()
-        .filter_map(|window| serde_json::from_value::<UsageWindow>(window.clone()).ok())
-        .filter(|window| window.reset_ts.is_none_or(|at| at > now)).collect()
 }
 
 /// Uma leitura por versão do arquivo: a lista roda a cada 1,5 s e o transcript só muda por resposta.
@@ -250,13 +242,6 @@ mod tests {
         assert_eq!(row.model.as_deref(), Some("gemini-4-neon-medium"), "o rodapé novo vence o transcript antigo");
         cache.forget("agy");
         assert!(cache.entries.is_empty() && cache.by_name.is_empty(), "forget limpa entradas da sessão encerrada");
-    }
-
-    #[test]
-    fn a_usage_window_that_already_reset_leaves_the_row() {
-        let view = json!({"usage_windows": [{"label": "5h", "pct": 80.0, "reset_ts": 100.0}, {"label": "7d", "pct": 18.0, "reset_ts": 900.0}, {"label": "30d", "pct": 5.0, "reset_ts": null}]});
-        assert_eq!(live_windows(&view, 100.0).iter().map(|window| window.label.as_str()).collect::<Vec<_>>(), ["7d", "30d"]);
-        assert!(live_windows(&json!({"usage_windows": null}), 100.0).is_empty());
     }
 
     /// Com terminal a janela vem da statusline do `agy`, gravada ao lado da conversa, mesmo com modelo fora do models.dev.

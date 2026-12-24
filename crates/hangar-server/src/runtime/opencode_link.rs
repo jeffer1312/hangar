@@ -43,10 +43,13 @@ pub struct Setup {
 pub struct OpenCodeConnection { hub:Arc<Hub>, setup:Setup }
 
 struct Link { hub:Arc<Hub>, setup:Setup, client:Mutex<Option<Client>>, asked:AtomicBool, again:AtomicBool, retry:Notify,
-    /// Janela do último modelo medido: o catálogo só é relido quando ele muda.
-    window:Mutex<Option<(String,u64)>>,
+    /// Janela do último modelo medido e se ele é grátis: o catálogo só é relido quando o modelo muda.
+    facts:Mutex<Option<(String,Facts)>>,
     /// Uma leitura de cota por vez: a resposta velha não chega depois da nova.
     limits:tokio::sync::Mutex<()> }
+
+#[derive(Clone,Copy)]
+struct Facts { size:u64, free:bool }
 
 enum Trouble { Gone, Mirror(String), Call(CallError) }
 
@@ -76,8 +79,7 @@ impl OpenCodeConnection {
         let (ui_writer,ui_commands) = mpsc::channel(UI_CAPACITY);
         let (lines,events) = mpsc::channel(capacity);
         let (stop,stopped) = watch::channel(false);
-        let asked = AtomicBool::new(self.setup.start);
-        let link = Arc::new(Link { hub:self.hub,setup:self.setup,client:Mutex::default(),asked,again:AtomicBool::new(false),retry:Notify::new(),window:Mutex::default(),limits:tokio::sync::Mutex::default() });
+        let link = Arc::new(Link::new(self.hub,self.setup));
         let reader_task = {
             let (link,lines,mut stopped) = (link.clone(),lines.clone(),stopped.clone());
             let (notes,heard) = mpsc::unbounded_channel();
@@ -93,6 +95,11 @@ impl OpenCodeConnection {
 }
 
 impl Link {
+    fn new(hub:Arc<Hub>,setup:Setup) -> Self {
+        let asked = AtomicBool::new(setup.start);
+        Self { hub,setup,client:Mutex::default(),asked,again:AtomicBool::new(false),retry:Notify::new(),facts:Mutex::default(),limits:tokio::sync::Mutex::default() }
+    }
+
     fn client(&self) -> Option<Client> { self.client.lock().unwrap_or_else(PoisonError::into_inner).clone() }
     fn set_client(&self,client:Option<Client>) { *self.client.lock().unwrap_or_else(PoisonError::into_inner) = client; }
     fn path(&self,rest:&str) -> String { format!("/api/session/{}{rest}",self.setup.conversation) }
@@ -149,20 +156,23 @@ impl Link {
         Ok(match last_use(&found["data"]) {
             None=>Value::Null,
             Some(Use::Compacted)=>json!({"used":0,"size":0}),
-            Some(Use::Answer { model,used })=>json!({"used":used,"size":self.window(client,&model).await?}),
+            Some(Use::Answer { model,used })=>json!({"used":used,"size":self.facts(client,&model).await?.size}),
         })
     }
 
-    /// Janela do modelo; 0 quando o catálogo não a diz. O item do catálogo traz a chave do provedor: só o limite sai daqui.
-    async fn window(&self,client:&Client,model:&str) -> Result<u64,CallError> {
-        let known = self.window.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if let Some((_,size)) = known.filter(|(id,_)|id == model) { return Ok(size); }
+    /// A janela (0 quando o catálogo não a diz) e se a entrada é de graça, como a tela do OpenCode decide. O item do catálogo
+    /// traz a chave do provedor: só isto sai daqui.
+    async fn facts(&self,client:&Client,model:&str) -> Result<Facts,CallError> {
+        let known = self.facts.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some((_,facts)) = known.filter(|(id,_)|id == model) { return Ok(facts); }
         let path = format!("/api/model?{}",hangar_opencode::client::directory_query(&self.setup.cwd.to_string_lossy()));
         let found = client.call("GET",&path,None).await?;
-        let size = found["data"].as_array().into_iter().flatten().find(|one|model_id(one) == model).and_then(|one|one["limit"]["context"].as_u64()).unwrap_or(0);
+        let item = found["data"].as_array().into_iter().flatten().find(|one|model_id(one) == model).unwrap_or(&Value::Null);
+        let facts = Facts { size:item["limit"]["context"].as_u64().unwrap_or(0),
+            free:item["cost"].as_array().is_some_and(|costs|!costs.is_empty() && costs.iter().all(|cost|cost["input"].as_f64() == Some(0.0))) };
         // Sem a janela, a próxima medição pergunta de novo: o serviço recém-aberto lista os provedores aos poucos.
-        if size > 0 { *self.window.lock().unwrap_or_else(PoisonError::into_inner) = Some((model.to_owned(),size)); }
-        Ok(size)
+        if facts.size > 0 { *self.facts.lock().unwrap_or_else(PoisonError::into_inner) = Some((model.to_owned(),facts)); }
+        Ok(facts)
     }
 
     /// Lê da mais nova até a última mensagem que já não muda e acrescenta o que faltar ao espelho.
@@ -279,7 +289,7 @@ fn measure_limits(link:&Arc<Link>,client:Client,lines:&mpsc::Sender<IoEvent>) {
     let (link,lines) = (link.clone(),lines.downgrade());
     tokio::spawn(async move {
         let _turn = link.limits.lock().await;
-        match limits::read(&client,&link.setup.conversation,&link.setup.cwd).await {
+        match limits::read(&link,&client).await {
             Ok(windows)=>if let Some(lines) = lines.upgrade() { emit(&lines,json!({"type":"opencode_limits","windows":windows})).await; },
             Err(error)=>tracing::warn!(conversation=%link.setup.conversation,cause=error.cause(),"a cota do OpenCode não foi lida"),
         }
@@ -345,7 +355,9 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>,notes:mpsc::UnboundedSe
                         if child_wrote(kind) || kind == SPENT { continue; }
                     }
                     if own && kind == "session.execution.started" { busy = true; }
-                    let (ended,gone,picked) = (own && ends_turn(kind),own && kind == "session.deleted",own && kind == "session.model.selected");
+                    let (ended,gone) = (own && ends_turn(kind),own && kind == "session.deleted");
+                    // Só o esforço mudou: a cota é a mesma.
+                    let picked = own && kind == "session.model.selected" && model_id(&event["data"]["model"]) != model_id(&event["data"]["previous"]);
                     if ended { busy = false; }
                     if own && !writes_nothing(kind) {
                         // O fim do bloco limpa a prévia: o texto definitivo tem de estar no espelho antes.
