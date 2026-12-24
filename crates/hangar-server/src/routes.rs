@@ -257,6 +257,14 @@ impl AppState {
         Arc::new(crate::shortcut_transfer::ServerHost(self.clone()))
     }
 
+    /// O cofre com o que ele pede a este servidor. Montado na hora: os testes trocam os campos antes.
+    pub(crate) fn vault_service(self: &Arc<Self>) -> Arc<crate::vault::Service> {
+        Arc::new(crate::vault::Service {
+            edge: self.edge(), vault: self.vault.clone(), vault_requests: self.vault_requests.clone(), peers: self.peers.clone(),
+            hangar_dir: self.hangar_dir.clone(), server_id: self.server_id.clone(), host: Arc::new(crate::vault_host::ServerHost(self.clone())),
+        })
+    }
+
     pub fn new(cfg: Config) -> AppState {
         Self::with_server_id(cfg, String::new())
     }
@@ -572,7 +580,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // A curva da última hora da tela Status existe com ou sem tela aberta.
     let _status_sampler = crate::AbortOnDrop(crate::status::spawn_sampler(&state));
     let _fleet_refresh = crate::AbortOnDrop(crate::fleet::spawn(state.clone()));
-    let _vault_backup = crate::AbortOnDrop(crate::vault::backup::spawn(state.clone()));
+    let _vault_backup = crate::AbortOnDrop(crate::vault::backup::spawn(state.vault_service()));
     let _vault_files = crate::AbortOnDrop(tokio::spawn(crate::vault::files::sweep_at_start()));
     let _auto_report = crate::AbortOnDrop(crate::diag_report::auto::spawn(state.clone()));
     let _telemetry: Vec<crate::AbortOnDrop> = crate::telemetry_routes::spawn(&state).into_iter().map(crate::AbortOnDrop).collect();
@@ -1443,18 +1451,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // Janelas flutuantes dos plugins do canal IPC: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/ext-floats/{op}", axum::routing::post(crate::ext_floats::route).options(pass_any))
         // Cofre de senhas: só o dono; o preflight do CORS cai no caminho sem rota.
-        .route("/api/vault/status", get(crate::vault::http::status).options(pass_any))
-        .route("/api/vault/config", axum::routing::put(crate::vault::http::config).options(pass_any))
-        .route("/api/vault/entries", get(crate::vault::http::entries).post(crate::vault::http::entries).options(pass_any))
-        .route("/api/vault/entries/{id}", axum::routing::patch(crate::vault::http::entry).delete(crate::vault::http::entry).options(pass_any))
-        .route("/api/vault/entries/{id}/password", get(crate::vault::http::password).options(pass_any))
-        .route("/api/vault/use", axum::routing::post(crate::vault::http::use_entry).options(pass_any))
-        .route("/api/vault/ask-entry", axum::routing::post(crate::vault::http::ask_entry).options(pass_any))
-        .route("/api/vault/requests/{id}", axum::routing::post(crate::vault::http::request).delete(crate::vault::http::request).options(pass_any))
-        .route("/api/vault/requests/{id}/wait", get(crate::vault::http::wait).options(pass_any))
-        .route("/api/vault/recovery", axum::routing::post(crate::vault::http::recovery).options(pass_any))
-        .route("/api/vault/restore", axum::routing::post(crate::vault::http::restore).options(pass_any))
-        .route("/api/vault/backup/{server_id}", get(crate::vault::http::backup_copy).put(crate::vault::http::backup_copy).options(pass_any))
+        .merge(crate::vault::http::router(state.vault_service(), axum::routing::options(pass_any)))
         // Integrações MCP externas: catálogo, configuração, OAuth e aprovações.
         .merge(crate::integrations::http::router(state.clone()))
         // Relatório de diagnóstico: só o dono; o preflight do CORS cai no caminho sem rota.

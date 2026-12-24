@@ -49,7 +49,7 @@ hangar-archive-resume.workspace = true
 hangar-terminal-monitor.workspace = true
 hangar-speech.workspace = true
 hangar-plugin-state.workspace = true
-hangar-vault-keys.workspace = true
+hangar-vault.workspace = true
 hangar-restart-intent.workspace = true
 hangar-group-store.workspace = true
 hangar-resource-catalog = { path = "../hangar-resource-catalog" }

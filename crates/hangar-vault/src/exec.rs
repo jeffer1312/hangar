@@ -8,9 +8,10 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{io::AsyncReadExt, time::Instant};
 use zeroize::Zeroizing;
 
-use super::{Summary, VaultError, config::{self, Placement},
+use super::{Env, Host, Service, Summary, VaultError, config::{self, Placement},
     remote::{Remote, RemoteError, UseStart, WaitStatus}, requests::{self, RequestError}, wire::{AskReq, UseReq, WAIT_HOLD}};
-use crate::{groups::peers::PeerClient, routes::AppState};
+use hangar_core::terminal_process;
+use hangar_peer_store::client::PeerClient;
 
 /// Claude e Codex cortam a tool em 60 s e o `agy` em 180 s sem o prazo do servidor `hangar`, que o
 /// `hangar-server mcp-register` grava na configuração da conta (`timeout` no `.claude.json`, `tool_timeout_sec`
@@ -35,7 +36,7 @@ pub const NO_DEADLINE: &str = "erro_cofre_sessao_sem_prazo: a conta desta sessã
 cairia antes da resposta do dono; atualize o Hangar (ou rode hangar-server mcp-register), reabra a sessão e tente de novo";
 /// Onde mora o cofre visto desta máquina.
 #[derive(Clone)]
-pub enum Owner { Local(Arc<AppState>), Remote { peers: Arc<PeerClient>, id: String } }
+pub enum Owner { Local(Arc<Service>), Remote { peers: Arc<PeerClient>, id: String } }
 
 /// O que uma espera devolveu de errado: rede (tentar de novo) ou o fim.
 pub enum WaitFail { Retry(String), Stop(String) }
@@ -61,9 +62,9 @@ fn request_text(error: RequestError) -> String {
 pub fn off_contract() -> String { "erro_cofre_dona_fora: a dona respondeu fora do contrato do cofre".into() }
 
 impl Owner {
-    pub fn of(st: &Arc<AppState>) -> Result<Self, String> {
+    pub fn of(st: Arc<Service>) -> Result<Self, String> {
         match config::placement(&st.hangar_dir) {
-            Ok(Placement::Owner) => Ok(Self::Local(st.clone())),
+            Ok(Placement::Owner) => Ok(Self::Local(st)),
             Ok(Placement::Remote(id)) => Ok(Self::Remote { peers: st.peers.clone(), id }),
             Ok(Placement::None) => Err("erro_cofre_ausente: nenhuma máquina guarda o cofre; o dono escolhe a dona em Configurações > Cofre".into()),
             Err(_) => Err("erro_cofre_config_ilegivel: o vault.json desta máquina não lê".into()),
@@ -174,28 +175,26 @@ pub async fn secret(owner: &Owner, req: UseReq, deadline: Instant) -> Result<Zer
 pub const NO_ENV: &str = "erro_cofre_sem_ambiente: o ambiente desta sessão não foi lido nem refeito pelo lançador; \
 o comando não roda com o ambiente do servidor";
 
-type Env = Vec<(OsString, OsString)>;
-
 /// O agente da sessão: pasta de trabalho, o ambiente dele (lido do processo ou refeito pelo lançador)
 /// e se a sessão nasceu sem o prazo longo das tools que esperam o dono.
 pub struct Agent { pub cwd: Option<PathBuf>, pub env: Option<Env>, pub lacks_deadline: bool }
 
-pub async fn agent(st: &Arc<AppState>, name: &str) -> Result<Agent, String> {
-    let found = st.list.fresh_session(name).await
+pub async fn agent(st: &Service, name: &str) -> Result<Agent, String> {
+    let found = st.host.session(name).await
         .map_err(|_| "erro_cofre_sessao_indisponivel: a lista de sessões não respondeu".to_owned())?;
     let Some((row, pid)) = found else { return Err(format!("sessao_desconhecida: '{name}' não está na lista de sessões")) };
     let text = |v: Option<String>| v.filter(|v| !v.is_empty());
-    let key = crate::list::links::runtime_key(row.lifecycle_id.as_deref()).map(str::to_owned);
+    let key = hangar_api::session::runtime_key(row.lifecycle_id.as_deref()).map(str::to_owned);
     let cwd = text(row.git_cwd).or(text(row.cwd)).map(PathBuf::from);
     let codex_home = text(row.codex_home).map(PathBuf::from);
-    let (st, name, provider, headless) = (st.clone(), name.to_owned(), row.provider, row.headless);
+    let (host, name, provider, headless) = (st.host.clone(), name.to_owned(), row.provider, row.headless);
     tokio::task::spawn_blocking(move || {
-        let env = session_env(&st, &name, &provider, headless, pid, key.as_deref());
+        let env = session_env(&*host, &name, &provider, headless, pid, key.as_deref());
         let config = match provider.as_str() {
             "codex" => codex_home.map(|home| home.join("config.toml")),
-            "claude" => env.as_deref().map(|env| claude_config(env, &st.accounts.env.home)),
+            "claude" => env.as_deref().map(|env| claude_config(env, &host.home())),
             // Com terminal o `agy` só usa a conta padrão.
-            "antigravity" => Some(hangar_antigravity::Account::default().mcp_config_path(&st.accounts.env.home)),
+            "antigravity" => Some(hangar_antigravity::Account::default().mcp_config_path(&host.home())),
             _ => None,
         };
         let config = config.and_then(|path| std::fs::read_to_string(path).ok());
@@ -212,29 +211,12 @@ fn claude_config(env: &[(OsString, OsString)], home: &Path) -> PathBuf {
 
 /// Com terminal, o ambiente do agente pelo `/proc`; sem terminal, o do cano (que nasceu com o ambiente
 /// da subida) com a chave conferida, senão o que o lançador monta agora.
-fn session_env(st: &AppState, name: &str, provider: &str, headless: bool, pid: Option<u32>, key: Option<&str>) -> Option<Env> {
+fn session_env(host: &dyn Host, name: &str, provider: &str, headless: bool, pid: Option<u32>, key: Option<&str>) -> Option<Env> {
     if !headless { return pid.and_then(environ); }
-    let base = &st.accounts.env;
-    let dir = base.home.join(".hangar").join(match provider { "codex" => "codex-sessions", "antigravity" => "antigravity-sessions", "opencode" => "opencode-sessions", _ => "claude-headless" });
-    let meta = crate::runtime::codex_sidecar::load(&crate::runtime::codex_sidecar::path(&dir, name))?;
+    let meta = host.sidecar(provider, name)?;
     let cano = meta.get("cano").and_then(|c| c.get("pid")).and_then(serde_json::Value::as_u64).and_then(|p| u32::try_from(p).ok());
     let mine = |env: &Env| key.is_some_and(|key| env.iter().any(|(k, v)| k == "CP_SESSION_KEY" && v == key));
-    cano.and_then(environ).filter(mine).or_else(|| launch_env(base, provider, name, &serde_json::Value::Object(meta)))
-}
-
-/// O ambiente que o lançador daria a esta sessão sem terminal agora (Windows, cano ilegível).
-fn launch_env(base: &crate::accounts::environment::AccountEnvironment, provider: &str, name: &str, meta: &serde_json::Value) -> Option<Env> {
-    let map = match provider {
-        "codex" => crate::runtime::codex_launch::launch_env(base, &crate::runtime::codex_sidecar::dir(&base.home), meta).ok()?.env,
-        "antigravity" => crate::runtime::antigravity_launch::launch_env(base, meta).ok()?.env,
-        "claude" => {
-            let spec = crate::session_open::record::claude_live(&base.home, meta, name).ok()?;
-            let facts = crate::session_open::facts::LocalFacts::new(base.clone(), tokio::runtime::Handle::try_current().ok()?);
-            crate::runtime::claude_launch::plan_for(base, None, &spec, meta, &facts).ok()?.env
-        }
-        _ => return None,
-    };
-    Some(map.into_iter().map(|(k, v)| (k.into(), v.into())).collect())
+    cano.and_then(environ).filter(mine).or_else(|| host.launch_env(provider, name, &meta))
 }
 
 #[cfg(target_os = "linux")]
@@ -273,14 +255,14 @@ pub fn lacks_deadline(provider: &str, config: Option<&str>) -> bool {
 
 /// O que o comando nunca herda: o que é só da sessão ou do motor (`NOT_INHERITED`) e os segredos do servidor.
 fn stripped(name: &OsString) -> bool {
-    crate::session_open::terminal::NOT_INHERITED.iter().chain(crate::terminal_process::PRIVATE_ENV_KEYS.iter()).any(|k| name == k)
+    hangar_terminal_launch::NOT_INHERITED.iter().chain(terminal_process::PRIVATE_ENV_KEYS.iter()).any(|k| name == k)
 }
 
 /// Nome que um shell aceita como variável e que não é segredo do servidor.
 pub fn env_name_ok(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && name.len() <= 128 && !crate::terminal_process::PRIVATE_ENV_KEYS.contains(&name)
+        && name.len() <= 128 && !terminal_process::PRIVATE_ENV_KEYS.contains(&name)
 }
 
 /// O `encodeURIComponent`: deixa `-_.!~*'()` como estão.
@@ -440,11 +422,11 @@ fn shell(command: &str) -> tokio::process::Command {
 }
 
 /// Os processos do comando morrem junto com a chamada largada (cancelada no meio): os netos levam o valor.
-struct KillTree(Option<crate::terminal_process::CommandTree>);
+struct KillTree(Option<terminal_process::CommandTree>);
 
 impl Drop for KillTree {
     fn drop(&mut self) {
-        use crate::terminal_process::OwnedTree;
+        use terminal_process::OwnedTree;
         if let Some(tree) = self.0.as_mut() { let _ = tree.terminate(); }
     }
 }
@@ -474,7 +456,7 @@ pub async fn run(command: &str, cwd: &Path, base_env: Env, name: &str, value: &Z
         .envs(base_env.into_iter().filter(|(k, _)| !stripped(k)))
         .env(name, value.as_str())
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-    let tree = match crate::terminal_process::CommandTree::configure(&mut child_cmd) {
+    let tree = match terminal_process::CommandTree::configure(&mut child_cmd) {
         Ok(tree) => tree,
         Err(e) => return (-1, format!("o comando não rodou: {e}")),
     };
@@ -486,7 +468,7 @@ pub async fn run(command: &str, cwd: &Path, base_env: Env, name: &str, value: &Z
     let mut guard = KillTree(Some(tree));
     let tree = guard.0.as_mut().expect("árvore recém-posta");
     if let Err(e) = tree.attach(&child) {
-        crate::terminal_process::finish(tree).await;
+        terminal_process::finish(tree).await;
         let _ = child.wait().await;
         guard.0 = None;
         return (-1, format!("o comando não rodou: {e}"));
@@ -500,7 +482,7 @@ pub async fn run(command: &str, cwd: &Path, base_env: Env, name: &str, value: &Z
             (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
         }
     }).await;
-    crate::terminal_process::finish(tree).await;
+    terminal_process::finish(tree).await;
     guard.0 = None;
     match done {
         Err(_) => {

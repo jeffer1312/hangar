@@ -1,7 +1,6 @@
 //! Pedidos do cofre na dona: uma resposta só, cartão trocado, prazos, chaveiro trancado no cadastro,
 //! senha liberada, entrada temporária e liberação do primeiro uso; e o caminho pelas rotas.
 use super::*;
-use crate::{auth::TrustedHosts, config::Config, routes::{AppState, router}};
 use futures_util::future::BoxFuture;
 use remote::WaitStatus;
 use requests::{Answer, Card, Decision, IDLE, Kind, RequestError, Requests, Start};
@@ -223,20 +222,13 @@ async fn keeping_replaces_the_temporary_value_of_that_session() {
     assert_eq!(value(reqs.start_use(&vault, dir.path(), use_req("k1", "github")).await.unwrap()), VALUE);
 }
 
-struct Server { addr: SocketAddr, st: Arc<AppState>, _dir: tempfile::TempDir }
+struct Server { addr: SocketAddr, st: Arc<Service>, _dir: tempfile::TempDir }
 
 async fn serve() -> Server {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config { listen: addr, auth_token: OWNER.into(),
-        internal_secret: "privado".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
-    state.hangar_dir = dir.path().join("hangar");
-    std::fs::create_dir_all(&state.hangar_dir).unwrap();
-    state.vault = Arc::new(Vault::new(Arc::new(Keys::default())));
-    let st = Arc::new(state);
-    let app = router(st.clone()).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let st = Arc::new(tests_support::service(OWNER, &dir.path().join("hangar"), Vault::new(Arc::new(Keys::default()))));
+    std::fs::create_dir_all(&st.hangar_dir).unwrap();
+    let addr = tests_support::serve(st.clone()).await;
     Server { addr, st, _dir: dir }
 }
 

@@ -8213,6 +8213,12 @@ HTTP, autorização, estado do cofre e formato do `vault.bin` continuam no servi
 foi movido sem alterações: atributos Linux, nomes de credenciais Windows, prazos e fila preservados.
 Os testes do Credential Manager acompanham a implementação; os testes do cofre continuam no consumidor.
 
+**Extração do cofre (24/12/2026).** O resto do cofre (rotas, autorização, pedidos, cópia diária, formato do
+`vault.bin` e uso pelo agente) saiu do servidor para o crate `hangar-vault`, sobre o `hangar-vault-keys`, sem
+mudança de comportamento. O servidor o reexporta em `vault`, monta o `Service` na hora (`AppState::vault_service`) e
+implementa o `Host` em `vault_host.rs`: lista de sessões, ambiente refeito pelo lançador e aviso no celular. O
+`OPTIONS` das rotas continua sendo do servidor.
+
 **`vault_fill`: o que a árvore de acessibilidade mostra. Medição (30/10/2026, Chromium 149.0.7827.55
 do Playwright, sem janela, perfil temporário):** página com um `input type=text` e dois
 `type=password` (um vazio, um com `value` no HTML); `Input.insertText` em cada um com o foco nele;

@@ -2762,7 +2762,7 @@ dependencies = [
  "hangar-transcript",
  "hangar-update-news",
  "hangar-usage-diary",
- "hangar-vault-keys",
+ "hangar-vault",
  "hangar-visual",
  "hangar-voice",
  "hangar-webhooks",
@@ -3083,6 +3083,34 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "hangar-vault"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "hangar-antigravity",
+ "hangar-api",
+ "hangar-core",
+ "hangar-peer-store",
+ "hangar-terminal-launch",
+ "hangar-vault-keys",
+ "http-body-util",
+ "percent-encoding",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]

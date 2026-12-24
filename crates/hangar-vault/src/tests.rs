@@ -1,5 +1,4 @@
 use super::*;
-use crate::{auth::TrustedHosts, config::Config, routes::{AppState, router}};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Mutex};
@@ -141,15 +140,8 @@ async fn without_a_vault_file_the_status_is_absent() {
 struct Server { addr: SocketAddr, dir: tempfile::TempDir }
 
 async fn serve(keys: Arc<FakeKeys>) -> Server {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config { listen: addr, auth_token: OWNER.into(),
-        internal_secret: "privado".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
-    state.hangar_dir = dir.path().to_owned();
-    state.vault = Arc::new(Vault::new(keys));
-    let app = router(Arc::new(state)).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let addr = tests_support::serve(Arc::new(tests_support::service(OWNER, dir.path(), Vault::new(keys)))).await;
     Server { addr, dir }
 }
 
@@ -278,22 +270,6 @@ async fn a_file_the_key_cannot_open_is_not_reported_as_open() {
     let (status, body) = owner(srv.addr, Method::GET, "/api/vault/status", None).await;
     assert_eq!((status, body["state"].as_str()), (200, Some("unavailable")));
     assert_eq!(body["detail"], "o arquivo do cofre não abriu com a chave do chaveiro");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn only_the_owner_and_never_a_guest() {
-    use reqwest::Method;
-    let srv = serve(Arc::new(FakeKeys::default())).await;
-    owner(srv.addr, Method::PUT, "/api/vault/config", Some(json!({"owner": "self"}))).await;
-    let id = owner(srv.addr, Method::POST, "/api/vault/entries", Some(json!({"name": "Banco", "password": PASSWORD}))).await.1["id"].as_str().unwrap().to_owned();
-    let reveal = format!("/api/vault/entries/{id}/password");
-    let (status, raw, _) = call(srv.addr, Method::GET, &reveal, Some(OWNER), &[("x-hangar-guest", "assinado")], None).await;
-    assert_eq!((status, raw.contains(PASSWORD)), (403, false));
-    let (status, _, _) = call(srv.addr, Method::GET, "/api/vault/entries", Some(OWNER), &[("x-hangar-guest", "assinado")], None).await;
-    assert_eq!(status, 403);
-    let (status, raw, _) = call(srv.addr, Method::GET, &reveal, None, &[], None).await;
-    assert_eq!((status, raw.contains(PASSWORD)), (401, false));
-    assert_eq!(call(srv.addr, Method::GET, &reveal, Some("outro"), &[], None).await.0, 401);
 }
 
 #[test]

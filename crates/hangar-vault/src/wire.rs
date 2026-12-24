@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 /// Quanto a dona segura um `wait` sem novidade antes de responder `pending`.
 pub const WAIT_HOLD: Duration = Duration::from_secs(25);
-const _: () = assert!(WAIT_HOLD.as_secs() < crate::groups::peers::LONG_POLL_TIMEOUT.as_secs());
+const _: () = assert!(WAIT_HOLD.as_secs() < hangar_peer_store::client::LONG_POLL_TIMEOUT.as_secs());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

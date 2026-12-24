@@ -6,7 +6,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::{Status, Summary, wire::{AskReply, AskReq, UseReply, UseReq, WaitReply, WaitState, request_id_ok}};
-use crate::groups::peers::{PeerClient, PeerError};
+use hangar_peer_store::client::{MAX_BODY, PeerClient, PeerError, json_body};
 
 /// Nenhuma variante leva valor de senha: o texto vem da rede ou da recusa da dona.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,8 +113,7 @@ impl Remote<'_> {
     }
 
     async fn secret<T: DeserializeOwned>(&self, long: bool, method: Method, path: &str, body: Option<&Value>) -> Result<T, RemoteError> {
-        let sent = self.peers.send_secret(long, self.owner, method, path, crate::groups::peers::json_body(body),
-            crate::groups::peers::MAX_BODY).await;
+        let sent = self.peers.send_secret(long, self.owner, method, path, json_body(body), MAX_BODY).await;
         let (_, raw) = sent.map_err(|e| self.fail(e))?;
         // O erro do serde pode citar o trecho lido: fica de fora.
         serde_json::from_slice(&raw).map_err(|_| self.unreadable())
