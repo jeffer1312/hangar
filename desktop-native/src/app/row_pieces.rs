@@ -344,7 +344,7 @@ impl Hangar {
         // O tempo é pintado fora da área guardada: a caixa reserva a largura dele.
         let elapsed = |id: String, at, prefix: &str, color: Hsla| div().flex_shrink_0().flex().items_center().gap(px(3.)).child(part(tr(prefix), color))
             .child(div().w(px(ago_width)).h(px(if tab { 14. } else { 18. })).flex_shrink_0()
-                .child(self.ago_slot(panes::Area::Nav, id, at, None, chrome::ElapsedLook::Ago { size: ago_size, color })));
+                .child(self.ago_slot(panes::Area::Nav, id, at, None, chrome::ElapsedLook::Ago { size: ago_size, color, weight: if tab { FontWeight::MEDIUM } else { FontWeight::NORMAL } })));
         parts.put(ItemKind::WorkingTime, since.filter(|_| working).map(|at| elapsed(format!("row-working-{key}"), at, "row_layout_working_since", theme::faint())));
         parts.put(ItemKind::Waiting, since.filter(|_| waiting && !working)
             .map(|at| elapsed(format!("row-waiting-{key}"), at, "row_layout_waiting_since", if tab { theme::waiting() } else { theme::faint() })));

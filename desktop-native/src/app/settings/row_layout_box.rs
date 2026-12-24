@@ -60,17 +60,20 @@ fn new_tag() -> Div { div().flex_shrink_0().text_size(px(11.5)).text_color(theme
 /// Preenchimento sobre a caixa do editor, na força dada: serve no claro e no escuro.
 fn fill_of(strength: f32) -> Hsla { theme::text().opacity(strength) }
 
+/// A linha entre as seções: a borda do tema quase some sobre a caixa.
+fn separator() -> Hsla { fill_of(0.08) }
+
 /// Um botão de escolha preenchido quando é o de agora; o texto vai por dentro porque o kit ignora o tamanho no rótulo.
-fn choice_button(id: String, label: String, spoken: String, on: bool, size: f32, cx: &App) -> Button {
+fn choice_button(id: String, label: String, spoken: String, on: bool, size: f32, off: Hsla, cx: &App) -> Button {
     let back = if on { fill_of(0.16) } else { transparent_black() };
-    let color = if on { theme::text() } else { theme::muted() };
+    let color = if on { theme::text() } else { off };
     Button::new(SharedString::from(id)).accessibility_label(spoken).selected(on).aria_selected(on)
         .custom(ButtonCustomVariant::new(cx).color(back).foreground(color).hover(fill_of(if on { 0.16 } else { 0.08 })).active(fill_of(0.16)))
         .rounded(px(7.)).bg(back).child(div().text_size(px(size)).text_color(color).child(label))
 }
 
 fn choice(id: String, label: String, spoken: String, on: bool, cx: &App) -> Button {
-    choice_button(id, label, spoken, on, 12.5, cx).h(px(26.)).min_w(px(26.)).px(px(7.)).flex_shrink_0()
+    choice_button(id, label, spoken, on, 12.5, theme::faint(), cx).h(px(26.)).min_w(px(26.)).px(px(7.)).flex_shrink_0()
 }
 
 /// Botão preenchido do editor ("Organizar arrastando", "+ Linha").
@@ -78,6 +81,11 @@ fn filled_button(id: &'static str, label: String, cx: &App) -> Button {
     Button::new(id).accessibility_label(label.clone())
         .custom(ButtonCustomVariant::new(cx).color(fill_of(0.08)).foreground(theme::text()).hover(fill_of(0.12)).active(fill_of(0.16)))
         .h(px(32.)).px(px(12.)).rounded(px(9.)).bg(fill_of(0.08)).child(div().text_size(px(14.)).child(label))
+}
+
+/// Botão do rodapé, na altura do "Organizar arrastando".
+fn footer_button(button: Button, label: String) -> Button {
+    button.accessibility_label(label.clone()).h(px(32.)).px(px(12.)).rounded(px(9.)).child(div().text_size(px(14.)).child(label))
 }
 
 /// A trilha de largura cheia com as escolhas do mesmo tamanho: a vista e o modelo.
@@ -90,7 +98,7 @@ fn track(buttons: impl IntoIterator<Item = Button>) -> Div {
 fn setting_text(title: String, note: Option<String>, new: bool) -> Div {
     div().flex_1().min_w_0().flex().flex_col()
         .child(div().flex().items_center().gap(px(6.)).text_size(px(15.)).line_height(px(20.)).child(title).when(new, |el| el.child(new_tag())))
-        .children(note.map(|note| div().text_size(px(12.5)).line_height(px(17.)).text_color(theme::muted()).child(note)))
+        .children(note.map(|note| div().text_size(px(12.5)).line_height(px(17.)).text_color(theme::faint()).child(note)))
 }
 
 impl Hangar {
@@ -199,7 +207,7 @@ impl Hangar {
             .focus_visible(|el| el.border_color(theme::accent_focus()))
             .child(chrome::fold_triangle(turn))
             .child(div().flex_1().min_w_0().text_size(px(15.)).child(title))
-            .children(count.map(|count| div().flex_shrink_0().text_size(px(12.5)).text_color(theme::muted()).child(count)))
+            .children(count.map(|count| div().flex_shrink_0().text_size(px(12.5)).text_color(theme::faint()).child(count)))
             .on_change(move |_, _, _, cx| { let _ = weak.update(cx, |this, cx| {
                 if !this.settings_ui.row_open.remove(key) { this.settings_ui.row_open.insert(key); }
                 cx.notify();
@@ -208,7 +216,7 @@ impl Hangar {
             let t = if window.last_input_was_keyboard() { 1. } else { motion::enter(SharedString::from(format!("row-section-{key}-in")), motion::FADE_QUICK, window, cx) };
             content(self, cx).pl(px(18.)).pr(px(2.)).pb(px(10.)).opacity(t)
         });
-        div().border_t_1().border_color(theme::border()).child(head).children(content).into_any_element()
+        div().border_t_1().border_color(separator()).child(head).children(content).into_any_element()
     }
 
     /// O ajuste de uma peça: o interruptor, a linha onde ela fica e o jeito dela.
@@ -239,7 +247,7 @@ impl Hangar {
                 .child(div().flex_shrink_0().flex().gap(px(2.)).children(line_buttons))
                 .child(Switch::new(SharedString::from(format!("row-piece-{view:?}-{}", kind.key()))).checked(shown.is_some()).accessibility_label(name)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| { let on = *on; this.edit_rows(view, |v| v.show(view, kind, on).map(Some), cx) }))))
-            .when(looks.len() > 1, |el| el.child(div().flex().flex_wrap().gap(px(2.)).children(looks)))
+            .when(looks.len() > 1, |el| el.child(div().pt(px(8.)).flex().flex_wrap().gap(px(2.)).children(looks)))
             .into_any_element()
     }
 
@@ -340,7 +348,7 @@ impl Hangar {
             .child(chrome::icon_button("row-editor-close", IconName::Close, tr("close"), cx).on_click(cx.listener(|this, _, _, cx| this.close_row_editor(cx))));
         let views = track(View::ALL.into_iter().map(|v| {
             let label = tr(match v { View::Sidebar => "row_layout_view_sidebar", View::Conversations => "row_layout_view_conversations", View::Tabs => "row_layout_view_tabs" });
-            choice_button(format!("row-editor-view-{v:?}"), label.clone(), label, v == view, 14., cx)
+            choice_button(format!("row-editor-view-{v:?}"), label.clone(), label, v == view, 14., theme::muted(), cx)
                 .on_click(cx.listener(move |this, _, _, cx| { this.settings_ui.row_editor = Some(v); cx.notify(); }))
         }).collect::<Vec<_>>());
         let arranging = self.settings_ui.row_arrange;
@@ -349,18 +357,18 @@ impl Hangar {
             .child(views).child(self.row_preview(view, &current, cx));
         let body = div().id("row-editor-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.row_scroll)
             // O conteúdo rola inteiro: na coluna com teto, os itens encolhiam.
-            .child(content.px(px(16.)).pb(px(12.)));
+            .child(div().px(px(16.)).pb(px(12.)).flex().flex_col().child(self.row_presets(view, &current, cx)).child(content));
         let notice = self.settings_ui.row_notice.as_ref().filter(|(_, at)| at.elapsed() < NOTICE).map(|(text, _)| text.clone());
-        let footer = div().flex_shrink_0().px(px(16.)).py(px(10.)).flex().flex_col().gap(px(8.)).border_t_1().border_color(theme::border())
+        let footer = div().flex_shrink_0().px(px(16.)).py(px(10.)).flex().flex_col().gap(px(8.)).border_t_1().border_color(separator())
             .child(div().text_size(px(11.5)).text_color(if notice.is_some() { theme::warning() } else { theme::faint() })
                 .child(notice.unwrap_or_else(|| tr("row_layout_device"))))
             .child(div().flex().items_center().gap_2()
                 .child(filled_button("row-editor-arrange", tr(if arranging { "row_layout_arrange_back" } else { "row_layout_arrange" }), cx)
                     .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.row_arrange = !this.settings_ui.row_arrange; cx.notify(); })))
                 .child(div().flex_1())
-                .child(Button::new("row-editor-reset").ghost().small().label(tr("row_layout_reset"))
+                .child(footer_button(Button::new("row-editor-reset").ghost(), tr("row_layout_reset"))
                     .on_click(cx.listener(move |this, _, _, cx| { let mut next = row_layout::get(); next.reset(view); this.apply_row_layout(next, None, cx); this.redraw(panes::Area::Nav, cx); })))
-                .child(Button::new("row-editor-done").primary().small().label(tr("row_layout_done"))
+                .child(footer_button(Button::new("row-editor-done").primary(), tr("row_layout_done"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_row_editor(cx)))));
         div().id("row-editor").absolute().top(px(top)).right(px(16.)).w(px(WIDTH)).max_w_full().max_h(px(height))
             // Opaca: a conversa atrás não pode atravessar as faixas.
@@ -370,20 +378,24 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// O ajuste peça a peça: os modelos prontos, as peças por assunto, a aparência e o jeito da lista.
-    fn row_sections(&self, view: View, layout: &row_layout::RowLayout, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let current = layout.view(view);
+    /// Os modelos prontos, à vista também ao arrastar.
+    fn row_presets(&self, view: View, current: &ViewLayout, cx: &mut Context<Self>) -> Div {
         let preset = current.preset(view).and_then(|p| Preset::ALL.iter().position(|x| *x == p)).unwrap_or(Preset::ALL.len());
         let presets = track(["lean", "balanced", "full", "own"].into_iter().enumerate().map(|(at, key)| {
             let label = tr_shared(&format!("row_preset_{key}"), &[]);
-            let button = choice_button(format!("row-editor-preset-{key}"), label.clone(), label, at == preset, 14., cx);
+            let button = choice_button(format!("row-editor-preset-{key}"), label.clone(), label, at == preset, 14., theme::muted(), cx);
             match Preset::ALL.get(at).copied() {
                 Some(preset) => button.on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| { v.apply_preset(view, preset); Ok(None) }, cx))),
                 None => button.disabled(at != preset).tooltip(tr("row_layout_own_hint")),
             }
         }).collect::<Vec<_>>());
-        let mut out = div().flex().flex_col()
-            .child(div().pt(px(6.)).pb(px(12.)).flex().flex_col().gap(px(6.)).child(div().text_size(px(13.)).text_color(theme::muted()).child(tr_shared("row_preset_title", &[]))).child(presets));
+        div().pt(px(6.)).pb(px(12.)).flex().flex_col().gap(px(6.)).child(div().text_size(px(13.)).text_color(theme::faint()).child(tr_shared("row_preset_title", &[]))).child(presets)
+    }
+
+    /// O ajuste peça a peça: as peças por assunto, a aparência e o jeito da lista.
+    fn row_sections(&self, view: View, layout: &row_layout::RowLayout, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let current = layout.view(view);
+        let mut out = div().flex().flex_col();
         for (key, kinds) in PIECE_GROUPS {
             let count = (kinds.iter().filter(|k| current.shown_in(**k).is_some()).count(), kinds.len());
             out = out.child(self.row_section(key, Some(count), |this, cx| div().flex().flex_col().children(kinds.iter().map(|kind| this.piece_setting(view, *kind, current, cx)).collect::<Vec<_>>()), window, cx));
@@ -439,7 +451,7 @@ impl Hangar {
         let name = slot_name(slot);
         let chips: Vec<AnyElement> = items.iter().enumerate().map(|(at, item)| self.row_chip(view, slot, at, *item, cx)).collect();
         let end = items.len();
-        div().flex().items_start().gap(px(10.)).py(px(9.)).border_t_1().border_color(theme::border())
+        div().flex().items_start().gap(px(10.)).py(px(9.)).border_t_1().border_color(separator())
             .child(div().w(px(84.)).flex_shrink_0().pt(px(5.))
                 .child(div().flex().items_center().gap(px(4.)).text_size(px(13.)).line_height(px(20.)).text_color(theme::muted()).child(name)
                     .when(row_layout::EXTRA_LINES.contains(&slot), |el| el.child(Button::new(SharedString::from(format!("row-line-remove-{slot:?}"))).ghost().xsmall()
@@ -494,7 +506,7 @@ impl Hangar {
                 menu
             });
         div().id(SharedString::from(id)).flex().items_center().h(px(28.)).pl(px(10.)).pr(px(2.)).rounded(px(8.)).border_1().border_color(transparent_black())
-            .bg(fill_of(0.08)).cursor_grab().text_size(px(13.)).when(slot == Slot::Hidden, |el| el.text_color(theme::muted()))
+            .bg(fill_of(0.08)).cursor_grab().text_size(px(13.)).when(slot == Slot::Hidden, |el| el.text_color(theme::faint()))
             .on_drag(RowDrag { view, from: (slot, at), label: label.clone() }, |drag, _, _, cx| cx.new(|_| RowDragChip { label: drag.label.clone() }))
             .drag_over::<RowDrag>(|style, _, _, _| style.border_color(theme::accent()))
             .on_drop(cx.listener(move |this, drag: &RowDrag, _, cx| {
