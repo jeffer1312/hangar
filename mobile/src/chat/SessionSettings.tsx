@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
-import { agentPickerRows, modelFavoriteKey, parseStatusLine, PICKER_FAVORITES, providerName, type AgentAccount, type ClaudeProviderSource, type PickerRow, type Provider } from '@hangar/core';
+import { agentPickerRows, CREATE_SESSION_PROVIDERS, modelFavoriteKey, parseStatusLine, PICKER_FAVORITES, providerName, type AgentAccount, type ClaudeProviderSource, type PickerRow, type Provider } from '@hangar/core';
 import { chatStore } from '../stores/chat';
 import { useSessions } from '../stores/sessions';
 import { useServers } from '../stores/servers';
@@ -14,9 +14,10 @@ import { canTransferSession } from './ConversationTransfer';
 import { Sheet } from '../ui/Sheet';
 import { tallSheetHeight } from '../ui/sheetHeight';
 import { UsagePanel } from './UsagePanel';
-import { SessionSettingsContent, SessionSettingsFrame, SessionSettingsLink } from './SessionSettingsFrame';
-import { EffortSection, Empty, Failure, Notice, Probe, Segments, Separator, Skeleton, Title, type EffortView } from './SessionSettingsParts';
-import { SettingsList } from '../ui/SettingsList';
+import { SessionSettingsContent, SessionSettingsFrame, SettingsCard } from './SessionSettingsFrame';
+import { EffortSection, Empty, Failure, Notice, Probe, Skeleton, type EffortView } from './SessionSettingsParts';
+import { ModeTiles } from './ModeTiles';
+import { SegmentedPill } from '../ui/SegmentedPill';
 import { Icon, type IconName } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { reportTourAction } from '../features/tour/anchors';
@@ -26,10 +27,9 @@ import { ModelPicker, pickerRow, PICKER_PROVIDERS, type PickerTab } from '../fea
 import { useModelHandoff } from '../features/pills/useModelHandoff';
 import { useEffortControl } from '../features/pills/effortControl';
 import { SPEED_TIERS, speedHint, speedLabel, useServiceTierControl, type Tier } from '../features/pills/serviceTierControl';
-import { haptic } from '../ui/haptics';
 import { usePermissionControl } from '../features/pills/permissionControl';
 import { approvalShortLabel, useCodexApproval } from '../features/pills/codexApproval';
-import { permissionLabel } from '../features/pills/permissionLabel';
+import { permissionIcon, permissionLabel, permissionTiles } from '../features/pills/permissionLabel';
 import { modelItemKey, reconcileChosen, type Chosen } from '../features/pills/pills';
 
 interface Props {
@@ -42,14 +42,14 @@ interface Props {
   tourAnchor?: string;
 }
 
-const MODE_ICON: Record<string, IconName> = {
-  yolo: 'ShieldCheck', manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'Diamond', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
-};
 const APPROVAL_ICON: Record<string, IconName> = { 'Ask for approval': 'Hand', 'Approve for me': 'Sparkles', 'Full Access': 'Zap' };
+// A descrição do Codex vem em inglês; a de um modo novo dele segue como veio.
+const APPROVAL_HINT: Record<string, () => string> = { 'Ask for approval': m.codex_approval_ask_hint, 'Approve for me': m.codex_approval_auto_hint, 'Full Access': m.codex_approval_full_hint };
 const SWITCHABLE_HARNESSES = ['claude', 'codex', 'kimi', 'antigravity'];
 const NO_ACCOUNTS: AgentAccount[] = [];
 
-export function SessionSettingsButton({ serverId, name, provider, headless, openRequest, tourAnchor }: Props) {
+// Mora no composer, que se redesenha a cada letra.
+export const SessionSettingsButton = memo(function SessionSettingsButton({ serverId, name, provider, headless, openRequest, tourAnchor }: Props) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const server = useServers((s) => s.servers.find((row) => row.id === serverId) ?? null);
@@ -68,7 +68,6 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const [chosen, setChosen] = useState<Chosen>({});
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<'model' | 'session' | 'usage'>('model');
-  const [detail, setDetail] = useState<'mode' | 'approval' | null>(null);
   const own = provider ?? 'claude';
   const [pickerTab, setPickerTab] = useState(own);
   const [applyingModel, setApplyingModel] = useState<string | null>(null);
@@ -104,7 +103,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
     provider: isCodex ? 'codex' : isClaude ? 'claude' : provider === 'antigravity' ? 'antigravity' : provider === 'kimi' ? 'kimi'
       : provider === 'opencode' ? 'opencode' : null });
   const approval = useCodexApproval({ serverId, name, headless, enabled: isCodex });
-  const choose = useCallback((next: Chosen) => { setChosen(next); setTab('model'); setDetail(null); }, []);
+  const choose = useCallback((next: Chosen) => { setChosen(next); setTab('model'); }, []);
   const model = useModelControl({ serverId, name, provider, chosen, onChosen: choose, close });
   const effort = useEffortControl({ serverId, name, provider, model: model.model, chosen, onChosen: choose, close });
   const fast = useServiceTierControl({ serverId, name, provider, model: model.model, open });
@@ -127,41 +126,36 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   }, [open, model.model]);
   const plan = permission.current === 'plan';
   const icon = permission.current
-    ? (isCodex && !plan ? (approval.current ? APPROVAL_ICON[approval.current] : undefined) : MODE_ICON[permission.current])
+    ? (isCodex && !plan ? (approval.current ? APPROVAL_ICON[approval.current] : undefined) : permissionIcon(permission.current))
     : undefined;
   const modeText = permission.current
     ? (isCodex ? (plan ? m.chat_mode_plan() : m.chat_mode_normal()) : permissionLabel(permission.current, provider ?? undefined)) : null;
-  const pickMode = async (mo: string) => {
-    if (mo === permission.current || await permission.select(mo)) setDetail(null);
-  };
-  const pickApproval = async (mo: string) => {
-    if (mo === approval.current || await approval.select(mo)) setDetail(null);
-  };
-  const accountHeader = <>
-      <Title text={m.cota_conta_ativa()} />
-      {open && displayedAccount && session && server && !server.removed && !server.invite && !server.inviteEnded ? <SessionAccountSummary
+  const accountCard = displayedAccount ? <SettingsCard>
+      {open && session && server && !server.removed && !server.invite && !server.inviteEnded ? <SessionAccountSummary
         key={JSON.stringify([serverId, name, server.baseUrl, server.token, session.conta, session.engine, session.jsonl])}
         server={server} session={session} label={displayedAccount}
         onPress={canSwitchAccount ? () => navigateAfterClose(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/account`) : undefined} />
-        : displayedAccount ? <Text style={styles.note}>{displayedAccount}</Text> : null}
-      <Separator />
-    </>;
-  const modeControls = permission.enabled ? <>
-      {permission.options.length ? <SettingsList comfortable searchable={false}
-        items={permission.options.map((mo) => ({ id: mo, label: isCodex ? (mo === 'plan' ? m.chat_mode_plan() : m.chat_mode_normal()) : permissionLabel(mo, provider ?? undefined), selected: mo === permission.current, disabled: permission.applying }))}
-        onPick={(mo) => void pickMode(mo)} /> : null}
+        : <Text style={styles.settingText}>{displayedAccount}</Text>}
+    </SettingsCard> : null;
+  const modes = permissionTiles(permission.options, own);
+  const modeCard = permission.enabled ? <SettingsCard order={1} title={isCodex ? m.native_ctl_mode() : m.criar_permissao()}>
+      {!permission.options.length ? modeText ? <Text style={styles.settingText}>{modeText}</Text> : null
+        : isCodex ? <SegmentedPill label={m.native_ctl_mode()} disabled={permission.applying} onPick={(mo) => void permission.select(mo)}
+          items={modes.map(({ id }) => ({ id, label: id === 'plan' ? m.chat_mode_plan() : m.chat_mode_normal(), selected: id === permission.current }))} />
+        : <ModeTiles label={m.criar_permissao()} value={permission.current} disabled={permission.applying} onPick={permission.select} modes={modes} />}
       {permission.probing ? <Skeleton rows={1} /> : permission.canProbe ? <Probe hint={m.native_mode_probe_hint()} onPress={() => void permission.probe()} />
         : permission.noCycle ? <Empty text={m.permissao_sem_ciclo()} /> : null}
       <Notice text={permission.notice} />
-    </> : null;
-  const approvalControls = permission.enabled && isCodex ? <>
-      {approval.loading ? <Skeleton rows={3} /> : approval.error ? <Failure text={approval.error} onRetry={() => void approval.load()} />
-        : approval.modes ? (approval.modes.length ? <SettingsList comfortable searchable={false}
-          items={approval.modes.map((mo) => ({ id: mo.name, label: approvalShortLabel(mo.name), hint: mo.desc, selected: mo.name === approval.current, disabled: approval.applying }))}
-          onPick={(mo) => void pickApproval(mo)} /> : <Empty text={headless ? m.permissao_codex_headless_sem_lista() : m.permissao_codex_sem_lista()} />)
+    </SettingsCard> : null;
+  const approvalCard = permission.enabled && isCodex ? <SettingsCard order={2} title={m.composer_codex_approval()}>
+      {approval.loading ? <Skeleton rows={2} /> : approval.error ? <Failure text={approval.error} onRetry={() => void approval.load()} />
+        : approval.modes ? (approval.modes.length ? <ModeTiles label={m.composer_codex_approval()} value={approval.current} disabled={approval.applying}
+          onPick={approval.select}
+          modes={approval.modes.map((mo) => ({ id: mo.name, label: approvalShortLabel(mo.name), icon: APPROVAL_ICON[mo.name], hint: APPROVAL_HINT[mo.name]?.() ?? mo.desc, risky: mo.name === 'Full Access' }))} />
+          : <Empty text={headless ? m.permissao_codex_headless_sem_lista() : m.permissao_codex_sem_lista()} />)
           : <Probe hint={m.native_codex_permission_probe_hint()} onPress={() => void approval.load()} />}
       <Notice text={approval.notice} />
-    </> : null;
+    </SettingsCard> : null;
   // Os modelos dos outros agentes, para levar a conversa a um deles. `null` é servidor sem a rota: ali fica só a tela da conta.
   const agentModels = useAgentModels(server, open && tab === 'model' && canTransferHarness);
   const accounts = (open && agentModels?.data?.agents) || NO_ACCOUNTS;
@@ -177,12 +171,13 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const providersFailed = !!source && !!providerInventory.result?.failed;
   // "Tentar de novo" esvazia o resultado: a aba aberta espera a releitura no lugar.
   const providersReading = !!source && pickerTab === PICKER_PROVIDERS && !providerInventory.result;
-  const tabs: PickerTab[] = [{ id: PICKER_FAVORITES }, { id: own }, ...others.map((id) => ({ id })),
+  const rail = CREATE_SESSION_PROVIDERS.filter((id) => id === own || others.includes(id));
+  const tabs: PickerTab[] = [{ id: PICKER_FAVORITES }, ...rail.map((id) => ({ id })),
     ...(providerCatalog || providersFailed || providersReading ? [{ id: PICKER_PROVIDERS }] : [])];
   // A aba pode sumir com a folha aberta: outra conversa, provedor que saiu, servidor sem a rota.
   const shownTab = tabs.some((it) => it.id === pickerTab) ? pickerTab : own;
   const openTab = (id: string) => { handoff.choose(null); setPickerTab(id); };
-  const openAt = (next: typeof tab) => { setTab(next); setDetail(null); openTab(own); setOpen(true); };
+  const openAt = (next: typeof tab) => { setTab(next); openTab(own); setOpen(true); };
   const pickRow = async (row: PickerRow) => {
     if (row.agent !== own) {
       // A aba dos provedores não tem pé, e é nele que a troca se confirma.
@@ -210,9 +205,9 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
         : { loading: !read, emptyText: m.mobile_picker_no_account({ agent: providerName(shownTab as Provider) }) };
   const pendingAgent = handoff.pending ? providerName(handoff.pending.agent as Provider) : '';
   const footer = handoff.pending ? <>
-      <EffortSection model={handoff.pending.label} effort={{ hidden: !handoff.levels.length, applying: handoff.busy,
-        items: [{ id: '', label: m.criar_padrao(), selected: !handoff.effort }, ...handoff.levels.map((level) => ({ label: level, selected: level === handoff.effort }))],
-        select: async (level) => handoff.setEffort(level) }} />
+      <EffortSection effort={{ hidden: !handoff.levels.length, applying: handoff.busy,
+        items: handoff.levels.map((level) => ({ label: level, selected: level === handoff.effort })),
+        select: async (level) => handoff.setEffort(level), clear: () => handoff.setEffort('') }} />
       {handoff.account && handoff.pending.agent === 'opencode' ? null
         : <Text style={styles.note}>{handoff.account ? m.mobile_picker_handoff_account({ account: handoff.account.label }) : m.mobile_picker_no_account({ agent: pendingAgent })}</Text>}
       {(handoff.account?.used_pct ?? 0) >= 95 ? <Text style={[styles.note, styles.warning]}>{m.native_session_transfer_quota_low({ pct: Math.round(handoff.account!.used_pct!) })}</Text> : null}
@@ -222,7 +217,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
         style={({ pressed }) => [styles.go, (pressed || handoff.busy || !handoff.account) && styles.busy]}>
         {handoff.busy ? <ActivityIndicator size="small" color={theme.ink.onAccent} /> : <Text style={styles.goText}>{m.mobile_picker_handoff_go({ agent: pendingAgent })}</Text>}
       </Pressable>
-    </> : <EffortSection effort={{ ...effort, hidden: own === 'antigravity' }} model={model.display} />;
+    </> : <EffortSection effort={{ ...effort, hidden: own === 'antigravity' }} />;
   const providersPane = !source || shownTab !== PICKER_PROVIDERS ? null
     : providersReading ? <Skeleton rows={3} />
     : providersFailed ? <Failure text={m.native_claude_provider_read_failed()} onRetry={providerInventory.reload} />
@@ -238,27 +233,20 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
       action?.();
     }} sizes={['auto']} dismissible={!providerBusy && !handoff.busy}>
       <SessionSettingsFrame height={tallSheetHeight(height)}
-        title={detail === 'mode' ? m.native_ctl_mode_title() : m.composer_codex_approval()}
-        tab={detail ? undefined : tab} onTab={next => { setTab(next); setDetail(null); }}
-        locked={providerBusy || handoff.busy} onBack={detail ? () => setDetail(null) : undefined} onClose={() => { if (!handoff.busy) close(); }}>
+        tab={tab} onTab={setTab} locked={providerBusy || handoff.busy} onClose={() => { if (!handoff.busy) close(); }}>
           {tab === 'model' ? <ModelPicker tabs={tabs} tab={shownTab} onTab={openTab} rows={pickerRows} onPick={(row) => void pickRow(row)}
             selectedKey={pendingKey} busyKey={applyingModel} disabled={providerBusy || handoff.busy} notice={shownTab === own || shownTab === PICKER_FAVORITES ? model.notice : null} {...status}
             othersError={others.length && agentModels?.error ? m.criar_modelos_erro() : null} onRetryOthers={retryOthers}
             onRefresh={shownTab === own && model.refresh ? () => void model.refresh?.() : undefined} pane={providersPane}
             header={elsewhere && found ? <Text style={styles.handoffNote}>{m.mobile_picker_handoff_note({ agent: providerName(shownTab as Provider) })}</Text> : null}
-            footer={shownTab === PICKER_PROVIDERS ? null : footer} /> : tab === 'session' ? <SessionSettingsContent>
-            {detail === 'mode' ? modeControls : detail === 'approval' ? approvalControls : <>
-              {accountHeader}
-              {permission.enabled ? <SessionSettingsLink label={m.native_ctl_mode_title()} value={modeText ?? '—'} onPress={() => setDetail('mode')} /> : null}
-              <FastControl fast={fast} comfortable />
-              {permission.enabled && isCodex ? <SessionSettingsLink label={m.composer_codex_approval()} value={approval.current ? approvalShortLabel(approval.current) : m.native_ctl_probe()} onPress={() => setDetail('approval')} /> : null}
-            </>}
+            footer={shownTab === PICKER_PROVIDERS ? null : footer} /> : tab === 'session' ? <SessionSettingsContent cards>
+            {accountCard}{modeCard}{approvalCard}<FastControl fast={fast} order={3} />
           </SessionSettingsContent>
             : <UsagePanel serverId={serverId} name={name} showTitle={false}
               onOpenLimits={() => navigateAfterClose(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/codex-limits`)} />}
       </SessionSettingsFrame>
     </Sheet>} />;
-}
+});
 
 type ModelView = Pick<ReturnType<typeof useModelControl>, 'display' | 'items' | 'select'> &
   Partial<Pick<ReturnType<typeof useModelControl>, 'failed' | 'loading' | 'error' | 'notice' | 'load' | 'refresh'>>;
@@ -302,48 +290,31 @@ export function SessionSettingsControl({ onOpen, model, effort, fast, plan = fal
   </>;
 }
 
-export function FastControl({ fast, comfortable = false }: { fast: FastView; comfortable?: boolean }) {
-  const { theme } = useUnistyles();
+/** O cartão da velocidade, com a frase do que a escolhida faz. */
+export function FastControl({ fast, order }: { fast: FastView; order?: number }) {
   if (fast.hidden) return null;
   const hint = !fast.available ? m.native_ctl_fast_unavailable()
     : [speedHint(fast.tier), fast.ultrafast ? null : m.native_ctl_speed_ultrafast_unavailable()].filter(Boolean).join(' ');
   const tiers = SPEED_TIERS.map((tier) => ({ id: tier, label: speedLabel(tier), selected: fast.tier === tier,
+    hint: !fast.available ? m.native_ctl_fast_unavailable() : tier === 'ultrafast' && !fast.ultrafast ? m.native_ctl_speed_ultrafast_unavailable() : speedHint(tier),
     disabled: !fast.available || !!fast.applying || (tier === 'ultrafast' && !fast.ultrafast) || (tier === 'priority' && fast.fast === false) }));
-  return <>
-    <Text style={comfortable ? styles.settingText : styles.speedLabel}>{m.native_ctl_speed()}</Text>
+  return <SettingsCard order={order} title={m.native_ctl_speed()}>
     {fast.loading ? <Skeleton rows={1} /> : fast.error ? <Failure text={fast.error} onRetry={() => void fast.load?.()} /> : <>
-      {comfortable ? <View style={styles.efforts} accessibilityRole="radiogroup" accessibilityLabel={m.native_ctl_speed()}>
-        {tiers.map(({ id: tier, selected, disabled }) => {
-          return <Pressable key={tier} disabled={disabled} hitSlop={{ top: 4, bottom: 4 }}
-            onPress={() => { if (selected) return; haptic.selection(); void fast.choose(tier); }}
-            style={({ pressed }) => [styles.effort, styles.share,
-              { backgroundColor: selected ? theme.tokens.accent.dim : pressed ? theme.tokens.fillSubtle : 'transparent' }, disabled && styles.busy]}
-            accessibilityRole="radio" accessibilityLabel={speedLabel(tier)}
-            accessibilityState={{ selected, checked: selected, disabled, busy: selected && !!fast.applying }}>
-            <Text style={[styles.effortText, selected && styles.effortOn]} numberOfLines={1}>{speedLabel(tier)}</Text>
-          </Pressable>;
-        })}
-      </View> : <Segments items={tiers} label={m.native_ctl_speed()} onPick={(id) => { haptic.selection(); void fast.choose(id as Tier); }} />}
-      <Text style={[styles.note, !comfortable && styles.flush]}>{hint}</Text>
+      <SegmentedPill items={tiers} label={m.native_ctl_speed()} onPick={(id) => void fast.choose(id as Tier)} />
+      <Text style={styles.speedHint}>{hint}</Text>
     </>}
     {fast.applying ? <Skeleton rows={1} /> : null}<Notice text={fast.notice} />
-  </>;
+  </SettingsCard>;
 }
 const styles = StyleSheet.create((theme) => ({
-  settingText: { flex: 1, fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
+  settingText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   chip: { flexShrink: 1, minWidth: 0, height: 30, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[2] },
   chipText: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   chipStrong: { fontWeight: theme.base.weight.semibold },
-  efforts: { flexDirection: 'row', gap: theme.base.space[0.5], paddingHorizontal: theme.base.space[1], paddingBottom: theme.base.space[0.5] },
-  effort: { minHeight: 30, justifyContent: 'center', alignItems: 'center', paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm },
-  share: { flex: 1, minWidth: 0, paddingHorizontal: theme.base.space[0.5] },
-  effortText: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
-  effortOn: { color: theme.tokens.text.primary, fontWeight: theme.base.weight.semibold },
   busy: { opacity: 0.6 },
   note: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
-  flush: { paddingHorizontal: 0 },
   warning: { color: theme.tokens.status.warning },
-  speedLabel: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
+  speedHint: { marginTop: theme.base.space[3], fontSize: theme.base.text.xs, lineHeight: 19, color: theme.tokens.text.secondary },
   handoffNote: { marginBottom: theme.base.space[1.5], padding: theme.base.space[3], fontSize: theme.base.text.xs, color: theme.tokens.text.secondary,
     borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.fillSubtle },
   go: { minHeight: 50, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.accent.base },

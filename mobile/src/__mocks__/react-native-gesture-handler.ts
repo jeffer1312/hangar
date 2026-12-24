@@ -9,5 +9,6 @@ export const BaseButton = ({ shouldActivateOnStart: _start, disallowInterruption
   React.createElement(Pressable, props);
 // Arrasto não acontece no teste: cada ajuste devolve o mesmo gesto e o detector só repassa os filhos.
 const gesture = (): any => new Proxy({}, { get: (target, key, self) => key === 'then' ? undefined : () => self });
-export const Gesture = { Pan: gesture };
+export const Gesture = { Pan: gesture, Tap: gesture, Race: gesture };
 export const GestureDetector = ({ children }: any) => children;
+export const GestureHandlerRootView = ({ children }: any) => React.createElement('div', null, children);

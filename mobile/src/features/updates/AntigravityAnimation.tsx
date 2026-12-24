@@ -8,9 +8,8 @@ import { ComposerActions, ComposerBox } from '../../chat/ComposerField';
 import { SessionSettingsControl } from '../../chat/SessionSettings';
 import { SessionSettingsLink } from '../../chat/SessionSettingsFrame';
 import { ProviderPicker } from '../create/ProviderPicker';
-import { permissionLabel } from '../pills/permissionLabel';
+import { permissionIcon, permissionLabel } from '../pills/permissionLabel';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
-import type { IconName } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
@@ -27,9 +26,7 @@ const STEPS = [PICK, SESSION, SWITCH];
 const STILL = 5;
 // Largura de telefone, reduzida ao cartão: o chip do composer tem o espaço que tem no chat e mostra o modelo inteiro.
 const WIDTH = 420;
-// Os mesmos ícones que o chip do composer usa para cada modo.
-const MODE_ICON = { plan: 'Diamond', auto: 'Sparkles', acceptEdits: 'Pencil' } satisfies Record<string, IconName>;
-type Mode = keyof typeof MODE_ICON;
+type Mode = 'plan' | 'auto' | 'acceptEdits';
 type Newcomer = { provider: Provider; model: string; mode: Mode };
 const ANTIGRAVITY: Newcomer = { provider: 'antigravity', model: 'Gemini 4 Neon (Low)', mode: 'auto' };
 export const OPENCODE: Newcomer = { provider: 'opencode', model: 'GPT-6.2 Sol', mode: 'acceptEdits' };
@@ -96,7 +93,7 @@ function ArrivalAnimation({ width, agent }: { width: number; agent: Newcomer }) 
                 {/* Na criação o chip é só o logo do agente; na sessão, o modelo e o modo. Miniatura só leitura: sem painel. */}
                 <SessionSettingsControl onOpen={noop} panel={null}
                   glyph={session ? undefined : <ProviderGlyph provider={provider} size={16} inline />}
-                  plan={plan} icon={session ? MODE_ICON[mode] : undefined} modeText={session ? permissionLabel(mode) : null}
+                  plan={plan} icon={session ? permissionIcon(mode) : undefined} modeText={session ? permissionLabel(mode) : null}
                   model={{ display: agent.model }} effort={{ hidden: true }} fast={{ tier: 'default' }} />
               </Animated.View>
             )} />

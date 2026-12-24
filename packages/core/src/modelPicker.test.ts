@@ -10,15 +10,13 @@ const rows: PickerRow[] = [
   { agent: 'opencode', id: 'go/step', label: 'Step 5', group: 'OpenCode Go' },
   { agent: 'claude', id: 'opus', label: 'Opus 5.6' },
 ];
-const text = (entries: PickerEntry[]) => entries.map((entry) => entry.kind === 'title' ? `# ${entry.title}`
-  : [entry.row.label, entry.place].filter(Boolean).join(' @ '));
+const text = (entries: PickerEntry[]) => entries.map((entry) => [entry.row.label, entry.place].filter(Boolean).join(' @ '));
 
 describe('lista do seletor de modelos', () => {
-  it('a aba do agente separa os provedores em cartões, com o Padrão antes', () => {
+  it('a aba do agente é um cartão só, com o Padrão antes e os modelos do mesmo provedor juntos', () => {
     const entries = pickerEntries(rows, new Set(), 'opencode', '');
-    expect(text(entries)).toEqual(['Padrão', '# OpenCode Go', 'Kimi K3', 'Step 5', '# Kimi', 'Kimi K3']);
-    expect(entries.map((entry) => entry.kind === 'model' ? [entry.first, entry.last] : null))
-      .toEqual([[true, true], null, [true, false], [false, true], null, [true, true]]);
+    expect(entries.map((entry) => entry.row.id)).toEqual(['', 'go/k3', 'go/step', 'kimi/k3']);
+    expect(entries.map((entry) => [entry.first, entry.last])).toEqual([[true, false], [false, false], [false, false], [false, true]]);
   });
 
   it('os favoritos juntam os agentes na ordem em que foram marcados', () => {
@@ -36,7 +34,7 @@ describe('lista do seletor de modelos', () => {
 
 it('id repetido no catálogo vira uma linha só', () => {
   const twice: PickerRow[] = [{ agent: 'claude', id: 'opus', label: 'Opus novo' }, { agent: 'claude', id: 'opus', label: 'Opus antigo' }];
-  expect(pickerEntries(twice, new Set(), 'claude', '').map((entry) => entry.kind === 'model' && entry.row.label)).toEqual(['Opus novo']);
+  expect(pickerEntries(twice, new Set(), 'claude', '').map((entry) => entry.row.label)).toEqual(['Opus novo']);
 });
 
 describe('modelos dos outros agentes', () => {

@@ -34,6 +34,7 @@ const layoutBuilder = (): any => new Proxy({}, { get: (_target, key, self) => {
   return key === 'toString' ? () => 'layout' : () => self;
 } });
 export const FadeInDown: any = layoutBuilder();
+export const FadeInUp: any = layoutBuilder();
 export const FadeInLeft: any = layoutBuilder();
 export const FadeInRight: any = layoutBuilder();
 export const FadeOut: any = layoutBuilder();

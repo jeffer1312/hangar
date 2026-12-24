@@ -2,48 +2,30 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { effortLabel } from '../features/pills/pills';
+import { StopSlider } from '../ui/StopSlider';
 import type { useEffortControl } from '../features/pills/effortControl';
 
 export type EffortView = Pick<ReturnType<typeof useEffortControl>, 'items' | 'select'> &
-  Partial<Pick<ReturnType<typeof useEffortControl>, 'hidden' | 'value' | 'loading' | 'applying' | 'error' | 'notice' | 'load'>>;
+  Partial<Pick<ReturnType<typeof useEffortControl>, 'hidden' | 'value' | 'loading' | 'applying' | 'error' | 'notice' | 'load'>>
+  /** Volta ao nível padrão, que vira a primeira parada da barra. */
+  & { clear?: () => void };
 
-/** O raciocínio do modelo em uso, no pé do seletor: um toque troca o nível. */
-export function EffortSection({ effort, model }: { effort: EffortView; model: string }) {
+/** O raciocínio do modelo em uso, no pé do seletor. */
+export function EffortSection({ effort }: { effort: EffortView }) {
   if (effort.hidden) return null;
-  const known = effort.loading || !!effort.error || effort.items.length > 0;
+  const levels = effort.items.map((it) => ({ id: it.id ?? it.label, label: it.label === 'xhigh' ? m.mobile_reasoning_extra() : effortLabel(it.label), selected: !!it.selected }));
+  const { clear } = effort;
+  const first = clear ? 1 : 0;
+  const at = levels.findIndex((it) => it.selected);
   return <View style={styles.section}>
-    {known ? <View style={styles.sectionHead}>
-      <Text style={styles.sectionLabel} accessibilityRole="header">{m.native_new_chat_reasoning()}</Text>
-      <Text style={styles.sectionValue} numberOfLines={1}>{model}</Text>
-    </View> : null}
     {effort.loading ? <Skeleton rows={1} /> : effort.error ? <Failure text={effort.error} onRetry={() => void effort.load?.()} />
-      : !effort.items.length ? <Text style={styles.none}>{m.native_picker_no_reasoning()}</Text>
-        : <Segments disabled={effort.applying} onPick={(id) => void effort.select(id)}
-          items={effort.items.map((it) => ({ id: it.id ?? it.label, label: effortLabel(it.label), selected: !!it.selected }))} />}
+      : !levels.length ? <View style={styles.none}><Text style={styles.noneText}>{m.native_picker_no_reasoning()}</Text></View>
+        : <StopSlider brain unset={!!clear} label={m.native_new_chat_reasoning()} stops={clear ? [{ id: '', label: m.criar_padrao() }, ...levels] : levels} index={at + first}
+          disabled={effort.applying} onChange={(i) => (i < first ? clear?.() : effort.select(levels[i - first].id))} />}
     <Notice text={effort.notice} />
   </View>;
 }
 
-/** Escolha única em faixa. Acima de cinco opções, três por linha. */
-export function Segments({ items, disabled = false, onPick, label }: {
-  items: { id: string; label: string; selected: boolean; disabled?: boolean }[]; disabled?: boolean; onPick: (id: string) => void; label?: string;
-}) {
-  const { theme } = useUnistyles();
-  return <View style={[styles.track, items.length > 5 && styles.wrap]} accessibilityRole="radiogroup" accessibilityLabel={label}>
-    {items.map((it) => {
-      const off = disabled || !!it.disabled;
-      return <Pressable key={it.id} disabled={off} onPress={() => { if (!it.selected) onPick(it.id); }}
-        style={({ pressed }) => [styles.segment, items.length > 5 && styles.third,
-          { backgroundColor: it.selected ? theme.tokens.accent.base : pressed ? theme.tokens.fillSubtle : 'transparent' }, off && styles.off]}
-        accessibilityRole="radio" accessibilityLabel={it.label} accessibilityState={{ selected: it.selected, checked: it.selected, disabled: off }}>
-        <Text style={[styles.segmentText, it.selected && styles.segmentOn]} numberOfLines={1}>{it.label}</Text>
-      </Pressable>;
-    })}
-  </View>;
-}
-
-export function Title({ text }: { text: string }) { return <Text style={styles.title} numberOfLines={1} accessibilityRole="header">{text}</Text>; }
-export function Separator() { return <View style={styles.separator} />; }
 export function Skeleton({ rows }: { rows: number }) {
   return <View style={styles.skeleton} accessibilityLabel={m.native_ctl_loading()} accessibilityRole="progressbar">
     {Array.from({ length: rows }, (_, i) => <View key={i} style={styles.bone} />)}
@@ -66,19 +48,8 @@ function SmallButton({ label, onPress }: { label: string; onPress: () => void })
 
 const styles = StyleSheet.create((theme) => ({
   section: { gap: theme.base.space[1.5] },
-  sectionHead: { flexDirection: 'row', justifyContent: 'space-between', gap: theme.base.space[2] },
-  sectionLabel: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
-  sectionValue: { flexShrink: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary },
-  none: { paddingVertical: theme.base.space[2], fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
-  track: { flexDirection: 'row', padding: theme.base.space[0.5], borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.fillSubtle },
-  wrap: { flexWrap: 'wrap' },
-  segment: { flex: 1, minWidth: 0, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[0.5], borderRadius: theme.base.radius.sm },
-  third: { flexGrow: 1, flexShrink: 1, flexBasis: '30%' },
-  segmentText: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
-  segmentOn: { fontWeight: theme.base.weight.semibold, color: theme.ink.onAccent },
-  off: { opacity: 0.5 },
-  title: { paddingHorizontal: theme.base.space[2], paddingTop: theme.base.space[1.5], paddingBottom: theme.base.space[1], fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.medium, letterSpacing: 0.4, textTransform: 'uppercase', color: theme.tokens.text.muted },
-  separator: { height: 1, marginHorizontal: -4, marginVertical: theme.base.space[0.5], backgroundColor: theme.tokens.border.default },
+  none: { minHeight: 54, justifyContent: 'center', paddingHorizontal: theme.base.space[4], borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.fillSubtle },
+  noneText: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   skeleton: { gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[1] },
   bone: { height: 22, borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.fillSubtle },
   empty: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[4], fontSize: theme.base.text.xs, textAlign: 'center', color: theme.tokens.text.muted },
