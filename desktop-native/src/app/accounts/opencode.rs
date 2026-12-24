@@ -185,7 +185,7 @@ fn row(provider: &Provider, connection: &Connection) -> Row {
         login_days: None, resets: Some(0), quota: QuotaView::Nothing, codex: None, agy: None, agy_terms: None, reset: None, edit: None, cookie: None,
         sign_in: None, sign_out: None, remove: None,
         opencode: Some(Linked { provider: provider.id.clone(), credential: connection.id.clone(),
-            change_key: key && provider.methods.iter().any(|method| method.kind == "key"), sign_in: connection.problem.is_some() }),
+            change_key: key && provider.methods.iter().any(|method| method.kind == "key"), sign_in: connection.id.is_some() && connection.problem.is_some() }),
     }
 }
 

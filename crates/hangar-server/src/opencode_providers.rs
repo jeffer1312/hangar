@@ -264,6 +264,7 @@ async fn start_login(State(st): State<Arc<AppState>>, Path(id): Path<String>, re
     let attempt = &started["data"];
     let url = attempt["url"].as_str();
     if attempt["attemptID"].as_str().is_none() || url.is_some_and(|url| !web_url(url)) || (kind == "oauth" && url.is_none()) {
+        tracing::warn!(kind = kind.as_str(), "login do OpenCode começou sem dizer como continuar");
         return Err(refuse(StatusCode::BAD_GATEWAY, "opencode_service_failed", "o OpenCode começou o login sem dizer como continuar"));
     }
     Ok(json_response(StatusCode::OK, json!({"done": false, "kind": kind, "attempt": attempt["attemptID"], "url": url, "instructions": attempt["instructions"],
@@ -277,7 +278,10 @@ fn attempt_path(st: &AppState, id: &str, kind: &str, attempt: &str, tail: &str) 
 async fn login_status(State(st): State<Arc<AppState>>, Path((id, kind, attempt)): Path<(String, String, String)>) -> Reply {
     let path = attempt_path(&st, &id, &kind, &attempt, "").ok_or_else(invalid)?;
     let answer = |status: &Value, message: &Value| Ok(json_response(StatusCode::OK, json!({"status": status, "message": message})));
-    let expired = || answer(&json!("expired"), &Value::Null);
+    let expired = || {
+        tracing::warn!(kind = kind.as_str(), "tentativa de login do OpenCode não existe mais");
+        answer(&json!("expired"), &Value::Null)
+    };
     // Serviço parado ou reiniciado perdeu a tentativa: esperar ou subi-lo não a traz de volta.
     let Some(client) = client(&st, false).await? else { return expired() };
     let found = match client.call("GET", &path, None).await {
@@ -285,7 +289,9 @@ async fn login_status(State(st): State<Arc<AppState>>, Path((id, kind, attempt))
         Err(error) if error.status() == Some(404) => return expired(),
         Err(error) => return Err(failed(error, &[])),
     };
-    answer(&found["data"]["status"], &found["data"]["message"])
+    let status = &found["data"]["status"];
+    if status != "pending" && status != "complete" { tracing::warn!(kind = kind.as_str(), status = status.as_str().unwrap_or_default(), "login do OpenCode não terminou"); }
+    answer(status, &found["data"]["message"])
 }
 
 #[derive(Deserialize)]

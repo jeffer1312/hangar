@@ -444,14 +444,16 @@ function ServerAccounts({ server }: { server: Server | null }) {
         email: '', plan: '', description: [m.accounts_list_runs_in_claude_code(), proxyNote(name), engine.model, engine.base_url].filter(Boolean).join(' · '),
         provider: '', active: false, account: null, credential: null, engineName: name, canSignIn: false,
         subject: { tipo: 'chave', nome: engine.label || name, nome_natural: name, ativa: false, cota: null, login: null } })) : []),
-    ...(openCode ?? []).flatMap((provider) => provider.connections.map((connection): IdentityRow => ({
-      key: `opencode:${provider.id}:${connection.id ?? connection.label}`, group: 'api_key', title: provider.name, plan: '',
+    ...(openCode ?? []).flatMap((provider) => provider.connections.map((connection): IdentityRow => {
       // Duas contas no mesmo provedor só se distinguem pelo nome que o OpenCode deu a cada uma.
-      email: provider.connections.length > 1 && connection.type !== 'env' ? connection.label ?? '' : '',
-      description: m.opencode_providers_row({ how: openCodeVia(connection) }), provider: openCodeGlyph(provider.id), active: false, account: null, credential: null, canSignIn: false,
-      openCode: { provider: provider.id, connection },
-      subject: { tipo: 'chave', nome: provider.name, nome_natural: provider.id, ativa: false, cota: null, login: null },
-    }))),
+      const email = provider.connections.length > 1 && connection.type !== 'env' ? connection.label ?? '' : '';
+      return {
+        key: `opencode:${provider.id}:${connection.id ?? connection.label}`, group: 'api_key', title: provider.name, email, plan: '',
+        description: m.opencode_providers_row({ how: openCodeVia(connection) }), provider: openCodeGlyph(provider.id),
+        active: false, account: null, credential: null, canSignIn: false, openCode: { provider: provider.id, connection },
+        subject: { tipo: 'chave', nome: provider.name, nome_natural: provider.id, ativa: false, cota: null, login: email ? { estado: 'ok', email } : null },
+      };
+    })),
   ];
   // Linha que não mudou mantém o mesmo objeto: o memo do AccountRow só redesenha a que mudou.
   const nextCache = new Map<string, { sig: string; row: IdentityRow }>();
@@ -565,7 +567,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
           }} onClose={() => { setAgyLogin(null); void load(server); }} />
       ) : null}
       {server && openCodeTarget ? (
-        <OpenCodeProviderSheet server={server} target={openCodeTarget} onChanged={() => void loadOpenCode(server)} onClose={() => setOpenCodeTarget(null)}
+        <OpenCodeProviderSheet server={server} target={openCodeTarget} onChanged={(warning) => { setActionError(warning ?? ''); void loadOpenCode(server); }} onClose={() => setOpenCodeTarget(null)}
           onOpenAgents={() => { setOpenCodeTarget(null); router.push('/config/harnesses' as never); }} />
       ) : null}
       {server && agyTerms ? (

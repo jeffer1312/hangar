@@ -142,6 +142,30 @@ it('leitura que falhou uma vez não deixa o erro na tela depois da seguinte', as
   expect(view.textContent).not.toContain('sem rede');
 });
 
+it('chave nova gravada com a antiga ainda lá fecha a folha e avisa na tela de Contas', async () => {
+  const connection = { id: 'crd_1', type: 'key' as const, label: 'k', problem: null };
+  calls.list.mockResolvedValue({ installed: true, providers: [provider('openai', [key], [connection])] });
+  calls.key.mockRejectedValue(Object.assign(new Error('a antiga ficou'), { code: 'opencode_old_key_kept' }));
+  const view = await show({ provider: 'openai', connection });
+  await type(view, m.opencode_providers_key_label(), 'nova');
+  await press(view, m.opencode_providers_connect());
+  expect(calls.changed).toHaveBeenCalledWith('a antiga ficou');
+  expect(calls.closed).toHaveBeenCalled();
+});
+
+it('recusa que chega com a folha fechada vai para a tela de Contas', async () => {
+  let refuse: (error: Error) => void = () => {};
+  calls.key.mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+  const view = await show();
+  await press(view, m.opencode_providers_connect_title({ name: 'GROQ' }));
+  await type(view, m.opencode_providers_key_label(), 'nova');
+  await press(view, m.opencode_providers_connect());
+  await act(async () => root!.unmount());
+  root = null;
+  await act(async () => { refuse(new Error('chave recusada')); });
+  expect(calls.changed).toHaveBeenCalledWith('chave recusada');
+});
+
 it('chave de outro provedor não substitui a da linha que abriu a folha', async () => {
   const connection = { id: 'crd_1', type: 'oauth' as const, label: 'k', problem: 'entre de novo' };
   calls.list.mockResolvedValue({ installed: true, providers: [provider('groq', [key])] });

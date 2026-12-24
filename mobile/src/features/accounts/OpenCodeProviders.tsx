@@ -45,7 +45,7 @@ type Step = { at: 'list' } | { at: 'methods'; provider: OpenCodeProvider } | { a
   | { at: 'login'; provider: OpenCodeProvider; method: OpenCodeMethod; login: LiveLogin };
 
 export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOpenAgents }: {
-  server: Server; target: OpenCodeTarget; onChanged: () => void; onClose: () => void; onOpenAgents: () => void;
+  server: Server; target: OpenCodeTarget; onChanged: (warning?: string) => void; onClose: () => void; onOpenAgents: () => void;
 }) {
   const c = useSettingsColors();
   const [data, setData] = useState<OpenCodeProviders | null>(null);
@@ -68,19 +68,22 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
     if (live.current) cancel(live.current.provider, live.current.login);
     live.current = null;
   };
-  const done = () => { turn.current++; live.current = null; haptic.success(); onChanged(); onClose(); };
+  const done = (warning?: string) => {
+    turn.current++; live.current = null;
+    if (warning) haptic.error(); else haptic.success();
+    onChanged(warning); onClose();
+  };
 
   const go = (next: Step) => { setError(''); setReadError(''); setCode(''); setStep(next); };
 
   /** Um pedido por vez; a resposta que chega depois de a pessoa sair do passo não mexe na tela. */
-  const run = async (work: (mine: () => boolean) => Promise<void>, failed?: () => void) => {
+  const run = async (work: (mine: () => boolean) => Promise<void>) => {
     const now = turn.current;
     const mine = () => now === turn.current;
     setBusy(true); setError('');
     try {
       await work(mine);
     } catch (e) {
-      failed?.();
       if (mine()) { setError(fail(e)); haptic.error(); }
     } finally {
       if (mine()) setBusy(false);
@@ -171,11 +174,18 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
     if (method.type !== 'key') { await begin(provider, method, result.answer); return; }
     if (!key.trim()) { setError(m.opencode_providers_field_missing({ field: m.opencode_providers_key_label() })); haptic.error(); return; }
     await run(async (mine) => {
-      await connectOpenCodeKey(server, provider.id, { key: key.trim(), answer: result.answer,
-        replace: provider.id === target.provider ? target.connection?.id ?? undefined : undefined });
+      try {
+        await connectOpenCodeKey(server, provider.id, { key: key.trim(), answer: result.answer,
+          replace: provider.id === target.provider ? target.connection?.id ?? undefined : undefined });
+      } catch (e) {
+        // A nova entrou e só a antiga não saiu: tentar de novo criaria outra.
+        if (mine() && (e as { code?: string } | null)?.code === 'opencode_old_key_kept') { done(fail(e)); return; }
+        // Com a folha fechada, quem mostra a recusa é a tela de Contas.
+        onChanged(mine() ? undefined : fail(e));
+        throw e;
+      }
       if (mine()) done(); else onChanged();
-      // A chave pode ter entrado mesmo com a resposta de erro (a antiga que ficou): a lista diz o que vale.
-    }, onChanged);
+    });
   };
 
   const sendCode = async (provider: OpenCodeProvider, login: LiveLogin) => {
