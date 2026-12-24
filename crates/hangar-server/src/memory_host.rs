@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::config_sync::runtime::RuntimeConfig;
 use crate::dictation::{self, context::Context, model::OrganizationConfig, rename_suggestion};
 use crate::mcp::identity::{self, Local, Origin};
-use crate::host::{AgentSession, Host, MemoryState, SessionRecord, Transfer, VaultEntry, Writer, WriterCall, WriterConfig};
+use hangar_memory_service::host::{AgentSession, Host, MemoryState, SessionRecord, Transfer, VaultEntry, Writer, WriterCall, WriterConfig};
 use crate::routes::AppState;
 use crate::vault;
 

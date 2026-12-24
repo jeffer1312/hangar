@@ -61,6 +61,7 @@ hangar-terminal-shadow.workspace = true
 hangar-scheduled-tasks.workspace = true
 hangar-dream.workspace = true
 hangar-memory.workspace = true
+hangar-memory-service.workspace = true
 hangar-placement.workspace = true
 hangar-limit-switch.workspace = true
 hangar-ext-channel.workspace = true
@@ -246,6 +247,8 @@ hangar-zap = { workspace = true, features = ["test-support"] }
 hangar-pane-list = { workspace = true, features = ["test-support"] }
 hangar-terminal-launch = { workspace = true, features = ["test-support"] }
 hangar-core = { workspace = true, features = ["test-support"] }
+# `api_keys::semantic_key`: a chave da busca por significado lida pela prova.
+hangar-memory-service = { workspace = true, features = ["test-support"] }
 # `Client::fake`: o serviço do OpenCode de mentira.
 hangar-opencode = { workspace = true, features = ["test-support"] }
 # `Telemetry::for_test`: o motor dos testes, sem o ambiente da máquina.

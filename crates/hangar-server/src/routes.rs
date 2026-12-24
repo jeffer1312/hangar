@@ -103,7 +103,7 @@ pub struct AppState {
     /// `~/.hangar`: etapas de ferramenta e cofre de anexos; o teste troca por uma pasta temporária.
     pub hangar_dir: std::path::PathBuf,
     /// O que a memória guarda entre os usos ([`AppState::memory_state`]).
-    pub(crate) memory: crate::host::Services,
+    pub(crate) memory: hangar_memory_service::Services,
     /// Relógio e sufixo dos nomes do cofre de anexos; o teste de contrato fixa os da referência.
     pub upload_naming: crate::uploads::store::Naming,
     /// Quadros e fala dos vídeos subidos com `media=later`.

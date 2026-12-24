@@ -716,7 +716,7 @@ fn semantic_key_unlocked(st: &MemoryState) -> Option<ResolvedSemanticKey> {
 }
 
 /// Chave OpenRouter vinculada à busca por significado da memória privada (sem exigir Cofre).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn semantic_key(st: &MemoryState) -> Option<ResolvedSemanticKey> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     semantic_key_unlocked(st)
