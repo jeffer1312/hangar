@@ -278,6 +278,7 @@ pub struct LocalSearch {
 /// Tamanho e mtime de dois arquivos, de [Store::status_stamp] ou [Store::notes_stamp].
 pub type Stamp = (Option<(u64, u128)>, Option<(u64, u128)>);
 
+#[derive(Clone)]
 pub struct Store {
     pub(crate) root: PathBuf,
     project: Option<String>,

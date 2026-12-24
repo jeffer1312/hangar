@@ -86,9 +86,12 @@ struct Evidence {
 }
 
 // Sem `deny_unknown_fields`: um campo a mais do modelo não deve custar a revisão inteira.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct ExtractedEntry {
     kind: String,
+    /// `pessoal` para a regra do dono que vale em qualquer projeto; ausente, a entrada é do projeto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layer: Option<String>,
     #[serde(default)]
     topic: String,
     title: String,
@@ -788,6 +791,13 @@ pub struct Written {
 }
 
 impl Written {
+    fn add(&mut self, other: Self) {
+        self.saved += other.saved;
+        for (reason, count) in other.skipped {
+            *self.skipped.entry(reason).or_default() += count;
+        }
+    }
+
     fn skip(&mut self, reason: &'static str) {
         *self.skipped.entry(reason).or_default() += 1;
     }
@@ -1142,8 +1152,8 @@ fn target<'a>(hints: &'a [ExistingHint], topic: &str) -> Option<&'a ExistingHint
         .find(|hint| hint.id.rsplit_once('/').is_some_and(|(_, name)| name == slug))
 }
 
-/// Notas ligadas aos textos (busca pelos termos), completadas pelas recentes.
-fn related(store: &Store, summary_id: &str, query: &str) -> Vec<ExistingHint> {
+/// Até `limit` notas ligadas aos textos (busca pelos termos), completadas pelas recentes.
+fn related(store: &Store, summary_id: &str, query: &str, limit: usize) -> Vec<ExistingHint> {
     let hits = if query.is_empty() {
         Vec::new()
     } else {
@@ -1162,7 +1172,7 @@ fn related(store: &Store, summary_id: &str, query: &str) -> Vec<ExistingHint> {
         .filter(|note| candidate(note, summary_id))
         .chain(recent)
     {
-        if hints.len() == CANDIDATES {
+        if hints.len() == limit {
             break;
         }
         if !hints.iter().any(|hint| hint.id == note.id) {

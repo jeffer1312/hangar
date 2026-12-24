@@ -1341,3 +1341,111 @@ fn memory_summary_review_needs_real_activity_before_calling_the_model() {
     more.record_activity(dir.path(), 1_100).unwrap();
     assert!(more.review_due(dir.path(), 1_100, true).unwrap());
 }
+
+#[test]
+fn memory_summary_review_compares_new_entries_by_meaning_before_creating_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let note = |id: &str, title: &str, body: &str| {
+        store.save(Draft { id: Some(id.into()), title: title.into(), body: body.into(), ..Default::default() }).unwrap();
+    };
+    note("notes/antiga", "Conexões presas no pooler", "O modo transaction derruba o worker.");
+    note("notes/outra", "Cor do botão", "O botão é azul.");
+    let vector = |x: f32, y: f32| {
+        let mut values = vec![0.; crate::semantic::DIMENSIONS];
+        values[..2].copy_from_slice(&[x, y]);
+        values
+    };
+    let mut review = paused(&store, "life", 0, 8, 20.0).review(&store, true).unwrap().unwrap();
+    let work = crate::semantic::plan(&store).unwrap();
+    let vectors = work.batch.iter().map(|unit| if unit.text.contains("pooler") { vector(1., 0.) } else { vector(0., 1.) });
+    crate::semantic::apply(&store, &work, vectors.collect()).unwrap();
+    assert!(crate::semantic::plan(&store).unwrap().ready);
+    // Fora das notas que a busca de texto mostrou, para a comparação ter o que achar.
+    review.existing_notes.clear();
+
+    let entry = |topic: &str, body: &str| {
+        json!({"entries":[{"kind":"solution","topic":topic,"title":"Worker cai com pgbouncer","body":body,
+                           "sources":[1],"confidence":0.9}]}).to_string()
+    };
+    let first = entry("worker-pgbouncer", "Trocar para session.");
+    assert_eq!(review.new_texts(&first), ["# Worker cai com pgbouncer\nTrocar para session."]);
+    let similar = |x: f32, y: f32| Review::similar(&store, vec![vector(x, y)]).unwrap();
+    assert!(!review.show_similar(&store, &first, &similar(0.75, 0.66)), "abaixo do corte não mostra nada");
+    assert!(review.show_similar(&store, &first, &similar(1., 0.1)));
+    let input: serde_json::Value = serde_json::from_str(&review.input()).unwrap();
+    assert_eq!(input["existing_notes"].as_array().unwrap().len(), 1);
+    assert_eq!(input["existing_notes"][0]["id"], "notes/antiga");
+    assert_eq!(input["draft_entries"][0]["topic"], "worker-pgbouncer");
+    // Já mostrada, a mesma nota não pede uma terceira leitura.
+    assert!(!review.show_similar(&store, &first, &similar(1., 0.1)));
+    // Sem segunda resposta que sirva, a primeira não alcança a nota que ela não viu.
+    assert!(!Review::usable("{\"kind\":\"solution\"}") && !Review::usable("{\"entries\":[{\"kind\":\"note\"}]}"));
+    assert!(Review::usable("{\"entries\":[]}") && Review::usable(&first));
+    review.keep_first();
+    assert!(review.existing_notes.is_empty());
+    assert!(review.show_similar(&store, &first, &similar(1., 0.1)));
+
+    let second = entry("notes/antiga", "O modo transaction derruba o worker. Trocar para session.");
+    assert!(review.new_texts(&second).is_empty());
+    assert_eq!(review.commit(&store, "claude", "conv", &second).unwrap().saved, 1);
+    assert!(store.get("notes/antiga").unwrap().body.contains("Trocar para session."));
+    assert!(matches!(store.get("solutions/worker-pgbouncer"), Err(Error::NotFound)));
+}
+
+#[test]
+fn memory_summary_review_sends_general_rules_to_the_personal_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("projeto"));
+    let open = || Store::new(&dir.path().join("pessoal"));
+    let personal = open();
+    // Mais notas do que as mostradas com o corpo: a mais antiga vai só com o título.
+    for n in 0..12 {
+        personal
+            .save(Draft {
+                id: Some(format!("decisions/regra-{n}")),
+                title: format!("Regra {n}"),
+                body: format!("Texto da regra {n}."),
+                kind: Kind::Decision,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let rule = Draft { id: Some("decisions/sem-atalho".into()), title: "Sem atalho".into(), body: "Regra antiga.".into(), kind: Kind::Decision, ..Default::default() };
+    store.save(rule).unwrap();
+    let mut review = paused(&store, "life", 0, 8, 20.0).review(&store, true).unwrap().unwrap();
+    let entry = |layer: &str, kind: &str, topic: &str, title: &str| {
+        json!({"kind":kind,"layer":layer,"topic":topic,"title":title,"body":format!("Corpo de {title}."),
+               "sources":[1],"confidence":0.9})
+    };
+    let reply = json!({"entries":[
+        entry("pessoal", "decision", "sem-emojis", "Sem emojis"),
+        entry("projeto", "decision", "pooler", "Pooler em session"),
+        // Só regra do dono sobe para a camada; o resto fica no projeto mesmo pedindo.
+        entry("pessoal", "note", "caminho", "Caminho do log"),
+        entry("pessoal", "decision", "pessoal:decisions/regra-0", "Título que o modelo não viu"),
+        entry("projeto", "note", "pessoal:porta-do-log", "Porta do log"),
+        // A regra que o projeto já tem se atualiza nele, sem nascer outra na camada.
+        entry("pessoal", "decision", "decisions/sem-atalho", "Sem atalho"),
+    ]}).to_string();
+    // Sem a camada aberta, a regra pessoal não vira mais uma cópia no projeto.
+    let alone = review.commit(&store, "claude", "conv", &reply).unwrap();
+    assert_eq!((alone.saved, alone.skipped.get("layer")), (4, Some(&2)));
+
+    review.attach_personal(open()).unwrap();
+    let input: serde_json::Value = serde_json::from_str(&review.input()).unwrap();
+    let shown = input["personal_notes"].as_array().unwrap();
+    assert_eq!(shown.len(), 12);
+    let oldest = shown.iter().find(|note| note["id"] == "pessoal:decisions/regra-0").unwrap();
+    assert_eq!((&oldest["excerpt"], &oldest["cut"]), (&json!(""), &json!(true)));
+
+    review.commit(&store, "claude", "conv", &reply).unwrap();
+    assert_eq!(personal.get("decisions/sem-emojis").unwrap().title, "Sem emojis");
+    assert!(matches!(store.get("decisions/sem-emojis"), Err(Error::NotFound)));
+    assert!(store.get("decisions/pooler").is_ok() && store.get("notes/caminho").is_ok());
+    assert!(store.get("notes/porta-do-log").is_ok() && store.get("decisions/sem-atalho").unwrap().body.contains("Corpo de Sem atalho"));
+    assert_eq!(crate::layer::current_notes(&personal).unwrap().len(), 13);
+    let updated = personal.get("decisions/regra-0").unwrap();
+    assert_eq!(updated.title, "Regra 0");
+    assert!(updated.body.starts_with("Texto da regra 0.") && updated.body.contains("Corpo de Título"));
+}

@@ -191,25 +191,26 @@ pub(crate) fn scores(
     let _lock = store.lock()?;
     let db = storage::open(store, false)?;
     storage::active(&db, &Source::read(store)?.stamp)?.ok_or(Error::Conflict)?;
-    let mut ranked = scan(&db, &query)?;
+    let mut ranked = scan(&db, &[query])?.remove(0);
     ranked.truncate(limit);
     Ok(ranked)
 }
 
-/// Cada nota da geração publicada pelo maior cosseno entre seus trechos e a consulta já normalizada.
-fn scan(db: &rusqlite::Connection, query: &[f32]) -> Result<Vec<(String, f64)>, Error> {
+/// Para cada consulta já normalizada, as notas da geração publicada pelo maior cosseno entre os
+/// trechos dela e a consulta. O índice é lido uma vez só, sejam quantas forem as consultas.
+fn scan(db: &rusqlite::Connection, queries: &[Vec<f32>]) -> Result<Vec<Vec<(String, f64)>>, Error> {
     let mut statement = db.prepare(
         "SELECT p.id,v.value,p.hash FROM parts p JOIN vectors v
          ON v.hash=p.hash AND v.profile=? WHERE p.active=1",
     )?;
     let mut rows = statement.query([PROFILE])?;
-    let mut scores = std::collections::BTreeMap::<String, f64>::new();
+    let mut scores = vec![std::collections::BTreeMap::<String, f64>::new(); queries.len()];
     while let Some(row) = rows.next()? {
-        let Ok(score) = row
+        let Ok(found) = row
             .get_ref(1)?
             .as_blob()
             .map_err(|_| Error::Unavailable)
-            .and_then(|blob| cosine(query, blob))
+            .and_then(|blob| queries.iter().map(|query| cosine(query, blob)).collect::<Result<Vec<_>, _>>())
         else {
             // A busca cai no FTS. O próximo lote recompõe só a unidade avariada.
             let hash: String = row.get(2)?;
@@ -221,14 +222,21 @@ fn scan(db: &rusqlite::Connection, query: &[f32]) -> Result<Vec<(String, f64)>, 
             return Err(Error::Unavailable);
         };
         let id: String = row.get(0)?;
-        scores
-            .entry(id)
-            .and_modify(|best| *best = best.max(score))
-            .or_insert(score);
+        for (scores, score) in scores.iter_mut().zip(found) {
+            scores
+                .entry(id.clone())
+                .and_modify(|best| *best = best.max(score))
+                .or_insert(score);
+        }
     }
-    let mut ranked: Vec<_> = scores.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    Ok(ranked)
+    Ok(scores
+        .into_iter()
+        .map(|scores| {
+            let mut ranked: Vec<_> = scores.into_iter().collect();
+            ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+            ranked
+        })
+        .collect())
 }
 
 /// O texto de uma nota ainda não gravada, no formato em que as gravadas entram no índice.
@@ -236,20 +244,19 @@ pub fn draft_text(title: &str, body: &str) -> String {
     source::segments(title, body).next().unwrap_or_default()
 }
 
-/// As notas parecidas com um vetor, da mais próxima para a menos, com cosseno de ao menos `min_score`.
+/// As notas parecidas com cada vetor, da mais próxima para a menos, com cosseno de ao menos `min_score`.
 /// Ao contrário de [rank], aceita a última publicação do índice mesmo atrasada: serve para achar
 /// candidatas, e quem chama relê cada nota.
 ///
 /// # Errors
 /// Recusa um vetor inválido e um índice ausente ou avariado.
-pub fn nearest(store: &Store, query: &[f32], min_score: f64) -> Result<Vec<String>, Error> {
-    let query = normalize(query.to_vec())?;
+pub fn nearest(store: &Store, queries: Vec<Vec<f32>>, min_score: f64) -> Result<Vec<Vec<String>>, Error> {
+    let queries = queries.into_iter().map(normalize).collect::<Result<Vec<_>, _>>()?;
     let _lock = store.lock()?;
     let db = storage::open(store, false)?;
-    Ok(scan(&db, &query)?
+    Ok(scan(&db, &queries)?
         .into_iter()
-        .take_while(|(_, score)| *score >= min_score)
-        .map(|(id, _)| id)
+        .map(|ranked| ranked.into_iter().take_while(|(_, score)| *score >= min_score).map(|(id, _)| id).collect())
         .collect())
 }
 
