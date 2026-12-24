@@ -319,7 +319,7 @@ impl Index {
 
     pub fn path(&self) -> &Path { &self.inner.path }
 
-    pub(super) fn stopping(&self) -> bool { self.inner.stopping.load(Ordering::Acquire) }
+    pub(crate) fn stopping(&self) -> bool { self.inner.stopping.load(Ordering::Acquire) }
 
     /// A 1ª passada completa já terminou (`meta.built`); antes disso a busca não responde pelo índice.
     pub fn ready(&self) -> bool { self.inner.ready.load(Ordering::Acquire) }
@@ -417,7 +417,7 @@ impl Index {
         Ok(conn)
     }
 
-    pub(super) fn clear_readers(&self) {
+    pub(crate) fn clear_readers(&self) {
         let dropped = {
             let mut pool = self.inner.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             pool.generation = pool.generation.wrapping_add(1);
