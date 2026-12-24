@@ -159,9 +159,10 @@ fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Sou
         })
     }).collect();
     if installed("kimi") {
+        let table = config.kimi_text.as_deref().and_then(|text| text.parse().ok());
         match crate::provider_models::kimi_catalog(&service.env.home) {
             Some(catalog) => out.extend(by_provider("kimi", catalog["models"].as_array().map(Vec::as_slice).unwrap_or_default()).into_iter().map(|mut row| {
-                let id = format!("kimi:{}", row.label);
+                let id = kimi_credential(table.as_ref(), &row);
                 row.label = name(&id, &json!(row.label));
                 row.credential = Some(id);
                 Source { row, read: None }
@@ -178,6 +179,12 @@ fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Sou
         });
     }
     (out, failed)
+}
+
+/// A conta do Kimi é o provedor do `config.toml`, que nem sempre é o começo do alias (`managed:kimi-code` em `kimi-code/k3`).
+fn kimi_credential(table: Option<&toml::Table>, row: &AgentAccount) -> String {
+    table.zip(row.models.first()).and_then(|(table, model)| crate::session_write::limit_switch::kimi_provider_for_alias(table, &model.id))
+        .unwrap_or_else(|| format!("kimi:{}", row.label))
 }
 
 /// Kimi, Pi, omp e OpenCode não têm conta: cada provedor configurado neles é uma linha.
@@ -314,6 +321,14 @@ mod tests {
     fn kimi_opens_by_the_alias() {
         let rows = by_provider("kimi", &[json!({"alias": "casa/k", "provider": "casa", "id": "k-longo", "name": "K", "efforts": ["high"]})]);
         assert_eq!((rows[0].models[0].id.as_str(), rows[0].models[0].name.as_str(), rows[0].models[0].efforts.len()), ("casa/k", "K", 1));
+    }
+
+    #[test]
+    fn kimi_credential_is_the_provider_of_the_config() {
+        let table: toml::Table = "[models.\"casa/k\"]\nprovider = \"managed:casa\"\n".parse().unwrap();
+        let rows = by_provider("kimi", &[json!({"alias": "casa/k", "provider": "casa", "id": "k"})]);
+        assert_eq!(kimi_credential(Some(&table), &rows[0]), "kimi:managed:casa");
+        assert_eq!(kimi_credential(None, &rows[0]), "kimi:casa");
     }
 
     #[test]

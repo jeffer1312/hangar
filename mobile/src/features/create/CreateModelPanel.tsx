@@ -46,7 +46,7 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
       <Icon name="ChevronRight" size={16} />
     </Pressable>
   </>;
-  const content = <View testID="model-picker"><SessionSettingsFrame height={tallSheetHeight(height)} title={extrasOpen ? m.criar_mais_opcoes() : m.composer_modelo()}
+  const content = <View testID="model-picker" style={anchor !== undefined && styles.shrink}><SessionSettingsFrame height={tallSheetHeight(height)} title={extrasOpen ? m.criar_mais_opcoes() : m.composer_modelo()}
     onBack={extrasOpen ? () => onExtras(false) : undefined} onClose={close}>
     {extrasOpen ? <SessionSettingsContent>{extras}</SessionSettingsContent>
       : <ModelPicker tabs={[{ id: PICKER_FAVORITES }, ...CREATE_SESSION_PROVIDERS.map((id) => ({ id, disabled: unavailable(probe, id) }))]}
@@ -60,6 +60,8 @@ export function CreateModelPanel({ open, onClose, anchor, provider, onProvider, 
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Preso à pílula, o painel é mais baixo que a folha: a lista encolhe e o pé fica à vista.
+  shrink: { flexShrink: 1, minHeight: 0 },
   more: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   moreText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   pressed: { opacity: 0.6 },

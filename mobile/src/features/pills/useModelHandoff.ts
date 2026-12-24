@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { effortLevels, handoffAccount, providerName, transferConversation, type AgentAccount, type PickerRow, type Provider, type Server } from '@hangar/core';
+import { effortLevels, handoffAccount, providerName, transferConversation, type AgentAccount, type AgentPending, type PickerRow, type Provider, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { AccountSession } from '../../chat/sessionAccountOptions';
 import { toast } from '../../ui/Toast';
 import { semEsforco } from './pills';
 
 /** Levar a conversa para um modelo de outro agente: a escolha espera a confirmação, e o servidor troca quando o turno acaba. */
-export function useModelHandoff({ server, session, accounts, onDone }: {
-  server: Server | null; session: AccountSession | null; accounts: readonly AgentAccount[]; onDone: () => void;
+export function useModelHandoff({ server, session, accounts, failed, onDone }: {
+  server: Server | null; session: AccountSession | null; accounts: readonly AgentAccount[]; failed?: readonly AgentPending[]; onDone: () => void;
 }) {
   const [pending, setPending] = useState<PickerRow | null>(null);
   const [effort, setEffort] = useState('');
@@ -19,7 +19,7 @@ export function useModelHandoff({ server, session, accounts, onDone }: {
   // Outra conversa no lugar: a escolha e o erro eram da anterior.
   useEffect(() => { setPending(null); setError(null); setBusy(false); }, [source]);
 
-  const account = pending ? handoffAccount(accounts, pending.agent, pending.id) : null;
+  const account = pending ? handoffAccount(accounts, pending.agent, pending.id, failed) : null;
   const model = pending && account?.models.find((it) => it.id === pending.id);
   const levels = !pending || !model || (pending.agent === 'claude' && semEsforco(model.id)) ? []
     : effortLevels(pending.agent, [{ id: model.id, efforts: model.efforts }], model.id);

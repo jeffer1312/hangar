@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { LegendList } from '@legendapp/list/react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -21,7 +21,7 @@ export interface PickerTab { id: string; disabled?: boolean }
 /** A linha do seletor de um modelo do agente. O id cru não aparece: o provedor vira o título do cartão. */
 export function pickerRow(agent: string, item: PillMenuItem): PickerRow {
   const id = modelItemKey(item);
-  const group = item.provider ?? (agent === 'pi' || agent === 'omp' ? id.slice(0, Math.max(0, id.indexOf('/'))) || undefined : undefined);
+  const group = item.provider ?? (agent === 'pi' || agent === 'omp' || agent === 'kimi' ? id.slice(0, Math.max(0, id.indexOf('/'))) || undefined : undefined);
   return { agent, id, label: item.label, hint: item.hint === id ? undefined : item.hint, group, free: item.free, selected: !!item.selected, disabled: !!item.unavailable };
 }
 
@@ -43,6 +43,12 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
   const [query, setQuery] = useState('');
   // Com o teclado aberto o rodapé tomaria o lugar da lista.
   const [typing, setTyping] = useState(false);
+  // O voltar do Android fecha o teclado sem tirar o foco do campo.
+  useEffect(() => {
+    const shown = Keyboard.addListener('keyboardDidShow', () => setTyping(!!input.current?.isFocused()));
+    const hidden = Keyboard.addListener('keyboardDidHide', () => setTyping(false));
+    return () => { shown.remove(); hidden.remove(); };
+  }, []);
   const { ids: favorites, toggle } = useModelFavorites();
   const entries = useMemo(() => pickerEntries(rows, favorites, tab, query), [rows, favorites, tab, query]);
   const searching = !!query.trim();
@@ -79,17 +85,19 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
     </View>;
   };
 
-  const list = loading && !searching && !(tab === PICKER_FAVORITES && entries.length) ? <Skeleton rows={5} />
-    : error && !searching ? <Failure text={error} onRetry={() => onRetry?.()} />
+  // Favoritos juntam vários agentes: o que já chegou aparece mesmo com outro lendo ou falho.
+  const partial = tab === PICKER_FAVORITES && !!entries.length;
+  const list = loading && !searching && !partial ? <Skeleton rows={5} />
+    : error && !searching && !partial ? <Failure text={error} onRetry={() => onRetry?.()} />
       : entries.length ? <LegendList style={styles.list} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
         extraData={`${selectedKey ?? ''}|${busyKey ?? ''}|${locked}`} getItemType={(entry) => entry.kind}
         estimatedItemSize={52} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
-        : <Empty text={searching ? m.native_ctl_no_results() : tab === PICKER_FAVORITES ? m.native_picker_no_favorites() : emptyText ?? m.comum_nenhum_modelo()} />;
+        : <Empty text={searching ? m.native_ctl_no_results() : tab === PICKER_FAVORITES && !favorites.size ? m.native_picker_no_favorites() : emptyText ?? m.comum_nenhum_modelo()} />;
 
   const body = <>
     <View style={styles.search}>
       <Icon name="Search" size={16} color={theme.tokens.text.muted} />
-      <TextInput ref={input} value={query} onChangeText={setQuery} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}
+      <TextInput ref={input} editable={!disabled} value={query} onChangeText={setQuery} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}
         placeholder={m.model_picker_search()} accessibilityLabel={m.model_picker_search()} placeholderTextColor={theme.tokens.text.muted}
         autoCorrect={false} autoCapitalize="none" returnKeyType="search" clearButtonMode="while-editing" style={styles.searchInput} />
     </View>

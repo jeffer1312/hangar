@@ -1,6 +1,6 @@
 // A lista do seletor de modelos do celular: os modelos de vários agentes, os favoritos e a busca entre eles.
 import { fold } from './accountsList';
-import type { AgentAccount } from './agentModels';
+import type { AgentAccount, AgentPending } from './agentModels';
 import { providerName } from './format';
 import type { SessionInfo } from './types';
 
@@ -36,6 +36,9 @@ function searchText(row: PickerRow): string {
 /** As linhas à vista: a busca olha todos os agentes; sem ela, os favoritos na ordem em que foram marcados ou a aba do agente,
  *  em um cartão por provedor. Fora da aba do agente a linha diz de onde o modelo vem. */
 export function pickerEntries(rows: readonly PickerRow[], favorites: ReadonlySet<string>, tab: string, query: string): PickerEntry[] {
+  // O catálogo do Claude repete ids nas versões antigas: vale a primeira, que é a que o toque escolhe.
+  const seen = new Set<string>();
+  const unique = rows.filter((row) => { const key = modelFavoriteKey(row.agent, row.id); return !seen.has(key) && !!seen.add(key); });
   const words = fold(query).split(/[\s-]+/).filter(Boolean);
   const card = (cards: readonly PickerRow[], named: boolean): PickerEntry[] => cards.map((row, n) => {
     const agent = providerName(row.agent as SessionInfo['provider']);
@@ -44,16 +47,16 @@ export function pickerEntries(rows: readonly PickerRow[], favorites: ReadonlySet
       place: named ? [agent, row.group].filter(Boolean).join(' · ') : undefined };
   });
   if (words.length) {
-    return card(rows.filter((row) => {
+    return card(unique.filter((row) => {
       return !!row.id && words.every((word) => searchText(row).includes(word));
     }), true);
   }
   if (tab === PICKER_FAVORITES) {
-    const known = new Map(rows.filter((row) => !!row.id).map((row) => [modelFavoriteKey(row.agent, row.id), row]));
+    const known = new Map(unique.filter((row) => !!row.id).map((row) => [modelFavoriteKey(row.agent, row.id), row]));
     return card([...favorites].flatMap((key) => known.get(key) ?? []), true);
   }
   const groups = new Map<string, PickerRow[]>([['', []]]);
-  for (const row of rows) {
+  for (const row of unique) {
     if (row.agent !== tab) continue;
     const group = groups.get(row.group ?? '');
     if (group) group.push(row); else groups.set(row.group ?? '', [row]);
@@ -80,9 +83,12 @@ export function agentPickerRows(accounts: readonly AgentAccount[], agents: reado
 
 const FULL_PCT = 99;
 
-/** A conta que recebe a conversa num modelo de outro agente: a de menos uso entre as que o têm. Conta cheia não recebe, e a sem
- *  leitura de uso fica por último. */
-export function handoffAccount(accounts: readonly AgentAccount[], agent: string, model: string): AgentAccount | null {
-  const able = accounts.filter((row) => row.provider === agent && !!row.credential && (row.used_pct ?? 0) < FULL_PCT && row.models.some((it) => it.id === model));
+/** A conta que recebe a conversa num modelo de outro agente: a de menos uso entre as que o têm. Conta cheia ou
+ *  com leitura que falhou (sem login) não recebe, e a sem leitura de uso fica por último. */
+export function handoffAccount(accounts: readonly AgentAccount[], agent: string, model: string, failed: readonly AgentPending[] = []): AgentAccount | null {
+  const able = accounts.filter((row) => row.provider === agent && !!row.credential && (row.used_pct ?? 0) < FULL_PCT
+    // A transferência só leva para a conta padrão do Antigravity.
+    && (agent !== 'antigravity' || row.account === 'default')
+    && !failed.some((it) => it.provider === agent && it.label === row.label) && row.models.some((it) => it.id === model));
   return able.reduce<AgentAccount | null>((best, row) => (best && (best.used_pct ?? FULL_PCT) <= (row.used_pct ?? FULL_PCT) ? best : row), null);
 }

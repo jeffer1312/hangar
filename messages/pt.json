@@ -23,6 +23,7 @@
   "mobile_picker_handoff_note": "Escolher um modelo aqui leva esta conversa para o {agent}. Você confirma antes.",
   "mobile_picker_handoff_account": "Conta {account}",
   "mobile_picker_handoff_go": "Levar a conversa para o {agent}",
+  "mobile_picker_model_missing": "A conta escolhida não oferece {model}. A conversa abre no modelo padrão.",
   "mobile_picker_default_now": "Hoje: {model}",
   "worktree_estado_residual": "Pasta residual",
   "worktree_residual_warning": "Esta pasta perdeu o vínculo .git, mas continua registrada. Apagar remove todos os arquivos remanescentes, inclusive fontes e ignorados. A branch será preservada.",

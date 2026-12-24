@@ -33,6 +33,11 @@ describe('lista do seletor de modelos', () => {
   });
 });
 
+it('id repetido no catálogo vira uma linha só', () => {
+  const twice: PickerRow[] = [{ agent: 'claude', id: 'opus', label: 'Opus novo' }, { agent: 'claude', id: 'opus', label: 'Opus antigo' }];
+  expect(pickerEntries(twice, new Set(), 'claude', '').map((entry) => entry.kind === 'model' && entry.row.label)).toEqual(['Opus novo']);
+});
+
 describe('modelos dos outros agentes', () => {
   const account = (patch: Partial<AgentAccount>): AgentAccount => ({ provider: 'codex', account: 'a', label: 'A', credential: 'codex:a', models: [{ id: 'sol', name: 'Sol' }], ...patch });
 
@@ -50,6 +55,9 @@ describe('modelos dos outros agentes', () => {
     expect(handoffAccount(accounts, 'codex', 'sol')?.credential).toBe('codex:folga');
     expect(handoffAccount([account({ credential: 'codex:sem-leitura', used_pct: null }), ...accounts], 'codex', 'sol')?.credential).toBe('codex:folga');
     expect(handoffAccount([account({ used_pct: 100 })], 'codex', 'sol')).toBeNull();
+    expect(handoffAccount([account({ label: 'A' })], 'codex', 'sol', [{ provider: 'codex', label: 'A' }])).toBeNull();
+    const agy = [account({ provider: 'antigravity', account: 'extra', credential: 'agy:extra', used_pct: 5 }), account({ provider: 'antigravity', account: 'default', credential: 'agy:default', used_pct: 40 })];
+    expect(handoffAccount(agy, 'antigravity', 'sol')?.credential).toBe('agy:default');
     expect(handoffAccount(accounts, 'claude', 'sol')).toBeNull();
   });
 });

@@ -68,6 +68,9 @@ const LINK_SLOP = { top: 4, bottom: 12, left: 12, right: 12 };
 
 const NO_AGENTS: AgentAccount[] = [];
 
+/** O id do seletor é o que os favoritos guardam: no Kimi é o alias, como nas outras telas. */
+const pickerId = (md: ModelOption) => md.alias ?? valorModelo(md);
+
 function valorModelo(mm: ModelOption): string {
   return mm.provider ? `${mm.provider}/${mm.id}` : mm.id;
 }
@@ -333,6 +336,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const choiceTouched = useRef(false);
   // O modelo pedido veio de outro agente: a troca de escopo não pode apagá-lo.
   const pickedElsewhere = useRef(false);
+  // O nome desse modelo até a lista da conta escolhida confirmar que o tem.
+  const awaitedModel = useRef('');
+  const [missingModel, setMissingModel] = useState('');
   const permissionTouched = useRef(false);
   const [listaReduzida, setListaReduzida] = useState(false);
   const [erroModelos, setErroModelos] = useState('');
@@ -670,8 +676,10 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     // Só volta o que a lista nova ainda oferece; o resto abre no padrão.
     const restore = (models: ModelOption[]) => {
       const { model, effort } = desired.current;
-      const found = model ? models.find((md) => valorModelo(md) === model || md.id === model) : undefined;
-      if (found) setModelo(model);
+      const found = model ? models.find((md) => valorModelo(md) === model || md.id === model || md.alias === model) : undefined;
+      if (found) setModelo(found.alias === model ? valorModelo(found) : model);
+      setMissingModel(found ? '' : awaitedModel.current);
+      if (found) awaitedModel.current = '';
       const levels = provider === 'codex' || provider === 'opencode' ? found?.efforts ?? []
         : provider === 'claude' && semEsforco(model) ? [] : EFFORT_LEVELS[provider] ?? [];
       if (effort && levels.includes(effort)) setEsforco(effort);
@@ -930,11 +938,15 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setSeedPending(false);
     setProvidersError('');
     if (p === provider) return;
+    awaitedModel.current = '';
+    setMissingModel('');
     choiceTouched.current = false;
     desired.current = { model: '', effort: '' };
     setProvider(p);
   };
   const chooseModel = (v: string) => {
+    awaitedModel.current = '';
+    setMissingModel('');
     onTouched();
     choiceTouched.current = true;
     if (!v) setServiceTier(undefined);
@@ -1275,6 +1287,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         {engineConfig?.cliproxy_binding_error || engineConfig?.cliproxy_error || m.cliproxy_choose_connected_account()}
       </Text> : null}
       {!retomavel && !bindingBlocked && engineConfig?.cliproxy_warning ? <Text style={styles.hint} accessibilityRole="alert">{engineConfig.cliproxy_warning}</Text> : null}
+      {!retomavel && !bindingBlocked && missingModel && !erroModelos ? <Text style={styles.hint} accessibilityRole="alert">{m.mobile_picker_model_missing({ model: missingModel })}</Text> : null}
       {!retomavel && !bindingBlocked && erroModelos ? <Text style={styles.hint} accessibilityRole="alert">
         {boundAccount ? erroModelos : m.criar_abre_padrao({ erro: erroModelos } as any)}
       </Text> : null}
@@ -1574,20 +1587,27 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const defaultModelName = displayModel && displayModel.id !== 'default' ? displayModel.name ?? displayModel.id : '';
   const pickerRows = useMemo((): PickerRow[] => retomavel ? [] : [
     { agent: provider, id: '', label: m.criar_padrao(), hint: !modelo && defaultModelName ? m.mobile_picker_default_now({ model: defaultModelName }) : undefined, selected: !modelo },
-    ...modelos.filter((md) => md.id !== 'default').map((md) => ({ agent: provider, id: valorModelo(md), label: md.name || md.id, group: md.provider_name || md.provider || (provider === 'opencode' ? md.id.split('/')[0] : undefined),
+    ...modelos.filter((md) => md.id !== 'default').map((md) => ({ agent: provider, id: pickerId(md), label: md.name || md.id, group: md.provider_name || md.provider || (provider === 'opencode' ? md.id.split('/')[0] : undefined),
       free: md.free, hint: md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : undefined), selected: valorModelo(md) === modelo })),
   ], [retomavel, provider, modelos, modelo, defaultModelName]);
   const pickModel = (row: PickerRow) => {
-    if (row.agent === provider) { chooseModel(row.id); return; }
+    if (row.agent === provider) {
+      const own = modelos.find((md) => pickerId(md) === row.id);
+      chooseModel(own ? valorModelo(own) : '');
+      return;
+    }
     // Modelo de outro agente, dos favoritos ou da busca: troca o agente, e a lista nova traz o modelo marcado.
     chooseProvider(row.agent as Provider);
     // O provedor escolhido no Claude não tem o catálogo da conta, de onde este modelo veio.
     if (row.agent === 'claude') setEngine('');
     choiceTouched.current = true;
     pickedElsewhere.current = true;
+    awaitedModel.current = row.label;
     desired.current = { model: row.id, effort: '' };
   };
-  const settingsEffort = { value: esforco, hidden: !!retomavel || provider === 'antigravity' || provider === 'kimi' || modelsLoading,
+  const settingsEffort = { value: esforco, hidden: !!retomavel || provider === 'antigravity' || provider === 'kimi' || modelsLoading
+      // Sem modelo escolhido, ou sem a lista, não dá para dizer que ele não tem níveis.
+      || (!niveisEsforco.length && (!modelo || !!erroModelos)),
     items: niveisEsforco.length ? [{ id: '', label: m.criar_padrao(), selected: !esforco }, ...niveisEsforco.map((lv) => ({ label: lv, selected: lv === esforco }))] : [],
     select: async (value: string) => chooseEffort(value) };
   const settingsFast: FastView = { hidden: !!retomavel || !fastVisible, tier: speed, available: fastAvailable, ultrafast: ultrafastAvailable, choose: chooseSpeed };
@@ -1597,7 +1617,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       model={{ display: chipLabel }} effort={settingsEffort} fast={settingsFast}
       panel={(anchor) => <CreateModelPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} anchor={layout === 'pair' ? anchor : undefined}
         provider={provider} onProvider={chooseProvider} probe={providerProbe} disabled={creating}
-        rows={pickerRows} accounts={(settingsOpen && otherAgents?.data?.agents) || NO_AGENTS} othersLoading={otherAgents?.data === undefined && !otherAgents?.error} onPick={pickModel} loading={modelsLoading} error={erroModelos}
+        rows={pickerRows} accounts={(settingsOpen && otherAgents?.data?.agents) || NO_AGENTS} othersLoading={!!active && !active.invite && otherAgents?.data === undefined && !otherAgents?.error} onPick={pickModel} loading={modelsLoading} error={erroModelos || (missingModel && m.mobile_picker_model_missing({ model: missingModel }))}
         modelLabel={modelLabel} effort={settingsEffort} fast={settingsFast} engine={engineField}
         defaults={defaultChecksShown ? <DefaultChecks control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady} disabled={creating} /> : null}
         extras={options} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />

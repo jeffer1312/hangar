@@ -165,7 +165,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const accounts = (open && agentModels?.data?.agents) || NO_ACCOUNTS;
   const others = useMemo(() => canTransferHarness && agentModels?.data !== null ? SWITCHABLE_HARNESSES.filter((it) => it !== own) : [],
     [canTransferHarness, agentModels?.data === null, own]);
-  const handoff = useModelHandoff({ server, session, accounts, onDone: close });
+  const handoff = useModelHandoff({ server, session, accounts, failed: agentModels?.data?.failed, onDone: close });
   const pendingKey = handoff.pending ? modelFavoriteKey(handoff.pending.agent, handoff.pending.id) : null;
   const pickerRows = useMemo(() => [...model.items.map((item) => pickerRow(own, item)), ...agentPickerRows(accounts, others)],
     [model.items, accounts, others, own]);
@@ -178,7 +178,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const openAt = (next: typeof tab) => { setTab(next); setDetail(null); openTab(own); setOpen(true); };
   const pickRow = async (row: PickerRow) => {
     if (row.agent !== own) { handoff.choose(row); return; }
-    handoff.choose(null);
+    // O aviso da troca aparece na aba do próprio agente ou nos favoritos.
+    if (shownTab === PICKER_FAVORITES) handoff.choose(null); else openTab(own);
     const item = model.items.find((it) => modelItemKey(it) === row.id);
     if (!item || item.selected || applyingModel) return;
     setApplyingModel(modelFavoriteKey(row.agent, row.id));
@@ -189,7 +190,9 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const found = accounts.some((it) => it.provider === shownTab);
   const failed = !!agentModels?.error || !!agentModels?.data?.failed.some((it) => it.provider === shownTab);
   const status = shownTab === own ? { loading: model.loading, error: model.error, onRetry: () => void (model.refresh ?? model.load)() }
-    : shownTab === PICKER_FAVORITES ? { loading: model.loading || (!!others.length && !agentModels?.data && !agentModels?.error) }
+    : shownTab === PICKER_FAVORITES ? { loading: model.loading || (!!others.length && !agentModels?.data && !agentModels?.error),
+      error: model.error ?? (others.length && agentModels?.error ? m.criar_modelos_erro() : null),
+      onRetry: () => { void (model.refresh ?? model.load)(); if (server && others.length) void ensureAgentModels(server, true); } }
     : !elsewhere || found ? {}
       : failed ? { error: m.criar_modelos_erro(), onRetry: () => { if (server) void ensureAgentModels(server, true); } }
         : { loading: !read, emptyText: m.mobile_picker_no_account({ agent: providerName(shownTab as Provider) }) };
@@ -198,7 +201,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
       <EffortSection model={handoff.pending.label} effort={{ hidden: !handoff.levels.length, applying: handoff.busy,
         items: [{ id: '', label: m.criar_padrao(), selected: !handoff.effort }, ...handoff.levels.map((level) => ({ label: level, selected: level === handoff.effort }))],
         select: async (level) => handoff.setEffort(level) }} />
-      {handoff.account ? <Text style={styles.note}>{m.mobile_picker_handoff_account({ account: handoff.account.label })}</Text> : null}
+      <Text style={styles.note}>{handoff.account ? m.mobile_picker_handoff_account({ account: handoff.account.label }) : m.mobile_picker_no_account({ agent: pendingAgent })}</Text>
       {(handoff.account?.used_pct ?? 0) >= 95 ? <Text style={[styles.note, styles.warning]}>{m.native_session_transfer_quota_low({ pct: Math.round(handoff.account!.used_pct!) })}</Text> : null}
       <Notice text={handoff.error} />
       <Pressable onPress={() => void handoff.start()} disabled={handoff.busy || !handoff.account} accessibilityRole="button"
@@ -223,9 +226,9 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
       <SessionSettingsFrame height={tallSheetHeight(height)}
         title={detail === 'mode' ? m.native_ctl_mode_title() : m.composer_codex_approval()}
         tab={detail ? undefined : tab} onTab={next => { setTab(next); setDetail(null); }}
-        onBack={detail ? () => setDetail(null) : undefined} onClose={close}>
+        locked={providerBusy || handoff.busy} onBack={detail ? () => setDetail(null) : undefined} onClose={() => { if (!handoff.busy) close(); }}>
           {tab === 'model' ? <ModelPicker tabs={tabs} tab={shownTab} onTab={openTab} rows={pickerRows} onPick={(row) => void pickRow(row)}
-            selectedKey={pendingKey} busyKey={applyingModel} disabled={providerBusy || handoff.busy} notice={shownTab === own ? model.notice : null} {...status}
+            selectedKey={pendingKey} busyKey={applyingModel} disabled={providerBusy || handoff.busy} notice={shownTab === own || shownTab === PICKER_FAVORITES ? model.notice : null} {...status}
             onRefresh={shownTab === own && model.refresh ? () => void model.refresh?.() : undefined} pane={providersPane}
             header={elsewhere && found ? <Text style={styles.handoffNote}>{m.mobile_picker_handoff_note({ agent: providerName(shownTab as Provider) })}</Text> : null}
             footer={shownTab === PICKER_PROVIDERS ? null : footer} /> : tab === 'session' ? <SessionSettingsContent>

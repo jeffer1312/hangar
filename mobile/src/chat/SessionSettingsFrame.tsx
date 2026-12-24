@@ -6,12 +6,14 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 export type SessionSettingsTab = 'model' | 'session' | 'usage';
 
-export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, onBack, onClose, children }: {
+export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, locked = false, onBack, onClose, children }: {
   height: number;
   title?: string;
   subtitle?: string;
   tab?: SessionSettingsTab;
   onTab?: (tab: SessionSettingsTab) => void;
+  /** Pedido em andamento: trocar de aba perderia a resposta dele. */
+  locked?: boolean;
   onBack?: () => void;
   onClose: () => void;
   children: ReactNode;
@@ -21,8 +23,8 @@ export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, onBa
       {tab ? <View style={styles.tabs}>
         {([
           ['model', m.composer_modelo()], ['session', m.native_usage_card_session()], ['usage', m.live_voice_action_usage_label()],
-        ] as const).map(([key, label]) => <Pressable key={key} onPress={() => onTab?.(key)} accessibilityRole="tab"
-          accessibilityLabel={label} accessibilityState={{ selected: tab === key }} style={[styles.tab, tab === key && styles.tabSelected]}>
+        ] as const).map(([key, label]) => <Pressable key={key} onPress={() => onTab?.(key)} disabled={locked} accessibilityRole="tab"
+          accessibilityLabel={label} accessibilityState={{ selected: tab === key, disabled: locked }} style={[styles.tab, tab === key && styles.tabSelected]}>
           <Text style={[styles.tabText, tab === key && styles.tabTextSelected]}>{label}</Text>
         </Pressable>)}
       </View> : <>

@@ -2675,4 +2675,8 @@ Decisão:
 - **Favoritos.** A chave guardada é a de antes, `models.favorites.opencode`, para não perder os já marcados; os dos outros agentes
   entram nela com o agente na frente.
 - **No aceite de par** a tela já é uma folha, então o mesmo conteúdo abre preso à pílula.
+- **Conta que não recebe.** Fica de fora a cheia, a que falhou na leitura e a adicional do Antigravity, que a troca recusa. No Kimi, a
+  conta é o provedor do `config.toml`, e não o começo do alias: `/api/agent-models` mandava o segundo, e a troca não achava a conta.
+- **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.
+- **Pendente:** o formulário de Nova sessão segue com a lista anterior (`OpenCodeModelList`).
 - **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto e o TalkBack.
