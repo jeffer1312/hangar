@@ -197,6 +197,12 @@ pub(super) struct TabPreview {
 /// que a lista mede acima da tela (`overdraw`), senão linha ainda sem altura contaria como topo.
 fn near_top(list: &ListState) -> bool { -f32::from(list.scroll_px_offset_for_scrollbar().y) < OLDER_NEAR }
 
+/// A primeira das linhas `held` que continua em `now`, com o lugar dela nas duas. O grupo do topo troca de id quando a
+/// página anterior traz o começo dele.
+fn held_row(held: &[String], now: &[String]) -> Option<(usize, usize)> {
+    held.iter().enumerate().find_map(|(n, id)| Some((n, now.iter().position(|row| row == id)?)))
+}
+
 impl Drop for TabPreview {
     fn drop(&mut self) {if let Some(task)=self._events.take() {task.abort();}}
 }
@@ -697,8 +703,12 @@ impl Hangar {
                         }
                         this.selected = Some(session);
                     }
-                    // Medido antes de as linhas mudarem: página anterior que entra com a conversa no fim a deixa no fim.
-                    let keep_end = std::mem::replace(&mut this.history_limit, limit) < limit && this.distance_from_bottom() <= follow::AT_BOTTOM;
+                    // A página anterior entra sem tirar a leitura do lugar: as linhas do topo da tela para baixo, ou nenhuma no fim.
+                    let held = (std::mem::replace(&mut this.history_limit, limit) < limit).then(|| {
+                        let top = this.list_state.logical_scroll_top();
+                        let from = if this.distance_from_bottom() <= follow::AT_BOTTOM { this.row_ids.len() } else { top.item_ix };
+                        (this.row_ids.get(from..).unwrap_or_default().to_vec(), top.offset_in_item)
+                    });
                     if let Some(events) = history.events {
                         this.has_older = events.len() >= limit;
                         if let Some(key) = this.selected_key() && let Some(arrived) = this.delivery.confirm_history(&key, &events) {
@@ -710,7 +720,13 @@ impl Hangar {
                     (this.loading, this.history_installed) = (false, true);
                     for (update, _) in std::mem::take(&mut this.pending_chat) {this.apply_preview_update(update,window,cx);}
                     this.sync_tab_preview_rows(cx);
-                    if keep_end { this.list_state.scroll_to_end(); }
+                    if let Some((rows, offset)) = held {
+                        match held_row(&rows, &this.row_ids) {
+                            Some((0, item_ix)) => this.list_state.scroll_to(ListOffset { item_ix, offset_in_item: offset }),
+                            Some((_, item_ix)) => this.list_state.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) }),
+                            None => this.list_state.scroll_to_end(),
+                        }
+                    }
                     // Só o Claude tem o ciclo lido sem mexer no terminal; o modo do Codex vem só do SSE.
                     read_mode.then(|| this.session_api().zip(this.selected_key()).filter(|_| this.provider().0 == "claude")).flatten()
                 }).flatten();
@@ -888,5 +904,14 @@ mod tests {
         assert!(near_top(200, Some(0)));
         assert!(!near_top(200, None));
         assert!(!near_top(200, Some(100)));
+    }
+
+    #[test]
+    fn the_reading_place_survives_a_top_group_that_changed_id() {
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let now = ids(&["pedido", "g-1", "fala", "fim"]);
+        assert_eq!(super::held_row(&ids(&["fala", "fim"]), &now), Some((0, 2)));
+        assert_eq!(super::held_row(&ids(&["g-9", "fala", "fim"]), &now), Some((1, 2)));
+        assert_eq!(super::held_row(&[], &now), None);
     }
 }
