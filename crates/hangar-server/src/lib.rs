@@ -77,6 +77,7 @@ pub mod routes;
 pub mod runtime;
 pub mod search;
 pub mod search_context;
+pub mod search_host;
 pub mod session_open;
 pub mod session_description;
 pub mod session_rename;

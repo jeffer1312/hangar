@@ -9,17 +9,21 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::ingest::{Found, Stat};
-use crate::accounts::environment::AccountEnvironment;
-use crate::archive_list::Unread;
-use crate::speech::history::transfer_history as transfer;
+use super::host::Agents;
+use crate::archive_list::{Unread, header};
+use hangar_account_catalog::{AccountCatalog, Provider};
+use hangar_archive_resume as archive;
+use hangar_core::account_env::AccountEnvironment;
+use hangar_session_open_policy::AgentProvider;
 
 /// Os transcripts dos outros agentes e o que não pôde ser varrido agora (o índice mantém o que já
 /// tem lá).
 /// `known`: o cwd que o índice guardou do transcript que não mudou; ele não é reaberto.
-pub(super) fn discover(env: &AccountEnvironment, known: crate::archive_list::KnownCwd) -> (BTreeMap<String, Found>, Vec<Unread>) {
+pub(super) fn discover(agents: &Agents, known: crate::archive_list::KnownCwd) -> (BTreeMap<String, Found>, Vec<Unread>) {
+    let (env, records) = (&agents.env, &agents.records);
     let (mut others, mut unread) = crate::archive_list::agent_conversations(env, known);
     let mut transfers = HashMap::new();
-    match crate::archive_list::codex_conversations(env, known) {
+    match crate::archive_list::codex_conversations(agents, known) {
         Ok((codex, bad)) => {
             unread.extend(bad);
             for c in codex {
@@ -29,11 +33,11 @@ pub(super) fn discover(env: &AccountEnvironment, known: crate::archive_list::Kno
                     others.push(c);
                     continue;
                 }
-                match crate::list::local_transfers::thread_phase(&env.home, &owner.home.to_string_lossy(), &c.sid) {
+                match records.thread_phase(&env.home, &owner.home, &c.sid) {
                     Ok(None) => others.push(c),
                     // O transferido do Claude entra só depois da fronteira, com os ids do histórico composto;
                     // a parte Claude já está no índice pelo transcript dela.
-                    Ok(Some(_)) => match transfer::archive_record(&env.home, &owner.home, &crate::locate::session_key(&c.path.to_string_lossy())) {
+                    Ok(Some(_)) => match records.archive_record(&env.home, &owner.home, &hangar_transcript::location::session_key(&c.path.to_string_lossy())) {
                         Ok(Some(record)) => {
                             transfers.insert(c.path.clone(), (record, owner.home.clone()));
                             others.push(c);
@@ -48,7 +52,7 @@ pub(super) fn discover(env: &AccountEnvironment, known: crate::archive_list::Kno
         }
         Err(e) => unread.push(Unread::new("codex", None, e)),
     }
-    let kimi = crate::provider_accounts::kimi_account(env).unwrap_or_default();
+    let kimi = records.kimi_account(env).unwrap_or_default();
     let mut out = BTreeMap::new();
     for c in others {
         let Some(project) = crate::archive_list::project_of(c.cwd.as_deref()) else { continue };
@@ -56,7 +60,7 @@ pub(super) fn discover(env: &AccountEnvironment, known: crate::archive_list::Kno
         if !md.is_file() { continue; }
         // Pi e omp: a conta sai do modelo lido nas linhas (`ingest`).
         let account = match (c.provider, &c.codex) {
-            ("codex", Some(owner)) => format!("codex:{}", crate::accounts::catalog::resolved(&owner.home).to_string_lossy()),
+            ("codex", Some(owner)) => format!("codex:{}", hangar_core::account_env::resolve_account_path(&owner.home).to_string_lossy()),
             ("kimi", _) => kimi.clone(),
             ("antigravity", _) => antigravity_account(&c.path),
             _ => String::new(),
@@ -71,17 +75,17 @@ pub(super) fn discover(env: &AccountEnvironment, known: crate::archive_list::Kno
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b || crate::list::links::resolve_lenient(a) == crate::list::links::resolve_lenient(b)
+    a == b || hangar_archive_resume::resolve_lenient(a) == hangar_archive_resume::resolve_lenient(b)
 }
 
 fn under_dir(path: &Path, root: &Path) -> bool {
-    path.starts_with(root) || crate::list::links::resolve_lenient(path).starts_with(crate::list::links::resolve_lenient(root))
+    path.starts_with(root) || hangar_archive_resume::resolve_lenient(path).starts_with(hangar_archive_resume::resolve_lenient(root))
 }
 
 /// Resolve um único caminho modificado de Codex, Pi, omp, Kimi, Antigravity ou OpenCode sem varrer o disco inteiro.
 /// `Ok(None)` = arquivo fora do padrão ou sem cwd; `Err` = erro de I/O (inclui `NotFound`).
-pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::archive_list::KnownCwd) -> std::io::Result<Option<(String, Found)>> {
-    use crate::session_open::{AgentProvider, archive};
+pub(super) fn discover_one(agents: &Agents, path: &Path, known: crate::archive_list::KnownCwd) -> std::io::Result<Option<(String, Found)>> {
+    let (env, records) = (&agents.env, &agents.records);
     if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
         return Ok(None);
     }
@@ -100,7 +104,7 @@ pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::
             if same_dir(grandparent, &root) {
                 let sid = stem.split_once('_').map_or(stem, |(_, s)| s).to_owned();
                 if !archive::UUID.is_match(&sid) { return Ok(None); }
-                let cwd = known(path).unwrap_or_else(|| archive::header(path, 5,
+                let cwd = known(path).unwrap_or_else(|| header(path, 5,
                     |o| (o["type"] == "session").then(|| o["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_owned)).flatten()));
                 let Some(project) = crate::archive_list::project_of(cwd.as_deref()) else { return Ok(None) };
                 return Ok(Some((path.to_string_lossy().into_owned(), Found {
@@ -125,8 +129,7 @@ pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::
     if file_name.starts_with("rollout-") {
         let sid: String = stem.chars().skip(stem.chars().count().saturating_sub(36)).collect();
         if !archive::UUID.is_match(&sid) { return Ok(None); }
-        let service = crate::accounts::AccountService::new(env.clone());
-        let accounts = service.snapshot(crate::accounts::Provider::Codex)
+        let accounts = AccountCatalog::new(env).snapshot(Provider::Codex)
             .map_err(|e| std::io::Error::other(e.code))?;
         let owner = archive::codex_owner(&accounts, path)
             .map_err(|_| std::io::Error::other("codex_account_ambiguous_rollout"))?;
@@ -134,11 +137,11 @@ pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::
         let in_root = [owner.home.join("sessions"), owner.home.join("archived_sessions")]
             .iter().any(|r| under_dir(path, r));
         if !in_root { return Ok(None); }
-        let phase = crate::list::local_transfers::thread_phase(&env.home, &owner.home.to_string_lossy(), &sid)
+        let phase = records.thread_phase(&env.home, &owner.home, &sid)
             .map_err(std::io::Error::other)?;
         if phase.as_deref().is_some_and(|p| p != "complete") { return Ok(None); }
         let transfer = if phase.is_some() {
-            match transfer::archive_record(&env.home, &owner.home, &crate::locate::session_key(&path.to_string_lossy())) {
+            match records.archive_record(&env.home, &owner.home, &hangar_transcript::location::session_key(&path.to_string_lossy())) {
                 Ok(Some(record)) => Some((record, owner.home.clone())),
                 Ok(None) => return Err(std::io::Error::other("transferência sem registro legível")),
                 Err(e) => return Err(std::io::Error::other(e)),
@@ -146,10 +149,10 @@ pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::
         } else {
             None
         };
-        let cwd = known(path).unwrap_or_else(|| archive::header(path, 5,
+        let cwd = known(path).unwrap_or_else(|| header(path, 5,
             |o| (o["type"] == "session_meta").then(|| o["payload"]["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_owned)).flatten()));
         let Some(project) = crate::archive_list::project_of(cwd.as_deref()) else { return Ok(None) };
-        let account = format!("codex:{}", crate::accounts::catalog::resolved(&owner.home).to_string_lossy());
+        let account = format!("codex:{}", hangar_core::account_env::resolve_account_path(&owner.home).to_string_lossy());
         return Ok(Some((path.to_string_lossy().into_owned(), Found {
             project, sid, stat: Stat::of(&md), provider: "codex", config_dir: None,
             account, codex_account: Some(owner.id.clone()), cwd, transfer,
@@ -158,24 +161,24 @@ pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::
 
     // Kimi: `<sessionDir>/agents/main/wire.jsonl` listado em `<kimi_home>/session_index.jsonl`.
     if file_name == "wire.jsonl" {
-        let kimi_home = crate::session_open::agents::kimi_home(&env.home, &env.base);
+        let kimi_home = hangar_archive_resume::kimi_home(&env.home, &env.base);
         let index_path = kimi_home.join("session_index.jsonl");
         let raw = match std::fs::read(&index_path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        let target = crate::list::links::resolve_lenient(path);
+        let target = hangar_archive_resume::resolve_lenient(path);
         for value in raw.split(|b| *b == b'\n').rev().filter_map(|line| serde_json::from_slice::<Value>(line).ok()) {
             let (Some(sid), Some(dir)) = (
                 value["sessionId"].as_str().filter(|s| !s.is_empty()),
                 value["sessionDir"].as_str().filter(|s| !s.is_empty()),
             ) else { continue };
             let wire = Path::new(dir).join("agents").join("main").join("wire.jsonl");
-            if wire == path || crate::list::links::resolve_lenient(&wire) == target {
+            if wire == path || hangar_archive_resume::resolve_lenient(&wire) == target {
                 let cwd = value["workDir"].as_str().map(str::to_owned);
                 let Some(project) = crate::archive_list::project_of(cwd.as_deref()) else { return Ok(None) };
-                let account = crate::provider_accounts::kimi_account(env).unwrap_or_default();
+                let account = records.kimi_account(env).unwrap_or_default();
                 return Ok(Some((wire.to_string_lossy().into_owned(), Found {
                     project, sid: sid.to_owned(), stat: Stat::of(&md), provider: "kimi",
                     config_dir: None, account, codex_account: None, cwd, transfer: None,
@@ -193,7 +196,7 @@ pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::
             let Some(sid) = path.ancestors().nth(3).and_then(|d| d.file_name()).and_then(|n| n.to_str())
                 .filter(|id| hangar_antigravity::paths::valid_conversation_id(id)).map(str::to_owned) else { continue };
             let Some(expected) = account.transcript_path(&env.home, &sid) else { continue };
-            if !(expected == path || crate::list::links::resolve_lenient(&expected) == crate::list::links::resolve_lenient(path)) {
+            if !(expected == path || hangar_archive_resume::resolve_lenient(&expected) == hangar_archive_resume::resolve_lenient(path)) {
                 continue;
             }
             let cwd = match known(&expected) {
@@ -217,7 +220,7 @@ pub(super) fn discover_one(env: &AccountEnvironment, path: &Path, known: crate::
 /// A conta Google dona do transcript, no id de `/api/credenciais` (`antigravity:<pasta>`): o transcript mora em
 /// `<pasta>/antigravity-cli/brain/<id>/.system_generated/logs/`.
 fn antigravity_account(path: &Path) -> String {
-    path.ancestors().nth(6).map_or_else(String::new, |dir| format!("antigravity:{}", crate::accounts::catalog::resolved(dir).to_string_lossy()))
+    path.ancestors().nth(6).map_or_else(String::new, |dir| format!("antigravity:{}", hangar_core::account_env::resolve_account_path(dir).to_string_lossy()))
 }
 
 /// O stat do transcript; erro que não é ausência vai a `unread`, e o índice mantém o que tem dele.
@@ -234,12 +237,10 @@ fn metadata(provider: &'static str, path: &Path, unread: &mut Vec<Unread>) -> Op
 /// As pastas a vigiar: a raiz do Pi, a do omp, a casa do Kimi, `sessions`/`archived_sessions` de
 /// cada conta Codex, o `brain` de cada conta do Antigravity e os espelhos do OpenCode.
 pub(super) fn roots(env: &AccountEnvironment) -> Vec<PathBuf> {
-    use crate::session_open::{AgentProvider, archive};
     let w = archive::Where { home: &env.home, env: &env.base, server_projects: std::path::Path::new(""), config_dirs: &[], live: &[] };
     let mut out = vec![archive::agent_root(&w, AgentProvider::Pi), archive::agent_root(&w, AgentProvider::Omp),
-        crate::session_open::agents::kimi_home(&env.home, &env.base)];
-    let service = crate::accounts::AccountService::new(env.clone());
-    if let Ok(accounts) = service.snapshot(crate::accounts::Provider::Codex) {
+        hangar_archive_resume::kimi_home(&env.home, &env.base)];
+    if let Ok(accounts) = AccountCatalog::new(env).snapshot(Provider::Codex) {
         out.extend(accounts.iter().flat_map(|a| [a.home.join("sessions"), a.home.join("archived_sessions")]));
     }
     out.extend(hangar_antigravity::paths::known_accounts(&env.home).iter().map(|a| a.brain_dir(&env.home)));

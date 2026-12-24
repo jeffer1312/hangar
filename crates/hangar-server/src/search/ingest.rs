@@ -15,11 +15,10 @@ use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
 
+use super::host::Agents;
 use super::{Account, IndexError};
-use crate::accounts::environment::AccountEnvironment;
-use crate::session_open::AgentProvider;
-use crate::speech::history::transfer_history as transfer;
-use crate::transcript::{RewriteFilter, parse_claude_object, py, pyjson};
+use hangar_session_open_policy::AgentProvider;
+use hangar_transcript::{RewriteFilter, parse_claude_object, py, pyjson};
 
 // Mesmo teto do `rg -M` da busca antiga: linha maior é saída de ferramenta ou contexto injetado.
 pub(super) const MAX_LINE_BYTES: usize = 40_000;
@@ -32,13 +31,22 @@ const PREFIX_CHARS: usize = 60;
 // O pedido do bastão só existe no Python (`bastao._REESCRITA_PEDIDO`).
 const HANDOFF_PREFIX: &str = "Você recebeu abaixo um resumo automático de uma sessão de tr";
 
+/// O pedido de refinar o objetivo do loop: mora aqui porque o índice reconhece a conversa dele pelo começo.
+pub const REFINE_SYSTEM: &str = "Você reescreve OBJETIVOS pra um loop autônomo de código. Boas práticas:\n\
+- Objetivo é UMA coisa só e VERIFICÁVEL: descreve o RESULTADO final, não os passos.\n\
+- Pequeno e concreto (ex: \"migre utils/date.ts pra date-fns mantendo o check verde\"), nunca amplo (\"refatore o projeto\").\n\
+- Peça EVIDÊNCIA, não promessa: inclua \"rode o comando de verificação e mostre a saída\".\n\
+- Deixe explícito: não editar arquivos de teste nem o comando de verificação; corrigir o código.\n\
+A saída é SEMPRE um objetivo reescrito — NUNCA uma pergunta, recusa ou comentário. Se faltar contexto, PRESERVE a intenção e marque a lacuna inline entre <colchetes> (ex: \"Melhore o haiku em <arquivo> até <critério de qualidade>, rode o check e mostre a saída\").\n\
+Responda SÓ com o objetivo reescrito em pt-BR, texto puro, sem preâmbulo, sem aspas, sem markdown.";
+
 static SID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z").unwrap()
 });
 
 /// Os 60 primeiros caracteres de cada pedido interno do Hangar: conversa que começa assim fica fora.
-pub(crate) fn internal_prefixes() -> Vec<String> {
-    [super::ask::SYSTEM, crate::loops::refine::SYSTEM, HANDOFF_PREFIX].iter()
+pub fn internal_prefixes() -> Vec<String> {
+    [super::ask::SYSTEM, REFINE_SYSTEM, HANDOFF_PREFIX].iter()
         .map(|p| p.chars().take(PREFIX_CHARS).collect()).collect()
 }
 
@@ -171,7 +179,7 @@ fn head_hash(file: &mut File, len: i64) -> std::io::Result<String> {
 }
 
 pub(super) fn account_key(account: &Account) -> String {
-    format!("claude:{}", crate::accounts::catalog::resolved(&account.dir).to_string_lossy())
+    format!("claude:{}", hangar_core::account_env::resolve_account_path(&account.dir).to_string_lossy())
 }
 
 pub(super) type Report<'a> = &'a dyn Fn(&'static str, String);
@@ -179,12 +187,12 @@ pub(super) type Report<'a> = &'a dyn Fn(&'static str, String);
 /// Os transcripts de todas as contas e agentes, com o que não pôde ser lido agora; pasta e agente
 /// ilegíveis vão ao diário quando passam a falhar (a passada e a varredura veem o mesmo conjunto).
 /// `known` dá o cwd guardado do transcript de agente que não mudou desde a leitura do índice.
-pub(super) fn discover(accounts: &[Account], agents: Option<&AccountEnvironment>, index: &super::Index, known: crate::archive_list::KnownCwd)
+pub(super) fn discover(accounts: &[Account], agents: Option<&Agents>, index: &super::Index, known: crate::archive_list::KnownCwd)
     -> (BTreeMap<String, Found>, Vec<(PathBuf, String)>, Vec<crate::archive_list::Unread>) {
     let (mut current, mut unreadable) = conversations(accounts);
-    if let Some(env) = agents {
+    if let Some(Agents { env, records }) = agents {
         current.retain(|path, found| {
-            match transfer::native_record(&env.home,"claude",&found.sid) {
+            match records.native_record(&env.home,"claude",&found.sid) {
                 Ok(Some(record)) => {found.cwd = record["origin_meta"]["cwd"].as_str().map(str::to_owned);found.transfer = Some((record,env.home.clone()));true}
                 Ok(None) => true,
                 Err(error) => {unreadable.push((PathBuf::from(path),error.to_string()));false}
@@ -193,16 +201,15 @@ pub(super) fn discover(accounts: &[Account], agents: Option<&AccountEnvironment>
     }
     index.failing("busca.pasta_ilegivel", unreadable.iter()
         .map(|(path, e)| (path.to_string_lossy().into_owned(), format!("{}: {e}", path.display()))).collect());
-    let (others, failed) = agents.map(|env| super::agents::discover(env, known)).unwrap_or_default();
+    let (others, failed) = agents.map(|agents| super::agents::discover(agents, known)).unwrap_or_default();
     index.failing("busca.agente_ilegivel", failed.iter().map(|u| (u.key(), u.error.clone())).collect());
     current.extend(others);
     (current, unreadable, failed)
 }
 
 /// Erro do banco num arquivo não para os outros, mas volta no fim: índice que não gravou não fica pronto.
-pub(super) fn pass(conn: &mut Connection, accounts: &[Account], agents: Option<&AccountEnvironment>, index: &super::Index) -> Result<(), IndexError> {
+pub(super) fn pass(conn: &mut Connection, accounts: &[Account], agents: Option<&Agents>, index: &super::Index) -> Result<(), IndexError> {
     let report = |code, detail| index.report(code, detail);
-    let pi_account = |provider: &str| agents.and_then(|env| crate::provider_accounts::pi_account(env, Some(provider))).unwrap_or_default();
     // Só colunas anteriores a `rewrite`: ler uma posterior faz o SQLite atravessar o filtro guardado de cada arquivo.
     let known: BTreeMap<String, Known> = conn.prepare("SELECT path, id, size, mtime_ns, ino, offset, config_dir, provider, cwd FROM files")?
         .query_map([], |r| Ok((r.get(0)?, Known { id: r.get(1)?, size: r.get(2)?, mtime_ns: r.get(3)?, ino: r.get(4)?,
@@ -224,7 +231,7 @@ pub(super) fn pass(conn: &mut Connection, accounts: &[Account], agents: Option<&
         }
         // Conta em migração sai do catálogo por um tempo: as conversas dela ficam.
         let account = k.config_dir.as_deref();
-        if !listed.contains(&account) && account.is_some_and(|d| crate::accounts::storage::pending(Path::new(d))) {
+        if !listed.contains(&account) && account.is_some_and(|d| hangar_account_catalog::pending(Path::new(d))) {
             continue;
         }
         tx.execute("DELETE FROM msg WHERE file_id=?", [k.id])?;
@@ -255,7 +262,7 @@ pub(super) fn pass(conn: &mut Connection, accounts: &[Account], agents: Option<&
         // offset velho viraria mensagem repetida na passada seguinte.
         let ino = found.stat.ino.unwrap_or_else(|| file_id(Path::new(path)));
         let tx = conn.transaction()?;
-        match ingest(&tx, path, found, ino, old, &prefixes, &pi_account, &report) {
+        match ingest(&tx, path, found, ino, old, &prefixes, agents, &report) {
             Ok((skipped, huge)) => {
                 tx.commit()?;
                 index.recovered("busca.indice_transcript_ilegivel", path);
@@ -294,7 +301,7 @@ fn known_for_path(conn: &Connection, path: &str) -> rusqlite::Result<Option<Know
 
 /// Resolve um caminho modificado como transcript Claude de uma das contas conhecidas, preservando
 /// a chave sob `account.projects` para coincidir com o caminho gravado na passada completa.
-fn resolve_claude_path(path: &Path, accounts: &[Account], agents: Option<&AccountEnvironment>) -> std::io::Result<Option<(String, Found)>> {
+fn resolve_claude_path(path: &Path, accounts: &[Account], agents: Option<&Agents>) -> std::io::Result<Option<(String, Found)>> {
     let (Some(stem), Some("jsonl")) = (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|s| s.to_str())) else {
         return Ok(None);
     };
@@ -304,8 +311,8 @@ fn resolve_claude_path(path: &Path, accounts: &[Account], agents: Option<&Accoun
     let Some(project_dir) = path.parent() else { return Ok(None) };
     let Some(projects_dir) = project_dir.parent() else { return Ok(None) };
     let matched = accounts.iter().find(|a| a.projects == projects_dir).or_else(|| {
-        let resolved = crate::list::links::resolve_lenient(projects_dir);
-        accounts.iter().find(|a| crate::list::links::resolve_lenient(&a.projects) == resolved)
+        let resolved = hangar_archive_resume::resolve_lenient(projects_dir);
+        accounts.iter().find(|a| hangar_archive_resume::resolve_lenient(&a.projects) == resolved)
     });
     let Some(account) = matched else { return Ok(None) };
     let md = std::fs::metadata(path)?;
@@ -326,8 +333,8 @@ fn resolve_claude_path(path: &Path, accounts: &[Account], agents: Option<&Accoun
         cwd: None,
         transfer: None,
     };
-    if let Some(env) = agents {
-        if let Some(record) = transfer::native_record(&env.home, "claude", &found.sid)? {
+    if let Some(Agents { env, records }) = agents {
+        if let Some(record) = records.native_record(&env.home, "claude", &found.sid)? {
             found.cwd = record["origin_meta"]["cwd"].as_str().map(str::to_owned);
             found.transfer = Some((record, env.home.clone()));
         }
@@ -337,9 +344,8 @@ fn resolve_claude_path(path: &Path, accounts: &[Account], agents: Option<&Accoun
 
 /// Passada incremental: indexa apenas os caminhos modificados entregues pelo observador,
 /// sem reler toda a tabela `files` nem varrer diretórios de todas as contas.
-pub(super) fn pass_paths(conn: &mut Connection, accounts: &[Account], agents: Option<&AccountEnvironment>, index: &super::Index, paths: &[PathBuf]) -> Result<(), IndexError> {
+pub(super) fn pass_paths(conn: &mut Connection, accounts: &[Account], agents: Option<&Agents>, index: &super::Index, paths: &[PathBuf]) -> Result<(), IndexError> {
     let report = |code, detail| index.report(code, detail);
-    let pi_account = |provider: &str| agents.and_then(|env| crate::provider_accounts::pi_account(env, Some(provider))).unwrap_or_default();
     let prefixes = internal_prefixes();
     let mut failure = None;
     let (mut illegible, mut illegible_files) = (0u64, 0usize);
@@ -357,14 +363,14 @@ pub(super) fn pass_paths(conn: &mut Connection, accounts: &[Account], agents: Op
         let resolved = match resolve_claude_path(raw_path, accounts, agents) {
             Ok(Some(found)) => Ok(Some(found)),
             Ok(None) => match agents {
-                Some(env) => {
+                Some(agents) => {
                     let stored = |p: &Path| -> Option<Option<String>> {
                         let k = if p == raw_path { initial_old.as_ref()? } else { return None };
                         if k.provider == "claude" { return None; }
                         let md = std::fs::metadata(p).ok()?;
                         unchanged((k.size, k.mtime_ns, k.ino), &Stat::of(&md)).then(|| k.cwd.clone())
                     };
-                    super::agents::discover_one(env, raw_path, &stored)
+                    super::agents::discover_one(agents, raw_path, &stored)
                 }
                 None => Ok(None),
             },
@@ -399,7 +405,7 @@ pub(super) fn pass_paths(conn: &mut Connection, accounts: &[Account], agents: Op
         }
         let ino = found.stat.ino.unwrap_or_else(|| file_id(Path::new(&path_str)));
         let tx = conn.transaction()?;
-        match ingest(&tx, &path_str, &found, ino, old.as_ref(), &prefixes, &pi_account, &report) {
+        match ingest(&tx, &path_str, &found, ino, old.as_ref(), &prefixes, agents, &report) {
             Ok((skipped, huge)) => {
                 tx.commit()?;
                 index.recovered("busca.indice_transcript_ilegivel", &path_str);
@@ -499,7 +505,7 @@ fn absorb_events(st: &mut FileState, events: Vec<ChatEvent>, cwd: Option<&str>, 
         }
         if st.preview.is_empty() {
             // A filha ligada abre pela linha de retorno, igual em todas; o resumo é o pedido.
-            if let Some(text) = first_user { st.preview = cut(&crate::list::reply::plain_text(hangar_delegation::guidance::without_child_prefix(text))); }
+            if let Some(text) = first_user { st.preview = cut(&hangar_transcript::plain::plain_text(hangar_delegation::guidance::without_child_prefix(text))); }
         }
         st.head_done = (st.cwd.is_some() && !st.preview.is_empty()) || st.lines >= HEAD_LINES;
     }
@@ -512,7 +518,7 @@ fn absorb_events(st: &mut FileState, events: Vec<ChatEvent>, cwd: Option<&str>, 
         }
     }
     if let Some(text) = msgs.last().and_then(|e| e.text.as_deref()) {
-        st.last_text = cut(&crate::list::reply::plain_text(text));
+        st.last_text = cut(&hangar_transcript::plain::plain_text(text));
     }
     // Linha grande só alimenta cabeçalho e fatos do Arquivo.
     if size > MAX_LINE_BYTES || !kept {
@@ -537,10 +543,10 @@ pub(crate) fn cut(text: &str) -> String {
 
 /// O que `next_line` leu: uma linha inteira em `raw`, o fim sem `\n` (linha ainda sendo escrita) ou
 /// uma linha maior que o teto, pulada com o tamanho dela.
-pub(crate) enum Line { Full, Partial, Skipped(u64) }
+pub enum Line { Full, Partial, Skipped(u64) }
 
 /// A próxima linha até `cap` bytes; a maior é descartada até o `\n` sem guardar o resto.
-pub(crate) fn next_line(rd: &mut impl BufRead, raw: &mut Vec<u8>, cap: usize) -> std::io::Result<Line> {
+pub fn next_line(rd: &mut impl BufRead, raw: &mut Vec<u8>, cap: usize) -> std::io::Result<Line> {
     raw.clear();
     let read = rd.by_ref().take(cap as u64 + 1).read_until(b'\n', raw)?;
     if raw.ends_with(b"\n") { return Ok(Line::Full); }
@@ -560,7 +566,7 @@ pub(crate) fn next_line(rd: &mut impl BufRead, raw: &mut Vec<u8>, cap: usize) ->
 /// Devolve quantas linhas ilegíveis a leitura pulou (as enormes entre elas) e o tamanho da maior enorme.
 #[allow(clippy::too_many_arguments)]
 fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Known>, prefixes: &[String],
-          pi_account: &dyn Fn(&str) -> String, report: Report) -> Result<(u32, u64), IndexError> {
+          agents: Option<&Agents>, report: Report) -> Result<(u32, u64), IndexError> {
     let stat = &found.stat;
     let agent = AgentProvider::parse(found.provider).filter(|p| *p != AgentProvider::Claude);
     let mut file = File::open(path)?;
@@ -602,10 +608,10 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
         }
     }
     // Rollout transferido: só os turnos depois da fronteira, sem os importados, com os ids do composto.
-    let transferred = match &found.transfer {
+    let transferred = match found.transfer.as_ref().zip(agents) {
         None => None,
-        Some((record, home)) => {
-            transfer::verify_boundary(record, Path::new(path), home)?;
+        Some(((record, home), Agents { records, .. })) => {
+            records.verify_boundary(record, Path::new(path), home)?;
             let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "transferência sem fronteira legível");
             let boundary = &record["boundary"];
             let start = boundary["min_offset"].as_i64().ok_or_else(invalid)?;
@@ -614,7 +620,7 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
             if found.provider == "claude" && st.offset < start {
                 let source = record["source"]["path"].as_str().ok_or_else(invalid)?;
                 let head = crate::archive_list::read_head(Path::new(source));
-                let tail = transfer::archived_claude_tail(record,Path::new(path),home,1)?;
+                let tail = records.archived_claude_tail(record,Path::new(path),home,1)?;
                 st.preview = head.preview;st.has_user = true;st.head_done = true;st.cwd = found.cwd.clone();
                 st.last_text = tail.iter().rev().find_map(|event|event.text.as_ref().filter(|text|!text.is_empty())).cloned().unwrap_or_default();
             }
@@ -672,7 +678,8 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
     let head = if head_len > 0 { Some(head_hash(rd.get_mut(), head_len)?) } else { None };
     // Pi e omp: a conta é a da credencial do último modelo; leitura sem troca de modelo mantém a gravada.
     let account = match (agent, &st.model) {
-        (Some(AgentProvider::Pi | AgentProvider::Omp), Some(model)) => pi_account(model),
+        (Some(AgentProvider::Pi | AgentProvider::Omp), Some(model)) =>
+            agents.and_then(|agents| agents.records.pi_account(&agents.env, model)).unwrap_or_default(),
         (Some(AgentProvider::Pi | AgentProvider::Omp), None) => saved_account.unwrap_or_default(),
         _ => found.account.clone(),
     };
@@ -705,7 +712,7 @@ mod tests {
         std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&file).unwrap(), line("u2", "segunda").as_bytes()).unwrap();
         let mut conn = super::super::db::open(&dir.path().join("idx.sqlite3")).unwrap();
         let tx = conn.transaction().unwrap();
-        ingest(&tx, path, found, found.stat.ino.unwrap_or(0), None, &internal_prefixes(), &|_| String::new(), &|_, _| {}).unwrap();
+        ingest(&tx, path, found, found.stat.ino.unwrap_or(0), None, &internal_prefixes(), None, &|_, _| {}).unwrap();
         tx.commit().unwrap();
         let (size, offset, msgs): (i64, i64, i64) = conn.query_row("SELECT size, offset, (SELECT COUNT(*) FROM msg) FROM files", [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
@@ -746,7 +753,7 @@ mod tests {
         let (path, found) = found.iter().next().unwrap();
         let mut conn = super::super::db::open(&dir.path().join("idx.sqlite3")).unwrap();
         let tx = conn.transaction().unwrap();
-        ingest(&tx, path, found, found.stat.ino.unwrap_or(0), None, &internal_prefixes(), &|_| String::new(), &|_, _| {}).unwrap();
+        ingest(&tx, path, found, found.stat.ino.unwrap_or(0), None, &internal_prefixes(), None, &|_, _| {}).unwrap();
         tx.commit().unwrap();
         let (offset, lines, ids): (i64, i64, String) = conn.query_row(
             "SELECT offset, lines, (SELECT group_concat(event_id) FROM msg) FROM files", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();

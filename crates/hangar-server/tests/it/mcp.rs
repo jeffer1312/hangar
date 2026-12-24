@@ -2056,7 +2056,7 @@ fn isolated_accounts(state: &mut AppState) {
     state.hangar_dir = state.origins_home.join(".hangar");
     state.accounts = AccountService::new(AccountEnvironment::from_map([("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into()));
     state.search = hangar_server::search::Index::for_accounts(
-        state.accounts.clone(),
+        hangar_server::search_host::agents(&state.accounts.env),
         &state.hangar_dir.join("search"),
         Arc::new(|_, _| {}),
         Default::default(),

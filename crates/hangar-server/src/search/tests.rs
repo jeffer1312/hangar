@@ -11,6 +11,7 @@ use proptest::prelude::*;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
+use super::host::test_support::FakeRecords;
 use super::ingest::{FileState, absorb_line, internal_prefixes, masked_ino};
 use super::*;
 
@@ -42,6 +43,7 @@ struct Env {
     /// O que o catálogo responde: `Ok`, `Err` (ilegível) ou pânico.
     catalog: Arc<Mutex<Catalog>>,
     reports: Arc<Mutex<Vec<(&'static str, String)>>>,
+    records: Arc<FakeRecords>,
     index: Index,
 }
 
@@ -62,7 +64,7 @@ impl Env {
                 Catalog::Panic => panic!("catálogo em pânico"),
             }),
             Arc::new(move |code, detail| r.lock().unwrap().push((code, detail))), timing);
-        Self { _tmp: tmp, root, accounts, catalog, reports, index }
+        Self { _tmp: tmp, root, accounts, catalog, reports, records: Arc::default(), index }
     }
 
     fn reported(&self, code: &str) -> usize {
@@ -136,7 +138,7 @@ impl Env {
 /// O caminho como o teste o compara: `{HOME}` no lugar das duas grafias do HOME (a conta e o rollout
 /// Codex saem sem o `\\?\` no Windows) e `/` como separador.
 fn homed(text: &str, home: &Path) -> String {
-    let resolved = crate::accounts::catalog::resolved(home).to_string_lossy().into_owned();
+    let resolved = hangar_core::account_env::resolve_account_path(home).to_string_lossy().into_owned();
     text.replace(&*home.to_string_lossy(), "{HOME}").replace(&resolved, "{HOME}").replace('\\', "/")
 }
 
@@ -148,7 +150,7 @@ fn json_text(text: &str) -> String {
 
 /// A conta como o índice a grava: `accounts::catalog::resolved`.
 fn account_of(provider: &str, dir: &Path) -> String {
-    format!("{provider}:{}", crate::accounts::catalog::resolved(dir).to_string_lossy())
+    format!("{provider}:{}", hangar_core::account_env::resolve_account_path(dir).to_string_lossy())
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -258,9 +260,9 @@ fn indexed_ids_exist_in_merged_history() {
     let paths: Vec<String> = c.prepare("SELECT path FROM files").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
     assert_eq!(paths.len(), 8);
     for path in paths {
-        let req = crate::transcript::HistoryRequest { provider: crate::transcript::Provider::Claude, jsonl: PathBuf::from(&path),
-            queue: None, limit: None, tail_window: crate::transcript::TAIL_WINDOW };
-        let mut history: Vec<String> = crate::transcript::merged_history(&req).unwrap().into_iter()
+        let req = hangar_transcript::HistoryRequest { provider: hangar_transcript::Provider::Claude, jsonl: PathBuf::from(&path),
+            queue: None, limit: None, tail_window: hangar_transcript::TAIL_WINDOW };
+        let mut history: Vec<String> = hangar_transcript::merged_history(&req).unwrap().into_iter()
             .filter(|e| matches!(e.kind, hangar_api::chat::ChatKind::UserMsg | hangar_api::chat::ChatKind::AssistantMsg)
                 && e.text.as_deref().is_some_and(|t| !t.is_empty()))
             .map(|e| e.id).collect();
@@ -635,8 +637,8 @@ fn creating_the_index_touches_no_disk() {
     assert!(env.index.archive_rows().is_empty());
     assert!(!env.index.path().parent().unwrap().exists());
     // IDX-03: arquivo próprio do Rust ao lado do índice de custos.
-    let server = Index::server(crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::capture()));
-    assert_eq!(server.path(), crate::costs::index::default_dir().join("busca-rust.sqlite3"));
+    let server = Index::server(Agents { env: hangar_core::account_env::AccountEnvironment::capture(), records: env.records.clone() });
+    assert_eq!(server.path(), hangar_costs::index::default_dir().join("busca-rust.sqlite3"));
 }
 
 #[test]
@@ -938,10 +940,10 @@ fn pending_account_keeps_its_files() {
     let b = env.home().join(".claude-b");
     let b_files = || env.count("SELECT count(*) FROM files WHERE config_dir LIKE '%.claude-b'");
     env.accounts.lock().unwrap().retain(|a| !a.dir.ends_with(".claude-b"));
-    fs::write(b.join(crate::accounts::storage::PENDING), b"").unwrap();
+    fs::write(b.join(hangar_account_catalog::PENDING), b"").unwrap();
     env.index.update().unwrap();
     assert_eq!(b_files(), 4);
-    fs::remove_file(b.join(crate::accounts::storage::PENDING)).unwrap();
+    fs::remove_file(b.join(hangar_account_catalog::PENDING)).unwrap();
     env.index.update().unwrap();
     assert_eq!(b_files(), 0, "conta removida de verdade sai");
 }
@@ -1141,38 +1143,32 @@ proptest! {
 
 // R5: conversas de Codex (duas contas), Pi, omp e Kimi.
 
-/// Chave de mentira que casa o provedor do Pi (`openai-codex`), o do omp (`opencode-go`) e o modelo
-/// padrão do Kimi com a mesma conta, como as credenciais reais fazem.
-const KIMI_CONFIG: &str = "default_model=\"apikey/k3\"\n[providers.apikey]\ntype=\"kimi\"\napi_key=\"sk-teste\"\nbase_url=\"https://example.invalid\"\n";
-const PI_AUTH: &str = r#"{"openai-codex":{"key":"sk-teste"},"opencode-go":{"key":"sk-teste"}}"#;
 const CODEX_A: &str = ".codex/sessions/2026/08/30/rollout-2026-08-30T20-47-12-01a05511-e980-71b3-93a9-befda5704b20.jsonl";
 const CODEX_B: &str = ".codex-b/sessions/2026/09/23/rollout-2026-09-23T17-41-59-01a0d000-f6ac-74e3-b19b-98d42af1a712.jsonl";
 const PI: &str = ".pi/agent/sessions/--home-jefferson-Projetos-hangar-.worktrees-contas-modelos--/2026-08-11T09-37-57-248Z_d337d6b8-0b3c-4bbe-8034-939d7c48f246.jsonl";
 
 impl Env {
     /// As fixtures com os outros agentes ligados ao índice: o `{HOME}` do índice do Kimi trocado e as
-    /// credenciais de mentira no lugar.
+    /// contas das credenciais dadas pelo `FakeRecords`.
     fn agents(timing: Timing) -> Self {
         let env = Self::fixtures(timing);
         let home = env.home();
         let kimi_index = home.join(".kimi-code/session_index.jsonl");
         // Sem o `\\?\` do canonicalize, que o Kimi nunca grava: nele o `/` da fixture não separa pastas.
-        let resolved = crate::accounts::catalog::resolved(&home);
+        let resolved = hangar_core::account_env::resolve_account_path(&home);
         let text = fs::read_to_string(&kimi_index).unwrap().replace("{HOME}", &json_text(&resolved.to_string_lossy()));
         fs::write(&kimi_index, text).unwrap();
-        fs::write(home.join(".kimi-code/config.toml"), KIMI_CONFIG).unwrap();
-        fs::write(home.join(".pi/agent/auth.json"), PI_AUTH).unwrap();
         let path = |p: PathBuf| p.to_string_lossy().into_owned();
-        let accounts = crate::accounts::environment::AccountEnvironment::from_map(std::collections::BTreeMap::from([
+        let accounts = hangar_core::account_env::AccountEnvironment::from_map(std::collections::BTreeMap::from([
             ("HOME".to_owned(), path(home.clone())), ("USERPROFILE".to_owned(), path(home.clone())),
             ("CLAUDE_CONFIG_DIR".to_owned(), path(home.join(".claude-a"))), ("PATH".to_owned(), String::new()),
         ]));
-        let index = env.index.clone().with_agents(accounts);
+        let index = env.index.clone().with_agents(Agents { env: accounts, records: env.records.clone() });
         Self { index, ..env }
     }
 
     /// Os ids que o histórico do Arquivo devolve para o arquivo (mensagens com texto, em ordem).
-    fn history_ids(&self, rel: &str, provider: crate::session_open::AgentProvider) -> Vec<String> {
+    fn history_ids(&self, rel: &str, provider: hangar_session_open_policy::AgentProvider) -> Vec<String> {
         fs::read(self.home().join(rel)).unwrap().split(|b| *b == b'\n')
             .flat_map(|line| crate::archive_history::agent_line(provider, None, line))
             .filter(crate::archive_history::is_message).map(|e| e.id).collect()
@@ -1231,16 +1227,16 @@ fn unchanged_agent_transcripts_are_not_reopened() {
     // Pi, omp e Codex com o mesmo stat: o cwd sai da tabela `files`, sem reabrir o cabeçalho.
     let env = Env::agents(quiet());
     env.index.update().unwrap();
-    crate::session_open::archive::HEADER_OPENS.with(|n| n.set(0));
+    crate::archive_list::HEADER_OPENS.with(|n| n.set(0));
     env.index.update().unwrap();
-    assert_eq!(crate::session_open::archive::HEADER_OPENS.with(|n| n.get()), 0);
+    assert_eq!(crate::archive_list::HEADER_OPENS.with(|n| n.get()), 0);
     assert_eq!(env.count("SELECT count(*) FROM files WHERE provider IN ('pi', 'omp', 'codex') AND cwd IS NOT NULL"), 4);
 }
 
 #[test]
 fn agent_ids_are_the_archive_history_ids() {
     // R5: cada trecho abre no ponto — o id indexado é o que o histórico do Arquivo devolve.
-    use crate::session_open::AgentProvider;
+    use hangar_session_open_policy::AgentProvider;
     let env = Env::agents(quiet());
     env.index.update().unwrap();
     assert_eq!(env.ids("ancora"), ["de39cff4", "793d327e:1"]);
@@ -1266,7 +1262,7 @@ fn agent_appended_line_enters_on_the_next_pass() {
         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "zebracodex nova"}]}})).as_bytes());
     env.index.update().unwrap();
     assert_eq!(env.indexed_ids(CODEX_B).len(), before + 1);
-    assert_eq!(env.indexed_ids(CODEX_B), env.history_ids(CODEX_B, crate::session_open::AgentProvider::Codex));
+    assert_eq!(env.indexed_ids(CODEX_B), env.history_ids(CODEX_B, hangar_session_open_policy::AgentProvider::Codex));
     assert_eq!(env.index.search(&terms("zebracodex"), 50).unwrap().unwrap().len(), 1);
 }
 
@@ -1387,10 +1383,7 @@ fn codex_rollout_with_an_unreadable_transfer_record_stays_and_the_others_go_on()
     env.index.update().unwrap();
     let before = env.indexed_ids(CODEX_A);
     let home = env.home();
-    let key = crate::list::local_transfers::thread_key(&home.join(".codex").to_string_lossy(), "01a05511-e980-71b3-93a9-befda5704b20");
-    let indexes = home.join(".hangar/conversation-transfers/indexes");
-    fs::create_dir_all(&indexes).unwrap();
-    fs::write(indexes.join(format!("thread-{}.json", crate::list::local_transfers::sha256_hex(&key))), "{").unwrap();
+    *env.records.broken_thread.lock().unwrap() = Some("01a05511-e980-71b3-93a9-befda5704b20");
     append(&home.join(CODEX_B), format!("{}\n", json!({"timestamp": "2026-09-23T21:05:00.000Z", "type": "response_item",
         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "zebracodex nova"}]}})).as_bytes());
     env.index.update().unwrap();
@@ -1540,14 +1533,14 @@ fn scan_timing_synthetic() {
 #[ignore = "medição"]
 fn scan_timing_real_home() {
     let tmp = tempfile::tempdir().unwrap();
-    let env = crate::accounts::environment::AccountEnvironment::capture();
+    let env = hangar_core::account_env::AccountEnvironment::capture();
     let index = match std::env::var("SEARCH_BENCH_DIRS") {
         Ok(dirs) => {
             let dirs: Vec<String> = dirs.split(',').map(str::to_owned).collect();
             let server = PathBuf::from(&dirs[0]);
             Index::new(tmp.path(), Arc::new(move || Ok(server_accounts(&dirs, &server))), Arc::new(|_, _| {}), quiet())
         }
-        Err(_) => Index::for_accounts(crate::accounts::AccountService::new(env), tmp.path(), Arc::new(|_, _| {}), quiet()),
+        Err(_) => Index::for_accounts(Agents { env, records: Arc::new(FakeRecords::default()) }, tmp.path(), Arc::new(|_, _| {}), quiet()),
     };
     for q in ["login-claude-navegador", "sessão"] {
         let started = Instant::now();
@@ -1563,7 +1556,7 @@ fn fast_scan_returns_exactly_what_the_sequential_scan_did() {
     let env = Env::agents(quiet());
     let escaped = env.home().join(".claude-b/projects/-home-u-escapes/33333333-3333-4333-8333-333333333333.jsonl");
     fs::create_dir_all(escaped.parent().unwrap()).unwrap();
-    let ascii = |text: &str, uuid: &str| format!("{}\n", crate::transcript::pyjson::dumps(&json!({"type": "user", "uuid": uuid,
+    let ascii = |text: &str, uuid: &str| format!("{}\n", hangar_transcript::pyjson::dumps(&json!({"type": "user", "uuid": uuid,
         "cwd": "/home/u/escapes", "message": {"role": "user", "content": text}}), false));
     fs::write(&escaped, [ascii("Configuração da Sessão do Hangar", "e1"), ascii("AÇÃO no login-claude", "e2"),
         ascii("log<system-reminder>lembrete</system-reminder>in partido", "e3")].concat()).unwrap();
@@ -1809,7 +1802,7 @@ fn reader_pool_reuses_readonly_connection_across_search_conversations_and_last_m
     let env = Env::small(quiet());
     let file = env.write(SID, &[line("agulha rapida", "u1", "user")], false);
     env.index.update().unwrap();
-    let reals = HashSet::from([crate::list::discover::real(&file.to_string_lossy())]);
+    let reals = HashSet::from([hangar_core::fs::real_text(&file.to_string_lossy())]);
 
     assert_eq!(env.ids("agulha"), ["u1"]);
     assert_eq!(env.index.conversations().unwrap(), 1);
@@ -1858,7 +1851,7 @@ fn schema_v4_migrates_in_place_to_v5_and_indexes_file_name_lookup() {
         .collect::<Result<_, _>>().unwrap();
     assert!(plan.iter().any(|step| step.contains("files_file_name")), "plano esperado com índice: {plan:?}");
 
-    let reals = HashSet::from([crate::list::discover::real(&file.to_string_lossy())]);
+    let reals = HashSet::from([hangar_core::fs::real_text(&file.to_string_lossy())]);
     let last = reopened.last_messages(&reals).unwrap();
     assert_eq!(last.len(), 1);
     assert_eq!(last[0].event_id, "u1");
