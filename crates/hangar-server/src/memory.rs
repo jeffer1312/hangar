@@ -18,22 +18,22 @@ use hangar_memory::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::mcp::identity;
-use crate::routes::AppState;
-pub(crate) mod claude_models;
+use hangar_core::agent_headers;
+use crate::host::{AgentSession, MemoryState};
+pub mod claude_models;
 mod forget;
-pub(crate) mod habits;
+pub mod habits;
 mod place;
 mod places;
 mod shared;
 mod stats;
 mod usage;
 
-pub(crate) mod embedding;
-pub(crate) mod recall;
-pub(crate) mod replication;
-pub(crate) mod summary;
-pub(crate) mod team;
+pub mod embedding;
+pub mod recall;
+pub mod replication;
+pub mod summary;
+pub mod team;
 
 /// Espera pela troca de conversa na abertura; cabe no prazo do hook, que é de 3 s.
 const OPENING_WAIT: Duration = Duration::from_secs(2);
@@ -70,7 +70,20 @@ fn unread(row: &hangar_api::session::SessionRow) -> bool {
     row.owner.is_some() || row.guest_kind.is_some() || row.orq_arbiter.is_some() || row.provider == "orq"
 }
 
-pub(crate) fn router(st: Arc<AppState>) -> Router {
+/// A conversa da linha como o leitor de transcripts a pede. Sem a fila: ela não é conversa.
+fn transcript_info(row: &hangar_api::session::SessionRow) -> hangar_transcript::InternalInfo {
+    hangar_transcript::InternalInfo {
+        provider: row.provider.clone(),
+        jsonl: row.jsonl.as_ref().map(PathBuf::from),
+        session_key: row.jsonl.as_deref().map(hangar_transcript::session_key).unwrap_or_default(),
+        history: Value::Null,
+        headless: row.headless,
+        lifecycle_id: row.lifecycle_id.clone(),
+        cwd: row.cwd.as_deref().filter(|c| !c.is_empty()).map(PathBuf::from),
+    }
+}
+
+pub fn router(st: Arc<MemoryState>) -> Router {
     Router::new()
         .route(
             replication::EXCHANGE,
@@ -104,7 +117,7 @@ pub(crate) fn router(st: Arc<AppState>) -> Router {
 /// Valida e grava uma mudança das configurações. A tela e as outras máquinas do dono passam
 /// por aqui.
 async fn apply_change(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     apis: &summary::AvailableApis,
     change: Change,
 ) -> Result<settings::Settings, Error> {
@@ -117,7 +130,7 @@ async fn apply_change(
     }
     let destination = apis.dictation.as_ref().map(|(id, _)| id.clone());
     let default_on_enable = summary::default_summary_mode(apis);
-    let home = st.accounts.env.home.clone();
+    let home = st.env.home.clone();
     let hangar_dir = st.hangar_dir.clone();
     let semantic_change = change.semantic.is_some() || change.first_prompt.is_some();
     let reindex = change.storage_dir.is_some() || semantic_change;
@@ -196,8 +209,8 @@ async fn apply_change(
     Ok(value)
 }
 
-async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    if identity::presented(req.headers()) {
+async fn config(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
+    if agent_headers::presented(req.headers()) {
         return denied();
     }
     let change = if req.method() == Method::PUT {
@@ -306,11 +319,11 @@ struct GlobalClaudeImportRequest {
     all: bool,
 }
 
-async fn claude_sources_global(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    if identity::presented(req.headers()) {
+async fn claude_sources_global(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
+    if agent_headers::presented(req.headers()) {
         return denied();
     }
-    let home = st.accounts.env.home.clone();
+    let home = st.env.home.clone();
     let hangar_dir = st.hangar_dir.clone();
     match tokio::task::spawn_blocking(move || {
         let cfg = settings::read(&hangar_dir)?;
@@ -329,8 +342,8 @@ async fn claude_sources_global(State(st): State<Arc<AppState>>, req: Request) ->
     }
 }
 
-async fn claude_import_global(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    if identity::presented(req.headers()) {
+async fn claude_import_global(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
+    if agent_headers::presented(req.headers()) {
         return denied();
     }
     let Ok(raw) = to_bytes(req.into_body(), 128 * 1024).await else {
@@ -355,7 +368,7 @@ async fn claude_import_global(State(st): State<Arc<AppState>>, req: Request) -> 
             _ => return failure(Error::Invalid),
         }
     };
-    let home = st.accounts.env.home.clone();
+    let home = st.env.home.clone();
     let hangar_dir = st.hangar_dir.clone();
     let state_ref = st.clone();
     match tokio::task::spawn_blocking(move || {
@@ -548,12 +561,12 @@ impl Scope {
     }
 }
 
-pub(crate) async fn scope(st: &AppState, name: &str) -> Result<Scope, Error> {
+pub(crate) async fn scope(st: &MemoryState, name: &str) -> Result<Scope, Error> {
     resolve_scope(st, name, project::resolve).await
 }
 
 async fn resolve_scope(
-    st: &AppState,
+    st: &MemoryState,
     name: &str,
     resolve: fn(&Path, &Path) -> Result<String, Error>,
 ) -> Result<Scope, Error> {
@@ -564,11 +577,11 @@ async fn resolve_scope(
     if !state.enabled {
         return Err(Error::Disabled);
     }
-    let (row, _) = st
-        .list
+    let row = st
+        .host
         .fresh_session(name)
         .await
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|()| Error::Unavailable)?
         .ok_or(Error::UnknownProject)?;
     let claude_terminal = row.provider == "claude" && !row.headless;
     if row.owner.is_some()
@@ -577,20 +590,15 @@ async fn resolve_scope(
     {
         return Err(Error::UnknownProject);
     }
-    let key = crate::session_description::row_key(&st.list.env().mux, &row).await;
-    let home = st
-        .list
-        .env()
-        .dirs
-        .as_ref()
-        .ok_or(Error::UnknownProject)?
-        .home
-        .clone();
-    let (bench_home, bench_name) = (home.clone(), name.to_owned());
-    // Sem a resposta não se sabe se é da bancada: a porta fica fechada.
-    if tokio::task::spawn_blocking(move || bench_session(&bench_home, &bench_name))
+    let key = st.host.session_key(&row).await;
+    let home = st.list_home.clone().ok_or(Error::UnknownProject)?;
+    let (host, bench_home, bench_name) = (st.host.clone(), home.clone(), name.to_owned());
+    // A cópia do agente na bancada é um repositório novo a cada rodada: com acesso à memória, cada uma viraria um
+    // projeto novo na memória e na lista do Sonho. Marca ilegível fecha a porta.
+    if tokio::task::spawn_blocking(move || host.bench_session(&bench_home, &bench_name))
         .await
-        .map_err(|_| Error::Unavailable)??
+        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)?
     {
         return Err(Error::Disabled);
     }
@@ -600,15 +608,8 @@ async fn resolve_scope(
         .clone()
         .filter(|v| !v.is_empty())
         .ok_or(Error::UnknownProject)?;
-    let public_life = if crate::list::facts::is_other(&row.provider, row.headless) {
-        let actor = st
-            .state
-            .runtime
-            .get()
-            .ok_or(Error::UnknownProject)?
-            .other_info(name)
-            .await
-            .ok_or(Error::UnknownProject)?;
+    let public_life = if let Some(actor) = st.host.other_terminal(&row) {
+        let actor = actor.await.ok_or(Error::UnknownProject)?;
         let current = actor.lifecycle_id.ok_or(Error::UnknownProject)?;
         if actor.provider != row.provider
             || key.is_none()
@@ -621,18 +622,18 @@ async fn resolve_scope(
     } else {
         life.clone()
     };
-    let sid = transcript.as_deref().map(crate::locate::session_key);
+    let sid = transcript.as_deref().map(hangar_transcript::session_key);
     let cwd = row
         .cwd
         .clone()
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or(Error::UnknownProject)?;
-    let fresh = crate::login_guests::gate::fresh_session_life(st, name).await;
-    if fresh.as_ref() != Some(&life) || st.login_guests.opening_owner(name).is_some() {
+    let fresh = st.host.session_life(name).await;
+    if fresh.as_ref() != Some(&life) || st.host.guest_opening(name) {
         return Err(Error::UnknownProject);
     }
-    let dir = st.hangar_dir.clone();
+    let (host, dir) = (st.host.clone(), st.hangar_dir.clone());
     let mut result = Scope {
         provider: row.provider.clone(),
         cwd,
@@ -648,7 +649,8 @@ async fn resolve_scope(
         project: String::new(),
     };
     tokio::task::spawn_blocking(move || {
-        if let Some(record) = crate::list::local_transfers::session_record(&home, &row)
+        if let Some(record) = host
+            .session_transfer(&home, &row)
             .map_err(|_| Error::UnknownProject)?
         {
             match record.phase.as_str() {
@@ -669,7 +671,7 @@ async fn resolve_scope(
     .map_err(|_| Error::Unavailable)?
 }
 
-async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
+async fn request(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let Ok(bytes) = to_bytes(body, 4 * 1024 * 1024).await else {
         return failure(Error::Invalid);
@@ -688,7 +690,7 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
     if matches!(action, Action::Sync { .. } | Action::Team { .. }) && !owner_device {
         return denied();
     }
-    let outcome = if identity::presented(&parts.headers) {
+    let outcome = if agent_headers::presented(&parts.headers) {
         if session.is_some() || life.is_some() || selected.is_some() {
             return denied();
         }
@@ -726,7 +728,7 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
 }
 
 /// Apaga o uso das notas que saíram por fora da memória (o Desfazer do Sonho).
-pub(crate) fn forget_usage(st: &AppState, place: &str, ids: &[String]) {
+pub(crate) fn forget_usage(st: &MemoryState, place: &str, ids: &[String]) {
     usage::forget(st, place, ids);
 }
 
@@ -739,7 +741,7 @@ enum Caller {
 }
 
 pub(crate) async fn for_agent(
-    st: Arc<AppState>,
+    st: Arc<MemoryState>,
     headers: &HeaderMap,
     action: Action,
 ) -> Result<Value, Error> {
@@ -766,21 +768,17 @@ pub(crate) async fn for_agent(
             return Err(Error::UnknownProject);
         }
     }
-    let env = st.list.env();
-    let home = &env.dirs.as_ref().ok_or(Error::UnknownProject)?.home;
-    let local = identity::Local {
-        home,
-        mux: &env.mux,
-    };
-    let (name, origin) = identity::resolve(headers, &local, &st.cfg.internal_secret)
+    let AgentSession { name, by_key } = st
+        .host
+        .agent_session(headers)
         .await
-        .map_err(|_| Error::UnknownProject)?;
-    if !matches!(origin, identity::Origin::Key | identity::Origin::Pane)
-        || (headers.contains_key("x-hangar-key") && origin != identity::Origin::Key)
-    {
+        .ok_or(Error::UnknownProject)?;
+    if headers.contains_key("x-hangar-key") && !by_key {
         return Err(Error::UnknownProject);
     }
-    let life = crate::login_guests::gate::fresh_session_life(&st, &name)
+    let life = st
+        .host
+        .session_life(&name)
         .await
         .ok_or(Error::UnknownProject)?;
     let header = |id: &str| {
@@ -809,7 +807,7 @@ pub(crate) async fn for_agent(
 
 /// No `/clear` o hook pede a abertura enquanto a troca de conversa ainda está sendo gravada. Espera
 /// o servidor chegar à conversa do pedido; passado o prazo, quem recusa é a conferência de sempre.
-async fn follow_conversation(st: &AppState, name: &str, sid: &str) -> Result<(), Error> {
+async fn follow_conversation(st: &MemoryState, name: &str, sid: &str) -> Result<(), Error> {
     let wanted = privacy::conversation_id(sid);
     wait_for(OPENING_WAIT, move || async move {
         Ok(scope(st, name).await?.sid.as_deref().map(privacy::conversation_id) == Some(wanted))
@@ -833,14 +831,6 @@ where
     .unwrap_or(Ok(()))
 }
 
-/// A cópia do agente na bancada é um repositório novo a cada rodada: com acesso à memória, cada uma
-/// viraria um projeto novo na memória e na lista do Sonho. Marca ilegível fecha a porta.
-fn bench_session(home: &Path, name: &str) -> Result<bool, Error> {
-    crate::session_write::relaunch::bench_env_checked(home, name)
-        .map(|env| env.is_some())
-        .map_err(|_| Error::Unavailable)
-}
-
 /// A resposta leva conteúdo privado ao agente: nota, lista de notas ou versões, ou contexto.
 fn exposes(result: &Value) -> bool {
     result.get("note").is_some()
@@ -859,7 +849,7 @@ fn layer_notes(root: &Path, layer: Layer) -> Vec<hangar_memory::store::Note> {
 }
 
 async fn execute(
-    st: Arc<AppState>,
+    st: Arc<MemoryState>,
     name: &str,
     expected: &str,
     action: Action,
@@ -935,7 +925,7 @@ async fn execute(
         && embedding::available(&st).await;
     let state = st.clone();
     let path = authorized.cwd.clone();
-    let home = st.accounts.env.home.clone();
+    let home = st.env.home.clone();
     let generation = authorized.generation;
     let check = authorized.clone();
     let rebinding = matches!(action, Action::Bind { .. } | Action::Unbind);
@@ -962,7 +952,7 @@ async fn execute(
                 return Err(Error::ScopeChanged);
             }
             if privacy::excluded(&dir, check.identity())
-                || crate::machine_move::guard::blocks(&home, &check.name)
+                || hangar_machine_move::guard::blocks(&home, &check.name)
             {
                 return Err(Error::UnknownProject);
             }
@@ -1102,7 +1092,7 @@ async fn execute(
 
 #[allow(clippy::too_many_arguments)]
 async fn execute_search(
-    st: Arc<AppState>,
+    st: Arc<MemoryState>,
     name: &str,
     authorized: Scope,
     scoped: bool,
@@ -1133,7 +1123,7 @@ async fn execute_search(
         let dir = st.hangar_dir.clone();
         let state = st.clone();
         let path = authorized.cwd.clone();
-        let home = st.accounts.env.home.clone();
+        let home = st.env.home.clone();
         let generation = authorized.generation;
         let check = authorized.clone();
         let query_local = query.clone();
@@ -1144,7 +1134,7 @@ async fn execute_search(
                     return Err(Error::ScopeChanged);
                 }
                 if privacy::excluded(&dir, check.identity())
-                    || crate::machine_move::guard::blocks(&home, &check.name)
+                    || hangar_machine_move::guard::blocks(&home, &check.name)
                 {
                     return Err(Error::UnknownProject);
                 }
@@ -1188,7 +1178,7 @@ async fn execute_search(
             let dir = st.hangar_dir.clone();
             let state = st.clone();
             let path = authorized.cwd.clone();
-            let home = st.accounts.env.home.clone();
+            let home = st.env.home.clone();
             let generation = authorized.generation;
             let check = authorized.clone();
             tokio::task::spawn_blocking(move || {
@@ -1198,7 +1188,7 @@ async fn execute_search(
                         return Err(Error::ScopeChanged);
                     }
                     if privacy::excluded(&dir, check.identity())
-                        || crate::machine_move::guard::blocks(&home, &check.name)
+                        || hangar_machine_move::guard::blocks(&home, &check.name)
                     {
                         return Err(Error::UnknownProject);
                     }
@@ -1301,8 +1291,8 @@ fn preview(
     }
 }
 
-pub(crate) async fn tool(
-    st: Arc<AppState>,
+pub async fn tool(
+    st: Arc<MemoryState>,
     headers: &HeaderMap,
     name: &str,
     mut raw: serde_json::Map<String, Value>,
@@ -1337,7 +1327,7 @@ pub(crate) async fn tool(
         .map_err(|e| e.to_string())
 }
 
-pub(crate) mod layers;
+pub mod layers;
 
 #[cfg(test)]
 mod tests;

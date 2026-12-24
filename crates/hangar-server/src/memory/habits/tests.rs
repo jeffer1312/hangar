@@ -13,12 +13,12 @@ fn texts(reading: &Reading) -> Vec<&str> { reading.digest.lines.iter().map(|l| l
 
 #[test]
 fn a_second_reading_brings_only_what_is_new() {
-    let mut first = Reading::new(&Cursor::default(), 100., "/t.jsonl".into(), "k", Default::default());
+    let mut first = Reading::new(&Cursor::default(), 100., "/t.jsonl".into(), "k", Default::default(), Vec::new());
     first.see(50., &event(ChatKind::UserMsg, "antes", "antes de ligar", 10));
     first.see(100., &event(ChatKind::UserMsg, "a", "primeira", 20));
     first.see(100., &event(ChatKind::UserMsg, "b", "mesma hora", 30));
     assert_eq!(texts(&first), ["primeira", "mesma hora"]);
-    let mut second = Reading::new(&first.cursor, 100., "/t.jsonl".into(), "k", Default::default());
+    let mut second = Reading::new(&first.cursor, 100., "/t.jsonl".into(), "k", Default::default(), Vec::new());
     second.see(100., &event(ChatKind::UserMsg, "a", "primeira", 20));
     second.see(100., &event(ChatKind::UserMsg, "b", "mesma hora", 30));
     second.see(100., &event(ChatKind::UserMsg, "c", "chegou depois", 40));
@@ -40,7 +40,7 @@ fn a_busy_conversation_waits_the_interval_and_a_quiet_one_is_read_at_once() {
 #[test]
 fn a_message_from_another_session_is_not_the_person() {
     let prompts = std::sync::Arc::new(vec!["Rode com npm.".to_owned()]);
-    let mut reading = Reading::new(&Cursor::default(), 0., "/t.jsonl".into(), "k", prompts);
+    let mut reading = Reading::new(&Cursor::default(), 0., "/t.jsonl".into(), "k", prompts, Vec::new());
     reading.see(0.5, &event(ChatKind::UserMsg, "t", "Rode com npm.\n\n[Hangar — execução oculta: x]", 0));
     reading.see(0.6, &event(ChatKind::UserMsg, "l", "[loop 1/3] Objetivo: usar npm", 0));
     reading.see(1., &event(ChatKind::UserMsg, "a", "[de: outra] usa npm", 1));

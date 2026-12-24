@@ -14,12 +14,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{CreateRequest, Error, Feature, UpdateRequest};
-use crate::mcp::identity;
-use crate::routes::AppState;
+use hangar_core::agent_headers;
+use crate::host::MemoryState;
 
 const BODY_LIMIT: usize = 32 * 1024;
 
-pub(crate) fn matches(method: &Method, path: &str) -> bool {
+pub fn matches(method: &Method, path: &str) -> bool {
     if path == "/api/api-keys" {
         return matches!(*method, Method::GET | Method::POST);
     }
@@ -34,7 +34,7 @@ pub(crate) fn matches(method: &Method, path: &str) -> bool {
     false
 }
 
-pub(crate) fn router(st: Arc<AppState>) -> Router {
+pub fn router(st: Arc<MemoryState>) -> Router {
     Router::new()
         .route("/api/api-keys", get(list).post(create))
         .route("/api/api-keys/{id}", patch(update).delete(delete))
@@ -78,8 +78,8 @@ async fn read_json<T: for<'de> Deserialize<'de>>(req: Request) -> Result<T, Resp
     })
 }
 
-async fn list(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    if identity::presented(req.headers()) {
+async fn list(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
+    if agent_headers::presented(req.headers()) {
         return denied();
     }
     match tokio::task::spawn_blocking(move || super::snapshot(&st)).await {
@@ -89,8 +89,8 @@ async fn list(State(st): State<Arc<AppState>>, req: Request) -> Response {
     }
 }
 
-async fn create(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    if identity::presented(req.headers()) {
+async fn create(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
+    if agent_headers::presented(req.headers()) {
         return denied();
     }
     let payload: CreateRequest = match read_json(req).await {
@@ -110,11 +110,11 @@ async fn create(State(st): State<Arc<AppState>>, req: Request) -> Response {
 }
 
 async fn update(
-    State(st): State<Arc<AppState>>,
+    State(st): State<Arc<MemoryState>>,
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    if identity::presented(req.headers()) {
+    if agent_headers::presented(req.headers()) {
         return denied();
     }
     let payload: UpdateRequest = match read_json(req).await {
@@ -129,11 +129,11 @@ async fn update(
 }
 
 async fn delete(
-    State(st): State<Arc<AppState>>,
+    State(st): State<Arc<MemoryState>>,
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    if identity::presented(req.headers()) {
+    if agent_headers::presented(req.headers()) {
         return denied();
     }
     match tokio::task::spawn_blocking(move || super::delete(&st, &id)).await {
@@ -150,11 +150,11 @@ struct BindRequest {
 }
 
 async fn bind(
-    State(st): State<Arc<AppState>>,
+    State(st): State<Arc<MemoryState>>,
     Path(feature_raw): Path<String>,
     req: Request,
 ) -> Response {
-    if identity::presented(req.headers()) {
+    if agent_headers::presented(req.headers()) {
         return denied();
     }
     let Some(feature) = Feature::parse(&feature_raw) else {

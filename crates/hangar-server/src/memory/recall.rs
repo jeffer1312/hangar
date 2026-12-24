@@ -10,13 +10,13 @@ use hangar_memory::settings::{self, SemanticGrant};
 use hangar_memory::{Error, access, privacy};
 use serde_json::{Value, json};
 
-use super::{AppState, Scope, embedding, identity, scope, usage};
+use super::{MemoryState, Scope, embedding, scope, usage};
 
 const WINDOW: Duration = Duration::from_secs(45);
 const MAX_ACTIVE: usize = 256;
 
 #[derive(Default)]
-pub(crate) struct Service {
+pub struct Service {
     #[cfg(test)]
     pub(in crate::memory) completed: tokio::sync::Notify,
     active: Mutex<HashMap<String, Arc<Attempt>>>,
@@ -98,7 +98,7 @@ fn opening_key(scope: &Scope) -> String {
 }
 
 pub(super) fn record_opening(
-    st: &AppState,
+    st: &MemoryState,
     scope: &Scope,
     shown: Vec<(String, u64)>,
 ) -> Result<(), Error> {
@@ -138,7 +138,7 @@ fn slot(headers: &HeaderMap, turn: &str) -> Result<String, Error> {
 }
 
 pub(super) async fn start(
-    st: Arc<AppState>,
+    st: Arc<MemoryState>,
     headers: &HeaderMap,
     turn: String,
     text: String,
@@ -213,7 +213,7 @@ pub(super) async fn start(
     Ok(json!({"accepted":true}))
 }
 
-pub(super) fn stop(st: &AppState, headers: &HeaderMap, turn: &str) -> Result<Value, Error> {
+pub(super) fn stop(st: &MemoryState, headers: &HeaderMap, turn: &str) -> Result<Value, Error> {
     let id = slot(headers, turn)?;
     let active = st.recall.active.lock().map_err(|_| Error::Unavailable)?;
     if let Some(attempt) = active.get(&id).filter(|a| a.turn == turn) {
@@ -222,19 +222,14 @@ pub(super) fn stop(st: &AppState, headers: &HeaderMap, turn: &str) -> Result<Val
     Ok(json!({"accepted":true}))
 }
 
-async fn authorize(st: &AppState, headers: &HeaderMap) -> Result<Scope, Error> {
-    let env = st.list.env();
-    let local = identity::Local {
-        home: &env.dirs.as_ref().ok_or(Error::UnknownProject)?.home,
-        mux: &env.mux,
-    };
-    let (name, origin) = identity::resolve(headers, &local, &st.cfg.internal_secret)
+async fn authorize(st: &MemoryState, headers: &HeaderMap) -> Result<Scope, Error> {
+    let agent = st
+        .host
+        .agent_session(headers)
         .await
-        .map_err(|_| Error::UnknownProject)?;
-    if origin != identity::Origin::Key {
-        return Err(Error::UnknownProject);
-    }
-    let current = scope(st, &name).await?;
+        .filter(|agent| agent.by_key)
+        .ok_or(Error::UnknownProject)?;
+    let current = scope(st, &agent.name).await?;
     let sid = privacy::conversation_id(header(headers, "x-hangar-conversation")?);
     if current.key.as_deref() != Some(header(headers, "x-hangar-key")?)
         || current.sid.as_deref().map(privacy::conversation_id) != Some(sid)
@@ -246,7 +241,7 @@ async fn authorize(st: &AppState, headers: &HeaderMap) -> Result<Scope, Error> {
 }
 
 fn checked<T>(
-    st: &AppState,
+    st: &MemoryState,
     current: &Scope,
     action: impl FnOnce(&hangar_memory::store::Store, u64) -> Result<T, Error>,
 ) -> Result<T, Error> {
@@ -256,7 +251,7 @@ fn checked<T>(
         if store.project_id()? != current.project
             || resumed == u64::MAX
             || privacy::excluded(dir, current.identity())
-            || crate::machine_move::guard::blocks(&st.accounts.env.home, &current.name)
+            || hangar_machine_move::guard::blocks(&st.env.home, &current.name)
         {
             return Err(Error::UnknownProject);
         }
@@ -265,7 +260,7 @@ fn checked<T>(
 }
 
 async fn search(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     current: Scope,
     attempt: &Arc<Attempt>,
     prompt: Prompt,
@@ -337,7 +332,7 @@ async fn search(
 }
 
 pub(super) async fn take(
-    st: Arc<AppState>,
+    st: Arc<MemoryState>,
     headers: &HeaderMap,
     turn: &str,
 ) -> Result<Value, Error> {
@@ -445,7 +440,7 @@ impl Drop for Collection {
 }
 
 #[cfg(test)]
-pub(super) fn ready(st: &AppState) -> bool {
+pub(super) fn ready(st: &MemoryState) -> bool {
     st.recall
         .active
         .lock()
@@ -455,7 +450,7 @@ pub(super) fn ready(st: &AppState) -> bool {
 }
 
 #[cfg(test)]
-pub(super) fn openings(st: &AppState) -> usize {
+pub(super) fn openings(st: &MemoryState) -> usize {
     st.recall.opened.lock().unwrap().len()
 }
 

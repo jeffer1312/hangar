@@ -54,6 +54,8 @@ pub mod loops;
 pub mod mcp;
 pub mod mermaid;
 mod memory;
+mod host;
+mod memory_host;
 pub mod mods;
 pub mod ext_channel;
 pub mod ext_floats;

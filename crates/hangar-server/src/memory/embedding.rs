@@ -17,9 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 
-use crate::vault;
-
-use super::AppState;
+use super::MemoryState;
 use openrouter::Failure;
 pub(super) use search::{automatic, drafts, local_results, query, results_with_local};
 
@@ -49,7 +47,7 @@ struct StatusKey {
     failing: Option<Failing>,
 }
 
-pub(crate) struct Service {
+pub struct Service {
     #[cfg(test)]
     transport: Option<fn(&[&str]) -> Result<Vec<Vec<f32>>, Failure>>,
     wake: Notify,
@@ -157,7 +155,7 @@ struct ResolvedCredential {
     id: String,
     updated_at: f64,
     secret: zeroize::Zeroizing<String>,
-    _vault_lease: Option<vault::LockedEntry>,
+    _vault_lease: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl From<crate::api_keys::ResolvedSemanticKey> for ResolvedCredential {
@@ -173,7 +171,7 @@ impl From<crate::api_keys::ResolvedSemanticKey> for ResolvedCredential {
 
 // Prioriza a chave OpenRouter vinculada no cadastro central (`Chaves de API`) e mantém leitura
 // do Cofre legado como reserva sem copiar segredos do Cofre para texto puro.
-async fn key(st: &AppState) -> Option<ResolvedCredential> {
+async fn key(st: &MemoryState) -> Option<ResolvedCredential> {
     let central = crate::api_keys::with_semantic_key_lock(st, |opt| {
         opt.map(|bound| {
             let cred = ResolvedCredential::from(bound);
@@ -184,31 +182,20 @@ async fn key(st: &AppState) -> Option<ResolvedCredential> {
     if let Some(cred) = central {
         return Some(cred);
     }
-    if !matches!(
-        vault::config::placement(&st.hangar_dir),
-        Ok(vault::config::Placement::Owner)
-    ) {
-        return None;
-    }
-    let entry = tokio::time::timeout(
-        Duration::from_secs(1),
-        st.vault.locked_entry(&st.hangar_dir, CREDENTIAL),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    let valid_token = matches!(entry.entry.policy, vault::Policy::Free)
-        && entry.entry.password.starts_with("sk-or-")
-        && entry.entry.password.len() > 10
-        && entry.entry.password.bytes().all(|b| b.is_ascii_graphic());
+    let entry = tokio::time::timeout(Duration::from_secs(1), st.host.vault_entry(CREDENTIAL))
+        .await
+        .ok()??;
+    let valid_token = entry.password.starts_with("sk-or-")
+        && entry.password.len() > 10
+        && entry.password.bytes().all(|b| b.is_ascii_graphic());
     if !valid_token {
         return None;
     }
     let cred = ResolvedCredential {
-        id: entry.entry.id.clone(),
-        updated_at: entry.entry.updated_at,
-        secret: entry.entry.password.clone(),
-        _vault_lease: Some(entry),
+        id: entry.id,
+        updated_at: entry.updated_at,
+        secret: entry.password,
+        _vault_lease: Some(entry.lease),
     };
     st.embeddings.observed(&version(&cred));
     Some(cred)
@@ -218,7 +205,7 @@ fn version(cred: &ResolvedCredential) -> Version {
     (cred.id.clone(), cred.updated_at.to_bits())
 }
 
-fn diagnostic(st: &AppState) {
+fn diagnostic(st: &MemoryState) {
     st.diag.report(
         "rust.memory_embedding_unavailable",
         "",
@@ -228,7 +215,7 @@ fn diagnostic(st: &AppState) {
     tracing::debug!("busca por significado temporariamente indisponível");
 }
 
-pub(super) async fn available(st: &AppState) -> bool {
+pub(super) async fn available(st: &MemoryState) -> bool {
     key(st).await.is_some()
 }
 
@@ -293,7 +280,7 @@ impl Marker {
     }
 }
 
-fn marker_path(st: &AppState, grant: &SemanticGrant) -> PathBuf {
+fn marker_path(st: &MemoryState, grant: &SemanticGrant) -> PathBuf {
     st.hangar_dir.join("memory").join(format!(
         "unconfirmed-{}",
         hangar_core::ids::sha256_hex(grant.nonce.as_bytes())
@@ -309,7 +296,7 @@ struct Receipt {
 
 impl Receipt {
     // Quem chama segura a trava da memória, então a marca vencida só tem um novo dono.
-    fn reserve(st: &AppState, grant: &SemanticGrant) -> Result<Self, Error> {
+    fn reserve(st: &MemoryState, grant: &SemanticGrant) -> Result<Self, Error> {
         let mut active = st
             .embeddings
             .active_batch
@@ -376,11 +363,11 @@ impl Drop for Receipt {
     }
 }
 
-fn blocked(st: &AppState, grant: &SemanticGrant) -> Option<Failure> {
+fn blocked(st: &MemoryState, grant: &SemanticGrant) -> Option<Failure> {
     st.embeddings.blocked(grant)
 }
 
-fn waiting(st: &AppState, grant: &SemanticGrant) -> bool {
+fn waiting(st: &MemoryState, grant: &SemanticGrant) -> bool {
     Marker::read(&marker_path(st, grant))
         .is_some_and(|marker| marker.waiting(Utc::now().timestamp()))
 }
@@ -392,7 +379,7 @@ struct Failing {
     retry_at: Option<i64>,
 }
 
-fn failing(st: &AppState, grant: &SemanticGrant) -> Option<Failing> {
+fn failing(st: &MemoryState, grant: &SemanticGrant) -> Option<Failing> {
     let sending = st
         .embeddings
         .active_batch
@@ -410,7 +397,7 @@ fn failing(st: &AppState, grant: &SemanticGrant) -> Option<Failing> {
 }
 
 /// O próximo lote, no tamanho que a última recusa deixou.
-fn next_plan(st: &AppState, store: &Store, grant: &SemanticGrant) -> Result<semantic::Plan, Error> {
+fn next_plan(st: &MemoryState, store: &Store, grant: &SemanticGrant) -> Result<semantic::Plan, Error> {
     let mut plan = semantic::plan(store)?;
     if let Some(limit) = Marker::read(&marker_path(st, grant)).and_then(|marker| marker.limit) {
         plan.batch.truncate(limit.max(1));
@@ -422,7 +409,7 @@ fn active_consent(id: &str, grant: &SemanticGrant) -> String {
     hangar_core::ids::sha256_hex(format!("{id}\0{PROFILE}\0{}", grant.nonce).as_bytes())
 }
 
-fn permission(st: &AppState, project: &str) -> Option<SemanticGrant> {
+fn permission(st: &MemoryState, project: &str) -> Option<SemanticGrant> {
     let current = settings::read(&st.hangar_dir).ok()?;
     if !current.enabled || settings::paused(&st.hangar_dir.join("memory"), project) {
         return None;
@@ -432,11 +419,11 @@ fn permission(st: &AppState, project: &str) -> Option<SemanticGrant> {
         .filter(|grant| grant.profile == PROFILE && !grant.nonce.is_empty())
 }
 
-pub(super) fn enabled_for(st: &AppState, project: &str) -> bool {
+pub(super) fn enabled_for(st: &MemoryState, project: &str) -> bool {
     permission(st, project).is_some()
 }
 
-pub(super) fn status(st: &AppState, store: &Store, available: bool) -> Result<Value, Error> {
+pub(super) fn status(st: &MemoryState, store: &Store, available: bool) -> Result<Value, Error> {
     let id = store.project_id()?;
     let config = settings::read(&st.hangar_dir)?;
     let grant = config
@@ -482,7 +469,7 @@ pub(super) fn status(st: &AppState, store: &Store, available: bool) -> Result<Va
     Ok(status)
 }
 
-pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, available: bool) {
+pub(super) fn attach_status(st: &MemoryState, store: &Store, response: &mut Value, available: bool) {
     // Falha no índice opcional não bloqueia o resultado do FTS ou a pausa.
     let Ok(config) = settings::read(&st.hangar_dir) else {
         return;
@@ -493,7 +480,7 @@ pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, 
 /// Como [attach_status], com a configuração e o carimbo que quem chama já leu: a lista de
 /// projetos não relê os dois a cada projeto.
 pub(super) fn attach_status_with(
-    st: &AppState,
+    st: &MemoryState,
     store: &Store,
     response: &mut Value,
     available: bool,
@@ -539,7 +526,7 @@ pub(super) fn attach_status_with(
 }
 
 /// Projetos e camadas com envio autorizado pela escolha única.
-fn granted(st: &AppState, config: &settings::Settings) -> Vec<(String, SemanticGrant)> {
+fn granted(st: &MemoryState, config: &settings::Settings) -> Vec<(String, SemanticGrant)> {
     if config.semantic_all.is_none() {
         return Vec::new();
     }
@@ -555,7 +542,7 @@ fn granted(st: &AppState, config: &settings::Settings) -> Vec<(String, SemanticG
         .collect()
 }
 
-pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut wait = Duration::ZERO;
         // Entre lotes seguidos, só os projetos que ainda têm o que indexar; um aviso de mudança
@@ -624,7 +611,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
 }
 
 fn with_project<T>(
-    st: &AppState,
+    st: &MemoryState,
     generation: u64,
     id: &str,
     grant: &SemanticGrant,
@@ -650,11 +637,11 @@ fn with_project<T>(
 
 /// [with_project] fora da thread assíncrona.
 async fn in_project<T: Send + 'static>(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     generation: u64,
     id: &str,
     grant: &SemanticGrant,
-    action: impl FnOnce(&AppState, &Store, &SemanticGrant) -> Result<T, Error> + Send + 'static,
+    action: impl FnOnce(&MemoryState, &Store, &SemanticGrant) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     let (state, project, permit) = (st.clone(), id.to_owned(), grant.clone());
     tokio::task::spawn_blocking(move || {
@@ -667,7 +654,7 @@ async fn in_project<T: Send + 'static>(
 }
 
 async fn advance(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     generation: u64,
     id: &str,
     grant: &SemanticGrant,
@@ -759,7 +746,7 @@ async fn advance(
 }
 
 /// Só a nota leva a culpa se o provedor aceita outro texto: numa pane dele, nenhuma fica de fora.
-async fn provider_accepts(st: &AppState) -> bool {
+async fn provider_accepts(st: &MemoryState) -> bool {
     let Some(credential) = key(st).await else {
         return false;
     };
@@ -770,7 +757,7 @@ async fn provider_accepts(st: &AppState) -> bool {
 }
 
 async fn skip(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     generation: u64,
     id: &str,
     grant: &SemanticGrant,
@@ -801,7 +788,7 @@ async fn skip(
 }
 
 fn admit(
-    st: &AppState,
+    st: &MemoryState,
     store: &Store,
     generation: u64,
     grant: &SemanticGrant,
@@ -844,7 +831,7 @@ fn same_grant(current: Option<SemanticGrant>, grant: &SemanticGrant) -> bool {
     current.is_some_and(|now| now.profile == grant.profile && now.nonce == grant.nonce)
 }
 
-fn valid(st: &AppState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {
+fn valid(st: &MemoryState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {
     settings::read(&st.hangar_dir).is_ok_and(|s| {
         s.generation == generation && s.enabled && same_grant(s.semantic_grant(id), grant)
     }) && grant.profile == PROFILE

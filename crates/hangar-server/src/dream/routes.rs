@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use super::round::{self, private, Options, USER_MEMORY_PATH};
 use super::{inventory, load_config, load_state, peers, progress, this_machine, Paths, RUNNING, WAKE};
-use crate::routes::AppState;
+use crate::host::MemoryState;
 
 const ROUTES: &[(&str, &str)] = &[
     ("/api/dream/config", "GET"),
@@ -55,31 +55,31 @@ pub fn matches(_method: &Method, path: &str) -> bool {
     path == "/api/dream" || path.starts_with("/api/dream/")
 }
 
-pub async fn route(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request) -> Response {
+pub async fn route(st: Arc<MemoryState>, peer: std::net::SocketAddr, req: Request) -> Response {
     let headers = req.headers().clone();
     let method = req.method().clone();
     let mut response = route_inner(st, peer, req).await;
-    crate::routes::cors(&headers, response.headers_mut());
-    crate::http_route_response::suppress_head(&method, &mut response);
+    hangar_core::http::cors(&headers, response.headers_mut());
+    hangar_core::http_route_response::suppress_head(&method, &mut response);
     response
 }
 
-async fn route_inner(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request) -> Response {
+async fn route_inner(st: Arc<MemoryState>, peer: std::net::SocketAddr, req: Request) -> Response {
     let path = req.uri().path().trim_end_matches('/').to_string();
-    if let Some(response) = crate::http_cors::preflight(req.method(), req.headers()) {
+    if let Some(response) = hangar_core::http_cors::preflight(req.method(), req.headers()) {
         return response;
     }
-    let decision = crate::http_contract::resolve(ROUTES, req.method().as_str(), &path);
-    let forward = crate::routes::forward_for(&st, peer, &req);
-    if let Some(response) = crate::http_route_response::response(&decision, req.method(), req.uri(), req.headers(), forward.https, "") {
+    let decision = hangar_core::http_contract::resolve(ROUTES, req.method().as_str(), &path);
+    let forward = st.edge.forward_for(peer, &req);
+    if let Some(response) = hangar_core::http_route_response::response(&decision, req.method(), req.uri(), req.headers(), forward.https, "") {
         return response;
     }
-    match crate::routes::who(&st, peer, &req).await {
-        Err(e) => return crate::auth::unavailable(e),
-        Ok((_, Some(crate::share::caller::Caller::Guest(_)))) => return error(403, "guest_forbidden", "convidado não acessa o sonho da memória"),
+    match st.edge.who(peer, &req).await {
+        Err(e) => return hangar_core::auth::unavailable(e),
+        Ok((_, Some(hangar_core::guest::Caller::Guest(_)))) => return error(403, "guest_forbidden", "convidado não acessa o sonho da memória"),
         _ => {}
     }
-    if let Err(response) = crate::routes::owner_gate(&st, peer, &req).await {
+    if let Err(response) = st.edge.owner_gate(peer, &req).await {
         return response;
     }
     let legacy = matches!(path.as_str(), "/api/dream/inventory" | "/api/dream/transcript" | "/api/dream/memory" | "/api/dream/user-memory");
@@ -146,15 +146,15 @@ async fn body<T: for<'de> Deserialize<'de>>(req: Request) -> Result<T, Response>
 }
 
 /// A chave do modelo auxiliar, quando o endereço dele é a Anthropic.
-fn aux_key(st: &AppState) -> Option<String> {
-    let values = crate::config_sync::runtime::RuntimeConfig::from_state(st).ok()?.read();
+fn aux_key(st: &MemoryState) -> Option<String> {
+    let values = st.host.runtime_config_or_empty()?;
     let url = values.get("jev_aux_base_url")?.as_str()?;
     let key = values.get("jev_aux_api_key")?.as_str()?;
     (url.contains("api.anthropic.com") && !key.is_empty()).then(|| key.to_string())
 }
 
 /// Chave Anthropic ativa do Sonho (catálogo central, `dream/config.json` ou auxiliar Anthropic).
-pub(crate) fn anthropic_api_key(st: &AppState) -> Option<String> {
+pub(crate) fn anthropic_api_key(st: &MemoryState) -> Option<String> {
     // A chave vinculada no cadastro central já é espelhada no campo do Sonho; uma chave solta do
     // cadastro só entra quando o dono não digitou nem limpou a dele. Configuração ilegível pode
     // esconder a limpeza: sem ela, nenhuma chave.
@@ -174,7 +174,7 @@ pub(crate) fn anthropic_api_key(st: &AppState) -> Option<String> {
 
 /// Primeira leitura com a chave vazia: vem a do modelo auxiliar, gravada no campo próprio (depois
 /// trocar o auxiliar não tira a chave do sonho).
-fn config_with_key(st: &AppState) -> Result<Config, String> {
+fn config_with_key(st: &MemoryState) -> Result<Config, String> {
     let mut config = load_config(st)?;
     if config.api_key.is_empty() && !config.key_cleared {
         if let Some(key) = aux_key(st) {
@@ -185,10 +185,10 @@ fn config_with_key(st: &AppState) -> Result<Config, String> {
     Ok(config)
 }
 
-fn config_json(st: &AppState, config: &Config) -> Value {
+fn config_json(st: &MemoryState, config: &Config) -> Value {
     let mut out = json!({
         "enabled": config.enabled,
-        "api_key": crate::engines::store::mask(&config.api_key),
+        "api_key": hangar_core::credentials::mask_token(&config.api_key),
         "hour": config.hour,
         "project_cap_usd": config.project_cap_usd,
         "month_cap_usd": config.month_cap_usd,
@@ -210,7 +210,7 @@ fn config_json(st: &AppState, config: &Config) -> Value {
 }
 
 /// Quem revê as notas antes do Claude, com o modelo que já anota: o modelo do Sonho só entra se ele falhar.
-fn first_writer(st: &AppState) -> Option<&'static str> {
+fn first_writer(st: &MemoryState) -> Option<&'static str> {
     use hangar_memory::settings::SummaryMode;
     let memory = hangar_memory::settings::read(&st.hangar_dir).ok().filter(|m| m.enabled)?;
     match memory.summary {
@@ -221,7 +221,7 @@ fn first_writer(st: &AppState) -> Option<&'static str> {
     }
 }
 
-async fn get_config(st: &Arc<AppState>) -> Response {
+async fn get_config(st: &Arc<MemoryState>) -> Response {
     let state = st.clone();
     match tokio::task::spawn_blocking(move || super::with_config_lock(|| config_with_key(&state))).await {
         Ok(Ok(config)) => ok(config_json(st, &config)),
@@ -256,7 +256,7 @@ mod double_option {
     }
 }
 
-async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
+async fn put_config(st: &Arc<MemoryState>, req: Request) -> Response {
     let patch: ConfigPatch = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -278,7 +278,7 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         }
         // A tela devolve a máscara quando não mexeu no campo.
         let mut reconcile = false;
-        if let Some(key) = patch.api_key.filter(|k| *k != crate::engines::store::mask(&config.api_key)) {
+        if let Some(key) = patch.api_key.filter(|k| *k != hangar_core::credentials::mask_token(&config.api_key)) {
             let trimmed = key.trim().to_string();
             config.key_cleared = trimmed.is_empty();
             config.api_key = trimmed;
@@ -313,7 +313,7 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
             config.new_projects_mode = v;
         }
         let folders = patch.project_folders.map_or(Ok(()), |list| {
-            let own = |folder: String| crate::list::bridge::expand_home(&folder, &st.accounts.env.home).to_string_lossy().into_owned();
+            let own = |folder: String| hangar_core::account_env::expand(&folder, &st.env.home).to_string_lossy().into_owned();
             config.set_project_folders(list.into_iter().map(own).collect())
         });
         if let Err(field) = folders.and_then(|()| config.validate()) {
@@ -363,7 +363,7 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
 /// Os projetos do acervo sem escolha gravada, pausados inclusive, ficam com a que valia antes da troca
 /// dos projetos novos ou das pastas. `publish` grava a configuração nova sob a mesma trava do estado: quem lê os dois
 /// (rodada, status) vê o padrão novo só junto com o congelamento.
-fn freeze_new_projects(st: &AppState, previous: &Config, publish: impl FnOnce() -> Result<(), Response>) -> Result<(), Response> {
+fn freeze_new_projects(st: &MemoryState, previous: &Config, publish: impl FnOnce() -> Result<(), Response>) -> Result<(), Response> {
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return Err(failure("dream_io")) };
     // A escolha só vale no acervo privado: gravada sem ele, valeria para todos ao ligá-lo.
     if !memory.enabled {
@@ -382,7 +382,7 @@ fn freeze_new_projects(st: &AppState, previous: &Config, publish: impl FnOnce() 
     })
 }
 
-async fn status(st: &Arc<AppState>) -> Response {
+async fn status(st: &Arc<MemoryState>) -> Response {
     // Mesma ordem de travas da troca do padrão: projeto sem escolha nunca aparece com o padrão novo
     // antes do congelamento.
     let app = st.clone();
@@ -417,7 +417,7 @@ async fn status(st: &Arc<AppState>) -> Response {
             Err(_) => failure("dream_io"),
         };
     }
-    let index = st.search.path().to_owned();
+    let index = st.host.search_index();
     // A mesma janela da rodada; "nova" é a mexida depois do último sonho do projeto, que é o que ela lê.
     let since = Some(Utc::now() - chrono::Duration::days(hangar_dream::budget::FIRST_DREAM_DAYS));
     let local = tokio::task::spawn_blocking(move || inventory::local_sessions(&index, since)).await.ok().and_then(Result::ok);
@@ -526,7 +526,7 @@ fn stop() -> Response {
 }
 
 /// `{run}/calls` (lista) e `{run}/calls/{n}` (detalhe com o pedido e os passos), do projeto `?project=`.
-fn calls(st: &AppState, rest: &str, query: &HashMap<String, String>) -> Response {
+fn calls(st: &MemoryState, rest: &str, query: &HashMap<String, String>) -> Response {
     let mut parts = rest.split('/');
     let (Some(run_id), Some("calls"), n, None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
         return error(404, "not_found", "rota do sonho desconhecida");
@@ -578,7 +578,7 @@ struct RunBody {
     project: Option<String>,
 }
 
-async fn start(st: &Arc<AppState>, req: Request) -> Response {
+async fn start(st: &Arc<MemoryState>, req: Request) -> Response {
     let run: RunBody = match body(req).await {
         Ok(b) => b,
         Err(r) => return r,
@@ -601,7 +601,7 @@ struct ProjectPatch {
     alias_of: Option<String>,
 }
 
-async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: Request) -> Response {
+async fn put_project(st: &Arc<MemoryState>, query: &HashMap<String, String>, req: Request) -> Response {
     let Some(id) = query.get("id").cloned() else { return error(422, "erro_corpo_invalido", "falta o id") };
     let patch: ProjectPatch = match body(req).await {
         Ok(p) => p,
@@ -637,7 +637,7 @@ async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: R
 
 /// Aplica `enabled`/`mode` a cada ID sobre uma só leitura do estado e devolve quantos mudaram
 /// de fato. ID sem escolha gravada parte do padrão dele: a camada sem `enabled` no pedido segue os projetos.
-fn patch_projects(st: &AppState, ids: &[String], enabled: Option<bool>, mode: Option<Mode>, aliasing: bool) -> Result<(State, usize), Response> {
+fn patch_projects(st: &MemoryState, ids: &[String], enabled: Option<bool>, mode: Option<Mode>, aliasing: bool) -> Result<(State, usize), Response> {
     let mut state = load_state(st).map_err(|e| failure(&e))?;
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return Err(failure("dream_io")) };
     if ids.iter().any(|id| private::project_id(id).is_some() != memory.enabled) || (memory.enabled && aliasing) {
@@ -681,7 +681,7 @@ struct ProjectsPatch {
 }
 
 /// O "Todos os projetos" da tela: um carregamento e uma gravação para o lote inteiro.
-async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
+async fn put_projects(st: &Arc<MemoryState>, req: Request) -> Response {
     let patch: ProjectsPatch = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -718,7 +718,7 @@ struct Dismiss {
     index: usize,
 }
 
-async fn dismiss(st: &Arc<AppState>, req: Request) -> Response {
+async fn dismiss(st: &Arc<MemoryState>, req: Request) -> Response {
     let d: Dismiss = match body(req).await {
         Ok(d) => d,
         Err(r) => return r,
@@ -746,7 +746,7 @@ async fn dismiss(st: &Arc<AppState>, req: Request) -> Response {
 
 /// As rodadas guardadas desde `since` (segundos Unix; sem ele, todas as que ainda não venceram),
 /// com o gasto do mês e o teto: a página da memória de outra máquina lê tudo numa chamada.
-async fn runs(st: &Arc<AppState>, query: &HashMap<String, String>) -> Response {
+async fn runs(st: &Arc<MemoryState>, query: &HashMap<String, String>) -> Response {
     let since = match query.get("since").filter(|s| !s.is_empty()) {
         None => 0,
         Some(s) => match s.parse::<i64>() {
@@ -760,7 +760,7 @@ async fn runs(st: &Arc<AppState>, query: &HashMap<String, String>) -> Response {
     }
 }
 
-fn run_detail(st: &AppState, run_id: &str) -> Response {
+fn run_detail(st: &MemoryState, run_id: &str) -> Response {
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
     let (mut records, bad) = match round::load_records(&Paths::of(st), run_id, None) {
         Ok(loaded) => loaded,
@@ -787,7 +787,7 @@ fn run_detail(st: &AppState, run_id: &str) -> Response {
 
 /// Grava a memória de antes onde a rodada gravou, só se a pasta ainda for a que a rodada deixou.
 /// Com `project`, só aquele projeto volta: a rodada da noite cobre vários.
-async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Response {
+async fn undo(st: &Arc<MemoryState>, run_id: &str, project: Option<&str>) -> Response {
     if let Some(busy) = round_running() {
         return busy;
     }
@@ -913,7 +913,7 @@ fn restored_of(records: Vec<round::RunRecord>, results: &[Value], project: Optio
 
 /// O que a rodada leu volta a ser novo: o próximo sonho relê o que foi desfeito. Chamar com a trava
 /// do estado presa.
-pub(in crate::dream) fn reread_restored(app: &AppState, restored: &[round::RunRecord], private: bool) -> Result<(), String> {
+pub(in crate::dream) fn reread_restored(app: &MemoryState, restored: &[round::RunRecord], private: bool) -> Result<(), String> {
     let forgotten = hangar_memory::forget::read(&app.hangar_dir.join("memory"))
         .map_err(|_| "dream_forgotten_unreadable".to_owned())?
         .ids;
@@ -952,12 +952,12 @@ pub(in crate::dream) fn reread_restored(app: &AppState, restored: &[round::RunRe
 
 /// O arquivo global volta ao de antes da rodada, aqui e depois nos peers, só se ainda for o que ela
 /// gravou. Um resultado por máquina; rodada sem a passada do usuário não devolve nenhum.
-async fn undo_user_memory(st: &Arc<AppState>, run_id: &str, me: &str) -> Vec<Value> {
+async fn undo_user_memory(st: &Arc<MemoryState>, run_id: &str, me: &str) -> Vec<Value> {
     let result = |machine: &str, outcome: Result<(), String>| {
         json!({"project": "user-memory", "machine": machine, "root": "", "ok": outcome.is_ok(), "error": outcome.err()})
     };
     let record = round::record_dir(&Paths::of(st), run_id);
-    let target = st.accounts.env.claude_base.join(USER_MEMORY_PATH);
+    let target = st.env.claude_base.join(USER_MEMORY_PATH);
     let local = tokio::task::spawn_blocking(move || undo_user_local(&record, &target)).await.unwrap_or_else(|_| Err("dream_io".into()));
     let (before, after) = match local {
         Ok(None) => return Vec::new(),
@@ -989,7 +989,7 @@ pub(super) fn undo_user_local(record: &Path, target: &Path) -> Result<Option<(St
 }
 
 /// Peer: só a máquina registrada aqui como a que sonha grava memória nesta.
-fn from_dreamer(st: &AppState, from: &str) -> Result<(), Response> {
+fn from_dreamer(st: &MemoryState, from: &str) -> Result<(), Response> {
     match load_config(st) {
         Ok(c) if !c.machine.is_empty() && c.machine == from => Ok(()),
         Ok(_) => Err(error(403, "dream_not_dreamer", "a máquina que pediu não é a que sonha")),
@@ -997,7 +997,7 @@ fn from_dreamer(st: &AppState, from: &str) -> Result<(), Response> {
     }
 }
 
-async fn serve_inventory(st: &Arc<AppState>, query: &HashMap<String, String>) -> Response {
+async fn serve_inventory(st: &Arc<MemoryState>, query: &HashMap<String, String>) -> Response {
     let since = match query.get("since").filter(|s| !s.is_empty()) {
         None => None,
         Some(s) => match DateTime::parse_from_rfc3339(s) {
@@ -1005,7 +1005,7 @@ async fn serve_inventory(st: &Arc<AppState>, query: &HashMap<String, String>) ->
             Err(_) => return error(422, "erro_corpo_invalido", "since inválido"),
         },
     };
-    let index = st.search.path().to_owned();
+    let index = st.host.search_index();
     match tokio::task::spawn_blocking(move || inventory::local_sessions(&index, since)).await {
         Ok(Ok(sessions)) => ok(json!({"machine": this_machine(st), "sessions": sessions})),
         Ok(Err(e)) => failure(&e),
@@ -1037,7 +1037,7 @@ fn keep_parts(key: PartsKey, parts: Vec<String>, part_ends: Vec<usize>, end: usi
 }
 
 /// Uma parte do texto novo de uma sessão; só serve arquivo que está no índice.
-async fn serve_transcript(st: &Arc<AppState>, query: &HashMap<String, String>) -> Response {
+async fn serve_transcript(st: &Arc<MemoryState>, query: &HashMap<String, String>) -> Response {
     let (Some(path), Some(from), Some(part)) = (
         query.get("path").cloned(),
         query.get("from").and_then(|v| v.parse::<usize>().ok()),
@@ -1051,7 +1051,7 @@ async fn serve_transcript(st: &Arc<AppState>, query: &HashMap<String, String>) -
             return ok(json!({"parts": total, "text": text, "part_end": part_end, "end_event": end}));
         }
     }
-    let index = st.search.path().to_owned();
+    let index = st.host.search_index();
     let machine = this_machine(st);
     let key_path = path.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<Option<render::Rendered>, String> {
@@ -1077,11 +1077,11 @@ async fn serve_transcript(st: &Arc<AppState>, query: &HashMap<String, String>) -
     }
 }
 
-async fn serve_memory(st: &Arc<AppState>, query: &HashMap<String, String>) -> Response {
+async fn serve_memory(st: &Arc<MemoryState>, query: &HashMap<String, String>) -> Response {
     let Some(root) = query.get("root").filter(|r| Path::new(r).is_absolute()) else {
         return error(422, "erro_corpo_invalido", "raiz absoluta obrigatória");
     };
-    match memory::read(&memory_dir(&st.accounts.env.claude_base, Path::new(root))) {
+    match memory::read(&memory_dir(&st.env.claude_base, Path::new(root))) {
         Ok(snap) => ok(json!({"files": snap.files, "digest": snap.digest})),
         Err(e) => failure(&format!("dream_io: {e}")),
     }
@@ -1095,7 +1095,7 @@ struct MemoryPut {
     from_machine: String,
 }
 
-async fn receive_memory(st: &Arc<AppState>, req: Request) -> Response {
+async fn receive_memory(st: &Arc<MemoryState>, req: Request) -> Response {
     let put: MemoryPut = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -1109,7 +1109,7 @@ async fn receive_memory(st: &Arc<AppState>, req: Request) -> Response {
     if !Path::new(&put.root).is_absolute() {
         return error(422, "erro_corpo_invalido", "raiz absoluta obrigatória");
     }
-    let dir = memory_dir(&st.accounts.env.claude_base, Path::new(&put.root));
+    let dir = memory_dir(&st.env.claude_base, Path::new(&put.root));
     match tokio::task::spawn_blocking(move || memory::write(&dir, &put.files, &put.expect_digest)).await {
         Ok(Ok(())) => ok(json!({"ok": true})),
         Ok(Err(WriteError::Changed)) => error(409, "dream_memory_changed", "a memória mudou depois da leitura"),
@@ -1129,7 +1129,7 @@ struct UserMemoryPut {
     from_machine: String,
 }
 
-async fn receive_user_memory(st: &Arc<AppState>, req: Request) -> Response {
+async fn receive_user_memory(st: &Arc<MemoryState>, req: Request) -> Response {
     let put: UserMemoryPut = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -1143,7 +1143,7 @@ async fn receive_user_memory(st: &Arc<AppState>, req: Request) -> Response {
     if put.content.len() > USER_MEMORY_LIMIT {
         return error(422, "erro_corpo_invalido", "arquivo grande demais");
     }
-    let target = st.accounts.env.claude_base.join(USER_MEMORY_PATH);
+    let target = st.env.claude_base.join(USER_MEMORY_PATH);
     match round::write_user_memory(&target, &put.content, put.expect.as_deref()) {
         Ok(()) => ok(json!({"ok": true})),
         Err(code) => failure(&code),

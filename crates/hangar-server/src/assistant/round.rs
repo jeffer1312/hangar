@@ -137,7 +137,7 @@ impl Cli {
             env_prefixes: &["ANTHROPIC_", "CLAUDE_", "CP_", "HANGAR_", "TMUX"],
             on_line: attempt.on_line,
         };
-        cli::run(&self.st.accounts, spec, stopped(attempt.stop)).await
+        cli::run(self.st.accounts.claude_command(), spec, stopped(attempt.stop)).await
     }
 
     async fn codex(&self, attempt: Attempt<'_>) -> Result<Output, Failure> {

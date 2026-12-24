@@ -5,7 +5,7 @@ use hangar_memory::Error;
 use hangar_org::normalize_slug;
 
 use super::valid_address;
-use crate::routes::AppState;
+use crate::host::MemoryState;
 
 #[cfg(not(test))]
 use hangar_connect::state::{machine_session, service_client};
@@ -62,7 +62,7 @@ fn denied(error: hangar_connect_client::Error) -> Error {
 
 // Perfil, host e diretório precisam vir da mesma credencial, inclusive durante a troca de conta.
 #[cfg(not(test))]
-async fn connected(st: &AppState) -> Result<Connected, Error> {
+async fn connected(st: &MemoryState) -> Result<Connected, Error> {
     let linked = st
         .connect_supervisor
         .read_linked()
@@ -87,7 +87,7 @@ async fn connected(st: &AppState) -> Result<Connected, Error> {
     })
 }
 
-pub(in crate::memory::team) async fn orgs(st: &AppState) -> Result<Vec<(String, String)>, Error> {
+pub(in crate::memory::team) async fn orgs(st: &MemoryState) -> Result<Vec<(String, String)>, Error> {
     #[cfg(test)]
     {
         let slug = st.team_transport.simulation()?.directory.org;
@@ -106,7 +106,7 @@ pub(in crate::memory::team) async fn orgs(st: &AppState) -> Result<Vec<(String, 
 }
 
 pub(in crate::memory::team) async fn directory(
-    st: &AppState,
+    st: &MemoryState,
     org: &str,
 ) -> Result<Directory, Error> {
     if normalize_slug(org).as_deref() != Ok(org) {
@@ -141,7 +141,7 @@ pub(in crate::memory::team) async fn directory(
     result.checked(org)
 }
 
-pub(in crate::memory::team) async fn open(st: &AppState) -> Result<String, Error> {
+pub(in crate::memory::team) async fn open(st: &MemoryState) -> Result<String, Error> {
     #[cfg(test)]
     {
         Ok(st.team_transport.simulation()?.directory.address)
@@ -150,9 +150,8 @@ pub(in crate::memory::team) async fn open(st: &AppState) -> Result<String, Error
     {
         let connection = connected(st).await?;
         let supervisor = st
-            .share
-            .as_ref()
-            .and_then(|share| share.connect.clone())
+            .guest_connect
+            .clone()
             .ok_or(Error::Unavailable)?;
         let deadline = tokio::time::Instant::now() + super::LIFETIME;
         let host = connection

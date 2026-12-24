@@ -3,20 +3,20 @@
 use hangar_dream::config::EFFORTS;
 use serde_json::{Value, json};
 
-use crate::routes::AppState;
+use crate::host::MemoryState;
 
 const FAMILIES: [(&str, &str); 3] = [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")];
 /// Versões fixas oferecidas por família, das mais novas.
 const PINNED: usize = 2;
 
-pub(crate) fn options(st: &AppState) -> Vec<Value> {
-    from_catalog(&st.dictation_models.last_claude(&st.accounts))
+pub(crate) fn options(st: &MemoryState) -> Vec<Value> {
+    from_catalog(&st.host.claude_models())
 }
 
 /// O esforço só vai ao CLI se o modelo o aceita: um app antigo troca o modelo sem limpar o nível gravado.
-/// Modelo fora do catálogo passa como veio.
-pub(crate) fn accepted_effort<'a>(st: &AppState, model: &str, effort: Option<&'a str>) -> Option<&'a str> {
-    effort.filter(|level| accepts(&st.dictation_models.last_claude(&st.accounts), model, level))
+/// Modelo fora do catálogo passa como veio. `catalog` só é lido quando há esforço a conferir.
+pub fn accepted_effort<'a>(catalog: impl FnOnce() -> Vec<Value>, model: &str, effort: Option<&'a str>) -> Option<&'a str> {
+    effort.filter(|level| accepts(&catalog(), model, level))
 }
 
 fn accepts(rows: &[Value], model: &str, level: &str) -> bool {

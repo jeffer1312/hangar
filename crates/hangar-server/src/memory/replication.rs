@@ -23,12 +23,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::routes::AppState;
+use crate::host::MemoryState;
 
 pub(super) use depot::deposit;
 pub(super) use protocol::exchange;
 pub(super) use protocol::{call, link, parse};
-pub(crate) use worker::spawn;
+pub use worker::spawn;
 
 pub(super) const EXCHANGE: &str = "/api/memory/exchange";
 /// A mesma rota, dizendo que esta máquina entende a contagem de recusadas no recibo. O recibo da versão
@@ -39,7 +39,7 @@ pub(super) const LINK: &str = "/api/memory/link";
 const LIMIT: usize = 512 * 1024;
 
 #[derive(Default)]
-pub(crate) struct Service {
+pub struct Service {
     pub(crate) wake: Notify,
     /// Une a gravação das escolhas da memória ao carimbo delas: a escolha feita aqui e a que
     /// chega de outra máquina não se cruzam.
@@ -64,8 +64,8 @@ impl Service {
     }
 }
 
-pub(super) fn owner_device(st: &AppState, parts: &Parts) -> bool {
-    if let Some(device) = parts.extensions.get::<crate::connect::gate::DeviceCaller>() {
+pub(super) fn owner_device(st: &MemoryState, parts: &Parts) -> bool {
+    if let Some(device) = parts.extensions.get::<hangar_connect::devices::DeviceCaller>() {
         return st.connect_devices.approved_app(&device.id);
     }
     parts
@@ -397,7 +397,7 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
 }
 
 async fn locked<T: Send + 'static>(
-    st: &AppState,
+    st: &MemoryState,
     generation: u64,
     work: impl FnOnce(&Path, &mut Book) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
@@ -410,7 +410,7 @@ async fn locked<T: Send + 'static>(
 
 /// O livro sem conferir as autorizações: quem o usa confere a do vínculo que tocar.
 async fn locked_unchecked<T: Send + 'static>(
-    st: &AppState,
+    st: &MemoryState,
     generation: u64,
     work: impl FnOnce(&Path, &mut Book) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
@@ -426,7 +426,7 @@ async fn locked_unchecked<T: Send + 'static>(
 
 /// Apaga nesta máquina as pastas, o registro, os vínculos e as aprovações dos projetos esquecidos que
 /// ainda deixaram algo aqui; devolve quantos falharam. Os lotes de um depósito saem depois, fora da trava.
-pub(super) async fn forget(st: &Arc<AppState>, generation: u64) -> Result<usize, Error> {
+pub(super) async fn forget(st: &Arc<MemoryState>, generation: u64) -> Result<usize, Error> {
     let dir = st.hangar_dir.clone();
     let (failed, retired) = tokio::task::spawn_blocking(move || {
         settings::with_enabled(&dir, generation, |root| {
@@ -490,7 +490,7 @@ fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Resul
 }
 
 /// Os canais em uso de cada escopo. Sem ler o livro devolve `None`: quem lista recusas não esconde nenhuma.
-pub(super) fn open_channels(st: &AppState, root: &Path, generation: u64) -> Option<HashMap<String, Vec<String>>> {
+pub(super) fn open_channels(st: &MemoryState, root: &Path, generation: u64) -> Option<HashMap<String, Vec<String>>> {
     let book = Book::read(root, generation).ok()?;
     let (machine, peers) = fleet(st);
     let mut open: HashMap<String, Vec<String>> = HashMap::new();
@@ -503,7 +503,7 @@ pub(super) fn open_channels(st: &AppState, root: &Path, generation: u64) -> Opti
 }
 
 /// Esta máquina e as outras máquinas ativas da frota.
-pub(in crate::memory) fn fleet(st: &AppState) -> (String, Vec<String>) {
+pub(in crate::memory) fn fleet(st: &MemoryState) -> (String, Vec<String>) {
     let machine = st.current_server_id();
     let mut peers = st.peers.enabled_ids();
     peers.retain(|id| id != &machine);
@@ -511,7 +511,7 @@ pub(in crate::memory) fn fleet(st: &AppState) -> (String, Vec<String>) {
 }
 
 pub(super) fn manage(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     root: &Path,
     generation: u64,
     store: &Store,

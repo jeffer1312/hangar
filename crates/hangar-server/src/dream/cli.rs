@@ -15,7 +15,7 @@ static NO_CREDIT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"
 pub struct ClaudeModel {
     pub hangar_dir: std::path::PathBuf,
     pub generation: u64,
-    pub accounts: crate::accounts::AccountService,
+    pub host: std::sync::Arc<dyn crate::host::Host>,
     pub api_key: String,
 }
 
@@ -46,7 +46,7 @@ pub enum Failure {
 }
 
 impl ClaudeModel {
-    async fn run(&self, call: &Call<'_>) -> Result<crate::claude_p::Output, Failure> {
+    async fn run(&self, call: &Call<'_>) -> Result<hangar_claude_p::Output, Failure> {
         if super::progress::stopping() || !hangar_memory::settings::read(&self.hangar_dir)
             .is_ok_and(|s| s.generation == self.generation) {
             return Err(Failure::Stopped);
@@ -71,7 +71,7 @@ impl ClaudeModel {
             env_prefixes: &["ANTHROPIC_", "CLAUDE_"],
             on_line: call.on_line,
         };
-        run(&self.accounts, spec, async move {
+        run(self.host.claude_command(), spec, async move {
             let _ = stop.wait_for(|stop| *stop).await;
         })
         .await
@@ -137,14 +137,14 @@ pub struct Spec<'a> {
     pub on_line: &'a (dyn Fn(&str) + Sync),
 }
 
-/// Roda o `claude -p`; `stop` pronto mata a árvore e devolve `Stopped`. O stdout devolvido fica sem as
+/// Roda o `claude` de `command` com `-p`; `stop` pronto mata a árvore e devolve `Stopped`. O stdout devolvido fica sem as
 /// mensagens da conversa (ver [`conversation`]).
 pub async fn run(
-    accounts: &crate::accounts::AccountService,
+    command: Option<tokio::process::Command>,
     spec: Spec<'_>,
     stop: impl std::future::Future<Output = ()>,
-) -> Result<crate::claude_p::Output, Failure> {
-    let Some(mut command) = accounts.claude_command() else { return Err(Failure::Start("claude CLI não encontrado".into())) };
+) -> Result<hangar_claude_p::Output, Failure> {
+    let Some(mut command) = command else { return Err(Failure::Start("claude CLI não encontrado".into())) };
     // `stream-json` (que exige `--verbose`) solta cada passo na hora; a última linha é a mesma do `json`.
     command
         .args(["-p", "--model", spec.model, "--output-format", "stream-json", "--verbose"]);
@@ -174,7 +174,7 @@ pub async fn run(
     }
     command.current_dir(spec.workdir);
     // Nada da autoridade do servidor nem de outra conta: só o que esta chamada escolheu.
-    for key in crate::terminal_process::PRIVATE_ENV_KEYS {
+    for key in hangar_core::terminal_process::PRIVATE_ENV_KEYS {
         command.env_remove(key);
     }
     for (key, _) in std::env::vars_os() {
@@ -216,7 +216,7 @@ pub async fn stream(
     keep: &(dyn Fn(&str) -> bool + Sync),
     stop: impl std::future::Future<Output = ()>,
     what: &str,
-) -> Result<crate::claude_p::Output, Failure> {
+) -> Result<hangar_claude_p::Output, Failure> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
     command
         .stdin(std::process::Stdio::piped())
@@ -224,16 +224,16 @@ pub async fn stream(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let failed = |e: std::io::Error| Failure::Start(format!("{what} falhou ao iniciar: {}", e.kind()));
-    let mut tree = crate::terminal_process::CommandTree::configure(&mut command).map_err(failed)?;
+    let mut tree = hangar_core::terminal_process::CommandTree::configure(&mut command).map_err(failed)?;
     let mut child = command.spawn().map_err(failed)?;
     if let Err(e) = tree.attach(&child) {
-        crate::terminal_process::finish(&mut tree).await;
+        hangar_core::terminal_process::finish(&mut tree).await;
         let _ = child.wait().await;
         return Err(failed(e));
     }
     let (mut stdin, mut out, mut err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
     // Rodada cancelada no meio não mata o Claude no meio da renovação do token.
-    let mut process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
+    let mut process = hangar_claude_p::refresh_guard::SettlingChild::new(tree, child);
     let work = tokio::time::timeout(timeout, async {
         let write = async {
             let r = stdin.write_all(stdin_text.as_bytes()).await;
@@ -271,7 +271,7 @@ pub async fn stream(
         return Err(Failure::Stopped);
     };
     match done {
-        Ok((Ok(status), o, e)) => Ok(crate::claude_p::Output {
+        Ok((Ok(status), o, e)) => Ok(hangar_claude_p::Output {
             code: status.code().map_or(-1, i64::from),
             stdout: String::from_utf8_lossy(&o).into_owned(),
             stderr: String::from_utf8_lossy(&e).into_owned(),
@@ -289,8 +289,8 @@ fn conversation(line: &str) -> bool {
 
 /// Lê o JSON final do `claude -p --output-format json`. As linhas da conversa não contam, nem quando
 /// quem chama devolveu o stdout inteiro.
-pub fn classify(out: &crate::claude_p::Output) -> Result<Reply, ModelError> {
-    let kept = crate::claude_p::Output {
+pub fn classify(out: &hangar_claude_p::Output) -> Result<Reply, ModelError> {
+    let kept = hangar_claude_p::Output {
         code: out.code,
         stdout: out.stdout.lines().filter(|l| !conversation(l)).collect::<Vec<_>>().join("\n"),
         stderr: out.stderr.clone(),
@@ -307,7 +307,7 @@ pub fn classify(out: &crate::claude_p::Output) -> Result<Reply, ModelError> {
         Some(r) if r["is_error"] == false && out.code == 0 => Ok(Reply { cost_usd: cost, text }),
         Some(r) if r["subtype"] == "error_max_budget_usd" => Err(ModelError::Budget { cost_usd: cost }),
         _ if NO_CREDIT.is_match(&all) => Err(ModelError::NoCredit),
-        _ if crate::claude_p::limited(out) => Err(ModelError::Limited),
+        _ if hangar_claude_p::limited(out) => Err(ModelError::Limited),
         _ if hangar_claude_engine::refuses_login(&all) => Err(ModelError::NotLoggedIn),
         // Sem a linha de resultado não há custo nem motivo confiável; só o código sai daqui.
         None => Err(ModelError::Other("dream_unparsed_output".into())),
@@ -324,7 +324,7 @@ fn errors_text(errors: &Value) -> String {
     }
 }
 
-pub(crate) fn last_line(text: &str) -> String {
+pub fn last_line(text: &str) -> String {
     let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("sem saída");
     line.chars().take(300).collect()
 }
@@ -345,8 +345,8 @@ mod tests {
         assert_eq!(turn["message"]["content"], serde_json::json!([image, {"type": "text", "text": "pedido"}]));
     }
 
-    fn out(code: i64, stdout: &str) -> crate::claude_p::Output {
-        crate::claude_p::Output { code, stdout: stdout.into(), stderr: String::new() }
+    fn out(code: i64, stdout: &str) -> hangar_claude_p::Output {
+        hangar_claude_p::Output { code, stdout: stdout.into(), stderr: String::new() }
     }
 
     #[test]

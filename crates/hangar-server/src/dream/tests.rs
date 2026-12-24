@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -6,30 +5,16 @@ use axum::extract::Request;
 use hangar_dream::config::Config as DreamConfig;
 use serde_json::{json, Value};
 
-use crate::accounts::{environment::AccountEnvironment, AccountService};
-use crate::auth::TrustedHosts;
-use crate::config::Config;
-use crate::routes::AppState;
+use crate::host::MemoryState;
+use crate::host::testing::{self, TestHost};
 
 pub(super) static TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub(super) fn state(home: &std::path::Path) -> Arc<AppState> {
-    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let mut state = AppState::new(Config {
-        listen: address,
-        internal_secret: "fixture-internal".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
-    state.accounts = AccountService::new(AccountEnvironment::from_map(
-        [("HOME".into(), home.to_string_lossy().into_owned()), ("USERPROFILE".into(), home.to_string_lossy().into_owned())].into(),
-    ));
-    state.hangar_dir = home.join(".hangar");
-    Arc::new(state)
+pub(super) fn state(home: &std::path::Path) -> Arc<MemoryState> {
+    Arc::new(testing::state(home, "fixture-owner", TestHost::new(home)))
 }
 
-pub(super) async fn call(st: &Arc<AppState>, method: &str, uri: &str, body: Value) -> (u16, Value) {
+pub(super) async fn call(st: &Arc<MemoryState>, method: &str, uri: &str, body: Value) -> (u16, Value) {
     let req = Request::builder()
         .method(method)
         .uri(uri)
@@ -43,7 +28,7 @@ pub(super) async fn call(st: &Arc<AppState>, method: &str, uri: &str, body: Valu
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
-fn dreamer_is(st: &AppState, machine: &str) {
+fn dreamer_is(st: &MemoryState, machine: &str) {
     DreamConfig { machine: machine.into(), ..DreamConfig::default() }.save(&super::Paths::of(st).config()).unwrap();
 }
 

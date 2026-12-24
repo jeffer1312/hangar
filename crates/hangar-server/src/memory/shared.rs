@@ -17,7 +17,7 @@ use hangar_memory::{Error, settings};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{AppState, Change, FallbackChange, failure, replication, summary};
+use super::{MemoryState, Change, FallbackChange, failure, replication, summary};
 
 pub(super) const PATH: &str = "/api/memory/settings/peer";
 const FILE: &str = "settings-sync.json";
@@ -189,7 +189,7 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Res
 }
 
 /// Entrega a escolha mais recente às máquinas da frota que ainda não a confirmaram.
-pub(super) async fn push(st: &AppState) -> Result<(), Error> {
+pub(super) async fn push(st: &MemoryState) -> Result<(), Error> {
     let (_, peers) = replication::fleet(st);
     // A versão e o conteúdo se leem juntos: uma escolha gravada no meio não sai com o carimbo
     // da anterior. A trava fica de fora da rede.
@@ -268,7 +268,7 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) async fn receive_route(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(super) async fn receive_route(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     let shared = match replication::parse::<Shared>(req).await {
         Ok(value) => value,
         Err(response) => return response,
@@ -281,7 +281,7 @@ pub(super) async fn receive_route(State(st): State<Arc<AppState>>, req: Request)
 
 /// Aplica a escolha de outra máquina quando ela é mais nova que a desta. Modo de resumo ou
 /// reserva que depende de algo que esta máquina não tem (API, conta, CLI) fica como está aqui.
-pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, Error> {
+pub(super) async fn receive(st: &Arc<MemoryState>, shared: Shared) -> Result<bool, Error> {
     let _choices = st.memory_sync.choices.lock().await;
     let local = read(&st.hangar_dir)?;
     let version = (shared.stamp, shared.origin.as_str());

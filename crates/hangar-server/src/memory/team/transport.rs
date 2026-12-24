@@ -14,8 +14,8 @@ use serde_json::Value;
 use tokio::time::{Instant, timeout};
 use zeroize::Zeroizing;
 
-use crate::groups::peers::PeerError;
-use crate::routes::AppState;
+use hangar_peer_store::client::PeerError;
+use crate::host::MemoryState;
 
 pub(super) use directory::{Directory, directory, open, orgs};
 
@@ -29,7 +29,7 @@ pub(super) const DIRECTORY_WAIT: Duration = Duration::from_secs(5);
 const MAX_PENDING: usize = 64;
 
 #[derive(Default)]
-pub(crate) struct Service {
+pub struct Service {
     pending: Mutex<HashMap<String, Intent>>,
     #[cfg(test)]
     simulation: Mutex<Option<Simulation>>,
@@ -292,7 +292,7 @@ impl Service {
             #[cfg(not(test))]
             {
                 let client = http_client(path, wait)?;
-                crate::groups::peers::request(
+                hangar_peer_store::client::request(
                     client,
                     address,
                     &format!("{address}{path}"),
@@ -334,7 +334,7 @@ fn http_client(path: &str, wait: Duration) -> Result<&'static reqwest::Client, E
     } else {
         &PROOF_CLIENT
     };
-    slot.get_or_init(|| build_http(crate::http_client().https_only(true), wait).ok())
+    slot.get_or_init(|| build_http(hangar_core::net::http_client().https_only(true), wait).ok())
         .as_ref()
         .ok_or(Error::Unavailable)
 }
@@ -353,7 +353,7 @@ fn peer_error(error: PeerError) -> Error {
     }
 }
 
-fn generation(st: &AppState) -> Result<u64, Error> {
+fn generation(st: &MemoryState) -> Result<u64, Error> {
     let state = settings::read(&st.hangar_dir)?;
     state
         .enabled
@@ -362,7 +362,7 @@ fn generation(st: &AppState) -> Result<u64, Error> {
 }
 
 pub(super) async fn call(
-    st: &AppState,
+    st: &MemoryState,
     origin: &Directory,
     destination: &str,
     project: &str,
@@ -406,7 +406,7 @@ pub(super) async fn call(
 }
 
 pub(super) async fn verify(
-    st: &AppState,
+    st: &MemoryState,
     authority: &Directory,
     exchange: &Exchange,
 ) -> Result<(), Error> {
@@ -427,7 +427,7 @@ pub(super) async fn verify(
     Ok(())
 }
 
-pub(super) async fn proof(st: &AppState, input: Value) -> Result<Value, Error> {
+pub(super) async fn proof(st: &MemoryState, input: Value) -> Result<Value, Error> {
     bounded(&input, PROOF_LIMIT)?;
     let challenge: Challenge = serde_json::from_value(input).map_err(|_| Error::Invalid)?;
     let answer = st

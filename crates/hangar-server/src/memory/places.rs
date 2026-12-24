@@ -15,8 +15,8 @@ use hangar_memory::{Error, project, replica, settings, usage};
 use serde_json::{Value, json};
 
 use super::{denied, embedding, failure, replication, team};
-use crate::mcp::identity;
-use crate::routes::AppState;
+use hangar_core::agent_headers;
+use crate::host::MemoryState;
 
 pub(super) const PATH: &str = "/api/memory/places";
 
@@ -36,9 +36,9 @@ pub(super) struct Census {
 // Contar exige ler todas as notas; o [Store::notes_stamp] diz quando a contagem guardada envelheceu.
 static CENSUS: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Census)>>> = LazyLock::new(Mutex::default);
 
-pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(super) async fn route(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    if identity::presented(&parts.headers) {
+    if agent_headers::presented(&parts.headers) {
         return denied();
     }
     let owner_device = replication::owner_device(&st, &parts);
@@ -57,7 +57,7 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Resp
 }
 
 /// A resposta sem o nome das empresas, que pede o Connect; os vínculos de equipe vão à parte.
-fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)>), Error> {
+fn places(st: &MemoryState, available: bool) -> Result<(Value, Vec<(String, String)>), Error> {
     let hangar_dir = st.hangar_dir.as_path();
     let cfg = settings::read(hangar_dir)?;
     if !cfg.enabled {
@@ -168,7 +168,7 @@ fn attach_left_out(entry: &mut Value, store: &Store, census: &Census, open: Opti
 }
 
 /// A contagem de um lugar falhou e a resposta seguiu sem ela.
-pub(super) fn report_unreadable(st: &AppState) {
+pub(super) fn report_unreadable(st: &MemoryState) {
     st.diag.report(
         "rust.memory_census_unavailable",
         "",
@@ -179,7 +179,7 @@ pub(super) fn report_unreadable(st: &AppState) {
 
 /// A busca por significado de todos os projetos numa frase só, com quem está falhando.
 fn semantic_summary(
-    st: &AppState,
+    st: &MemoryState,
     cfg: &settings::Settings,
     stores: &[(Store, Stamp)],
     listed: &[(Option<DateTime<Utc>>, Value)],

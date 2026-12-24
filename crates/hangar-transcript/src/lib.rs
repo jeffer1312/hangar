@@ -17,6 +17,7 @@ pub mod effort;
 pub mod turn_facts;
 pub mod work_summary;
 mod peer;
+mod session_key;
 pub mod terminal_input;
 pub mod interactions;
 pub use hangar_core::pycompat::py;
@@ -36,6 +37,7 @@ pub use claude::{hook_failure_reason, is_cli_note, is_command_meta, strip_meta_b
 pub use code_mode::ReplLinks;
 pub use history::{agy_seed_start, turn_seed_start};
 pub use codex::is_context_wrapper;
+pub use session_key::session_key;
 
 /// O histórico transferido já validou ramo e fronteira; não passa pelo filtro temporal do stream.
 pub fn parse_claude_object(object: &serde_json::Map<String, Value>) -> Vec<ChatEvent> {

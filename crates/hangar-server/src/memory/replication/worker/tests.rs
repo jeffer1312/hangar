@@ -2,7 +2,7 @@ use std::fs;
 
 use axum::{
     body::{Body, to_bytes},
-    extract::ConnectInfo,
+    extract::{ConnectInfo, State},
     http::{Request, StatusCode},
 };
 use hangar_memory::{
@@ -16,24 +16,37 @@ use super::*;
 use crate::memory::{
     self,
     replication::Book,
-    tests::{headless, state},
+    tests::{headless, state_with},
 };
+use crate::host::testing::TestHost;
+
+/// O portão do dono que o servidor põe na frente destas rotas.
+async fn owner_only(
+    State(st): State<Arc<MemoryState>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    match st.edge.owner_gate(peer, &req).await {
+        Ok(_) => next.run(req).await,
+        Err(refused) => refused,
+    }
+}
 
 struct Machine {
     home: tempfile::TempDir,
-    st: Arc<AppState>,
+    st: Arc<MemoryState>,
     scope: String,
     address: std::net::SocketAddr,
-    _listener: crate::AbortOnDrop,
+    _listener: hangar_core::net::AbortOnDrop,
 }
 
 impl Machine {
     async fn new(id: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         headless(home.path(), id);
-        let mut st = state(home.path());
-        st.set_server_id(id.into());
-        st.memory_sync.key = Some(Arc::new(Identity::generate().unwrap()));
+        let mut st = state_with(home.path(), TestHost { server_id: id.into(), ..TestHost::new(home.path()) });
+        Arc::get_mut(&mut st.memory_sync).unwrap().key = Some(Arc::new(Identity::generate().unwrap()));
         let mut peers = json!({});
         for remote in ["desktop", "notebook", "relay"] {
             if remote != id {
@@ -66,9 +79,9 @@ impl Machine {
         let st = Arc::new(st);
         let service = memory::router(st.clone()).layer(axum::middleware::from_fn_with_state(
             st.clone(),
-            crate::routes::owner_only,
+            owner_only,
         ));
-        let listener = crate::AbortOnDrop(tokio::spawn(async move {
+        let listener = hangar_core::net::AbortOnDrop(tokio::spawn(async move {
             axum::serve(
                 listener,
                 service.into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -698,7 +711,7 @@ async fn a_machine_that_answers_and_refuses_is_not_reported_as_offline() {
     let proxy = axum::Router::new().fallback(|| async { (StatusCode::SERVICE_UNAVAILABLE, "fora do ar") });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     a.set_route(&b, format!("http://{}", listener.local_addr().unwrap()));
-    let _proxy = crate::AbortOnDrop(tokio::spawn(async move {
+    let _proxy = hangar_core::net::AbortOnDrop(tokio::spawn(async move {
         axum::serve(listener, proxy).await.unwrap();
     }));
     assert_eq!(a.tick().await, Err("unreachable"));
@@ -1230,7 +1243,7 @@ async fn a_machine_updated_later_still_receives_the_effort() {
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     a.set_route(&b, format!("http://{}", listener.local_addr().unwrap()));
-    let _older = crate::AbortOnDrop(tokio::spawn(async move {
+    let _older = hangar_core::net::AbortOnDrop(tokio::spawn(async move {
         axum::serve(listener, older).await.unwrap();
     }));
     let there = || settings::read(&b.st.hangar_dir).unwrap();

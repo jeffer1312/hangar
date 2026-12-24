@@ -20,11 +20,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::summary::{self, CallError};
-use super::{denied, failure, scope, unread};
-use crate::mcp::identity;
-use crate::routes::AppState;
-use crate::telemetry_hooks::uptime;
-use crate::transcript::history;
+use super::{denied, failure, scope, transcript_info, unread};
+use hangar_core::agent_headers;
+use crate::host::MemoryState;
+use crate::host::uptime;
+use hangar_transcript::history;
 
 pub(super) const PATH: &str = "/api/memory/habits";
 const TICK: Duration = Duration::from_secs(30);
@@ -76,7 +76,7 @@ impl Pace {
     }
 }
 
-pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut seen: HashMap<String, Seen> = HashMap::new();
         let mut pace: HashMap<String, Pace> = HashMap::new();
@@ -130,10 +130,10 @@ impl Seen {
     }
 }
 
-async fn collect_all(st: &Arc<AppState>, memory: &settings::Settings, choice: &Choice, seen: &mut HashMap<String, Seen>) {
-    let Ok(rows) = st.list.discover(None).await else { return };
-    let search = st.search.clone();
-    let Ok(internal) = tokio::task::spawn_blocking(move || search.internal_paths()).await else { return };
+async fn collect_all(st: &Arc<MemoryState>, memory: &settings::Settings, choice: &Choice, seen: &mut HashMap<String, Seen>) {
+    let Some(rows) = st.host.sessions().await else { return };
+    let host = st.host.clone();
+    let Ok(internal) = tokio::task::spawn_blocking(move || host.internal_paths()).await else { return };
     // Lido uma vez, sem repetir: a conversa saiu da lista ou trocou de arquivo.
     let mut ended = Vec::new();
     seen.retain(|life, state| {
@@ -178,7 +178,7 @@ async fn collect_all(st: &Arc<AppState>, memory: &settings::Settings, choice: &C
 }
 
 /// A conversa é do dono, de um projeto conhecido, e o arquivo é mesmo o dela.
-async fn authorize(st: &AppState, row: &SessionRow, memory: &settings::Settings) -> Result<Source, Error> {
+async fn authorize(st: &MemoryState, row: &SessionRow, memory: &settings::Settings) -> Result<Source, Error> {
     if unread(row) {
         return Err(Error::UnknownProject);
     }
@@ -189,35 +189,34 @@ async fn authorize(st: &AppState, row: &SessionRow, memory: &settings::Settings)
 }
 
 /// O que vale para todas as conversas da mesma volta.
-struct Reader { generation: u64, enabled_at: i64, since: f64, prompts: Arc<Vec<String>> }
+struct Reader { generation: u64, enabled_at: i64, since: f64, prompts: Arc<Vec<String>>, prefixes: Vec<String> }
 
 impl Reader {
-    fn new(st: &AppState, memory: &settings::Settings, choice: &Choice) -> Self {
-        let prompts = st.scheduled_tasks.published().map(|tasks| tasks.iter().map(|t| t.input.prompt.trim().to_owned()).collect());
+    fn new(st: &MemoryState, memory: &settings::Settings, choice: &Choice) -> Self {
+        let prompts = st.host.scheduled_prompts().map(|tasks| tasks.iter().map(|prompt| prompt.trim().to_owned()).collect());
         Self {
             generation: memory.generation, enabled_at: choice.since,
             // Religar a Memória também recomeça: o que foi dito com ela desligada não é lido.
             since: (choice.since as f64).max(memory.capture_since as f64),
             prompts: Arc::new(prompts.unwrap_or_default()),
+            prefixes: st.host.internal_prefixes(),
         }
     }
 
     /// Põe na fila do projeto o que a conversa tem de novo.
-    async fn read(&self, st: &AppState, source: Source) -> Result<(), Error> {
+    async fn read(&self, st: &MemoryState, source: Source) -> Result<(), Error> {
         let Source { row, key, project } = source;
-        let claude = st.list.env().dirs.as_ref().ok_or(Error::UnknownProject)?.claude.clone();
-        let (dir, enabled_at, since, generation, prompts) = (st.hangar_dir.clone(), self.enabled_at, self.since, self.generation, self.prompts.clone());
+        if st.list_home.is_none() { return Err(Error::UnknownProject); }
+        let (dir, enabled_at, since, generation) = (st.hangar_dir.clone(), self.enabled_at, self.since, self.generation);
+        let (prompts, prefixes) = (self.prompts.clone(), self.prefixes.clone());
         blocking(move || {
             let root = dir.join("memory");
             let resumed = settings::resume_since(&root, &project);
             if resumed == u64::MAX || hangar_memory::summary::excluded(&dir, &format!("k:{key}")) { return Err(Error::UnknownProject); }
             let from = since.max(resumed as f64);
             let known = files::cursor(&root, &key)?;
-            let mut info = crate::locate::info_of(&row, &claude);
-            info.provider.clone_from(&row.provider);
-            info.history = Value::Null;
-            let request = info.history_request(None).ok_or(Error::NotFound)?;
-            let mut reading = Reading::new(&known, from, request.jsonl.to_string_lossy().into_owned(), &key, prompts);
+            let request = transcript_info(&row).history_request(None).ok_or(Error::NotFound)?;
+            let mut reading = Reading::new(&known, from, request.jsonl.to_string_lossy().into_owned(), &key, prompts, prefixes);
             // Arquivo trocado ou regravado menor: relê do começo, e a hora do que já foi lido separa o novo.
             let size = std::fs::metadata(&request.jsonl)?.len();
             let start = if known.path == reading.cursor.path && known.offset <= size { known.offset } else { 0 };
@@ -251,13 +250,13 @@ struct Reading {
 }
 
 impl Reading {
-    fn new(known: &Cursor, from: f64, path: String, key: &str, prompts: Arc<Vec<String>>) -> Self {
+    fn new(known: &Cursor, from: f64, path: String, key: &str, prompts: Arc<Vec<String>>, prefixes: Vec<String>) -> Self {
         Self {
             digest: Digest::new(hangar_core::ids::sha256_hex(key.as_bytes())[..12].to_owned()),
             cursor: Cursor { path, ..known.clone() },
             known: (known.ts, known.ids.clone()),
             from,
-            prefixes: crate::search::internal_prefixes(),
+            prefixes,
             prompts,
             internal: false,
             recent: VecDeque::new(),
@@ -291,7 +290,7 @@ impl Reading {
     }
 }
 
-async fn analyze_due(st: &Arc<AppState>, memory: &settings::Settings, choice: &Choice, pace: &mut HashMap<String, Pace>) {
+async fn analyze_due(st: &Arc<MemoryState>, memory: &settings::Settings, choice: &Choice, pace: &mut HashMap<String, Pace>) {
     let resting: BTreeSet<String> = pace.iter().filter(|(_, p)| uptime() < p.until).map(|(id, _)| id.clone()).collect();
     let (dir, wanted) = (st.hangar_dir.clone(), choice.clone());
     let due = blocking(move || {
@@ -318,7 +317,7 @@ async fn analyze_due(st: &Arc<AppState>, memory: &settings::Settings, choice: &C
         }
     };
     for (project, lines) in due {
-        let Some(_slot) = summary::background_slot() else { return };
+        let Some(_slot) = st.host.background_slot() else { return };
         let state = pace.entry(project.clone()).or_default();
         match analyze(st, memory, choice, &project, lines, state).await {
             Ok(true) => { pace.remove(&project); }
@@ -335,7 +334,7 @@ fn capped(choice: &Choice, spent: f64) -> bool {
 }
 
 /// `false`: o modelo respondeu fora do formato e o lote fica para mais uma tentativa.
-async fn analyze(st: &Arc<AppState>, memory: &settings::Settings, choice: &Choice, project: &str, lines: Vec<habits::digest::Line>, pace: &Pace) -> Result<bool, Error> {
+async fn analyze(st: &Arc<MemoryState>, memory: &settings::Settings, choice: &Choice, project: &str, lines: Vec<habits::digest::Line>, pace: &Pace) -> Result<bool, Error> {
     let (dir, id) = (st.hangar_dir.clone(), project.to_owned());
     let (input, lines) = blocking(move || {
         let root = dir.join("memory");
@@ -408,13 +407,13 @@ enum Action {
     SkillSave { name: String, content: String, place: String, ids: Vec<String> },
 }
 
-pub(super) async fn view_route(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    if identity::presented(req.headers()) { return denied(); }
+pub(super) async fn view_route(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
+    if agent_headers::presented(req.headers()) { return denied(); }
     answer(view(&st).await)
 }
 
-pub(super) async fn action_route(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    if identity::presented(req.headers()) { return denied(); }
+pub(super) async fn action_route(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
+    if agent_headers::presented(req.headers()) { return denied(); }
     let Ok(raw) = to_bytes(req.into_body(), 64 * 1024).await else { return failure(Error::Invalid) };
     let Ok(action) = serde_json::from_slice::<Action>(&raw) else { return failure(Error::Invalid) };
     answer(act(&st, action).await)
@@ -424,7 +423,7 @@ fn answer(result: Result<Value, Error>) -> Response {
     match result { Ok(value) => json_response(StatusCode::OK, value), Err(error) => failure(error) }
 }
 
-async fn act(st: &Arc<AppState>, action: Action) -> Result<Value, Error> {
+async fn act(st: &Arc<MemoryState>, action: Action) -> Result<Value, Error> {
     let dir = st.hangar_dir.clone();
     let memory = blocking(move || settings::read(&dir)).await?;
     if !memory.enabled { return Err(Error::Disabled); }
@@ -436,7 +435,7 @@ async fn act(st: &Arc<AppState>, action: Action) -> Result<Value, Error> {
         // Ligar sem quem responda deixaria a pessoa esperando hábitos que nunca viriam.
         if !serves(&apis, &memory, &wanted) { return Err(Error::Conflict); }
     }
-    let skills = st.accounts.env.home.join(".claude").join("skills");
+    let skills = st.env.home.join(".claude").join("skills");
     let dir = st.hangar_dir.clone();
     let extra = blocking(move || settings::with_enabled(&dir, memory.generation, |root| files::locked(root, || change(root, &skills, action)))).await?;
     match extra { Some(extra) => Ok(extra), None => view(st).await }
@@ -522,7 +521,7 @@ fn serves(apis: &summary::AvailableApis, memory: &settings::Settings, engine: &E
     }
 }
 
-async fn view(st: &Arc<AppState>) -> Result<Value, Error> {
+async fn view(st: &Arc<MemoryState>) -> Result<Value, Error> {
     let apis = summary::available_apis(st).await;
     let dir = st.hangar_dir.clone();
     blocking(move || {

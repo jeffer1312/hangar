@@ -13,7 +13,7 @@ use hangar_memory::{
 use hangar_memory::seal::Card;
 
 use super::{
-    AppState, Attempt, COUNTED_EXCHANGE, DEPOSIT, LINK, Link, Pending,
+    MemoryState, Attempt, COUNTED_EXCHANGE, DEPOSIT, LINK, Link, Pending,
     depot::{self, Operation, Reply, RequestBox},
     approved, locked,
     protocol::{self, ticket},
@@ -55,7 +55,7 @@ impl UnavailableGate {
     }
 }
 
-pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let born = Instant::now();
         let mut unavailable = UnavailableGate::default();
@@ -158,13 +158,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                         };
                         failed_codes.insert((link.local.peer().to_owned(), code));
                         if unavailable.should_report(link.local.peer(), code, born.elapsed()) {
-                            crate::problem_gate::report_hidden(
-                                &st.diag,
-                                "",
-                                code,
-                                Some(reason),
-                                None,
-                            );
+                            st.host.report_hidden(code, reason);
                         }
                         None
                     }
@@ -184,7 +178,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     })
 }
 
-async fn record_problem(st: &AppState, generation: u64, link: &Link, problem: Option<&'static str>) {
+async fn record_problem(st: &MemoryState, generation: u64, link: &Link, problem: Option<&'static str>) {
     // Regravar o mesmo estado relia o livro inteiro uma vez por vínculo a cada volta.
     if link.problem.as_deref() == problem {
         return;
@@ -205,7 +199,7 @@ async fn record_problem(st: &AppState, generation: u64, link: &Link, problem: Op
 
 /// Liga cada escopo local (projetos e camadas) a cada máquina ativa da frota que ainda não o
 /// tem aprovado. Máquina fora do ar fica para a próxima volta sem travar as outras.
-pub(super) async fn link_fleet(st: &Arc<AppState>, generation: u64) -> Result<(), Error> {
+pub(super) async fn link_fleet(st: &Arc<MemoryState>, generation: u64) -> Result<(), Error> {
     let (machine, peers) = super::fleet(st);
     if machine.is_empty() || peers.is_empty() {
         return Ok(());
@@ -262,7 +256,7 @@ pub(super) async fn link_fleet(st: &Arc<AppState>, generation: u64) -> Result<()
 
 /// Oferece um escopo a uma máquina e aprova a resposta dela; `false` quando ela está fora do ar.
 async fn link_scope(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     generation: u64,
     key: &Arc<Identity>,
     machine: &str,
@@ -325,7 +319,7 @@ fn offer_label(label: &str) -> String {
 
 /// Se há mais a trocar logo e o problema que ficou apesar do que foi entregue.
 async fn run(
-    st: &AppState,
+    st: &MemoryState,
     generation: u64,
     key: &Identity,
     link: &Link,
@@ -398,7 +392,7 @@ async fn run(
 }
 
 async fn confirm(
-    st: &AppState,
+    st: &MemoryState,
     generation: u64,
     link: &Link,
     cursor: Cursor,
@@ -422,7 +416,7 @@ async fn confirm(
 }
 
 async fn mailbox(
-    st: &AppState,
+    st: &MemoryState,
     generation: u64,
     link: &Link,
     key: &Identity,
@@ -446,7 +440,7 @@ fn address(key: &Identity, link: &Link, outgoing: bool) -> Result<String, Error>
 }
 
 // A autorização local já foi retirada. Um depósito fora do ar expurga o restante pelo prazo.
-pub(super) fn purge(st: Arc<AppState>, old: Link) {
+pub(super) fn purge(st: Arc<MemoryState>, old: Link) {
     tokio::spawn(async move {
         let Some(relay) = old.relay.as_ref() else {
             return;
@@ -480,7 +474,7 @@ pub(super) fn purge(st: Arc<AppState>, old: Link) {
 }
 
 /// `relay` quando o depósito falhou e `apply` quando o lote chegou e não pôde ser aplicado.
-async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, &'static str> {
+async fn pull(st: &MemoryState, generation: u64, link: &Link, key: &Identity) -> Result<bool, &'static str> {
     let reply = mailbox(st, generation, link, key, false, Operation::Next).await.map_err(|_| "relay")?;
     let Some(data) = reply.envelope else {
         return Ok(false);
@@ -519,7 +513,7 @@ async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
 
 // Um contato direto pode confirmar páginas enquanto o depósito está indisponível.
 // Só esqueça os tickets depois que o intermediário aceitar a remoção.
-async fn flush(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<(), Error> {
+async fn flush(st: &MemoryState, generation: u64, link: &Link, key: &Identity) -> Result<(), Error> {
     let ids = link
         .access(st, generation, |_, live| Ok(live.cleanup.clone()))
         .await?;
@@ -546,7 +540,7 @@ async fn flush(st: &AppState, generation: u64, link: &Link, key: &Identity) -> R
     .await
 }
 
-async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, Error> {
+async fn push(st: &MemoryState, generation: u64, link: &Link, key: &Identity) -> Result<bool, Error> {
     flush(st, generation, link, key).await?;
     if let Some(first) = link.pending.first().filter(|item| item.attempt.is_none()) {
         let reply = mailbox(
@@ -640,7 +634,7 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
 }
 
 async fn send_pending(
-    st: &AppState,
+    st: &MemoryState,
     generation: u64,
     link: &Link,
     key: &Identity,

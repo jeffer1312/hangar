@@ -1,9 +1,9 @@
-use super::super::tests::{headless, post, state};
+use super::super::tests::{headless, post, state, state_with};
 use super::*;
+use crate::host::testing::{TestHost, TestVault};
 use axum::http::StatusCode;
 use hangar_memory::semantic::DIMENSIONS;
 use hangar_memory::{access, store::Draft};
-use zeroize::Zeroizing;
 
 fn sample(inputs: &[&str]) -> Result<Vec<Vec<f32>>, Failure> {
     assert!(
@@ -21,62 +21,29 @@ fn sample(inputs: &[&str]) -> Result<Vec<Vec<f32>>, Failure> {
         .collect())
 }
 
-struct FakeKeyring;
-
-impl vault::KeyStore for FakeKeyring {
-    fn read(
-        &self,
-    ) -> futures_util::future::BoxFuture<'_, Result<Option<vault::Key>, vault::KeyError>> {
-        Box::pin(async { Ok(Some(Zeroizing::new([7; 32]))) })
-    }
-
-    fn write(
-        &self,
-        _: vault::Key,
-    ) -> futures_util::future::BoxFuture<'_, Result<(), vault::KeyError>> {
-        panic!("a leitura não configura o chaveiro")
-    }
+fn setup(home: &std::path::Path) -> MemoryState {
+    setup_with(home, TestVault::holding("sk-or-TEST-not-a-key"))
 }
 
-fn credential(st: &AppState, policy: vault::Policy) {
-    let entry = vault::Entry {
-        id: "test".into(),
-        name: CREDENTIAL.into(),
-        username: None,
-        password: Zeroizing::new("sk-or-TEST-not-a-key".into()),
-        url: None,
-        notes: None,
-        policy,
-        created_at: 1.0,
-        updated_at: 1.0,
-    };
-    vault::store::save(
-        &vault::store::path(&st.hangar_dir),
-        &[7; 32],
-        &vault::store::Doc {
-            entries: vec![entry],
-            revision: 1,
-        },
-    )
-    .unwrap();
-}
-
-fn setup(home: &std::path::Path) -> AppState {
+fn setup_with(home: &std::path::Path, vault: TestVault) -> MemoryState {
     headless(home, "alpha");
-    let mut st = state(home);
-    st.vault = Arc::new(vault::Vault::new(Arc::new(FakeKeyring)));
-    credential(&st, vault::Policy::Free);
-    st.embeddings.transport = Some(sample);
+    let mut st = state_with(home, TestHost { vault, ..TestHost::new(home) });
+    transport(&mut st, sample);
     st
 }
 
-fn create(st: &AppState, title: &str) -> String {
+/// Troca a rede por uma resposta pronta.
+fn transport(st: &mut MemoryState, answer: fn(&[&str]) -> Result<Vec<Vec<f32>>, Failure>) {
+    Arc::get_mut(&mut st.embeddings).unwrap().transport = Some(answer);
+}
+
+fn create(st: &MemoryState, title: &str) -> String {
     let dir = &st.hangar_dir;
     let config = settings::read(dir).unwrap();
     access::in_project(
         dir,
         config.generation,
-        &st.accounts.env.home.join("alpha"),
+        &st.env.home.join("alpha"),
         |store| {
             let note = store.save(Draft {
                 title: title.into(),
@@ -105,7 +72,7 @@ async fn choose(api: &axum::Router, change: Value) -> Value {
     super::super::tests::config_request(api, Some(change), StatusCode::OK).await
 }
 
-async fn switch(st: &Arc<AppState>, active: bool) -> (String, Value) {
+async fn switch(st: &Arc<MemoryState>, active: bool) -> (String, Value) {
     let api = super::super::router(st.clone());
     choose(&api, json!({"enabled":true,"semantic":active})).await;
     let status = preview(&api).await;
@@ -198,7 +165,7 @@ async fn memory_embedding_search_uses_only_the_complete_index_and_stops_on_pause
 async fn memory_embedding_preserves_fts_after_quota_and_revocation() {
     let dir = tempfile::tempdir().unwrap();
     let mut st = setup(dir.path());
-    st.embeddings.transport = Some(|_| Err(Failure::Quota));
+    transport(&mut st, |_| Err(Failure::Quota));
     let st = Arc::new(st);
     let wanted = create(&st, "fila");
     let (id, _) = switch(&st, true).await;
@@ -226,19 +193,19 @@ async fn memory_embedding_preserves_fts_after_quota_and_revocation() {
 #[tokio::test]
 async fn memory_embedding_never_uses_a_general_key_or_an_ask_entry() {
     let temp = tempfile::tempdir().unwrap();
-    let mut state = setup(temp.path());
+    let vault = TestVault::holding("sk-or-TEST-not-a-key");
+    let mut state = setup_with(temp.path(), vault.clone());
     assert!(available(&state).await);
     state
-        .accounts
         .env
         .base
         .insert("OPENROUTER_API_KEY".into(), "sk-or-TEST-other-key".into());
-    credential(&state, vault::Policy::Ask);
+    vault.put(None).await;
     assert!(!available(&state).await);
 }
 
 /// Faz de conta que a espera da marca já passou.
-fn expire(st: &AppState, grant: &SemanticGrant) {
+fn expire(st: &MemoryState, grant: &SemanticGrant) {
     let path = marker_path(st, grant);
     let marker = Marker {
         retry_at: 0,
@@ -279,7 +246,7 @@ fn memory_embedding_marker_waits_longer_after_each_failure_and_reads_the_old_one
 async fn memory_embedding_refused_batch_retries_by_itself_and_blames_no_note_in_an_outage() {
     let temp = tempfile::tempdir().unwrap();
     let mut state = setup(temp.path());
-    state.embeddings.transport = Some(|_| Err(Failure::Rejected(200)));
+    transport(&mut state, |_| Err(Failure::Rejected(200)));
     let state = Arc::new(state);
     create(&state, "validar retorno");
     let (id, _) = switch(&state, true).await;
@@ -335,7 +302,7 @@ async fn memory_embedding_recovers_a_project_suspended_by_the_previous_version()
 async fn memory_embedding_isolates_the_refused_note_and_indexes_the_rest() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = setup(temp.path());
-    app.embeddings.transport = Some(|inputs| {
+    transport(&mut app, |inputs| {
         if inputs.iter().any(|text| text.contains("intragável")) {
             Err(Failure::Rejected(400))
         } else {
@@ -393,7 +360,7 @@ async fn memory_embedding_refusals_of_bigger_batches_do_not_count_against_a_lone
     let temp = tempfile::tempdir().unwrap();
     let mut app = setup(temp.path());
     // Os lotes de 4, 2 e 1 são recusados numa pane curta; a sondagem já seria aceita.
-    app.embeddings.transport = Some(|inputs| {
+    transport(&mut app, |inputs| {
         let refused = REFUSALS
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
             .is_ok();
@@ -431,7 +398,7 @@ async fn memory_embedding_refusals_of_bigger_batches_do_not_count_against_a_lone
 async fn memory_embedding_refusals_restart_when_another_text_is_alone_in_the_batch() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = setup(temp.path());
-    app.embeddings.transport = Some(|inputs| {
+    transport(&mut app, |inputs| {
         if inputs == [PROBE] { sample(inputs) } else { Err(Failure::Rejected(400)) }
     });
     let st = Arc::new(app);
@@ -468,7 +435,7 @@ async fn memory_embedding_refusals_restart_when_another_text_is_alone_in_the_bat
 async fn memory_embedding_unavailable_provider_keeps_the_failure_count() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = setup(temp.path());
-    app.embeddings.transport = Some(|_| Err(Failure::Unavailable));
+    transport(&mut app, |_| Err(Failure::Unavailable));
     let st = Arc::new(app);
     create(&st, "Decisão");
     let (id, _) = switch(&st, true).await;
@@ -514,7 +481,8 @@ async fn memory_embedding_interrupted_send_waits_and_retries_without_another_aut
 #[tokio::test]
 async fn memory_embedding_locks_policy_at_admission_and_recovers_rotated_key() {
     let dir = tempfile::tempdir().unwrap();
-    let st = Arc::new(setup(dir.path()));
+    let vault = TestVault::holding("sk-or-TEST-not-a-key");
+    let st = Arc::new(setup_with(dir.path(), vault.clone()));
     create(&st, "origem");
     let (id, _) = switch(&st, true).await;
     let grant = permission(&st, &id).unwrap();
@@ -522,34 +490,16 @@ async fn memory_embedding_locks_policy_at_admission_and_recovers_rotated_key() {
     let lease = key(&st).await.unwrap();
     st.embeddings
         .remember(&grant, Failure::InvalidKey, version(&lease));
-    let mut patch = Box::pin(st.vault.update(
-        &st.hangar_dir,
-        "test",
-        vault::EntryChange {
-            policy: Some(vault::Policy::Ask),
-            ..Default::default()
-        },
-    ));
+    let mut patch = Box::pin(vault.put(None));
     assert!(patch.as_mut().now_or_never().is_none());
     drop(lease);
-    patch.await.unwrap();
+    patch.await;
     assert!(!available(&st).await);
     assert!(matches!(
         advance(&st, generation, &id, &grant).await,
         Err(Error::Disabled)
     ));
-    st.vault
-        .update(
-            &st.hangar_dir,
-            "test",
-            vault::EntryChange {
-                password: Some(Zeroizing::new("sk-or-TEST-replacement".into())),
-                policy: Some(vault::Policy::Free),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+    vault.put(Some("sk-or-TEST-replacement")).await;
     assert!(advance(&st, generation, &id, &grant).await.unwrap());
 }
 
@@ -557,7 +507,7 @@ async fn memory_embedding_locks_policy_at_admission_and_recovers_rotated_key() {
 async fn memory_embedding_discards_an_erased_batch_before_dispatch() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = setup(dir.path());
-    app.embeddings.transport = Some(|_| panic!("texto esquecido enviado"));
+    transport(&mut app, |_| panic!("texto esquecido enviado"));
     let st = Arc::new(app);
     let note = create(&st, "original");
     let (id, _) = switch(&st, true).await;
@@ -614,7 +564,7 @@ async fn memory_embedding_pause_allows_an_already_paid_result_without_resending(
 async fn memory_embedding_keeps_plain_ids_local_and_does_not_suspend_query_failures() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = setup(dir.path());
-    app.embeddings.transport = Some(|inputs| {
+    transport(&mut app, |inputs| {
         if inputs[0].starts_with("Instruct:") {
             assert!(!inputs[0].ends_with("Query: cache"));
             Err(Failure::Rejected(400))
@@ -660,7 +610,7 @@ async fn memory_first_prompt_only_uses_vectors_with_the_specific_permission() {
     for enabled in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let mut app = setup(dir.path());
-        app.embeddings.transport = Some(|inputs| {
+        transport(&mut app, |inputs| {
             if inputs[0].starts_with("Instruct:") {
                 QUERIES.fetch_add(1, Ordering::Relaxed);
             }
@@ -702,7 +652,7 @@ async fn semantic_search_uses_central_api_key_without_vault() {
     let dir = tempfile::tempdir().unwrap();
     headless(dir.path(), "alpha");
     let mut app = state(dir.path());
-    app.embeddings.transport = Some(sample);
+    transport(&mut app, sample);
     let st = Arc::new(app);
     // Sem Cofre configurado: começa indisponível.
     assert!(!available(&st).await);
@@ -736,7 +686,7 @@ async fn memory_embedding_cascade_skips_remote_on_confident_local_and_escalates_
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = setup(dir.path());
-    app.embeddings.transport = Some(|inputs| {
+    transport(&mut app, |inputs| {
         if inputs[0].starts_with("Instruct:") {
             REMOTE_QUERIES.fetch_add(1, Ordering::SeqCst);
         }

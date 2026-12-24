@@ -21,8 +21,8 @@ use super::places::{Census, census, report_unreadable};
 use super::{denied, failure};
 use crate::dream::peers::{self, DreamerView, MonthSpend};
 use crate::dream::round::RunSummary;
-use crate::mcp::identity;
-use crate::routes::AppState;
+use hangar_core::agent_headers;
+use crate::host::MemoryState;
 
 pub(super) const STATS: &str = "/api/memory/stats";
 pub(super) const ACTIVITY: &str = "/api/memory/activity";
@@ -48,14 +48,14 @@ fn number(parts: &Parts, key: &str) -> Option<usize> {
     query_param(parts.uri.query(), key)?.parse().ok()
 }
 
-pub(super) async fn stats(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(super) async fn stats(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     stats_within(st, req, tokio::time::sleep(DREAMER_WAIT)).await
 }
 
 /// `deadline` acaba a espera pela máquina que sonha; o teste a dispara por sinal.
-async fn stats_within(st: Arc<AppState>, req: Request, deadline: impl Future<Output = ()>) -> Response {
+async fn stats_within(st: Arc<MemoryState>, req: Request, deadline: impl Future<Output = ()>) -> Response {
     let (parts, _) = req.into_parts();
-    if identity::presented(&parts.headers) {
+    if agent_headers::presented(&parts.headers) {
         return denied();
     }
     let days = number(&parts, "days").unwrap_or(DEFAULT_DAYS).clamp(1, MAX_DAYS);
@@ -85,7 +85,7 @@ fn window_start(now: DateTime<Utc>, days: usize) -> i64 {
 }
 
 /// A máquina que sonha fora do ar ou lenta é estado esperado; erro lendo aqui vai ao diário.
-async fn from_dreamer(st: &AppState, since: i64, now: DateTime<Utc>, deadline: impl Future<Output = ()>) -> Option<DreamerView> {
+async fn from_dreamer(st: &MemoryState, since: i64, now: DateTime<Utc>, deadline: impl Future<Output = ()>) -> Option<DreamerView> {
     let result = tokio::select! {
         result = peers::dreamer_view(st, since, now) => result,
         () = deadline => Err("dream_peer_failed: prazo".into()),
@@ -100,9 +100,9 @@ async fn from_dreamer(st: &AppState, since: i64, now: DateTime<Utc>, deadline: i
         .ok()
 }
 
-pub(super) async fn activity(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(super) async fn activity(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
-    if identity::presented(&parts.headers) {
+    if agent_headers::presented(&parts.headers) {
         return denied();
     }
     let limit = number(&parts, "limit").unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);

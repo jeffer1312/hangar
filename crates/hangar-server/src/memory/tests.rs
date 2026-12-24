@@ -1,10 +1,8 @@
 //! Percorre a autorização HTTP, a descoberta da vida e o armazenamento local sem abrir porta.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -13,42 +11,12 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{OPENING_WAIT, wait_for};
-use crate::accounts::environment::AccountEnvironment;
-use crate::groups::peers::{PeerBook, PeerClient};
-use crate::list::bridge::{ListBridge, ListEnv, parse_dirs};
-use crate::list::facts::FactsClient;
-use crate::list::mux::Mux;
-use crate::list::procs::{ChildrenMap, ProcessView};
-use crate::login_guests;
-use crate::routes::AppState;
+use crate::host::MemoryState;
+use crate::host::testing::{self, TestHost};
 
 const NAME: &str = "tema";
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 pub(super) const SID: &str = "12345678-1234-4567-8123-123456789abc";
-
-struct NoProcesses;
-
-impl ProcessView for NoProcesses {
-    fn children(&self, _: Duration) -> std::io::Result<Arc<ChildrenMap>> {
-        Ok(Arc::default())
-    }
-
-    fn argv(&self, _: i64) -> Vec<String> {
-        Vec::new()
-    }
-    fn cwd(&self, _: i64) -> Option<PathBuf> {
-        None
-    }
-    fn env_var(&self, _: i64, _: &str) -> std::io::Result<Option<OsString>> {
-        Ok(None)
-    }
-    fn start_time(&self, _: i64) -> Option<f64> {
-        None
-    }
-    fn fds(&self, _: i64) -> Vec<PathBuf> {
-        Vec::new()
-    }
-}
 
 pub(super) fn headless(home: &Path, project: &str) {
     headless_in(home, project, SID);
@@ -71,67 +39,12 @@ fn app(home: &Path) -> Router {
     super::router(Arc::new(state(home)))
 }
 
-pub(super) fn state(home: &Path) -> AppState {
-    let mut st = AppState::new(crate::config::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "interno".into(),
-        auth_token: "dono".into(),
-        log_path: None,
-        trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-    });
-    let path = home.to_str().unwrap();
-    st.accounts.env = AccountEnvironment::from_pairs([("HOME", path), ("USERPROFILE", path)]);
-    st.hangar_dir = home.join(".hangar");
-    st.origins_home = home.to_path_buf();
-    st.groups = None;
-    st.share = None;
-    st.share_unavailable = false;
-    st.peers = Arc::new(PeerClient::new(PeerBook::new(Some(
-        home.join("peers.json"),
-    ))));
-    st.login_guests = Arc::new(login_guests::Service::new(login_guests::Settings {
-        guests: home.join("guests.json"),
-        vault: home.join("vault.json"),
-        runtime_config: home.join("runtime-config.json"),
-        sync_enabled: false,
-        bootstrap: String::new(),
-        secret: vec![1],
-        secure: false,
-        rate_max: 10.into(),
-        rate_window: 300.into(),
-    }));
-    let program = home.join(if cfg!(windows) { "mux.cmd" } else { "mux" });
-    fs::write(
-        &program,
-        if cfg!(windows) {
-            "@exit /b 0\r\n"
-        } else {
-            "#!/bin/sh\nexit 0\n"
-        },
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let dirs = parse_dirs(
-        &json!({
-            "home":home, "claude":home.join(".claude"), "codex_home":home.join(".codex"),
-            "pi_sessions":home.join(".pi/agent/sessions"), "omp_config":home.join(".omp"),
-            "omp_agent":home.join(".omp/agent"), "kimi_home":home.join(".kimi-code")
-        })
-        .to_string(),
-    );
-    st.list = Arc::new(ListBridge::new(
-        ListEnv {
-            mux: Mux::with_direct(&program, Duration::from_secs(5), home.join("psmux")),
-            capture_program: program.into_os_string(),
-            procs: Arc::new(NoProcesses),
-            dirs,
-        },
-        FactsClient::new(),
-    ));
+pub(super) fn state(home: &Path) -> MemoryState {
+    state_with(home, TestHost::new(home))
+}
+
+pub(super) fn state_with(home: &Path, host: TestHost) -> MemoryState {
+    let st = testing::state(home, "dono", host);
     hangar_memory::settings::set(&st.hangar_dir, true).unwrap();
     st
 }
@@ -1079,31 +992,6 @@ async fn memory_http_claude_global_sources_and_import_routes_by_project() {
     assert!(private.join("index.md").is_file());
 }
 
-/// Nenhuma sessão da bancada alcança a memória do Hangar; as outras sessões alcançam.
-#[test]
-fn every_bench_session_is_kept_out_of_the_memory() {
-    let home = tempfile::tempdir().unwrap();
-    let sidecars = home.path().join(".hangar/claude-headless");
-    fs::create_dir_all(&sidecars).unwrap();
-    let cases = [("semmem", Some("user_no_memory"), true), ("limpa", Some("clean"), true), ("dono", Some("user"), true), ("normal", None, false)];
-    for (i, (name, bench, without)) in cases.into_iter().enumerate() {
-        let mut meta = json!({"name": name, "key": format!("{i:032x}"), "cwd": "/w", "session_id": "44444444-4444-4444-8444-444444444444"});
-        if let Some(bench) = bench { meta["bench_env"] = json!(bench); }
-        fs::write(sidecars.join(format!("{name}.json")), meta.to_string()).unwrap();
-        assert_eq!(super::bench_session(home.path(), name).unwrap(), without, "{name}");
-    }
-    assert!(!super::bench_session(home.path(), "ausente").unwrap());
-    // Sidecar ou registro ilegível não abre a porta.
-    fs::write(sidecars.join("quebrado.json"), "{").unwrap();
-    assert!(matches!(super::bench_session(home.path(), "quebrado"), Err(super::Error::Unavailable)));
-    let key = "ab".repeat(16);
-    fs::write(sidecars.join("semregistro.json"), json!({"name": "semregistro", "key": key, "cwd": "/w", "session_id": "55555555-5555-4555-8555-555555555555"}).to_string()).unwrap();
-    let record = crate::session_open::record::path(home.path(), &key).unwrap();
-    fs::create_dir_all(record.parent().unwrap()).unwrap();
-    fs::write(&record, "{").unwrap();
-    assert!(matches!(super::bench_session(home.path(), "semregistro"), Err(super::Error::Unavailable)));
-}
-
 #[test]
 fn memory_opening_is_remembered_for_claude_and_codex_only() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1343,7 +1231,7 @@ async fn place_post(app: &Router, payload: Value, from: Option<&str>, agent: boo
 }
 
 /// Projeto `alpha` com as notas dadas, gravadas sem sessão; devolve o estado e o id do projeto.
-fn place_project(home: &Path, titles: &[&str]) -> (AppState, String) {
+fn place_project(home: &Path, titles: &[&str]) -> (MemoryState, String) {
     use hangar_memory::{access, project, settings};
 
     let st = state(home);

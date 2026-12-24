@@ -1,11 +1,11 @@
 //! O Sonho esquece os projetos que a memória esqueceu: a escolha e os cursores deles saem do estado.
 use super::round::private::PREFIX;
 use super::{Paths, RUNNING, load_state, with_state_lock};
-use crate::routes::AppState;
+use crate::host::MemoryState;
 
 /// `Ok(false)` com rodada em andamento: ela grava o estado inteiro que leu no começo e desfaria a
 /// limpeza, então quem chama tenta de novo na volta seguinte.
-pub(crate) fn forget_projects(st: &AppState, ids: &[String]) -> Result<bool, String> {
+pub(crate) fn forget_projects(st: &MemoryState, ids: &[String]) -> Result<bool, String> {
     with_state_lock(|| {
         if RUNNING.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return Ok(false);

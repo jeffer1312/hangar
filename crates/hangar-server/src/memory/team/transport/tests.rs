@@ -218,10 +218,10 @@ async fn exchange_accepts_headers_after_both_directory_checks() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
-    let client = build_http(crate::http_client().no_proxy(), LIFETIME).unwrap();
+    let client = build_http(hangar_core::net::http_client().no_proxy(), LIFETIME).unwrap();
     let url = format!("{address}{EXCHANGE}");
     let body = json!({});
-    let exchange = crate::groups::peers::request(
+    let exchange = hangar_peer_store::client::request(
         &client,
         &address,
         &url,

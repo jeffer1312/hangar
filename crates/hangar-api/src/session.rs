@@ -10,6 +10,13 @@ pub fn runtime_key(lifecycle: Option<&str>) -> Option<&str> {
 }
 use serde_json::{Map, Value};
 
+/// As duas linhas são a mesma vida da sessão, na mesma conta.
+pub fn same_life(before: &SessionRow, now: &SessionRow) -> bool {
+    let generation = |r: &SessionRow| r.lifecycle_id.clone().or_else(|| r.jsonl.clone());
+    generation(before) == generation(now) && before.provider == now.provider && before.conta == now.conta
+        && before.codex_home == now.codex_home
+}
+
 fn is_zero(n: &u32) -> bool { *n == 0 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

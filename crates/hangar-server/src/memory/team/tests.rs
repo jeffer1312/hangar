@@ -19,7 +19,7 @@ use crate::memory::{
 
 struct Machine {
     home: tempfile::TempDir,
-    st: Arc<AppState>,
+    st: Arc<MemoryState>,
     directory: Directory,
     scope: String,
     requests: Arc<Mutex<Vec<Value>>>,

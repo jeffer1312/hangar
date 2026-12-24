@@ -340,7 +340,7 @@ pub async fn settle_conflict(st: &Arc<AppState>, probe: &dyn Probe) -> Result<Op
         })
         .min_by(|(a, a_machine), (b, b_machine)| owner_key(a, a_machine).cmp(&owner_key(b, b_machine)));
     let Some((peer_settings, peer)) = winner else { return Ok(None) };
-    let me = crate::dream::this_machine(st);
+    let me = crate::dream::this_machine(&st.memory_state());
     let now = probe.now();
     let state = st.clone();
     with_store(st, move |store| {

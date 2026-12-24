@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
+use hangar_account_catalog::AccountCatalog;
 use hangar_api::chat::ChatKind;
-use hangar_api::session::SessionRow;
+use hangar_api::session::{SessionRow, same_life};
 use hangar_memory::{
     Error,
     layer::{self, Layer},
@@ -18,11 +19,10 @@ use hangar_memory::{
 };
 use serde_json::{Value, json};
 
-use super::{Scope, scope};
-use crate::dictation::{self, rename_suggestion};
-use crate::routes::AppState;
-use crate::telemetry_hooks::uptime;
-use crate::transcript::history;
+use super::{Scope, scope, transcript_info};
+use crate::host::{Host, MemoryState, Writer, WriterCall, WriterConfig};
+use crate::host::uptime;
+use hangar_transcript::history;
 
 pub(super) const DEFAULT_ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
 pub(super) const DEFAULT_OPENROUTER_MODEL: &str = "anthropic/claude-haiku-5.5";
@@ -63,7 +63,7 @@ impl AvailableApis {
     }
 }
 
-fn destination(config: &dictation::model::OrganizationConfig) -> Option<(String, String)> {
+fn destination(config: &WriterConfig) -> Option<(String, String)> {
     let endpoint = config.llm_base_url.trim().trim_end_matches('/');
     let model = config.llm_model.trim();
     if !endpoint.starts_with("https://") && !endpoint.starts_with("http://")
@@ -81,8 +81,8 @@ fn destination(config: &dictation::model::OrganizationConfig) -> Option<(String,
     ))
 }
 
-pub(super) async fn available_apis(st: &Arc<AppState>) -> AvailableApis {
-    let dictation_cfg = dictation::routes::configuration(st).await.ok();
+pub(super) async fn available_apis(st: &Arc<MemoryState>) -> AvailableApis {
+    let dictation_cfg = st.host.writer_config().await.ok();
     let dictation = dictation_cfg.as_ref().and_then(destination);
     let dictation_model = dictation_cfg
         .as_ref()
@@ -90,16 +90,8 @@ pub(super) async fn available_apis(st: &Arc<AppState>) -> AvailableApis {
         .filter(|m| !m.is_empty());
     let state = st.clone();
     let (dream_api, openrouter, claude_harness, codex_harness) = tokio::task::spawn_blocking(move || {
-        let claude_ok = state.accounts.claude_command().is_some()
-            && state
-                .accounts
-                .claude_accounts()
-                .is_ok_and(|list| !list.is_empty());
-        let codex_ok = state.accounts.codex_command().is_some()
-            && state
-                .accounts
-                .visible_codex_accounts()
-                .is_ok_and(|list| !list.is_empty());
+        let ready = |provider| state.host.has_cli(provider) && !state.host.account_homes(provider).is_empty();
+        let (claude_ok, codex_ok) = (ready("claude"), ready("codex"));
         (
             crate::dream::routes::anthropic_api_key(&state).is_some(),
             crate::api_keys::openrouter_key(&state).is_some(),
@@ -246,6 +238,10 @@ impl<'a> HarnessChoice<'a> {
         };
         Self { model, effort, timeout: DREAM_TIMEOUT }
     }
+
+    fn call(self, model: &'a str, system_prompt: &'a str, input: &'a str) -> WriterCall<'a> {
+        WriterCall { model, effort: self.effort, system_prompt, input, timeout: self.timeout }
+    }
 }
 
 struct Wait {
@@ -358,7 +354,7 @@ fn origin_path(root: &Path, key: &str) -> Result<std::path::PathBuf, Error> {
     Ok(path)
 }
 
-pub(crate) fn remember_project(dir: &Path, key: &str, cwd: &Path) {
+pub fn remember_project(dir: &Path, key: &str, cwd: &Path) {
     let Ok(state) = settings::read(dir) else {
         return;
     };
@@ -445,7 +441,7 @@ fn unix_now() -> u64 {
 }
 
 /// Melhor esforço enquanto o servidor ainda consegue provar a identidade da sessão.
-pub(crate) async fn before_close(st: &Arc<AppState>, name: &str) {
+pub async fn before_close(st: &Arc<MemoryState>, name: &str) {
     let Ok(current) = settings::read(&st.hangar_dir) else {
         return;
     };
@@ -453,11 +449,11 @@ pub(crate) async fn before_close(st: &Arc<AppState>, name: &str) {
         return;
     }
     let attempt = async {
-        let Ok(Some((row, _))) = st.list.fresh_session(name).await else {
+        let Ok(Some(row)) = st.host.fresh_session(name).await else {
             return;
         };
-        let search = st.search.clone();
-        let Ok(internal) = tokio::task::spawn_blocking(move || search.internal_paths()).await
+        let host = st.host.clone();
+        let Ok(internal) = tokio::task::spawn_blocking(move || host.internal_paths()).await
         else {
             return;
         };
@@ -485,7 +481,7 @@ struct Project {
     resumed: u64,
 }
 
-pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut seen: HashMap<String, Stamp> = HashMap::new();
         let mut retry = Retries::default();
@@ -499,11 +495,11 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 retry = Retries::default();
                 continue;
             }
-            let Ok(rows) = st.list.discover(None).await else {
+            let Some(rows) = st.host.sessions().await else {
                 continue;
             };
-            let search = st.search.clone();
-            let Ok(internal) = tokio::task::spawn_blocking(move || search.internal_paths()).await
+            let host = st.host.clone();
+            let Ok(internal) = tokio::task::spawn_blocking(move || host.internal_paths()).await
             else {
                 continue;
             };
@@ -574,15 +570,10 @@ enum Step {
     Earlier(summary::Transcript),
 }
 
-/// A vaga das chamadas de fundo ao modelo, dividida com as sugestões de nome.
-pub(super) fn background_slot() -> Option<tokio::sync::SemaphorePermit<'static>> {
-    rename_suggestion::BACKGROUND_LIGHT_SLOTS.try_acquire().ok()
-}
-
 /// Lê a vida; o fim de cada arquivo que ela seguiu antes (depois de um /clear ou troca de arquivo)
 /// é resumido e revisto antes do atual, também depois de um reinício, porque a lista fica no disco.
 async fn process(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     row: &SessionRow,
     settings: &Settings,
     flush: bool,
@@ -604,7 +595,7 @@ async fn process(
 }
 
 /// Tira da lista o arquivo anterior cujo fim já foi lido.
-async fn finish(st: &AppState, key: &str, path: &str) -> Result<(), Error> {
+async fn finish(st: &MemoryState, key: &str, path: &str) -> Result<(), Error> {
     let (directory, key, path) = (st.hangar_dir.clone(), key.to_owned(), path.to_owned());
     tokio::task::spawn_blocking(move || summary::finish_transcript(&directory, &key, &path))
         .await
@@ -612,7 +603,7 @@ async fn finish(st: &AppState, key: &str, path: &str) -> Result<(), Error> {
 }
 
 /// Mais uma falha ao ler o fim do arquivo anterior; a última o tira da lista.
-async fn give_up(st: &AppState, key: &str, path: &str) -> Result<(), Error> {
+async fn give_up(st: &MemoryState, key: &str, path: &str) -> Result<(), Error> {
     let (directory, key, path) = (st.hangar_dir.clone(), key.to_owned(), path.to_owned());
     let dropped = tokio::task::spawn_blocking(move || summary::fail_transcript(&directory, &key, &path))
         .await
@@ -629,7 +620,7 @@ async fn give_up(st: &AppState, key: &str, path: &str) -> Result<(), Error> {
 // A leitura do transcript e a inferência rodam sem as travas da memória.
 // Com `tail`, lê o fim de um arquivo anterior da vida, a partir da posição guardada.
 async fn read(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     row: &SessionRow,
     settings: &Settings,
     flush: bool,
@@ -660,9 +651,8 @@ async fn read(
         job.check(st).await?;
     }
     let _in_flight = Running::acquire(&key)?;
-    let dirs = st.list.env().dirs.as_ref().ok_or(Error::UnknownProject)?;
-    let home = dirs.home.clone();
-    let claude = dirs.claude.clone();
+    let home = st.list_home.clone().ok_or(Error::UnknownProject)?;
+    let host = st.host.clone();
     let directory = st.hangar_dir.clone();
     let since = settings.capture_since;
     let closed_start = pending.map(|job| job.created);
@@ -674,7 +664,7 @@ async fn read(
         initial.jsonl = Some(old.path.clone());
     }
     let reading = initial.jsonl.clone().ok_or(Error::UnknownProject)?;
-    let conversation = crate::locate::session_key(&reading);
+    let conversation = hangar_transcript::session_key(&reading);
     let life_key = key.clone();
     match tail {
         None if authorized.transfer.is_none() => {
@@ -698,7 +688,7 @@ async fn read(
     let gathered = tokio::task::spawn_blocking(move || {
         let created = match closed_start {
             Some(created) => created,
-            None => creation(&home, &key, &initial.provider, since)?,
+            None => creation(&*host, &home, &key, &initial.provider, since)?,
         };
         if summary::excluded(&directory, &format!("k:{key}")) {
             return Err(Error::UnknownProject);
@@ -710,8 +700,8 @@ async fn read(
             &authorized,
             &key,
             &initial,
+            &*host,
             &home,
-            &claude,
             created,
             since,
             earlier.as_ref(),
@@ -782,7 +772,7 @@ async fn read(
     // Só quem vai chamar o modelo pega a vaga, uma para todas as chamadas desta leitura.
     let mut slot = None;
     if let Some(review) = early {
-        slot = background_slot();
+        slot = st.host.background_slot();
         if slot.is_none() {
             return Ok(Step::Read(End::Busy));
         }
@@ -808,7 +798,7 @@ async fn read(
         }
         return Ok(Step::Read(if rejected { End::Refused } else { End::Done }));
     }
-    let _slot = match slot.or_else(background_slot) {
+    let _slot = match slot.or_else(|| st.host.background_slot()) {
         Some(slot) => slot,
         None => return Ok(Step::Read(End::Busy)),
     };
@@ -896,8 +886,8 @@ fn gather(
     authorized: &Scope,
     key: &str,
     reading: &SessionRow,
+    host: &dyn Host,
     home: &Path,
-    claude: &Path,
     created: f64,
     since: u64,
     tail: Option<&summary::Transcript>,
@@ -928,7 +918,7 @@ fn gather(
         summary::follow_transcript(directory, key, current)?;
     }
     batch.resume_skipped(directory, since)?;
-    let boundary = read_events(&mut batch, reading, home, claude, created, project.resumed, until)?;
+    let boundary = read_events(&mut batch, reading, host, home, created, project.resumed, until)?;
     Ok((project, batch, boundary, switched))
 }
 
@@ -953,7 +943,7 @@ fn review_of(
 /// sirva, vale a primeira.
 #[allow(clippy::too_many_arguments)]
 async fn compare(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     row: &SessionRow,
     settings: &Settings,
     authorized: &Scope,
@@ -1006,7 +996,7 @@ async fn compare(
 /// chamada sem fim.
 #[allow(clippy::too_many_arguments)]
 async fn durable(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     row: &SessionRow,
     settings: &Settings,
     authorized: &Scope,
@@ -1108,10 +1098,10 @@ fn in_scope<T>(
     })
 }
 
-fn creation(home: &Path, key: &str, provider: &str, since: u64) -> Result<f64, Error> {
-    let spec = crate::session_open::record::read(home, key)?.ok_or(Error::UnknownProject)?;
+fn creation(host: &dyn Host, home: &Path, key: &str, provider: &str, since: u64) -> Result<f64, Error> {
+    let spec = host.session_record(home, key)?.ok_or(Error::UnknownProject)?;
     if spec.key != key
-        || spec.provider.name() != provider
+        || spec.provider != provider
         || spec.read_only
         || !spec.created_at.is_finite()
     {
@@ -1123,7 +1113,7 @@ fn creation(home: &Path, key: &str, provider: &str, since: u64) -> Result<f64, E
 }
 
 async fn revalidate(
-    st: &AppState,
+    st: &MemoryState,
     row: &SessionRow,
     authorized: &Scope,
     pending: Option<&pending::Job>,
@@ -1134,13 +1124,13 @@ async fn revalidate(
     if scope(st, &row.name).await? != *authorized {
         return Err(Error::UnknownProject);
     }
-    let (fresh, _) = st
-        .list
+    let fresh = st
+        .host
         .fresh_session(&row.name)
         .await
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|()| Error::Unavailable)?
         .ok_or(Error::UnknownProject)?;
-    if !rename_suggestion::same_life(row, &fresh)
+    if !same_life(row, &fresh)
         || fresh.jsonl != row.jsonl
         || fresh.engine != row.engine
         || fresh.engine_account != row.engine_account
@@ -1153,7 +1143,7 @@ async fn revalidate(
 
 #[allow(clippy::too_many_arguments)]
 async fn generate(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     row: &SessionRow,
     settings: &Settings,
     authorized: &Scope,
@@ -1162,11 +1152,13 @@ async fn generate(
     input: &str,
     pending: Option<&pending::Job>,
 ) -> Result<String, Error> {
-    use crate::accounts::Provider;
-    let config = dictation::routes::configuration(st)
+    use hangar_account_catalog::Provider;
+    let config = st
+        .host
+        .writer_config()
         .await
         .map_err(|_| call_failed("local", "", CallError::Provider, "configuration_unreadable"))?;
-    let context = match &settings.summary {
+    let writer = match &settings.summary {
         SummaryMode::Manual => return Err(Error::Disabled),
         SummaryMode::DreamApi | SummaryMode::OpenRouter | SummaryMode::Api => {
             let api_result = generate_via_api(
@@ -1225,12 +1217,8 @@ async fn generate(
             if !matches!(row.provider.as_str(), "claude" | "codex") || row.limited {
                 return Err(call_failed(&row.provider, "", CallError::Provider, "session_cannot_answer").into());
             }
-            let request = dictation::model::OrganizationRequest {
-                session: Some(row.name.clone()),
-                harness_allowed: true,
-                ..Default::default()
-            };
-            dictation::context::for_row(st, row, &request)
+            st.host
+                .session_writer(row)
                 .map_err(|code| call_failed(&row.provider, "", CallError::Provider, code))?
         }
         SummaryMode::Account { provider, account } => {
@@ -1242,42 +1230,40 @@ async fn generate(
             if !hangar_core::ids::valid_config_name(account) {
                 return Err(call_failed(provider, "", CallError::Provider, "account_invalid").into());
             }
-            let chosen = st
-                .accounts
+            let chosen = AccountCatalog::new(&st.env)
                 .resolve(target, account)
                 .map_err(|_| call_failed(provider, "", CallError::Provider, "account_missing"))?;
-            dictation::context::account(provider, &chosen.home, &st.accounts.env)
+            st.host
+                .account_writer(provider, &chosen.home)
                 .map_err(|code| call_failed(provider, "", CallError::Provider, code))?
         }
     };
     // O modelo do modo sessão sai da lista do Claude e não serve a uma sessão do Codex.
     let preferred = match &settings.summary {
-        SummaryMode::Session if context.provider != "claude" => None,
+        SummaryMode::Session if writer.provider() != "claude" => None,
         _ => settings.summary_model.as_deref(),
     };
     let choice = HarnessChoice::summary(preferred, settings.summary_effort.as_deref());
     // O catálogo pode aguardar uma vaga. A autorização precisa valer na hora do envio.
-    let model = choose_harness_model(st, &config, &context, choice.model)
+    let model = choose_harness_model(&config, &*writer, choice.model)
         .await
-        .map_err(|code| call_failed(&context.provider, choice.model.unwrap_or_default(), CallError::Provider, code))?;
+        .map_err(|code| call_failed(writer.provider(), choice.model.unwrap_or_default(), CallError::Provider, code))?;
     revalidate(st, row, authorized, pending).await?;
     if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
         return Err(Error::Disabled);
     }
-    let result =
-        dictation::harness::run_prompt(st, &context, &model, choice.effort, prompt, input, choice.timeout)
-            .await;
-    Ok(answered(&context.provider, &model, result)?)
+    let result = writer.run(choice.call(&model, prompt, input)).await;
+    Ok(answered(writer.provider(), &model, result)?)
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn generate_via_api(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     row: &SessionRow,
     settings: &Settings,
     authorized: &Scope,
     project: &Project,
-    config: &dictation::model::OrganizationConfig,
+    config: &WriterConfig,
     prompt: &str,
     input: &str,
     pending: Option<&pending::Job>,
@@ -1346,7 +1332,7 @@ async fn generate_via_api(
                 api_cfg.llm_model = custom.to_owned();
             }
             let result =
-                dictation::service::run_external_prompt(st, &api_cfg, prompt, input, TIMEOUT).await;
+                st.host.external_prompt(&api_cfg, prompt, input, TIMEOUT).await;
             Ok(answered("api", &api_cfg.llm_model, result)?)
         }
         _ => Err(Error::Disabled),
@@ -1356,14 +1342,14 @@ async fn generate_via_api(
 /// Ordena as contas do harness escolhido (`claude` ou `codex`) da maior folga de cota para a menor,
 /// descartando contas esgotadas (>= 100%) e sem atrelar a uma única conta fixa.
 pub(super) async fn ordered_harness_homes(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     provider: &str,
 ) -> Vec<std::path::PathBuf> {
     let mut paths: Vec<std::path::PathBuf> = Vec::new();
     // Conta lida como esgotada não volta pelo complemento das contas sem leitura.
     let mut exhausted_paths: Vec<std::path::PathBuf> = Vec::new();
-    let now = crate::accounts::quotas::now();
-    if let Ok(rows) = st.accounts.quotas(None, false, true).await {
+    let now = hangar_core::clock::wall_now();
+    if let Some(rows) = st.host.quotas(true).await {
         let prefix = format!("{provider}:");
         if provider == "claude" {
             let mut ranked: Vec<(
@@ -1450,25 +1436,7 @@ pub(super) async fn ordered_harness_homes(
     let state = st.clone();
     let provider_owned = provider.to_owned();
     let fallback_homes = tokio::task::spawn_blocking(move || -> Vec<std::path::PathBuf> {
-        if provider_owned == "claude" {
-            state
-                .accounts
-                .claude_accounts()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(_, a)| a.home)
-                .collect()
-        } else if provider_owned == "codex" {
-            state
-                .accounts
-                .visible_codex_accounts()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|a| a.home)
-                .collect()
-        } else {
-            Vec::new()
-        }
+        state.host.account_homes(&provider_owned)
     })
     .await
     .unwrap_or_default();
@@ -1495,11 +1463,11 @@ fn spent(row: &Value, now: f64) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_best_harness_account(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     row: &SessionRow,
     authorized: &Scope,
     project: &Project,
-    config: &dictation::model::OrganizationConfig,
+    config: &WriterConfig,
     provider: &str,
     choice: HarnessChoice<'_>,
     prompt: &str,
@@ -1507,14 +1475,14 @@ async fn run_best_harness_account(
     pending: Option<&pending::Job>,
 ) -> Result<String, Error> {
     for home in candidate_homes(st, provider).await? {
-        let Some((context, model)) = account_ready(st, config, provider, &home, choice.model).await else {
+        let Some((writer, model)) = account_ready(st, config, provider, &home, choice.model).await else {
             continue;
         };
         revalidate(st, row, authorized, pending).await?;
         if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
             return Err(Error::Disabled);
         }
-        if let Some(result) = ask_account(st, &context, &model, choice, prompt, input).await {
+        if let Some(result) = ask_account(&*writer, &model, choice, prompt, input).await {
             return Ok(result?);
         }
     }
@@ -1523,7 +1491,7 @@ async fn run_best_harness_account(
 
 /// As contas a tentar nesta chamada, da maior folga para a menor.
 async fn candidate_homes(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     provider: &str,
 ) -> Result<Vec<std::path::PathBuf>, CallError> {
     if !matches!(provider, "claude" | "codex") {
@@ -1537,37 +1505,32 @@ async fn candidate_homes(
     Ok(homes)
 }
 
-/// Contexto e modelo da conta; `None` passa para a próxima.
+/// Quem responde pela conta e o modelo dela; `None` passa para a próxima.
 async fn account_ready(
-    st: &AppState,
-    config: &dictation::model::OrganizationConfig,
+    st: &MemoryState,
+    config: &WriterConfig,
     provider: &str,
     home: &Path,
     preferred: Option<&str>,
-) -> Option<(dictation::context::Context, String)> {
+) -> Option<(Box<dyn Writer>, String)> {
     let failed = |code: &'static str| call_failed(provider, preferred.unwrap_or_default(), CallError::Provider, code);
-    let context = dictation::context::account(provider, home, &st.accounts.env)
-        .map_err(failed)
-        .ok()?;
-    let model = choose_harness_model(st, config, &context, preferred)
+    let writer = st.host.account_writer(provider, home).map_err(failed).ok()?;
+    let model = choose_harness_model(config, &*writer, preferred)
         .await
         .map_err(failed)
         .ok()?;
-    Some((context, model))
+    Some((writer, model))
 }
 
 /// `None` quando a falha é da conta e outra ainda pode responder.
 async fn ask_account(
-    st: &AppState,
-    context: &dictation::context::Context,
+    writer: &dyn Writer,
     model: &str,
     choice: HarnessChoice<'_>,
     prompt: &str,
     input: &str,
 ) -> Option<Result<String, CallError>> {
-    let result =
-        dictation::harness::run_prompt(st, context, model, choice.effort, prompt, input, choice.timeout)
-            .await;
+    let result = writer.run(choice.call(model, prompt, input)).await;
     // Resposta vazia também passa para a próxima conta.
     let last = matches!(
         &result,
@@ -1579,7 +1542,7 @@ async fn ask_account(
                 | "dictation_context_unavailable"
         )
     );
-    let answer = answered(&context.provider, model, result);
+    let answer = answered(writer.provider(), model, result);
     (answer.is_ok() || last).then_some(answer)
 }
 
@@ -1589,13 +1552,13 @@ async fn ask_account(
 /// Recebe a configuração que o chamador já leu, para o provedor sair da mesma leitura que decidiu
 /// o pagador. Retorna `None` quando a Memória está em modo `Manual` ou `Session`.
 pub(crate) async fn run_configured_prompt(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     settings: &Settings,
     dream: &hangar_dream::config::Config,
     system_prompt: &str,
     input: &str,
 ) -> Option<Result<String, CallError>> {
-    let config = match dictation::routes::configuration(st).await {
+    let config = match st.host.writer_config().await {
         Ok(cfg) => cfg,
         Err(_) => return Some(Err(call_failed("local", "", CallError::Provider, "configuration_unreadable"))),
     };
@@ -1654,14 +1617,7 @@ pub(crate) async fn run_configured_prompt(
             {
                 api_cfg.llm_model = custom.to_owned();
             }
-            let result = dictation::service::run_external_prompt(
-                st,
-                &api_cfg,
-                system_prompt,
-                input,
-                DREAM_TIMEOUT,
-            )
-            .await;
+            let result = st.host.external_prompt(&api_cfg, system_prompt, input, DREAM_TIMEOUT).await;
             answered("api", &api_cfg.llm_model, result)
         }
         SummaryMode::Harness { provider } => {
@@ -1679,21 +1635,21 @@ pub(crate) async fn run_configured_prompt(
         }
         SummaryMode::Account { provider, account } => {
             let target = match provider.as_str() {
-                "claude" => crate::accounts::Provider::Claude,
-                "codex" => crate::accounts::Provider::Codex,
+                "claude" => hangar_account_catalog::Provider::Claude,
+                "codex" => hangar_account_catalog::Provider::Codex,
                 _ => return Some(Err(call_failed(provider, "", CallError::Provider, "provider_unsupported"))),
             };
-            let Ok(chosen) = st.accounts.resolve(target, account) else {
+            let Ok(chosen) = AccountCatalog::new(&st.env).resolve(target, account) else {
                 return Some(Err(call_failed(provider, "", CallError::Provider, "account_missing")));
             };
             let choice = HarnessChoice::dream(provider, dream, settings.summary_model.as_deref());
-            let Some((context, model)) =
+            let Some((writer, model)) =
                 account_ready(st, &config, provider, &chosen.home, choice.model).await
             else {
                 return Some(Err(CallError::Provider));
             };
             return Some(
-                ask_account(st, &context, &model, choice, system_prompt, input)
+                ask_account(&*writer, &model, choice, system_prompt, input)
                     .await
                     .unwrap_or(Err(CallError::Provider)),
             );
@@ -1719,18 +1675,18 @@ pub(crate) async fn run_configured_prompt(
 }
 
 async fn run_best_harness_prompt(
-    st: &Arc<AppState>,
-    config: &dictation::model::OrganizationConfig,
+    st: &Arc<MemoryState>,
+    config: &WriterConfig,
     provider: &str,
     choice: HarnessChoice<'_>,
     system_prompt: &str,
     input: &str,
 ) -> Result<String, CallError> {
     for home in candidate_homes(st, provider).await? {
-        let Some((context, model)) = account_ready(st, config, provider, &home, choice.model).await else {
+        let Some((writer, model)) = account_ready(st, config, provider, &home, choice.model).await else {
             continue;
         };
-        if let Some(result) = ask_account(st, &context, &model, choice, system_prompt, input).await {
+        if let Some(result) = ask_account(&*writer, &model, choice, system_prompt, input).await {
             return result;
         }
     }
@@ -1738,17 +1694,12 @@ async fn run_best_harness_prompt(
 }
 
 async fn choose_harness_model(
-    st: &AppState,
-    config: &dictation::model::OrganizationConfig,
-    context: &dictation::context::Context,
+    config: &WriterConfig,
+    writer: &dyn Writer,
     preferred: Option<&str>,
 ) -> Result<String, &'static str> {
     let preferred = preferred.map(str::trim).filter(|m| !m.is_empty());
-    if let Ok((models, _)) = st
-        .dictation_models
-        .get_context(&st.accounts, &st.dictation_slots, context, false)
-        .await
-    {
+    if let Ok(models) = writer.models().await {
         if let Some(pref) = preferred {
             if let Some(exact) = models
                 .iter()
@@ -1759,7 +1710,7 @@ async fn choose_harness_model(
             let lower = pref.to_ascii_lowercase();
             // Versão fixa só ganha o prefixo do catálogo (`conta/`): por trecho, `claude-sonnet-5` viraria
             // `claude-sonnet-5-5`.
-            let pinned = context.provider == "claude" && lower.starts_with("claude-");
+            let pinned = writer.provider() == "claude" && lower.starts_with("claude-");
             let matches = |id: &str| {
                 if pinned {
                     id.rsplit_once('/').is_some_and(|(_, name)| name == lower)
@@ -1775,14 +1726,14 @@ async fn choose_harness_model(
                 return Ok(matched.to_owned());
             }
             // O CLI do Claude aceita aliases curtos (`haiku`, `sonnet`, `opus`) e versões diretamente.
-            if context.provider == "claude" {
+            if writer.provider() == "claude" {
                 return Ok(pref.to_owned());
             }
             // Modelo escolhido fora do catálogo desta conta: outra conta tenta, sem trocar o modelo.
             return Err("dictation_model_unavailable");
         } else {
             // Sem modelo escolhido, prioriza variante leve para não consumir cota de Opus à toa.
-            let needle = if context.provider == "claude" {
+            let needle = if writer.provider() == "claude" {
                 "haiku"
             } else {
                 "mini"
@@ -1798,7 +1749,7 @@ async fn choose_harness_model(
     } else if let Some(pref) = preferred {
         return Ok(pref.to_owned());
     }
-    rename_suggestion::harness_model(st, config, context).await
+    writer.default_model(config).await
 }
 
 /// Espera após recusa de saldo ou autenticação na API externa de resumo, evitando bater a cada
@@ -2050,7 +2001,7 @@ async fn run_anthropic_messages(
         return Err(CallError::Provider);
     }
     let failed = |(error, reason): Failure| call_failed("anthropic", model, error, reason);
-    let client = crate::http_client()
+    let client = hangar_core::net::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(limits.timeout)
         .build()
@@ -2116,7 +2067,7 @@ pub(super) fn writer_on_account(mode: &SummaryMode) -> bool {
 
 /// A análise dos hábitos.
 pub(super) async fn run_habits_prompt(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     settings: &Settings,
     engine: &hangar_memory::habits::files::Engine,
     prompt: &str,
@@ -2141,7 +2092,7 @@ pub(super) async fn run_habits_prompt(
             openrouter_chat(&key, model, prompt, input, HABITS_LIMITS, "price", extra).await
         }
         Engine::Claude => {
-            let Ok(config) = dictation::routes::configuration(st).await else {
+            let Ok(config) = st.host.writer_config().await else {
                 return Err(call_failed("local", "", CallError::Provider, "configuration_unreadable")).into();
             };
             let choice = HarnessChoice { model: Some(DEFAULT_CLAUDE_ACCOUNT_MODEL), effort: None, timeout: HABITS_LIMITS.timeout };
@@ -2171,7 +2122,7 @@ async fn openrouter_chat(
         return Err(CallError::Provider).into();
     }
     let failed = |(error, reason): Failure| call_failed("openrouter", model, error, reason);
-    let Ok(client) = crate::http_client().redirect(reqwest::redirect::Policy::none()).timeout(limits.timeout).build() else {
+    let Ok(client) = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).timeout(limits.timeout).build() else {
         return Err(failed((CallError::Provider, "client_unavailable"))).into();
     };
     let mut body = json!({
@@ -2239,8 +2190,7 @@ struct Reading {
 }
 
 impl Reading {
-    fn new(since: f64, resumed: u64, until: Option<u64>) -> Self {
-        let prefixes = crate::search::internal_prefixes();
+    fn new(prefixes: Vec<String>, since: f64, resumed: u64, until: Option<u64>) -> Self {
         Self {
             until,
             prefixes,
@@ -2311,12 +2261,13 @@ impl Reading {
 fn scan(
     batch: &mut Capture,
     request: &history::HistoryRequest,
+    prefixes: Vec<String>,
     from: u64,
     since: f64,
     resumed: u64,
     until: Option<u64>,
 ) -> Result<Reading, Error> {
-    let mut reading = Reading::new(since, resumed, until);
+    let mut reading = Reading::new(prefixes, since, resumed, until);
     history::each_dated_event(request, from, |ts, event| reading.observe(batch, ts, event))?;
     Ok(reading)
 }
@@ -2326,25 +2277,17 @@ fn scan(
 fn read_events(
     batch: &mut Capture,
     row: &SessionRow,
+    host: &dyn Host,
     home: &Path,
-    claude: &Path,
     since: f64,
     resumed: u64,
     until: Option<u64>,
 ) -> Result<bool, Error> {
-    let mut info = crate::locate::info_of(row, claude);
-    info.provider = row.provider.clone();
-    info.history = serde_json::Value::Null;
+    let info = transcript_info(row);
     let reading = if row.transfer_id.is_some() {
-        let events = crate::speech::history::transfer_history::published_history(
-            home,
-            &row.name,
-            &info,
-            usize::MAX,
-        )?
-        .ok_or(Error::UnknownProject)?;
+        let events = host.published_history(home, &row.name, &info)?.ok_or(Error::UnknownProject)?;
         // O histórico composto junta arquivos, e a posição nele não é a do arquivo fechado.
-        let mut reading = Reading::new(since, resumed, None);
+        let mut reading = Reading::new(host.internal_prefixes(), since, resumed, None);
         for event in events {
             reading.observe(batch, event.ts.unwrap_or(since), event);
         }
@@ -2353,10 +2296,10 @@ fn read_events(
         let request = info.history_request(None).ok_or(Error::NotFound)?;
         let resume = || RESUME_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let from = if batch.waiting() { resume().get(&request.jsonl).copied().unwrap_or(0) } else { 0 };
-        let mut reading = scan(batch, &request, from, since, resumed, until)?;
+        let mut reading = scan(batch, &request, host.internal_prefixes(), from, since, resumed, until)?;
         // Transcript regravado: a posição já não está depois do ponto lembrado.
         if from > 0 && batch.waiting() {
-            reading = scan(batch, &request, 0, since, resumed, until)?;
+            reading = scan(batch, &request, host.internal_prefixes(), 0, since, resumed, until)?;
         }
         let mut resume = resume();
         if resume.len() >= RESUME_LIMIT {
@@ -2383,6 +2326,7 @@ fn read_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::testing::TestHost;
 
     #[test]
     fn the_dream_choice_only_replaces_the_claude_model() {
@@ -2484,6 +2428,7 @@ mod tests {
     #[test]
     fn memory_summary_of_a_closed_session_stops_at_the_size_it_had() {
         let dir = tempfile::tempdir().unwrap();
+        let host = TestHost::new(dir.path());
         let store = Store::new(&dir.path().join("store"));
         let path = dir.path().join("claude.jsonl");
         let line = |id: &str, minute: u32, text: &str| {
@@ -2499,7 +2444,7 @@ mod tests {
         let read = |until: Option<u64>| {
             let mut batch = Capture::begin(&store, "key", "tema").unwrap();
             batch.resume_skipped(dir.path(), 7).unwrap();
-            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0, until).unwrap();
+            read_events(&mut batch, &row, &host, dir.path(), 1.0, 0, until).unwrap();
             batch
         };
         let closed = read(Some(before.len() as u64));
@@ -2514,7 +2459,7 @@ mod tests {
 
     #[test]
     fn memory_summary_destination_hides_secrets_and_pins_the_endpoint_and_model() {
-        let mut config = dictation::model::OrganizationConfig {
+        let mut config = WriterConfig {
             llm_base_url: "https://api.example/v1/private-path".into(),
             llm_api_key: "secret".into(),
             llm_model: "modelo".into(),
@@ -2535,6 +2480,7 @@ mod tests {
     fn memory_summary_reads_the_end_of_each_previous_file_before_following_the_switch() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
+        let host = TestHost::new(dir);
         let cwd = dir.join("src");
         std::fs::create_dir(&cwd).unwrap();
         settings::set(dir, true).unwrap();
@@ -2573,7 +2519,7 @@ mod tests {
                 serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":reading}))
                     .unwrap();
             let (_, batch, _, switched) =
-                gather(dir, &authorized(sid, path), "life", &row, dir, dir, 1.0, 0, tail, None).unwrap();
+                gather(dir, &authorized(sid, path), "life", &row, &host, dir, 1.0, 0, tail, None).unwrap();
             (batch, switched)
         };
         let commit = |sid: &str, path: &Path, batch: &Capture| {
@@ -2662,6 +2608,7 @@ mod tests {
     #[test]
     fn memory_summary_incremental_reads_the_six_native_transcripts() {
         let dir = tempfile::tempdir().unwrap();
+        let host = TestHost::new(dir.path());
         let store = Store::new(&dir.path().join("store"));
         let time = "2026-01-01T00:00:00Z";
         let pi = json!({"type":"message","id":"a","timestamp":time,"message":{"role":"user","content":[{"type":"text","text":"pedido"}]}});
@@ -2691,7 +2638,7 @@ mod tests {
                 serde_json::from_value(json!({"name":"tema","provider":provider,"jsonl":path}))
                     .unwrap();
             let mut batch = Capture::begin(&store, "key", "tema").unwrap();
-            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0, None).unwrap();
+            read_events(&mut batch, &row, &host, dir.path(), 1.0, 0, None).unwrap();
             assert!(batch.input().contains("pedido"), "{provider}");
         }
     }
@@ -2699,6 +2646,7 @@ mod tests {
     #[test]
     fn memory_summary_finds_the_saved_position_before_the_capture_start() {
         let dir = tempfile::tempdir().unwrap();
+        let host = TestHost::new(dir.path());
         let store = Store::new(&dir.path().join("store"));
         let path = dir.path().join("claude.jsonl");
         let line = |id: &str, time: &str, text: &str| {
@@ -2711,14 +2659,14 @@ mod tests {
             serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path}))
                 .unwrap();
         let mut first = Capture::begin(&store, "key", "tema").unwrap();
-        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0, None).unwrap();
+        read_events(&mut first, &row, &host, dir.path(), 1.0, 0, None).unwrap();
         first.skip(dir.path(), 7, "claude", "conversa").unwrap();
         let new = line("b", "2026-01-01T00:01:00Z", "pedido novo");
         std::fs::write(&path, format!("{old}\n{new}\n")).unwrap();
         let mut batch = Capture::begin(&store, "key", "tema").unwrap();
         batch.resume_skipped(dir.path(), 7).unwrap();
         // A troca de modelo levou o início da captura para depois da posição salva.
-        read_events(&mut batch, &row, dir.path(), dir.path(), 1_767_225_601.0, 0, None).unwrap();
+        read_events(&mut batch, &row, &host, dir.path(), 1_767_225_601.0, 0, None).unwrap();
         assert!(batch.ready(true).unwrap());
         assert!(batch.input().contains("pedido novo"));
         assert!(!batch.input().contains("pedido antigo"));
@@ -2727,6 +2675,7 @@ mod tests {
     #[test]
     fn memory_summary_rereads_only_from_the_saved_position() {
         let dir = tempfile::tempdir().unwrap();
+        let host = TestHost::new(dir.path());
         let store = Store::new(&dir.path().join("store"));
         let path = dir.path().join("claude.jsonl");
         let line = |id: &str, minute: u32, text: &str| {
@@ -2734,7 +2683,7 @@ mod tests {
             json!({"type":"user","uuid":id,"timestamp":time,"message":{"role":"user","content":text}})
                 .to_string()
         };
-        let internal = line("z", 0, &crate::search::internal_prefixes()[0]);
+        let internal = line("z", 0, &host.internal_prefixes()[0]);
         let padding = "#".repeat(internal.len());
         let old = line("o", 0, "pedido velho");
         let (a, b, c) = (line("a", 5, "pedido a"), line("b", 6, "pedido b"), line("c", 7, "pedido c"));
@@ -2743,13 +2692,13 @@ mod tests {
                 .unwrap();
         std::fs::write(&path, format!("{padding}\n{old}\n{a}\n")).unwrap();
         let mut first = Capture::begin(&store, "key", "tema").unwrap();
-        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0, None).unwrap();
+        read_events(&mut first, &row, &host, dir.path(), 1.0, 0, None).unwrap();
         first.skip(dir.path(), 7, "claude", "conversa").unwrap();
         let read = |text: &str| {
             std::fs::write(&path, text).unwrap();
             let mut batch = Capture::begin(&store, "key", "tema").unwrap();
             batch.resume_skipped(dir.path(), 7).unwrap();
-            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0, None).map(|_| batch.input())
+            read_events(&mut batch, &row, &host, dir.path(), 1.0, 0, None).map(|_| batch.input())
         };
         let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n")).unwrap();
         assert!(input.contains("pedido b") && !input.contains("pedido a"));

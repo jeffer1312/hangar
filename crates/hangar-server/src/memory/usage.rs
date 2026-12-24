@@ -6,7 +6,7 @@ use hangar_memory::layer::{self, Layer};
 use hangar_memory::usage::{self, Event, Outcome};
 use serde_json::Value;
 
-use super::{Action, AppState, Scope, layers};
+use super::{Action, MemoryState, Scope, layers};
 
 /// O que a ação do agente vai registrar, tirado antes de a ação ser consumida.
 pub(super) enum Plan {
@@ -108,7 +108,7 @@ pub(super) fn recall_delivered(scope: &Scope, hits: &[String], read: Vec<String>
 }
 
 /// Grava fora do caminho do agente; a falha vai ao diário e não muda a resposta.
-pub(super) fn spawn(st: &Arc<AppState>, event: Event) {
+pub(super) fn spawn(st: &Arc<MemoryState>, event: Event) {
     let st = st.clone();
     tokio::task::spawn_blocking(move || {
         if usage::record(&st.hangar_dir.join("memory"), &event).is_err() {
@@ -118,7 +118,7 @@ pub(super) fn spawn(st: &Arc<AppState>, event: Event) {
 }
 
 /// Grava e espera, para quem responde depois de a ação constar; a falha vai ao diário.
-pub(super) async fn record(st: &Arc<AppState>, event: Event) {
+pub(super) async fn record(st: &Arc<MemoryState>, event: Event) {
     let root = st.hangar_dir.join("memory");
     let recorded = tokio::task::spawn_blocking(move || usage::record(&root, &event)).await;
     if !matches!(recorded, Ok(Ok(()))) {
@@ -128,13 +128,13 @@ pub(super) async fn record(st: &Arc<AppState>, event: Event) {
 
 /// Apaga o uso das notas que saíram sem passar por [usage::record]; a falha vai ao diário e não
 /// muda a resposta, porque a nota já saiu.
-pub(super) fn forget(st: &AppState, place: &str, ids: &[String]) {
+pub(super) fn forget(st: &MemoryState, place: &str, ids: &[String]) {
     if usage::forget_notes(&st.hangar_dir.join("memory"), place, ids).is_err() {
         unrecorded(st);
     }
 }
 
-pub(super) fn unrecorded(st: &AppState) {
+pub(super) fn unrecorded(st: &MemoryState) {
     st.diag.report(
         "rust.memory_usage_unavailable",
         "",

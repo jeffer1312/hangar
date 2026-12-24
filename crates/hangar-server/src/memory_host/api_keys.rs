@@ -1,3 +1,5 @@
+//! O cadastro de chaves sobre os ajustes gravados deste servidor.
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -5,12 +7,13 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
-use super::*;
 use crate::accounts::environment::AccountEnvironment;
+use crate::api_keys::{path, reconcile_runtime_changes, routes, semantic_key};
 use crate::config_sync::runtime::RuntimeConfig;
+use crate::routes::AppState;
 
 fn test_state(home: &Path) -> Arc<AppState> {
     let mut st = AppState::new(crate::config::Config {
@@ -73,9 +76,9 @@ async fn migrates_and_deduplicates_existing_keys_from_runtime_and_dream() {
     .unwrap();
     let mut dream_cfg = hangar_dream::config::Config::default();
     dream_cfg.api_key = "sk-ant-dream-8F10".into();
-    dream_cfg.save(&crate::dream::Paths::of(&st).config()).unwrap();
+    dream_cfg.save(&crate::dream::Paths::of(&st.memory_state()).config()).unwrap();
 
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
 
     // 4 chaves distintas (OpenRouter deduplicada, TypeSafe, ElevenLabs, Anthropic).
@@ -105,7 +108,7 @@ async fn migrates_and_deduplicates_existing_keys_from_runtime_and_dream() {
 async fn create_bind_rotate_and_delete_propagate_to_consumers() {
     let dir = tempfile::tempdir().unwrap();
     let st = test_state(dir.path());
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
 
     // 1. Cria chave OpenRouter já vinculando à busca por significado da memória.
     let created = req(
@@ -124,7 +127,7 @@ async fn create_bind_rotate_and_delete_propagate_to_consumers() {
     assert_eq!(created["bindings"]["memory_semantic"], or_id);
 
     // Memória resolve direto sem Cofre configurado.
-    let resolved = semantic_key(&st).expect("chave openrouter deve resolver para memória");
+    let resolved = semantic_key(&st.memory_state()).expect("chave openrouter deve resolver para memória");
     assert_eq!(&*resolved.secret, "sk-or-v1-memory-7K4M");
 
     // 2. Vincula a mesma chave ao ditado (`voice_org`) e ao `jev_aux`.
@@ -198,7 +201,7 @@ async fn create_bind_rotate_and_delete_propagate_to_consumers() {
     assert_eq!(updated["bindings"]["memory_semantic"], or_id);
     assert_eq!(rt.read()["llm_api_key"], "sk-or-v1-rotated-ABCD");
     assert_eq!(rt.read()["jev_aux_api_key"], "sk-or-v1-rotated-ABCD");
-    assert_eq!(&*semantic_key(&st).unwrap().secret, "sk-or-v1-rotated-ABCD");
+    assert_eq!(&*semantic_key(&st.memory_state()).unwrap().secret, "sk-or-v1-rotated-ABCD");
 
     // 5. Excluir a chave desvincula todos os consumidores e limpa as chaves propagadas.
     let after = req(
@@ -212,7 +215,7 @@ async fn create_bind_rotate_and_delete_propagate_to_consumers() {
     assert!(after["bindings"]["memory_semantic"].is_null());
     assert!(after["bindings"]["voice_org"].is_null());
     assert!(after["bindings"]["jev_aux"].is_null());
-    assert!(semantic_key(&st).is_none());
+    assert!(semantic_key(&st.memory_state()).is_none());
     assert!(rt.read().get("llm_api_key").is_none());
 }
 
@@ -220,7 +223,7 @@ async fn create_bind_rotate_and_delete_propagate_to_consumers() {
 async fn custom_provider_requires_http_url_and_propagates_to_briefing() {
     let dir = tempfile::tempdir().unwrap();
     let st = test_state(dir.path());
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
 
     let bad = req(
         &api,
@@ -262,7 +265,7 @@ async fn custom_provider_requires_http_url_and_propagates_to_briefing() {
 async fn rejects_mcp_session_headers() {
     let dir = tempfile::tempdir().unwrap();
     let st = test_state(dir.path());
-    let api = routes::router(st);
+    let api = routes::router(st.memory_state());
 
     let resp = api
         .oneshot(
@@ -288,7 +291,7 @@ async fn short_secret_omits_tail_and_jev_rotation_preserves_custom_endpoint() {
     initial.insert("jev_endpoint".into(), json!("https://proxy.empresa.local/v1"));
     rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     let jev_id = snap["bindings"]["jev_main"].as_str().unwrap().to_owned();
 
@@ -376,7 +379,7 @@ async fn transcription_queue_associates_migrated_items_and_updates_active_queue(
     );
     rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     let el_id = snap["bindings"]["voice_transcription"].as_str().unwrap().to_owned();
 
@@ -433,7 +436,7 @@ async fn corrupt_runtime_keeps_migration_pending_and_manual_edit_reconciles() {
     std::fs::create_dir_all(rt_path.parent().unwrap()).unwrap();
     std::fs::write(&rt_path, "{ invalid json").unwrap();
 
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
     req(&api, Method::GET, "/api/api-keys", None, StatusCode::INTERNAL_SERVER_ERROR).await;
     assert!(!path(&st.hangar_dir).exists(), "não deve gravar migrated=true com runtime ilegível");
 
@@ -447,7 +450,7 @@ async fn corrupt_runtime_keeps_migration_pending_and_manual_edit_reconciles() {
     let mut changes = Map::new();
     changes.insert("jev_api_key".into(), json!("apik-manual-override-9999"));
     rt.apply_checked(&changes, &BTreeSet::new()).unwrap();
-    reconcile_runtime_changes(&st, &changes, &BTreeSet::new()).unwrap();
+    reconcile_runtime_changes(&st.memory_state(), &changes, &BTreeSet::new()).unwrap();
 
     let after = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     assert!(after["bindings"]["jev_main"].is_null());
@@ -478,7 +481,7 @@ async fn stt_queue_limit_refuses_11th_item_and_allows_10th_with_openai_model() {
     ten.insert("transcription_providers".into(), Value::Array((0..10).map(local_item).collect()));
     rt.apply_checked(&ten, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
     let oa = req(
         &api,
         Method::POST,
@@ -541,7 +544,7 @@ async fn switching_same_provider_stt_key_preserves_item_and_explicit_model() {
     );
     rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     assert!(snap["bindings"]["voice_transcription"].is_string());
 
@@ -573,7 +576,7 @@ async fn rotating_voice_org_key_preserves_disabled_organization_mode() {
     let dir = tempfile::tempdir().unwrap();
     let st = test_state(dir.path());
     let rt = RuntimeConfig::from_state(&st).unwrap();
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
 
     let created = req(
         &api,
@@ -631,7 +634,7 @@ async fn renaming_semantic_key_preserves_secret_version_and_migration_prefers_ac
     );
     rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.clone());
+    let api = routes::router(st.memory_state());
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     let bound_id = snap["bindings"]["voice_transcription"].as_str().unwrap();
     let bound_entry = snap["keys"]
@@ -658,7 +661,7 @@ async fn renaming_semantic_key_preserves_secret_version_and_migration_prefers_ac
     )
     .await;
     let sem_id = sem["created_id"].as_str().unwrap();
-    let v1 = semantic_key(&st).unwrap().updated_at;
+    let v1 = semantic_key(&st.memory_state()).unwrap().updated_at;
 
     req(
         &api,
@@ -668,7 +671,7 @@ async fn renaming_semantic_key_preserves_secret_version_and_migration_prefers_ac
         StatusCode::OK,
     )
     .await;
-    let v_after_rename = semantic_key(&st).unwrap().updated_at;
+    let v_after_rename = semantic_key(&st.memory_state()).unwrap().updated_at;
     assert_eq!(v1, v_after_rename);
 
     req(
@@ -679,6 +682,6 @@ async fn renaming_semantic_key_preserves_secret_version_and_migration_prefers_ac
         StatusCode::OK,
     )
     .await;
-    let v_after_rotate = semantic_key(&st).unwrap().updated_at;
+    let v_after_rotate = semantic_key(&st.memory_state()).unwrap().updated_at;
     assert!(v_after_rotate > v1);
 }

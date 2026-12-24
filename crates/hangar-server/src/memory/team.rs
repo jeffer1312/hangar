@@ -1,7 +1,7 @@
 //! Decisões compartilhadas aparecem só na tela da equipe, fora da captura do agente.
 mod exchange;
 mod local;
-pub(crate) mod transport;
+pub mod transport;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
@@ -20,9 +20,9 @@ use hangar_memory::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AppState, Scope, replication};
-use crate::mcp::identity;
-pub(crate) use exchange::{guest_router, public_path};
+use super::{MemoryState, Scope, replication};
+use hangar_core::agent_headers;
+pub use exchange::{guest_router, public_path};
 pub(super) use local::valid_id;
 use local::{Binding, Card, Local, Target};
 use transport::Directory;
@@ -69,7 +69,7 @@ type Tags = BTreeMap<String, String>;
 
 // A leitura do Connect e a reconciliação local precisam obedecer à mesma ordem.
 #[derive(Default)]
-pub(crate) struct RegistryLocks(Mutex<BTreeMap<String, Weak<AsyncMutex<()>>>>);
+pub struct RegistryLocks(Mutex<BTreeMap<String, Weak<AsyncMutex<()>>>>);
 
 impl RegistryLocks {
     async fn acquire(&self, project: &str) -> Result<OwnedMutexGuard<()>, Error> {
@@ -85,7 +85,7 @@ impl RegistryLocks {
     }
 }
 
-fn offline(st: &AppState, state: &Local) -> Result<Value, Error> {
+fn offline(st: &MemoryState, state: &Local) -> Result<Value, Error> {
     st.diag.report(
         "rust.memory_team_unavailable",
         "",
@@ -129,7 +129,7 @@ fn slug(name: &str) -> bool {
     hangar_org::normalize_slug(name).is_ok_and(|v| v == name)
 }
 
-async fn check_target(st: &AppState, target: &Target) -> Result<(), Error> {
+async fn check_target(st: &MemoryState, target: &Target) -> Result<(), Error> {
     match &target.session {
         Some(scope) => {
             if &super::scope(st, &scope.name).await? != scope {
@@ -147,11 +147,11 @@ async fn check_target(st: &AppState, target: &Target) -> Result<(), Error> {
 }
 
 /// Caminho antigo, com sessão: `team` de `POST /api/memory`.
-pub(super) async fn execute(st: &Arc<AppState>, scope: &Scope, raw: Value) -> Result<Value, Error> {
+pub(super) async fn execute(st: &Arc<MemoryState>, scope: &Scope, raw: Value) -> Result<Value, Error> {
     run(st, &Target::session(scope), raw).await
 }
 
-async fn run(st: &Arc<AppState>, target: &Target, mut raw: Value) -> Result<Value, Error> {
+async fn run(st: &Arc<MemoryState>, target: &Target, mut raw: Value) -> Result<Value, Error> {
     let selected = raw.as_object_mut().ok_or(Error::Invalid)?.remove("project");
     let command: Command = serde_json::from_value(raw).map_err(|_| Error::Invalid)?;
     let state = local::read(st, target).await?;
@@ -350,9 +350,9 @@ enum Overview {
 
 /// `POST /api/memory/team`: as decisões da equipe pela página do dono, por id de projeto e sem
 /// sessão. Agente e aparelho que não é do dono ficam de fora, como no caminho com sessão.
-pub(super) async fn route(State(st): State<Arc<AppState>>, req: HttpRequest) -> Reply {
+pub(super) async fn route(State(st): State<Arc<MemoryState>>, req: HttpRequest) -> Reply {
     let (parts, body) = req.into_parts();
-    if identity::presented(&parts.headers) || !replication::owner_device(&st, &parts) {
+    if agent_headers::presented(&parts.headers) || !replication::owner_device(&st, &parts) {
         return super::denied();
     }
     let Ok(bytes) = to_bytes(body, 1024 * 1024).await else {
@@ -389,7 +389,7 @@ pub(super) fn saved_summary(root: &std::path::Path) -> Result<(usize, Vec<(Strin
 }
 
 /// O nome de cada empresa pelo Connect, só quando há vínculo a nomear; sem o Connect, vazio.
-async fn org_names(st: &AppState, needed: bool) -> BTreeMap<String, String> {
+async fn org_names(st: &MemoryState, needed: bool) -> BTreeMap<String, String> {
     if !needed {
         return BTreeMap::new();
     }
@@ -397,7 +397,7 @@ async fn org_names(st: &AppState, needed: bool) -> BTreeMap<String, String> {
 }
 
 /// Os vínculos com o nome da empresa; sem o Connect, a empresa aparece pelo identificador.
-pub(super) async fn bound_orgs(st: &AppState, bound: Vec<(String, String)>) -> Value {
+pub(super) async fn bound_orgs(st: &MemoryState, bound: Vec<(String, String)>) -> Value {
     let names = org_names(st, !bound.is_empty()).await;
     let orgs = bound.into_iter().map(|(org, name)| {
         let org_name = names.get(&org).unwrap_or(&org).clone();
@@ -406,7 +406,7 @@ pub(super) async fn bound_orgs(st: &AppState, bound: Vec<(String, String)>) -> V
     Value::Array(orgs.collect())
 }
 
-async fn overview(st: &Arc<AppState>, generation: u64, command: Value) -> Result<Value, Error> {
+async fn overview(st: &Arc<MemoryState>, generation: u64, command: Value) -> Result<Value, Error> {
     let command = match command {
         Value::String(op) => json!({ "op": op }),
         other => other,
@@ -417,7 +417,7 @@ async fn overview(st: &Arc<AppState>, generation: u64, command: Value) -> Result
     }
 }
 
-async fn drafts(st: &AppState, generation: u64) -> Result<Value, Error> {
+async fn drafts(st: &MemoryState, generation: u64) -> Result<Value, Error> {
     let dir = st.hangar_dir.clone();
     tokio::task::spawn_blocking(move || {
         settings::with_enabled(&dir, generation, |root| {
@@ -453,7 +453,7 @@ async fn drafts(st: &AppState, generation: u64) -> Result<Value, Error> {
 }
 
 async fn published(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     generation: u64,
     query: String,
     before: BTreeMap<String, u64>,
@@ -518,7 +518,7 @@ impl From<Error> for ShareError {
 /// escreveu; `None` (nota do dono, importada ou texto livre) fica como "você preparou".
 /// O chamador confere o aparelho do dono e recusa agente.
 pub(crate) async fn share_draft(
-    st: &AppState,
+    st: &MemoryState,
     project: &str,
     draft: Draft,
     source: Option<&str>,
@@ -537,7 +537,7 @@ pub(crate) async fn share_draft(
 }
 
 async fn attach(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     target: &Target,
     state: Local,
     org: String,
@@ -620,7 +620,7 @@ async fn attach(
 }
 
 async fn registry(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     target: &Target,
     state: &Local,
     link: &Binding,
@@ -667,7 +667,7 @@ async fn registry(
 }
 
 async fn remote(
-    st: &AppState,
+    st: &MemoryState,
     directory: &Directory,
     card: &Card,
     request: Request,

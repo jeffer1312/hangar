@@ -12,7 +12,7 @@ use hangar_memory::{Error, forget, settings};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{AppState, denied, failure, replication};
+use super::{MemoryState, denied, failure, replication};
 
 pub(super) const OWNER: &str = "/api/memory/forget";
 pub(super) const PEER: &str = "/api/memory/forget/peer";
@@ -26,7 +26,7 @@ pub(super) struct List {
     ids: Vec<String>,
 }
 
-pub(super) async fn owner_route(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(super) async fn owner_route(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     if !replication::owner_device(&st, &parts) {
         return denied();
@@ -34,11 +34,11 @@ pub(super) async fn owner_route(State(st): State<Arc<AppState>>, req: Request) -
     receive(&st, Request::from_parts(parts, body)).await
 }
 
-pub(super) async fn peer_route(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(super) async fn peer_route(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     receive(&st, req).await
 }
 
-async fn receive(st: &Arc<AppState>, req: Request) -> Response {
+async fn receive(st: &Arc<MemoryState>, req: Request) -> Response {
     let list = match replication::parse::<List>(req).await {
         Ok(value) => value,
         Err(response) => return response,
@@ -50,7 +50,7 @@ async fn receive(st: &Arc<AppState>, req: Request) -> Response {
 }
 
 /// Junta os ids à lista e acorda o laço, que limpa esta máquina e entrega às outras.
-pub(super) async fn learn(st: &Arc<AppState>, ids: Vec<String>) -> Result<(), Error> {
+pub(super) async fn learn(st: &Arc<MemoryState>, ids: Vec<String>) -> Result<(), Error> {
     let root = st.hangar_dir.join("memory");
     tokio::task::spawn_blocking(move || forget::add(&root, &ids))
         .await
@@ -61,7 +61,7 @@ pub(super) async fn learn(st: &Arc<AppState>, ids: Vec<String>) -> Result<(), Er
 
 /// Limpa nesta máquina o que os projetos esquecidos ainda deixaram, inclusive no Sonho. Só varre
 /// quando a lista cresceu desde a última limpeza completa ou quando ela falhou.
-pub(super) async fn sweep(st: &Arc<AppState>, generation: u64) -> Result<(), Error> {
+pub(super) async fn sweep(st: &Arc<MemoryState>, generation: u64) -> Result<(), Error> {
     let root = st.hangar_dir.join("memory");
     let (ids, private) = tokio::task::spawn_blocking(move || {
         Ok::<_, Error>((forget::read(&root)?.ids.into_iter().collect::<Vec<String>>(), settings::private_root(&root)?))
@@ -89,7 +89,7 @@ pub(super) async fn sweep(st: &Arc<AppState>, generation: u64) -> Result<(), Err
 }
 
 /// Entrega a lista às máquinas da frota que confirmaram menos ids do que ela tem.
-pub(super) async fn push(st: &AppState) -> Result<(), Error> {
+pub(super) async fn push(st: &MemoryState) -> Result<(), Error> {
     let (_, peers) = replication::fleet(st);
     let root = st.hangar_dir.join("memory");
     let list = forget::read(&root)?;

@@ -93,7 +93,7 @@ pub(super) async fn embed(
     }
     let client = CLIENT
         .get_or_init(|| {
-            crate::http_client()
+            hangar_core::net::http_client()
                 .no_proxy()
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())

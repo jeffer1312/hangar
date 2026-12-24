@@ -20,14 +20,14 @@ use hangar_dream::config::Config;
 use hangar_dream::state::State;
 use tokio::sync::Notify;
 
-use crate::routes::AppState;
+use crate::host::MemoryState;
 
-pub(crate) struct Paths {
+pub struct Paths {
     pub dir: PathBuf,
 }
 
 impl Paths {
-    pub fn of(st: &AppState) -> Self {
+    pub fn of(st: &MemoryState) -> Self {
         Self { dir: st.hangar_dir.join("dream") }
     }
     pub fn config(&self) -> PathBuf {
@@ -45,7 +45,7 @@ impl Paths {
 }
 
 /// Id desta máquina no `servidor::sessao`; sem id, `local`.
-pub(crate) fn this_machine(st: &AppState) -> String {
+pub fn this_machine(st: &MemoryState) -> String {
     let id = st.current_server_id();
     if id.is_empty() { "local".into() } else { id }
 }
@@ -58,11 +58,11 @@ pub(crate) fn with_config_lock<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-pub(crate) fn load_config(st: &AppState) -> Result<Config, String> {
+pub(crate) fn load_config(st: &MemoryState) -> Result<Config, String> {
     Config::load(&Paths::of(st).config()).map_err(|e| format!("dream_config_unreadable: {e}"))
 }
 
-pub(crate) fn load_state(st: &AppState) -> Result<State, String> {
+pub(crate) fn load_state(st: &MemoryState) -> Result<State, String> {
     State::load(&Paths::of(st).state()).map_err(|e| format!("dream_state_unreadable: {e}"))
 }
 
@@ -92,9 +92,9 @@ pub(crate) static RUNNING: LazyLock<Mutex<Option<String>>> = LazyLock::new(Defau
 /// A configuração mudou: o relógio refaz a conta do próximo horário.
 pub(crate) static WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 
-pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        st.startup.wait().await;
+        st.host.ready().await;
         loop {
             let wait = match next_wait(&st) {
                 Ok(Some(wait)) => wait,
@@ -152,12 +152,12 @@ pub(crate) fn code_of(error: &str) -> String {
 
 /// Quanto falta para o próximo sonho; `None` = esta máquina não sonha (desligado ou outra escolhida).
 /// O erro é o código do que não deu para ler agora.
-fn next_wait(st: &AppState) -> Result<Option<std::time::Duration>, String> {
+fn next_wait(st: &MemoryState) -> Result<Option<std::time::Duration>, String> {
     let zone = iana_time_zone::get_timezone().ok().and_then(|z| z.parse().ok());
     next_wait_at(st, Utc::now(), zone)
 }
 
-fn next_wait_at(st: &AppState, now: chrono::DateTime<Utc>, zone: Option<chrono_tz::Tz>) -> Result<Option<std::time::Duration>, String> {
+fn next_wait_at(st: &MemoryState, now: chrono::DateTime<Utc>, zone: Option<chrono_tz::Tz>) -> Result<Option<std::time::Duration>, String> {
     let config = load_config(st).map_err(|e| code_of(&e))?;
     if !config.enabled || config.machine != this_machine(st) {
         return Ok(None);

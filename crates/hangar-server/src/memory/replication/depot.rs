@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::failure;
 use super::{
-    AppState, encode, locked,
+    MemoryState, encode, locked,
     protocol::{self, BATCH, RECEIPT, RETENTION, ticket},
     warn_due,
 };
@@ -62,7 +62,7 @@ struct Slot {
     name: String,
 }
 
-pub(in crate::memory) async fn deposit(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(in crate::memory) async fn deposit(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     let input = match protocol::parse::<RequestBox>(req).await {
         Ok(value) => value,
         Err(response) => return response,

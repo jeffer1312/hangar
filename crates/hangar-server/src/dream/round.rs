@@ -21,7 +21,7 @@ use serde_json::json;
 use super::inventory::{self, SessionRef};
 use super::progress::{self, NoteCounts, Recorder, Status};
 use super::{load_config, load_state, peers, this_machine, Paths, RUNNING};
-use crate::routes::AppState;
+use crate::host::MemoryState;
 
 const RUNS_KEPT_DAYS: u64 = 30;
 const MEMORY_UNREADABLE: &str = "dream_memory_unreadable";
@@ -129,7 +129,7 @@ fn rand_u16() -> u16 {
 }
 
 /// "Sonhar agora": marca a rodada e a roda em segundo plano.
-pub(crate) async fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
+pub(crate) async fn start(st: &Arc<MemoryState>, opts: Options) -> Result<String, String> {
     let (run_id, guard) = begin().await?;
     let st = st.clone();
     let id = run_id.clone();
@@ -142,13 +142,13 @@ pub(crate) async fn start(st: &Arc<AppState>, opts: Options) -> Result<String, S
     Ok(run_id)
 }
 
-pub(crate) async fn run(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
+pub(crate) async fn run(st: &Arc<MemoryState>, opts: Options) -> Result<String, String> {
     let (run_id, _guard) = begin().await?;
     execute(st, &opts, &run_id).await?;
     Ok(run_id)
 }
 
-async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(), String> {
+async fn execute(st: &Arc<MemoryState>, opts: &Options, run_id: &str) -> Result<(), String> {
     let me = this_machine(st);
     // Configuração e estado lidos juntos, na ordem da troca do padrão dos projetos novos: o padrão novo
     // só chega com os projetos de antes já congelados.
@@ -270,7 +270,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
 }
 
 struct Ctx<'a> {
-    st: &'a Arc<AppState>,
+    st: &'a Arc<MemoryState>,
     config: &'a Config,
     me: &'a str,
     run_id: &'a str,
@@ -289,18 +289,18 @@ impl Ctx<'_> {
         super::cli::ClaudeModel {
             hangar_dir: self.st.hangar_dir.clone(),
             generation: self.generation,
-            accounts: self.st.accounts.clone(),
+            host: self.st.host.clone(),
             api_key: self.config.api_key.clone(),
         }
     }
 
     fn effort(&self) -> Option<&str> {
-        crate::memory::claude_models::accepted_effort(self.st, &self.config.model, self.config.effort.as_deref())
+        crate::memory::claude_models::accepted_effort(|| self.st.host.claude_models(), &self.config.model, self.config.effort.as_deref())
     }
 }
 
-async fn collect_sessions(st: &AppState, me: &str, since: DateTime<Utc>) -> Result<Vec<(String, SessionRef)>, String> {
-    let index = st.search.path().to_owned();
+async fn collect_sessions(st: &MemoryState, me: &str, since: DateTime<Utc>) -> Result<Vec<(String, SessionRef)>, String> {
+    let index = st.host.search_index();
     let local = tokio::task::spawn_blocking(move || inventory::local_sessions(&index, Some(since)))
         .await
         .map_err(|e| format!("dream_index_unavailable: {e}"))??;
@@ -315,7 +315,7 @@ async fn collect_sessions(st: &AppState, me: &str, since: DateTime<Utc>) -> Resu
 }
 
 /// Raiz conhecida vai para o estado; pasta que sumiu usa o que o estado guardou.
-fn resolve_roots(st: &AppState, state: &mut State, sessions: &mut Vec<(String, SessionRef)>) {
+fn resolve_roots(st: &MemoryState, state: &mut State, sessions: &mut Vec<(String, SessionRef)>) {
     let mut orphans = 0;
     for (machine, s) in sessions.iter_mut() {
         let key = format!("{machine}/{}", s.cwd);
@@ -355,7 +355,7 @@ fn group(state: &State, sessions: Vec<(String, SessionRef)>) -> BTreeMap<String,
 
 /// As contas com folga agora, fora as que já gastaram a parte da noite: as preferidas (a Pro só entra sem
 /// nenhuma maior que o sonho possa usar) e todas, para quando as maiores recusarem no meio da rodada.
-async fn night(st: &AppState, start: &[(PathBuf, f64)]) -> (Vec<(PathBuf, f64)>, Vec<(PathBuf, f64)>) {
+async fn night(st: &MemoryState, start: &[(PathBuf, f64)]) -> (Vec<(PathBuf, f64)>, Vec<(PathBuf, f64)>) {
     let rows = weekly_rows(st).await;
     let now: Vec<(PathBuf, f64)> = rows.iter().map(|(dir, pct, _)| (dir.clone(), *pct)).collect();
     let room = budget::night_room(start, &now);
@@ -375,17 +375,16 @@ fn without_small_plans(room: Vec<(PathBuf, f64)>, rows: &[(PathBuf, f64, bool)])
 
 /// Conta Claude e o `pct` da semana, a Pro inclusive: a foto do começo da rodada guarda todas, senão
 /// a Pro que entra depois escaparia do teto da noite.
-pub(crate) async fn weekly(st: &AppState) -> Vec<(PathBuf, f64)> {
+pub(crate) async fn weekly(st: &MemoryState) -> Vec<(PathBuf, f64)> {
     weekly_rows(st).await.into_iter().map(|(dir, pct, _)| (dir, pct)).collect()
 }
 
 /// `weekly` e se a conta é Pro; conta sem leitura boa da janela de 7 dias fica de fora.
-async fn weekly_rows(st: &AppState) -> Vec<(PathBuf, f64, bool)> {
-    let bridge = crate::accounts::http::bridge(st).ok();
-    let Ok(rows) = st.accounts.quotas(bridge, false, false).await else { return Vec::new() };
+async fn weekly_rows(st: &MemoryState) -> Vec<(PathBuf, f64, bool)> {
+    let Some(rows) = st.host.quotas(false).await else { return Vec::new() };
     rows.as_array().into_iter().flatten()
         // Conta com alguma janela cheia, a curta inclusive, responderia "limite" na primeira chamada.
-        .filter(|r| r["provedor"] == "claude" && r["estado"] == "lida" && !crate::claude_p::exhausted(r))
+        .filter(|r| r["provedor"] == "claude" && r["estado"] == "lida" && !hangar_claude_p::exhausted(r))
         .filter_map(|r| {
             let dir = r["id"].as_str()?.strip_prefix("claude:")?;
             let pct = r["janelas"].as_array()?.iter().filter(|j| j["rotulo"] == "7d").filter_map(|j| j["pct"].as_f64()).reduce(f64::max)?;
@@ -394,9 +393,9 @@ async fn weekly_rows(st: &AppState) -> Vec<(PathBuf, f64, bool)> {
         .collect()
 }
 
-fn claude_account_dirs(st: &AppState) -> Vec<PathBuf> {
-    st.accounts
-        .snapshot(crate::accounts::Provider::Claude)
+fn claude_account_dirs(st: &MemoryState) -> Vec<PathBuf> {
+    hangar_account_catalog::AccountCatalog::new(&st.env)
+        .snapshot(hangar_account_catalog::Provider::Claude)
         .map(|list| list.into_iter().map(|a| a.home).collect())
         .unwrap_or_default()
 }
@@ -500,7 +499,7 @@ async fn dream_one(
     let mut unread: Vec<PlaceChange> = Vec::new();
     for (machine, root) in &places {
         if machine == ctx.me {
-            for dir in inventory::memory_dirs(&st.accounts.env.claude_base, ctx.account_dirs, Path::new(root)) {
+            for dir in inventory::memory_dirs(&st.env.claude_base, ctx.account_dirs, Path::new(root)) {
                 match read_local(machine, root, &dir).await? {
                     Ok(read) => snapshots.push(read),
                     Err(skipped) => unread.push(skipped),
@@ -627,7 +626,7 @@ async fn dream_one(
 
 /// A chave entra se existe e não recusou por crédito há pouco.
 fn key_usable(ctx: &Ctx<'_>, state: &State) -> bool {
-    !ctx.config.api_key.is_empty() && !state.key_refused(&crate::engines::store::mask(&ctx.config.api_key), ctx.now)
+    !ctx.config.api_key.is_empty() && !state.key_refused(&hangar_core::credentials::mask_token(&ctx.config.api_key), ctx.now)
 }
 
 /// A conta de mais folga na semana, fora as que já recusaram nesta rodada.
@@ -647,7 +646,7 @@ fn charge(ctx: &Ctx<'_>, state: &mut State, spent: &run::Spent) {
     month.key_usd += spent.key_usd;
     month.account_usd += spent.account_usd;
     if spent.key_refused {
-        state.key_no_credit = Some(KeyRefusal { at: ctx.now, key: crate::engines::store::mask(&ctx.config.api_key) });
+        state.key_no_credit = Some(KeyRefusal { at: ctx.now, key: hangar_core::credentials::mask_token(&ctx.config.api_key) });
     }
 }
 
@@ -981,7 +980,7 @@ pub(crate) fn write_user_memory(target: &Path, content: &str, expect: Option<&st
 /// Notas `user`/`feedback` de todos os projetos desta máquina viram o arquivo global.
 async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), String> {
     let st = ctx.st;
-    let base = st.accounts.env.claude_base.clone();
+    let base = st.env.claude_base.clone();
     let scan = base.clone();
     // Projeto desligado na tela não manda nota para o arquivo global.
     let read: &State = state;

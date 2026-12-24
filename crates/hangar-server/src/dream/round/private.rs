@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use crate::memory::summary::CallError;
 
 use super::{
-    AppState, Auth, Ctx, Drops, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
+    MemoryState, Auth, Ctx, Drops, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
     progress, run,
 };
 
@@ -162,7 +162,7 @@ static FOLDER_SCAN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Descobre em `folders` onde moram os projetos que o registro guardou sem pasta e diz como acabou:
 /// `done`, `partial` (algo não foi lido) ou `running` (segue sozinha depois de `deadline`); sem pastas,
 /// nada. Falha só atrasa a descoberta até a próxima rodada, por isso não sobe como erro.
-pub(in crate::dream) async fn learn_paths(st: &Arc<AppState>, folders: Vec<String>, deadline: Instant) -> Option<&'static str> {
+pub(in crate::dream) async fn learn_paths(st: &Arc<MemoryState>, folders: Vec<String>, deadline: Instant) -> Option<&'static str> {
     if folders.is_empty() {
         return None;
     }
@@ -185,7 +185,7 @@ pub(in crate::dream) async fn learn_paths(st: &Arc<AppState>, folders: Vec<Strin
 
 /// Antes de gravar a escolha de partida de projetos sem escolha (`ids`; sem lista, todos), procura nas
 /// pastas que valem agora os que ainda não têm pasta conhecida: sem isso, o de dentro ficaria gravado desligado.
-pub(in crate::dream) async fn learn_unsaved(st: &Arc<AppState>, ids: Option<Vec<String>>, deadline: Instant) {
+pub(in crate::dream) async fn learn_unsaved(st: &Arc<MemoryState>, ids: Option<Vec<String>>, deadline: Instant) {
     let app = st.clone();
     let folders = tokio::task::spawn_blocking(move || folders_to_search(&app, ids.as_deref())).await;
     match folders {
@@ -198,7 +198,7 @@ pub(in crate::dream) async fn learn_unsaved(st: &Arc<AppState>, ids: Option<Vec<
     }
 }
 
-fn folders_to_search(st: &AppState, ids: Option<&[String]>) -> Result<Vec<String>, String> {
+fn folders_to_search(st: &MemoryState, ids: Option<&[String]>) -> Result<Vec<String>, String> {
     let config = crate::dream::load_config(st)?;
     // Com os projetos novos desligados, a escolha de partida é a mesma dentro e fora.
     if !config.new_projects_enabled || config.project_folders.is_empty() {
@@ -218,7 +218,7 @@ fn folders_to_search(st: &AppState, ids: Option<&[String]>) -> Result<Vec<String
 }
 
 /// `true` quando leu tudo.
-fn scan_paths(st: &AppState, folders: &[String]) -> bool {
+fn scan_paths(st: &MemoryState, folders: &[String]) -> bool {
     let dir = &st.hangar_dir;
     let learn = || {
         let generation = settings::read(dir)?.generation;

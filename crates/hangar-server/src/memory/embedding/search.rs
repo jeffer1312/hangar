@@ -7,7 +7,7 @@ use hangar_memory::store::{Kind, LocalSearch, SearchHit, Store};
 use hangar_memory::{Error, access, privacy, semantic};
 use serde_json::{Value, json};
 
-use super::super::{AppState, Scope, recall::Attempt};
+use super::super::{MemoryState, Scope, recall::Attempt};
 use super::{key, openrouter, permission, valid};
 
 // Constante do RRF. Com 60, o 1º e o 10º lugar de uma lista quase empatam, e a nota que aparece
@@ -24,7 +24,7 @@ pub(in crate::memory) struct Query {
 
 // A consulta explícita pode usar rede. Listagem, contexto inicial e escrita sempre ficam locais.
 pub(in crate::memory) async fn query(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     scope: &Scope,
     text: &str,
     owner_consent: Option<&str>,
@@ -33,7 +33,7 @@ pub(in crate::memory) async fn query(
 }
 
 pub(in crate::memory) async fn automatic(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     scope: &Scope,
     text: &str,
     grant: &SemanticGrant,
@@ -49,7 +49,7 @@ pub(in crate::memory) async fn automatic(
 }
 
 async fn run(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     scope: &Scope,
     text: &str,
     owner_consent: Option<&str>,
@@ -81,7 +81,7 @@ async fn run(
             if store.project_id()? != checked.project
                 || !valid(&state, checked.generation, &checked.project, &expected)
                 || privacy::excluded(dir, checked.identity())
-                || crate::machine_move::guard::blocks(&state.accounts.env.home, &checked.name)
+                || hangar_machine_move::guard::blocks(&state.env.home, &checked.name)
             {
                 return Ok(None);
             }
@@ -141,7 +141,7 @@ async fn run(
 }
 
 /// Um envio avulso (consulta ou rascunho) que falhou: não é reenviado pelo trabalhador.
-fn failed(st: &AppState, grant: &SemanticGrant, failure: openrouter::Failure, version: super::Version) {
+fn failed(st: &MemoryState, grant: &SemanticGrant, failure: openrouter::Failure, version: super::Version) {
     let failure = match failure {
         openrouter::Failure::Rejected(_) | openrouter::Failure::Unconfirmed => openrouter::Failure::Unavailable,
         other => other,
@@ -156,7 +156,7 @@ fn failed(st: &AppState, grant: &SemanticGrant, failure: openrouter::Failure, ve
 /// mesma permissão da indexação: gravados, eles iriam ao provedor do mesmo jeito. `None` sem a busca
 /// por significado, sem chave ou com o provedor fora do ar.
 pub(in crate::memory) async fn drafts(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     generation: u64,
     project: &str,
     texts: Vec<String>,
@@ -211,7 +211,7 @@ pub(in crate::memory) fn local_results(
 }
 
 pub(in crate::memory) fn results_with_local(
-    st: &AppState,
+    st: &MemoryState,
     store: &Store,
     text: &str,
     limit: Option<usize>,

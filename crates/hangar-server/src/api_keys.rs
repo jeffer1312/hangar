@@ -14,8 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
-use crate::config_sync::runtime::RuntimeConfig;
-use crate::routes::AppState;
+use crate::host::MemoryState;
 
 const FILE_NAME: &str = "api-keys.json";
 const VERSION: u32 = 1;
@@ -219,7 +218,7 @@ impl ApiKeyEntry {
     }
 
     pub fn masked(&self) -> String {
-        crate::engines::store::mask(&self.secret)
+        hangar_core::credentials::mask_token(&self.secret)
     }
 }
 
@@ -304,7 +303,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// Chave resolvida em memória para a busca por significado da memória privada.
-pub(crate) struct ResolvedSemanticKey {
+pub struct ResolvedSemanticKey {
     pub id: String,
     pub updated_at: f64,
     pub secret: Zeroizing<String>,
@@ -450,14 +449,13 @@ fn upsert_migrated_key(
 
 /// Migra uma vez as chaves já gravadas em `runtime-config.json` e `dream/config.json`,
 /// deduplicando entradas idênticas, associando `api_key_id` na fila STT e preservando erros de leitura.
-fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<bool, Error> {
+fn migrate_existing_locked(st: &MemoryState, doc: &mut ApiKeysDoc) -> Result<bool, Error> {
     if doc.migrated {
         return Ok(false);
     }
     let now = now_secs();
 
-    let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
-    let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+    let values = st.host.runtime_config().map_err(Error::Io)?;
 
     // Lê a configuração de Sonho com erro explícito (arquivo ausente continua válido; erro de permissão falha).
     let dream_cfg = crate::dream::with_config_lock(|| {
@@ -548,8 +546,7 @@ fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<bool, 
         if items_changed {
             let mut changes = Map::new();
             changes.insert("transcription_providers".into(), Value::Array(updated_items));
-            rt.apply_from_api_keys(&changes, &BTreeSet::new())
-                .map_err(|e| Error::Io(e.message))?;
+            st.host.apply_runtime_config(&changes, &BTreeSet::new()).map_err(Error::Io)?;
         }
     }
 
@@ -578,7 +575,7 @@ fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<bool, 
     Ok(true)
 }
 
-fn flush_pending_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<(), Error> {
+fn flush_pending_locked(st: &MemoryState, doc: &mut ApiKeysDoc) -> Result<(), Error> {
     if doc.pending.is_empty() {
         return Ok(());
     }
@@ -586,15 +583,13 @@ fn flush_pending_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<(), Error
         || !doc.pending.removed_stt_keys.is_empty()
         || !doc.pending.updated_stt_keys.is_empty()
     {
-        let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
-        let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+        let values = st.host.runtime_config().map_err(Error::Io)?;
         if let Some(items) = values.get("transcription_providers").and_then(Value::as_array) {
             let mut next = items.clone();
             if apply_stt_queue_pending(&mut next, doc) {
                 let mut changes = Map::new();
                 changes.insert("transcription_providers".into(), Value::Array(next));
-                rt.apply_from_api_keys(&changes, &BTreeSet::new())
-                    .map_err(|e| Error::Io(e.message))?;
+                st.host.apply_runtime_config(&changes, &BTreeSet::new()).map_err(Error::Io)?;
             }
         }
     }
@@ -613,7 +608,7 @@ fn flush_pending_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<(), Error
     Ok(())
 }
 
-fn load_migrated_locked(st: &AppState) -> Result<ApiKeysDoc, Error> {
+fn load_migrated_locked(st: &MemoryState) -> Result<ApiKeysDoc, Error> {
     let mut doc = load_raw(&st.hangar_dir)?;
     let had_file = path(&st.hangar_dir).exists();
     if migrate_existing_locked(st, &mut doc)? && (!doc.keys.is_empty() || had_file) {
@@ -627,7 +622,7 @@ fn load_migrated_locked(st: &AppState) -> Result<ApiKeysDoc, Error> {
 }
 
 /// Carrega o estado público (sem segredos) das chaves e vínculos.
-pub fn snapshot(st: &AppState) -> Result<Value, Error> {
+pub fn snapshot(st: &MemoryState) -> Result<Value, Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let doc = load_migrated_locked(st)?;
     Ok(serialize_snapshot(&doc))
@@ -705,7 +700,7 @@ fn valid_semantic_secret(secret: &str) -> bool {
         && secret.bytes().all(|b| b.is_ascii_graphic())
 }
 
-fn semantic_key_unlocked(st: &AppState) -> Option<ResolvedSemanticKey> {
+fn semantic_key_unlocked(st: &MemoryState) -> Option<ResolvedSemanticKey> {
     let doc = load_raw(&st.hangar_dir).ok()?;
     let key_id = doc.bindings.get(&Feature::MemorySemantic)?;
     let entry = doc.keys.iter().find(|k| &k.id == key_id)?;
@@ -722,14 +717,14 @@ fn semantic_key_unlocked(st: &AppState) -> Option<ResolvedSemanticKey> {
 
 /// Chave OpenRouter vinculada à busca por significado da memória privada (sem exigir Cofre).
 #[cfg(test)]
-pub(crate) fn semantic_key(st: &AppState) -> Option<ResolvedSemanticKey> {
+pub fn semantic_key(st: &MemoryState) -> Option<ResolvedSemanticKey> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     semantic_key_unlocked(st)
 }
 
 /// Executa `f` com a chave semântica vigente sob a mesma trava de alterações de vínculo.
 pub(crate) fn with_semantic_key_lock<R>(
-    st: &AppState,
+    st: &MemoryState,
     f: impl FnOnce(Option<ResolvedSemanticKey>) -> R,
 ) -> R {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -738,7 +733,7 @@ pub(crate) fn with_semantic_key_lock<R>(
 }
 
 /// Chave Anthropic disponível no catálogo central (prioriza o vínculo do Sonho).
-pub(crate) fn anthropic_key(st: &AppState) -> Option<Zeroizing<String>> {
+pub(crate) fn anthropic_key(st: &MemoryState) -> Option<Zeroizing<String>> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let doc = load_raw(&st.hangar_dir).ok()?;
     let pick = |id: &str| {
@@ -763,7 +758,7 @@ pub(crate) fn anthropic_key(st: &AppState) -> Option<Zeroizing<String>> {
 }
 
 /// Chave OpenRouter disponível no catálogo central (prioriza o vínculo da busca semântica).
-pub(crate) fn openrouter_key(st: &AppState) -> Option<Zeroizing<String>> {
+pub(crate) fn openrouter_key(st: &MemoryState) -> Option<Zeroizing<String>> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(resolved) = semantic_key_unlocked(st) {
         return Some(resolved.secret);
@@ -778,7 +773,7 @@ pub(crate) fn openrouter_key(st: &AppState) -> Option<Zeroizing<String>> {
 }
 
 /// Reconcilia uma gravação manual em `dream/config.json`: relê o valor atual em disco sob `WRITE_LOCK` e desvincula se divergir.
-pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature) -> Result<(), Error> {
+pub(crate) fn reconcile_manual_secret(st: &MemoryState, feature: Feature) -> Result<(), Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = load_raw(&st.hangar_dir)?;
     let Some(bound_id) = doc.bindings.get(&feature) else {
@@ -799,8 +794,8 @@ pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature) -> Result
 }
 
 /// Reconcilia uma gravação manual em `POST /api/config`: relê o estado atual em disco sob `WRITE_LOCK` e desvincula campos divergentes.
-pub(crate) fn reconcile_runtime_changes(
-    st: &AppState,
+pub fn reconcile_runtime_changes(
+    st: &MemoryState,
     changes: &Map<String, Value>,
     remove: &BTreeSet<String>,
 ) -> Result<(), Error> {
@@ -824,8 +819,7 @@ pub(crate) fn reconcile_runtime_changes(
     }
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = load_raw(&st.hangar_dir)?;
-    let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
-    let saved = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+    let saved = st.host.runtime_config().map_err(Error::Io)?;
     let mut dirty = false;
     for &(field, feature) in MAP {
         let field_touched = changes.contains_key(field)
@@ -980,7 +974,7 @@ fn upsert_stt_queue_item(list: &mut Vec<Value>, entry: &ApiKeyEntry) {
 
 /// Aplica nos consumidores reais (RuntimeConfig, Dream, Embeddings) os vínculos afetados.
 fn propagate_features(
-    st: &AppState,
+    st: &MemoryState,
     doc: &ApiKeysDoc,
     features: &[Feature],
     clear_jev_endpoint: bool,
@@ -1031,8 +1025,7 @@ fn propagate_features(
                 }
             }
             Feature::VoiceTranscription => {
-                let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
-                let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+                let values = st.host.runtime_config().map_err(Error::Io)?;
                 let mut list = values
                     .get("transcription_providers")
                     .and_then(Value::as_array)
@@ -1120,9 +1113,7 @@ fn propagate_features(
     }
 
     if !rt_changes.is_empty() || !rt_remove.is_empty() {
-        let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
-        rt.apply_from_api_keys(&rt_changes, &rt_remove)
-            .map_err(|e| Error::Io(e.message))?;
+        st.host.apply_runtime_config(&rt_changes, &rt_remove).map_err(Error::Io)?;
     }
 
     if let Some(secret) = update_dream {
@@ -1145,7 +1136,7 @@ fn propagate_features(
 }
 
 /// Valida previamente os destinos de propagação e o limite da fila STT antes de gravar `api-keys.json`.
-fn preflight_propagation(st: &AppState, doc: &ApiKeysDoc) -> Result<(), Error> {
+fn preflight_propagation(st: &MemoryState, doc: &ApiKeysDoc) -> Result<(), Error> {
     let needs_runtime = !doc.pending.replaced_stt_keys.is_empty()
         || !doc.pending.removed_stt_keys.is_empty()
         || !doc.pending.updated_stt_keys.is_empty()
@@ -1161,8 +1152,7 @@ fn preflight_propagation(st: &AppState, doc: &ApiKeysDoc) -> Result<(), Error> {
             )
         });
     if needs_runtime {
-        let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
-        let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+        let values = st.host.runtime_config().map_err(Error::Io)?;
         if doc.pending.features.contains(&Feature::VoiceTranscription) {
             if let Some(entry) = doc
                 .bindings
@@ -1257,7 +1247,7 @@ pub struct CreateRequest {
     pub bind_feature: Option<Feature>,
 }
 
-pub fn create(st: &AppState, req: CreateRequest) -> Result<(String, Value), Error> {
+pub fn create(st: &MemoryState, req: CreateRequest) -> Result<(String, Value), Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = load_migrated_locked(st)?;
 
@@ -1330,7 +1320,7 @@ pub struct UpdateRequest {
     pub secret: Option<String>,
 }
 
-pub fn update(st: &AppState, id: &str, req: UpdateRequest) -> Result<Value, Error> {
+pub fn update(st: &MemoryState, id: &str, req: UpdateRequest) -> Result<Value, Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = load_migrated_locked(st)?;
 
@@ -1414,7 +1404,7 @@ pub fn update(st: &AppState, id: &str, req: UpdateRequest) -> Result<Value, Erro
     Ok(serialize_snapshot(&doc))
 }
 
-pub fn delete(st: &AppState, id: &str) -> Result<Value, Error> {
+pub fn delete(st: &MemoryState, id: &str) -> Result<Value, Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = load_migrated_locked(st)?;
 
@@ -1446,7 +1436,7 @@ pub fn delete(st: &AppState, id: &str) -> Result<Value, Error> {
     Ok(serialize_snapshot(&doc))
 }
 
-pub fn bind(st: &AppState, feature: Feature, key_id: Option<&str>) -> Result<Value, Error> {
+pub fn bind(st: &MemoryState, feature: Feature, key_id: Option<&str>) -> Result<Value, Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = load_migrated_locked(st)?;
     let next_id = key_id.map(str::trim).filter(|s| !s.is_empty());
@@ -1468,6 +1458,3 @@ pub fn bind(st: &AppState, feature: Feature, key_id: Option<&str>) -> Result<Val
     flush_pending_locked(st, &mut doc)?;
     Ok(serialize_snapshot(&doc))
 }
-
-#[cfg(test)]
-mod tests;

@@ -17,9 +17,9 @@ use hangar_memory::{
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use super::super::{denied, failure, identity};
+use super::super::{agent_headers, denied, failure};
 use super::{
-    AppState,
+    MemoryState,
     local::valid_id,
     slug,
     transport::{self, Directory, Exchange},
@@ -27,21 +27,21 @@ use super::{
 
 static INBOUND: Semaphore = Semaphore::const_new(12);
 
-pub(crate) fn public_path(path: &str) -> bool {
+pub fn public_path(path: &str) -> bool {
     matches!(path, transport::EXCHANGE | transport::PROOF)
 }
 
-pub(crate) fn guest_router(st: Arc<AppState>) -> Router {
+pub fn guest_router(st: Arc<MemoryState>) -> Router {
     Router::new()
         .route(transport::EXCHANGE, post(handle))
         .route(transport::PROOF, post(handle))
         .with_state(st)
 }
 
-async fn handle(State(st): State<Arc<AppState>>, req: HttpRequest) -> HttpResponse {
+async fn handle(State(st): State<Arc<MemoryState>>, req: HttpRequest) -> HttpResponse {
     let headers = req.headers();
     if req.uri().query().is_some()
-        || identity::presented(headers)
+        || agent_headers::presented(headers)
         || [header::AUTHORIZATION, header::COOKIE, header::ORIGIN]
             .iter()
             .any(|key| headers.contains_key(key))
@@ -67,7 +67,7 @@ async fn handle(State(st): State<Arc<AppState>>, req: HttpRequest) -> HttpRespon
     }
 }
 
-pub(super) async fn dispatch(st: &AppState, path: &str, input: Value) -> Result<Value, Error> {
+pub(super) async fn dispatch(st: &MemoryState, path: &str, input: Value) -> Result<Value, Error> {
     let setting = settings::read(&st.hangar_dir)?;
     if !setting.enabled {
         return Err(Error::Disabled);
@@ -136,7 +136,7 @@ pub(super) async fn dispatch(st: &AppState, path: &str, input: Value) -> Result<
 }
 
 async fn access(
-    st: &AppState,
+    st: &MemoryState,
     epoch: u64,
     directory: Directory,
     admission: tokio::sync::OwnedMutexGuard<()>,

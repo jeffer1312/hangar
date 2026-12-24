@@ -12,7 +12,7 @@ use hangar_memory::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{AppState, Scope, slug, transport};
+use super::{MemoryState, Scope, slug, transport};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -162,7 +162,7 @@ impl Target {
             Some(scope) => {
                 if project::resolve(root, &scope.cwd)? != scope.project
                     || privacy::excluded(dir, scope.identity())
-                    || crate::machine_move::guard::blocks(home, &scope.name)
+                    || hangar_machine_move::guard::blocks(home, &scope.name)
                 {
                     return Err(Error::ScopeChanged);
                 }
@@ -278,13 +278,13 @@ fn load(file: &Path) -> Result<Local, Error> {
 }
 
 pub(super) async fn locked<T: Send + 'static>(
-    st: &AppState,
+    st: &MemoryState,
     target: &Target,
     work: impl FnOnce(&Path, &mut Local) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     let target = target.clone();
     let dir = st.hangar_dir.clone();
-    let home = st.accounts.env.home.clone();
+    let home = st.env.home.clone();
     tokio::task::spawn_blocking(move || {
         settings::with_enabled(&dir, target.generation, |root| {
             target.check(&dir, &home, root)?;
@@ -302,16 +302,16 @@ pub(super) async fn locked<T: Send + 'static>(
     .map_err(|_| Error::Unavailable)?
 }
 
-pub(super) async fn read(st: &AppState, target: &Target) -> Result<Local, Error> {
+pub(super) async fn read(st: &MemoryState, target: &Target) -> Result<Local, Error> {
     locked(st, target, |_, local| Ok(local.clone())).await
 }
 
-pub(super) async fn ensure(st: &AppState, target: &Target, state: &Local) -> Result<(), Error> {
+pub(super) async fn ensure(st: &MemoryState, target: &Target, state: &Local) -> Result<(), Error> {
     read(st, target).await?.matches(state)
 }
 
 pub(super) async fn update(
-    st: &AppState,
+    st: &MemoryState,
     target: &Target,
     expected: Local,
     change: impl FnOnce(&Path, &mut Local) -> Result<(), Error> + Send + 'static,
@@ -367,7 +367,7 @@ fn remove_source(file: &Path) -> Result<(), Error> {
 /// depois do rascunho: uma falha no meio deixa o rascunho sem origem. `None` quando já existe
 /// rascunho e `replace` não veio.
 pub(super) async fn share(
-    st: &AppState,
+    st: &MemoryState,
     target: &Target,
     draft: Draft,
     source: Option<String>,
@@ -375,7 +375,7 @@ pub(super) async fn share(
 ) -> Result<Option<Local>, Error> {
     let target = target.clone();
     let dir = st.hangar_dir.clone();
-    let home = st.accounts.env.home.clone();
+    let home = st.env.home.clone();
     tokio::task::spawn_blocking(move || {
         settings::with_enabled(&dir, target.generation, |root| {
             target.check(&dir, &home, root)?;

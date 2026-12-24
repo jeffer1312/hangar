@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 use super::team::{self, ShareError};
 use super::{Action, SaveInput, denied, embedding, failure, layers, replication};
-use crate::mcp::identity;
-use crate::routes::AppState;
+use hangar_core::agent_headers;
+use crate::host::MemoryState;
 
 pub(super) const PATH: &str = "/api/memory/place";
 
@@ -152,9 +152,9 @@ impl Place {
 }
 
 /// `POST /api/memory/place`: só do dono, por lugar e sem sessão.
-pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(super) async fn route(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    if identity::presented(&parts.headers) {
+    if agent_headers::presented(&parts.headers) {
         return denied();
     }
     let owner_device = replication::owner_device(&st, &parts);
@@ -169,7 +169,7 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Resp
 
 /// O pedido do dono, com a identidade já conferida; o relógio vem de quem chama.
 pub(super) async fn handle(
-    st: Arc<AppState>,
+    st: Arc<MemoryState>,
     mut input: serde_json::Map<String, Value>,
     owner_device: bool,
     now: i64,
@@ -198,7 +198,7 @@ pub(super) async fn handle(
     }
 }
 
-async fn execute(st: Arc<AppState>, place: Place, request: PlaceRequest, now: i64) -> Result<Value, ShareError> {
+async fn execute(st: Arc<MemoryState>, place: Place, request: PlaceRequest, now: i64) -> Result<Value, ShareError> {
     let cfg = settings::read(&st.hangar_dir)?;
     if !cfg.enabled {
         return Err(Error::Disabled.into());
@@ -232,7 +232,7 @@ async fn execute(st: Arc<AppState>, place: Place, request: PlaceRequest, now: i6
     let available = matches!(request, PlaceRequest::Pause { .. }) && embedding::available(&st).await;
     let state = st.clone();
     let (value, event) = tokio::task::spawn_blocking(move || {
-        let home = state.accounts.env.home.clone();
+        let home = state.env.home.clone();
         settings::with_enabled(&state.hangar_dir, generation, |root| {
             let store = open(root, &place)?;
             let mut job = Job {
@@ -287,7 +287,7 @@ fn open(root: &Path, place: &Place) -> Result<Store, Error> {
 }
 
 struct Job<'a> {
-    st: &'a Arc<AppState>,
+    st: &'a Arc<MemoryState>,
     root: &'a Path,
     home: &'a Path,
     place: &'a Place,

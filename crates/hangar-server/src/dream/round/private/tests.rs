@@ -2140,7 +2140,7 @@ fn dream_private_promotion_in_the_knowledge_layer_stays_in_the_source_topic() {
 
 
 /// Projeto da memória privada com uma nota, pelo caminho que a sessão usa (o registro lembra a pasta).
-fn private_project(app: &crate::routes::AppState, name: &str) -> (String, std::path::PathBuf) {
+fn private_project(app: &crate::host::MemoryState, name: &str) -> (String, std::path::PathBuf) {
     let memory_root = app.hangar_dir.join("memory");
     let repo = app.hangar_dir.parent().unwrap().join(name);
     std::fs::create_dir_all(&repo).unwrap();
@@ -2358,14 +2358,14 @@ fn shown(dir: &std::path::Path) -> String {
     hangar_core::account_env::display_account_path(&dir.canonicalize().unwrap())
 }
 
-async fn status_row(app: &std::sync::Arc<crate::routes::AppState>, id: &str) -> Value {
+async fn status_row(app: &std::sync::Arc<crate::host::MemoryState>, id: &str) -> Value {
     let (code, status) = call(app, "GET", "/api/dream/status", Value::Null).await;
     assert_eq!(code, 200, "{status}");
     status["projects"].as_array().unwrap().iter().find(|p| p["id"] == id).cloned().unwrap()
 }
 
 /// Registro sem pasta de um repositório, como o antigo ou o que veio de outra máquina.
-fn pathless_project(app: &crate::routes::AppState, repo: &std::path::Path) -> String {
+fn pathless_project(app: &crate::host::MemoryState, repo: &std::path::Path) -> String {
     let memory_root = app.hangar_dir.join("memory");
     std::fs::create_dir_all(repo).unwrap();
     let git = std::process::Command::new("git")

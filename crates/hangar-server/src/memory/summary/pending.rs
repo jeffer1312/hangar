@@ -1,6 +1,6 @@
 //! O fechamento reserva só os metadados da leitura. Nenhuma chamada ao modelo segura o fechamento.
-use super::{AppState, End, Error, Project, Refusal, Retries, Scope, SessionRow, Settings, settings};
-use crate::telemetry_hooks::uptime;
+use super::{MemoryState, End, Error, Project, Refusal, Retries, Scope, SessionRow, Settings, settings};
+use crate::host::uptime;
 use hangar_core::fs::atomic_write;
 use hangar_memory::forget;
 use serde::{Deserialize, Serialize};
@@ -113,14 +113,14 @@ impl Job {
         Ok(())
     }
 
-    pub(super) async fn check(&self, st: &AppState) -> Result<(), Error> {
+    pub(super) async fn check(&self, st: &MemoryState) -> Result<(), Error> {
         // Outra sessão pode já usar o mesmo nome: só a própria, ainda de pé, segura a pendência.
         if st
-            .list
+            .host
             .fresh_session(&self.scope.name)
             .await
-            .map_err(|_| Error::Unavailable)?
-            .is_some_and(|(row, _)| {
+            .map_err(|()| Error::Unavailable)?
+            .is_some_and(|row| {
                 row.lifecycle_id.as_ref() == Some(&self.scope.life)
                     || row.jsonl == self.scope.transcript
             })
@@ -136,7 +136,7 @@ impl Job {
 }
 
 pub(super) async fn enqueue(
-    st: &AppState,
+    st: &MemoryState,
     row: &SessionRow,
     config: &Settings,
 ) -> Result<(), Error> {
@@ -149,7 +149,7 @@ pub(super) async fn enqueue(
         return Err(Error::UnknownProject);
     }
     let dir = st.hangar_dir.clone();
-    let home = st.accounts.env.home.clone();
+    let (host, home) = (st.host.clone(), st.env.home.clone());
     let since = config.capture_since;
     // Lista explícita para que prévias, perguntas e argumentos de ferramentas não entrem no arquivo.
     let minimal = serde_json::json!({
@@ -161,7 +161,7 @@ pub(super) async fn enqueue(
     tokio::task::spawn_blocking(move || {
         let row: SessionRow = serde_json::from_value(minimal).map_err(|_| Error::Invalid)?;
         let key = scope.key.as_deref().ok_or(Error::UnknownProject)?;
-        let created = super::creation(&home, key, &row.provider, since)?;
+        let created = super::creation(&*host, &home, key, &row.provider, since)?;
         let file = scope.transcript.as_deref().ok_or(Error::UnknownProject)?;
         let info = fs::symlink_metadata(file)?;
         if !info.is_file() {
@@ -215,7 +215,7 @@ impl From<End> for Fate {
 }
 
 async fn outcome(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     job: &mut Job,
     current: &Settings,
 ) -> Result<Fate, Error> {
@@ -230,7 +230,7 @@ async fn outcome(
 }
 
 pub(super) async fn drain(
-    st: &Arc<AppState>,
+    st: &Arc<MemoryState>,
     current: &Settings,
     retry: &mut Retries,
 ) {

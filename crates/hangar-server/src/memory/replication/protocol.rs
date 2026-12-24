@@ -18,8 +18,8 @@ use hangar_peer_store::client::PeerError;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use super::super::{denied, failure, identity};
-use super::{AppState, Book, LIMIT, Link, approved, encode, locked, locked_unchecked};
+use super::super::{agent_headers, denied, failure};
+use super::{MemoryState, Book, LIMIT, Link, approved, encode, locked, locked_unchecked};
 
 /// Cartão de um escopo oferecido por outra máquina da frota, com o nome legível do projeto.
 #[derive(Serialize, Deserialize)]
@@ -62,7 +62,7 @@ pub(super) fn ticket(envelope: &Envelope) -> Result<String, Error> {
 }
 
 pub(in crate::memory) async fn parse<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
-    if identity::presented(req.headers()) {
+    if agent_headers::presented(req.headers()) {
         return Err(denied());
     }
     let bytes = to_bytes(req.into_body(), LIMIT)
@@ -71,7 +71,7 @@ pub(in crate::memory) async fn parse<T: DeserializeOwned>(req: Request) -> Resul
     serde_json::from_slice(&bytes).map_err(|_| failure(Error::Invalid))
 }
 
-pub(in crate::memory) async fn exchange(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(in crate::memory) async fn exchange(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     let counts = req.uri().query().is_some_and(|query| query.split('&').any(|part| part == "refused=1"));
     let input = match parse::<Envelope>(req).await {
         Ok(value) => value,
@@ -84,7 +84,7 @@ pub(in crate::memory) async fn exchange(State(st): State<Arc<AppState>>, req: Re
 }
 
 /// A frota é das máquinas do dono: o cartão de uma delas é aprovado sem conferência manual.
-pub(in crate::memory) async fn link(State(st): State<Arc<AppState>>, req: Request) -> Response {
+pub(in crate::memory) async fn link(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     let input = match parse::<Offer>(req).await {
         Ok(value) => value,
         Err(response) => return response,
@@ -95,7 +95,7 @@ pub(in crate::memory) async fn link(State(st): State<Arc<AppState>>, req: Reques
     }
 }
 
-pub(super) async fn accept(st: &Arc<AppState>, offer: Offer) -> Result<String, Error> {
+pub(super) async fn accept(st: &Arc<MemoryState>, offer: Offer) -> Result<String, Error> {
     let state = settings::read(&st.hangar_dir)?;
     if !state.enabled {
         return Err(Error::Disabled);
@@ -130,7 +130,7 @@ pub(super) async fn accept(st: &Arc<AppState>, offer: Offer) -> Result<String, E
 }
 
 /// A chave nasce só antes do primeiro vínculo: sem ela, os vínculos gravados ficariam órfãos.
-pub(super) async fn link_key(st: &AppState, generation: u64) -> Result<Arc<Identity>, Error> {
+pub(super) async fn link_key(st: &MemoryState, generation: u64) -> Result<Arc<Identity>, Error> {
     let create = locked(st, generation, |_, book| Ok(book.links.is_empty())).await?;
     st.memory_sync.key(create).await
 }
@@ -146,7 +146,7 @@ pub(super) fn open_scope(root: &std::path::Path, scope: &str, label: &str) -> Re
 
 /// `counts`: o remetente está no contato direto e entende a contagem de recusadas.
 pub(super) async fn receive(
-    st: &AppState,
+    st: &MemoryState,
     envelope: Envelope,
     expected: Option<&str>,
     counts: bool,
@@ -221,7 +221,7 @@ impl Link {
     // Revalida geração, identidade, pausa e vínculo ao voltar de cada operação de rede.
     pub(super) async fn access<T: Send + 'static>(
         &self,
-        st: &AppState,
+        st: &MemoryState,
         generation: u64,
         work: impl FnOnce(&Store, &mut Link) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
@@ -270,7 +270,7 @@ impl Link {
 
     pub(super) async fn prepare(
         &self,
-        st: &AppState,
+        st: &MemoryState,
         generation: u64,
         key: &Identity,
         depot: bool,
@@ -315,7 +315,7 @@ impl Link {
 }
 
 pub(in crate::memory) async fn call<T: DeserializeOwned>(
-    st: &AppState,
+    st: &MemoryState,
     peer: &str,
     path: &str,
     request: &impl Serialize,
