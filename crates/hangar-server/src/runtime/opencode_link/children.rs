@@ -136,7 +136,7 @@ impl Family {
         match self.link.refresh(&client,id,&mut child.mirror,ended).await {
             Ok(())=>child.wait = None,
             Err(trouble)=>{
-                stale(&self.link,&trouble);
+                stale(&self.link,Some(id.as_str()),&trouble);
                 if trouble.passes() {
                     let wait = next_wait(child.wait);
                     (child.wait,child.due) = (Some(wait),Some(Instant::now() + wait));
@@ -153,10 +153,11 @@ impl Family {
         let found = match self.link.family(client).await {
             Ok(found)=>found,
             Err(trouble)=>{
-                stale(&self.link,&trouble);
+                tracing::warn!(conversation=%self.link.setup.conversation,code=trouble.code(),cause=trouble.cause(),"lista de subagentes do OpenCode não lida");
                 let wait = next_wait(self.wait);
                 (self.restore,self.wait) = (Some(Instant::now() + wait),Some(wait));
-                return self.forget().await;
+                // Sem nenhuma conhecida, "não sei" não pode virar "nenhuma".
+                return if self.children.is_empty() { Some(()) } else { self.forget().await };
             }
         };
         self.wait = None;
@@ -423,6 +424,18 @@ mod tests {
         assert_eq!((bench.service.reads("ses_deep"),bench.service.reads("ses_mid"),bench.service.reads("ses_0")),(1,1,0));
         assert!(bench.file("ses_mid").contains("perdida"));
         assert!(bench.line().is_none(),"reler não repete o estado que já foi dito");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_list_that_fails_does_not_say_there_is_nobody() {
+        let mut bench = Bench::new();
+        bench.service.set("/api/session/active",offline());
+        bench.up().await;
+        assert!(bench.line().is_none());
+        bench.service.data("/api/session/active",json!({}));
+        tokio::time::advance(RETRY_FIRST).await;
+        bench.work().await;
+        assert_eq!(bench.line(),Some(json!({"type":"opencode_children","children":{}})));
     }
 
     #[tokio::test(start_paused = true)]

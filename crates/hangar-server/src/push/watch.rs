@@ -545,15 +545,17 @@ impl Watch {
         if open && !choice {
             if !subagents { return; }
             // O fim do subagente acorda a conversa, e a série segue no turno dela. O que caiu com o serviço não acorda ninguém.
-            while row.as_ref().is_some_and(opencode_working) {
+            // Duas leituras seguidas: enquanto a ligação volta, quem roda pode aparecer parado por um instante.
+            let mut quiet = 0;
+            while quiet < 2 {
                 source.sleep(FINISH_SETTLE).await;
                 if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) || !same(&self) { return; }
                 row = match source.row(&sid).await {
                     Ok(row) => row,
                     Err(code) => { source.failure(&sid, &code); return; }
                 };
+                quiet = if row.as_ref().is_some_and(opencode_working) { 0 } else { quiet + 1 };
             }
-            source.sleep(FINISH_SETTLE).await;
         }
         // A leitura da conversa pode demorar: se a sessão voltou a trabalhar, a série segue para a parada seguinte.
         if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { return; }

@@ -251,7 +251,7 @@ async fn catch_up(link:&Link,client:&Client,mirror:&mut Mirror,behind:&mut Optio
         if behind.take().is_some() { emit(lines,json!({"type":"opencode_behind"})).await; }
         return None;
     };
-    stale(link,&trouble);
+    stale(link,None,&trouble);
     if !trouble.passes() { return None; }
     let wait = next_wait(*behind);
     if behind.replace(wait).is_none() { emit(lines,json!({"type":"opencode_behind","detail":trouble.cause()})).await; }
@@ -392,13 +392,14 @@ async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>,notes:mpsc::UnboundedSe
     }
 }
 
-fn stale(link:&Link,trouble:&Trouble) {
-    tracing::warn!(conversation=%link.setup.conversation,code=trouble.code(),cause=trouble.cause(),"conversa do OpenCode fora de dia");
+/// `subagent`: a conversa atrasada é a dele.
+fn stale(link:&Link,subagent:Option<&str>,trouble:&Trouble) {
+    tracing::warn!(conversation=%link.setup.conversation,subagent,code=trouble.code(),cause=trouble.cause(),"conversa do OpenCode fora de dia");
 }
 
 /// A conversa que não ficou pronta. Sem pedido da pessoa à espera, a falha que passa fica só no registro.
 fn down(link:&Link,trouble:&Trouble) -> Value {
-    stale(link,trouble);
+    stale(link,None,trouble);
     if trouble.passes() && !link.asked.load(Ordering::Acquire) { return json!({"type":"opencode_link","up":false}); }
     json!({"type":"opencode_link","up":false,"code":trouble.code(),"detail":trouble.detail()})
 }
@@ -475,8 +476,14 @@ async fn stop(hub:&Hub,client:&Client,root:&str) -> Result<bool,RuntimeError> {
     match tokio::time::timeout(STOP_LIMIT,stop_tree(hub,client,root)).await {
         Ok(Ok(found))=>Ok(found),
         Ok(Err(CallError::NotSent(_)))=>Ok(false),
-        Ok(Err(error))=>Err(stop_failed(error)),
-        Err(_)=>Err(stop_failed("os subagentes não pararam a tempo")),
+        Ok(Err(error))=>{
+            tracing::warn!(session=root,cause=error.cause(),"o OpenCode não confirmou a parada");
+            Err(stop_failed(error))
+        }
+        Err(_)=>{
+            tracing::warn!(session=root,"os subagentes do OpenCode não pararam a tempo");
+            Err(stop_failed("os subagentes não pararam a tempo"))
+        }
     }
 }
 
@@ -497,7 +504,8 @@ pub async fn interrupt_all(hub:&Hub,conversation:&str) -> Result<(),RuntimeError
 
 /// Só subagente desta conversa: o id vem do cliente.
 async fn own_subagent(hub:&Hub,client:&Client,conversation:&str,agent:&str) -> Result<(),RuntimeError> {
-    match hub.depth(client,agent,conversation).await.map_err(|error|RuntimeError::new("opencode_service_refused",&error.to_string()))? {
+    let unread = |error:CallError|RuntimeError::new(if error.status().is_some() { "opencode_service_refused" } else { "opencode_service_failed" },&error.to_string());
+    match hub.depth(client,agent,conversation).await.map_err(unread)? {
         Some(1..)=>Ok(()),
         _=>Err(RuntimeError::new("erro_subagente_inexistente","o subagente não é desta conversa")),
     }
