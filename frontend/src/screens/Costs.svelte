@@ -591,8 +591,8 @@
   const diasDaSessao = (inicio: string, fim: string) =>
     inicio === fim ? rotuloDia(inicio) : `${rotuloDia(inicio)}–${rotuloDia(fim)}`;
   // Mesma regra do `custoDesconhecido`: volume com custo zero é "sem tarifa", não "de graça".
-  const custoSessao = (s: { cost: number; model: string; input: number; output: number; cache_write: number; cache_read: number }) =>
-    s.cost === 0 && brutos(s) > 0 && !isFree(s.model) ? '—' : m2(s.cost);
+  const custoSessao = (s: Parameters<typeof custoDesconhecido>[0] & { model: string }) =>
+    custoDesconhecido(s) && !isFree(s.model) ? '—' : m2(s.cost);
 
   const fatias = $derived(
     TIPOS.map((t) => ({ ...t, cost: custoDe(foco, t.id), toks: tokensDe(foco, t.id) })),
@@ -650,7 +650,7 @@
   // conhecido; no recorte grátis o número certo é US$ 0,00. `tudoGratis` sai dos combos, não do
   // balde, porque o balde agregado não guarda os ids dos modelos.
   const tudoGratis = $derived(
-    temCombos && recorte.length > 0 && recorte.every((c) => isFree(c.model)));
+    temCombos && foco.cost === 0 && brutos(foco) > 0 && recorte.every((c) => isFree(c.model) || !custoDesconhecido(c)));
   const semTarifa = $derived(custoDesconhecido(foco) && !tudoGratis);
   // Recorte VAZIO com filtro ativo (os filtros não têm sobreposição, ex: projeto só-subagente com
   // "só conversa" ligado): o balde zerado não é custo zero — é "não há dados". O KPI mostra traço
@@ -855,7 +855,7 @@
         rotuloMulti={(v) => rotuloMulti(v, m.custos_todos_n({ n: opcoesModelo.length }), opcoesModelo.length, (k) => k)}
         opcoes={[{ value: '', label: m.custos_todos_n({ n: opcoesModelo.length }) },
                  ...opcoesModelo.map((b) => ({ value: b.key, label: b.key,
-                   hint: b.cost > 0 || tarifas.has(b.key) ? moeda(b.cost) : isFree(b.key) ? m.custos_gratis() : m.custos_sem_tarifa() }))]}
+                   hint: !custoDesconhecido(b) || tarifas.has(b.key) ? moeda(b.cost) : isFree(b.key) ? m.custos_gratis() : m.custos_sem_tarifa() }))]}
         />
     </span>
 
@@ -1411,7 +1411,7 @@
                    null quando o mesmo modelo aparece em mais de um provedor — aí o custo da linha
                    soma os dois e exibir o preço de um deles ao lado dele seria inventar a origem
                    daquele número. -->
-              {@const comPreco = b.cost > 0 || tarifas.has(b.key)}
+              {@const comPreco = !custoDesconhecido(b) || tarifas.has(b.key)}
               {@const t = tarifas.get(b.key)}
               <!-- Um servidor da malha sabe a tarifa e outro (catálogo mais velho) não: a linha
                    sai com o volume dos DOIS e o custo de UM, e sem marca isso lê como preço

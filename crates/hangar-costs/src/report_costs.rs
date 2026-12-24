@@ -13,6 +13,8 @@ pub const PERIODS: [(&str, i64); 4] = [("1d", 1), ("7d", 7), ("30d", 30), ("90d"
 const KINDS: [&str; 4] = ["input", "output", "cache_write", "cache_read"];
 const DAY_MICROS: i64 = 86_400_000_000;
 
+fn is_zero(count: &i64) -> bool { *count == 0 }
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct DimBucket {
     pub key: String,
@@ -30,6 +32,9 @@ pub struct DimBucket {
     pub cache_write_1h: i64,
     pub regravado: i64,
     pub custo_regravado: f64,
+    /// Tokens de custo conhecido e igual a zero: distingue o grátis do que está sem preço.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub free_tokens: i64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -75,6 +80,8 @@ pub struct ComboRow {
     pub cache_write_1h: i64,
     pub regravado: i64,
     pub custo_regravado: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub free_tokens: i64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -102,6 +109,8 @@ pub struct SessaoCusto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_cache_read: Option<f64>,
     pub custo_regravado: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub free_tokens: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -181,6 +190,10 @@ fn tokens(row: &UsageRow) -> [i64; 4] {
     [row.input, row.output, row.cache_write, row.cache_read]
 }
 
+fn free_tokens(row: &UsageRow, cost: Option<[f64; 4]>) -> i64 {
+    if cost.is_some_and(|parts| cost_sum(parts) == 0.0) { tokens(row).iter().sum() } else { 0 }
+}
+
 pub(crate) fn cost_sum(values: [f64; 4]) -> f64 {
     // sum() compensa os tipos dentro da linha; os totais entre linhas usam +=.
     let mut high: f64 = 0.0;
@@ -218,6 +231,7 @@ impl Bucket {
         b.cache_write_1h += row.cache_write_1h;
         b.regravado += row.regravado;
         b.custo_regravado += rewrite_cost(row, pricing);
+        b.free_tokens += free_tokens(row, cost);
         if let Some(cost) = cost {
             b.cost_input += cost[0];
             b.cost_output += cost[1];
@@ -287,6 +301,7 @@ struct Session {
     unpriced: bool,
     cost: f64,
     rewrite_cost: f64,
+    free_tokens: i64,
 }
 
 fn top_sessions(rows: &[UsageRow], costs: &[Option<[f64; 4]>], pricing: &Pricing) -> Vec<SessaoCusto> {
@@ -297,7 +312,7 @@ fn top_sessions(rows: &[UsageRow], costs: &[Option<[f64; 4]>], pricing: &Pricing
             .or_insert_with(|| Session {
                 project: row.project.clone(), start: row.ts, end: row.ts,
                 subagents: IndexSet::new(), models: IndexMap::new(), tokens: [0; 4],
-                costs: [0.0; 4], unpriced: false, cost: 0.0, rewrite_cost: 0.0,
+                costs: [0.0; 4], unpriced: false, cost: 0.0, rewrite_cost: 0.0, free_tokens: 0,
             });
         if row.subagente { session.subagents.insert(row.session_id.clone()); }
         else { session.project = row.project.clone(); }
@@ -308,6 +323,7 @@ fn top_sessions(rows: &[UsageRow], costs: &[Option<[f64; 4]>], pricing: &Pricing
             None if tokens(row).iter().any(|t| *t != 0) => session.unpriced = true,
             None => {}
         }
+        session.free_tokens += free_tokens(row, *cost);
         let cost = cost.map_or(0.0, cost_sum);
         *session.models.entry(pricing.canonizar(&row.model)).or_default() += cost;
         for (total, tokens) in session.tokens.iter_mut().zip(tokens(row)) { *total += tokens; }
@@ -330,6 +346,7 @@ fn top_sessions(rows: &[UsageRow], costs: &[Option<[f64; 4]>], pricing: &Pricing
             cache_read: session.tokens[3], cost: session.cost,
             cost_input: (!session.unpriced).then_some(session.costs[0]), cost_output: (!session.unpriced).then_some(session.costs[1]),
             cost_cache_write: (!session.unpriced).then_some(session.costs[2]), cost_cache_read: (!session.unpriced).then_some(session.costs[3]), custo_regravado: session.rewrite_cost,
+            free_tokens: session.free_tokens,
         }
     }).collect()
 }
@@ -349,7 +366,6 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
     let mut charged_equivalent = 0.0;
     let mut missing_rates = IndexSet::new();
     let mut rates = IndexMap::new();
-    let mut free = IndexMap::new();
     type ComboKey = (String, String, String, String, String, bool);
     let mut combos: IndexMap<ComboKey, Bucket> = IndexMap::new();
     for (row, cost) in rows.iter().zip(&costs) {
@@ -382,22 +398,14 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
             combo.charged_equivalent += weight;
         }
         if rates.contains_key(&canonical) { continue; }
-        // Fora da tabela, só a tarifa zero é conhecida: a que saiu do valor informado é uma média, não um preço.
-        let (list, rate) = match pricing.rate_for(&row.model) {
-            Some(rate) => (&mut rates, rate),
-            None if row.reported_usd == Some(0.0) => (&mut free, effective),
-            None => continue,
-        };
-        list.insert(canonical.clone(), RateInfo {
+        // A tarifa que saiu do valor informado é uma média, não um preço: só a da tabela vai à tela.
+        let Some(rate) = pricing.rate_for(&row.model) else { continue };
+        rates.insert(canonical.clone(), RateInfo {
             model: canonical, provider: rate.provider, input: rate.input, output: rate.output,
             cache_read: rate.cache_read, cache_write: rate.cache_write,
             origin: rate.origin, cache_estimado: rate.cache_estimado,
         });
     }
-    let by_model = group(&rows, &costs, pricing, |row| pricing.canonizar(&row.model), None);
-    // Grátis só em parte do período não é grátis: a tarifa é por nome de modelo.
-    free.retain(|model, _| !missing_rates.contains(model) && by_model.iter().all(|bucket| bucket.key != *model || bucket.cost == 0.0));
-    rates.extend(free);
     total.dim.key = "totals".into();
     let mut by_day = group(&rows, &costs, pricing, |row| row.ts.day(), None);
     by_day.sort_by(|a, b| b.key.cmp(&a.key));
@@ -418,6 +426,7 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
             cost: b.cost, cost_input: b.cost_input, cost_output: b.cost_output,
             cost_cache_write: b.cost_cache_write, cost_cache_read: b.cost_cache_read,
             cache_write_1h: b.cache_write_1h, regravado: b.regravado, custo_regravado: b.custo_regravado,
+            free_tokens: b.free_tokens,
         }
     }).collect();
     CostReport {
@@ -425,7 +434,7 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
         by_provider: group(&rows, &costs, pricing, |row| row.provider.clone(), Some(label)),
         by_source: group(&rows, &costs, pricing, |row| row.source.clone(), None),
         by_project: group(&rows, &costs, pricing, |row| row.project.clone(), None),
-        by_model,
+        by_model: group(&rows, &costs, pricing, |row| pricing.canonizar(&row.model), None),
         by_kind: kinds.into(), rates, sem_tarifa: missing_rates, custo_sem_cache: full_cost,
         equivalente_cobrado: charged_equivalent as i64, anterior: previous,
         applied: Some(Applied { period: period.into(), ..Default::default() }), usd_brl: None,

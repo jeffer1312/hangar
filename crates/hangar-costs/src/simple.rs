@@ -390,7 +390,10 @@ mod tests {
         close(report.by_kind.iter().map(|kind| kind.cost).sum(), 0.875);
         close(report.by_model.iter().find(|model| model.key == "unlisted").unwrap().cost, 0.375);
         assert_eq!(report.sem_tarifa, ["nobody"]);
-        assert_eq!(report.rates.iter().map(|rate| (rate.model.as_str(), rate.input)).collect::<Vec<_>>(), [("gift", 0.0), ("listed", 2.0)]);
+        assert_eq!(report.rates.iter().map(|rate| (rate.model.as_str(), rate.input)).collect::<Vec<_>>(), [("listed", 2.0)]);
+        let free = |key: &str| report.by_model.iter().find(|model| model.key == key).unwrap().free_tokens;
+        assert_eq!((free("gift"), free("nobody"), free("unlisted")), (1049, 0, 0));
+        assert_eq!(report.sessoes.iter().find(|session| session.provider == "opencode").unwrap().free_tokens, 1049);
         let opencode: Vec<_> = report.sessoes.iter().filter(|session| session.provider == "openrouter").collect();
         assert_eq!((opencode.len(), opencode[0].session_id.as_str(), opencode[0].subagentes), (1, "ses_a", 1));
         close(opencode[0].cost, 0.375);
@@ -400,15 +403,13 @@ mod tests {
     }
 
     #[test]
-    fn a_model_free_only_part_of_the_time_is_not_published_as_free() {
+    fn a_reported_zero_is_free_even_when_the_table_has_a_rate_for_the_model() {
         let (_dir, pricing) = pricing();
         let at = "2026-12-24T12:00:00Z";
-        let now = LocalTs::from_iso(at).unwrap();
-        for (other, listed) in [(Some(0.0), true), (Some(0.25), false), (None, false)] {
-            // O outro uso vem depois do grátis: a ordem das linhas não decide.
-            let rows = fold("/m/ses_a.jsonl", &[answer("msg_a", at, "opencode/gift", Some(0.0)), answer("msg_b", "2026-12-25T12:00:00Z", if other.is_none() { "openrouter/gift" } else { "opencode/gift" }, other)]);
-            let report = build(rows, "all", now, &pricing, &|_| None);
-            assert_eq!(!report.rates.is_empty(), listed, "{other:?}");
-        }
+        let rows = fold("/m/ses_a.jsonl", &[answer("msg_a", at, "opencode/listed", Some(0.0)), answer("msg_b", at, "opencode/listed", None)]);
+        let report = build(rows, "all", LocalTs::from_iso(at).unwrap(), &pricing, &|_| None);
+        // Só a resposta com zero informado é grátis; a outra saiu da tabela.
+        assert_eq!((report.totals.free_tokens, report.combos[0].free_tokens), (1049, 1049));
+        assert!(report.totals.cost > 0.0);
     }
 }
