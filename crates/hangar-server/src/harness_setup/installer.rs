@@ -219,14 +219,17 @@ impl Installer {
         argv: Vec<String>,
     ) -> Result<(), String> {
         let argv = commands::resolve(argv, &service.accounts.env)?;
+        let mut backup = None;
         if cli == "opencode" {
             let env = service.accounts.env.clone();
-            let copy = tokio::task::spawn_blocking(move || opencode_data::back_up(&env)).await.map_err(|e| e.to_string())??;
-            if let Some(copy) = copy {
-                self.log(generation, &format!("[cópia] dados do OpenCode guardados em {}", copy.display()));
-            }
+            backup = tokio::task::spawn_blocking(move || opencode_data::back_up(&env)).await.map_err(|e| e.to_string())??;
+            if let Some(backup) = &backup { self.log(generation, &format!("[cópia] {}", backup.message())); }
         }
-        let code = self.run(generation, &service, argv).await?;
+        let code = self.run(generation, &service, argv).await;
+        if let Some(backup) = backup.filter(|_| !matches!(code, Ok(0))) {
+            tokio::task::spawn_blocking(move || backup.discard()).await.map_err(|e| e.to_string())?;
+        }
+        let code = code?;
         if code != 0 {
             self.fail(
                 generation,
@@ -246,7 +249,8 @@ impl Installer {
         let unfit = card.as_ref().filter(|card| card["itens"].as_array().into_iter().flatten().any(|item| item["id"] == "versao" && item["ok"] == false));
         if let Some(card) = unfit {
             let version = card["versao"].as_str().filter(|text| !text.is_empty()).unwrap_or("não informada");
-            self.fail(generation, Some("conferir"), &format!("o comando terminou, mas o {program} que está no PATH deste serviço não serve (versão: {version})"));
+            let path = crate::cli_probe::resolve_program(program, &service.accounts.env).unwrap_or_default();
+            self.fail(generation, Some("conferir"), &format!("o comando terminou, mas o {program} que este serviço encontra ({}) não serve (versão: {version})", path.display()));
             return Ok(());
         }
         self.step(generation, "wrapper");

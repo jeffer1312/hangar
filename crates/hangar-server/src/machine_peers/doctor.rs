@@ -130,7 +130,7 @@ pub fn diagnose(service: &Service, f: &Value, platform: &str) -> Vec<Line> {
             })
             .collect::<Vec<_>>();
         if others.is_empty() {
-            add("erro","nenhum agente de código no PATH (Claude Code, Codex, Pi, omp, Kimi Code, Antigravity ou OpenCode)".into(),"curl -fsSL https://claude.ai/install.sh | bash  (Windows: irm https://claude.ai/install.ps1 | iex)".into())
+            add("erro","nenhum agente de código no PATH (Claude Code, Codex, Pi, omp, Kimi Code, Antigravity ou OpenCode 2)".into(),"curl -fsSL https://claude.ai/install.sh | bash  (Windows: irm https://claude.ai/install.ps1 | iex)".into())
         } else {
             add(
                 "ok",

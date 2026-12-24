@@ -4536,7 +4536,7 @@
   "harness_inst_conf_titulo": "Instalar o {nome}?",
   "harness_inst_conf_corpo": "Este comando vai rodar nesta máquina, como você:",
   "harness_inst_conf_depois": "Depois dele o app confere se o CLI apareceu e aplica os mesmos ajustes que os botões deste card já fazem (hooks, extensões, ponte de skills). Nada é desinstalado se falhar.",
-  "harness_inst_conf_depois_opencode": "Antes dele, o app guarda uma cópia dos dados do OpenCode que já existirem (pasta opencode-hangar-backup, ao lado da original), porque a versão 2 converte as conversas da 1. Depois, confere se ele apareceu.",
+  "harness_inst_conf_depois_opencode": "Feche o OpenCode, se estiver aberto. Antes do comando, o app guarda uma cópia dos dados do OpenCode que já existirem (pasta opencode-hangar-backup, ao lado da original), porque a versão 2 converte as conversas da 1. Depois, confere se ele apareceu.",
   "harness_inst_conf_cancelar": "Cancelar",
   "erro_harness_sem_instalador": "Não há comando conferido pra instalar o {cli} neste sistema.",
   "criar_provider_ausente": "«{p}» não encontrado no PATH — instale o CLI para criar sessões {p}",
