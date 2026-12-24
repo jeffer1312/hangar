@@ -32,6 +32,7 @@ bench-demo = []
 
 [dependencies]
 hangar-connect-client.workspace = true
+hangar-claude-p.workspace = true
 hangar-costs.workspace = true
 hangar-voice.workspace = true
 hangar-orq-panel.workspace = true
