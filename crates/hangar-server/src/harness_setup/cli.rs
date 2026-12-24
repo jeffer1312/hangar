@@ -95,21 +95,21 @@ fn install(args: &[String]) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let mut backup = None;
     if cli == "opencode" {
         match super::opencode_data::back_up(&AccountEnvironment::capture()) {
-            Ok(made) => backup = made,
+            Ok(Some(copy)) => println!("cópia dos dados do OpenCode em {}", copy.display()),
+            Ok(None) => {}
             Err(error) => {
                 eprintln!("{cli}: {error}");
                 return ExitCode::FAILURE;
             }
         }
     }
-    if let Some(backup) = &backup { println!("{}", backup.message()); }
     println!("$ {}", super::commands::display(&argv));
-    let status = std::process::Command::new(&full[0]).args(&full[1..]).status();
-    if let Some(backup) = backup.filter(|_| !status.as_ref().is_ok_and(|status| status.success())) { backup.discard(); }
-    match status {
+    match std::process::Command::new(&full[0])
+        .args(&full[1..])
+        .status()
+    {
         Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
         Err(error) => {
             eprintln!("{cli}: {error}");

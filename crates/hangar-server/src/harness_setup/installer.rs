@@ -219,17 +219,12 @@ impl Installer {
         argv: Vec<String>,
     ) -> Result<(), String> {
         let argv = commands::resolve(argv, &service.accounts.env)?;
-        let mut backup = None;
         if cli == "opencode" {
             let env = service.accounts.env.clone();
-            backup = tokio::task::spawn_blocking(move || opencode_data::back_up(&env)).await.map_err(|e| e.to_string())??;
-            if let Some(backup) = &backup { self.log(generation, &format!("[cópia] {}", backup.message())); }
+            let copy = tokio::task::spawn_blocking(move || opencode_data::back_up(&env)).await.map_err(|e| e.to_string())??;
+            if let Some(copy) = copy { self.log(generation, &format!("[cópia] dados do OpenCode em {}", copy.display())); }
         }
-        let code = self.run(generation, &service, argv).await;
-        if let Some(backup) = backup.filter(|_| !matches!(code, Ok(0))) {
-            tokio::task::spawn_blocking(move || backup.discard()).await.map_err(|e| e.to_string())?;
-        }
-        let code = code?;
+        let code = self.run(generation, &service, argv).await?;
         if code != 0 {
             self.fail(
                 generation,
@@ -411,7 +406,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (service, status) = install_opencode(home.path(), "opencode v2.6.7").await;
         assert_eq!((&status["ok"], &status["erro"], &status["avisos"]), (&json!(true), &Value::Null, &json!([])), "{status}");
-        assert_eq!(std::fs::read_to_string(home.path().join(".local/share/opencode-hangar-backup/opencode.db")).unwrap(), "v1");
+        assert_eq!(std::fs::read_to_string(home.path().join(".local/share/opencode-hangar-backup-1/opencode.db")).unwrap(), "v1");
         let card = Installer::card(&service, "opencode").await.unwrap().unwrap();
         assert_eq!((&card["instalado"], &card["itens"][0]["ok"]), (&json!(true), &json!(true)));
     }
