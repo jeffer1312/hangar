@@ -1,7 +1,7 @@
 use serde_json::{Map, Value, json};
 use std::{fs, io, path::Path};
 
-pub const TTL: f64 = 300.0;
+pub use hangar_quota_priority::READING_TTL as TTL;
 pub const RATE_LIMIT_WAIT: f64 = 600.0;
 /// Espera de uma fonte que recusou a conexão, pela vez seguida: cada recusa trava a leitura (no
 /// Windows, a pilha TCP tenta de novo antes de desistir).

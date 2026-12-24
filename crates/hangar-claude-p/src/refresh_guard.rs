@@ -1,6 +1,6 @@
 //! Matar um Claude no meio da renovação do token apaga o login da conta: o servidor já trocou o token e
 //! o novo não chega ao `.credentials.json`. Quem termina um Claude espera antes a trava de renovação dele.
-use crate::terminal_process::{self, CommandTree, OwnedTree};
+use hangar_core::terminal_process::{self, CommandTree, OwnedTree};
 use std::{path::{Path, PathBuf}, time::Duration};
 
 /// A renovação medida leva menos de 1 s; trava que passa disso é de processo preso.
@@ -42,21 +42,21 @@ async fn settle_in(dirs: &[PathBuf]) {
 
 /// As pastas `.claude*` da home, a conta base do servidor e as contas fixas (`CP_CLAUDE_CONFIG_DIRS`).
 fn account_dirs() -> Vec<PathBuf> {
-    let env = super::environment::AccountEnvironment::capture();
+    let env = hangar_core::account_env::AccountEnvironment::capture();
     let mut dirs = vec![env.claude_base.clone()];
     for item in env.claude_fixed.split(',').map(str::trim).filter(|item| !item.is_empty()) {
         // "Rótulo:caminho"; no Windows o "C:\\" do caminho não é rótulo.
         let pair = item.split_once(':').filter(|(label, tail)| {
             !(cfg!(windows) && label.len() == 1 && label.as_bytes()[0].is_ascii_alphabetic() && tail.starts_with(['\\', '/']))
         });
-        dirs.push(super::environment::expand(pair.map_or(item, |(_, path)| path), &env.home));
+        dirs.push(hangar_core::account_env::expand(pair.map_or(item, |(_, path)| path), &env.home));
     }
     match std::fs::read_dir(&env.home) {
         Ok(entries) => dirs.extend(entries.flatten()
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(".claude"))
             .map(|entry| entry.path())
             .filter(|path| path.is_dir())),
-        Err(error) => if crate::warn_limit::allow(None, "claude_refresh_home_unreadable") {
+        Err(error) => if hangar_core::warn_limit::allow(None, "claude_refresh_home_unreadable") {
             tracing::warn!(code = "claude_refresh_home_unreadable", kind = ?error.kind(),
                 "home ilegível: a espera da renovação só olha a conta base e as fixas");
         },
@@ -73,7 +73,7 @@ fn live_lock(dir: &Path) -> bool {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
         // Sem saber, espera: matar no escuro é o que apaga o login.
         Err(error) => {
-            if crate::warn_limit::allow(dir.to_str(), "claude_refresh_lock_unreadable") {
+            if hangar_core::warn_limit::allow(dir.to_str(), "claude_refresh_lock_unreadable") {
                 tracing::warn!(code = "claude_refresh_lock_unreadable", dir = %dir.display(), kind = ?error.kind(),
                     "trava de renovação ilegível; conta como viva");
             }
