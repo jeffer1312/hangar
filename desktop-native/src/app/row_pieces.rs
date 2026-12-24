@@ -18,6 +18,16 @@ impl Parts {
         if let Some(element) = element { self.0.push((kind, element.into_any_element())); }
     }
 
+    /// Na faixa do nome, as outras peças é que cedem quando falta largura: encolhem e cortam, e o nome fica com o mínimo dele.
+    pub(super) fn yield_to_name(&mut self, view: &ViewLayout) {
+        let Some((slot, _)) = view.find(ItemKind::Name) else { return };
+        for (kind, element) in &mut self.0 {
+            if matches!(kind, ItemKind::Name | ItemKind::Summary) || view.find(*kind).is_none_or(|(at, _)| at != slot) { continue; }
+            let inner = std::mem::replace(element, Empty.into_any_element());
+            *element = div().min_w_0().flex_shrink_1().overflow_hidden().flex().items_center().child(inner).into_any_element();
+        }
+    }
+
     fn has(&self, kind: ItemKind) -> bool { kind == ItemKind::Spacer || self.0.iter().any(|(k, _)| *k == kind) }
 
     fn take(&mut self, kind: ItemKind) -> Option<AnyElement> {
@@ -43,6 +53,13 @@ pub(super) fn assemble(view: &ViewLayout, mut parts: Parts, flash: Option<Change
         }
         Line { slot, elements, name_at }
     }).collect()
+}
+
+/// A caixa do nome: encolhe antes das vizinhas até sobrar o mínimo de leitura, e daí em diante são elas que encolhem.
+pub(super) fn name_box(name: &str) -> Div {
+    let mut el = div().min_w(px((name.chars().count() as f32 * 7.).min(96.))).flex().items_center().gap(px(6.));
+    el.style().flex_shrink = Some(1000.);
+    el
 }
 
 fn flashing(element: AnyElement, kind: ItemKind, generation: u64) -> AnyElement {
@@ -239,7 +256,7 @@ pub(super) fn ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Optio
     (on && !selected && session.shown_state() == "awaiting_input").then(|| theme::ask_highlight().opacity(0.14))
 }
 
-fn small(text: String, color: Hsla) -> Div { div().flex_shrink_0().text_size(px(10.5)).text_color(color).child(text) }
+pub(super) fn small(text: String, color: Hsla) -> Div { div().flex_shrink_0().text_size(px(10.5)).text_color(color).child(text) }
 
 /// Quem é esta máquina, lido uma vez por desenho da lista ou da barra de abas (`machine_api` clona a conexão): o
 /// `machine_id` dela e as máquinas de endereço loopback.

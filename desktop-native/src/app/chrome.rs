@@ -6,6 +6,8 @@ use crate::appearance::{self, SurfaceMaterial};
 pub use crate::motion::ease_out;
 use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 
+mod calm;
+
 /// Batida das animações que se repetem: 15 por segundo, numa grade de tempo comum a todas. Cada batida redesenha a raiz,
 /// que pinta as marcas flutuantes, então a cadência é o custo da sessão trabalhando. Relógios próprios,
 /// fora de fase entre si, somariam quadros; na grade, as views que batem juntas saem num quadro só.
@@ -785,9 +787,16 @@ pub fn provider_logo(provider: &str, size: f32, color: Hsla) -> Option<Svg> {
     Some(svg().path(path).size(px(size)).flex_shrink_0().text_color(color))
 }
 
+/// O logo do agente na cor dele; sem agente conhecido, a marca do Hangar.
+pub fn agent_mark(glyph: &str, size: f32) -> Svg {
+    let color = if glyph == "codex" { theme::text() } else { theme::provider(glyph).0 };
+    // O Assistente não é um agente: a marca do Hangar no destaque (a viva é a `assistant::mark`).
+    provider_logo(glyph, size, color).unwrap_or_else(|| hangar_mark(size, if glyph == "assistant" { theme::accent() } else { theme::muted() }))
+}
+
 /// O que o avatar da sessão mostra: o agente dentro do círculo e o estado no anel, como o `SessionAvatar` do app.
 #[derive(Clone, Debug, PartialEq)]
-pub struct AvatarLook { glyph: SharedString, state: AvatarState, limited: bool, ring: Option<Hsla>, subagents: bool }
+pub struct AvatarLook { glyph: SharedString, state: AvatarState, limited: bool, ring: Option<Hsla>, subagents: bool, calm: Option<calm::Calm> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AvatarState { Working, Waiting, Ready, Other }
@@ -800,7 +809,7 @@ impl AvatarLook {
         let state = match state_name { "working" => AvatarState::Working, "awaiting_input" => AvatarState::Waiting, "idle" => AvatarState::Ready, _ => AvatarState::Other };
         // Sessão morta fica com o anel vermelho: sem ele pareceria só parada.
         let ring = (state_name == "dead").then(theme::danger);
-        Self { glyph: glyph.to_owned().into(), state, limited, ring, subagents: false }
+        Self { glyph: glyph.to_owned().into(), state, limited, ring, subagents: false, calm: None }
     }
 
     /// Subagente rodando: o selo vira o robô e, com a sessão fora do trabalho, um anel tracejado gira em volta.
@@ -811,7 +820,7 @@ impl AvatarLook {
 
     pub fn working(&self) -> bool { self.state == AvatarState::Working }
     /// Tem o que animar: o trabalho da sessão ou o robô dos subagentes.
-    pub fn animated(&self) -> bool { self.working() || self.subagents }
+    pub fn animated(&self) -> bool { self.spins() || self.subagents }
     pub fn glyph(&self) -> &str { &self.glyph }
 }
 
@@ -824,6 +833,7 @@ const ORBIT_DASHES: usize = 10;
 /// O avatar parado, ou num quadro da animação (`motion` = respiro 0..1 e giro em graus). Trabalhando sem `motion` é o
 /// movimento reduzido: anel no destaque, brilho fixo e a bolinha no alto.
 pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) -> Div {
+    if let Some(calm) = look.calm { return calm::avatar(look, calm, side, motion); }
     let accent = theme::accent();
     let working = look.working();
     let ready = look.state == AvatarState::Ready;
@@ -839,14 +849,7 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
         else if working && motion.is_none() { accent } else { theme::muted().opacity(0.4) };
     let logo = side * 20. / 36.;
     let glyph = look.glyph.as_ref();
-    let (color, _) = theme::provider(glyph);
-    // Sem agente conhecido, a marca do Hangar.
-    let inner = match provider_logo(glyph, logo, if glyph == "codex" { theme::text() } else { color }) {
-        Some(svg) => svg.into_any_element(),
-        // O Assistente não é um agente: a marca do Hangar no destaque (a viva é a `assistant::mark`).
-        None if glyph == "assistant" => hangar_mark(logo, theme::accent()).into_any_element(),
-        None => hangar_mark(logo, theme::muted()).into_any_element(),
-    };
+    let inner = agent_mark(glyph, logo);
     let badge = (side * 14. / 36.).max(8.);
     div().relative().size(px(side)).flex_shrink_0().flex().items_center().justify_center()
         .child(canvas(|_, _, _| {}, move |bounds, _, window, _| {

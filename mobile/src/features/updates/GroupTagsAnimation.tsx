@@ -23,14 +23,14 @@ const STEPS = [COLORS, SUMMARY, COLLAPSE];
 const STILL = 3;
 
 const noop = () => {};
-const CODE = 'ABC-12';
+export const CODE = 'ABC-12';
 
-function sampleRows(): AggSession[] {
+export function sampleRows(tests: Partial<AggSession> = {}): AggSession[] {
   const base = { serverId: 'news', serverLabel: '', serverColor: '', provider: 'claude' as const, tracked: true, branch: 'main' };
   const now = Date.now() / 1000;
   return [
     { ...base, name: m.news_linked_sample_parent(), state: 'working', label: m.news_linked_sample_task_parent(), last_activity: now - 60 },
-    { ...base, name: m.news_linked_sample_child_tests(), state: 'awaiting_input', label: m.news_linked_sample_task_tests(), last_activity: now - 120 },
+    { ...base, name: m.news_linked_sample_child_tests(), state: 'awaiting_input', label: m.news_linked_sample_task_tests(), last_activity: now - 120, ...tests },
     { ...base, name: m.news_linked_sample_child_docs(), state: 'idle', label: m.news_linked_sample_task_docs(), last_activity: now - 180 },
   ];
 }

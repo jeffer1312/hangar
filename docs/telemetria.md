@@ -269,16 +269,17 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `connect`, `computer_use` | `on`, `off` | servidor |
 | `whatsapp` | `installed`, `no` | servidor |
 | `row_layout` | `default`, `custom`: a linha das sessões (barra lateral e abas; no celular, a lista e as abas do tablet) no padrão ou mudada no editor | PC, celular |
-| `row_sidebar_lines` | `base`, `plus_one`, `plus_two`: linhas acrescentadas na barra lateral | PC |
+| `row_sidebar_lines`, `row_conversations_lines` | `base`, `plus_one`, `plus_two`: linhas acrescentadas na barra lateral ou no modo Conversas | PC |
 | `row_list_lines` | `three`, `four`, `five`: quantas linhas a lista de sessões tem | celular |
-| `row_sidebar_mark`, `row_tabs_mark`, `row_list_mark` | `large`, `small`, `none` | PC (`row_list_*` no celular; `row_tabs_*` também no tablet) |
-| `row_sidebar_state`, `row_tabs_state`, `row_list_state` | `auto`, `badge`, `end`, `text` | PC, celular |
-| `row_sidebar_ring`, `row_tabs_ring`, `row_list_ring` | `on`, `off` | PC, celular |
-| `row_sidebar_height`, `row_tabs_height`, `row_list_height` | `fit`, `same` | PC, celular |
-| `row_sidebar_<peça>` | `line1` a `line5`, `hidden`: em que linha da barra lateral a peça está | PC |
+| `row_sidebar_group_lines`, `row_conversations_group_lines`, `row_list_group_lines` | `tree`, `strip`, `none`: como as sessões do grupo se ligam ao cabeçalho | PC, celular |
+| `row_sidebar_mark`, `row_conversations_mark`, `row_tabs_mark`, `row_list_mark` | `large`, `small`, `none` | PC (`row_list_*` no celular; `row_tabs_*` também no tablet) |
+| `row_sidebar_state`, `row_conversations_state`, `row_tabs_state`, `row_list_state` | `auto`, `badge`, `end`, `text` | PC, celular |
+| `row_sidebar_ring`, `row_conversations_ring`, `row_tabs_ring`, `row_list_ring` | `on`, `off` | PC, celular |
+| `row_sidebar_height`, `row_conversations_height`, `row_tabs_height`, `row_list_height` | `fit`, `same` | PC, celular |
+| `row_sidebar_<peça>`, `row_conversations_<peça>` | `line1` a `line5`, `hidden`: em que linha da barra lateral ou do modo Conversas a peça está | PC |
 | `row_list_<peça>` | `line1` a `line5`, `hidden`: em que linha da lista de sessões a peça está | celular |
 | `row_tabs_<peça>` | `main`, `below`, `plate`, `hidden`: onde a peça está na aba | PC, tablet |
-| `row_sidebar_<opção>` | `on`, `off`: melhoria opcional da lista ligada na barra lateral | PC |
+| `row_sidebar_<opção>`, `row_conversations_<opção>` | `on`, `off`: melhoria opcional da lista ligada na barra lateral ou no modo Conversas | PC |
 | `row_tabs_<opção>` | `on`, `off`: só `group_colors`, `group_rows_trim`, `row_ask_fill`, `current_tool`, `hide_child_tags` e `hide_child_count`, as que a aba oferece | PC |
 | `list_<opção>` | `on`, `off`: melhoria opcional da lista ligada na Aparência; só as que o celular oferece | celular |
 | `jev` | `configured`, `no` (só se há chave; a chave não sai) | servidor |
