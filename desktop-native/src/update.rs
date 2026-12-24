@@ -867,6 +867,7 @@ impl Updater {
     pub fn set_servers(&mut self, local: Option<Api>, active: Option<Api>, cx: &mut Context<Self>) {
         if self.local.as_ref().map(Api::identity) != local.as_ref().map(Api::identity) {
             (self.known_channel, self.arrived, self.server_failures) = (None, ArrivedState::default(), 0);
+            (self.server, self.server_api) = (None, None);
         }
         if self.active.as_ref().map(Api::identity) != active.as_ref().map(Api::identity) {
             (self.active_state, self.active_api) = (None, None);
@@ -1055,7 +1056,12 @@ impl Updater {
     fn busy(&self) -> bool { self.run.busy() || self.all_running }
 
     /// Sem servidor local, quem precisa entender o app novo é o servidor ativo.
+    fn app_server(&self) -> Option<Api> { self.local.clone().or_else(|| self.active.clone()) }
+
+    /// A API no ar do `app_server`.
     fn running_api(&self) -> Option<u32> { if self.local.is_some() { self.server_api } else { self.active_api } }
+
+    fn set_running_api(&mut self, api: Option<u32>) { if self.local.is_some() { self.server_api = api } else { self.active_api = api } }
 
     fn plan(&self) -> Plan {
         let need = self.offer.as_ref().map(|o| o.requires_api);
@@ -1124,8 +1130,11 @@ impl Updater {
         let Some(api) = self.local.clone().filter(|_| modal) else { return self.run_local(confirm::Notes::default(), window, cx) };
         self.run = Run::Searching;
         cx.notify();
-        confirm::load_then_open(api, searched, &self.runtime, window, cx, |this, state, notes, window, cx| {
+        let identity = api.identity();
+        confirm::load_then_open(api, searched, &self.runtime, window, cx, move |this, state, notes, window, cx| {
             this.run = Run::Idle;
+            // Outro servidor entrou no lugar durante a busca: o estado e os avisos não são dele.
+            if this.local.as_ref().map(Api::identity) != Some(identity) { return this.refresh(cx); }
             if state.is_some() { this.receive_server(state, cx); }
             cx.notify();
             this.run_local(notes, window, cx);
@@ -1135,12 +1144,12 @@ impl Updater {
     /// Relê o servidor na rede e refaz o plano: segue a atualização, ou deixa o motivo da espera na página Sobre.
     fn recheck_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let local = self.local.is_some();
-        let Some(api) = self.local.clone().or_else(|| self.active.clone()) else { return self.fail(tr("settings_offline"), cx) };
+        let Some(api) = self.app_server() else { return self.fail(tr("settings_offline"), cx) };
         // Uma leitura mais velha em curso não pode chegar por cima desta.
         if local { self.server_seq += 1; } else { self.active_seq += 1; }
         self.run = Run::Searching;
         cx.notify();
-        let identity = api.identity();
+        let (identity, active_seq) = (api.identity(), self.active_seq);
         let task = self.runtime.spawn(async move {
             let state = async { if local { Some(api.server_read(&["atualizacao"], &[("procurar", "1")], 150).await) } else { None } };
             tokio::join!(state, api.server_read(&["client-api"], &[], 20))
@@ -1152,12 +1161,14 @@ impl Updater {
                 this.run = Run::Idle;
                 cx.notify();
                 // Outro servidor entrou no lugar durante a leitura: a resposta não é dele.
-                if this.local.is_some() != local || this.local.as_ref().or(this.active.as_ref()).map(Api::identity) != Some(identity) {
+                if this.local.is_some() != local || this.app_server().map(|api| api.identity()) != Some(identity) {
                     return this.refresh(cx);
                 }
                 let failure = state.as_ref().and_then(|s| s.as_ref().err()).or(running.as_ref().err()).map(|e| tr(&e.detail));
                 let running = client_api(running);
-                if local { this.server_api = running; this.receive_server(state.and_then(Result::ok), cx); } else { this.active_api = running; }
+                // Sem servidor local, uma releitura começada depois desta é a que vale.
+                if local || this.active_seq == active_seq { this.set_running_api(running); }
+                if local { this.receive_server(state.and_then(Result::ok), cx); }
                 match this.app_wait() {
                     Some(AppWait::Unknown) => {
                         let reason = this.server.as_ref().and_then(search_error).or(failure).unwrap_or_else(|| tr("invalid_response"));

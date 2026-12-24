@@ -283,6 +283,8 @@ pub(super) struct Progress {
     aliases: HashMap<String, String>,
     reads: HashMap<String, Read>,
     waiting_reads: usize,
+    /// Falta ler a API do servidor que libera o app: sem ela a rodada decidiria pela guardada.
+    waiting_api: bool,
     /// O app desta máquina tem versão nova: conta como algo a fazer mesmo com os servidores em dia.
     app_offer: bool,
     understood: Rc<Cell<bool>>,
@@ -299,7 +301,7 @@ fn plural(kind: &str, n: usize) -> String {
 impl Progress {
     fn new(phase: Phase, rows: Vec<Row>) -> Self {
         Self { phase, rows, preparing: phase == Phase::Review, deferred_app: false, app: None, machines: Vec::new(), aliases: HashMap::new(),
-            reads: HashMap::new(), waiting_reads: 0, app_offer: false, understood: Rc::default(), fixes_open: Rc::default(),
+            reads: HashMap::new(), waiting_reads: 0, waiting_api: false, app_offer: false, understood: Rc::default(), fixes_open: Rc::default(),
             developer: HashMap::new(), all: None, started: std::time::Instant::now() }
     }
 
@@ -313,7 +315,7 @@ impl Progress {
         if let Some(row) = self.rows.iter_mut().find(|row| row.key == key) { row.status = status; row.warnings = warnings; }
     }
 
-    fn loaded(&self) -> bool { !self.preparing && self.waiting_reads == 0 }
+    fn loaded(&self) -> bool { !self.preparing && self.waiting_reads == 0 && !self.waiting_api }
 
     fn done(&self) -> bool { self.phase == Phase::Running && !self.busy() }
 
@@ -501,7 +503,9 @@ pub(super) struct Batch { progress: Entity<Progress>, generation: u64, prep: Opt
 
 enum Event { Prepared(Vec<Machine>, HashMap<String, String>), Changed(String, Status, Vec<String>), Unknown(String) }
 
-enum ReviewEvent { Identified(Vec<Machine>, HashMap<String, String>, HashSet<String>), Read(String, Result<Value, Failure>, Notes, bool) }
+enum ReviewEvent { Identified(Vec<Machine>, HashMap<String, String>, HashSet<String>), Read(String, Result<Value, Failure>, Notes, bool),
+    /// A API no ar do servidor que libera o app, com a identidade dele.
+    Api(String, Option<u32>) }
 
 /// Uma entrada por máquina, os apelidos de cada endereço e as que não responderam à identificação (`down`).
 async fn prepare_machines(machines: Vec<Machine>) -> (Vec<Machine>, HashMap<String, String>, HashSet<String>) {
@@ -705,9 +709,12 @@ impl Updater {
         let reach: Vec<Machine> = machines.into_iter().filter(|m| !known_down(m)).collect();
         let all_label = tr_shared("update_all_button", &[("n", &self.update_all_count().to_string())]);
         let app_offer = self.plan().app;
+        let app_server = self.app_server();
+        let waiting_api = app_server.is_some();
         let progress = cx.new(|_| {
             let mut progress = Progress::new(Phase::Review, rows);
             (progress.all, progress.app_offer) = (Some((all_label, Rc::new(Cell::new(true)))), app_offer);
+            progress.waiting_api = waiting_api;
             progress
         });
         self.survey.generation += 1;
@@ -717,6 +724,13 @@ impl Updater {
         cx.notify();
         self.open_batch(window, cx);
         let (tx, rx) = async_channel::unbounded();
+        if let Some(api) = app_server {
+            let tx = tx.clone();
+            self.runtime.spawn(async move {
+                let running = super::client_api(api.server_read(&["client-api"], &[], 20).await);
+                let _ = tx.send(ReviewEvent::Api(api.identity(), running)).await;
+            });
+        }
         let prep = self.runtime.spawn(async move {
             let (machines, aliases, down) = prepare_machines(reach).await;
             let readable: Vec<Machine> = machines.iter().filter(|m| !down.contains(&m.key)).cloned().collect();
@@ -730,23 +744,6 @@ impl Updater {
             })).await;
         });
         if let Some(batch) = &mut self.batch { batch.prep = Some(prep); }
-        // A API guardada desta máquina pode ser de antes de ela se atualizar por fora, e é ela que libera o app.
-        if let Some(api) = self.local.clone() {
-            let (identity, running) = (api.identity(), super::read_api(&self.runtime, &api));
-            cx.spawn(async move |this, cx| {
-                let Some(running) = running.await.ok().flatten() else {
-                    return crate::log_line("update_all: a API do servidor desta máquina não foi lida; vale a guardada");
-                };
-                let _ = this.update(cx, |this, cx| {
-                    let Some(batch) = this.batch.as_ref().filter(|b| b.generation == generation) else { return };
-                    if this.local.as_ref().map(Api::identity) != Some(identity) { return; }
-                    let progress = batch.progress.clone();
-                    this.server_api = Some(running);
-                    let app_offer = this.plan().app;
-                    progress.update(cx, |p, cx| { p.app_offer = app_offer; cx.notify(); });
-                });
-            }).detach();
-        }
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
@@ -768,6 +765,16 @@ impl Updater {
                     else { read_status(&snapshot, reachable) };
                 let app_offer = self.plan().app;
                 progress.update(cx, |p, cx| { p.record(key, snapshot, notes, status); p.app_offer = app_offer; cx.notify(); });
+            }
+            ReviewEvent::Api(identity, running) => {
+                match running {
+                    // Trocou de servidor com o modal aberto: a resposta não é do de agora.
+                    Some(_) if self.app_server().map(|api| api.identity()) != Some(identity) => {}
+                    Some(_) => self.set_running_api(running),
+                    None => crate::log_line("update_all: a API do servidor não foi lida; vale a guardada"),
+                }
+                let app_offer = self.plan().app;
+                progress.update(cx, |p, cx| { p.waiting_api = false; p.app_offer = app_offer; cx.notify(); });
             }
         }
         if progress.read(cx).loaded() && matches!(self.run, Run::Searching) { self.run = Run::Idle; }
@@ -1396,6 +1403,9 @@ mod tests {
         assert!(!p.can_start(), "a leitura de a ainda não voltou");
         p.record(a.key.clone(), Ok(json!({"atualizacao_disponivel": true})), Notes::default(), Status::Available);
         assert!(p.loaded() && p.can_start());
+        p.waiting_api = true;
+        assert!(!p.can_start(), "a API que libera o app ainda não voltou");
+        p.waiting_api = false;
         assert_eq!(p.summary(), "Pronto para atualizar");
         p.change(&a.key, Status::Current, vec![]);
         assert!(!p.can_start(), "tudo em dia e sem app novo: nada a fazer");
