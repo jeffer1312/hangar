@@ -110,7 +110,7 @@ pub struct PaneSpec {
 pub struct SpawnError {
     /// O `detalhe` do diário.
     pub code: &'static str,
-    /// Última linha do stderr do multiplexador, cortada.
+    /// Última linha do stderr do multiplexador, cortada; escopo recusado com o `XDG_RUNTIME_DIR` cheio traz essa causa.
     pub stderr: String,
 }
 
@@ -223,7 +223,7 @@ pub async fn spawn(mux: &dyn Mux, env: &TerminalEnv, pane: &PaneSpec) -> Result<
     let mut waits = SCOPE_RETRY.iter();
     while !scope.is_empty() && !output.ok() && scope_unit_missing(output.stderr.as_bytes()).is_some() {
         let Some(wait) = waits.next() else {
-            return Err(SpawnError { code: SCOPE_UNIT_MISSING, stderr: tail(&output.stderr) });
+            return Err(SpawnError { code: SCOPE_UNIT_MISSING, stderr: runtime_dir_full().map_or_else(|| tail(&output.stderr), str::to_owned) });
         };
         tokio::time::sleep(scope_wait(*wait)).await;
         output = mux.run(scoped.clone()).await;

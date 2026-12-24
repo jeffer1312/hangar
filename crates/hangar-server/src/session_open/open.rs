@@ -197,13 +197,12 @@ fn allowed_root(host: &dyn OpenHost, caller: &OpenCaller, cwd: &str, runtime: &V
 
 fn creation(msg: impl Into<String>) -> OpenError { OpenError::new(409, "erro_criacao_sessao", msg) }
 
-fn terminal_refused(error: &hangar_terminal_launch::SpawnError, runtime_dir_full: Option<&str>) -> OpenError {
+fn terminal_refused(error: &hangar_terminal_launch::SpawnError) -> OpenError {
     match error.code {
         "terminal_morreu_ao_nascer" => creation(format!("o terminal fechou logo depois de abrir: {}", error.stderr)).because("terminal_died_at_birth"),
-        code => {
-            let full = runtime_dir_full.filter(|_| code == hangar_terminal_launch::SCOPE_UNIT_MISSING);
-            creation(full.unwrap_or("falha ao criar sessao no tmux")).because("tmux_new_session_failed")
-        }
+        hangar_terminal_launch::SCOPE_UNIT_MISSING =>
+            creation(format!("falha ao criar sessao no tmux: {}", error.stderr)).because("tmux_new_session_failed"),
+        _ => creation("falha ao criar sessao no tmux").because("tmux_new_session_failed"),
     }
 }
 
@@ -1351,7 +1350,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
         if first_message.is_some() && let Err(error) = crate::runtime::claude_terminal::forget_first_message(&queue_dir, &spec.key) {
             tracing::warn!(kind = ?error.kind(), "prompt inicial da abertura que não nasceu ficou na fila");
         }
-        return Err(terminal_refused(&error, hangar_terminal_launch::runtime_dir_full()));
+        return Err(terminal_refused(&error));
     }
     if let Some(initial) = initial { initial.commit(); }
     diary.step("limpar_estado_anterior");
@@ -1448,14 +1447,12 @@ mod telemetry_tests {
     }
 
     #[test]
-    fn scope_refusal_with_the_runtime_dir_full_tells_the_person_to_free_space() {
-        let refused = |code| hangar_terminal_launch::SpawnError { code, stderr: "Unit run-p1.scope not found.".into() };
-        let full = terminal_refused(&refused(hangar_terminal_launch::SCOPE_UNIT_MISSING), Some("pasta cheia"));
-        assert_eq!((full.status, full.code, full.msg.as_str()), (409, Some("erro_criacao_sessao"), "pasta cheia"));
-        for (code, runtime_dir_full) in [(hangar_terminal_launch::SCOPE_UNIT_MISSING, None), ("terminal_nao_criado", Some("pasta cheia"))] {
-            let other = terminal_refused(&refused(code), runtime_dir_full);
-            assert!(!other.msg.contains("pasta cheia"), "{code}: {}", other.msg);
-        }
+    fn a_refused_scope_shows_its_cause_and_a_raw_mux_failure_does_not() {
+        let refused = |code| terminal_refused(&hangar_terminal_launch::SpawnError { code, stderr: "pasta cheia".into() });
+        let scope = refused(hangar_terminal_launch::SCOPE_UNIT_MISSING);
+        assert_eq!((scope.status, scope.code), (409, Some("erro_criacao_sessao")));
+        assert!(scope.msg.contains("pasta cheia"), "{}", scope.msg);
+        assert!(!refused("terminal_nao_criado").msg.contains("pasta cheia"), "saída crua do tmux não vai para a tela");
     }
 
     #[test]

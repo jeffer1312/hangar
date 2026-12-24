@@ -36,18 +36,16 @@ pub fn free_mib(_dir: &std::path::Path) -> Option<u64> { None }
 /// onde o systemd do usuário grava as units, e cheio ele recusa o escopo com "Unit … not found".
 /// Só o número, nunca o caminho; `nao_lido` sem a variável ou com o `statvfs` falhando.
 pub fn runtime_dir_free() -> String {
-    std::env::var_os("XDG_RUNTIME_DIR").and_then(|dir| free_mib(dir.as_ref()))
-        .map_or_else(|| "nao_lido".to_owned(), |mb| mb.to_string())
+    runtime_dir_free_mib().map_or_else(|| "nao_lido".to_owned(), |mb| mb.to_string())
 }
 
 const RUNTIME_DIR_FULL: &str = "a pasta temporária do seu usuário (XDG_RUNTIME_DIR, em geral /run/user/<uid>) está cheia, e sem espaço nela \
     o systemd não cria processo; libere espaço e tente de novo";
 
 /// A causa a mostrar quando sobra menos de 1 MiB no `XDG_RUNTIME_DIR`. Não lido não conta como cheio: seria chute.
-pub fn runtime_dir_full() -> Option<&'static str> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
-    (free_mib(dir.as_ref()) == Some(0)).then_some(RUNTIME_DIR_FULL)
-}
+pub fn runtime_dir_full() -> Option<&'static str> { (runtime_dir_free_mib() == Some(0)).then_some(RUNTIME_DIR_FULL) }
+
+fn runtime_dir_free_mib() -> Option<u64> { free_mib(std::env::var_os("XDG_RUNTIME_DIR")?.as_ref()) }
 
 pub fn scope_unit_missing(stderr: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(stderr);

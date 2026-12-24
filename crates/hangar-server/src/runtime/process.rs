@@ -308,7 +308,7 @@ pub(crate) fn scope_command()->Result<Vec<std::ffi::OsString>,ProcessError> {
     #[cfg(unix)] let prefix=scope_prefix();
     #[cfg(not(unix))] let prefix:&[std::ffi::OsString]=&[];
     #[cfg(target_os="linux")]
-    if Path::new("/run/systemd/system").exists() && prefix.is_empty() {return Err(ProcessError::Spawn(format!("{}; origem conservada", runtime_dir_full().unwrap_or("escopo da sessão indisponível"))));}
+    if Path::new("/run/systemd/system").exists() && prefix.is_empty() {return Err(ProcessError::Spawn("escopo da sessão indisponível; origem conservada".into()));}
     Ok(prefix.to_vec())
 }
 
