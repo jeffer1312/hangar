@@ -280,7 +280,7 @@ fn target(what: What, name: &str, args: &[String], cwd: Option<&Path>) -> Option
             (What::Merge, "push") => {
                 let names = push_names(args);
                 // O remoto e no máximo uma branch.
-                if names.len() > 2 { return None; }
+                if names.len() > 2 || has(args, &["--all", "--branches"]) { return None; }
                 push_targets(&names, dir.as_deref())?.into_iter().find(|branch| PROTECTED.contains(&branch.as_str()))?
             }
             _ => return None,
@@ -745,6 +745,9 @@ mod tests {
         git(&["init", "-q", "-b", "main"]);
         let what = |text: &str| command(text, Some(repo.path().to_owned()), false, 0).map(|(what, _)| what);
         for text in ["git push origin @", "git push -o ci.skip origin"] { assert_eq!(what(text), Some(What::Merge), "{text}"); }
+        let target = |text: &str| command(text, Some(repo.path().to_owned()), false, 0).and_then(|(_, (_, target))| target);
+        assert_eq!(target("git push origin").as_deref(), Some("main"));
+        for text in ["git push origin --all", "git push --branches"] { assert_eq!(target(text), None, "{text}"); }
         git(&["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"]);
         git(&["checkout", "-q", "-b", "feat/x"]);
         assert_eq!(what("git push"), None);
