@@ -82,7 +82,7 @@ pub(super) struct OpenCodeAccounts {
 pub(in crate::app) enum OpenCodeReply { List(u64, Result<Value, Failure>), Removed(Result<Value, Failure>) }
 
 /// A conta do OpenCode por trás de uma linha da lista.
-pub(super) struct Linked { provider: String, credential: Option<String>, change_key: bool, sign_in: bool }
+pub(super) struct Linked { provider: String, pub(super) credential: Option<String>, pub(super) change_key: bool, pub(super) sign_in: bool }
 
 /// A conta da lista que troca de chave ou entra de novo.
 pub(super) struct Target { provider: Provider, credential: String, change_key: bool }
@@ -232,37 +232,7 @@ impl Hangar {
         }
     }
 
-    /// Os controles da linha, no lugar do menu das outras contas. A chave lida do ambiente do servidor não tem nenhum.
-    pub(super) fn opencode_actions(&self, row: &Row, linked: &Linked, cx: &mut Context<Self>) -> Div {
-        if linked.credential.is_none() { return div(); }
-        let busy = self.accounts_busy();
-        let sign_in = linked.sign_in.then(|| {
-            let id = row.id.clone();
-            Button::new(SharedString::from(format!("accounts-opencode-in-{}", row.id))).outline().small()
-                .label(tr_shared("opencode_providers_sign_in", &[])).disabled(busy)
-                .on_click(cx.listener(move |this, _, window, cx| this.open_opencode_row(id.clone(), window, cx)))
-        });
-        let (this, id, title, change_key) = (cx.entity().downgrade(), row.id.clone(), row.name.clone(), linked.change_key);
-        let menu = Button::new(SharedString::from(format!("accounts-menu-{}", row.id))).ghost().small().icon(IconName::Ellipsis)
-            .accessibility_label(tr("accounts_more").replace("{name}", &row.name))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let item = |key: &str, action: fn(&mut Hangar, String, &mut Window, &mut Context<Hangar>)| {
-                    let (this, id) = (this.clone(), id.clone());
-                    PopupMenuItem::new(tr_shared(key, &[])).disabled(busy).on_click(move |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            this.root_focus.focus(window, cx);
-                            action(this, id.clone(), window, cx);
-                        });
-                    })
-                };
-                sidebar::menu_style(menu).min_w(px(220.)).label(title.clone())
-                    .when(change_key, |m| m.item(item("opencode_providers_change_key", |this, id, window, cx| this.open_opencode_row(id, window, cx))).separator())
-                    .item(item("opencode_providers_disconnect", |this, id, window, cx| this.confirm_opencode_disconnect(id, window, cx)).danger())
-            });
-        div().flex().items_center().gap(px(6.)).children(sign_in).child(menu)
-    }
-
-    fn confirm_opencode_disconnect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_opencode_disconnect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.accounts_busy() { return; }
         let Some(row) = self.find_row(&id) else { return };
         let Some(credential) = row.opencode.as_ref().and_then(|linked| linked.credential.clone()) else { return };
@@ -287,7 +257,7 @@ impl Hangar {
     }
 
     /// Trocar a chave ou entrar de novo na conta da linha.
-    fn open_opencode_row(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_opencode_row(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(linked) = self.find_row(&id).and_then(|row| row.opencode.as_ref()) else { return };
         let provider = self.accounts.opencode.list.ok().and_then(|list| list.iter().find(|one| one.id == linked.provider)).cloned();
         let (Some(provider), Some(credential)) = (provider, linked.credential.clone()) else { return };
@@ -925,7 +895,7 @@ mod tests {
     fn typed(pairs: &[(&str, Value)]) -> HashMap<String, Value> { pairs.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect() }
 
     fn providers() -> Vec<Provider> {
-        serde_json::from_value::<Listing>(json!({"installed": true, "running": true, "providers": [
+        serde_json::from_value::<Listing>(json!({"installed": true, "providers": [
             {"id": "openai", "name": "OpenAI", "popular": true, "methods": [{"type": "oauth", "id": "chatgpt", "label": "ChatGPT", "fields": []}],
                 "connections": [{"id": "crd_1", "type": "oauth", "label": "ChatGPT", "problem": "sign in again"}]},
             {"id": "opencode-go", "name": "OpenCode Go", "popular": false, "methods": [{"type": "key", "id": null, "label": null, "fields": []}],

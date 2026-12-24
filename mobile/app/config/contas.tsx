@@ -310,14 +310,12 @@ function ServerAccounts({ server }: { server: Server | null }) {
   };
   const agyCanSignIn = (account: AntigravityAccount | undefined) => !!account && !!agy?.instalado && account.logado !== true;
   const agyBusyKey = (account: AntigravityAccount) => `agy:${account.id}`;
-  const agyAction = (account: AntigravityAccount, run: () => Promise<unknown>, failure: string) => {
-    if (!server || deletingNow(agyBusyKey(account))) return;
-    const s = server, key = agyBusyKey(account);
+  const rowAction = (key: string, run: () => Promise<unknown>, failure: (cause: unknown) => string) => {
+    if (deletingNow(key)) return;
     setActionError('');
     setDeleting((prev) => new Set(prev).add(key));
     run()
-      .then(() => { if (alive.current) void load(s); })
-      .catch((cause: unknown) => { setActionError(`${failure}${cause instanceof Error ? `: ${cause.message}` : ''}`); })
+      .catch((cause: unknown) => { setActionError(failure(cause)); })
       .finally(() => {
         setDeleting((prev) => {
           const next = new Set(prev);
@@ -325,6 +323,12 @@ function ServerAccounts({ server }: { server: Server | null }) {
           return next;
         });
       });
+  };
+  const agyAction = (account: AntigravityAccount, run: () => Promise<unknown>, failure: string) => {
+    if (!server) return;
+    const s = server;
+    rowAction(agyBusyKey(account), () => run().then(() => { if (alive.current) void load(s); }),
+      (cause) => `${failure}${cause instanceof Error ? `: ${cause.message}` : ''}`);
   };
   const signOutAgy = (account: AntigravityAccount) => {
     if (!server) return;
@@ -359,20 +363,12 @@ function ServerAccounts({ server }: { server: Server | null }) {
   };
   const disconnectOpenCodeAccount = (name: string, id: string) => {
     if (!server) return;
-    const s = server, key = `opencode:${id}`;
+    const s = server;
     Alert.alert(m.opencode_providers_disconnect_ask({ name }), m.opencode_providers_disconnect_note(), [
       { text: m.comum_cancelar(), style: 'cancel' },
-      { text: m.opencode_providers_disconnect(), style: 'destructive', onPress: () => {
-        if (deletingNow(key)) return;
-        setActionError('');
-        setDeleting((prev) => new Set(prev).add(key));
-        disconnectOpenCode(s, id)
-          .catch((cause: unknown) => { setActionError(cause instanceof Error ? cause.message : String(cause)); })
-          .finally(() => {
-            setDeleting((prev) => { const next = new Set(prev); next.delete(key); return next; });
-            if (alive.current) void loadOpenCode(s);
-          });
-      } },
+      // Relida também na falha: sem resposta, a conta pode ter saído.
+      { text: m.opencode_providers_disconnect(), style: 'destructive', onPress: () => rowAction(`opencode:${id}`,
+        () => disconnectOpenCode(s, id).finally(() => { if (alive.current) void loadOpenCode(s); }), (cause) => cause instanceof Error ? cause.message : String(cause)) },
     ]);
   };
   // Outra conta no lugar da folha aberta: a tentativa da anterior ficaria sem quem a lesse ou cancelasse.
@@ -449,9 +445,11 @@ function ServerAccounts({ server }: { server: Server | null }) {
         provider: '', active: false, account: null, credential: null, engineName: name, canSignIn: false,
         subject: { tipo: 'chave', nome: engine.label || name, nome_natural: name, ativa: false, cota: null, login: null } })) : []),
     ...(openCode ?? []).flatMap((provider) => provider.connections.map((connection): IdentityRow => ({
-      key: `opencode:${provider.id}:${connection.id ?? connection.label}`, group: 'api_key', title: provider.name, email: '', plan: '',
-      description: m.opencode_providers_row({ how: openCodeVia(connection) }), provider: '', active: false, account: null, credential: null, canSignIn: false,
-      openCode: { provider: provider.id, glyph: openCodeGlyph(provider.id), connection },
+      key: `opencode:${provider.id}:${connection.id ?? connection.label}`, group: 'api_key', title: provider.name, plan: '',
+      // Duas contas no mesmo provedor só se distinguem pelo nome que o OpenCode deu a cada uma.
+      email: provider.connections.length > 1 && connection.type !== 'env' ? connection.label ?? '' : '',
+      description: m.opencode_providers_row({ how: openCodeVia(connection) }), provider: openCodeGlyph(provider.id), active: false, account: null, credential: null, canSignIn: false,
+      openCode: { provider: provider.id, connection },
       subject: { tipo: 'chave', nome: provider.name, nome_natural: provider.id, ativa: false, cota: null, login: null },
     }))),
   ];

@@ -182,8 +182,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O convidado abre como o dono; o marcado para pedir aprovação abre no modo que pergunta e fica só no chat, porque a TUI
   responderia por ele. "Permitir sempre" grava a regra no projeto inteiro do OpenCode, e o cartão diz isso; ao marcado, o
   servidor recusa. O texto que vem do OpenCode (recusa, saída do serviço) vai à tela, nunca ao registro.
-  `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome,
-  variantes, nome do provedor e se é grátis. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
+  `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome
+  e variantes. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
   **Provedor, chave e login são do OpenCode** (`opencode_providers.rs`): a lista e as formas de entrar vêm de
   `/api/integration`, a chave passa direto para ele e não é gravada nem devolvida, nem no texto de uma recusa. Só o app do
   dono usa essas rotas; sessão com o MCP do Hangar é recusada. `GET /api/credential` devolve o segredo e não é chamado. A
@@ -1714,7 +1714,6 @@ Lido na documentação da API e nos tipos do `@opencode/client` 2.6.7, sem prova
   link; a que exige seleção múltipla sai da lista em vez de falhar no envio.
 - **Trocar a chave** grava a nova e só depois tira a antiga. Login refeito pode entrar ao lado do vencido: o servidor tira o
   antigo se ele continuar pedindo login.
-- **Grátis** vale só para o provedor `opencode` com custo zero: num login por assinatura o custo também vem zerado.
 - **O serviço ocupa cerca de 417 MB**, por isso a tela de Contas não o sobe; abrir a lista para conectar, sim.
 - **Os textos do sync de chave diziam "Kimi"**, que não recebe chave desde
   [Kimi só com os provedores dele](#kimi-só-com-os-provedores-dele-24112026); agora dizem Pi e Codex.

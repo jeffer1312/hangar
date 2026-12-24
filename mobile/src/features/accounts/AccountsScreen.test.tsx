@@ -62,7 +62,7 @@ beforeEach(() => {
   calls.claudeRead.mockResolvedValue({ etapa: 'aguardando', url: 'https://auth.example/authorize', email: null, plano: null });
   calls.createClaude.mockResolvedValue({ path: '/home/user/.claude-new', label: 'Returned', active: false });
   calls.logoutClaude.mockResolvedValue(undefined);
-  calls.openCode.mockResolvedValue({ installed: false, running: false, providers: [] }); calls.openCodeOff.mockResolvedValue({ ok: true });
+  calls.openCode.mockResolvedValue({ installed: false, providers: [] }); calls.openCodeOff.mockResolvedValue({ ok: true });
   useServers.setState({ servers: [a, b], activeId: a.id });
 });
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); vi.restoreAllMocks(); });
@@ -350,7 +350,7 @@ describe('contas do OpenCode', () => {
 
   it('entram na lista sem subir o serviço, e só a credencial se desconecta', async () => {
     vi.spyOn(Alert, 'alert');
-    calls.openCode.mockResolvedValue({ installed: true, running: false, providers: list });
+    calls.openCode.mockResolvedValue({ installed: true, providers: list });
     const view = await show();
     expect(calls.openCode).toHaveBeenCalledWith(a, false);
     expect(view.container.textContent).toContain('KIMI_API_KEY');

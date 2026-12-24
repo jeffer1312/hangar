@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, Switch, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import * as Linking from 'expo-linking';
 import { cancelOpenCodeLogin, connectOpenCodeKey, finishOpenCodeLogin, getOpenCodeLogin, getOpenCodeProviders, groupOpenCodeProviders,
@@ -13,13 +13,15 @@ import { Pill } from '../config/PageHeader';
 import { SettingsRow } from '../config/SettingsRow';
 import { useSettingsColors } from '../config/colors';
 import { Field, MachineSheet, Notice } from '../machines/parts';
+import type { AccountRowData } from './AccountRow';
+import { AccountSearch } from './AccountsToolbar';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const POLL_MS = 1000;
 const fail = (e: unknown) => e instanceof Error ? e.message : m.erro_desconhecido();
 
 /** O logo que o app já tem para o provedor. */
-export function openCodeGlyph(id: string): string {
+export function openCodeGlyph(id: string): AccountRowData['provider'] {
   if (id.startsWith('opencode')) return 'opencode';
   if (id === 'openai') return 'codex';
   if (id === 'anthropic') return 'claude';
@@ -69,22 +71,31 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
 
   const go = (next: Step) => { setError(''); setCode(''); setStep(next); };
 
-  const begin = async (provider: OpenCodeProvider, method: OpenCodeMethod, answer: Record<string, string | number | boolean>) => {
-    abandon();
-    const mine = turn.current;
+  /** Um pedido por vez; a resposta que chega depois de a pessoa sair do passo não mexe na tela. */
+  const run = async (work: (mine: () => boolean) => Promise<void>, failed?: () => void) => {
+    const now = turn.current;
+    const mine = () => now === turn.current;
     setBusy(true); setError('');
     try {
+      await work(mine);
+    } catch (e) {
+      failed?.();
+      if (mine()) { setError(fail(e)); haptic.error(); }
+    } finally {
+      if (mine()) setBusy(false);
+    }
+  };
+
+  const begin = (provider: OpenCodeProvider, method: OpenCodeMethod, answer: Record<string, string | number | boolean>) => {
+    abandon();
+    return run(async (mine) => {
       const login = await startOpenCodeLogin(server, provider.id, { method: method.id ?? '', answer, renew: target.connection?.id ?? undefined });
-      if (mine !== turn.current) { if (!login.done) cancel(provider.id, login); return; }
+      if (!mine()) { if (!login.done) cancel(provider.id, login); return; }
       if (login.done) { done(); return; }
       live.current = { provider: provider.id, login };
       go({ at: 'login', provider, method, login });
       if (login.url) await Linking.openURL(login.url);
-    } catch (e) {
-      if (mine === turn.current) { setError(fail(e)); haptic.error(); }
-    } finally {
-      if (mine === turn.current) setBusy(false);
-    }
+    });
   };
 
   const pick = (provider: OpenCodeProvider, method: OpenCodeMethod) => {
@@ -155,32 +166,19 @@ export function OpenCodeProviderSheet({ server, target, onChanged, onClose, onOp
     if ('missing' in result) { setError(m.opencode_providers_field_missing({ field: result.missing.title ?? result.missing.key })); haptic.error(); return; }
     if (method.type !== 'key') { await begin(provider, method, result.answer); return; }
     if (!key.trim()) { setError(m.opencode_providers_field_missing({ field: m.opencode_providers_key_label() })); haptic.error(); return; }
-    const mine = turn.current;
-    setBusy(true); setError('');
-    try {
+    await run(async (mine) => {
       await connectOpenCodeKey(server, provider.id, { key: key.trim(), answer: result.answer, replace: target.connection?.id ?? undefined });
-      if (mine === turn.current) done(); else onChanged();
-    } catch (e) {
+      if (mine()) done(); else onChanged();
       // A chave pode ter entrado mesmo com a resposta de erro (a antiga que ficou): a lista diz o que vale.
-      onChanged();
-      if (mine === turn.current) { setError(fail(e)); haptic.error(); }
-    } finally {
-      if (mine === turn.current) setBusy(false);
-    }
+    }, onChanged);
   };
 
   const sendCode = async (provider: OpenCodeProvider, login: LiveLogin) => {
     if (busy || !code.trim()) return;
-    const mine = turn.current;
-    setBusy(true); setError('');
-    try {
+    await run(async (mine) => {
       await finishOpenCodeLogin(server, provider.id, login.kind, login.attempt, code.trim());
-      if (mine === turn.current) setCode('');
-    } catch (e) {
-      if (mine === turn.current) { setError(fail(e)); haptic.error(); }
-    } finally {
-      if (mine === turn.current) setBusy(false);
-    }
+      if (mine()) setCode('');
+    });
   };
 
   const back = () => {
@@ -259,11 +257,7 @@ function ProviderList({ list, term, onTerm, onConnect }: {
     </View>)}
   </View> : null;
   return <>
-    <View style={[styles.search, { borderColor: c.borderStrong, backgroundColor: c.inset }]}>
-      <Icon name="Search" size={15} color={c.faint} />
-      <TextInput value={term} onChangeText={onTerm} placeholder={m.opencode_providers_search()} accessibilityLabel={m.opencode_providers_search()}
-        placeholderTextColor={c.faint} autoCapitalize="none" autoCorrect={false} returnKeyType="search" style={[styles.searchInput, { color: c.text }]} />
-    </View>
+    <AccountSearch value={term} onChange={onTerm} label={m.opencode_providers_search()} />
     {group(m.opencode_providers_connected(), connected)}
     {group(m.opencode_providers_popular(), popular)}
     {group(m.opencode_providers_all(), rest)}
@@ -337,8 +331,6 @@ const styles = StyleSheet.create((theme) => ({
   via: { flexShrink: 1, maxWidth: '50%', fontSize: theme.base.text.xs, textAlign: 'right' },
   connect: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[3], borderWidth: 1, borderRadius: theme.base.radius.md },
   connectText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
-  search: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 44, paddingHorizontal: theme.base.space[3], borderWidth: 1, borderRadius: theme.base.radius.md },
-  searchInput: { flex: 1, minHeight: 44, fontSize: theme.base.text.sm, paddingVertical: 0 },
   mark: { width: MARK, height: MARK, borderRadius: theme.base.radius.xs, alignItems: 'center', justifyContent: 'center' },
   markText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
 }));

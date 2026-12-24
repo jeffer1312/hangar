@@ -18,6 +18,9 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::{path::PathBuf, sync::Arc};
 
+/// Recusa já é resposta: o `?` a devolve como está.
+type Reply = Result<Response, Response>;
+
 const PREFIX: &str = "/api/opencode/";
 const BODY_LIMIT: usize = 32 * 1024;
 /// Os que vêm antes dos outros, nesta ordem: a API do OpenCode não diz quais são.
@@ -85,10 +88,7 @@ fn saved_path(st: &AppState) -> PathBuf { st.hangar_dir.join("opencode-providers
 
 fn segment(text: &str) -> String { percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string() }
 
-/// A pasta do Hangar, como no catálogo de modelos: a do usuário inteira custaria caro ao OpenCode.
-fn scoped(st: &AppState, path: &str) -> String {
-    format!("{path}?{}", directory_query(&st.origins_home.join(".hangar").to_string_lossy()))
-}
+fn scoped(st: &AppState, path: &str) -> String { format!("{path}?{}", directory_query(&crate::provider_models::opencode_folder(st))) }
 
 fn integration(st: &AppState, id: &str, tail: &str) -> String { scoped(st, &format!("/api/integration/{}{tail}", segment(id))) }
 
@@ -153,8 +153,8 @@ fn connected(found: &[Value]) -> Vec<Value> {
 }
 
 /// Os conectados da última leitura: a tela de Contas os mostra sem subir o serviço, que ocupa memória à toa.
-fn saved(st: &AppState) -> Vec<Value> {
-    let raw = match std::fs::read(saved_path(st)) {
+fn saved(path: &std::path::Path) -> Vec<Value> {
+    let raw = match hangar_core::fs::read_replaced(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(error) => { tracing::warn!(kind = ?error.kind(), "provedores do OpenCode guardados não foram lidos"); return Vec::new(); }
@@ -162,31 +162,29 @@ fn saved(st: &AppState) -> Vec<Value> {
     serde_json::from_slice(&raw).unwrap_or_else(|error| { tracing::warn!(%error, "provedores do OpenCode guardados ilegíveis"); Vec::new() })
 }
 
-fn save(st: &AppState, found: &[Value]) {
-    if let Err(error) = hangar_core::fs::atomic_write(&saved_path(st), Value::from(connected(found)).to_string().as_bytes()) {
+fn save(path: &std::path::Path, linked: Vec<Value>) {
+    if saved(path) == linked { return; }
+    if let Err(error) = hangar_core::fs::atomic_write(path, Value::from(linked).to_string().as_bytes()) {
         tracing::warn!(kind = ?error.kind(), "provedores do OpenCode não foram guardados");
     }
 }
 
-async fn read(st: &AppState, client: &Client) -> Result<Vec<Value>, Response> {
-    let answer = client.call("GET", &scoped(st, "/api/integration"), None).await.map_err(|error| failed(error, &[]))?;
-    let found = providers(&answer);
-    save(st, &found);
-    Ok(found)
-}
+/// `start=0` é a tela de Contas: só os conectados, e sem subir o serviço.
+#[derive(Deserialize)]
+struct ListQuery { start: Option<String> }
 
-async fn list(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    let answer = |installed: bool, running: bool, found: Vec<Value>|
-        json_response(StatusCode::OK, json!({"installed": installed, "running": running, "providers": found}));
-    if crate::cli_probe::resolve_program("opencode", &st.accounts.env).is_none() { return answer(false, false, Vec::new()); }
-    // Só quem vai conectar precisa da lista inteira; a tela de Contas não sobe o serviço.
-    let start = !form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes()).any(|(name, value)| name == "start" && value == "0");
-    let client = match client(&st, start).await {
-        Ok(Some(client)) => client,
-        Ok(None) => return answer(true, false, saved(&st)),
-        Err(response) => return response,
+async fn list(State(st): State<Arc<AppState>>, Query(asked): Query<ListQuery>) -> Reply {
+    let answer = |installed: bool, found: Vec<Value>| Ok(json_response(StatusCode::OK, json!({"installed": installed, "providers": found})));
+    if crate::cli_probe::resolve_program("opencode", &st.accounts.env).is_none() { return answer(false, Vec::new()); }
+    let (start, path) = (asked.start.as_deref() != Some("0"), saved_path(&st));
+    let Some(client) = client(&st, start).await? else {
+        return answer(true, tokio::task::spawn_blocking(move || saved(&path)).await.unwrap_or_default());
     };
-    match read(&st, &client).await { Ok(found) => answer(true, true, found), Err(response) => response }
+    let found = providers(&client.call("GET", &scoped(&st, "/api/integration"), None).await.map_err(|error| failed(error, &[]))?);
+    let linked = connected(&found);
+    let shown = if start { found } else { linked.clone() };
+    let _ = tokio::task::spawn_blocking(move || save(&path, linked)).await;
+    answer(true, shown)
 }
 
 #[derive(Deserialize)]
@@ -203,24 +201,24 @@ fn with_answer(mut sent: Value, answer: Map<String, Value>) -> Value {
     sent
 }
 
-async fn connect_key(State(st): State<Arc<AppState>>, Path(id): Path<String>, req: Request) -> Response {
-    let asked: KeyBody = match body(req).await { Ok(asked) => asked, Err(response) => return response };
+async fn connect_key(State(st): State<Arc<AppState>>, Path(id): Path<String>, req: Request) -> Reply {
+    let asked: KeyBody = body(req).await?;
     let key = asked.key.trim();
-    if key.is_empty() { return invalid(); }
-    let client = match started(&st).await { Ok(client) => client, Err(response) => return response };
-    if let Err(error) = client.call("POST", &integration(&st, &id, "/connect/key"), Some(&with_answer(json!({"key": key}), asked.answer))).await {
-        return failed(error, &[key]);
-    }
+    if key.is_empty() { return Err(invalid()); }
+    let client = started(&st).await?;
+    client.call("POST", &integration(&st, &id, "/connect/key"), Some(&with_answer(json!({"key": key}), asked.answer))).await
+        .map_err(|error| failed(error, &[key]))?;
     // A antiga só sai depois de a nova entrar.
-    if let Some(old) = asked.replace.filter(|old| !old.is_empty())
-        && let Err(error) = client.call("DELETE", &format!("/api/credential/{}", segment(&old)), None).await {
+    if let Some(old) = asked.replace.filter(|old| !old.is_empty()) && let Err(error) = drop_credential(&client, &old).await {
         tracing::warn!(cause = error.cause(), "chave antiga do OpenCode não saiu");
-        return refuse(StatusCode::BAD_GATEWAY, "opencode_old_key_kept", "a chave nova entrou, mas a antiga continua no OpenCode");
+        return Err(refuse(StatusCode::BAD_GATEWAY, "opencode_old_key_kept", "a chave nova entrou, mas a antiga continua no OpenCode"));
     }
     done()
 }
 
-fn done() -> Response { json_response(StatusCode::OK, json!({"ok": true})) }
+async fn drop_credential(client: &Client, id: &str) -> Result<Value, CallError> { client.call("DELETE", &format!("/api/credential/{}", segment(id)), None).await }
+
+fn done() -> Reply { Ok(json_response(StatusCode::OK, json!({"ok": true}))) }
 
 #[derive(Deserialize)]
 struct LoginBody {
@@ -238,7 +236,7 @@ async fn drop_stale(st: &AppState, client: &Client, id: &str, renew: Option<&str
     let gone = async {
         let found = client.call("GET", &integration(st, id, ""), None).await?;
         let stale = found["data"]["connections"].as_array().into_iter().flatten().any(|one| one["id"] == old && one["status"]["status"] == "needs_auth");
-        if stale { client.call("DELETE", &format!("/api/credential/{}", segment(old)), None).await?; }
+        if stale { drop_credential(client, old).await?; }
         Ok::<_, CallError>(())
     };
     if let Err(error) = gone.await { tracing::warn!(cause = error.cause(), "login antigo do OpenCode não saiu"); }
@@ -247,31 +245,28 @@ async fn drop_stale(st: &AppState, client: &Client, id: &str, renew: Option<&str
 /// O endereço que o app abre no navegador da pessoa.
 fn web_url(url: &str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
 
-async fn start_login(State(st): State<Arc<AppState>>, Path(id): Path<String>, req: Request) -> Response {
-    let asked: LoginBody = match body(req).await { Ok(asked) => asked, Err(response) => return response };
-    let client = match started(&st).await { Ok(client) => client, Err(response) => return response };
-    let found = match client.call("GET", &integration(&st, &id, ""), None).await { Ok(found) => found, Err(error) => return failed(error, &[]) };
+async fn start_login(State(st): State<Arc<AppState>>, Path(id): Path<String>, req: Request) -> Reply {
+    let asked: LoginBody = body(req).await?;
+    let client = started(&st).await?;
+    let found = client.call("GET", &integration(&st, &id, ""), None).await.map_err(|error| failed(error, &[]))?;
     let kind = found["data"]["methods"].as_array().into_iter().flatten().find(|method| method["id"] == asked.method.as_str())
         .and_then(|method| method["type"].as_str()).unwrap_or_default().to_owned();
     if !matches!(kind.as_str(), "oauth" | "external" | "command") {
-        return refuse(StatusCode::UNPROCESSABLE_ENTITY, "opencode_provider_refused", "o OpenCode não oferece mais essa forma de entrar");
+        return Err(refuse(StatusCode::UNPROCESSABLE_ENTITY, "opencode_provider_refused", "o OpenCode não oferece mais essa forma de entrar"));
     }
     let sent = with_answer(json!({"methodID": asked.method}), if kind == "command" { Map::new() } else { asked.answer });
-    let started = match client.call("POST", &integration(&st, &id, &format!("/connect/{kind}")), Some(&sent)).await {
-        Ok(started) => started,
-        Err(error) => return failed(error, &[]),
-    };
+    let started = client.call("POST", &integration(&st, &id, &format!("/connect/{kind}")), Some(&sent)).await.map_err(|error| failed(error, &[]))?;
     if kind == "external" {
         drop_stale(&st, &client, &id, asked.renew.as_deref()).await;
-        return json_response(StatusCode::OK, json!({"done": true}));
+        return Ok(json_response(StatusCode::OK, json!({"done": true})));
     }
     let attempt = &started["data"];
     let url = attempt["url"].as_str();
     if attempt["attemptID"].as_str().is_none() || url.is_some_and(|url| !web_url(url)) || (kind == "oauth" && url.is_none()) {
-        return refuse(StatusCode::BAD_GATEWAY, "opencode_service_failed", "o OpenCode começou o login sem dizer como continuar");
+        return Err(refuse(StatusCode::BAD_GATEWAY, "opencode_service_failed", "o OpenCode começou o login sem dizer como continuar"));
     }
-    json_response(StatusCode::OK, json!({"done": false, "kind": kind, "attempt": attempt["attemptID"], "url": url, "instructions": attempt["instructions"],
-        "code": attempt["mode"] == "code", "paste": attempt["paste"] == true, "notice": attempt["notice"]}))
+    Ok(json_response(StatusCode::OK, json!({"done": false, "kind": kind, "attempt": attempt["attemptID"], "url": url, "instructions": attempt["instructions"],
+        "code": attempt["mode"] == "code", "paste": attempt["paste"] == true, "notice": attempt["notice"]})))
 }
 
 fn attempt_path(st: &AppState, id: &str, kind: &str, attempt: &str, tail: &str) -> Option<String> {
@@ -281,44 +276,44 @@ fn attempt_path(st: &AppState, id: &str, kind: &str, attempt: &str, tail: &str) 
 #[derive(Deserialize)]
 struct StatusQuery { renew: Option<String> }
 
-async fn login_status(State(st): State<Arc<AppState>>, Path((id, kind, attempt)): Path<(String, String, String)>, Query(asked): Query<StatusQuery>) -> Response {
-    let Some(path) = attempt_path(&st, &id, &kind, &attempt, "") else { return invalid() };
-    let client = match started(&st).await { Ok(client) => client, Err(response) => return response };
-    match client.call("GET", &path, None).await {
-        Ok(found) => {
-            if found["data"]["status"] == "complete" { drop_stale(&st, &client, &id, asked.renew.as_deref()).await; }
-            json_response(StatusCode::OK, json!({"status": found["data"]["status"], "message": found["data"]["message"]}))
-        }
-        // O serviço reiniciou ou a tentativa já foi descartada: esperar não a traz de volta.
-        Err(error) if error.status() == Some(404) => json_response(StatusCode::OK, json!({"status": "expired", "message": null})),
-        Err(error) => failed(error, &[]),
-    }
+async fn login_status(State(st): State<Arc<AppState>>, Path((id, kind, attempt)): Path<(String, String, String)>, Query(asked): Query<StatusQuery>) -> Reply {
+    let path = attempt_path(&st, &id, &kind, &attempt, "").ok_or_else(invalid)?;
+    let answer = |status: &Value, message: &Value| Ok(json_response(StatusCode::OK, json!({"status": status, "message": message})));
+    let expired = || answer(&json!("expired"), &Value::Null);
+    // Serviço parado ou reiniciado perdeu a tentativa: esperar ou subi-lo não a traz de volta.
+    let Some(client) = client(&st, false).await? else { return expired() };
+    let found = match client.call("GET", &path, None).await {
+        Ok(found) => found,
+        Err(error) if error.status() == Some(404) => return expired(),
+        Err(error) => return Err(failed(error, &[])),
+    };
+    if found["data"]["status"] == "complete" { drop_stale(&st, &client, &id, asked.renew.as_deref()).await; }
+    answer(&found["data"]["status"], &found["data"]["message"])
 }
 
 #[derive(Deserialize)]
 struct CodeBody { code: String }
 
-async fn finish_login(State(st): State<Arc<AppState>>, Path((id, kind, attempt)): Path<(String, String, String)>, req: Request) -> Response {
-    let asked: CodeBody = match body(req).await { Ok(asked) => asked, Err(response) => return response };
+async fn finish_login(State(st): State<Arc<AppState>>, Path((id, kind, attempt)): Path<(String, String, String)>, req: Request) -> Reply {
+    let asked: CodeBody = body(req).await?;
     let code = asked.code.trim();
-    let Some(path) = attempt_path(&st, &id, &kind, &attempt, "/complete").filter(|_| kind == "oauth" && !code.is_empty()) else { return invalid() };
-    let client = match started(&st).await { Ok(client) => client, Err(response) => return response };
-    match client.call("POST", &path, Some(&json!({"code": code}))).await { Ok(_) => done(), Err(error) => failed(error, &[code]) }
+    let path = attempt_path(&st, &id, &kind, &attempt, "/complete").filter(|_| kind == "oauth" && !code.is_empty()).ok_or_else(invalid)?;
+    started(&st).await?.call("POST", &path, Some(&json!({"code": code}))).await.map_err(|error| failed(error, &[code]))?;
+    done()
 }
 
-async fn cancel_login(State(st): State<Arc<AppState>>, Path((id, kind, attempt)): Path<(String, String, String)>) -> Response {
-    let Some(path) = attempt_path(&st, &id, &kind, &attempt, "") else { return invalid() };
-    let client = match client(&st, false).await { Ok(Some(client)) => client, Ok(None) => return done(), Err(response) => return response };
+async fn cancel_login(State(st): State<Arc<AppState>>, Path((id, kind, attempt)): Path<(String, String, String)>) -> Reply {
+    let path = attempt_path(&st, &id, &kind, &attempt, "").ok_or_else(invalid)?;
+    let Some(client) = client(&st, false).await? else { return done() };
     match client.call("DELETE", &path, None).await {
-        Ok(_) => done(),
-        Err(error) if error.status() == Some(404) => done(),
-        Err(error) => failed(error, &[]),
+        Err(error) if error.status() != Some(404) => Err(failed(error, &[])),
+        _ => done(),
     }
 }
 
-async fn remove(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    let client = match started(&st).await { Ok(client) => client, Err(response) => return response };
-    match client.call("DELETE", &format!("/api/credential/{}", segment(&id)), None).await { Ok(_) => done(), Err(error) => failed(error, &[]) }
+async fn remove(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Reply {
+    drop_credential(&started(&st).await?, &id).await.map_err(|error| failed(error, &[]))?;
+    done()
 }
 
 #[cfg(test)]

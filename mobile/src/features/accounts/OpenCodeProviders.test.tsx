@@ -31,7 +31,7 @@ let root: Root | null = null;
 beforeEach(() => {
   vi.useFakeTimers();
   for (const call of Object.values(calls)) call.mockReset();
-  calls.list.mockResolvedValue({ installed: true, running: true, providers: [provider('groq', [key]), provider('openai', [oauth, key])] });
+  calls.list.mockResolvedValue({ installed: true, providers: [provider('groq', [key]), provider('openai', [oauth, key])] });
   calls.key.mockResolvedValue({ ok: true }); calls.start.mockResolvedValue(attempt); calls.read.mockResolvedValue({ status: 'pending', message: null });
   calls.finish.mockResolvedValue({ ok: true }); calls.cancel.mockResolvedValue({ ok: true }); calls.open.mockResolvedValue(true);
 });
@@ -71,7 +71,7 @@ it('provedor com uma forma só vai direto à chave, e conectar fecha a folha', a
 
 it('trocar a chave abre no campo e diz qual ela substitui', async () => {
   const connection = { id: 'crd_1', type: 'key' as const, label: 'k', problem: null };
-  calls.list.mockResolvedValue({ installed: true, running: true, providers: [provider('openai', [oauth, key], [connection])] });
+  calls.list.mockResolvedValue({ installed: true, providers: [provider('openai', [oauth, key], [connection])] });
   const view = await show({ provider: 'openai', connection });
   await type(view, m.opencode_providers_key_label(), 'nova');
   await press(view, m.opencode_providers_connect());
@@ -117,7 +117,7 @@ it('fechar a folha com o login aberto cancela a tentativa no servidor', async ()
 });
 
 it('sem o OpenCode instalado, leva à tela Agentes', async () => {
-  calls.list.mockResolvedValue({ installed: false, running: false, providers: [] });
+  calls.list.mockResolvedValue({ installed: false, providers: [] });
   const view = await show();
   await press(view, m.opencode_providers_open_agents());
   expect(calls.agents).toHaveBeenCalled();

@@ -17,7 +17,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 export type AccountRowData = {
   key: string;
-  provider: 'claude' | 'codex' | 'kimi' | 'antigravity' | '';
+  provider: 'claude' | 'codex' | 'kimi' | 'antigravity' | 'opencode' | '';
   title: string;
   plan: string;
   email: string;
@@ -29,7 +29,7 @@ export type AccountRowData = {
   /** Conta Google do Antigravity (`/api/antigravity-contas`); `canSignIn` já diz se o agy está instalado. */
   antigravity?: AntigravityAccount | null;
   /** Conta que vive no OpenCode (`/api/opencode/providers`), sem credencial do Hangar. */
-  openCode?: { provider: string; glyph: string; connection: OpenCodeConnection };
+  openCode?: { provider: string; connection: OpenCodeConnection };
   /** Lugar na ordem do dono; 0 ou ausente = automático. */
   place?: number;
   canSignIn: boolean;
@@ -67,8 +67,7 @@ function Highlight({ text, term, style, markColor }: { text: string; term: strin
 
 function Avatar({ row }: { row: AccountRowData }) {
   const c = useSettingsColors();
-  const glyph = row.openCode?.glyph || row.provider;
-  if (glyph) return <ProviderGlyph provider={glyph} size={36} />;
+  if (row.provider) return <ProviderGlyph provider={row.provider} size={36} />;
   const initial = [...row.title].find((ch) => ch.toLowerCase() !== ch.toUpperCase() || /\d/.test(ch))?.toUpperCase() ?? '?';
   return (
     <View style={[styles.initial, { backgroundColor: c.hover }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">

@@ -1673,7 +1673,7 @@ impl Hangar {
         let (id, sign_out, remove, cookie_set) = (row.id.clone(), row.sign_out.is_some(), row.remove.is_some(), row.cookie == Some(true));
         // Uma escrita em voo (nome, saída, remoção, login) segura as outras em toda linha.
         let busy = self.accounts_busy();
-        let menu_title = row.name.clone();
+        let (menu_title, linked_key) = (row.name.clone(), row.opencode.as_ref().map(|linked| linked.change_key));
         // A etiqueta da conta mora na máquina dela, a desta lista.
         let tag_item = {
             let (this, subject, title) = (this.clone(), super::tags::Subject::Account { id: row.id.clone(), provider: row.glyph.0.to_owned() },
@@ -1691,26 +1691,37 @@ impl Hangar {
         let menu = Button::new(SharedString::from(format!("accounts-menu-{}", row.id))).ghost().small().icon(IconName::Ellipsis)
             .accessibility_label(tr("accounts_more").replace("{name}", &row.name))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let item = |key: &str, action: fn(&mut Hangar, String, &mut Window, &mut Context<Hangar>)| {
+                let item = |label: String, action: fn(&mut Hangar, String, &mut Window, &mut Context<Hangar>)| {
                     let (this, id) = (this.clone(), id.clone());
-                    PopupMenuItem::new(tr(key)).disabled(busy).on_click(move |_, window, cx| {
+                    PopupMenuItem::new(label).disabled(busy).on_click(move |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
                             this.root_focus.focus(window, cx);
                             action(this, id.clone(), window, cx);
                         });
                     })
                 };
-                sidebar::menu_style(menu).min_w(px(220.)).label(menu_title.clone()).item(item("accounts_rename", |this, id, window, cx| this.start_rename(id, window, cx)))
+                let menu = sidebar::menu_style(menu).min_w(px(220.)).label(menu_title.clone());
+                // A conta que mora no OpenCode só tem o que ele deixa mudar.
+                if let Some(change_key) = linked_key {
+                    return menu.when(change_key, |m| m.item(item(tr_shared("opencode_providers_change_key", &[]), |this, id, window, cx| this.open_opencode_row(id, window, cx))).separator())
+                        .item(item(tr_shared("opencode_providers_disconnect", &[]), |this, id, window, cx| this.confirm_opencode_disconnect(id, window, cx)).danger());
+                }
+                menu.item(item(tr("accounts_rename"), |this, id, window, cx| this.start_rename(id, window, cx)))
                     .item(tag_item())
                     .when(sign_out || cookie_set || remove, |m| m.separator())
-                    .when(sign_out, |m| m.item(item("accounts_sign_out", |this, id, window, cx| this.confirm_change(id, ChangeKind::SignOut, window, cx))))
-                    .when(cookie_set, |m| m.item(item("accounts_cookie_clear", |this, id, window, cx| this.confirm_clear_cookie(id, window, cx))))
-                    .when(remove, |m| m.item(item("accounts_remove", |this, id, window, cx| this.confirm_change(id, ChangeKind::Remove, window, cx))))
+                    .when(sign_out, |m| m.item(item(tr("accounts_sign_out"), |this, id, window, cx| this.confirm_change(id, ChangeKind::SignOut, window, cx))))
+                    .when(cookie_set, |m| m.item(item(tr("accounts_cookie_clear"), |this, id, window, cx| this.confirm_clear_cookie(id, window, cx))))
+                    .when(remove, |m| m.item(item(tr("accounts_remove"), |this, id, window, cx| this.confirm_change(id, ChangeKind::Remove, window, cx))))
             });
         let changing = self.accounts.change.as_ref().filter(|c| c.id == row.id)
             .map(|c| tr(if c.kind == ChangeKind::SignOut { "accounts_signing_out" } else { "accounts_removing" }))
             .or_else(|| (self.accounts.cookie_clearing.as_deref() == Some(row.id.as_str())).then(|| tr("accounts_cookie_clearing")))
             .or_else(|| (self.accounts.opencode.removing.as_deref() == Some(row.id.as_str())).then(|| tr_shared("opencode_providers_disconnecting", &[])));
+        let opencode = row.opencode.as_ref().filter(|linked| linked.sign_in && changing.is_none()).map(|_| {
+            let id = row.id.clone();
+            Button::new(SharedString::from(format!("accounts-opencode-in-{}", row.id))).outline().small().label(tr_shared("opencode_providers_sign_in", &[])).disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_opencode_row(id.clone(), window, cx)))
+        });
         let edit = row.edit.filter(|_| changing.is_none()).map(|ready| {
             let id = row.id.clone();
             Button::new(SharedString::from(format!("accounts-edit-{}", row.id))).outline().small().label(tr("accounts_edit")).disabled(busy || !ready)
@@ -1760,7 +1771,9 @@ impl Hangar {
             .children(agy)
             .children(edit)
             .children(cookie)
-            .map(|el| match &row.opencode { Some(linked) => el.child(self.opencode_actions(row, linked, cx)), None => el.child(menu) });
+            .children(opencode)
+            // A chave lida do ambiente do servidor não se muda daqui.
+            .when(row.opencode.as_ref().is_none_or(|linked| linked.credential.is_some()), |el| el.child(menu));
         let line = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(12.)).px_4()
             .py(px(if compact { 8. } else { 14. }))
             .when(row.active, |el| el.bg(theme::success().alpha(0.035)))

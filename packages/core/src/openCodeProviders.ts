@@ -1,5 +1,6 @@
 // Provedores do OpenCode: a lista e as formas de entrar são do serviço dele no servidor. A chave digitada vai direto
 // para lá, e nenhuma resposta a traz de volta.
+import { fold } from './accountsList';
 import { apiFetchForServer } from './api';
 import type { Server } from './servers';
 
@@ -47,8 +48,6 @@ export interface OpenCodeProvider {
 
 export interface OpenCodeProviders {
   installed: boolean;
-  /** `false`: o serviço está parado e a lista traz só os conectados da última leitura. */
-  running: boolean;
   providers: OpenCodeProvider[];
 }
 
@@ -73,9 +72,9 @@ const enc = encodeURIComponent;
 const send = <T>(server: Server, path: string, method: string, body?: unknown) =>
   apiFetchForServer<T>(server, `/api/opencode/${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, WAIT);
 
-/** `start` falso não sobe o serviço parado: serve para mostrar o que já está conectado. */
-export function getOpenCodeProviders(server: Server, start: boolean, signal?: AbortSignal): Promise<OpenCodeProviders> {
-  return apiFetchForServer(server, `/api/opencode/providers${start ? '' : '?start=0'}`, { signal }, WAIT);
+/** `start` falso traz só os conectados e não sobe o serviço parado. */
+export function getOpenCodeProviders(server: Server, start: boolean): Promise<OpenCodeProviders> {
+  return send(server, `providers${start ? '' : '?start=0'}`, 'GET');
 }
 
 export function connectOpenCodeKey(server: Server, provider: string,
@@ -109,8 +108,8 @@ export function disconnectOpenCode(server: Server, credential: string): Promise<
 
 /** Conectados, populares e o resto, já com a busca; o provedor conectado que aceita outra conta aparece só em cima. */
 export function groupOpenCodeProviders(list: readonly OpenCodeProvider[], term: string) {
-  const wanted = term.trim().toLowerCase();
-  const found = wanted ? list.filter((one) => one.name.toLowerCase().includes(wanted) || one.id.toLowerCase().includes(wanted)) : list;
+  const wanted = fold(term.trim());
+  const found = list.filter((one) => fold(one.name).includes(wanted) || fold(one.id).includes(wanted));
   const connected = found.filter((one) => one.connections.length > 0);
   const free = found.filter((one) => one.connections.length === 0);
   return { connected, popular: free.filter((one) => one.popular), rest: free.filter((one) => !one.popular) };
