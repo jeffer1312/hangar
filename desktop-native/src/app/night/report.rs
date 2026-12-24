@@ -1,5 +1,6 @@
 //! A página do modo noite: o relatório da volta e as noites anteriores, com as máquinas juntas pelo id da noite.
 use super::super::costs;
+use super::super::recent::{ArchiveEntry, archive_entries};
 use super::*;
 use calc::{Joined, On};
 use hangar_api::night::{NightFinished, NightPr};
@@ -41,6 +42,15 @@ fn card(text: Div, actions: Vec<AnyElement>) -> Div {
         .child(text.flex_1().min_w_0().flex().flex_col()).child(div().flex_shrink_0().flex().items_center().gap(px(8.)).children(actions))
 }
 
+/// O Autorizar de cada pedido, baixo e sem peso: a lista pode ter muitos.
+fn allow_button(id: SharedString, label: String, about: &str, enabled: bool, cx: &App) -> Button {
+    let over = theme::accent().opacity(0.28);
+    Button::new(id).custom(ButtonCustomVariant::new(cx).color(theme::accent_dim()).foreground(theme::accent_text()).hover(over).active(over))
+        .h(px(30.)).px(px(13.)).rounded_full().flex_shrink_0().disabled(!enabled).when(!enabled, |el| el.opacity(0.5))
+        .accessibility_label(format!("{label}: {about}"))
+        .child(div().text_size(px(13.)).text_color(theme::accent_text()).font_weight(FontWeight::SEMIBOLD).child(label))
+}
+
 /// Como o PR está; clicar abre a página dele.
 fn pr_link(id: String, pr: &NightPr) -> AnyElement {
     let label = calc::pr_label(pr);
@@ -50,6 +60,15 @@ fn pr_link(id: String, pr: &NightPr) -> AnyElement {
     text.id(SharedString::from(id)).cursor_pointer().hover(|el| el.text_color(theme::accent_text()))
         .focusable().tab_stop(true).focus_visible(|el| el.text_color(theme::accent_text())).role(Role::Link).aria_label(label)
         .on_click(move |event, window, cx| open_web_link(&url, event, window, cx)).into_any_element()
+}
+
+/// A conversa da sessão que fechou. O relatório antigo não diz qual é: vale o nome, se só uma o tem.
+fn conversation(list: Vec<ArchiveEntry>, name: &str, file: Option<&str>) -> Option<ArchiveEntry> {
+    let mut found = list.into_iter().filter(|entry| match file {
+        Some(file) => file.contains(&entry.session_id),
+        None => entry.name.as_deref() == Some(name),
+    });
+    found.next().filter(|_| found.next().is_none())
 }
 
 /// Consulta que falhou não é sessão sem PR.
@@ -186,18 +205,72 @@ impl Hangar {
         cx.notify();
     }
 
+    /// A sessão na lista de agora. A chave segue a que mudou de nome depois da noite.
+    fn night_live(&self, server: &str, key: &str, name: &str) -> Option<&SessionInfo> {
+        self.sessions_of(server).iter().find(|s| hangar_api::session::runtime_key(s.lifecycle_id.as_deref()) == Some(key))
+            .or_else(|| self.target_session(&Target::new(server, name)))
+    }
+
     fn night_open_session(&mut self, server: &str, key: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // A chave segue a sessão que mudou de nome depois da noite.
-        let renamed = self.sessions_of(server).iter().find(|s| hangar_api::session::runtime_key(s.lifecycle_id.as_deref()) == Some(key))
-            .map(|s| Target::new(server, &s.name));
-        let named = Target::new(server, name);
-        let target = renamed.or_else(|| self.target_session(&named).is_some().then_some(named));
-        let Some(target) = target else {
+        let Some(target) = self.night_live(server, key, name).map(|s| Target::new(server, &s.name)) else {
             window.push_notification(Notification::warning(tr_shared("erro_night_session_gone", &[])), cx);
             return;
         };
         self.close_pages(window, cx);
         self.open_target(&target, window, cx);
+    }
+
+    /// A conversa guardada da sessão que fechou, na máquina dela.
+    fn night_open_closed(&mut self, server: String, name: String, file: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.night.finding { return; }
+        let Some(api) = self.worktree_api(&server) else {
+            window.push_notification(Notification::warning(tr_shared("night_machine_offline", &[])), cx);
+            return;
+        };
+        self.night.finding = true;
+        let page = self.night.page.clone();
+        let answer = spawn_request(&self.runtime, async move { api.server_read(&["archive", "recent"], &[("cap", "100")], 15).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = archive_entries(answer.await).map(|list| conversation(list, &name, file.as_deref()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.night.finding = false;
+                // Quem já foi para outra página não é tirado dela.
+                if this.night.page != page { return; }
+                match found {
+                    Ok(Some(entry)) if entry.live => {
+                        let row = this.sessions_of(&server).iter().find(|s| s.jsonl.as_ref().is_some_and(|path| path.contains(&entry.session_id)));
+                        let Some(target) = row.map(|s| Target::new(&server, &s.name)) else {
+                            window.push_notification(Notification::warning(tr_shared("night_conversation_missing", &[])), cx);
+                            return;
+                        };
+                        this.close_pages(window, cx);
+                        this.open_target(&target, window, cx);
+                    }
+                    Ok(Some(entry)) => this.night_show_closed(&server, entry, window, cx),
+                    Ok(None) => window.push_notification(Notification::warning(tr_shared("night_conversation_missing", &[])), cx),
+                    Err(error) => window.push_notification(Notification::error(error), cx),
+                }
+            });
+        }).detach();
+    }
+
+    fn night_show_closed(&mut self, server: &str, entry: ArchiveEntry, window: &mut Window, cx: &mut Context<Self>) {
+        // A conversa fechada só abre no servidor ativo. A sessão aberta sai antes: a troca a reabriria por cima.
+        if !self.is_active_key(server) {
+            let Some(machine) = self.server_entry(server).cloned() else {
+                window.push_notification(Notification::warning(tr_shared("night_machine_offline", &[])), cx);
+                return;
+            };
+            // O texto de cada tela fica com ela, como no `go_home`.
+            self.stash_view_draft(cx);
+            self.close_open_session(window, cx);
+            self.reopen = None;
+            self.load_view_draft(window, cx);
+            self.activate_server(machine, window, cx);
+            if !self.is_active_key(server) { return; }
+        }
+        self.close_pages(window, cx);
+        self.open_closed(entry, window, cx);
     }
 
     pub(in crate::app) fn render_night(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -263,9 +336,9 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, window, cx| this.open_night_history(window, cx)))));
 
         // O que acabou de ser autorizado fica à vista, com a confirmação.
-        let waiting: Vec<Div> = night.waiting.iter()
-            .filter(|on| !on.item.resolved || self.night.acting(&on.server, &night.id, &on.item.id) == Some(&Acting::Done))
-            .map(|on| self.render_night_waiting(&night.id, on, cx)).collect();
+        let shown = night.waiting.iter()
+            .filter(|on| !on.item.resolved || self.night.acting(&on.server, &night.id, &on.item.id) == Some(&Acting::Done));
+        let waiting: Vec<Div> = calc::groups(shown).iter().map(|group| self.render_night_group(&night.id, group, cx)).collect();
         let choices: Vec<Div> = night.choices.iter().map(|on| self.render_night_choice(&night.id, on, cx)).collect();
         let finished: Vec<Div> = night.finished.iter().enumerate().map(|(at, on)| {
             div().min_h(px(46.)).px(px(14.)).py(px(11.)).flex().items_center().justify_between().gap(px(10.))
@@ -287,29 +360,68 @@ impl Hangar {
         div().flex().flex_wrap().items_start().gap(px(44.)).child(left).child(right)
     }
 
-    fn render_night_waiting(&self, report: &str, on: &On<NightWaiting>, cx: &mut Context<Self>) -> Div {
+    /// O cartão de uma sessão: do que ela trata em cima, os pedidos dela embaixo.
+    fn render_night_group(&self, report: &str, group: &calc::Group, cx: &mut Context<Self>) -> Div {
+        let (first, closed) = (group.items[0], group.closed);
+        let (server, session) = (&first.server, &first.item.session);
+        let about = if closed { Some(tr_shared("night_session_closed", &[])) }
+            else { self.night_live(server, &first.item.key, session).and_then(|s| s.description.clone()).filter(|text| !text.is_empty()) };
+        let machine = self.night.reports.iter().find(|shelf| shelf.key == *server).filter(|_| self.night.reports.len() > 1).map(|shelf| shelf.label.clone());
+        let label = [Some(session.clone()), machine.clone(), about.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let (target, key, name, file) = (server.clone(), first.item.key.clone(), session.clone(), group.items.iter().find_map(|on| on.item.conversation.clone()));
+        let head = div().id(SharedString::from(format!("night-open-{server}-{closed}-{}", first.item.id))).px(px(14.)).py(px(10.)).flex().items_center().gap(px(10.))
+            .rounded_t(px(14.)).cursor_pointer().hover(|el| el.bg(theme::hover())).focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover()))
+            .role(Role::Button).aria_label(label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if closed { this.night_open_closed(target.clone(), name.clone(), file.clone(), window, cx) } else { this.night_open_session(&target, &key, &name, window, cx) }
+            }))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().flex().flex_wrap().items_baseline().gap_x(px(8.))
+                    .child(bold(session.clone()).min_w_0().when(closed, |el| el.text_color(theme::muted())))
+                    .children(machine.map(|machine| div().text_size(px(12.)).text_color(theme::faint()).child(machine))))
+                .children(about.map(|text| muted(text).line_clamp(2))))
+            .child(chrome::small_icon(IconName::ChevronRight, 15., theme::muted()));
+        let rows: Vec<Div> = group.items.iter().map(|on| self.render_night_waiting(report, on, closed, cx)).collect();
+        boxed().mt(px(10.)).child(head).children(rows)
+    }
+
+    fn render_night_waiting(&self, report: &str, on: &On<NightWaiting>, closed: bool, cx: &mut Context<Self>) -> Div {
         let (item, server) = (&on.item, &on.server);
         let acting = self.night.acting(server, report, &item.id);
-        let element = format!("{server}-{}", item.id);
-        let mut actions = Vec::new();
-        if item.resolved {
-            actions.push(div().flex().items_center().gap(px(6.)).text_size(px(14.)).text_color(theme::success_text())
-                .child(chrome::small_icon(IconName::Check, 14., theme::success_text())).child(tr_shared("night_authorized", &[])).into_any_element());
-        } else if item.can_authorize() {
-            let label = tr_shared(if item.kind == "merge" { "night_do_merge" } else { "night_authorize" }, &[]);
+        let element = format!("{server}-{report}-{}", item.id);
+        let title = calc::kind_label(item);
+        let command = item.resolved || item.can_authorize();
+        let whole = self.night.unfolded.contains(&element);
+        let mut text = div().id(SharedString::from(format!("night-ask-{element}"))).min_w_0().flex().flex_col()
+            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).whitespace_normal().when(closed, |el| el.text_color(theme::muted())).child(title.clone()));
+        if !item.detail.is_empty() {
+            let detail = muted(item.detail.clone()).when(command, |el| el.font_family(theme::MONO).text_size(px(12.)))
+                .when(!whole, |el| if command { el.truncate() } else { el.line_clamp(2) });
+            let key = element.clone();
+            text = text.child(detail).cursor_pointer().focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover()))
+                .role(Role::Button).aria_expanded(whole).aria_label(format!("{title}. {}", item.detail))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.night.unfolded.remove(&key) { this.night.unfolded.insert(key.clone()); }
+                    cx.notify();
+                }));
+        }
+        let action = if item.resolved {
+            Some(div().flex_shrink_0().flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::success_text())
+                .child(chrome::small_icon(IconName::Check, 14., theme::success_text())).child(tr_shared("night_authorized", &[])).into_any_element())
+        } else if item.can_authorize() && !closed {
+            let label = tr_shared(if item.kind == "merge" && item.target.is_none() { "night_do_merge" } else { "night_authorize" }, &[]);
             let (report, target, id) = (report.to_owned(), server.clone(), item.id.clone());
             let busy = acting == Some(&Acting::Busy);
-            actions.push(night_button(SharedString::from(format!("night-go-{element}")), label, true, !busy, cx).loading(busy)
+            Some(allow_button(SharedString::from(format!("night-go-{element}")), label, &title, !busy, cx).loading(busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.night_act(target.clone(), NightAction::Authorize { id: report.clone(), item: id.clone() }, cx);
-                })).into_any_element());
-        }
-        let (target, key, session) = (server.clone(), item.key.clone(), item.session.clone());
-        actions.push(night_button(SharedString::from(format!("night-open-{element}")), tr_shared("night_open_session", &[]), false, true, cx)
-            .on_click(cx.listener(move |this, _, window, cx| this.night_open_session(&target, &key, &session, window, cx))).into_any_element());
-        card(div().child(bold(calc::kind_label(item))).child(muted(under(&item.session, &item.detail)))
-            .children(item.pr.as_ref().map(|pr| div().flex().child(pr_link(format!("night-pr-{element}"), pr))))
-            .children(night_failure(acting)), actions)
+                })).into_any_element())
+        } else { None };
+        div().min_h(px(50.)).pl(px(14.)).pr(px(10.)).py(px(7.)).flex().items_center().gap(px(12.)).border_t_1().border_color(theme::border())
+            .child(div().flex_1().min_w_0().flex().flex_col().child(text)
+                .children(item.pr.as_ref().map(|pr| div().flex().child(pr_link(format!("night-pr-{element}"), pr))))
+                .children(night_failure(acting)))
+            .children(action)
     }
 
     fn render_night_choice(&self, report: &str, on: &On<NightChoice>, cx: &mut Context<Self>) -> Div {
@@ -358,6 +470,16 @@ mod tests {
         let item = |pr: Option<NightPr>, pr_unchecked| NightFinished { pr, pr_unchecked, ..Default::default() };
         assert!(unchecked_pr(&item(None, true)).is_some_and(|text| !text.contains("night_")));
         assert!(unchecked_pr(&item(None, false)).is_none() && unchecked_pr(&item(Some(NightPr::default()), true)).is_none());
+    }
+
+    #[test]
+    fn a_reused_name_opens_the_conversation_that_asked() {
+        let entry = |id: &str| serde_json::from_value::<ArchiveEntry>(serde_json::json!({"project": "p", "session_id": id, "name": "voz"})).unwrap();
+        let found = |file, ids: &[&str]| conversation(ids.iter().map(|id| entry(id)).collect(), "voz", file).map(|entry| entry.session_id);
+        assert_eq!(found(Some("rollout-c1"), &["c2", "c1"]).as_deref(), Some("c1"));
+        assert!(found(Some("c1"), &["c2"]).is_none());
+        assert_eq!(found(None, &["c2"]).as_deref(), Some("c2"), "relatório antigo");
+        assert!(found(None, &["c2", "c1"]).is_none(), "sem saber qual, não abre a errada");
     }
 
     #[test]

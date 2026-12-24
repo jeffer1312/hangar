@@ -20,6 +20,9 @@ pub struct NightView {
     /// Vem com `closing`: a última tentativa de montar o relatório falhou, e desligar encerra sem ele.
     #[serde(default)]
     pub closing_failed: bool,
+    /// Todas podem mesclar, inclusive as que abrirem depois; `can_merge` de cada sessão segue dizendo a escolha dela.
+    /// Ausente no servidor que não conhece a chave.
+    pub merge_all: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,6 +47,9 @@ pub struct NightStart {
     pub excluded: Vec<String>,
     #[serde(default)]
     pub can_merge: Vec<String>,
+    /// Ausente no app que não conhece a chave: a noite em curso fica com a que tem.
+    #[serde(default)]
+    pub merge_all: Option<bool>,
     /// Só uma máquina manda o aviso do fim.
     #[serde(default)]
     pub notify: bool,
@@ -78,10 +84,16 @@ pub struct NightWaiting {
     /// `permission` ou `secret`.
     pub kind: String,
     pub detail: String,
+    /// O arquivo ou a branch da ação, quando é um só: o app diz "Apagar x" no lugar do tipo.
+    pub target: Option<String>,
     pub pr: Option<NightPr>,
     pub at: f64,
     /// O dono já autorizou por aqui.
     pub resolved: bool,
+    /// A sessão não está mais na lista; ausente quando o servidor não soube dizer. Só na resposta, nunca no disco.
+    pub closed: Option<bool>,
+    /// O id da conversa: é por ele que se abre a da sessão que fechou.
+    pub conversation: Option<String>,
 }
 
 impl NightWaiting {
@@ -117,6 +129,10 @@ pub struct NightFinished {
     /// A consulta do PR falhou ou passou do prazo: `pr` vazio não quer dizer que não há PR.
     #[serde(default)]
     pub pr_unchecked: bool,
+    /// Os dois como em `NightWaiting`.
+    pub closed: Option<bool>,
+    #[serde(default)]
+    pub conversation: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -128,6 +144,13 @@ pub struct NightPr {
     pub pipeline: Option<String>,
     pub url: String,
 }
+
+const ANSWER: &str = "[hangar] Resposta do modo noite, não do dono; não libera o que espera por ele: ";
+
+/// Sem a marca, a sessão leria a escolha como ordem do dono (merge incluído), e o resultado da filha não voltaria ao pai.
+pub fn answer(reply: &str) -> String { format!("{ANSWER}{reply}") }
+
+pub fn is_answer(text: &str) -> bool { text.trim_start().starts_with(ANSWER) }
 
 /// Corpo de `POST /api/night/reports`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

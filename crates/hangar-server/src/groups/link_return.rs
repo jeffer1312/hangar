@@ -1121,14 +1121,14 @@ fn first_turn(turn: &Turn) -> bool {
 struct Turn { events: Vec<ChatEvent>, whole: bool }
 
 /// Mensagem do usuário escrita por alguém. O "continue" que o Hangar manda sozinho depois de uma queda não
-/// é pedido de ninguém, nem o aviso de um plugin (fim de build, revisão): o turno é o da mensagem antes dele. O
-/// `child_status` lê o turno por ela também.
+/// é pedido de ninguém, nem o aviso de um plugin (fim de build, revisão), nem a resposta do modo noite: o turno é o da
+/// mensagem antes dele. O `child_status` lê o turno por ela também.
 pub(crate) fn user_request(e: &ChatEvent) -> bool {
     if e.kind != ChatKind::UserMsg {
         return false;
     }
     let stripped = hangar_conversation_transfer::strip_inline_dossier(e.text.as_deref().unwrap_or_default());
-    !hangar_auto_continue::text::is_auto_continue(&stripped) && !plugin_notice(e)
+    !hangar_auto_continue::text::is_auto_continue(&stripped) && !hangar_night::is_answer(&stripped) && !plugin_notice(e)
 }
 
 fn plugin_notice(e: &ChatEvent) -> bool {
@@ -2067,6 +2067,17 @@ mod tests {
         let read = |limit: usize| Ok(long[long.len().saturating_sub(limit)..].to_vec());
         let found = read_turn(read, 1024, MAX_READ).unwrap().unwrap();
         assert_eq!(decide(&c, &found).map(|(a, _)| a), Ok("feito"));
+    }
+
+    /// O modo noite responde a pergunta da filha no lugar do pai: o que ela faz depois volta a ele.
+    #[test]
+    fn a_night_answer_does_not_hide_the_parent_request() {
+        for reply in ["1A 2B", hangar_night::DECIDE] {
+            let answered = |text: &str| turn(vec![ev(ChatKind::UserMsg, "[de: pai] x"), ev(ChatKind::AssistantMsg, "Como sigo?"),
+                ev(ChatKind::UserMsg, text), ev(ChatKind::AssistantMsg, "feito")], false);
+            assert_eq!(decide(&check(), &answered(&hangar_night::answer(reply))).map(|(a, _)| a), Ok("feito"), "{reply}");
+            assert_eq!(decide(&check(), &answered(reply)), Err(Refusal::NotAsked), "sem a marca, o turno é da pessoa");
+        }
     }
 
     /// Os avisos de build abrem turnos na filha depois do pedido do pai: a entrega, escrita no último, volta a ele.

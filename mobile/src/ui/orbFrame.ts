@@ -28,6 +28,8 @@ export interface OrbDot { x: number; y: number; z: number; r: number; white: num
 
 /** Lado da bolinha: abaixo disso os pontos se juntam e o volume some. */
 export const ORB = 20;
+/** Uma passada da luz pela bolinha, a mesma do app de PC. */
+export const ORB_PASS_MS = 2600;
 const TAU = Math.PI * 2;
 // Raio, abertura em graus e pontos de cada arco, na frente e no verso.
 const ARCS = [[0.96, 28, 13], [0.5, 14, 7]] as const;

@@ -497,7 +497,7 @@ fn idle_left(quiet: Duration) -> Option<Duration> { WHATS_NEW_IDLE.checked_sub(q
 fn for_desktop(news: &News) -> bool { matches!(news.platforms.as_str(), "desktop" | "all") }
 
 /// Sobe junto com o `NEWS_APP_LEVEL` do `packages/core`.
-pub(crate) const NEWS_APP_LEVEL: u64 = 20;
+pub(crate) const NEWS_APP_LEVEL: u64 = 21;
 
 /// A resposta de `GET /api/update/arrived`, já só com as novidades do desktop. `Seen`: nada a abrir, só marcar visto.
 #[derive(Debug, PartialEq)]

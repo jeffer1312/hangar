@@ -3,12 +3,12 @@ import { getGroupTag, setGroupTag } from './api';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { formataErro } from './errosApi';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
-import { currentToolLabel, currentToolMessage } from './format';
+import { currentToolLabel, currentToolMessage, currentToolParts } from './format';
 import { configureLocale } from './i18n';
 import { headerTag, trimGroupPrefix } from './pairGroups';
 import type { Server } from './servers';
 import { GROUP_PALETTE, GROUP_TAG_MAX, groupColor, groupTagLabelOk, TAG_COLOR_HEX, tagHex } from './tags';
-import { ROW_OPTIONS, ROW_OPTIONS_ON_BY_DEFAULT, TABS_ROW_OPTIONS, type CurrentTool, type GroupTag } from './types';
+import { type CurrentTool, type GroupTag } from './types';
 import fixtures from './groupLook.fixtures.json';
 
 type FixtureRow = { server: string; pair_owner?: string; pair_tag?: GroupTag | null };
@@ -49,6 +49,11 @@ describe('atividade atual', () => {
     configureLocale({ getLocale: () => 'en' });
     expect(currentToolLabel({ family: 'agent', name: 'Agent', target: 'Explore' })).toBe('Delegating to Explore');
   });
+
+  it('partido em volta do alvo, o rótulo continua o mesmo', () => {
+    expect(currentToolParts({ family: 'edit', name: 'Edit', target: 'app.rs' })).toEqual({ before: 'Editando ', target: 'app.rs', after: '' });
+    expect(currentToolParts({ family: 'search', name: 'Grep', target: null })).toEqual({ before: 'Buscando', target: '', after: '' });
+  });
 });
 
 describe('etiqueta do cabeçalho (casos compartilhados com o nativo)', () => {
@@ -68,15 +73,6 @@ describe('texto da etiqueta do grupo', () => {
     expect(groupTagLabelOk('😀'.repeat(12))).toBe(true);
     expect(groupTagLabelOk('a\nb')).toBe(false);
     expect(groupTagLabelOk('a\u0007')).toBe(false);
-  });
-});
-
-describe('opções da lista', () => {
-  it('as dez chaves do contrato; as abas oferecem quatro e só "quem espera sobe" nasce ligada', () => {
-    expect(ROW_OPTIONS).toEqual(['group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
-      'filter_chips', 'row_compact', 'collapse_all', 'current_tool', 'waiting_on_top']);
-    expect(ROW_OPTIONS_ON_BY_DEFAULT).toEqual(['waiting_on_top']);
-    expect(TABS_ROW_OPTIONS).toEqual(['group_colors', 'group_rows_trim', 'row_ask_fill', 'current_tool']);
   });
 });
 

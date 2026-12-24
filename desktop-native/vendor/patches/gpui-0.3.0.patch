@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-0.3.0/MODIFICADO.md gpui-0.3.0/MODIFICADO.md
 --- gpui-0.3.0/MODIFICADO.md
 +++ gpui-0.3.0/MODIFICADO.md
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,99 @@
 +# Cópia modificada do gpui 0.3.0
 +
 +Origem: crate `gpui` 0.3.0 do crates.io (o oficial de zed-industries/gpui, que substituiu o `gpui-pre` 0.3.12), checksum `92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -77,6 +77,10 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +`AppContext::read_entity` (`src/app/entity_map.rs`, `src/gpui.rs`) levam `#[track_caller]`. O pânico "cannot read X
 +while it is already being updated" passa a apontar a linha do app que leu, e não `entity_map.rs`; no binário publicado,
 +sem símbolos, era a única pista.
++
++Fim da lista com espaço interno: `StateInner::max_scroll_offset` (`src/elements/list.rs`) soma o `padding` de cima e de
++baixo, como o layout, a roda e a barra de rolagem já faziam. Sem ele, quem rola até `max_offset_for_scrollbar` parava
++antes do fim, com a última linha dentro do espaço reservado.
 +
 +## Passagem para o gpui 0.3.0 (gpui-pre 0.3.12 → gpui 0.3.0)
 +
@@ -308,6 +312,19 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }
                  .to_platform_input(),
                  cx,
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-0.3.0/src/elements/list.rs gpui-0.3.0/src/elements/list.rs
+--- gpui-0.3.0/src/elements/list.rs
++++ gpui-0.3.0/src/elements/list.rs
+@@ -841,7 +841,8 @@
+         let height = self
+             .scrollbar_drag_start_height
+             .unwrap_or_else(|| self.items.summary().height);
+-        (height - bounds.size.height).max(px(0.))
++        let padding = self.last_padding.unwrap_or_default();
++        (height + padding.top + padding.bottom - bounds.size.height).max(px(0.))
+     }
+ 
+     fn visible_range(
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-0.3.0/src/elements/text.rs gpui-0.3.0/src/elements/text.rs
 --- gpui-0.3.0/src/elements/text.rs
 +++ gpui-0.3.0/src/elements/text.rs

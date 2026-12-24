@@ -7,3 +7,7 @@ export { Pressable };
 // Props que só valem na disputa nativa ficam fora do DOM.
 export const BaseButton = ({ shouldActivateOnStart: _start, disallowInterruption: _block, accessible: _accessible, ...props }: any) =>
   React.createElement(Pressable, props);
+// Arrasto não acontece no teste: cada ajuste devolve o mesmo gesto e o detector só repassa os filhos.
+const gesture = (): any => new Proxy({}, { get: (target, key, self) => key === 'then' ? undefined : () => self });
+export const Gesture = { Pan: gesture };
+export const GestureDetector = ({ children }: any) => children;

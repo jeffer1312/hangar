@@ -286,6 +286,8 @@ fn the_awaiting_mark_stays_only_on_a_free_row() {
         {"name": "fila", "state": "idle", "queue_waiting": 1, "awaiting_reply": true},
         {"name": "pendente", "state": "idle", "pending_questions": 1, "awaiting_reply": true},
         {"name": "filha", "state": "idle", "linked_by": "pai", "awaiting_reply": true},
+        {"name": "filha-ocupada", "state": "working", "linked_by": "pai", "awaiting_reply": true},
+        {"name": "filha-sem-letras", "state": "idle", "linked_by": "pai"},
         {"name": "arbitro", "state": "idle", "orq_arbiter": "arb", "awaiting_reply": true},
         {"name": "executor", "state": "idle", "pair_gid": "g1", "awaiting_reply": true},
         {"name": "g1-orq", "provider": "orq", "state": "idle", "pair_gid": "g1"},
@@ -296,4 +298,6 @@ fn the_awaiting_mark_stays_only_on_a_free_row() {
     only_free(&mut rows, &orq);
     let kept: Vec<&str> = rows.iter().filter(|r| r.awaiting_reply).map(|r| r.name.as_str()).collect();
     assert_eq!(kept, ["livre", "sem-pai", "grupo"]);
+    let parented: Vec<&str> = rows.iter().filter(|r| r.awaiting_parent).map(|r| r.name.as_str()).collect();
+    assert_eq!(parented, ["filha"], "a escolha da filha parada fica com o pai, e o modo noite a enxerga");
 }

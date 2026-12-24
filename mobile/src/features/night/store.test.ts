@@ -8,7 +8,7 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
 vi.mock('../../stores/servers', () => ({ useServers: { getState: () => ({ servers: h.servers }) } }));
 
 import { nightRowKey } from './model';
-import { _resetNightForTests, actNight, editNightSession, loadNightReports, nightActKey, pickNightEnd, refreshNight, seeNight, turnOffNight, turnOnNight, updateNight, useNight } from './store';
+import { _resetNightForTests, actNight, editNightSession, loadNightReports, nightActKey, pickNightEnd, refreshNight, seeNight, setNightMergeAll, turnOffNight, turnOnNight, updateNight, useNight } from './store';
 
 const NOW = 1_800_000_000;
 const END = NOW + 6 * 3600;
@@ -98,6 +98,32 @@ describe('ligar', () => {
     answers.forEach((answer) => answer(view()));
     await reading;
     expect(machine('a')?.view?.on).toBe(true);
+  });
+});
+
+describe('liberar merge de todas', () => {
+  const sessions = ['um', 'dois'].map((name) => ({ name, included: true, can_merge: name === 'um', deadline: null, recommended: false }));
+  beforeEach(() => {
+    h.servers = [server('a')];
+    h.getNight.mockImplementation(async () => view({ sessions, merge_all: false }));
+    h.startNight.mockImplementation(async (_to: Server, start: NightStart) => ({ ...lit(start), sessions, merge_all: start.merge_all }));
+  });
+
+  it('desligar a chave devolve a escolha de cada uma', async () => {
+    await refreshNight();
+    setNightMergeAll(true);
+    await turnOnNight(END);
+    setNightMergeAll(false);
+    await vi.waitFor(() => expect(useNight.getState().busy).toBeNull());
+    expect(starts().map(({ start }) => [start.merge_all, start.can_merge])).toEqual([[true, ['um']], [false, ['um']]]);
+  });
+
+  it('tirar uma de todas deixa as outras liberadas', async () => {
+    await refreshNight();
+    setNightMergeAll(true);
+    editNightSession('a', 'um', { canMerge: false });
+    await turnOnNight(END);
+    expect(starts()[0].start).toMatchObject({ merge_all: false, can_merge: ['dois'] });
   });
 });
 

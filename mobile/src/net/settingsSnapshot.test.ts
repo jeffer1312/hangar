@@ -18,8 +18,8 @@ it('normaliza para os nomes do desktop e da lista do servidor', () => {
 });
 
 it('melhorias da lista vão como list_<opção>, só as oferecidas', () => {
-  const values = settingsValues({ ...base, rowOptions: { group_colors: true, current_tool: false, waiting_on_top: true } });
-  expect(values).toMatchObject({ list_group_colors: 'on', list_current_tool: 'off', list_waiting_on_top: 'on' });
+  const values = settingsValues({ ...base, rowOptions: { group_colors: true, current_tool: false } });
+  expect(values).toMatchObject({ list_group_colors: 'on', list_current_tool: 'off' });
   expect(values).not.toHaveProperty('list_row_compact');
   expect(settingsValues(base)).not.toHaveProperty('list_group_colors');
 });

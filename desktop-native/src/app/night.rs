@@ -95,6 +95,8 @@ pub(super) struct Night {
     minute: Option<u32>,
     excluded: HashSet<Target>,
     can_merge: HashSet<Target>,
+    /// A chave "todas podem mesclar" mexida aqui; sem ela, vale a de cada máquina. `can_merge` segue com a escolha de cada sessão.
+    merge_all: Option<bool>,
     /// Máquinas desmarcadas antes de ligar.
     left_out: HashSet<String>,
     pub(super) dragging: bool,
@@ -129,6 +131,10 @@ pub(super) struct Night {
     shown: HashSet<String>,
     /// Por máquina, relatório e item: o servidor numera os itens de novo em cada relatório.
     acting: HashMap<(String, String, String), Acting>,
+    /// Os pedidos com o comando à mostra inteiro.
+    unfolded: HashSet<String>,
+    /// Uma conversa guardada sendo procurada.
+    finding: bool,
     _change_events: Option<Subscription>,
 
     /// As áreas que o relógio da contagem redesenha no segundo seguinte; vazio, ele está parado.
@@ -200,7 +206,23 @@ impl Night {
 
     fn excludes(&self, server: &str, name: &str) -> bool { self.excluded.contains(&Target::new(server, name)) }
 
-    fn merges(&self, server: &str, name: &str) -> bool { self.can_merge.contains(&Target::new(server, name)) && !self.excludes(server, name) }
+    /// Todas liberadas nesta máquina. A que não conhece a chave fica de fora: mandar todas pelo nome apagaria a escolha de
+    /// cada uma, e desligar não a traria de volta.
+    fn releases(&self, machine: &Machine) -> bool {
+        machine.view.as_ref().and_then(|view| view.merge_all).is_some_and(|now| self.merge_all.unwrap_or(now))
+    }
+
+    /// A chave da tela. A leitura guardada de quem caiu só fala quando ninguém da noite responde.
+    fn all_released(&self) -> bool {
+        self.merge_all.unwrap_or_else(|| {
+            let answering = self.machines.iter().any(|machine| machine.on() && machine.ready());
+            self.machines.iter().any(|machine| machine.on() && (machine.ready() || !answering) && self.releases(machine))
+        })
+    }
+
+    fn merges(&self, server: &str, name: &str) -> bool {
+        !self.excludes(server, name) && (self.can_merge.contains(&Target::new(server, name)) || self.machine(server).is_some_and(|machine| self.releases(machine)))
+    }
 
     /// As sessões da lista, das mais recentes, sem as ocultas; a oculta que já tem ajuste fica no fim, para o merge
     /// liberado não sumir de vista.
@@ -220,6 +242,18 @@ impl Night {
         if let Some(place @ None) = self.places.get_mut(target) { *place = Some(-1.); }
     }
 
+    /// Tirar uma de "todas" deixa as outras liberadas, agora uma a uma.
+    fn release(&mut self, target: Target, can: bool) {
+        if !can && self.machine(&target.server).is_some_and(|machine| self.releases(machine)) {
+            let released: Vec<Target> = self.machines.iter().filter(|machine| self.releases(machine))
+                .flat_map(|machine| machine.sessions().iter().map(|s| Target::new(&machine.key, &s.name)))
+                .filter(|target| !self.excluded.contains(target)).collect();
+            self.can_merge.extend(released);
+            self.merge_all = Some(false);
+        }
+        if can { self.can_merge.insert(target); } else { self.can_merge.remove(&target); }
+    }
+
     /// Sessões das máquinas da noite: quantas há, quantas ficam fora e quantas podem mesclar.
     fn counts(&self) -> (usize, usize, usize) {
         self.machines.iter().filter(|machine| self.joins(machine)).flat_map(|machine| machine.sessions().iter().map(move |s| (machine, s)))
@@ -234,6 +268,7 @@ impl Night {
         if on {
             // Ligada por outro aparelho: a hora marcada aqui era de uma noite que não começou.
             if !self.was_on { self.minute = None; }
+            self.merge_all = None;
             for machine in self.machines.iter().filter(|machine| machine.on()) {
                 for session in machine.sessions() {
                     let target = Target::new(&machine.key, &session.name);
@@ -245,7 +280,7 @@ impl Night {
             self.excluded.clear();
             self.can_merge.clear();
             self.asked.clear();
-            (self.minute, self.holder) = (None, None);
+            (self.minute, self.holder, self.merge_all) = (None, None, None);
         }
         self.was_on = on;
     }
@@ -253,8 +288,11 @@ impl Night {
     /// O pedido de ligar ou mudar a noite em `machine`; o aviso do fim entra na hora de mandar.
     fn request(&self, machine: &Machine, id: &str, ends_at: f64) -> NightStart {
         let names = |pick: &dyn Fn(&str) -> bool| machine.sessions().iter().map(|s| s.name.clone()).filter(|name| pick(name)).collect();
+        let picked = |name: &str| !self.excludes(&machine.key, name) && self.can_merge.contains(&Target::new(&machine.key, name));
+        // Sem mexer na chave, a máquina da noite fica com a que tem: outro aparelho pode tê-la trocado. Quem entra segue a da tela.
+        let merge_all = machine.view.as_ref().and_then(|view| view.merge_all).and_then(|_| if machine.on() { self.merge_all } else { Some(self.all_released()) });
         NightStart { id: id.to_owned(), ends_at, excluded: names(&|name| self.excludes(&machine.key, name)),
-            can_merge: names(&|name| self.merges(&machine.key, name)), notify: false, known: Some(names(&|_| true)) }
+            can_merge: names(&picked), merge_all, notify: false, known: Some(names(&|_| true)) }
     }
 }
 
@@ -549,6 +587,39 @@ mod tests {
 
     fn running(sessions: Vec<NightSession>) -> NightView {
         NightView { on: true, id: Some("n-1".into()), started_at: Some(100.), ends_at: Some(4000.), now: 1000., sessions, ..Default::default() }
+    }
+
+    #[test]
+    fn releasing_everyone_keeps_each_choice_and_taking_one_out_leaves_the_others() {
+        let view = NightView { sessions: ["site", "docs"].map(|name| session(name, true, false)).to_vec(), merge_all: Some(false), ..Default::default() };
+        let old = NightView { merge_all: None, ..view.clone() };
+        let mut night = Night { machines: vec![machine("a", view), machine("velha", old)], merge_all: Some(true), ..Default::default() };
+        night.can_merge.insert(Target::new("a", "site"));
+        let start = night.request(&night.machines[0], "n-1", 50.);
+        assert!(start.merge_all == Some(true) && start.can_merge == ["site"]);
+        assert!(night.request(&night.machines[1], "n-1", 50.).can_merge.is_empty(), "no servidor que não conhece a chave ela não vale");
+        night.release(Target::new("a", "site"), false);
+        let start = night.request(&night.machines[0], "n-1", 50.);
+        assert!(start.merge_all == Some(false) && start.can_merge == ["docs"]);
+    }
+
+    #[test]
+    fn a_machine_that_dropped_does_not_release_the_others_again() {
+        let view = |all| NightView { merge_all: Some(all), ..running(vec![session("site", true, false)]) };
+        let mut night = Night { machines: vec![machine("a", view(false)), machine("b", view(true))], ..Default::default() };
+        assert!(night.all_released());
+        night.machines[1].trouble = Some(Trouble::Offline);
+        assert!(!night.all_released());
+        assert_eq!(night.request(&night.machines[0], "n-1", 50.).merge_all, None, "o ajuste da hora não mexe na chave");
+    }
+
+    #[test]
+    fn a_machine_that_joins_follows_the_switch_on_screen() {
+        let idle = |merge_all| NightView { merge_all, sessions: vec![session("docs", true, false)], ..Default::default() };
+        let lit = NightView { merge_all: Some(true), ..running(vec![session("site", true, false)]) };
+        let night = Night { machines: vec![machine("a", lit), machine("b", idle(Some(false))), machine("antiga", idle(None))], ..Default::default() };
+        let sent: Vec<_> = night.machines.iter().map(|machine| night.request(machine, "n-1", 50.).merge_all).collect();
+        assert_eq!(sent, [None, Some(true), None]);
     }
 
     #[test]

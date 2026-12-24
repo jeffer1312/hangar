@@ -755,8 +755,8 @@ fn merge_size(now: [f32; 2], wide: bool, tall: bool) -> [f32; 2] {
     [if wide { now[0] } else { saved[0] }, if tall { now[1] } else { saved[1] }]
 }
 
-/// O último pedido veio da coordenadora `parent`: recado dela ou a abertura da filha. O retorno de uma neta e o "continue"
-/// que o Hangar manda sozinho não são pedido, como no `link_return` do servidor; sem pedido à vista, o aviso sai.
+/// O último pedido veio da coordenadora `parent`: recado dela ou a abertura da filha. O retorno de uma neta, o "continue"
+/// que o Hangar manda sozinho e a resposta do modo noite não são pedido, como no `link_return` do servidor; sem pedido à vista, o aviso sai.
 /// `here` é o id da máquina da filha: a coordenadora de lá pode assinar com ele na frente.
 fn asked_by_parent(events: &[ChatEvent], parent: &str, here: Option<&str>) -> bool {
     let is_parent = |name: &str| name == parent
@@ -764,7 +764,7 @@ fn asked_by_parent(events: &[ChatEvent], parent: &str, here: Option<&str>) -> bo
     let mut answered = false;
     for (at, event) in events.iter().enumerate().rev().filter(|(_, e)| e.kind == "user_msg" && !e.queued()) {
         let text = event.text.as_deref().unwrap_or("").trim_start();
-        if hangar_api::auto_continue::is_auto_continue(text) { continue; }
+        if hangar_api::auto_continue::is_auto_continue(text) || hangar_api::night::is_answer(text) { continue; }
         let Some(peer) = crate::cards::peer_message(text) else {
             return text.strip_prefix("Você é filha ligada de '").and_then(|rest| rest.split_once('\''))
                 .is_some_and(|(name, _)| !answered && is_parent(name));
@@ -1551,6 +1551,7 @@ impl Hangar {
                 .absolute()
                 .left(px(left))
                 .bottom(px(BOTTOM_BASE))
+                .child(self.mark_cover(super::panes::Area::Conversation))
                 .child(super::popup::anchor(div().child(floating_material(pill, 15.)), crate::tour::anchors::COORD_FLOAT));
             return Some(wrapped.into_any_element());
         }
@@ -2085,6 +2086,7 @@ impl Hangar {
             .absolute()
             .left(px(left))
             .bottom(px(panel_bottom))
+            .child(self.mark_cover(super::panes::Area::Conversation))
             .child(super::popup::anchor(panel, crate::tour::anchors::COORD_FLOAT))
             .when(self.coord_float.resize.is_some(), |el| el.child(self.coord_resize_watch(cx)));
 
@@ -2257,6 +2259,7 @@ mod tests {
         assert!(after(&["roda o build", "[de: mae] roda o build"]));
         assert!(after(&["Você é filha ligada de 'mae': roda o build"]));
         assert!(after(&["[de: mae] faz", "[de: neta] [filha] pronto", hangar_api::auto_continue::TRANSIENT]));
+        assert!(after(&["[de: mae] faz", &hangar_api::night::answer("1A")]));
         assert!(!after(&["[de: mae] faz", "roda o build e me avisa"]));
         assert!(!after(&["[de: mae] faz", "<hangar-ref kind=\"quote\">x</hangar-ref> corrige isso"]));
         assert!(!after(&["[de: mae] faz", "[de: irma] ajusta o contrato"]));

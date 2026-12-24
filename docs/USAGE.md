@@ -570,6 +570,9 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   sem Chromium no servidor, o diagrama fica como código com o aviso e **Tentar de novo**.
 - **Atividade / Workflows:** ícone de atividade no topo (pulsa quando há workflow/agente rodando) →
   abre o painel: tarefas + workflows → fases/agentes → prompt+resultado de cada agente (3 níveis).
+  No app do celular, cada subagente mostra a ação de agora e há quanto tempo trabalha; quem termina passa para
+  **Terminados** com o começo da resposta. Tocar abre a resposta, o pedido e as etapas numa linha do tempo, com filtro
+  por ferramenta; arrastar da borda esquerda volta para a lista.
 - **Interromper:** botão **⏹ stop** (manda `Esc`).
 - **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**; no web, a pele
   Terminal): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada
@@ -1129,9 +1132,10 @@ da barra de cima; no celular, abra o menu **…** da lista e toque em **Modo noi
 de voltar (até 12 horas) e use **Ligar**. Dá para desligar antes, a qualquer hora.
 
 - **Sessões:** todas entram, menos as que você desmarcar. Sessão aberta depois entra sozinha; a de convidado, nunca.
-- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela.
-- **A lista:** em cada máquina, as mais recentes vêm primeiro. A sessão oculta entra no modo, mas só aparece ali se já
-  tiver merge liberado ou estiver desmarcada.
+- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela. **Liberar merge de todas**, na primeira tela,
+  vale também para as que abrirem durante a noite; desligar devolve a escolha de cada uma.
+- **A lista:** em cada máquina, as mais recentes vêm primeiro. A sessão oculta entra no modo, mas só aparece ali se você
+  tiver liberado o merge dela ou a desmarcado; **Liberar merge de todas** vale para ela sem trazê-la à lista.
 - **Máquinas:** o modo liga em todas as suas que estiverem ligadas na hora.
 
 Com o modo ligado, a pergunta que tem opção recomendada espera 2 minutos e segue por ela (15 se você escreveu naquela
@@ -1140,8 +1144,9 @@ assim: reiniciar ou atualizar o Hangar, abrir janela, apagar o que não volta, p
 nome, produção, senha, mudança de escopo e tela sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
 delas estiver aberto na tela.
 
-Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. **Autorizar**
-libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
+Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. O que espera
+vem num cartão por sessão, com o que ela faz e os pedidos dela; toque no pedido para ver o comando inteiro. Sessão que já
+fechou fica no fim e abre a conversa guardada. **Autorizar** libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
 **Noites anteriores**.
 
 ### Terminal de verdade

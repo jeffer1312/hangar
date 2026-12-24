@@ -39,8 +39,8 @@ async fn pr_of(row: &SessionRow) -> Result<Option<NightPr>, Failure> {
 }
 
 async fn snapshot(night: &Night, key: String, row: SessionRow, noted: bool, known: Option<asks::Ask>) -> Finish {
-    let asked = asks::open(&row);
-    // O pedido declarado que a linha não mostra como pergunta: a sessão ainda trabalha, tem outra pergunta aberta ou responde a um pai.
+    let asked = asks::open(&row, night.started_at);
+    // O pedido declarado que a linha não mostra como pergunta: a sessão ainda trabalha ou tem outra pergunta aberta.
     let declared = row.owner_ask.as_ref().map(|ask| OpenAsk { id: asks::declared_id(ask), what: "question".to_owned(), detail: asks::cut(&ask.reason), since: ask.at })
         .filter(|open| !known.as_ref().is_some_and(|ask| ask.answered && ask.id == open.id));
     let mut outcome = outcome(&row, night.started_at, asked.is_some());
@@ -123,9 +123,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_question_opened_just_before_the_end_reaches_the_report_unless_the_mode_answered_it() {
-        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 100.0, notify: false, sessions: Default::default() };
+        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 100.0, notify: false, merge_all: false, sessions: Default::default() };
         let row: SessionRow = serde_json::from_value(json!({"name": "a", "state": "awaiting_input", "interaction_id": "p1", "question": "Rodar?"})).unwrap();
-        let ask = |answered| asks::Ask { id: "p1".into(), since: 40.0, wait: 120.0, tries: 0, settled: answered, answered, recommended: false,
+        let ask = |answered| asks::Ask { id: "p1".into(), since: 40.0, wait: 120.0, tries: 0, settled: answered, answered, held: false, recommended: false,
             what: asks::What::Owner("permission") };
         let mut found = Vec::new();
         for known in [None, Some(ask(false)), Some(ask(true))] {
@@ -139,7 +139,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_ask_declared_by_a_working_session_reaches_the_report() {
-        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 100.0, notify: false, sessions: Default::default() };
+        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 100.0, notify: false, merge_all: false, sessions: Default::default() };
         let row: SessionRow = serde_json::from_value(json!({"name": "a", "state": "working", "owner_ask": {"reason": "Aprova as telas?", "at": 40.0}})).unwrap();
         let session = snapshot(&night, "k".into(), row, false, None).await;
         let report = hangar_night::build(&night, &[], &[session], night.ends_at);

@@ -32,8 +32,8 @@ mod tests {
         let mut context = Context { home: Some(home.path().to_owned()), ..Context::default() };
         context.vars.insert("CP_SESSION_KEY".into(), "k1".into());
         assert_eq!(notice(&context, 5.0), None);
-        let member = Member { name: "a".into(), excluded: false, can_merge: true };
-        Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false, sessions: BTreeMap::from([("k1".to_owned(), member)]) }
+        let member = Member { name: "a".into(), can_merge: true, ..Default::default() };
+        Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false, merge_all: false, sessions: BTreeMap::from([("k1".to_owned(), member)]) }
             .save(home.path()).unwrap();
         assert_eq!(notice(&context, 5.0), Some(hangar_night::rule(true)));
         assert_eq!((notice(&context, 10.0).as_deref(), notice(&context, 10.0)), (Some(ENDED), None));
@@ -47,7 +47,7 @@ mod tests {
         let mut context = Context { home: Some(home.path().to_owned()), ..Context::default() };
         for (key, value) in [("CP_SESSION_KEY", "k1"), ("CP_PROVIDER", "claude")] { context.vars.insert(key.into(), value.into()); }
         let prompt = br#"{"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "siga"}"#;
-        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 1e12, notify: false, sessions: BTreeMap::new() };
+        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 1e12, notify: false, merge_all: false, sessions: BTreeMap::new() };
         night.save(home.path()).unwrap();
         assert_eq!(text(prompt, &context), Some(hangar_night::rule(false)));
         std::fs::write(home.path().join(".hangar/night/state.json"), "{").unwrap();

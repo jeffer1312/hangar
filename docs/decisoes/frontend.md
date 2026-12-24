@@ -14,8 +14,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `SessionList` do PWA entra só para conserto, pela regra acima. Cada uma recebe a mudança ou
   fica fora com o motivo dito no plano.
   [Motivo](#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
-- **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; "Quem espera sobe para o topo" e as linhas
-  do grupo em árvore nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
+- **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; as linhas do grupo em árvore
+  nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
   Conversas todas, cada uma com as dela; abas quatro mais `hide_child_tags` e `hide_child_count`, só delas) e em
   `stores/rowOptions.ts` no Expo; opção nova entra desligada, salvo mock aprovado que a traga ligada, com chave própria e
   na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
@@ -231,6 +231,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
     [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
+- **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
+  (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
+  redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
+  [Motivo](#atividade-do-celular-diz-o-que-cada-subagente-faz-24122026).
 - **App mobile chega por OTA (expo-updates), canal `preview`, iOS e Android.** Mudança só de
   JavaScript/assets em `mobile/`, `packages/core` ou `messages/` vai por OTA, sem build: o workflow
   `Mobile OTA` publica sozinho quando entra na main (`[skip ota]` no commit pula). À mão, de
@@ -994,7 +998,7 @@ Configurações › Assistente deixa o teto centralizado de 1040 px e ocupa o pa
 
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 
-> "Quem espera sobe para o topo" e as linhas do grupo em árvore nascem ligadas, e o modo Conversas ganhou vista própria:
+> As linhas do grupo em árvore nascem ligadas, e o modo Conversas ganhou vista própria:
 > [barra em árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
 
 Decisão do dono na conversa de 30/11 (sessão `melhorar-barra-grupos-etiquetas`), sobre os mocks aprovados
@@ -1012,7 +1016,6 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 | `row_compact` | uma linha por sessão, e a pergunta de quem espera; detalhes só na selecionada | sim | — | sim | sim |
 | `collapse_all` | botão que recolhe ou abre todos os grupos | sim | — | sim | sim |
 | `current_tool` | "Editando app.rs" (o `current_tool` da linha) no lugar do texto de trabalho | sim | sim | sim | sim |
-| `waiting_on_top` | quem espera resposta vai para "Esperando você" no topo; nasce ligada | sim | — | sim | sim |
 | `hide_child_tags` | aba do grupo sem os nomes das filhas na borda de baixo | — | sim | — | — |
 | `hide_child_count` | aba do grupo sem o contador de filhas; o "+N" da borda também abre a janela delas | — | sim | — | — |
 
@@ -1048,8 +1051,8 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 
 ## Barra lateral em árvore e Conversas com vista própria (23/12/2026)
 
-Pedido do dono sobre o mock `barra-abas/lateral-arvore.html`, aprovado em 23/12. A árvore e "Quem espera sobe para o topo"
-nascem ligadas, contra a regra de 30/11, porque o mock aprovado as traz assim; as opções antigas ficam no padrão delas.
+Pedido do dono sobre o mock `barra-abas/lateral-arvore.html`, aprovado em 23/12. A árvore nasce ligada, contra a
+regra de 30/11, porque o mock aprovado a traz assim; as opções antigas ficam no padrão delas.
 
 - **Três vistas no editor.** `View::Conversations` guarda faixas, aparência e opções próprias. `row-layout.json` de antes
   dela: as Conversas começam copiando a barra lateral. Sem arquivo, começam no modelo Equilibrado.
@@ -1057,9 +1060,9 @@ nascem ligadas, contra a regra de 30/11, porque o mock aprovado as traz assim; a
   estado do envio no anel, chip que abre a worktree, hora da última atividade, renomear no diálogo e a lupa do filtro.
 - **Linhas do grupo** (`ViewLayout.group_lines`): árvore, faixa ou nada. Cada linha desenha só o seu trecho
   (`grouping::group_edge`); a cor é translúcida, então os trechos se encontram sem se sobrepor.
-- **Quem sobe deixa o lugar marcado** (`Group::seats`): sem isso o bloco do grupo ia para onde o segundo membro estaria,
-  e o resto da lista mudava de ordem. A ordem manual não é reescrita, e mover pelo teclado usa o lugar de verdade. Com
-  todos do grupo esperando, o cabeçalho some, menos quando há sessão de outra pessoa para mostrar.
+- **Quem espera resposta não sai do grupo.** Uma opção que a levava sozinha para o topo entrou no mesmo dia e saiu: o dono não a
+  pediu, e ela separava a sessão do grupo dela. Na ordem automática o grupo inteiro vai para "Esperando você"; na manual,
+  ninguém muda de lugar.
 - **O nome tem largura mínima** (`row_pieces::name_box`): ele encolhe primeiro até o mínimo, e daí em diante são as outras
   peças da faixa que encolhem e cortam (`Parts::yield_to_name`).
 - **Animação da lista abaixo de 300 ms**: deslize em qualquer agrupamento, linha nova, "certo" ao terminar e troca do texto,
@@ -2611,3 +2614,19 @@ Decisão:
 - **Pendente:** as duas posições são fixas no desenho da aba. O editor de layout não mostra nem move o agendamento sozinho,
   porque ele ainda faz parte dos selos.
 - No Automático a aba mostrava dois sinais de trabalho, um no avatar e outro no fim da linha. Ficou o do avatar.
+
+## Atividade do celular diz o que cada subagente faz (24/12/2026)
+
+- **O que não se entendia.** As linhas repetiam o começo do pedido, muitas vezes um caminho de pasta, e o detalhe era a
+  conversa inteira, sem dizer em que ponto o subagente estava. Agora a linha traz a ação de agora no gerúndio, e o detalhe
+  abre pelo estado, pela resposta e pelo pedido, com as etapas embaixo.
+- **Título.** É a descrição que o Claude grava no lançamento (`description` no `.meta.json`, que o servidor passou a mandar).
+  Sem ela, a primeira linha do pedido que diz o que fazer (`subagentRunTitle`, no core), sem o lugar nem "só leitura"; é
+  leitura de texto livre, e pedido fora desse formato cai na primeira linha como está. Irmãos pedidos juntos viram um lote
+  com o começo comum (`groupByTitle`).
+- **Por cima, e não no lugar.** Trocar uma pela outra perdia a rolagem da lista ao voltar. O arrasto da borda é da própria
+  tela: dentro da folha o iOS não tem o voltar dele, e no Android o gesto do sistema chega pelo `hardwareBackPress`.
+- **Mensagem de quem.** O transcript do subagente não diz se quem escreveu foi a pessoa ou o agente que o abriu. A mandada
+  daquela tela aparece como "Você" enquanto ela está aberta; as outras, como "Mensagem".
+- **Sem prova ainda.** Em aparelho: o arrasto, a folha do iPhone com a lista e o detalhe montados juntos e o TalkBack.
+- **Pendente:** o nativo segue com o desenho anterior.

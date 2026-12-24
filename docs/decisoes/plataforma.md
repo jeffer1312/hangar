@@ -1478,7 +1478,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   valendo e a tela deixa desligar. Ligar só responde certo depois de instalar a guarda no
   Claude, no Codex, no Kimi e no Antigravity desta máquina, também onde ela não existia.
 - **Com o modo ligado, pergunta de rotina segue a opção marcada como recomendada depois de 2 minutos**, ou 15 quando o
-  dono escreveu naquela sessão durante a noite, ela é filha ligada ou tem papel de orquestração. Sem recomendada, a
+  dono escreveu naquela sessão durante a noite, ela é filha ligada ou tem papel de orquestração. As letras da filha
+  ainda esperam o pai parar. Sem recomendada, a
   sessão recebe "decida você", no máximo 5 vezes por noite. O pedido declarado pelo `notify_owner` segue a mesma regra
   e se encerra com a resposta; responder a um formulário não o encerra, e o que sobrar aberto vai ao relatório. Senha, token e pedido de permissão nunca são respondidos.
 - **O que espera o dono é barrado no servidor e no hook, não só pedido em texto:** merge sem a chave da sessão, EAS,
@@ -1706,6 +1707,27 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   cobrem uma noite longa.
 - **2 e 15 minutos:** dois dão tempo a quem ainda está com o celular na mão. Quinze valem onde alguém está mesmo
   acompanhando: o dono escreveu ali durante a noite, ou a sessão responde a um pai ou orquestrador, que tem a vez dele.
+- **Letras da filha ligada:** a lista apaga nela a marca "Esperando você", porque quem responde é o pai, e o modo só olhava
+  essa marca. Na noite de 23/12/2026 uma filha repetiu "1A, 1B ou 1C" das 00:36 às 05:37 sem resposta, com o pai parado.
+  A linha leva agora `awaiting_parent`, só no servidor, e a pergunta segue a regra dos 15 minutos. Na filha, `user_request`
+  ignora a resposta do modo: contada como do dono, ela impediria o resultado de voltar ao pai. O modo não responde essas letras enquanto o pai trabalha ou tem recado na fila, que ele ainda vai ler (o pai noutra máquina não se vê daqui, e valem só os 15 minutos), nem
+  segue pergunta de filha feita mais de uma hora antes da noite. Fica de fora a filha que acorda sozinha antes dos 15
+  minutos e troca a pergunta por um "sigo esperando": as opções saem da última resposta.
+- **A resposta do modo diz que não é do dono:** ela sai com a marca `[hangar] Resposta do modo noite` (`hangar_night::answer`). Em
+  24/12/2026 o "1A 2A" do modo chegou igual a uma mensagem do dono, e a sessão o leu como autorização para mesclar três PRs
+  quando a trava acabou. A opção escolhida num formulário não tem onde levar a marca; o aviso do fim do modo diz que ela pode
+  ter vindo dele.
+- **Liberar merge de todas (`merge_all`):** vale também para as ocultas e as que abrirem durante a noite. A escolha de cada
+  sessão fica guardada à parte, e desligar a chave a devolve. A máquina que não conhece a chave fica de fora, e a tela diz
+  qual: mandar todas pelo nome gravaria isso como a escolha de cada uma, e desligar não revogaria. Um ajuste que não é da
+  chave vai sem ela, e a noite fica como estava: reenviar a última leitura religaria o que outro aparelho desligou. O app
+  antigo também não a manda, e mostra só a escolha de cada sessão.
+- **Um cartão por sessão no "Comece por aqui":** com um cartão por pedido, a mesma sessão aparecia duas vezes em 24/12/2026,
+  sem dizer do que tratava, e a fechada oferecia Autorizar, que o servidor recusa. O alvo do pedido (`target`: arquivo ou
+  branch) sai do hook, porque o comando do relatório já perdeu as aspas e um caminho com espaço viraria vários. Quem
+  diz que a sessão fechou é o servidor, pela chave (`closed`): pelo nome, outra que nasceu com ele passaria por ela. A
+  fechada abre a conversa que a noite anotou dela (`conversation`), porque o nome pode ser de outra; relatório sem esse
+  campo só abre pelo nome quando uma única conversa o tem.
 - **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
 - **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
   barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.

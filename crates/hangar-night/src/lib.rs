@@ -9,6 +9,7 @@ mod store;
 use std::path::Path;
 
 pub use choice::{lettered, marked, pick};
+pub use hangar_api::night::{answer, is_answer};
 pub use report::{Finish, OpenAsk, Outcome, build, rejoin};
 pub use store::{Event, Journal, Kind, Member, Night, Reading, ReportStore, member, read, told, valid_id};
 
@@ -31,8 +32,10 @@ apagar arquivo, branch ou dado, push forçado, build EAS, mensagem em nome dele,
 sem mock aprovado. Se esbarrar num desses, não procure outro caminho: anote e siga com outra parte.")
 }
 
-/// O fim do modo, para a sessão que recebeu a regra.
-pub const ENDED: &str = "[hangar] O modo noite acabou: volte a perguntar ao dono o que for dele.";
+/// O fim do modo, para a sessão que recebeu a regra. A resposta de formulário não leva a marca de `answer`, então o aviso
+/// de que ela não é do dono vai aqui.
+pub const ENDED: &str = "[hangar] O modo noite acabou: volte a perguntar ao dono o que for dele. Opção de formulário escolhida durante o \
+modo pode ter vindo dele, não do dono, e não libera merge nem o que esperava pelo dono.";
 
 /// O que acompanha o pedido desta sessão: a regra enquanto o modo vale e, uma vez depois dele, o fim.
 pub fn notice(home: &Path, key: Option<&str>, name: Option<&str>, now: f64) -> Option<String> {
@@ -50,10 +53,11 @@ pub fn notice(home: &Path, key: Option<&str>, name: Option<&str>, now: f64) -> O
 const DETAIL_CHARS: usize = 200;
 
 /// Anota a ação barrada no diário da noite; `false` quando a linha não foi gravada.
-pub fn block(home: &Path, night: &Night, (key, member): (String, Member), what: &str, detail: &str, now: f64) -> bool {
+pub fn block(home: &Path, night: &Night, (key, member): (String, Member), what: &str, detail: &str, target: Option<&str>, now: f64) -> bool {
     // A credencial sai antes do corte, que a deixaria irreconhecível pela metade.
-    let detail = hangar_core::secrets::scrub(detail).chars().take(DETAIL_CHARS).collect();
-    let event = Event { at: now, key, session: member.name, kind: Kind::Blocked { what: what.to_owned(), detail } };
+    let clean = |text: &str| -> String { hangar_core::secrets::scrub(text).chars().take(DETAIL_CHARS).collect() };
+    let kind = Kind::Blocked { what: what.to_owned(), detail: clean(detail), target: target.map(clean) };
+    let event = Event { at: now, key, session: member.name, kind };
     let written = Journal::new(home, &night.id).append(&event);
     if let Err(error) = &written { tracing::warn!(code = "night_journal_failed", session = %event.session, %error, "modo noite: a ação barrada não foi anotada"); }
     written.is_ok()

@@ -103,7 +103,7 @@ impl Hangar {
 
     fn night_toggle_merge(&mut self, target: Target, can: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.night.keep(&target);
-        if can { self.night.can_merge.insert(target); } else { self.night.can_merge.remove(&target); }
+        self.night.release(target, can);
         self.night_changed(window, cx);
     }
 
@@ -206,7 +206,8 @@ impl Hangar {
         let (all, out, merge) = night.counts();
         let sessions = if out == 0 { tr_shared("night_sessions_all", &[]) } else if out == all { tr_shared("night_sessions_none", &[]) }
             else { tr_shared("night_sessions_but", &[("count", &out.to_string())]) };
-        let merge = if merge == 0 { tr_shared("night_sessions_none", &[]) } else { merge.to_string() };
+        let everyone_merges = night.all_released();
+        let merge = if everyone_merges && merge > 0 && merge == all - out { tr_shared("night_sessions_all", &[]) } else if merge == 0 { tr_shared("night_sessions_none", &[]) } else { merge.to_string() };
         let joined = night.machines.iter().filter(|machine| night.joins(machine)).count();
         let machines = tr_shared("night_machines_of", &[("on", &joined.to_string()), ("total", &night.machines.len().to_string())]);
         // Antes da primeira resposta não há número a mostrar.
@@ -221,7 +222,18 @@ impl Hangar {
                     .child(chrome::small_icon(IconName::ChevronRight, 13., theme::muted())))
                 .into_any_element()
         };
-        let rows = panel_box(vec![row("night-sessions", tr_shared("night_sessions", &[]), sessions, Panel::Sessions),
+        let knows = |machine: &Machine| machine.view.as_ref().is_some_and(|view| view.merge_all.is_some());
+        let outdated: Vec<&str> = night.machines.iter().filter(|machine| night.joins(machine) && machine.ready() && !knows(machine)).map(|machine| machine.label.as_str()).collect();
+        let hint = if outdated.is_empty() { tr_shared("night_merge_all_hint", &[]) } else { tr_shared("night_merge_all_outdated", &[("machines", &outdated.join(", "))]) };
+        let useless = !night.machines.iter().any(|machine| night.joins(machine) && knows(machine));
+        let everyone = line().justify_between()
+            .child(div().min_w_0().flex().flex_col().child(div().font_weight(FontWeight::MEDIUM).child(tr_shared("night_merge_all", &[])))
+                .child(note(hint, theme::muted())))
+            .child(Switch::new("night-merge-all").checked(everyone_merges).small().disabled(loading || unread || closing || useless)
+                .accessibility_label(tr_shared("night_merge_all", &[]))
+                .on_click(cx.listener(|this, on: &bool, window, cx| { this.night.merge_all = Some(*on); this.night_changed(window, cx); })))
+            .into_any_element();
+        let rows = panel_box(vec![row("night-sessions", tr_shared("night_sessions", &[]), sessions, Panel::Sessions), everyone,
             row("night-merge", tr_shared("night_can_merge", &[]), merge, Panel::Sessions),
             row("night-machines", tr_shared("night_machines", &[]), machines, Panel::Machines)]).mt(px(12.));
 
@@ -260,7 +272,7 @@ impl Hangar {
         for machine in night.machines.iter().filter(|machine| night.joins(machine)) {
             let rows: Vec<AnyElement> = night.listed(machine).into_iter().filter(|s| found(&s.name, &query)).map(|session| {
                 let target = Target::new(&machine.key, &session.name);
-                let (included, can) = (!night.excluded.contains(&target), night.can_merge.contains(&target));
+                let (included, can) = (!night.excluded.contains(&target), night.merges(&machine.key, &session.name));
                 let (pick, merge, id) = (target.clone(), target.clone(), target.id());
                 line().justify_between()
                     .child(Checkbox::new(SharedString::from(format!("night-in-{id}"))).flex_1().min_w_0().checked(included)
@@ -289,7 +301,7 @@ impl Hangar {
         div().child(self.night_sub_header(tr_shared("night_sessions", &[]), cx))
             .children(search)
             .child(div().id("night-session-list").max_h(px((room - 160.).clamp(80., 380.))).overflow_y_scroll().child(list))
-            .child(note(tr_shared("night_new_sessions_hint", &[]), theme::muted()).mt(px(12.)).mx(px(4.)))
+            .child(note(tr_shared(if night.all_released() { "night_new_sessions_merge_hint" } else { "night_new_sessions_hint" }, &[]), theme::muted()).mt(px(12.)).mx(px(4.)))
             .children(self.render_night_errors())
     }
 
