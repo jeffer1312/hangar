@@ -117,6 +117,7 @@ hangar-opencode.workspace = true
 hangar-agy-live.workspace = true
 hangar-omp-sync.workspace = true
 hangar-plugins.workspace = true
+hangar-central.workspace = true
 hangar-connectors.workspace = true
 hangar-history-cli.workspace = true
 # A bancada de agentes (`hangar-server bench`).

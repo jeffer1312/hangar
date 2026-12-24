@@ -8481,6 +8481,7 @@ criá-lo. O módulo antigo continua valendo por reexportação. O nome do crate 
 | `hangar-memory-service` | 30.225 | memória, Sonho e chaves de API |
 | `hangar-integrations-service` | 7.186 | integrações e as chamadas conferidas do MCP |
 | `hangar-search` | 6.923 | busca, Perguntar e Arquivo |
+| `hangar-central` | 5.636 | widgets da Central; sem `Host`, os repositórios recentes entram por `RepoPathsFn` |
 | `hangar-assistant-service` | 4.971 | rodada, liga-sozinho, acompanhamento e zap do Assistente |
 | `hangar-vault` | 4.642 | cofre de senhas |
 | `hangar-claude-p` | 526 | `claude -p` avulso e a trava de renovação do token |

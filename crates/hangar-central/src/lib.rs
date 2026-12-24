@@ -3,6 +3,8 @@
 //! - Nenhuma consulta em segundo plano quando a Central está fechada;
 //! - Single-flight por chave via canal `watch` com guarda `Drop` (cancel-safe);
 //! - Integração com conectores externos que declaram a capacidade `central_widgets`.
+#![forbid(unsafe_code)]
+
 pub mod ci_pipelines;
 pub mod docker_ports;
 pub mod git_worktrees;
