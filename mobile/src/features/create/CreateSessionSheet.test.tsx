@@ -1814,7 +1814,7 @@ describe('CreateSessionSheet Codex', () => {
     expect(calls.create).not.toHaveBeenCalled();
     expect(calls.send).not.toHaveBeenCalled();
     expect(calls.mutate).not.toHaveBeenCalled();
-    await act(async () => button(container, 'close-panel')!.click());
+    await closePanel(container, 'composer_session_settings');
     expect(button(container, 'Sol')).toBeUndefined();
     await send(container);
     expect(calls.create).toHaveBeenCalledExactlyOnceWith(server, expect.objectContaining({
