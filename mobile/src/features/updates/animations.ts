@@ -26,6 +26,7 @@ import { AntigravityExtraAccountAnimation } from './AntigravityExtraAccountAnima
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
+import { CompactLimitAnimation } from './CompactLimitAnimation';
 import { WorkingOrbAnimation } from './WorkingOrbAnimation';
 import { LiveLineAnimation } from './LiveLineAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
@@ -133,6 +134,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'cofre-de-senhas': VaultAnimation,
   'codex-atividade': CodexActivityAnimation,
   'compactar-parada': CompactIdleAnimation,
+  'limite-do-autocompact': CompactLimitAnimation,
   'bolinha-do-trabalho': WorkingOrbAnimation,
   'linha-ao-vivo': LiveLineAnimation,
   'estilo-claude-desktop': DesktopToolLookAnimation,

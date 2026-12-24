@@ -33,6 +33,18 @@ pub struct ClaudeProviderSource {
     pub engine_binding: Option<String>,
 }
 
+/// Campo de `/api/config` com o limite do autocompact do Claude, em milhares de tokens; `null` = o Claude escolhe.
+pub const AUTO_COMPACT_KEY: &str = "auto_compact_thousands";
+/// Abaixo disto o Claude ignora o limite.
+pub const AUTO_COMPACT_FLOOR: u64 = 100_000;
+/// O Claude compacta esse tanto antes do limite configurado: o espaço do resumo e a folga dele.
+const COMPACT_RESERVE: u64 = 33_000;
+
+/// Onde o Claude compacta com esse limite, que a janela do modelo corta. Em tokens.
+pub fn compact_point(limit: u64, window: Option<u64>) -> u64 {
+    window.map_or(limit, |window| limit.min(window)).saturating_sub(COMPACT_RESERVE)
+}
+
 /// Contexto da sessão Claude lido do transcript, em tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextUse {
@@ -41,6 +53,9 @@ pub struct ContextUse {
     /// Onde o Claude compacta sozinho; ausente sem limite configurado ou com o autocompact desligado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_at: Option<u64>,
+    /// Sem limite escolhido e com o autocompact ligado: o ponto é do Claude, que não o publica.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact_auto: bool,
 }
 
 /// Troca de agente pedida pelo seletor de modelos (`POST /conta` com `when_idle`): espera a sessão

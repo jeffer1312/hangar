@@ -35,6 +35,7 @@ mod new_coordination;
 mod codex_activity;
 mod code_comments;
 mod compact_idle;
+mod compact_limit;
 mod context_chips;
 mod expanded_top_actions;
 mod assistant_engines;
@@ -184,6 +185,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "hangar-connect" => Some(connect_approval::render),
         "worktree-atualizada" => Some(worktree_fresh::render),
         "compactar-parada" => Some(compact_idle::render),
+        "limite-do-autocompact" => Some(compact_limit::render),
         "plugins-do-claude" => Some(plugins::render),
         "revisoes-pr-mr" => Some(reviews::render),
         "tickets-board" => Some(tickets::render),

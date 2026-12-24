@@ -110,7 +110,7 @@ fn assemble(scan: &Scan, jsonl: &Path, account_dir: &Path, model: Option<&str>, 
     });
     match found {
         Some((used, answered)) => {
-            let ctx = ContextUse { used: *used, window: measured.map_or_else(|| window(*used, account_dir, model, window_tokens, learned), |c| c.window), compact_at: None };
+            let ctx = ContextUse { used: *used, window: measured.map_or_else(|| window(*used, account_dir, model, window_tokens, learned), |c| c.window), compact_at: None, compact_auto: false };
             (Some(ctx), answered.clone())
         }
         None => (measured, None),
@@ -163,7 +163,7 @@ fn measured(jsonl: &Path) -> Option<ContextUse> {
     let value: Value = serde_json::from_slice(&raw).ok()?;
     let used = value.get("used")?.as_u64().filter(|n| *n > 0)?;
     let window = value.get("window")?.as_u64().filter(|n| *n > 0)?;
-    Some(ContextUse { used, window, compact_at: None })
+    Some(ContextUse { used, window, compact_at: None, compact_auto: false })
 }
 
 /// Id do modelo em uso: o da última resposta, senão o da abertura e por fim o `model` da conta.
@@ -288,9 +288,10 @@ impl ContextCache {
         // Motor não obedece ao limite do autocompact: compacta na janela declarada. Com a janela só presumida, o
         // ponto sairia cedo demais numa sessão de janela maior.
         let known = |window: u64| window != WINDOW_DEFAULT || learned.is_some() || inputs.declared.is_some() || measured(inputs.jsonl).is_some();
-        if let Some(ctx) = ctx.as_mut().filter(|ctx| !inputs.engine && known(ctx.window)) {
+        if let Some(ctx) = ctx.as_mut().filter(|_| !inputs.engine) {
             let settings = session_settings(inputs.account_dir, inputs.cwd);
-            ctx.compact_at = crate::config_sync::runtime::auto_compact_at(&settings, model.as_deref(), ctx.window);
+            ctx.compact_auto = crate::config_sync::runtime::claude_picks_compaction(&settings, model.as_deref());
+            if known(ctx.window) { ctx.compact_at = crate::config_sync::runtime::auto_compact_at(&settings, model.as_deref(), ctx.window); }
         }
         (ctx, model)
     }
@@ -654,6 +655,11 @@ mod tests {
         assert_eq!(point(r#"{"model":"opus[1m]"}"#, WINDOW_1M, false), None, "sem limite configurado");
         assert_eq!(point(r#"{"autoCompactEnabled":false,"autoCompactWindow":550000}"#, WINDOW_1M, false), None, "desligado");
         assert_eq!(point(r#"{"model":"opus[1m]","modelSettings":{"claude-opus-5-5":{"autoCompactWindow":700000}}}"#, WINDOW_1M, false), Some(667_000));
+        let auto = |settings: &str| {
+            std::fs::write(tmp.path().join("settings.json"), settings).unwrap();
+            ContextCache::default().reading(&presumed, &scan_tail(&jsonl), true).0.unwrap().compact_auto
+        };
+        assert_eq!([auto(r#"{"model":"opus"}"#), auto(limit), auto(r#"{"autoCompactEnabled":false}"#)], [true, false, false], "só sem limite e ligado o ponto é do Claude");
     }
 
     #[test]

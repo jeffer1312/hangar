@@ -281,7 +281,7 @@ impl Hangar {
     /// As peças de dentro do painel suspenso aberto que podem ter balão de dica; `None` sem painel aberto.
     pub(super) fn popup_tip_anchors(&self) -> Option<&'static [&'static str]> {
         self.floating().map(|floating| match floating { Floating::Health => crate::tour::anchors::HEALTH_POPOVER,
-            Floating::Usage => crate::tour::anchors::USAGE_CARD, _ => &[] })
+            Floating::Usage => crate::tour::anchors::USAGE_CARD, Floating::Context => crate::tour::anchors::RING_CARD, _ => &[] })
     }
 
     /// Fecha o painel aberto sobre o compositor; diz se havia um.
@@ -337,7 +337,7 @@ impl Hangar {
             Floating::Commands => ("composer".to_owned(), Align::Start, false, Some(self.render_command_panel(cx))),
             Floating::Usage => ((if self.accounts.card_top { "topbar-account" } else { "composer-account" }).to_owned(), Align::End, true,
                 Some(self.render_usage_card(window, cx))),
-            Floating::Context => ("composer-ctx".to_owned(), Align::End, true, Some(self.render_context_card())),
+            Floating::Context => ("composer-ctx".to_owned(), Align::End, true, Some(self.render_context_card(cx))),
             Floating::Hangar => ("hangar-chip".to_owned(), Align::Start, true, Some(self.render_hangar_popover(window, cx))),
             Floating::Health => (crate::tour::anchors::HEALTH_ICON.to_owned(), Align::Start, true, Some(self.render_health_popover(window, cx))),
             Floating::Artifacts => {

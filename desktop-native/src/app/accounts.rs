@@ -39,7 +39,7 @@ pub(crate) use proxy_update::{update_available_banner as cliproxy_update_availab
     CardView as CliproxyCardView, adopt_button as cliproxy_adopt_button, adopt_done_banner as cliproxy_adopt_done_banner,
     adopt_running_banner as cliproxy_adopt_running_banner, card_note as cliproxy_card_note, connect_button as cliproxy_connect_button,
     proxy_card_view as cliproxy_card_view};
-pub(crate) use usage::{UsageBarView, UsageQuotaView, UsageRowView, usage_account_row_view, usage_filter_chip,
+pub(crate) use usage::{UsageBarView, UsageQuotaView, UsageRowView, context_gauge, usage_account_row_view, usage_filter_chip,
     usage_footer_summary, usage_group_header};
 use super::settings::{Page, PageHeader, SettingsPage, segments, settings_alert_banner, settings_box, settings_toolbar};
 use chrono::{Datelike, Local, TimeZone, Timelike};

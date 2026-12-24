@@ -1,7 +1,8 @@
 //! Preferências do servidor e campos externos, com leitura independente das contas do agente.
 use super::preferences;
 use crate::orchestration::truthy;
-use crate::accounts::environment::AccountEnvironment;
+use crate::accounts::{AccountService, claude_config::{self, Wait}, environment::AccountEnvironment};
+use hangar_api::session::{AUTO_COMPACT_FLOOR, AUTO_COMPACT_KEY, compact_point};
 use serde_json::{Map, Value, json};
 use std::{collections::{BTreeMap,BTreeSet}, path::PathBuf, sync::{Arc, LazyLock, Mutex}, time::SystemTime};
 use crate::machine_peers::dotenv::{SettingsEnvironment, SettingsSnapshot};
@@ -145,6 +146,11 @@ impl RuntimeConfig {
             result.insert("compactar_parada".into(),json!({"valor":idle.is_none_or(truthy),"definido":true,"origem":if idle.is_some(){"app"}else{"env"}}));
             let min=settings.get("env").and_then(|env|env.get(IDLE_COMPACT_MIN_ENV));
             result.insert("compactar_parada_min_mil".into(),json!({"valor":idle_compact_min_tokens(settings)/1000,"definido":true,"origem":if min.is_some(){"app"}else{"env"}}));
+            let limit=settings.get("env").and_then(|env|env.get(AUTO_COMPACT_ENV)).and_then(compact_window_tokens);
+            result.insert(AUTO_COMPACT_KEY.into(),json!({"valor":limit.map(|tokens|tokens/1000),"definido":limit.is_some(),"origem":if limit.is_some(){"app"}else{"env"}}));
+        } else {
+            result.insert(AUTO_COMPACT_KEY.into(),json!({"valor":null,"definido":false,"origem":"env",
+                "erro":"Não consegui ler o settings.json principal do Claude neste servidor."}));
         }
         Ok(Value::Object(result.into_map()))
     }
@@ -182,6 +188,8 @@ impl RuntimeConfig {
         let mut thinking=None;
         let mut idle=None;
         let mut idle_min=None;
+        // `Some(None)` = tirar o limite e deixar o Claude escolher.
+        let mut limit=remove.contains(AUTO_COMPACT_KEY).then_some(None);
         for (key,value) in changes.iter() {
             if key=="mostrar_pensamento" {
                 thinking=Some(ValueGuard(codec::clone_value(value)));
@@ -192,13 +200,19 @@ impl RuntimeConfig {
                 continue;
             }
             if key=="compactar_parada_min_mil" {
-                // Os campos numéricos dos apps chegam como texto, como nos outros inteiros de `preferences::coerce`.
-                let thousands=value.as_u64().or_else(||value.as_str().and_then(|s|s.trim().parse().ok()))
-                    .ok_or("compactar_parada_min_mil: esperado um número inteiro")?;
+                let thousands=whole(value).ok_or("compactar_parada_min_mil: esperado um número inteiro")?;
                 if thousands < IDLE_COMPACT_FLOOR/1000 {
                     return Err(format!("compactar_parada_min_mil: o Claude não compacta abaixo de {} mil tokens",IDLE_COMPACT_FLOOR/1000).into());
                 }
                 idle_min=Some(thousands.saturating_mul(1000));
+                continue;
+            }
+            if key==AUTO_COMPACT_KEY {
+                let thousands=whole(value).ok_or_else(||format!("{AUTO_COMPACT_KEY}: esperado um número inteiro"))?;
+                if thousands < AUTO_COMPACT_FLOOR/1000 {
+                    return Err(format!("{AUTO_COMPACT_KEY}: o Claude ignora limite abaixo de {} mil tokens",AUTO_COMPACT_FLOOR/1000).into());
+                }
+                limit=Some(Some(thousands.saturating_mul(1000)));
                 continue;
             }
             if !preferences::editable(key) {continue;}
@@ -259,14 +273,19 @@ impl RuntimeConfig {
         if let Some(value)=thinking {
             self.write_thinking(value).map_err(rest_saved)?;
         }
-        if idle.is_some() || idle_min.is_some() {
-            self.write_idle_compaction(idle,idle_min).map_err(rest_saved)?;
+        if idle.is_some() || idle_min.is_some() || limit.is_some() {
+            self.write_compaction(idle,idle_min,limit).map_err(rest_saved)?;
         }
+        let missed=limit.map(|limit|self.share_limit(limit)).unwrap_or_default().join("; ");
+        if !missed.is_empty() { tracing::warn!("limite do autocompact não chegou a todas as contas: {missed}"); }
         if touches_aux||["jev_api_key","jev_endpoint","jev_model","jev_aux_mode"].iter().any(|key|changes.contains_key(*key)||remove.contains(*key)) {
             self.sync_jev_typed().map_err(|error| RuntimeError::new(
                 "ValueError",
                 format!("jev: salvo, mas o Computer Use não recebeu a configuração: {}", error.msg),
             ).with_cause(error.warn_cause()))?;
+        }
+        if !missed.is_empty() {
+            return Err(format!("{AUTO_COMPACT_KEY}: limite salvo, mas não chegou a todas as contas: {missed}").into());
         }
         Ok(current.into_map())
     }
@@ -322,27 +341,73 @@ impl RuntimeConfig {
         self.write_claude_settings(data,"mostrar_pensamento")
     }
     /// O ajuste é o do próprio Claude Code: o Hangar só o escreve e o segue ao compactar a sessão sem terminal.
-    fn write_idle_compaction(&self,enabled:Option<bool>,min_tokens:Option<u64>)->Result<(),RuntimeError> {
-        let mut data=self.thinking().ok_or("compactar_parada: settings.json ilegível — não mexi nele")?;
+    fn write_compaction(&self,enabled:Option<bool>,min_tokens:Option<u64>,limit:Option<Option<u64>>)->Result<(),RuntimeError> {
+        let mut data=self.thinking().ok_or("compactação: settings.json ilegível — não mexi nele")?;
         if let Some(enabled)=enabled { data.insert("idleCompaction".into(),json!(enabled)); }
-        if let Some(min)=min_tokens {
-            let mut env=match data.get("env") { Some(Value::Object(env))=>env.clone(), Some(_)=>return Err("compactar_parada_min_mil: o `env` do settings.json não é um objeto — não mexi nele".into()), None=>Map::new() };
-            if min==IDLE_COMPACT_DEFAULT { env.shift_remove(IDLE_COMPACT_MIN_ENV); } else { env.insert(IDLE_COMPACT_MIN_ENV.into(),json!(min.to_string())); }
-            if env.is_empty() { data.shift_remove("env"); } else { data.insert("env".into(),Value::Object(env)); }
-        }
-        self.write_claude_settings(data,"compactar_parada")
+        if let Some(min)=min_tokens { set_claude_env(&mut data,IDLE_COMPACT_MIN_ENV,(min!=IDLE_COMPACT_DEFAULT).then_some(min))?; }
+        if let Some(limit)=limit { set_claude_env(&mut data,AUTO_COMPACT_ENV,limit)?; }
+        self.write_claude_settings(data,"compactação")
     }
     fn write_claude_settings(&self,data:Values,field:&str)->Result<(),RuntimeError> {
-        let document=ValueGuard(Value::Object(data.into_map()));
-        let text=codec::dumps_indented_utf8(&document,2).map_err(|_|RuntimeError::new(
-            "UnicodeEncodeError","settings.json contém surrogate Unicode isolado; arquivo preservado"))?;
-        let path=self.env.home.join(".claude/settings.json");
-        let mode=super::files::mode(&path).unwrap_or(0o600);
-        super::files::write_file(&path,&super::bundle::Blob {
-            data:format!("{text}\n").into_bytes(),mode,
-        }).map_err(|e|RuntimeError::from(format!("{field}: {e}")))
+        write_settings_at(&self.env.home.join(".claude/settings.json"),data,field)
+    }
+    /// Leva o limite às contas sem esperar a próxima sessão de cada uma. As criadas pelo Hangar recebem o settings.json
+    /// principal, como na abertura; as outras (`CP_CLAUDE_CONFIG_DIRS` e as antigas sem marcador) não o espelham e recebem
+    /// só o limite. Devolve as que ficaram sem ele, com o motivo.
+    fn share_limit(&self,limit:Option<u64>)->Vec<String> {
+        let mut missed=claude_config::mirror_to_accounts(&self.env.home,Wait::within(MIRROR_LIMIT));
+        let catalog=AccountService::new(self.env.clone()).claude_catalog().unwrap_or_else(|error|{ missed.push(error.message); Value::Null });
+        let resolved=|path:PathBuf|std::fs::canonicalize(&path).unwrap_or(path);
+        let (home,main)=(resolved(self.env.home.clone()),resolved(self.env.home.join(".claude/settings.json")));
+        let dirs:BTreeSet<PathBuf>=catalog.as_array().into_iter().flatten().filter_map(|row|row["path"].as_str().map(PathBuf::from))
+            .chain([self.env.claude_base.clone()]).map(resolved).collect();
+        for dir in dirs {
+            let path=resolved(dir.join("settings.json"));
+            let mirrored=dir.parent()==Some(home.as_path())&&claude_config::is_account(&dir);
+            if mirrored||path==main||!dir.is_dir() {continue;}
+            if let Err(error)=set_limit_at(&path,limit) { missed.push(format!("{}: {}",dir.display(),error.message)); }
+        }
+        missed
     }
 }
+
+fn write_settings_at(path:&std::path::Path,data:Values,field:&str)->Result<(),RuntimeError> {
+    let document=ValueGuard(Value::Object(data.into_map()));
+    let text=codec::dumps_indented_utf8(&document,2).map_err(|_|RuntimeError::new(
+        "UnicodeEncodeError","settings.json contém surrogate Unicode isolado; arquivo preservado"))?;
+    let mode=super::files::mode(path).unwrap_or(0o600);
+    super::files::write_file(path,&super::bundle::Blob {
+        data:format!("{text}\n").into_bytes(),mode,
+    }).map_err(|e|RuntimeError::from(format!("{field}: {e}")))
+}
+
+fn set_limit_at(path:&std::path::Path,limit:Option<u64>)->Result<(),RuntimeError> {
+    let mut data=claude_settings_at(path).map(Values).ok_or("settings.json ilegível — não mexi nele")?;
+    let before=data.get("env").cloned();
+    set_claude_env(&mut data,AUTO_COMPACT_ENV,limit)?;
+    if data.get("env")==before.as_ref() {return Ok(());}
+    write_settings_at(path,data,"settings.json")
+}
+
+/// Põe ou tira a variável do `env` do settings.json. O `env` que esvazia continua no arquivo: o espelho das contas só
+/// leva chave presente, e sem ela a cópia guardaria o valor tirado.
+fn set_claude_env(settings:&mut Map<String,Value>,key:&str,value:Option<u64>)->Result<(),RuntimeError> {
+    if value.is_none() && !settings.contains_key("env") {return Ok(());}
+    let env=settings.entry("env").or_insert_with(||json!({}));
+    let env=env.as_object_mut().ok_or("compactação: o `env` do settings.json não é um objeto — não mexi nele")?;
+    match value {
+        Some(tokens)=>{ env.insert(key.into(),json!(tokens.to_string())); }
+        None=>{ env.shift_remove(key); }
+    }
+    Ok(())
+}
+
+/// Inteiro que pode vir como texto, como os campos numéricos dos apps e as variáveis do `env` mandam.
+fn whole(value:&Value)->Option<u64> { value.as_u64().or_else(||value.as_str().and_then(|s|s.trim().parse().ok())) }
+
+const AUTO_COMPACT_ENV:&str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+/// O Salvar do app espera a resposta por poucos segundos: conta presa vira aviso antes disso.
+const MIRROR_LIMIT:std::time::Duration = std::time::Duration::from_secs(5);
 
 pub const IDLE_COMPACT_MIN_ENV:&str = "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS";
 /// Mínimo e piso do próprio Claude Code para a compactação da sessão parada.
@@ -351,7 +416,7 @@ pub const IDLE_COMPACT_FLOOR:u64 = 100_000;
 
 pub fn idle_compact_min_tokens(settings:&Map<String,Value>) -> u64 {
     settings.get("env").and_then(|env|env.get(IDLE_COMPACT_MIN_ENV))
-        .and_then(|v|v.as_u64().or_else(||v.as_str().and_then(|s|s.trim().parse().ok())))
+        .and_then(whole)
         .unwrap_or(IDLE_COMPACT_DEFAULT).max(IDLE_COMPACT_FLOOR)
 }
 
@@ -368,22 +433,28 @@ fn auto_compact_off(settings:&Map<String,Value>) -> bool {
         || env_on(settings,"DISABLE_AUTO_COMPACT") || env_on(settings,"DISABLE_COMPACT")
 }
 
-/// O Claude compacta esse tanto antes do limite: o espaço do resumo e a folga dele.
-const COMPACT_RESERVE:u64 = 33_000;
-
 /// Tokens em que o Claude compacta sozinho, só com o limite configurado: sem ele o ponto depende do modelo e da conta.
 pub fn auto_compact_at(settings:&Map<String,Value>,model:Option<&str>,window:u64) -> Option<u64> {
     if auto_compact_off(settings) { return None; }
-    let model=model.map(|m|m.strip_suffix("[1m]").unwrap_or(m));
-    Some(auto_compact_window(settings,model)?.min(window).saturating_sub(COMPACT_RESERVE))
+    Some(compact_point(auto_compact_window(settings,base_model(model))?,Some(window)))
+}
+
+/// Autocompact ligado e sem limite escolhido: quem decide o ponto é o Claude.
+pub fn claude_picks_compaction(settings:&Map<String,Value>,model:Option<&str>) -> bool {
+    !auto_compact_off(settings) && !compact_pct_set(settings) && auto_compact_window(settings,base_model(model)).is_none()
+}
+
+fn base_model(model:Option<&str>) -> Option<&str> { model.map(|m|m.strip_suffix("[1m]").unwrap_or(m)) }
+
+fn compact_pct_set(settings:&Map<String,Value>) -> bool {
+    settings.get("env").and_then(|env|env.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")).is_some_and(|v|v.as_str().is_none_or(|s|!s.trim().is_empty()))
 }
 
 /// Limite do autocompact configurado, em tokens, na precedência do Claude: a variável, o do modelo e o geral. `None`
 /// também com `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, que desloca o ponto dentro do limite.
 fn auto_compact_window(settings:&Map<String,Value>,model:Option<&str>) -> Option<u64> {
-    let env=|key:&str|settings.get("env").and_then(|env|env.get(key));
-    if env("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE").is_some_and(|v|v.as_str().is_none_or(|s|!s.trim().is_empty())) { return None; }
-    if let Some(limit)=env("CLAUDE_CODE_AUTO_COMPACT_WINDOW").and_then(compact_window_tokens) { return Some(limit); }
+    if compact_pct_set(settings) { return None; }
+    if let Some(limit)=settings.get("env").and_then(|env|env.get(AUTO_COMPACT_ENV)).and_then(compact_window_tokens) { return Some(limit); }
     // "auto" no modelo é a janela ajustada pelo Claude, que ele não publica: não cai no geral.
     let of_model=model.and_then(|m|settings.get("modelSettings")?.get(m)?.get("autoCompactWindow"));
     of_model.or_else(||settings.get("autoCompactWindow")).and_then(compact_window_tokens)
@@ -399,7 +470,7 @@ fn compact_window_tokens(value:&Value) -> Option<u64> {
         }
         other=>other.as_u64()?,
     };
-    (tokens>=100_000).then_some(tokens)
+    (tokens>=AUTO_COMPACT_FLOOR).then_some(tokens)
 }
 
 /// Como o Claude lê uma variável booleana: só 1/true/yes/on liga; "0" e "false" não ligam.
@@ -417,7 +488,10 @@ pub fn env_on(settings:&Map<String,Value>, key:&str) -> bool {
 
 /// O `settings.json` principal, de onde o espelho das contas copia: ilegível = `None`.
 pub fn main_claude_settings(home:&std::path::Path) -> Option<Map<String,Value>> {
-    match std::fs::read_to_string(home.join(".claude/settings.json")) {
+    claude_settings_at(&home.join(".claude/settings.json"))
+}
+fn claude_settings_at(path:&std::path::Path) -> Option<Map<String,Value>> {
+    match std::fs::read_to_string(path) {
         Ok(raw) if crate::transcript::py::strip(&raw).is_empty()=>Some(Map::new()),
         Ok(raw)=>Values::read(crate::transcript::py::strip(&raw).as_bytes()).map(Values::into_map),
         Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Some(Map::new()),
@@ -519,6 +593,33 @@ mod idle_compaction_tests {
         assert_eq!(idle_compaction(&settings(json!({"env":{"DISABLE_AUTO_COMPACT":"0","DISABLE_COMPACT":"false"}}))),Some(IDLE_COMPACT_DEFAULT));
         assert_eq!(idle_compaction(&settings(json!({"env":{"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS":"150000"}}))),Some(150_000));
         assert_eq!(idle_compaction(&settings(json!({"env":{"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS":"5000"}}))),Some(IDLE_COMPACT_FLOOR));
+    }
+
+    #[test]
+    fn the_limit_is_written_read_back_and_removed_in_every_account() {
+        let tmp=tempfile::tempdir().unwrap();
+        let home=tmp.path();
+        for (path,text) in [(".claude/settings.json",r#"{"model":"opus"}"#),(".claude-a/.hangar-conta",""),(".claude-a/settings.json","{}"),("fora/settings.json",r#"{"tema":"escuro"}"#)] {
+            std::fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+            std::fs::write(home.join(path),text).unwrap();
+        }
+        let path=home.to_string_lossy().into_owned();
+        let config=RuntimeConfig::new(AccountEnvironment::from_pairs([("HOME",path.clone()),("USERPROFILE",path),
+            ("CP_CLAUDE_CONFIG_DIRS",format!("fora:{}",home.join("fora").display()))])).unwrap();
+        let saved=|dir:&str|->Value { serde_json::from_str(&std::fs::read_to_string(home.join(dir).join("settings.json")).unwrap()).unwrap() };
+        let shown=||config.state().unwrap()[AUTO_COMPACT_KEY]["valor"].clone();
+        assert_eq!(shown(),Value::Null);
+        config.apply_checked(&settings(json!({AUTO_COMPACT_KEY:600})),&BTreeSet::new()).unwrap();
+        assert_eq!(shown(),json!(600));
+        for dir in [".claude",".claude-a","fora"] { assert_eq!(saved(dir)["env"][AUTO_COMPACT_ENV],"600000","{dir}"); }
+        assert_eq!(saved("fora")["model"],Value::Null,"a conta que não espelha o principal recebe só o limite");
+        assert!(config.apply_checked(&settings(json!({AUTO_COMPACT_KEY:50})),&BTreeSet::new()).is_err());
+        assert_eq!(shown(),json!(600));
+        config.apply_checked(&Map::new(),&BTreeSet::from([AUTO_COMPACT_KEY.to_owned()])).unwrap();
+        assert_eq!(shown(),Value::Null);
+        for dir in [".claude",".claude-a","fora"] { assert_eq!(saved(dir)["env"],json!({}),"{dir}"); }
+        std::fs::write(home.join(".claude/settings.json"),"{").unwrap();
+        assert!(config.state().unwrap()[AUTO_COMPACT_KEY]["erro"].is_string());
     }
 
     #[test]

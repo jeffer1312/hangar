@@ -21,6 +21,7 @@ export default defineConfig({
       'react-native-reanimated': path.resolve(__dirname, 'src/__mocks__/react-native-reanimated.ts'),
       'react-native-worklets': path.resolve(__dirname, 'src/__mocks__/react-native-worklets.ts'),
       'react-native-svg': path.resolve(__dirname, 'src/__mocks__/react-native-svg.ts'),
+      '@react-native-community/slider': path.resolve(__dirname, 'src/__mocks__/react-native-slider.ts'),
       'expo-haptics': path.resolve(__dirname, 'src/__mocks__/expo-haptics.ts'),
       'expo-symbols': path.resolve(__dirname, 'src/__mocks__/expo-symbols.ts'),
       'react-native-safe-area-context': path.resolve(__dirname, 'src/__mocks__/react-native-safe-area-context.ts'),

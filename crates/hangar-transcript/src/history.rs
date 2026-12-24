@@ -878,6 +878,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         }
     }
     let mut repl = super::code_mode::ReplLinks::default();
+    let mut compact = claude::CompactSize::default();
     let mut raw = Vec::new();
     let mut next_at = offset;
     let mut prev_ts = 0.0f64;
@@ -939,6 +940,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                     Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => {
                         let mut evs = claude::parse_obj(obj, peer::name_of_pid);
                         repl.apply(&mut evs, Some(&req.jsonl), line_at);
+                        compact.apply(obj, &mut evs);
                         evs
                     }
                     Provider::Codex => codex::parse_rollout_obj(&value),

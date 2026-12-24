@@ -131,6 +131,23 @@ fn proxy_windows(credential: &Credential) -> Option<&[QuotaWindow]> {
     (quota.state == "lida" && !quota.windows.is_empty()).then_some(quota.windows.as_slice())
 }
 
+/// O número grande, a barra com o risco e a linha de onde o Claude compacta.
+pub(crate) fn context_gauge(level: Option<chrome::ContextLevel>, window: Option<String>, line: Option<String>, change: Option<AnyElement>) -> Div {
+    let number = div().px(px(8.)).flex().items_baseline().gap(px(8.))
+        .child(div().flex_shrink_0().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD)
+            .text_color(chrome::level_text(level, theme::text()))
+            .child(level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| "—".into())))
+        .child(div().min_w_0().truncate().text_xs().text_color(theme::faint())
+            .child(window.map_or_else(|| tr("side_ctx_label"), |w| format!("{} · {w}", tr("side_ctx_label")))));
+    let gauge = match level {
+        Some(level) => div().px(px(8.)).pt(px(8.)).pb(px(6.)).child(chrome::context_meter(level))
+            .when(line.is_some() || change.is_some(), |el| el.child(div().pt(px(6.)).flex().items_center().justify_between().gap(px(8.))
+                .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).whitespace_normal().children(line)).children(change))),
+        None => div().px(px(8.)).pt(px(4.)).pb(px(6.)).text_xs().text_color(theme::muted()).whitespace_normal().child(tr("side_ctx_unknown")),
+    };
+    div().w_full().flex().flex_col().gap(px(2.)).child(number).child(gauge)
+}
+
 struct UsageActionCtx<'a> {
     session: Option<&'a SessionInfo>,
     proxy: bool,
@@ -159,31 +176,30 @@ impl Hangar {
     pub(in crate::app) fn toggle_context_card(&mut self, cx: &mut Context<Self>) {
         let open = !self.context_card;
         self.close_popups();
+        if self.compact_limit.open_at(&compact_limit::Place::Card) { self.compact_limit.close(); }
         self.context_card = open;
         cx.notify();
     }
 
-    /// Cartão do anel de contexto, no padrão do de contas: o número grande com a barra, como o bloco do painel, e o uso da
-    /// sessão numa grade rotulada de duas colunas.
-    pub(in crate::app) fn render_context_card(&self) -> AnyElement {
-        let status = self.status();
+    /// Cartão do anel de contexto, no padrão do de contas: o número grande com a barra, como o bloco do painel, o limite do
+    /// autocompact e o uso da sessão numa grade rotulada de duas colunas.
+    pub(in crate::app) fn render_context_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut status = self.status();
+        // O risco acompanha o slider antes de salvar.
+        if let (Some(status), Some(at)) = (status.as_mut(), self.picked_compact_point()) { (status.ctx_compact_at, status.ctx_compact_auto) = (at, at.is_none()); }
         let level = status.as_ref().and_then(chrome::ContextLevel::of);
         let window = match (status.as_ref().and_then(|s| s.ctx_used), status.as_ref().and_then(|s| s.ctx_total)) {
             (Some(used), Some(total)) => Some(tr("side_ctx_of").replace("{used}", &side::tokens(used)).replace("{total}", &side::tokens(total))),
             (None, Some(total)) => Some(side::tokens(total)),
             _ => None,
         };
-        let number = div().px(px(8.)).flex().items_baseline().gap(px(8.))
-            .child(div().flex_shrink_0().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD)
-                .text_color(chrome::level_text(level, theme::text()))
-                .child(level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| "—".into())))
-            .child(div().min_w_0().truncate().text_xs().text_color(theme::faint())
-                .child(window.map_or_else(|| tr("side_ctx_label"), |w| format!("{} · {w}", tr("side_ctx_label")))));
-        let gauge = match level {
-            Some(level) => div().px(px(8.)).pt(px(8.)).pb(px(6.)).child(chrome::context_meter(level))
-                .children(side::compact_line(status.as_ref()).map(|text| div().pt(px(6.)).text_xs().text_color(theme::muted()).whitespace_normal().child(text))),
-            None => div().px(px(8.)).pt(px(4.)).pb(px(6.)).text_xs().text_color(theme::muted()).whitespace_normal().child(tr("side_ctx_unknown")),
-        };
+        let open = self.compact_limit.open_at(&compact_limit::Place::Card);
+        let change = (level.is_some() && self.compact_limit_editable()).then(|| popup::anchor(div().flex_shrink_0(), crate::tour::anchors::COMPACT_LIMIT)
+            .child(compact_limit::change_button("compact-limit-open", if open { "compact_limit_close" } else { "compact_limit_change" })
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_compact_limit(compact_limit::Place::Card, window, cx)))).into_any_element());
+        let line = side::compact_line(status.as_ref()).or_else(|| (change.is_some() && status.as_ref().is_some_and(|s| s.ctx_compact_auto)).then(|| tr_shared("ctx_compacts_auto", &[])));
+        let limit = (open && change.is_some()).then(|| div().mx(px(8.)).mb(px(6.)).pt(px(10.)).border_t_1().border_color(theme::border())
+            .child(self.render_compact_limit(cx)));
         let cells = self.stats.as_ref().map(side::stats_cells).unwrap_or_default();
         let grid = (!cells.is_empty()).then(|| div().px(px(8.)).pb(px(4.)).flex().flex_wrap().gap_y(px(6.))
             .children(cells.into_iter().map(|(label, value)| div().w(relative(0.5)).pr(px(12.)).flex().items_baseline().justify_between().gap(px(8.))
@@ -192,8 +208,8 @@ impl Hangar {
                 .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value)))));
         div().p(px(popup::INSET)).rounded_md().bg(theme::popup_content_fill()).flex().flex_col().gap(px(2.))
             .child(popup::title(tr("ring_context"), None))
-            .child(number)
-            .child(gauge)
+            .child(context_gauge(level, window, line, change))
+            .children(limit)
             .when_some(grid, |el, grid| el.child(popup::separator()).child(popup::title(tr("ctx_card_usage"), None)).child(grid))
             .into_any_element()
     }

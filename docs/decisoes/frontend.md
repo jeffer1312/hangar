@@ -115,6 +115,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   avisam em âmbar a partir de 90% dele e nunca chegam ao vermelho. Sem limite, com motor ou com o autocompact desligado o
   campo não vem, e valem as faixas de 70% e 90% da janela.
   [Medição](#ponto-do-autocompact-no-anel-de-contexto-23122026).
+- **O limite do autocompact se muda no cartão do anel, no aviso de compactação e em Configurações › Avançado**, com o mesmo
+  slider. É o campo `auto_compact_thousands` do `/api/config` (`null` = o Claude escolhe), só para a sessão Claude do dono sem
+  motor. O servidor grava no `settings.json` principal e leva na hora a todas as contas da máquina: as criadas pelo Hangar
+  recebem a cópia do principal, e as de `CP_CLAUDE_CONFIG_DIRS` ou sem marcador, só o limite. Conta que não recebeu vira
+  erro na resposta. Sem limite escolhido vem `context.compact_auto`, e só então a tela diz que o Claude escolhe. O aviso só traz o tamanho (`compacted_tokens`) na compactação automática: a pedida e a da conversa
+  parada não têm a ver com o limite. [Motivo](#escolher-o-limite-do-autocompact-24122026).
 
 ### Desktop nativo
 
@@ -2588,7 +2594,8 @@ Decisão:
 ## Ponto do autocompact no anel de contexto (23/12/2026)
 
 - **O Claude compacta 33 mil tokens antes do limite configurado.** Medido com o limite em 400 mil: a compactação saiu com
-  367 mil. Com 550 mil o ponto esperado é 517 mil, ainda não observado.
+  367 mil. Com 550 mil, 25 compactações automáticas de 23 e 24/12 saíram entre 513 e 526 mil, perto dos 517 mil esperados
+  (`compactMetadata.preTokens` das linhas `compact_boundary` dos transcripts).
 - **De onde sai o limite**, nesta ordem, no `settings.json` da conta com o `.claude/settings.json` e o
   `.claude/settings.local.json` da pasta da sessão por cima: `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
   `modelSettings.<modelo>.autoCompactWindow`, `autoCompactWindow`. Desligam: `autoCompactEnabled: false`,
@@ -2602,6 +2609,20 @@ Decisão:
   de 1 milhão o ponto cairia cedo demais.
 - **Por que nunca vermelho:** chegar ao ponto só faz o Claude resumir a conversa. Vermelho dizia que a janela ia acabar.
 - A web não mostra o risco: ela só recebe conserto.
+
+## Escolher o limite do autocompact (24/12/2026)
+
+- **Por que três lugares.** O limite só existia no `settings.json`. Num campo de Configurações ninguém o acharia: o cartão do
+  anel é onde a pessoa vê o ponto, e o aviso de compactação é a hora em que ela quer mudá-lo. Nada recomenda um valor: não há
+  medição que diga qual é melhor.
+- **Por que copiar na hora.** O espelho das contas só rodava ao abrir sessão, e uma conta parada ficou com 400 mil depois de o
+  principal passar a 550 mil. Ele copia chave presente e não apaga a ausente: por isso o `env` que esvazia fica como `{}`.
+- **Por que a variável e não `autoCompactWindow`.** `CLAUDE_CODE_AUTO_COMPACT_WINDOW` vence o limite por modelo; a chave geral
+  perde para ele. Sem ela, "o Claude escolhe" devolve a vez ao `modelSettings` e ao automático.
+- **Conversa aberta:** a documentação do Claude Code diz que ele relê o `settings.json` com a sessão viva e não lista `env` entre
+  as exceções. Não foi medido isoladamente, e a tela não promete nem uma coisa nem outra.
+- **"Compactar a partir de" acima do ponto nunca vale:** a conversa é compactada antes de chegar lá. A linha avisa e não muda o
+  valor.
 
 ## O nome da aba não divide a linha com o estado (23/12/2026)
 

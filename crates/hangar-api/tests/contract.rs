@@ -68,7 +68,7 @@ fn ask_samples_round_trip() {
 fn session_row_roundtrip() {
     let rows = round_trip::<SessionRow>("session_");
     let full = &rows.iter().find(|(name, _)| name == "session_full.json").unwrap().1;
-    assert_eq!(full.context, Some(ContextUse { used: 120_000, window: 1_000_000, compact_at: None }));
+    assert_eq!(full.context, Some(ContextUse { used: 120_000, window: 1_000_000, compact_at: None, compact_auto: false }));
     assert_eq!(full.plan_tasks.as_deref(), Some(&[(2, 2), (2, 4), (0, 3)][..]));
 
     // Texto exato: a igualdade de `Value` não enxerga campo fora da ordem do model_dump_json.

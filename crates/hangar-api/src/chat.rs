@@ -134,6 +134,9 @@ pub struct ChatEvent {
     /// raciocínio. Segue sendo `thinking` para quem procura a última resposta. Ausente no JSON quando não vale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_update: Option<bool>,
+    /// Só no aviso `compacted` de compactação automática do Claude: os tokens da conversa quando ela compactou.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted_tokens: Option<u64>,
     /// Byte logo após a linha do transcript: vira o `id:` do SSE e nunca vai no JSON (`exclude=True`).
     #[serde(skip)]
     pub offset: Option<u64>,

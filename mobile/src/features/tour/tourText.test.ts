@@ -42,6 +42,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('account-order')).toEqual({ title: m.native_tour_tip_account_order_title(), body: m.mobile_tour_tip_account_order_body() });
   });
 
+  it('a do limite aponta o botão do aviso de compactação e fala do slider', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'compact-limit', anchor: 'compact-limit', need: 'none', screen: 'chat' });
+    expect(tourText('compact-limit')).toEqual({ title: m.native_tour_tip_compact_limit_title(), body: m.mobile_tour_tip_compact_limit_body() });
+  });
+
   it('a das letras aponta a primeira linha de letras da conversa e fala do toque que responde', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' });
     expect(tourText('lettered-answers')).toEqual({
