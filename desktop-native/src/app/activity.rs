@@ -384,10 +384,10 @@ fn calls_line(sub: &SubRun) -> String {
 
 #[derive(Clone, Debug, PartialEq)]
 struct AgentLine { key: String, description: String, tags: Vec<(String, bool)>, now: Option<String>, sub: Option<String>, since: Option<f64>,
-    task: Option<String>, background: bool }
-/// `background`: lançado por um Agent em segundo plano, o único que o ■ consegue parar.
+    task: Option<String>, stoppable: bool }
+/// `stoppable`: o ■ consegue parar. No Claude, só o lançado por um Agent em segundo plano; no OpenCode, qualquer um rodando.
 #[derive(Clone, Debug, PartialEq)]
-struct OrphanLine { key: String, title: String, tag: Option<String>, now: String, done: bool, failed: bool, since: Option<f64>, background: bool }
+struct OrphanLine { key: String, title: String, tag: Option<String>, now: String, done: bool, failed: bool, since: Option<f64>, stoppable: bool }
 #[derive(Clone, Debug, PartialEq)]
 struct ShellLine { key: String, label: String, raw: String, now: String, since: Option<f64>, task: Option<String> }
 #[derive(Clone, Debug, PartialEq)]
@@ -451,8 +451,10 @@ pub(super) struct ActivityPanel {
     older_open: bool,
     /// "Finalizadas: N" aberto, no estilo Claude Desktop.
     finished_open: bool,
-    /// A sessão aberta é do Claude: só nela o ■ para subagente e shell pelo servidor.
-    claude: bool,
+    /// A sessão aberta é do Claude ou do OpenCode: só nelas o ■ para tarefa pelo servidor.
+    can_stop: bool,
+    /// Também o subagente de primeiro plano e o que outro subagente abriu.
+    stops_any: bool,
     /// Tarefas com a parada pedida, esperando o feed mostrar o fim.
     stopping: HashSet<String>,
     /// Muda a cada troca de sessão: o prazo de uma parada anterior não mexe na parada nova da mesma tarefa.
@@ -469,6 +471,9 @@ pub(super) struct ActivityPanel {
     placeholder: String,
 }
 
+/// Quem o servidor sabe parar por `tasks/<id>/stop`; o Codex tem os comandos dele.
+fn stops_tasks(provider: &str) -> bool { matches!(provider, "claude" | "opencode") }
+
 impl ActivityPanel {
     fn new(cx: &mut Context<Self>) -> Self {
         Self { link: None, key: None, shown: false, activity: Activity::default(), processes: Vec::new(), subs: Vec::new(), native_states: None, seq: 0,
@@ -476,7 +481,7 @@ impl ActivityPanel {
             command_error: None, command_view: None, read_only: false,
             loading: false, failed: false, lines: Lines::default(), clock: None, scroll: ScrollHandle::new(), opened: None, detail_seq: 0,
             poll: None, notice: None, pending: None, conversation: cx.new(|_| SubConversation::new()), back_focus: cx.focus_handle().tab_stop(true),
-            marks: Default::default(), tab_id: None, older_open: false, finished_open: false, claude: false, stopping: HashSet::new(), stop_epoch: 0, stop_note: None, input: None, sending: false, send_seq: 0, send_error: None,
+            marks: Default::default(), tab_id: None, older_open: false, finished_open: false, can_stop: false, stops_any: false, stopping: HashSet::new(), stop_epoch: 0, stop_note: None, input: None, sending: false, send_seq: 0, send_error: None,
             clear_input: false, placeholder: String::new() }
     }
 
@@ -494,7 +499,9 @@ impl ActivityPanel {
             if let Some(m) = match sub { Some(sub) => sub.model.clone(), None => a.model.clone() } { tags.push((m, true)); }
             AgentLine { key: a.id.clone(), description: a.description.clone(), tags, now: sub.map(calls_line), sub: sub.map(|s| s.agent_id.clone()),
                 // Só o id do lançamento: o casamento por prompt pode achar uma execução anterior de prompt igual.
-                since: a.started_at.or(sub.and_then(|s| s.started)), task: a.agent_id.clone(), background: a.background }
+                since: a.started_at.or(sub.and_then(|s| s.started)),
+                task: a.agent_id.clone().or_else(|| sub.filter(|s| self.stops_any && s.state.as_deref() == Some("running")).map(|s| s.agent_id.clone())),
+                stoppable: self.stops_any || a.background }
         }).collect();
         // Quem já está na linha de um Agent rodando não se repete entre os subagentes rodando.
         let shown: HashSet<String> = self.activity.agents.iter().filter(live)
@@ -508,7 +515,7 @@ impl ActivityPanel {
             // Ilegível não diz "0 chamadas": os campos vêm zerados porque o registro não foi lido.
             let calls = if s.unreadable { web("atividade_sub_ilegivel") } else { calls_line(s) };
             let line = OrphanLine { key: s.agent_id.clone(), title: sub_title(&self.subs, s), tag: s.agent_type.clone(), done: ended.is_some() || silent.is_some(), failed, since: s.started,
-                background: parent_of(&self.activity.agents, &self.subs, s).is_some_and(|a| a.background),
+                stoppable: self.stops_any || parent_of(&self.activity.agents, &self.subs, s).is_some_and(|a| a.background),
                 now: match (ended, silent) {
                     (None, Some(at)) => format!("{} · {calls}", web_with("atividade_sem_noticia", "t", interval(now - at))),
                     (None, None) if status == SubStatus::Unknown => web("atividade_estado_indisponivel"),
@@ -587,6 +594,14 @@ impl ActivityPanel {
                 .is_none_or(|s| matches!(sub_status(&activity.agents, subs, s, now), SubStatus::Finished(_) | SubStatus::Failed(_))))
     }
 
+    fn set_provider(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let stops = (stops_tasks(provider), provider == "opencode");
+        if (self.can_stop, self.stops_any) == stops { return; }
+        (self.can_stop, self.stops_any) = stops;
+        self.prepare();
+        cx.notify();
+    }
+
     /// Conversa e estado novos da sessão aberta: a view só redesenha se a lista mudou.
     fn set_data(&mut self, activity: &Activity, processes: &[ShellAlive], cx: &mut Context<Self>) {
         if &self.activity == activity && self.processes == processes { return; }
@@ -626,9 +641,9 @@ impl ActivityPanel {
         cx.notify();
     }
 
-    /// O ■ de um subagente ou shell do Claude: a linha fica "Parando…" até o feed mostrar o fim.
+    /// O ■ de um subagente ou shell: a linha fica "Parando…" até o feed mostrar o fim.
     fn stop_task(&mut self, task: String, cx: &mut Context<Self>) {
-        if self.read_only || !self.claude || self.stopping.contains(&task) { return; }
+        if self.read_only || !self.can_stop || self.stopping.contains(&task) { return; }
         let (Some(link), Some(key)) = (self.link.clone(), self.key.clone()) else { return; };
         self.stopping.insert(task.clone());
         self.stop_note = None;
@@ -988,9 +1003,9 @@ struct BackgroundRow { key: String, shell: bool, name: String, raw: String, sinc
 
 fn background_rows(lines: &Lines) -> Vec<BackgroundRow> {
     let agents = lines.agents.iter().map(|a| BackgroundRow { key: format!("agent-{}", a.key), shell: false, name: a.description.clone(),
-        raw: a.description.clone(), since: a.since, open: a.sub.clone(), task: a.task.clone().filter(|_| a.background) });
+        raw: a.description.clone(), since: a.since, open: a.sub.clone(), task: a.task.clone().filter(|_| a.stoppable) });
     let subs = lines.running.iter().map(|s| BackgroundRow { key: format!("sub-{}", s.key), shell: false, name: s.title.clone(),
-        raw: s.title.clone(), since: s.since, open: Some(s.key.clone()), task: Some(s.key.clone()).filter(|_| s.background) });
+        raw: s.title.clone(), since: s.since, open: Some(s.key.clone()), task: Some(s.key.clone()).filter(|_| s.stoppable) });
     let shells = lines.shells.iter().map(|s| BackgroundRow { key: format!("shell-{}", s.key), shell: true, name: s.label.clone(),
         raw: s.raw.clone(), since: s.since, open: None, task: s.task.clone() });
     agents.chain(subs).chain(shells).collect()
@@ -1122,7 +1137,7 @@ impl ActivityPanel {
 
     /// O ■ de uma tarefa que dá para parar, ou "Parando…" enquanto o feed não mostra o fim; nada para quem não pode.
     fn stop_control(&self, task: Option<&str>, key: &str, name: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let task = task.filter(|_| self.claude && !self.read_only)?.to_owned();
+        let task = task.filter(|_| self.can_stop && !self.read_only)?.to_owned();
         if self.stopping.contains(&task) {
             return Some(div().flex_shrink_0().text_xs().text_color(theme::faint()).child(web("atividade_parando")).into_any_element());
         }
@@ -1163,7 +1178,7 @@ impl Render for ActivityPanel {
                                 .child(div().min_w_0().truncate().text_sm().text_color(theme::text()).child(a.description.clone()))
                                 .children(a.tags.iter().map(|(t, muted)| tag(t.clone(), *muted))))
                             .when_some(a.now.clone(), |el, now| el.child(now_text(now))))
-                        .children(self.stop_control(a.task.as_deref().filter(|_| a.background), &format!("agent-{}", a.key), &a.description, cx));
+                        .children(self.stop_control(a.task.as_deref().filter(|_| a.stoppable), &format!("agent-{}", a.key), &a.description, cx));
                     // Só abre quem casou com o disco; o resto é informação.
                     match &a.sub {
                         Some(sub) => openable(format!("act-agent-{}", a.key), sub.clone(), a.description.clone(), content, window, cx),
@@ -1171,7 +1186,7 @@ impl Render for ActivityPanel {
                     }
                 }).collect();
                 rows.extend(lines.running.iter().map(|s| {
-                    let stop = self.stop_control(Some(s.key.as_str()).filter(|_| s.background), &format!("sub-{}", s.key), &s.title, cx);
+                    let stop = self.stop_control(Some(s.key.as_str()).filter(|_| s.stoppable), &format!("sub-{}", s.key), &s.title, cx);
                     sub_row(s, stop, window, cx)
                 }));
                 // Os sem notícia (`done` na seção Rodando) aparecem aqui, mas não contam como rodando.
@@ -1587,8 +1602,8 @@ impl Hangar {
         let empty_states = NativeAgents::new();
         let states = self.chat.state.codex_subagents.as_ref()
             .or_else(|| (self.provider().0 == "codex").then_some(&empty_states));
-        let claude = self.provider().0 == "claude";
-        self.act.view.update(cx, |view, cx| { view.claude = claude; view.set_native_states(states, cx); view.set_data(activity, processes, cx); view.set_commands(commands, output, read_only, cx); view.set_plugin_servers(&servers, cx); view.show(target, cx); });
+        let provider = self.provider().0;
+        self.act.view.update(cx, |view, cx| { view.set_provider(provider, cx); view.set_native_states(states, cx); view.set_data(activity, processes, cx); view.set_commands(commands, output, read_only, cx); view.set_plugin_servers(&servers, cx); view.show(target, cx); });
         for tab in &self.act.tabs { tab.view.update(cx, |view, cx| { view.set_native_states(states, cx); view.set_data(activity, processes, cx); view.set_plugin_servers(&servers, cx); }); }
     }
 
@@ -2329,7 +2344,7 @@ mod tests {
         let panel = cx.new(super::ActivityPanel::new);
         panel.update(cx, |panel, cx| {
             panel.key = Some(key.clone());
-            panel.claude = true;
+            panel.can_stop = true;
             panel.link = Some(super::Link { api: super::Api::new(&format!("http://{address}"), "fixture-owner").unwrap(), runtime: runtime.clone(), tx, connection: 7 });
             panel.stop_task("bg1".into(), cx);
             assert!(panel.stopping.contains("bg1"));
@@ -2391,7 +2406,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let (panel, cx) = cx.add_window_view(|_, cx| super::ActivityPanel::new(cx));
         panel.update(cx, |panel, cx| {
-            panel.lines.older = vec![super::OrphanLine { key: "old".into(), title: "old work".into(), tag: None, now: String::new(), done: true, failed: false, since: None, background: false }];
+            panel.lines.older = vec![super::OrphanLine { key: "old".into(), title: "old work".into(), tag: None, now: String::new(), done: true, failed: false, since: None, stoppable: false }];
             cx.notify();
         });
         cx.run_until_parked();
@@ -2409,7 +2424,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let (panel, cx) = cx.add_window_view(|window, cx| { window.retain_a11y_tree(true); super::ActivityPanel::new(cx) });
         panel.update(cx, |panel, cx| {
-            panel.claude = true;
+            panel.can_stop = true;
             panel.activity.shells = vec![crate::conversation::ShellRun { id: "s2".into(), command: "sleep 99".into(), label: "sleep 99".into(),
                 description: None, ts: None, running: true, task_id: Some("bg2".into()) }];
             panel.prepare();
@@ -2425,6 +2440,12 @@ mod tests {
         panel.update(cx, |panel, cx| { panel.stopping.insert("bg2".into()); cx.notify(); });
         let shown = snapshot(cx);
         assert!(!shown.contains(&stop) && shown.contains(&super::web("atividade_parando")), "{shown}");
+    }
+
+    #[test]
+    fn the_stop_control_is_for_agents_the_server_can_stop() {
+        assert!(["claude", "opencode"].into_iter().all(super::stops_tasks));
+        assert!(!["codex", "kimi", "antigravity", ""].into_iter().any(super::stops_tasks));
     }
 
     fn stop_note(panel: &super::ActivityPanel) -> Option<String> { panel.stop_note.clone().map(|(_, note)| note) }
@@ -2506,6 +2527,23 @@ mod tests {
             panel.prepare();
             let rows: Vec<_> = super::background_rows(&panel.lines).into_iter().map(|r| (r.key, r.task)).collect();
             assert_eq!(rows, [("agent-t1".into(), Some("a".into())), ("agent-t2".into(), None), ("sub-c".into(), None), ("shell-s1".into(), Some("bg".into()))]);
+        });
+    }
+
+    /// No OpenCode o servidor para qualquer um: o de primeiro plano, que só o prompt identifica, e o que outro subagente abriu.
+    #[gpui::test]
+    fn every_running_opencode_subagent_offers_the_stop(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let panel = cx.new(super::ActivityPanel::new);
+        panel.update(cx, |panel, cx| {
+            let running = |id: &str, prompt: &str| SubRun { state: Some("running".into()), ..sub(id, prompt) };
+            panel.activity.agents = vec![parent("t1", "tarefa um", None, true)];
+            panel.subs = vec![running("ses_a", "tarefa um"), running("ses_b", "tarefa dois")];
+            let rows = |panel: &super::ActivityPanel| super::background_rows(&panel.lines).into_iter().map(|r| (r.key, r.task)).collect::<Vec<_>>();
+            panel.set_provider("claude", cx);
+            assert_eq!(rows(panel), [("agent-t1".into(), None), ("sub-ses_b".into(), None)]);
+            panel.set_provider("opencode", cx);
+            assert_eq!(rows(panel), [("agent-t1".into(), Some("ses_a".into())), ("sub-ses_b".into(), Some("ses_b".into()))]);
         });
     }
 

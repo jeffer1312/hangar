@@ -812,9 +812,14 @@ A conversa abre no chat, com as ferramentas, os pedidos de permissão e as pergu
 ter também a tela do OpenCode; abrir ou fechar o terminal depois não interrompe a conversa, e o que você digita num lado
 aparece no outro. **Permitir sempre** vale para o projeto inteiro no OpenCode, não só para aquela conversa.
 
+Os subagentes que a conversa abre aparecem na Atividade, com a conversa de cada um, e dá para parar um deles ou mandar
+mensagem direto. Parar um subagente para também os que ele abriu, e fechar a sessão para todos.
+
 Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher, valem as regras do próprio OpenCode.
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
-começar do zero, abra outra sessão. Custo, cota e troca de agente ou de máquina ainda não valem para o OpenCode.
+começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
+sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
+assinatura). A tela **Custos**, a cota e a troca de agente ou de máquina ainda não valem para o OpenCode.
 
 ### Continuar uma sessão Claude no Codex (em validação)
 

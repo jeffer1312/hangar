@@ -192,6 +192,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   dono usa essas rotas; sessão com o MCP do Hangar é recusada. `GET /api/credential` devolve o segredo e não é chamado. A
   tela de Contas não sobe o serviço: parado, mostra os conectados da última leitura
   (`~/.hangar/opencode-providers.json`, sem segredo). Ver [Provedores do OpenCode em Contas](#provedores-do-opencode-em-contas-24122026).
+  **Subagente é outra conversa dele, com `parentID`.** Quem diz se ele roda é o ator (`opencode_link/children.rs`), nunca o
+  arquivo; sem resposta do OpenCode ninguém fica rodando por palpite. Da filha sobem só começo e fim de execução, ferramenta e
+  passo, e o custo, nunca o texto aos pedaços. O `cost_usd` da linha é o `cost` da conversa mais o de cada filha, porque o OpenCode
+  os guarda separados; zero não vai à tela. Parar vai da mais funda para cima e confere de novo no fim, porque a filha parada acorda a
+  de cima. Ver [Subagentes do OpenCode](#subagentes-do-opencode-24122026).
 
 - **Troca entre agentes usa contexto portável nos quatro harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
   As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
@@ -1726,6 +1731,29 @@ OpenCode rodando.
 - **O serviço ocupa cerca de 417 MB**, por isso a tela de Contas não o sobe; abrir a lista para conectar, sim.
 - **Os textos do sync de chave diziam "Kimi"**, que não recebe chave desde
   [Kimi só com os provedores dele](#kimi-só-com-os-provedores-dele-24112026); agora dizem Pi e Codex.
+
+## Subagentes do OpenCode (24/12/2026)
+
+As sessões do OpenCode mostravam o subagente como uma ferramenta comum: sem lista, sem conversa dele e sem parar. O contrato
+saiu do código do OpenCode 2.0.18 e 2.6.7; nenhuma das duas versões foi exercitada.
+
+- **Na conversa principal**, a ferramenta `subagent` vira o cartão `Agent` em segundo plano que o leitor do Claude já conhece,
+  e a mensagem `synthetic` com `metadata.source: "subagent"` vira o aviso de fim, falha ou espera. A retomada vira
+  `SendMessage` só quando o lançamento em segundo plano já está no espelho: sem ele não há cartão para reabrir.
+- **A conversa de cada filha** fica em `<espelho sem .jsonl>/subagents/agent-<ses_…>.jsonl`, com `.meta.json` ao lado, em
+  qualquer profundidade. Uma tarefa por sessão as lê, uma por vez: cada filha no máximo a cada 2 s, e uma vez no fim, antes de
+  o fim ser dito. O `.meta.json` é gravado depois dessa leitura, e a hora dele diz se a cópia parou antes do fim.
+- **Depois de uma queda**, a lista vem de `GET /api/session?parentID=`, que só traz as diretas e pagina: é preciso descer nível a
+  nível. Filha rodando na queda faz o serviço voltar; se ele não volta, ela sai de "rodando". Quem esperava o próprio trabalho de
+  fundo só é dado como perdido quando outro processo do serviço responde: queda da ligação e reinício do Hangar não o param. O
+  aviso de espera guarda o processo de onde foi lido, e a filha encerrada que ainda tem alguém esperando é conferida a cada volta.
+- **Parar** interrompe a de cima, depois as mais fundas, nível a nível, e repete até três conferências seguidas sem ninguém
+  rodando, com teto de 10 s e erro na tela. A mesma rotina fecha a sessão. Os 100 ms entre conferências são dedução do código:
+  se a 2.0.18 demorar mais para avisar, a de cima ainda pode acordar depois. O ■ vale para qualquer subagente rodando: a trava
+  de "só o de segundo plano" é do Claude.
+- **Os três avisos de "terminou"** (celular, tarefa agendada, Assistente) olham quantos subagentes rodam, como no Claude: o
+  turno da conversa principal acaba no lançamento, não na volta. O subagente que caiu com o serviço não acorda a conversa: o
+  aviso do celular confere de novo enquanto houver um rodando.
 
 ## Contexto e lista de modelos do OpenCode (24/12/2026)
 

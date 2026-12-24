@@ -222,6 +222,8 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
   // O TaskStop do Claude só para tarefa de fundo: o Agent de primeiro plano recusaria em silêncio.
   const backgroundCalls = useMemo(() => new Set(events.filter((event) => event.kind === 'tool_use' && event.tool_name === 'Agent'
     && event.tool_input?.['run_in_background'] === true).map((event) => event.tool_use_id)), [events, eventsRevision]);
+  // No OpenCode o servidor para qualquer um rodando, também o de primeiro plano e o que outro subagente abriu.
+  const stopsAny = provider === 'opencode';
   // Casar agente e subagente compara prompts inteiros: uma vez por agente, e o id da tarefa junto.
   const agentInfo = useMemo(() => {
     const byAgent = new Map<AgentRun, { sub: SubagentRun | undefined; taskId: string | undefined }>();
@@ -233,13 +235,14 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     for (const a of activity.agents) {
       const sub = matchAgentSubagent(subs, a, agentIds);
       // Só o id do lançamento: o casamento por prompt pode achar uma execução anterior de prompt igual.
-      const taskId = backgroundCalls.has(a.id) ? a.agentId ?? agentIds.get(a.id) : undefined;
+      const launched = backgroundCalls.has(a.id) ? a.agentId ?? agentIds.get(a.id) : undefined;
+      const taskId = launched ?? (stopsAny && sub?.state === 'running' ? sub.agentId : undefined);
       if (taskId) stoppable.add(taskId);
       byAgent.set(a, { sub, taskId });
     }
     const parentRunning = subagentParents(activity.agents, (a) => byAgent.get(a)?.sub);
     return { byAgent, parentRunning, stoppable };
-  }, [activity, subs, agentIds, backgroundCalls]);
+  }, [activity, subs, agentIds, backgroundCalls, stopsAny]);
 
   const { subRows, runningAgents, runningSubs } = useMemo(() => {
     const subRows = subs.map((run) => ({
@@ -289,7 +292,7 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
       ...runningSubs.map(({ run }): RunningItem => {
         const title = titleOf(run);
         return { key: run.agentId, title, role: roleOf(run.agentType), model: shownModel(run.model), since: seconds(run.startedAt), run, problem: problemOf(run),
-          onOpen: (shown) => openSubagent(run, shown), ...stopping(agentInfo.stoppable.has(run.agentId) ? run.agentId : undefined, title) };
+          onOpen: (shown) => openSubagent(run, shown), ...stopping(stopsAny || agentInfo.stoppable.has(run.agentId) ? run.agentId : undefined, title) };
       }),
     ];
   }
@@ -305,8 +308,8 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     });
   }
 
-  // ■ só no Claude: o servidor recusa o resto (`erro_parar_so_claude`), e o Codex tem os comandos dele.
-  const canStop = !readOnly && !nativeSubagents && (!provider || provider === 'claude');
+  // ■ no Claude e no OpenCode: o servidor recusa o resto (`erro_parar_so_claude`), e o Codex tem os comandos dele.
+  const canStop = !readOnly && !nativeSubagents && (!provider || provider === 'claude' || provider === 'opencode');
   const liveTaskIds = useMemo(() => new Set([
     ...runningAgents.map((a) => agentInfo.byAgent.get(a)?.taskId),
     ...runningSubs.map(({ run }) => run.agentId),

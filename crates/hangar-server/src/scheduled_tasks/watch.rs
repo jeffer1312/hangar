@@ -823,9 +823,9 @@ fn reveal_after_triage(triage: Option<Triage>, prompt_seen: bool, reply: &str) -
     }
 }
 
-pub(crate) fn claude_background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
+pub(crate) fn background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
     if row.provider != "claude" {
-        return Ok(false);
+        return Ok(crate::push::watch::opencode_working(row));
     }
     let Some(jsonl) = row.jsonl.as_deref().filter(|p| !p.is_empty()) else {
         return Ok(false);
@@ -1248,7 +1248,7 @@ async fn step_run(
         close_retries.remove(&run.run_id);
     }
     let row_bg = row.clone();
-    match tokio::task::spawn_blocking(move || claude_background_open(&row_bg, now)).await {
+    match tokio::task::spawn_blocking(move || background_open(&row_bg, now)).await {
         Ok(Ok(true)) => {
             idle_since.remove(&run.run_id);
             return;
@@ -1290,6 +1290,16 @@ async fn step_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_background_is_its_running_subagents() {
+        let row = |provider: &str, running: u32| -> SessionRow {
+            serde_json::from_value(serde_json::json!({"name": "s", "provider": provider, "subagents_running": running})).unwrap()
+        };
+        assert!(background_open(&row("opencode", 1), 0.0).unwrap());
+        assert!(!background_open(&row("opencode", 0), 0.0).unwrap());
+        assert!(!background_open(&row("codex", 1), 0.0).unwrap());
+    }
 
     #[test]
     fn turn_reply_ignores_older_turns_and_reads_the_end_of_a_long_one() {

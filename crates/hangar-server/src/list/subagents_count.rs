@@ -1,5 +1,5 @@
 //! Subagentes rodando de cada sessão, para a linha da lista do dono. Só fontes em memória: a vista do ator
-//! (Claude sem terminal e Codex) e os avisos do plugin (Claude com terminal). Pi, omp, Kimi e Antigravity
+//! (Claude sem terminal, Codex e OpenCode) e os avisos do plugin (Claude com terminal). Pi, omp, Kimi e Antigravity
 //! ficam sem o campo: o deles só sai dos arquivos de cada subagente, caro demais a cada tique.
 use std::collections::{BTreeMap, HashMap};
 
@@ -35,13 +35,17 @@ pub(crate) fn fill_partial(rows: &mut [SessionRow], previous: &[SessionRow], plu
     }
 }
 
-/// `{id: {"state"}}` de cada subagente da vista do ator, com o estado cru. O Codex já manda o recorte pronto
+/// `{id: {"state"}}` de cada subagente da vista do ator, com o estado cru e o começo de quem o diz. O Codex já manda o recorte pronto
 /// (`subagent_states`: só as filhas da conversa atual, sem o corte de quando a TUI não aceita envio). O Claude sem
 /// terminal não recorta e só tem a `subagents`.
 pub(crate) fn actor_states(view: &Value) -> Value {
     if let Some(codex) = view.get("subagent_states").filter(|states| states.is_object()) { return codex.clone(); }
     view["subagents"].as_object()
-        .map_or(Value::Null, |all| all.iter().map(|(id, agent)| (id.clone(), serde_json::json!({"state": agent["state"]}))).collect())
+        .map_or(Value::Null, |all| all.iter().map(|(id, agent)| {
+            let mut life = serde_json::json!({"state": agent["state"]});
+            if agent["start_time"].is_i64() { life["start_time"] = agent["start_time"].clone(); }
+            (id.clone(), life)
+        }).collect())
 }
 
 fn running(row: &SessionRow, snapshot: Option<&Value>, plugin: Option<&HashMap<String, AgentLife>>) -> (u32, Option<f64>) {
@@ -123,5 +127,9 @@ mod tests {
         let claude = json!({"subagents": {"a": {"state": "completed", "run_id": "r", "end_time": 1}}});
         assert_eq!(actor_states(&claude), json!({"a": {"state": "completed"}}));
         assert_eq!(actor_states(&json!({})), Value::Null);
+        let opencode = json!({"subagents": {"ses_a": {"state": "running", "start_time": 7_000, "end_time": null}, "ses_b": {"state": "completed", "start_time": null}}});
+        let snapshot = json!({"view": {"subagent_states": actor_states(&opencode)}});
+        assert_eq!(running(&row("idle"), Some(&snapshot), None), (1, Some(7.)), "o OpenCode diz quando a execução começou");
+        assert_eq!(actor_states(&json!({"subagents": null})), Value::Null, "antes de o OpenCode responder");
     }
 }
