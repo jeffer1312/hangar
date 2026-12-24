@@ -2,7 +2,7 @@
 //! achar o binário. Port de `subir_cano_processo`, `_matar_grupo` e `matar_orfaos`
 //! (`backend/app/adapters/claude_headless/adapter.py`). Não grava o arquivo da sessão: quem grava é
 //! o Python, pela política que o ator pede.
-use hangar_terminal_launch::{RUNTIME_DIR_FULL, SCOPE_RETRY, SCOPE_UNIT_MISSING, runtime_dir_free, runtime_dir_full, scope_unit_missing, scope_wait};
+use hangar_terminal_launch::{SCOPE_RETRY, SCOPE_UNIT_MISSING, runtime_dir_free, runtime_dir_full, scope_unit_missing, scope_wait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -308,7 +308,7 @@ pub(crate) fn scope_command()->Result<Vec<std::ffi::OsString>,ProcessError> {
     #[cfg(unix)] let prefix=scope_prefix();
     #[cfg(not(unix))] let prefix:&[std::ffi::OsString]=&[];
     #[cfg(target_os="linux")]
-    if Path::new("/run/systemd/system").exists() && prefix.is_empty() {return Err(ProcessError::Spawn("escopo da sessão indisponível; origem conservada".into()));}
+    if Path::new("/run/systemd/system").exists() && prefix.is_empty() {return Err(ProcessError::Spawn(format!("{}; origem conservada", runtime_dir_full().unwrap_or("escopo da sessão indisponível"))));}
     Ok(prefix.to_vec())
 }
 
@@ -347,7 +347,7 @@ pub(crate) async fn spawn_recipe_connected(spec:PreparedRecipe)->Result<(Cano, s
             Err(Started::UnitMissing(refusal)) => {
                 let Some(wait) = waits.next() else {
                     tracing::warn!(code = SCOPE_UNIT_MISSING, runtime_dir_livre_mb = %runtime_dir_free(), "escopo do systemd recusado em todas as tentativas; o cano não subiu");
-                    return Err(ProcessError::Spawn(if runtime_dir_full() { RUNTIME_DIR_FULL.to_owned() } else { refusal }));
+                    return Err(ProcessError::Spawn(runtime_dir_full().map_or(refusal, str::to_owned)));
                 };
                 let wait = scope_wait(*wait);
                 tracing::warn!(code = SCOPE_UNIT_MISSING, wait_ms = wait.as_millis() as u64, runtime_dir_livre_mb = %runtime_dir_free(), "escopo do systemd recusado ao subir o cano; nova tentativa");

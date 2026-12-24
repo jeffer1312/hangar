@@ -197,12 +197,13 @@ fn allowed_root(host: &dyn OpenHost, caller: &OpenCaller, cwd: &str, runtime: &V
 
 fn creation(msg: impl Into<String>) -> OpenError { OpenError::new(409, "erro_criacao_sessao", msg) }
 
-fn terminal_refused(error: &hangar_terminal_launch::SpawnError, runtime_dir_full: bool) -> OpenError {
+fn terminal_refused(error: &hangar_terminal_launch::SpawnError, runtime_dir_full: Option<&str>) -> OpenError {
     match error.code {
         "terminal_morreu_ao_nascer" => creation(format!("o terminal fechou logo depois de abrir: {}", error.stderr)).because("terminal_died_at_birth"),
-        hangar_terminal_launch::SCOPE_UNIT_MISSING if runtime_dir_full =>
-            creation(hangar_terminal_launch::RUNTIME_DIR_FULL).because("tmux_new_session_failed"),
-        _ => creation("falha ao criar sessao no tmux").because("tmux_new_session_failed"),
+        code => {
+            let full = runtime_dir_full.filter(|_| code == hangar_terminal_launch::SCOPE_UNIT_MISSING);
+            creation(full.unwrap_or("falha ao criar sessao no tmux")).because("tmux_new_session_failed")
+        }
     }
 }
 
@@ -1449,12 +1450,11 @@ mod telemetry_tests {
     #[test]
     fn scope_refusal_with_the_runtime_dir_full_tells_the_person_to_free_space() {
         let refused = |code| hangar_terminal_launch::SpawnError { code, stderr: "Unit run-p1.scope not found.".into() };
-        let full = terminal_refused(&refused(hangar_terminal_launch::SCOPE_UNIT_MISSING), true);
-        assert_eq!((full.status, full.code), (409, Some("erro_criacao_sessao")));
-        assert!(full.msg.contains("XDG_RUNTIME_DIR"), "{}", full.msg);
-        for (code, runtime_dir_full) in [(hangar_terminal_launch::SCOPE_UNIT_MISSING, false), ("terminal_nao_criado", true)] {
+        let full = terminal_refused(&refused(hangar_terminal_launch::SCOPE_UNIT_MISSING), Some("pasta cheia"));
+        assert_eq!((full.status, full.code, full.msg.as_str()), (409, Some("erro_criacao_sessao"), "pasta cheia"));
+        for (code, runtime_dir_full) in [(hangar_terminal_launch::SCOPE_UNIT_MISSING, None), ("terminal_nao_criado", Some("pasta cheia"))] {
             let other = terminal_refused(&refused(code), runtime_dir_full);
-            assert!(!other.msg.contains("XDG_RUNTIME_DIR"), "{code}: {}", other.msg);
+            assert!(!other.msg.contains("pasta cheia"), "{code}: {}", other.msg);
         }
     }
 

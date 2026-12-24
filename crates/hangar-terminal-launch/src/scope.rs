@@ -40,12 +40,13 @@ pub fn runtime_dir_free() -> String {
         .map_or_else(|| "nao_lido".to_owned(), |mb| mb.to_string())
 }
 
-pub const RUNTIME_DIR_FULL: &str = "a pasta temporária do seu usuário (XDG_RUNTIME_DIR, em geral /run/user/<uid>) está cheia, e sem espaço nela \
+const RUNTIME_DIR_FULL: &str = "a pasta temporária do seu usuário (XDG_RUNTIME_DIR, em geral /run/user/<uid>) está cheia, e sem espaço nela \
     o systemd não cria processo; libere espaço e tente de novo";
 
-/// Sem 1 MiB livre no `XDG_RUNTIME_DIR`. Não lido não conta como cheio: a causa seria chute.
-pub fn runtime_dir_full() -> bool {
-    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| free_mib(dir.as_ref()) == Some(0))
+/// A causa a mostrar quando sobra menos de 1 MiB no `XDG_RUNTIME_DIR`. Não lido não conta como cheio: seria chute.
+pub fn runtime_dir_full() -> Option<&'static str> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    (free_mib(dir.as_ref()) == Some(0)).then_some(RUNTIME_DIR_FULL)
 }
 
 pub fn scope_unit_missing(stderr: &[u8]) -> Option<String> {

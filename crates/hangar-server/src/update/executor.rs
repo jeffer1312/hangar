@@ -222,19 +222,18 @@ pub fn executor_path(exe: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Com a unit do systemd, sem escopo próprio o `systemctl restart` mataria o executor no meio.
-fn scope_refusal(prefix_empty: bool, require: bool) -> Option<String> {
-    (prefix_empty && require).then(|| "o systemd-run --user --scope não está disponível: o reinício do serviço mataria a atualização \
-        no meio, sem volta; atualize reiniciando o serviço à mão".to_owned())
+fn scope_refusal(prefix_empty: bool, require: bool, runtime_dir_full: Option<&str>) -> Option<String> {
+    (prefix_empty && require).then(|| runtime_dir_full.unwrap_or("o systemd-run --user --scope não está disponível: o reinício do serviço \
+        mataria a atualização no meio, sem volta; atualize reiniciando o serviço à mão").to_owned())
 }
 
-fn early_exit_error(text: &str, code: Option<i32>, runtime_dir_full: bool) -> String {
+fn early_exit_error(text: &str, code: Option<i32>, runtime_dir_full: Option<&str>) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
     if hangar_terminal_launch::scope_unit_missing(text.as_bytes()).is_none() {
         return format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()));
     }
-    let cause = if runtime_dir_full { hangar_terminal_launch::RUNTIME_DIR_FULL }
-        else { "o systemd do usuário recusou criar o processo (systemd-run --scope)" };
+    let cause = runtime_dir_full.unwrap_or("o systemd do usuário recusou criar o processo (systemd-run --scope)");
     format!("{cause}; nada foi trocado nem reiniciado: {tail}")
 }
 
@@ -282,7 +281,7 @@ impl Spawner for Detached {
         let mut command = {
             use std::os::unix::process::CommandExt;
             let prefix = crate::runtime::process::scope_prefix();
-            if let Some(why) = scope_refusal(prefix.is_empty(), self.require_scope) { return Err(std::io::Error::other(why)); }
+            if let Some(why) = scope_refusal(prefix.is_empty(), self.require_scope, hangar_terminal_launch::runtime_dir_full()) { return Err(std::io::Error::other(why)); }
             let mut command = match prefix.split_first() {
                 Some((first, rest)) => { let mut c = Command::new(first); c.args(rest).arg(&self.exe); c }
                 None => Command::new(&self.exe),
@@ -1087,9 +1086,10 @@ mod review_tests {
 
     #[test]
     fn update_systemd_without_a_scope_refuses_to_launch() {
-        assert!(scope_refusal(true, true).unwrap().contains("systemd-run"));
-        assert_eq!(scope_refusal(true, false), None, "sem a unit, o reinício não mata o executor");
-        assert_eq!(scope_refusal(false, true), None);
+        assert!(scope_refusal(true, true, None).unwrap().contains("systemd-run"));
+        assert_eq!(scope_refusal(true, true, Some("pasta cheia")).as_deref(), Some("pasta cheia"));
+        assert_eq!(scope_refusal(true, false, None), None, "sem a unit, o reinício não mata o executor");
+        assert_eq!(scope_refusal(false, true, Some("pasta cheia")), None);
     }
 
     #[test]
@@ -1147,10 +1147,9 @@ mod review_tests {
     #[test]
     fn update_child_refused_with_the_runtime_dir_full_names_the_missing_space() {
         let refused = "Failed to start transient scope unit: Unit run-p1-i1.scope not found.\n";
-        let full = early_exit_error(refused, Some(1), true);
-        assert!(full.contains("XDG_RUNTIME_DIR") && full.contains("nada foi trocado nem reiniciado"), "{full}");
-        assert!(!early_exit_error(refused, Some(1), false).contains("XDG_RUNTIME_DIR"), "com espaço, a causa não é a pasta");
-        assert!(!early_exit_error("argumento inesperado\n", Some(2), true).contains("XDG_RUNTIME_DIR"), "outra falha não culpa a pasta");
+        let full = early_exit_error(refused, Some(1), Some("pasta cheia"));
+        assert!(full.contains("pasta cheia") && full.contains("nada foi trocado nem reiniciado"), "{full}");
+        assert!(!early_exit_error("argumento inesperado\n", Some(2), Some("pasta cheia")).contains("pasta cheia"), "outra falha não culpa a pasta");
     }
 
     struct Ok1(AtomicUsize);
