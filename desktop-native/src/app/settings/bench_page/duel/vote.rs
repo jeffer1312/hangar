@@ -70,6 +70,9 @@ pub(super) fn failed_notice(duel: &Duel) -> Option<String> {
     (n > 0).then(|| counted(n, "bench_duel_failed_one", "bench_duel_failed"))
 }
 
+/// Apaga o que está embaixo na direção do cartão. A página viva é uma textura, que não segue o `opacity` do elemento.
+pub(crate) fn veil(amount: f32) -> Div { div().absolute().inset_0().bg(theme::settings_card().opacity(amount)) }
+
 /// O cartão de um lado do duelo: a letra, a ação e a página. `mark`: escolhida (acesa) ou preterida (apagada); sem voto,
 /// nenhuma das duas. `key` separa a transição de um duelo da do seguinte.
 pub(crate) fn side_card(key: &str, letter: &'static str, mark: Option<bool>, action: Option<AnyElement>, page: impl IntoElement, window: &mut Window, cx: &App) -> Div {
@@ -78,13 +81,14 @@ pub(crate) fn side_card(key: &str, letter: &'static str, mark: Option<bool>, act
     div().flex_1().min_w_0().flex().flex_col().overflow_hidden().rounded(px(16.)).border_1().bg(theme::settings_card())
         .border_color(if mark == Some(true) { theme::success() } else { theme::border_strong() })
         .when(lit > 0., |el| el.shadow(vec![BoxShadow { color: theme::success().opacity(lit), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2. * lit), inset: false }]))
-        .opacity(1. - 0.62 * dim)
-        .child(div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(9.)).border_b_1().border_color(theme::border())
+        // A página tem os cantos retos: a folga embaixo a deixa dentro da curva do cartão.
+        .pb(px(10.))
+        .child(div().opacity(1. - 0.62 * dim).flex().items_center().gap(px(10.)).px(px(12.)).py(px(9.)).border_b_1().border_color(theme::border())
             .child(div().size(px(30.)).flex_shrink_0().rounded(px(9.)).bg(theme::text()).flex().items_center().justify_center()
                 .text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(theme::settings_card()).child(letter))
             .child(div().flex_1())
             .children(action))
-        .child(page)
+        .child(div().relative().child(page).when(dim > 0., |el| el.child(veil(0.62 * dim))))
 }
 
 impl Hangar {

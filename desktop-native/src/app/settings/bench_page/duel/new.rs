@@ -200,8 +200,8 @@ impl Hangar {
                 if writing { field.update(cx, |field, cx| field.focus(window, cx)); }
             }))
         }).collect();
-        // A última linha da grade não estica os cartões que sobram.
-        let fillers = (0..2).map(|_| div().flex_1().min_w(px(250.)).h(px(0.)));
+        // A última linha da grade não estica os cartões que sobram; o recuo é o deles, senão a sobra é dividida desigual.
+        let fillers = (0..2).map(|_| div().flex_1().min_w(px(250.)).px(px(15.)).h(px(0.)));
         div().flex().flex_col().gap(px(30.))
             .children(bench.new_run.save_failure().map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .children(stale.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
@@ -260,7 +260,7 @@ fn ask_card(id: &str, on: bool, title: String, brief: String) -> Press {
         .child(div().mt(px(1.)).size(px(19.)).flex_shrink_0().rounded(px(6.)).border(px(1.5)).border_color(if on { accent } else { theme::border_strong() })
             .when(on, |el| el.bg(accent)).flex().items_center().justify_center()
             .when(on, |el| el.child(svg_icon(ICON_CHECK, 13., theme::on_accent()))))
-        .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(1.))
+        .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(4.))
             .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(title))
             .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(brief)))
 }

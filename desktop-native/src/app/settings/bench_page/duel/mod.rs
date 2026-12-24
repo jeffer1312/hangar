@@ -440,7 +440,14 @@ impl Hangar {
             Some(Thumb::Ready(image)) => {
                 let natural = image.size(0);
                 let ratio = natural.height.0 as f32 / natural.width.0.max(1) as f32;
-                frame.bg(gpui_kit::white()).child(img(image.clone()).w(px(width)).h(px(width * ratio)))
+                let image = image.clone();
+                // Pintada à mão: o recorte do cartão é reto, e a imagem é mais alta que ele.
+                frame.child(gpui_kit::canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                    let whole = gpui_kit::Bounds { origin: bounds.origin, size: gpui_kit::size(bounds.size.width, bounds.size.width * ratio) };
+                    let corners = gpui_kit::Corners::all(px(9.));
+                    window.paint_quad(gpui_kit::fill(bounds, gpui_kit::white()).corner_radii(corners));
+                    if let Err(error) = window.paint_image(bounds, whole, corners, image, 0, false) { eprintln!("[duelo] miniatura: {error}"); }
+                }).size_full())
             }
             Some(Thumb::NoImage) => plain(frame, name, Some(tr("bench_duel_no_image"))),
             Some(Thumb::Failed) => {
