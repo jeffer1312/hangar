@@ -70,7 +70,7 @@ function useCostsState() {
   const freeOnly = view.cross && view.rows.length > 0 && view.rows.every((row) => free(row.model));
   const unknownCost = (bucket: Priced, model?: string) => (bucket === view.total && emptySelection) || (rawTokens(bucket) > 0 && bucket.cost === 0) && !free(model) && !((bucket === view.total || view.days.some((item) => item === bucket)) && freeOnly);
   const cost = (bucket: Priced, model?: string) => unknownCost(bucket, model) ? '—' : money(bucket.cost);
-  const labelPrice = (bucket: DimBucket, model?: string) => bucket === view.total && emptySelection ? '' : free(model) || bucket === view.total && freeOnly ? m.custos_gratis() : unknownCost(bucket, model) ? m.custos_sem_tarifa() : '';
+  const labelPrice = (bucket: DimBucket, model?: string) => bucket === view.total && emptySelection ? '' : free(model) && bucket.cost === 0 || bucket === view.total && freeOnly ? m.custos_gratis() : unknownCost(bucket, model) ? m.custos_sem_tarifa() : '';
   const total = view.total;
   const raw = rawTokens(total);
   const newTokens = total.input + total.output + total.cache_write;
