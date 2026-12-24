@@ -18664,7 +18664,6 @@
   "activity_step_message": "Message",
   "activity_read_only_done": "Subagent finished · read only",
   "activity_read_only_failed": "Subagent stopped with an error · read only",
-  "action_tray_close": "Close menu",
   "session_menu_position": "Position in the list",
   "session_menu_position_of": "{n} of {total}",
   "session_menu_hide_waiting": "While it waits for you, the session stays on the list.",

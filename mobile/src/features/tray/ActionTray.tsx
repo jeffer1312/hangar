@@ -58,13 +58,9 @@ export function TrayPanel({ page, sub, header, blocks, onClose, onBack }: PanelP
   );
 }
 
+/** Quem usa monta na abertura e só desmonta em `onDismissed`: a entrada em sequência é de cada abertura. */
 export function ActionTray({ open, onDismissed, ...panel }: PanelProps & { open: boolean; onDismissed: () => void }) {
-  // Cada abertura monta o conteúdo de novo: a entrada em sequência é da abertura, não da primeira vez.
-  const openings = useRef(0);
-  const wasOpen = useRef(false);
-  if (open && !wasOpen.current) openings.current += 1;
-  wasOpen.current = open;
-  return <Sheet open={open} sizes={['auto']} onDismiss={onDismissed}><TrayPanel key={openings.current} {...panel} /></Sheet>;
+  return <Sheet open={open} sizes={['auto']} onDismiss={onDismissed}><TrayPanel {...panel} /></Sheet>;
 }
 
 // O × gira até virar voltar: é o mesmo botão, no mesmo lugar.
@@ -78,7 +74,7 @@ function TrayClose({ sub, onPress }: { sub: boolean; onPress: () => void }) {
   const color = theme.tokens.text.secondary;
   return (
     <View style={styles.close}>
-      <Tap onPress={onPress} label={sub ? m.comum_voltar() : m.action_tray_close()} scale={0.9} hitSlop={8}
+      <Tap onPress={onPress} label={sub ? m.comum_voltar() : m.sessao_menu_fechar()} scale={0.9} hitSlop={8}
         style={[styles.closeDot, { backgroundColor: superficie(theme, 0.9) }]}>
         <Animated.View style={[styles.closeIcon, close]}><Icon name="X" size={14} color={color} /></Animated.View>
         <Animated.View style={[styles.closeIcon, back]}><Icon name="ChevronLeft" size={16} color={color} /></Animated.View>
@@ -136,13 +132,13 @@ function RowIcon({ name, color }: { name: IconName; color: string }) {
   return <View style={styles.rowIcon}><Icon name={name} size={19} color={color} /></View>;
 }
 
-export function TrayRow({ icon, label, sub, a11y, hint, chevron = true, destructive, disabled, onPress }: {
-  icon: IconName; label: string; sub?: string; a11y?: string; hint?: string; chevron?: boolean; destructive?: boolean; disabled?: boolean; onPress: () => void;
+export function TrayRow({ icon, label, sub, hint, destructive, disabled, onPress }: {
+  icon: IconName; label: string; sub?: string; hint?: string; destructive?: boolean; disabled?: boolean; onPress: () => void;
 }) {
   const { theme } = useUnistyles();
   const color = destructive ? theme.tokens.status.error : theme.tokens.text.primary;
   return (
-    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={a11y ?? label} accessibilityHint={hint}
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={hint}
       accessibilityState={{ disabled: !!disabled }}
       style={({ pressed }) => [styles.row, sub ? styles.rowTall : null, pressed && styles.pressed, disabled && styles.off]}>
       <RowIcon name={icon} color={destructive ? color : theme.tokens.text.secondary} />
@@ -150,7 +146,7 @@ export function TrayRow({ icon, label, sub, a11y, hint, chevron = true, destruct
         <Text style={[styles.label, { color }]}>{label}</Text>
         {sub ? <Text style={[styles.sub, { color: theme.tokens.text.muted }]} numberOfLines={2}>{sub}</Text> : null}
       </View>
-      {chevron && !destructive ? <View style={styles.chevron}><Icon name="ChevronRight" size={16} color={theme.tokens.text.muted} /></View> : null}
+      {!destructive ? <View style={styles.chevron}><Icon name="ChevronRight" size={16} color={theme.tokens.text.muted} /></View> : null}
     </Pressable>
   );
 }
@@ -246,11 +242,11 @@ export function TrayText({ name, text }: { name: string; text: (slot: string) =>
   );
 }
 
-export function TrayOption({ icon, label, sub, a11y, highlight, onPress }: { icon: IconName; label: string; sub?: string; a11y?: string; highlight?: boolean; onPress: () => void }) {
+export function TrayOption({ icon, label, sub, highlight, onPress }: { icon: IconName; label: string; sub?: string; highlight?: boolean; onPress: () => void }) {
   const { theme } = useUnistyles();
   return (
     <View style={styles.optionSlot}>
-      <Tap onPress={onPress} label={a11y ?? label} hint={sub} scale={0.98}
+      <Tap onPress={onPress} label={label} hint={sub} scale={0.98}
         style={[styles.option, { backgroundColor: highlight ? theme.tokens.accent.dim : superficie(theme, 0.8) }]}>
         <View style={styles.optionIcon}><Icon name={icon} size={20} color={theme.tokens.accent.base} /></View>
         <View style={styles.rowText}>

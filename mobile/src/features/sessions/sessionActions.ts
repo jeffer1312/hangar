@@ -41,7 +41,7 @@ export interface SessionMenuHandlers {
   onScheduled?: (s: AggSession) => void;
 }
 
-export interface SessionAction { id: string; title: string; disabled?: boolean; destructive?: boolean }
+export interface SessionAction { id: string; title: string; disabled?: boolean; run: () => void }
 
 /** O que dá para fazer com a sessão: o menu desenha e a linha oferece ao leitor de tela, com a mesma regra. */
 export function useSessionActions(s: AggSession, h: SessionMenuHandlers) {
@@ -58,7 +58,6 @@ export function useSessionActions(s: AggSession, h: SessionMenuHandlers) {
     const listing = st.entries[visualKey(s.serverId, s.name)]?.listing;
     return !!listing && (listing.pairs.length > 0 || listing.enabled === false);
   }) && !reviewSummary?.badge && !fora && !!onWorkReview;
-  const parAtivo = !!onPair && !orq && !fora;
   const wtPath = s.worktree_path ?? (s.worktree ? s.cwd ?? null : null);
   // Convidado não abre worktree (o backend recusa).
   const wtAcao = onWorktree && !fora && !s.worktree_gone && worktreeLabel(s) && wtPath ? wtPath : null;
@@ -75,59 +74,41 @@ export function useSessionActions(s: AggSession, h: SessionMenuHandlers) {
   const hiddenByOption = isHiddenRow(s) && !s.hidden_from_list;
   // A sessão de fora é de outra pessoa: nem renomear, nem fechar, só sair do par.
   const actions = useMemo((): SessionAction[] => {
-    if (fora) return onPair ? [{ id: 'leave', title: m.pair_leave_outside({ dono: foraNome }), destructive: true }] : [];
+    if (fora) return onPair ? [{ id: 'leave', title: m.pair_leave_outside({ dono: foraNome }), run: () => onPair(s, { kind: 'leave' }) }] : [];
     // Vários pares: o dono sozinho não diz qual desfazer.
     const donoDo = (p: PairExternal) => (pares.length > 1 ? `${pairShownName(p)} · ${p.session}` : pairShownName(p));
     return [
-      ...(orq || !onRenomear ? [] : [{ id: 'rename', title: m.sessao_renomear() }]),
+      ...(orq || !onRenomear ? [] : [{ id: 'rename', title: m.sessao_renomear(), run: () => onRenomear(s) }]),
       ...(onMove ? [
-        { id: 'move-up', title: m.mobile_session_move_up(), disabled: !canMoveUp },
-        { id: 'move-down', title: m.mobile_session_move_down(), disabled: !canMoveDown },
+        { id: 'move-up', title: m.mobile_session_move_up(), disabled: !canMoveUp, run: () => onMove(s, -1) },
+        { id: 'move-down', title: m.mobile_session_move_down(), disabled: !canMoveDown, run: () => onMove(s, 1) },
       ] : []),
-      ...(onGit && s.cwd && !s.serverInvite ? [{ id: 'git', title: m.sessao_git() }] : []),
-      ...(wtAcao ? [{ id: 'worktree', title: m.sessao_worktree_abrir() }] : []),
-      ...(visualShown ? [{ id: 'visual', title: m.visual_section() }] : []),
-      ...(scheduledAction ? [{ id: 'scheduled', title: m.scheduled_open_task() }] : []),
-      ...(canMachineMove ? [{ id: 'machine-move', title: m.machine_move_title() }] : []),
-      ...(parAtivo ? [
-        { id: 'pair-invite', title: m.native_par_convidar() },
-        { id: 'pair-accept', title: m.native_par_menu() },
-        ...pares.map((p, i) => ({ id: `undo:${i}`, title: m.pair_undo_own({ dono: donoDo(p) }) })),
+      ...(onGit && s.cwd && !s.serverInvite ? [{ id: 'git', title: m.sessao_git(), run: () => onGit(s) }] : []),
+      ...(onWorktree && wtAcao ? [{ id: 'worktree', title: m.sessao_worktree_abrir(), run: () => onWorktree(s, wtAcao) }] : []),
+      ...(visualShown ? [{ id: 'visual', title: m.visual_section(), run: () => onWorkReview?.(s) }] : []),
+      ...(scheduledAction ? [{ id: 'scheduled', title: m.scheduled_open_task(), run: () => onScheduled?.(s) }] : []),
+      ...(canMachineMove ? [{ id: 'machine-move', title: m.machine_move_title(), run: () => onMachineMove?.(s) }] : []),
+      ...(onPair && !orq ? [
+        { id: 'pair-invite', title: m.native_par_convidar(), run: () => onPair(s, { kind: 'invite' }) },
+        { id: 'pair-accept', title: m.native_par_menu(), run: () => onPair(s, { kind: 'accept' }) },
+        ...pares.map((pair, i) => ({ id: `undo:${i}`, title: m.pair_undo_own({ dono: donoDo(pair) }), run: () => onPair(s, { kind: 'undo', pair }) })),
       ] : []),
-      ...(autoContinue ? [{ id: 'auto-continue', title: m.auto_continue_toggle() }] : []),
+      ...(autoContinue ? [{ id: 'auto-continue', title: m.auto_continue_toggle(), run: () => void onAutoContinue?.(s, !autoContinueOn) }] : []),
       ...(!onHidden || hiddenByOption ? [] : s.hidden_from_list
-        ? [{ id: 'show', title: m.session_show_in_list() }]
-        : [{ id: 'hide', title: m.session_hide_from_list(), disabled: waiting }]),
+        ? [{ id: 'show', title: m.session_show_in_list(), run: () => onHidden(s, false) }]
+        : [{ id: 'hide', title: m.session_hide_from_list(), disabled: waiting, run: () => onHidden(s, true) }]),
       ...(orq || !onExcluir ? [] : [{
         id: s.serverInvite ? 'stop-following' : 'delete',
         title: s.serverInvite ? m.convite_parar() : m.sessao_excluir_curto(),
-        destructive: true,
+        run: () => onExcluir(s),
       }]),
     ];
-  }, [s.cwd, s.serverInvite, s.hidden_from_list, hiddenByOption, waiting, orq, fora, foraNome, parAtivo, canMachineMove, pares, wtAcao, autoContinue, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown, visualShown, scheduledAction]);
+  }, [s, hiddenByOption, waiting, orq, fora, foraNome, canMachineMove, pares, wtAcao, autoContinue, autoContinueOn, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown, visualShown, scheduledAction, onWorktree, onWorkReview, onScheduled, onMachineMove, onAutoContinue]);
 
   /** Faz a ação de `id`; ação que deixou de valer com o menu aberto não faz nada. */
   const run = (id: string) => {
-    if (!actions.some((a) => a.id === id && !a.disabled)) return;
-    if (id === 'rename') onRenomear?.(s);
-    else if (id === 'move-up') onMove?.(s, -1);
-    else if (id === 'move-down') onMove?.(s, 1);
-    else if (id === 'hide') onHidden?.(s, true);
-    else if (id === 'show') onHidden?.(s, false);
-    else if (id === 'git') onGit?.(s);
-    else if (id === 'worktree' && wtAcao) onWorktree?.(s, wtAcao);
-    else if (id === 'machine-move') onMachineMove?.(s);
-    else if (id === 'delete' || id === 'stop-following') onExcluir?.(s);
-    else if (id === 'leave') onPair?.(s, { kind: 'leave' });
-    else if (id === 'pair-invite') onPair?.(s, { kind: 'invite' });
-    else if (id === 'pair-accept') onPair?.(s, { kind: 'accept' });
-    else if (id === 'visual') onWorkReview?.(s);
-    else if (id === 'scheduled') onScheduled?.(s);
-    else if (id === 'auto-continue') void onAutoContinue?.(s, !autoContinueOn);
-    else if (id.startsWith('undo:')) {
-      const pair = pares[Number(id.slice(5))];
-      if (pair) onPair?.(s, { kind: 'undo', pair });
-    }
+    const action = actions.find((a) => a.id === id);
+    if (action && !action.disabled) action.run();
   };
-  return { actions, run, autoContinueOn, waiting, reviewSummary };
+  return { actions, run, autoContinueOn, reviewSummary, pares, wtPath };
 }

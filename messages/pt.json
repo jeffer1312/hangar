@@ -18664,7 +18664,6 @@
   "activity_step_message": "Mensagem",
   "activity_read_only_done": "Subagente concluído · só leitura",
   "activity_read_only_failed": "Subagente encerrado com erro · só leitura",
-  "action_tray_close": "Fechar menu",
   "session_menu_position": "Posição na lista",
   "session_menu_position_of": "{n} de {total}",
   "session_menu_hide_waiting": "Enquanto espera você, a sessão não sai da lista.",

@@ -1,16 +1,17 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { PortsSheet } from './PortsSheet';
 import type { IconName } from '../ui/Icon';
+import { useAfterDismiss } from '../ui/useAfterDismiss';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { isEmptyBand, subagentsCountLabel } from '@hangar/core';
 import { chatStore } from '../stores/chat';
 import { useMods } from '../stores/mods';
 import { useSessions } from '../stores/sessions';
 import { useServers } from '../stores/servers';
-import { useOpenSubagents } from '../stores/openSubagents';
+import { useSessionSubagents } from '../stores/openSubagents';
 import { moveMachines } from '../features/machineMove/machines';
 import { ActionTray, TrayDivider, TrayNote, TrayOption, TrayRow, TraySwitch, TrayTiles, TrayTitle, type TrayTile } from '../features/tray/ActionTray';
 import { SessionTrayHeader } from '../features/tray/SessionTrayHeader';
@@ -52,26 +53,37 @@ type Item = {
   disabled?: boolean;
 };
 type Page = 'menu' | 'team' | 'session';
-const present = (...items: (Item | false | null | undefined)[]): Item[] => items.filter((it): it is Item => !!it);
 
-const WATCH_ROUTES = ['search', 'mods', 'activity', 'files', 'attachments'];
+const WATCH_ROUTES = ['search', 'activity', 'files', 'attachments'];
 
-export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarModo, orq, provider, semTerminal, temPergunta, watchOnly, onAddDescription }: Props) {
-  const router = useRouter();
-  const afterDismiss = useRef<(() => void) | null>(null);
-  const [page, setPage] = useState<Page>('menu');
+export function MoreSheet(props: Props) {
+  const { open, onClose, serverId, name } = props;
+  // O menu só existe da abertura até a folha sair: fechado, não acompanha a lista nem a resposta ao vivo.
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
   // `null` até o primeiro toque: a folha das portas só monta quando é aberta.
   const [portsOpen, setPortsOpen] = useState<boolean | null>(null);
+  return (
+    <>
+    {portsOpen !== null ? (
+      <PortsSheet open={portsOpen} onClose={() => setPortsOpen(false)} serverId={serverId} name={name} />
+    ) : null}
+    {mounted ? <MoreMenu {...props} onPorts={() => setPortsOpen(true)} onDismissed={() => { setMounted(false); onClose(); }} /> : null}
+    </>
+  );
+}
+
+function MoreMenu({ open, onClose, serverId, name, recarregar, trocarModo, orq, provider, semTerminal, temPergunta, watchOnly, onAddDescription, onPorts, onDismissed }: Props & { onPorts: () => void; onDismissed: () => void }) {
+  const router = useRouter();
+  // O iOS precisa concluir o fechamento antes de apresentar outra tela.
+  const { leave, flush } = useAfterDismiss(onClose);
+  const [page, setPage] = useState<Page>('menu');
   const canShare = useServers(s => s.servers.some(server => server.id === serverId && !server.invite && !server.removed));
   // Precisa de outra máquina do dono no app; mudança em curso não pede outra.
   const otherMachine = useServers(s => moveMachines(s.servers).length > 1);
-  const moving = useSessions(s => !!s.rows.find(r => r.serverId === serverId && r.name === name)?.handoff);
-  // Fechado, o menu não acompanha a linha, que muda a cada rodada da lista; saindo, mostra o que mostrava.
-  const liveSession = useSessions(s => open ? s.rows.find(r => r.serverId === serverId && r.name === name) : undefined);
-  const liveRunning = useOpenSubagents(s => open ? s.byKey[`${serverId}::${name}`]?.at(-1)?.open.count ?? 0 : 0);
-  const kept = useRef({ session: liveSession, running: liveRunning });
-  if (open) kept.current = { session: liveSession, running: liveRunning };
-  const { session, running } = kept.current;
+  const session = useSessions(s => s.rows.find(r => r.serverId === serverId && r.name === name));
+  const moving = !!session?.handoff;
+  const running = useSessionSubagents(session ?? { serverId, name }).subagents?.count ?? 0;
   const chat = chatStore(serverId, name);
   const surface = chat.use(s => s.pluginUi);
   const dead = chat.use(s => s.stateEvent?.state === 'dead');
@@ -79,14 +91,10 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
   const panes = surface?.panes.length ?? 0;
   const hasMods = !dead && !!surface && (!isEmptyBand(surface.above) || panes > 0);
 
-  const go = (it: Item) => {
-    // O iOS precisa concluir o fechamento antes de apresentar outra tela.
-    afterDismiss.current = () => {
-      if (it.onPress) it.onPress();
-      else router.push(`/s/${serverId}/${name}/${it.route}` as never);
-    };
-    onClose();
-  };
+  const go = (it: Item) => leave(it.onPress ?? (() => router.push(`/s/${serverId}/${name}/${it.route}` as never)));
+  // Conversa só para acompanhar: todo grupo passa por aqui.
+  const present = (...items: (Item | false | null | undefined)[]): Item[] =>
+    items.filter((it): it is Item => !!it && (!watchOnly || WATCH_ROUTES.includes(it.route)));
 
   const own = !orq && canShare;
   const tiles: TrayTile[] = present(
@@ -96,7 +104,7 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
     { icon: 'Folder', label: m.arq_aba(), hint: m.ctx_repositorio(), route: 'files' },
     canShare && { icon: 'GitBranch', label: m.sessao_git(), hint: m.chat_acao_git_detalhe(), route: 'git' },
     !orq && { icon: 'Paperclip', label: m.media_title(), short: m.native_media_tab(), hint: m.more_fotos_videos_arquivos(), route: 'attachments' },
-  ).filter((it) => !watchOnly || WATCH_ROUTES.includes(it.route)).map((it) => ({
+  ).map((it) => ({
     id: it.route, icon: it.icon, label: it.short ?? it.label, a11y: it.label, hint: it.hint,
     badge: it.route === 'activity' && running ? { n: running, label: subagentsCountLabel(running) } : undefined,
     onPress: () => go(it),
@@ -105,17 +113,17 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
     { icon: 'Search', label: m.switcher_buscar_conversas(), route: 'search', onPress: () => router.push('/search' as never) },
     !orq && !semTerminal && { icon: 'Terminal', label: m.term_titulo(), hint: m.ctx_terminal(), route: 'terminal' },
     // As portas só vêm na lista do dono.
-    own && { icon: 'Network', label: m.mobile_ports_menu(), hint: m.mobile_ports_menu_sub(), route: 'ports', onPress: () => setPortsOpen(true) },
+    own && { icon: 'Network', label: m.mobile_ports_menu(), hint: m.mobile_ports_menu_sub(), route: 'ports', onPress: onPorts },
     provider === 'codex' && { icon: 'Gauge', label: m.codex_limites_titulo(), hint: m.ctx_limites(), route: 'codex-limits' },
-  ).filter((it) => !watchOnly || WATCH_ROUTES.includes(it.route));
-  const team = watchOnly ? [] : present(
+  );
+  const team = present(
     canShare && { icon: 'Workflow', label: m.orqcfg_aba_papeis(), short: m.chat_menu_short_roles(), route: 'orchestration-team' },
     !orq && { icon: 'Users', label: m.par_titulo(), short: m.chat_menu_short_group(), hint: m.ctx_grupo(), route: 'pair' },
     own && { icon: 'Share2', label: m.compartilhar_menu(), short: m.chat_menu_short_link(), route: 'share' },
   );
   const modeBlocked = !!trocarModo?.bloqueado;
   // Os que pedem a sessão parada ficam juntos no fim, com o motivo dito uma vez.
-  const idleOnly = watchOnly ? [] : present(
+  const idleOnly = present(
     // A rota é só do dono: convidado não troca o modo (como no nativo).
     own && trocarModo && {
       icon: semTerminal ? 'Terminal' : 'Cloud',
@@ -129,7 +137,7 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
       route: 'recarregar', onPress: recarregar.onPress, disabled: recarregar.bloqueado,
     },
   );
-  const options = watchOnly ? [] : present(
+  const options = present(
     own && provider === 'claude' && { icon: 'ArrowLeftRight', label: m.bastao_menu(), hint: m.conta_mesma_conversa_sub(), short: m.chat_menu_short_account(), route: 'account' },
     own && otherMachine && !dead && !moving && { icon: 'Laptop', label: m.machine_move_title(), hint: m.machine_move_menu_sub(), short: m.chat_menu_short_machine(), route: 'machine-move' },
     { icon: 'Flag', label: m.bastao_dossie_titulo(), hint: m.bastao_dossie_sub(), short: m.chat_menu_short_summary(), route: 'bastao' },
@@ -145,7 +153,7 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
   const blocks: Record<Page, ReactNode[]> = {
     menu: [
       ...(orq || !temPergunta || watchOnly ? [] : [<TrayOption key="ask" highlight icon="CircleHelp" label={m.askq_sua_resposta()}
-        onPress={() => go({ icon: 'CircleHelp', label: '', route: 'ask', onPress: chat.reopenAsk })} />, <View key="ask-gap" style={styles.gap} />]),
+        onPress={() => leave(chat.reopenAsk)} />, <View key="ask-gap" style={styles.gap} />]),
       <TrayTiles key="tiles" tiles={tiles} />,
       ...rows.map(row),
       ...(hasMods ? [<TraySwitch key="mods" icon="PanelsTopLeft" label={m.chat_menu_mods()} value={visible} onChange={(next) => useMods.getState().setVisible(next)} />] : []),
@@ -160,20 +168,9 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
   const title = { menu: '', team: m.chat_menu_team(), session: m.chat_menu_session() }[page];
 
   return (
-    <>
-    {portsOpen !== null ? (
-      <PortsSheet open={portsOpen} onClose={() => setPortsOpen(false)} serverId={serverId} name={name} />
-    ) : null}
     <ActionTray open={open} page={page} sub={page !== 'menu'} onClose={onClose} onBack={() => setPage('menu')} blocks={blocks[page]}
       header={page !== 'menu' ? <TrayTitle>{title}</TrayTitle> : session ? <SessionTrayHeader session={session} /> : <TrayTitle>{name}</TrayTitle>}
-      onDismissed={() => {
-        const action = afterDismiss.current;
-        afterDismiss.current = null;
-        setPage('menu');
-        onClose();
-        action?.();
-      }} />
-    </>
+      onDismissed={() => { onDismissed(); flush(); }} />
   );
 }
 

@@ -501,13 +501,14 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     ap.setMachineOrder(next);
     haptic.selection();
   }, []);
-  // Na ordem manual, quem pode subir ou descer na seção; na automática as duas ações ligam a manual.
-  const moveEdges = useMemo(() => {
-    const edges = new Map<string, readonly [boolean, boolean]>();
+  // O lugar de cada sessão na seção, contando grupo como um. Na ordem manual, quem pode subir ou descer; na automática as duas ações ligam a manual.
+  const places = useMemo(() => {
+    const map = new Map<string, { index: number; total: number; up: boolean; down: boolean }>();
     for (const blocks of sectionBlocks(sections)) blocks.forEach((block, i) => {
-      for (const key of block) edges.set(key, ranks ? [i > 0, i < blocks.length - 1] : [true, true]);
+      const place = { index: i + 1, total: blocks.length, up: !ranks || i > 0, down: !ranks || i < blocks.length - 1 };
+      for (const key of block) map.set(key, place);
     });
-    return edges;
+    return map;
   }, [sections, ranks]);
   // Em ref: a função fica a mesma entre rodadas da lista e não redesenha as linhas.
   const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop });
@@ -531,7 +532,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   }, []);
   // O que a linha e o menu dela sabem fazer com a sessão, com as mesmas funções para o memo da linha segurar.
   const handlersOf = (item: AggSession): SessionMenuHandlers => {
-    const key = pickKey(item.serverId, item.name);
+    const place = places.get(pickKey(item.serverId, item.name));
     const own = proprios.has(item.serverId);
     const mine = own && !item.outside;
     return {
@@ -540,9 +541,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       onWorkReview: mine ? openReview : undefined,
       onExcluir: excluir,
       onRenomear: setRenomeando,
-      onMove: moveEdges.has(key) ? mover : undefined,
-      canMoveUp: moveEdges.get(key)?.[0],
-      canMoveDown: moveEdges.get(key)?.[1],
+      onMove: place ? mover : undefined,
+      canMoveUp: place?.up,
+      canMoveDown: place?.down,
       onWorktree: own ? abrirWorktree : undefined,
       onPair: own || item.outside ? fazerPar : undefined,
       onHidden: mine ? toggleHidden : undefined,
@@ -559,15 +560,6 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     for (const section of sections) { const hit = section.data.find(same); if (hit) return hit; }
     return menu.session.outside ? null : rows.find(same) ?? null;
   }, [menu, sections, rows]);
-  const menuPlace = useMemo(() => {
-    if (!menu) return null;
-    const key = pickKey(menu.session.serverId, menu.session.name);
-    for (const blocks of sectionBlocks(sections)) {
-      const at = blocks.findIndex((block) => block.includes(key));
-      if (at >= 0) return { index: at + 1, total: blocks.length };
-    }
-    return null;
-  }, [menu, sections]);
   const groupKeys = useMemo(() => (rowOptions.collapse_all && !conversas ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, conversas, sections, modo]);
   const allCollapsed = groupKeys.size > 0 && [...groupKeys].every((k) => recolhidos.has(k));
   // O balão da etiqueta aponta só o primeiro cabeçalho desenhado que abre a etiqueta (grupo `orq` ou só de leitura não abre).
@@ -917,7 +909,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         <View style={styles.corpo}>{corpo}</View>
         {home ? null : rodape}
       </View>
-      {menu ? <SessionMenu {...handlersOf(menuNow ?? menu.session)} session={menuNow ?? menu.session} open={menu.open && !!menuNow} place={menuPlace}
+      {menu ? <SessionMenu {...handlersOf(menuNow ?? menu.session)} session={menuNow ?? menu.session} open={menu.open && !!menuNow} place={places.get(pickKey(menu.session.serverId, menu.session.name))}
         kids={linkedChildren(rows, menu.session).length} onClose={closeMenu} onDismissed={() => setMenu(null)} /> : null}
       <RenameSheet nome={renomeando?.name ?? null} onConfirmar={renomear} onFechar={() => setRenomeando(null)} />
       <WorktreeSheet server={wt?.server ?? null} path={wt?.path ?? null} onClose={() => setWt(null)} />

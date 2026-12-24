@@ -1,9 +1,9 @@
 import { memo, useMemo } from 'react';
 import { Pressable, Text, View, type ViewStyle } from 'react-native';
-import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, isOrq, loopBadge, machineMoveLine, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
@@ -11,6 +11,7 @@ import { HeadlessSignal } from './HeadlessSignal';
 import { Icon, type IconName } from '../../ui/Icon';
 import { BotMark } from '../../ui/BotMark';
 import { StateDot } from '../../ui/StateDot';
+import { usePressScale } from '../../ui/pressScale';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { SessionPlate } from './SessionPlate';
 import { superficie } from '../../theme/superficie';
@@ -75,7 +76,8 @@ interface Props extends SessionMenuHandlers {
   flash?: RowFlash | null;
 }
 
-export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onMenu, onGit, onMachineMove, onWorkReview, onExcluir, onRenomear, onMove, canMoveUp, canMoveDown, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, onScheduled, scheduledAnchor = false, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash }: Props) {
+export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onMenu, onResume, onReopen, onDismiss, scheduledAnchor = false, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash, ...handlers }: Props) {
+  const { onPair, onWorkReview } = handlers;
   const { theme } = useUnistyles();
   const chosen = useRowView('list');
   const view = layout ?? chosen;
@@ -88,17 +90,15 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const trim = options.group_rows_trim && inGroup;
   const oneLine = options.row_compact && !selected;
   const showMachine = mostrarServidor && !(options.machine_remote_only && hereServerId !== undefined && s.serverId === hereServerId);
-  const { actions, run, autoContinueOn, reviewSummary } = useSessionActions(s, { onGit, onMachineMove, onWorkReview, onExcluir, onRenomear, onMove, canMoveUp, canMoveDown, onWorktree, onPair, onHidden, onAutoContinue, onScheduled });
+  const { actions, run, autoContinueOn, reviewSummary, pares, wtPath } = useSessionActions(s, handlers);
   const orq = isOrq(s);
   const fora = s.outside ?? null;
   const foraNome = fora ? pairShownName(fora) : '';
-  const pares = useMemo(() => (fora ? [] : pairExternals(s)), [s, fora]);
   useCoordinationSummary(s);
   const reviewBadge = fora ? null : rowReviewBadge(reviewSummary);
   const subagentsCount = fora ? 0 : subagents?.count ?? 0;
   const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const canReview = !!reviewBadge && !!onWorkReview;
-  const wtPath = s.worktree_path ?? (s.worktree ? s.cwd ?? null : null);
   const wtNome = worktreeLabel(s);
   const fallen = isFallenSession(s);
   const scheduled = fora ? null : s.scheduled ?? null;
@@ -349,18 +349,16 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     onMenu(s);
   } : undefined;
-  const reduced = useReducedMotion();
-  const sink = useSharedValue(1);
-  const sinking = useAnimatedStyle(() => ({ transform: [{ scale: sink.value }] }));
+  const press = usePressScale(0.97, 180, 180);
 
   return (
-    <Animated.View style={sinking}>
+    <Animated.View style={press.style}>
     <Pressable
       // A caída não tem conversa aberta para mostrar: só Reabrir e Dispensar.
       onPress={fallen ? undefined : () => onPress(s)}
       onLongPress={openMenu}
-      onPressIn={openMenu && !reduced ? () => { sink.value = withTiming(0.97, { duration: 180 }); } : undefined}
-      onPressOut={() => { sink.value = withTiming(1, { duration: 180 }); }}
+      onPressIn={openMenu ? press.onPressIn : undefined}
+      onPressOut={press.onPressOut}
       // kimi e antigravity sem id é estado NORMAL pré-1º prompt, e codex sem thread ainda está no startup:
       // a tela da conversa espera o vínculo sem herdar transcript de outra sessão
       disabled={selected || (!!onResume && untracked && s.provider !== 'kimi' && s.provider !== 'antigravity' && s.provider !== 'codex')}

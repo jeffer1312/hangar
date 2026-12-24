@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { shownState, type AggSession } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { IconName } from '../../ui/Icon';
+import { useAfterDismiss } from '../../ui/useAfterDismiss';
 import { ActionTray, TrayButtons, TrayDivider, TrayNote, TrayOption, TrayPanel, TrayRow, TrayStepper, TraySwitch, TrayText, TrayTiles, TrayTitle, type TrayTile } from '../tray/ActionTray';
 import { SessionTrayHeader } from '../tray/SessionTrayHeader';
 import { useSessionActions, type SessionMenuHandlers } from './sessionActions';
@@ -17,12 +18,11 @@ type Content = SessionMenuHandlers & {
   /** Filhas ligadas abertas: fechar pergunta se elas vão junto. */
   kids?: number;
   onClose: () => void;
-  /** Fecha a folha e só então age: o iOS não apresenta outra tela enquanto esta sai. */
   leave: (action: () => void) => void;
 };
 
 function useMenuPanel({ session: s, page, onPage, place, kids = 0, onClose, leave, ...handlers }: Content) {
-  const { actions, run, autoContinueOn, waiting } = useSessionActions(s, handlers);
+  const { actions, run, autoContinueOn } = useSessionActions(s, handlers);
   // O servidor só confirma na lista seguinte: até lá vale o que a pessoa escolheu.
   const [wanted, setWanted] = useState<boolean | null>(null);
   useEffect(() => { setWanted(null); }, [autoContinueOn]);
@@ -45,7 +45,7 @@ function useMenuPanel({ session: s, page, onPage, place, kids = 0, onClose, leav
   const groups: ReactNode[][] = [
     [
       ...(tiles.length ? [<TrayTiles key="tiles" tiles={tiles} />] : []),
-      ...(has('hide') && waiting ? [<TrayNote key="waiting">{m.session_menu_hide_waiting()}</TrayNote>] : []),
+      ...(byId.get('hide')?.disabled ? [<TrayNote key="waiting">{m.session_menu_hide_waiting()}</TrayNote>] : []),
       ...(has('move-up') && place ? [<TrayStepper key="place" icon="ArrowUpDown" label={m.session_menu_position()} index={place.index}
         value={(n) => m.session_menu_position_of({ n, total: place.total })}
         up={{ label: title('move-up'), disabled: !!byId.get('move-up')?.disabled, onPress: () => run('move-up') }}
@@ -98,16 +98,11 @@ function useMenuPanel({ session: s, page, onPage, place, kids = 0, onClose, leav
 }
 
 /** Menu da sessão na lista (toque longo). Quem monta guarda a sessão até `onDismissed`. */
-export function SessionMenu({ open, onClose, onDismissed, ...content }: Omit<Content, 'page' | 'onPage' | 'leave'> & { open: boolean; onDismissed: () => void }) {
+export function SessionMenu({ open, onDismissed, ...content }: Omit<Content, 'page' | 'onPage' | 'leave'> & { open: boolean; onDismissed: () => void }) {
   const [page, setPage] = useState<SessionMenuPage>('menu');
-  const next = useRef<(() => void) | null>(null);
-  const panel = useMenuPanel({ ...content, page, onPage: setPage, onClose, leave: (action) => { next.current = action; onClose(); } });
-  return <ActionTray {...panel} open={open} onDismissed={() => {
-    const action = next.current;
-    next.current = null;
-    onDismissed();
-    action?.();
-  }} />;
+  const { leave, flush } = useAfterDismiss(content.onClose);
+  const panel = useMenuPanel({ ...content, page, onPage: setPage, leave });
+  return <ActionTray {...panel} open={open} onDismissed={() => { onDismissed(); flush(); }} />;
 }
 
 /** O mesmo conteúdo sem a folha, para a animação da novidade. */
