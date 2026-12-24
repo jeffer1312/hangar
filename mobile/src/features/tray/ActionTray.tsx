@@ -158,14 +158,14 @@ export function TraySwitch({ icon, label, value, spin = false, onChange }: {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
   const turn = useSharedValue(0);
-  const icone = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }));
+  const iconStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }));
   const change = (next: boolean) => {
     if (spin && next && !reduced) turn.value = withSequence(withTiming(0, { duration: 0 }), withTiming(360, { duration: 520, easing: EASE }));
     onChange(next);
   };
   return (
     <View style={styles.row}>
-      <Animated.View style={icone}><RowIcon name={icon} color={spin && value ? theme.tokens.accent.base : theme.tokens.text.secondary} /></Animated.View>
+      <Animated.View style={iconStyle}><RowIcon name={icon} color={spin && value ? theme.tokens.accent.base : theme.tokens.text.secondary} /></Animated.View>
       <Text style={[styles.label, styles.rowText, { color: theme.tokens.text.primary }]}>{label}</Text>
       <Toggle value={value} onChange={change} label={label} />
     </View>

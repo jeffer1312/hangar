@@ -21,8 +21,8 @@ export interface SessionMenuHandlers {
   onMachineMove?: (s: AggSession) => void;
   // Abre a revisão do trabalho (folha no celular); sem ela o chip é só texto.
   onWorkReview?: (s: AggSession) => void;
-  // `confirmed`: a pessoa já confirmou no menu, com ou sem as filhas ligadas; ausente, a lista pergunta.
-  onExcluir?: (s: AggSession, confirmed?: 'only' | 'children') => void;
+  // `confirmed`: a pessoa já confirmou no menu, com estas filhas ligadas (vazio, só ela); ausente, a lista pergunta.
+  onExcluir?: (s: AggSession, confirmed?: AggSession[]) => void;
   onRenomear?: (s: AggSession) => void;
   // Mover para cima (-1) ou para baixo (1) na ordem manual; `canMove*` desabilita na ponta da seção.
   onMove?: (s: AggSession, step: -1 | 1) => void;

@@ -11,6 +11,7 @@ const calls = vi.hoisted(() => ({
   deleteSession: vi.fn(),
   deleteSessionForServer: vi.fn(),
   hideSession: vi.fn(),
+  autoContinue: vi.fn(),
   error: vi.fn(),
   ok: vi.fn(),
   push: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock('@hangar/core', async (original) => ({
   deleteSession: calls.deleteSession,
   deleteSessionForServer: calls.deleteSessionForServer,
   hideSession: calls.hideSession,
+  setSessionAutoContinue: calls.autoContinue,
   rotaDecidida: () => true,
   probeServerResponse: async (server: Server) => ({ ok: true, status: 200,
     json: async () => calls.sessions.map((s) => ({ ...s,
@@ -1176,6 +1178,18 @@ describe('SessionList · menu da sessão', () => {
     await act(async () => useSessions.setState({ rows: [row, { ...row, name: 'sub', subagent: true, linked_by: 'fixture' }] }));
     await pick(msg.native_keyboard_close_session());
     expect(sheet()!.textContent).toContain('session_close_with_children:1');
+  });
+
+  it('ligar e logo desligar o Continuar sozinho grava na ordem dos toques', async () => {
+    let finish!: () => void;
+    calls.autoContinue.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; })).mockResolvedValueOnce(undefined);
+    calls.sessions = [{ ...calls.sessions[0], provider: 'claude', auto_continue_off: true }];
+    await openMenu();
+    await pick(msg.auto_continue_toggle());
+    await pick(msg.auto_continue_toggle());
+    expect(calls.autoContinue.mock.calls.map((c) => c[1])).toEqual([true]);
+    await act(async () => finish());
+    expect(calls.autoContinue.mock.calls.map((c) => c[1])).toEqual([true, false]);
   });
 
   it('a sessão some da lista: o menu fecha sozinho', async () => {

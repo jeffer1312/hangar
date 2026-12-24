@@ -76,6 +76,33 @@ describe('SessionMenu', () => {
     expect(state()).toBe('false');
   });
 
+  it('ligar e logo desligar: o interruptor fica na última escolha enquanto a lista mostra a primeira', async () => {
+    const answers: ((ok: boolean) => void)[] = [];
+    const onAutoContinue = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
+    const state = () => byLabel(m.auto_continue_toggle())!.getAttribute('aria-checked');
+    await draw({ session: { ...session, auto_continue_off: true }, onAutoContinue });
+    await tap(m.auto_continue_toggle());
+    await tap(m.auto_continue_toggle());
+    await draw({ session: { ...session, auto_continue_off: false } });
+    expect(state()).toBe('false');
+    await act(async () => answers[0](false));
+    expect(state()).toBe('false');
+    await act(async () => answers[1](true));
+    await draw({ session: { ...session, auto_continue_off: true } });
+    // Confirmada, a mudança feita em outro aparelho volta a aparecer.
+    await draw({ session: { ...session, auto_continue_off: false } });
+    expect(state()).toBe('true');
+  });
+
+  it('ação que deixou de valer enquanto a folha saía não age', async () => {
+    const onHidden = vi.fn();
+    await draw({ onHidden });
+    await tap(m.session_hide_from_list());
+    await draw({ session: { ...session, state: 'awaiting_input' } });
+    await settle();
+    expect(onHidden).not.toHaveBeenCalled();
+  });
+
   it('Parear leva a uma tela de dentro com o par a desfazer, e o voltar não fecha a folha', async () => {
     const onPair = vi.fn();
     const pair = { alias: 'casa', owner: 'Ana', session: 'web', address: 'https://x.ts.net:8443', level: 'view' as const, pending: false };
@@ -103,20 +130,22 @@ describe('SessionMenu', () => {
     await tap(m.sessao_excluir_curto());
     expect(onExcluir).not.toHaveBeenCalled();
     await settle();
-    expect(onExcluir).toHaveBeenCalledExactlyOnceWith(session, 'only');
+    expect(onExcluir).toHaveBeenCalledExactlyOnceWith(session, []);
   });
 
+  const kids = ['web', 'docs'].map((name): AggSession => ({ ...session, name, linked_by: 'api' }));
   it.each([
-    ['only', () => m.session_close_only_this()],
-    ['children', () => m.session_close_with_children({ n: 2 })],
-  ] as const)('com filhas abertas, fechar pergunta por elas (%s)', async (scope, label) => {
+    ['só ela', () => m.session_close_only_this(), []],
+    ['com elas', () => m.session_close_with_children({ n: 2 }), kids],
+  ] as const)('com filhas abertas, fechar pergunta por elas (%s) e não leva a que nasce depois', async (_case, label, closed) => {
     const onExcluir = vi.fn();
-    await draw({ onExcluir, kids: 2 });
+    await draw({ onExcluir, kids });
     await tap(m.native_keyboard_close_session());
     expect(container.textContent).toContain(m.session_close_children_question({ name: 'api', n: 2 }));
     await tap(label());
+    await draw({ kids: [...kids, { ...session, name: 'nova', linked_by: 'api' }] });
     await settle();
-    expect(onExcluir).toHaveBeenCalledExactlyOnceWith(session, scope);
+    expect(onExcluir).toHaveBeenCalledExactlyOnceWith(session, closed);
   });
 
   it('sessão esperando você: ocultar fica desligado e o menu diz por quê', async () => {

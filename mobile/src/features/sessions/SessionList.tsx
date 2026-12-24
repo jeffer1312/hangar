@@ -4,6 +4,7 @@ import { useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useShallow } from 'zustand/react/shallow';
 import { MenuView } from '@react-native-menu/menu';
 import {
   deleteSession,
@@ -95,6 +96,8 @@ interface Props {
   onNewConversation?: () => void;
   variant?: 'drawer' | 'home';
 }
+
+const autoContinueWrites = new Map<string, Promise<unknown>>();
 
 export function SessionList({ onClose, onOpenServers, onNewConversation = onClose, variant = 'drawer' }: Props) {
   const home = variant === 'home';
@@ -245,7 +248,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   }, []);
 
   const excluir = useCallback(
-    (s: AggSession, confirmed?: 'only' | 'children') => {
+    (s: AggSession, confirmed?: AggSession[]) => {
       const server = useServers.getState().servers.find((server) => server.id === s.serverId);
       if (server?.invite) {
         useServers.getState().remove(server.id);
@@ -289,12 +292,12 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
             .finally(release);
         })) release();
       };
-      // Pai com filhas ligadas abertas: fechar só ele (elas param e ficam, sem pai) ou junto com elas.
-      const kids = linkedChildren(useSessions.getState().rows, s);
       if (confirmed) {
-        close(confirmed === 'children' ? kids : []);
+        close(confirmed);
         return;
       }
+      // Pai com filhas ligadas abertas: fechar só ele (elas param e ficam, sem pai) ou junto com elas.
+      const kids = linkedChildren(useSessions.getState().rows, s);
       const cancelAction = { text: m.comum_cancelar(), style: 'cancel' as const, onPress: cancel };
       if (kids.length) {
         Alert.alert(m.sessao_excluir(), m.session_close_children_question({ name: s.name, n: kids.length }), [
@@ -371,10 +374,15 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const toggleAutoContinue = useCallback((s: AggSession, enabled: boolean) => {
     const server = useServers.getState().servers.find((x) => x.id === s.serverId && !x.invite);
     if (!server) { toast.erro(m.servidor_nao_existe()); return Promise.resolve(false); }
-    return setSessionAutoContinue(s.name, enabled, server).then(() => true, (e: unknown) => {
+    // Uma gravação por vez em cada sessão, na ordem dos toques: fora de ordem, a escolha antiga gravaria por último.
+    const key = pickKey(s.serverId, s.name);
+    const write = (autoContinueWrites.get(key) ?? Promise.resolve()).then(() => setSessionAutoContinue(s.name, enabled, server)).then(() => true, (e: unknown) => {
       toast.erro(m.auto_continue_toggle_failed({ why: mensagemDe(e) }));
       return false;
     });
+    autoContinueWrites.set(key, write);
+    void write.then(() => { if (autoContinueWrites.get(key) === write) autoContinueWrites.delete(key); });
+    return write;
   }, []);
 
   // A rota própria só dispensa a vida indicada pela linha, não a sessão já reaberta com o mesmo nome.
@@ -553,7 +561,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   };
   const openMenu = useCallback((session: AggSession) => setMenu({ session, open: true }), []);
   // Pela lista inteira, como a exclusão conta: a mostrada não traz os subagentes.
-  const menuKids = useSessions((st) => (menu ? linkedChildren(st.rows, menu.session).length : 0));
+  const menuKids = useSessions(useShallow((st) => (menu ? linkedChildren(st.rows, menu.session) : [])));
   const closeMenu = useCallback(() => setMenu((x) => x && { ...x, open: false }), []);
   // A sessão do menu como está agora: a da seção traz o dono da de fora, que a lista crua não tem. Sumiu, o menu fecha.
   const menuNow = useMemo(() => {
