@@ -64,7 +64,7 @@ export function RunningCards({ items }: { items: readonly RunningItem[] }) {
         const same = group.items.every(({ item }) => item.model === model);
         const parallel = m.activity_parallel({ n: group.items.length });
         return (
-          <Card key={group.items[0]!.item.key}>
+          <Card key={group.prefix}>
             <View style={[styles.batch, { borderBottomColor: theme.tokens.border.subtle, backgroundColor: theme.tokens.fillSubtle }]}>
               <Text style={[styles.batchTitle, { color: theme.tokens.text.secondary }]}>{group.title}</Text>
               <Text style={[styles.mono, { color: theme.tokens.text.muted }]}>{same && model ? `${parallel} · ${model}` : parallel}</Text>
@@ -137,15 +137,17 @@ export function EndedRow({ item, divided }: { item: EndedItem; divided: boolean 
   const took = (item.at - Date.parse(run.startedAt)) / 1000;
   const known = knownCalls(run);
   const calls = known === null ? '' : callsLabel(known);
+  // Interrompido (o servidor manda `failed: false`) não respondeu: a última fala era anúncio do que viria.
+  const interrupted = run.state === 'failed' && run.failed === false;
   // Dado cru (JSON, código) não vira prévia.
-  const reply = ended && endingText(run.lastText) ? plainMarkdown(run.lastText.slice(0, 600)) : '';
+  const reply = ended && !interrupted && endingText(run.lastText) ? plainMarkdown(run.lastText.slice(0, 600)) : '';
   const word = failed ? m.formato_tool_falhou() : ended ? m.native_agent_done() : '';
   const when = !clock ? '' : failed ? m.atividade_parou({ h: clock }) : m.atividade_terminou({ h: clock });
   const right = failed ? [word, clock].filter(Boolean).join(' · ') : ended && took >= 0 ? formatDuration(took) : '';
   return (
     <Animated.View style={arrival.row}>
       <RowFrame divided={divided} trailing={item.trailing} busy={item.stopping} onPress={item.onOpen}
-        label={[title, word, ended ? when : item.note, calls, role, model].filter(Boolean).join(', ')}
+        label={[title, word, ended ? when : '', item.note, item.problem, calls, role, model].filter(Boolean).join(', ')}
         behind={<>
           {item.arrived ? <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: bg }, arrival.tint]} /> : null}
           {failed ? <View style={[styles.strip, { backgroundColor: fg }]} /> : null}

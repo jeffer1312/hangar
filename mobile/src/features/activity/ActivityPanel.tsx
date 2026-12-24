@@ -45,8 +45,8 @@ const EMPTY_COMMANDS: CodexCommand[] = [];
 // O 202 do servidor não prova a parada: só a tarefa sumir da lista. Sem isso neste prazo, a linha volta.
 const STOP_CONFIRM_MS = 15_000;
 
-/** A lista coberta fica como estava: evento novo só a redesenha quando ela volta. */
-const Held = memo(function Held({ children }: { frozen: boolean; children: ReactNode }) { return children; }, (_shown, next) => next.frozen);
+/** A lista carregada fica como estava enquanto coberta: evento novo só a redesenha quando ela volta. */
+const Held = memo(function Held({ children }: { frozen: boolean; children: ReactNode }) { return children; }, (shown, next) => shown.frozen && next.frozen);
 
 interface Props {
   serverId: string;
@@ -472,33 +472,28 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     setLevel('subagent');
   }
 
-  const back = useCallback(() => {
-    if (level === 'subagent') {
-      requested.current = undefined;
-      setSubAgentId(null);
-      setSubTitle('');
-      setLevel('list');
-      if (!nativeSubagents) void refreshSubs();
-      return;
-    }
-    if (level === 'agent') {
-      setLevel('workflow');
-      setAgentDetail(null);
-      return;
-    }
-    if (level === 'workflow') {
-      setLevel('list');
-      setDetail(null);
-      setRunId(null);
-    }
+  // Sempre a lista, de qualquer nível: chega com o detalhe já fora da tela, e um toque na saída pode ter mudado o nível.
+  const toList = useCallback(() => {
+    requested.current = undefined;
+    setLevel('list');
+    setSubAgentId(null);
+    setSubTitle('');
+    setAgentDetail(null);
+    setDetail(null);
+    setRunId(null);
+    if (level === 'subagent' && !nativeSubagents) void refreshSubs();
   }, [level, refreshSubs, nativeSubagents]);
 
   // Dentro da folha o detalhe desliza; na coluna do tablet, sobre vidro, ele só troca de lugar com a lista.
   const covered = level !== 'list';
-  const slide = useDetailSlide({ open: covered, sliding: !!onClose, onClosed: back });
+  const slide = useDetailSlide({ open: covered, sliding: !!onClose, onClosed: toList });
   const { hide } = slide;
   // O agente de um workflow volta para o workflow, sem sair do detalhe.
-  const goBack = useCallback(() => { if (level === 'agent') back(); else hide(); }, [back, hide, level]);
+  const goBack = useCallback(() => {
+    if (level !== 'agent') return hide();
+    setLevel('workflow');
+    setAgentDetail(null);
+  }, [hide, level]);
 
   useEffect(() => {
     onBackRequest?.(() => {
@@ -514,11 +509,11 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
   const headerSubtitle = level === 'subagent' ? [roleOf(openedSub?.agentType), shownModel(openedSub?.model)].filter(Boolean).join(' · ') || m.atividade_subagente() : '';
   const wfBadge = level === 'workflow' && detail ? detail.status : null;
   const failedCount = recentSubs.filter((row) => row.status === 'failed').length;
-  // "Nenhum rodando" fala dos subagentes: com um comando ou workflow rodando, a frase enganaria.
-  const othersRunning = shellsVivos.length + processos.length + commands.length > 0 || workflows.some((w) => w.running);
+  // "Nenhum rodando" enganaria com um comando ou workflow vivo, ou com subagente de quem não há notícia.
+  const maybeRunning = uncertainSubs.length > 0 || shellsVivos.length + processos.length + commands.length > 0 || workflows.some((w) => w.running);
   const summary = [
     runningCount > 0 ? <Text key="running" style={[styles.summary, styles.summaryLive, { color: theme.tokens.text.primary }]}>{m.activity_running_count({ n: runningCount })}</Text>
-      : finishedSubs.length > 0 && !othersRunning ? <Text key="running" style={[styles.summary, { color: theme.tokens.text.muted }]}>{m.activity_running_none()}</Text> : null,
+      : finishedSubs.length > 0 && !maybeRunning ? <Text key="running" style={[styles.summary, { color: theme.tokens.text.muted }]}>{m.activity_running_none()}</Text> : null,
     finishedSubs.length > 0 ? <Text key="finished" style={[styles.summary, { color: theme.tokens.text.muted }]}>
       {finishedSubs.length === 1 ? m.activity_finished_count_1() : m.activity_finished_count({ n: finishedSubs.length })}</Text> : null,
     failedCount > 0 ? <Text key="failed" style={[styles.summary, { color: theme.tokens.status.error }]}>{failedLabel(failedCount)}</Text> : null,
@@ -548,7 +543,7 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
       <Animated.View style={[styles.screen, slide.list, covered && !slide.sliding && styles.gone]} aria-hidden={covered} pointerEvents={covered ? 'none' : 'auto'}>
         <WorkingMarkPaused.Provider value={paused || covered}>
         <ScrollWatch.Provider value={scrollWatch.value}>
-        <Held frozen={covered}>
+        <Held frozen={covered && currentList && !list.workflowLoading && !list.subLoading}>
           {listHeader}
           <ScrollView style={styles.scroll} contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + theme.base.space[4] }]} contentInsetAdjustmentBehavior="never" showsVerticalScrollIndicator={false}
             onScroll={scrollWatch.onScroll} scrollEventThrottle={100}>

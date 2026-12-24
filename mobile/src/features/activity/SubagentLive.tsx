@@ -77,6 +77,8 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const [limit, setLimit] = useState(200);
+  // Pelo que a leitura trouxe: a lista guarda também o que já saiu da janela do servidor.
+  const [older, setOlder] = useState(false);
   const [sent, setSent] = useState<ReadonlySet<string>>(NOTHING);
   const [filter, setFilter] = useState<string | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<string>>(NOTHING);
@@ -104,6 +106,7 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
           return;
         }
         setDetail(previous => ({ ...d, events: d.events && keepEvents(previous?.events, d.events) }));
+        setOlder((d.events?.length ?? 0) >= limit);
         setError('');
         failCount = 0;
         setLoading(false);
@@ -178,9 +181,8 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
   const blocked = detail.messageBlocked ? subagentProblemText(detail.messageBlocked) : '';
   const blockedLabel = blocked && blocked !== detail.messageBlocked ? blocked
     : ended === 'finished' ? m.activity_read_only_done() : ended ? m.activity_read_only_failed() : m.native_subagent_message_unavailable();
-  const answer = reply || (ended ? detail.lastText.trim() : '');
+  const answer = reply || (ended && !steps.length ? detail.lastText.trim() : '');
   const allOpen = openable.length > 0 && openable.every(step => opened.has(step.id));
-  const older = (events?.length ?? 0) >= limit;
   // Sem etapa nenhuma, diz por quê; parado com a resposta à vista, não falta nada.
   const empty = shown.length ? '' : filter ? m.activity_filter_empty({ tool: nomeFerramenta(filter) })
     : detail.ilegivel ? m.atividade_sub_ilegivel()

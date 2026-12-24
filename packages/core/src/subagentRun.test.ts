@@ -76,6 +76,19 @@ describe('subagentSteps', () => {
     expect(shape(ended)).toEqual({ steps: [...before, ['open', 'tool', phase]], reply: 'Tudo certo' });
   });
 
+  it('interrompido no meio de uma chamada, o que ele disse antes dela não vira resposta', () => {
+    const { steps, reply } = subagentSteps(events.slice(0, -1), { prompt: 'Conferir a lista', ended: 'failed' });
+    expect(reply).toBe('');
+    expect(steps.map((step) => step.id)).toContain('note');
+  });
+
+  it('nota da CLI depois da resposta não toma o lugar dela', () => {
+    const note: ChatEvent = { id: 'retry', kind: 'assistant_msg', text: '⚙️ A API voltou', notice_meta: { key: 'retry-ok:1' } };
+    const { steps, reply } = subagentSteps([...events, note], { prompt: 'Conferir a lista', ended: 'finished' });
+    expect(reply).toBe('Tudo certo');
+    expect(steps.at(-1)).toMatchObject({ id: 'retry', kind: 'notice' });
+  });
+
   it('o pedido que trouxe imagem continua nas etapas, que é onde ela se abre', () => {
     const { steps } = subagentSteps([{ ...events[0]!, image_count: 1 }], { prompt: 'Conferir a lista', ended: null });
     expect(steps.map((step) => step.id)).toEqual(['request']);

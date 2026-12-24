@@ -185,6 +185,15 @@ it('janela que anda durante o toque preserva a etapa aberta e o começo já lido
   expect(container.textContent).toContain('pensamento novo');
 });
 
+it('fala com código abre inteira, mesmo quando a linha só tem a frase', async () => {
+  const { container, render } = mount();
+  await render();
+  await reply(0, { ...detail('one', ''), events: [{ id: 'speech', kind: 'assistant_msg', text: 'Veja:\n```ts\nfoo()\n```' }] });
+  expect(container.textContent).not.toContain('foo()');
+  await press(container, 'Veja:');
+  expect(container.querySelector('article')?.textContent).toContain('foo()');
+});
+
 it('expande e recolhe todas as etapas de uma vez', async () => {
   const { container, render } = mount();
   await render();
@@ -368,7 +377,7 @@ it.each([
   await render({ paiRodando: parent });
   await reply(0, { ...detail('one', 'conversa final'), ...patch });
   expect(container.textContent).toContain(label());
-  expect(container.textContent).not.toContain(m.atividade_rodando());
+  expect(container.textContent).not.toContain(m.activity_updated_ago({ t: '' }).trim());
   await poll();
   expect(requests).toHaveLength(1);
 });

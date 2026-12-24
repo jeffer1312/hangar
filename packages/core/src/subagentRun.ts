@@ -53,7 +53,8 @@ export function subagentRunTitles(runs: readonly Titled[]): Map<string, string> 
   return titles;
 }
 
-export interface TitleGroup<T> { title: string; items: { item: T; label: string }[] }
+/** `prefix` é único entre os lotes; `title`, já limpo, pode se repetir. */
+export interface TitleGroup<T> { prefix: string; title: string; items: { item: T; label: string }[] }
 
 /** Irmãos pedidos juntos repetem o começo do título ("Revisão: reuso", "Revisão: testes"): o começo vira o nome do lote
  *  e cada um fica com o que o distingue. Quem não divide o começo com ninguém sai em `rest`. */
@@ -69,7 +70,7 @@ export function groupByTitle<T>(items: readonly T[], titleOf: (item: T) => strin
     if (!prefix) return;
     // "…, angle: " só rotula o que vem depois: fora do nome do lote.
     const title = prefix.replace(/,\s+\S+:\s+$/, '').replace(/[\s:,—–·-]+$/, '');
-    const group = byPrefix.get(prefix) ?? { title, items: [] };
+    const group = byPrefix.get(prefix) ?? { prefix, title, items: [] };
     group.items.push({ item: items[i]!, label: titles[i]!.slice(prefix.length) });
     byPrefix.set(prefix, group);
   });
@@ -95,7 +96,11 @@ export function subagentSteps(events: readonly ChatEvent[], { prompt, ended }: {
   const results = new Map<string, ChatEvent>();
   for (const event of events) if (event.kind === 'tool_result' && event.tool_use_id) results.set(event.tool_use_id, event);
   const said = (event: ChatEvent) => event.text?.trim() ?? '';
-  const reply = ended ? [...events].reverse().find((event) => event.kind === 'assistant_msg' && !!said(event)) : undefined;
+  // Nota que a CLI grava no meio da conversa ("a API voltou"): vem como fala, mas não é dele.
+  const isNote = (event: ChatEvent) => event.notice_meta != null && event.notice_meta.level !== 'error';
+  // Na falha, fala seguida de chamada era anúncio do que viria: quem parou ali não chegou a responder.
+  const last = [...events].reverse().find((event) => (ended === 'failed' && event.kind === 'tool_use') || (event.kind === 'assistant_msg' && !!said(event) && !isNote(event)));
+  const reply = ended && last?.kind === 'assistant_msg' ? last : undefined;
   const request = events.find((event) => event.kind === 'user_msg');
   const asked = prompt?.trim();
   const steps: SubagentStep[] = [];
@@ -103,6 +108,7 @@ export function subagentSteps(events: readonly ChatEvent[], { prompt, ended }: {
     const step = (kind: SubagentStep['kind'], result: ChatEvent | null = null, phase: ToolPhase = 'done') =>
       steps.push({ id: event.id, kind, event, result, phase });
     if (event === reply) continue;
+    if (isNote(event)) { step('notice'); continue; }
     if (event.kind === 'tool_use') {
       const result = (event.tool_use_id && results.get(event.tool_use_id)) || null;
       // Parado com a chamada aberta: ela não roda mais, e na falha foi nela que ele parou.

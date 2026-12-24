@@ -219,6 +219,11 @@ describe('ActivitySheet real', () => {
     const { el } = await mount();
     expectHeader(el, 'Conferir atividade');
     expect(api.getSubagent).toHaveBeenLastCalledWith('sess', 'sub-1', expect.any(Number), stores.servers[0]);
+    // Atrás dela a lista já carregou: o arrasto de volta não mostra o carregando.
+    const list = el.querySelector('[data-scroll]')!;
+    expect(covered(list)).toBe(true);
+    expect(list.textContent).toContain(workflow.name);
+    expect(list.textContent).not.toContain(m.comum_carregando());
     expect(await hardwareBackPress()).toBe(true);
     expectHeader(el, m.ctx_atividade());
   });
@@ -251,7 +256,7 @@ describe('ActivitySheet real', () => {
     const completed = button(el, 'Conferir atividade');
     expect(read(completed)).toContain(m.atividade_terminou({ h: '11:00' }));
     expect([...el.querySelectorAll('button')].filter(node => node.textContent?.includes('Conferir atividade'))).toHaveLength(1);
-    expect(read(button(el, 'Ainda trabalhando'))).not.toContain(m.atividade_sub_concluido());
+    expect(read(button(el, 'Ainda trabalhando'))).not.toContain(m.native_agent_done());
   });
 
   it('separa Mais antigos pela meia-noite local e permite expandir e recolher', async () => {
@@ -288,7 +293,7 @@ describe('ActivitySheet real', () => {
     ]);
     const { el } = await mount();
     expect(read(button(el, 'Sem atualização'))).toContain(m.atividade_sem_noticia({ t: '10 min' }));
-    expect(read(button(el, 'Sem atualização'))).not.toContain(m.atividade_sub_concluido());
+    expect(read(button(el, 'Sem atualização'))).not.toContain(m.native_agent_done());
     expect(read(el)).toContain(m.atividade_grupo_rodando({ n: source === 'rodando explícito' ? 2 : 1 }));
     expect(read(el)).not.toContain(m.atividade_grupo_terminados({ n: 1 }));
     const unreadable = button(el, 'Conferir atividade');
@@ -298,7 +303,7 @@ describe('ActivitySheet real', () => {
     const problem = button(el, 'Erro de leitura');
     expect(read(problem)).toContain('Acesso recusado');
     expect(read(problem)).not.toContain(m.atividade_chamadas({ n: 0 }));
-    expect(read(button(el, 'Estado explícito vence'))).not.toContain(m.atividade_sub_concluido());
+    expect(read(button(el, 'Estado explícito vence'))).not.toContain(m.native_agent_done());
     expect([...el.querySelectorAll('button')].filter(node => node.textContent?.includes('Conferir atividade'))).toHaveLength(1);
   });
 
@@ -374,7 +379,7 @@ describe('ActivitySheet real', () => {
     expect(uncertain.contains(button(el, 'Sem atualização'))).toBe(true);
     expect(uncertain.contains(button(el, 'Estado indisponível'))).toBe(true);
     expect(read(el)).not.toContain(m.atividade_grupo_terminados({ n: 2 }));
-    expect(read(el)).not.toContain(m.atividade_sub_concluido());
+    expect(read(el)).not.toContain(m.native_agent_done());
   });
 
   it('usa ícone e alvo de toque de 44 nas linhas de subagentes', async () => {
@@ -861,6 +866,31 @@ describe('ActivitySheet real', () => {
     expect(bar).toContain(m.activity_running_count({ n: 1 }));
     expect(bar).toContain(m.activity_finished_count({ n: 2 }));
     expect(bar).toContain(m.native_tools_failed_1());
+  });
+
+  it('com subagente sem notícia, o cabeçalho não afirma que ninguém roda', async () => {
+    stores.chat.events = [];
+    api.getWorkflows.mockResolvedValue([]);
+    const done: SubagentRun = { ...sub, agentId: 'done', prompt: 'Concluiu hoje', state: 'finished', endedAt: new Date(2026, 9, 17, 11, 0, 0).toISOString() };
+    api.getSubagents.mockResolvedValue([done]);
+    const { el, unmount } = await mount();
+    expect(expectHeader(el, m.ctx_atividade()).textContent).toContain(m.activity_running_none());
+    await unmount();
+    api.getSubagents.mockResolvedValue([done, { ...sub, agentId: 'silent', prompt: 'Sem atualização' }]);
+    const other = await mount();
+    expect(expectHeader(other.el, m.ctx_atividade()).textContent).not.toContain(m.activity_running_none());
+  });
+
+  it('a prévia de quem falhou é o erro; a de quem foi interrompido, nenhuma', async () => {
+    stores.chat.events = [];
+    const failed: SubagentRun = { ...sub, state: 'failed', endedAt: new Date(2026, 9, 17, 11, 0, 0).toISOString() };
+    api.getSubagents.mockResolvedValue([
+      { ...failed, prompt: 'Falhou hoje', failed: true, lastText: 'Limite de uso atingido' },
+      { ...failed, agentId: 'stopped', prompt: 'Interrompido hoje', failed: false, lastText: 'Vou rodar os testes' },
+    ]);
+    const { el } = await mount();
+    expect(button(el, 'Falhou hoje').textContent).toContain('Limite de uso atingido');
+    expect(button(el, 'Interrompido hoje').textContent).not.toContain('Vou rodar os testes');
   });
 
   it('subagentes pedidos juntos ficam num lote, cada um com o que o distingue, e abrem com o nome inteiro', async () => {

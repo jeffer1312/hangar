@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  currentTool, currentToolParts, extractEdits, extractFilePath, familiaTool, firstSentence, formatDuration, nomeFerramenta, parseImageMessage, plainMarkdown,
+  currentTool, currentToolParts, extractEdits, extractFilePath, familiaTool, firstSentence, formatDuration, nomeFerramenta, parseImageMessage,
   resumoPensamento, summarizeText, summarizeToolInput, summarizeToolResult, toolCommand, toolSheetKind, toolVerbo, toolResultText, withoutExitLine,
   type ChatEvent, type SubagentStep, type ToolSheetKind,
 } from '@hangar/core';
@@ -19,7 +19,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { useNow } from '../../ui/useNow';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { withAlpha } from '../config/colors';
-import { noticePhrase } from '../notices/notices';
+import { isNoticeLine, noticePhrase, noticeTitle } from '../notices/notices';
 import { Elapsed } from './ActivityParts';
 import { endClock } from './SubagentRows';
 
@@ -42,10 +42,11 @@ function toolTarget(event: ChatEvent): string {
 
 function stepLine({ kind, event, phase }: Pick<SubagentStep, 'kind' | 'event' | 'phase'>, mine: boolean): StepLine {
   const text = event.text?.trim() ?? '';
-  const said = (line: string): StepLine => ({ before: line, target: '', after: '', tool: '', more: plainMarkdown(text) !== line });
+  // Só código não tem frase: mostra o começo dele.
+  const said = (line: string): StepLine => ({ before: line || summarizeText(text, LINE_MAX), target: '', after: '', tool: '', more: text !== line });
   if (kind === 'thought') return said(summarizeText(resumoPensamento(text), LINE_MAX));
   if (kind === 'speech') return said(firstSentence(text, LINE_MAX));
-  if (kind === 'notice') return { before: noticePhrase(event), target: '', after: '', tool: '', more: false };
+  if (kind === 'notice') return { before: isNoticeLine(event) ? noticeTitle(event) : noticePhrase(event), target: '', after: '', tool: '', more: false };
   if (kind === 'message') {
     const attached = !!event.image_count || !!parseImageMessage(text);
     return { before: mine ? m.native_you() : m.activity_step_message(), target: '', after: summarizeText(text, LINE_MAX), tool: '', more: attached || text.length > LINE_MAX };
@@ -96,7 +97,7 @@ export const StepRow = memo(function StepRow({ id, kind, event, result, phase, o
           {pending ? <View style={[styles.liveDot, { backgroundColor: accent }]} /> : <Icon name={failed ? 'X' : ICONS[kind]} size={11} color={icon.color} />}
         </View>
         <View style={styles.main}>
-          <Text style={[styles.line, { color: kind === 'tool' || kind === 'thought' ? theme.tokens.text.secondary : theme.tokens.text.primary }, kind === 'thought' && styles.thought]} numberOfLines={3}>
+          <Text style={[styles.line, { color: kind === 'tool' || kind === 'thought' ? theme.tokens.text.secondary : theme.tokens.text.primary }, kind === 'thought' && styles.thought]} numberOfLines={line.more ? 3 : undefined}>
             {kind === 'message' ? <Text style={[styles.verb, { color: theme.tokens.pill.working.fg }]}>{`${line.before} `}</Text> : line.before}
             {line.target ? <Text style={[styles.target, { color: theme.tokens.text.primary }]}>{line.target}</Text> : null}
             {line.after}
