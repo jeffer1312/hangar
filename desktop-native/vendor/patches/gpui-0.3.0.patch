@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-0.3.0/MODIFICADO.md gpui-0.3.0/MODIFICADO.md
 --- gpui-0.3.0/MODIFICADO.md
 +++ gpui-0.3.0/MODIFICADO.md
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,95 @@
 +# Cópia modificada do gpui 0.3.0
 +
 +Origem: crate `gpui` 0.3.0 do crates.io (o oficial de zed-industries/gpui, que substituiu o `gpui-pre` 0.3.12), checksum `92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -63,6 +63,11 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +(`ui_text_offset`), que um tema pode ligar.
 +
 +- `src/window.rs`: `without_text_offset` tira o deslocamento de um tamanho lido de `text_style()` antes de ele voltar a um estilo, para quem mede e depois repassa o tamanho (o fluxo de texto do `gpui-base`).
++
++View em cache com faixa velha: painel em cache reusado inteiro leva adiante o estado das views de dentro sem mover as
++faixas delas, e a que está num `deferred` é preparada fora do `refreshing` do painel; ela reusava faixas de um quadro que já
++não existia e estourava em `reuse_layouts`. `ViewElementState::painted_in` (`src/view.rs`) guarda o `Window::draw_count`
++(`src/window.rs`) em que a view pintou, e ela só é reusada se foi no quadro anterior. Teste: `app/panes.rs`.
 +
 +Lugar da leitura proibida: `EntityMap::read`, `Entity::read`, `Entity::read_with`, `WeakEntity::read_with` e
 +`AppContext::read_entity` (`src/app/entity_map.rs`, `src/gpui.rs`) levam `#[track_caller]`. O pânico "cannot read X
@@ -1860,7 +1865,14 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-0.3.0/src/view.rs gpui-0.3.0/src/view.rs
 --- gpui-0.3.0/src/view.rs
 +++ gpui-0.3.0/src/view.rs
-@@ -319,6 +319,7 @@
+@@ -315,10 +315,14 @@
+ struct ViewElementState {
+     prepaint_range: Range<PrepaintStateIndex>,
+     paint_range: Range<PaintIndex>,
++    /// The `Window::draw_count` of the draw that painted this state, `None` until it paints. The ranges only
++    /// index that draw's frame: a cached ancestor reused whole carries this state forward without moving them.
++    painted_in: Option<u64>,
+     cache_key: ViewElementCacheKey,
      /// The entities the view accessed while it was last drawn, in any phase,
      /// restored when its prepaint is reused so the window stays subscribed.
      accessed_entities: FxHashSet<EntityId>,
@@ -1868,7 +1880,14 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  }
  
  struct ViewElementCacheKey {
-@@ -548,7 +549,11 @@
+@@ -542,25 +546,36 @@
+                 // Opacity is compared by bits so that a NaN opacity still matches itself
+                 // and the view keeps using its cache.
+                 if let Some(mut element_state) = element_state
++                    && element_state.painted_in.is_some_and(|draw| draw + 1 == window.draw_count)
+                     && element_state.cache_key.bounds == bounds
+                     && element_state.cache_key.content_mask == content_mask
+                     && element_state.cache_key.text_style == text_style
                      && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                      && !window.dirty_views.contains(&entity_id)
                      && !window.refreshing
@@ -1880,7 +1899,13 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      let prepaint_start = window.prepaint_index();
                      window.reuse_prepaint(element_state.prepaint_range.clone());
                      cx.entities
-@@ -561,6 +566,11 @@
+                         .extend_accessed(element_state.accessed_entities.iter().copied());
+                     let prepaint_end = window.prepaint_index();
+                     element_state.prepaint_range = prepaint_start..prepaint_end;
++                    element_state.painted_in = None;
+ 
+                     return (None, element_state);
+                 }
  
                  let refreshing = mem::replace(&mut window.refreshing, true);
                  let prepaint_start = window.prepaint_index();
@@ -1892,7 +1917,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
                      let mut element = render(window, cx);
                      element.layout_as_root(Size::<AvailableSpace>::from(bounds.size), window, cx);
-@@ -570,11 +580,13 @@
+@@ -570,13 +585,16 @@
  
                  let prepaint_end = window.prepaint_index();
                  window.refreshing = refreshing;
@@ -1905,7 +1930,18 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                        a11y,
                          prepaint_range: prepaint_start..prepaint_end,
                          paint_range: PaintIndex::default()..PaintIndex::default(),
++                        painted_in: None,
                          cache_key: ViewElementCacheKey {
+                             bounds,
+                             content_mask,
+@@ -644,6 +662,7 @@
+ 
+                     let paint_end = window.paint_index();
+                     element_state.paint_range = paint_start..paint_end;
++                    element_state.painted_in = Some(window.draw_count);
+ 
+                     ((), element_state)
+                 },
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-0.3.0/src/window/a11y/debug.rs gpui-0.3.0/src/window/a11y/debug.rs
 --- gpui-0.3.0/src/window/a11y/debug.rs
 +++ gpui-0.3.0/src/window/a11y/debug.rs
@@ -2785,7 +2821,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      next_hitbox_id: HitboxId,
      native_views: Vec<std::rc::Weak<NativeViewState>>,
      next_native_view_id: u64,
-@@ -1585,11 +1624,17 @@
+@@ -1585,11 +1624,19 @@
      #[cfg(feature = "profiler")]
      pub(crate) window_profiler: profiler::WindowProfiler,
      last_input_modality: InputModality,
@@ -2795,6 +2831,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      long_press_timer: Option<Task<()>>,
      long_press_capture: Option<EntityId>,
      pub(crate) refreshing: bool,
++    /// How many times this window has drawn, including the draw in progress.
++    pub(crate) draw_count: u64,
 +    /// Whether this window has presented a frame yet: on Wayland a window isn't mapped until a buffer is attached,
 +    /// so presentation is never skipped before the first one.
 +    presented: bool,
@@ -2803,7 +2841,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
      pub(crate) focus: Option<FocusId>,
      focus_enabled: bool,
-@@ -2352,10 +2397,11 @@
+@@ -2352,10 +2399,11 @@
                  }
  
                  let should_draw = invalidator.is_dirty() || force_render;
@@ -2816,7 +2854,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  if should_draw {
                      measure("frame duration", || {
                          handle
-@@ -2371,7 +2417,11 @@
+@@ -2371,7 +2419,11 @@
                                  }
                                  let arena_clear_needed = window.draw(cx);
                                  window.advance_scene_animations(cx);
@@ -2829,7 +2867,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                  arena_clear_needed.clear(cx);
                              })
                              .with_context(|| {
-@@ -2754,6 +2804,7 @@
+@@ -2754,6 +2806,7 @@
              focused_text_input: None,
              rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
              next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -2837,7 +2875,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              next_frame_callbacks,
              next_hitbox_id: HitboxId(0),
              native_views: Vec::new(),
-@@ -2784,6 +2835,7 @@
+@@ -2784,6 +2837,7 @@
              #[cfg(feature = "profiler")]
              window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
              last_input_modality: InputModality::Mouse,
@@ -2845,16 +2883,17 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              touch_gestures: TouchGestureRecognizer::new(
                  cx.platform
                      .gestures()
-@@ -2793,6 +2845,8 @@
+@@ -2793,6 +2847,9 @@
              long_press_timer: None,
              long_press_capture: None,
              refreshing: false,
++            draw_count: 0,
 +            presented: false,
 +            pending_damage: crate::SceneDamage::Full,
              activation_observers: SingleSubscriberSet::new(),
              focus: None,
              focus_enabled: true,
-@@ -3127,6 +3181,15 @@
+@@ -3127,6 +3184,15 @@
          for refinement in &self.text_style_stack {
              style.refine(refinement);
          }
@@ -2870,7 +2909,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          style
      }
  
-@@ -3365,6 +3428,13 @@
+@@ -3365,6 +3431,13 @@
          AsyncWindowContext::new_context(cx.to_async(), self.handle)
      }
  
@@ -2884,7 +2923,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Schedule the given closure to be run directly after the current frame is rendered.
      pub fn on_next_frame(&self, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
          RefCell::borrow_mut(&self.next_frame_callbacks).push(Box::new(callback));
-@@ -3393,7 +3463,14 @@
+@@ -3393,7 +3466,14 @@
  
      pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
          let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
@@ -2899,7 +2938,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  
      /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
-@@ -3664,6 +3741,16 @@
+@@ -3664,6 +3744,16 @@
          self.active.get()
      }
  
@@ -2916,7 +2955,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Returns whether this window is considered to be the window
      /// that currently owns the mouse cursor.
      /// On mac, this is equivalent to `is_window_active`.
-@@ -4164,6 +4251,11 @@
+@@ -4164,6 +4254,11 @@
          self.modifiers
      }
  
@@ -2928,7 +2967,15 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Returns true if the last input event was keyboard-based (key press, tab navigation, etc.)
      /// This is used for focus-visible styling to show focus indicators only for keyboard navigation.
      pub fn last_input_was_keyboard(&self) -> bool {
-@@ -4290,6 +4382,15 @@
+@@ -4194,6 +4289,7 @@
+         // Set up the per-App arena for element allocation during this draw.
+         // This ensures that multiple test Apps have isolated arenas.
+         let arena_scope = ElementArenaScope::enter(&cx.element_arena);
++        self.draw_count += 1;
+ 
+         if self.platform_window.prepare_frame() {
+             self.refresh();
+@@ -4290,6 +4386,15 @@
          self.invalidator.set_phase(DrawPhase::Focus);
          let previous_focus_path = self.rendered_frame.focus_path();
          let previous_window_active = self.rendered_frame.window_active;
@@ -2944,7 +2991,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          mem::swap(&mut self.rendered_frame, &mut self.next_frame);
          self.scene_animation_interval
              .set(self.rendered_frame.scene.animation_frame_interval());
-@@ -4298,6 +4399,10 @@
+@@ -4298,6 +4403,10 @@
              self.sprite_atlas.as_ref(),
              &self.rendered_frame.painted_images,
          );
@@ -2955,7 +3002,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let current_focus_path = self.rendered_frame.focus_path();
          let current_window_active = self.rendered_frame.window_active;
          let mut focus_before_listeners = self.focus;
-@@ -4347,7 +4452,16 @@
+@@ -4347,7 +4456,16 @@
          if self.focus != focus_before_listeners {
              self.refresh();
          }
@@ -2973,7 +3020,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          #[cfg(feature = "profiler")]
          {
-@@ -4390,7 +4504,15 @@
+@@ -4390,7 +4508,15 @@
          let _foreground_turn = profiler::journal::foreground_turn();
          #[cfg(feature = "profiler")]
          let present_start = Instant::now();
@@ -2990,7 +3037,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          #[cfg(feature = "profiler")]
          self.window_profiler.record_present(
              present_start,
-@@ -4681,7 +4803,7 @@
+@@ -4681,7 +4807,7 @@
              traversal_order.sort_by_key(|ix| self.next_frame.deferred_draws[*ix].priority);
  
              for deferred_draw_ix in traversal_order {
@@ -2999,7 +3046,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
                      self.element_id_stack
                          .clone_from(&deferred_draw.element_id_stack);
-@@ -4694,6 +4816,8 @@
+@@ -4694,6 +4820,8 @@
                          deferred_draw.rem_size,
                          deferred_draw.absolute_offset,
                          deferred_draw.prepaint_range.clone(),
@@ -3008,7 +3055,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      )
                  };
                  self.next_frame.dispatch_tree.set_active_node(parent_node);
-@@ -4702,6 +4826,7 @@
+@@ -4702,6 +4830,7 @@
                  if let Some(mut element) = element {
                      let content_mask =
                          self.next_frame.deferred_draws[deferred_draw_ix].content_mask;
@@ -3016,7 +3063,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                          self.with_rendered_view(current_view, |window| {
                              window.with_rem_size(Some(rem_size), |window| {
-@@ -4713,9 +4838,14 @@
+@@ -4713,9 +4842,14 @@
                              });
                          });
                      });
@@ -3034,7 +3081,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  } else {
                      cx.entities.extend_accessed(
                          self.next_frame.deferred_draws[deferred_draw_ix]
-@@ -4723,6 +4853,13 @@
+@@ -4723,6 +4857,13 @@
                              .iter()
                              .copied(),
                      );
@@ -3048,7 +3095,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      self.reuse_prepaint(prepaint_range);
                  }
                  let prepaint_end = self.prepaint_index();
-@@ -4788,6 +4925,7 @@
+@@ -4788,6 +4929,7 @@
      pub(crate) fn prepaint_index(&self) -> PrepaintStateIndex {
          PrepaintStateIndex {
              hitboxes_index: self.next_frame.hitboxes.len(),
@@ -3056,7 +3103,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              tooltips_index: self.next_frame.tooltip_requests.len(),
              deferred_draws_index: self.next_frame.deferred_draws.len(),
              dispatch_tree_index: self.next_frame.dispatch_tree.len(),
-@@ -4797,6 +4935,12 @@
+@@ -4797,6 +4939,12 @@
      }
  
      pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
@@ -3069,7 +3116,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          self.next_frame.hitboxes.extend(
              self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                  .iter()
-@@ -4844,6 +4988,8 @@
+@@ -4844,6 +4992,8 @@
                      prepaint_range: deferred_draw.prepaint_range.clone(),
                      paint_range: deferred_draw.paint_range.clone(),
                      accessed_entities: deferred_draw.accessed_entities.clone(),
@@ -3078,7 +3125,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }),
          );
      }
-@@ -5048,6 +5194,9 @@
+@@ -5048,6 +5198,9 @@
          if result.is_err() {
              self.next_frame.hitboxes.truncate(index.hitboxes_index);
              self.next_frame
@@ -3088,7 +3135,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  .tooltip_requests
                  .truncate(index.tooltips_index);
              self.next_frame
-@@ -5332,6 +5481,8 @@
+@@ -5332,6 +5485,8 @@
              prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
              paint_range: PaintIndex::default()..PaintIndex::default(),
              accessed_entities: FxHashSet::default(),
@@ -3097,7 +3144,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          });
      }
  
-@@ -5352,6 +5503,41 @@
+@@ -5352,6 +5507,41 @@
          result
      }
  
@@ -3139,7 +3186,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Paint the drop (non-inset) shadows from `shadows` into the scene at the current
      /// z-index. Inset shadows are skipped; paint those with [`Self::paint_inset_shadows`]
      /// after the element's background so they layer on top of the fill.
-@@ -6051,6 +6237,30 @@
+@@ -6051,6 +6241,30 @@
          });
      }
  
@@ -3170,7 +3217,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
          self.image_atlas_cache.request_drop(
-@@ -6567,6 +6777,7 @@
+@@ -6567,6 +6781,7 @@
                  keystroke: keystroke.clone(),
                  is_held: false,
                  prefer_character_input: false,
@@ -3178,7 +3225,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              }),
              cx,
          );
-@@ -6606,6 +6817,8 @@
+@@ -6606,6 +6821,8 @@
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
@@ -3187,7 +3234,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          // Track input modality for focus-visible styling and hover suppression.
          // Hover is suppressed during keyboard modality so that keyboard navigation
          // doesn't show hover highlights on the item under the mouse cursor.
-@@ -6769,6 +6982,7 @@
+@@ -6769,6 +6986,7 @@
          }
          #[cfg(feature = "profiler")]
          self.window_profiler.end_input(caused_invalidation);
@@ -3195,7 +3242,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          DispatchEventResult {
              propagate: cx.propagate_event,
-@@ -7465,6 +7679,7 @@
+@@ -7465,6 +7683,7 @@
                  keystroke: replay.keystroke.clone(),
                  is_held: false,
                  prefer_character_input: true,
@@ -3203,7 +3250,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              };
  
              cx.propagate_event = true;
-@@ -7671,6 +7886,13 @@
+@@ -7671,6 +7890,13 @@
          self.platform_window.minimize();
      }
  
@@ -3217,7 +3264,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Toggle full screen status on the current window at the platform level.
      pub fn toggle_fullscreen(&self) {
          self.platform_window.toggle_fullscreen();
-@@ -8091,6 +8313,17 @@
+@@ -8091,6 +8317,17 @@
              accesskit::Action::Click => {
                  if let Some(bounds) = self.a11y.node_bounds.get(&request.target_node).copied() {
                      let center = bounds.center();
@@ -3235,7 +3282,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      let mouse_down = PlatformInput::MouseDown(crate::MouseDownEvent {
                          button: MouseButton::Left,
                          position: center,
-@@ -9504,6 +9737,42 @@
+@@ -9504,6 +9741,42 @@
      }
  
      #[gpui::test]
@@ -3278,7 +3325,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      fn test_fully_visible_bounds_preserve_layout_viewport(cx: &mut TestAppContext) {
          let window = cx.add_window(|_, _| EmptyView);
          let mut platform_window = cx.test_window(window.into());
-@@ -10535,6 +10804,7 @@
+@@ -10535,6 +10808,7 @@
                      keystroke: Keystroke::parse("down").expect("valid keystroke"),
                      is_held: false,
                      prefer_character_input: false,
@@ -3286,7 +3333,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }),
                  cx,
              );
-@@ -12431,3 +12701,16 @@
+@@ -12431,3 +12705,16 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }

@@ -85,6 +85,28 @@ describe('grupo entre máquinas na lista', () => {
   });
 });
 
+describe('Quem espera sobe para o topo', () => {
+  const calm = rows.map((r) => ({ ...r, state: 'idle' }) as AggSession);
+  const asking = calm.map((r) => (r.name === 'ABC-1-app' ? { ...r, state: 'awaiting_input' } as AggSession : r));
+  const build = (list: AggSession[], on: boolean) =>
+    buildSessionSections(list, 'collapsed', 'none', '', new Set(), undefined, groupGlobal(list, ids), undefined, ids, undefined, undefined, on);
+
+  it('desligada, ninguém sai do lugar', () => {
+    const working = calm.map((r) => (r.name === 'ABC-1-app' ? { ...r, state: 'working' } as AggSession : r));
+    const lettered = calm.map((r) => (r.name === 'outra' ? { ...r, awaiting_reply: true } as AggSession : r));
+    const places = (list: AggSession[]) => build(list, false).map((s) => [s.id, s.data.map(key)]);
+    expect(places(asking)).toEqual(places(working));
+    expect(places(lettered)).toEqual(places(calm));
+  });
+
+  it('ligada, o grupo inteiro sobe junto', () => {
+    const [top, rest] = build(asking, true);
+    expect(top.id).toBe('state:awaiting_input');
+    expect(top.data.map(key).sort()).toEqual(['nb::ABC-1-coord', 'nb::ABC-1-proxy', 'vm::ABC-1-app', 'vm::abc2-app']);
+    expect(rest.data.map(key)).toEqual(['vm::outra', 'nb::solta']);
+  });
+});
+
 describe('linha do grupo', () => {
   const manual = orderRanks(['nb::solta', 'nb::ABC-1-coord', 'vm::outra', 'nb::ABC-1-proxy', 'vm::ABC-1-app', 'vm::abc2-app']);
   const lines = (list: AggSession[]) => {

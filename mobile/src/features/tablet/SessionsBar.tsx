@@ -55,9 +55,11 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const currentName = selected?.name;
   const manualOrder = useAparencia(s => s.sessionOrder === 'manual' ? s.manualOrder : null);
   const ranks = useMemo(() => manualOrder && orderRanks(manualOrder), [manualOrder]);
+  // Nas abas a opção não vale, como no nativo.
+  const waitingOnTop = useRowOptions(s => s.options.waiting_group_on_top);
   const items = useMemo(() => barRows(rows, identities, horizontal, { tabsWorkingFirst, tabsRecentFirst },
-    currentServer && currentName ? { serverId: currentServer, name: currentName } : undefined, ranks),
-    [rows, identities, horizontal, tabsWorkingFirst, tabsRecentFirst, currentServer, currentName, ranks]);
+    currentServer && currentName ? { serverId: currentServer, name: currentName } : undefined, ranks, horizontal || waitingOnTop),
+    [rows, identities, horizontal, tabsWorkingFirst, tabsRecentFirst, currentServer, currentName, ranks, waitingOnTop]);
   const tabsDetail = useTabletPrefs(s => s.tabsDetail);
   // Filhas ligadas por pai, contadas uma vez por lista: a peça "Filhas" das linhas e abas lê daqui.
   const childCounts = useMemo(() => {

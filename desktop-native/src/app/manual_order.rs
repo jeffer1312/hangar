@@ -93,7 +93,7 @@ impl Hangar {
         } else { vec![active.clone()] };
         let lists: Vec<MachineList> = keys.into_iter().filter_map(|key| {
             let sessions = if key == active { &self.sessions[..] } else { &self.remote.get(&key)?.sessions[..] };
-            let layout = super::sidebar::layout(sessions, "", Self::by_project(), &self.sidebar.hidden_on(&key), None);
+            let layout = super::sidebar::layout(sessions, "", Self::by_project(), &self.sidebar.hidden_on(&key), None, super::sidebar::waiting_on_top());
             Some(MachineList { entry: None, remote: None, key, layout })
         }).collect();
         // Sem agrupar, as máquinas são uma lista só, como na barra.
@@ -209,8 +209,8 @@ mod tests {
         // As posições de cada máquina são as da ordem inteira, como `machine_ranks`.
         let of = |key: &str| -> HashMap<String, usize> { order.iter().enumerate().filter(|(_, t)| t.server == key).map(|(at, t)| (t.name.clone(), at)).collect() };
         let (on_nb, on_dp, none) = (of("nb"), of("dp"), HashSet::new());
-        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb)) },
-            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp)) }];
+        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb), true) },
+            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp), true) }];
         let parts = sections(&machines, false, true, Some(&ranks(&order)));
         let blocks = section_blocks(&super::super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &HashMap::new()));
         assert_eq!(blocks.iter().flatten().flatten().cloned().collect::<Vec<_>>(), order, "uma lista só, na ordem guardada");

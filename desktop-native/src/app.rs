@@ -18,7 +18,7 @@ mod manual_order;
 mod machine_order;
 mod row_pieces;
 mod row_motion;
-pub(crate) use row_pieces::{flash_look, scheduled_badge};
+pub(crate) use row_pieces::{flash_look, scheduled_mark};
 pub(crate) use grouping::group_edge;
 pub(crate) use rail::{RAIL_BUTTON, RAIL_BUTTON_GAP, RAIL_TICK_GAP, RAIL_SLOT, RAIL_TICK, rail_button, rail_tick};
 mod tab_preview;
@@ -9714,7 +9714,7 @@ enum SidebarItem {
     ChipsEmpty,
     TopHead { label: String, state: &'static str, count: usize },
     Section { label: String, count: Option<usize> },
-    ServerHead { id: String, key: String, label: String, count: usize, invite: bool, error: Option<String> },
+    ServerHead { id: String, key: String, label: String, count: usize, awaiting: usize, invite: bool, error: Option<String> },
     KeyringNotice { key: String },
     /// `named`: sem o cabeçalho da máquina antes (lista mesclada), o aviso diz de qual máquina é.
     LoginExpiringNotice { key: String, named: bool },
@@ -9970,7 +9970,7 @@ impl Hangar {
         // Recolhe com algum bloco à vista aberto; com todos fechados, abre.
         let fold_collapse = !fold_keys.is_empty()
             && sidebar::collapse_all_collapses(&machines, &parts, &clustered, Self::by_project(), |key| self.sidebar.is_collapsed(key));
-        let counts = sidebar::section_counts(&parts, &clustered);
+        let counts = sidebar::section_counts(&parts, &clustered).into_iter().zip(sidebar::section_awaiting(&parts, &clustered));
         let total: usize = machines.iter().map(|m| m.layout.total).sum();
         let remote_rows: usize = machines.iter().filter(|m| m.remote.is_some()).map(|m| m.layout.total).sum();
         let at_of = |head: &sidebar::Head| match head { sidebar::Head::Top(at) if by_machine => *at, sidebar::Head::Machine(_) if by_machine => "machine", sidebar::Head::Waiting => "waiting", _ => "" };
@@ -10008,7 +10008,7 @@ impl Hangar {
         }
         // "Sessões" só separa o resto de "Esperando você": sozinha, a lista já está sob o título da barra.
         let (mut hidden, mut waiting_shown, mut machine) = (false, false, "");
-        for ((part, list), count) in parts.iter().zip(&clustered).zip(counts) {
+        for ((part, list), (count, awaiting)) in parts.iter().zip(&clustered).zip(counts) {
             let at = at_of(&part.head);
             match part.head {
                 sidebar::Head::Top(which) => {
@@ -10025,8 +10025,10 @@ impl Hangar {
                     let (id, label, invite) = sidebar::machine_head(m, &host);
                     let error = self.machine_head_error(m, multi);
                     let flip_key = if by_machine { format!("machine/{}", m.key) } else { String::new() };
+                    hidden = self.sidebar.is_collapsed(&format!("server:{}", m.key));
+                    let awaiting = if hidden { awaiting } else { 0 };
                     items.push((flip_key, format!("machine/{}", m.key), SidebarItem::ServerHead {
-                        id, key: m.key.clone(), label, count, invite, error,
+                        id, key: m.key.clone(), label, count, awaiting, invite, error,
                     }));
                     // Num servidor só, o aviso do chaveiro aparece embaixo da lista, junto da falha dela.
                     if multi && self.keyring.contains_key(&m.key) {
@@ -10035,7 +10037,6 @@ impl Hangar {
                     if multi && self.login_expiring.contains_key(&m.key) {
                         items.push((String::new(), format!("login-expiring/{}", m.key), SidebarItem::LoginExpiringNotice { key: m.key.clone(), named: false }));
                     }
-                    hidden = self.sidebar.is_collapsed(&format!("server:{}", m.key));
                     if !hidden { push_rows(list, m.remote.as_deref(), at, &mut items); }
                 }
                 _ if hidden || list.is_empty() => {}
@@ -10047,7 +10048,6 @@ impl Hangar {
                 }
                 sidebar::Head::Group(i, group) => {
                     if machines[i].layout.by_project {
-                        let awaiting = list.iter().filter(|r| matches!(r, grouping::ListRow::Session { row, .. } if row.session.shown_state() == "awaiting_input")).count();
                         items.push((String::new(), format!("group/{}", group.key), SidebarItem::GroupHead {
                             key: group.key.clone(), label: group.label.clone(), count, awaiting,
                         }));
@@ -10195,8 +10195,8 @@ impl Hangar {
                     .child(chrome::section_label(label.clone()))
                     .when_some(*count, |el, n| el.child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(n.to_string())))
                     .into_any_element(),
-                SidebarItem::ServerHead { id, key, label, count, invite, error } => {
-                    this.render_server_header(id, key, label, *count, *invite, error.clone(), cx)
+                SidebarItem::ServerHead { id, key, label, count, awaiting, invite, error } => {
+                    this.render_server_header(id, key, label, *count, *awaiting, *invite, error.clone(), cx)
                 }
                 SidebarItem::KeyringNotice { key } => this.render_keyring_notice(key, false, cx).unwrap_or_else(|| div().into_any_element()),
                 SidebarItem::LoginExpiringNotice { key, named } => {
@@ -10332,10 +10332,16 @@ impl Hangar {
                             cx.stop_propagation();
                         })))
             }))
-            .child(div().flex_shrink_0().mx(px(8.)).mt(px(4.)).mb(px(8.)).h(px(32.)).px(px(8.)).flex().items_center().gap_2().font_weight(FontWeight::MEDIUM)
-                .child(chrome::small_icon(IconName::Server, 16., theme::muted()))
-                .child(div().flex_1().min_w_0().truncate().child(tr("sidebar_all_sessions")))
-                .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(total.to_string()))
+            .child(div().flex_shrink_0().mx(px(8.)).h(px(32.)).px(px(8.)).flex().items_center()
+                .map(|el| if conversations {
+                    el.mt(px(2.)).pr(px(2.)).text_size(px(13.)).text_color(theme::faint())
+                        .child(div().flex_1().min_w_0().truncate().child(format!("{} · {total}", tr("sidebar_all_sessions"))))
+                } else {
+                    el.mt(px(4.)).mb(px(8.)).gap_2().font_weight(FontWeight::MEDIUM)
+                        .child(chrome::small_icon(IconName::Server, 16., theme::muted()))
+                        .child(div().flex_1().min_w_0().truncate().child(tr("sidebar_all_sessions")))
+                        .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(total.to_string()))
+                })
                 .children(fold)
                 .child(self.render_group_picker(cx))
                 .child(self.row_editor_button("sidebar-row-layout", cx)))
@@ -10463,10 +10469,9 @@ impl Hangar {
         let (surface, selection, hover_fill, _) = theme::conversation_sidebar();
         let (surface, selection, hover_fill) = if conversations { (surface, selection, hover_fill) } else { (theme::chrome(), theme::selected_row(), theme::hover()) };
         // O logo já identifica o agente; o nome do motor ainda distingue a configuração usada.
-        let engine_label = session.engine.as_deref().filter(|e| !e.is_empty() && session.provider == "claude" && !session.orq())
-            .map(|e| format!("⚙ {e}"));
-        let agent_label = (!session.orq()).then(|| match &engine_label {
-            Some(engine) => format!("{} · {engine}", agent_name(&session.provider)),
+        let engine = session.engine.clone().filter(|e| !e.is_empty() && session.provider == "claude" && !session.orq());
+        let agent_label = (!session.orq()).then(|| match &engine {
+            Some(engine) => format!("{} · ⚙ {engine}", agent_name(&session.provider)),
             None => agent_name(&session.provider).to_owned(),
         });
         let target = sidebar::Target::new(&remote.clone().unwrap_or_else(|| self.active_key()), &session.name);
@@ -10517,7 +10522,7 @@ impl Hangar {
         let sub = self.sidebar.keep_sub(&target, session.jsonl.as_deref(), fresh);
         // Em destaque só com a pergunta aberta agora: a guardada de antes, já respondida, fica na cor de sempre.
         let asked = asking && matches!(sub, Some((_, sidebar::Sub::Question)));
-        let sub_color = if asked { theme::waiting() } else if working { theme::muted().blend(theme::accent().opacity(0.35)) } else { theme::muted() };
+        let sub_color = if asked { theme::waiting() } else if working { theme::muted().blend(theme::accent().opacity(0.35)) } else { theme::faint() };
         let clock_now = self.sidebar.motion_clock(Instant::now());
         let step = self.sidebar.row_motion.borrow_mut().step(&target.id(), if limited { "limited" } else { session.shown_state() },
             sub.as_ref().map_or("", |(text, _)| text.as_str()), clock_now);
@@ -10574,20 +10579,20 @@ impl Hangar {
                 let strong = selected || asking;
                 let color = if strong { theme::text() } else if working { theme::muted().blend(theme::text().opacity(0.6)) } else { theme::muted() };
                 row_pieces::name_box(&shown).when(untracked, |el| el.opacity(0.45))
-                    .child(div().min_w_0().truncate().text_color(color).when(strong, |el| el.font_weight(FontWeight::MEDIUM)).child(shown))
+                    .child(div().min_w_0().truncate().text_size(px(14.)).text_color(color).when(strong, |el| el.font_weight(FontWeight::MEDIUM)).child(shown))
                     .when(untracked, |el| el.child(badge(tr("untracked_badge"), theme::faint()))).into_any_element()
             }
         };
         parts.put(ItemKind::Name, Some(name_el));
-        parts.put(ItemKind::NoTerminal, session.headless.then(|| div().id(SharedString::from(format!("row-headless-{row_key}"))).flex_shrink_0().flex().opacity(0.72)
+        parts.put(ItemKind::NoTerminal, session.headless.then(|| div().id(SharedString::from(format!("row-headless-{row_key}"))).flex_shrink_0().flex()
             .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("create_mode_headless")).build(window, cx))
-            .child(chrome::no_terminal_mark(12., theme::muted()))));
+            .child(chrome::no_terminal_mark(11., theme::faint()))));
         let mut badges: Vec<AnyElement> = Vec::new();
         if session.asleep { badges.push(badge(tr_shared("session_asleep_badge", &[]), theme::muted()).into_any_element()); }
         let outside_night = self.night_outside(&target.server, &name);
         if outside_night { badges.push(night::outside_tag().into_any_element()); }
         if let Some(mark) = &session.scheduled {
-            badges.push(popup::anchor(row_pieces::scheduled_badge(format!("row-scheduled-{row_key}"), mark), crate::tour::anchors::SCHEDULED_BADGE).into_any_element());
+            badges.push(popup::anchor(row_pieces::scheduled_mark(format!("row-scheduled-{row_key}"), mark, 11.), crate::tour::anchors::SCHEDULED_BADGE).into_any_element());
         }
         if session.orq() { badges.push(badge(tr_shared("orq_row_badge", &[]), theme::muted()).into_any_element()); }
         if session.shared {
@@ -10596,31 +10601,33 @@ impl Hangar {
                 .child(chrome::small_icon(IconName::Link, 12., theme::accent())).into_any_element());
         }
         if let Some(owner) = session.owner.clone() { badges.push(badge(format!("👤 {owner}"), theme::muted()).into_any_element()); }
+        // De quem é a sessão de fora e o acesso esperando liberação ficam à vista mesmo com a peça Grupo oculta.
+        let group_shown = frame.view_layout().shown_in(ItemKind::Group).is_some();
+        if !group_shown { badges.extend(pair_badges(&session).map(IntoElement::into_any_element)); }
         parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(badges)));
-        let group: Vec<AnyElement> = pair_badges(&session).map(IntoElement::into_any_element)
+        let group: Vec<AnyElement> = pair_badges(&session).filter(|_| group_shown).map(IntoElement::into_any_element)
             .chain(seal.filter(|_| trim.is_none()).map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
         parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
         parts.put(ItemKind::Review, chrome::subagents_and_review(subagents, false,
-            self.work_review_chip_button(&target, false, cx)));
-        parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))));
-        parts.put(ItemKind::Orphan, orphan.map(|text| badge(text, theme::muted()).flex_shrink_1().min_w_0().truncate()));
-        parts.put(ItemKind::Engine, engine_label.clone().map(|label| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(label)));
+            self.work_review_chip_button(&target, false, cx).map(|chip| chip.p_0().bg(transparent_black()).text_size(px(12.)))));
+        parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().child(row_pieces::questions_text(questions))));
+        parts.put(ItemKind::Orphan, orphan.map(|text| div().min_w_0().truncate().child(text)));
+        parts.put(ItemKind::Engine, engine.map(|engine| div().flex_shrink_0().child(engine)));
         // Zero não desenha: a ausência da seta é "em dia".
         parts.put(ItemKind::Sync, (ahead.is_some() || behind.is_some()).then(|| div().id(SharedString::from(format!("row-sync-{row_key}")))
-            .flex_shrink_0().flex().gap(px(4.)).font_weight(FontWeight::SEMIBOLD)
+            .flex_shrink_0().flex().gap(px(4.))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(sync_title.clone()).build(window, cx))
-            .when_some(ahead, |el, n| el.child(div().text_color(if theme::before_themes() { theme::accent() } else { theme::accent_text() }).child(format!("↑{n}"))))
-            .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))));
-        parts.put(ItemKind::Diff, (added.is_some() || removed.is_some()).then(|| div().flex_shrink_0().flex().gap(px(6.))
+            .children(ahead.map(|n| format!("↑{n}"))).children(behind.map(|n| format!("↓{n}")))));
+        parts.put(ItemKind::Diff, (added.is_some() || removed.is_some()).then(|| div().flex_shrink_0().flex().gap(px(4.))
             .when_some(added, |el, a| el.child(div().text_color(theme::success()).child(format!("+{a}"))))
             .when_some(removed, |el, r| el.child(div().text_color(theme::removed()).child(format!("−{r}"))))));
         parts.put(ItemKind::ContextPercent, session_tabs::context_pct(&session)
-            .map(|p| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint()).child(format!("{}%", p.round()))));
+            .map(|p| div().flex_shrink_0().child(format!("{}%", p.round()))));
         self.put_more_parts(&mut parts, layout, &target, &session, &row_key);
         for item in layout.slots.iter().filter(|(slot, _)| *slot != crate::row_layout::Slot::Hidden).flat_map(|(_, items)| items.iter().copied()) {
             match item {
-                RowItem::Account(look) => parts.put(ItemKind::Account, account.clone().map(|(label, color)| account_part(format!("row-account-{row_key}"), label, color, look))),
-                RowItem::Time(look) => parts.put(ItemKind::Time, when.map(|at| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint())
+                RowItem::Account(look) => parts.put(ItemKind::Account, account.clone().map(|(label, color)| row_account(format!("row-account-{row_key}"), label, color, look))),
+                RowItem::Time(look) => parts.put(ItemKind::Time, when.map(|at| div().flex_shrink_0()
                     .child(match look { TimeLook::Short => side::since(at), TimeLook::Clock => clock(Some(at)).unwrap_or_default() }))),
                 RowItem::Summary(look) => parts.put(ItemKind::Summary, sub.clone().map(|(text, kind)| {
                     // A pergunta quebra em duas linhas: é ela que a pessoa precisa ler para responder.
@@ -10688,7 +10695,7 @@ impl Hangar {
         let spoken = self.session_number_label(&target, spoken.join(" · "));
         session_row_frame(SharedString::from(row_id), selected).items_start()
             .when(selected, |el| el.bg(selection))
-            .when_some(row_pieces::ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
+            .when_some(row_pieces::row_ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
             .when_some(focus.as_ref(), |el, focus| el.track_focus(focus))
             .when(focus.as_ref().is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
             .when(!selected, |el| el.hover(|el| el.bg(hover_fill)))
@@ -10733,13 +10740,13 @@ impl Hangar {
 
     /// O chip que abre a worktree da sessão, com ✓ na já mesclada; apagada, só o aviso.
     fn row_worktree(&self, server: &str, session: &SessionInfo, row_key: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if session.worktree_gone { return Some(div().flex_shrink_0().text_color(theme::muted()).child(tr_shared("worktree_apagada", &[])).into_any_element()); }
+        if session.worktree_gone { return Some(div().flex_shrink_0().child(tr_shared("worktree_apagada", &[])).into_any_element()); }
         let label = worktree_label(session)?;
         let path = session.worktree_path.clone().or_else(|| session.cwd.clone()).unwrap_or_default();
         let merged = self.worktrees.status(server, &path).is_some_and(|s| s.merged);
         let server = server.to_owned();
-        Some(div().id(SharedString::from(format!("wt-chip-{row_key}"))).min_w_0().cursor_pointer().flex().items_center().gap(px(3.)).text_color(theme::accent())
-            .child(chrome::small_icon(IconName::GitBranch, 11., theme::accent()))
+        Some(div().id(SharedString::from(format!("wt-chip-{row_key}"))).min_w_0().cursor_pointer().flex().items_center().gap(px(4.)).hover(|el| el.text_color(theme::text()))
+            .child(chrome::small_icon(IconName::GitBranch, 12., theme::faint()))
             .child(div().min_w_0().truncate().child(if merged { format!("{label} ✓") } else { label }))
             .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.open_worktree_on(server.clone(), path.clone(), window, cx); }))
             .into_any_element())
@@ -10810,17 +10817,17 @@ fn place(session: &SessionInfo, host: &str) -> String {
 
 /// Caixa da linha da sessão na barra; a miniatura da novidade "ocultar da lista" desenha a mesma.
 pub(crate) fn session_row_frame(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
-    div().id(id).relative().flex_shrink_0().flex().items_center().gap(px(10.)).px(px(8.)).py(px(7.)).rounded(px(10.))
+    div().id(id).relative().flex_shrink_0().flex().items_center().gap(px(10.)).px(px(8.)).py(px(7.)).rounded(px(9.))
         .when(selected, |el| el.bg(theme::selected_row()))
 }
 
 /// A coluna de texto da linha, ao lado da marca do agente.
 pub(crate) fn session_row_text() -> Div {
-    div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
+    div().flex_1().min_w_0().flex().flex_col()
 }
 
 pub(crate) fn session_row_name(name: String) -> Div {
-    div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name)
+    div().min_w_0().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(name)
 }
 
 /// A marca no centro do espaço do anel de contexto, que fica reservado mesmo sem porcentagem.
@@ -10830,27 +10837,33 @@ fn ring_seat(mark: AnyElement, side: f32) -> AnyElement {
 
 /// O Resumo como a lista o desenha.
 pub(crate) fn session_row_summary(text: String, color: Hsla, lines: usize) -> Div {
-    div().flex_1().min_w_0().text_xs().text_color(color).map(|el| if lines == 2 { el.line_clamp(2) } else { el.truncate() }).child(text)
+    div().min_w_0().text_size(px(12.5)).line_height(px(18.)).text_color(color).map(|el| if lines == 2 { el.flex_1().whitespace_normal().line_clamp(2) } else { el.truncate() }).child(text)
 }
 
 /// A segunda linha: a resposta com ◆, a pergunta ou o que está fazendo (em itálico enquanto trabalha).
 pub(crate) fn session_row_sub(text: String, kind: sidebar::Sub, color: Hsla, italic: bool) -> Div {
     div().flex().items_center()
-        .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.)).text_xs().text_color(color)
+        .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.)).text_size(px(12.5)).line_height(px(18.)).text_color(color)
             .when(kind == sidebar::Sub::Reply, |el| el.child(div().flex_shrink_0().text_size(px(8.)).text_color(theme::faint()).child("◆")))
             .child(div().min_w_0().truncate().when(italic, |el| el.italic()).child(text)))
 }
 
-/// Uma faixa da linha da barra: a primeira no tamanho do nome, a segunda menor, a terceira miúda e apagada.
+/// Uma faixa da linha da barra: na primeira, o nome no tamanho dele e as peças menores ao lado; as outras, miúdas e apagadas.
 fn sidebar_line(slot: crate::row_layout::Slot, menu_room: bool) -> Div {
     use crate::row_layout::Slot;
-    let line = div().min_w_0().overflow_hidden().flex().items_center().gap(px(6.)).when(menu_room, |el| el.pr(px(22.)));
+    let line = div().min_w_0().overflow_hidden().whitespace_nowrap().flex().items_center().text_color(theme::faint()).when(menu_room, |el| el.pr(px(22.)));
     match slot {
-        Slot::Line2 => line.min_h(px(16.)).text_xs().text_color(theme::muted()),
-        Slot::Line3 | Slot::Line4 | Slot::Line5 => line.min_h(px(15.)).text_size(px(11.5)).text_color(theme::faint()),
+        Slot::Line2 | Slot::Line3 | Slot::Line4 | Slot::Line5 => line.gap(px(10.)).min_h(px(18.)).text_size(px(12.5)).line_height(px(18.)),
         // A altura da marca do agente, para o nome ficar no meio dela.
-        _ => line.min_h(px(20.)),
+        _ => line.gap(px(7.)).min_h(px(20.)).text_size(px(12.)).line_height(px(20.)),
     }
+}
+
+/// A conta na linha da lista: o ponto da cor e o nome soltos, sem selo.
+fn row_account(id: String, label: String, color: Hsla, look: crate::row_layout::AccountLook) -> AnyElement {
+    if look == crate::row_layout::AccountLook::DotOnly { return account_part(id, label, color, look); }
+    div().min_w_0().flex().items_center().gap(px(4.)).child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color))
+        .child(div().min_w_0().truncate().child(label)).into_any_element()
 }
 
 /// A conta da linha: o selo com o nome ou só o ponto da cor, com o nome na dica.

@@ -1630,6 +1630,8 @@ pub struct Window {
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
+    /// How many times this window has drawn, including the draw in progress.
+    pub(crate) draw_count: u64,
     /// Whether this window has presented a frame yet: on Wayland a window isn't mapped until a buffer is attached,
     /// so presentation is never skipped before the first one.
     presented: bool,
@@ -2845,6 +2847,7 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             refreshing: false,
+            draw_count: 0,
             presented: false,
             pending_damage: crate::SceneDamage::Full,
             activation_observers: SingleSubscriberSet::new(),
@@ -4286,6 +4289,7 @@ impl Window {
         // Set up the per-App arena for element allocation during this draw.
         // This ensures that multiple test Apps have isolated arenas.
         let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+        self.draw_count += 1;
 
         if self.platform_window.prepare_frame() {
             self.refresh();

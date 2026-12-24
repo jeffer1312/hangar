@@ -790,10 +790,21 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=settings:<chave da página>` abre a página quando o servidor conecta.
+    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=settings:<chave da página>` abre a página quando o servidor
+    /// conecta; `row-editor:<seção>` (ou `:arrange`) abre o editor das linhas nela, e `list-search`, o filtro da lupa.
     #[cfg(debug_assertions)]
     pub(super) fn open_settings_from_env(&mut self, cx: &mut Context<Self>) {
         let Ok(open) = std::env::var("HANGAR_NATIVE_OPEN") else { return };
+        if open == "list-search" { self.sidebar.search_open = true; cx.notify(); return; }
+        if let Some(part) = open.strip_prefix("row-editor:") {
+            static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+            self.settings_ui.row_editor = Some(appearance::get().navigation.row_view());
+            self.settings_ui.row_arrange = part == "arrange";
+            self.settings_ui.row_open = crate::row_layout::PIECE_GROUPS.iter().map(|(key, _)| *key).chain(["appearance", "list"]).filter(|key| part.split(',').any(|p| p == *key)).collect();
+            cx.notify();
+            return;
+        }
         let Some(page) = open.strip_prefix("settings:").and_then(|key| Page::sections().find(|p| p.key() == key)) else { return };
         // Só na primeira conexão: fechada a página, a reconexão não a reabre. As leituras dela vêm do fluxo da reconexão.
         static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
