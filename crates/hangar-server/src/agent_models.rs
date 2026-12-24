@@ -48,7 +48,8 @@ impl Reader {
             Self::Antigravity(id) => crate::provider_models::antigravity_catalog(st, Some(&id)).await
                 .map(|catalog| catalog["models"].as_array().cloned().unwrap_or_default()).map_err(|error| code_of(&error)),
             Self::OpenCode => match crate::provider_models::opencode_catalog(st).await {
-                Ok(catalog) => Ok(catalog["models"].as_array().cloned().unwrap_or_default()),
+                // O serviço que acabou de subir pode responder vazio: publicada, a lista vazia valeria até a próxima leitura.
+                Ok(catalog) => catalog["models"].as_array().filter(|models| !models.is_empty()).cloned().ok_or_else(|| "opencode_models_empty".to_owned()),
                 // O Hangar só abre sessão no OpenCode 2: na versão anterior não há o que listar, e não é falha.
                 Err(error) if code_of(&error) == "opencode_old_version" => Ok(vec![]),
                 Err(error) => Err(code_of(&error)),
