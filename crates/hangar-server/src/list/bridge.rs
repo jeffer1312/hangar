@@ -304,14 +304,6 @@ pub struct ListBridge {
     live_jsonl: Mutex<Option<(Instant, HashSet<String>)>>,
     /// Pedidos de navegador do agente: a lista os publica, e sessão que acaba ou troca de nome os leva junto.
     pub nav: Arc<crate::nav_requests::store::NavStore>,
-    /// Chaveiro desta máquina: a lista do dono publica o estado dele.
-    pub keyring: Arc<crate::keyring::Keyring>,
-    /// Etiquetas de máquina e contas: a lista do dono publica o evento `tags`.
-    pub tags: crate::tags::Feed,
-    /// Avisos da CLI ignorados nesta máquina: a lista do dono publica o evento `notice_ignores`.
-    pub notice_ignores: crate::notice_ignores::Feed,
-    /// Escolha de esconder as filhas: a lista do dono publica o evento `hide_children`.
-    pub hide_children: crate::hide_children::Feed,
     /// Janelas flutuantes dos clientes do canal IPC externo: a lista do dono publica o evento `floats`.
     pub floats: hangar_ext_channel::FloatBoard,
     /// Revisão do trabalho das sessões: a lista do dono publica o evento `work_reviews` e consome o `changed`.
@@ -331,7 +323,7 @@ impl ListBridge {
         let (caches, demoted) = (Arc::<Caches>::default(), Arc::<crate::state::demote::Demoted>::default());
         caches.classify.with(|c| c.hooks.set_demoted(demoted.clone()));
         let nav = Arc::new(crate::nav_requests::store::NavStore::load(env.dirs.as_ref().map(|d| d.home.as_path())));
-        Self { nav, keyring: Arc::new(crate::keyring::Keyring::system()), tags: Default::default(), notice_ignores: Default::default(), hide_children: Default::default(), floats: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
+        Self { nav, floats: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
             shares: std::sync::OnceLock::new(), scheduled: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(),
             discovery: tokio::sync::Mutex::new(None),
             snapshot: tokio::sync::Mutex::new(None), last_good: Mutex::default(), git_running: Arc::default(),
