@@ -294,15 +294,19 @@ class CargoPinnedTests(unittest.TestCase):
             root, _, _, environment = self._checkout(Path(tmp))
             del environment["CARGO_BUILD_JOBS"]
             meminfo = Path(tmp) / "meminfo"
-            meminfo.write_text(f"MemAvailable: {10 * 1024 * 1024} kB\n")
+            available = f"MemAvailable: {10 * 1024 * 1024} kB\n"
             nproc = Path(tmp) / "tools" / "nproc"
             nproc.write_text("#!/bin/sh\necho 8\n")
             nproc.chmod(0o755)
             native = ("--manifest-path", "../desktop-native/Cargo.toml")
-            for args, jobs in ((("check", *native), 4), (("check", f"{native[0]}={native[1]}"), 4),
-                               (("check", *native, "--tests"), 1), (("build", *native), 1),
-                               (("build", "-p", "hangar-server"), 1)):
-                with self.subTest(args=args):
+            for args, memory, jobs in (
+                (("check", *native), available, 4), (("check", f"{native[0]}={native[1]}"), available, 4),
+                (("check", *native, "--tests"), available, 1), (("check", *native, "--bins"), available, 1),
+                (("clippy", *native, "--all-targets"), available, 1), (("build", *native), available, 1),
+                (("build", "-p", "hangar-server"), available, 1), (("check", *native), "", 2),
+            ):
+                with self.subTest(args=args, memory=memory):
+                    meminfo.write_text(memory)
                     result = subprocess.run(
                         ["bash", str(root / "scripts/cargo-pinned"), *args], cwd=root,
                         env={**environment, "HANGAR_MEMINFO": str(meminfo)}, capture_output=True, text=True, timeout=120)

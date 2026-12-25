@@ -359,8 +359,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Em sessão de agente, o próprio `cargo-pinned` recusa o segundo
   `check` do `hangar-server` da mesma entrega e o `check` dele com os testes; repete se falhou ou depois do push, e
   `HANGAR_CHECK_AUTORIZADO=<motivo>` libera, só com pedido do dono. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
-  de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos; no `check` do
-  `desktop-native` sem alvos de teste, 2 GB por job ([motivo](#jobs-do-nativo-e-cache-do-servidor-preservado-25122026)). O `MemoryHigh` fica num
+  de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos; no `check` e no `clippy` do
+  `desktop-native` sem `--bin`, `--bins`, `--tests` nem `--all-targets`, 2 GB por job ([motivo](#jobs-do-nativo-e-cache-do-servidor-preservado-25122026)). O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
   `CARGO_BUILD_JOBS` explícito vence; sem `systemd-run --user` o build roda sem teto. No `test`, a
@@ -1399,8 +1399,12 @@ os passos do que mudou, e árvore que já passou não roda nada.
   109 s pode ter partido de cache parcial.
 - **Por que 2 GB e só no `check`.** `gpui`, `gpui-component` e `hangar-native` são conferidos em cadeia, e o
   resto são dependências pequenas. No `build` as dependências saem com `opt-level = 3` e o `gpui-component`
-  começa com o `gpui` ainda gerando código; o pico disso e o dos alvos de teste não foram medidos, então os
-  dois ficam nos 9 GB. O `MemoryHigh` vale igual.
+  começa com o `gpui` ainda gerando código, e o pico disso não foi medido: fica nos 9 GB, como os alvos
+  escolhidos à mão. `--bins --tests` e `--all-targets` conferem duas cópias do `hangar-native` juntas (até
+  7,8 GB, mais 2,2 GB de swap). Sem `MemAvailable` (macOS) vale `-j 2`. O `MemoryHigh` vale igual.
+- **Memória do `check`.** Picos dos escopos no journal do systemd, 23 e 24/12, casados com o comando pela hora do
+  fim: o `rustc` do `hangar-native` roda sozinho no fim e chega a 4 a 6 GB. Dois primeiros `check --tests` com
+  `CARGO_BUILD_JOBS=6` levaram 214 e 215 s, com pico de 5,8 e 6,4 GB. Com mais de 6 jobs o pico não foi medido.
 - **O nativo apagava o cache do servidor.** Num target configurado e dividido (o do notebook), o build do
   nativo passa pelo `cargo-freshness.sh`, que invalidava os crates de `crates/` de todas as worktrees: em
   24/12, 21 de 31 unidades do `hangar-server` e 36 de 50 do `hangar-api` estavam sem fingerprint, e nenhuma
