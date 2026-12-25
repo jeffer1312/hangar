@@ -358,7 +358,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: server-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: *chave-perfil-parcial
           CHAVE: ${{ steps.cache-perfil.outputs.cache-primary-key }}
         run: *apagar-antigos
 
@@ -645,7 +645,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: server-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: *chave-perfil-parcial
           CHAVE: ${{ steps.consulta.outputs.cache-primary-key }}
         run: *apagar-antigos
 

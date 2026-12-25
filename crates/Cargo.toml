@@ -359,7 +359,7 @@ opt-level = 3
 [profile.release]
 strip = true
 
-# O binário publicado pela main: LTO leve, porque o completo dobrava o tempo do build. Fica em target/dist/, à parte do
+# O binário publicado pela main: LTO leve, porque o completo demora bem mais. Fica em target/dist/, à parte do
 # release comum (o da pré-release de branch), que continua rápido de compilar.
 [profile.dist]
 inherits = "release"

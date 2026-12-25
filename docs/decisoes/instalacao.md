@@ -1989,14 +1989,14 @@ No build publicado, quase todo o tempo é do próprio `hangar-server`, que nenhu
 | | LTO completo, 1 unidade | `thin`, 1 unidade | `thin`, 4 unidades |
 |---|---|---|---|
 | Linux | 33 min 02 s e 31 min 54 s | 21 min 39 s | 18 min 10 s, só com 12 GB de swap a mais |
-| Windows | 60 min 01 s e 58 min 05 s | cortado com mais de 55 min de job | 33 min |
+| Windows | 60 min 01 s e 58 min 03 s | cortado sem terminar, com 42 min | 33 min |
 | Binário no Linux | 161 MB | 173 MB | 205 MB |
 | Binário no Windows | 213 MB | não medido | 251 MB |
 
 O completo vem dos runs 51707852762, 51716286561 (Linux), 51707852804 e 51716286730 (Windows), da `main`; o `thin`, da
-branch `ci/medir-servidor` (runs 51718197288, 51727012295 e 51730895412), uma rodada cada e sem cache. Com 4 unidades o
-Linux passa dos 16 GB do runner: duas rodadas caíram no mesmo ponto, e a que teve swap extra usou 15,1 GB e mais 4,7 GB
-dele. Com 1 unidade o pico foi 10,3 GB. Por isso o perfil tem 1 e só o build do Windows passa
+branch `ci/medir-servidor` (runs 51718197288, 51727012295 e 51730895412), uma rodada cada (três no Linux com 4
+unidades) e sem cache. Com 4 unidades o Linux passa dos 16 GB do runner: duas rodadas caíram no mesmo ponto, e a que teve
+swap extra usou 15,1 GB e mais 4,7 GB dele. Com 1 unidade o pico foi 10,3 GB. Por isso o perfil tem 1 e só o build do Windows passa
 `--config profile.dist.codegen-units=4`. A opção vai no comando e não em variável `CARGO_*` porque variável entra na
 chave do sccache também do perfil `release`.
 
