@@ -209,12 +209,8 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     let creator_info = match creator { Some(name) => facts.creator(name)?, None => None };
     // Provedor omitido: opção exclusiva de um provedor decide; senão o da criadora (o par quer o mesmo
     // agente), e só sem criadora o padrão do servidor.
-    let (provider, provider_source) = match &request.provider {
-        Some(name) => (AgentProvider::parse(name)
-            .ok_or_else(|| OpenError::new(400, "erro_provider_sessao_invalido", "provider invalido"))?, None),
-        None if request.config_dir.is_some() || truthy(&request.engine) || request.subagent_model.is_some() => (AgentProvider::Claude, None),
-        None if request.codex_account.is_some() => (AgentProvider::Codex, None),
-        None if truthy(&request.omp_profile) => (AgentProvider::Omp, None),
+    let (provider, provider_source) = match requested_provider(request)? {
+        Some(provider) => (provider, None),
         None => match &creator_info {
             Some(info) => (info.provider, Some("inherited")),
             None => {
@@ -587,6 +583,18 @@ pub fn provider_catalog(available: Vec<AgentProvider>, claude_logins: &[Option<b
         }
     }
     ProviderCatalog { available, connected, disconnected, remembered }
+}
+
+/// O provedor que o próprio pedido decide: o nomeado ou, sem nome, o dono da opção exclusiva.
+pub fn requested_provider(request: &SessionOpenRequest) -> Result<Option<AgentProvider>, OpenError> {
+    Ok(match &request.provider {
+        Some(name) => Some(AgentProvider::parse(name)
+            .ok_or_else(|| OpenError::new(400, "erro_provider_sessao_invalido", "provider invalido"))?),
+        None if request.config_dir.is_some() || truthy(&request.engine) || request.subagent_model.is_some() => Some(AgentProvider::Claude),
+        None if request.codex_account.is_some() => Some(AgentProvider::Codex),
+        None if truthy(&request.omp_profile) => Some(AgentProvider::Omp),
+        None => None,
+    })
 }
 
 /// `session_defaults.choose_provider`.

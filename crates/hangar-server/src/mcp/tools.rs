@@ -471,12 +471,14 @@ fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method
                 task.insert("target".into(), json!({"kind": "session", "name": me}));
             }
             task.entry("enabled").or_insert(json!(true));
+            task.insert("creator".into(), json!(me));
             if let Some(request_id) = &a.request_id { task.insert("request_id".into(), json!(request_id)); }
             (Method::POST, ROOT.to_owned(), Some(Value::Object(task)))
         }
         "update" => {
             let mut task = a.task.clone().ok_or("scheduled_tasks update: informe em `task` os campos que mudam")?;
             task.insert("revision".into(), json!(revision()?));
+            task.insert("creator".into(), json!(me));
             (Method::PUT, format!("{ROOT}/{}", id()?), Some(Value::Object(task)))
         }
         "enable" | "disable" => (Method::PATCH, format!("{ROOT}/{}/enabled", id()?),
@@ -3385,9 +3387,10 @@ mod tests {
         let body = body.unwrap();
         assert_eq!((&body["target"], &body["enabled"], &body["request_id"]), (&json!({"kind": "session", "name": "pai"}), &json!(true), &json!("r1")),
             "sem destino a tarefa vem para quem chamou");
+        assert_eq!(body["creator"], "pai", "o servidor herda o agente de quem chama");
         assert!(call(json!({"action": "create", "task": {"name": "n"}}), true).is_err(), "a voz não é sessão");
         assert_eq!(call(json!({"action": "update", "id": "a/b", "revision": 4, "task": {"prompt": "q"}}), false).unwrap(),
-            ("PUT".into(), "/api/scheduled-tasks/a%2Fb".into(), Some(json!({"prompt": "q", "revision": 4}))));
+            ("PUT".into(), "/api/scheduled-tasks/a%2Fb".into(), Some(json!({"prompt": "q", "revision": 4, "creator": "pai"}))));
         assert_eq!(call(json!({"action": "disable", "id": "t", "revision": 2}), false).unwrap(),
             ("PATCH".into(), "/api/scheduled-tasks/t/enabled".into(), Some(json!({"enabled": false, "revision": 2}))));
         assert_eq!(call(json!({"action": "delete", "id": "t", "revision": 9}), false).unwrap().1, "/api/scheduled-tasks/t?revision=9");

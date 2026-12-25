@@ -1543,11 +1543,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (que, se configurada e falhar, revela por segurança).
   Tarefa cujo corpo esta versão não lê não para as outras: fica intocada no arquivo (uma versão mais nova
   pode lê-la), sai em `unreadable` (`id`, `reason`, `name`) no `GET` para o dono dela e só aceita
-  `DELETE` sem `revision`; a legível continua exigindo a revisão. Sem ler `CP_AUTOMACOES`, nada roda
+  `DELETE` sem `revision`; a legível continua exigindo a revisão. O agente é decidido e gravado na criação, nunca o último usado:
+  o do pedido, senão o da sessão que pede (`creator`), senão o Claude; sessão que pede agente cobrável por chave de API
+  leva 409 `scheduled_paid_agent_unconfirmed` até repetir com `confirm_paid`, depois do sim do dono. Sem ler `CP_AUTOMACOES`, nada roda
   sozinho e a leitura insiste em segundo plano, sem esperar reinício.
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
   [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
-  [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026).
+  [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026),
+  [agente](#tarefas-agendadas-o-agente-é-decidido-na-criação-25122026).
 - **Paleta e papel de parede da máquina são do Rust (`hangar-desktop-theme`).** O SCSS Material
   You e o ponteiro do wallpaper são relidos a cada pedido; no Windows, o ponteiro vem do registro
   do usuário. As duas rotas `/api/desktop/*` exigem o dono e cliente efetivo local. A imagem
@@ -9836,7 +9839,8 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   falharam a do valor explícito, a do MCP, a do CLI e a do desktop; a da tabela pega o campo novo
   que entrar no pedido sem entrar nela.
 - **Mesma regra nos outros clientes.** O desktop deixou de lembrar o último modelo, e o Expo o
-  provedor, modelo, esforço, modo e contas; tarefa agendada nova guarda só o que a pessoa escolheu.
+  provedor, modelo, esforço, modo e contas; tarefa agendada nova guarda o agente mostrado e, do resto, só o que a pessoa escolheu
+  ([agente da tarefa](#tarefas-agendadas-o-agente-é-decidido-na-criação-25122026)).
   O `hangar-send --new` não escolhe mais o provedor omitido. O `--jev` do `orq` fica: é escolha do
   fluxo para os papéis dele.
 
@@ -10135,6 +10139,20 @@ recriar a sessão. As regras de agora:
   que a execução leu e sem subir a revisão. A edição também vincula a vida viva em vez de recusar;
   sessão inexistente continua 404 `scheduled_session_missing`. O `write_bound_input` segue estrito
   (`scheduled_session_changed`) para quem o usa com vínculo fixo, como o aviso da missão.
+
+## Tarefas agendadas: o agente é decidido na criação (25/12/2026)
+
+Uma tarefa diária criada por uma sessão Claude em 02/12 só com `cwd` rodou no OpenCode em 25/12 às 04:00, com modelo
+pago por chave: US$ 24,89 em 446 chamadas, até o limite de gasto da chave. A tarefa não tinha mudado. Sem agente gravado,
+cada execução perguntava o padrão do servidor, que é o `last_session_provider`, trocado por qualquer sessão aberta no app.
+
+- **Quem grava decide.** `settle_agent` (`scheduled_tasks.rs`) preenche `launch.provider` na criação e na troca de destino:
+  o do pedido, senão o da sessão que pede, senão o primeiro conectado na ordem do `AgentProvider::ALL` (Claude primeiro),
+  sem olhar o último usado. Nativo e Expo mostram o Claude e gravam o agente mostrado.
+- **Tarefa antiga sem agente** segue a mesma ordem na execução, sem regravar.
+- **Sessão não agenda gasto por chave sozinha.** A tool e o `hangar-send --tasks` mandam `creator`; com ele, OpenCode, Pi, omp,
+  Claude com motor e Codex logado por chave voltam 409 até vir `confirm_paid: true`. Vale também para destino Sessão. O
+  servidor não sabe se a chave é de um plano, então pergunta na dúvida. Pelo app não há pergunta: a pessoa escolheu o agente.
 
 ## Tarefas agendadas do convidado com login (30/11/2026)
 

@@ -61,7 +61,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   const [probe, setProbe] = useState<Record<string, { disponivel: boolean; motivo: string | null }>>({});
   const [defaultModel, setDefaultModel] = useState('');
   const [retry, setRetry] = useState(0);
-  // O padrão da máquina só é mostrado: gravá-lo congelaria o de hoje, e o servidor decide a cada execução.
+  // O `default` da máquina é o último agente usado: numa tarefa ele poderia ser um cobrado por chave que ninguém escolheu.
   const [serverProvider, setServerProvider] = useState<Provider | null>(null);
   const provider = launch.provider ?? serverProvider ?? 'claude';
   const change = <T,>(set: (value: T) => void) => (value: T) => { set(value); setDirty(true); setError(''); };
@@ -87,8 +87,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
         if (!alive) return;
         if (providers) setProbe(providers);
         if (!launch.provider && !serverProvider) {
-          if (providers) setServerProvider(CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.default && providers[p]?.disponivel)
-            ?? CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.disponivel) ?? 'claude');
+          if (providers) setServerProvider(providers.claude?.disponivel ? 'claude' : CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.disponivel) ?? 'claude');
           return;
         }
         const [defaults, modelList, accountList] = await Promise.all([
@@ -108,7 +107,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   }, [server, target.kind, provider, launch.provider, serverProvider, launch.engine, launch.config_dir, launch.codex_account, retry]);
 
   const providerKnown = !!launch.provider || !!serverProvider;
-  // Lista que falhou não segura a gravação: sem escolha, o servidor decide a cada execução e recusa o que não existir.
+  // Lista que falhou não segura a gravação: sem agente no pedido, o servidor decide ao gravar.
   const waitingCatalog = catalogLoading || (target.kind === 'new' && !providerKnown && !catalogError);
   const save = async () => {
     if (lock.current || waitingCatalog) return;
@@ -118,7 +117,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
         ? task.schedule.at : taskDateToInstant(date, time, timezone) ?? '' };
     const input: ScheduledTaskInput = { name: name.trim(), prompt: prompt.trim(), enabled, schedule,
       ...(visibility !== 'visible' || (task?.visibility && task.visibility !== 'visible') ? { visibility } : {}),
-      target: target.kind === 'new' ? { kind: 'new', launch, worktree, ...(base.trim() && worktree ? { base: base.trim() } : {}) } : target };
+      target: target.kind === 'new' ? { kind: 'new', launch: providerKnown ? { ...launch, provider } : launch, worktree, ...(base.trim() && worktree ? { base: base.trim() } : {}) } : target };
     const invalid = validateScheduledTask(input, Date.now() + clockOffset, task);
     if (invalid) { setError(validations[invalid]()); return; }
     // O pedido da tarefa vai para o agente quando ela rodar.

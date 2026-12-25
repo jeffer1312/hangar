@@ -48,6 +48,9 @@ impl Fixture {
                     "USERPROFILE".into(),
                     home.path().to_string_lossy().into_owned(),
                 ),
+                // Só os agentes que o teste puser aqui: os CLIs da máquina não decidem o agente da tarefa.
+                ("PATH".into(), home.path().join("bin").to_string_lossy().into_owned()),
+                ("SHELL".into(), home.path().join("no-shell").to_string_lossy().into_owned()),
             ]
             .into(),
         ));
@@ -176,6 +179,54 @@ async fn scheduled_routes_owner_contract_revision_and_pause() {
             .status(),
         200
     );
+}
+/// O último agente usado nas sessões não decide o da tarefa: sem agente no pedido, ela nasce no Claude.
+#[cfg(unix)]
+#[tokio::test]
+async fn scheduled_routes_store_claude_instead_of_the_last_used_agent() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::start().await;
+    let home = fixture._home.path();
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    for name in ["claude", "opencode"] {
+        let program = home.join("bin").join(name);
+        std::fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/runtime-config.json"), r#"{"last_session_provider":"opencode"}"#).unwrap();
+    let response = fixture.request(reqwest::Method::POST, "", Some(fixture.input())).await;
+    assert_eq!(response.status(), 201);
+    let task: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(task["target"]["launch"]["provider"], "claude", "{task}");
+}
+/// Pedido de sessão para agente cobrado por chave só grava com o sim do dono; a escolha feita no app já é dele.
+#[tokio::test]
+async fn scheduled_routes_ask_the_owner_before_a_session_schedules_a_paid_agent() {
+    let fixture = Fixture::start().await;
+    let mut input = fixture.input();
+    input["target"]["launch"]["provider"] = json!("opencode");
+    let send = async |body: Value| {
+        let response = fixture.request(reqwest::Method::POST, "", Some(body)).await;
+        let status = response.status().as_u16();
+        (status, serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap())
+    };
+    let mut asked = input.clone();
+    asked["creator"] = json!("sessao");
+    let (status, refused) = send(asked.clone()).await;
+    assert_eq!((status, refused["detail"]["code"].as_str()), (409, Some("scheduled_paid_agent_unconfirmed")), "{refused}");
+    asked["confirm_paid"] = json!(true);
+    let (status, confirmed) = send(asked).await;
+    assert_eq!((status, &confirmed["target"]["launch"]["provider"]), (201, &json!("opencode")), "{confirmed}");
+    assert!(confirmed.get("creator").is_none() && confirmed.get("confirm_paid").is_none(), "{confirmed}");
+    assert_eq!(send(input).await.0, 201, "pelo app, a escolha é da pessoa");
+    let (status, _) = send({
+        let mut task = fixture.input();
+        task["target"]["launch"]["provider"] = json!("claude");
+        task["creator"] = json!("sessao");
+        task
+    }).await;
+    assert_eq!(status, 201, "agente de assinatura não pede confirmação");
 }
 #[tokio::test]
 async fn scheduled_routes_refuse_guests_internal_templates_and_missing_lives() {

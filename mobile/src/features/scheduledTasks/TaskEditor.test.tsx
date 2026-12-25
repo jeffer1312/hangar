@@ -80,38 +80,36 @@ it('bloqueia cliques duplicados e mostra a revisão concorrente sem apagar o ras
   expect(writes[0]).toMatchObject({ name: 'nome-original', prompt: 'pedido-original', target: { session_key: 'vida-original' } });
 });
 
-it('mostra o provedor padrão da máquina, mas sem escolha não o grava: o servidor decide a cada execução', async () => {
+it('sem escolha mostra e grava o Claude, mesmo com outro agente como último usado', async () => {
   await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
-  expect(host.textContent).toContain('Codex');
+  expect(host.textContent).toContain('Claude');
   await act(async () => save().click());
   const urls = fetchMock.mock.calls.map(([url]) => String(url));
-  expect(urls).toContain('https://example.test/api/model-options?provider=codex');
-  expect(urls).toContain('https://example.test/api/session-defaults?provider=codex');
-  expect(urls).toContain('https://example.test/api/codex-contas');
+  expect(urls).toContain('https://example.test/api/model-options?provider=claude');
+  expect(urls).toContain('https://example.test/api/session-defaults?provider=claude');
+  expect(urls).toContain('https://example.test/api/claude-configs');
   expect(writes).toHaveLength(1);
-  expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
-  expect((writes[0].target as { launch: object }).launch).not.toHaveProperty('provider');
+  expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'claude' }, worktree: false } });
 });
 
-it('sem padrão marcado e com o Claude indisponível mostra o primeiro agente disponível sem gravá-lo', async () => {
+it('com o Claude indisponível mostra e grava o primeiro agente disponível', async () => {
   providers = { claude: { disponivel: false }, pi: { disponivel: false }, codex: { disponivel: true }, kimi: { disponivel: true } };
   await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
   expect(host.textContent).toContain('Codex');
   await act(async () => save().click());
-  expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto' } } });
-  expect((writes[0].target as { launch: object }).launch).not.toHaveProperty('provider');
+  expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'codex' } } });
 });
 
 it('grava o provedor quando a pessoa o escolhe', async () => {
   await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
   const row = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith(`${m.scheduled_agent()}:`))!;
   await act(async () => row.click());
-  const claude = [...host.querySelectorAll<HTMLElement>('button, [role="button"], [role="menuitem"]')].find((b) => b.getAttribute('aria-label') === 'Claude' || b.textContent === 'Claude')!;
-  await act(async () => claude.click());
+  const codex = [...host.querySelectorAll<HTMLElement>('button, [role="button"], [role="menuitem"]')].find((b) => b.getAttribute('aria-label') === 'Codex' || b.textContent === 'Codex')!;
+  await act(async () => codex.click());
   for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
-  expect(host.textContent).toContain('Claude');
+  expect(host.textContent).toContain('Codex');
   await act(async () => save().click());
-  expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'claude' } } });
+  expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'codex' } } });
 });
 
 const failing = (...paths: string[]) => {
@@ -143,7 +141,7 @@ it.each([
   expect(alerts()).toBe('');
 });
 
-it('sem conseguir ler os agentes, salva sem fixar um: o servidor decide a cada execução', async () => {
+it('sem conseguir ler os agentes, salva sem mandar um: o servidor decide ao gravar', async () => {
   failing('/api/providers');
   await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
   expect(alerts()).toContain('providers-fora');

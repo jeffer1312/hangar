@@ -41,11 +41,9 @@ pub(super) fn merge(
             }
             Value::Object(result)
         }
-        // Tarefa nova: só a pasta e o que a pessoa escolheu; opção de um provedor leva o provedor junto.
+        // Tarefa nova: a pasta, o agente mostrado e o que a pessoa escolheu.
         None => {
-            // Sem terminal só vale no Claude e no Codex: conta como opção do provedor.
-            let provider_bound = changed.iter().any(|key| !matches!(*key, "cwd" | "provider" | "jev" | "read_only"));
-            let keep = |key: &str| key == "cwd" || changed.contains(key) || (key == "provider" && provider_bound);
+            let keep = |key: &str| matches!(key, "cwd" | "provider") || changed.contains(key);
             Value::Object(current.as_object().into_iter().flatten().filter(|(key, _)| keep(key)).map(|(k, v)| (k.clone(), v.clone())).collect())
         }
     };
@@ -122,14 +120,13 @@ mod tests {
         );
     }
 
-    /// Tarefa nova guarda só o que a pessoa escolheu: o padrão que a tela mostrou é decidido pelo servidor a cada rodada.
+    /// Tarefa nova guarda o agente que a tela mostrou, para não cair no último usado; conta, modelo e modo mostrados
+    /// sem escolha continuam do servidor.
     #[test]
-    fn a_new_template_does_not_freeze_what_the_screen_showed() {
+    fn a_new_template_keeps_the_shown_agent_and_only_the_other_choices() {
         let current = json!({"cwd":"/workspace/app", "provider":"codex", "model":"gpt", "effort":"high", "headless":true, "jev":false});
-        assert_eq!(merge(None, current.clone(), &HashSet::new()), json!({"cwd":"/workspace/app"}));
-        // Modelo só existe no provedor mostrado: escolher um fixa o provedor junto.
+        assert_eq!(merge(None, current.clone(), &HashSet::new()), json!({"cwd":"/workspace/app", "provider":"codex"}));
         assert_eq!(merge(None, current.clone(), &HashSet::from(["model"])), json!({"cwd":"/workspace/app", "provider":"codex", "model":"gpt"}));
-        // Sem terminal só vale no Claude e no Codex: escolher o modo fixa o provedor mostrado.
         assert_eq!(merge(None, current, &HashSet::from(["headless"])), json!({"cwd":"/workspace/app", "provider":"codex", "headless":true}));
     }
 

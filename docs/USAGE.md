@@ -1137,7 +1137,9 @@ servidor e use **Nova tarefa** para deixar um pedido ao agente. Você pode execu
 numa data e horário, nos dias da semana escolhidos ou em intervalos. O formulário mostra o fuso
 da máquina em que a tarefa vai rodar.
 
-Escolha **Nova conversa a cada execução** para definir pasta, agente, conta e modelo. A opção
+Escolha **Nova conversa a cada execução** para definir pasta, agente, conta e modelo. O agente fica
+gravado na tarefa: ela começa no Claude, e a que um agente cria a seu pedido usa o agente daquela
+conversa. Se ele puder cobrar por chave de API, o agente pede a sua confirmação antes. A opção
 de worktree cria uma cópia própria do projeto para cada execução. Em **Uma conversa existente**,
 o pedido usa o agente e a conta daquela conversa e entra na fila se ela estiver ocupada. Se a
 sessão for encerrada ou começar outra conversa (`/clear`), a tarefa não envia e pede um novo destino.

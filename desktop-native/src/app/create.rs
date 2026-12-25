@@ -1988,10 +1988,14 @@ impl NewSession {
                 if !self.providers.finish(seq, probes) { return None; }
                 if !self.provider_touched && !self.model_choice_touched && !self.creating && !self.is_transfer()
                     && self.providers.ok().is_some() {
+                    // O padrão marcado é o último usado: a tarefa agendada não o segue e começa no Claude.
+                    let task = self.scheduled && !matches!(self.purpose, SessionDialogPurpose::Tickets);
                     // Sem padrão marcado, volta ao Claude: o provedor do servidor anterior não vale aqui.
-                    let provider = self.providers.ok().and_then(|probes| PROVIDERS.into_iter()
-                        .find(|provider| probes.get(*provider).is_some_and(|probe| probe.default && probe.disponivel)))
-                        .unwrap_or("claude");
+                    let provider = self.providers.ok().and_then(|probes| {
+                        let open = |provider: &&'static str| probes.get(*provider).is_some_and(|probe| probe.disponivel);
+                        if task { return PROVIDERS.into_iter().find(|p| *p == "claude" && open(p)).or_else(|| PROVIDERS.into_iter().find(open)); }
+                        PROVIDERS.into_iter().find(|provider| probes.get(*provider).is_some_and(|probe| probe.default && probe.disponivel))
+                    }).unwrap_or("claude");
                     if provider != self.provider {
                         self.set_provider(provider, window, cx);
                         self.provider_touched = false;

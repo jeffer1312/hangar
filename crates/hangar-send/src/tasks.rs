@@ -24,11 +24,13 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
                 task.insert("target".into(), json!({"kind": "session", "name": me}));
             }
             task.entry("enabled").or_insert(json!(true));
+            sign(cx, &mut task, err);
             Ok(("POST", ROOT.to_owned(), Some(Value::Object(task))))
         }),
         ["update", id, revision, body] => revision_of(revision).and_then(|revision| {
             let mut task = object(body)?;
             task.insert("revision".into(), json!(revision));
+            sign(cx, &mut task, err);
             Ok(("PUT", format!("{ROOT}/{}", path_segment(id)), Some(Value::Object(task))))
         }),
         [action @ ("enable" | "disable"), id, revision] => revision_of(revision).map(|revision| {
@@ -55,6 +57,14 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
             0
         }
         Err(code) => code,
+    }
+}
+
+/// A sessão que pede: dela o servidor herda o agente e cobra o sim do dono para o pago por chave.
+fn sign(cx: &Ctx, task: &mut Map<String, Value>, err: &mut dyn Write) {
+    let me = identity::me(cx, true, err);
+    if me != "cli" {
+        task.insert("creator".into(), json!(me));
     }
 }
 
