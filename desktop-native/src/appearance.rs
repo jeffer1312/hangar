@@ -809,27 +809,7 @@ pub fn save_favorite_models(list: &[String]) {
 #[serde(default)]
 pub struct OpenCodePicker { pub filter: String, pub recents: Vec<String> }
 
-/// Bloqueante. Sem arquivo, ou com ele ilegível, começa vazio: a próxima escolha o regrava.
-pub fn opencode_picker() -> OpenCodePicker {
-    let Some(file) = dir().map(|dir| dir.join("opencode-picker.json")) else { return OpenCodePicker::default() };
-    match std::fs::read(&file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound { crate::log_line(&format!("filtro do OpenCode não leu: {error}")); }
-            OpenCodePicker::default()
-        }
-    }
-}
-
-/// Bloqueante: chamar fora da thread da janela.
-pub fn save_opencode_picker(value: &OpenCodePicker) {
-    let Some(dir) = dir() else { return };
-    let (file, tmp) = (dir.join("opencode-picker.json"), dir.join("opencode-picker.json.tmp"));
-    if let Ok(bytes) = serde_json::to_vec(value)
-        && let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, bytes)).and_then(|_| std::fs::rename(&tmp, &file)) {
-        crate::log_line(&format!("filtro do OpenCode não gravou: {error}"));
-    }
-}
+pub fn opencode_picker_path() -> Option<PathBuf> { Some(dir()?.join("opencode-picker.json")) }
 
 /// Sem arquivo, ou arquivo ilegível, abre no padrão; o motivo da falha de leitura volta para ser mostrado.
 pub fn load() -> Result<Appearance, String> {

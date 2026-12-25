@@ -1009,35 +1009,25 @@ impl NewSession {
 
     /// Linha da lista agrupada do OpenCode, a mesma do seletor da conversa.
     fn offer_row(&self, found: &[controls::offers::Offered], row: controls::offers::Row, cx: &mut Context<Self>) -> AnyElement {
-        use crate::app::controls::{offers::{self, Row, Step}, picker};
-        let step = |button: Button, step: Step, cx: &mut Context<Self>| button.on_click(cx.listener(move |this, _, _, cx| this.offer_step(step.clone(), cx)));
-        match row {
-            Row::Family { name, count, sample, open } => {
-                let button = offers::family_row("new-chat", &name, count, &sample, open, false);
-                offers::nested_row(step(button, Step::Family(name), cx), false).into_any_element()
-            }
-            Row::Older(count) => offers::nested_row(step(offers::older_row("new-chat", count, false), Step::Older, cx), true).into_any_element(),
-            Row::SearchAll(count) => offers::nested_row(step(offers::search_all_row("new-chat", count), Step::Filter(offers::ALL.into()), cx), false).into_any_element(),
-            Row::Model { label, routes, nested } => {
-                let shown = &found[routes.iter().copied().find(|&n| found[n].id == self.model).unwrap_or(routes[0])];
-                let key = |id: &str| format!("opencode:{id}");
-                let marked = self.favorites.as_deref().unwrap_or_default();
-                let starred: Vec<String> = offers::routes(found, &shown.id).into_iter().map(|n| key(&found[n].id)).filter(|key| marked.contains(key)).collect();
-                let favorite = !starred.is_empty();
-                let keys = if favorite { starred } else { vec![key(&shown.id)] };
-                let slot = if nested { "nested-" } else { "" };
-                let group = SharedString::from(format!("new-chat-star-{slot}{}", shown.id));
-                let star = div().when(!favorite, |el| el.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
-                    .child(picker::star_button(&format!("{slot}{}", key(&shown.id)), favorite).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        for key in &keys { this.favorites = picker::toggle_star(key.clone(), &this.link.runtime); }
-                        cx.notify();
-                    })));
-                let name = div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::NORMAL).child(label).into_any_element();
-                let row = self.model_row(slot, "", shown.id.clone(), name, Some(offers::model_end(&shown.offer, star.into_any_element())), cx);
-                offers::nested_row(row, nested).group(group).into_any_element()
-            }
+        use crate::app::controls::{offers::{self, favorite_key, Row}, picker};
+        let nested = row.nested();
+        if let (Some(step), Some(button)) = (row.step(), offers::step_row("new-chat", &row, false)) {
+            return offers::nested_row(button.on_click(cx.listener(move |this, _, _, cx| this.offer_step(step.clone(), cx))), nested).into_any_element();
         }
+        let Row::Model { label, routes, all, .. } = row else { return div().into_any_element() };
+        let shown = &found[routes.iter().copied().find(|&n| found[n].id == self.model).unwrap_or(routes[0])];
+        let (favorite, keys) = offers::star_keys(all.iter().map(|&n| favorite_key(&found[n].id)), favorite_key(&shown.id), self.favorites.as_deref().unwrap_or_default());
+        let slot = if nested { "nested-" } else { "" };
+        let group = SharedString::from(format!("new-chat-star-{slot}{}", shown.id));
+        let star = div().when(!favorite, |el| el.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+            .child(picker::star_button(&format!("{slot}{}", favorite_key(&shown.id)), favorite).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                for key in &keys { this.favorites = picker::toggle_star(key.clone(), &this.link.runtime); }
+                cx.notify();
+            })));
+        let name = div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::NORMAL).child(label).into_any_element();
+        let row = self.model_row(slot, "", shown.id.clone(), name, Some(offers::model_end(&shown.offer, false, star.into_any_element())), cx);
+        offers::nested_row(row, nested).group(group).into_any_element()
     }
 
     /// Linha de modelo do OpenCode: nos favoritos ela diz o provedor, que no bloco dele já é o título.
@@ -1102,8 +1092,8 @@ impl NewSession {
                     rows.push(self.model_row("", "", String::new(), name("", default, String::new()), None, cx).into_any_element());
                 }
                 if let Some(found) = &found {
-                    let starred: Vec<String> = self.favorites.iter().flatten().filter_map(|key| key.strip_prefix("opencode:")).map(str::to_owned).collect();
-                    for offers::Line { title, row } in offers::lines(found, &self.offers, true, &query, &starred) {
+                    let starred = offers::starred(self.favorites.as_deref().unwrap_or_default());
+                    for offers::Line { title, row } in offers::lines(found, &self.offers, true, &query, &starred, 0) {
                         rows.extend(title.map(|block| picker::group_title(offers::block_title(block)).into_any_element()));
                         rows.push(self.offer_row(found, row, cx));
                     }

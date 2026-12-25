@@ -31,7 +31,7 @@ pub fn public(answer: &Value, providers: &Value) -> Vec<Value> {
 fn offer(model: &Value, provider: &str, provider_name: &str, id: &str) -> ModelOffer {
     let name = model["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(id);
     let (family, family_order) = family(name);
-    ModelOffer { provider: provider.into(), provider_name: provider_name.into(), free: free(model), same: same(name), family, family_order,
+    ModelOffer { provider: provider.into(), provider_name: provider_name.into(), free: free(model), same: same(name, free(model)), family, family_order,
         released: model["time"]["released"].as_i64().unwrap_or(0), price: price(model) }
 }
 
@@ -42,12 +42,20 @@ fn price(model: &Value) -> Option<(f64, f64)> {
     Some((base["input"].as_f64()?, base["output"].as_f64()?))
 }
 
-/// Cada provedor pontua o nome do seu jeito ("GLM 5.4", "GLM-5.4"), e o grátis leva "Free" no fim.
-fn same(name: &str) -> String {
+/// Cada provedor pontua o nome do seu jeito ("GLM 5.4", "GLM-5.4"), e o grátis leva "Free" no fim. Só o grátis de verdade
+/// o perde: um provedor que vende "X" e "X (free)" tem dois modelos.
+fn same(name: &str, free: bool) -> String {
     let lower = name.to_lowercase();
-    let mut words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|word| !word.is_empty()).collect();
-    if words.len() > 1 && words.last() == Some(&"free") { words.pop(); }
-    if words.is_empty() { lower } else { words.concat() }
+    let mut words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '.' && c != '+').filter(|word| !word.is_empty()).collect();
+    if free && words.len() > 1 && words.last() == Some(&"free") { words.pop(); }
+    if words.is_empty() { return lower; }
+    let mut key = String::new();
+    for word in words {
+        // Colados, "3 5B" e "35B" seriam o mesmo.
+        if key.ends_with(|c: char| c.is_numeric()) && word.starts_with(|c: char| c.is_numeric()) { key.push('-'); }
+        key.push_str(word);
+    }
+    key
 }
 
 fn family(name: &str) -> (Option<String>, u32) {

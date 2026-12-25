@@ -29,22 +29,27 @@ const FLAT_MAX = 12;
 const NEWEST = 6;
 const RECENTS = 3;
 
-export interface OfferFilter { id: string; name: string; count: number }
+interface OfferFilter { id: string; name: string; count: number }
 
 /** `family` vazia é o grupo dos que não têm família. `first` e `last` são as pontas do cartão. */
-export type OfferEntry<R> = { key: string; first: boolean; last: boolean } & (
+type OfferLine<R> = { key: string } & (
   | { kind: 'title'; title: 'favorites' | 'recents' | 'families' }
-  | { kind: 'model'; label: string; routes: Offered<R>[]; nested: boolean }
+  // `routes` são os provedores dentro do filtro; `all`, todos.
+  | { kind: 'model'; label: string; routes: Offered<R>[]; all: Offered<R>[]; nested: boolean }
   | { kind: 'family'; family: string; count: number; sample: string; open: boolean }
   | { kind: 'older'; count: number }
   | { kind: 'search-all'; count: number });
+export type OfferEntry<R> = OfferLine<R> & { first: boolean; last: boolean };
 
-interface Merged<R> { same: string; label: string; family: string; order: number; released: number; routes: Offered<R>[] }
+interface Merged<R> { same: string; label: string; family: string; order: number; released: number; all: Offered<R>[]; text?: string }
 
-/** Servidor antigo não manda a oferta: ali a lista continua por provedor. */
-export const hasOffers = <R extends OfferedRow>(rows: readonly R[]): rows is Offered<R>[] => rows.length > 0 && rows.every((row) => !!row.offer?.same);
+/** Os modelos com a oferta, sem a linha "Padrão"; `null` com servidor antigo, que não a manda: ali a lista segue por provedor. */
+export function offeredRows<R extends OfferedRow>(rows: readonly R[]): Offered<R>[] | null {
+  const models = rows.filter((row) => !!row.id);
+  return models.length && models.every((row): row is Offered<R> => !!row.offer?.same) ? models : null;
+}
 
-export type OfferPay = 'free' | 'go' | 'usd' | null;
+type OfferPay = 'free' | 'go' | 'usd' | null;
 
 /** Preço zerado fora do OpenCode não é grátis nem se sabe o que é (assinatura, catálogo sem preço): fica sem rótulo. */
 export function offerPay(offer: ModelOffer): OfferPay {
@@ -68,22 +73,29 @@ const byRank = <R extends OfferedRow>(a: Offered<R>, b: Offered<R>) => {
   return x === y ? 0 : x - y;
 };
 
+// A lista é a mesma entre as teclas da busca: junta e ordena uma vez.
+const mergedRows = new WeakMap<object, unknown>();
+
 function merge<R extends OfferedRow>(rows: readonly Offered<R>[]): Merged<R>[] {
+  const ready = mergedRows.get(rows) as Merged<R>[] | undefined;
+  if (ready) return ready;
   const models = new Map<string, Merged<R>>();
   for (const row of rows) {
     const { same, family, family_order = 0, released = 0 } = row.offer;
     const known = models.get(same);
-    if (known) { known.routes.push(row); known.released = Math.max(known.released, released); }
-    else models.set(same, { same, label: '', family: family ?? '', order: family_order, released, routes: [row] });
+    if (known) { known.all.push(row); known.released = Math.max(known.released, released); }
+    else models.set(same, { same, label: '', family: family ?? '', order: family_order, released, all: [row] });
   }
   const sizes = new Map<string, number>();
   for (const model of models.values()) {
-    model.routes.sort(byRank);
-    model.label = model.routes.find((row) => !row.offer.free)?.label ?? model.routes[0].label.replace(/\s+free$/i, '');
+    model.all.sort(byRank);
+    model.label = model.all.find((row) => !row.offer.free)?.label ?? model.all[0].label.replace(/\s+free$/i, '');
     sizes.set(model.family, (sizes.get(model.family) ?? 0) + 1);
   }
-  const list = [...models.values()].map((model) => (sizes.get(model.family) === 1 ? { ...model, family: '' } : model));
-  return list.sort((a, b) => Number(!a.family) - Number(!b.family) || (a.family ? a.order - b.order || a.family.localeCompare(b.family) : 0) || b.released - a.released);
+  const list = [...models.values()].map((model) => (!model.family || sizes.get(model.family) === 1 ? { ...model, family: '', order: Number.MAX_SAFE_INTEGER } : model))
+    .sort((a, b) => a.order - b.order || a.family.localeCompare(b.family) || b.released - a.released);
+  mergedRows.set(rows, list);
+  return list;
 }
 
 /** Todos, grátis e cada provedor, com quantos modelos cada um mostra. */
@@ -111,27 +123,30 @@ export function offerEntries<R extends OfferedRow>(rows: readonly Offered<R>[], 
   filter: string; query: string; favorites: ReadonlySet<string>; recents: readonly string[];
   /** Família aberta; `null` é nenhuma. */
   family: string | null; older: boolean;
+  /** Resultados de outros agentes que o filtro esconde: contam em "Buscar em todos". */
+  elsewhere?: number;
 }): OfferEntry<R>[] {
   const words = fold(look.query).split(/[\s-]+/).filter(Boolean);
-  const all = merge(rows);
-  const hits = !words.length ? all : all.filter((model) => {
-    const text = fold([model.label, model.family, ...model.routes.map((row) => `${row.label} ${row.offer.provider_name} ${row.id}`)].join(' '));
+  const models = merge(rows);
+  const hits = !words.length ? models : models.filter((model) => {
+    const text = model.text ??= fold([model.label, model.family, ...model.all.map((row) => `${row.label} ${row.offer.provider_name} ${row.id}`)].join(' '));
     return words.every((word) => text.includes(word));
   });
-  const pool = hits.map((model) => ({ ...model, routes: model.routes.filter((row) => within(row.offer, look.filter)) })).filter((model) => model.routes.length);
-  type Bare = OfferEntry<R> extends infer E ? E extends unknown ? Omit<E, 'first' | 'last'> : never : never;
-  const out: Bare[] = [];
-  const add = (block: string, list: readonly Merged<R>[], nested = false) => {
-    for (const { same, label, routes } of list) out.push({ kind: 'model', key: `${block}:${same}`, label, routes, nested });
+  const pool = hits.map((model) => ({ ...model, routes: model.all.filter((row) => within(row.offer, look.filter)) })).filter((model) => model.routes.length);
+  type Shown = (typeof pool)[number];
+  const out: OfferLine<R>[] = [];
+  const add = (block: string, list: readonly Shown[], nested = false) => {
+    for (const { same, label, routes, all } of list) out.push({ kind: 'model', key: `${block}:${same}`, label, routes, all, nested });
   };
   if (!pool.length) {
-    if (hits.length) out.push({ kind: 'search-all', key: 'search-all', count: hits.length });
+    const count = hits.length + (look.elsewhere ?? 0);
+    if (count) out.push({ kind: 'search-all', key: 'search-all', count });
   } else if (words.length || pool.length <= FLAT_MAX) add('model', pool);
   else {
-    const holding = (ids: Iterable<string>, skip: readonly Merged<R>[]) => {
-      const found = new Set<Merged<R>>();
+    const holding = (ids: Iterable<string>, skip: readonly Shown[]) => {
+      const found = new Set<Shown>();
       for (const id of ids) {
-        const model = pool.find((it) => it.routes.some((row) => row.id === id));
+        const model = pool.find((it) => it.all.some((row) => row.id === id));
         if (model && !skip.includes(model)) found.add(model);
       }
       return [...found];
@@ -141,7 +156,7 @@ export function offerEntries<R extends OfferedRow>(rows: readonly Offered<R>[], 
     if (starred.length) { out.push({ kind: 'title', key: 'favorites', title: 'favorites' }); add('favorite', starred); }
     if (recent.length) { out.push({ kind: 'title', key: 'recents', title: 'recents' }); add('recent', recent); }
     out.push({ kind: 'title', key: 'families', title: 'families' });
-    const families = new Map<string, Merged<R>[]>();
+    const families = new Map<string, Shown[]>();
     for (const model of pool) families.set(model.family, [...(families.get(model.family) ?? []), model]);
     for (const [family, list] of families) {
       const open = look.family === family;
@@ -152,5 +167,5 @@ export function offerEntries<R extends OfferedRow>(rows: readonly Offered<R>[], 
       if (cut) out.push({ kind: 'older', key: 'older', count: list.length - NEWEST });
     }
   }
-  return out.map((entry, n) => ({ ...entry, first: !n || out[n - 1].kind === 'title', last: n === out.length - 1 || out[n + 1].kind === 'title' }) as OfferEntry<R>);
+  return out.map((entry, n) => ({ ...entry, first: !n || out[n - 1].kind === 'title', last: n === out.length - 1 || out[n + 1].kind === 'title' }));
 }

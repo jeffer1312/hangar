@@ -26,32 +26,29 @@ impl Pick {
 pub(super) struct OfferLine { title: Option<offers::Block>, row: offers::Row, routes: Vec<Choice> }
 
 pub(super) fn offer_of(model: &Value) -> Option<hangar_api::agent_models::ModelOffer> {
-    model.get("offer").cloned().and_then(|offer| serde_json::from_value(offer).ok())
+    <hangar_api::agent_models::ModelOffer as serde::Deserialize>::deserialize(model.get("offer")?).ok()
 }
 
 /// As ofertas das linhas do OpenCode; `None` com servidor antigo, que não as manda: ali a lista segue por provedor.
-fn offered(rows: &[Choice]) -> Option<Vec<offers::Offered>> {
-    if rows.is_empty() { return None; }
-    rows.iter().map(|c| Some(offers::Offered { id: c.key.strip_prefix("opencode:")?.to_owned(), label: c.label.clone(), offer: c.offer.clone()? })).collect()
+fn offered<'a>(rows: impl IntoIterator<Item = &'a Choice>) -> Option<Vec<offers::Offered>> {
+    let found: Option<Vec<_>> = rows.into_iter()
+        .map(|c| Some(offers::Offered { id: c.key.strip_prefix("opencode:")?.to_owned(), label: c.label.clone(), offer: c.offer.clone()? })).collect();
+    found.filter(|list| !list.is_empty())
 }
 
 /// A lista agrupada como linhas do seletor: a de um modelo é a do provedor em uso ou a do preferido.
-fn offer_choices(rows: &[Choice], found: &[offers::Offered], state: &offers::State, filtered: bool, query: &str, favorites: &[String]) -> Vec<Choice> {
-    let starred: Vec<String> = favorites.iter().filter_map(|key| key.strip_prefix("opencode:")).map(str::to_owned).collect();
-    offers::lines(found, state, filtered, query, &starred).into_iter().map(|offers::Line { title, row }| {
-        let step = |key: String, step: offers::Step| Choice { label: String::new(), detail: String::new(), path: Vec::new(), body: Value::Null, current: false, enabled: true,
-            provider: "opencode".into(), key, origin: None, offer: None, line: None, pick: Pick::List(step) };
-        let (mut choice, routes) = match &row {
-            offers::Row::Model { label, routes, .. } => {
-                let at = routes.iter().copied().find(|&n| rows[n].current).unwrap_or(routes[0]);
-                (Choice { label: label.clone(), ..rows[at].clone() }, offers::routes(found, &found[at].id).into_iter().map(|n| rows[n].clone()).collect())
-            }
-            offers::Row::Family { name, .. } => (step(format!("list:family:{name}"), offers::Step::Family(name.clone())), Vec::new()),
-            offers::Row::Older(_) => (step("list:older".into(), offers::Step::Older), Vec::new()),
-            offers::Row::SearchAll(_) => (step("list:all".into(), offers::Step::Filter(offers::ALL.into())), Vec::new()),
+fn offer_choices(rows: &[Choice], found: &[offers::Offered], state: &offers::State, filtered: bool, query: &str, favorites: &[String], elsewhere: usize) -> Vec<Choice> {
+    offers::lines(found, state, filtered, query, &offers::starred(favorites), elsewhere).into_iter().filter_map(|offers::Line { title, row }| {
+        let (mut choice, routes) = if let offers::Row::Model { label, routes, all, .. } = &row {
+            let at = routes.iter().copied().find(|&n| rows[n].current).unwrap_or(routes[0]);
+            (Choice { label: label.clone(), ..rows[at].clone() }, all.iter().map(|&n| rows[n].clone()).collect())
+        } else {
+            let step = row.step()?;
+            (Choice { label: String::new(), detail: String::new(), path: Vec::new(), body: Value::Null, current: false, enabled: true,
+                provider: "opencode".into(), key: format!("list:{step:?}"), origin: None, offer: None, line: None, pick: Pick::List(step) }, Vec::new())
         };
         choice.line = Some(Box::new(OfferLine { title, row, routes }));
-        choice
+        Some(choice)
     }).collect()
 }
 
@@ -562,14 +559,17 @@ impl Hangar {
         let query = self.ctl_search.read(cx).value().trim().to_owned();
         let favorites = self.favorite_list();
         if !query.is_empty() {
-            let (opencode, others): (Vec<Choice>, Vec<Choice>) = own.into_iter().chain(handoff).partition(|c| c.provider == "opencode");
-            let Some(found) = offered(&opencode) else { return keep(others.into_iter().chain(opencode).collect(), &query) };
+            let all: Vec<Choice> = own.into_iter().chain(handoff).collect();
+            let Some(found) = offered(all.iter().filter(|c| c.provider == "opencode")) else { return keep(all, &query) };
+            let (opencode, others): (Vec<Choice>, Vec<Choice>) = all.into_iter().partition(|c| c.provider == "opencode");
+            let others = keep(others, &query);
             // Na aba dele a busca obedece ao filtro; os outros agentes só entram com todos à vista.
             let here = tab == "opencode";
-            let list = offer_choices(&opencode, &found, &self.controls.offers, here, &query, favorites);
-            if here && offers::narrowed(&found, &self.controls.offers) { return list; }
-            let others = keep(others, &query);
-            if here { list.into_iter().chain(others).collect() } else { others.into_iter().chain(list).collect() }
+            let narrowed = here && offers::narrowed(&found, &self.controls.offers);
+            let list = offer_choices(&opencode, &found, &self.controls.offers, here, &query, favorites, if narrowed { others.len() } else { 0 });
+            if narrowed { return list; }
+            // O agente da conversa vem antes: o Enter na primeira linha não pode levá-la para outro.
+            if here || self.provider().0 == "opencode" { list.into_iter().chain(others).collect() } else { others.into_iter().chain(list).collect() }
         } else if tab == FAVORITES {
             let mut rows: Vec<Choice> = own.into_iter().chain(handoff).filter(|c| favorites.contains(&c.key)).collect();
             rows.sort_by_key(|c| favorites.iter().position(|f| *f == c.key));
@@ -579,7 +579,7 @@ impl Hangar {
                 handoff.into_iter().filter(|c| c.provider == tab).collect()
             } else { own };
             if tab == "opencode" && let Some(found) = offered(&rows) {
-                return offer_choices(&rows, &found, &self.controls.offers, true, "", favorites);
+                return offer_choices(&rows, &found, &self.controls.offers, true, "", favorites, 0);
             }
             if rows.iter().any(|c| c.origin.is_some()) {
                 return by_provider(rows, |c| c.origin.as_ref().map(|o| o.name.clone()).unwrap_or_default()).into_iter().flat_map(|(_, rows)| rows).collect();
@@ -611,12 +611,12 @@ impl Hangar {
     pub(super) fn request_handoff(&mut self, credential: String, model: String, effort: Option<String>, cx: &mut Context<Self>) {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return };
         if self.controls.busy.contains_key(&key) || !self.chat_online { return; }
-        if credential == HandoffAccount::opencode().credential { offers::remember(&model, &self.runtime); }
         let Some((life, jsonl)) = self.handoff_source_now() else {
             self.action_feedback.insert(key, (tr("handoff_unavailable"), true));
             cx.notify();
             return;
         };
+        if credential == HandoffAccount::opencode().credential { offers::remember(&model, &self.runtime); }
         let body = json!({"credential_id": credential, "source_life": life, "source_jsonl": jsonl, "model": model, "effort": effort, "when_idle": true});
         self.close_controls();
         self.controls.busy.insert(key.clone(), Ctl::Model);
@@ -698,35 +698,28 @@ impl Hangar {
     /// Os filtros da lista do OpenCode.
     fn offer_filters(&self, view: &PickerView, cx: &mut Context<Self>) -> Option<Div> {
         if view.tab != "opencode" { return None; }
-        let rows: Vec<Choice> = view.own.iter().chain(&view.handoff).filter(|c| c.provider == "opencode").cloned().collect();
-        let filters = offers::filters(&offered(&rows)?, &self.controls.offers);
+        let filters = offers::filters(&offered(view.own.iter().chain(&view.handoff).filter(|c| c.provider == "opencode"))?, &self.controls.offers);
         Some(offers::filters_view(filters.into_iter().map(|filter| offers::filter_button("picker", &filter, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.offer_step(offers::Step::Filter(filter.id.clone()), 0, "", cx)))).collect()))
     }
 
     /// Linha da lista agrupada do OpenCode: um modelo, com o custo e a estrela, uma família ou um "mostrar mais".
-    fn offer_row(&self, n: usize, c: Choice, line: &OfferLine, lit: bool, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn offer_row(&self, n: usize, c: Choice, line: &OfferLine, lit: bool, busy: bool, named: bool, cx: &mut Context<Self>) -> AnyElement {
         let picked = c.key.clone();
         let hover = cx.listener(move |this, hovered: &bool, _, cx| {
             if *hovered && this.controls.highlight != Some(n) { this.controls.highlight = Some(n); cx.notify(); }
         });
         let click = cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_picker_row(&picked, window, cx));
-        let (row, nested) = match &line.row {
-            offers::Row::Family { name, count, sample, open } => (offers::family_row("picker", name, *count, sample, *open, lit), false),
-            offers::Row::Older(count) => (offers::older_row("picker", *count, lit), true),
-            offers::Row::SearchAll(count) => (offers::search_all_row("picker", *count), false),
-            offers::Row::Model { nested, .. } => {
-                let starred: Vec<String> = line.routes.iter().filter(|r| self.favorite_list().contains(&r.key)).map(|r| r.key.clone()).collect();
-                let favorite = !starred.is_empty();
-                let keys = if favorite { starred } else { vec![c.key.clone()] };
-                let slot = if *nested { "nested-" } else { "" };
-                let star = div().opacity(if favorite || lit { 1. } else { 0. }).child(star_button(&format!("{slot}{}", c.key), favorite)
-                    .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); for key in &keys { this.toggle_favorite(key.clone(), cx); } })));
-                let end = c.offer.as_ref().map(|offer| offers::model_end(offer, star.into_any_element()));
-                let name = div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::NORMAL).child(c.label).into_any_element();
-                (row_view(SharedString::from(format!("ctl-choice-{slot}{}", c.key)), "", name, c.current, lit, end, None).disabled(busy), *nested)
-            }
-        };
+        let nested = line.row.nested();
+        let row = offers::step_row("picker", &line.row, lit).unwrap_or_else(|| {
+            let (favorite, keys) = offers::star_keys(line.routes.iter().map(|r| r.key.clone()), c.key.clone(), self.favorite_list());
+            let slot = if nested { "nested-" } else { "" };
+            let star = div().opacity(if favorite || lit { 1. } else { 0. }).child(star_button(&format!("{slot}{}", c.key), favorite)
+                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); for key in &keys { this.toggle_favorite(key.clone(), cx); } })));
+            let end = c.offer.as_ref().map(|offer| offers::model_end(offer, named, star.into_any_element()));
+            let name = div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::NORMAL).child(c.label).into_any_element();
+            row_view(SharedString::from(format!("ctl-choice-{slot}{}", c.key)), &c.provider, name, c.current, lit, end, None).disabled(busy)
+        });
         offers::nested_row(row.on_hover(hover).on_click(click), nested).into_any_element()
     }
 
@@ -742,7 +735,7 @@ impl Hangar {
 
     /// `named`: a linha diz o provedor do modelo, que na aba do agente é o título do bloco.
     fn picker_row(&self, n: usize, mut c: Choice, lit: bool, busy: bool, named: bool, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(line) = c.line.take() { return self.offer_row(n, c, &line, lit, busy, cx); }
+        if let Some(line) = c.line.take() { return self.offer_row(n, c, &line, lit, busy, named, cx); }
         let (current, enabled, more) = (c.current, c.enabled, c.pick == Pick::More);
         let id = SharedString::from(format!("ctl-choice-{}", if more { "more" } else { c.key.as_str() }));
         // O clique leva a chave da linha desenhada: a lista pode ter mudado (favorito chegando muda a aba) até ele.

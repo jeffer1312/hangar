@@ -20,6 +20,7 @@ import {
 import { SettingsList } from '../ui/SettingsList';
 import { effortLabel, modelEfforts } from '../features/pills/pills';
 import { OpenCodeModelList } from '../features/pills/OpenCodeModelList';
+import { recordOpenCodeModel } from '../stores/openCodePicker';
 import { toast } from '../ui/Toast';
 import { SessionAccountCard } from './SessionAccountCard';
 import type { AccountSession } from './sessionAccountOptions';
@@ -237,6 +238,7 @@ export function ConversationTransfer({
       }, server);
       if ('pending' in result && result.pending) {
         if (!result.handoff) throw new Error(m.native_invalid_response());
+        recordOpenCodeModel(chosen.harness, model);
         toast.ok(m.handoff_waiting_agent({ agent: providerName(chosen.harness) }));
         // O servidor já aceitou; fechar é desta instância, e a pessoa pode ter aberto outra no mesmo painel.
         if (mounted.current) onDone?.();
@@ -245,6 +247,7 @@ export function ConversationTransfer({
       if (!result.ok || result.conta !== chosen.credential.id || result.provider !== chosen.harness || !result.transfer_id) {
         throw new Error(m.native_invalid_response());
       }
+      recordOpenCodeModel(chosen.harness, model);
       toast.ok(chosen.harness === 'opencode' ? m.mobile_session_switch_agent_success({ agent: providerName(chosen.harness) })
         : m.mobile_session_account_success({ conta: chosen.credential.apelido || chosen.credential.nome }));
       if (mounted.current) onDone?.();

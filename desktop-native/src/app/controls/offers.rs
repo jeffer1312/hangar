@@ -2,6 +2,7 @@
 //! só, por família, e quem o oferece vem ao lado em "Usar por". O celular segue as mesmas regras em
 //! `packages/core/src/openCodeOffers.ts`; mudou aqui, muda lá.
 use super::*;
+use crate::app::{mention::fold_text, model_mention::search_words};
 use crate::appearance::{self, OpenCodePicker};
 use hangar_api::agent_models::ModelOffer;
 use std::cmp::Ordering;
@@ -27,13 +28,28 @@ pub(in crate::app) enum Step { Family(String), Older, Filter(String) }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) enum Block { Favorites, Recents, Families }
 
-/// `routes`: posições nas ofertas, a preferida antes. Família vazia é o grupo dos que não têm uma.
+/// `all`: os provedores do modelo como posições nas ofertas, o preferido antes; `routes`, os que passam no filtro. Família
+/// vazia é o grupo dos que não têm uma.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum Row {
-    Model { label: String, routes: Vec<usize>, nested: bool },
+    Model { label: String, routes: Vec<usize>, all: Vec<usize>, nested: bool },
     Family { name: String, count: usize, sample: String, open: bool },
     Older(usize),
     SearchAll(usize),
+}
+
+impl Row {
+    /// O que o clique faz na lista; `None` na linha de modelo.
+    pub(in crate::app) fn step(&self) -> Option<Step> {
+        match self {
+            Self::Model { .. } => None,
+            Self::Family { name, .. } => Some(Step::Family(name.clone())),
+            Self::Older(_) => Some(Step::Older),
+            Self::SearchAll(_) => Some(Step::Filter(ALL.into())),
+        }
+    }
+
+    pub(in crate::app) fn nested(&self) -> bool { matches!(self, Self::Model { nested: true, .. } | Self::Older(_)) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,15 +85,27 @@ impl State {
 static SAVED: std::sync::Mutex<Option<OpenCodePicker>> = std::sync::Mutex::new(None);
 
 fn saved() -> OpenCodePicker {
-    SAVED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(appearance::opencode_picker).clone()
+    SAVED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(read).clone()
+}
+
+/// Ilegível começa vazio: a próxima escolha o regrava.
+fn read() -> OpenCodePicker {
+    appearance::opencode_picker_path().and_then(|path| appearance::read_json(&path).unwrap_or_else(|error| { crate::log_line(&error); None })).unwrap_or_default()
 }
 
 fn update(runtime: &tokio::runtime::Runtime, change: impl FnOnce(&mut OpenCodePicker)) {
-    change(SAVED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(appearance::opencode_picker));
-    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    runtime.spawn_blocking(|| {
-        let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        appearance::save_opencode_picker(&saved());
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    let (value, generation) = {
+        let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+        let value = saved.get_or_insert_with(read);
+        change(value);
+        (value.clone(), GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1)
+    };
+    runtime.spawn_blocking(move || {
+        if let Err(error) = appearance::save_json(appearance::opencode_picker_path(), generation, &WRITTEN, &value) {
+            crate::log_line(&format!("filtro do OpenCode não gravou: {error}"));
+        }
     });
 }
 
@@ -105,32 +133,33 @@ fn within(offer: &ModelOffer, filter: &str) -> bool {
     match filter { ALL => true, FREE => offer.free, id => offer.provider == id && !(id == ZEN && offer.free) }
 }
 
-struct Merged { label: String, family: String, order: u32, released: i64, routes: Vec<usize> }
+struct Merged { label: String, family: String, order: u32, released: i64, routes: Vec<usize>, all: Vec<usize> }
 
 fn merge(rows: &[Offered]) -> Vec<Merged> {
     let mut at: HashMap<&str, usize> = HashMap::new();
     let mut models: Vec<Merged> = Vec::new();
     for (n, Offered { offer, .. }) in rows.iter().enumerate() {
         let ix = *at.entry(&offer.same).or_insert_with(|| {
-            models.push(Merged { label: String::new(), family: offer.family.clone().unwrap_or_default(), order: offer.family_order, released: 0, routes: Vec::new() });
+            models.push(Merged { label: String::new(), family: offer.family.clone().unwrap_or_default(), order: offer.family_order, released: 0, routes: Vec::new(), all: Vec::new() });
             models.len() - 1
         });
         models[ix].released = models[ix].released.max(offer.released);
-        models[ix].routes.push(n);
+        models[ix].all.push(n);
     }
     let mut sizes: HashMap<String, usize> = HashMap::new();
     for model in &mut models {
-        model.routes.sort_by(|&a, &b| by_rank(&rows[a].offer, &rows[b].offer));
-        model.label = model.routes.iter().find(|&&n| !rows[n].offer.free).map_or_else(|| {
-            let label = &rows[model.routes[0]].label;
+        model.all.sort_by(|&a, &b| by_rank(&rows[a].offer, &rows[b].offer));
+        model.label = model.all.iter().find(|&&n| !rows[n].offer.free).map_or_else(|| {
+            let label = &rows[model.all[0]].label;
             label.strip_suffix(" Free").unwrap_or(label).to_owned()
         }, |&n| rows[n].label.clone());
         *sizes.entry(model.family.clone()).or_default() += 1;
     }
-    for model in &mut models { if sizes[&model.family] == 1 { model.family.clear(); } }
-    models.sort_by(|a, b| a.family.is_empty().cmp(&b.family.is_empty())
-        .then_with(|| if a.family.is_empty() || b.family.is_empty() { Ordering::Equal } else { a.order.cmp(&b.order).then_with(|| a.family.cmp(&b.family)) })
-        .then_with(|| b.released.cmp(&a.released)));
+    for model in &mut models {
+        if sizes[&model.family] == 1 { model.family.clear(); }
+        if model.family.is_empty() { model.order = u32::MAX; }
+    }
+    models.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.family.cmp(&b.family)).then_with(|| b.released.cmp(&a.released)));
     models
 }
 
@@ -167,28 +196,28 @@ fn known_filter<'a>(rows: &[Offered], filter: &'a str) -> &'a str { if rows.iter
 pub(in crate::app) fn narrowed(rows: &[Offered], state: &State) -> bool { known_filter(rows, &state.filter) != ALL }
 
 /// `filtered`: a lista obedece ao filtro; na busca aberta de outra aba, não. Favoritos vêm como ids do OpenCode.
-pub(in crate::app) fn lines(rows: &[Offered], state: &State, filtered: bool, query: &str, favorites: &[String]) -> Vec<Line> {
-    let query = query.to_lowercase();
-    let words: Vec<&str> = query.split(|c: char| c.is_whitespace() || c == '-').filter(|word| !word.is_empty()).collect();
+/// `elsewhere`: resultados de outros agentes que o filtro esconde, contados em "Buscar em todos".
+pub(in crate::app) fn lines(rows: &[Offered], state: &State, filtered: bool, query: &str, favorites: &[String], elsewhere: usize) -> Vec<Line> {
+    let words = search_words(query);
     let filter = if filtered { known_filter(rows, &state.filter) } else { ALL };
     let hits: Vec<Merged> = merge(rows).into_iter().filter(|model| words.is_empty() || {
         let mut text = format!("{} {}", model.label, model.family);
-        for &n in &model.routes { text.push_str(&format!(" {} {} {}", rows[n].label, rows[n].offer.provider_name, rows[n].id)); }
-        let text = text.to_lowercase();
-        words.iter().all(|word| text.contains(word))
+        for &n in &model.all { text.push_str(&format!(" {} {} {}", rows[n].label, rows[n].offer.provider_name, rows[n].id)); }
+        let text = fold_text(&text);
+        words.iter().all(|word| text.contains(word.as_str()))
     }).collect();
-    let found = hits.len();
+    let found = hits.len() + elsewhere;
     let pool: Vec<Merged> = hits.into_iter().filter_map(|mut model| {
-        model.routes.retain(|&n| within(&rows[n].offer, filter));
+        model.routes = model.all.iter().copied().filter(|&n| within(&rows[n].offer, filter)).collect();
         (!model.routes.is_empty()).then_some(model)
     }).collect();
-    let line = |model: &Merged, nested: bool| Line { title: None, row: Row::Model { label: model.label.clone(), routes: model.routes.clone(), nested } };
+    let line = |model: &Merged, nested: bool| Line { title: None, row: Row::Model { label: model.label.clone(), routes: model.routes.clone(), all: model.all.clone(), nested } };
     if pool.is_empty() { return if found > 0 { vec![Line { title: None, row: Row::SearchAll(found) }] } else { Vec::new() }; }
     if !words.is_empty() || pool.len() <= FLAT_MAX { return pool.iter().map(|model| line(model, false)).collect(); }
     let holding = |ids: &[String], skip: &[usize]| {
         let mut out: Vec<usize> = Vec::new();
         for id in ids {
-            if let Some(at) = pool.iter().position(|model| model.routes.iter().any(|&n| rows[n].id == *id)) && !skip.contains(&at) && !out.contains(&at) { out.push(at); }
+            if let Some(at) = pool.iter().position(|model| model.all.iter().any(|&n| rows[n].id == *id)) && !skip.contains(&at) && !out.contains(&at) { out.push(at); }
         }
         out
     };
@@ -219,6 +248,20 @@ fn sample<'a>(label: &'a str, family: &str) -> &'a str {
         .map(|_| label[family.len()..].trim_start_matches([' ', '-'])).filter(|rest| !rest.is_empty()).unwrap_or(label)
 }
 
+pub(in crate::app) fn favorite_key(id: &str) -> String { format!("opencode:{id}") }
+
+/// Os favoritos do OpenCode, só os ids.
+pub(in crate::app) fn starred(favorites: &[String]) -> Vec<String> {
+    favorites.iter().filter_map(|key| key.strip_prefix("opencode:")).map(str::to_owned).collect()
+}
+
+/// A estrela vale para o modelo: acende por qualquer provedor, e apagar tira de todos. Devolve se está acesa e as chaves que o
+/// clique muda.
+pub(in crate::app) fn star_keys(all: impl Iterator<Item = String>, shown: String, favorites: &[String]) -> (bool, Vec<String>) {
+    let on: Vec<String> = all.filter(|key| favorites.contains(key)).collect();
+    if on.is_empty() { (false, vec![shown]) } else { (true, on) }
+}
+
 pub(in crate::app) fn block_title(block: Block) -> String {
     match block {
         Block::Favorites => tr("picker_favorites"),
@@ -247,8 +290,11 @@ fn pay_tag(offer: &ModelOffer) -> Option<Div> {
 }
 
 /// A ponta da linha de um modelo: o custo e a estrela.
-pub(in crate::app) fn model_end(offer: &ModelOffer, star: AnyElement) -> AnyElement {
-    div().flex_none().flex().items_center().gap(px(8.)).children(pay_tag(offer)).child(star).into_any_element()
+/// `named`: diz também o provedor, na busca que junta os agentes.
+pub(in crate::app) fn model_end(offer: &ModelOffer, named: bool, star: AnyElement) -> AnyElement {
+    div().flex_none().flex().items_center().gap(px(8.))
+        .when(named, |el| el.child(div().max_w(px(110.)).truncate().text_size(px(12.5)).text_color(theme::faint()).child(offer.provider_name.clone())))
+        .children(pay_tag(offer)).child(star).into_any_element()
 }
 
 /// O recuo dos modelos dentro da família aberta.
@@ -256,7 +302,17 @@ pub(in crate::app) fn nested_row(row: impl IntoElement, nested: bool) -> Div {
     div().flex_none().when(nested, |el| el.ml(px(13.)).pl(px(5.)).border_l_1().border_color(theme::border())).child(row)
 }
 
-pub(in crate::app) fn family_row(slot: &str, name: &str, count: usize, sample: &str, open: bool, lit: bool) -> Button {
+/// A linha que não é de modelo.
+pub(in crate::app) fn step_row(slot: &str, row: &Row, lit: bool) -> Option<Button> {
+    match row {
+        Row::Model { .. } => None,
+        Row::Family { name, count, sample, open } => Some(family_row(slot, name, *count, sample, *open, lit)),
+        Row::Older(count) => Some(older_row(slot, *count, lit)),
+        Row::SearchAll(count) => Some(search_all_row(slot, *count)),
+    }
+}
+
+fn family_row(slot: &str, name: &str, count: usize, sample: &str, open: bool, lit: bool) -> Button {
     let shown = if name.is_empty() { tr_shared("model_picker_other", &[]) } else { name.to_owned() };
     popup::row(SharedString::from(format!("{slot}-family-{name}")), false).py(px(8.)).accessibility_label(format!("{shown}, {count}")).aria_expanded(open)
         .when(lit, |el| el.bg(theme::text().opacity(0.09)))
@@ -267,13 +323,13 @@ pub(in crate::app) fn family_row(slot: &str, name: &str, count: usize, sample: &
             .child(div().flex_none().text_size(px(12.5)).text_color(theme::faint()).child(count.to_string())))
 }
 
-pub(in crate::app) fn older_row(slot: &str, count: usize, lit: bool) -> Button {
+fn older_row(slot: &str, count: usize, lit: bool) -> Button {
     popup::row(SharedString::from(format!("{slot}-older")), false).py(px(8.)).when(lit, |el| el.bg(theme::text().opacity(0.09)))
         .child(div().w_full().text_size(px(13.5)).text_color(theme::muted()).child(tr_shared("model_picker_older", &[("n", &count.to_string())])))
 }
 
 /// Nada neste filtro, com a saída para todos.
-pub(in crate::app) fn search_all_row(slot: &str, count: usize) -> Button {
+fn search_all_row(slot: &str, count: usize) -> Button {
     popup::row(SharedString::from(format!("{slot}-search-all")), false).py(px(16.))
         .child(div().w_full().flex().flex_col().items_center().gap(px(6.)).text_size(px(13.))
             .child(div().text_color(theme::muted()).child(tr_shared("model_picker_none_here", &[])))
@@ -332,11 +388,11 @@ mod tests {
     #[test]
     fn families_start_closed_and_the_open_one_keeps_the_old_models_behind_a_row() {
         let rows = catalog();
-        assert_eq!(text(lines(&rows, &State::default(), true, "", &[])), ["> Claude 9", "> GLM 2", ">  2"], "família de um modelo só vai para o grupo sem nome");
+        assert_eq!(text(lines(&rows, &State::default(), true, "", &[], 0)), ["> Claude 9", "> GLM 2", ">  2"], "família de um modelo só vai para o grupo sem nome");
         let mut state = State { family: Some("Claude".into()), ..Default::default() };
-        assert_eq!(text(lines(&rows, &state, true, "", &[]))[..8], ["> Claude 9", "Claude 8", "Claude 7", "Claude 6", "Claude 5", "Claude 4", "Claude 3", "older 3"]);
+        assert_eq!(text(lines(&rows, &state, true, "", &[], 0))[..8], ["> Claude 9", "Claude 8", "Claude 7", "Claude 6", "Claude 5", "Claude 4", "Claude 3", "older 3"]);
         state.older = true;
-        assert!(text(lines(&rows, &state, true, "", &[])).contains(&"Claude 0".to_owned()));
+        assert!(text(lines(&rows, &state, true, "", &[], 0)).contains(&"Claude 0".to_owned()));
     }
 
     #[test]
@@ -344,15 +400,22 @@ mod tests {
         let rows = catalog();
         let order: Vec<&str> = routes(&rows, "venice/GLM 5.4").into_iter().map(|n| rows[n].offer.provider.as_str()).collect();
         assert_eq!(order, ["opencode-go", "venice", "opencode"]);
-        assert_eq!(text(lines(&rows, &State::default(), true, "glm 5.4", &[])), ["GLM-5.4"]);
+        assert_eq!(text(lines(&rows, &State::default(), true, "glm 5.4", &[], 0)), ["GLM-5.4"]);
     }
 
     #[test]
     fn favorites_and_recents_come_first_without_repeating_a_model() {
         let state = State { recents: vec!["opencode/GLM-5.4".into(), "venice/Arlen".into()], ..Default::default() };
-        let found = lines(&catalog(), &state, true, "", &["venice/GLM 5.4".into(), "saiu/da-lista".into()]);
+        let found = lines(&catalog(), &state, true, "", &["venice/GLM 5.4".into(), "saiu/da-lista".into()], 0);
         assert_eq!(found.iter().filter_map(|line| line.title).collect::<Vec<_>>(), [Block::Favorites, Block::Recents, Block::Families]);
         assert_eq!(text(found)[..2], ["GLM-5.4", "Arlen"]);
+        let zen = State { filter: "opencode".into(), ..Default::default() };
+        let mut many = catalog();
+        many.extend((20..23).map(|n| row("opencode", "OpenCode", &format!("Claude {n}"), "Claude", n, (4., 20.))));
+        assert_eq!(lines(&many, &zen, true, "", &["venice/GLM 5.4".into()], 0)[0].title, Some(Block::Favorites), "favorito por provedor fora do filtro");
+        let all = || ["opencode:venice/a", "opencode:opencode/a"].map(str::to_owned).into_iter();
+        assert_eq!(star_keys(all(), "opencode:opencode/a".into(), &["opencode:venice/a".into()]), (true, vec!["opencode:venice/a".to_owned()]));
+        assert_eq!(star_keys(all(), "opencode:opencode/a".into(), &[]), (false, vec!["opencode:opencode/a".to_owned()]));
     }
 
     #[test]
@@ -362,11 +425,12 @@ mod tests {
         let wanted = [("all", 13), ("free", 1), ("opencode-go", 1), ("opencode", 11), ("venice", 2)].map(|(id, n)| (id.to_owned(), n));
         assert_eq!(counts, wanted);
         let go = State { filter: "opencode-go".into(), ..Default::default() };
-        assert_eq!(text(lines(&rows, &go, true, "arlen", &[])), ["all 1"]);
-        assert_eq!(text(lines(&rows, &go, false, "arlen", &[])), ["Arlen"]);
+        assert_eq!(text(lines(&rows, &go, true, "arlen", &[], 0)), ["all 1"]);
+        assert_eq!(text(lines(&rows, &go, false, "arlen", &[], 0)), ["Arlen"]);
+        assert_eq!(text(lines(&rows, &go, true, "sol", &[], 2)), ["all 2"], "o que só outro agente tem também conta");
         let gone = State { filter: "provedor-que-saiu".into(), ..Default::default() };
-        assert_eq!(text(lines(&rows, &gone, true, "", &[])).len(), 3, "filtro de provedor que saiu volta a todos");
-        assert_eq!(text(lines(&rows, &State { filter: "free".into(), ..Default::default() }, true, "", &[])), ["Muse 1"]);
+        assert_eq!(text(lines(&rows, &gone, true, "", &[], 0)).len(), 3, "filtro de provedor que saiu volta a todos");
+        assert_eq!(text(lines(&rows, &State { filter: "free".into(), ..Default::default() }, true, "", &[], 0)), ["Muse 1"]);
     }
 
     #[test]

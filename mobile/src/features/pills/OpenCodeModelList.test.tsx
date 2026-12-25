@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { OpenCodeModelRow } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useModelFavorites } from '../../stores/modelFavorites';
 import { OpenCodeModelList } from './OpenCodeModelList';
@@ -15,11 +16,11 @@ const items = [
   { id: 'kimi/k3', label: 'Kimi K3', provider: 'Kimi' },
 ];
 const roots: Root[] = [];
-async function mount(onPick = vi.fn()) {
+async function mount(onPick = vi.fn(), rows: OpenCodeModelRow[] = items) {
   const container = document.createElement('div');
   const root = createRoot(container);
   roots.push(root);
-  await act(async () => root.render(createElement(OpenCodeModelList, { items, onPick, style: {} })));
+  await act(async () => root.render(createElement(OpenCodeModelList, { items: rows, onPick, style: {} })));
   return { container, onPick };
 }
 const labels = (container: HTMLElement, role: string) =>
@@ -34,7 +35,16 @@ it('mostra o provedor como título e escolhe pelo id do modelo', async () => {
   expect(labels(container, 'header')).toEqual(['OpenCode', 'Kimi']);
   expect(labels(container, 'radio')).toEqual(['padrao', `Big Pickle, OpenCode, ${m.model_picker_free()}`, 'Kimi K3, Kimi']);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Kimi K3, Kimi"]')!.click());
-  expect(onPick).toHaveBeenCalledExactlyOnceWith('kimi/k3');
+  expect(onPick).toHaveBeenCalledExactlyOnceWith('kimi/k3', true);
+});
+
+it('com dois provedores, o toque no modelo ainda deixa escolher por qual usar', async () => {
+  const offer = (provider: string, price: [number, number]) => ({ provider, provider_name: provider, same: 'luna', price });
+  const { container, onPick } = await mount(vi.fn(), [items[0], { id: 'a/luna', label: 'Luna', selected: true, offer: offer('a', [1, 2]) }, { id: 'b/luna', label: 'Luna', offer: offer('b', [3, 4]) }]);
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Luna, a, US$ 1 / 2"]')!.click());
+  expect(onPick).toHaveBeenLastCalledWith('a/luna', false);
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="b, US$ 3 / 4"]')!.click());
+  expect(onPick).toHaveBeenLastCalledWith('b/luna', true);
 });
 
 it('a estrela põe e tira o modelo dos favoritos, sem escolher', async () => {

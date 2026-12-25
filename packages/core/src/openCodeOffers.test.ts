@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasOffers, knownFilter, OFFER_ALL, OFFER_FREE, offerEntries, offerFilters, offerPay, offerRoutes, type ModelOffer, type OfferEntry } from './openCodeOffers';
+import { knownFilter, OFFER_ALL, OFFER_FREE, offeredRows, offerEntries, offerFilters, offerPay, offerRoutes, type ModelOffer, type OfferEntry } from './openCodeOffers';
 
 const NAMES: Record<string, string> = { opencode: 'OpenCode', 'opencode-go': 'OpenCode Go', venice: 'Venice AI' };
 const row = (provider: string, label: string, same: string, family: string | null, released: number, more: Partial<ModelOffer> = {}) =>
@@ -37,6 +37,8 @@ describe('ofertas do OpenCode', () => {
   it('favoritos e recentes não repetem o modelo entre si', () => {
     const entries = offerEntries(rows, { ...look, favorites: new Set(['venice/GLM 5.4', 'saiu/da-lista']), recents: ['opencode/GLM-5.4', 'venice/Arlen'] });
     expect(text(entries).slice(0, 5)).toEqual(['# favorites', 'GLM-5.4', '# recents', 'Arlen', '# families']);
+    const filtered = offerEntries([...rows, ...[20, 21, 22].map((n) => row('opencode', `Claude ${n}`, `claude${n}`, 'Claude', n))], { ...look, filter: 'opencode', favorites: new Set(['venice/GLM 5.4']) });
+    expect(text(filtered).slice(0, 2)).toEqual(['# favorites', 'GLM-5.4']);
   });
 
   it('os filtros contam modelos, e o do OpenCode deixa os grátis no filtro deles', () => {
@@ -49,11 +51,16 @@ describe('ofertas do OpenCode', () => {
   it('a busca respeita o filtro e diz quantos há fora dele', () => {
     expect(text(offerEntries(rows, { ...look, filter: 'opencode-go', query: 'arlen' }))).toEqual(['search-all 1']);
     expect(offerEntries(rows, { ...look, query: 'nada disso' })).toEqual([]);
+    expect(text(offerEntries(rows, { ...look, filter: 'opencode-go', query: 'sol', elsewhere: 2 }))).toEqual(['search-all 2']);
   });
 
   it('preço zerado de outro provedor não vira grátis', () => {
     expect(offerPay(rows.at(-2)!.offer)).toBe('free');
     expect(offerPay({ ...rows[0].offer, provider: 'openai', price: [0, 0] })).toBeNull();
-    expect(hasOffers([{ id: 'a/b', label: 'B' }])).toBe(false);
+  });
+
+  it('sem a oferta do servidor não há lista por família, e a linha do padrão não conta', () => {
+    expect(offeredRows([{ id: '', label: 'Padrão' }, { id: 'a/b', label: 'B' }])).toBeNull();
+    expect(offeredRows([{ id: '', label: 'Padrão' }, rows[0]])).toEqual([rows[0]]);
   });
 });

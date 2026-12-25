@@ -1709,7 +1709,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
           </View>
         ) : subscreen ? (
           <View style={styles.folderScreen}>
-            <OpenCodeModelList style={styles.form} items={openCodeModels} onPick={(id) => { chooseModel(id); setSubscreen(null); }} />
+            <OpenCodeModelList style={styles.form} items={openCodeModels} onPick={(id, settled) => { chooseModel(id); if (settled) setSubscreen(null); }} />
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.formScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">

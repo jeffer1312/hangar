@@ -171,7 +171,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
         } else if (isOpenCode) {
           // Trocar só o modelo volta o esforço ao padrão dele: o escolhido antes não vale mais.
           const res = await setOpenCodeModel(name, { model: id }, server);
-          recordOpenCodeModel(provider, res.current || id);
+          recordOpenCodeModel('opencode', res.current || id);
           applyChoice({ model: res.current || id, effort: res.effort });
         } else if (cat.kind === 'engine') {
           // Sessão de motor: o id do provedor é o rótulo, e a troca vale só nesta sessão.
@@ -202,7 +202,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
         }
       }
     },
-    [name, server, provider, isCodex, isPi, isKimi, isAntigravity, isOpenCode, chosen, onChosen, statusFields?.model, statusFields?.effort, flash, close],
+    [name, server, isCodex, isPi, isKimi, isAntigravity, isOpenCode, chosen, onChosen, statusFields?.model, statusFields?.effort, flash, close],
   );
 
   const refresh = useCallback(() => load(true), [load]);

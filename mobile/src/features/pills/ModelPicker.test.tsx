@@ -97,6 +97,21 @@ it('o filtro de um provedor esconde os outros, também na busca', async () => {
   expect(labels(container, 'radio')).toEqual(['Arlen, Venice AI, US$ 4 / 20']);
 });
 
+it('com filtro, a busca conta o que só outro agente tem, e o agente da conversa vem antes', async () => {
+  useOpenCodePicker.setState({ filter: 'opencode-go' });
+  const search = (container: HTMLElement, value: string) => act(async () => {
+    const field = action(container, m.model_picker_search()) as unknown as HTMLTextAreaElement;
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const { container } = await mount({ rows: offers });
+  await search(container, 'sol');
+  expect(container.textContent).toContain(m.model_picker_search_all({ n: 1 }));
+  const codex = await mount({ rows: [{ ...offers[3], label: 'Luna do Codex', selected: true }, ...offers.slice(0, 3)], tab: 'codex' });
+  await search(codex.container, 'luna');
+  expect(labels(codex.container, 'radio')).toEqual(['Luna do Codex, Codex', `Luna, OpenCode Go, ${m.model_picker_go_plan()}`]);
+});
+
 it('leitura que falhou mostra a causa e tenta de novo', async () => {
   const onRetry = vi.fn();
   const { container } = await mount({ rows: [], error: 'catalog-offline', onRetry });

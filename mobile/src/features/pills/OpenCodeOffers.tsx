@@ -10,8 +10,10 @@ import { useModelFavorites } from '../../stores/modelFavorites';
 import { useOpenCodePicker } from '../../stores/openCodePicker';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
+import { ProviderGlyph } from '../../ui/ProviderGlyph';
+import { FavoriteStar, rowStyles } from './PickerRowParts';
 
-type Row = OfferedRow & { offer: ModelOffer; selected?: boolean; disabled?: boolean };
+type Row = OfferedRow & { offer: ModelOffer; disabled?: boolean };
 
 const usd = (value: number) => value.toLocaleString(intlLocale(), { maximumFractionDigits: 3 });
 
@@ -31,11 +33,16 @@ function Pay({ offer, strong = false }: { offer: ModelOffer; strong?: boolean })
 
 /** Os modelos do OpenCode, uma linha por modelo, em famílias. `head` e `tail` são linhas de fora dele: o "Padrão" e os
  *  modelos dos outros agentes na busca. */
-export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows, query, filtered, isOn, busyId, locked = false, onPick, head, tail, renderExtra }: {
+export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows, query, filtered, isOn, marked, named = false, busyId, locked = false, onPick, head, tail, renderExtra }: {
   rows: R[]; query: string;
   /** Mostra os filtros e obedece ao escolhido; sem isso a lista é a de todos. */
   filtered: boolean;
-  isOn: (row: R) => boolean; busyId?: string | null; locked?: boolean; onPick: (row: R) => void;
+  isOn: (row: R) => boolean;
+  /** A escolha à vista, também a de fora dele: a lista só redesenha as linhas quando ela muda. */
+  marked?: string | null;
+  /** A lista mistura agentes: a linha diz de qual é e por qual provedor. */
+  named?: boolean;
+  busyId?: string | null; locked?: boolean; onPick: (row: R) => void;
   head?: X[]; tail?: X[]; renderExtra: (entry: X) => ReactElement;
 }) {
   const { theme } = useUnistyles();
@@ -50,7 +57,7 @@ export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows,
   const recents = opened.current;
   const filter = filtered ? knownFilter(rows, saved) : OFFER_ALL;
   const filters = useMemo(() => offerFilters(rows), [rows]);
-  const entries = useMemo(() => offerEntries(rows, { filter, query, favorites, recents, family, older }), [rows, filter, query, favorites, recents, family, older]);
+  const entries = useMemo(() => offerEntries(rows, { filter, query, favorites, recents, family, older, elsewhere: filter === OFFER_ALL ? 0 : tail?.length }), [rows, filter, query, favorites, recents, family, older, tail]);
   const data = useMemo((): (OfferEntry<R> | { kind: 'extra'; key: string; entry: X })[] => {
     const extra = (list: X[] | undefined) => (list ?? []).map((entry) => ({ kind: 'extra' as const, key: `extra:${entry.key}`, entry }));
     return [...extra(head), ...entries, ...(filter === OFFER_ALL ? extra(tail) : [])];
@@ -62,16 +69,16 @@ export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows,
     if (item.kind === 'title') return <Text style={styles.title} accessibilityRole="header">
       {item.title === 'favorites' ? m.native_picker_favorites() : item.title === 'recents' ? m.model_picker_recent() : m.model_picker_families()}
     </Text>;
-    const corners = [styles.row, item.first && styles.first, item.last && styles.last];
-    const hairline = item.first ? null : <View style={styles.hairline} />;
+    const corners = [rowStyles.row, item.first && rowStyles.first, item.last && rowStyles.last];
+    const hairline = item.first ? null : <View style={rowStyles.hairline} />;
     if (item.kind === 'search-all') return <View style={styles.none}>
       <Empty text={m.model_picker_none_here()} />
-      <Pressable onPress={() => choose(OFFER_ALL)} accessibilityRole="button" style={({ pressed }) => [styles.link, pressed && styles.pressed]}>
+      <Pressable onPress={() => choose(OFFER_ALL)} accessibilityRole="button" style={({ pressed }) => [styles.link, pressed && rowStyles.pressed]}>
         <Text style={styles.linkText}>{m.model_picker_search_all({ n: item.count })}</Text>
       </Pressable>
     </View>;
     if (item.kind === 'older') return <View style={corners}>{hairline}
-      <Pressable onPress={() => setOlder(true)} accessibilityRole="button" style={({ pressed }) => [styles.pick, styles.nested, pressed && styles.pressed]}>
+      <Pressable onPress={() => setOlder(true)} accessibilityRole="button" style={({ pressed }) => [rowStyles.pick, styles.nested, pressed && rowStyles.pressed]}>
         <Text style={styles.sample}>{m.model_picker_older({ n: item.count })}</Text>
       </Pressable>
     </View>;
@@ -79,10 +86,10 @@ export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows,
       const name = item.family || m.model_picker_other();
       return <View style={corners}>{hairline}
         <Pressable onPress={() => { haptic.selection(); setOlder(false); setFamily(item.open ? null : item.family); }} accessibilityRole="button"
-          accessibilityLabel={`${name}, ${item.count}`} accessibilityState={{ expanded: item.open }} style={({ pressed }) => [styles.pick, styles.family, pressed && styles.pressed]}>
+          accessibilityLabel={`${name}, ${item.count}`} accessibilityState={{ expanded: item.open }} style={({ pressed }) => [rowStyles.pick, styles.family, pressed && rowStyles.pressed]}>
           <Icon name={item.open ? 'ChevronDown' : 'ChevronRight'} size={16} color={theme.tokens.text.muted} />
-          <View style={styles.name}>
-            <Text style={styles.label} numberOfLines={1}>{name}</Text>
+          <View style={rowStyles.name}>
+            <Text style={rowStyles.label} numberOfLines={1}>{name}</Text>
             {item.open ? null : <Text style={styles.sample} numberOfLines={1}>{item.sample}</Text>}
           </View>
           <Text style={styles.sample}>{item.count}</Text>
@@ -91,22 +98,23 @@ export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows,
     }
     const inUse = item.routes.find(isOn);
     const row = inUse ?? item.routes[0];
-    const starred = item.routes.filter((route) => favorites.has(route.id));
+    const starred = item.all.filter((route) => favorites.has(route.id));
     const off = locked || !!row.disabled;
-    return <View style={[...corners, !!inUse && styles.selected]}>{inUse ? null : hairline}
+    return <View style={[...corners, !!inUse && rowStyles.selected]}>{inUse ? null : hairline}
       <Pressable onPress={() => onPick(row)} disabled={off} accessibilityRole="radio"
         accessibilityLabel={[item.label, row.offer.provider_name, payText(row.offer)].filter(Boolean).join(', ')}
         accessibilityState={{ selected: !!inUse, checked: !!inUse, disabled: off, busy: busyId === row.id }}
-        style={({ pressed }) => [styles.pick, item.nested && styles.nested, pressed && styles.pressed, row.disabled && styles.off]}>
-        <Text style={[styles.label, styles.name, inUse && styles.labelOn]} numberOfLines={2}>{item.label}</Text>
+        style={({ pressed }) => [rowStyles.pick, item.nested && styles.nested, pressed && rowStyles.pressed, row.disabled && rowStyles.off]}>
+        {named ? <ProviderGlyph provider="opencode" size={16} inline /> : null}
+        <View style={rowStyles.name}>
+          <Text style={[rowStyles.label, inUse && rowStyles.labelOn]} numberOfLines={2}>{item.label}</Text>
+          {named ? <Text style={styles.sample} numberOfLines={1}>{row.offer.provider_name}</Text> : null}
+        </View>
         <Pay offer={row.offer} />
         {busyId === row.id ? <ActivityIndicator size="small" color={theme.tokens.accent.base} />
           : inUse ? <Icon name="Check" size={18} color={theme.tokens.accent.base} /> : null}
       </Pressable>
-      <Pressable style={styles.star} accessibilityRole="button" accessibilityLabel={`${starred.length ? m.native_picker_unfavorite() : m.native_picker_favorite()}: ${item.label}`}
-        onPress={() => { haptic.selection(); (starred.length ? starred : [row]).forEach((route) => toggle(route.id)); }}>
-        <Icon name="Star" size={19} filled={!!starred.length} color={starred.length ? theme.tokens.status.warning : theme.tokens.text.muted} />
-      </Pressable>
+      <FavoriteStar on={!!starred.length} label={item.label} onPress={() => (starred.length ? starred : [row]).forEach((route) => toggle(route.id))} />
     </View>;
   };
 
@@ -117,14 +125,14 @@ export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows,
         const on = id === filter;
         const label = id === OFFER_ALL ? m.model_picker_all() : id === OFFER_FREE ? m.model_picker_free() : name;
         return <Pressable key={id} onPress={() => { if (!on) choose(id); }} hitSlop={HIT} accessibilityRole="button" accessibilityLabel={`${label}, ${count}`} accessibilityState={{ selected: on }}
-          style={({ pressed }) => [styles.filter, on && styles.filterOn, pressed && styles.pressed]}>
+          style={({ pressed }) => [styles.filter, on && styles.filterOn, pressed && rowStyles.pressed]}>
           <Text style={[styles.filterText, on && styles.filterTextOn]}>{label}</Text>
           <Text style={[styles.filterCount, on && styles.filterTextOn]}>{count}</Text>
         </Pressable>;
       })}
     </ScrollView> : null}
     {data.length ? <LegendList style={styles.list} contentContainerStyle={styles.listContent} data={data} keyExtractor={(item) => item.key} renderItem={renderItem}
-      getItemType={(item) => item.kind} extraData={`${current}|${busyId ?? ''}|${locked}`} estimatedItemSize={52} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
+      getItemType={(item) => item.kind} extraData={`${marked ?? current}|${named}|${busyId ?? ''}|${locked}`} estimatedItemSize={54} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
       : <Empty text={m.native_ctl_no_results()} />}
   </View>;
 }
@@ -140,8 +148,8 @@ export function OfferRoutes<R extends Row>({ rows, id, locked = false, onPick }:
         const on = row.id === id;
         return <Pressable key={row.id} disabled={locked || row.disabled} onPress={() => { if (!on) { haptic.selection(); onPick(row as R); } }} accessibilityRole="radio"
           accessibilityLabel={[row.offer.provider_name, payText(row.offer)].filter(Boolean).join(', ')} accessibilityState={{ selected: on, checked: on, disabled: locked || !!row.disabled }}
-          style={({ pressed }) => [styles.route, on && styles.routeOn, (pressed || locked) && styles.pressed]}>
-          <Text style={[styles.filterText, on && styles.labelOn]} numberOfLines={1}>{row.offer.provider_name}</Text>
+          style={({ pressed }) => [styles.route, on && styles.routeOn, (pressed || locked) && rowStyles.pressed]}>
+          <Text style={[styles.filterText, on && rowStyles.labelOn]} numberOfLines={1}>{row.offer.provider_name}</Text>
           <Pay offer={row.offer} strong={on} />
         </Pressable>;
       })}
@@ -165,22 +173,10 @@ const styles = StyleSheet.create((theme) => ({
   listContent: { paddingBottom: theme.base.space[4] },
   title: { paddingHorizontal: theme.base.space[2], paddingTop: theme.base.space[3], paddingBottom: theme.base.space[1.5], fontSize: theme.base.text.xxs,
     fontWeight: theme.base.weight.semibold, color: theme.tokens.text.secondary },
-  row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', overflow: 'hidden', backgroundColor: theme.tokens.fillSubtle },
-  first: { borderTopLeftRadius: theme.base.radius.xl, borderTopRightRadius: theme.base.radius.xl },
-  last: { borderBottomLeftRadius: theme.base.radius.xl, borderBottomRightRadius: theme.base.radius.xl },
-  selected: { backgroundColor: theme.tokens.accent.dim },
-  hairline: { position: 'absolute', top: 0, left: theme.base.space[4], right: 0, height: 1, backgroundColor: theme.tokens.border.subtle },
-  pick: { flex: 1, minWidth: 0, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingLeft: theme.base.space[4], paddingVertical: theme.base.space[2] },
   family: { paddingLeft: theme.base.space[3], paddingRight: theme.base.space[4] },
   nested: { paddingLeft: theme.base.space[8] },
-  pressed: { opacity: 0.6 },
-  off: { opacity: 0.4 },
-  name: { flex: 1, minWidth: 0 },
-  label: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary },
-  labelOn: { fontWeight: theme.base.weight.semibold },
   sample: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
   pay: { flexShrink: 0, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] },
-  star: { width: 44, minHeight: 52, alignItems: 'center', justifyContent: 'center' },
   none: { alignItems: 'center', gap: theme.base.space[1] },
   link: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[4] },
   linkText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.accent.base },
