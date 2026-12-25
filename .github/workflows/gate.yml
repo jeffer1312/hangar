@@ -1,6 +1,6 @@
 # Portão de merge: um check só, `merge-gate`. Barra o pull request que descumpre uma regra do AGENTS.md que a máquina
 # consegue conferir e o que não compila ou quebra um teste do que ele mudou: crates mudados e os que dependem deles
-# (o hangar-server em fatias paralelas), o desktop inteiro e os testes do Expo ligados aos arquivos mudados. As suítes
+# (o hangar-server em partes paralelas), o desktop inteiro e os testes do Expo ligados aos arquivos mudados. As suítes
 # inteiras rodam no push da main e do canal (server.yml, server-windows.yml, native.yml e o mobile-suite daqui).
 # As regras que saem do diff estão em scripts/check-*; as que são teste, em scripts/rule-tests.py. Parte que o PR não
 # toca (scripts/gate-areas.py) é pulada; parte acionada precisa terminar verde. No PR, a descrição precisa trazer
@@ -178,7 +178,6 @@ jobs:
             crates/target/debug
           key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
-      # A biblioteca de teste compila em paralelo com a normal usada pela integração em server-prepare.
       - run: sudo apt-get update && sudo apt-get install -y mold
       - name: Configurar sccache (R2 só leitura)
         env:
@@ -267,59 +266,21 @@ jobs:
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'
 
-  # As fatias recebem só os executáveis do commit. Cargo e o cache ficam no job de compilação.
-  server-prepare:
+  # Cada parte compila e roda os próprios executáveis: com o sccache da main, baixar as dependências custa menos que
+  # esperar um job compilar tudo e distribuir o arquivo. A divisão está no rust-pr-tests.py.
+  server-tests:
     needs: areas
     if: needs.areas.outputs.rust_server == 'true' && needs.areas.outputs.pr_checks == 'true'
+    name: server-tests (${{ matrix.part }}/${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-      - run: sudo apt-get update && sudo apt-get install -y mold zstd
-      - uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/target/debug
-          key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
-          restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
-      - name: Configurar sccache (R2 só leitura)
-        env:
-          SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
-          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
-        run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
-      - run: python3 -I scripts/rust-pr-tests.py prepare "$RUNNER_TEMP/server-tests.tar.zst"
-      - name: Estatísticas do sccache
-        if: always() && env.RUSTC_WRAPPER != ''
-        run: '"$RUSTC_WRAPPER" --show-stats || true'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: server-tests
-          path: ${{ runner.temp }}/server-tests.tar.zst
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
-
-  server-tests:
-    needs: server-prepare
-    name: server-tests (${{ matrix.fatia }}/4)
-    strategy:
-      fail-fast: false
-      matrix:
-        fatia: [0, 1, 2, 3]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -342,16 +303,26 @@ jobs:
           echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
           "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
       - run: tmux -V
-      # Fixtures chamam rustc durante os testes. Instale o toolchain antes de o libtest abrir threads.
-      - working-directory: crates
-        run: rustc --version
-      - uses: actions/download-artifact@v4
+      - run: sudo apt-get update && sudo apt-get install -y mold
+      - uses: actions/cache/restore@v4
         with:
-          name: server-tests
-          path: ${{ runner.temp }}
-      - run: |
-          tar -I "zstd -T0" -xf "$RUNNER_TEMP/server-tests.tar.zst" -C crates
-          python3 -I scripts/rust-pr-tests.py server ${{ matrix.fatia }} 4
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target/debug
+          key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
+          restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
+      - name: Configurar sccache (R2 só leitura)
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+        run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
+      - run: python3 -I scripts/rust-pr-tests.py integration ${{ matrix.part }} ${{ strategy.job-total }}
+      - name: Estatísticas do sccache
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: '"$RUSTC_WRAPPER" --show-stats || true'
 
   native:
     needs: areas
@@ -516,7 +487,7 @@ jobs:
       - run: npm run test:app -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
 
   merge-gate:
-    needs: [areas, regras, description, server, server-crates, server-prepare, server-tests, native, mobile-check, mobile, mobile-suite]
+    needs: [areas, regras, description, server, server-crates, server-tests, native, mobile-check, mobile, mobile-suite]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -533,7 +504,6 @@ jobs:
           SERVER: ${{ needs.server.result }}
           SERVER_CRATES: ${{ needs.server-crates.result }}
           SERVER_TESTS_ON: ${{ needs.areas.outputs.rust_server }}
-          SERVER_PREPARE: ${{ needs.server-prepare.result }}
           SERVER_TESTS: ${{ needs.server-tests.result }}
           NATIVE: ${{ needs.native.result }}
           MOBILE_CHECK: ${{ needs.mobile-check.result }}
@@ -560,7 +530,6 @@ jobs:
           confere descricao "$IS_PR" "$DESCRIPTION"
           confere servidor "$SERVER_TESTS_ON" "$SERVER"
           confere crates-do-servidor "$SERVER_ON" "$SERVER_CRATES"
-          confere build-de-testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
           confere testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_TESTS"
           confere desktop "$NATIVE_ON" "$NATIVE"
           confere check-expo "$MOBILE_ON" "$MOBILE_CHECK"

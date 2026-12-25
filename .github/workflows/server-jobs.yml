@@ -16,6 +16,10 @@ on:
         description: JSON com os sistemas do cache de release
         type: string
         required: true
+      partes:
+        description: JSON com as partes dos testes, uma por job; juntas precisam somar a suíte inteira
+        type: string
+        default: '["lib", "it", "resto"]'
       branch:
         type: string
         required: true
@@ -27,24 +31,28 @@ on:
 jobs:
   # Os testes rodam ao lado do build de release, não antes dele: o job dura o maior dos dois, não a soma. Teste
   # vermelho continua segurando a publicação daquele sistema (o `publish` exige o `testes-ok-<sistema>`).
+  # As partes somam a suíte inteira: `lib` e `it` dividem os testes do hangar-server e dos dois crates cujos binários
+  # eles executam; `resto` é o workspace sem os três, o que inclui sozinho todo crate novo.
   testes:
-    name: testes (${{ matrix.os }}, ${{ matrix.platform }})
+    name: testes (${{ matrix.sistema.os }}, ${{ matrix.sistema.platform }}, ${{ matrix.parte }})
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.sistemas) }}
-    runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental }}
+        sistema: ${{ fromJSON(inputs.sistemas) }}
+        parte: ${{ fromJSON(inputs.partes) }}
+    runs-on: ${{ matrix.sistema.os }}
+    continue-on-error: ${{ matrix.sistema.experimental }}
     # Teste travado não pode segurar o portão nem a publicação pelas 6 h do padrão do GitHub.
     # O Mac compila sem cache antes de testar e precisa de mais prazo.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 180 || 90 }}
+    timeout-minutes: ${{ startsWith(matrix.sistema.os, 'macos') && 180 || 90 }}
     concurrency:
-      group: server-testes-${{ inputs.branch }}-${{ matrix.platform }}
+      group: server-testes-${{ inputs.branch }}-${{ matrix.sistema.platform }}-${{ matrix.parte }}
       cancel-in-progress: true
     # O incremental não serve entre runs; debug=0 alinha as flags com o Portão para o sccache dar cache hit nos PRs.
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      PARTE: ${{ matrix.parte }}
       SCCACHE_RW: &sccache-rw ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' }}
     # `actions: write` apaga as cópias antigas do cache que este job grava.
     permissions:
@@ -123,6 +131,13 @@ jobs:
           # O TMPDIR do macOS passa por um atalho (/var -> /private/var): o caminho que o teste monta e o que o servidor
           # resolve sairiam diferentes.
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # O temporário padrão fica no disco do sistema, bem mais lento que o do trabalho para os testes que gravam SQLite.
+      # O disco de trabalho vem sem os nomes curtos 8.3, que há teste exercitando.
+      - name: Temporários no disco de trabalho no Windows
+        if: runner.os == 'Windows'
+        run: |
+          fsutil 8dot3name set "${RUNNER_TEMP%%:*}:" 0
+          printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Conferir tmux nos testes Unix
         if: runner.os != 'Windows'
         run: tmux -V
@@ -144,7 +159,6 @@ jobs:
             crates/target/debug
           key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
-      # O lib e o lib test do hangar-server compilados juntos estouram a memória do runner Linux.
       # No Linux, o build roda sob `mold -run` e a execução abaixo roda limpa, sem LD_PRELOAD nos testes.
       - name: Configurar sccache (R2)
         env:
@@ -156,13 +170,29 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ]; then
             bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ env.SCCACHE_RW != 'true' && '--read-only' || '' }}
           fi
-      - run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            mold -run cargo test --locked --workspace --lib --no-run
-            mold -run cargo test --locked --workspace --no-run
-          else
-            cargo test --locked --workspace --lib --no-run
-          fi
+      # `lib` e `it` citam os mesmos crates: com outra lista o cargo muda as features e recompila as dependências.
+      # Uma parte só grava o cache, a que tem as dependências do hangar-server; o Portão lê o dela.
+      - name: Escolher os testes da parte
+        run: |
+          servidor="-p hangar-server -p hangar-cano -p hangar-integrations"
+          grava=false
+          case "$PARTE" in
+            tudo) testes="--workspace"; grava=true ;;
+            lib) testes="$servidor --lib" ;;
+            it) testes="$servidor --bins --examples --test *"; grava=true ;;
+            resto) testes="--workspace ${servidor//-p/--exclude}" ;;
+            *) echo "::error::parte dos testes desconhecida: $PARTE"; exit 1 ;;
+          esac
+          printf 'TESTES=%s\nDOC=%s\nGRAVA_CACHE=%s\n' "$testes" "$servidor --doc" "$grava" >> "$GITHUB_ENV"
+      # `set -f`: o `*` do --test é do cargo, não do shell. Num job só, as bibliotecas de teste vão antes: compiladas
+      # junto com as normais, as do hangar-server estouram a memória do runner.
+      - name: Compilar os testes
+        run: |
+          set -f
+          linker=
+          if [ "$RUNNER_OS" = Linux ]; then linker="mold -run"; fi
+          if [ "$PARTE" = tudo ]; then $linker cargo test --locked --workspace --lib --no-run; fi
+          $linker cargo test --locked $TESTES --no-run
       # Os testes do hangar-api leem as amostras de backend/tests/fixtures/, que vêm no mesmo checkout.
       # --no-fail-fast: sem ele o cargo para no primeiro executável que falha e esconde os outros.
       # Prazo no passo, não só no job: estouro de passo é falha, e o `continue-on-error` do sistema experimental vale
@@ -175,10 +205,18 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$env:GITHUB_WORKSPACE\scripts\ci-hang-stacks.ps1", '-Out', "$env:RUNNER_TEMP\hang-stacks.txt"
-      - run: cargo test --locked --workspace --no-fail-fast
-        timeout-minutes: ${{ runner.os == 'macOS' && 120 || 60 }}
+      - name: Rodar os testes
+        run: |
+          set -f
+          cargo test --locked --no-fail-fast $TESTES
+        timeout-minutes: ${{ runner.os == 'macOS' && 120 || 45 }}
         env:
           RUST_MIN_STACK: ${{ runner.os == 'Windows' && '8388608' || '' }}
+      # O cargo não aceita --doc junto com os outros alvos.
+      - name: Exemplos da documentação
+        if: matrix.parte == 'it'
+        run: cargo test --locked $DOC
+        timeout-minutes: 15
       - name: Pilha dos testes travados no Windows
         if: always() && runner.os == 'Windows'
         continue-on-error: true
@@ -190,21 +228,21 @@ jobs:
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'
       # A poda tira o que é do workspace (recompila a cada push) e fica só o que o cache poupa.
-      - if: &grava-dev inputs.branch == 'main' && steps.cache-dev.outputs.cache-hit != 'true'
+      - if: &grava-dev inputs.branch == 'main' && env.GRAVA_CACHE == 'true' && steps.cache-dev.outputs.cache-hit != 'true'
         run: ../scripts/podar-target --cache target
       - uses: actions/cache/save@v4
         if: *grava-dev
         with:
           path: *cache-dev
           key: ${{ steps.cache-dev.outputs.cache-primary-key }}
-      # Só chega aqui com todos os passos acima verdes: é a marca que o `publish` deste sistema exige.
+      # Só chega aqui com todos os passos acima verdes: é a marca que o job `testes-ok` junta.
       - if: inputs.branch == 'main' || inputs.branch == 'beta'
-        run: echo ok > "$RUNNER_TEMP/testes-ok"
+        run: echo ok > "$RUNNER_TEMP/$PARTE"
       - if: inputs.branch == 'main' || inputs.branch == 'beta'
         uses: actions/upload-artifact@v4
         with:
-          name: testes-ok-${{ matrix.platform }}
-          path: ${{ runner.temp }}/testes-ok
+          name: testes-parte-${{ matrix.sistema.platform }}-${{ matrix.parte }}
+          path: ${{ runner.temp }}/${{ matrix.parte }}
           retention-days: 1
       # Chave nova não substitui a velha: sem apagar, cada mudança no Cargo.lock deixava outra cópia até o teto
       # de 10 GB do repositório, e o GitHub despejava o cache que a main estava usando. Por último e sem
@@ -226,6 +264,46 @@ jobs:
           while IFS= read -r k; do
             [ -z "$k" ] || [ "$k" = "$CHAVE" ] || gh cache delete "$k" --repo "$GITHUB_REPOSITORY" || echo "::warning::não apaguei o cache $k"
           done <<<"$antigas"
+
+  # A marca que o `publish` e o Package exigem: só sai com todas as partes daquele sistema aprovadas. Confere os
+  # artefatos, e não o resultado do `testes`, que sai verde quando o sistema experimental falha.
+  testes-ok:
+    needs: testes
+    if: ${{ !cancelled() && (inputs.branch == 'main' || inputs.branch == 'beta') }}
+    name: testes-ok (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.sistemas) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: testes-parte-${{ matrix.platform }}-*
+          path: partes
+          merge-multiple: true
+      - id: confere
+        env:
+          PARTES: ${{ join(fromJSON(inputs.partes), ' ') }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          for parte in $PARTES; do
+            if [ ! -f "partes/$parte" ]; then
+              echo "::notice::$PLATFORM: sem a marca da parte $parte dos testes (falhou, foi cancelada ou expirou); o sistema não publica."
+              exit 0
+            fi
+          done
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+      - if: steps.confere.outputs.ok == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: testes-ok-${{ matrix.platform }}
+          path: partes
+          retention-days: 1
+          # Reexecutar os jobs que falharam repete este também no sistema que já tinha passado.
+          overwrite: true
 
   # PERFIL: a main publica com o `dist` (LTO leve); a pré-release de branch, com o
   # `release` comum, que lê o cache do job `cache-release`. Só na main, no canal e no workflow_dispatch.
@@ -366,7 +444,7 @@ jobs:
   # que falhou ou foi cancelado não publica nada, e a release segue com o binário e a entrada anteriores dele.
   # Grupo próprio sem cancelamento: um push novo nunca corta este job no meio do upload.
   publish:
-    needs: [testes, build]
+    needs: [testes-ok, build]
     if: ${{ !cancelled() && (inputs.branch == 'main' || inputs.branch == 'beta') }}
     name: publicar (${{ matrix.platform }})
     strategy:
