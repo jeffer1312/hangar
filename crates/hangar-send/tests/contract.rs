@@ -78,6 +78,8 @@ fn without_provider_lookup(name: &str) -> Value {
     http
 }
 
+const USAGE: &str = "uso: hangar-send [--notice] <sessao|servidor::sessao> <mensagem...>\n";
+
 fn overrides() -> BTreeMap<&'static str, Override> {
     let lookup_gone = "padrão de abertura do servidor: o provedor omitido não é mais escolhido pelo cliente";
     let unreadable_send = |target: &str| format!("erro: resposta ilegível do envio para {target} {UNREADABLE_SEND}");
@@ -115,7 +117,9 @@ fn overrides() -> BTreeMap<&'static str, Override> {
         ("msg__unknown-flag-is-target", why("D14.3").code(2).stdout("")
             .stderr("erro: opção desconhecida '--foo' (veja hangar-send --help)\n").no_http()),
         ("msg__no-target", why("D14.2: erro de uso sai com 2")
-            .code(2).stderr("uso: hangar-send [--tmux] <sessao|servidor::sessao> <mensagem...>\n")),
+            .code(2).stderr(USAGE)),
+        ("msg__no-message", why("o uso mostra --notice").stderr(USAGE)),
+        ("msg__stdin-ignored", why("o uso mostra --notice").stderr(USAGE)),
         // Resposta ilegível do envio não vira "na fila".
         ("msg__response-not-json", why("R3-D05").code(1).stdout("").stderr(&unreadable_send("alvo"))),
         ("msg__response-empty", why("R3-D05").code(1).stdout("").stderr(&unreadable_send("alvo"))),

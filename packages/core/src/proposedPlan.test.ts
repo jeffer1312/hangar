@@ -8,6 +8,8 @@ describe('plano à espera de decisão', () => {
     const plan = ev('a1', 'assistant_msg', '<proposed_plan>\n# P\n</proposed_plan>');
     expect(pendingProposedPlan([plan, ev('queued-1', 'user_msg', 'x')])).toEqual({ id: 'a1', plan: '# P' });
     expect(pendingProposedPlan([plan, ev('u1', 'user_msg', 'x')])).toBeNull();
+    // O aviso guardado não abriu turno: o plano segue à espera.
+    expect(pendingProposedPlan([plan, ev('local-notice-1', 'user_msg', '[grupo: api] terminei')])).toEqual({ id: 'a1', plan: '# P' });
     expect(pendingReplyPlan([ev('a0', 'assistant_msg', 'velho'), ev('a2', 'assistant_msg', 'novo')])).toEqual({ id: 'a2', plan: 'novo' });
     expect(pendingReplyPlan([ev('a0', 'assistant_msg', 'velho'), ev('a2', 'assistant_msg', 'novo')], 'a0')).toEqual({ id: 'a0', plan: 'velho' });
   });

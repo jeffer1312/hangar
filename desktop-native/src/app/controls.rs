@@ -1383,7 +1383,7 @@ impl Hangar {
         if provider != "claude" || !headless || self.chat.state.claude_permission_mode.as_deref() != Some("plan") { return None; }
         if self.chat.state.state != "idle" || self.chat.state.claude_plan_pending.is_some() { return None; }
         for event in self.chat.events.iter().rev() {
-            if event.kind == "user_msg" && !event.queued() { return None; }
+            if event.reached_agent() { return None; }
             if event.kind == "assistant_msg" && !event.id.starts_with("local-") {
                 let text = event.text.clone().unwrap_or_default();
                 if !text.trim().is_empty() { return Some((event.id.clone(), text)); }

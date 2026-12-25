@@ -804,7 +804,7 @@ pub fn fold_activity(events: &[ChatEvent]) -> Activity {
     for (i, event) in events.iter().enumerate() {
         let clears_foreground = matches!(event.kind.as_str(), "assistant_msg" | "thinking")
             || (event.kind == "notice" && matches!(event.text.as_deref(), Some("interrupted" | "turn_aborted")))
-            || (event.kind == "user_msg" && !event.id.starts_with("queued-")
+            || (event.reached_agent()
                 && !event.text.as_deref().is_some_and(|t| t.contains("<task-notification>")));
         if clears_foreground && !foreground_pending.is_empty() {
             for call in foreground_pending.drain() { record_completion(&mut resulted, call, event.ts); }

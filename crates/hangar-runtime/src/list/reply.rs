@@ -36,12 +36,19 @@ fn shown_reply(events: &[(f64, ChatEvent)]) -> (usize, Option<usize>) {
 
 /// A cauda da conversa com o que `shown_reply` acha nela.
 fn shown_tail(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::Result<(Vec<(f64, ChatEvent)>, usize, Option<usize>)> {
-    let events = tail_events(provider, jsonl, queue.clone(), HISTORY_LIMIT)?;
+    // O aviso guardado não é resposta a nada: a pergunta da sessão segue de pé.
+    let read = |queue, limit| -> io::Result<(Vec<(f64, ChatEvent)>, usize)> {
+        let mut events = tail_events(provider, jsonl, queue, limit)?;
+        let read = events.len();
+        events.retain(|(_, ev)| !ev.is_held_notice());
+        Ok((events, read))
+    };
+    let (events, tail) = read(queue.clone(), HISTORY_LIMIT)?;
     let (end, found) = shown_reply(&events);
-    if found.is_none_or(|i| events[i].1.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)) && events.len() >= HISTORY_LIMIT {
-        let longer = tail_events(provider, jsonl, queue, CHECK_LIMIT)?;
-        // Só a conferência pede a leitura longa: sem ela, a linha segue com a cauda curta.
-        if crate::owner_ask::store::before_check(&longer) < longer.len() {
+    if found.is_none_or(|i| events[i].1.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)) && tail >= HISTORY_LIMIT {
+        let (longer, _) = read(queue, CHECK_LIMIT)?;
+        // Só a conferência e a cauda tomada por avisos pedem a leitura longa: sem elas, a linha segue com a curta.
+        if events.len() < tail || crate::owner_ask::store::before_check(&longer) < longer.len() {
             let (end, found) = shown_reply(&longer);
             return Ok((longer, end, found));
         }
@@ -175,8 +182,12 @@ pub fn awaits_letters(row: &SessionRow) -> bool { row.awaiting_reply && row.owne
 pub fn may_await(row: &SessionRow, orq: &[String]) -> bool { row.linked_by.is_none() && at_rest(row, orq) }
 
 fn at_rest(row: &SessionRow, orq: &[String]) -> bool {
-    row.state == "idle" && row.queue_waiting == 0 && row.pending_questions == 0 && row.provider != "orq" && row.orq_arbiter.is_none()
-        && !row.pair_gid.as_deref().is_some_and(|gid| orq.iter().any(|g| g == gid))
+    row.state == "idle" && row.queue_waiting == 0 && row.pending_questions == 0 && !orq_role(row, orq)
+}
+
+/// Orquestrador, condutor ou papel de uma execução. `orq`: `current_orq_groups`.
+pub fn orq_role(row: &SessionRow, orq: &[String]) -> bool {
+    row.provider == "orq" || row.orq_arbiter.is_some() || row.pair_gid.as_ref().is_some_and(|gid| orq.contains(gid))
 }
 
 /// Depois de tudo que ainda mexe no estado (pergunta segurada pelo plugin, fila): fora de `may_await`, sem a marca; na filha, a do pai.

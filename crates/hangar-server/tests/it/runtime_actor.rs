@@ -1304,7 +1304,7 @@ async fn linked_reply_reaches_the_running_codex_turn_once() {
     registry.open(target).await.unwrap();
     let (_, start) = deliver_reply(&state, "session", "início").await;
     assert_eq!(start["delivered"], true, "{start}");
-    let (_, answer) = deliver_conversation(&state, "session", "[de: filha] pronto").await;
+    let (_, answer) = deliver_conversation(&state, "session", "[de: filha] pronto", false).await;
     registry.shutdown().await.unwrap();
     let methods = tokio::time::timeout(std::time::Duration::from_secs(10), server).await.unwrap().unwrap();
     assert_eq!(answer["steered"], true, "{answer}");

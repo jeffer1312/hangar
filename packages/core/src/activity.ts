@@ -1,6 +1,7 @@
 import * as m from './paraglide/messages';
 import type { ChatEvent, SubagentRun, CodexSubagents } from './types';
 import { codexSubagentState } from './codexSubagents';
+import { reachedAgent } from './reachedAgent';
 
 // Painel de atividade: deriva, SÓ no cliente, a lista de tarefas (TaskCreate/TaskUpdate/TaskStop,
 // ou TodoWrite stock) + os subagentes rodando (Agent/Workflow) a partir dos eventos que já chegam
@@ -245,7 +246,7 @@ export function createActivityFolder(): ActivityFolder {
   function push(e: ChatEvent): void {
     if (semResultado.size && (e.kind === 'assistant_msg' || e.kind === 'thinking'
         || (e.kind === 'notice' && (e.text === 'interrupted' || e.text === 'turn_aborted'))
-        || (e.kind === 'user_msg' && !e.id.startsWith('queued-')
+        || (reachedAgent(e)
             && !e.text?.includes('<task-notification>')))) {
       for (const id of semResultado) resulted.add(id);
       semResultado.clear();

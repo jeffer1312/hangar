@@ -1,6 +1,6 @@
 import {
   agruparConversa, asksOwner, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
-  isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSendUserFile, isSubagentAsk, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
+  isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSendUserFile, isSubagentAsk, reachedAgent, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
@@ -240,7 +240,7 @@ export function projectConversation(before: ConversationProjection | null, input
       const day = new Date(ev.ts * 1000).toDateString();
       if (day !== next.lastDay) { dayTs = ev.ts; next.lastDay = day; }
     }
-    if (kind === 'user_msg' && !ev.id.startsWith('queued-') && ev.ts) next.lastSent = ev.ts * 1000;
+    if (reachedAgent(ev) && ev.ts) next.lastSent = ev.ts * 1000;
     if (kind === 'tool_result') continue;
     if (next.seenIds.has(ev.id) || (next.duplicateIds && /#\d+$/.test(ev.id))) {
       normalizeKeys = true;
@@ -413,14 +413,12 @@ export function projectConversation(before: ConversationProjection | null, input
 }
 
 
-const opensTurn = (ev: ChatEvent) => ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:');
-
 // A mensagem digitada do Claude vem sem hora: o turno começa na primeira fala datada dele; sem nenhuma, não conta.
 export function turnStart(rows: readonly ListRow[], i: number): number | null {
   for (let j = i; j < rows.length; j++) {
     const row = rows[j];
-    if (row.type !== 'event' || row.ev.id.startsWith('queued-') || row.ev.id.startsWith('held:')) continue;
-    if (j > i && opensTurn(row.ev)) return null;
+    if (row.type !== 'event' || row.ev.kind === 'user_msg' && !reachedAgent(row.ev)) continue;
+    if (j > i && row.ev.kind === 'user_msg') return null;
     if (row.ev.ts != null) return row.ev.ts * 1000;
   }
   return null;
@@ -438,7 +436,7 @@ export function placeVisualRows(rows: MessageRow[], pairs: readonly VisualPair[]
   const lastAgent: number[] = [];
   const lastRow: number[] = [];
   rows.forEach((row, i) => {
-    const start = row.type === 'event' && opensTurn(row.ev) ? turnStart(rows, i) : null;
+    const start = row.type === 'event' && reachedAgent(row.ev) ? turnStart(rows, i) : null;
     if (start !== null && row.type === 'event') {
       starts.push(start);
       opener.push(row.ev.id);

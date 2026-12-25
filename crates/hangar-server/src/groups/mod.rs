@@ -1,6 +1,7 @@
 //! Grupos de sessões (pareamento): arquivos em `.hangar-pair` e as regras sobre eles.
 pub mod bridge;
 pub mod child_hold;
+pub(crate) mod notice_hold;
 pub mod context_cmd;
 pub mod convert;
 pub mod coord_parent;
