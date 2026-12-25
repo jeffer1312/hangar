@@ -331,8 +331,8 @@ fn take_back(dir: &Path, name: &str, conversation: &str, now: f64) -> io::Result
 
 fn set_aside(dir: &Path, name: &str, now: f64) -> io::Result<()> {
     update(dir, |store| {
-        let aside: Vec<Held> = store.get_mut(name)?.extract_if(.., |item| item.notice && item.parent.conversation.is_some())
-            .map(|item| Held { leaving: false, ..item }).collect();
+        // O que está saindo segue marcado: entregue ou não, quem o levou o tira daqui ou o devolve pelo id.
+        let aside: Vec<Held> = store.get_mut(name)?.extract_if(.., |item| item.notice && item.parent.conversation.is_some()).collect();
         if aside.is_empty() { return None; }
         let closed = store.entry(CLOSED.to_owned()).or_default();
         closed.extend(aside);
@@ -694,6 +694,9 @@ mod tests {
         assert!(retry_drops(dir.path()).is_err());
         assert!(!has_notices(dir.path(), "mae").unwrap(), "nenhum entra em outra mensagem");
         std::fs::remove_dir(path(dir.path())).unwrap();
+        set_aside(dir.path(), "mae", 1.0).unwrap();
+        take_back(dir.path(), "mae", "c1", 1.0).unwrap();
+        assert!(!has_notices(dir.path(), "mae").unwrap(), "nem com a conversa fechada e reaberta antes da retirada");
         retry_drops(dir.path()).unwrap();
         assert!(load(dir.path()).unwrap().is_empty(), "o disco voltou, e a retirada se completou");
     }

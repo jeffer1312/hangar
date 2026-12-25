@@ -52,7 +52,24 @@ async fn serve(app: axum::Router) -> SocketAddr {
     addr
 }
 
+/// Cada máquina abre dezenas de sockets e arquivos: com muitos testes juntos, o limite comum de 1024 acaba.
+#[cfg(unix)]
+fn raise_open_files() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: `limit` é válido durante as duas chamadas.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            limit.rlim_cur = limit.rlim_cur.max(limit.rlim_max.min(8192));
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        }
+    });
+}
+
 pub async fn machine(root: &Path, id: &str) -> Machine {
+    #[cfg(unix)]
+    raise_open_files();
     let script = list_support::sessions(root, NAMES.len());
     let home = root.join("home");
     let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),

@@ -1255,7 +1255,7 @@ pub(crate) fn answered<'a>(link: Option<&LinkReturn>, all: &'a [ChatEvent]) -> &
         let text = before.text.as_deref().unwrap_or_default();
         if api_error(before) || hangar_delegation::coord_marker::is_coord_only_reply(text) { break; }
         let returned = link.filter(|_| is_returned(before, asked));
-        if returned.map_or_else(|| says_it_continues(text), |link| link.returned_partial) { break; }
+        if returned.map_or_else(|| says_it_continues(text), |link| link.returned_partial || link.returned_notice && says_it_continues(text)) { break; }
         if returned.is_some() { return if last.is_some_and(|(answer, _)| api_error(answer)) { all } else { &events[..at] }; }
         events = &events[..at];
     }
@@ -1304,7 +1304,7 @@ fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
     let at = answer.ts.filter(|&t| t != 0.0).or(c.last_reply_at).unwrap_or(0.0);
     if c.now - at >= MAX_AGE { return Err(Refusal::TooOld); }
     // `before_link` olhou a hora da última fala, que aqui é a dos avisos.
-    if events.len() < turn.events.len() && c.link.as_ref().is_some_and(|link| at <= link.linked_at) && (strict || !first_turn(turn)) {
+    if events.len() < turn.events.len() && c.link.as_ref().is_some_and(|link| at <= link.linked_at && (strict || link.recovered || !first_turn(turn))) {
         return Err(Refusal::NotAsked);
     }
     Ok((answer.text.as_deref().unwrap_or_default(), key))
@@ -1967,12 +1967,20 @@ mod tests {
         building.extend([flush(), ev(ChatKind::AssistantMsg, "Build pronta")]);
         let key = reply_key(&building[..building.len() - 2]);
         let partial = Check { link: Some(LinkReturn { returned_key: Some(key), returned_partial: true, ..check().link.unwrap() }), ..check() };
-        for check in [&partial, &check()] {
+        // Barrada pelo limite, a de antes nem chegou ao pai.
+        let limited = Check { link: Some(LinkReturn { returned_partial: false, returned_notice: true, ..partial.link.clone().unwrap() }), ..check() };
+        for check in [&partial, &limited, &check()] {
             assert_eq!(decide(check, &turn(building.clone(), false)).map(|(a, _)| a), Ok("Build pronta"), "o que o pai teve até ali não era o final");
         }
         let done = LinkReturn { returned_key: Some(reply_key(&building)), ..check().link.unwrap() };
         building.extend([flush(), ev(ChatKind::AssistantMsg, "Nada a fazer.")]);
         assert_eq!(final_answer(super::answered(Some(&done), &building)).unwrap().0.text.as_deref(), Some("Build pronta"), "o que veio depois dela só responde aos avisos");
+        let at = |e: ChatEvent, ts| ChatEvent { ts: Some(ts), ..e };
+        let first = vec![at(ev(ChatKind::UserMsg, "prompt inicial"), NOW - 70.0), at(ev(ChatKind::AssistantMsg, "feito"), NOW - 60.0), at(flush(), NOW - 20.0),
+            at(ev(ChatKind::AssistantMsg, "Nada a fazer."), NOW - 10.0)];
+        let linked = |recovered| Check { last_reply_at: Some(NOW - 10.0), link: Some(LinkReturn { linked_at: NOW - 30.0, recovered, ..LinkReturn::default() }), ..check() };
+        assert_eq!(decide(&linked(false), &turn(first.clone(), true)).map(|(a, _)| a), Ok("feito"));
+        assert_eq!(decide(&linked(true), &turn(first, true)), Err(Refusal::NotAsked), "a resposta de antes da recuperação não volta");
         let mut resumed = asked("[de: pai] faz isso");
         resumed.extend([flush(), ev(ChatKind::ToolUse, ""), ev(ChatKind::ToolResult, ""), ev(ChatKind::AssistantMsg, "o marco liberou, terminei")]);
         assert!(decide(&check(), &turn(resumed, false)).is_ok(), "retomou o trabalho");

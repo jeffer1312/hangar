@@ -215,13 +215,16 @@ async fn slow_machine_is_skipped_before_the_origin_gives_up() {
 }
 
 /// Sessão da própria dona que não recebe a tempo: a dona responde no prazo dela, com essas sessões
-/// em `pulados`, e as outras máquinas recebem em paralelo. O pedido entra na hora, e o marco (abaixo) não passa por elas.
+/// em `pulados`, e as outras máquinas recebem em paralelo. O marco, que fica guardado, não passa por elas.
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_owner_session_is_skipped_in_time() {
     let n = net().await;
     group(&n).await;
     federation_deliver_wait(&n.casa, Duration::from_secs(3));
     for name in ["s0", "s1"] { n.casa.sink.hold(name, Duration::from_secs(20)); }
+    let (status, body) = say(&n.lab, "s2", "terminei").await;
+    assert_eq!((status, body["pulados"].clone(), body["warning"].clone()), (200, json!([]), Value::Null), "{body}");
+    holds(&n.casa, &["s0", "s1"], &["[grupo: lab::s2] terminei"]).await;
     let started = std::time::Instant::now();
     let (status, body) = say(&n.lab, "s2", "oi").await;
     let took = started.elapsed();
@@ -230,24 +233,6 @@ async fn slow_owner_session_is_skipped_in_time() {
     // Prazo de 3 s contra o padrão de 15 s: passar de 10 s é a dona ignorando o prazo dela.
     assert!(took < Duration::from_secs(10), "a dona não espera a sessão lenta além do prazo: {took:?}");
     reach(&n.vm, &["s3"], 2).await;
-}
-
-/// Sessão da própria dona que demora a receber não segura o marco: ele fica guardado, sem passar por ela.
-#[tokio::test(flavor = "multi_thread")]
-async fn slow_owner_session_does_not_hold_the_notice() {
-    let n = net().await;
-    group(&n).await;
-    federation_deliver_wait(&n.casa, Duration::from_secs(3));
-    for name in ["s0", "s1"] { n.casa.sink.hold(name, Duration::from_secs(20)); }
-    let started = std::time::Instant::now();
-    let (status, body) = say(&n.lab, "s2", "terminei").await;
-    let took = started.elapsed();
-    assert_eq!(status, 200, "{body}");
-    assert_eq!((body["pulados"].clone(), body["warning"].clone()), (json!([]), Value::Null), "{body}");
-    // Prazo de 3 s contra o padrão de 15 s: passar de 10 s é a dona ignorando o prazo dela.
-    assert!(took < Duration::from_secs(10), "a dona não espera a sessão lenta além do prazo: {took:?}");
-    holds(&n.casa, &["s0", "s1"], &["[grupo: lab::s2] terminei"]).await;
-    holds(&n.vm, &["s3"], &["[grupo: lab::s2] terminei"]).await;
 }
 
 /// `vm` atrás de um repasse que recusa o primeiro pedido com 503 de modo `python` (a fila tenta de
