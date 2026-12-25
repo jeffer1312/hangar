@@ -269,6 +269,42 @@ class CargoPinnedTests(unittest.TestCase):
                     self.assertEqual(run("check", "-p", "hangar-server", *args).returncode, 2)
             self.assertEqual(run("check", "-p", "hangar-auth", "--tests").returncode, 0)
 
+    def test_native_check_and_build_reserve_less_memory_per_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _, _, environment = self._checkout(Path(tmp))
+            del environment["CARGO_BUILD_JOBS"]
+            meminfo = Path(tmp) / "meminfo"
+            meminfo.write_text(f"MemAvailable: {10 * 1024 * 1024} kB\n")
+            nproc = Path(tmp) / "tools" / "nproc"
+            nproc.write_text("#!/bin/sh\necho 8\n")
+            nproc.chmod(0o755)
+            native = ("--manifest-path", "../desktop-native/Cargo.toml")
+            for args, jobs in ((("check", *native), 4), (("build", f"{native[0]}={native[1]}"), 4),
+                               (("check", *native, "--tests"), 1), (("test", *native), 1),
+                               (("build", "-p", "hangar-server"), 1)):
+                with self.subTest(args=args):
+                    result = subprocess.run(
+                        ["bash", str(root / "scripts/cargo-pinned"), *args], cwd=root,
+                        env={**environment, "HANGAR_MEMINFO": str(meminfo)}, capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(f"cargo-pinned: -j {jobs},", result.stderr)
+
+    def test_switching_workspace_keeps_units_owned_by_a_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "build"
+            owned, shared = (build / "debug/build/hangar-core" / unit for unit in ("0" * 16, "1" * 16))
+            for unit in (owned, shared):
+                (unit / "fingerprint").mkdir(parents=True)
+            (owned / ".hangar-worktree").write_text("/outra/worktree")
+            metadata = Path(tmp) / "metadata.json"
+            metadata.write_text(json.dumps({
+                "workspace_root": tmp, "target_directory": str(build),
+                "packages": [{"name": "hangar-core", "source": None, "dependencies": []}]}))
+            subprocess.run(["bash", str(ROOT / "scripts/cargo-freshness.sh"), str(metadata), str(build)],
+                           check=True, capture_output=True, timeout=120)
+            self.assertTrue((owned / "fingerprint").is_dir())
+            self.assertFalse((shared / "fingerprint").exists())
+
     def test_failed_cargo_after_artifact_output_preserves_the_whole_pair(self):
         for target in ("shared", "local", "explicit-local"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:

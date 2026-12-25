@@ -108,6 +108,7 @@ rm -f "$tmp/log"
 
 # Jobs e teto saem da memória livre: um job por 9 GB além de 2 GB de folga, entre 1 e o número de
 # núcleos; teto = livre - folga, no mínimo 4 GB.
+extra=()
 roda_com() {   # $1 = MemAvailable em GiB; o resto vai como ambiente. Deixa args, escopo e erro em $tmp.
     local livre="$1"; shift
     printf 'MemAvailable: %d kB\n' $((livre * 1024 * 1024)) > "$tmp/meminfo"
@@ -115,7 +116,7 @@ roda_com() {   # $1 = MemAvailable em GiB; o resto vai como ambiente. Deixa args
     (cd "$repo" && env -u CARGO_BUILD_JOBS -u HANGAR_BUILD_GB_POR_JOB "$@" PATH="$tmp/bin:$PATH" \
         FAKE_TARGET="$comum" FAKE_CONTEUDO=v5 FAKE_ARGS="$tmp/args" FAKE_ESCOPO_LOG="$tmp/escopo" \
         FAKE_RUNS="$tmp/runs" \
-        HANGAR_MEMINFO="$tmp/meminfo" "$P" build) >/dev/null 2>"$tmp/err"
+        HANGAR_MEMINFO="$tmp/meminfo" "$P" build "${extra[@]}") >/dev/null 2>"$tmp/err"
 }
 jobs_de() { sed -n 's/.* -j \([0-9]*\) .*/\1/p' "$tmp/args" 2>/dev/null; }
 nucleos="$(nproc)"
@@ -147,6 +148,13 @@ roda_com 3 CARGO_HOME="$tmp/cargo-home"; [[ "$(jobs_de)" == 1 ]] || \
     { echo "FALHOU com o wrapper e 3 GB livres o build não ficou em -j 1"; falhou=1; }
 roda_com 3 CARGO_HOME="$tmp/cargo-home" CARGO_BUILD_JOBS=5; [[ "$(jobs_de)" == 5 ]] || \
     { echo "FALHOU CARGO_BUILD_JOBS explícito não venceu com o wrapper"; falhou=1; }
+
+extra=(--manifest-path "$repo/crates/Cargo.toml"); roda_com 40 CARGO_HOME="$tmp/cargo-home"
+grep -q "^wrapper=.*/scripts/cargo-worktree-rustc$" "$tmp/args" 2>/dev/null || \
+    { echo "FALHOU --manifest-path do próprio crates/ perdeu o cache entre worktrees"; falhou=1; }
+extra=(--manifest-path "$repo/desktop-native/Cargo.toml"); roda_com 40 CARGO_HOME="$tmp/cargo-home"
+grep -q "^wrapper=$" "$tmp/args" 2>/dev/null || { echo "FALHOU outro manifesto usou o wrapper do crates/"; falhou=1; }
+extra=()
 
 # O wrapper segura a trava do hangar_server enquanto o rustc dele roda; os outros crates não esperam.
 printf '#!/usr/bin/env bash\nflock -n "$HANGAR_BUILD_LOCK.server" true && echo livre || echo presa\n' > "$tmp/bin/rustc-fake"

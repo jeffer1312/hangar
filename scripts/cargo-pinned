@@ -9,7 +9,8 @@
 # Pega a trava da máquina (HANGAR_BUILD_LOCK, padrão /tmp/hangar-build.lock) sozinho: não envolva
 # com outro flock nela, ou espera para sempre. Um build por vez na máquina, com prioridade baixa e teto
 # de memória pela memória livre ao pegar a vez. Com o wrapper das worktrees, que põe o rustc do
-# hangar_server em fila, usa todos os núcleos; sem ele, um job por HANGAR_BUILD_GB_POR_JOB (padrão 9)
+# hangar_server em fila, usa todos os núcleos; sem ele, um job por HANGAR_BUILD_GB_POR_JOB (padrão 9, ou 2
+# no check e no build do desktop-native)
 # livres. CARGO_BUILD_JOBS explícito vence.
 # No `test`, a trava cobre a compilação e a publicação; os executáveis de teste rodam depois de soltá-la,
 # um por vez, com a mesma prioridade baixa e prazo de HANGAR_TEST_TIMEOUT cada (padrão 20m, 0 = sem
@@ -99,7 +100,7 @@ proprio="$(realpath -m "$raiz/crates/target")"
 
 args=("$@")
 # Pacotes e alvos pedidos, em todas as formas do cargo; o que vem depois de `--` é do executável de teste.
-server=0; auth_pkg=0; whole=0; lib_only=0; with_bin=0; sem_parar=0
+server=0; auth_pkg=0; whole=0; lib_only=0; with_bin=0; sem_parar=0; manifest=
 for ((i=1; i<${#args[@]}; i++)); do
     package=
     case "${args[i]}" in
@@ -107,6 +108,8 @@ for ((i=1; i<${#args[@]}; i++)); do
         -p|--package) package="${args[i+1]-}"; i=$((i+1)) ;;
         --package=*) package="${args[i]#*=}" ;;
         -p?*) package="${args[i]#-p}" ;;
+        --manifest-path) manifest="${args[i+1]-}"; i=$((i+1)) ;;
+        --manifest-path=*) manifest="${args[i]#*=}" ;;
         --workspace|--all) whole=1 ;;
         --no-fail-fast) sem_parar=1 ;;
         --lib|--doc) lib_only=1 ;;
@@ -132,15 +135,19 @@ done
 alvo="$(realpath -m "$alvo")"
 
 workspace_cache() {
-    local arg compiler_version
+    local arg previous= compiler_version
     [[ "$OSTYPE" == linux* || "$OSTYPE" == darwin* ]] || return 1
     [[ -x "$raiz/scripts/cargo-worktree-rustc" ]] || return 1
     [[ -z ${RUSTC_WRAPPER+x} && -z ${CARGO_BUILD_RUSTC_WRAPPER+x} &&
        -z ${RUSTC_WORKSPACE_WRAPPER+x} && -z ${CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER+x} ]] || return 1
     case "${1:-}" in build|check|test) ;; *) return 1 ;; esac
     for arg; do
+        [[ "$previous" != --manifest-path ]] || arg="--manifest-path=$arg"
+        previous="$arg"
         case "$arg" in
-            --config|--config=*|--manifest-path|--manifest-path=*|-Z*) return 1 ;;
+            --config|--config=*|-Z*) return 1 ;;
+            # O manifesto do próprio crates/ é o que o cargo já usaria sem o argumento.
+            --manifest-path=*) [[ "$(realpath -m "${arg#*=}")" == "$(realpath -m Cargo.toml)" ]] || return 1 ;;
             --) break ;;
         esac
     done
@@ -216,10 +223,16 @@ fi
 # Cada job paralelo precisa caber na memória livre: o rustc do hangar_server é o maior do workspace.
 gib=$((1024 * 1024))
 folga=$((2 * gib))
-por_job="${HANGAR_BUILD_GB_POR_JOB:-9}"
+por_job_padrao=9
+# O desktop-native não compila o hangar_server, e sem alvos de teste os crates maiores dele saem um depois do outro.
+if [[ -n "$manifest" && "${1:-}" =~ ^(check|clippy|build)$ ]] && (( ! with_bin )) &&
+    [[ "$(realpath -m "$manifest")" == "$(realpath -m "$raiz/desktop-native/Cargo.toml")" ]]; then
+    por_job_padrao=2
+fi
+por_job="${HANGAR_BUILD_GB_POR_JOB:-$por_job_padrao}"
 if [[ ! "$por_job" =~ ^[1-9][0-9]*$ ]]; then
-    echo "cargo-pinned: HANGAR_BUILD_GB_POR_JOB=$por_job não é um inteiro positivo; usando 9" >&2
-    por_job=9
+    echo "cargo-pinned: HANGAR_BUILD_GB_POR_JOB=$por_job não é um inteiro positivo; usando $por_job_padrao" >&2
+    por_job=$por_job_padrao
 fi
 livre="$(awk '/^MemAvailable:/ {print $2}' "${HANGAR_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)"
 if [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then
