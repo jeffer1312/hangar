@@ -333,7 +333,7 @@ mod tests {
     /// O id é o elo da etiqueta com a linha de Contas: todo id do evento `tags` sai em `/api/credenciais`.
     #[tokio::test]
     async fn every_tagged_account_is_a_credentials_row() {
-        use crate::{accounts::{environment::AccountEnvironment, storage}, auth::TrustedHosts, config::Config, routes::AppState};
+        use crate::{accounts::{environment::AccountEnvironment, storage}, config::test_config, routes::AppState};
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
         let write = |path: std::path::PathBuf, text: &str| {
@@ -345,11 +345,8 @@ mod tests {
         write(home.join(".codex-y").join(storage::CODEX_MARKER), &json!({"version": 1, "id": "y"}).to_string());
         // `torto` tem `base_url` que não é texto: fora das duas listas.
         write(home.join(".claude/engines.json"), &json!({"motor": {"label": "Motor"}, "torto": {"base_url": 7}}).to_string());
-        let mut state = AppState::new(Config { listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "s".into(), auth_token: "owner".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.to_string_lossy().into_owned())].into()));
+        let mut state = AppState::new(test_config("s", "owner"));
+        state.accounts = AccountService::new(AccountEnvironment::for_home(&home));
         let tags = crate::tags::event(&state.accounts, "").unwrap();
         let response = public(Arc::new(state), Request::new(axum::body::Body::empty())).await;
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -394,7 +391,7 @@ mod tests {
 
     #[tokio::test]
     async fn antigravity_emits_login_estado_ok_and_kimi_appears_without_cached_quota() {
-        use crate::{accounts::environment::AccountEnvironment, auth::TrustedHosts, config::Config, routes::AppState};
+        use crate::{accounts::environment::AccountEnvironment, config::test_config, routes::AppState};
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().canonicalize().expect("canonicalize");
         // Pasta de dados do Antigravity padrão para a linha aparecer.
@@ -408,20 +405,8 @@ mod tests {
         )
         .expect("write kimi config");
 
-        let mut state = AppState::new(Config {
-            listen: "127.0.0.1:0".parse().expect("listen"),
-            internal_secret: "s".into(),
-            auth_token: "owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map(
-            [
-                ("HOME".into(), home.to_string_lossy().into_owned()),
-                ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-            ]
-            .into(),
-        ));
+        let mut state = AppState::new(test_config("s", "owner"));
+        state.accounts = AccountService::new(AccountEnvironment::for_home(&home));
         let response = public(Arc::new(state), Request::new(axum::body::Body::empty())).await;
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("body");
         let rows: Vec<Value> = serde_json::from_slice(&body).expect("json");

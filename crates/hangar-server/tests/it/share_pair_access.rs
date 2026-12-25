@@ -45,9 +45,7 @@ async fn server() -> Srv {
     let root = dir.path().to_path_buf();
     let script = list_support::sessions(&root, 4);
     let home = root.join("home");
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let mut state = AppState::new(fake::config(""));
     // Cada sessão é um Claude sem terminal do Rust: o aviso do grupo chega ao cano falso dela.
     let runtime = Arc::new(crate::sink::registry().await);
@@ -78,10 +76,7 @@ impl Srv {
     async fn call(&self, addr: SocketAddr, method: &str, path: &str, token: &str, body: Option<Value>) -> (u16, Value) {
         let mut req = client().request(method.parse().unwrap(), format!("http://{addr}{path}")).bearer_auth(token);
         if let Some(b) = body { req = req.header("content-type", "application/json").body(b.to_string()); }
-        let r = req.send().await.unwrap();
-        let status = r.status().as_u16();
-        let text = r.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        crate::fake::replied(req).await
     }
     async fn owner(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         self.call(self.public, method, path, OWNER, body).await

@@ -3,12 +3,7 @@ use axum::{Router, http::{StatusCode, header}, routing::get};
 use hangar_server::share_reach::{Failure, InviteLink, Probe, check_once, check_until, parse_link};
 use std::time::Duration;
 
-async fn serve(router: Router) -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    addr
-}
+use crate::fake::serve;
 
 fn doh_answer(ip: &'static str) -> Router {
     Router::new().route("/resolve", get(move || async move {

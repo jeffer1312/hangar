@@ -2,9 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use axum::{Router, http::header, routing::get};
 use futures_util::future::BoxFuture;
 use hangar_server::share::ShareState;
 use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
@@ -12,8 +10,9 @@ use hangar_server::share::owner_routes::{owner_router, sweep_once, sync_tunnel, 
 use hangar_server::share::pairs::PairStore;
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::{Output, Tailscale};
-use hangar_server::share_reach::Probe;
 use serde_json::{Value, json};
+
+use crate::fake::{reach_dns_fails, reach_ok, serve, share_state};
 
 #[derive(Default)]
 struct TsState {
@@ -105,39 +104,6 @@ struct Env {
     share: Arc<ShareState>,
 }
 
-async fn serve(router: Router) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    addr
-}
-
-/// O DNS público responde 127.0.0.1 e o "Funnel" entrega a mesma página que a porta local.
-async fn reach_ok() -> Reach {
-    let doh = serve(Router::new().route("/resolve", get(|| async {
-        ([(header::CONTENT_TYPE, "application/dns-json")],
-         r#"{"Status":0,"Answer":[{"name":"nb.ts.net.","type":1,"TTL":60,"data":"127.0.0.1"}]}"#)
-    }))).await;
-    let page = serve(Router::new().fallback(|| async { "<h1>convite</h1>" })).await;
-    Reach {
-        probe: Probe { doh: vec![format!("http://{doh}/resolve")], funnel_scheme: "http", funnel_port: page.port(), connect_port: 1, local_base: format!("http://{page}") },
-        every: Duration::from_millis(20),
-        deadline: Duration::from_secs(5),
-    }
-}
-
-/// O DNS público nunca conhece o nome: a conferência falha no estágio `dns`.
-async fn reach_dns_fails() -> Reach {
-    let doh = serve(Router::new().route("/resolve", get(|| async {
-        ([(header::CONTENT_TYPE, "application/dns-json")], r#"{"Status":3}"#)
-    }))).await;
-    Reach {
-        probe: Probe { doh: vec![format!("http://{doh}/resolve")], funnel_scheme: "http", funnel_port: 1, connect_port: 1, local_base: "http://127.0.0.1:1".into() },
-        every: Duration::from_millis(20),
-        deadline: Duration::from_millis(200),
-    }
-}
-
 fn env() -> Env {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(Mutex::new(1_000.0));
@@ -145,17 +111,8 @@ fn env() -> Env {
     let store = ShareStore::open(dir.path().join("shares.json"), Arc::new(move || *c.lock().unwrap()));
     let life = Arc::new(FakeLife::default());
     life.births.lock().unwrap().insert("proj".into(), 1);
-    let facts = Arc::new(LifeFacts::default());
-    facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
     let ts = Arc::new(FakeTs::default());
-    let share = Arc::new(ShareState { access_requests: Default::default(),
-        store,
-        pairs: PairStore::open(dir.path().join("external_pairs.json")),
-        lives: Lives::new(life.clone(), facts),
-        tailscale: ts.clone(),
-        tunnel: Default::default(),
-        connect: None,
-    });
+    let share = share_state(store, PairStore::open(dir.path().join("external_pairs.json")), life.clone(), ts.clone());
     Env { _dir: dir, ts, life, net: Arc::new(FakeNet::default()), clock, share }
 }
 
@@ -166,17 +123,14 @@ impl Env {
         });
         Client { base: format!("http://{}", serve(owner_router(state)).await), http: reqwest::Client::new() }
     }
-    async fn default_app(&self) -> Client { self.app(8765, "127.0.0.1", reach_ok().await).await }
+    async fn default_app(&self) -> Client { self.app(8765, "127.0.0.1", reach_ok(false).await).await }
 }
 
 struct Client { base: String, http: reqwest::Client }
 
 impl Client {
     async fn call(&self, method: reqwest::Method, path: &str) -> (u16, Value) {
-        let r = self.http.request(method, format!("{}{path}", self.base)).send().await.unwrap();
-        let status = r.status().as_u16();
-        let text = r.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        crate::fake::replied(self.http.request(method, format!("{}{path}", self.base))).await
     }
     async fn post(&self, path: &str) -> (u16, Value) { self.call(reqwest::Method::POST, path).await }
     async fn get(&self, path: &str) -> (u16, Value) { self.call(reqwest::Method::GET, path).await }
@@ -233,7 +187,7 @@ async fn app_on_guest_port_refuses_invite() {
     for local in ["false", "true"] {
         let e = env();
         *e.net.listening.lock().unwrap() = true;
-        let cli = e.app(8766, "0.0.0.0", reach_ok().await).await;
+        let cli = e.app(8766, "0.0.0.0", reach_ok(false).await).await;
         let (status, body) = cli.post(&format!("/api/sessions/proj/share?local={local}")).await;
         assert_eq!(status, 409);
         assert_eq!(body["detail"]["code"], "erro_compartilhar_porta_do_convite");
@@ -255,7 +209,7 @@ async fn local_link_with_loopback_bind_explains() {
 #[tokio::test]
 async fn local_link_with_nobody_listening_is_refused() {
     let e = env();
-    let cli = e.app(8765, "::", reach_ok().await).await;
+    let cli = e.app(8765, "::", reach_ok(false).await).await;
     let (status, _) = cli.post("/api/sessions/proj/share?local=1").await;
     assert_eq!(status, 409);
     assert!(!e.share.store.has_any(false));

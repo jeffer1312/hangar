@@ -1,10 +1,5 @@
 //! Motor git nativo, contra checkout e servidor temporários.
-use hangar_server::{
-    accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
-    routes::AppState,
-};
+use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
 use std::{path::Path, sync::Arc};
 fn git(root: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
@@ -47,20 +42,8 @@ async fn unmigrated_git_update_is_owned_without_python() {
     hangar_server::session_open::cli::publish_install_root(&home, &repo.join("backend")).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config {
-        listen: address,
-        internal_secret: "fixture".into(),
-        auth_token: "owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
-    state.accounts = AccountService::new(AccountEnvironment::from_map(
-        [
-            ("HOME".into(), home.display().to_string()),
-            ("USERPROFILE".into(), home.display().to_string()),
-        ]
-        .into(),
-    ));
+    let mut state = crate::common::test_state(address, "fixture", "owner");
+    state.accounts = AccountService::new(AccountEnvironment::for_home(&home));
     let router = hangar_server::routes::router(Arc::new(state));
     let task = tokio::spawn(async move {
         axum::serve(

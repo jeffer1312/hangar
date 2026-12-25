@@ -10,22 +10,13 @@ pub fn contract() -> PathBuf {
 pub fn fixtures_copy() -> (tempfile::TempDir, PathBuf) {
     let d = tempfile::tempdir().unwrap();
     let base = d.path().join("costs");
-    copy_dir(&contract().join("costs"), &base);
+    super::copy_dir(&contract().join("costs"), &base);
     // A varredura grava rollouts pelo caminho canônico e o Python manda as raízes resolvidas: no
     // macOS a pasta temporária é /var → /private/var. No Windows o canônico é `\\?\`, em que `/`
     // não separa pastas, e os testes juntam caminhos com `/`.
     #[cfg(not(windows))]
     let base = std::fs::canonicalize(&base).unwrap();
     (d, base)
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().flatten() {
-        let p = e.path();
-        if p.is_dir() { copy_dir(&p, &to.join(e.file_name())) }
-        else { std::fs::copy(&p, to.join(e.file_name())).unwrap(); }
-    }
 }
 
 pub fn dump(ix: &Index, base: &Path, prefix: &str) -> Value {

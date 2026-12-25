@@ -1,7 +1,6 @@
 //! `POST /api/placement/clone`: o clone do balanceamento com um remoto local.
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, routes::AppState};
 use serde_json::{Value, json};
-use std::{path::{Path, PathBuf}, process::Command, sync::Arc};
+use std::{path::{Path, PathBuf}, process::Command};
 
 struct Fixture {
     base: tempfile::TempDir,
@@ -14,21 +13,8 @@ impl Fixture {
         let base = tempfile::tempdir().unwrap();
         let home = base.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address, internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-        ].into()));
-        let router = hangar_server::routes::router(Arc::new(state));
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
-        });
-        Self { base, url: format!("http://{address}/api/placement/clone"), task }
+        let (base, task) = crate::common::serve_home(&home, |_| {}).await;
+        Self { base, url: format!("{base}/api/placement/clone"), task }
     }
 
     fn path(&self, rest: &str) -> PathBuf { self.base.path().join(rest) }

@@ -328,14 +328,8 @@ async fn transcribe_here_uses_server_configuration() {
     let temporary = tempfile::tempdir().unwrap();
     // Impede que o .env do checkout entre na fixture.
     std::fs::create_dir_all(temporary.path().join(".hangar/current")).unwrap();
-    let mut state = crate::routes::AppState::new(crate::config::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-internal".into(), auth_token: "fixture-owner".into(), log_path: None,
-        trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-    });
-    let home = temporary.path().to_string_lossy().into_owned();
-    state.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into()));
+    let mut state = crate::routes::AppState::new(crate::config::test_config("fixture-internal", "fixture-owner"));
+    state.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::for_home(temporary.path()));
     let directory = &state.accounts.env.claude_base;
     std::fs::create_dir_all(directory).unwrap();
     std::fs::write(directory.join("runtime-config.json"), serde_json::json!({

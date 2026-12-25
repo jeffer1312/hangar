@@ -220,8 +220,7 @@ async fn native_secondary_writer_retains_ownership(start: bool) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let mut service = AccountService::new(AccountEnvironment::from_map(
-        [("HOME".into(),root.path().to_string_lossy().into()),("USERPROFILE".into(),root.path().to_string_lossy().into())].into()));
+    let mut service = AccountService::new(AccountEnvironment::for_home(root.path()));
     service.device_logins = DeviceLogins::new(DeviceOAuth::new(&format!("http://{address}")).unwrap());
     service.process_view = Some(Arc::new(NoProcesses));
     service.env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
@@ -297,8 +296,7 @@ async fn device_state_reads_destinations_locally_and_keeps_strict_profile_error(
     std::fs::create_dir_all(root.path().join(".pi/agent")).unwrap();
     std::fs::write(root.path().join(".pi/agent/auth.json"), r#"{"openai-codex":{"type":"oauth","refresh":"synthetic"}}"#).unwrap();
     let home = root.path().to_string_lossy().to_string();
-    let service = AccountService::new(AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home.clone())].into()));
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
     let state = service.device_state().await.unwrap();
     assert_eq!(state, json!({"cofre":false,"plano":"","expira_em":null,"codex":false,"pi":true,"omp":false}));
     let strict = AccountService::new(AccountEnvironment::from_map(

@@ -73,13 +73,6 @@ async fn bind(router: axum::Router) -> (SocketAddr, tokio::task::JoinHandle<()>)
     )
 }
 async fn servers(root: &std::path::Path) -> Servers {
-    let cfg = hangar_server::config::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-secret".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: hangar_server::auth::TrustedHosts::parse("127.0.0.1"),
-    };
     let home = tempfile::tempdir().unwrap();
     let runs = home.path().join(".hangar/orq");
     std::fs::create_dir_all(&runs).unwrap();
@@ -107,16 +100,8 @@ async fn servers(root: &std::path::Path) -> Servers {
         .unwrap();
     }
     let fixture = runs.join("fixture");
-    let mut state = hangar_server::routes::AppState::new(cfg);
-    state.accounts.env = hangar_server::accounts::environment::AccountEnvironment::from_map(
-        std::collections::BTreeMap::from([
-            ("HOME".into(), home.path().to_string_lossy().into_owned()),
-            (
-                "USERPROFILE".into(),
-                home.path().to_string_lossy().into_owned(),
-            ),
-        ]),
-    );
+    let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-secret", "fixture-owner");
+    state.accounts.env = hangar_server::accounts::environment::AccountEnvironment::for_home(home.path());
     let state = Arc::new(state);
     let (public, task) = bind(hangar_server::routes::router(state)).await;
     Servers {

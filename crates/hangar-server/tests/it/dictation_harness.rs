@@ -1,13 +1,10 @@
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
     list::{
         bridge::{ListBridge, ListEnv, parse_dirs},
         facts::FactsClient,
         mux::Mux,
     },
-    routes::AppState,
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -120,13 +117,7 @@ async fn attempt_with_budget(
     let config = json!({"organization":{"dictation_organization_mode":"harness","dictation_claude_model":selected,"dictation_codex_model":selected,"ditado_estilo":"limpar"}});
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config {
-        listen: address,
-        internal_secret: "harness-secret".into(),
-        auth_token: "owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(address, "harness-secret", "owner");
     let environment = AccountEnvironment::from_map(
         [
             ("HOME".into(), home.to_string_lossy().into_owned()),

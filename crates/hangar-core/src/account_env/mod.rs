@@ -66,6 +66,11 @@ impl AccountEnvironment {
         Self::from_pairs(std::env::vars())
     }
     pub fn from_map(base: BTreeMap<String, String>) -> Self { Self::from_pairs(base) }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_home(home: &Path) -> Self {
+        let home = home.to_string_lossy();
+        Self::from_pairs([("HOME", &*home), ("USERPROFILE", &*home)])
+    }
     pub fn from_pairs<K:Into<String>,V:Into<String>>(pairs:impl IntoIterator<Item=(K,V)>)->Self {
         let mut base=BTreeMap::new();let mut original_order=Vec::new();
         for (name,value) in pairs {

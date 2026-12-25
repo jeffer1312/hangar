@@ -1,13 +1,11 @@
 //! Rotas HTTP da orquestração (`/api/orquestracao/politica`, `/api/sessions/*/orq*`,
 //! `/api/orq/*/conductor`, `/api/orq/*/panel`, provider `orq` na lista/SSE/recusas).
-//! Portado de `backend/tests/{test_orq_api,test_orq_conductor_panel,test_orq_provider}.py`.
 
 use axum::{body::{Body, to_bytes}, extract::Request, response::IntoResponse, routing::any};
 use futures_util::StreamExt;
 use hangar_server::{
     list::{bridge::{ListBridge, ListEnv, parse_dirs}, facts::FactsClient, mux::Mux, procs::SystemProcs},
     orchestration::{self as orq, plan, roles, runs},
-    routes::AppState,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -142,13 +140,7 @@ impl OrqHttp {
         let _addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, upstream).await });
 
-        let mut state = AppState::new(hangar_server::config::Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: hangar_server::auth::TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
         state.accounts.env = hangar_server::accounts::environment::AccountEnvironment::from_map(self.env.clone());
         state.groups = None;
         let mux_str = self.mux.display().to_string();
@@ -261,10 +253,6 @@ impl OrqHttp {
     async fn post(&mut self, path: &str, body: Value) -> (u16, Value) { self.req("POST", path, Some(body), true).await }
     async fn delete(&mut self, path: &str, body: Option<Value>) -> (u16, Value) { self.req("DELETE", path, body, true).await }
 }
-
-// =========================================================================
-// test_orq_api.py
-// =========================================================================
 
 #[tokio::test]
 async fn api_policy_put_get_conflicts_and_disable() {
@@ -476,10 +464,6 @@ fn plan_find_ignores_code_fence_and_finished_plans() {
     assert!(plan::kickoff(&missing, "/c/regras.md").contains("confira se já existe"));
 }
 
-// =========================================================================
-// test_orq_conductor_panel.py
-// =========================================================================
-
 #[test]
 fn conductor_watchdog_heartbeat_stale_dead_pid_and_systemd_units() {
     let now = 1_790_349_000.0_f64;
@@ -565,10 +549,6 @@ async fn conductor_route_validates_path_without_requiring_events() {
         assert_eq!(err["detail"]["code"], "erro_nao_encontrado");
     }
 }
-
-// =========================================================================
-// test_orq_provider.py
-// =========================================================================
 
 fn seed_provider_run(root: &Path, name: &str, gid: &str, auto: bool, ended: bool) -> PathBuf {
     let d = root.join(name);

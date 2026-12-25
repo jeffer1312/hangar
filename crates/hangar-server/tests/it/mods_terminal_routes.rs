@@ -20,12 +20,9 @@ use serde_json::{Value, json};
 
 /// O `reqwest` dos testes não tem a função `json`: o corpo vai pronto, com o tipo.
 async fn post_as(server: std::net::SocketAddr, route: &str, body: Value, token: &str) -> (u16, Value) {
-    let response = client().post(format!("http://{server}/api/sessions/t/plugin/{route}"))
+    crate::fake::replied(client().post(format!("http://{server}/api/sessions/t/plugin/{route}"))
         .header("authorization", format!("Bearer {token}")).header("content-type", "application/json")
-        .body(body.to_string()).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        .body(body.to_string())).await
 }
 
 async fn terminal_app() -> (Arc<Fake>, std::net::SocketAddr, Mods, Arc<FakePane>) {

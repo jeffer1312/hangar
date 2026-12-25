@@ -1,18 +1,11 @@
 //! Contrato HTTP do catálogo.
-use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
 
 #[tokio::test]
 async fn owner_catalog_answers() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "contract-internal".into(),
-        auth_token: "contract-only".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "contract-internal", "contract-only");
     state.accounts = isolated_service(root.path());
     // A limpeza de worktrees leria a config da HOME real na subida.
     state.origins_home = root.path().to_path_buf();
@@ -47,13 +40,7 @@ fn catalog_and_native_login_routes_belong_to_rust() {
 fn isolated_service(home: &std::path::Path) -> hangar_server::accounts::AccountService {
     use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
     hangar_server::accounts::quotas::disable_open_network_read();
-    AccountService::new(AccountEnvironment::from_map(
-        [
-            ("HOME".into(), home.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-        ]
-        .into(),
-    ))
+    AccountService::new(AccountEnvironment::for_home(home))
 }
 
 #[test]
@@ -641,13 +628,7 @@ async fn accounts_named_like_subroutes_reach_deletion() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "contract-internal".into(),
-        auth_token: "contract-only".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "contract-internal", "contract-only");
     state.accounts = isolated_service(root.path());
     for name in ["login", "prepare", "rate-limit-reset"] {
         state
@@ -685,13 +666,7 @@ async fn account_failure_reaches_the_exportable_journal() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "contract-internal".into(),
-        auth_token: "contract-only".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "contract-internal", "contract-only");
     let journal = tempfile::tempdir().unwrap();
     state.diag = state.diag.clone().with_diary(Some(journal.path().to_owned()));
     state.accounts = isolated_service(root.path());

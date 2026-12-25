@@ -205,8 +205,7 @@ async fn admit(st: &Arc<AppState>, peer: SocketAddr, mut req: Request) -> Respon
 mod tests {
     use crate::{
         accounts::{AccountService, environment::AccountEnvironment},
-        auth::TrustedHosts,
-        config::Config,
+        config::test_config,
         routes::AppState,
     };
     use serde_json::{Value, json};
@@ -215,23 +214,8 @@ mod tests {
     #[tokio::test]
     async fn owner_routes_answer_with_the_fastapi_bodies_and_write_where_the_python_reads() {
         let home = tempfile::tempdir().unwrap();
-        let mut state = AppState::new(Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "s".into(),
-            auth_token: "owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map(
-            [
-                ("HOME".into(), home.path().to_string_lossy().into_owned()),
-                (
-                    "USERPROFILE".into(),
-                    home.path().to_string_lossy().into_owned(),
-                ),
-            ]
-            .into(),
-        ));
+        let mut state = AppState::new(test_config("s", "owner"));
+        state.accounts = AccountService::new(AccountEnvironment::for_home(home.path()));
         let claude = state.accounts.env.claude_base.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());

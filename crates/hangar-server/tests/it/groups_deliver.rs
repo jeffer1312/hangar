@@ -237,10 +237,7 @@ fn protocol_text_is_rendered_in_process_and_group_needs_another_member() {
 }
 
 fn isolated_accounts(st: &mut AppState, home: &Path) {
-    st.accounts = hangar_server::accounts::AccountService::new(
-        hangar_server::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(),home.to_string_lossy().into_owned()),
-             ("USERPROFILE".into(),home.to_string_lossy().into_owned())].into()));
+    st.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::for_home(home));
 }
 fn native_run(home: &Path, ended: bool) {
     let root = hangar_server::orchestration::runs::root(home).join("one");

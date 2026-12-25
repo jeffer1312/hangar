@@ -360,10 +360,7 @@ mod tests {
     #[test]
     fn claude_delete_refuses_while_a_process_carries_the_account() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let account = service
             .create(Provider::Claude, "work", |_| Ok(()))
             .unwrap();
@@ -383,10 +380,7 @@ mod tests {
     }
 
     fn service_in(root: &Path) -> AccountService {
-        let home = root.to_string_lossy().into_owned();
-        AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ))
+        AccountService::new(AccountEnvironment::for_home(root))
     }
 
     fn delete_with(

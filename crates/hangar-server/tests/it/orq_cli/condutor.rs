@@ -1,7 +1,6 @@
 //! Provas CLI do condutor: contrato, commits verificados, fases `codigo`/`prova`,
 //! `notify`, triagem Jev/regex e linha do tempo de `orquestrar-auto`.
-//! Portadas de `backend/tests/test_orq_condutor.py` (pulando os 2 casos de `read contract`
-//! já cobertos em `crates/hangar-orq/src/cli/`).
+//! Os casos de `read contract` ficam em `crates/hangar-orq/src/cli/`.
 
 use super::harness::*;
 use serde_json::json;

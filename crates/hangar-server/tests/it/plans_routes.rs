@@ -14,10 +14,7 @@ const PLAN: &str = "### Task 1: X\n\n- [x] **Step 1: A**\n- [ ] **Step 2: verifi
 async fn call(addr: SocketAddr, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
     let mut req = client().request(method.parse().unwrap(), format!("http://{addr}{path}")).bearer_auth(OWNER);
     if let Some(body) = body { req = req.header("content-type", "application/json").body(body.to_string()); }
-    let resp = req.send().await.unwrap();
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(req).await
 }
 
 fn code(v: &Value) -> &str { v["detail"]["code"].as_str().unwrap_or("") }

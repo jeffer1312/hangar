@@ -1672,10 +1672,7 @@ struct App {
 }
 
 async fn app(home: &Path) -> App {
-    use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
-    let mut state = AppState::new(Config { listen: "127.0.0.1:9".parse().unwrap(),
-        internal_secret: "contract-internal".into(), auth_token: "contract-only".into(), log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1") });
+    let mut state = crate::common::test_state("127.0.0.1:9".parse().unwrap(), "contract-internal", "contract-only");
     state.accounts = hangar_server::accounts::AccountService::new(env_of(home));
     App { state: std::sync::Arc::new(state) }
 }

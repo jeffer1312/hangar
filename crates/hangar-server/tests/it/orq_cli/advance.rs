@@ -1,6 +1,5 @@
 //! Provas CLI de `orq advance`: integração, conflitos, aditivos, hooks, abertura de ondas,
 //! kick-offs, re-tentativas de finalização e spawn em segundo plano.
-//! Portadas de `backend/tests/test_orq_advance.py`.
 
 use super::harness::*;
 use serde_json::{Value, json};

@@ -520,7 +520,6 @@ async fn verify_failure_is_500_with_code_on_the_route() {
 fn machine_roots_follow_the_package_and_the_agent_homes() {
     use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
     use hangar_server::{routes::AppState, shortcut_transfer::ServerHost};
-    use std::collections::BTreeMap;
 
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
@@ -530,10 +529,7 @@ fn machine_roots_follow_the_package_and_the_agent_homes() {
     std::os::unix::fs::symlink(&real, &current).unwrap();
     let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
     let mut state = AppState::new(crate::fake::config("127.0.0.1"));
-    state.accounts = AccountService::new(AccountEnvironment::from_map(BTreeMap::from([
-        ("HOME".to_owned(), text(&home)),
-        ("USERPROFILE".to_owned(), text(&home)),
-    ])));
+    state.accounts = AccountService::new(AccountEnvironment::for_home(&home));
     let roots = ServerHost(Arc::new(state)).machine().roots;
     assert_eq!(
         (roots.hangar.as_str(), roots.claude.as_str(), roots.codex.as_str(), roots.home.as_str()),

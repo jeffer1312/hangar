@@ -1,6 +1,5 @@
 //! `/api/bench`: só o dono; com uma rodada ativa, outra é recusada (409 com o id) e o mesmo `request_id` devolve a
 //! mesma rodada. As sessões são as simuladas da demonstração: nenhum agente roda.
-use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,13 +26,7 @@ impl Fixture {
         let body = hangar_bench::demo::write_suite(&dir.path().join("demo")).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address,
-            internal_secret: "bench-internal".into(),
-            auth_token: OWNER.into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state(address, "bench-internal", OWNER);
         let service = hangar_bench::Service::demo(dir.path().join("bench"));
         state.bench = service.clone();
         let router = hangar_server::routes::router(Arc::new(state));

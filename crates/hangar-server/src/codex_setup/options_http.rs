@@ -181,13 +181,7 @@ mod route_tests {
     async fn options_are_native_and_preserve_syntax_auth_validation_order() {
         let home = tempfile::tempdir().unwrap();
         let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let mut state = AppState::new(crate::config::Config {
-            listen: addr,
-            internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = AppState::new(crate::config::test_config("fixture-internal", "fixture-owner"));
         state.accounts = crate::accounts::AccountService::new(
             crate::accounts::environment::AccountEnvironment::from_map(
                 [

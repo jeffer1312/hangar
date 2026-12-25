@@ -97,10 +97,7 @@ impl Env {
     }
     pub(crate) async fn delete(&self, name: &str) -> (u16, Value) { self.delete_as(name, OWNER).await }
     pub(crate) async fn delete_as(&self, name: &str, token: &str) -> (u16, Value) {
-        let response = fake::client().delete(format!("http://{}/api/sessions/{name}", self.server)).bearer_auth(token).send().await.unwrap();
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        crate::fake::replied(fake::client().delete(format!("http://{}/api/sessions/{name}", self.server)).bearer_auth(token)).await
     }
     /// `closed-sessions.json` da conta desta prova: caminho real da conversa → nome.
     fn closed_names(&self) -> Value {
@@ -184,9 +181,7 @@ pub(crate) async fn env_built(build: impl FnOnce(RuntimeRegistry, &Path) -> Runt
     guests.store.create("Bia", &text(&root), false, true, "bia".into(), BLIND.into()).unwrap();
     let guests = Arc::new(guests);
     state.login_guests = guests.clone();
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"), "omp_agent": home.join(".omp/agent"),
-        "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     state.list = Arc::new(ListBridge::new(ListEnv { mux: Mux::with_program(&tmux, Duration::from_secs(5)), capture_program: tmux.clone().into_os_string(),
         procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs }, FactsClient::new()));
     let share = crate::share_pair_routes::share_state(&root.join("shares").join("shares.json"), &root.join("pair"), Arc::new(std::sync::Mutex::new(1_000.0)));

@@ -514,11 +514,7 @@ mod tests {
 
     #[tokio::test]
     async fn voices_and_balance_succeed_through_the_public_rust_handler() {
-        use crate::{
-            accounts::{AccountService, environment::AccountEnvironment},
-            auth::TrustedHosts,
-            config::Config,
-        };
+        use crate::{accounts::{AccountService, environment::AccountEnvironment}, config::test_config};
         use axum::{Router, routing::get};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -534,19 +530,8 @@ mod tests {
             r#"{"elevenlabs_api_key":"fixture-key"}"#,
         )
         .unwrap();
-        let mut state = AppState::new(Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "private".into(),
-            auth_token: "owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map(
-            std::collections::BTreeMap::from([
-                ("HOME".into(), home.to_string_lossy().into_owned()),
-                ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-            ]),
-        ));
+        let mut state = AppState::new(test_config("private", "owner"));
+        state.accounts = AccountService::new(AccountEnvironment::for_home(home));
         state.speech = Arc::new(super::super::Service {
             tts: super::super::tts::Service::at(format!("http://{address}")),
             ..Default::default()

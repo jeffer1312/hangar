@@ -3,9 +3,6 @@
 //! `set_default` desta thread chegava a ficar sem a linha.
 use std::sync::{Arc, Mutex};
 
-use hangar_server::auth::TrustedHosts;
-use hangar_server::config::Config;
-
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
 impl std::io::Write for Log {
@@ -16,13 +13,7 @@ impl std::io::Write for Log {
 async fn spawn_server() -> std::net::SocketAddr {
     hangar_server::accounts::quotas::disable_open_network_read();
     hangar_server::diag::disable_diary();
-    let mut state = hangar_server::routes::AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "segredo-interno".into(),
-        auth_token: "dono-token".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "segredo-interno", "dono-token");
     // A limpeza de worktrees do servidor leria as configurações do HOME real.
     state.origins_home = std::env::temp_dir().join("hangar-test-empty-home");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

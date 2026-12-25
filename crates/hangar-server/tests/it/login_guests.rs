@@ -1,5 +1,5 @@
 //! Contratos de convidados.
-use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
+use hangar_server::routes::AppState;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -95,9 +95,7 @@ async fn serve_ana(sees_owner: bool) -> (std::net::SocketAddr, tokio::task::Join
     let home = crate::physical_tempdir();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
+    let mut state = crate::common::test_state(address, "fixture", "owner");
     let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
         runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
         secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
@@ -201,7 +199,7 @@ async fn login_guests_terminal_closes_after_login_revocation() {
     std::fs::write(home.join(".hangar/config/.env"),"CP_PUBLIC_URL=https://public.example:8443\nCP_TERM_ORIGINS=https://extra.example\n").unwrap();
     std::fs::write(home.join(".hangar/config/peers.json"),r#"{"peers":{"peer":{"base_url":"https://peer.example:8443","enabled":false}}}"#).unwrap();
     let mut state=AppState::new(crate::fake::config(""));
-    state.accounts=AccountService::new(AccountEnvironment::from_map([("HOME".into(),home.to_string_lossy().into_owned()),("USERPROFILE".into(),home.to_string_lossy().into_owned())].into()));
+    state.accounts=AccountService::new(AccountEnvironment::for_home(&home));
     state.term=Arc::new(Terms::new(TermConfig{program:program.clone().into_os_string(),..TermConfig::default()}));
     state.list=Arc::new(ListBridge::new(ListEnv{mux:Mux::with_program(&program,Duration::from_secs(5)),capture_program:program.into_os_string(),procs:Arc::new(hangar_server::list::procs::SystemProcs::default()),dirs:parse_dirs(&json!({"home":home,"claude":claude,"codex_home":home.join(".codex"),"pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),"omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")}).to_string())},FactsClient::new()));
     let service=Service::new(Settings{guests:claude.join("guests.json"),vault:home.join("vault.json"),runtime_config:claude.join("runtime-config.json"),sync_enabled:false,bootstrap:String::new(),secret:vec![1],secure:false,rate_max:10.into(),rate_window:300.into()});
