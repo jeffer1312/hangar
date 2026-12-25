@@ -9,7 +9,6 @@ import { homedir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 
 interface StoredCheckpoint {
-  version?: number;
   ref: string;
   shadowDir: string;
   workTree: string;
@@ -192,7 +191,6 @@ export default async function (pi: ExtensionAPI) {
         await rewind();
         assert.equal(fs.readFileSync(tracked, "utf8"), "antes\n");
         assertRealGitIntact();
-        result.files = { restored: fs.readFileSync(tracked, "utf8"), createdAfter: fs.readFileSync(created, "utf8"), realIndexBefore: indexBefore, realIndexAfter: checksum(realIndex), realHeadBefore: headBefore, realHeadAfter: git(["rev-parse", "HEAD"]) };
       } else if (scenario === "resume_fork") {
         const captured = await capture();
         userMessage("retomar");
@@ -292,7 +290,6 @@ export default async function (pi: ExtensionAPI) {
               assert.equal(finished, true, "captura deve encerrar antes do prazo nativo");
               assert.ok(performance.now() - began < sdk.EXTENSION_HANDLER_TIMEOUT_MS);
               assert.equal(entries().length, 0);
-              result.captureDeadlineMs = performance.now() - began;
             } else {
               assert.equal(finished, false, "dispatcher deve ter liberado o pedido com o Git ainda bloqueado");
               write(tracked, "alterado depois de o dispatcher liberar o pedido\n");
@@ -300,7 +297,6 @@ export default async function (pi: ExtensionAPI) {
               write(release, "liberar");
               await completion.promise;
               assert.equal(entries().length, 0, "não pode persistir captura posterior ao início do turno");
-              result.nativeDispatcherReleasedBeforeCapture = true;
             }
           } finally {
             write(release, "liberar");

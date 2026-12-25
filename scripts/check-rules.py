@@ -603,14 +603,8 @@ def _split_js_scope(
     return chunks
 
 
-def find_nonzero_set_timeouts(
-    path: str,
-    snippet: str,
-    outer_consts: dict[str, float] | None = None,
-    already_clean: bool = False,
-) -> list[tuple[str, str]]:
+def find_nonzero_set_timeouts(clean: str, outer_consts: dict[str, float]) -> list[tuple[str, str]]:
     """Scanner balanceado de `setTimeout(cb, delay)` (multilinha, outras bases ou constante local) quando `delay > 0`."""
-    clean = snippet if already_clean else strip_comments(path, snippet)
     local_consts = collect_js_numeric_consts(clean)
     found: list[tuple[str, str]] = []
     n = len(clean)
@@ -651,7 +645,7 @@ def find_nonzero_set_timeouts(
                 if name == arg2 and pos < m.start():
                     val = cval
                     break
-            if val is None and outer_consts:
+            if val is None:
                 val = outer_consts.get(arg2)
         if val is None or val <= 0:
             continue
@@ -745,7 +739,7 @@ def test_rule_matches_tagged(path: str, snippet: str, rule: TestRule) -> list[tu
             if not chunk.strip():
                 continue
             if rule.scanner == "set_timeout":
-                items = find_nonzero_set_timeouts(path, chunk, outer_consts=consts, already_clean=True)
+                items = find_nonzero_set_timeouts(chunk, consts)
             else:
                 assert rule.pattern is not None
                 items = matches_in(path, chunk, rule.pattern, already_clean=True)
@@ -763,10 +757,6 @@ def test_rule_matches_tagged(path: str, snippet: str, rule: TestRule) -> list[tu
                 items = matches_in(path, chunk, rule.pattern)
             tagged.extend((k, line, is_paused) for k, line in items)
         return tagged
-    if rule.scanner == "set_timeout":
-        return [(k, line, False) for k, line in find_nonzero_set_timeouts(path, snippet)]
-    if rule.scanner == "rust_wall_clock":
-        return [(k, line, False) for k, line in find_rust_wall_clock(path, snippet)]
     assert rule.pattern is not None
     return [(k, line, False) for k, line in matches_in(path, snippet, rule.pattern)]
 

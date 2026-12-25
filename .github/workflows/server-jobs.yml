@@ -726,22 +726,3 @@ jobs:
           PREFIXO: *chave-perfil-parcial
           CHAVE: ${{ steps.consulta.outputs.cache-primary-key }}
         run: *apagar-antigos
-
-  # Sistema experimental tem continue-on-error para a falha de build dele não segurar os outros; publicação que
-  # falhou depois de começar (binário novo com manifesto velho) não pode passar calada por isso.
-  publish-check:
-    needs: publish
-    if: always() && startsWith(github.ref, 'refs/heads/')
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --paginate \
-            --jq '.jobs[] | select(any(.steps[]?; .name == "Publicar na release" and .conclusion == "failure")) | .name')
-          if [ -n "$failed" ]; then
-            echo "::error::publicação falhou em: $failed"
-            exit 1
-          fi

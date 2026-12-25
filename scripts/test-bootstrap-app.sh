@@ -3,14 +3,11 @@
 # que grava os argumentos e se recebeu terminal.
 #
 #   ./scripts/test-bootstrap-app.sh
-#   source scripts/test-bootstrap-app.sh --lib   # só as funções, pasta mantida (uso real)
 set -uo pipefail
 
-LIB_ONLY=0
-[ "${1:-}" = --lib ] && LIB_ONLY=1
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(mktemp -d)"
-[ "$LIB_ONLY" = 1 ] || trap 'rm -rf "$ROOT"' EXIT
+trap 'rm -rf "$ROOT"' EXIT
 BASH_BIN=$(command -v bash)
 fail=0
 SYS_TOOLS="bash sh env cat mkdir cp printf awk dirname ls timeout setsid rm"
@@ -89,8 +86,6 @@ tty_case() {
     expect_eq "tty $modo: install.sh recebe $want" "$(cat "$D/stdin" 2>/dev/null)" "$want"
   done
 }
-
-[ "$LIB_ONLY" = 1 ] && return 0
 
 # --- Caso: pasta existente do Hangar, opções repassadas (a recusa do terminal é o caso tty) ---
 new_box repasse
