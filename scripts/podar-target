@@ -52,7 +52,7 @@ membros() {
     local manifesto="$1/../Cargo.toml"
     [[ -f "$manifesto" ]] || { echo "podar-target: sem Cargo.toml ao lado de $1" >&2; return 1; }
     cargo metadata --no-deps --format-version 1 --manifest-path "$manifesto" |
-        jq -r '.packages[] | .name, .targets[].name' | sort -u
+        jq -r '.packages[] | .name, .targets[].name' | tr -d '\r' | sort -u   # o jq do Windows fecha a linha com CRLF
 }
 
 podar_cache() {

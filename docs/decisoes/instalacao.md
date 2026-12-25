@@ -1391,6 +1391,13 @@ O que dependia do layout antigo e o que cada um fazia com a 1.100 antes do conse
 - `scripts/podar-target` achava o perfil pela pasta `deps/`: não podava nada, nem no cache do CI nem na
   máquina. A poda por teto do `verificar-local` não achava executável e apagava o target inteiro.
 
+## A poda do cache não tirava nada no Windows (25/12/2026)
+
+O `jq` do Windows fecha as linhas com CRLF, e nenhum nome de crate casava: "target de 12315 MB para 12315 MB" no run
+51707852804, contra 16.099 para 3.436 MB no Linux. Os três caches do servidor no Windows somavam 5,8 GB dos 10 GB do
+repositório, e o GitHub despejava caches em uso: no mesmo run o de testes do Windows não foi achado. Com o CR fora, em
+`ci/medir-poda` (run 51720150355), 12.314 MB viram 1.261 MB, e o cache compactado cai de 2.916 para 294 MB.
+
 ## Cache Rust entre worktrees (28/11/2026)
 
 O Cargo calcula a identidade de um membro do workspace com o caminho absoluto do

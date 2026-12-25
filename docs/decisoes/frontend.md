@@ -262,7 +262,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   --platform all --message "…"`. Mudança nativa (pacote com código nativo, permissão, plugin,
   versão do Expo) não vai por OTA: sobe `runtimeVersion` (`native-N`) no `mobile/app.json` e gera
   binário novo (iOS: `ios-dev.yml` Release + SideStore; Android: `eas build --profile preview`).
-  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`.
+  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`. O workflow guarda o cache do Metro
+  entre publicações; variável `EXPO_PUBLIC_*` nova no ambiente do EAS pede trocar a chave dele, porque o valor fica
+  gravado nos módulos transformados. [Medição](#cache-do-metro-na-ota-25122026).
 
 ### Navegador embutido
 
@@ -2729,6 +2731,17 @@ Decisão:
 - **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.
 - **Pendente:** o formulário de Nova sessão segue com a lista anterior (`OpenCodeModelList`).
 - **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto, o TalkBack e o arraste da barra dentro do pé que rola.
+
+## Cache do Metro na OTA (25/12/2026)
+
+Cada OTA transformava de novo os cerca de 5.400 módulos de cada sistema: no run 51697170209 e no 51699404707, quase
+todo o tempo do job (864 s de 913 s no segundo) era o empacotamento. O Metro já guarda cada módulo pronto em
+`/tmp/metro-cache`, com o conteúdo do arquivo na chave, e o runner começava sempre vazio.
+
+Medido em `ci/medir-app` (run 51718679618), com um arquivo do core mudado entre os dois: 1.025 s sem cache e 150 s com
+ele. O cache tem 280 MB, 83 MB compactado. A chave do Actions leva o que o Metro não vê: lock, `package.json`,
+`app.json`, configuração do Babel e do Metro. Sem `restore-keys`: cache de outra versão dos plugins daria módulo
+velho. O cache só é gravado quando a chave muda, então o arquivo de app editado depois dela é refeito a cada OTA.
 
 ## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
 
