@@ -1394,9 +1394,9 @@ os passos do que mudou, e árvore que já passou não roda nada.
   32 GB, com 26 GB livres, saía `-j 2`: das 19 rodadas do nativo com `-j` nos transcripts de novembro e
   dezembro, 14 foram `-j 2` e 3 `-j 1`. Dez worktrees novas em 23 e 24/12 levaram de 353 a 395 s cada só nas
   dependências, com a trava da máquina presa (datas dos `.rmeta` nos targets).
-- **Ganho esperado, não medido.** Um `cargo check` direto do nativo, sem limite de jobs, fez 651 unidades em
-  109 s em 16/12, contra ~731 unidades naquelas rodadas: de ~6 para ~2 min por worktree nova. A rodada de
-  109 s pode ter partido de cache parcial.
+- **Medido.** Primeiro `check` do nativo sem target, no mesmo commit, com 28 GB livres e uma rodada de cada: a regra
+  de 9 GB deu `-j 2` e 7min07s; a de 2 GB, `-j 13` e 2min56s. São as mesmas 707 unidades. A CPU somada sobe de 12min38s
+  para 21min32s.
 - **Por que 2 GB e só no `check`.** `gpui`, `gpui-component` e `hangar-native` são conferidos em cadeia, e o
   resto são dependências pequenas. No `build` as dependências saem com `opt-level = 3` e o `gpui-component`
   começa com o `gpui` ainda gerando código, e o pico disso não foi medido: fica nos 9 GB, como os alvos
@@ -1404,14 +1404,17 @@ os passos do que mudou, e árvore que já passou não roda nada.
   7,8 GB, mais 2,2 GB de swap). Sem `MemAvailable` (macOS) vale `-j 2`. O `MemoryHigh` vale igual.
 - **Memória do `check`.** Picos dos escopos no journal do systemd, 23 e 24/12, casados com o comando pela hora do
   fim: o `rustc` do `hangar-native` roda sozinho no fim e chega a 4 a 6 GB. Dois primeiros `check --tests` com
-  `CARGO_BUILD_JOBS=6` levaram 214 e 215 s, com pico de 5,8 e 6,4 GB. Com mais de 6 jobs o pico não foi medido.
+  `CARGO_BUILD_JOBS=6` levaram 214 e 215 s, com pico de 5,8 e 6,4 GB. Nas duas rodadas
+  medidas acima, o pico do escopo foi de 5,1 GB mais 0,5 de swap com `-j 2` e de 3,6 GB mais 2,3 de swap com `-j 13`.
 - **O nativo apagava o cache do servidor.** Num target configurado e dividido (o do notebook), o build do
   nativo passa pelo `cargo-freshness.sh`, que invalidava os crates de `crates/` de todas as worktrees: em
   24/12, 21 de 31 unidades do `hangar-server` e 36 de 50 do `hangar-api` estavam sem fingerprint, e nenhuma
   do `serde`. A unidade com `.hangar-worktree` já tem identidade própria por worktree, então a troca de árvore
-  não a confunde.
+  não a confunde. Repetido num target dividido entre duas worktrees, com o `check` do `hangar-costs` pronto numa e um do
+  nativo na outra: antes, 12 unidades invalidadas e refeitas; depois, nenhuma.
 - **`--manifest-path` do `crates/`.** Agentes passam o caminho do próprio workspace, e qualquer
-  `--manifest-path` tirava o build do cache compartilhado.
+  `--manifest-path` tirava o build do cache compartilhado. Com o `check` do `hangar-costs` já feito, repetir com o
+  argumento refazia 197 unidades em 53,5 s; agora, nenhuma, em 0,7 s.
 - **Não entrou:** dividir entre worktrees as dependências do nativo. O GPUI de `vendor/` tem o mesmo hash em
   todas as árvores, e uma com `vendor/` diferente poderia reaproveitar o da outra; exige prova com build.
 
