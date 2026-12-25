@@ -370,6 +370,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [Build e teste locais rápidos](#build-e-teste-locais-rápidos-23102026) e
   [Todos os núcleos com o servidor em fila](#todos-os-núcleos-com-o-servidor-em-fila-01122026),
   [Teste fora da trava da máquina](#teste-fora-da-trava-da-máquina-15122026).
+- **Temporário grande fica fora da RAM.** No Linux com `/tmp` em tmpfs, o `cargo-pinned test` usa `TMPDIR=/var/tmp`; o
+  `mobile/metro.config.js` guarda o cache do Metro em `/var/tmp/metro-cache`, menos no CI. `TMPDIR` já definido vence nos
+  dois. [Motivo](#temporários-grandes-fora-da-ram-25122026).
 - **Nada depende de onde o cargo guarda os intermediários do target.** Script e teste só contam com
   o que o cargo publica na raiz do perfil (`target/<perfil>/<binário>`) e com o `executable` das
   mensagens JSON. Quem precisa dos intermediários (`podar-target`, `cargo-freshness.sh`, a poda por
@@ -600,6 +603,23 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## Temporários grandes fora da RAM (25/12/2026)
+
+- **O caso.** No notebook de 23 GB com `/tmp` em tmpfs, o `df` mostrou 9,3 GB usados em 24/11, 9,7 em 26/11, 7,1 em
+  02/12 e 12 GB (97%) em 22/12, com 15 a 21 GB de swap. Em 22/12, 1,2 GB eram do `metro-cache` e 1,2 GB de uma
+  `hangar-it-outside-*` com o binário de teste de 17/12.
+- **Cópia do servidor nos testes.** O `install_root.rs` copiava o binário debug (1.100.140.552 bytes) para uma pasta por build
+  que nunca saía. De btrfs para tmpfs não há hard link nem reflink, e a cópia ia inteira para a RAM. Agora ela sai com o
+  teste, uma por teste (são dois). Em `/var/tmp` no mesmo btrfs o reflink funciona (`cp --reflink=always` a partir de
+  `/home`, com um arquivo pequeno), e a cópia divide os blocos com o original. Podar as pastas antigas pela data foi
+  descartado: outra worktree podia apagar a cópia na hora em que o teste a reusava.
+- **Cache do Metro.** O Expo grava em `os.tmpdir()/metro-cache`. O `metro.config.js` troca o `TMPDIR` do processo antes de
+  montar a configuração. Trocar só o `cacheStores` foi descartado: o `@expo/metro-config` 57.0.12 tem formato binário próprio,
+  e fora do `os.tmpdir()` o `expo start --clear` apaga na hora, pasta por pasta, um cache que outra worktree pode estar gravando.
+  No CI o cache segue no lugar padrão, de onde o workflow pode guardá-lo.
+- **Limites.** Só o `cargo-pinned test` troca o temporário: no `cargo` direto a cópia passa pelo `/tmp` enquanto o teste roda.
+  As sobras antigas do `/tmp` saem no reinício ou apagadas à mão.
 
 ## Build e teste na máquina do dono (21/12/2026)
 
