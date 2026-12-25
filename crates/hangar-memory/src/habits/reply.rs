@@ -1,7 +1,9 @@
 //! O pedido ao modelo e a leitura da resposta. A resposta cita números de linha do lote: é por eles que a contagem
 //! sai, então número inventado ou repetido não soma.
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::Deserialize;
 
 use super::digest::{Line, What};
@@ -16,18 +18,20 @@ Você recebe os hábitos já conhecidos e uma lista numerada de observações, e
 - "ferramenta": o que o agente executou. Sem uma linha de erro depois, deu certo.
 - "erro": a ferramenta falhou.
 
-Procure, para este projeto:
-1. Correções e preferências da pessoa ("não, usa X", "sempre faça Y").
+O que vale é o jeito de trabalhar da pessoa e do projeto. Procure, nesta ordem de importância:
+1. Correções e preferências da pessoa ("não, usa X", "sempre faça Y"). Comece por elas.
 2. Erros resolvidos do mesmo jeito.
-3. Sequências de trabalho que se repetem.
-4. Ferramentas ou comandos preferidos.
+3. Passos do projeto que se repetem em tarefas diferentes.
+4. Ferramentas ou comandos que o projeto exige.
 
 Regras:
 - Cite em "lines" os números das linhas em que o padrão aparece, uma por ocorrência: no erro resolvido, a linha do conserto. Só linhas que o mostram de verdade.
 - Padrão igual a um hábito conhecido vai em "seen", com o id dele. Nunca crie outro com o mesmo sentido, nem um igual a um recusado.
-- Padrão novo vai em "new", mesmo visto uma vez, se vier de uma correção ou preferência da pessoa; os demais, só com 2 ou mais ocorrências.
+- Padrão novo vai em "new", mesmo visto uma vez, se vier de uma correção ou preferência da pessoa ou for um passo do projeto (item 3), que costuma aparecer uma vez por tarefa; os demais, só com 2 ou mais ocorrências.
+- Cite linha de "pessoa" só quando ela mesma disser o padrão; pedido de tarefa não conta.
 - Quando a pessoa contrariar um hábito conhecido, cite em "against".
-- Só o que serve para tarefas futuras. Fora: passo óbvio (ler antes de editar, listar pasta), detalhe da tarefa do momento, nome de branch, ticket ou arquivo que não se repete, dado pessoal e segredo.
+- Só o que serve para tarefas futuras. Fora: passo óbvio (ler antes de editar, listar pasta), detalhe da tarefa do momento, nome de branch, ticket ou arquivo que não se repete, script ou pasta temporária, dado pessoal e segredo.
+- Fora também o jeito do agente de usar as próprias ferramentas, que a pessoa não pediu: opções de linha de comando, leitura em partes, filtro e corte de saída, espera em laço.
 - "trigger": a situação, curta, começando por "ao" ou "quando". "action": uma frase no infinitivo que diga o que fazer, completa sem contexto, com o comando ou a ferramenta exatos quando houver. Escreva no idioma da pessoa.
 - "id": curto, em inglês, kebab-case.
 
@@ -103,8 +107,25 @@ fn count(habit: &mut Habit, seen: &Seen<'_>, now: i64) {
     habit.last_seen = now;
     for line in &seen.lines {
         if habit.sessions.len() < SESSIONS_KEPT { habit.sessions.insert(line.session.clone()); }
-        if line.what == What::User { habit.quote = Some(one_line(&line.text, QUOTE_CHARS)); }
+        if line.what == What::User {
+            habit.quote = Some(one_line(&line.text, QUOTE_CHARS));
+            if habit.said.len() < SESSIONS_KEPT { habit.said.insert(line.session.clone()); }
+        }
     }
+}
+
+/// Cita um ticket ou um caminho temporário de verdade: só serve à tarefa em que nasceu. Com `<PM>` ou `$VAR` no lugar,
+/// serve às próximas.
+pub(super) fn one_off(text: &str) -> bool {
+    static TICKET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Z]{2,10})-\d{3,}\b").unwrap());
+    // Só perto da raiz (/tmp, /var/tmp, /mnt/disco/tmp): mais fundo, é pasta do projeto.
+    static TEMPORARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[\s`'\x22=(])/(?:[^\s`'\x22,;)/]+/){0,2}tmp/([^\s`'\x22,;)]+)").unwrap());
+    // Norma, codificação, cifra e placa também têm essa forma.
+    TICKET.captures_iter(text).any(|c| !["ISO", "RFC", "CP", "ES", "SHA", "AES", "HTTP", "RTX", "GTX"].contains(&&c[1]))
+        || TEMPORARY.captures_iter(text).any(|c| {
+            let name = c[1].trim_end_matches(['.', ':', '/']);
+            !name.is_empty() && !name.contains(['<', '$', '*', '{', '['])
+        })
 }
 
 /// O do projeto vence o de todos.
@@ -138,7 +159,8 @@ pub fn apply(project: &mut Book, global: &mut Book, reply: Reply, lines: &[Line]
             (Some(habit), _) => count(habit, &seen, now),
             (None, Some((trigger, action))) => {
                 let (trigger, action) = (one_line(&trigger, TRIGGER_CHARS), one_line(&action, ACTION_CHARS));
-                if trigger.is_empty() || action.is_empty() { continue; }
+                let said = seen.lines.iter().any(|l| l.what == What::User);
+                if trigger.is_empty() || action.is_empty() || !said && one_off(&format!("{trigger} {action}")) { continue; }
                 let mut habit = Habit { id, trigger, action, ..Default::default() };
                 count(&mut habit, &seen, now);
                 project.habits.push(habit);
