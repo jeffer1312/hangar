@@ -2,7 +2,6 @@
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
-use crate::interactions::InteractionBinding;
 use crate::routes::AppState;
 use crate::terminal_input::{CommandRequest, ProcessIo, TerminalBinding, TerminalIo};
 use super::context::{MeasuredContext, publish_context};
@@ -324,6 +323,7 @@ impl Sources for NativeSources {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interactions::InteractionBinding;
     use serde_json::json;
 
     fn binding(generation: u64) -> InteractionBinding {

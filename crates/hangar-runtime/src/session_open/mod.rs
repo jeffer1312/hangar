@@ -19,6 +19,7 @@ pub mod orphans;
 pub mod prep;
 pub mod resolve;
 pub mod restore_snapshot;
+pub mod restore_spec;
 
 pub use open::remove_record;
 pub use resolve::{OpenCaller, OpenFacts, Resolved, resolve_open};

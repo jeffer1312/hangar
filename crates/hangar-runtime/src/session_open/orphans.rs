@@ -277,9 +277,17 @@ mod tests {
             (key, CAUSE, Some(9032), Some(42), fallen_store::OTHER));
         assert_eq!(fallen.conversation.as_deref(), Some("8b190b09-d66f-4069-a5d0-331ce61c866c"));
         assert_eq!(fallen.permission_mode.as_deref(), Some("acceptEdits"));
-        let entry = fallen.entry("hangar");
-        assert_eq!((entry.name.as_str(), entry.conversation.as_deref(), entry.transcript.as_deref(), entry.permission_mode.as_deref()),
-            ("hangar", Some(conversation), Some(&*transcript.to_string_lossy()), Some("acceptEdits")), "é com ela que o Reabrir acha a conversa");
+        let mut entry = fallen.entry("hangar");
+        let resolve = |entry: &super::super::restore_snapshot::Entry| super::super::restore_spec::resolve_orphan(home.path(), &projects, key, entry);
+        assert_eq!(resolve(&entry).err().as_deref(), Some("restore_permission_unconfirmed"), "sem registro de modo na conversa");
+        std::fs::write(&transcript, "{\"type\":\"permission-mode\",\"permissionMode\":\"acceptEdits\"}\n{\"type\":\"permission-mode\",\"permissionMode\":\"plan\"}\n").unwrap();
+        let resolved = resolve(&entry).unwrap();
+        assert_eq!(resolved.resume.as_deref(), Some(conversation));
+        assert_eq!(resolved.spec.permission_mode, Some(super::super::PermissionMode::Plan), "vale o último modo da conversa, não o da fotografia");
+        entry.transcript = None;
+        assert!(resolve(&entry).is_ok(), "fotografia de antes da atualização: o caminho sai do spec e da conversa");
+        entry.conversation = None;
+        assert_eq!(resolve(&entry).err().as_deref(), Some("restore_no_conversation"));
         let published = fallen_store::rows(home.path(), &[]).remove(0).lifecycle_id;
         assert!(accepts_action(&fallen, published.as_deref()));
         assert!(!accepts_action(&fallen, None));

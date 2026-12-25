@@ -8568,14 +8568,15 @@ os planos de cada agente), `side.rs`, a fila e os custos ao vivo passaram a cita
   servidor. O aviso segue contado no mesmo módulo.
 - Chaveiro, etiquetas, avisos ignorados e filhas escondidas são do `ListHub`, que os publica; o `ListBridge` não os guarda.
 
-**O runtime (25/12/2026).** `hangar-runtime` (80.910 linhas de Rust, com testes) leva os atores e a posse da escrita do terminal
+**O runtime (25/12/2026).** `hangar-runtime` (cerca de 81 mil linhas de Rust, com testes) leva os atores e a posse da escrita do terminal
 (`runtime/`), o estado ao vivo (`state/`), a lista (`list/`), o hub do SSE do chat (`side.rs`), a fila na tela, o acompanhamento e os
 custos dos transcripts, a abertura até o cano ou o terminal (`session_open/`) e os arquivos sem `AppState` que eles leem. Os
-módulos mantêm o nome, e o servidor os reexporta no mesmo caminho. `crates/hangar-server/src` ficou com 168.906 linhas.
+módulos mantêm o nome, e o servidor os reexporta no mesmo caminho. `crates/hangar-server/src` ficou com cerca de 169 mil linhas.
 
 - Ficaram no servidor `list/hub.rs`, `list/pair_levels.rs` e `state/pane.rs`, que dependem das rotas e dos convites, as
   implementações dos quatro traits em `runtime_host.rs` e, da abertura, a rota, a CLI, o vínculo com a criadora, a volta
-  depois de reinício (`restore.rs`, `legacy_restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode.
+  depois de reinício (`restore.rs`, `legacy_restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode. O spec, a
+  conversa e o modo de permissão com que a caída reabre são de `session_open/restore_spec.rs`, no crate.
 - A decisão de quem atende uma escrita é `session_write/route.rs`, no crate: porta, entrada no registro e tabela, sem
   responder HTTP. A medida de contexto do plugin é `plugin/context.rs`. As rotas dos dois ficam no servidor.
 - Os índices, os caches e as travas em memória (`static`) existem só nesse crate. Módulo de sessão novo que não usa o

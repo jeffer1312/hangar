@@ -23,7 +23,7 @@
 # a segunda faixa: ela espera a primeira terminar, com os mesmos passos.
 #
 # Rust no rápido: só confere se o workspace compila (`cargo check`) e roda os testes dos crates
-# mudados e dos que dependem deles, menos o hangar-server, cujos testes ficam no CI e no --completo. Antes de conferir, e antes do build de
+# mudados e dos que dependem deles, menos o hangar-server e o hangar-runtime, cujos testes ficam no CI e no --completo. Antes de conferir, e antes do build de
 # Rust do --completo, espera a memória disponível (HANGAR_VERIFY_CHECK_GB e HANGAR_VERIFY_BUILD_GB)
 # por até HANGAR_VERIFY_WAIT segundos (padrão 300) e, sem ela, falha dizendo quanto falta.
 #
@@ -362,8 +362,8 @@ passo_rust_rapido() {
     # bibliotecas em modo de teste (`--profile test`), depois o resto, com o mesmo grafo de features.
     (cd crates && cargo check --locked --workspace --lib --profile test && \
         cargo check --locked --workspace --all-targets) || return 1
-    # Os testes do hangar-server, com os dois rustc grandes dele, são do CI e do --completo.
-    for p in "${pacotes[@]}"; do [[ "$p" == hangar-server ]] || args+=(-p "$p"); done
+    # Os testes do hangar-server e do hangar-runtime, com os rustc grandes deles, são do CI e do --completo.
+    for p in "${pacotes[@]}"; do [[ "$p" == hangar-server || "$p" == hangar-runtime ]] || args+=(-p "$p"); done
     (( ${#args[@]} )) || return 0
     (cd crates && cargo test --locked --no-fail-fast "${args[@]}")
 }

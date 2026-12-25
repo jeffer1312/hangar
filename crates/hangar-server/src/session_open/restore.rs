@@ -18,22 +18,12 @@ use serde_json::{Value, json};
 use super::{AgentProvider, OpenCaller, Surface};
 use crate::auto_continue::EVENT as CONTINUE_EVENT;
 pub use super::restore_snapshot::{Entry, FILE, Snapshot, Stranded, forget, read};
+pub use super::restore_spec::{resolve_orphan, resolved_for, spec_for_restore};
 use super::restore_snapshot::{CLOSED, drop_names, write};
 
 /// Ausente por mais que isto com o servidor de pé: fechada de propósito.
 pub const ABSENT: f64 = 120.0;
 const EVERY: Duration = Duration::from_secs(30);
-
-/// O spec com que a sessão volta: o gravado, com o modo da hora em que caiu. No Codex o modo
-/// é o que a TUI gravou no sidecar (`record::live`); no Claude, o que a fotografia viu.
-pub fn spec_for_restore(home: &Path, key: &str, entry: &Entry) -> Result<super::SessionSpec, &'static str> {
-    let read = if entry.provider == AgentProvider::Codex { super::record::live(home, &entry.name) } else { super::record::read(home, key) };
-    let mut spec = read.map_err(|_| "restore_spec_unreadable")?.filter(|s| s.key == key).ok_or("restore_no_spec")?;
-    if spec.provider == AgentProvider::Claude && let Some(mode) = entry.permission_mode.as_deref().and_then(super::PermissionMode::claude) {
-        spec.permission_mode = Some(mode);
-    }
-    Ok(spec)
-}
 
 /// A conversa que o transcript da lista prova: o id no nome do arquivo (Claude), depois do `_` (Pi, omp),
 /// ou a pasta da sessão (Kimi, `…/<session_id>/agents/main/wire.jsonl`).
@@ -454,97 +444,6 @@ fn recorded(home: &Path, key: &str, name: &str) -> (Option<super::SessionSpec>, 
         Err(error) => (None, Some(json!({"evento": "sessao.restauro_spec_ilegivel", "nivel": "erro", "sessao": name,
             "codigo": "session_restore_spec_unreadable", "detalhe": error.to_string()}))),
     }
-}
-
-/// A conversa em que a sessão volta: a do Codex mora no sidecar dele (o lançador a atualiza).
-fn restore_conversation(home: &Path, entry: &Entry) -> Option<String> {
-    if entry.provider != AgentProvider::Codex { return entry.conversation.clone(); }
-    let meta = crate::runtime::codex_sidecar::read(&crate::runtime::codex_sidecar::path(&crate::runtime::codex_sidecar::dir(home), &entry.name)).ok()??;
-    meta.get("thread_id").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(str::to_owned).or_else(|| entry.conversation.clone())
-}
-
-/// A abertura que traz a sessão de volta: o spec dela, na conversa em que estava, como a mesma sessão
-/// (grupo, fila e par do nome ficam).
-pub fn resolved_for(home: &Path, server_projects: &Path, key: &str, entry: &Entry) -> Result<super::Resolved, String> {
-    let mut spec = spec_for_restore(home, key, entry)?;
-    // A do OpenCode só chega aqui quando a mudança de máquina a parou: volta também sem terminal.
-    if spec.surface != Surface::Terminal && spec.provider != AgentProvider::OpenCode { return Err("restore_no_spec".into()); }
-    spec.name = entry.name.clone();
-    let conversation = restore_conversation(home, entry).ok_or("restore_no_conversation")?;
-    if spec.provider == AgentProvider::Claude && !super::claude::transcript(&spec, &conversation, server_projects).is_file() {
-        return Err("restore_transcript_missing".into());
-    }
-    Ok(super::Resolved { spec, warnings: Vec::new(), provider_source: None, initial_prompt: None, remember_provider: false, previous_non_plan: None,
-        resume: Some(conversation), fork: None, restore: true })
-}
-
-pub(super) fn resolve_orphan(home: &Path, projects: &Path, key: &str, entry: &Entry) -> Result<super::Resolved, String> {
-    let mut resolved = resolved_for(home, projects, key, entry)?;
-    // A fotografia de antes da atualização não tem o caminho: no Claude ele sai do spec e da conversa, que o
-    // `resolved_for` já conferiu existir.
-    let derived = (resolved.spec.provider == AgentProvider::Claude).then(|| resolved.resume.as_deref()
-        .map(|conversation| super::claude::transcript(&resolved.spec, conversation, projects).to_string_lossy().into_owned())).flatten();
-    let transcript = entry.transcript.clone().filter(|path| Path::new(path).is_file())
-        .or(derived.filter(|path| Path::new(path).is_file())).ok_or("restore_transcript_missing")?;
-    let transcript = transcript.as_str();
-    match resolved.spec.provider {
-        // O modo da fotografia pode ser velho: vale o último que a própria conversa gravou.
-        AgentProvider::Claude => {
-            let found = last_claude_mode(Path::new(transcript)).unwrap_or_else(|error| {
-                tracing::warn!(code = "restore_mode_unreadable", kind = ?error.kind(), session = %entry.name, "o modo da conversa não foi lido");
-                None
-            });
-            let mode = found.as_deref().and_then(super::PermissionMode::claude).ok_or("restore_permission_unconfirmed")?;
-            resolved.spec.permission_mode = Some(mode);
-        }
-        AgentProvider::Codex => {
-            let path = crate::runtime::codex_sidecar::path(&crate::runtime::codex_sidecar::dir(home), &entry.name);
-            let meta = crate::runtime::codex_sidecar::read(&path).ok().flatten()
-                .filter(|meta| meta.get("key").and_then(serde_json::Value::as_str) == Some(key)
-                    && meta.get(crate::runtime::codex_sidecar::PERMISSION_UNKNOWN).is_none_or(serde_json::Value::is_null)
-                    && meta.get("thread_id").and_then(serde_json::Value::as_str) == resolved.resume.as_deref()
-                    && meta.get("rollout_path").and_then(serde_json::Value::as_str) == Some(transcript))
-                .ok_or("restore_permission_unconfirmed")?;
-            let stored = meta.get("permission_mode").and_then(serde_json::Value::as_str).ok_or("restore_permission_unconfirmed")?;
-            let (turn, _) = crate::runtime::codex_relaunch::rollout_mode(Path::new(transcript)).ok().flatten()
-                .ok_or("restore_permission_unconfirmed")?;
-            if hangar_codex::permission::least(turn, stored) != Some("Ask for approval") {
-                return Err("restore_permission_unconfirmed".into());
-            }
-            resolved.spec.permission_mode = Some(super::PermissionMode::AskForApproval);
-        }
-        AgentProvider::Antigravity | AgentProvider::OpenCode => return Err("restore_permission_unconfirmed".into()),
-        _ => {}
-    }
-    Ok(resolved)
-}
-
-/// O último `permission-mode` que o Claude Code gravou na conversa.
-/// Lido de trás para a frente em blocos: a conversa pode ter centenas de MB e o registro costuma estar no fim.
-fn last_claude_mode(transcript: &Path) -> std::io::Result<Option<String>> {
-    use std::io::{Read, Seek, SeekFrom};
-    const CHUNK: u64 = 256 * 1024;
-    let mut file = std::fs::File::open(transcript)?;
-    let mut end = file.metadata()?.len();
-    let mut tail: Vec<u8> = Vec::new();
-    while end > 0 {
-        let start = end.saturating_sub(CHUNK);
-        let mut chunk = vec![0; (end - start) as usize];
-        file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut chunk)?;
-        chunk.extend_from_slice(&tail);
-        // A primeira linha do bloco pode estar cortada: só é lida quando o bloco seguinte a completar.
-        let cut = if start == 0 { 0 } else { chunk.iter().position(|b| *b == b'\n').map_or(chunk.len(), |i| i + 1) };
-        let found = chunk[cut..].split(|b| *b == b'\n').rev().filter(|line| line.windows(17).any(|w| w == b"\"permission-mode\""))
-            .find_map(|line| {
-                let value: serde_json::Value = serde_json::from_slice(line).ok()?;
-                (value["type"] == "permission-mode").then(|| value["permissionMode"].as_str().map(str::to_owned)).flatten()
-            });
-        if found.is_some() { return Ok(found); }
-        tail = chunk[..cut].to_vec();
-        end = start;
-    }
-    Ok(None)
 }
 
 /// Reabre uma sessão pelo spec gravado, na conversa dela; devolve o código da falha.
@@ -1786,40 +1685,6 @@ mod tests {
         super::super::orphans::hold_for_test("orfa-sem-vinculo");
         confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("orfa-sem-vinculo", None), vanish_seen()).await;
         assert_eq!(super::super::fallen::get(dir.path(), "orfa-sem-vinculo"), None);
-    }
-
-    /// O órfão do psmux reabre com o último modo que a conversa provou, e só com a conversa conhecida.
-    #[test]
-    fn a_psmux_orphan_reopens_with_the_mode_its_conversation_proves() {
-        let home = tempfile::tempdir().unwrap();
-        let (key, conversation) = ("f54d0180be54162a529ce67d5c55114a", "8b190b09-d66f-4069-a5d0-331ce61c866c");
-        let spec: super::super::SessionSpec = serde_json::from_value(json!({"version": 1, "key": key, "name": "hangar",
-            "cwd": "C:\\w\\erro", "provider": "claude", "surface": "terminal", "account": {"kind": "default"}, "account_source": "default",
-            "model": "opus", "effort": "high", "service_tier": null, "permission_mode": "bypassPermissions", "subagent_model": null,
-            "customizations": null, "jev": true, "read_only": false, "worktree": null, "creator": null,
-            "created_at": 1794831567.0, "conversation": conversation, "name_auto": true})).unwrap();
-        super::super::record::write(home.path(), &spec).unwrap();
-        let projects = home.path().join("projects");
-        let transcript = super::super::claude::transcript(&spec, conversation, &projects);
-        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        std::fs::write(&transcript, "{}\n").unwrap();
-        let fallen = super::super::fallen::Fallen { key: key.into(), provider: AgentProvider::Claude, conversation: Some(conversation.into()),
-            permission_mode: Some("acceptEdits".into()), cwd: Some(spec.cwd), died_at: 1.0, cause: super::super::orphans::CAUSE.into(),
-            orphan_pid: Some(9032), orphan_birth: Some(42), orphan_descendants: vec![(9033, 43)],
-            orphan_transcript: Some(transcript.to_string_lossy().into_owned()), guest: None };
-        let mut entry = fallen.entry("hangar");
-        let resolve = |entry: &Entry| resolve_orphan(home.path(), &projects, key, entry);
-        assert_eq!(resolve(&entry).err().as_deref(), Some("restore_permission_unconfirmed"), "sem registro de modo na conversa");
-        std::fs::write(&transcript, "{\"type\":\"permission-mode\",\"permissionMode\":\"acceptEdits\"}\n").unwrap();
-        assert_eq!(resolve(&entry).unwrap().spec.permission_mode, Some(super::super::PermissionMode::AcceptEdits));
-        std::fs::write(&transcript, "{\"type\":\"permission-mode\",\"permissionMode\":\"acceptEdits\"}\n{\"type\":\"permission-mode\",\"permissionMode\":\"plan\"}\n").unwrap();
-        let resolved = resolve(&entry).unwrap();
-        assert_eq!(resolved.resume.as_deref(), Some(conversation));
-        assert_eq!(resolved.spec.permission_mode, Some(super::super::PermissionMode::Plan), "vale o último modo da conversa, não o da fotografia");
-        entry.transcript = None;
-        assert!(resolve(&entry).is_ok(), "fotografia de antes da atualização: o caminho sai do spec e da conversa");
-        entry.conversation = None;
-        assert_eq!(resolve(&entry).err().as_deref(), Some("restore_no_conversation"));
     }
 
     /// Restaurada é o pane com o agente de pé: o shell parado (o `config.fish` travado) não conta.

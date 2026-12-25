@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use super::*;
-use crate::session_open::{claude, fallen_store, record, restore_snapshot};
+use crate::session_open::{claude, fallen_store, record, restore_snapshot, restore_spec};
 
 #[tokio::test]
 #[ignore = "exige o runner Windows descartável com psmux preparado"]
@@ -58,9 +58,11 @@ async fn a_real_psmux_orphan_can_be_recovered_and_dismissed() {
         let row = fallen_store::rows(home.path(), &[]).into_iter().find(|row| row.name == name).unwrap();
         assert!(accepts_action(&fallen, row.lifecycle_id.as_deref()));
         assert!(!accepts_action(&fallen, None));
-        let entry = fallen.entry(name);
-        assert_eq!((entry.conversation.as_deref(), entry.transcript.as_deref()), (Some(conversation), Some(&*transcript.to_string_lossy())),
-            "a entrada com que o Reabrir confere a conversa");
+        if reopen {
+            let resolved = restore_spec::resolve_orphan(home.path(), &projects, key, &fallen.entry(name)).unwrap();
+            assert_eq!(resolved.resume.as_deref(), Some(conversation));
+            assert_eq!(resolved.spec.permission_mode, Some(crate::session_open::PermissionMode::AcceptEdits));
+        }
         std::fs::rename(&displaced, &port).unwrap();
         assert_eq!(end_checked(home.path(), name, &fallen, Duration::ZERO), Err("psmux_orphan_unknown"));
         let pid = fallen.orphan_pid.unwrap();
