@@ -2062,7 +2062,7 @@ pub(crate) async fn history(
                 return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
             }
         };
-        let Some(events) = cut.apply(events, limit) else { return history_cursor_missing(req.headers()) };
+        let Some(events) = cut.apply(events, limit, 0) else { return history_cursor_missing(req.headers()) };
         let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(crate::transcript::wire::clip_page(events)));
         cors(req.headers(), response.headers_mut());
         if let Some(mark) = cut.mark() { mark_history_page(req.headers(), response.headers_mut(), mark); }
@@ -2099,11 +2099,14 @@ pub(crate) async fn history(
         let mut composed_info = info.clone(); composed_info.jsonl = Some(hreq.jsonl.clone());
         let composed = handoff_home.as_ref().map(|home|crate::speech::history::transfer_history::published_history(home,&log_name,&composed_info,hreq.limit.unwrap_or(usize::MAX))).transpose()?.flatten();
         if composed.is_none() && cut != HistoryCut::Tail {
-            let page = crate::transcript::history::read_page(&hreq, limit, |mut events, whole| {
+            let page = crate::transcript::history::read_page(&hreq, limit, |mut events, trusted| {
+                let newest = events.len() - trusted;
                 if let Some(home) = &handoff_home {
                     crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut events);
                 }
-                if whole { cut.apply(events, limit) } else { cut.apply_to_tail(events, limit) }
+                // O divisor entra antes: a posição confiável se conta do fim.
+                let trusted = if trusted == 0 { 0 } else { events.len() - newest };
+                cut.apply(events, limit, trusted)
             })?;
             tail::log_skipped(&log_name, skipped);
             return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page))?)))).transpose();
@@ -2116,7 +2119,7 @@ pub(crate) async fn history(
             etag = None;
         }
         tail::log_skipped(&log_name, skipped);
-        let Some(evs) = cut.apply(evs, limit) else { return Ok(None) };
+        let Some(evs) = cut.apply(evs, limit, 0) else { return Ok(None) };
         Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs))?))))
     })
     .await;
@@ -2324,24 +2327,15 @@ impl HistoryCut {
         param("before").map_or(Self::Tail, |id| Self::Before { id, summary: param("work").as_deref() == Some("summary") })
     }
 
-    fn apply(&self, events: Vec<hangar_api::chat::ChatEvent>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
+    /// `trusted` é a posição que o `read_page` dá (0 = `events` é a conversa inteira). `None` = página que não existe ou que
+    /// a leitura parcial não prova.
+    fn apply(&self, events: Vec<hangar_api::chat::ChatEvent>, limit: Option<usize>, trusted: usize) -> Option<Vec<hangar_api::chat::ChatEvent>> {
         use crate::transcript::work_summary::{page_before, summarized_page, work_detail};
         match self {
             Self::Tail => Some(events),
-            Self::Before { id, summary: false } => page_before(events, id, limit),
-            Self::Before { id, summary: true } => summarized_page(&events, id, limit),
-            Self::Work { from, to } => work_detail(&events, from, to, limit),
-        }
-    }
-
-    /// `apply` com só a cauda da conversa: `None` quando ela não basta para a página sair igual.
-    fn apply_to_tail(&self, tail: Vec<hangar_api::chat::ChatEvent>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
-        use crate::transcript::work_summary::{page_before_in_tail, summarized_page_in_tail, work_detail};
-        match self {
-            Self::Tail => None,
-            Self::Before { id, summary: false } => page_before_in_tail(tail, id, limit),
-            Self::Before { id, summary: true } => summarized_page_in_tail(&tail, id, limit),
-            Self::Work { from, to } => work_detail(&tail, from, to, limit),
+            Self::Before { id, summary: false } => page_before(&events, id, limit, trusted),
+            Self::Before { id, summary: true } => summarized_page(&events, id, limit, trusted),
+            Self::Work { from, to } => work_detail(&events, from, to, limit, trusted),
         }
     }
 
@@ -2565,14 +2559,15 @@ mod tests {
 
     #[test]
     fn page_before_takes_the_events_just_before_the_cursor() {
+        use crate::transcript::work_summary::page_before;
         let events: Vec<_> = (0..6).map(|i| hangar_api::chat::ChatEvent { id: format!("e{i}"), ..Default::default() }).collect();
         let ids = |page: Option<Vec<hangar_api::chat::ChatEvent>>| page.map(|p| p.into_iter().map(|e| e.id).collect::<Vec<_>>());
-        assert_eq!(ids(page_before(events.clone(), "e4", Some(2))), Some(vec!["e2".to_owned(), "e3".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), "e1", Some(5))), Some(vec!["e0".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), "e0", Some(5))), Some(vec![]));
-        assert_eq!(ids(page_before(events.clone(), "e3", None)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), "sumiu", Some(5))), None);
-        assert_eq!(ids(HistoryCut::Tail.apply(events, Some(2))).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
+        assert_eq!(ids(page_before(&events, "e4", Some(2), 0)), Some(vec!["e2".to_owned(), "e3".to_owned()]));
+        assert_eq!(ids(page_before(&events, "e1", Some(5), 0)), Some(vec!["e0".to_owned()]));
+        assert_eq!(ids(page_before(&events, "e0", Some(5), 0)), Some(vec![]));
+        assert_eq!(ids(page_before(&events, "e3", None, 0)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
+        assert_eq!(ids(page_before(&events, "sumiu", Some(5), 0)), None);
+        assert_eq!(ids(HistoryCut::Tail.apply(events, Some(2), 0)).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
     }
 
     #[test]

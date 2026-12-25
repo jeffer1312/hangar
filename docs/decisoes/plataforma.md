@@ -812,10 +812,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   inteira. Rota nova que mande `ChatEvent` a aparelho passa por ali. A leitura do chat (a que pede as notas) já corta na
   linha crua o texto acima de `GIANT_TEXT` (`shrink_line`), com o mesmo resultado do corte na saída.
   [Medição](#conteúdo-gigante-cortado-na-saída-25122026).
-- **Página antiga do `/history` é lida do fim para trás, em janelas que crescem (`read_page`).** Ela sai igual à do
-  histórico inteiro: quando a cauda não prova isso (trecho de ferramentas começado antes dela, resultado sem a chamada),
-  a janela cresce, até a conversa inteira. Conversa vinda de outro agente continua lida inteira.
-  [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
+- **Página antiga do `/history` é lida do fim para trás, em janelas que crescem (`read_page`).** Ela só sai da leitura
+  parcial quando é, comprovadamente, a mesma do histórico inteiro: todos os itens mais novos que a maior hora das linhas não
+  lidas (`newest_before`), nenhum trecho de ferramentas começado antes, nenhum resultado sem a chamada, nem nota ou boletim
+  que dependa do começo de um turno não lido. Sem a prova a janela cresce, até a conversa inteira. Pi, omp, Kimi,
+  Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
@@ -1855,6 +1856,11 @@ de 1 s. Na de 897 MB, abrir com as gravações gigantes dentro da janela levava 
 A janela começa em quatro vezes o `limit` e quadruplica, relendo o fim a cada volta: no pior caso, com a página no começo
 da conversa, a leitura passa um pouco da de antes. Guardar a posição de cada evento no servidor evitaria isso, mas criaria
 um índice para manter em dia. O ganho depois da mudança ainda não foi medido.
+
+A primeira versão aceitava a janela só por ela conter o cursor e um item a mais. A revisão achou páginas diferentes da do
+histórico inteiro: linha regravada pelo `--resume` tomada por mensagem antiga, pedido barrado duas vezes que fazia a página
+seguinte pular o que havia entre as duas, resposta ao dono lida como boletim. Por isso a prova é pela hora de tudo o que
+ficou sem ler, que custa uma varredura do resto do arquivo sem montar o JSON.
 
 ## Conteúdo gigante cortado na saída (25/12/2026)
 

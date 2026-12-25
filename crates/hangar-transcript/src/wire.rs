@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use hangar_api::chat::ChatEvent;
 use serde_json::Value;
 
-use crate::pyjson;
+use crate::{py, pyjson};
 
 /// Teto de cada texto da chamada e do resultado, em bytes. Folgado: arquivo de código comum chega inteiro.
 // ponytail: o teto é por texto, não pela página; um teto do lote inteiro se muitos eventos chegarem perto dele.
@@ -123,8 +123,7 @@ fn clip_literal(raw: &str) -> Option<String> {
                 0..0x80 => (6, 1),
                 0x80..0x800 => (6, 2),
                 0xD800..0xDC00 if unit(at + 6).is_some_and(|low| (0xDC00..0xE000).contains(&low)) => (12, 4),
-                // Metade solta de um par: o leitor guarda um marcador de quatro bytes no lugar.
-                0xD800..0xE000 => (6, 4),
+                // Inclusive a metade solta de um par, que vira U+FFFD.
                 _ => (6, 3),
             }
         };
@@ -134,6 +133,7 @@ fn clip_literal(raw: &str) -> Option<String> {
         if at < head && next > head { head = next; }
     }
     let Some(Value::String(mut text)) = pyjson::loads_lossless(&format!("\"{}\"", raw.get(..head)?)) else { return None };
+    py::scrub_str(&mut text);
     cut_text(&mut text, total);
     Some(text)
 }

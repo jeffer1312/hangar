@@ -257,6 +257,8 @@ pub(crate) struct NoticeFold {
     deferred_failures: Vec<DeferredHookFailure>,
     /// Maior tentativa do grupo aberto pela `retryAttempt == 1`.
     retries: Option<u64>,
+    /// Passou por uma falha da API antes da sincronia, que ficou sem nota.
+    skipped_retry: bool,
 }
 
 struct DeferredHookFailure {
@@ -357,6 +359,11 @@ impl NoticeFold {
         Self { synced: from_file_start, hooks_known: from_file_start, ..Self::default() }
     }
 
+    /// Está num turno que começou antes da leitura e que, lido do começo, teria mais notas.
+    pub(crate) fn misses_notes(&self) -> bool {
+        self.skipped_retry && !self.synced
+    }
+
     pub(crate) fn file_start(&mut self) {
         self.synced = true;
         self.hooks_known = true;
@@ -437,6 +444,7 @@ impl NoticeFold {
                     self.retries = None;
                 }
                 Some("api_error") => {
+                    self.skipped_retry |= !self.synced;
                     let attempt = obj.get("retryAttempt").and_then(Value::as_u64).unwrap_or(0);
                     if attempt == 1 && self.synced {
                         let why = obj.get("error").and_then(|e| e.get("formatted")).and_then(Value::as_str).unwrap_or("erro");
