@@ -181,6 +181,11 @@ fn serve(home: &Path, method: &Method, uri: &axum::http::Uri, headers: &HeaderMa
     if !matches!(*method, Method::GET | Method::HEAD) { return static_error(StatusCode::METHOD_NOT_ALLOWED,"Method Not Allowed"); }
     let Some(parts) = relative(uri.path()) else { return static_error(StatusCode::NOT_FOUND,"Not Found"); };
     if !enabled_for_request(home).unwrap_or_else(|error| { tracing::warn!("web-ui.json ilegível: {error}"); false }) {
+        // O Atualizar do checkout, inclusive o de versões antigas, só aceita o servidor novo com 2xx em `/`.
+        if parts.is_empty() {
+            return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")],
+                "O Hangar está no ar. A tela no navegador está desligada: use o app do computador ou do celular.\n").into_response();
+        }
         return detail(StatusCode::NOT_FOUND,"web_ui_disabled","a tela web está desligada nesta máquina: use o app do Hangar no computador ou no celular",json!({}));
     }
     let Some(dir) = dist_dir(home) else { return static_error(StatusCode::NOT_FOUND,"Not Found"); };

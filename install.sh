@@ -1576,7 +1576,16 @@ echo "   local   : http://127.0.0.1:$PORTA_FIM"
 if [ -n "$URL_FIM" ]; then echo "   celular : $URL_FIM"
 else echo "   celular : não publicado no Tailscale"; fi
 echo "  +---------------------------------------------------------------"
-[ -n "$URL_FIM" ] || URL_FIM="http://$(hostname -I 2>/dev/null | awk '{print $1}'):$PORTA_FIM"
+if [ -z "$URL_FIM" ]; then
+  # O `-I` só existe no hostname do Debian: no Arch e no macOS ele falha, e o pipefail derrubaria o fim.
+  IP_FIM=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  [ -n "$IP_FIM" ] || IP_FIM=$(ip route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}' || true)
+  if [ -z "$IP_FIM" ] && [ "$(uname -s)" = Darwin ]; then
+    REDE_FIM=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}' || true)
+    IP_FIM=$(ipconfig getifaddr "${REDE_FIM:-en0}" 2>/dev/null || true)
+  fi
+  URL_FIM="http://${IP_FIM:-IP-DESTE-PC}:$PORTA_FIM"
+fi
 QR_MOSTRADO=0
 if [ "$TEM_TTY" = 1 ] && [ "$UPDATE" = 0 ]; then
   echo
