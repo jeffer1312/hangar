@@ -315,6 +315,15 @@ fn drop_closed(snap: &mut Snapshot, closed: &mut Vec<String>) {
     closed.clear();
 }
 
+/// Se o servidor de agora é o da fotografia (no Windows, se a subida já restaurou). Quando não é, as fechadas de
+/// propósito saem dela antes de decidir o que reabrir: fechar as últimas sessões acaba com o servidor do tmux, e
+/// elas voltariam como se ele tivesse caído.
+fn same_server(snap: &mut Snapshot, current: MuxStart, windows: Option<bool>) -> bool {
+    let same = if cfg!(windows) { windows == Some(false) } else { matches!(current, MuxStart::Started(at) if snap.mux_started == Some(at)) };
+    if !same { drop_closed(snap, &mut CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)); }
+    same
+}
+
 /// Os nomes que o restore ainda pode reabrir: a varredura de grupos os conta como vivos, senão tiraria os
 /// membros do grupo antes de a sessão voltar.
 static HELD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -974,7 +983,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
             }
         }
         let discovered=live.is_some();
-        let same = if cfg!(windows) { windows == Some(false) } else { matches!(current, MuxStart::Started(at) if snap.mux_started == Some(at)) };
+        let same = same_server(&mut snap, current, windows);
         // Restaurando no Windows: volta tudo o que não está vivo, como na subida sem servidor.
         let current = if cfg!(windows) && windows == Some(true) { MuxStart::NoServer } else { current };
         hold(&snap, same);
@@ -1717,8 +1726,28 @@ mod tests {
         assert!(first_skip("sk-a", Some("session_restore_no_spec")), "depois de entrar na fotografia");
     }
 
+    /// `CLOSED` é do processo: os testes que o esvaziam rodam um de cada vez.
+    static DRAINS_CLOSED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Fechar as últimas sessões acaba com o servidor: elas não voltam, e a que caiu com ele volta.
+    #[test]
+    fn sessions_closed_before_the_server_ended_are_not_restored() {
+        let _serial = DRAINS_CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let mut memory = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(), sessions: [
+            ("k1".into(), entry("fechada-com-o-servidor-1", Some("c1"))), ("k2".into(), entry("fechada-com-o-servidor-2", Some("c2"))),
+            ("k3".into(), entry("caiu-com-o-servidor", Some("c3")))].into() };
+        write(dir.path(), &memory).unwrap();
+        forget(dir.path(), "fechada-com-o-servidor-1");
+        forget(dir.path(), "fechada-com-o-servidor-2");
+        assert!(!same_server(&mut memory, MuxStart::NoServer, Some(true)));
+        let pending = to_restore(&memory, MuxStart::NoServer, &HashSet::new()).unwrap();
+        assert_eq!(pending.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["k3"]);
+    }
+
     #[test]
     fn a_session_closed_on_purpose_leaves_the_snapshot_at_once() {
+        let _serial = DRAINS_CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         // Nomes só deste teste: `CLOSED` é do processo, e o `forget` de outro teste com o mesmo nome a tiraria daqui.
         let snap = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
